@@ -81,6 +81,7 @@ func (r *InstanceReconciler) now() time.Time {
 //+kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
 //+kubebuilder:rbac:groups=apps,resources=replicasets,verbs=list;watch
 //+kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
+//+kubebuilder:rbac:groups="",resources=nodes,verbs=get
 
 // Reconcile observes an Instance and writes its OBSERVED status.
 //
@@ -134,12 +135,19 @@ func (r *InstanceReconciler) reconcileStatus(ctx context.Context, req ctrl.Reque
 	}
 
 	now := r.now()
-	versions := observedPodVersions(deployments.Items, sets.Items, pods.Items)
+	nodes := newNodePlatforms(ctx, reader)
+	versions := observedPodVersions(deployments.Items, sets.Items, pods.Items, nodes.of)
 	desired := computeStatus(instance, deployments.Items, versions, now)
 	// 🔴 TIME IS AN INPUT NO EVENT ANNOUNCES. A certificate crosses its warning window
 	// and then its expiry with nothing in the cluster changing, so every pass schedules
 	// its own next look (a published expiry is re-read at least hourly).
 	_, recheck := certificateVerdict(instance, now)
+	// Nor does a node announce that it became readable: a pass that could not read a
+	// Pod's node looks again soon, or a platform child stays uncounted until some
+	// unrelated event arrives.
+	if nodes.unread && (recheck == 0 || recheck > nodeRecheck) {
+		recheck = nodeRecheck
+	}
 	result := ctrl.Result{RequeueAfter: recheck}
 	if apiequality.Semantic.DeepEqual(instance.Status, desired) {
 		return result, nil

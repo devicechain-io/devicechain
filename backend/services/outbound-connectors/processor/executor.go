@@ -297,14 +297,12 @@ func (e *Executor) effectiveSendTimeout(authoredMs int) time.Duration {
 	return time.Duration(effMs) * time.Millisecond
 }
 
-// sendContext bounds one outbound send: its timeout, further capped to end sendMargin before the
+// sendContext bounds resolution or delivery by its timeout, capped to end sendMargin before the
 // message's AckDeadline when ctx carries one (messaging.AckDeadlineFrom). A send still running when
 // the broker redelivers its message is a send a second worker is about to make again; ending it
 // with room to spare turns that duplicate into an ordinary retry.
 //
-// It caps only the send. The dead-letter writes the consumer makes after a failed send run on the
-// caller's context, which carries the AckDeadline as a value and no deadline, so a letter is never
-// cut short by the send's budget.
+// Dead-letter writes keep the caller's context so they can finish after this budget expires.
 func sendContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	deadline := time.Now().Add(timeout)
 	if ackDeadline, ok := messaging.AckDeadlineFrom(ctx); ok {
@@ -330,10 +328,15 @@ func (e *Executor) executePublish(ctx context.Context, req *connectorwire.Connec
 			err: fmt.Errorf("publish is not executable: no connector store configured")}
 	}
 
+	// The version and credential reads share the single resolve budget reserved
+	// by rateWaitDeadline, even when the version query waits for a connection.
+	resolveCtx, cancelResolve := sendContext(ctx, secretResolveTimeout)
+	defer cancelResolve()
+
 	// Resolve the ConnectorRef to its latest published version (tenant-confined via ctx). A
 	// since-deleted connector or a draft-only (never-published) one is terminal — a redelivery cannot
 	// make it resolvable/published; the author must fix the rule or publish the connector.
-	version, err := e.connectors.LatestPublishedConnector(ctx, p.ConnectorRef)
+	version, err := e.connectors.LatestPublishedConnector(resolveCtx, p.ConnectorRef)
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		return execOutcome{outcome: outcomeInvalid, retryable: false,
@@ -353,9 +356,7 @@ func (e *Executor) executePublish(ctx context.Context, req *connectorwire.Connec
 	// store error is retryable (never proceed on an unknown credential state). The handle is keyed by
 	// the parent connector's immutable id (rename-safe), matching the write path.
 	var secret string
-	resolveCtx, cancelResolve := context.WithTimeout(ctx, secretResolveTimeout)
-	resolved, err := e.secrets.Resolve(resolveCtx, req.Tenant, model.ConnectorSecretName(version.ConnectorID))
-	cancelResolve()
+	resolved, err := e.connectors.ResolveConnectorSecret(resolveCtx, version)
 	switch {
 	case errors.Is(err, secrets.ErrSecretNotFound):
 		secret = "" // anonymous connector — no credential configured

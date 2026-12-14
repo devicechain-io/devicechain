@@ -5,8 +5,11 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Checkbox } from '@/components/ui/checkbox';
 
-/** The `*` super-authority: every authority at the role's tier. */
+/** The `*` super-authority covers ordinary permissions at the role's tier. */
 export const ALL_AUTHORITIES = '*';
+
+// These tenant grants must be explicit even when the role holds '*'.
+const explicitOnly = new Set(['alarm:propose-delegated-ack', 'alarm:review-delegated-ack']);
 
 /**
  * The authorities grouped by the area they act on — the part before the colon, so
@@ -55,7 +58,10 @@ export function AuthorityChecklist({
   readOnly?: boolean;
 }) {
   const { t } = useTranslation('members');
-  const groups = useMemo(() => groupAuthorities(vocabulary), [vocabulary]);
+  // After a feature is switched off its stored grants are still removable. Once
+  // unchecked, they drop out of this union and cannot be selected again.
+  const visible = useMemo(() => [...new Set([...vocabulary, ...value])], [vocabulary, value]);
+  const groups = useMemo(() => groupAuthorities(visible), [visible]);
   const selected = new Set(value);
   const all = selected.has(ALL_AUTHORITIES);
 
@@ -70,7 +76,9 @@ export function AuthorityChecklist({
     const grantable = mayGrant(held, authority);
     // An authority the role already carries stays removable even when the editor does not
     // hold it: taking a grant away is never an escalation.
-    const disabled = readOnly || (!grantable && !selected.has(authority)) || (all && authority !== ALL_AUTHORITIES);
+    const implied =
+      all && authority !== ALL_AUTHORITIES && !explicitOnly.has(authority) && vocabulary.includes(authority);
+    const disabled = readOnly || (!grantable && !selected.has(authority)) || implied;
     const id = `auth-${authority.replace(/[^a-z0-9]/gi, '-')}`;
     return (
       <label
@@ -81,7 +89,7 @@ export function AuthorityChecklist({
       >
         <Checkbox
           id={id}
-          checked={selected.has(authority) || (all && authority !== ALL_AUTHORITIES)}
+          checked={selected.has(authority) || implied}
           disabled={disabled}
           onCheckedChange={(v) => toggle(authority, v === true)}
           className="mt-0.5"
@@ -96,7 +104,7 @@ export function AuthorityChecklist({
 
   return (
     <div className="space-y-4" data-shot="authority-checklist">
-      {vocabulary.includes(ALL_AUTHORITIES) && (
+      {visible.includes(ALL_AUTHORITIES) && (
         <div className="rounded-md border border-border p-3">{row(ALL_AUTHORITIES, ALL_AUTHORITIES, t('authorityAllHint'))}</div>
       )}
       <div className="grid gap-3 sm:grid-cols-2">

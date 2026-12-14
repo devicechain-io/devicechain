@@ -32,6 +32,11 @@ func relationalProvisioningNeed(st *State) (connectionNeed, error) {
 
 // Indirected so provisioning tests can use their disposable PostgreSQL server.
 var fenceProvisionerSession = withProvisionerSessionOn
+var installFenceSchema = rolloutfence.Install
+
+func (s pgxSession) Begin(ctx context.Context) (pgx.Tx, error) {
+	return s.conn.Begin(ctx)
+}
 
 // installRolloutFence creates the fence's NOLOGIN owner, its private schema,
 // tables and SECURITY DEFINER routines. Only a raise runs it
@@ -39,53 +44,69 @@ var fenceProvisionerSession = withProvisionerSessionOn
 // temporary CONNECT grant: install and upgrade provision the fence's logins and
 // nothing in the instance database, since a Pod of an earlier release refuses
 // what it cannot account for.
-func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb) (err error) {
+func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb) error {
 	ident := pgx.Identifier{st.Instance}.Sanitize()
 	provisioner := pgx.Identifier{rdbProvisionerUsername}.Sanitize()
+	confirm := lockFence(st, "installing the rollout fence")
 
-	connect := func(ctx context.Context, statement string, want bool) error {
-		return fenceProvisionerSession(ctx, st, rdb, "postgres", func(q instanceDBQuerier) error {
-			if want {
-				if err := ensureFenceOwner(ctx, q, st.Instance); err != nil {
+	return fenceProvisionerSession(ctx, st, rdb, "postgres", func(q instanceDBQuerier) (err error) {
+		unlock, err := lockLoginChanges(ctx, q, confirm)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		writer := fencedLoginSession{q, confirm}
+		if err := ensureFenceOwner(ctx, writer, st.Instance); err != nil {
+			return err
+		}
+
+		// Keep the granting session and lock until CONNECT is taken back. A
+		// successor cannot grant it in the meantime. Only this compensating
+		// revoke may run after Lease loss, never a new provisioner session.
+		revoke := "REVOKE CONNECT ON DATABASE " + ident + " FROM " + provisioner
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), dropTakeBackTimeout)
+			defer cancel()
+			if rerr := fenceConnect(cleanup, q, st.Instance, ident, revoke, false); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("temporary CONNECT may remain, verify as database owner and run %s: %w", revoke, rerr))
+			}
+		}()
+		if err := fenceConnect(ctx, writer, st.Instance, ident, "GRANT CONNECT ON DATABASE "+ident+" TO "+provisioner, true); err != nil {
+			return err
+		}
+		return fenceProvisionerSession(ctx, st, rdb, st.Instance, func(iq instanceDBQuerier) error {
+			session, ok := iq.(interface {
+				Begin(context.Context) (pgx.Tx, error)
+			})
+			if !ok {
+				return errors.New("installing the rollout fence requires a PostgreSQL session")
+			}
+			err := pgx.BeginFunc(ctx, session, func(tx pgx.Tx) error {
+				if err := installFenceSchema(ctx, tx, st.Instance); err != nil {
 					return err
 				}
-			}
-			if err := asInstanceLogin(ctx, q, ident, st.Instance, statement); err != nil {
-				return err
-			}
-			var connected bool
-			if err := q.QueryRow(ctx, provisionerConnectSQL, rdbProvisionerUsername, st.Instance).Scan(&connected); err != nil {
-				return fmt.Errorf("checking the rollout fence provisioner's CONNECT grant: %w", err)
-			}
-			if connected != want {
-				return fmt.Errorf("rollout fence provisioner CONNECT on %q is %t, want %t", st.Instance, connected, want)
+				return confirm(ctx)
+			})
+			if err != nil {
+				return fmt.Errorf("installing the rollout fence for %q: %w", st.Instance, err)
 			}
 			return nil
 		})
-	}
-	// Separate sessions keep provisioning within the cluster provisioner's
-	// existing connection budget, even with other instances bootstrapping.
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), dropTakeBackTimeout)
-		defer cancel()
-		err = errors.Join(err, connect(cleanup, "REVOKE CONNECT ON DATABASE "+ident+" FROM "+provisioner, false))
-	}()
-	if err := connect(ctx, "GRANT CONNECT ON DATABASE "+ident+" TO "+provisioner, true); err != nil {
+	})
+}
+
+func fenceConnect(ctx context.Context, q instanceDBQuerier, instance, ident, statement string, want bool) error {
+	if err := asInstanceLogin(ctx, q, ident, instance, statement); err != nil {
 		return err
 	}
-	return fenceProvisionerSession(ctx, st, rdb, st.Instance, func(q instanceDBQuerier) error {
-		session, ok := q.(pgxSession)
-		if !ok {
-			return errors.New("installing the rollout fence requires a PostgreSQL session")
-		}
-		err := pgx.BeginFunc(ctx, session.conn, func(tx pgx.Tx) error {
-			return rolloutfence.Install(ctx, tx, st.Instance)
-		})
-		if err != nil {
-			return fmt.Errorf("installing the rollout fence for %q: %w", st.Instance, err)
-		}
-		return nil
-	})
+	var connected bool
+	if err := q.QueryRow(ctx, provisionerConnectSQL, rdbProvisionerUsername, instance).Scan(&connected); err != nil {
+		return fmt.Errorf("checking the rollout fence provisioner's CONNECT grant: %w", err)
+	}
+	if connected != want {
+		return fmt.Errorf("rollout fence provisioner CONNECT on %q is %t, want %t", instance, connected, want)
+	}
+	return nil
 }
 
 func ensureFenceOwner(ctx context.Context, q instanceDBQuerier, instance string) error {

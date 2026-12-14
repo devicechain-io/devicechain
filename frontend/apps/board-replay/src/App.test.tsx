@@ -72,7 +72,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const BADGE = 'Replay of a recorded run';
+const BADGE = 'Replay of a simulated run recorded on DeviceChain';
 
 const SWEEP_TIMEOUT_MS = 30_000;
 
@@ -185,9 +185,9 @@ describe('the replay label is on screen in every state', () => {
       cleanup();
     }
     await setReplayLocale('es');
-    expect(i18n.t('replayBadge')).toBe('Reproducción de una ejecución grabada');
+    expect(i18n.t('replayBadge')).toBe('Reproducción de una ejecución simulada grabada en DeviceChain');
     await setReplayLocale('zh-CN');
-    expect(i18n.t('replayBadge')).toBe('已录制运行的回放');
+    expect(i18n.t('replayBadge')).toBe('在 DeviceChain 上录制的模拟运行回放');
   });
 });
 
@@ -359,16 +359,16 @@ describe('simulation clock chip', () => {
   it('names an accelerated clock, a slowed one, and says nothing at 1x', async () => {
     await mountApp(await withScale(4));
     await seekTo(1000);
-    expect(screen.getByText('Accelerated simulation clock ×4')).toBeTruthy();
+    expect(screen.getByText('Simulated time sped up ×4')).toBeTruthy();
     cleanup();
     await mountApp(await withScale(0.5));
     await seekTo(1000);
-    expect(screen.getByText('Slowed simulation clock ×0.5')).toBeTruthy();
-    expect(screen.queryByText(/Accelerated/)).toBeNull();
+    expect(screen.getByText('Simulated time slowed ×0.5')).toBeTruthy();
+    expect(screen.queryByText(/sped up/)).toBeNull();
     cleanup();
     await mountApp(await withScale(1));
     await seekTo(1000);
-    expect(screen.queryByText(/simulation clock/)).toBeNull();
+    expect(screen.queryByText(/Simulated time/)).toBeNull();
   });
 });
 
@@ -409,10 +409,10 @@ describe('provenance', () => {
     expect(panel.getByText('run-fixture')).toBeTruthy();
     expect(panel.getByText('abcdef123456 / fedcba654321')).toBeTruthy();
     expect(panel.getByText('b'.repeat(40))).toBeTruthy();
-    expect(panel.getByText('Recorded against a running DeviceChain instance.')).toBeTruthy();
-    expect(panel.getByText('3 simulated machines, each its own DeviceChain device.')).toBeTruthy();
+    expect(panel.getByText('Recorded on a running DeviceChain instance.')).toBeTruthy();
+    expect(panel.getByText('3 simulated machines, each reporting as its own device.')).toBeTruthy();
     expect(panel.getByText('Widget text and board titles are shown in English.')).toBeTruthy();
-    expect(panel.getByText(/never interpolated/)).toBeTruthy();
+    expect(panel.getByText(/Nothing is filled in between readings/)).toBeTruthy();
     expect(label()).toContain(BADGE);
   });
 

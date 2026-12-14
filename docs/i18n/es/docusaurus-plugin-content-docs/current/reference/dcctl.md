@@ -680,11 +680,11 @@ The commands probe this instance for support. The deprecated dcctl fleet-op read
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl bulk-change abort](#dcctl-bulk-change-abort)	 - Preview. Abort a bulk change
-* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Preview. Create a device bulk change
+* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Vista previa. Crea un cambio masivo en dispositivos
 * [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
 * [dcctl bulk-change lines](#dcctl-bulk-change-lines)	 - Preview. List every page of a bulk change's lines
 * [dcctl bulk-change pause](#dcctl-bulk-change-pause)	 - Preview. Pause a bulk change
-* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Preview. Plan a device bulk change
+* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Vista previa. Planifica un cambio masivo en dispositivos
 * [dcctl bulk-change readiness](#dcctl-bulk-change-readiness)	 - Preview. Report whether this instance can run bulk changes
 * [dcctl bulk-change resolve](#dcctl-bulk-change-resolve)	 - Preview. Resolve ambiguous lines of a bulk change as confirmed or failed
 * [dcctl bulk-change resume](#dcctl-bulk-change-resume)	 - Preview. Resume a paused bulk change within its approved contract
@@ -732,13 +732,13 @@ dcctl bulk-change abort TOKEN [flags]
 
 ## dcctl bulk-change create {#dcctl-bulk-change-create}
 
-Preview. Create a device bulk change
+Vista previa. Crea un cambio masivo en dispositivos
 
 ### Synopsis
 
-Preview. Create a device bulk change.
+Vista previa. Crea un cambio masivo en dispositivos.
 
-Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.
+Para `--kind config.set`, indica `--key` junto con `--value` y `--type`, o con `--unset`. Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo, su tipo y un valor que no esté vacío ni contenga solo espacios.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
 The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
 Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
@@ -754,8 +754,8 @@ dcctl bulk-change create [flags]
       --device stringArray         Preview. Device token; repeat for each device, preserving order
       --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED key (required)
-      --kind string                Preview. Change kind: config.set or facets.set (required)
+      --key string                 Vista previa. Clave SHARED declarada (obligatoria).
+      --kind string                Vista previa. Tipo de cambio: config.set o facets.set (obligatorio).
       --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Preview. Display name; defaults to the bulk change token
   -o, --output string              Preview. Output format: table or json (default "table")
@@ -1037,13 +1037,13 @@ dcctl bulk-change pause TOKEN [flags]
 
 ## dcctl bulk-change plan {#dcctl-bulk-change-plan}
 
-Preview. Plan a device bulk change
+Vista previa. Planifica un cambio masivo en dispositivos
 
 ### Synopsis
 
-Preview. Plan a device bulk change.
+Vista previa. Planifica un cambio masivo en dispositivos.
 
-Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.
+Para `--kind config.set`, indica `--key` junto con `--value` y `--type`, o con `--unset`. Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo, su tipo y un valor que no esté vacío ni contenga solo espacios.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
 The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
 Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
@@ -1059,8 +1059,8 @@ dcctl bulk-change plan [flags]
       --device stringArray         Preview. Device token; repeat for each device, preserving order
       --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED key (required)
-      --kind string                Preview. Change kind: config.set or facets.set (required)
+      --key string                 Vista previa. Clave SHARED declarada (obligatoria).
+      --kind string                Vista previa. Tipo de cambio: config.set o facets.set (obligatorio).
       --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Preview. Display name; defaults to the bulk change token
   -o, --output string              Preview. Output format: table or json (default "table")
@@ -2728,7 +2728,7 @@ Inspect the DeviceChain instances on this machine
 * [dcctl instances list](#dcctl-instances-list)	 - List the instances bootstrapped on this machine and the clusters they live in
 * [dcctl instances reclaim](#dcctl-instances-reclaim)	 - Take the cluster lock from an operator whose run has stopped
 * [dcctl instances release](#dcctl-instances-release)	 - Remove an instance declaration without destroying the instance
-* [dcctl instances rewrite-storage](#dcctl-instances-rewrite-storage)	 - Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions
+* [dcctl instances rewrite-storage](#dcctl-instances-rewrite-storage)	 - Reescribe todas las instancias con almacenamiento v1 y retira v1beta1 de las versiones almacenadas del CRD
 
 ## dcctl instances break-glass {#dcctl-instances-break-glass}
 
@@ -2940,18 +2940,15 @@ dcctl instances release <instance> [flags]
 
 ## dcctl instances rewrite-storage {#dcctl-instances-rewrite-storage}
 
-Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions
+Reescribe todas las instancias con almacenamiento v1 y retira v1beta1 de las versiones almacenadas del CRD
 
 ### Synopsis
 
-Start or resume the cluster-wide Instance storage rewrite.
+Inicia o reanuda la reescritura del almacenamiento de instancias en todo el clúster.
 
-dcctl install switches new Instance writes to v1 storage. This command then rewrites every
-Instance stored before that switch through the v1 endpoint, checks a fresh inventory, and
-only then removes v1beta1 from the Instance CRD's status.storedVersions. It needs the
-verified control-plane snapshot receipt the install required, and holds the cluster lock
-while it runs. An interrupted run resumes where it stopped. A v2 upgrade requires it to
-have completed.
+Ejecuta `dcctl instances rewrite-storage --kube-context <context>` después de que `dcctl install` cambie a `v1` el almacenamiento de un CRD existente. El comando usa el recibo verificado de la instantánea del plano de control, mantiene el bloqueo del clúster, reescribe las instancias mediante el endpoint `v1`, comprueba un inventario actualizado y elimina `v1beta1` de `status.storedVersions`. Vuelve a ejecutarlo para reanudar una reescritura interrumpida.
+
+Para actualizar a v2, se exige una prueba de que solo se usa el almacenamiento `v1`. Si el CRD se creó con almacenamiento `v1`, el punto de control que registra `dcctl install` ya aporta esa prueba.
 
 ```
 dcctl instances rewrite-storage [flags]
@@ -2961,7 +2958,7 @@ dcctl instances rewrite-storage [flags]
 
 ```
   -h, --help                  help for rewrite-storage
-      --kube-context string   Kubeconfig context of the cluster to rewrite
+      --kube-context string   Contexto de kubeconfig del clúster que se reescribirá (obligatorio)
 ```
 
 ### SEE ALSO
@@ -5134,8 +5131,12 @@ install, not the --version it was given: get the dcctl of the newer release, run
 'dcctl install' with it, then upgrade. A release tag (v1.4.0, v1.4.0-rc.1) is that
 release on any registry, a mirror included, so these checks apply to it there too; any
 other tag on a registry of your own (--registry), such as a local build's, is not compared.
-This dcctl's own release is not affected, and a flag-less upgrade is refused only when the
-instance is declared at a release newer than this dcctl.
+This dcctl's own release is not affected. A flag-less upgrade is refused when the instance
+is declared at a release newer than this dcctl, and when it would replace images pinned by
+digest with tags: the instance's release pins images of a release other than the declared
+one (an upgrade that did not finish), or its broker is pinned and the instance's release is
+missing. Images pinned to the declared release itself are kept, so a flag-less upgrade by a
+newer dcctl can still repair an instance on an older pinned release.
 
 It replaces no credential. Every credential the instance is running on is read back
 and kept: the database passwords, the broker's authority and logins, the
@@ -5331,7 +5332,11 @@ Exportar el uso diario de eventos por tenant en CSV o JSON
 
 ### Synopsis
 
-Exporta una fila por tenant y por día natural en UTC. El intervalo incluye ambas fechas y admite hasta 366 días. `--from` debe ser igual o posterior a `1970-01-01`. La lista predeterminada incluye todos los tenants registrados, incluso los deshabilitados. Usa `--tenant` para seleccionar un token exacto. El nivel es el que tiene asignado el tenant al leer la lista. Una fila con `complete=true` tiene los 24 agregados horarios cerrados. Cada agregado cuenta los eventos almacenados hasta su cierre.
+Exporta una fila por tenant y por día natural en UTC. El intervalo incluye ambas fechas y admite hasta 366 días. `--from` debe ser igual o posterior a `1970-01-01`. La lista predeterminada incluye todos los tenants registrados, incluso los deshabilitados. Usa `--tenant` para seleccionar un token exacto. El nivel es el que tiene asignado el tenant al leer la lista. Una fila con `complete=true` tiene cerrados los 24 agregados horarios de eventos. Los eventos almacenados después de que se cierre su agregado horario quedan fuera del recuento. Por eso, el resultado puede omitir esos eventos incluso si `complete=true`.
+
+Usa `--include-admissions ai,connectors` (versión preliminar) para añadir los recuentos diarios y su calidad. Selecciona `ai` para las llamadas de inferencia admitidas o `connectors` para los intentos de envío de los conectores. Los recuentos se agrupan por fecha de registro en UTC y siempre indican un límite inferior (`LOWER_BOUND`), incluso si son cero o los eventos están completos. Cada servicio seleccionado requiere `usage:read` y debe devolver todos los días solicitados.
+
+Usa `--include-dimensions` cuando todos los pods en servicio estén actualizados para añadir `registeredDevices` y `commandsAccepted` después de las columnas de admisiones, si las hay. Un campo CSV vacío o un `null` en JSON indica que el origen no tiene una cifra sellada para ese día. Cada dimensión tiene su propia cobertura, y `complete=true` no se refiere a ellas.
 
 La identidad del operador necesita `tenant:read` en `user-management` y `usage:read` en `event-management`. La exportación se publica tras verificar todos los tenants y días seleccionados. Si la purga de algún tenant seleccionado comienza antes o durante la recopilación, la exportación falla. En caso de error, el comando termina con estado 1, no escribe nada en stdout y conserva cualquier archivo de salida existente. Exporta el historial de facturación antes de purgar un tenant. La purga borra los datos de uso y elimina al tenant del registro.
 
@@ -5349,12 +5354,14 @@ dcctl usage export [flags]
 ### Options
 
 ```
-      --format string   output format (csv or json) (default "csv")
-      --from string     first day, YYYY-MM-DD UTC (required)
-  -h, --help            help for export
-  -o, --output string   output file path, or - for stdout (default "-")
-      --tenant string   exact tenant token (omit to export all tenants)
-      --to string       last day, YYYY-MM-DD UTC (required)
+      --format string                    output format (csv or json) (default "csv")
+      --from string                      first day, YYYY-MM-DD UTC (required)
+  -h, --help                             help for export
+      --include-admissions stringArray   añade ai, connectors o ambos (versión preliminar, separados por comas o repitiendo la opción)
+      --include-dimensions               añade los dispositivos registrados y los comandos aceptados
+  -o, --output string                    output file path, or - for stdout (default "-")
+      --tenant string                    exact tenant token (omit to export all tenants)
+      --to string                        last day, YYYY-MM-DD UTC (required)
 ```
 
 ### Options inherited from parent commands

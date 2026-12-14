@@ -62,12 +62,7 @@ func finishBootstrapPhase(ctx context.Context, st *State, runErr error, connect 
 // whoever reclaimed it, and stamping Failed would overwrite the phase of a run that is
 // live and doing well. ConfirmHeld is what establishes that — asked of the API server
 // here, not read from the renewal loop's cached flag, which can be a full interval out
-// of date at exactly this moment ("Wait for readiness" runs without a fence). A run
-// that never HELD the lock (claim == nil) DOES stamp. An upgrade now refuses rather than
-// run without one (takeUpgradeClaim), so for it that is only a dry run, which records
-// nothing; destroy still warns and continues when it cannot take one, so such a run has
-// already rewritten the declaration unfenced, and refusing it the terminal phase buys no
-// safety.
+// of date at exactly this moment ("Wait for readiness" runs without a fence).
 //
 // 🔴 AND NOT OVER A TEARDOWN. Destroying is the phase value another command ACTS on —
 // writeInstanceCR refuses a rebuild over it and hydrateUpgradeState refuses an upgrade
@@ -99,6 +94,7 @@ func recordRunEnded(ctx context.Context, dyn dynamic.Interface, verb, instance s
 	// patch would otherwise leave an upgrade that succeeded saying Upgrading, with a warning. So a
 	// conflict reads the declaration again, asks the lock again, honours a teardown, and tries again,
 	// a bounded number of times.
+	uid := st.InstanceUID
 	for attempt := 1; ; attempt++ {
 		current, readErr := readInstanceCR(cleanup, dyn, instance)
 		if readErr != nil {
@@ -115,6 +111,12 @@ func recordRunEnded(ctx context.Context, dyn dynamic.Interface, verb, instance s
 		}
 		if current == nil {
 			return nil
+		}
+		if attempt == 1 && uid == "" {
+			uid = string(current.UID)
+		}
+		if string(current.UID) != uid || current.DeletionTimestamp != nil {
+			return fmt.Errorf("refusing to record %s on instance %q because its declaration was replaced or is being deleted", phase, instance)
 		}
 		if current.Annotations[dcv1beta1.AnnotationPhase] == dcv1beta1.PhaseDestroying {
 			out(ctx).println(color.YellowString(

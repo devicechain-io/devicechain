@@ -70,8 +70,8 @@ match. widgetlab, towerpulse and harborpulse are. devicepulse, buildingpulse and
 (buildingpulse's board binds named devices too, but it is rebuilt from the resized
 population). sitepulse takes any machine count: `--devices n` gives each of its three
 machine kinds `n` devices and leaves its single crusher plant at one. Its board
-(`sp-dashboard`) shows one fuel card per machine, up to six per kind, and says so when
-it is showing fewer than the fleet; it is the 18-machine demo's board, and its site-wide
+(`sp-dashboard`) lists the machines in a fleet table, lowest fuel first, a page at a time;
+it is the 18-machine demo's board, and its site-wide
 alarm widgets query once per member device and read at most 500 members, so a very large
 `--devices` run makes it both expensive and partial.
 

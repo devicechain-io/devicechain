@@ -600,7 +600,7 @@ func (sp *StateProcessor) admitStarted(ctx context.Context, msg messaging.Messag
 
 	update, err := ProjectionUpdateForEvent(tenant, event)
 	if err != nil {
-		log.Warn().Err(err).Str("correlation", msg.CorrelationID()).Msg(fmt.Sprintf("Skipping unmappable state-change event for device %s", event.SourceDeviceToken))
+		log.Warn().Err(err).Str("correlation", msg.CorrelationID()).Msg(fmt.Sprintf("Skipping unmappable resolved event for device %s", event.SourceDeviceToken))
 		// Poison message: redelivery cannot make the state mappable. Dropping it is the
 		// only safe disposition — folding it as a plain data event would let an
 		// unreadable presence claim act as a liveness heartbeat.
@@ -617,6 +617,9 @@ func (sp *StateProcessor) admitStarted(ctx context.Context, msg messaging.Messag
 
 // ProjectionUpdateForEvent builds the same fold input for either delivery path.
 func ProjectionUpdateForEvent(tenant string, event *resolvedevent.ResolvedEvent) (model.ProjectionUpdate, error) {
+	if err := model.ValidateProjectionIncarnation(event.DeviceIncarnation); err != nil {
+		return model.ProjectionUpdate{}, err
+	}
 	pt, err := presenceTransitionFor(event)
 	if err != nil {
 		return model.ProjectionUpdate{}, err

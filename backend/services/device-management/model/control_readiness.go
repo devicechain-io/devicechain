@@ -10,6 +10,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
@@ -20,8 +21,14 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 		Trigger: "dc_enforce_control_write", Function: "dc_require_control_write",
 		Source: schema.DeviceControlGuardFunctionSource, TriggerType: 31,
 	}
+	var incarnation rdb.TenantIncarnation
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
+			var err error
+			incarnation, err = controljournal.EvidenceIncarnation(tx, tenant, now)
+			if err != nil {
+				return err
+			}
 			for _, path := range []struct {
 				kind control.Kind
 				name string
@@ -45,7 +52,7 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	if err != nil {
 		return out, err
 	}
-	if floor.Tenant != tenant {
+	if !matchesReadinessFloor(floor, tenant, placement, incarnation) {
 		return out, controljournal.ErrStoreUnavailable
 	}
 	out.Floor = controljournal.FloorVersion(floor)
@@ -53,4 +60,15 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 		return out, controljournal.ErrStoreUnavailable
 	}
 	return out, nil
+}
+
+// The primary floor and the journal use separate transactions. A purge or
+// placement change between them invalidates the combined observation.
+func matchesReadinessFloor(f control.ClaimFloor, tenant string, p rdb.EvidencePlacement, incarnation rdb.TenantIncarnation) bool {
+	var epoch int64
+	if !incarnation.Epoch.IsZero() {
+		epoch = incarnation.Epoch.UnixMicro()
+	}
+	return p.Known && incarnation.Known && f.Valid() && f.Tenant == tenant &&
+		f.Group == p.Group && f.Placement == p.Generation && f.Incarnation == epoch
 }

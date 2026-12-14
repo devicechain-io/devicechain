@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -158,6 +159,100 @@ func TestDestroyAndImportExecutionFailLoudly(t *testing.T) {
 	}
 }
 
+func TestWriterRoleMatchesKind(t *testing.T) {
+	s := RunSpec{ClusterUID: "cluster", RequestID: "request", RunUID: "run", CredentialMode: ModeKindJWKS,
+		CloudPrincipal: "principal", KsaTokenTTL: time.Hour, StsTokenTTL: time.Hour, AccessTokenTTL: time.Hour}
+	for _, s.Kind = range allKinds {
+		for _, s.CloudIdentityRole = range []string{"apply", "destroy"} {
+			err := validateSpec(s)
+			if (s.Kind == KindDestroy) == (s.CloudIdentityRole == "destroy") {
+				require.NoError(t, err, "%s as %s", s.Kind, s.CloudIdentityRole)
+			} else {
+				require.ErrorIs(t, err, ErrNotAdmitted, "%s as %s", s.Kind, s.CloudIdentityRole)
+			}
+		}
+	}
+}
+
+func TestDestroyRequestRequiresExplicitBinding(t *testing.T) {
+	a := fakeDestroy{clusterUID: "cluster", requestID: "request", principal: "fake-destroy",
+		moduleDigest: "fake-root", operator: Actor{ID: "operator", Issuer: "issuer"}}
+	s := RunSpec{Kind: KindDestroy, ClusterUID: a.clusterUID, RequestID: a.requestID, RunUID: "run",
+		CredentialMode: ModeKindJWKS, Actor: a.operator, ModuleDigest: a.moduleDigest,
+		CloudIdentityRole: "destroy", CloudPrincipal: a.principal,
+		KsaTokenTTL: time.Hour, StsTokenTTL: time.Hour, AccessTokenTTL: time.Hour}
+	m, err := NewManager(nopDB(), "replica", Config{destroy: &a})
+	require.NoError(t, err)
+	// Only the matching request reaches the lease transaction. Cancel before
+	// BeginTx so the default-build control needs no running database.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = m.Acquire(ctx, s)
+	require.ErrorIs(t, err, context.Canceled)
+	for name, change := range map[string]func(*RunSpec){
+		"cluster":   func(r *RunSpec) { r.ClusterUID = "other" },
+		"request":   func(r *RunSpec) { r.RequestID = "other" },
+		"principal": func(r *RunSpec) { r.CloudPrincipal = "fake-apply" },
+		"module":    func(r *RunSpec) { r.ModuleDigest = "other" },
+		"role":      func(r *RunSpec) { r.CloudIdentityRole = "apply" },
+		"mode":      func(r *RunSpec) { r.CredentialMode = ModeGKEWI },
+		"actor":     func(r *RunSpec) { r.Actor.ID = "other" },
+		"issuer":    func(r *RunSpec) { r.Actor.Issuer = "other" },
+		"lifetime":  func(r *RunSpec) { r.StsTokenTTL = 0 },
+	} {
+		bad := s
+		change(&bad)
+		_, err := m.Acquire(ctx, bad)
+		require.ErrorIs(t, err, ErrNotAdmitted, name)
+	}
+	for _, actor := range []Actor{{}, {ID: " ", Issuer: "issuer"}, {ID: "operator"}, {ID: "replica", Issuer: reservedSystemIssuer}} {
+		a.operator, s.Actor = actor, actor
+		require.ErrorIs(t, a.checkRequest(s), ErrNotAdmitted)
+	}
+}
+
+func TestDestroyRequiresVerifiedTeardown(t *testing.T) {
+	for _, lifecycle := range []string{LifecycleIntent, LifecycleActive, LifecycleDestroyed, "FUTURE"} {
+		require.False(t, lifecyclePermits(lifecycle, KindDestroy), lifecycle)
+	}
+	require.True(t, lifecyclePermits(LifecycleTearingDown, KindDestroy))
+	now := time.Now()
+	a := fakeDestroy{expiresAt: now.Add(time.Second), observed: ObservedCluster{
+		Name: "fixture", Project: "p", Location: "l", NonceLabel: "nonce", CreateTime: now, ResourceID: "id",
+	}}
+	id := identityRow{CloudName: "fixture", ProjectID: "p", Location: "l", OwnershipNonce: ptr("nonce"),
+		StateBackend: ptr(BackendPG), CloudResourceID: ptr("id"), FirstSubmitAt: &now}
+	require.NoError(t, a.checkFixture(&id, now))
+	require.ErrorIs(t, a.checkFixture(&id, a.expiresAt), ErrNotAdmitted)
+	require.ErrorIs(t, a.checkFixture(&id, a.expiresAt.Add(time.Second)), ErrNotAdmitted)
+	for name, change := range map[string]func(*identityRow){
+		"no resource": func(i *identityRow) { i.CloudResourceID = nil },
+		"empty id":    func(i *identityRow) { i.CloudResourceID = ptr("") },
+		"replacement": func(i *identityRow) { i.CloudResourceID = ptr("other") },
+		"nonce":       func(i *identityRow) { i.OwnershipNonce = ptr("other") },
+		"no intent":   func(i *identityRow) { i.FirstSubmitAt = nil },
+		"backend":     func(i *identityRow) { i.StateBackend = ptr(BackendGCS) },
+	} {
+		bad := id
+		change(&bad)
+		require.ErrorIs(t, a.checkFixture(&bad, now), ErrNotAdmitted, name)
+	}
+}
+
+func TestDestroyDispositionNeverGrantsASecondWriter(t *testing.T) {
+	require.NoError(t, destroyDisposition(nil))
+	for _, phase := range allPhases {
+		prior := ExistingDestroy{RunUID: "first", Epoch: 3, Phase: phase}
+		err := destroyDisposition([]ExistingDestroy{prior})
+		require.ErrorIs(t, err, ErrNotAdmitted)
+		var got *ExistingDestroy
+		require.ErrorAs(t, err, &got)
+		require.Equal(t, prior, *got)
+	}
+	require.ErrorIs(t, destroyDisposition([]ExistingDestroy{{Phase: "future"}}), ErrUnknownValue)
+	require.ErrorIs(t, destroyDisposition([]ExistingDestroy{{}, {}}), ErrNotAdmitted)
+}
+
 // The data-class label is informational and is never authority for anything: no code of this
 // package reads it. The check is on the source, because a label read cannot be seen in behaviour
 // until someone relies on it.
@@ -200,7 +295,7 @@ func TestVocabularyHelpers(t *testing.T) {
 		t.Error("a destroyed or unknown lifecycle permitted a kind")
 	}
 	if !lifecyclePermits(LifecycleTearingDown, KindRecover) || lifecyclePermits(LifecycleTearingDown, KindChange) {
-		t.Error("TEARING_DOWN must permit only RECOVER (and the refused DESTROY)")
+		t.Error("TEARING_DOWN must permit only RECOVER and DESTROY")
 	}
 }
 
@@ -287,4 +382,58 @@ func nopDB() *gorm.DB {
 		panic(err)
 	}
 	return db
+}
+
+func TestDestroyExitNeedsAnAppliedEmptySuccessor(t *testing.T) {
+	before := &StateHead{Lineage: "fixture", Serial: 3}
+	ok := ExitSpec{Succeeded: true, Applied: true, EmptyState: true, Head: StateHead{Lineage: "fixture", Serial: 4}}
+	require.NoError(t, checkDestroyExit(ok, before))
+	require.ErrorIs(t, checkDestroyExit(ok, nil), ErrTransitionRefused)
+	for _, change := range []func(*ExitSpec){
+		func(s *ExitSpec) { s.Applied = false },
+		func(s *ExitSpec) { s.EmptyState = false },
+		func(s *ExitSpec) { s.Head.Serial = before.Serial },
+		func(s *ExitSpec) { s.Head.Lineage = "other" },
+	} {
+		bad := ok
+		change(&bad)
+		require.ErrorIs(t, checkDestroyExit(bad, before), ErrTransitionRefused)
+	}
+}
+
+func TestDestroyFinalizationNeedsFreshAbsenceAtTheAppliedHead(t *testing.T) {
+	now := time.Now()
+	r := runRow{RunUID: "run", Kind: KindDestroy, Phase: PhaseExitedOK}
+	id := identityRow{Lifecycle: LifecycleTearingDown, ManagementMode: Managed}
+	head := StateHead{Lineage: "fixture", Serial: 4}
+	e := destroyEvidence{RecordedRun: r.RunUID, Complete: true, Status: "ABSENT",
+		Ended: now.Add(-time.Hour), Listed: now.Add(-time.Second), Now: now}
+	verify := func(v destroyEvidence, run runRow, cluster identityRow, h *StateHead) error {
+		return v.verify(&run, &cluster, h, head, time.Minute)
+	}
+	require.NoError(t, verify(e, r, id, &head))
+	for name, change := range map[string]func(*destroyEvidence){
+		"prior run":   func(v *destroyEvidence) { v.RecordedRun = "other" },
+		"partial":     func(v *destroyEvidence) { v.Complete = false },
+		"error":       func(v *destroyEvidence) { v.HasError = true },
+		"present":     func(v *destroyEvidence) { v.Status = "RUNNING" },
+		"unknown":     func(v *destroyEvidence) { v.Status = "" },
+		"before exit": func(v *destroyEvidence) { v.Ended = now },
+		"expired":     func(v *destroyEvidence) { v.Listed = now.Add(-time.Minute) },
+		"future":      func(v *destroyEvidence) { v.Listed = now.Add(time.Minute) },
+	} {
+		bad := e
+		change(&bad)
+		require.ErrorIs(t, verify(bad, r, id, &head), ErrTransitionRefused, name)
+	}
+	require.ErrorIs(t, verify(e, r, id, nil), ErrTransitionRefused)
+	require.ErrorIs(t, verify(e, r, id, &StateHead{Lineage: head.Lineage, Serial: 3}), ErrTransitionRefused)
+	badRun := r
+	badRun.Phase = PhaseExitedFailed
+	require.ErrorIs(t, verify(e, badRun, id, &head), ErrTransitionRefused)
+	badRun = r
+	badRun.Kind = KindRecover
+	require.ErrorIs(t, verify(e, badRun, id, &head), ErrTransitionRefused)
+	id.Lifecycle = LifecycleActive
+	require.ErrorIs(t, verify(e, r, id, &head), ErrTransitionRefused)
 }

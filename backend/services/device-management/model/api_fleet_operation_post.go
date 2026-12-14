@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -30,7 +31,7 @@ import (
 //	 3  the tenant erasure fence and the activation check of the database guard
 //	 4  for facets, the declaration lock, then the device's attribute lock by TRY
 //	 5  re-read the line under the device lock: not PLANNED any more means another poster won
-//	 6  the target must still exist and the key must still be declared for this kind
+//	 6  revalidate the device and the kind's destination (under the group lock for membership)
 //	 7  the before-image, the write, the membership and configuration recompute (the primitive's own path)
 //	 8  the line is claimed LAST, by a conditional UPDATE; zero rows rolls the whole effect back
 //	 9  the lease must still be valid at commit
@@ -55,7 +56,7 @@ const (
 	FleetPosted FleetPostOutcome = "POSTED"
 	// FleetPostRefused: a gate refused the line (REFUSED), and that is recorded.
 	FleetPostRefused FleetPostOutcome = "REFUSED"
-	// FleetPostSkipped: the target is gone or the facet is unchanged (SKIPPED).
+	// FleetPostSkipped: the target is gone or already in the requested state (SKIPPED).
 	FleetPostSkipped FleetPostOutcome = "SKIPPED"
 	// FleetPostBusy: the device's lock is held by another writer. Nothing was written; back off.
 	FleetPostBusy FleetPostOutcome = "BUSY"
@@ -140,15 +141,17 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 	defer cancel()
 
 	var (
-		result        FleetPostResult
-		decided       *fleetDecision
-		minted        *DeviceConfigurationRevision
-		change        membershipChange
-		devID         uint
-		factRequest   *EntityAttributeSetRequest
-		factRemoved   bool
-		factAt        time.Time
-		serverApplied bool
+		result         FleetPostResult
+		decided        *fleetDecision
+		minted         *DeviceConfigurationRevision
+		change         membershipChange
+		devID          uint
+		factRequest    *EntityAttributeSetRequest
+		factRemoved    bool
+		factAt         time.Time
+		serverApplied  bool
+		membershipPost bool
+		toggled        *Device
 		// effectStamp and effectKey are the origin and key of the attempt's effect, for the
 		// observation made once the line has committed.
 		effectStamp control.Stamp
@@ -159,10 +162,10 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		result = FleetPostResult{Outcome: o}
 		return errPostAbandoned
 	}
-	err := api.runDeviceAttributeTx(postCtx, "fleet", func(tx *gorm.DB) error {
+	err := api.runDeviceAttributeTx(postCtx, "fleet", func(tx *gorm.DB) (postErr error) {
 		result, decided, minted, change, devID = FleetPostResult{}, nil, nil, membershipChange{}, 0
 		factRequest, factRemoved, factAt = nil, false, time.Time{}
-		serverApplied = false
+		serverApplied, toggled = false, nil
 		effectStamp, effectKey, audit = control.Stamp{}, "", nil
 		if err := fleetTxTimeouts(tx); err != nil {
 			return err
@@ -182,6 +185,8 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			return abandon(FleetPostFenceRefused)
 		}
 		facetPost := op.Kind == FleetKindFacetsSet
+		enablePost := op.Kind == FleetKindDevicesSetEnabled
+		membershipPost = op.Kind == FleetKindGroupsMembership
 		// 3. The erasure fence, then the guard.
 		if api.ControlJournal != nil {
 			// Capture on the read that populates the transaction's fence memo.
@@ -211,7 +216,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if fleetPostHook != nil {
 			fleetPostHook("read", tx)
 		}
-		if !line.TargetId.Valid {
+		if !line.TargetId.Valid || line.TargetId.Int64 <= 0 {
 			return errors.New("a PLANNED line has no target")
 		}
 		var facetIntent FleetFacetsSetIntent
@@ -229,7 +234,10 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			}
 		}
 		devID = uint(line.TargetId.Int64)
-		read := api.prefetchAttributeControl(postCtx, "device", string(AttributeScopeShared), devID)
+		var read *attributeControlRead
+		if !enablePost && !membershipPost {
+			read = api.prefetchAttributeControl(postCtx, "device", string(AttributeScopeShared), devID)
+		}
 		got, err := fleetTryDeviceLock(postCtx, tx, devID)
 		if err != nil {
 			return err
@@ -249,10 +257,48 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		}
 		// 6. The target and the kind gate.
 		var dev Device
-		if err := tx.Select("id", "token").First(&dev, devID).Error; err != nil {
+		targetQuery := tx.Select("id", "token")
+		if enablePost {
+			// Serialize the before-image and the no-op decision with ordinary device edits.
+			targetQuery = tx.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := targetQuery.First(&dev, devID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				decided = &fleetDecision{string(ledger.PostingSkipped), FleetLineTargetGone, "the target device no longer exists"}
 				return errPostDecided
+			}
+			return err
+		}
+		if api.interlocks != nil {
+			var slot *controljournal.Reservation
+			slot, decided, err = api.fleetInterlock(tx, tenant, dev.Token, op.Kind, lineID)
+			if err != nil {
+				return err
+			}
+			// A skipped line commits without an effect. All other unsuccessful
+			// attempts roll the reservation back with the write.
+			if slot != nil {
+				defer func() {
+					if postErr == nil && result.Outcome != FleetPosted {
+						postErr = slot.Release(tx)
+					}
+				}()
+			}
+		}
+		if membershipPost {
+			result, err = postFleetMembershipOnTx(tx, &op, &line, devID, lease)
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				// K_dev protects the device we just read. The group disappeared or became ineligible.
+				decided = &fleetDecision{FleetPostingRefused, FleetLineGroupUnavailable, fleetGroupUnavailableDetail}
+				return errPostDecided
+			}
+			serverApplied = err == nil && result.Outcome == FleetPosted
+			return err
+		}
+		if enablePost {
+			result, err = api.postFleetEnabledOnTx(tx, &op, &line, &dev, lease)
+			if err == nil && result.Outcome == FleetPosted {
+				serverApplied, toggled = true, &dev
 			}
 			return err
 		}
@@ -336,9 +382,17 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err != nil {
 			return err
 		}
+		var refusal *ConfigurationRefusal
 		receipt, err := api.applyAttributePatchTx(postCtx, tx, "device", devID, patch, stamp,
-			attributeControlAttempt{kind: control.KindBulk, read: read})
+			attributeControlAttempt{kind: control.KindBulk, read: read, requireClaims: fleetRequiresControlClaims(&op)})
 		if err != nil {
+			if errors.Is(err, errControlDeferred) {
+				return err
+			}
+			if errors.As(err, &refusal) {
+				decided = &fleetDecision{FleetPostingRefused, refusal.Code, refusal.Message}
+				return errPostDecided
+			}
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				decided = &fleetDecision{string(ledger.PostingSkipped), FleetLineTargetGone, "the target device no longer exists"}
 				return errPostDecided
@@ -346,18 +400,11 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			return err
 		}
 		if facetPost && receipt.RowsAffected == 0 {
-			if fleetPostHook != nil {
-				fleetPostHook("claim", tx)
-			}
-			if err := fleetClaimLineOnTx(tx, lineID, map[string]any{"posting": string(ledger.PostingSkipped), "code": FleetLineFacetUnchanged}); err != nil {
-				return err
-			}
-			result = FleetPostResult{Outcome: FleetPostSkipped, Code: FleetLineFacetUnchanged}
-			return fleetCheckPostLease(lease, tx)
+			result, err = fleetSkipUnchangedOnTx(tx, lineID, FleetLineFacetUnchanged, lease)
+			return err
 		}
 		effectStamp, effectKey = stamp, intent.Key
 		audit = receipt
-		var refusal *ConfigurationRefusal
 		change, minted, err = api.reconcileAttributeWriteOnTx(postCtx, tx, "device", devID, intent.Key, string(AttributeScopeShared))
 		if errors.As(err, &refusal) {
 			decided = &fleetDecision{FleetPostingRefused, refusal.Code, refusal.Message}
@@ -399,31 +446,8 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		}
 		posted := target
 		posted.Generation = receipt.Changes[0].Generation
-		priorJSON, err := json.Marshal(prior)
-		if err != nil {
-			return err
-		}
-		postedJSON, err := json.Marshal(posted)
-		if err != nil {
-			return err
-		}
-		// 8. The claim, LAST.
-		if fleetPostHook != nil {
-			fleetPostHook("claim", tx)
-		}
-		now := fleetTimestamp(tx)
-		claim := map[string]any{
-			"posting": FleetPostingPosted, "prior": sql.NullString{String: string(priorJSON), Valid: true},
-			"posted_value": sql.NullString{String: string(postedJSON), Valid: true}, "posted_revision": revision,
-			"posted_epoch": sql.NullInt64{Int64: op.ExecutionEpoch, Valid: true}, "posted_at": now,
-		}
-		if facetPost {
-			claim["settlement"], claim["settled_at"] = string(ledger.SettlementServerApplied), now
-			serverApplied = true
-		} else {
-			claim["settle_by"] = fleetTimestampAfter(tx, time.Duration(op.SettleDeadlineS)*time.Second, time.Time{})
-		}
-		if err := fleetClaimLineOnTx(tx, lineID, claim); err != nil {
+		serverApplied = facetPost
+		if err := fleetClaimPostedOnTx(tx, &op, lineID, prior, posted, revision); err != nil {
 			return err
 		}
 		if overridden {
@@ -452,6 +476,20 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if serverApplied {
 			// The kind's terminal verdict committed with the effect and its line claim.
 			bulkMetrics.settle(string(ledger.SettlementServerApplied), "", 1)
+		}
+		if membershipPost {
+			return result, nil
+		}
+		if toggled != nil {
+			if err := api.evictAndDrainDevice(ctx, toggled, toggled.IsDisabled()); err != nil {
+				// The durable kick remains queued. The device change already committed.
+				log.Warn().Err(err).Uint("line", lineID).Msg("Bulk disable left a pending session kick")
+			}
+			api.emitDeviceRosterForDevice(ctx, toggled, !toggled.IsDisabled())
+			if !toggled.IsDisabled() {
+				api.publishLatestConfiguration(ctx, toggled)
+			}
+			return result, nil
 		}
 		if effectKey != "" {
 			// 🔴 ONCE PER POSTED LINE, HERE AND NOWHERE BENEATH: the line wrote through the
@@ -519,6 +557,43 @@ func fleetTxTimeouts(tx *gorm.DB) error {
 	return nil
 }
 
+func fleetSkipUnchangedOnTx(tx *gorm.DB, lineID uint, code string, lease FleetLease) (FleetPostResult, error) {
+	if fleetPostHook != nil {
+		fleetPostHook("claim", tx)
+	}
+	if err := fleetClaimLineOnTx(tx, lineID, map[string]any{"posting": string(ledger.PostingSkipped), "code": code}); err != nil {
+		return FleetPostResult{}, err
+	}
+	return FleetPostResult{Outcome: FleetPostSkipped, Code: code}, fleetCheckPostLease(lease, tx)
+}
+
+func fleetClaimPostedOnTx(tx *gorm.DB, op *FleetOperation, lineID uint, prior, posted fleetValueImage, revision sql.NullInt64) error {
+	priorJSON, err := json.Marshal(prior)
+	if err != nil {
+		return err
+	}
+	postedJSON, err := json.Marshal(posted)
+	if err != nil {
+		return err
+	}
+	// 8. The claim, LAST.
+	if fleetPostHook != nil {
+		fleetPostHook("claim", tx)
+	}
+	now := fleetTimestamp(tx)
+	claim := map[string]any{
+		"posting": FleetPostingPosted, "prior": sql.NullString{String: string(priorJSON), Valid: true},
+		"posted_value": sql.NullString{String: string(postedJSON), Valid: true}, "posted_revision": revision,
+		"posted_epoch": sql.NullInt64{Int64: op.ExecutionEpoch, Valid: true}, "posted_at": now,
+	}
+	if fleetServerAppliedKind(op.Kind) {
+		claim["settlement"], claim["settled_at"] = string(ledger.SettlementServerApplied), now
+	} else {
+		claim["settle_by"] = fleetTimestampAfter(tx, time.Duration(op.SettleDeadlineS)*time.Second, time.Time{})
+	}
+	return fleetClaimLineOnTx(tx, lineID, claim)
+}
+
 // The claim is last: losing it rolls back the effect and derived writes.
 func fleetClaimLineOnTx(tx *gorm.DB, lineID uint, changes map[string]any) error {
 	res := tx.Model(&FleetOperationLine{}).Where("id = ? AND posting = ?", lineID, FleetPostingPlanned).Updates(changes)
@@ -541,6 +616,8 @@ func fleetCheckPostLease(lease FleetLease, tx *gorm.DB) error {
 	return nil
 }
 
+const fleetControlDeferred = "CONTROL_DEFERRED"
+
 // fleetRetryableCode names a failure that leaves a line PLANNED to try again: a deadlock, a
 // serialization failure, a lock or statement timeout, the transaction's own deadline, a busy row,
 // or a lost connection. After an uncertain commit, the next post re-reads the line's durable claim.
@@ -548,6 +625,8 @@ func fleetCheckPostLease(lease FleetLease, tx *gorm.DB) error {
 func fleetRetryableCode(err error) (string, bool) {
 	var busy *AttributeWriteBusyError
 	switch {
+	case errors.Is(err, errControlDeferred), attributeSQLState(err) == "DCC01":
+		return fleetControlDeferred, true
 	case errors.As(err, &busy):
 		return "ATTRIBUTE_ROW_BUSY", true
 	case errors.Is(err, context.DeadlineExceeded):

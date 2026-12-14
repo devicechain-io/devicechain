@@ -277,6 +277,21 @@ func advisoryStartup(t *testing.T, migration func(*gorm.DB) error) (*RdbManager,
 	return makeManager(), makeManager(), observer, AdvisoryLockKey(MigrationTableName(area)), area
 }
 
+func TestMigrationStartupPostgresSingleConnection(t *testing.T) {
+	one, two, _, _, _ := advisoryStartup(t, func(tx *gorm.DB) error {
+		return tx.Exec("SELECT 1").Error
+	})
+	// Bound the original stall: the lock held the only connection while
+	// AutoMigrate waited for another from the same pool.
+	one.MicroserviceConfig.MaxOpenConnections = 1
+	err := one.ExecuteInitialize(advisoryContext(t))
+	require.ErrorContains(t, err, "maxOpenConnections")
+	require.Nil(t, one.Database)
+
+	two.MicroserviceConfig.MaxOpenConnections = 2
+	require.NoError(t, two.ExecuteInitialize(advisoryContext(t)))
+}
+
 func TestMigrationStartupAdvisoryLockPostgresContention(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var enteredOnce, releaseOnce sync.Once

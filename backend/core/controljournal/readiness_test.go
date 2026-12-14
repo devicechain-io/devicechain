@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,39 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+func TestWriterCapabilities(t *testing.T) {
+	t.Setenv("DC_POD_UID", "pod")
+	probe := ReadinessProbe("acme")
+	require.Equal(t, int32(1), probe.WriterProtocol)
+	require.False(t, probe.CanEnforce)
+	require.Empty(t, probe.Transports)
+	require.Equal(t, "WRITER_ENFORCEMENT_UNAVAILABLE", probe.WriterBlocker(DeviceManagement))
+	probe.CanEnforce = true
+	require.Empty(t, probe.WriterBlocker(DeviceManagement))
+	require.Equal(t, "WRITER_UNVERIFIED", probe.WriterBlocker("other"))
+	for _, protocol := range []int32{0, 2} {
+		probe.WriterProtocol = protocol
+		require.Equal(t, "WRITER_PROTOCOL_UNSUPPORTED", probe.WriterBlocker(DeviceManagement))
+	}
+	probe.WriterProtocol = WriterProtocol
+	all := []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}
+	for i, missing := range all {
+		probe.Transports = append([]string{"unknown"}, all[:i]...)
+		probe.Transports = append(probe.Transports, all[i+1:]...)
+		require.Equal(t, "WRITER_TRANSPORT_UNSUPPORTED", probe.WriterBlocker(CommandDelivery), missing)
+	}
+	probe.Transports = all
+	require.Empty(t, probe.WriterBlocker(CommandDelivery))
+}
+
+func TestReadinessFloorBindsEverySourceVersion(t *testing.T) {
+	floor := control.ClaimFloor{Tenant: "acme", Presence: control.FloorPresent, Group: 1,
+		Placement: 2, Incarnation: 3, Generation: 4, CoverageEpoch: 5, ObservedAt: time.Now()}
+	require.Equal(t, "PRESENT/1/2/3/4/5", FloorVersion(floor))
+	floor.ObservedAt = time.Time{}
+	require.Empty(t, FloorVersion(floor))
+}
 
 func TestAssessReadiness(t *testing.T) {
 	ledger := ReadinessBlocker{Area: "core", Code: "LEDGER_CONTROL_CLAIMS_UNAVAILABLE"}
@@ -81,8 +115,8 @@ func TestAssessReadiness(t *testing.T) {
 			if tc.want.Code != "" {
 				want = append(want, tc.want)
 			}
-			require.Equal(t, want, assessReadiness("acme", "3", evidence, nil, true))
-			require.Equal(t, append([]ReadinessBlocker{ledger}, want...), AssessReadiness("acme", "3", evidence, nil))
+			require.Equal(t, want, AssessReadiness("acme", "3", evidence, nil))
+			require.Equal(t, append([]ReadinessBlocker{ledger}, want...), assessReadiness("acme", "3", evidence, nil, false))
 		})
 	}
 }
@@ -204,9 +238,31 @@ func TestReadinessEvidencePreservesScopedRefusal(t *testing.T) {
 	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
 }
 
+// Exercise the prepared-column predicate without a PostgreSQL server. Identity
+// columns have no default expression, so atthasdef is false in all three cases.
+func TestPreparedStampsRequireExplicitValues(t *testing.T) {
+	db := putest.NewSQLiteDB(t, &Row{})
+	dry := db.Session(&gorm.Session{DryRun: true, Initialized: true})
+	_, err := readGuard(dry, GuardContract{})
+	require.ErrorIs(t, err, gorm.ErrDryRunModeUnsupported)
+	_, predicate, ok := strings.Cut(dry.Statement.SQL.String(), "FROM prepared WHERE ")
+	require.True(t, ok)
+	predicate, _, ok = strings.Cut(predicate, ") = 2")
+	require.True(t, ok)
+	predicate = strings.ReplaceAll(predicate, "::regtype", "")
+	for _, identity := range []string{"", "a", "d"} {
+		var correct bool
+		require.NoError(t, db.Raw("SELECT "+predicate+
+			" FROM (SELECT 'bigint' AS atttypid, true AS attnotnull, false AS atthasdef, ? AS attidentity)", identity).
+			Row().Scan(&correct))
+		require.Equal(t, identity == "", correct, "attidentity = %q", identity)
+	}
+}
+
 func TestReadinessGuardRequiresDormantCatalogContract(t *testing.T) {
 	good := guardCatalog{TriggerPresent: true, TriggerCorrect: true, ConstraintPresent: true,
-		ConstraintCorrect: true, EpochPresent: true, EpochCorrect: true, StampsPresent: true, StampsCorrect: true}
+		ConstraintCorrect: true, EpochPresent: true, EpochCorrect: true, PreparedPresent: true,
+		PreparedCorrect: true, PreparedKeyCorrect: true, PreparedCheckCorrect: true, StampsPresent: true, StampsCorrect: true}
 	require.Equal(t, GuardDormant, good.status(true))
 	for _, tc := range []struct {
 		name, want string
@@ -218,6 +274,10 @@ func TestReadinessGuardRequiresDormantCatalogContract(t *testing.T) {
 		{"wrong shadow constraint", GuardIncorrect, func(g *guardCatalog) { g.ConstraintCorrect = false }},
 		{"missing activation epoch", GuardMissing, func(g *guardCatalog) { g.EpochPresent = false }},
 		{"wrong activation epoch", GuardIncorrect, func(g *guardCatalog) { g.EpochCorrect = false }},
+		{"missing prepared stamp", GuardMissing, func(g *guardCatalog) { g.PreparedPresent = false }},
+		{"wrong prepared stamp", GuardIncorrect, func(g *guardCatalog) { g.PreparedCorrect = false }},
+		{"wrong stage tenant key", GuardIncorrect, func(g *guardCatalog) { g.PreparedKeyCorrect = false }},
+		{"wrong stage positivity check", GuardIncorrect, func(g *guardCatalog) { g.PreparedCheckCorrect = false }},
 		{"missing dispatch stamps", GuardMissing, func(g *guardCatalog) { g.StampsPresent = false }},
 		{"wrong dispatch stamps", GuardIncorrect, func(g *guardCatalog) { g.StampsCorrect = false }},
 	} {

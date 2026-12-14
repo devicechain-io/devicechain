@@ -104,7 +104,7 @@
   "roleTokenPlaceholder": "tecnico-de-campo",
   "instanceRoleReadOnly": "Este rol lo define el operador de la plataforma. Se puede asignar a los miembros, pero solo el operador puede cambiarlo.",
   "authoritiesHint": "Las autoridades que no tienes aparecen atenuadas: nadie puede conceder más de lo que tiene.",
-  "authorityAllHint": "Todas las autoridades del inquilino, incluidas las que se añadan más adelante.",
+  "authorityAllHint": "Todas las autoridades del inquilino salvo las que requieren una concesión explícita.",
   "authorityNotHeld": "No tienes esta autoridad, así que no puedes concederla.",
   "roleSavedToast": "Rol {{token}} guardado.",
   "roleCreatedToast": "Rol {{token}} creado.",

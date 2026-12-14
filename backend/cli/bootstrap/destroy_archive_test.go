@@ -93,7 +93,10 @@ func (s *fakeArchiveStore) ListPrefixes(_ context.Context, bucket, prefix string
 	return out, nil
 }
 
-func (s *fakeArchiveStore) Delete(_ context.Context, bucket string, keys []string) error {
+func (s *fakeArchiveStore) Delete(ctx context.Context, bucket string, keys []string, confirm func(context.Context) error) error {
+	if err := confirm(ctx); err != nil {
+		return err
+	}
 	if s.onDelete != nil {
 		s.onDelete(keys)
 	}
@@ -442,11 +445,11 @@ func TestAnArchiveIsNotRemovedWhileItsNamespaceIsStillThere(t *testing.T) {
 	r.withInstallRecord(t, false)
 	dyn := r.withEventStore(t, archivingEventStore(testArchivePath, inClusterEndpoint)...)
 	tofu := destroyInstanceInfrastructure
-	destroyInstanceInfrastructure = func(ctx context.Context, kubeContext, instance string) error {
+	destroyInstanceInfrastructure = func(ctx context.Context, kubeContext, instance string, confirm func(context.Context) error) error {
 		if err := dyn.Resource(clusterGVR).Namespace(InstanceNamespace("acme")).Delete(ctx, TsdbClusterName, metav1.DeleteOptions{}); err != nil {
 			t.Errorf("deleting the event store: %v", err)
 		}
-		return tofu(ctx, kubeContext, instance)
+		return tofu(ctx, kubeContext, instance, confirm)
 	}
 	store := acmeArchive()
 	opens := withArchiveStore(t, store, nil)
@@ -635,6 +638,22 @@ func TestPlanArchiveRemoval(t *testing.T) {
 		{"recorded, but the own-name path", archiveFacts{Record: inCluster(), Recorded: &recordedArchive{
 			Instance: "acme", Bucket: testArchiveBucket, Prefix: "/", Endpoint: inClusterEndpoint}},
 			archiveUnknown, "", "its own name"},
+		// 🔴 A RECORD IS ADOPTED ONLY BY THE INCARNATION THAT WROTE IT: a destroy that died
+		// after the event store went, then a rebuild under the same name, must not resume onto
+		// the earlier incarnation's archive. The record's own incarnation, or no declaration
+		// left at all, still resumes.
+		{"recorded by an earlier incarnation", archiveFacts{Record: inCluster(), Recorded: &recordedArchive{
+			Instance: "acme", Bucket: testArchiveBucket, Prefix: testArchivePath + "/", Endpoint: inClusterEndpoint,
+			Declaration: "first"}, Declaration: declarationSeen{read: true, present: true, uid: "second"}},
+			archiveUnknown, "", "another incarnation"},
+		{"recorded by this incarnation", archiveFacts{Record: inCluster(), Recorded: &recordedArchive{
+			Instance: "acme", Bucket: testArchiveBucket, Prefix: testArchivePath + "/", Endpoint: inClusterEndpoint,
+			Declaration: "first"}, Declaration: declarationSeen{read: true, present: true, uid: "first"}},
+			archiveRemove, testArchivePath + "/", ""},
+		{"recorded, declaration already released", archiveFacts{Record: inCluster(), Recorded: &recordedArchive{
+			Instance: "acme", Bucket: testArchiveBucket, Prefix: testArchivePath + "/", Endpoint: inClusterEndpoint,
+			Declaration: "first"}, Declaration: declarationSeen{read: true}},
+			archiveRemove, testArchivePath + "/", ""},
 		{"the ObjectStore unreadable", archiveFacts{Record: inCluster(), Live: live(testArchivePath), StoreErr: errors.New("gone")},
 			archiveUnknown, "", "ObjectStore could not be read (gone)"},
 		{"a different store than the record's", archiveFacts{Record: inCluster(), Live: live(testArchivePath),

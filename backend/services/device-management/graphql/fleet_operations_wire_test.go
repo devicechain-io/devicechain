@@ -5,9 +5,13 @@ package graphql
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -146,7 +150,7 @@ func TestBulkChangesAreServed(t *testing.T) {
 	} {
 		require.True(t, got[name], "%s is not served", name)
 	}
-	require.Equal(t, []string{model.FleetKindConfigSet, model.FleetKindFacetsSet}, ledger.ExecutableKinds())
+	require.Equal(t, []string{model.FleetKindConfigSet, model.FleetKindDevicesSetEnabled, model.FleetKindFacetsSet}, ledger.ExecutableKinds())
 }
 
 func TestPlanAndCreateOverTheWire(t *testing.T) {
@@ -233,6 +237,41 @@ func TestPlanAndCreateOverTheWire(t *testing.T) {
 	require.Nil(t, reads.Lines.Results[1].TargetToken, "a refused input has no token to show")
 	require.Equal(t, "TARGET_NOT_FOUND", *reads.Lines.Results[1].Code)
 	require.Nil(t, reads.Missing)
+}
+
+func TestEnabledBulkRequiresExplicitBooleanAndReportsServerEvidence(t *testing.T) {
+	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite, auth.FleetOperate, auth.DeviceRead))
+	t.Cleanup(model.OpenFleetActivationForTest(func(*gorm.DB) error { return nil }))
+	vars := fleetWireRequest("disable", "d1")
+	req := vars["request"].(map[string]any)
+	req["kind"] = "devices.setEnabled"
+	delete(req, "configSet")
+	for _, input := range []any{nil, map[string]any{}, map[string]any{"enabled": nil}, map[string]any{"enabled": "false"}} {
+		req["devicesSetEnabled"] = input
+		_, errs := execFleet(t, ctx, fleetWireCreate, vars)
+		require.NotEmpty(t, errs, "%v", input)
+	}
+	req["devicesSetEnabled"] = map[string]any{"enabled": false}
+	_, errs := execFleet(t, ctx, fleetWirePlan, vars)
+	require.Empty(t, errs)
+	_, errs = execFleet(t, ctx, fleetWireCreate, vars)
+	require.Empty(t, errs)
+	op, err := api.FleetOperationByToken(ctx, "disable")
+	require.NoError(t, err)
+	require.Equal(t, `{"enabled":false}`, op.Intent)
+	req["devicesSetEnabled"] = map[string]any{"enabled": true}
+	_, errs = execFleet(t, ctx, fleetWireCreate, vars)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0], model.FleetCodeConflict)
+	// Complete report history for the target: without the kind's exemption the capability would read true.
+	var dev model.Device
+	require.NoError(t, api.RDB.DB(ctx).Where("token = ?", "d1").First(&dev).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(&model.DeviceConfigurationState{DeviceId: dev.ID,
+		CaptureCompleteSince: sql.NullTime{Time: time.Now().Add(-time.Hour), Valid: true}}).Error)
+	data, errs := execFleet(t, ctx, `{ bulkChange(token:"disable") { evidenceCapability { reportLog note } } }`, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{"bulkChange":{"evidenceCapability":{"reportLog":false,
+		"note":"The platform records the committed device enabled-state change as SERVER_APPLIED. This verdict requires no device report."}}}`, string(data))
 }
 
 func TestFacetBulkAcceptsItsOwnArmAndServesTerminalVerdict(t *testing.T) {
@@ -536,11 +575,122 @@ func TestStoppingNeedsOnlyDeviceWriteButStartingAndResumingNeedFleetOperate(t *t
 	require.Equal(t, int64(2), n)
 }
 
+func membershipWireRequest() map[string]any {
+	return map[string]any{"request": map[string]any{
+		"token": "join", "name": "Join north", "kind": "groups.membership", "deviceTokens": []any{"d1"},
+		"groupsMembership": map[string]any{"groupToken": "north", "action": "ADD"},
+	}}
+}
+
+// Registration is process-wide and irreversible. Run the opted-in case in a
+// fresh copy of this test binary so the default registry stays under test.
+func membershipPreviewProcess(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("DC_TEST_MEMBERSHIP_CHILD") == "1" {
+		t.Setenv("DC_FLEET_MEMBERSHIP_PREVIEW_ENABLED", "true")
+		require.NoError(t, model.ConfigureFleetMembershipPreview(os.Getenv))
+		require.True(t, ledger.Executable(model.FleetKindGroupsMembership))
+		return true
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "DC_TEST_MEMBERSHIP_CHILD=1")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	return false
+}
+
+func TestMembershipPreviewOverTheWire(t *testing.T) {
+	if !membershipPreviewProcess(t) {
+		return
+	}
+	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite, auth.FleetOperate, auth.DeviceRead))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.EntityGroup{}, &model.EntityRelationship{},
+		&model.EntityRelationshipType{}, &model.StaticMembershipGeneration{}))
+	db := api.RDB.DB(ctx)
+	group := &model.EntityGroup{MembershipMode: "static", MemberType: "device"}
+	group.Token = "north"
+	require.NoError(t, db.Create(group).Error)
+	withGuard(t)
+
+	agent := person(auth.DeviceWrite, auth.FleetOperate)
+	agent.ClientId = "agent"
+	service := person(auth.DeviceWrite, auth.FleetOperate)
+	service.TokenType = auth.TokenTypeService
+	scoped := person(auth.DeviceWrite, auth.FleetOperate)
+	scoped.ScopeAnchors = []string{"customer:acme"}
+	for _, query := range []string{fleetWirePlan, fleetWireCreate} {
+		for _, tc := range []struct {
+			claims *auth.Claims
+			code   string
+		}{
+			{person(auth.DeviceWrite), "FORBIDDEN"}, {person(auth.FleetOperate), "FORBIDDEN"},
+			{scoped, "FORBIDDEN"}, {agent, model.FleetCodeAgentNotPermitted}, {service, model.FleetCodeAgentNotPermitted},
+		} {
+			_, errs := execFleet(t, auth.WithClaims(ctx, tc.claims), query, membershipWireRequest())
+			require.Len(t, errs, 1)
+			require.True(t, strings.HasPrefix(errs[0], tc.code+"|"), errs)
+		}
+		vars := membershipWireRequest()
+		req := vars["request"].(map[string]any)
+		for _, intent := range []any{nil, map[string]any{"groupToken": "north"}, map[string]any{"action": "ADD"},
+			map[string]any{"groupToken": " ", "action": "ADD"}, map[string]any{"groupToken": "north", "action": "SET"}} {
+			req["groupsMembership"] = intent
+			_, errs := execFleet(t, ctx, query, vars)
+			require.NotEmpty(t, errs, "%v", intent)
+		}
+		req["groupsMembership"] = map[string]any{"groupToken": "north", "action": "REMOVE"}
+		_, errs := execFleet(t, ctx, fleetWirePlan, vars)
+		require.Empty(t, errs)
+		req["devicesSetEnabled"] = map[string]any{"enabled": true}
+		_, errs = execFleet(t, ctx, query, vars)
+		require.Len(t, errs, 1)
+		require.Contains(t, errs[0], model.FleetCodeInvalidRequest)
+	}
+
+	vars := membershipWireRequest()
+	_, errs := execFleet(t, ctx, fleetWirePlan, vars)
+	require.Empty(t, errs)
+	_, errs = execFleet(t, ctx, fleetWireCreate, vars)
+	require.Empty(t, errs)
+	op, err := api.FleetOperationByToken(ctx, "join")
+	require.NoError(t, err)
+	require.Equal(t, `{"action":"ADD","groupToken":"north"}`, op.Intent)
+	_, errs = execFleet(t, ctx, `mutation($digest: String!) {
+		startBulkChange(token:"join", contractDigest:$digest) { dispatch }
+	}`, map[string]any{"digest": op.ContractDigest})
+	require.Empty(t, errs)
+	op, err = api.FleetOperationByToken(ctx, "join")
+	require.NoError(t, err)
+	var line model.FleetOperationLine
+	require.NoError(t, db.Where("operation_id = ?", op.ID).First(&line).Error)
+	result, err := api.PostFleetLine(ctx, op.ID, line.ID, model.FleetLease{
+		Epoch: op.ExecutionEpoch, Grantee: "alice@example.com", Deadline: time.Now().Add(time.Minute),
+	})
+	require.NoError(t, err)
+	require.Equal(t, model.FleetPosted, result.Outcome)
+	data, errs := execFleet(t, ctx, `{
+		bulkChange(token:"join") { progress { posted serverApplied awaitingEvidence } evidenceCapability { reportLog note } }
+		bulkChangeLines(token:"join", criteria:{pageNumber:1, pageSize:10}) { results { settlement postedRevision settleBy } }
+	}`, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{
+		"bulkChange":{"progress":{"posted":1,"serverApplied":1,"awaitingEvidence":0},
+			"evidenceCapability":{"reportLog":false,"note":"The platform records the committed static group membership change as SERVER_APPLIED. This verdict requires no device report."}},
+		"bulkChangeLines":{"results":[{"settlement":"SERVER_APPLIED","postedRevision":null,"settleBy":null}]}
+	}`, string(data))
+}
+
 func TestUnsupportedBulkChangeKindsAreDormantOnServedPaths(t *testing.T) {
+	require.Error(t, model.ConfigureFleetMembershipPreview(func(string) string { return "yes" }))
+	require.NoError(t, model.ConfigureFleetMembershipPreview(func(string) string { return "" }))
 	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite, auth.FleetOperate))
-	for _, kind := range []string{"devices.setEnabled", "groups.membership"} {
+	for _, kind := range []string{"groups.membership", "unknown.kind"} {
 		vars := fleetWireRequest(kind, "d1")
 		vars["request"].(map[string]any)["kind"] = kind
+		if kind == model.FleetKindGroupsMembership {
+			vars = membershipWireRequest()
+			vars["request"].(map[string]any)["token"] = kind
+		}
 		for _, query := range []string{fleetWirePlan, fleetWireCreate} {
 			_, errs := execFleet(t, ctx, query, vars)
 			require.Len(t, errs, 1)
@@ -552,4 +702,15 @@ func TestUnsupportedBulkChangeKindsAreDormantOnServedPaths(t *testing.T) {
 	}
 	_, errs := execFleet(t, ctx, fleetWireCreate, fleetWireRequest("legacy", "d1"))
 	require.Empty(t, errs)
+}
+
+func TestMembershipEvidenceOnPreviewOffReplica(t *testing.T) {
+	ctx, api := fleetWireCtx(t, person(auth.DeviceRead))
+	op := &model.FleetOperation{Kind: model.FleetKindGroupsMembership, Token: "peer",
+		Dispatch: "DISPATCHED", Evidence: "CLOSED", DriverProtocol: 2, TargetKind: "DEVICE_LIST"}
+	require.NoError(t, api.RDB.DB(ctx).Create(op).Error)
+	data, errs := execFleet(t, ctx, `{ bulkChange(token:"peer") { evidenceCapability { reportLog note } } }`, nil)
+	require.Empty(t, errs)
+	require.Contains(t, string(data), `"reportLog":false`)
+	require.Contains(t, string(data), "SERVER_APPLIED")
 }

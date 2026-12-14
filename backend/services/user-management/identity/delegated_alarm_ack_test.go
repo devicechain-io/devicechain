@@ -266,6 +266,31 @@ func TestOAuthDoesNotDeriveDelegatedAlarmAckOrLegacyActuation(t *testing.T) {
 	}
 }
 
+func TestDelegatedAlarmAckRechecksReviewerLocationRead(t *testing.T) {
+	ctx := context.Background()
+	e := newDelegatedAckEnv(t, nil)
+	member := e.membership(t, e.reviewer)
+	tenant := delegatedTenant
+	location := iam.Role{Scope: iam.ScopeTenant, TenantID: &tenant, Token: "location-reader", Authorities: []string{string(auth.LocationRead)}}
+	require.NoError(t, e.store.CreateRole(ctx, &location))
+	original := member.TenantRoles
+	require.NoError(t, e.store.ReplaceMembershipRoles(ctx, member, append(original, location)))
+	reviewer := e.consoleClaims(t, tenant, e.reviewer.Username, true)
+	require.True(t, reviewer.HasAuthority(auth.LocationRead))
+	decision, err := e.decide(ctx, e.proposer, reviewer, delegatedCustomer)
+	require.NoError(t, err)
+	require.True(t, decision.allows())
+
+	// The same signed bearer still claims location access after only that role is removed.
+	require.NoError(t, e.store.ReplaceMembershipRoles(ctx, member, original))
+	decision, err = e.decide(ctx, e.proposer, reviewer, delegatedCustomer)
+	require.NoError(t, err)
+	require.False(t, decision.allows())
+	decision, err = e.decide(ctx, e.proposer, e.reviewer, delegatedCustomer)
+	require.NoError(t, err)
+	require.True(t, decision.allows(), "ordinary review still works without location:read")
+}
+
 func TestDelegatedAlarmAckRechecksLiveGrant(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {

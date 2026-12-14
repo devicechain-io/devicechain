@@ -301,6 +301,125 @@ func TestFleetPGLeaseIsReadForShare(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+func destroyFixture(t *testing.T, expires time.Time) (*fx, RunSpec) {
+	t.Helper()
+	operator := Actor{ID: "operator", Issuer: "test"}
+	observed := ObservedCluster{Project: "example-project", Location: "us-central1-a", Name: "dcf-a",
+		NonceLabel: nonceA, CreateTime: time.Now(), ResourceID: "fixture-1"}
+	cfg := Config{}.WithFakeDestroy(clusterA, reqID, observed, operator, expires)
+	f := newFx(t, BackendPG, cfg)
+	f.exec(`UPDATE cloud_identities SET lifecycle = 'TEARING_DOWN', first_submit_at = ?,
+		cloud_resource_id = ?, recovered_via = 'apply', recovered_at = now()`, observed.CreateTime, observed.ResourceID)
+	s := f.spec(run1, KindDestroy)
+	s.CloudIdentityRole, s.CloudPrincipal = "destroy", "fleet-destroy@example"
+	s.Actor, s.ModuleDigest = operator, cfg.destroy.moduleDigest
+	return f, s
+}
+
+func TestFleetPGDestroyRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*fx, *RunSpec)
+	}{
+		{"principal", func(_ *fx, s *RunSpec) { s.CloudPrincipal = "fleet-apply@example" }},
+		{"role", func(_ *fx, s *RunSpec) { s.CloudIdentityRole = "apply" }},
+		{"module", func(_ *fx, s *RunSpec) { s.ModuleDigest = "other" }},
+		{"operator", func(_ *fx, s *RunSpec) { s.Actor = Actor{} }},
+		{"state role", func(_ *fx, s *RunSpec) { s.StateRoleName, _ = StateRoleName(run2) }},
+		{"identity", func(f *fx, _ *RunSpec) { f.exec(`UPDATE cloud_identities SET cloud_name = 'other'`) }},
+		{"active", func(f *fx, _ *RunSpec) { f.exec(`UPDATE cloud_identities SET lifecycle = 'ACTIVE'`) }},
+		{"tombstone", func(f *fx, _ *RunSpec) { f.exec(`UPDATE cloud_identities SET tombstoned_at = now()`) }},
+		{"expired", func(*fx, *RunSpec) {}},
+		{"partial", func(f *fx, _ *RunSpec) { f.observe(clusterA, false) }},
+		{"stale", func(f *fx, _ *RunSpec) {
+			f.exec(`UPDATE cluster_observations SET observer_listed_at = now() - interval '1 hour'`)
+		}},
+		{"unresolved", func(f *fx, _ *RunSpec) {
+			require.NoError(f.t, f.mgr.RecordOperation(f.ctx, clusterA, CloudOperation{
+				Name: "op", Status: OpDone, ErrorCode: "failed", Source: SourceObserverList,
+			}))
+		}},
+		{"lost lease", func(f *fx, _ *RunSpec) { f.exec(`UPDATE manager_lease SET lease_epoch = lease_epoch + 1`) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expires := time.Now().Add(time.Hour)
+			if tc.name == "expired" {
+				expires = time.Now().Add(-time.Hour)
+			}
+			f, s := destroyFixture(t, expires)
+			tc.change(f, &s)
+			r, err := f.mgr.Acquire(f.ctx, s)
+			require.Nil(t, r)
+			if tc.name == "lost lease" {
+				refused(t, err, ErrLeaseLost)
+			} else {
+				refused(t, err, ErrNotAdmitted)
+			}
+			require.Zero(t, f.transitions(clusterA))
+			var n int
+			require.NoError(t, f.db.Raw(`SELECT count(*) FROM runs`).Scan(&n).Error)
+			require.Zero(t, n)
+			role, err := StateRoleName(run1)
+			require.NoError(t, err)
+			require.NoError(t, f.db.Raw(`SELECT count(*) FROM pg_roles WHERE rolname = ?`, role).Scan(&n).Error)
+			require.Zero(t, n)
+		})
+	}
+}
+
+func TestFleetPGDestroyRequestAdmittedOnce(t *testing.T) {
+	f, s := destroyFixture(t, time.Now().Add(time.Hour))
+	// Both contenders must serialize on the existing slot, not on inserting it.
+	f.exec(`INSERT INTO writer_slots (cluster_uid, epoch, state, updated_at) VALUES (?, 0, 'FREE', now())`, clusterA)
+	other := s
+	other.RunUID = run2
+	other.StateRoleName, _ = StateRoleName(run2)
+	type result struct {
+		run *Run
+		err error
+	}
+	results := make(chan result, 2)
+	for _, spec := range []RunSpec{s, other} {
+		go func() {
+			r, err := f.mgr.Acquire(f.ctx, spec)
+			results <- result{r, err}
+		}()
+	}
+	winner, retry := <-results, <-results
+	if winner.err != nil {
+		winner, retry = retry, winner
+	}
+	require.NoError(t, winner.err)
+	require.Equal(t, int64(1), winner.run.Epoch)
+	require.Nil(t, retry.run)
+	var prior *ExistingDestroy
+	require.ErrorAs(t, retry.err, &prior)
+	uid := winner.run.RunUID
+	require.Equal(t, ExistingDestroy{RunUID: uid, Epoch: 1, Phase: PhaseIntent}, *prior)
+	require.Equal(t, StateHeld, f.state())
+	require.Equal(t, 1, f.transitions(clusterA))
+	var n int
+	require.NoError(t, f.db.Raw(`SELECT count(*) FROM runs r JOIN writer_slot_transitions t USING (run_uid, cluster_uid, epoch, request_id, actor_id, actor_issuer)
+		WHERE r.run_uid = ? AND r.kind = 'DESTROY' AND r.cloud_identity_role = 'destroy' AND r.module_digest = ?
+		AND r.cloud_principal = ? AND r.actor_id = ? AND r.actor_issuer = ?`, uid, s.ModuleDigest, s.CloudPrincipal, s.Actor.ID, s.Actor.Issuer).Scan(&n).Error)
+	require.Equal(t, 1, n)
+
+	// A released failed attempt is still the disposition of this request.
+	f.running(uid, podA)
+	require.NoError(t, f.mgr.Exit(f.ctx, uid, ExitSpec{Pod: terminated(podA), Head: StateHead{Lineage: "fixture", Serial: 1}}))
+	require.NoError(t, f.mgr.Release(f.ctx, uid))
+	s.RunUID = run3
+	s.StateRoleName, _ = StateRoleName(run3)
+	r, err := f.mgr.Acquire(f.ctx, s)
+	require.Nil(t, r)
+	require.ErrorAs(t, err, &prior)
+	require.Equal(t, ExistingDestroy{RunUID: uid, Epoch: 1, Phase: PhaseReconciled}, *prior)
+	require.Equal(t, StateFree, f.state())
+	require.Equal(t, int64(1), f.slot(clusterA).Epoch)
+	require.NoError(t, f.db.Raw(`SELECT count(*) FROM runs`).Scan(&n).Error)
+	require.Equal(t, 1, n)
+}
+
 func TestFleetPGAcquireRefusals(t *testing.T) {
 	t.Run("every non-FREE state refuses, including one the code does not know", func(t *testing.T) {
 		for _, state := range []string{StateHeld, StateUncertain, StateExcluded, StateRecovering, StateQuarantined} {
@@ -321,7 +440,7 @@ func TestFleetPGAcquireRefusals(t *testing.T) {
 		refused(t, err, ErrUnknownValue)
 	})
 
-	t.Run("DESTROY is refused always, in every state", func(t *testing.T) {
+	t.Run("default manager refuses DESTROY in every state", func(t *testing.T) {
 		f := newFx(t, BackendGCS, Config{})
 		_, err := f.mgr.Acquire(f.ctx, f.spec(run1, KindDestroy))
 		refused(t, err, ErrDestroyNotImplemented)
@@ -1218,6 +1337,42 @@ func TestFleetPGRecoveryStartVerifiesTheStateHead(t *testing.T) {
 	refused(t, f.mgr.VerifyRecoveryStart(f.ctx, run2, StateHead{Lineage: "l1", Serial: 7}), ErrTransitionRefused)
 }
 
+func TestFleetPGAcquireRechecksFreshnessAfterIdentityLock(t *testing.T) {
+	f := newFx(t, BackendGCS, Config{ObservationFreshness: time.Second})
+	f.exec(`INSERT INTO writer_slots (cluster_uid, epoch, state, updated_at) VALUES (?, 0, 'FREE', now())`, clusterA)
+	blocker := f.env.ConnectArea(t, "fleet").Begin()
+	require.NoError(t, blocker.Error)
+	defer blocker.Rollback()
+	f.observe(clusterA, true)
+	var pid int
+	require.NoError(t, blocker.Raw(`SELECT pg_backend_pid() FROM cloud_identities WHERE cluster_uid = ? FOR UPDATE`, clusterA).Scan(&pid).Error)
+
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.mgr.Acquire(ctx, f.spec(run1, KindChange))
+		done <- err
+	}()
+	// Wait for the actual step 4 lock wait, then let the complete listing expire.
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return f.db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE ? = ANY(pg_blocking_pids(pid)) AND query LIKE '%FROM cloud_identities%FOR SHARE%')`, pid).Scan(&blocked).Error == nil && blocked
+	}, 5*time.Second, 10*time.Millisecond)
+	time.Sleep(time.Second)
+	require.NoError(t, blocker.Rollback().Error)
+	refused(t, <-done, ErrNotAdmitted)
+	var runs int
+	require.NoError(t, f.db.Raw(`SELECT count(*) FROM runs WHERE cluster_uid = ?`, clusterA).Scan(&runs).Error)
+	require.Zero(t, runs)
+	require.Zero(t, f.transitions(clusterA))
+	require.Equal(t, StateFree, f.state())
+
+	f.observe(clusterA, true)
+	f.acquire(run1, KindChange)
+}
+
 // A listing and the operations it found are published together, and admission waits for both: it
 // reads the observation row FOR SHARE, and a listing holds that row until it commits.
 func TestFleetPGAdmissionWaitsForAnInFlightListing(t *testing.T) {
@@ -1264,6 +1419,28 @@ func TestFleetPGAdmissionWaitsForAnInFlightListing(t *testing.T) {
 	var status *string
 	require.NoError(t, h.db.Raw(`SELECT cluster_status FROM cluster_observations`).Scan(&status).Error)
 	require.Equal(t, "RUNNING", *status, "a rejected listing must not have been published")
+}
+
+func TestFleetPGUnknownQuarantineMetadataRefusesProof(t *testing.T) {
+	for _, column := range []string{"quarantine_reason", "containment"} {
+		t.Run(column, func(t *testing.T) {
+			f := newFx(t, BackendGCS, Config{})
+			f.uncertainRun(run1, podA, nil)
+			require.NoError(t, f.mgr.Quarantine(f.ctx, clusterA, QuarantineNoProof, Actor{}))
+			require.NoError(t, f.mgr.RecordContainment(f.ctx, run1, Actor{}))
+			// Simulate a newer pod writing a value outside this build's vocabulary.
+			f.exec(`ALTER TABLE writer_slots DROP CONSTRAINT ck_writer_slots_` + column + `_v1`)
+			f.exec(`UPDATE writer_slots SET `+column+` = 'FUTURE' WHERE cluster_uid = ?`, clusterA)
+			before, transitions := f.slot(clusterA), f.transitions(clusterA)
+			proof := Proof{Cloud: CloudCut{Proof: ProofTermination, Pod: terminated(podA)}, State: StateCut{Method: CutProcessTerminated}}
+			refused(t, f.mgr.Prove(f.ctx, run1, proof), ErrUnknownValue)
+			require.Equal(t, before, f.slot(clusterA))
+			require.Equal(t, transitions, f.transitions(clusterA))
+			var phase string
+			require.NoError(t, f.db.Raw(`SELECT phase FROM runs WHERE run_uid = ?`, run1).Scan(&phase).Error)
+			require.Equal(t, PhaseUncertain, phase)
+		})
+	}
 }
 
 // recordingLogger records every statement gorm would have logged.
@@ -1456,4 +1633,57 @@ func TestFleetPGStateRoleFunctionsAreFencedAndPhased(t *testing.T) {
 	refused(t, f.mgr.RevokeStateRole(f.ctx, run1), ErrTransitionRefused)                 // HELD, not doubted
 	refused(t, f.mgr.DropStateRole(f.ctx, run1), ErrTransitionRefused)                   // live
 	refused(t, f.mgr.CreateStateRole(f.ctx, run2, "postgres", pw), ErrTransitionRefused) // not the holder
+}
+
+func TestFleetPGDestroyExpiryRequiresBothCuts(t *testing.T) {
+	f, s := destroyFixture(t, time.Now().Add(time.Hour))
+	f.mgr.cfg.Premises = premiseSet{ModeKindJWKS: true}
+	_, err := f.mgr.Acquire(f.ctx, s)
+	require.NoError(t, err)
+	f.exec(`CREATE ROLE fleet_provider NOLOGIN`)
+	require.NoError(t, f.mgr.CreateStateRole(f.ctx, run1, "fleet_provider", "test-password-123456"))
+	f.running(run1, podA)
+	require.NoError(t, f.mgr.Doubt(f.ctx, run1, "pod disappeared during apply"))
+	require.NoError(t, f.mgr.RecordRefreshCut(f.ctx, run1))
+	p := Proof{Cloud: CloudCut{Proof: ProofExpiry}, State: StateCut{Method: CutPGRoleRevoked}}
+	refused(t, f.mgr.Prove(f.ctx, run1, p), ErrProofRefused)
+	f.exec(`UPDATE writer_slots SET refresh_cut_at = now() - interval '4 hours'`)
+	refused(t, f.mgr.Prove(f.ctx, run1, p), ErrProofRefused)
+	require.NoError(t, f.mgr.RevokeStateRole(f.ctx, run1))
+	require.NoError(t, f.mgr.Prove(f.ctx, run1, p))
+	require.Equal(t, StateExcluded, f.state())
+	require.NoError(t, f.mgr.DropStateRole(f.ctx, run1))
+
+	f.acquire(run2, KindRecover)
+	refused(t, f.mgr.Observe(f.ctx, run2, "fleet", "job", podB, "node"), ErrTransitionRefused)
+	head := StateHead{Lineage: "fixture", Serial: 2}
+	require.NoError(t, f.mgr.VerifyRecoveryStart(f.ctx, run2, head))
+	f.running(run2, podB)
+	require.NoError(t, f.mgr.Exit(f.ctx, run2, ExitSpec{Succeeded: true, Head: head, Pod: terminated(podB)}))
+	require.NoError(t, f.mgr.FinishRecovery(f.ctx, run2, LockAbsent))
+	require.Equal(t, StateFree, f.state())
+	var lifecycle string
+	require.NoError(t, f.db.Raw(`SELECT lifecycle FROM cloud_identities`).Scan(&lifecycle).Error)
+	require.Equal(t, LifecycleTearingDown, lifecycle)
+}
+
+func TestFleetPGDestroyFinalizationRejectsStaleEvidence(t *testing.T) {
+	f, s := destroyFixture(t, time.Now().Add(time.Hour))
+	before := StateHead{Lineage: "fixture", Serial: 1}
+	_, err := f.mgr.Acquire(f.ctx, s)
+	require.NoError(t, err)
+	require.NoError(t, f.mgr.ReconcileStateHead(f.ctx, clusterA, before, s.Actor, "fixture baseline"))
+	f.running(run1, podA)
+	absent := Observation{Complete: true, ClusterStatus: "ABSENT"}
+	require.NoError(t, f.mgr.RecordObservation(f.ctx, clusterA, absent))
+	head := StateHead{Lineage: before.Lineage, Serial: 2}
+	exit := ExitSpec{Pod: terminated(podA), Succeeded: true, Head: head, Applied: true, EmptyState: true}
+	require.NoError(t, f.mgr.Exit(f.ctx, run1, exit))
+	finish := func() error { return f.mgr.FinishFakeDestroy(f.ctx, run1, head) }
+	refused(t, finish(), ErrTransitionRefused) // even a recent listing predating exit is insufficient
+	refused(t, f.mgr.Release(f.ctx, run1), ErrTransitionRefused)
+	require.NoError(t, f.mgr.RecordObservation(f.ctx, clusterA, absent))
+	require.NoError(t, f.mgr.ReconcileStateHead(f.ctx, clusterA, head, s.Actor, "same numbers, different provenance"))
+	refused(t, finish(), ErrTransitionRefused)
+	require.Equal(t, StateHeld, f.state())
 }

@@ -89,11 +89,12 @@ kubectl --context <kube-context> get lease dcctl -n dc-k8s-system -o yaml
 `dcctl instances rewrite-storage` 需要更多权限，因为它会改写每个 Instance，然后修改 CRD 的状态：
 
 - 在整个集群范围内对 `instances.core.devicechain.io`（`v1` 版本）的 `list`、`get` 和 `update` 权限；
-- 对 ConfigMap `dc-instance-storage-snapshot` 的 `get` 权限，以及对 ConfigMap `dc-instance-storage-checkpoint` 的 `get`、`create` 和 `update` 权限，两者都位于 `dc-k8s-system` 中；
-- 对 `instances.core.devicechain.io` 的 `customresourcedefinitions/status` 的 `patch` 权限；
+- 对 `dc-k8s-system` 中 ConfigMap `dc-instance-storage-snapshot` 的 `get` 权限，以及对该命名空间中 ConfigMap `dc-instance-storage-checkpoint` 的 `get` 和 `update` 权限；
+- 在 `dc-k8s-system` 命名空间中创建 ConfigMap 的 `create` 权限；
+- 对 `instances.core.devicechain.io` CRD 的 `get` 权限，以及对其 `customresourcedefinitions/status` 子资源的 `patch` 权限；
 - 对 `kube-system` 命名空间的 `get` 权限，该命名空间的 UID 用于标识集群。
 
-获取锁之后，它会在修改其他任何内容之前通过自身权限审查逐项确认这些权限，并指出缺少的那一项，而不是在中途停止。具有 cluster-admin 权限的账户已具备上述全部权限。
+命令获取锁并读取 CRD 和检查点后，如果 `status.storedVersions` 仍包含 `v1beta1`，会在重写 Instance 前进行自身权限审查。审查涵盖上述 Instance、ConfigMap 和 CRD 状态的权限。命令直接读取 `kube-system` 命名空间以获取集群 UID。具有 `cluster-admin` 权限的账户已具备这些权限。
 
 ## 回收已退出运行留下的锁 {#reclaim}
 

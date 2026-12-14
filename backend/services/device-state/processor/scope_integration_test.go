@@ -310,6 +310,38 @@ func TestALateEventResolvedBeforeTheMoveDoesNotHandTheDeviceBack(t *testing.T) {
 	require.Equal(t, map[string]float64{"pump-1": 4}, liveView(t, asViewer(ctx, scopeGlobexAnchor), "pump-1").Temp)
 }
 
+func TestOwnershipFactBeforeFirstProjectionCannotRestoreFormerOwner(t *testing.T) {
+	sp, op, ctx := scopeFixture(t)
+	t1 := time.Date(2026, 10, 16, 9, 0, 0, 0, time.UTC)
+	ack := &factAck{}
+	op.handle(t.Context(), factMessage(t, scopeOwnersSubj, 1, ack)) // Globex at 09:01, incarnation 23
+	require.Equal(t, 1, ack.acked)
+	require.Equal(t, nothing(), liveView(t, asViewer(ctx), "pump-1"))
+
+	report := func(kind eventtype.EventType, at time.Time, value, owner string) {
+		t.Helper()
+		msg := ownedEvent(t, "pump-1", kind, at, at, value, owner)
+		event, err := resolvedevent.UnmarshalResolvedEvent(msg.Value)
+		require.NoError(t, err)
+		event.DeviceIncarnation = 23
+		msg.Value, err = resolvedevent.MarshalResolvedEvent(event)
+		require.NoError(t, err)
+		sp.mergeOne(t.Context(), msg)
+	}
+	report(eventtype.Measurement, t1, "21.5", scopeAcmeAnchor)
+	report(eventtype.Location, t1, "41.5", scopeAcmeAnchor)
+	acme, globex := asViewer(ctx, scopeAcmeAnchor), asViewer(ctx, scopeGlobexAnchor)
+	require.Equal(t, nothing(), liveView(t, acme, "pump-1"))
+	pump := sees{ByToken: []string{"pump-1"}, Searched: []string{"pump-1"},
+		Temp: map[string]float64{"pump-1": 21.5}, Lat: map[string]float64{"pump-1": 41.5}}
+	require.Equal(t, pump, liveView(t, globex, "pump-1"))
+
+	report(eventtype.Measurement, t1.Add(2*time.Minute), "22", scopeGlobexAnchor)
+	pump.Temp["pump-1"] = 22
+	require.Equal(t, pump, liveView(t, globex, "pump-1"))
+	require.Equal(t, nothing(), liveView(t, acme, "pump-1"))
+}
+
 // A member with a scope that names nobody sees nothing; a device owned by nobody is seen
 // by no scoped member; a member of another tenant naming the same anchor sees nothing of
 // this tenant's.
@@ -318,7 +350,7 @@ func TestUnownedAndForeignStateIsInvisibleToScopedMembers(t *testing.T) {
 	t0 := time.Date(2026, 10, 16, 9, 0, 0, 0, time.UTC)
 	sp.mergeOne(context.Background(), ownedEvent(t, "pump-1", eventtype.Measurement, t0, t0, "1", scopeAcmeAnchor))
 	sp.mergeOne(context.Background(), ownedEvent(t, "loose-1", eventtype.Measurement, t0, t0, "1"))
-	op.handle(context.Background(), ownershipFact(t, "pump-2", t0, scopeAcmeAnchor)) // no row: nothing to stamp
+	op.handle(context.Background(), ownershipFact(t, "pump-2", t0, scopeAcmeAnchor)) // no report yet
 
 	require.Equal(t, []string{"loose-1", "pump-1"}, liveView(t, asViewer(ctx), "pump-1", "loose-1").ByToken)
 	require.Equal(t, []string{"pump-1"}, liveView(t, asViewer(ctx, scopeAcmeAnchor), "pump-1", "loose-1", "pump-2").ByToken)

@@ -455,10 +455,26 @@ func TestRequiredProtocolIsOneUntilAFeatureNeedsTwo(t *testing.T) {
 		"snapshot":      {Snapshot: true},
 		"multikey":      {MultiKey: true},
 		"kind dispatch": {KindDispatch: true},
-		"all":           {Counters: true, Waves: true, Snapshot: true, MultiKey: true, KindDispatch: true},
+		"claims":        {ControlClaims: true},
+		"all legacy":    {Counters: true, Waves: true, Snapshot: true, MultiKey: true, KindDispatch: true},
 	} {
 		if got := RequiredProtocol(f); got != 2 {
 			t.Fatalf("%s = %d, want 2", name, got)
+		}
+	}
+}
+
+func TestClaimsKindDispatchRequiresNewDriver(t *testing.T) {
+	p := RequiredProtocol(ProtocolFeatures{KindDispatch: true, ControlClaims: true})
+	if p != 3 || Drivable(p) {
+		t.Fatalf("claims-bound kind must be fenced from dormant drivers, got %d", p)
+	}
+}
+
+func TestOnlyPostedLinesCanSettle(t *testing.T) {
+	for _, p := range []Posting{PostingPlanned, PostingPosted, PostingRefused, PostingSkipped, PostingCancelled, PostingDispatching, PostingUnknown, ""} {
+		if p.CanSettle() != (p == PostingPosted) {
+			t.Errorf("unexpected settlement eligibility for %q", p)
 		}
 	}
 }

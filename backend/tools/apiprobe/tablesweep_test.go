@@ -4,6 +4,9 @@
 package main
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -12,14 +15,109 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"gorm.io/gorm"
 )
 
 func entry(schema, name string, class tenantpurge.Class) tenantpurge.Entry {
 	return tenantpurge.Entry{
 		Table: tenantpurge.Table{Schema: schema, Name: name},
 		Class: class,
+	}
+}
+
+// The state projection can be present before the control observer flushes.
+// Use the real exemptions: a hand-written map would miss the stale entry.
+func TestTableSweepDeviceProjections(t *testing.T) {
+	tables := []tenantpurge.Entry{
+		entry("device-management", "control_claim_events", tenantpurge.ClassDirect),
+		entry("device-state", "device_states", tenantpurge.ClassDirect),
+		entry("device-state", "latest_measurements", tenantpurge.ClassDirect),
+	}
+	rows := map[string]int64{"device-state.device_states": 1}
+	early := reconcileTableCoverage(tables, rows, tableSweepExemptions)
+	if len(early.Stale) != 0 || len(early.Uncovered) != 2 {
+		t.Errorf("before the reading and control flush: %+v", early)
+	}
+	rows["device-state.latest_measurements"] = 1
+	rows["device-management.control_claim_events"] = 1
+	if rep := reconcileTableCoverage(tables, rows, tableSweepExemptions); !rep.ok() || len(rep.Covered) != len(tables) {
+		t.Fatalf("settled seed: %+v", rep)
+	}
+	for name := range rows {
+		rows[name] = 0
+		rep := reconcileTableCoverage(tables, rows, tableSweepExemptions)
+		if rep.ok() || len(rep.Uncovered) != 1 || rep.Uncovered[0].Table != name {
+			t.Errorf("missing %s: %+v", name, rep)
+		}
+		rows[name] = 1
+	}
+}
+
+func TestTableSweepWaitsForControlFlush(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tables := []tenantpurge.Entry{
+			entry("device-management", "control_claim_events", tenantpurge.ClassDirect),
+			entry("device-state", "device_states", tenantpurge.ClassDirect),
+		}
+		start := time.Now()
+		rep, err := awaitTableCoverage(t.Context(), func(opts *sql.TxOptions) (tableSweepReport, error) {
+			if opts == nil || !opts.ReadOnly || opts.Isolation != sql.LevelRepeatableRead {
+				t.Fatalf("expected one read-only snapshot per scan, got %+v", opts)
+			}
+			rows := map[string]int64{"device-state.device_states": 1}
+			if time.Since(start) >= 30*time.Second {
+				rows["device-management.control_claim_events"] = 1
+			}
+			return reconcileTableCoverage(tables, rows, tableSweepExemptions), nil
+		})
+		if err != nil || !rep.ok() || len(rep.Covered) != 2 || time.Since(start) != 30*time.Second {
+			t.Fatalf("after %s: %+v, %v", time.Since(start), rep, err)
+		}
+	})
+}
+
+func TestTableSweepRequiresOneCompleteScan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tables := []tenantpurge.Entry{
+			entry("device-management", "control_claim_events", tenantpurge.ClassDirect),
+			entry("device-management", "new_table", tenantpurge.ClassDirect),
+			entry("device-state", "latest_locations", tenantpurge.ClassDirect),
+		}
+		start := time.Now()
+		rep, err := awaitTableCoverage(t.Context(), func(*sql.TxOptions) (tableSweepReport, error) {
+			rows := map[string]int64{"device-management.new_table": 1}
+			if time.Since(start) >= 30*time.Second {
+				rows = map[string]int64{"device-management.control_claim_events": 1, "device-state.latest_locations": 1}
+			}
+			return reconcileTableCoverage(tables, rows, tableSweepExemptions), nil
+		})
+		if err != nil || rep.ok() || time.Since(start) != 3*time.Minute ||
+			len(rep.Uncovered) != 1 || rep.Uncovered[0].Table != "device-management.new_table" ||
+			len(rep.Stale) != 1 || rep.Stale[0].Table != "device-state.latest_locations" {
+			t.Fatalf("after %s: %+v, %v", time.Since(start), rep, err)
+		}
+	})
+}
+
+func TestTableSweepStopsOnScanErrorOrCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	missing := tableSweepReport{Uncovered: []tableCoverage{{Table: "device-management.new_table"}}}
+	scanErr := errors.New("count failed")
+	_, err := awaitTableCoverage(ctx, func(*sql.TxOptions) (tableSweepReport, error) {
+		cancel()
+		return missing, scanErr
+	})
+	if !errors.Is(err, scanErr) {
+		t.Fatalf("scan failure lost: %v", err)
+	}
+	_, err = awaitTableCoverage(ctx, func(*sql.TxOptions) (tableSweepReport, error) { return missing, nil })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
 	}
 }
 
@@ -401,4 +499,74 @@ func hasInstanceScope(lit *ast.CompositeLit) bool {
 		}
 	}
 	return false
+}
+
+// The usage-inventory exemption must be exact in both directions: it holds while no sealed
+// day covers the tenant's devices and is lifted once one does. The condition is injected,
+// the real entry's reason and the real effective-map logic are used.
+func TestUsageInventoryExemptionIsConditional(t *testing.T) {
+	const real = "device-management.tenant_usage_inventory"
+	if _, ok := tableSweepExemptUnless[real]; !ok {
+		t.Fatalf("%s has no exemption condition", real)
+	}
+	reason := tableSweepExemptions[real]
+	actionable := []tenantpurge.Entry{entry("device-management", "tenant_usage_inventory", tenantpurge.ClassDirect)}
+	run := func(expected bool, n int64) tableSweepReport {
+		cond := map[string]func(context.Context, *gorm.DB, string) (bool, string, error){
+			real: func(context.Context, *gorm.DB, string) (bool, string, error) {
+				return expected, "sealed day 2026-01-01 covers the tenant's live devices", nil
+			},
+		}
+		eff, lifted, err := effectiveExemptions(context.Background(), nil, "t",
+			map[string]bool{real: true}, map[string]string{real: reason}, cond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := reconcileTableCoverage(actionable, map[string]int64{real: n}, eff)
+		if expected && len(lifted) != 1 || !expected && len(lifted) != 0 {
+			t.Errorf("lifted = %v for expected=%v", lifted, expected)
+		}
+		return rep
+	}
+	// No covering seal: exempt when empty, STALE with rows.
+	if r := run(false, 0); len(r.Exempt) != 1 || !r.ok() {
+		t.Errorf("no seal, 0 rows must be exempt and ok: %+v", r)
+	}
+	if r := run(false, 3); len(r.Stale) != 1 || r.ok() {
+		t.Errorf("no seal, rows must be STALE: %+v", r)
+	}
+	// A sealed day covers the devices: rows are Covered, none is UNCOVERED.
+	if r := run(true, 3); len(r.Covered) != 1 || !r.ok() {
+		t.Errorf("seal, rows must be covered: %+v", r)
+	}
+	if r := run(true, 0); len(r.Uncovered) != 1 || r.ok() {
+		t.Errorf("seal, 0 rows must be UNCOVERED: %+v", r)
+	}
+}
+
+// A condition that cannot be evaluated fails the sweep rather than defaulting to exempt.
+func TestExemptionConditionErrorFailsTheSweep(t *testing.T) {
+	const real = "device-management.tenant_usage_inventory"
+	cond := map[string]func(context.Context, *gorm.DB, string) (bool, string, error){
+		real: func(context.Context, *gorm.DB, string) (bool, string, error) {
+			return false, "", errors.New("boom")
+		},
+	}
+	_, _, err := effectiveExemptions(context.Background(), nil, "t",
+		map[string]bool{real: true}, map[string]string{real: "x"}, cond)
+	if err == nil {
+		t.Fatal("a failing condition must fail the sweep")
+	}
+}
+
+// The condition's SQL, exercised on SQLite stand-ins is not possible (AT TIME ZONE), so
+// the comparison direction is pinned here on the query text.
+func TestUsageInventoryConditionComparesCutoffToEarliestLiveDevice(t *testing.T) {
+	src, err := os.ReadFile("tablesweep.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "AT TIME ZONE 'UTC' > (") {
+		t.Error("the cutoff (day + 1) must be compared as greater than the earliest live device's created_at")
+	}
 }

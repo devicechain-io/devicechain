@@ -108,6 +108,13 @@ func runSubcommand(args []string, env breakGlassEnv) (handled bool, code int) {
 	return false, 0
 }
 
+// Read the switch once so live decisions and role writes agree before serving.
+func configureDelegatedAlarmAck(manager *identity.Manager, service *admin.Service) {
+	enabled := os.Getenv(identity.DelegatedAlarmAckEnableEnv) == "true"
+	manager.SetDelegatedAlarmAck(enabled)
+	service.SetDelegatedAlarmAck(enabled)
+}
+
 // lifecycleCallbacks is the service's whole lifecycle wiring, as a function so a test can build
 // the Microservice production builds rather than restate which callback runs when.
 func lifecycleCallbacks() core.LifecycleCallbacks {
@@ -341,7 +348,6 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 	// The instance switch for agent actions, off unless the configuration turns it on.
 	IdentityManager.SetAgentActuation(Configuration.AgentActuation.Enabled)
-	IdentityManager.SetDelegatedAlarmAck(os.Getenv(identity.DelegatedAlarmAckEnableEnv) == "true")
 	if err := IdentityManager.Initialize(ctx, refreshKV, codesKV); err != nil {
 		return explainSeedRefusal(err)
 	}
@@ -399,6 +405,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	AdminService = newAdminService(newIAMStore(), Configuration.TenantPurgeSettle(),
 		Configuration.TenantPurgeTokenHold(), DeadLetterStore, serviceAccountKey, secretStore, IdentityManager)
 	AdminService.SetAgentActuation(Configuration.AgentActuation.Enabled)
+	configureDelegatedAlarmAck(IdentityManager, AdminService)
 
 	// Map of providers injected into the graphql http context.
 	providers := dataPlaneProviders(AdminService, IdentityManager, SettingsService, BlobStore)

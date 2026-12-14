@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -221,6 +222,7 @@ func WithDispatchRoute(ctx context.Context, route string) context.Context {
 }
 
 type dispatchCapture struct {
+	admission   *controljournal.Row
 	placement   rdb.EvidencePlacement
 	incarnation *rdb.TenantIncarnation
 	revision    uint64
@@ -231,7 +233,7 @@ type dispatchCapture struct {
 }
 
 func (api *Api) beginDispatchCapture(ctx context.Context, at time.Time) (context.Context, dispatchCapture) {
-	if api.ControlJournal == nil {
+	if api.ControlJournal == nil && !api.checksControl() {
 		return ctx, dispatchCapture{}
 	}
 	ctx, incarnation := rdb.ObserveTenantIncarnation(ctx)
@@ -252,12 +254,18 @@ func (c dispatchCapture) returning(q *gorm.DB) *gorm.DB {
 
 func (api *Api) journalDispatch(ctx context.Context, cmd *Command, previousStatus string, previousNonce sql.NullString,
 	nonce, route string, capture dispatchCapture) {
-	if capture.incarnation == nil {
+	if capture.incarnation == nil || api.ControlJournal == nil {
 		return
 	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || cmd.Token == "" {
 		api.ControlJournal.Drop(controljournal.StageCommandDispatch, "write_failed")
+		return
+	}
+	if capture.admission != nil {
+		row := *capture.admission
+		row.EffectID, row.BaselineReason = cmd.Token+"/"+nonce, route
+		api.ControlJournal.Try(row)
 		return
 	}
 	stage := controljournal.StageCommandDispatch
@@ -277,14 +285,16 @@ func (api *Api) journalDispatch(ctx context.Context, cmd *Command, previousStatu
 	if floor.Presence != "" {
 		coverageEpoch, floorObservedAt = &floor.CoverageEpoch, &floor.ObservedAt
 	}
-	api.ControlJournal.Try(controljournal.Row{
+	row := controljournal.Row{
 		TenantId: tenant, Stage: stage, EffectID: cmd.Token + "/" + nonce,
 		RelatedEffectID: cmd.Token, Point: cmd.Name, Device: cmd.DeviceToken,
 		Class: effect.Class, Kind: effect.Kind, Writer: writer, Decision: decision,
-		Action: api.controlBoundary(stage, decision), Baseline: controljournal.BaselineCommitted,
-		BaselineReason: route, CapturedAt: capture.at, Placement: capture.placement, Incarnation: incarnation,
+		Baseline: controljournal.BaselineCommitted, BaselineReason: route,
+		CapturedAt: capture.at, Placement: capture.placement, Incarnation: incarnation,
 		FloorCoverageEpoch: coverageEpoch, FloorObservedAt: floorObservedAt, FloorSyncedAt: floor.SyncedAt,
-	})
+	}
+	api.controlBoundary(&row, control.Activation{}, control.PolicyStamp{})
+	api.ControlJournal.Try(row)
 }
 
 func dispatchControlEffect(cmd Command) ControlEffect {
@@ -300,4 +310,150 @@ func dispatchControlEffect(cmd Command) ControlEffect {
 		}
 	}
 	return effect
+}
+
+func (v commandControlVerdict) matchesActivation(active control.Activation) bool {
+	if !active.Verified {
+		return v.ActivationEpoch == nil && v.PolicyRevision == nil
+	}
+	return v.TenantId == active.Tenant && v.ActivationEpoch != nil && *v.ActivationEpoch == active.Epoch &&
+		v.PolicyRevision != nil && *v.PolicyRevision == active.Revision
+}
+
+// applyDispatch shares the original conditional UPDATE across broker claims,
+// transport confirmations and HTTP pulls. Only enforcing builds take locks.
+// The successful CAS is still the only source of a dispatch receipt.
+func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispatchCapture) (bool, error) {
+	if !api.checksControl() {
+		result := q.Updates(updates)
+		return result.RowsAffected == 1, result.Error
+	}
+	var won bool
+	err := q.Transaction(func(claim *gorm.DB) error {
+		tx := claim.Session(&gorm.Session{NewDB: true})
+		active, err := api.commandActivation(tx)
+		if err != nil {
+			return err
+		}
+		if active.Verified {
+			var cmd Command
+			read := claim.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Find(&cmd)
+			if read.Error != nil || read.RowsAffected != 1 {
+				return read.Error
+			}
+			row, err := api.dispatchAdmission(tx, &cmd, active, nil)
+			if err != nil {
+				return err
+			}
+			// Bind this transaction's authorization to the exact next nonce.
+			// Legacy writers cannot claim using another pod's durable verdict.
+			if tx.Dialector.Name() == "postgres" {
+				nonce, ok := updates["dispatch_nonce"].(sql.NullString)
+				if !ok || !nonce.Valid || nonce.String == "" {
+					return errControlDeferred
+				}
+				if err := tx.Exec("SELECT set_config('dc.dispatch_nonce', ?, true)", nonce.String).Error; err != nil {
+					return errors.Join(errControlDeferred, err)
+				}
+			}
+			capture.admission = row
+		}
+		result := claim.Updates(updates)
+		won = result.RowsAffected == 1
+		if active.Verified && !won && result.Error == nil {
+			// We locked a matching row. A guard refusal is retryable, unlike
+			// losing the nonce race before admission.
+			return errControlDeferred
+		}
+		return result.Error
+	})
+	return won && err == nil, err
+}
+
+// The asynchronous cache can explain a SHADOW dispatch, but cannot authorize
+// one. Lock the matching durable verdict and check other points on this device
+// too: group membership can change independently of the tenant floor.
+func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Activation, handoff *Command) (*controljournal.Row, error) {
+	// The verdict trigger takes this same transaction lock, including on
+	// first insert. Acquire it before reading any verdict or locking its row.
+	if tx.Dialector.Name() == "postgres" {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", active.Tenant, cmd.DeviceToken).Error; err != nil {
+			return nil, errors.Join(errControlDeferred, err)
+		}
+	}
+	key, floor, err := api.lockedControlFloor(tx, active.Tenant, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	var v commandControlVerdict
+	err = floorAt(tx.Where("tenant_id = ? AND command_id = ?", active.Tenant, cmd.ID), key).
+		Clauses(clause.Locking{Strength: "SHARE"}).Take(&v).Error
+	if err != nil || !v.matchesActivation(active) {
+		return nil, errors.Join(errControlDeferred, err)
+	}
+	var peers []commandControlVerdict
+	err = floorAt(tx.Where("tenant_id = ? AND device = ? AND command_id <> ? AND refresh_after > ?",
+		active.Tenant, cmd.DeviceToken, cmd.ID, time.Now()), key).Find(&peers).Error
+	if err != nil {
+		return nil, errors.Join(errControlDeferred, err)
+	}
+	// Only a broker handoff may use either the original claim evidence
+	// or a worker refresh for the exact SENT nonce locked by the caller.
+	if handoff != nil && v.Status == CommandSent.String() {
+		cmd = handoff
+	}
+	now := time.Now()
+	if !readinessFloorCurrent(floor, now) || !currentReadinessVerdict(v, cmd, floor, now) ||
+		api.RDB.EvidencePlacementOf(tx.Statement.Context) != key.placement {
+		return nil, errControlDeferred
+	}
+	for _, peer := range peers {
+		if peer.matchesFloor(floor) && (peer.Decision.DeviceCoverage == nil ||
+			*peer.Decision.DeviceCoverage != *v.Decision.DeviceCoverage || peer.Decision.CoverageEpoch != v.Decision.CoverageEpoch) {
+			return nil, errControlDeferred
+		}
+	}
+	row := &controljournal.Row{
+		TenantId: active.Tenant, Stage: controljournal.StageCommandDispatch, RelatedEffectID: cmd.Token,
+		Point: v.Point, Device: v.Device, Class: v.Class, Kind: v.Kind, Writer: v.Writer,
+		Decision: v.Decision, Baseline: controljournal.BaselineCommitted, CapturedAt: now,
+		Placement: key.placement, Incarnation: rdb.TenantIncarnation{Epoch: timeFromDispatchEpoch(key.epoch), Known: true},
+		FloorCoverageEpoch: &floor.CoverageEpoch, FloorObservedAt: &floor.ObservedAt, FloorSyncedAt: floor.SyncedAt,
+	}
+	api.controlBoundary(row, active, control.PolicyStamp{Tenant: v.TenantId, Epoch: *v.ActivationEpoch, Revision: *v.PolicyRevision})
+	switch row.Action {
+	case control.ActionContinue:
+		if err := api.commandInterlock(tx, active, *row, cmd.ID); err != nil {
+			return nil, err
+		}
+		return row, nil
+	case control.ActionRefuse:
+		return nil, rejected(RejectionCode(v.Decision.Reason), "a control claim covers this dispatch")
+	default:
+		return nil, errControlDeferred
+	}
+}
+
+// CheckDispatchHandoff verifies that the broker envelope still names the
+// winning nonce and that its authorization survived envelope construction.
+func (api *Api) CheckDispatchHandoff(ctx context.Context, before *Command, nonce string) error {
+	if !api.checksControl() {
+		return nil
+	}
+	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		active, err := api.commandActivation(tx)
+		if err != nil || !active.Verified {
+			return err
+		}
+		var current Command
+		err = tx.Clauses(clause.Locking{Strength: "SHARE"}).
+			Where("id = ? AND token = ? AND status = ? AND dispatch_nonce = ?", before.ID, before.Token, CommandSent.String(), nonce).
+			Take(&current).Error
+		if err != nil || current.DeviceToken != before.DeviceToken || current.Name != before.Name ||
+			!current.CreatedAt.Equal(before.CreatedAt) || dispatchControlEffect(current) != dispatchControlEffect(*before) {
+			return errors.Join(errControlDeferred, err)
+		}
+		_, err = api.dispatchAdmission(tx, before, active, &current)
+		return err
+	})
 }

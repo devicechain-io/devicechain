@@ -187,6 +187,17 @@ READERS = [
     # deploy/root_key_consumers_test.go scans every service's non-test source for root-key reads and
     # requires the chart to mount the key in exactly those areas.
     ("deploy", ".", ["backend/services/**/*.go"], NONTEST, "root_key_consumers_test.go:26"),
+    # deploy/release_cli_test.go parses the release and upgrade-gate workflows and runs the stamped
+    # candidate's offline self-tests (hack/release-cli-candidate*.sh, hack/upgrade-rig.sh selftest clis).
+    ("deploy", ".", [
+        ".github/workflows/release.yml",
+        ".github/workflows/upgrade-gate.yml",
+        "hack/release-cli-candidate.sh",
+        "hack/release-cli-candidate-test.sh",
+        "hack/upgrade-rig.sh",
+        "hack/lib/sso-stub-idp.sh",
+        "hack/lib/instance-storage-receipt.sh",
+    ], [], "release_cli_test.go"),
     ("backend/cli", "failedevents", ["backend/services/event-management/graphql/**"], [], "failedevents/*_test.go"),
     ("backend/cli", "intent", ["backend/services/automation/graphql/**"], [], "intent/client_test.go, preview_test.go, read_test.go, watch_test.go, write_test.go: the served automation SDL"),
     ("backend/cli", "sim", ["backend/sims/dc-simulator/sim/handshake.go"], [], "sim/handshake_lockstep_test.go:30"),
@@ -274,7 +285,8 @@ READERS = [
         "backend/testdata/authored-rules/**",
         "backend/sims/dc-simulator/sim/fleetpulse_speed_limit_schema.json",
         "deploy/images/timescaledb/**",
-    ], [], "model/authored_sim_*_test.go and the PG17 integration operand"),
+        "backend/services/user-management/graphql/schema.graphql",
+    ], [], "model/authored_sim_*_test.go, model/api_delegated_alarm_authority_schema_test.go and the PG17 integration operand"),
     ("backend/services/device-management", "processor", ["frontend/testdata/connect-snippets/**"], [], "processor/connect_snippet_golden_test.go:32"),
     ("backend/services/device-management", "evidencekeys", ["backend/core/bulkevidence/golden_test.go"], [], "evidencekeys/keyring_test.go (pinnedSummary)"),
     ("backend/services/device-management", "evidenceexport", ["backend/core/bulkevidence/golden_test.go"], [], "evidenceexport/fixture_test.go (pinnedBody)"),

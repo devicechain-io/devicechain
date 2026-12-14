@@ -112,6 +112,7 @@ type Api struct {
 	controlObs controlObserver
 
 	ControlJournal *controljournal.Journal
+	interlocks     controljournal.InterlockSource
 	// DeviceCredentialChecker shares password backoff between HTTP uplinks and MQTT connects.
 	DeviceCredentialChecker *credential.Checker
 
@@ -149,6 +150,8 @@ type Api struct {
 	// DelegatedAlarmAuthority supplies live membership and customer review terms from
 	// user-management under the caller's own token. A missing authority refuses proposals.
 	DelegatedAlarmAuthority DelegatedAlarmAuthority
+	// DelegatedAlarmReviewAuthority checks stored proposer evidence under the reviewer's bearer.
+	DelegatedAlarmReviewAuthority DelegatedAlarmReviewAuthority
 	// KillFeed is the liveness of the kill-event consumer that feeds the local actuation fence.
 	// Nil refuses every agent execution (fail closed).
 	KillFeed *KillFeed
@@ -332,6 +335,9 @@ type Api struct {
 	// hold. NIL MEANS THE PLATFORM DEFAULT (governance.DefaultIntegrationsPerTenant), never
 	// unbounded: with nothing wired a tenant is still held to the default.
 	IntegrationsCeiling IntegrationsCeilingResolver
+
+	// FleetCeiling is reserved for snapshot admission. A nil resolver denies scale.
+	FleetCeiling *governance.FleetCeilingResolver
 
 	// RulesCeiling supplies the tier limit on active rules; nil uses the platform default.
 	RulesCeiling RulesCeilingResolver

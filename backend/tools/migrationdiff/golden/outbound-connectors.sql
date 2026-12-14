@@ -35,6 +35,7 @@ CREATE INDEX "idx_outbound-connectors_secrets_name" ON "outbound-connectors".sec
 CREATE INDEX "idx_outbound-connectors_secrets_scope" ON "outbound-connectors".secrets USING btree (scope);
 CREATE INDEX "idx_outbound-connectors_secrets_tenant_id" ON "outbound-connectors".secrets USING btree (tenant_id);
 CREATE INDEX idx_audit_tenant_time ON "outbound-connectors".audit_events USING btree (tenant_id, occurred_time DESC);
+CREATE INDEX idx_lpwan_pending_acks_retry ON "outbound-connectors".lpwan_pending_acks USING btree (settling_until) WHERE (ack_frame_counter IS NOT NULL);
 CREATE SCHEMA "outbound-connectors";
 CREATE SEQUENCE "outbound-connectors".audit_events_id_seq
  START WITH 1
@@ -121,7 +122,9 @@ CREATE TABLE "outbound-connectors".lpwan_pending_acks (
  deadline_at timestamp with time zone NOT NULL,
  transmitted_at timestamp with time zone,
  settling_until timestamp with time zone,
- device_ref character varying(256)
+ device_ref character varying(256),
+ ack_frame_counter bigint,
+ unsent_until timestamp with time zone
 );
 CREATE TABLE "outbound-connectors".outbound_connectors_migrations (
  id character varying(255) NOT NULL

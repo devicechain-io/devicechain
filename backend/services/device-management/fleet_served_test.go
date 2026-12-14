@@ -13,10 +13,11 @@ import (
 )
 
 // Bulk changes are served: every replica builds the driver, both settlement tasks, the
-// reconciler lag measurement and the maintenance pass, and this area registers both implemented kinds.
+// reconciler lag measurement and the maintenance pass, and this area registers the implemented kinds.
 func TestBulkChangeTasksAreRegisteredWhenServed(t *testing.T) {
 	require.True(t, ledger.Served)
-	require.Equal(t, []string{"config.set", "facets.set"}, ledger.ExecutableKinds())
+	require.False(t, ledger.Executable("groups.membership"), "the membership preview requires a lock-compatible rollout")
+	require.Equal(t, []string{"config.set", "devices.setEnabled", "facets.set"}, ledger.ExecutableKinds())
 
 	prevMs, prevDriver, prevSettle, prevDeadline, prevMaint, prevLag := Microservice, FleetDriver, FleetSettlement, FleetSettlementDeadline, FleetMaintenance, FleetReconcilerLag
 	t.Cleanup(func() {

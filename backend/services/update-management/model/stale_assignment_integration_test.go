@@ -8,10 +8,12 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // Uses the migration-backed PostgreSQL harness (DC_IT_PGPORT / DC_IT_PGHOST).
@@ -23,6 +25,83 @@ func TestAssignArtifactRefusesPausedOlderIncarnationOnPostgres(t *testing.T) {
 		return err
 	})
 	requireRefusal(t, err, "DEVICE_REPLACED")
+}
+
+func TestStaleWriterCannotSupersedeReplacementBetweenHistoryAndCurrentReadOnPostgres(t *testing.T) {
+	e := newPGRollouts(t, 1)
+	a, b := e.replica(), e.replica()
+	ctx, cancel := context.WithTimeout(e.ctx(), 30*time.Second)
+	defer cancel()
+	e.devices.incarnations = map[string]uint64{e.tenant + "/dev-0": 17}
+
+	// The history SELECT already has its snapshot. Commit B on another connection
+	// before returning to A, whose current-row SELECT gets a fresh snapshot.
+	var before *UpdateAssignmentView
+	require.NoError(t, a.RDB.DB(ctx).Callback().Row().After("gorm:row").Register("test:replace", func(tx *gorm.DB) {
+		key := e.tenant + "/dev-0"
+		if e.devices.incarnations[key] != 17 || !slices.Contains(tx.Statement.Selects, "MAX(device_incarnation)") {
+			return
+		}
+		e.devices.incarnations[key] = 23
+		replacement, err := b.AssignArtifact(ctx, "dev-0", "fw-2")
+		require.NoError(t, err)
+		require.EqualValues(t, 23, replacement.Assignment.DeviceIncarnation.Int64)
+		before, err = b.AssignmentByToken(ctx, replacement.Assignment.Token)
+		require.NoError(t, err)
+	}))
+	_, err := a.AssignArtifact(ctx, "dev-0", "fw-2")
+	require.NotNil(t, before)
+	assertReplacementUnchanged(t, b, ctx, "dev-0", before)
+	requireRefusal(t, err, CodeDeviceReplaced)
+}
+
+func TestConcurrentDirectAssignmentsReturnTypedConflictOnPostgres(t *testing.T) {
+	e := newPGRollouts(t, 1)
+	e.availableArtifact(t, "fw-1", "0.9.0", []byte("firmware one"))
+	api := e.replica()
+	ctx, cancel := context.WithTimeout(e.ctx(), 30*time.Second)
+	defer cancel()
+	artifact, err := api.ArtifactByToken(ctx, "fw-1")
+	require.NoError(t, err)
+	db := api.RDB.DB(ctx)
+	held := db.Begin()
+	require.NoError(t, held.Error)
+	defer held.Rollback()
+	var pid int
+	require.NoError(t, held.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+	winner, err := api.assignInTx(ctx, held, "dev-0", artifact, DeviceFacts{Incarnation: 1})
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := api.AssignArtifact(ctx, "dev-0", "fw-2")
+		done <- err
+	}()
+	// Only commit once the second writer has passed the current-row read and
+	// reached the unique index. Query server lock metadata, not tenant rows.
+	require.Eventually(t, func() bool {
+		var waiting bool
+		return db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE ? = ANY(pg_blocking_pids(pid)) AND query ILIKE 'INSERT INTO %update_assignments%')`, pid).
+			Scan(&waiting).Error == nil && waiting
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, held.Commit().Error)
+	select {
+	case err := <-done:
+		requireRefusal(t, err, CodeUpdateInProgress)
+	case <-ctx.Done():
+		t.Fatal("second assignment did not finish after the winner committed")
+	}
+	require.Empty(t, e.desired.sent)
+	var assignments []UpdateAssignment
+	require.NoError(t, db.Find(&assignments).Error)
+	require.Len(t, assignments, 1)
+	require.Equal(t, winner.Assignment.ID, assignments[0].ID)
+	require.False(t, assignments[0].SupersededAt.Valid)
+	var attempts []UpdateAttempt
+	require.NoError(t, db.Find(&attempts).Error)
+	require.Len(t, attempts, 1)
+	require.Equal(t, winner.Assignment.ID, attempts[0].AssignmentId)
 }
 
 func TestRolloutAdoptionWaitsForConcurrentSupersedeOnPostgres(t *testing.T) {

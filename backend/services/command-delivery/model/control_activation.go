@@ -1,0 +1,187 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+var errControlDeferred = errors.New("control admission could not be verified, retry the command")
+
+// Only isolated fixtures supply a boundary. Dormant writers must never wait
+// for a policy lock, even if the evidence pool or journal is unavailable.
+func (api *Api) checksControl() bool {
+	return control.Enforced || api.commandBoundary != nil
+}
+
+func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
+	var active control.Activation
+	if !api.checksControl() {
+		return active, nil
+	}
+	ctx := db.Statement.Context
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) {
+		return active, core.ErrNoTenant
+	}
+	var policy struct {
+		TenantId        string
+		Effective       control.Mode
+		Revision        int64
+		ActivationEpoch *int64
+	}
+	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "effective", "revision", "activation_epoch").
+		Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenant).Limit(1).Find(&policy)
+	if result.Error != nil {
+		return active, errors.Join(errControlDeferred, result.Error)
+	}
+	var pending int64
+	if err := db.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant).Count(&pending).Error; err != nil || pending != 0 {
+		return active, errors.Join(errControlDeferred, err)
+	}
+	if result.RowsAffected == 0 {
+		return active, nil // Inherited SHADOW.
+	}
+	if policy.TenantId != tenant || policy.Revision < 0 {
+		return active, errControlDeferred
+	}
+	if policy.Effective == control.ModeShadow && policy.ActivationEpoch == nil {
+		return active, nil
+	}
+	if policy.Effective != control.ModeEnforce || policy.ActivationEpoch == nil || *policy.ActivationEpoch <= 0 || policy.Revision == 0 {
+		return active, errControlDeferred
+	}
+	return control.Activation{Mode: control.ModeEnforce, Verified: true,
+		PolicyStamp: control.PolicyStamp{Tenant: tenant, Epoch: *policy.ActivationEpoch, Revision: policy.Revision}}, nil
+}
+
+// Read the projection before asking DM. Re-read it under the effect's
+// transaction so a transition during the remote read cannot bless old evidence.
+func (api *Api) beginEnqueue(ctx context.Context, effect ControlEffect) (*enqueueControlReceipt, error) {
+	r := api.controlEnqueueReceipt(ctx, effect)
+	if !api.checksControl() {
+		return r, nil
+	}
+	active, err := api.commandActivation(api.RDB.DB(ctx))
+	if err != nil {
+		return nil, err
+	}
+	r.activation = active
+	return r, nil
+}
+
+func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Time) (dispatchTenantEpoch, commandControlFloor, error) {
+	var floor commandControlFloor
+	placement := api.RDB.EvidencePlacementOf(tx.Statement.Context)
+	incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, captured)
+	if err != nil || !incarnation.Known || !placement.Known || placement.Group < 0 {
+		return dispatchTenantEpoch{}, floor, errors.Join(errControlDeferred, err)
+	}
+	key := dispatchEpoch(tenant, placement, incarnation)
+	err = floorAt(tx.Where("tenant_id = ?", tenant), key).Clauses(clause.Locking{Strength: "SHARE"}).Take(&floor).Error
+	version := control.ClaimFloor{Tenant: tenant, Group: placement.Group, Generation: floor.Generation,
+		Presence: floor.Presence, CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt}
+	if err != nil || !version.Valid() || !readinessFloorCurrent(floor, time.Now()) {
+		return key, floor, errors.Join(errControlDeferred, err)
+	}
+	return key, floor, nil
+}
+
+func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string, devices []string, partial *[]BatchDeviceRefusal) error {
+	active, err := api.commandActivation(tx)
+	if err != nil {
+		return err
+	}
+	if r != nil && r.activation != active {
+		return errControlDeferred
+	}
+	if !active.Verified {
+		return nil
+	}
+	if r == nil {
+		return errControlDeferred
+	}
+	key, floor, err := api.lockedControlFloor(tx, active.Tenant, r.captured)
+	if err != nil || key.placement != r.placement {
+		return errors.Join(errControlDeferred, err)
+	}
+	r.captured = time.Now()
+	for _, device := range devices {
+		row := r.row(active.Tenant, "", device, point)
+		d := row.Decision
+		if d.ObservedAt == nil || !currentControlDecision(d, *d.ObservedAt, floor, r.captured) {
+			return errControlDeferred
+		}
+		api.controlBoundary(&row, active, r.activation.PolicyStamp)
+		switch row.Action {
+		case control.ActionContinue:
+			if err := api.commandInterlock(tx, active, row, 0); err != nil {
+				return err
+			}
+		case control.ActionRefuse:
+			const reason = "a control claim covers this command"
+			if partial == nil {
+				return rejected(RejectionCode(d.Reason), reason)
+			}
+			*partial = append(*partial, BatchDeviceRefusal{DeviceToken: device, Code: RejectionCode(d.Reason), Reason: reason})
+		default:
+			return errControlDeferred
+		}
+	}
+	return nil
+}
+
+// CommandGrantsClear supplies the command owner's part of the quiescence
+// proof after all writers are fenced. Never clear a grant by deleting it:
+// a SENT row (even a legacy one without a nonce) must settle or expire.
+// The coordinator must also drain OTA grants before committing this stamp.
+func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStamp) (bool, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) || tenant != stamp.Tenant || stamp.Epoch <= 0 || stamp.Revision <= 0 {
+		return false, errControlDeferred
+	}
+	var count int64
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		var stage controljournal.ActivationStage
+		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenant).Take(&stage).Error
+		if err != nil || stage.PreparedEpoch != stamp.Epoch || stage.PreparedRevision != stamp.Revision {
+			return errors.Join(errControlDeferred, err)
+		}
+		if tx.Dialector.Name() == "postgres" {
+			// Wait out claims that passed the trigger before prepare committed.
+			// Once drained, the stage keeps both old and new claimers fenced.
+			if err := tx.Exec(`LOCK TABLE "command-delivery".commands IN SHARE MODE`).Error; err != nil {
+				return errors.Join(errControlDeferred, err)
+			}
+			ready, err := dispatchGuardsMatch(tx, "A")
+			if err != nil || !ready {
+				return errors.Join(errControlDeferred, err)
+			}
+		}
+		return tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", tenant, CommandSent.String()).Count(&count).Error
+	})
+	return err == nil && count == 0, err
+}
+
+func dispatchGuardsMatch(tx *gorm.DB, state string) (bool, error) {
+	var guards int
+	err := tx.Raw(`SELECT count(*) FROM pg_catalog.pg_trigger t
+		JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+		WHERE (t.tgrelid, t.tgname) IN (
+			('"command-delivery".commands'::regclass, 'dc_enforce_dispatch_control_v2'),
+			('"command-delivery".command_control_verdicts'::regclass, 'dc_lock_dispatch_coverage'))
+		AND t.tgenabled = ? AND t.tgtype = 23 AND t.tgqual IS NULL AND t.tgattr::text = ''
+		AND NOT t.tgisinternal AND t.tgnargs = 0 AND NOT p.prosecdef AND p.proconfig IS NULL
+		AND p.oid = '"command-delivery".dc_require_dispatch_control_v2()'::regprocedure
+		AND p.prosrc = ?`, state, dispatchWriterSource).Scan(&guards).Error
+	return guards == 2, err
+}

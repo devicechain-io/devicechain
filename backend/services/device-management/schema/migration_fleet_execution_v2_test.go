@@ -67,7 +67,7 @@ func checkFleetExecutionV2ReplayAndOldShape(t *testing.T, db *gorm.DB) {
 	require.Equal(t, []fleetExecutionV2Counter{{TenantId: "acme", OperationId: 1, PlanGeneration: 3}}, counters)
 }
 
-func TestFleetExecutionV2InterruptedMigrationRollsBack(t *testing.T) {
+func TestFleetExecutionV2InterruptedMigrationReplays(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, NewFleetOperationsSchema().Migrate(db))
 	interrupted := errors.New("interrupted before wave creation")
@@ -77,9 +77,15 @@ func TestFleetExecutionV2InterruptedMigrationRollsBack(t *testing.T) {
 		}
 	}))
 	require.ErrorIs(t, NewFleetExecutionV2Schema().Migrate(db), interrupted)
-	require.False(t, db.Migrator().HasTable(&fleetExecutionV2Counter{}))
-	require.False(t, db.Migrator().HasColumn(&fleetExecutionV2Header{}, "active_wave"))
-	require.False(t, db.Migrator().HasColumn(&fleetExecutionV2Line{}, "image_version"))
+	// Each table expands in a transaction of its own, so no step holds one fleet table's lock
+	// while it waits for another's. What committed stays, and the replay finishes the rest.
+	require.True(t, db.Migrator().HasTable(&fleetExecutionV2Counter{}))
+	require.True(t, db.Migrator().HasColumn(&fleetExecutionV2Header{}, "active_wave"))
+	require.True(t, db.Migrator().HasColumn(&fleetExecutionV2Line{}, "image_version"))
+	require.False(t, db.Migrator().HasTable(&fleetExecutionV2Wave{}))
+	require.NoError(t, db.Callback().Raw().Remove("test:interrupt_wave_ddl"))
+	require.NoError(t, NewFleetExecutionV2Schema().Migrate(db))
+	require.True(t, db.Migrator().HasTable(&fleetExecutionV2Wave{}))
 }
 
 func TestFleetExecutionV2TenantKeysUseVarchar(t *testing.T) {

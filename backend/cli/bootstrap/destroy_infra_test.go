@@ -284,6 +284,7 @@ func TestDestroyRefusesAnEmptyStateBeforeChangingAnything(t *testing.T) {
 
 func TestWithoutStateNeverAsksWhetherTheStateIsEmpty(t *testing.T) {
 	fakeHome(t)
+	unreachableKubeContext(t)
 	writeRecord(t, InstanceRecord{Instance: "acme", Provider: "local", Cluster: "c", KubeContext: "kind-c", Managed: true})
 	p := &fakeProvider{name: "local", present: map[string]bool{"c": true}}
 	orig := probeLiveInstanceInfrastructure
@@ -297,9 +298,9 @@ func TestWithoutStateNeverAsksWhetherTheStateIsEmpty(t *testing.T) {
 	out := captureOutput(t, func() {
 		err = Destroy(context.Background(), p, DestroyOptions{Options: Options{Instance: "acme", AssumeYes: true}, WithoutState: true})
 	})
-	// The uninstall reaches a cluster that is not there and fails; reaching it is the point.
-	if err == nil || !strings.Contains(out, "uninstalling instance release") {
-		t.Errorf("--without-state did not go on to the uninstall (err %v):\n%s", err, out)
+	// The lock check reaches a cluster that is not there and fails.
+	if err == nil || !strings.Contains(err.Error(), "take the lock") {
+		t.Errorf("--without-state did not go on to the lock check (err %v):\n%s", err, out)
 	}
 }
 
@@ -355,7 +356,7 @@ func (r recordingTofu) Destroy(_ context.Context, opts ...tfexec.DestroyOption) 
 }
 
 func recordingUninstall(calls *[]string, err error) providerReleaseUninstaller {
-	return func(_ context.Context, kubeContext, namespace, name string) (bool, error) {
+	return func(_ context.Context, kubeContext, namespace, name string, confirm func(context.Context) error) (bool, error) {
 		*calls = append(*calls, fmt.Sprintf("uninstall %s %s/%s", kubeContext, namespace, name))
 		return err == nil, err
 	}
@@ -406,7 +407,7 @@ func TestTheInstanceRootTeardownSequence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
 			err := destroyOpenedInstanceRoot(context.Background(), recordingTofu{stateLister: tc.state, calls: &calls},
-				"kind-x", "acme", recordingUninstall(&calls, nil))
+				"kind-x", "acme", recordingUninstall(&calls, nil), noFence)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -423,7 +424,7 @@ func TestTheInstanceRootTeardownRefusesPreSplitState(t *testing.T) {
 	var calls []string
 	err := destroyOpenedInstanceRoot(context.Background(),
 		recordingTofu{stateLister: statePlus{addresses: []string{"module.cnpg_rdb.helm_release.cluster"}, tsdbNs: InstanceNamespace("acme")}, calls: &calls},
-		"kind-x", "acme", recordingUninstall(&calls, nil))
+		"kind-x", "acme", recordingUninstall(&calls, nil), noFence)
 	if err == nil || !strings.Contains(err.Error(), "--without-state") || !strings.Contains(err.Error(), "module.cnpg_rdb.helm_release.cluster") {
 		t.Errorf("want the pre-split refusal naming --without-state, got %v", err)
 	}
@@ -438,7 +439,7 @@ func TestAFailedEventStoreUninstallKeepsItsStateEntry(t *testing.T) {
 	var calls []string
 	err := destroyOpenedInstanceRoot(context.Background(),
 		recordingTofu{stateLister: statePlus{tsdbNs: InstanceNamespace("acme")}, calls: &calls},
-		"kind-x", "acme", recordingUninstall(&calls, errors.New("boom")))
+		"kind-x", "acme", recordingUninstall(&calls, errors.New("boom")), noFence)
 	if err == nil {
 		t.Fatal("a failed uninstall was swallowed")
 	}
@@ -527,7 +528,7 @@ func TestATerminatingInstanceNamespaceIsWaitedOnNotDeletedAgain(t *testing.T) {
 		return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "namespaces"}, "acme",
 			errors.New("the system is ensuring all content is removed from this namespace"))
 	})
-	torn, err := removeInstanceNamespaces(context.Background(), c, "acme")
+	torn, err := removeInstanceNamespaces(context.Background(), c, "acme", noFence)
 	if err != nil || !torn.Deleted {
 		t.Errorf("deleted=%v err=%v; want a namespace on its way out reported as going", torn.Deleted, err)
 	}
@@ -538,7 +539,7 @@ func TestATerminatingInstanceNamespaceIsWaitedOnNotDeletedAgain(t *testing.T) {
 		t.Errorf("reported namespace %q, want %q", torn.Namespace, InstanceNamespace("acme"))
 	}
 	// And one this run did not touch is not waited on.
-	if torn, _ := removeInstanceNamespaces(context.Background(), fake.NewSimpleClientset(), "acme"); torn.Deleted {
+	if torn, _ := removeInstanceNamespaces(context.Background(), fake.NewSimpleClientset(), "acme", noFence); torn.Deleted {
 		t.Error("an absent namespace was reported as deleted")
 	}
 }

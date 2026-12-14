@@ -158,11 +158,11 @@ type publishPass struct {
 	bytes    int64 // payload bytes of the publishes in flight (the outstanding-bytes metric)
 	// held is the byte budget's count: the payload bytes of every item that is prepared and not
 	// positively acknowledged, in flight or not.
-	held      int64
-	cursor    int // items before it are retired
-	stopped   bool
-	leaseLost bool
-	firstErr  error
+	held     int64
+	cursor   int // items before it are retired
+	stopped  bool
+	leaseErr error
+	firstErr error
 
 	// The workers, when the window is above 1. With a window of 1 the one send runs on the loop
 	// inside await, and inline holds it until then.
@@ -181,10 +181,17 @@ type publishPass struct {
 // detection positively acknowledged or terminally dropped (an empty buffer counts). On false the
 // caller must defer the checkpoint; the buffer keeps what is not settled, as described above.
 func (rp *ResolvedEventsProcessor) publishPending(ctx context.Context) bool {
+	return rp.publishPendingErr(ctx) == nil
+}
+
+// publishPendingErr durably delivers every buffered detection on its owning tenant's derived-event
+// subject. A nil error means the whole buffer is retired: every detection was positively
+// acknowledged or terminally dropped. On error the buffer keeps what is not settled.
+func (rp *ResolvedEventsProcessor) publishPendingErr(ctx context.Context) error {
 	rp.dropSupersededDetections()
 	n := len(rp.pendingDets)
 	if n == 0 {
-		return true
+		return nil
 	}
 	start := time.Now()
 	rp.publishPasses++
@@ -211,9 +218,9 @@ func (rp *ResolvedEventsProcessor) publishPending(ctx context.Context) bool {
 		close(p.jobs)
 		p.workers.Wait()
 	}
-	ok := p.finish()
+	err := p.finish()
 	rp.metrics.recordPublishPass(time.Since(start), p.windowFull, p.laneWaits, p.stale)
-	return ok
+	return err
 }
 
 // newPublishPass sets up a pass over the n buffered detections, counting against the byte budget
@@ -271,14 +278,14 @@ func (p *publishPass) admit() {
 			tenant, _ := runtime.RuleTenant(rp.pendingDets[p.ready[0]].RuleID)
 			if err := rp.ownsRuleTenant(tenant); err != nil {
 				rp.refuseRulePlacement(err)
-				p.stopped, p.leaseLost = true, true
+				p.stopped, p.leaseErr = true, err
 				return
 			}
 		}
 		if rp.leadershipEnabled() && !rp.heldNow() {
 			// Lost the partition mid-pass: send nothing more. What is in flight cannot be
 			// recalled; it settles, and anything stored is the successor's replay to collapse.
-			p.stopped, p.leaseLost = true, true
+			p.stopped, p.leaseErr = true, errors.New("partition ownership lost")
 			return
 		}
 		i := p.ready[0]
@@ -436,14 +443,14 @@ func (p *publishPass) retire() {
 	}
 }
 
-// finish compacts the buffer to what is not retired and reports whether nothing is left.
-func (p *publishPass) finish() bool {
+// finish compacts the buffer to what is not retired and reports why the pass stopped.
+func (p *publishPass) finish() error {
 	rp := p.rp
 	if p.firstErr != nil {
 		log.Error().Err(p.firstErr).Msg("Failed to publish a derived event; deferring checkpoint (will retry).")
 		rp.metrics.recordCheckpointFailure(checkpointStagePublish)
 	}
-	if p.leaseLost {
+	if p.leaseErr != nil {
 		log.Warn().Str("partition", rp.partitionID()).
 			Msg("DETECT lost the partition while publishing a checkpoint's detections; the rest are not sent and the messages stay unacked")
 	}
@@ -453,7 +460,7 @@ func (p *publishPass) finish() bool {
 		// and a slot past the length still reaches its prepared payload.
 		clear(rp.pendingDets[:old])
 		rp.pendingDets = rp.pendingDets[:0]
-		return !p.leaseLost
+		return p.leaseErr
 	}
 	kept := rp.pendingDets[:0]
 	for i := p.cursor; i < len(p.status); i++ {
@@ -468,7 +475,13 @@ func (p *publishPass) finish() bool {
 	// prefix's tail and the dropped entries), so their payloads are collectable.
 	clear(rp.pendingDets[len(kept):old])
 	rp.pendingDets = kept
-	return false
+	if p.firstErr != nil {
+		return p.firstErr
+	}
+	if p.leaseErr != nil {
+		return p.leaseErr
+	}
+	return errors.New("publish pass left buffered detections")
 }
 
 // jsErrCodeDuplicateMsgIdInProcess is JetStream's answer when a publish's Nats-Msg-Id is still

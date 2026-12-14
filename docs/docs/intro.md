@@ -12,11 +12,11 @@ DeviceChain is an open-source **IoT platform** that you run on Kubernetes, built
 
 DeviceChain is a ground-up rebuild of the SiteWhere platform. It keeps SiteWhere's proven domain model and replaces the heavy Java/Spring stack with efficient, operationally simple microservices that run on any Kubernetes cluster.
 
-## See it end to end {#see-it-end-to-end}
+## See a quarry at work {#see-it-end-to-end}
 
-A simulated quarry on a real instance, from a reading to a rule, an alarm and a command.
+A truck's fuel drops below 15%, and DeviceChain sends it to refuel without anyone stepping in. Then another truck starts losing tyre pressure, and this time an operator decides where it goes.
 
-<YouTubeLite id="VMoWwXf4IAI" title="DeviceChain in a simulated quarry: reading, rule, alarm, command" />
+<YouTubeLite id="VMoWwXf4IAI" title="DeviceChain in a simulated quarry: a truck low on fuel and a tyre alarm" />
 
 ## Why DeviceChain
 

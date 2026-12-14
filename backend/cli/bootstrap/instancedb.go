@@ -50,6 +50,73 @@ type instanceDBQuerier interface {
 // pgconn here for one type.
 type pgconnCommandTag = interface{ String() string }
 
+// All login writers take the same session lock on postgres. A writer paused
+// between a Lease check and SQL submission cannot overtake a successor's
+// changes. Confirm again after waiting, and before each subsequent write.
+//
+// The wait is bounded: pg_advisory_lock waits for as long as the holder keeps it, and a
+// holder that stalled (a run suspended mid-write, a session left open by a hung client)
+// would otherwise hold its successor here past every deadline the successor checks only
+// between attempts.
+func lockLoginChanges(ctx context.Context, q instanceDBQuerier, confirm func(context.Context) error) (func(), error) {
+	if err := awaitAdmissionLock(ctx, q); err != nil {
+		return nil, err
+	}
+	unlock := func() {
+		_, _ = q.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", int64(instanceAdmissionLock))
+	}
+	if err := confirm(ctx); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
+// awaitAdmissionLock takes instanceAdmissionLock, waiting at most admissionLockWait.
+func awaitAdmissionLock(run context.Context, q instanceDBQuerier) error {
+	ctx, cancel := context.WithTimeout(run, admissionLockWait)
+	defer cancel()
+	if _, err := q.Exec(ctx, "select pg_advisory_lock($1)", int64(instanceAdmissionLock)); err != nil {
+		if run.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("serialising admission to the relational store: another session has held its "+
+				"admission lock for %s; check pg_locks for the advisory lock's holder: %w", admissionLockWait, err)
+		}
+		return fmt.Errorf("serialising admission to the relational store: %w", err)
+	}
+	return nil
+}
+
+const instanceSessionsSQL = `select count(*) filter (where pg_terminate_backend(pid, 5000))
+		from pg_stat_activity where datname = $1 and usename = current_user and pid <> pg_backend_pid()`
+
+type fencedLoginSession struct {
+	instanceDBQuerier
+	confirm func(context.Context) error
+}
+
+func (s fencedLoginSession) Exec(ctx context.Context, sql string, args ...any) (pgconnCommandTag, error) {
+	if sql != "ROLLBACK" && sql != "RESET ROLE" {
+		if err := s.confirm(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return s.instanceDBQuerier.Exec(ctx, sql, args...)
+}
+
+func (s fencedLoginSession) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	// This SELECT terminates other sessions, once per round.
+	if sql == areaLoginSessionsSQL || sql == instanceSessionsSQL {
+		if err := s.confirm(ctx); err != nil {
+			return refusedLoginRow{err}
+		}
+	}
+	return s.instanceDBQuerier.QueryRow(ctx, sql, args...)
+}
+
+type refusedLoginRow struct{ err error }
+
+func (r refusedLoginRow) Scan(...any) error { return r.err }
+
 // pgxSession adapts *pgx.Conn to instanceDBQuerier.
 type pgxSession struct{ conn *pgx.Conn }
 
@@ -87,6 +154,11 @@ const rdbReservedConnections = 20
 // instances, which take different cluster claims. A session-level advisory lock, so it
 // is released when the provisioner's session ends however this returns.
 const instanceAdmissionLock = 0x6463_7264_6261_646d // "dcrdbadm"
+
+// admissionLockWait bounds the wait for instanceAdmissionLock. A healthy holder keeps it for
+// one bounded admission or login change, well inside this; the bound is the time a whole
+// database provisioning attempt is given.
+var admissionLockWait = instanceDatabaseTimeout
 
 // errNoConnectionBudget marks an instance the store has no connections left for.
 var errNoConnectionBudget = errors.New("the relational store has no connection budget left for this instance")
@@ -139,15 +211,14 @@ func ensureInstanceDatabaseAndAreaLoginsFenced(ctx context.Context, q instanceDB
 		return err
 	}
 
-	if _, err := q.Exec(ctx, "select pg_advisory_lock($1)", int64(instanceAdmissionLock)); err != nil {
-		return fmt.Errorf("serialising admission to the relational store: %w", err)
-	}
-	defer func() {
-		_, _ = q.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", int64(instanceAdmissionLock))
-	}()
-	if err := confirm(ctx); err != nil {
+	unlock, err := lockLoginChanges(ctx, q, confirm)
+	if err != nil {
 		return err
 	}
+	defer unlock()
+	// closing is the unfenced session, for the one write that only takes access away.
+	closing := q
+	q = fencedLoginSession{q, confirm}
 	if err := admitInstance(ctx, q, instance, admitted(admit, limitsOf(areas))); err != nil {
 		return err
 	}
@@ -202,7 +273,8 @@ func ensureInstanceDatabaseAndAreaLoginsFenced(ctx context.Context, q instanceDB
 		// CREATE DATABASE cannot run inside a transaction block, and does not here: each
 		// Exec on a plain connection is its own implicit transaction.
 		if _, err := q.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s OWNER %s", ident, ident)); err != nil {
-			return fmt.Errorf("creating the database for instance %q: %w", instance, err)
+			return closeAfterFailedCreate(ctx, closing, ident, instance,
+				fmt.Errorf("creating the database for instance %q: %w", instance, err))
 		}
 	case storeStateForeign:
 		return refuseAPreIsolationDatabase(instance, store)
@@ -218,15 +290,21 @@ func ensureInstanceDatabaseAndAreaLoginsFenced(ctx context.Context, q instanceDB
 	// 🔴 AS THE OWNER. REVOKE by anyone else who holds no grant option is not an error —
 	// it is a WARNING that nothing was revoked, and PUBLIC keeps CONNECT. So the revoke
 	// runs as the login, and the result is then read back rather than assumed.
-	if _, err := q.Exec(ctx, "SET ROLE "+ident); err != nil {
-		return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
+	//
+	// 🔴 NOT FENCED. A run that lost the lock after CREATE DATABASE must still close the
+	// database it opened: fenced, the REVOKE was the write refused, and every login on the
+	// store could connect until some later run got this far. Taking PUBLIC's access away is
+	// what any holder wants and cannot undo a successor's work; the next fenced statement
+	// still stops this run.
+	//
+	// 🔴 NOR CANCELLED WITH THE RUN. An interrupt that lands between CREATE DATABASE and here
+	// cancels ctx, and a revoke on ctx would then never be sent: the database would stay open
+	// to every login on the store. So the revoke has a bounded context of its own.
+	if err := revokePublicAccess(ctx, closing, ident, instance); err != nil {
+		return err
 	}
-	_, revokeErr := q.Exec(ctx, fmt.Sprintf("REVOKE CONNECT, TEMPORARY ON DATABASE %s FROM PUBLIC", ident))
-	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
-		return fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err)
-	}
-	if revokeErr != nil {
-		return fmt.Errorf("revoking PUBLIC's access to the database for instance %q: %w", instance, revokeErr)
+	if err := confirm(ctx); err != nil {
+		return err
 	}
 	var publicCanConnect bool
 	if err := q.QueryRow(ctx,
@@ -432,7 +510,7 @@ func dropInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance str
 			dropErr = dropInstanceDatabaseWithoutForce(ctx, q, instance, ident)
 		}
 		if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
-			return fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err)
+			return errors.Join(dropErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err))
 		}
 		if dropErr != nil {
 			// 🔴 A SESSION THIS ROLE CANNOT END IS A WAIT, NOT A REFUSAL. FORCE terminates
@@ -509,8 +587,7 @@ func dropInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance str
 // runs once per attempt, and the attempts are bounded by the caller's deadline.
 func dropInstanceDatabaseWithoutForce(ctx context.Context, q instanceDBQuerier, instance, ident string) error {
 	var ended int
-	if err := q.QueryRow(ctx, `select count(*) filter (where pg_terminate_backend(pid, 5000))
-		from pg_stat_activity where datname = $1 and usename = current_user and pid <> pg_backend_pid()`,
+	if err := q.QueryRow(ctx, instanceSessionsSQL,
 		instance).Scan(&ended); err != nil {
 		return fmt.Errorf("ending the sessions of the login for instance %q on its database: %w", instance, err)
 	}
@@ -565,4 +642,47 @@ func scramSHA256Verifier(password string) (string, error) {
 		return "", errors.New("a SCRAM verifier contained a quote, which base64 cannot produce")
 	}
 	return v, nil
+}
+
+// revokePublicAccess takes PUBLIC's CONNECT and TEMPORARY on the instance's database, as
+// its owner, on a bounded context detached from the run's: see the call site for why it is
+// neither fenced nor cancelled with the run.
+func revokePublicAccess(run context.Context, closing instanceDBQuerier, ident, instance string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(run), dropTakeBackTimeout)
+	defer cancel()
+	if _, err := closing.Exec(ctx, "SET ROLE "+ident); err != nil {
+		return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
+	}
+	_, revokeErr := closing.Exec(ctx, fmt.Sprintf("REVOKE CONNECT, TEMPORARY ON DATABASE %s FROM PUBLIC", ident))
+	if _, err := closing.Exec(ctx, "RESET ROLE"); err != nil {
+		return errors.Join(revokeErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err))
+	}
+	if revokeErr != nil {
+		return fmt.Errorf("revoking PUBLIC's access to the database for instance %q: %w", instance, revokeErr)
+	}
+	return nil
+}
+
+// closeAfterFailedCreate answers a CREATE DATABASE that returned an error, which does not
+// mean the database was not made: PostgreSQL can commit it and the reply be lost to a
+// cancellation or a dropped connection. Asked on a detached, bounded context, a database
+// that is there and this instance's is closed to PUBLIC before the error is returned. One
+// that cannot be checked is named in the error; the next run that reaches it (the "ours"
+// path) revokes again.
+func closeAfterFailedCreate(run context.Context, closing instanceDBQuerier, ident, instance string, createErr error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(run), dropTakeBackTimeout)
+	defer cancel()
+	store, err := readInstanceStore(ctx, closing, instance)
+	if err != nil {
+		return errors.Join(createErr, fmt.Errorf("could not tell whether the database for instance %q was "+
+			"created anyway, so it may still be open to every login on the relational store until a "+
+			"re-run of this command closes it: %w", instance, err))
+	}
+	if store.State != storeStateOurs {
+		return createErr
+	}
+	if err := revokePublicAccess(run, closing, ident, instance); err != nil {
+		return errors.Join(createErr, err)
+	}
+	return createErr
 }

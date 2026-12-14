@@ -189,7 +189,7 @@ func uninstalls(t *testing.T, instance string, rels ...*release.Release) ([]stri
 	t.Cleanup(func() { helmActionConfigFor = restore })
 	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
 
-	err := helmUninstall(context.Background(), "kind-test", instance)
+	err := helmUninstall(context.Background(), "kind-test", instance, noFence)
 
 	live, listErr := store.ListDeployed()
 	if listErr != nil {

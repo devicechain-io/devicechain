@@ -30,9 +30,16 @@ const (
 	GuardIncorrect = "INCORRECT"
 )
 
+// WriterProtocol is the first version with explicit enforcement capabilities.
+// It is independent of the ledger protocol and of a tenant's activation epoch.
+const WriterProtocol int32 = 1
+
 type ReadinessEvidence struct {
 	Tenant          string
 	WriterUID       string
+	WriterProtocol  int32
+	CanEnforce      bool
+	Transports      []string
 	Guard           string
 	Paths           []string
 	PolicyRevision  string
@@ -44,7 +51,34 @@ type ReadinessEvidence struct {
 // ReadinessProbe identifies the process addressed by the writer census. The
 // chart supplies the Pod UID through the downward API.
 func ReadinessProbe(tenant string) ReadinessEvidence {
-	return ReadinessEvidence{Tenant: tenant, WriterUID: os.Getenv("DC_POD_UID"), Paths: []string{}}
+	// Neither owner yet implements enforcement at every effect boundary.
+	// Never infer support from a successful SHADOW read or an installed guard.
+	return ReadinessEvidence{Tenant: tenant, WriterUID: os.Getenv("DC_POD_UID"),
+		WriterProtocol: WriterProtocol, CanEnforce: false, Transports: []string{}, Paths: []string{}}
+}
+
+// WriterBlocker checks one process, including replicas that supply no store
+// evidence. Transport support covers final handoff, retries and outstanding
+// grants, including reconnect, HTTP re-pull and nonce rotation.
+func (e ReadinessEvidence) WriterBlocker(area string) string {
+	if e.WriterProtocol != WriterProtocol {
+		return "WRITER_PROTOCOL_UNSUPPORTED"
+	}
+	if !e.CanEnforce {
+		return "WRITER_ENFORCEMENT_UNAVAILABLE"
+	}
+	switch area {
+	case DeviceManagement:
+	case CommandDelivery:
+		for _, transport := range []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"} {
+			if !slices.Contains(e.Transports, transport) {
+				return "WRITER_TRANSPORT_UNSUPPORTED"
+			}
+		}
+	default:
+		return "WRITER_UNVERIFIED"
+	}
+	return ""
 }
 
 type ReadinessBlocker struct {

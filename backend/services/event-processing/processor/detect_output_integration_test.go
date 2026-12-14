@@ -16,6 +16,7 @@
 // (hack/integration-tests.sh does exactly this for the tests):
 //
 //	docker run -d --name dc-it -e POSTGRES_PASSWORD=postgres -P postgres:16
+//	export DC_IT_PGHOST=127.0.0.1
 //	export DC_IT_PGPORT=$(docker port dc-it 5432/tcp | head -n1 | sed 's/.*://')
 //	go test -tags integration -count=1 ./processor -run Postgres -v
 //	go test -tags integration ./processor -run '^$' -bench BenchmarkDetectOutputBaselineReal \
@@ -171,7 +172,7 @@ func TestTheOutputOracleOnPostgresAndJetStream(t *testing.T) {
 	timer.fenceN.Store(0)
 	timer.otherN.Store(0)
 	r := newOutputRig(t, outputRigSpec{fx: oracleFixture, broker: w, stats: stats, snapshots: detperfPostgres(t),
-		variant: variantA, checkpointEvents: oracleCheckpoint})
+		variant: oracleBaseline, checkpointEvents: oracleCheckpoint})
 	r.run(t, oracleFixture.messages(t, oracleInputs, r.log))
 
 	v := judgeOutput(oracleFixture, oracleInputs, r.log.snapshot())

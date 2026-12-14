@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -471,8 +472,7 @@ func (api *Api) AgentProposals(ctx context.Context, criteria AgentProposalSearch
 	if criteria.Kind != nil && !alarmProposalKind(*criteria.Kind) {
 		return nil, fmt.Errorf("unknown proposal kind %q", *criteria.Kind)
 	}
-	results := make([]AgentProposal, 0)
-	db, pag := api.RDB.ListOf(ctx, &AgentProposal{}, func(q *gorm.DB) *gorm.DB {
+	filters := func(q *gorm.DB) *gorm.DB {
 		if viewer != nil {
 			q = q.Where("agent_proposals.proposer_client = ? AND agent_proposals.proposer_sub = ?", viewer.Client, viewer.Principal)
 		}
@@ -483,12 +483,24 @@ func (api *Api) AgentProposals(ctx context.Context, criteria AgentProposalSearch
 			q = q.Where("agent_proposals.kind = ?", *criteria.Kind)
 		}
 		return q
-	}, criteria.Pagination)
-	db.Find(&results)
-	if db.Error != nil {
-		return nil, db.Error
 	}
-	return &AgentProposalSearchResults{Results: results, Pagination: pag}, nil
+
+	// COUNT and Find must see the same ledger even if a proposal commits between them.
+	db := api.RDB.DB(ctx)
+	var opts *sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	}
+	page := &AgentProposalSearchResults{Results: make([]AgentProposal, 0)}
+	err := db.Transaction(func(tx *gorm.DB) error {
+		query, pagination := api.RDB.ListOfDB(tx, &AgentProposal{}, filters, criteria.Pagination)
+		page.Pagination = pagination
+		return query.Find(&page.Results).Error
+	}, opts)
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 // pendingProposal reads a proposal for a person's decision and checks it is still decidable: still

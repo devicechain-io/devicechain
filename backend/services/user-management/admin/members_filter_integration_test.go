@@ -85,6 +85,54 @@ func newPostgresPlaneEnv(t *testing.T) *planeEnv {
 	return e
 }
 
+func TestPostgresMembershipAddRacingTenantPurge(t *testing.T) {
+	checkMembershipAddRacingTenantPurge(t, func(t *testing.T) (*Service, *gorm.DB) {
+		e := newPostgresPlaneEnv(t)
+		return e.s, e.db
+	})
+
+	// Park the first transaction after its decision. The other must wait on
+	// the tenant row. Removing the locks lets both pass their checks.
+	for _, unlocked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("without_locks=%t", unlocked), func(t *testing.T) {
+			e := newPostgresPlaneEnv(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			const email = "racer@example.com"
+			require.NoError(t, e.s.iam.CreateIdentity(ctx, &iam.Identity{Email: email, Enabled: true}))
+			release := concurrencytest.Park(t, e.db, false, func(tx *gorm.DB) bool {
+				_, inTx := tx.Statement.ConnPool.(gorm.TxCommitter)
+				return inTx && (tx.Statement.Table == "iam_memberships" || tx.Statement.Table == "iam_identities")
+			})
+			add, purge := make(chan error, 1), make(chan error, 1)
+			go func() {
+				_, err := e.s.AddMembership(concurrencytest.Context(ctx, unlocked), email, "acme", nil)
+				add <- err
+			}()
+			go func() {
+				_, err := e.s.DeleteTenant(concurrencytest.Context(ctx, unlocked), "acme")
+				purge <- err
+			}()
+			release(2)
+			addErr, purgeErr := <-add, <-purge
+			if unlocked {
+				require.NoError(t, addErr)
+				require.NoError(t, purgeErr, "without locks both writes must slip through")
+			} else if addErr == nil {
+				require.ErrorIs(t, purgeErr, ErrTenantHasMemberships)
+			} else {
+				require.NoError(t, purgeErr)
+				require.ErrorIs(t, addErr, ErrTenantDeleted)
+			}
+		})
+	}
+}
+
+func TestPostgresTierRenamePreservesConcurrentBudgetAndOrder(t *testing.T) {
+	e := newPostgresPlaneEnv(t)
+	checkTierRenamePreservesConcurrentBudgetAndOrder(t, e.s, e.db)
+}
+
 func TestPostgresTwoAdminsRemovingEachOtherLeaveOne(t *testing.T) {
 	for _, unlocked := range []bool{false, true} {
 		for round := 0; round < 5; round++ {

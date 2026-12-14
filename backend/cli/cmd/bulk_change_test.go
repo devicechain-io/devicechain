@@ -139,6 +139,7 @@ func TestBulkChangeRejectsInvalidInputBeforeAuthentication(t *testing.T) {
 		{"create"}, {"create", "--kind", "config.set", "--key", "k", "--device", "d", "--value", "x"},
 		{"create", "--kind", "facets.set", "--key", "k", "--device", "d", "--unset"},
 		{"create", "--kind", "facets.set", "--key", "k", "--device", "d", "--value", " ", "--type", "STRING"},
+		{"create", "--kind", "facets.set", "--key", " k ", "--device", "d", "--value", "x", "--type", "STRING"},
 		append(append([]string{}, valid...), "--value", "x"),
 		append(append([]string{}, valid...), "--devices-file", "other.txt"),
 		append(append([]string{}, valid...), "--max-posts-per-second", "51"),

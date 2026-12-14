@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -76,6 +77,58 @@ func (w *failingWriter) WriteToDevice(_ context.Context, _ string, msgs ...messa
 	return w.err
 }
 func (w *failingWriter) HandleResponse(error) {}
+
+// The transport has already confirmed the envelope when the publisher times out.
+type confirmingWriter struct {
+	failingWriter
+	t         *testing.T
+	api       *model.Api
+	confirmed string
+}
+
+func (w *confirmingWriter) WriteToDevice(ctx context.Context, _ string, msgs ...messaging.Message) error {
+	require.Len(w.t, msgs, 1)
+	var envelope deliveryEnvelope
+	require.NoError(w.t, json.Unmarshal(msgs[0].Value, &envelope))
+	next, ok, err := w.api.ConfirmDispatch(ctx, envelope.Token, envelope.DispatchNonce)
+	require.NoError(w.t, err)
+	require.True(w.t, ok)
+	require.NotEmpty(w.t, next)
+	require.NotEqual(w.t, envelope.DispatchNonce, next)
+	w.confirmed = next
+	return context.DeadlineExceeded
+}
+
+func TestPublishTimeoutCannotReleaseAConfirmedDispatch(t *testing.T) {
+	for name, failures := range map[string]int{"retry": 0, "at bound": 2} {
+		t.Run(name, func(t *testing.T) {
+			api := realApi(t)
+			api.MaxDispatchFailures = 3
+			ctx := core.WithTenant(context.Background(), "acme")
+			cmd, err := api.CreateCommand(ctx, &model.CommandCreateRequest{
+				Token: "confirmed", DeviceToken: "pump-1", Name: "reboot",
+			})
+			require.NoError(t, err)
+			require.NoError(t, api.RDB.DB(ctx).Model(cmd).Update("dispatch_failures", failures).Error)
+			writer := &confirmingWriter{t: t, api: api}
+			proc := exhaustionProc(api, writer)
+			require.ErrorIs(t, proc.deliverCommand(ctx, cmd, pathSweep, routing{}), context.DeadlineExceeded)
+
+			row := loadByToken(t, api, ctx, cmd.Token)
+			require.Equal(t, model.CommandSent.String(), row.Status)
+			require.True(t, row.SentTime.Valid)
+			require.Equal(t, writer.confirmed, row.DispatchNonce.String)
+			require.Equal(t, failures, row.DispatchFailures)
+			require.Zero(t, counterValue(t, proc.DispatchesExhausted))
+			_, claimed, err := api.MarkSent(ctx, cmd.ID)
+			require.NoError(t, err)
+			require.False(t, claimed)
+			settled, err := api.MarkResponse(ctx, cmd.Token, cmd.DeviceToken, writer.confirmed, true, model.ReachAnswered, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, model.CommandSuccessful.String(), settled.Status)
+		})
+	}
+}
 
 // dispatchNonceOf reads the nonce out of the delivery envelope a writer captured, which is
 // the only place a device ever sees it.

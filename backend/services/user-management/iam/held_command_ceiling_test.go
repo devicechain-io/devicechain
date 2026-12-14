@@ -38,7 +38,7 @@ func TestUpdateTenantRoundTripsHeldCommandCeiling(t *testing.T) {
 
 	tt := reload()
 	tt.HeldCommandCeiling = inp(2500)
-	require.NoError(t, s.UpdateTenant(ctx, tt))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"HeldCommandCeiling"}))
 	require.NotNil(t, reload().HeldCommandCeiling,
 		"heldCommandCeiling is missing from UpdateTenant's Select allowlist — the write is silently dropped")
 	require.Equal(t, 2500, *reload().HeldCommandCeiling)
@@ -47,13 +47,13 @@ func TestUpdateTenantRoundTripsHeldCommandCeiling(t *testing.T) {
 	// offline fleet fills the queue, and the one where a silent no-op is most expensive.
 	tt = reload()
 	tt.HeldCommandCeiling = inp(500)
-	require.NoError(t, s.UpdateTenant(ctx, tt))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"HeldCommandCeiling"}))
 	require.Equal(t, 500, *reload().HeldCommandCeiling)
 
 	// Clearing reverts to inherit (the tier, then the service default) — NULL, not 0.
 	tt = reload()
 	tt.HeldCommandCeiling = nil
-	require.NoError(t, s.UpdateTenant(ctx, tt))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"HeldCommandCeiling"}))
 	require.Nil(t, reload().HeldCommandCeiling,
 		"clearing the override must write NULL (inherit), not leave the old bound in place")
 }

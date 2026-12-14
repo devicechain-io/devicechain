@@ -37,6 +37,13 @@ func batchLockReplica(t *testing.T, base *Api) *Api {
 	return NewApi(mgr)
 }
 
+func TestPostgresCancelCommitBetweenParkCheckAndUpdate(t *testing.T) {
+	testCancelDuringRetirement(t, func(t *testing.T) (*Api, *Api) {
+		a := newPostgresApi(t)
+		return a, batchLockReplica(t, a)
+	})
+}
+
 func TestConcurrentBatchesNeverOvershootTheTenantLimitOnPostgres(t *testing.T) {
 	for _, bypass := range []bool{false, true} {
 		t.Run(map[bool]string{false: "guarded", true: "without-admission-lock-overshoots"}[bypass], func(t *testing.T) {

@@ -14,12 +14,14 @@ import (
 
 func TestSnapshotCapabilitiesMatchPlanner(t *testing.T) {
 	capabilities := FleetSnapshotCapabilities()
+	require.EqualValues(t, 2, capabilities.ContractVersion)
 	require.Equal(t, ledger.DriverProtocol(2), capabilities.DriverProtocol)
 	require.Equal(t, []string{FleetKindConfigSet}, capabilities.SupportedKinds)
-	require.EqualValues(t, fleetSnapshotPlanCap, capabilities.MaxTargets)
-	require.EqualValues(t, 1, capabilities.MaxKeys)
+	require.EqualValues(t, 256, capabilities.MaxTargets)
+	require.EqualValues(t, 16, capabilities.MaxKeys)
 	require.EqualValues(t, ledger.MaxIntentBytes, capabilities.MaxIntentBytes)
 	require.False(t, capabilities.StartActivated)
+	require.False(t, capabilities.CanStart(FleetKindConfigSet))
 }
 
 func TestSnapshotContractPreservesProtocolOne(t *testing.T) {

@@ -1,0 +1,94 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Preview. Enable the nightly only on a provisioned drill runner. A scheduled
+# kind pass alone is never release evidence. Dispatch on main for the required
+# GKE round at the same SHA, with the supported rates set by release engineering.
+name: Bulk change 100k
+
+on:
+  schedule:
+    - cron: '37 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bulk-change-drill
+  cancel-in-progress: false
+
+jobs:
+  controls:
+    if: >-
+      github.repository == 'devicechain-io/devicechain' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'schedule' && vars.F6L_NIGHTLY == 'true'))
+    runs-on: dc-drill-perf
+    timeout-minutes: 120
+    env:
+      DC_IT_PGHOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+      - name: Prove the judges independently
+        run: |
+          go test -count=1 -run '^TestF6L' ./backend/tools/apiprobe
+          go build -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
+          F6L_PROBE="$RUNNER_TEMP/apiprobe" bash hack/bulk-change-f6l.sh --self-test
+      - name: Require both pinned PostgreSQL suites
+        run: |
+          DC_F6M_REPORT_DIR="$PWD/pg16" bash hack/migration-diff.sh verify
+          deploy/images/timescaledb/build.sh operand:ci
+          DC_F6M_REPORT_DIR="$PWD/pg17" MDIFF_LAUNCH=operand MDIFF_IMAGE=operand:ci bash hack/migration-diff.sh verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: planner-${{ github.sha }}
+          path: pg1*/report.json
+          if-no-files-found: error
+
+  measure:
+    needs: controls
+    if: >-
+      github.repository == 'devicechain-io/devicechain' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        platform: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["kind","gke"]' || '["kind"]') }}
+    runs-on: dc-drill-perf
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+      - name: Measure previous-release overlap and converged dispatch
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          F6L_SUPPORTED_MQTT: ${{ vars.F6L_SUPPORTED_MQTT }}
+          F6L_SUPPORTED_HTTP: ${{ vars.F6L_SUPPORTED_HTTP }}
+        run: |
+          go build -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
+          # Private runner fixtures contain kubeconfig and receipt paths.
+          set -a
+          # shellcheck source=/dev/null
+          source "$HOME/.devicechain/f6l/$PLATFORM.env"
+          set +a
+          [[ "$F6L_IMAGE" == *":$GITHUB_SHA" ]]
+          F6L_PROBE="$RUNNER_TEMP/apiprobe" bash hack/bulk-change-f6l.sh "$PLATFORM" evidence
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bulk-change-${{ matrix.platform }}-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            evidence/*.json
+            evidence/*/summary.json

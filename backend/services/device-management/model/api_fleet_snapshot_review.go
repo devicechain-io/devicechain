@@ -27,6 +27,7 @@ type fleetSnapshotReview struct {
 	ReviewExpiresAt    time.Time       `json:"reviewExpiresAt"`
 	PlanDigest         string          `json:"planDigest"`
 	Count              int32           `json:"count"`
+	WaveSizes          []int32         `json:"waveSizes,omitempty"`
 	Refused            int32           `json:"refused"`
 	Approval           ledger.Approval `json:"approval"`
 }
@@ -43,8 +44,28 @@ func (api *Api) reviewFleetSnapshotPlan(ctx context.Context, opID uint, expected
 	if opID == 0 || expectedDigest == "" {
 		return nil, errFleetSnapshotReviewChanged
 	}
+	// Keep the cursor local to a review. Each page rechecks the selected
+	// seal under the fence, and no reviewer writes a shared checkpoint.
+	var copiedDigest string
+	for after := int32(0); ; after += fleetSnapshotPlanChunk {
+		body, digest, err := api.reviewFleetSnapshotPage(ctx, tenant, opID, expectedDigest, after, copiedDigest)
+		if err != nil {
+			return nil, err
+		}
+		if after+fleetSnapshotPlanChunk >= body.Count {
+			if digest != body.PlanDigest {
+				return nil, errFleetSnapshotReviewChanged
+			}
+			return body, nil
+		}
+		copiedDigest = digest
+	}
+}
+
+func (api *Api) reviewFleetSnapshotPage(ctx context.Context, tenant string, opID uint, expectedDigest string, after int32, seed string) (*fleetSnapshotReview, string, error) {
 	var body fleetSnapshotReview
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	var copiedDigest string
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 			return err
 		}
@@ -56,7 +77,7 @@ func (api *Api) reviewFleetSnapshotPlan(ctx context.Context, opID uint, expected
 			return err
 		}
 		if op.Dispatch != FleetDispatchReady || !fleetIsSnapshotPlan(&op) ||
-			op.ContractVersion != ledger.SnapshotPlanContractVersion || op.ContractDigest != expectedDigest ||
+			op.ContractDigest != expectedDigest ||
 			op.TargetCount <= 0 || op.TargetCount > fleetSnapshotPlanCap {
 			return errFleetSnapshotReviewChanged
 		}
@@ -74,6 +95,10 @@ func (api *Api) reviewFleetSnapshotPlan(ctx context.Context, opID uint, expected
 			json.Unmarshal([]byte(contract.Body), &body) != nil {
 			return errFleetSnapshotReviewChanged
 		}
+		intent, err := body.normalizeIntent()
+		if err != nil || body.contractVersion() != op.ContractVersion || intent != op.Intent {
+			return errFleetSnapshotReviewChanged
+		}
 		canonical, err := ledger.Canonical(body)
 		if err != nil || string(canonical) != contract.Body || !body.matchesOperation(&op, &contract, tenant) {
 			return errFleetSnapshotReviewChanged
@@ -82,24 +107,34 @@ func (api *Api) reviewFleetSnapshotPlan(ctx context.Context, opID uint, expected
 		if err != nil || digest != expectedDigest {
 			return errFleetSnapshotReviewChanged
 		}
-		copiedDigest, err := fleetSnapshotPlanCopyDigest(tx, &op)
+		if after == 0 {
+			seed = op.RequestDigest
+		}
+		// The predecessor could record selectors without freezing them, or
+		// seal multiple pages without arming a generation. Neither is safe
+		// to review. Keep single-page, implicit legacy plans readable.
+		if len(body.WaveSizes) == 0 {
+			if body.Count > fleetSnapshotPlanChunk || body.Patch != nil && len(body.Patch.Waves) != 0 {
+				return errFleetSnapshotReviewChanged
+			}
+		} else if err := fleetSnapshotGeneration(tx, op.ID, false); err != nil {
+			return errFleetSnapshotReviewChanged
+		}
+		if err := fleetCheckSnapshotWaves(tx, &op, body.WaveSizes); err != nil {
+			return err
+		}
+		copiedDigest, err = fleetSnapshotPlanCopyDigest(tx, &op, after, seed)
 		if err != nil {
 			return err
 		}
-		if copiedDigest != body.PlanDigest {
-			return errFleetSnapshotReviewChanged
-		}
 		return fleetSnapshotPlanStillLive(tx, body.ReviewExpiresAt)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return &body, nil
+	return &body, copiedDigest, err
 }
 
 func (b *fleetSnapshotReview) matchesOperation(op *FleetOperation, contract *FleetOperationContract, tenant string) bool {
-	intent, err := ledger.Canonical(b.Intent)
-	return err == nil && string(intent) == op.Intent && b.V == 2 && b.Tenant == tenant &&
+	requestDigest, err := ledger.Digest(b.fleetSnapshotPlanRequest)
+	return err == nil && requestDigest == op.RequestDigest && b.Tenant == tenant &&
 		b.OperationID == op.ID && b.Token == op.Token && b.SnapshotID == uint(op.SnapshotId.Int64) &&
 		b.Kind == FleetKindConfigSet && b.Kind == op.Kind && b.Name == op.Name && b.Actor == op.Initiator &&
 		b.PlanDigest == op.PlanDigest && b.Count == op.TargetCount && b.Refused == 0 &&

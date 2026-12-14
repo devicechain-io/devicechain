@@ -262,7 +262,7 @@ func buildLpwan(nmgr *messaging.NatsManager, infra mscfg.InfrastructureConfigura
 		ReadPacer:     core.NewReadPacer(Microservice, "lpwan downlink reports"),
 	})
 	adapter := lpwan.New(reader, responses, cmddownlink.NewClaimer(claimClient, cdURL),
-		lpwan.NewStoreLinks(Api, processor.NewSecretResolver(SecretStore)),
+		lpwan.NewStoreLinks(Api, Api),
 		lpwan.NewServiceDevices(deviceClient, dmURL), lpwan.Router{ChirpStack: lpwan.NewChirpStack(guard), TTS: lpwan.NewTTS(guard), Webhook: lpwan.NewWebhook(guard)}, LpwanMetrics,
 		lpwan.Options{
 			Workers:       Configuration.MaxConcurrentSends,
@@ -400,7 +400,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// manager that consumes them.
 			buildMetrics()
 			ReceiptStore = model.NewDispatchReceipts(RdbManager)
-			Receipts = usagereceipt.NewBatcher(ReceiptStore, DispatchMetrics.RecordReceiptsLost, "connector dispatch")
+			Receipts = usagereceipt.NewMeteredBatcher(ReceiptStore, Microservice,
+				"connector_usage_receipts_lost_by_tenant_total", "connector dispatch", DispatchMetrics.RecordReceiptsLost)
 			return nil
 		},
 		// The secret store, the rate limiter and the Api must already exist when this runs,
@@ -429,6 +430,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 	// Published for the rest of the service, which names these managers directly.
 	NatsManager, GraphQLManager = Svc.Nats, Svc.GraphQL
+	graphql.RegisterAdminHandler(Microservice.Mux(), Api, Microservice.Readiness)
 	return nil
 }
 

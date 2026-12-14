@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -303,6 +304,9 @@ func ParseRetentionWindow(s string) (time.Duration, error) {
 		"w": 7 * 24 * time.Hour,
 		"m": 31 * 24 * time.Hour,
 	}[m[2]]
+	if time.Duration(n) > math.MaxInt64/unit {
+		return 0, fmt.Errorf("recovery window %q exceeds the maximum duration", s)
+	}
 	return time.Duration(n) * unit, nil
 }
 
@@ -311,6 +315,7 @@ type backupView struct {
 	Name, Phase, Method, Cluster string
 	UID                          types.UID
 	Created, StoppedAt           time.Time
+	Deleting                     bool
 }
 
 func (b backupView) age() string {
@@ -322,6 +327,7 @@ func (b backupView) age() string {
 
 func viewOf(u *unstructured.Unstructured) backupView {
 	v := backupView{Name: u.GetName(), UID: u.GetUID(), Created: u.GetCreationTimestamp().Time}
+	v.Deleting = u.GetDeletionTimestamp() != nil
 	v.Phase, _, _ = unstructured.NestedString(u.Object, "status", "phase")
 	v.Method, _, _ = unstructured.NestedString(u.Object, "spec", "method")
 	v.Cluster, _, _ = unstructured.NestedString(u.Object, "spec", "cluster", "name")
@@ -352,6 +358,11 @@ func selectForPruning(backups []backupView, window time.Duration, now time.Time)
 	var before []backupView
 	var out []backupView
 	for _, b := range backups {
+		// A finalizer can keep a completed Backup visible after deletion starts.
+		// It can no longer serve as the recovery base.
+		if b.Deleting {
+			continue
+		}
 		switch b.Phase {
 		case backupPhaseCompleted:
 			if !b.StoppedAt.IsZero() && b.StoppedAt.Before(start) {

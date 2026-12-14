@@ -17,6 +17,7 @@ import (
 )
 
 type enqueueControlReceipt struct {
+	activation  control.Activation
 	incarnation *rdb.TenantIncarnation
 	placement   rdb.EvidencePlacement
 	captured    time.Time
@@ -25,15 +26,15 @@ type enqueueControlReceipt struct {
 	allCached   bool
 }
 
-// controlBoundary observes the raw adapter output before handing the row to the journal.
-func (api *Api) controlBoundary(stage controljournal.Stage, decision control.Decision) control.Action {
-	adapter := api.controlBoundaryAdapter
-	if adapter == nil {
-		return api.ControlJournal.Boundary(stage, decision)
+func (api *Api) controlBoundary(row *controljournal.Row, active control.Activation, stamp control.PolicyStamp) {
+	if api.commandBoundary != nil {
+		row.Action = api.commandBoundary(row, active, stamp)
+	} else if adapter := api.controlBoundaryAdapter; adapter != nil {
+		row.Action = adapter(control.ModeShadow, row.Decision)
+		api.ControlJournal.RecordBoundaryAction(row.Stage, row.Action)
+	} else {
+		api.ControlJournal.BoundaryFor(row, active, stamp)
 	}
-	action := adapter(control.ModeShadow, decision)
-	api.ControlJournal.RecordBoundaryAction(stage, action)
-	return action
 }
 
 type enqueueDecision struct {
@@ -44,13 +45,18 @@ type enqueueDecision struct {
 const unknownCampaignWriter = "unknown"
 
 type campaignFiringEvidence struct {
-	Writer   string
-	Captured time.Time
-	Devices  map[string]enqueueDecision
+	Writer     string
+	Captured   time.Time
+	Devices    map[string]enqueueDecision
+	Activation *control.Activation `json:",omitempty"`
 }
 
 func (r *enqueueControlReceipt) campaignEvidence() *datatypes.JSON {
-	data, err := json.Marshal(campaignFiringEvidence{Writer: r.effect.Writer, Captured: r.captured, Devices: r.devices})
+	saved := campaignFiringEvidence{Writer: r.effect.Writer, Captured: r.captured, Devices: r.devices}
+	if r.activation.Verified {
+		saved.Activation = &r.activation
+	}
+	data, err := json.Marshal(saved)
 	if err != nil {
 		return nil
 	}
@@ -59,7 +65,7 @@ func (r *enqueueControlReceipt) campaignEvidence() *datatypes.JSON {
 }
 
 func (api *Api) controlEnqueueReceipt(ctx context.Context, effect ControlEffect) *enqueueControlReceipt {
-	if api.ControlJournal == nil {
+	if api.ControlJournal == nil && !api.checksControl() {
 		return nil
 	}
 	return &enqueueControlReceipt{captured: time.Now(), placement: api.RDB.EvidencePlacementOf(ctx),
@@ -110,7 +116,7 @@ func (r *enqueueControlReceipt) cacheHit(devices []string) {
 }
 
 func (api *Api) journalCommandEnqueue(ctx context.Context, r *enqueueControlReceipt, cmd *Command) {
-	if r == nil {
+	if r == nil || api.ControlJournal == nil {
 		return
 	}
 	tenant, ok := core.TenantFromContext(ctx)
@@ -118,8 +124,19 @@ func (api *Api) journalCommandEnqueue(ctx context.Context, r *enqueueControlRece
 		return
 	}
 	row := r.commandRow(tenant, cmd)
-	row.Action = api.controlBoundary(row.Stage, row.Decision)
+	api.finishEnqueueRow(&row, r)
 	api.ControlJournal.Try(row)
+}
+
+// Only a committed winner reaches this point. An enforcing writer already
+// decided before insertion, so keep its revision even if policy has moved.
+func (api *Api) finishEnqueueRow(row *controljournal.Row, r *enqueueControlReceipt) {
+	if r.activation.Verified {
+		row.Mode, row.Action = r.activation.Mode, control.ActionContinue
+		row.PolicyRevision, row.PolicyRevisionSource = r.activation.Revision, "DECISION"
+		return
+	}
+	api.controlBoundary(row, control.Activation{}, control.PolicyStamp{})
 }
 
 func (r *enqueueControlReceipt) commandRow(tenant string, cmd *Command) controljournal.Row {
@@ -150,7 +167,7 @@ func (r *enqueueControlReceipt) row(tenant, token, device, point string) control
 // journalBatchEnqueue hands the committed rows and their evidence to the audit
 // worker so each receipt uses the identity returned by the insert.
 func (api *Api) journalBatchEnqueue(ctx context.Context, r *enqueueControlReceipt, commands []*Command) {
-	if r == nil {
+	if r == nil || api.ControlJournal == nil {
 		return
 	}
 	defer creditCampaignEvidence(ctx)()
@@ -161,7 +178,7 @@ func (api *Api) journalBatchEnqueue(ctx context.Context, r *enqueueControlReceip
 	work := func(_ context.Context, emit func(controljournal.Row)) {
 		for _, cmd := range commands {
 			row := r.commandRow(tenant, cmd)
-			row.Action = api.controlBoundary(row.Stage, row.Decision)
+			api.finishEnqueueRow(&row, r)
 			emit(row)
 		}
 	}
@@ -223,7 +240,13 @@ func (api *Api) journalCampaignFiring(ctx context.Context, members []CampaignEle
 				row.Writer = unknownCampaignWriter
 			}
 			row.Stage = stage
-			row.Action = api.controlBoundary(stage, row.Decision)
+			var active control.Activation
+			if receipt != nil {
+				active = receipt.activation
+			} else if stored != nil {
+				active = stored.activation
+			}
+			api.controlBoundary(&row, active, active.PolicyStamp)
 			if m.ClaimedAt.Valid {
 				row.Attempt = m.ClaimedAt.Time.UnixNano()
 			}
@@ -255,6 +278,9 @@ func (api *Api) projectCampaignEvidence(ctx context.Context, capture *enqueueCon
 		}
 		r := *capture
 		r.effect.Writer, r.captured, r.devices = saved.Writer, saved.Captured, saved.Devices
+		if saved.Activation != nil {
+			r.activation = *saved.Activation
+		}
 		stored = &r
 	}
 	var tokens []string

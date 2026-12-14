@@ -99,7 +99,7 @@ describe('the embed', { timeout: 15_000 }, () => {
     const canvas = screen.getByTestId('embed-canvas');
     expect(canvas.style.width).toBe('960px');
     expect(canvas.style.height).toBe('1080px');
-    expect(screen.getByTestId('replay-label').textContent).toBe('Replay of a recorded run · times moved to now');
+    expect(screen.getByTestId('replay-label').textContent).toBe('Replay of a simulated run recorded on DeviceChain · times moved to now');
     expect(canvas.contains(screen.getByTestId('replay-label'))).toBe(true);
     expect(screen.queryByTestId('transport-bar')).toBeNull();
     expect(screen.queryByRole('button', { name: 'About this recording' })).toBeNull();
@@ -108,7 +108,7 @@ describe('the embed', { timeout: 15_000 }, () => {
 
   it('says only that it is a replay when it is not re-timed', async () => {
     await mountEmbed({ canvas: DEFAULT_CANVAS, autoplay: false, retime: false });
-    expect(screen.getByTestId('replay-label').textContent).toBe('Replay of a recorded run');
+    expect(screen.getByTestId('replay-label').textContent).toBe('Replay of a simulated run recorded on DeviceChain');
     expect(screen.getByTestId('replay-body').getAttribute('data-state')).toBe('paused');
     expect(built.sources.every((s) => s.timeShiftMs === 0)).toBe(true);
   });

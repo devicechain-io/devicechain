@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-command-delivery/config"
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-command-delivery/presence"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -911,7 +912,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		// one: the same envelope will not marshal on the next tick either. It goes through
 		// the same counted release as a publish failure, so it reaches the bound and stops,
 		// rather than being retried forever because it never touched the network.
-		cproc.releaseFailedClaim(tenantCtx, cmd,
+		cproc.releaseFailedClaim(tenantCtx, cmd, nonce,
 			"Could not release a command whose envelope would not marshal.")
 		return err
 	}
@@ -921,16 +922,29 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		Headers: cproc.dispatchHeaders(cmd, route),
 	}
 
+	// MQTT hands off here. The downlink adapters additionally confirm the
+	// envelope nonce immediately before sending to their transport.
+	var handoffErr error
+	if checker, ok := cproc.Api.(interface {
+		CheckDispatchHandoff(context.Context, *model.Command, string) error
+	}); ok {
+		handoffErr = checker.CheckDispatchHandoff(tenantCtx, cmd, nonce)
+	} else if control.Enforced {
+		handoffErr = errors.New("dispatch handoff cannot be verified")
+	}
+	if handoffErr != nil {
+		if err := cproc.Api.DeferClaim(tenantCtx, cmd.ID, nonce); err != nil {
+			incr(cproc.ClaimsStranded, 1)
+			return errors.Join(handoffErr, err)
+		}
+		return handoffErr
+	}
 	if err := cproc.DeviceCommandsWriter.WriteToDevice(tenantCtx, cmd.DeviceToken, msg); err != nil {
 		cproc.DeviceCommandsWriter.HandleResponse(err)
-		// The claim is now a lie unless it is undone: the row reads SENT with a
-		// sent_time for a command that never went out, and nothing would ever pick it
-		// up again. Release failures are logged rather than returned — the publish error
-		// is the one worth propagating, and a swallowed release is exactly the kind of
-		// silence that produced this whole class of defect, so it gets a counter too.
-		cproc.releaseFailedClaim(tenantCtx, cmd,
-			"Could not release a command whose publish failed; it will read SENT until its TTL "+
-				"expires it as TIMEOUT, which wrongly blames the device.")
+		// The transport may already have confirmed the publish despite a lost
+		// acknowledgement. Only release the dispatch we published.
+		cproc.releaseFailedClaim(tenantCtx, cmd, nonce,
+			"Could not release a command whose publish failed.")
 		return err
 	}
 	cproc.DeviceCommandsWriter.HandleResponse(nil)
@@ -971,8 +985,8 @@ func (cproc *CommandDeliveryProcessor) refusedForDisabled(ctx context.Context, c
 // release itself fails — the case that leaves the row reading SENT and is why
 // ClaimsStranded exists.
 func (cproc *CommandDeliveryProcessor) releaseFailedClaim(tenantCtx context.Context,
-	cmd *model.Command, strandedMsg string) {
-	landed, _, rerr := cproc.Api.ReleaseClaim(tenantCtx, cmd.ID)
+	cmd *model.Command, nonce, strandedMsg string) {
+	landed, _, rerr := cproc.Api.ReleaseClaim(tenantCtx, cmd.ID, nonce)
 	if rerr != nil {
 		incr(cproc.ClaimsStranded, 1)
 		log.Error().Err(rerr).Str("command", cmd.Token).Msg(strandedMsg)

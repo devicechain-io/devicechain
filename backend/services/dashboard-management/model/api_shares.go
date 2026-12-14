@@ -69,11 +69,14 @@ func (api *Api) ShareDashboard(ctx context.Context, token string, anchors []stri
 	}
 	// The dashboard first: a share of a dashboard that does not exist is NOT_FOUND for the
 	// dashboard, whatever the anchors are.
-	if found, err := api.DashboardsByToken(ctx, []string{token}); err != nil {
+	found, err := api.DashboardsByToken(ctx, []string{token})
+	if err != nil {
 		return nil, err
-	} else if len(found) == 0 {
+	}
+	if len(found) == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
+	dashboardID := found[0].ID
 	if err := api.confirmShareTargets(ctx, tenant, shares); err != nil {
 		return nil, err
 	}
@@ -83,6 +86,10 @@ func (api *Api) ShareDashboard(ctx context.Context, token string, anchors []stri
 		locked, err := lockDashboard(tx, token)
 		if err != nil {
 			return err
+		}
+		// The token may have been reused while device-management checked the anchors.
+		if locked.ID != dashboardID {
+			return gorm.ErrRecordNotFound
 		}
 		// 🔴 THE SET IS CHANGED BY DIFFERENCE, NOT REPLACED. A share kept across the call keeps
 		// its row and so its created_at, which is what a public share link pins (ShareSince):

@@ -5,20 +5,17 @@ package control
 
 import "testing"
 
-func TestV112AdapterDoesNotApplyAnEnforceFixture(t *testing.T) {
+func TestBuildGateDoesNotApplyAnEnforceFixture(t *testing.T) {
 	now, effect, hold := admissionFixture()
 	raw := DecisionFromVerdict(Admit(effect, []Claim{hold}, now))
 	if raw.Result != OutcomeWouldRefuse || raw.Reason != ReasonControlHold {
 		t.Fatalf("fixture needs a real hold refusal, got %+v", raw)
 	}
-	apply := func(action Action) string {
-		if action != ActionContinue {
-			return "held"
+	active := enforcingFixture()
+	for _, decision := range []Decision{raw, UnknownDecision(ReasonTimeout), {Result: OutcomeWouldDefer}, {Result: OutcomeNoEvidence}} {
+		if got := ResolveAction(active, active.PolicyStamp, decision); got != (Resolution{ModeShadow, ActionContinue}) {
+			t.Errorf("build applied %s under an enforce fixture: %+v", decision.Result, got)
 		}
-		return "dispatched"
-	}
-	if got, baseline := apply(V112Action(Mode("ENFORCE"), raw)), apply(ActionContinue); got != baseline {
-		t.Fatalf("effect changed from %s to %s", baseline, got)
 	}
 }
 

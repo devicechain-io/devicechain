@@ -21,7 +21,8 @@ export declare const AREAS: readonly [
     'outbound-connectors',
     'notification-management',
     'update-management',
-    'ai-inference/admin'
+    'ai-inference/admin',
+    'outbound-connectors/admin'
 ];
 ```
 
@@ -141,6 +142,7 @@ export type MaskSegment = {
 
 ```ts
 export interface RequestOptions {
+    ownsSession?: () => boolean;
     anonymous?: boolean;
     identity?: boolean;
 }

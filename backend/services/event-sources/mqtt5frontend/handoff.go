@@ -14,9 +14,19 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
+// ErrStaleTenantIncarnation is a tenant-incarnation check's definite answer that a queued
+// record can never be delivered: its tenant is gone, or has been recreated since the
+// record was accepted. handoffQoS1 acknowledges such a record without publishing it, so
+// it stops holding its tenant's share of the queue. Every other error is indeterminate
+// and leaves the record queued for redelivery.
+var ErrStaleTenantIncarnation = errors.New("queued MQTT 5 publish belongs to a tenant incarnation that no longer exists")
+
 // handoffQoS1 settles one delivery from the generation's durable. The caller
-// supplies a current tenant-incarnation check. On any error, the record stays
-// queued for investigation or retry.
+// supplies a current tenant-incarnation check. A record the check reports stale
+// (ErrStaleTenantIncarnation) is acknowledged without being published, one record at a
+// time: the queue subject carries no incarnation, so a tenant-wide purge could take a
+// recreated tenant's records with it. On any other error, the record stays queued for
+// investigation or retry.
 func handoffQoS1(ctx context.Context, dst queuePublisher, instance, generation string, lane messaging.MQTT5Lane,
 	msg *nats.Msg, current func(context.Context, string, time.Time) error) error {
 	meta, err := msg.Metadata()
@@ -38,12 +48,16 @@ func handoffQoS1(ctx context.Context, dst queuePublisher, instance, generation s
 	if err != nil || stamp.IsZero() {
 		return errors.New("MQTT 5 handoff received a record without a tenant incarnation")
 	}
-	if err := current(ctx, tenant, stamp); err != nil {
-		return err
-	}
+	// The record is fully validated before any settlement, terminal or not.
 	id := messaging.MQTT5QueueDeliveryID(tenant, generation, lane, meta.Sequence.Stream)
 	if id == "" {
 		return errors.New("MQTT 5 handoff received a record without a delivery identity")
+	}
+	if err := current(ctx, tenant, stamp); err != nil {
+		if errors.Is(err, ErrStaleTenantIncarnation) {
+			return msg.AckSync(nats.Context(ctx))
+		}
+		return err
 	}
 	stream := handoffDestination(instance, lane)
 	out := &nats.Msg{Subject: original, Data: msg.Data, Header: nats.Header{}}

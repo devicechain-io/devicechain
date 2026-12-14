@@ -77,14 +77,20 @@ func exerciseStaleAssignment(t *testing.T, api *Api, parent context.Context, dev
 	case <-ctx.Done():
 		t.Fatal("old writer did not finish")
 	}
-	after, readErr := api.AssignmentByToken(ctx, replacement.Assignment.Token)
+	assertReplacementUnchanged(t, api, ctx, device, before)
+	return err
+}
+
+func assertReplacementUnchanged(t *testing.T, api *Api, ctx context.Context, device string, before *UpdateAssignmentView) {
+	t.Helper()
+	after, readErr := api.AssignmentByToken(ctx, before.Assignment.Token)
 	require.NoError(t, readErr)
 	assert.Equal(t, before, after, "stale writer must change neither replacement assignment nor attempt")
 	assert.False(t, after.Assignment.SupersededAt.Valid, "replacement must remain current")
 	views, readErr := api.CurrentUpdates(ctx, device)
 	require.NoError(t, readErr)
 	if assert.Len(t, views, 1, "replacement must still be served by device sync") {
-		assert.Equal(t, replacement.Assignment.Token, views[0].Assignment.Token)
+		assert.Equal(t, before.Assignment.Token, views[0].Assignment.Token)
 	}
 	var oldRows, allRows int64
 	require.NoError(t, api.RDB.DB(ctx).Model(&UpdateAssignment{}).
@@ -92,7 +98,6 @@ func exerciseStaleAssignment(t *testing.T, api *Api, parent context.Context, dev
 	assert.Zero(t, oldRows, "stale incarnation must never be inserted")
 	require.NoError(t, api.RDB.DB(ctx).Model(&UpdateAssignment{}).Where("device_token = ?", device).Count(&allRows).Error)
 	assert.EqualValues(t, 1, allRows, "only the replacement assignment may exist")
-	return err
 }
 
 func TestAssignArtifactRefusesPausedOlderIncarnation(t *testing.T) {

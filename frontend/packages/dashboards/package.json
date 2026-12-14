@@ -52,7 +52,7 @@
   },
   "devDependencies": {
     "@devicechain/client": "0.0.0-dev",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "graphql": "^17.1.0",
     "typescript": "~7.0.2",
     "vitest": "^5.1.2"

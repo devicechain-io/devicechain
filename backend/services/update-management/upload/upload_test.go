@@ -31,6 +31,7 @@ import (
 	"github.com/devicechain-io/dc-update-management/model"
 	"github.com/devicechain-io/dc-update-management/schema"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type profiles struct{}
@@ -185,6 +186,48 @@ func TestUploadHappyPathStoresVerifiedBytesAndMarksAvailable(t *testing.T) {
 	require.Equal(t, "application/octet-stream", info.ContentType)
 	require.Contains(t, ref.Key, "/acme/"+model.BlobPurpose+"/", "stored under the tenant's own prefix")
 	require.Len(t, e.objects(), 1)
+}
+
+func TestUploadCommitErrorDoesNotDeleteCommittedObject(t *testing.T) {
+	for _, committed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("committed=%t", committed), func(t *testing.T) {
+			e := newEnv(t)
+			content := []byte("verified firmware")
+			e.declare("acme", "fw-1", content)
+
+			// Fault only the availability transition, leaving lease writes alone.
+			inject := func(tx *gorm.DB) {
+				if values, ok := tx.Statement.Dest.(map[string]any); ok && values["state"] == model.StateAvailable {
+					tx.AddError(errors.New("injected completion error"))
+				}
+			}
+			updates := e.api.RDB.Database.Callback().Update()
+			if committed {
+				require.NoError(t, updates.After("gorm:commit_or_rollback_transaction").Register("test:lost_commit_reply", inject))
+			} else {
+				require.NoError(t, updates.Before("gorm:update").Register("test:failed_write", inject))
+			}
+
+			status(t, e.put(e.writer("acme"), "fw-1", bytes.NewReader(content)), http.StatusInternalServerError)
+			a := e.state("acme", "fw-1")
+			if !committed {
+				require.Equal(t, model.StateUploading, a.State)
+				require.False(t, a.BlobRef.Valid)
+				require.Empty(t, e.objects(), "a failed write must clean up its object")
+				return
+			}
+			require.Equal(t, model.StateAvailable, a.State)
+			require.True(t, a.BlobRef.Valid)
+			ref, err := blob.ParseRef(a.BlobRef.String)
+			require.NoError(t, err)
+			rc, _, err := e.store.Open(ctxFor("acme"), ref)
+			require.NoError(t, err)
+			defer rc.Close()
+			stored, err := io.ReadAll(rc)
+			require.NoError(t, err)
+			require.Equal(t, content, stored)
+		})
+	}
 }
 
 // A chunked body (no Content-Length) of exactly the declared size is accepted: the length

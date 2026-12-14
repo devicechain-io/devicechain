@@ -8,15 +8,15 @@
 **DeviceChain is an Apache 2.0 IoT platform you run on Kubernetes, ready for AI agents.** Devices connect over MQTT, HTTP, Sparkplug B or LwM2M, or through a LoRaWAN network server. Rules raise alarms and send commands back, and dashboards, over-the-air updates and multi-tenant access are built in. An optional [MCP server](https://docs.devicechain.io/concepts/mcp) lets Claude, Cursor or VS Code read devices, telemetry, alarms and commands with the signed-in user's own token, and an assistant's proposals to acknowledge or clear alarms wait for a person to approve them (Preview). There is no device cap and no enterprise edition.
 
 <p align="center">
-  <a href="https://devicechain.io/#see-it-run"><img src="branding/media/sitepulse-loop.webp" width="720" alt="A haul truck in a 3D quarry: its telemetry arrives over MQTT, a low-fuel rule fires, a refuel command is sent, the truck heads for the fuel bay while other trucks keep to their own lanes of the two-way haul road, it refuels, and the command completes."></a>
+  <a href="https://devicechain.io/#see-it-run"><img src="branding/media/sitepulse-loop.webp" width="720" alt="A haul truck in a quarry runs low on fuel, turns off the haul road into the fuel bay while other trucks keep to their lanes, refuels and goes back to work."></a>
   <br>
-  <sub>Sitepulse, a simulated quarry whose machines are real devices on a real DeviceChain instance: a truck's fuel drops low, a rule raises an alarm and sends it to refuel, and the truck reports the command done. Rendered from a recorded run.</sub>
+  <sub>Sitepulse, a simulated quarry. When Truck 6's fuel drops below 15%, DeviceChain raises an alarm and sends it to the fuel bay, and the truck refuels and gets back to work with nobody stepping in. A replay of a simulated shift recorded on DeviceChain, edited for length.</sub>
 </p>
 
 <p align="center">
   <a href="https://devicechain.io/#see-it-run"><img src="branding/media/towerpulse-loop.webp" width="480" alt="A simulated facility-services campus, a five-floor tower and a two-floor lab annex: a hot meeting room raises an alarm and a boost-cooling command is sent, then an annex chiller stops reporting, a critical alarm is raised and a restart command brings it back."></a>
   <br>
-  <sub>Towerpulse, a second simulated site: 31 devices on a real DeviceChain instance. A hot meeting room triggers a rule that raises an alarm and sends a boost-cooling command, and an annex chiller that stops reporting is restarted by command. Rendered from a recorded run, with time jumps labelled.</sub>
+  <sub>Towerpulse, a second simulated site with 31 devices. When a meeting room runs hot, DeviceChain raises an alarm and sends a boost-cooling command, and when an annex chiller stops reporting, a restart command brings it back. A replay of a simulated run recorded on DeviceChain, with time jumps labelled.</sub>
 </p>
 
 ## Watch
@@ -29,9 +29,9 @@
 <b>Getting started.</b> <a href="https://youtu.be/fWnVhI7icOk">Install DeviceChain on a laptop and send your first device reading</a>. English audio, with English and Spanish captions.
 </td>
 <td width="50%" valign="top">
-<a href="https://youtu.be/VMoWwXf4IAI"><img src="https://i.ytimg.com/vi/VMoWwXf4IAI/hqdefault.jpg" alt="Video: DeviceChain in a simulated quarry: reading, rule, alarm, command" width="100%"></a>
+<a href="https://youtu.be/VMoWwXf4IAI"><img src="https://i.ytimg.com/vi/VMoWwXf4IAI/hqdefault.jpg" alt="Video: a simulated quarry where one truck is low on fuel and another has a tyre alarm" width="100%"></a>
 <br>
-<b>End to end.</b> <a href="https://youtu.be/VMoWwXf4IAI">DeviceChain in a simulated quarry: reading, rule, alarm, command</a>. The tour from a reading to a rule, an alarm and a command.
+<b>A quarry at work.</b> <a href="https://youtu.be/VMoWwXf4IAI">When a truck needs attention</a>. DeviceChain sends Truck 6 for fuel on its own. When Truck 3 loses tyre pressure, the operator decides what to do.
 </td>
 </tr>
 <tr>

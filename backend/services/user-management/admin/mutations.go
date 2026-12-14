@@ -226,16 +226,31 @@ func (s *Service) AddScopedMembership(ctx context.Context, email, tenant string,
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	roles, err := s.iam.AssignableRolesByTokens(ctx, tenant, roleTokens)
-	if err != nil {
+	// Resolved here for its errors (an unknown role is refused before anything is locked);
+	// the insert uses the roles as read again under the lock.
+	if _, err := s.iam.AssignableRolesByTokens(ctx, tenant, roleTokens); err != nil {
 		return nil, err
 	}
 	// The invitation-password refusal is decided again, and the membership written, under the
 	// identity's row lock, which an invitation redemption takes before it decides: a password
 	// a redemption sets while this waits is refused here, loudly, as it would be had it been
-	// set first.
+	// set first. FOR NO KEY UPDATE (LockIdentityForMembership) still conflicts with the
+	// redemption's FOR UPDATE, but not with an older pod's foreign-key check on the identity
+	// while it inserts the same membership: FOR UPDATE could deadlock with that insert.
 	err = s.iam.InTransaction(ctx, func(tx *iam.Store) error {
-		if err := tx.LockIdentity(ctx, id.ID); err != nil {
+		// Take the tenant before the identity, as InviteMember does. A purge
+		// can have started (or the token changed hands) since the first read.
+		current, err := tx.LockTenant(ctx, tenant)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrTenantDeleted
+		}
+		if err != nil {
+			return err
+		}
+		if current.ID != t.ID || current.PurgeState.Deleted() {
+			return ErrTenantDeleted
+		}
+		if err := tx.LockIdentityForMembership(ctx, id.ID); err != nil {
 			return err
 		}
 		locked, err := tx.IdentityByID(ctx, id.ID)
@@ -248,7 +263,22 @@ func (s *Service) AddScopedMembership(ctx context.Context, email, tenant string,
 		if locked.PasswordFromInvitation {
 			return ErrInvitationPassword
 		}
-		_, err = tx.AddScopedMembership(ctx, id.ID, tenant, roles, scope, true)
+		// The served caller's ceiling is judged here, on the roles as read in this transaction,
+		// whatever the resolver decided earlier: it skips the role check when it sees the
+		// membership already exists (the write's duplicate error answers that), and the
+		// membership can be removed before this insert, which would then grant roles nobody
+		// checked. See recheckAdminMembership.
+		granted, err := tx.AssignableRolesByTokens(ctx, tenant, roleTokens)
+		if err != nil {
+			return err
+		}
+		if err := recheckAdminMembership(ctx, tx, id.Email, tenant, nil, granted); err != nil {
+			return err
+		}
+		if err := CheckDelegatedAlarmRoles(tenant, granted, s.delegatedAlarmAck); err != nil {
+			return err
+		}
+		_, err = tx.AddScopedMembership(ctx, id.ID, tenant, granted, scope, true)
 		return err
 	})
 	if err != nil {
@@ -273,34 +303,37 @@ func (s *Service) SetMembershipScope(ctx context.Context, email, tenant string, 
 	if err != nil {
 		return nil, err
 	}
-	id, mem, err := s.loadMembership(ctx, email, tenant)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.iam.SetMembershipScope(ctx, mem, scope); err != nil {
-		return nil, err
-	}
-	return s.loadIdentity(ctx, id.Email)
+	return s.changeMembership(ctx, email, tenant, func(tx *iam.Store, mem *iam.Membership) error {
+		if !scopeWithin(scope, mem.Scope) {
+			if err := CheckDelegatedAlarmRoles(tenant, mem.TenantRoles, s.delegatedAlarmAck); err != nil {
+				return err
+			}
+		}
+		return tx.SetMembershipScope(ctx, mem, scope)
+	})
 }
 
 // SetMembershipRoles replaces a membership's tenant-role assignments. It takes effect at
 // the next token exchange (see SetMembershipScope).
 func (s *Service) SetMembershipRoles(ctx context.Context, email, tenant string, roleTokens []string) (*iam.Identity, error) {
-	id, mem, err := s.loadMembership(ctx, email, tenant)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.checkMembershipEditable(ctx, mem); err != nil {
-		return nil, err
-	}
-	roles, err := s.iam.AssignableRolesByTokens(ctx, tenant, roleTokens)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.iam.ReplaceMembershipRoles(ctx, mem, roles); err != nil {
-		return nil, err
-	}
-	return s.loadIdentity(ctx, id.Email)
+	return s.changeMembership(ctx, email, tenant, func(tx *iam.Store, mem *iam.Membership) error {
+		if err := s.checkMembershipEditable(ctx, tx, mem); err != nil {
+			return err
+		}
+		roles, err := tx.AssignableRolesByTokens(ctx, tenant, roleTokens)
+		if err != nil {
+			return err
+		}
+		if err := recheckAdminMembership(ctx, tx, email, tenant, mem, roles); err != nil {
+			return err
+		}
+		if !sameRoleSet(mem.TenantRoles, roles) {
+			if err := CheckDelegatedAlarmRoles(tenant, roles, s.delegatedAlarmAck); err != nil {
+				return err
+			}
+		}
+		return tx.ReplaceMembershipRoles(ctx, mem, roles)
+	})
 }
 
 // SetMembershipEnabled enables or disables a membership (a disabled membership
@@ -312,37 +345,69 @@ func (s *Service) SetMembershipRoles(ctx context.Context, email, tenant string, 
 // would be undone at the next sign-in, and an operator's enable would either be undone or
 // contradict the provider until then, granting a tenant the provider has withheld.
 func (s *Service) SetMembershipEnabled(ctx context.Context, email, tenant string, enabled bool) (*iam.Identity, error) {
-	id, mem, err := s.loadMembership(ctx, email, tenant)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.checkMembershipEditable(ctx, mem); err != nil {
-		return nil, err
-	}
-	// Past the check, a managed membership is orphaned: its connection is gone or no longer
-	// serves the tenant, so nothing would ever recompute it, and enabling it would turn the
-	// provider's grant into a permanent manual one. Disabling it stays open.
-	if enabled && mem.ManagedBy != nil {
-		return nil, ErrMembershipOrphaned
-	}
-	if err := s.iam.SetMembershipEnabled(ctx, mem, enabled); err != nil {
-		return nil, err
-	}
-	return s.loadIdentity(ctx, id.Email)
+	return s.changeMembership(ctx, email, tenant, func(tx *iam.Store, mem *iam.Membership) error {
+		if err := s.checkMembershipEditable(ctx, tx, mem); err != nil {
+			return err
+		}
+		// Past the check, a managed membership is orphaned: its connection is gone or no longer
+		// serves the tenant, so nothing would ever recompute it, and enabling it would turn the
+		// provider's grant into a permanent manual one. Disabling it stays open.
+		if enabled && mem.ManagedBy != nil {
+			return ErrMembershipOrphaned
+		}
+		if enabled && !mem.Enabled {
+			if err := CheckDelegatedAlarmRoles(tenant, mem.TenantRoles, s.delegatedAlarmAck); err != nil {
+				return err
+			}
+		}
+		return tx.SetMembershipEnabled(ctx, mem, enabled)
+	})
 }
 
 // RemoveMembership deletes an identity's membership in a tenant. The person's next token
 // exchange for the tenant is refused (see SetMembershipScope); their sessions in other
 // tenants are untouched.
 func (s *Service) RemoveMembership(ctx context.Context, email, tenant string) (*iam.Identity, error) {
-	id, mem, err := s.loadMembership(ctx, email, tenant)
+	return s.changeMembership(ctx, email, tenant, func(tx *iam.Store, mem *iam.Membership) error {
+		if err := s.checkMembershipEditable(ctx, tx, mem); err != nil {
+			return err
+		}
+		return tx.RemoveMembership(ctx, mem)
+	})
+}
+
+// changeMembership runs fn on an identity's membership in a tenant, read under the identity's
+// membership lock (FOR NO KEY UPDATE) in fn's transaction, after judging a served caller's
+// authority over that membership as read there. A tenant-plane change takes the
+// same lock before it reads the membership it decides on, so the two serialize: without it an
+// operator's narrowing could commit between a tenant administrator's read and write, and the
+// write, judged against the scope it read, would put the wider scope back without the checks
+// a widening needs.
+func (s *Service) changeMembership(ctx context.Context, email, tenant string, fn func(tx *iam.Store, mem *iam.Membership) error) (*iam.Identity, error) {
+	id, err := s.loadIdentity(ctx, email)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkMembershipEditable(ctx, mem); err != nil {
-		return nil, err
-	}
-	if err := s.iam.RemoveMembership(ctx, mem); err != nil {
+	err = s.iam.InTransaction(ctx, func(tx *iam.Store) error {
+		if err := tx.LockIdentityForMembership(ctx, id.ID); err != nil {
+			return err
+		}
+		mem, err := tx.MembershipByIdentityTenant(ctx, id.ID, tenant)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrMembershipNotFound
+		}
+		if err != nil {
+			return err
+		}
+		// The operator's authority over this membership is judged again on the row read
+		// under the lock (recheckAdminMembership); SetMembershipRoles judges the roles it
+		// grants there too.
+		if err := recheckAdminMembership(ctx, tx, id.Email, tenant, mem, nil); err != nil {
+			return err
+		}
+		return fn(tx, mem)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return s.loadIdentity(ctx, id.Email)
@@ -350,16 +415,16 @@ func (s *Service) RemoveMembership(ctx context.Context, email, tenant string) (*
 
 // checkMembershipEditable permits manual and orphaned grants. A live connection
 // serving this tenant would overwrite an operator's edit on the next SSO sign-in.
-func (s *Service) checkMembershipEditable(ctx context.Context, mem *iam.Membership) error {
+func (s *Service) checkMembershipEditable(ctx context.Context, st *iam.Store, mem *iam.Membership) error {
 	if mem.ManagedBy == nil {
 		return nil
 	}
-	if _, err := s.iam.IdpConnectionByID(ctx, *mem.ManagedBy); errors.Is(err, gorm.ErrRecordNotFound) {
+	if _, err := st.IdpConnectionByID(ctx, *mem.ManagedBy); errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	served, err := s.iam.ConnectionTenants(ctx, *mem.ManagedBy)
+	served, err := st.ConnectionTenants(ctx, *mem.ManagedBy)
 	if err != nil {
 		return err
 	}

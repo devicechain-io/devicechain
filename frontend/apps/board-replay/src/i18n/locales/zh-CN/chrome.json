@@ -1,6 +1,6 @@
 {
-  "replayBadge": "已录制运行的回放",
-  "replayLabel": "已录制运行的回放 · {{date}} · {{runId}}",
+  "replayBadge": "在 DeviceChain 上录制的模拟运行回放",
+  "replayLabel": "在 DeviceChain 上录制的模拟运行回放 · {{date}} · {{runId}}",
   "loading": "正在加载录制内容…",
   "errorTitle": "无法显示此录制内容",
   "errorMissingUrl": "未提供录制文件的地址。",
@@ -24,8 +24,8 @@
   "speedOption": "{{rate}}×",
   "playbackRate": "播放速度 {{rate}}×",
   "recordedTime": "录制时间 {{time}} UTC",
-  "simulationScale": "加速的模拟时钟 ×{{scale}}",
-  "simulationScaleSlow": "减速的模拟时钟 ×{{scale}}",
+  "simulationScale": "模拟时间加速 ×{{scale}}",
+  "simulationScaleSlow": "模拟时间减速 ×{{scale}}",
   "chapters": "章节",
   "chapterNote": "{{name}}：{{note}}",
   "provenanceShow": "关于此录制",
@@ -41,8 +41,8 @@
   "provenanceConverter": "转换器格式",
   "provenanceExcerpt": "节选区间",
   "provenanceSources": "源文件（SHA-256）",
-  "provenanceMachines_other": "{{count}} 台模拟机器，每台都是一个独立的 DeviceChain 设备。",
-  "provenanceRecordedAgainst": "录制自一个正在运行的 DeviceChain 实例。",
-  "provenanceValues": "数值即平台所报告的值，由录制如实观测，从未做过插值。",
+  "provenanceMachines_other": "{{count}} 台模拟机器，每台都作为独立设备上报数据。",
+  "provenanceRecordedAgainst": "在一个正在运行的 DeviceChain 实例上录制。",
+  "provenanceValues": "每个数值都是 DeviceChain 收到的读数，读数之间不做任何填补。",
   "widgetsEnglish": "组件文本和面板标题以英文显示。"
 }

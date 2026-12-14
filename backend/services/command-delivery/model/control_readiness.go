@@ -22,6 +22,17 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
+			// Keep checking the disabled v1.16 guard during the roll, and
+			// require both new triggers to be installed and dormant too.
+			if out.Guard == controljournal.GuardDormant {
+				ok, err := dispatchGuardsMatch(tx, "D")
+				if err != nil {
+					return err
+				}
+				if !ok {
+					out.Guard = controljournal.GuardIncorrect
+				}
+			}
 			for _, path := range []struct {
 				stage    controljournal.Stage
 				baseline string
@@ -68,13 +79,21 @@ func readinessFloorCurrent(floor commandControlFloor, now time.Time) bool {
 	// they may sit up to ReadinessClockSkew ahead of this store's statement time.
 	ahead := now.Add(controljournal.ReadinessClockSkew)
 	return floor.SyncedAt != nil && !floor.SyncedAt.After(ahead) &&
-		now.Sub(*floor.SyncedAt) < dispatchFloorFreshness && !floor.ObservedAt.After(ahead)
+		now.Sub(*floor.SyncedAt) < dispatchFloorFreshness && !floor.ObservedAt.After(ahead) &&
+		now.Sub(floor.ObservedAt) < dispatchFloorFreshness
 }
 
 var errReadinessVerdict = errors.New("missing or stale command verdict")
 
 func readinessVerdicts(tx *gorm.DB, key dispatchTenantEpoch, floor commandControlFloor, now time.Time) (bool, error) {
 	active := []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
+	// Membership can change without advancing the tenant floor. As in dispatch,
+	// all points on a device must agree, even across command batches.
+	type coverage struct {
+		version control.DeviceCoverageVersion
+		hash    string
+	}
+	devices := make(map[string]coverage)
 	var commands []Command
 	err := tx.Select("id", "token", "created_at", "device_token", "name", "status", "dispatch_nonce",
 		"origin_class", "control_kind", "control_writer", "batch_id").
@@ -93,9 +112,15 @@ func readinessVerdicts(tx *gorm.DB, key dispatchTenantEpoch, floor commandContro
 				verdicts[verdict.CommandId] = verdict
 			}
 			for _, cmd := range commands {
-				if !currentReadinessVerdict(verdicts[cmd.ID], &cmd, floor, now) {
+				v := verdicts[cmd.ID]
+				if !currentReadinessVerdict(v, &cmd, floor, now) {
 					return errReadinessVerdict
 				}
+				stamp := coverage{*v.Decision.DeviceCoverage, v.Decision.CoverageEpoch}
+				if prior, ok := devices[cmd.DeviceToken]; ok && prior != stamp {
+					return errReadinessVerdict
+				}
+				devices[cmd.DeviceToken] = stamp
 			}
 			return nil
 		}).Error
@@ -106,11 +131,27 @@ func readinessVerdicts(tx *gorm.DB, key dispatchTenantEpoch, floor commandContro
 }
 
 func currentReadinessVerdict(v commandControlVerdict, cmd *Command, floor commandControlFloor, now time.Time) bool {
-	if floor.TenantId == "" || v.Status != cmd.Status || v.DispatchNonce != cmd.DispatchNonce ||
-		!v.matchesEffect(cmd) || !v.matchesFloor(floor) || v.ReadAt.IsZero() || v.ReadAt.After(now.Add(controljournal.ReadinessClockSkew)) || !v.RefreshAfter.After(now) {
+	if floor.TenantId == "" || v.TenantId != floor.TenantId || v.PlacementEpoch != floor.PlacementEpoch ||
+		v.Incarnation != floor.Incarnation || v.Status != cmd.Status || v.DispatchNonce != cmd.DispatchNonce ||
+		!v.matchesEffect(cmd) || !v.matchesFloor(floor) || !v.RefreshAfter.After(now) {
 		return false
 	}
-	switch v.Decision.Result {
+	// A refresh schedule cannot extend the decision's own lifetime or
+	// certify a payload copied from an earlier floor. PostgreSQL stores
+	// the read timestamp at microsecond precision.
+	return currentControlDecision(v.Decision, v.ReadAt, floor, now)
+}
+
+func currentControlDecision(d control.Decision, readAt time.Time, floor commandControlFloor, now time.Time) bool {
+	if d.ObservedAt == nil || d.ObservedAt.UnixMicro() != readAt.UnixMicro() ||
+		d.ObservedAt.After(now.Add(controljournal.ReadinessClockSkew)) || now.Sub(*d.ObservedAt) >= dispatchVerdictFreshness ||
+		d.ValidUntil == nil || !d.ValidUntil.After(now) || !d.ValidUntil.After(*d.ObservedAt) ||
+		d.Generation == nil || *d.Generation != floor.Generation ||
+		d.FloorCoverageEpoch == nil || *d.FloorCoverageEpoch != floor.CoverageEpoch ||
+		d.DeviceCoverage == nil || d.DeviceCoverage.Device == 0 || d.DeviceCoverage.Generation < 0 || d.CoverageEpoch == "" {
+		return false
+	}
+	switch d.Result {
 	case control.OutcomeAdmitted, control.OutcomeManualOverHold, control.OutcomeWouldRefuse:
 		return true
 	default:

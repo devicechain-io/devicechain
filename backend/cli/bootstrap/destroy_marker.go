@@ -19,12 +19,8 @@ import (
 // 🔴 WHY A SECOND RECORD WHEN THE DECLARATION ALREADY CARRIES THE PHASE. The phase
 // annotation is written INTO THE CLUSTER, so it can only be written when the cluster
 // answers and it can only be read by a reader that reaches it. Both halves fail in the
-// same situation: beginDestroy's first two steps are "reach the cluster" and "take the
-// lock", either of which can fail, and a destroy carries on regardless — by design, an
-// operator who has decided to tear an instance down is not blocked because the cluster
-// could not be asked politely first. Every destroy that proceeds past an unreachable
-// cluster therefore writes NO phase at all, and the only evidence that a teardown ever
-// started is on this machine.
+// same situation: if the cluster is unreachable, beginDestroy records intent on this
+// machine and stops before deletion. No phase can be written in that case.
 //
 // 🔴 AND IT IS A MARKER, NOT A STATE MACHINE. Its CONTENTS are for a human reading the
 // file; every decision anything makes on it is made on its EXISTENCE, by stat. A
@@ -60,7 +56,8 @@ type destroyMarker struct {
 	StartedAt time.Time `json:"startedAt"`
 }
 
-// writeDestroyMarker records that a teardown of this instance has begun.
+// writeDestroyMarker returns nil only to the creator. An existing marker
+// belongs to an earlier run and returns os.ErrExist wrapped in a PathError.
 //
 // A package-level var so the teardown rig can watch WHEN it is called relative to the
 // deletions — the ordering is the whole value of the marker, and a plain function call
@@ -87,7 +84,17 @@ var writeDestroyMarker = func(instance string) error {
 	if err != nil {
 		return err
 	}
-	return writeRecordFile(dir, destroyMarkerFile, append(b, '\n'))
+	// writeRecordFile replaces its destination. Claim this name exclusively
+	// instead. Even a partial write must stay in place since presence alone
+	// guards against a bootstrap or upgrade after an interrupted destroy.
+	f, err := os.OpenFile(filepath.Join(dir, destroyMarkerFile), os.O_WRONLY|os.O_CREATE|os.O_EXCL, stateFileMode)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(append(b, '\n')); err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
 }
 
 // destroyMarkerPath is the marker's path for an instance. It creates nothing, so it is

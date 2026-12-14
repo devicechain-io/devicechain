@@ -364,7 +364,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 		if err := stillHoldsTheCluster(ctx, st, "settling the Alertmanager's routing"); err != nil {
 			return err
 		}
-		if _, err := settleAlertRouting(ctx, typed, st.AlertRouting); err != nil {
+		if _, err := settleAlertRouting(ctx, typed, st); err != nil {
 			return fmt.Errorf("settling the Alertmanager's routing: %w", err)
 		}
 	}

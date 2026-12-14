@@ -486,6 +486,9 @@ type ResolvedEventsProcessor struct {
 	// back, because the caller's whole purpose is to learn whether the state is gone. It is
 	// the only inbound command on this loop that another SERVICE waits on.
 	tenantPurges chan tenantPurgeRequest
+	// evictions counts, per tenant, the evictions this worker's loop has applied. Rule senders
+	// read it off the loop, so it carries its own lock (see installMark).
+	evictions tenantEvictions
 
 	// engine and the checkpoint bookkeeping below are owned exclusively by the
 	// startup goroutine (restore/replay) and then the live loop goroutine; nothing
@@ -699,6 +702,10 @@ type ruleUpdate struct {
 	// depends on (a rule must be in the engine before a dead-man referencing it is armed). Nil for a
 	// rule fact with no resolvable active version (malformed token) or the scaffold path.
 	active *runtime.ActiveEntry
+	// mark, when set, is the worker's eviction mark for the update's tenant as the sender read it
+	// before its last fence check. applyRuleUpdate refuses the update if an eviction of that
+	// tenant has been applied since (see installMark). Nil (tests, the scaffold) is unchecked.
+	mark *installMark
 }
 
 // armUpdate is a signal to RE-CHECK one device's dead-man arming on the single-writer loop (ADR-051
@@ -1766,6 +1773,22 @@ func (rp *ResolvedEventsProcessor) replayToHead() error {
 	if err != nil {
 		return fmt.Errorf("read how far the resolved-events durable has delivered before replay: %w", err)
 	}
+	// A term can reset the snapshot and then fail to delete the old durable. On
+	// rebind JetStream still reports its start minus one, beyond the new head.
+	// Repair it before replay so fresh events also face the usual command limits.
+	if delivered > head {
+		if rp.leadershipEnabled() && !rp.heldNow() {
+			return errors.New("refusing to recreate the resolved-events durable: partition ownership lost")
+		}
+		rr, ok := rp.ResolvedEventsReader.(messaging.AckFloorRecreator)
+		if !ok {
+			return fmt.Errorf("cannot recreate the resolved-events durable ahead of stream head %d", head)
+		}
+		if err := rr.RecreateAtFloor(); err != nil {
+			return fmt.Errorf("recreate the resolved-events durable ahead of stream head %d: %w", head, err)
+		}
+		delivered = rp.committedSeq
+	}
 	replayed := 0
 	for {
 		msg, err := reader.Read(rp.pctx())
@@ -2650,6 +2673,13 @@ func (rp *ResolvedEventsProcessor) detectStaleOwner(ctx context.Context) bool {
 // concern is inert; the deferred teardown path (ADR-023/052) that adds removal-driving facts
 // owns making them replay-durable.
 func (rp *ResolvedEventsProcessor) applyRuleUpdate(upd ruleUpdate) {
+	if upd.mark != nil && !rp.installMarkCurrent(*upd.mark) {
+		// The tenant was evicted after the sender's last fence check: installing now would put a
+		// purged tenant's rules back into an engine that has just reported them gone.
+		log.Debug().Str("tenant", upd.mark.tenant).
+			Msg("Dropped a rule update for a tenant evicted from the DETECT engine after it was sent.")
+		return
+	}
 	if upd.active != nil {
 		if err := rp.ownsRuleTenant(upd.active.Tenant); err != nil {
 			rp.refuseRulePlacement(err)
@@ -3003,15 +3033,27 @@ func (rp *ResolvedEventsProcessor) handleRuleFact(msg messaging.Message, signal 
 		return false // leave the fact unacked; placement is an instance failure
 	}
 	rp = owner // persistence is shared; only this worker's channel receives the update
+	// Taken before the fenced writes below, so an eviction the worker applies after them makes
+	// the worker refuse this fact's update rather than reinstall the purged tenant's rules.
+	mark := rp.installMarkFor(tenant)
+	// A purge can fence either write. Ack the rejected fact without ever handing
+	// its payload to the engine. Shutdown still leaves it unacked for redelivery.
+	stop := func(result persistResult) bool {
+		if result == persistPurged {
+			rp.ackRuleFact(msg)
+			return true
+		}
+		return false
+	}
 	// Persist BEFORE ack (durability): the projection — not the finite-retention stream —
 	// is the restart source of truth. Retry in-process until it commits (or shutdown) so a
 	// DB outage cannot lose the rule to the broker's finite redelivery (MaxDeliver); the
 	// fact stays unacked throughout, and a redelivery mid-retry re-persists idempotently.
 	if rp.RuleStore != nil {
 		rows := factRuleRows(tenant, ev)
-		if !rp.persistBeforeAck("published rules "+tenant+"/"+ev.ProfileVersionToken,
-			func() error { return rp.RuleStore.Upsert(rp.pctx(), rows) }) {
-			return false // shutdown mid-retry: leave unacked; the rows redeliver next start
+		if result := rp.persistFact("published rules "+tenant+"/"+ev.ProfileVersionToken,
+			func() error { return rp.RuleStore.Upsert(rp.pctx(), rows) }); result != persistCommitted {
+			return stop(result)
 		}
 	}
 	// Maintain the active-version projection off the SAME fact (ADR-051 slice 4c-2b), before
@@ -3024,9 +3066,9 @@ func (rp *ResolvedEventsProcessor) handleRuleFact(msg messaging.Message, signal 
 	var activeEntry *runtime.ActiveEntry
 	if rp.ProfileActiveStore != nil {
 		if active, ok := profileActiveFromFact(tenant, ev); ok {
-			if !rp.persistBeforeAck("profile-active "+active.Tenant+"/"+active.ProfileToken,
-				func() error { return rp.ProfileActiveStore.Upsert(rp.pctx(), active) }) {
-				return false // shutdown mid-retry: leave unacked; redelivers next start
+			if result := rp.persistFact("profile-active "+active.Tenant+"/"+active.ProfileToken,
+				func() error { return rp.ProfileActiveStore.Upsert(rp.pctx(), active) }); result != persistCommitted {
+				return stop(result)
 			}
 			// Re-read the AUTHORITATIVE active version for the armer: the upsert is monotonic on
 			// publishedAt, so a stale rule fact does not regress the active version — the dead-man
@@ -3036,12 +3078,12 @@ func (rp *ResolvedEventsProcessor) handleRuleFact(msg messaging.Message, signal 
 			if signal && rp.armer != nil {
 				var row model.ProfileActive
 				var found bool
-				if !rp.persistBeforeAck("profile-active-load "+active.Tenant+"/"+active.ProfileToken,
+				if result := rp.persistFact("profile-active-load "+active.Tenant+"/"+active.ProfileToken,
 					func() (err error) {
 						row, found, err = rp.ProfileActiveStore.Load(rp.pctx(), active.Tenant, active.ProfileToken)
 						return err
-					}) {
-					return false // shutdown mid-retry: leave unacked; reconcile rebuilds arming next start
+					}); result != persistCommitted {
+					return stop(result)
 				}
 				if found {
 					activeEntry = &runtime.ActiveEntry{Tenant: row.Tenant, ProfileToken: row.ProfileToken,
@@ -3065,7 +3107,7 @@ func (rp *ResolvedEventsProcessor) handleRuleFact(msg messaging.Message, signal 
 		}
 		if len(rules) > 0 || activeEntry != nil {
 			select {
-			case rp.ruleUpdates <- ruleUpdate{upserts: rules, active: activeEntry}:
+			case rp.ruleUpdates <- ruleUpdate{upserts: rules, active: activeEntry, mark: &mark}:
 			case <-rp.pctx().Done():
 				return false // shutdown before hand-off: leave unacked; the persisted rows rebuild it
 			}
@@ -3118,20 +3160,24 @@ func (rp *ResolvedEventsProcessor) ackRuleFact(msg messaging.Message) {
 // durable truth. Reporting success off a call that silently declined to commit would put
 // a false erasure in the deletion record.
 func (rp *ResolvedEventsProcessor) checkpoint(ctx context.Context) bool {
-	return rp.runCheckpoint(ctx, false)
+	durable, _ := rp.runCheckpoint(ctx, false)
+	return durable
 }
 
 // forceCheckpoint is checkpoint for the callers that cannot wait out the snapshot retry
 // backoff: the final flush on the way out, and a tenant eviction, whose answer to another
 // service is a claim about what is durable.
 func (rp *ResolvedEventsProcessor) forceCheckpoint(ctx context.Context) bool {
-	return rp.runCheckpoint(ctx, true)
+	durable, _ := rp.runCheckpoint(ctx, true)
+	return durable
 }
 
-func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool) bool {
+// runCheckpoint also reports the failed stage and its cause. An ack failure can
+// accompany a durable checkpoint because the snapshot has already committed.
+func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool) (bool, error) {
 	if err := rp.checkRulePlacement(); err != nil {
 		rp.refuseRulePlacement(err)
-		return false
+		return false, fmt.Errorf("publish: %w", err)
 	}
 	// 🔴 EVERY NETWORK CALL IN A CHECKPOINT RUNS UNDER A DEADLINE, each phase under its own (the
 	// publish and the Save below). This is the single-writer loop, and these calls are on a
@@ -3142,7 +3188,7 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 	// already counted, already retried, and already alerted on. finalCheckpoint's own 5s on the
 	// ctx it passes is shorter and wins.
 	if rp.stale {
-		return false // a split-brain-losing writer: no publish, no commit, no ack (see stale)
+		return false, fmt.Errorf("publish: %w", model.ErrStaleCheckpoint)
 	}
 	// 🔴 EVERY MESSAGE THE SNAPSHOT WILL COVER MUST HAVE ITS DETECTIONS IN THE BUFFER FIRST. With
 	// concurrent shards the loop has queued messages the shards have not finished, so wait for
@@ -3171,7 +3217,7 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 	if rp.leadershipEnabled() && !rp.heldNow() {
 		log.Warn().Str("partition", rp.partitionID()).
 			Msg("DETECT refused a checkpoint because this replica no longer holds the partition; the messages stay unacked and redeliver to the leader")
-		return false
+		return false, errors.New("publish: partition ownership lost")
 	}
 	// Deliver-before-checkpoint: hand off every buffered detection first. If any fails
 	// (retryable broker error), defer the entire checkpoint so the producing messages stay
@@ -3179,22 +3225,22 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 	rp.drainControlPlane()
 	defer rp.phases.enter(rp.phases.enter(phasePublish)) // hands the stopwatch back on every return below
 	pubCtx, pubCancel := context.WithTimeout(ctx, rp.checkpointTimeout())
-	published := rp.publishPending(pubCtx)
+	publishErr := rp.publishPendingErr(pubCtx)
 	pubCancel()
-	if !published {
-		return false
+	if publishErr != nil {
+		return false, fmt.Errorf("publish: %w", publishErr)
 	}
 	// The publish can outlast a placement move; the snapshot must not commit across one.
 	if err := rp.checkRulePlacement(); err != nil {
 		rp.refuseRulePlacement(err)
-		return false
+		return false, fmt.Errorf("save: %w", err)
 	}
 	if rp.dirty {
 		// A snapshot that just failed is not rebuilt and re-sent on every tick: serializing the
 		// whole engine and writing it is the expensive part, and a store that is struggling with
 		// it is the last thing to hammer. Forced callers go through regardless.
 		if !force && rp.clock.Now().Before(rp.snapshotRetryAfter) {
-			return false
+			return false, fmt.Errorf("save: snapshot retry deferred until %s", rp.snapshotRetryAfter)
 		}
 		rp.phases.enter(phaseSave)
 		start := rp.clock.Now()
@@ -3205,7 +3251,7 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 			log.Error().Err(err).Msg("Failed to serialize DETECT snapshot; deferring checkpoint")
 			rp.metrics.recordCheckpointFailure(checkpointStageSerialize)
 			rp.noteSnapshotFailure()
-			return false
+			return false, fmt.Errorf("serialize snapshot: %w", err)
 		}
 		// The floors' own copy, read from the engine the payload was just read from with nothing
 		// applied in between, and committed by the one Save below (see storedFallFloors).
@@ -3214,7 +3260,7 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 			log.Error().Err(err).Msg("Failed to serialize the DETECT fall floors; deferring checkpoint")
 			rp.metrics.recordCheckpointFailure(checkpointStageSerialize)
 			rp.noteSnapshotFailure()
-			return false
+			return false, fmt.Errorf("serialize fall floors: %w", err)
 		}
 		wm := rp.engine.Watermark()
 		snap := &model.DetectSnapshot{
@@ -3223,6 +3269,11 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 			Watermark:   wm,
 			Payload:     payload,
 			FallFloors:  floors,
+		}
+		// The lease can expire during the last publish or serialization, after
+		// the last admission check and before the acknowledgement guard.
+		if rp.leadershipEnabled() && !rp.heldNow() {
+			return false, errors.New("save: partition ownership lost")
 		}
 		saveCtx, saveCancel := context.WithTimeout(ctx, rp.saveTimeout())
 		saveStart := time.Now()
@@ -3240,12 +3291,12 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 				log.Error().Err(err).Str("partition", rp.partitionID()).
 					Msg("DETECT checkpoint refused as stale (split-brain); halting this writer.")
 				rp.haltStaleWriter()
-				return false
+				return false, fmt.Errorf("save: %w", err)
 			}
 			log.Error().Err(err).Msg("Failed to commit DETECT snapshot; messages remain unacked and will redeliver")
 			rp.metrics.recordCheckpointFailure(checkpointStageSave)
 			rp.noteSnapshotFailure()
-			return false
+			return false, fmt.Errorf("save: %w", err)
 		}
 		rp.lastSaveDuration = saveDur
 		rp.committedSeq = uint64(snap.StreamSeq)
@@ -3263,12 +3314,15 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 	}
 
 	rp.phases.enter(phaseAck)
-	rp.ackThroughCommitted()
+	ackErr := rp.ackThroughCommitted()
 	rp.pendingAcks = rp.pendingAcks[:0]
 	rp.pendingEvents = 0
 	rp.lastCheckpoint = rp.clock.Now()
 	rp.phases.flush()
-	return true
+	if ackErr != nil {
+		return true, fmt.Errorf("ack: %w", ackErr)
+	}
+	return true, nil
 }
 
 // earlyPublishable reports whether a detection may be published ahead of the checkpoint that
@@ -3423,15 +3477,15 @@ func mergeByOrd(a, b []pendingDetection) []pendingDetection {
 // Messages the call does not ack are dropped from the buffer with it: those above the ceiling
 // (none by construction) and any with no stream sequence stay pending at the broker, and the next
 // checkpoint's floor, which is above them, deletes them.
-func (rp *ResolvedEventsProcessor) ackThroughCommitted() {
+func (rp *ResolvedEventsProcessor) ackThroughCommitted() error {
 	if len(rp.pendingAcks) == 0 {
-		return
+		return nil
 	}
 	if rp.leadershipEnabled() && !rp.heldNow() {
 		log.Warn().Str("partition", rp.partitionID()).Uint64("committedSeq", rp.committedSeq).
 			Msg("DETECT lost the partition between committing its snapshot and acknowledging; the messages stay " +
 				"unacked and redeliver to the leader, which drops them as already applied")
-		return
+		return errors.New("partition ownership lost")
 	}
 	res, err := messaging.AckThrough(rp.pendingAcks, rp.committedSeq)
 	if err != nil {
@@ -3439,13 +3493,15 @@ func (rp *ResolvedEventsProcessor) ackThroughCommitted() {
 		// guard drops them. The next checkpoint's floor covers them.
 		log.Warn().Err(err).Uint64("committedSeq", rp.committedSeq).
 			Msg("Failed to acknowledge through the committed sequence; the messages will redeliver (idempotent).")
-		return
+		return err
 	}
 	if res.Above > 0 {
 		log.Error().Int("above", res.Above).Uint64("committedSeq", rp.committedSeq).
 			Msg("A buffered resolved event is above the committed sequence at a checkpoint; it was left unacked. " +
 				"The engine applies every message it buffers, so this is a bug.")
+		return fmt.Errorf("%d buffered messages above committed sequence %d", res.Above, rp.committedSeq)
 	}
+	return nil
 }
 
 // haltStaleWriter stops this writer for good after a checkpoint has been refused as

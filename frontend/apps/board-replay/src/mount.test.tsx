@@ -184,7 +184,7 @@ describe('the host options', () => {
     await mountReplay(mount);
     expect(screen.getByTestId('replay-root').hasAttribute('data-embed')).toBe(true);
     // In the page's language (<html lang="es">), from the embed's own catalog.
-    expect(screen.getByTestId('replay-label').textContent).toBe('Reproducción de una ejecución grabada · horas trasladadas al momento actual');
+    expect(screen.getByTestId('replay-label').textContent).toBe('Reproducción de una ejecución simulada grabada en DeviceChain · horas trasladadas al momento actual');
     expect(screen.getByTestId('replay-body').getAttribute('data-state')).toBe('loading');
     release();
     await screen.findByTestId('embed-canvas');

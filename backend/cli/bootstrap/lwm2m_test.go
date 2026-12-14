@@ -117,7 +117,8 @@ func TestLwm2mProvisioningComposition(t *testing.T) {
 	}
 	area := lwm2mProvisioning("dctest", ids)
 
-	if data := lwm2mSecretData(ids); len(data) != 1 || data["DC_LWM2M_PSK_1"] != ids[0].PSK {
+	key := lwm2mPSKEnv(ids[0])
+	if data := lwm2mSecretData(ids); len(data) != 1 || data[key] != ids[0].PSK {
 		t.Fatalf("the Secret data must carry the verbatim base64 PSK under the env key: %v", data)
 	}
 	if anywhere(area, ids[0].PSK) {
@@ -126,7 +127,7 @@ func TestLwm2mProvisioningComposition(t *testing.T) {
 
 	idents := area["config"].(map[string]interface{})["security"].(map[string]interface{})["identities"].([]interface{})
 	i0 := idents[0].(map[string]interface{})
-	if i0["identity"] != "h1" || i0["tenant"] != "acme" || i0["externalId"] != "plant-a/s1" || i0["pskEnv"] != "DC_LWM2M_PSK_1" {
+	if i0["identity"] != "h1" || i0["tenant"] != "acme" || i0["externalId"] != "plant-a/s1" || i0["pskEnv"] != key {
 		t.Fatalf("identity binding wrong: %v", i0)
 	}
 	if i0["deviceTypeToken"] != "sensor" || i0["autoRegister"] != true {
@@ -136,7 +137,7 @@ func TestLwm2mProvisioningComposition(t *testing.T) {
 	env := area["extraEnv"].([]interface{})[0].(map[string]interface{})
 	ref := env["valueFrom"].(map[string]interface{})["secretKeyRef"].(map[string]interface{})
 	// The projection must point back at the SAME secret + key the identity's pskEnv names.
-	if env["name"] != "DC_LWM2M_PSK_1" || ref["name"] != "dci-dctest-lwm2m-identities" || ref["key"] != "DC_LWM2M_PSK_1" {
+	if env["name"] != key || ref["name"] != "dci-dctest-lwm2m-identities" || ref["key"] != key {
 		t.Fatalf("extraEnv secretKeyRef does not tie to the secret: env=%v ref=%v", env, ref)
 	}
 }
@@ -247,7 +248,7 @@ func TestLwm2mIdentitiesRenderEndToEnd(t *testing.T) {
 		t.Fatalf("expected 1 identity in the mounted config, got %d", len(areaCfg.Security.Identities))
 	}
 	id0 := areaCfg.Security.Identities[0]
-	if id0.Identity != "opaque-1" || id0.Tenant != "acme" || id0.ExternalID != "plant-a/s1" || id0.PskEnv != "DC_LWM2M_PSK_1" {
+	if id0.Identity != "opaque-1" || id0.Tenant != "acme" || id0.ExternalID != "plant-a/s1" || id0.PskEnv != lwm2mPSKEnv(st.Lwm2mIdentities[0]) {
 		t.Fatalf("identity binding wrong in mounted config: %+v", id0)
 	}
 
@@ -256,16 +257,16 @@ func TestLwm2mIdentitiesRenderEndToEnd(t *testing.T) {
 	found := false
 	for _, e := range lwm2mEnv {
 		ev := e.(map[string]interface{})
-		if ev["name"] != "DC_LWM2M_PSK_1" {
+		if ev["name"] != id0.PskEnv {
 			continue
 		}
 		ref := ev["valueFrom"].(map[string]interface{})["secretKeyRef"].(map[string]interface{})
-		if ref["name"] != "dci-dctest-lwm2m-identities" || ref["key"] != "DC_LWM2M_PSK_1" {
+		if ref["name"] != "dci-dctest-lwm2m-identities" || ref["key"] != id0.PskEnv {
 			t.Fatalf("env projection points at the wrong secret/key: %v", ref)
 		}
 		found = true
 	}
 	if !found {
-		t.Fatal("lwm2m-ingest Deployment has no DC_LWM2M_PSK_1 env projecting the PSK Secret")
+		t.Fatalf("lwm2m-ingest Deployment has no %s env projecting the PSK Secret", id0.PskEnv)
 	}
 }

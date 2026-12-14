@@ -110,7 +110,11 @@ func ensureAreaDatabaseSecrets(ctx context.Context, typed kubernetes.Interface, 
 		if err != nil {
 			return nil, err
 		}
+		if err := stillHoldsTheCluster(ctx, st, "creating the area's database login Secret"); err != nil {
+			return nil, err
+		}
 		if err := writeOwnedSecret(ctx, typed, instanceOwner(st.Instance, st.InstanceUID), ownedSecret{
+			CreateOnly:  true,
 			Name:        name,
 			Namespace:   ns,
 			Type:        corev1.SecretTypeOpaque,

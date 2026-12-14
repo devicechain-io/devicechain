@@ -1095,6 +1095,10 @@
             "type": "string",
             "description": "Full image reference for this area, overriding <image.registry>/<area>:<image.tag>."
           },
+          "imageIndex": {
+            "type": "string",
+            "description": "Base64 of the exact image index bytes supplied by dcctl. The operator verifies them against the Pod image digest before accepting a platform manifest."
+          },
           "replicas": {
             "type": "integer",
             "minimum": 0,
@@ -1368,7 +1372,7 @@
               "escalationSweepSeconds": {
                 "type": "integer",
                 "maximum": 9223372036,
-                "description": "notification-management: how often, in seconds, the escalation scheduler checks open alarms for due re-notification. 0 or absent takes the service default; a negative value turns the sweep off, so alarms page only on event transitions. A value above 9223372036 (the longest a duration can hold) is refused here and by the service at startup."
+                "description": "notification-management: how often, in seconds, the escalation scheduler checks open alarms for due re-notification. 0 or absent takes the service default; a negative value turns timed escalation off, so alarms re-page only on event transitions; notifications held for quiet hours or a suppression window, and pending clear notifications, are still sent on a one-minute check. A value above 9223372036 (the longest a duration can hold) is refused here and by the service at startup."
               }
             }
           },

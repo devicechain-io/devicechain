@@ -156,6 +156,11 @@ BEGIN
 END;
 $fleet_counts$`
 
+// The NOT EXISTS skips, without waiting, an operation a replay finds already counted. ON CONFLICT
+// alone would wait on a counter row another transaction has deleted but not committed, while this
+// step holds the lines: a purge planned by an older build deletes counters before lines, and that
+// closes a cycle. The snapshot still sees such a row, so the insert is never attempted. A new
+// operation's counter cannot be in flight: its writer would hold the lines this step has locked.
 const fleetExecutionV2Backfill = `INSERT INTO "device-management".fleet_operation_counters
   (tenant_id, operation_id, planned, posted, refused, skipped, cancelled, dispatching, posting_unknown,
    post_time_refusals, awaiting_evidence, failures, ambiguities)
@@ -163,56 +168,80 @@ SELECT tenant_id, operation_id, planned, posted, refused, skipped, cancelled, di
        post_time_refusals, awaiting_evidence, failures, ambiguities
 FROM (` + fleetExecutionV2DeltaPrefix + `SELECT fleet_operation_lines.*, 1 AS direction FROM "device-management".fleet_operation_lines` +
 	fleetExecutionV2DeltaSuffix + `) counted
-WHERE wave_no IS NULL
+WHERE wave_no IS NULL AND NOT EXISTS (SELECT 1 FROM "device-management".fleet_operation_counters c
+  WHERE c.tenant_id = counted.tenant_id AND c.operation_id = counted.operation_id)
 ON CONFLICT (tenant_id, operation_id) DO NOTHING`
 
 // NewFleetExecutionV2Schema expands the journals and counts existing protocol-2 lines.
-// It runs in two transactions because gormigrate runs without one. The first adds the
-// columns and tables. Each ADD COLUMN is a catalog-only change, so the ACCESS EXCLUSIVE
-// locks it takes are brief and are released at commit, before any table scan. The second
-// locks the header and then the lines in SHARE ROW EXCLUSIVE mode. That is the order the
-// first transaction's ALTERs take, and the order of the previous release's retention pass,
-// so a replay takes its locks in the same order as a first run. Readers
-// continue under that lock; writers wait while the index is built, the triggers are
-// installed and the backfill runs, so those three steps stay atomic. Replaying after
-// commit preserves the counters already maintained.
+//
+// 🔴 NO TRANSACTION HERE HOLDS A LOCK ON ONE FLEET TABLE WHILE IT WAITS FOR ANOTHER. Live
+// writers take the header and the lines in both orders: a create inserts its lines and then
+// sets its header READY, while retention updates the header and then deletes the lines. A
+// migration step that locked both tables, in either order, could close a cycle with one of
+// them, and PostgreSQL would abort the migration or the writer (40P01). So the work is cut
+// into transactions that each lock a single fleet table:
+//
+//  1. one ADD COLUMN per table, each committed alone (catalog-only, so brief);
+//  2. the counter function and the header-drop trigger, under the header table's lock only.
+//     The trigger deletes counter rows, so installing it before any exists is harmless, and
+//     installing it first means no header can be deleted after the backfill below has
+//     counted it without its counters going with it;
+//  3. the lines' lock, the planned index, the line triggers and the backfill. Writers wait
+//     while these three run so they stay atomic; readers continue. The backfill reads the
+//     headers without a row lock, which waits for nothing but a DDL lock.
+//
+// gormigrate runs this without a transaction of its own, so every step is re-runnable, and
+// a replay after commit preserves the counters already maintained.
 func NewFleetExecutionV2Schema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270217000000",
 		Migrate: func(db *gorm.DB) error {
-			if err := db.Transaction(func(tx *gorm.DB) error {
-				return tx.AutoMigrate(&fleetExecutionV2Header{}, &fleetExecutionV2Line{}, &fleetExecutionV2Counter{}, &fleetExecutionV2Wave{})
-			}); err != nil {
-				return err
+			for _, table := range []any{&fleetExecutionV2Header{}, &fleetExecutionV2Line{}, &fleetExecutionV2Counter{}, &fleetExecutionV2Wave{}} {
+				if err := db.Transaction(func(tx *gorm.DB) error { return tx.AutoMigrate(table) }); err != nil {
+					return err
+				}
 			}
 			if db.Dialector.Name() != "postgres" {
 				return nil
 			}
-			return db.Transaction(func(tx *gorm.DB) error {
-				for _, ddl := range []string{
-					`LOCK TABLE "device-management".fleet_operations IN SHARE ROW EXCLUSIVE MODE`,
-					`LOCK TABLE "device-management".fleet_operation_lines IN SHARE ROW EXCLUSIVE MODE`,
-					fleetExecutionV2PlannedIndex,
-					fleetExecutionV2TriggerFunction,
-					`CREATE OR REPLACE TRIGGER dc_fleet_counts_insert AFTER INSERT ON "device-management".fleet_operation_lines
-REFERENCING NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2()`,
-					`CREATE OR REPLACE TRIGGER dc_fleet_counts_update AFTER UPDATE ON "device-management".fleet_operation_lines
-REFERENCING OLD TABLE AS old_lines NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2()`,
-					`CREATE OR REPLACE TRIGGER dc_fleet_counts_delete AFTER DELETE ON "device-management".fleet_operation_lines
-REFERENCING OLD TABLE AS old_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2()`,
-					`CREATE OR REPLACE TRIGGER dc_fleet_counts_drop_header AFTER DELETE ON "device-management".fleet_operations
-FOR EACH ROW WHEN (OLD.driver_protocol = 2) EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2()`,
-					fleetExecutionV2Backfill,
-				} {
-					if err := tx.Exec(ddl).Error; err != nil {
-						return err
+			for _, step := range fleetExecutionV2Steps {
+				if err := db.Transaction(func(tx *gorm.DB) error {
+					for _, ddl := range step {
+						if err := tx.Exec(ddl).Error; err != nil {
+							return err
+						}
 					}
+					return nil
+				}); err != nil {
+					return err
 				}
-				return nil
-			})
+			}
+			return nil
 		},
 		Rollback: func(*gorm.DB) error {
 			return errors.New("fleet execution storage cannot be removed during a rolling upgrade")
 		},
 	}
+}
+
+// fleetExecutionV2Steps are the transactions after the columns. Each names the one fleet table
+// it locks first; nothing later in it waits for a lock another fleet writer can hold.
+var fleetExecutionV2Steps = [][]string{
+	{
+		`LOCK TABLE "device-management".fleet_operations IN SHARE ROW EXCLUSIVE MODE`,
+		fleetExecutionV2TriggerFunction,
+		`CREATE OR REPLACE TRIGGER dc_fleet_counts_drop_header AFTER DELETE ON "device-management".fleet_operations
+FOR EACH ROW WHEN (OLD.driver_protocol = 2) EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2()`,
+	},
+	{
+		`LOCK TABLE "device-management".fleet_operation_lines IN SHARE ROW EXCLUSIVE MODE`,
+		fleetExecutionV2PlannedIndex,
+		`CREATE OR REPLACE TRIGGER dc_fleet_counts_insert AFTER INSERT ON "device-management".fleet_operation_lines
+REFERENCING NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2()`,
+		`CREATE OR REPLACE TRIGGER dc_fleet_counts_update AFTER UPDATE ON "device-management".fleet_operation_lines
+REFERENCING OLD TABLE AS old_lines NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2()`,
+		`CREATE OR REPLACE TRIGGER dc_fleet_counts_delete AFTER DELETE ON "device-management".fleet_operation_lines
+REFERENCING OLD TABLE AS old_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2()`,
+		fleetExecutionV2Backfill,
+	},
 }

@@ -216,6 +216,9 @@ func storedTransition(pt *PresenceTransition) *PresenceTransition {
 // (unchanged); for an ASSERTED device it advances activity but NEVER flips Active — a stray
 // data event can't resurrect a device the platform knows is dead.
 func (api *Api) MergeDeviceState(ctx context.Context, deviceToken string, occurredAt time.Time, pt *PresenceTransition, id DeviceIdentity) (*DeviceState, error) {
+	if err := ValidateProjectionIncarnation(id.Incarnation); err != nil {
+		return nil, err
+	}
 	occurredAt, pt = storedTime(occurredAt), storedTransition(pt)
 	// The projection writers can process two events for the same device
 	// concurrently. Read-modify-write the row inside a transaction that takes a
@@ -442,10 +445,18 @@ func deviceStateQuery(db *gorm.DB) *gorm.DB {
 	return db.Session(&gorm.Session{QueryFields: true})
 }
 
+// A fact alone supplies neither activity nor a presence claim. Keep these parents
+// available to writers and reconciliation but out of live lookups and page counts.
+// A first disconnect has presence_time even though it has no last_activity_time.
+func reportedDeviceStates(db *gorm.DB) *gorm.DB {
+	return deviceStateQuery(db.Where("scope_anchors_at IS NULL OR last_activity_time IS NOT NULL OR " +
+		"presence_time IS NOT NULL OR source <> '' OR external_id <> ''"))
+}
+
 // Get device states by originating device token.
 func (api *Api) DeviceStatesByDeviceToken(ctx context.Context, deviceTokens []string) ([]*DeviceState, error) {
 	found := make([]*DeviceState, 0)
-	if err := rdb.FindByKeys(deviceStateQuery(api.RDB.DB(ctx)), &found, "device_token", deviceTokens); err != nil {
+	if err := rdb.FindByKeys(reportedDeviceStates(api.RDB.DB(ctx)), &found, "device_token", deviceTokens); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -454,7 +465,7 @@ func (api *Api) DeviceStatesByDeviceToken(ctx context.Context, deviceTokens []st
 // DeviceStatesByExternalId returns the device states for the given external ids.
 func (api *Api) DeviceStatesByExternalId(ctx context.Context, externalIds []string) ([]*DeviceState, error) {
 	found := make([]*DeviceState, 0)
-	if err := rdb.FindByKeys(deviceStateQuery(api.RDB.DB(ctx)), &found, "external_id", externalIds); err != nil {
+	if err := rdb.FindByKeys(reportedDeviceStates(api.RDB.DB(ctx)), &found, "external_id", externalIds); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -585,7 +596,7 @@ func (api *Api) AssertedStatesForDemotion(ctx context.Context, source string, to
 // Search for device states that meet criteria.
 func (api *Api) DeviceStates(ctx context.Context, criteria DeviceStateSearchCriteria) (*DeviceStateSearchResults, error) {
 	results := make([]DeviceState, 0)
-	db, pag := api.RDB.ListOfDB(deviceStateQuery(api.RDB.DB(ctx)), &DeviceState{}, func(result *gorm.DB) *gorm.DB {
+	db, pag := api.RDB.ListOfDB(reportedDeviceStates(api.RDB.DB(ctx)), &DeviceState{}, func(result *gorm.DB) *gorm.DB {
 		if criteria.Active != nil {
 			result = result.Where("active = ?", *criteria.Active)
 		}

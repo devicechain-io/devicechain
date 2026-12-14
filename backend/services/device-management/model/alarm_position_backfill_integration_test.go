@@ -163,16 +163,13 @@ func TestUnclassifiedAlarmsAreClassifiedByThePeriodicPass(t *testing.T) {
 // the flag carries no verdict. The integrator does not take that for false: it classifies the
 // alarm from the contributing rule's stored definition in the same call.
 func TestAnEdgeWithNoVerdictIsClassifiedAtOnce(t *testing.T) {
-	mgr := newPostgresRdbManager(t)
-	db := mgr.Database
-	tenant := fmt.Sprintf("nv-%d", time.Now().UnixNano())
+	api, ctx, ids := ownershipPgRig(t, 1)
+	db, tenant := api.RDB.Database, tenantOf(ctx)
 	positionRig(t, db, tenant, tenant+"-other")
-	api := NewApi(mgr)
-	ctx := core.WithTenant(context.Background(), tenant)
 	v := 1.0
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	edge := func(key, rule string, sec int, requiresPosition *bool) {
-		require.NoError(t, api.ApplyAlarmContributorEdge(ctx, 1, key, "", rule, AlarmEdgeRaised,
+		require.NoError(t, api.ApplyAlarmContributorEdge(ctx, ids[0], key, "", rule, AlarmEdgeRaised,
 			string(AlarmSeverityMajor), &v, at.Add(time.Duration(sec)*time.Second), requiresPosition))
 	}
 	edge("fence", "tracker/fence", 0, nil)
@@ -285,17 +282,14 @@ func stampOf(t *testing.T, db *gorm.DB, tenant, key string) (version int64, stam
 // withheld at all; and with the trigger dropped the same geofence fold stays false through the
 // pass, which is the defect this guards.
 func TestAnOlderReplicasFoldIntoAFalseAlarmIsHealed(t *testing.T) {
-	mgr := newPostgresRdbManager(t)
-	db := mgr.Database
-	tenant := fmt.Sprintf("or-%d", time.Now().UnixNano())
+	api, ctx, ids := ownershipPgRig(t, 1)
+	db, tenant := api.RDB.Database, tenantOf(ctx)
 	positionRig(t, db, tenant, tenant+"-other")
-	api := NewApi(mgr)
-	ctx := core.WithTenant(context.Background(), tenant)
 	v := 1.0
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	no := false
 	for _, key := range []string{"shared", "control", "unguarded"} {
-		require.NoError(t, api.ApplyAlarmContributorEdge(ctx, 1, key, "", "tracker/temp", AlarmEdgeRaised,
+		require.NoError(t, api.ApplyAlarmContributorEdge(ctx, ids[0], key, "", "tracker/temp", AlarmEdgeRaised,
 			string(AlarmSeverityMajor), &v, at, &no))
 		got := positionOf(t, db, tenant, key)
 		require.True(t, got != nil && !*got, "%s: precondition: classified false, got %v", key, got)
@@ -318,7 +312,7 @@ func TestAnOlderReplicasFoldIntoAFalseAlarmIsHealed(t *testing.T) {
 	}
 
 	// This release's own fold with a false verdict carries a current stamp: never withheld.
-	require.NoError(t, api.ApplyAlarmContributorEdge(ctx, 1, "control", "", "tracker/temp", AlarmEdgeRaised,
+	require.NoError(t, api.ApplyAlarmContributorEdge(ctx, ids[0], "control", "", "tracker/temp", AlarmEdgeRaised,
 		string(AlarmSeverityMajor), &v, at.Add(time.Second), &no))
 	got = positionOf(t, db, tenant, "control")
 	require.True(t, got != nil && !*got, "a current false folded with a false verdict stays readable, got %v", got)

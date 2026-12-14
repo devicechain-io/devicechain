@@ -200,7 +200,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// Usage receipts, best effort and off the request path, written through pools of
 			// their own (usagereceipt). Built once per process; drained and closed on stop.
 			ReceiptStore = model.NewInferenceReceipts(RdbManager)
-			Receipts = usagereceipt.NewBatcher(ReceiptStore, metrics.RecordReceiptsLost, "inference")
+			Receipts = usagereceipt.NewMeteredBatcher(ReceiptStore, Microservice,
+				"ai_inference_usage_receipts_lost_by_tenant_total", "inference", metrics.RecordReceiptsLost)
 
 			Microservice.StartInstanceAuthGate(ctx)
 			return nil

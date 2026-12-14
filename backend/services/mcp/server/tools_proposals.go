@@ -230,6 +230,9 @@ func (t *Tools) GetProposal(ctx context.Context, req *mcp.CallToolRequest, in Ge
 	if err = t.gql.Query(ctx, doc, token, map[string]any{"token": in.Token}, &resp); err != nil {
 		return nil, out, err
 	}
+	if resp.Proposal.Token == "" {
+		return nil, out, invalidProposalInput("proposal response is unavailable or incomplete")
+	}
 	out = resp.Proposal.output()
 	if command {
 		out = resp.Proposal.commandOutput()

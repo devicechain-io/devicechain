@@ -303,6 +303,18 @@ func (t *Tenant) EffectiveCalculatedMetricsPerProfile() (*int, SettingSource) {
 	return nil, SourcePlatformDefault
 }
 
+// EffectiveFleetCeiling is tier-only. Only an omitted setting can inherit.
+func (t *Tenant) EffectiveFleetCeiling(key string) (*int, SettingSource, error) {
+	v, err := t.Tier.FleetCeiling(key)
+	if err != nil {
+		return nil, "", err
+	}
+	if v == nil {
+		return nil, SourcePlatformDefault, nil
+	}
+	return v, SourceTier, nil
+}
+
 // EffectiveIntegrationsPerTenant resolves how many inbound integrations this tenant may
 // hold: the tier's setting, else nil (SourcePlatformDefault), which device-management folds
 // onto the platform default. There is no per-tenant override level for this setting; the

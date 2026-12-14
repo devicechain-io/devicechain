@@ -367,8 +367,8 @@ func TestDestroySaysSoWhenTheClusterIsAlreadyGone(t *testing.T) {
 // 🔴 DESTROY NEVER DELETES A CLUSTER, MANAGED OR ADOPTED. There is no deletion call left to
 // count, so the property is asserted through everything a deletion would have to pass:
 // a present cluster is never reported gone, never has its prerequisite state cleared, and
-// the instance's own state survives the (here, failing) uninstall that is the only thing
-// destroy does to a running cluster. A version that treated Managed as licence to take
+// the instance's own state survives a failure to lock the cluster for uninstall.
+// A version that treated Managed as licence to take
 // the "gone" path fails every one of these for the managed row.
 func TestDestroyNeverTreatsARunningClusterAsItsToRemove(t *testing.T) {
 	for _, managed := range []bool{true, false} {
@@ -378,13 +378,10 @@ func TestDestroyNeverTreatsARunningClusterAsItsToRemove(t *testing.T) {
 				KubeContext: "kind-devicechain-ha", Managed: managed, ClusterUID: destroyedClusterUID})
 			clusterState := plantClusterState(t, home, destroyedClusterUID)
 			p := &fakeProvider{name: "local", present: map[string]bool{"devicechain-ha": true}}
-			// Past the empty-state refusal, which asks the cluster first; the uninstall is
-			// what this test is about.
+			// Reach lock acquisition with the instance still deployed.
+			unreachableKubeContext(t)
 			stubLiveInstanceInfrastructure(t, nil)
 
-			// The uninstall itself reaches a real cluster and fails here, which is correct
-			// and is asserted below: the instance is still deployed, so a failed uninstall
-			// must NOT be swallowed and the local state must survive to describe it.
 			var err error
 			out := captureOutput(t, func() {
 				err = Destroy(context.Background(), p, DestroyOptions{Options: Options{Instance: "harig", AssumeYes: true}})
@@ -399,8 +396,8 @@ func TestDestroyNeverTreatsARunningClusterAsItsToRemove(t *testing.T) {
 			if strings.Contains(out, "already gone") || strings.Contains(out, "not there any more") {
 				t.Errorf("a running cluster was reported gone:\n%s", out)
 			}
-			if !strings.Contains(out, "uninstalling instance release") {
-				t.Errorf("destroy did not go on to uninstall the instance from the running cluster:\n%s", out)
+			if !strings.Contains(err.Error(), "take the lock") || strings.Contains(out, "uninstalling instance release") {
+				t.Errorf("destroy did not stop at the lock check: %v\n%s", err, out)
 			}
 			if _, statErr := os.Stat(filepath.Join(clusterState, "infra", "cluster", "terraform.tfstate")); statErr != nil {
 				t.Errorf("the prerequisite state of a running cluster was removed: %v", statErr)

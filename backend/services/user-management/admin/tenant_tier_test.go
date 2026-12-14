@@ -281,6 +281,31 @@ func TestRenamingATierDoesNotWipeItsPackaging(t *testing.T) {
 	require.Empty(t, nulled.Config, "an explicit null config clears the tier's settings")
 }
 
+func TestTierRenamePreservesConcurrentFleetLimit(t *testing.T) {
+	s, db := newPurgeTestServiceDB(t)
+	ctx := t.Context()
+	// Commit the config edit after the rename has read the original row.
+	saved := false
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:save_limit", func(tx *gorm.DB) {
+		tier, ok := tx.Statement.Dest.(*iam.TenantTier)
+		if saved || !ok || tier.Token != iam.TierGoldToken {
+			return
+		}
+		saved = true
+		_, err := s.UpdateTenantTier(ctx, tier.Token, &TierUpdateRequest{
+			Config: dcgraphql.OptionalStringOf(`{"fleetTargetsPerOperation":5}`),
+		})
+		require.NoError(t, err)
+	}))
+	got, err := s.UpdateTenantTier(ctx, iam.TierGoldToken, &TierUpdateRequest{
+		Name: dcgraphql.OptionalStringOf("Gold Plus"),
+	})
+	require.NoError(t, err)
+	require.True(t, saved)
+	require.Equal(t, "Gold Plus", got.Name.String)
+	require.Equal(t, float64(5), got.Config["fleetTargetsPerOperation"])
+}
+
 // TestUpdateTenantTierEditsPackaging pins decision 4: the seeded vocabulary is
 // operator-editable — what "bronze includes" is a product decision, so it must be
 // changeable without a deploy, for every tenant at that tier at once.

@@ -69,34 +69,42 @@ func TestTheReleaseGuardEnforcesTheTagLength(t *testing.T) {
 }
 
 func TestFailedStampVerificationStopsDCCtlPublication(t *testing.T) {
-	job := loadReleaseWorkflow(t).Jobs["cli"]
-	verify, publish := -1, -1
-	for i, s := range job.Steps {
-		if s.Name == "Verify the released dcctl deploys a tag that exists" {
-			verify = i
+	jobs := loadReleaseWorkflow(t).Jobs
+	for _, path := range []struct{ job, condition, after string }{
+		{"cli-check", "", "upload"},
+		{"cli", "needs.guard.outputs.candidate == 'false'", "release "},
+	} {
+		job := jobs[path.job]
+		verified, handedOff := false, false
+		for _, step := range job.Steps {
+			if step.Name == "Verify the released dcctl deploys a tag that exists" {
+				if job.ContinueOnError != "" || step.ContinueOnError != "" || step.If != path.condition {
+					t.Fatalf("%s can skip or waive stamp verification", path.job)
+				}
+				verified = true
+			}
+			if step.ID == path.after || strings.HasPrefix(step.With["args"], path.after) {
+				if !verified || step.If != path.condition {
+					t.Fatalf("%s must verify stamps before handoff or publication", path.job)
+				}
+				handedOff = true
+			}
 		}
-		if strings.HasPrefix(s.With["args"], "release ") && strings.HasPrefix(s.Uses, "goreleaser/goreleaser-action@") {
-			publish = i
+		if !handedOff {
+			t.Errorf("%s has no verified handoff or publication", path.job)
 		}
 	}
-	if verify < 0 || publish <= verify {
-		t.Fatalf("expected stamp verification before GoReleaser publication, got steps %d and %d", verify, publish)
-	}
-	for _, override := range []string{job.ContinueOnError, job.Steps[verify].ContinueOnError} {
-		if override != "" && override != "false" {
-			t.Errorf("stamp verification failure can be ignored via continue-on-error: %q", override)
+	for _, name := range []string{"upgrade-gate", "cli"} {
+		if !strings.Contains(jobs[name].If, "needs.cli-check.result == 'success'") {
+			t.Errorf("%s does not require a successful candidate check", name)
 		}
-	}
-	if got := job.Steps[verify].If; got != "" {
-		t.Errorf("stamp verification must run on success by default, found if: %q", got)
-	}
-	if got := job.Steps[publish].If; got != "" {
-		t.Errorf("publication must use the default success condition, found if: %q", got)
 	}
 }
 
 type releaseWorkflow struct {
 	Jobs map[string]struct {
+		Needs           interface{}
+		If              string
 		ContinueOnError string `yaml:"continue-on-error"`
 		Steps           []struct {
 			ID              string
@@ -233,5 +241,71 @@ func TestTheLinkedBridgeManifestAdmitsAnEligibleUpgrade(t *testing.T) {
 	cmd.Env = append(os.Environ(), linked+"=1")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("checking the linked dcctl bridge manifest: %v\n%s", err, output)
+	}
+}
+
+func TestReleaseRequiresPushedImageIndexes(t *testing.T) {
+	wf := loadReleaseWorkflow(t)
+	var provenance string
+	for _, step := range wf.Jobs["frontend"].Steps {
+		if step.ID == "build" {
+			provenance = step.With["provenance"]
+		}
+	}
+	if provenance != "false" {
+		t.Error("frontend index may include non-platform Buildx provenance descriptors")
+	}
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch, err := os.ReadFile(filepath.Join(root, "hack", "fetch-release-indexes.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`for dir in "$refs"/ref-*`,
+		`ref="$(head -n1 "$dir/ref.txt")"`,
+		`-o "$dir/index.json"`,
+		`"https://$host/v2/$path/manifests/${ref#*@}"`,
+	} {
+		if !strings.Contains(string(fetch), want) {
+			t.Errorf("the index fetch lacks %q", want)
+		}
+	}
+	for _, job := range []string{"cli", "release-indexes"} {
+		var generate string
+		for _, step := range wf.Jobs[job].Steps {
+			if strings.Contains(step.Run, `"$RUNNER_TEMP/releasemanifest" generate`) {
+				generate = step.Run
+			}
+		}
+		for _, want := range []string{
+			`../../hack/fetch-release-indexes.sh "$RUNNER_TEMP/release-refs"`,
+			`generate --require-indexes --release`,
+		} {
+			if !strings.Contains(generate, want) {
+				t.Errorf("%s: release manifest generation lacks %q", job, want)
+			}
+		}
+	}
+}
+
+// A missing index stops every IMMUTABLE publication, not only the CLI Release: npm and NuGet
+// versions can never be published again, so each waits for the index check.
+func TestAMissingIndexStopsEveryImmutablePublication(t *testing.T) {
+	wf := loadReleaseWorkflow(t)
+	for _, job := range []string{"npm-packages", "nuget", "cli"} {
+		needs, _ := wf.Jobs[job].Needs.([]interface{})
+		found := false
+		for _, n := range needs {
+			found = found || n == "release-indexes"
+		}
+		if !found {
+			t.Errorf("%s publishes without waiting for release-indexes (needs %v)", job, wf.Jobs[job].Needs)
+		}
+	}
+	if wf.Jobs["release-indexes"].ContinueOnError != "" {
+		t.Error("the index check can be waived")
 	}
 }

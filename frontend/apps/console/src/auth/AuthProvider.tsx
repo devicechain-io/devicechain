@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import i18n from 'i18next';
+import { invalidateTenantSession, tenantSession } from './tenantSession';
 import {
   createContext,
   useCallback,
@@ -274,6 +275,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   identityRef.current = identity;
 
   const applyTokens = useCallback((next: StoredTokens | null) => {
+    if (!next) invalidateTenantSession();
     tokensRef.current = next;
     setTokens(next);
     writeStored(next);
@@ -300,6 +302,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const stored = readStored();
     const mine = tokensRef.current;
     if (stored && mine && stored.refreshToken !== mine.refreshToken) {
+      invalidateTenantSession();
       const storedClaims = decodeToken(stored.accessToken);
       const mineClaims = decodeToken(mine.accessToken);
       if (
@@ -435,6 +438,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     setIsLoading(false);
     return () => {
+      invalidateTenantSession();
       setAuthTokenGetter(null);
       setIdentityTokenGetter(null);
       setUnauthorizedHandler(null);
@@ -505,9 +509,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   // Step 2: exchange the identity token for a tenant-scoped session pair.
+  // The tenant picker can remount while a previous exchange is still in flight.
+  const selectionGeneration = useRef(0);
   const selectTenant = useCallback(
     async (identityToken: string, tenant: string) => {
+      const generation = ++selectionGeneration.current;
+      const owner = tenantSession;
       const pair = await apiSelectTenant(identityToken, tenant);
+      if (
+        generation !== selectionGeneration.current ||
+        owner !== tenantSession ||
+        identityRef.current?.identityToken !== identityToken
+      ) {
+        throw new Error('session changed');
+      }
+      invalidateTenantSession();
       applyTokens({ accessToken: pair.accessToken, refreshToken: pair.refreshToken });
     },
     [applyTokens],
@@ -543,15 +559,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
       if (tenant) {
         try {
-          const pair = await apiSelectTenant(auth.identityToken, tenant);
-          applyTokens({ accessToken: pair.accessToken, refreshToken: pair.refreshToken });
+          await selectTenant(auth.identityToken, tenant);
         } catch {
           // The old tenant session ends on its own at its next refresh; the identity
           // session above is already the fresh one, so signing in again is one step away.
         }
       }
     },
-    [applyIdentity, applyTokens],
+    [applyIdentity, selectTenant],
   );
 
   const forgetSessions = useCallback(() => {

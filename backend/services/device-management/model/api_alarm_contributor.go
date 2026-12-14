@@ -36,8 +36,7 @@ import (
 // edge and lets a resolve win a raise at an equal event time (RaiseAlarmRequest ordering contract), so
 // an at-least-once, out-of-order REACT stream re-derives one deterministic alarm state. severity is
 // re-checked fail-closed even though the consumer validates, so no caller can drive a malformed tier
-// into the row. deviceId is already resolved (the consumer resolves the token through the cached
-// accessor and distinguishes a deleted device from a store error), so this does not re-resolve.
+// into the row. The consumer resolves the token. Creation checks that same device ID under lock.
 //
 // CONTRIBUTOR STRANDING (D6): the contributor identity (the ruleID passed here) is the VERSION-FREE
 // stable rule key, minted by the REACT dispatcher (stableContributorID) — NOT the versioned composed
@@ -199,6 +198,11 @@ func (api *Api) createAlarmFromContributors(ctx context.Context, deviceId uint,
 		prepared = api.prepareAlarmEvent(ctx, created, AlarmEventRaised)
 	}
 	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		// DeleteDevice locks this row before cascading alarms. Either it sees
+		// our committed alarm, or we find no device and queue nothing.
+		if err := lockDeviceRow(tx, deviceId); err != nil {
+			return err
+		}
 		if err := tx.Create(created).Error; err != nil {
 			return err
 		}

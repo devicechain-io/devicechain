@@ -13,7 +13,10 @@
 #             ghcr.io/devicechain-io, multi-arch (amd64 + arm64).
 #   - chart:  packages the Helm chart at the tag version and pushes it as an OCI
 #             artifact to ghcr.io/devicechain-io/charts.
-#   - cli:    goreleaser cross-compiles dcctl and creates the GitHub Release.
+#   - cli-package / cli-attest / cli-check: for v2.0.0-rc.N only, build once,
+#             attest the archives and verify both inputs to the upgrade drill.
+#   - cli:    create the Release from those exact bytes, or run GoReleaser
+#             after the gates for all other tags.
 #   - sign:   cosign-signs (keyless, by DIGEST) every image and the chart, attaches an SBOM
 #             attestation to each image and a SLSA provenance attestation to everything.
 #   - verify-signatures:
@@ -59,7 +62,10 @@ on:
 #     frontend
 #   npm-packages      — npm trusted publishing (OIDC)        -> id-token: write
 #   nuget             — nuget.org trusted publishing (OIDC)  -> id-token: write
-#   cli               — goreleaser creates the Release       -> contents: write
+#   cli-package       — build and stage                     -> contents: read
+#   cli-attest        — attest six archives                  -> id-token + attestations: write
+#   cli-check         — verify both drill inputs             -> contents + attestations: read
+#   cli               — create the Release                   -> contents: write
 #   edge-agent        — gh release upload                    -> contents: write
 #   simulator         — gh release upload                    -> contents: write
 #   provenance        — attest + gh release upload           -> contents: write,
@@ -101,6 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.semver.outputs.version }}
+      candidate: ${{ steps.route.outputs.candidate }}
       is_prerelease: ${{ steps.semver.outputs.is_prerelease }}
       moves_latest: ${{ steps.lts.outputs.moves_latest }}
       lts_line: ${{ steps.lts.outputs.line }}
@@ -168,6 +175,13 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
           echo "Releasing $version (prerelease=$is_prerelease)"
+
+      - name: Select the stamped v2 drill
+        id: route
+        run: |
+          candidate=false
+          if [[ "$GITHUB_REF_NAME" =~ ^v2\.0\.0-rc\.(0|[1-9][0-9]*)$ ]]; then candidate=true; fi
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
 
       # A tag on an LTS line must come from its designated branch. Keep ordinary releases
       # on their existing path and refuse an LTS release while the policy is dormant.
@@ -484,6 +498,9 @@ jobs:
           context: frontend
           file: frontend/Dockerfile
           platforms: linux/amd64,linux/arm64
+          # Keep only runnable platforms in the index. The sign job attests
+          # provenance separately by digest, outside the image index.
+          provenance: false
           push: true
           tags: ${{ steps.tags.outputs.tags }}
 
@@ -539,7 +556,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Fetch the pushed digest
-        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' }} # see verify-signatures
+        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }} # see verify-signatures
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ref-${{ matrix.item.artifact }}
@@ -547,7 +564,7 @@ jobs:
 
       - name: Resolve the reference
         id: ref
-        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' }} # see verify-signatures
+        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }} # see verify-signatures
         env:
           WANT: ${{ env.REGISTRY }}/${{ matrix.item.path }}
         run: |
@@ -567,7 +584,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Log in to ghcr
-        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' }} # see verify-signatures
+        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }} # see verify-signatures
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
@@ -577,20 +594,20 @@ jobs:
       # Pinned for the same reason as ko above: a release is signed and checked by tooling
       # chosen deliberately, not by whichever version was current that day.
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' }} # see verify-signatures
+        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }} # see verify-signatures
         with:
           cosign-release: v3.1.3
 
       - name: Install syft
         id: syft
-        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' }} # see verify-signatures
+        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }} # see verify-signatures
         if: matrix.item.kind == 'image'
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: v1.55.0
 
       - name: Sign + attest SBOM
-        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' }} # see verify-signatures
+        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }} # see verify-signatures
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
           KIND: ${{ matrix.item.kind }}
@@ -601,7 +618,7 @@ jobs:
           hack/sign-release-image.sh "$REF" "${flags[@]}"
 
       - name: Attest build provenance
-        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' }} # see verify-signatures
+        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }} # see verify-signatures
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.ref.outputs.name }}
@@ -618,6 +635,7 @@ jobs:
   # load gate does, so the wait costs no wall time while a broken signing path then publishes
   # nothing that cannot be taken back.
   #
+  # The stamped v2 drill never permits a waiver.
   # ESCAPE HATCH, deliberately manual. Signing depends on Sigstore (Fulcio + Rekor) being up
   # at tag time, and a tag's run uses the workflow files AT THE TAG, so a signing defect found
   # on a final tag cannot be fixed by a commit to main. Setting the repository variable
@@ -643,13 +661,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' }}
+        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }}
         with:
           cosign-release: v3.1.3
 
       - name: Verify signatures, SBOMs and provenance
         id: verify
-        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' }}
+        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
@@ -709,7 +727,7 @@ jobs:
   # entity through its real API, upgrades the way the documentation tells an
   # operator to, and reads every row back.
   #
-  # Same `needs` as loadtest-gate and for the same reason -- it bootstraps the
+  # Like loadtest-gate, this waits for the image producers -- it bootstraps the
   # baseline from ghcr and then upgrades to THIS tag's published images, so both
   # the ko matrix and the (slower, cross-compiled) console image must already be
   # pushed. It runs BESIDE loadtest-gate on its own runner rather than after it:
@@ -720,7 +738,8 @@ jobs:
   # tree, which is right for a developer and wrong here: a source build of this
   # commit is not the same bytes as the release, was not produced by this pipeline,
   # and has never been pushed anywhere. The release path upgrades to the artifact
-  # an operator actually installs. `baseline` is left empty on purpose -- the gate
+  # an operator actually installs. The stamped v2 drill requires the verified bridge.
+  # Otherwise `baseline` is left empty on purpose -- the gate
   # derives the highest stable tag below this one, so a release never drills a hop
   # its own notes do not claim.
   #
@@ -736,7 +755,13 @@ jobs:
   # tag even though the images are already on ghcr; a human investigates rather
   # than an unvalidated upgrade claim becoming an official release.
   upgrade-gate:
-    needs: [guard, images, frontend]
+    needs: [guard, images, frontend, cli-check]
+    # A skipped candidate check is expected ONLY on the ordinary path.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' &&
+      needs.images.result == 'success' && needs.frontend.result == 'success' &&
+      ((needs.guard.outputs.candidate == 'false' && needs.cli-check.result == 'skipped') ||
+       (needs.guard.outputs.candidate == 'true' && needs.cli-check.result == 'success'))
     # 🔴 `pull-requests: read` IS NOT DEAD WEIGHT ON THE RELEASE PATH -- REMOVING IT
     # BREAKS THE WHOLE RELEASE, and not in a way anything here would survive to
     # report. A called workflow can never hold MORE permission than its caller
@@ -762,6 +787,56 @@ jobs:
     with:
       build: false
       version: ${{ needs.guard.outputs.version }}
+      candidate: ${{ needs.guard.outputs.candidate == 'true' }}
+      cli_pair_id: ${{ needs.cli-check.outputs.pair_id }}
+      bridge: ${{ needs.cli-check.outputs.bridge }}
+      bridge_commit: ${{ needs.cli-check.outputs.bridge_commit }}
+      bridge_sha: ${{ needs.cli-check.outputs.bridge_sha }}
+      candidate_sha: ${{ needs.cli-check.outputs.candidate_sha }}
+
+  # ---------------------------------------------------------------------------
+  # Every pushed image index, fetched anonymously by digest and checked by the same
+  # generator the cli job stamps dcctl with, BEFORE anything immutable is published.
+  #
+  # The cli job refuses a missing or malformed index, but npm and NuGet do not wait
+  # for the cli job: without this, a registry that answers 404 for a recorded digest
+  # after the signatures verified would stop the CLI Release while the npm and NuGet
+  # versions -- which can never be published again -- went out. Every publisher of an
+  # immutable version needs this job, so the index failure stops them all.
+  # ---------------------------------------------------------------------------
+  release-indexes:
+    needs: [guard, images, frontend, chart]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: backend/cli/go.sum
+
+      - name: go mod download
+        run: hack/go-mod-download.sh backend/cli
+
+      - name: Fetch every pushed digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ref-*
+          path: ${{ runner.temp }}/release-refs
+
+      - name: Every pushed image index is anonymously fetchable and complete
+        working-directory: backend/cli
+        env:
+          SIGN: ${{ needs.guard.outputs.sign }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/releasemanifest" ./releasemanifest/cmd/releasemanifest
+          ../../hack/fetch-release-indexes.sh "$RUNNER_TEMP/release-refs"
+          "$RUNNER_TEMP/releasemanifest" generate --require-indexes --release "$TAG" --registry "$REGISTRY"             --sign "$SIGN" --refs "$RUNNER_TEMP/release-refs" > /dev/null
 
   # ---------------------------------------------------------------------------
   # Publish the five @devicechain/* packages to npmjs.com.
@@ -803,7 +878,14 @@ jobs:
   # number permanently. So this runs after everything in the release that can still
   # say "no".
   npm-packages:
-    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures]
+    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures, release-indexes]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.loadtest-gate.result == 'success' &&
+      needs.upgrade-gate.result == 'success' && needs.verify-signatures.result == 'success' &&
+      needs.release-indexes.result == 'success'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -939,7 +1021,14 @@ jobs:
   # version is immutable too — unlisting hides a package from search, it does not free
   # the number.
   nuget:
-    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures]
+    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures, release-indexes]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.loadtest-gate.result == 'success' &&
+      needs.upgrade-gate.result == 'success' && needs.verify-signatures.result == 'success' &&
+      needs.release-indexes.result == 'success'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1049,27 +1138,28 @@ jobs:
           exit 1
 
   # ---------------------------------------------------------------------------
-  # Cross-compile dcctl and create the GitHub Release (goreleaser).
-  # ---------------------------------------------------------------------------
-  cli:
-    # Depends on `images` as well as `guard` so the verification step below runs
-    # against a registry that already has this release's tags. Without that
-    # ordering the check would race the push and fail on a correct release.
-    # Also gated on `loadtest-gate` and `upgrade-gate`: the GitHub Release is the
-    # auditable release artifact, so it is not created unless the
-    # correctness-under-load gate passed AND an existing instance's data was shown
-    # to survive the upgrade to this tag.
-    needs: [guard, images, loadtest-gate, upgrade-gate, verify-signatures]
+  # Only the first v2 RC line packages before the drill. No release write or
+  # signing identity is available to GoReleaser here.
+  cli-package:
+    needs: [guard, images, frontend, chart, release-indexes]
+    if: needs.guard.outputs.candidate == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: write # goreleaser creates the GitHub Release
+      contents: read
+    env:
+      BUILD_CLI: 'true'
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      inventory: ${{ steps.record.outputs.inventory }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # goreleaser needs full history (tags + commits) for changelog/version.
           fetch-depth: 0
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      - &cli-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: env.BUILD_CLI == 'true'
         with:
           go-version-file: go.work
           cache: true
@@ -1078,7 +1168,9 @@ jobs:
       # Prefetch the module graph with a bounded retry and a fallback off the module proxy, so
       # one dropped stream from proxy.golang.org does not fail the job inside whichever build
       # step happened to trigger the download. See hack/go-mod-download.sh.
-      - name: go mod download
+      - &cli-modules
+        name: go mod download
+        if: env.BUILD_CLI == 'true'
         run: hack/go-mod-download.sh backend/cli
 
       # goreleaser derives the changelog range by walking back from the tag's
@@ -1108,7 +1200,9 @@ jobs:
       # unreachable base still gives exactly "main since the previous freeze".
       # The rule, its first-release case and its refusals are in
       # hack/changelog-base.sh, whose --self-test runs in CI on every PR.
-      - name: Changelog spans from the previous STABLE release
+      - &cli-base
+        name: Changelog spans from the previous STABLE release
+        if: env.BUILD_CLI == 'true'
         run: |
           # A failure here fails the release: a changelog measured from a guessed base
           # is published under the tag. Only the very first release (no stable tag at
@@ -1128,13 +1222,17 @@ jobs:
       # dcctl (bootstrap.DefaultBrokerImageDigest): a dcctl that pins the broker by digest does
       # not roll it on a release that left it unchanged. Downloaded OUTSIDE the workspace, which
       # goreleaser requires to be clean.
-      - name: Fetch the broker image's pushed digest
+      - &broker-ref
+        name: Fetch the broker image's pushed digest
+        if: env.BUILD_CLI == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ref-dc-nats-server
           path: ${{ runner.temp }}/broker-ref
 
-      - name: The broker digest dcctl pins
+      - &broker-pin
+        name: The broker digest dcctl pins
+        if: env.BUILD_CLI == 'true'
         env:
           WANT: ghcr.io/devicechain-io/dc-nats-server
         run: |
@@ -1155,13 +1253,17 @@ jobs:
       # The automation image's digest, as the images job pushed it, for goreleaser to stamp into
       # dcctl (bootstrap.DefaultAutomationImageDigest): `dcctl doctor` recognises the release's
       # automation image on a serving pod by this digest, since a tag can be pushed again.
-      - name: Fetch the automation image's pushed digest
+      - &automation-ref
+        name: Fetch the automation image's pushed digest
+        if: env.BUILD_CLI == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ref-automation
           path: ${{ runner.temp }}/automation-ref
 
-      - name: The automation digest dcctl recognises
+      - &automation-pin
+        name: The automation digest dcctl recognises
+        if: env.BUILD_CLI == 'true'
         env:
           WANT: ghcr.io/devicechain-io/automation
         run: |
@@ -1183,14 +1285,18 @@ jobs:
       # sign matrix names, by the digest its push job recorded. The generator refuses a matrix item
       # with no record, a record the matrix does not name and any reference not by digest, so a
       # manifest short of an image fails the release here. Every push job has uploaded its record
-      # by now: this job needs verify-signatures, which needs sign, which needs them all.
-      - name: Fetch every pushed digest
+      # by now: both build paths wait for images, frontend and chart.
+      - &release-refs
+        name: Fetch every pushed digest
+        if: env.BUILD_CLI == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ref-*
           path: ${{ runner.temp }}/release-refs
 
-      - name: The release manifest dcctl carries
+      - &release-stamp
+        name: The release manifest dcctl carries
+        if: env.BUILD_CLI == 'true'
         working-directory: backend/cli
         env:
           SIGN: ${{ needs.guard.outputs.sign }}
@@ -1198,11 +1304,16 @@ jobs:
         run: |
           set -euo pipefail
           go build -o "$RUNNER_TEMP/releasemanifest" ./releasemanifest/cmd/releasemanifest
-          "$RUNNER_TEMP/releasemanifest" generate --release "$TAG" --registry "$REGISTRY"             --sign "$SIGN" --refs "$RUNNER_TEMP/release-refs" > "$RUNNER_TEMP/release-manifest.env"
+          # Fetch the exact bytes by pushed digest. The generator checks their hash,
+          # platform descriptors and correspondence to the complete sign matrix.
+          ../../hack/fetch-release-indexes.sh "$RUNNER_TEMP/release-refs"
+          "$RUNNER_TEMP/releasemanifest" generate --require-indexes --release "$TAG" --registry "$REGISTRY" \
+            --sign "$SIGN" --refs "$RUNNER_TEMP/release-refs" > "$RUNNER_TEMP/release-manifest.env"
           cat "$RUNNER_TEMP/release-manifest.env" >> "$GITHUB_ENV"
 
-      - name: Supply the approved v1.18 bridge manifest to v2 dcctl
-        if: startsWith(github.ref_name, 'v2.')
+      - &bridge-stamp
+        name: Supply the approved v1.18 bridge manifest to v2 dcctl
+        if: env.BUILD_CLI == 'true' && startsWith(github.ref_name, 'v2.')
         env:
           APPROVED_BRIDGE: ${{ vars.DC_APPROVED_BRIDGE_RELEASE }}
         run: |
@@ -1216,38 +1327,148 @@ jobs:
           "$RUNNER_TEMP/releasemanifest" check-bridge "$APPROVED_BRIDGE"
           printf 'DC_APPROVED_BRIDGE_RELEASE=%s\n' "$APPROVED_BRIDGE" >> "$GITHUB_ENV"
 
-      # Build ONE target first, with the same ldflags the release will use, so the
-      # verification below can gate publication. Verifying after `release` would
-      # only tell us the broken release is already public.
-      - name: goreleaser build (verification target)
+      # THE RELEASE BODY IS THIS HEADER PLUS GORELEASER'S CHANGELOG. goreleaser
+      # generates the changelog from commit subjects, which answers "what changed"
+      # and is no use at all for "should I upgrade" -- a reader gets
+      # `fix(events): give payload rows and anchors identities of their own` and has
+      # to reverse-engineer the release from it. The header carries the part a
+      # machine cannot derive: the hand-written highlights, from the SAME file the
+      # website manifest reads, so the two cannot drift.
+      #
+      # --release-header, NOT --release-notes: the latter REPLACES the body and would
+      # silently drop the changelog. Both flags exist and one of them is wrong.
+      # 🔴 WRITE THIS OUTSIDE THE WORKSPACE. $GITHUB_WORKSPACE *is* the checkout, so a
+      # file written there is an untracked file in the repo -- and goreleaser's `validate`
+      # refuses to release from a dirty tree ("git is in a dirty state"). That is not a
+      # nuisance check to work around: releasing from a tree that does not match the tag
+      # is exactly what it exists to prevent. $RUNNER_TEMP is outside the checkout.
+      #
+      # This shipped broken in v0.15.0-rc.1 and the rc is what caught it -- after every
+      # image had been pushed, which is the cost of learning it there. It got past local
+      # testing because the dry run passed `--skip=publish,validate`, so the one check
+      # that would have failed was the one that was skipped.
+      - &release-header
+        name: Build the release-notes header from the highlights
+        if: env.BUILD_CLI == 'true'
+        run: |
+          hack/build-release-notes-header.sh "${GITHUB_REF_NAME}" \
+            > "${RUNNER_TEMP}/release-header.md"
+          cat "${RUNNER_TEMP}/release-header.md"
+          # The tree must be clean here, or goreleaser will refuse below. Fail with a
+          # sentence that names the cause rather than letting it surface as "dirty state".
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::The checkout is dirty before goreleaser runs; it will refuse to release. Something in this job wrote into the workspace:"
+            git status --porcelain
+            exit 1
+          fi
+
+      - name: Package once with validation and the complete release body
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
           version: "~> v2"
-          args: build --clean --single-target
+          args: release --clean --skip=publish --release-header=${{ runner.temp }}/release-header.md
           workdir: backend/cli
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
 
-      # The released dcctl deploys ghcr.io/<registry>/<area>:<its stamped tag> when
-      # `dcctl bootstrap` runs with no --version. If that tag does not exist, every
-      # workload lands in ImagePullBackOff several minutes into a bootstrap that
-      # looked healthy — and nothing upstream catches it, because the stamped value
-      # is shaped exactly like a real tag. Only asking the registry can tell.
-      #
-      # This shipped broken in v0.8.1 and v0.8.2: goreleaser's {{ .Version }} strips
-      # the leading "v" while ko tags images with the raw git tag, so a released
-      # dcctl went looking for :0.8.2 against a registry holding :v0.8.2.
-      #
-      # Run the freshly built binary rather than re-deriving the tag from the
-      # workflow: re-deriving would test this file's arithmetic against itself,
-      # which is precisely the check that passed while the bug shipped.
+      - run: bash hack/release-cli-candidate.sh stage
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cli-candidate
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: error
+
+      - id: record
+        env:
+          PACKAGE_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: bash hack/release-cli-candidate.sh record
+
+  cli-attest:
+    needs: [guard, cli-package]
+    if: needs.guard.outputs.candidate == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      bundle_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.cli-package.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - name: Verify the producer's complete inventory without executing dcctl
+        env: &inventory
+          PACKAGE_ID: ${{ needs.cli-package.outputs.artifact_id }}
+          INVENTORY: ${{ needs.cli-package.outputs.inventory }}
+        run: bash hack/release-cli-candidate.sh inventory
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/candidate/assets/dcctl_*
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cli-candidate-provenance
+          path: ${{ steps.attest.outputs.bundle-path }}
+          if-no-files-found: error
+
+  # Not after verify-signatures: upgrade-gate needs this job on EVERY tag, and a job
+  # skipped by its `if` still waits for all of its needs first, so that dependency would
+  # hold every ordinary release's drill behind signing. The candidate's images still
+  # cannot be waived through: its sign steps refuse the warn waiver, and `cli` publishes
+  # only after verify-signatures succeeds.
+  cli-check:
+    needs: [guard, cli-package, cli-attest]
+    if: needs.guard.outputs.candidate == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    env: *inventory
+    outputs:
+      pair_id: ${{ steps.upload.outputs.artifact-id }}
+      bridge: ${{ steps.check.outputs.bridge }}
+      bridge_commit: ${{ steps.check.outputs.bridge_commit }}
+      bridge_sha: ${{ steps.check.outputs.bridge_sha }}
+      candidate_sha: ${{ steps.check.outputs.candidate_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # goreleaser needs full history (tags + commits) for changelog/version.
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.cli-package.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.cli-attest.outputs.bundle_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/bundle
+      - name: Verify both archives before running either CLI
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE_ID: ${{ needs.cli-attest.outputs.bundle_id }}
+          APPROVED_BRIDGE: ${{ vars.DC_APPROVED_BRIDGE_RELEASE }}
+        run: bash hack/release-cli-candidate.sh check
       - name: Verify the released dcctl deploys a tag that exists
         env:
           REGISTRY: ghcr.io/devicechain-io
-        run: |
+        run: &verify-cli |
           set -euo pipefail
-          binary="$(find backend/cli/dist -type f -name dcctl -path '*linux_amd64*' | head -1)"
+          binary="${DC_VERIFIED_CLI:-}"
+          if [[ -z "$binary" ]]; then
+            [[ "$BUILD_CLI" == true ]] || exit 1
+            binary="$(find backend/cli/dist -type f -name dcctl -path '*linux_amd64*' | head -1)"
+          fi
           if [ -z "$binary" ]; then
             echo "::error::Could not find the built linux/amd64 dcctl to verify."
             exit 1
@@ -1320,41 +1541,95 @@ jobs:
             exit 1
           fi
           echo "OK: dcctl carries release manifest ${manifest}."
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-drill-clis
+          path: ${{ runner.temp }}/pair
+          if-no-files-found: error
 
-      # THE RELEASE BODY IS THIS HEADER PLUS GORELEASER'S CHANGELOG. goreleaser
-      # generates the changelog from commit subjects, which answers "what changed"
-      # and is no use at all for "should I upgrade" -- a reader gets
-      # `fix(events): give payload rows and anchors identities of their own` and has
-      # to reverse-engineer the release from it. The header carries the part a
-      # machine cannot derive: the hand-written highlights, from the SAME file the
-      # website manifest reads, so the two cannot drift.
+  # No build, repackaging or signing in the RC publisher. Explicit success
+  # checks keep the skipped ordinary-path dependencies from waiving a gate.
+  cli:
+    needs: [guard, images, loadtest-gate, upgrade-gate, verify-signatures, release-indexes, cli-package, cli-check]
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' &&
+      needs.loadtest-gate.result == 'success' && needs.upgrade-gate.result == 'success' &&
+      needs.verify-signatures.result == 'success' && needs.release-indexes.result == 'success' &&
+      ((needs.guard.outputs.candidate == 'false' && needs.cli-package.result == 'skipped' && needs.cli-check.result == 'skipped') ||
+       (needs.guard.outputs.candidate == 'true' && needs.cli-package.result == 'success' && needs.cli-check.result == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      BUILD_CLI: ${{ needs.guard.outputs.candidate == 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # goreleaser needs full history (tags + commits) for changelog/version.
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.guard.outputs.candidate == 'true'
+        with:
+          artifact-ids: ${{ needs.cli-package.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - name: Publish the verified candidate unchanged
+        if: needs.guard.outputs.candidate == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_ID: ${{ needs.cli-package.outputs.artifact_id }}
+          INVENTORY: ${{ needs.cli-package.outputs.inventory }}
+        run: bash hack/release-cli-candidate.sh publish
+
+      # Ordinary releases keep their source build and pre-publication check.
+      - *cli-go
+      - *cli-modules
+      - *cli-base
+      - *broker-ref
+      - *broker-pin
+      - *automation-ref
+      - *automation-pin
+      - *release-refs
+      - *release-stamp
+      - *bridge-stamp
+      - *release-header
+
+      # Build ONE target first, with the same ldflags the release will use, so the
+      # verification below can gate publication. Verifying after `release` would
+      # only tell us the broken release is already public.
+      - name: goreleaser build (verification target)
+        if: needs.guard.outputs.candidate == 'false'
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
+        with:
+          version: "~> v2"
+          args: build --clean --single-target
+          workdir: backend/cli
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+
+      # The released dcctl deploys ghcr.io/<registry>/<area>:<its stamped tag> when
+      # `dcctl bootstrap` runs with no --version. If that tag does not exist, every
+      # workload lands in ImagePullBackOff several minutes into a bootstrap that
+      # looked healthy — and nothing upstream catches it, because the stamped value
+      # is shaped exactly like a real tag. Only asking the registry can tell.
       #
-      # --release-header, NOT --release-notes: the latter REPLACES the body and would
-      # silently drop the changelog. Both flags exist and one of them is wrong.
-      # 🔴 WRITE THIS OUTSIDE THE WORKSPACE. $GITHUB_WORKSPACE *is* the checkout, so a
-      # file written there is an untracked file in the repo -- and goreleaser's `validate`
-      # refuses to release from a dirty tree ("git is in a dirty state"). That is not a
-      # nuisance check to work around: releasing from a tree that does not match the tag
-      # is exactly what it exists to prevent. $RUNNER_TEMP is outside the checkout.
+      # This shipped broken in v0.8.1 and v0.8.2: goreleaser's {{ .Version }} strips
+      # the leading "v" while ko tags images with the raw git tag, so a released
+      # dcctl went looking for :0.8.2 against a registry holding :v0.8.2.
       #
-      # This shipped broken in v0.15.0-rc.1 and the rc is what caught it -- after every
-      # image had been pushed, which is the cost of learning it there. It got past local
-      # testing because the dry run passed `--skip=publish,validate`, so the one check
-      # that would have failed was the one that was skipped.
-      - name: Build the release-notes header from the highlights
-        run: |
-          hack/build-release-notes-header.sh "${GITHUB_REF_NAME}" \
-            > "${RUNNER_TEMP}/release-header.md"
-          cat "${RUNNER_TEMP}/release-header.md"
-          # The tree must be clean here, or goreleaser will refuse below. Fail with a
-          # sentence that names the cause rather than letting it surface as "dirty state".
-          if [ -n "$(git status --porcelain)" ]; then
-            echo "::error::The checkout is dirty before goreleaser runs; it will refuse to release. Something in this job wrote into the workspace:"
-            git status --porcelain
-            exit 1
-          fi
+      # Run the freshly built binary rather than re-deriving the tag from the
+      # workflow: re-deriving would test this file's arithmetic against itself,
+      # which is precisely the check that passed while the bug shipped.
+      - name: Verify the released dcctl deploys a tag that exists
+        if: needs.guard.outputs.candidate == 'false'
+        env:
+          REGISTRY: ghcr.io/devicechain-io
+        run: *verify-cli
 
       - name: goreleaser release
+        if: needs.guard.outputs.candidate == 'false'
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
           version: "~> v2"
@@ -1390,6 +1665,12 @@ jobs:
   # flip to perform -- see the header.
   edge-agent:
     needs: [guard, images, loadtest-gate, cli]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' &&
+      needs.loadtest-gate.result == 'success' && needs.cli.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write # gh release upload
@@ -1467,6 +1748,12 @@ jobs:
   # the `provenance` job along with the dcctl and edge-agent archives.
   simulator:
     needs: [guard, images, loadtest-gate, cli]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' &&
+      needs.loadtest-gate.result == 'success' && needs.cli.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write # gh release upload
@@ -1554,6 +1841,12 @@ jobs:
   # ---------------------------------------------------------------------------
   replay-manifest:
     needs: [guard, images, cli]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' &&
+      needs.cli.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1640,6 +1933,11 @@ jobs:
 
   replay-manifest-sign:
     needs: [guard, replay-manifest]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.replay-manifest.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write # gh release upload
@@ -1696,6 +1994,12 @@ jobs:
 
   replay-manifest-verify:
     needs: [guard, replay-manifest-sign]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' &&
+      needs.replay-manifest-sign.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read # gh release download
@@ -1751,6 +2055,12 @@ jobs:
   # offline with `--bundle`.
   provenance:
     needs: [guard, cli, edge-agent, simulator]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.cli.result == 'success' &&
+      needs.edge-agent.result == 'success' && needs.simulator.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write     # gh release download + upload
@@ -1821,6 +2131,13 @@ jobs:
   # and it does not expire; rotate it by adding a new key and replacing the secret.
   publish-manifest:
     needs: [guard, cli, edge-agent, simulator, provenance]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.cli.result == 'success' &&
+      needs.edge-agent.result == 'success' && needs.simulator.result == 'success' &&
+      needs.provenance.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read  # gh release view; the website push uses its own deploy key

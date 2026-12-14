@@ -670,8 +670,9 @@ func (api *Api) rollupMeasurementScope(ctx context.Context, criteria Measurement
 }
 
 // rollupRetentionFloor is the oldest instant a rollup read may return, and false when
-// retention is off. Retention jobs drop whole chunks, and materialization chunks are 10x
-// raw chunks, so without this floor expired buckets remain readable for up to that long.
+// retention is off. Retention jobs drop only whole chunks. New minute and hourly chunks
+// can take up to seven days past expiry to become eligible for removal. Existing minute
+// chunks keep their original width (normally 70 days), so the floor applies to both.
 func (api *Api) rollupRetentionFloor() (time.Time, bool) {
 	if api.RollupRetentionDays <= 0 {
 		return time.Time{}, false

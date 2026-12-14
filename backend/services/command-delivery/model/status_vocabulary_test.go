@@ -224,7 +224,7 @@ func TestMarkSentReleasesAHeldCommand(t *testing.T) {
 
 	id := seedWithStatus(t, api, ctx, "held-release", CommandHeld)
 
-	_, claimed, err := api.MarkSent(ctx, id)
+	nonce, claimed, err := api.MarkSent(ctx, id)
 	if err != nil {
 		t.Fatalf("MarkSent failed: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestMarkSentReleasesAHeldCommand(t *testing.T) {
 
 	// 🔑 And the release must be undoable, or a failed publish strands the row: SENT with
 	// a sent_time, claimable by nobody, dying TIMEOUT for a command never delivered.
-	landed, released, err := api.ReleaseClaim(ctx, id)
+	landed, released, err := api.ReleaseClaim(ctx, id, nonce)
 	if err != nil {
 		t.Fatalf("ReleaseClaim failed: %v", err)
 	}
@@ -278,9 +278,12 @@ func TestReleaseClaimCannotResurrectAnAnsweredCommand(t *testing.T) {
 		t.Run(string(terminal), func(t *testing.T) {
 			api := newTestApi(t)
 			ctx := core.WithTenant(context.Background(), "A")
-			id := seedWithStatus(t, api, ctx, "answered-"+string(terminal), terminal)
+			id, nonce := sentWithNonce(t, api, ctx, "answered-"+string(terminal))
+			if err := forceStatus(api, ctx, id, terminal); err != nil {
+				t.Fatal(err)
+			}
 
-			_, released, err := api.ReleaseClaim(ctx, id)
+			_, released, err := api.ReleaseClaim(ctx, id, nonce)
 			if err != nil {
 				t.Fatalf("ReleaseClaim errored on a terminal command: %v", err)
 			}
@@ -297,8 +300,8 @@ func TestReleaseClaimCannotResurrectAnAnsweredCommand(t *testing.T) {
 	// The counterweight: the guard must not be so tight that a genuine release fails.
 	api := newTestApi(t)
 	ctx := core.WithTenant(context.Background(), "A")
-	id := seedWithStatus(t, api, ctx, "genuinely-claimed", CommandSent)
-	if _, released, err := api.ReleaseClaim(ctx, id); err != nil || !released {
+	id, nonce := sentWithNonce(t, api, ctx, "genuinely-claimed")
+	if _, released, err := api.ReleaseClaim(ctx, id, nonce); err != nil || !released {
 		t.Fatalf("a genuinely claimed SENT row must be releasable (released=%v err=%v)", released, err)
 	}
 }

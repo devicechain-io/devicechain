@@ -287,3 +287,20 @@ func TestScrub(t *testing.T) {
 	require.Equal(t, "dial *** failed: ***", scrub("dial postgres://u:pw@h failed: tok-123", []string{"postgres://u:pw@h", "tok-123"}))
 	require.Equal(t, "short abc", scrub("short abc", []string{"abc"}), "a value under four bytes is not scrubbed (it would mangle every message)")
 }
+
+func TestDestroyStateRequiresAnExplicitEmptyInventory(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		empty bool
+	}{
+		{"", false},
+		{`{"lineage":"l","serial":2}`, false},
+		{`{"resources":null}`, false},
+		{`{"resources":[{"type":"terraform_data","name":"cluster"}]}`, false},
+		{`{"lineage":"l","serial":2,"resources":[]}`, true},
+	} {
+		_, empty, err := stateSummary([]byte(tc.state))
+		require.NoError(t, err)
+		require.Equal(t, tc.empty, empty, tc.state)
+	}
+}

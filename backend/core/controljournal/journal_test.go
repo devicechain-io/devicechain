@@ -107,6 +107,103 @@ func TestJournalKeepsTimeoutAndBaselineOutcome(t *testing.T) {
 	require.Equal(t, control.UnknownDecision(control.ReasonClaimStoreUnavailable), ClaimReadFailure(errors.New("offline")))
 }
 
+func TestJournalKeepsDecisionPolicyAcrossFlush(t *testing.T) {
+	db := journalDB(t)
+	j := &Journal{db: db, queue: make(chan Row, 3)}
+	raw := control.Decision{Result: control.OutcomeWouldRefuse, Reason: control.ReasonControlHold, ClaimToken: "hold"}
+	active := control.Activation{PolicyStamp: control.PolicyStamp{Tenant: "a", Revision: 7}, Mode: control.ModeShadow, Verified: true}
+	row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: "captured", Decision: raw}
+	require.Equal(t, control.ActionContinue, j.BoundaryFor(&row, active, active.PolicyStamp))
+	require.True(t, j.Try(row))
+	row.EffectID = "inherited"
+	active.Revision = 0
+	j.BoundaryFor(&row, active, active.PolicyStamp)
+	require.True(t, j.Try(row))
+	require.True(t, j.Try(Row{TenantId: "a", Stage: row.Stage, EffectID: "legacy", Decision: raw}))
+
+	// The projection advances while these receipts wait in the same batch.
+	require.NoError(t, db.Database.Create(&Policy{TenantId: "a", Revision: 9,
+		Requested: control.ModeInherit, Effective: control.ModeShadow}).Error)
+	j.persist(t.Context(), "a", []Row{<-j.queue, <-j.queue, <-j.queue})
+	for _, tc := range []struct {
+		id       string
+		revision int64
+		source   string
+	}{{"captured", 7, "DECISION"}, {"inherited", 0, "DECISION"}, {"legacy", 9, "FLUSH"}} {
+		var got Row
+		require.NoError(t, db.Database.Where("effect_id = ?", tc.id).Take(&got).Error)
+		require.Equal(t, tc.revision, got.PolicyRevision, tc.id)
+		require.Equal(t, tc.source, got.PolicyRevisionSource, tc.id)
+		require.Equal(t, raw, got.Decision)
+		require.Equal(t, control.ActionContinue, got.Action)
+		require.Equal(t, control.ModeShadow, got.Mode)
+	}
+}
+
+func TestFlushKeepsTheResolvedModeAndAction(t *testing.T) {
+	db := journalDB(t)
+	j := &Journal{db: db, queue: make(chan Row, 1)}
+	require.NoError(t, db.Database.Create(&Policy{TenantId: "a", Revision: 9,
+		Requested: control.ModeInherit, Effective: control.ModeShadow}).Error)
+	j.persist(t.Context(), "a", []Row{{TenantId: "a", Stage: StageCommandDispatch, EffectID: "deferred",
+		Mode: control.ModeEnforce, Action: control.ActionDefer, Decision: control.UnknownDecision(control.ReasonTimeout)}})
+	var got Row
+	require.NoError(t, db.Database.Where("effect_id = ?", "deferred").Take(&got).Error)
+	require.Equal(t, control.ModeEnforce, got.Mode)
+	require.Equal(t, control.ActionDefer, got.Action)
+	require.EqualValues(t, 9, got.PolicyRevision)
+	require.Equal(t, "FLUSH", got.PolicyRevisionSource)
+}
+
+func TestBoundaryOnlyAttributesVerifiedTenantPolicy(t *testing.T) {
+	var j *Journal
+	row := Row{TenantId: "a", Decision: control.UnknownDecision(control.ReasonTimeout)}
+	active := control.Activation{PolicyStamp: control.PolicyStamp{Tenant: "a", Epoch: 2, Revision: 7},
+		Mode: control.ModeEnforce, Verified: true}
+	for _, stage := range []Stage{StageCommandEnqueue, StageCommandDispatch, StageCampaignFiring, StageAttributeObservation} {
+		row.Stage = stage
+		require.Equal(t, control.ActionContinue, j.Boundary(stage, row.Decision))
+		require.Equal(t, control.ActionContinue, j.BoundaryFor(&row, active, active.PolicyStamp))
+		require.Equal(t, control.ModeShadow, row.Mode)
+		require.Equal(t, "DECISION", row.PolicyRevisionSource)
+		require.Equal(t, active.Revision, row.PolicyRevision)
+	}
+	for _, invalid := range []control.Activation{
+		{PolicyStamp: active.PolicyStamp, Mode: control.ModeEnforce},
+		{PolicyStamp: control.PolicyStamp{Tenant: "b", Revision: 9}, Mode: control.ModeShadow, Verified: true},
+		{PolicyStamp: control.PolicyStamp{Tenant: "a", Revision: -1}, Mode: control.ModeShadow, Verified: true},
+		{PolicyStamp: control.PolicyStamp{Tenant: "a", Revision: 9}, Mode: control.ModeEnforce, Verified: true},
+	} {
+		j.BoundaryFor(&row, invalid, invalid.PolicyStamp)
+		require.Empty(t, row.PolicyRevisionSource)
+		require.Zero(t, row.PolicyRevision)
+	}
+}
+
+// The boundary hands the gate the row's capture instant, so evidence is judged at the effect and
+// not at whatever later moment the row is resolved; an uncaptured row is being decided now.
+func TestBoundaryForwardsTheEffectInstantToTheGate(t *testing.T) {
+	var seen []time.Time
+	resolveActionAt = func(active control.Activation, evidence control.PolicyStamp, raw control.Decision,
+		at time.Time) control.Resolution {
+		seen = append(seen, at)
+		return control.ResolveActionAt(active, evidence, raw, at)
+	}
+	t.Cleanup(func() { resolveActionAt = control.ResolveActionAt })
+	var j *Journal
+	captured := time.Date(2027, 2, 1, 12, 0, 0, 0, time.UTC)
+	row := Row{TenantId: "a", Stage: StageCommandEnqueue, CapturedAt: captured,
+		Decision: control.UnknownDecision(control.ReasonTimeout)}
+	j.BoundaryFor(&row, control.Activation{}, control.PolicyStamp{})
+	require.Equal(t, []time.Time{captured}, seen)
+	row.CapturedAt = time.Time{}
+	before := time.Now()
+	j.BoundaryFor(&row, control.Activation{}, control.PolicyStamp{})
+	after := time.Now()
+	require.Len(t, seen, 2)
+	require.False(t, seen[1].Before(before) || seen[1].After(after), "an uncaptured row is decided now: %v", seen[1])
+}
+
 func TestPolicyReadsAreTenantSpecificAndFailToShadow(t *testing.T) {
 	db := journalDB(t)
 	for _, p := range []Policy{
@@ -775,4 +872,33 @@ func TestBoundaryCountsEnforcementWithNoAuditStore(t *testing.T) {
 	j.RecordBoundaryAction(StageCommandDispatch, control.Action("REFUSE"))
 	j.RecordBoundaryAction(StageCommandDispatch, control.ActionContinue)
 	require.Equal(t, float64(1), testutil.ToFloat64(vec.WithLabelValues(string(StageCommandDispatch))))
+}
+
+// Evidence is judged against the row it would decide. The activation passed beside it can be
+// for another tenant and still be verified, so the gate must never see that tenant's stamp for
+// this tenant's row: a gate that opened would let one tenant's enforcement decide another's.
+func TestBoundaryDiscardsEvidenceFromAnotherTenant(t *testing.T) {
+	var seen []control.PolicyStamp
+	resolveActionAt = func(active control.Activation, evidence control.PolicyStamp, raw control.Decision,
+		at time.Time) control.Resolution {
+		seen = append(seen, evidence)
+		return control.ResolveActionAt(active, evidence, raw, at)
+	}
+	t.Cleanup(func() { resolveActionAt = control.ResolveActionAt })
+	var j *Journal
+	stamp := func(tenant string) control.PolicyStamp {
+		return control.PolicyStamp{Tenant: tenant, Epoch: 2, Revision: 7}
+	}
+	activeFor := func(tenant string) control.Activation {
+		return control.Activation{PolicyStamp: stamp(tenant), Mode: control.ModeEnforce, Verified: true}
+	}
+	row := Row{TenantId: "a", Stage: StageCommandEnqueue, Decision: control.UnknownDecision(control.ReasonTimeout)}
+
+	j.BoundaryFor(&row, activeFor("b"), stamp("b"))
+	require.Equal(t, []control.PolicyStamp{{}}, seen, "another tenant's evidence must reach the gate empty")
+	require.Empty(t, row.PolicyRevisionSource, "and must not be attributed to this row")
+
+	// Counterweight: the guard drops only a mismatch.
+	j.BoundaryFor(&row, activeFor("a"), stamp("a"))
+	require.Equal(t, stamp("a"), seen[1])
 }

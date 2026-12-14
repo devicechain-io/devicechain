@@ -347,7 +347,7 @@ func TestPostgresMembershipAddRacingAnInvitationPassword(t *testing.T) {
 				require.Eventually(t, func() bool {
 					var n int64
 					e.db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
-						AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%'`).Scan(&n)
+						AND wait_event_type = 'Lock' AND (query LIKE '%FOR UPDATE%' OR query LIKE '%FOR NO KEY UPDATE%')`).Scan(&n)
 					return n == 1 || len(added) > 0
 				}, 15*time.Second, 10*time.Millisecond)
 				require.Zero(t, len(added), "the addition must wait for the redemption's hold on the identity")

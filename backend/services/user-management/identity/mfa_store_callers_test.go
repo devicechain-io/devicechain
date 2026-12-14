@@ -6,7 +6,6 @@ package identity
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/secrets"
@@ -28,7 +27,7 @@ func enrollFactor(t *testing.T, s *iam.Store, store secrets.SecretStore, identit
 	f, err := s.BeginMfaEnrollment(ctx, store, identityID, factorSeed)
 	require.NoError(t, err)
 	require.NoError(t, s.ConfirmMfaEnrollment(ctx, store, identityID,
-		func([]byte) (int64, bool, error) { return 7, true, nil }, []string{"digest-1", "digest-2"}, time.Now()))
+		func([]byte) (int64, bool, error) { return 7, true, nil }, []string{"digest-1", "digest-2"}, f.CreatedAt))
 	return f
 }
 
@@ -51,6 +50,36 @@ func TestClearPasswordRemovesTheSecondFactorAndItsSealedSeed(t *testing.T) {
 	require.NoError(t, err)
 	f := enrollFactor(t, e.store, e.m.secrets, id.ID)
 	require.True(t, sealed(t, e.m.secrets, f))
+
+	t.Run("missing secret store rolls back the clear", func(t *testing.T) {
+		store := e.m.secrets
+		factorBefore, err := e.store.ActiveMfaFactorFor(ctx, id.ID)
+		require.NoError(t, err)
+		sys := e.db().WithContext(core.WithSystemContext(ctx))
+		var codesBefore []iam.MfaRecoveryCode
+		require.NoError(t, sys.Where("identity_id = ?", id.ID).Order("id").Find(&codesBefore).Error)
+		require.Len(t, codesBefore, 2)
+
+		e.m.secrets = nil
+		t.Cleanup(func() { e.m.secrets = store })
+		cleared, err := e.m.ClearPassword(ctx, linkedEmail)
+		require.ErrorIs(t, err, iam.ErrMfaNeedsSecretStore)
+		require.Nil(t, cleared)
+
+		after, err := e.store.IdentityByEmail(ctx, linkedEmail)
+		require.NoError(t, err)
+		require.Equal(t, id.PasswordHash, after.PasswordHash, "a refused clear changed the password hash")
+		require.Equal(t, id.SessionEpoch, after.SessionEpoch, "a refused clear changed the session epoch")
+		factorAfter, err := e.store.ActiveMfaFactorFor(ctx, id.ID)
+		require.NoError(t, err)
+		require.Equal(t, factorBefore, factorAfter)
+		var codesAfter []iam.MfaRecoveryCode
+		require.NoError(t, sys.Where("identity_id = ?", id.ID).Order("id").Find(&codesAfter).Error)
+		require.Equal(t, codesBefore, codesAfter)
+		seed, err := store.Resolve(ctx, iam.MfaSeedRef(f.ID))
+		require.NoError(t, err)
+		require.Equal(t, factorSeed, seed)
+	})
 
 	_, err = e.m.ClearPassword(ctx, linkedEmail)
 	require.NoError(t, err)

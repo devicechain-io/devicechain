@@ -1,5 +1,5 @@
 {
-  "description": "A 26 s seamless loop for the website, 16:9, no dialog: telemetry, the low-fuel rule firing and the command going out, the truck rerouting, two haul trucks passing on their own lanes of the two-way haul road while it heads for the refuel bay, refuelling, the command succeeding, the truck back at work. Seven cuts of ONE recorded cycle on SP-HL-0006 that run forward in recorded time and never overlap (the file is \"continuous\", and the planner refuses a cut that starts before the previous one ends); the waits between them are cut, not sped up, because the scene's clock is real time. Wide establishing and crane views of the site alternate with closer follows and an orbit, the loop opens and closes on the same wide pose, and chips are rendered into the frames, each starting when its recorded event did. Every cut draws the featured truck's card alone (\"maxCards\": 1), so the loop tells one machine's story. Disclose it as a replay of a recorded live run, cut for length (render.json carries the run and the date). Join the seven shot directories in order; a half-second cross-dissolve at the loop point blends wide to wide.",
+  "description": "A 26 s seamless loop for the website, 16:9, no dialog, captioned for a viewer who has the sound off, so that no stretch of it goes long without words: Truck 6 running low, its fuel falling below 15%, DeviceChain sending it to refuel, the truck on its way, climbing the two-way haul road towards the fuel bay and passing an empty truck in the other lane, refuelling, the refuel complete, and the truck back at work. Every caption is on screen long enough to read (about two seconds or more), and the last one ends before the loop's dissolve. Each caption starts when its recorded event did, never before: the refuel is called complete only at the platform's SUCCESSFUL, and back at work only at the truck's own return to its track. Seven cuts of ONE recorded cycle on SP-HL-0006 that run forward in recorded time and never overlap (the file is \"continuous\", and the planner refuses a cut that starts before the previous one ends); the waits between them are cut, not sped up, because the scene's clock is real time. Wide establishing and crane views of the site alternate with closer follows and an orbit, the loop opens and closes on the same wide pose, and every cut draws the featured truck's card alone (\"maxCards\": 1), so the loop tells one machine's story. Disclose it beside the loop as: Replay of a simulated shift recorded on DeviceChain. Edited for length. (render.json carries the run and the date.) Join the seven shot directories in order; a half-second cross-dissolve at the loop point blends wide to wide.",
   "fps": 30,
   "continuous": true,
   "shots": [
@@ -41,7 +41,7 @@
       },
       "chips": [
         {
-          "text": "Telemetry over MQTT",
+          "text": "Truck 6 is running low",
           "at": 0.4,
           "duration": 3.4
         }
@@ -61,19 +61,19 @@
         "device": "SP-HL-0006"
       },
       "offset": -1.0,
-      "duration": 4.5,
+      "duration": 5.0,
       "camera": {
         "rig": "follow",
         "target": "SP-HL-0006",
-        "back": 20,
+        "back": -18,
         "up": 11,
-        "side": -9,
+        "side": -12,
         "fov": 42,
         "lookHeight": 2.0
       },
       "chips": [
         {
-          "text": "Rule fires: low fuel",
+          "text": "Fuel below 15%",
           "event": {
             "kind": "alarm",
             "key": "low-fuel",
@@ -81,18 +81,18 @@
             "device": "SP-HL-0006"
           },
           "offset": 0,
-          "duration": 1.2
+          "duration": 3.5
         },
         {
-          "text": "Command sent",
+          "text": "Sent to refuel",
           "event": {
             "kind": "command",
             "name": "goto-refuel",
             "status": "SENT",
             "device": "SP-HL-0006"
           },
-          "offset": 0.75,
-          "duration": 1.6
+          "offset": 0.3,
+          "duration": 3.0
         }
       ],
       "focus": "SP-HL-0006",
@@ -109,8 +109,8 @@
         "status": "SENT",
         "device": "SP-HL-0006"
       },
-      "offset": 3.1,
-      "duration": 5.0,
+      "offset": 3.4,
+      "duration": 3.0,
       "camera": {
         "rig": "fixed",
         "pos": [
@@ -151,8 +151,8 @@
         "rowKind": "accepted",
         "contains": "refuel bay"
       },
-      "offset": 33.6,
-      "duration": 3.2,
+      "offset": 80.0,
+      "duration": 4.5,
       "camera": {
         "rig": "fixed",
         "pos": [
@@ -179,6 +179,19 @@
           ]
         }
       },
+      "chips": [
+        {
+          "text": "On its way to refuel",
+          "event": {
+            "kind": "timeline",
+            "device": "SP-HL-0006",
+            "rowKind": "accepted",
+            "contains": "refuel bay"
+          },
+          "offset": 80.3,
+          "duration": 3.9
+        }
+      ],
       "focus": "SP-HL-0006",
       "cards": true,
       "route": true,
@@ -205,6 +218,19 @@
         "fov": 45,
         "lookHeight": 2.0
       },
+      "chips": [
+        {
+          "text": "Refuelling",
+          "event": {
+            "kind": "timeline",
+            "device": "SP-HL-0006",
+            "rowKind": "refuelling",
+            "contains": "service started"
+          },
+          "offset": 0.7,
+          "duration": 2.6
+        }
+      ],
       "focus": "SP-HL-0006",
       "cards": true,
       "route": true,
@@ -219,8 +245,8 @@
         "status": "SUCCESSFUL",
         "device": "SP-HL-0006"
       },
-      "offset": -1.2,
-      "duration": 2.5,
+      "offset": -0.7,
+      "duration": 3.0,
       "camera": {
         "rig": "follow",
         "target": "SP-HL-0006",
@@ -232,7 +258,7 @@
       },
       "chips": [
         {
-          "text": "Command SUCCESSFUL",
+          "text": "Refuelling complete",
           "event": {
             "kind": "command",
             "name": "goto-refuel",
@@ -240,7 +266,7 @@
             "device": "SP-HL-0006"
           },
           "offset": 0,
-          "duration": 1.3
+          "duration": 2.3
         }
       ],
       "focus": "SP-HL-0006",
@@ -257,7 +283,7 @@
         "rowKind": "working",
         "contains": "back on its track"
       },
-      "offset": -2.0,
+      "offset": -0.7,
       "duration": 3.5,
       "camera": {
         "rig": "fixed",
@@ -285,6 +311,19 @@
           ]
         }
       },
+      "chips": [
+        {
+          "text": "Back to work",
+          "event": {
+            "kind": "timeline",
+            "device": "SP-HL-0006",
+            "rowKind": "working",
+            "contains": "back on its track"
+          },
+          "offset": 0,
+          "duration": 2.3
+        }
+      ],
       "focus": "SP-HL-0006",
       "cards": true,
       "route": true,

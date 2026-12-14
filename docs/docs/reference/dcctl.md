@@ -2944,12 +2944,14 @@ Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored 
 
 Start or resume the cluster-wide Instance storage rewrite.
 
-dcctl install switches new Instance writes to v1 storage. This command then rewrites every
-Instance stored before that switch through the v1 endpoint, checks a fresh inventory, and
-only then removes v1beta1 from the Instance CRD's status.storedVersions. It needs the
-verified control-plane snapshot receipt the install required, and holds the cluster lock
-while it runs. An interrupted run resumes where it stopped. A v2 upgrade requires it to
-have completed.
+Run dcctl instances rewrite-storage --kube-context \<context> after dcctl install switches
+an existing CRD to v1 storage. The command uses the verified control-plane snapshot
+receipt, holds the cluster lock, rewrites Instances through the v1 endpoint, checks a
+fresh inventory, and removes v1beta1 from status.storedVersions. Rerun it to resume an
+interrupted rewrite.
+
+A v2 upgrade requires proof of v1-only storage. For a CRD created with v1 storage, the
+checkpoint written by dcctl install already provides that proof.
 
 ```
 dcctl instances rewrite-storage [flags]
@@ -2959,7 +2961,7 @@ dcctl instances rewrite-storage [flags]
 
 ```
   -h, --help                  help for rewrite-storage
-      --kube-context string   Kubeconfig context of the cluster to rewrite
+      --kube-context string   Kubeconfig context of the cluster to rewrite (required)
 ```
 
 ### SEE ALSO
@@ -5135,8 +5137,12 @@ install, not the --version it was given: get the dcctl of the newer release, run
 'dcctl install' with it, then upgrade. A release tag (v1.4.0, v1.4.0-rc.1) is that
 release on any registry, a mirror included, so these checks apply to it there too; any
 other tag on a registry of your own (--registry), such as a local build's, is not compared.
-This dcctl's own release is not affected, and a flag-less upgrade is refused only when the
-instance is declared at a release newer than this dcctl.
+This dcctl's own release is not affected. A flag-less upgrade is refused when the instance
+is declared at a release newer than this dcctl, and when it would replace images pinned by
+digest with tags: the instance's release pins images of a release other than the declared
+one (an upgrade that did not finish), or its broker is pinned and the instance's release is
+missing. Images pinned to the declared release itself are kept, so a flag-less upgrade by a
+newer dcctl can still repair an instance on an older pinned release.
 
 It replaces no credential. Every credential the instance is running on is read back
 and kept: the database passwords, the broker's authority and logins, the
@@ -5337,9 +5343,19 @@ Export daily tenant event usage as CSV or JSON
 Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
 range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
 tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
-when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
+when the roster is read. A row with complete=true has all 24 hourly event rollups finalized. An
 event stored after its hour was finalized is not counted, so complete=true is not a guarantee
 that every stored event is included.
+
+Use --include-admissions ai,connectors (Preview) to add daily counts and quality for both services.
+Select ai for admitted inference calls or connectors for attempted connector dispatches.
+Counts use the UTC receipt date and are always LOWER_BOUND, even at zero or when events
+are complete. Each selected service must support usage:read and return every requested day.
+
+Use --include-dimensions after upgrading all serving pods to append registeredDevices and
+commandsAccepted after any admission columns. A blank CSV field or JSON null means the
+source has no sealed figure for that day. The two dimensions have independent coverage,
+and complete=true does not describe them.
 
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
@@ -5362,12 +5378,14 @@ dcctl usage export [flags]
 ### Options
 
 ```
-      --format string   output format (csv or json) (default "csv")
-      --from string     first day, YYYY-MM-DD UTC (required)
-  -h, --help            help for export
-  -o, --output string   output file path, or - for stdout (default "-")
-      --tenant string   exact tenant token (omit to export all tenants)
-      --to string       last day, YYYY-MM-DD UTC (required)
+      --format string                    output format (csv or json) (default "csv")
+      --from string                      first day, YYYY-MM-DD UTC (required)
+  -h, --help                             help for export
+      --include-admissions stringArray   add ai, connectors, or both (Preview, comma-separated or repeated)
+      --include-dimensions               append registered devices and commands accepted
+  -o, --output string                    output file path, or - for stdout (default "-")
+      --tenant string                    exact tenant token (omit to export all tenants)
+      --to string                        last day, YYYY-MM-DD UTC (required)
 ```
 
 ### Options inherited from parent commands

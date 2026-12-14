@@ -6,11 +6,14 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/devicechain-io/dc-microservice/integrity"
 )
@@ -159,55 +162,89 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 	liveSQL, liveArgs := liveWhere(now)
 	heldSQL, heldArgs := dispatchableNowWhere(now)
 	pullSQL, pullArgs := pullableWhere(now)
-	candidates := make([]*Command, 0, limit)
-	res := api.RDB.DB(ctx).
-		Where("device_token = ?", deviceToken).
-		Where(pullSQL, pullArgs...).
-		Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
-		Where(liveSQL, liveArgs...).
-		Where(heldSQL, heldArgs...).
-		Where("(batch_id IS NULL OR batch_id NOT IN (?))", api.cancelledBatchIds(ctx)).
-		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
-		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
-		Scopes(api.agentDispatchScope(ctx)).
-		Order("id ASC").
-		Limit(limit).
-		Find(&candidates)
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	out := make([]*PulledCommand, 0, len(candidates))
-	budget := PullResponseBudget
-	for _, c := range candidates {
-		// 🔴 THE SIZE CAP IS APPLIED BEFORE THE CLAIM, NOT AFTER. A command claimed and then
-		// dropped from the answer has spent an attempt and is SENT to a device that never saw it.
-		// A command that fits the budget on its own is always reachable: the first one of an
-		// answer always fits, so a pull makes progress.
-		cost := pullWireCost(c)
-		if cost > PullResponseBudget {
-			// No pull could carry it, whatever else is in the answer: end it rather than claim
-			// it, so its attempts are not spent on an answer the transport will refuse.
-			if err := api.failUnpullable(ctx, c, deviceToken); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if cost > budget {
-			break
-		}
-		claimed, err := api.claimForPull(ctx, c, deviceToken)
-		if err != nil {
+	scan := limit
+	var last uint
+	if api.checksControl() {
+		// Bound this poll to the existing backlog even if writers keep appending.
+		scan = MaxPullBatch
+		if err := api.RDB.DB(ctx).Model(&Command{}).Where("device_token = ?", deviceToken).
+			Select("COALESCE(MAX(id), 0)").Scan(&last).Error; err != nil {
 			return nil, err
 		}
-		if claimed == nil {
-			continue
+	}
+	out := make([]*PulledCommand, 0, limit)
+	partial := func(err error) ([]*PulledCommand, error) {
+		if !api.checksControl() || len(out) == 0 {
+			return nil, err
 		}
-		budget -= cost
-		attempt := 1
-		if claimed.DeliveryAttempts.Valid {
-			attempt = int(claimed.DeliveryAttempts.Int32)
+		// The wire discards data on error. These attempts already committed.
+		log.Error().Err(err).Msg("Returning a partial pull after a database error")
+		return out, nil
+	}
+	budget := PullResponseBudget
+	var after uint
+	for {
+		query := api.RDB.DB(ctx).
+			Where("device_token = ?", deviceToken).
+			Where(pullSQL, pullArgs...).
+			Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
+			Where(liveSQL, liveArgs...).
+			Where(heldSQL, heldArgs...).
+			Where("(batch_id IS NULL OR batch_id NOT IN (?))", api.cancelledBatchIds(ctx)).
+			Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
+			Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
+			Scopes(api.agentDispatchScope(ctx))
+		if api.checksControl() {
+			query = query.Where("id > ? AND id <= ?", after, last)
 		}
-		out = append(out, &PulledCommand{Command: claimed, Attempt: attempt})
+		candidates := make([]*Command, 0, scan)
+		if err := query.Order("id ASC").Limit(scan).Find(&candidates).Error; err != nil {
+			return partial(err)
+		}
+		for _, c := range candidates {
+			if len(out) == limit {
+				return out, nil
+			}
+			// 🔴 THE SIZE CAP IS APPLIED BEFORE THE CLAIM, NOT AFTER. A command claimed and then
+			// dropped from the answer has spent an attempt and is SENT to a device that never saw it.
+			// A command that fits the budget on its own is always reachable: the first one of an
+			// answer always fits, so a pull makes progress.
+			cost := pullWireCost(c)
+			if cost > PullResponseBudget {
+				// No pull could carry it, whatever else is in the answer: end it rather than claim
+				// it, so its attempts are not spent on an answer the transport will refuse.
+				if err := api.failUnpullable(ctx, c, deviceToken); err != nil {
+					return partial(err)
+				}
+				continue
+			}
+			if cost > budget {
+				return out, nil
+			}
+			claimed, err := api.claimForPull(ctx, c, deviceToken)
+			// A refusal or deferral belongs to this candidate. Earlier winners
+			// have already spent an attempt and must reach the device.
+			var refused *EnqueueRejected
+			if errors.Is(err, errControlDeferred) || errors.As(err, &refused) {
+				continue
+			}
+			if err != nil {
+				return partial(err)
+			}
+			if claimed == nil {
+				continue
+			}
+			budget -= cost
+			attempt := 1
+			if claimed.DeliveryAttempts.Valid {
+				attempt = int(claimed.DeliveryAttempts.Int32)
+			}
+			out = append(out, &PulledCommand{Command: claimed, Attempt: attempt})
+		}
+		if !api.checksControl() || len(candidates) < scan || len(out) == limit {
+			break
+		}
+		after = candidates[len(candidates)-1].ID
 	}
 	return out, nil
 }
@@ -263,7 +300,9 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 	heldSQL, heldArgs := dispatchableNowWhere(now)
 	ctx, capture := api.beginDispatchCapture(ctx, now)
 	capture.resyncHold = true
-	claim := api.RDB.DB(ctx).Model(&Command{Model: gorm.Model{ID: c.ID}}).
+	var claimed Command
+	claimed.ID = c.ID
+	claim := api.RDB.DB(ctx).Model(&claimed).
 		Where("id = ? AND device_token = ?", c.ID, deviceToken).
 		Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
 		Where(liveSQL, liveArgs...).
@@ -272,6 +311,11 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx))
 	claim = api.withAgentDispatchFence(ctx, claim)
+	if api.checksControl() {
+		// Read the winning row in the claim transaction. A separate reload
+		// could fail after spending the device's last attempt.
+		claim = claim.Clauses(clause.Returning{})
+	}
 	if c.Status == CommandSent.String() {
 		// A re-handed command: only the dispatch the read saw may be replaced.
 		claim = claim.Where("status = ? AND dispatch_nonce = ? AND delivered_time IS NULL",
@@ -280,23 +324,23 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 		claim = claim.Where("status = ?", c.Status)
 	}
 	nonce := newDispatchNonce()
-	upd := claim.Updates(map[string]any{
+	won, err := api.applyDispatch(claim, map[string]any{
 		"status":            CommandSent.String(),
 		"sent_time":         sql.NullTime{Time: now, Valid: true},
 		"dispatch_nonce":    sql.NullString{String: nonce, Valid: true},
 		"delivery_attempts": gorm.Expr("COALESCE(delivery_attempts, 0) + 1"),
-	})
-	if upd.Error != nil {
-		return nil, upd.Error
-	}
-	if upd.RowsAffected == 0 {
-		return nil, nil
+	}, &capture)
+	if err != nil || !won {
+		return nil, err
 	}
 	route := "PULL_CLAIM"
 	if c.Status == CommandSent.String() {
 		route = "PULL_RECLAIM"
 	}
 	api.journalDispatch(ctx, c, c.Status, c.DispatchNonce, nonce, route, capture)
+	if api.checksControl() {
+		return &claimed, nil
+	}
 	return api.loadCommand(ctx, c.ID)
 }
 

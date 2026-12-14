@@ -12,12 +12,9 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
-func seedBoiler(t *testing.T, api *Api) context.Context {
+func seedBoiler(t *testing.T, api *Api, tenant string) {
 	t.Helper()
-	if err := api.RDB.Database.AutoMigrate(&Device{}, &DeviceType{}); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	ctx := core.WithTenant(context.Background(), "acme")
+	ctx := core.WithTenant(context.Background(), tenant)
 	dt := &DeviceType{TokenReference: rdb.TokenReference{Token: "boiler"}}
 	if err := api.RDB.Database.WithContext(ctx).Create(dt).Error; err != nil {
 		t.Fatalf("seed device type: %v", err)
@@ -31,7 +28,6 @@ func seedBoiler(t *testing.T, api *Api) context.Context {
 	if err := api.RDB.Database.WithContext(ctx).Create(d).Error; err != nil {
 		t.Fatalf("seed device: %v", err)
 	}
-	return ctx
 }
 
 // An alarm event names the device that raised it. The numeric id alone is useless to the
@@ -39,7 +35,7 @@ func seedBoiler(t *testing.T, api *Api) context.Context {
 // at emission and puts its token, name and type token on the event.
 func TestAlarmEventNamesItsDevice(t *testing.T) {
 	api, cap := newContributorTestApi(t)
-	ctx := seedBoiler(t, api)
+	ctx := core.WithTenant(context.Background(), "acme")
 
 	raiseEdge(t, api, ctx, "over-temp", "r1", "MAJOR", 10)
 	resolveEdge(t, api, ctx, "over-temp", "r1", 20)
@@ -58,7 +54,11 @@ func TestAlarmEventNamesItsDevice(t *testing.T) {
 // A device with no name leaves the name empty (it is omitted downstream, never invented), and
 // a device that cannot be read publishes an unnamed event rather than failing the transition.
 func TestAlarmEventWithoutAReadableDeviceIsStillPublished(t *testing.T) {
-	api, cap := newContributorTestApi(t) // no devices table at all
+	api, cap := newContributorTestApi(t)
+	// Fail the descriptive preload while keeping the originator row lockable.
+	if err := api.RDB.Database.Migrator().DropTable(&DeviceType{}); err != nil {
+		t.Fatal(err)
+	}
 	ctx := core.WithTenant(context.Background(), "acme")
 	raiseEdge(t, api, ctx, "over-temp", "r1", "MAJOR", 10)
 	if len(cap.events) != 1 {
@@ -74,7 +74,7 @@ func TestAlarmEventWithoutAReadableDeviceIsStillPublished(t *testing.T) {
 // emits one per alarm.
 func TestAcknowledgementEventsAreNotNamed(t *testing.T) {
 	api, _ := newContributorTestApi(t)
-	ctx := seedBoiler(t, api)
+	ctx := core.WithTenant(context.Background(), "acme")
 	ev := &AlarmStateChangeEvent{EventType: AlarmEventAcknowledged, OriginatorType: "device", OriginatorId: dev}
 	api.describeAlarmDevice(ctx, ev)
 	if ev.DeviceToken != "" {

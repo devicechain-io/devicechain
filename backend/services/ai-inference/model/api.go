@@ -238,7 +238,7 @@ func (api *Api) CreateAIProvider(ctx context.Context, request *AIProviderCreateR
 	}
 	// Seal the key under the provider's handle. The row is written first so its
 	// immutable id (the secret's stable key) exists.
-	if err := api.applyProviderSecret(ctx, created.ID, request.Secret); err != nil {
+	if err := applyProviderSecret(ctx, api.Secrets, created.ID, request.Secret); err != nil {
 		// Roll the row back (best effort) so the create is atomic from the caller's
 		// view — otherwise a retry would collide on the now-existing token.
 		if delErr := api.sys(ctx).Unscoped().Delete(created).Error; delErr != nil {
@@ -319,18 +319,10 @@ func (api *Api) UpdateAIProvider(ctx context.Context, token string, request *AIP
 	name := request.Name.ApplyToNullString(current.Name)
 	description := request.Description.ApplyToNullString(current.Description)
 	secret := updatedSecret(request.Secret)
-	if bindingChanged && request.Secret.Set {
-		// When the destination moves, change the secret first so a store failure
-		// cannot leave the new destination using the old destination's credential.
-		if expectedUpdatedAt != nil {
-			if err := rdb.RefuseIfMoved(current.UpdatedAt, expectedUpdatedAt, ErrConflict); err != nil {
-				return nil, err
-			}
-		}
-		if err := api.applyProviderSecret(ctx, current.ID, secret); err != nil {
+	if expectedUpdatedAt != nil {
+		if err := rdb.RefuseIfMoved(current.UpdatedAt, expectedUpdatedAt, ErrConflict); err != nil {
 			return nil, err
 		}
-		secret = nil // Already applied; the reload must not write it again.
 	}
 
 	fields := map[string]any{
@@ -343,33 +335,40 @@ func (api *Api) UpdateAIProvider(ctx context.Context, token string, request *AIP
 		"enabled":     enabled,
 	}
 
-	// No precondition: last-write-wins for the folded fields, pinned to the loaded row's
-	// primary key. It writes only `fields`, so the token is left alone and a concurrent
-	// rename survives, and a row deleted since the read matches nothing and answers
-	// not-found. (gorm's Save wrote every column, and when its UPDATE matched nothing it
-	// fell back to an upsert that re-inserted the deleted provider.) The loaded row is
-	// handed to Model because that value, not the map, is what the audit journal reads the
-	// id and label from.
-	if expectedUpdatedAt == nil {
-		res := rdb.AdvancingFrom(api.sys(ctx), current.UpdatedAt).Model(current).Updates(fields)
+	write := func(db *gorm.DB) error {
+		if expectedUpdatedAt != nil {
+			return rdb.UpdateIfUnmoved(db, current, current.UpdatedAt, fields, ErrConflict)
+		}
+		// Last-write-wins for the folded fields only. The loaded primary key
+		// preserves a concurrent rename and identifies the row for the journal.
+		res := rdb.AdvancingFrom(db, current.UpdatedAt).Model(current).Updates(fields)
 		if res.Error != nil {
-			return nil, res.Error
+			return res.Error
 		}
 		if res.RowsAffected == 0 {
-			return nil, gorm.ErrRecordNotFound
+			return gorm.ErrRecordNotFound
 		}
-		return api.reloadWithSecret(ctx, current.ID, secret)
+		return nil
 	}
 
-	// Optimistic concurrency: a clean early-out, then an ATOMIC guarded write so a
-	// concurrent save slipping in between the read and this write moves updated_at and
-	// matches zero rows instead of being silently clobbered. Both halves are core's
-	// (rdb.RefuseIfMoved, rdb.UpdateIfUnmoved), shared with every update that offers the
-	// precondition.
-	if err := rdb.RefuseIfMoved(current.UpdatedAt, expectedUpdatedAt, ErrConflict); err != nil {
-		return nil, err
+	if bindingChanged && secret != nil {
+		// The destination and its key must commit together. In particular, a
+		// lost version race must roll back a successful replacement or clear.
+		err = api.sys(ctx).Transaction(func(tx *gorm.DB) error {
+			store, err := secrets.BindTx(api.Secrets, tx)
+			if err != nil {
+				return err
+			}
+			if err := applyProviderSecret(ctx, store, current.ID, secret); err != nil {
+				return err
+			}
+			return write(tx)
+		})
+		secret = nil // Already applied in the transaction.
+	} else {
+		err = write(api.sys(ctx))
 	}
-	if err := rdb.UpdateIfUnmoved(api.sys(ctx), current, current.UpdatedAt, fields, ErrConflict); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	// Reload the row we wrote even if its token has since been renamed or reused.
@@ -524,7 +523,7 @@ func updatedSecret(field dcgraphql.OptionalString) *string {
 // for the bumped updated_at, even if its token has been renamed or reused.
 func (api *Api) reloadWithSecret(ctx context.Context, id uint, secret *string) (*AIProvider, error) {
 	if secret != nil {
-		if err := api.applyProviderSecret(ctx, id, secret); err != nil {
+		if err := applyProviderSecret(ctx, api.Secrets, id, secret); err != nil {
 			return nil, err
 		}
 	}
@@ -542,15 +541,15 @@ func (api *Api) reloadWithSecret(ctx context.Context, id uint, secret *string) (
 // request ctx is threaded through (not context.Background) so the operator's claims
 // reach the audit journal for this — the most sensitive mutation in the service; the
 // store overrides to the system lane for an instance-scoped ref, so no tenant leaks.
-func (api *Api) applyProviderSecret(ctx context.Context, id uint, secret *string) error {
+func applyProviderSecret(ctx context.Context, store secrets.SecretStore, id uint, secret *string) error {
 	if secret == nil {
 		return nil
 	}
 	ref := AIProviderSecretRef(id)
 	if *secret == "" {
-		return api.Secrets.Delete(ctx, ref)
+		return store.Delete(ctx, ref)
 	}
-	return api.Secrets.Put(ctx, ref, []byte(*secret))
+	return store.Put(ctx, ref, []byte(*secret))
 }
 
 // AIProvidersByToken looks up providers by their current tokens.

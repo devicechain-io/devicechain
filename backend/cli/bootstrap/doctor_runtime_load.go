@@ -4,6 +4,7 @@
 package bootstrap
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -12,7 +13,9 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dcctl/releasemanifest"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 // dcctl doctor, runtime-load: whether every serving pod of the automation area reads its
@@ -76,15 +79,36 @@ var sha256DigestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // loaderImage is the one build of the area dcctl can vouch for.
 type loaderImage struct {
-	ref    string // the reference the chart renders for it: {registry}/{area}:{release}
-	digest string // what that reference resolved to when the release pushed it
+	ref        string // the reference the chart renders, including any index pin
+	digest     string // the digest recorded by the push
+	checkChild func(node, digest string) error
 }
 
 // knownLoaderImage is this dcctl's own release's automation image, or ok=false when this build
 // carries no usable digest for it.
-func knownLoaderImage() (loaderImage, bool) {
+func knownLoaderImage(ctx context.Context, typed kubernetes.Interface) (loaderImage, bool) {
 	if !sha256DigestRE.MatchString(DefaultAutomationImageDigest) || IsUnpublishedImageVersion(DefaultImageVersion) {
 		return loaderImage{}, false
+	}
+	if DefaultReleaseManifest != "" {
+		m, err := StampedReleaseManifest()
+		if err != nil {
+			return loaderImage{}, false
+		}
+		if m.Schema == releasemanifest.IndexSchema {
+			a := releaseImageArtifacts(m)[doctorArea]
+			if !isPublishedRegistry(m.Registry) || a.Digest != DefaultAutomationImageDigest {
+				return loaderImage{}, false
+			}
+			platforms := make(map[string]string)
+			return loaderImage{
+				ref:    pinnedImageRef(DefaultImageRegistry, m.Release, a),
+				digest: a.Digest,
+				checkChild: func(node, digest string) error {
+					return checkRunningIndex(ctx, typed, node, platforms, a, digest)
+				},
+			}, true
+		}
 	}
 	return loaderImage{
 		ref:    DefaultImageRegistry + "/" + doctorArea + ":" + DefaultImageVersion,
@@ -165,7 +189,8 @@ func podLoadGaps(p corev1.Pod, known loaderImage, runtimeName string, doc runtim
 	}
 
 	// Which binary.
-	if app.Image != known.ref {
+	if app.Image != known.ref && (known.checkChild == nil ||
+		!matchesIndexRef(app.Image, DefaultImageRegistry, strings.TrimPrefix(known.ref, DefaultImageRegistry+"/"))) {
 		gap("its image is %q, not this release's %s (another release, another registry or an image override)", app.Image, known.ref)
 	}
 	var st *corev1.ContainerStatus
@@ -177,6 +202,13 @@ func podLoadGaps(p corev1.Pod, known loaderImage, runtimeName string, doc runtim
 	switch {
 	case st == nil || st.State.Running == nil:
 		gap("its application container is not running, so it has loaded nothing")
+	case known.checkChild != nil:
+		digest := fenceRunningDigest(st.ImageID)
+		if digest != known.digest {
+			if err := known.checkChild(p.Spec.NodeName, digest); err != nil {
+				gap("%v", err)
+			}
+		}
 	case imageIDDigest(st.ImageID) == "":
 		gap("its running image is reported without a digest (%q)", st.ImageID)
 	case imageIDDigest(st.ImageID) != known.digest:

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"math"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +22,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/devicechain-io/dc-microservice/storehold/holdtest"
+	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -94,7 +97,7 @@ func TestAnOwnershipFactIsAppliedAsTheProjectionsOwnWrite(t *testing.T) {
 }
 
 // A fact no redelivery can fix is acked and dropped without a write; a failed write takes the
-// platform's disposition — left for redelivery, then given up on at the last delivery, and
+// platform's disposition — left for redelivery, then for advisory recovery, and
 // settled at once for an erased tenant.
 func TestOwnershipFactDispositions(t *testing.T) {
 	cases := []struct {
@@ -111,10 +114,12 @@ func TestOwnershipFactDispositions(t *testing.T) {
 			delivered: 1, wantCalls: 0, wantAcked: 1},
 		{name: "a transient failure is left for redelivery", subject: "instance1.t.device-ownership", delivered: 1,
 			err: errors.New("connection refused"), wantCalls: 1, wantAcked: 0},
-		{name: "the last delivery gives up", subject: "instance1.t.device-ownership", delivered: messaging.MaxDeliver,
-			err: errors.New("connection refused"), wantCalls: 1, wantAcked: 1},
+		{name: "the last delivery leaves recovery to the recorder", subject: "instance1.t.device-ownership", delivered: messaging.MaxDeliver,
+			err: errors.New("connection refused"), wantCalls: 1, wantAcked: 0},
 		{name: "an erased tenant is settled", subject: "instance1.t.device-ownership", delivered: 1,
 			err: fmt.Errorf("write: %w", rdb.ErrTenantPurged), wantCalls: 1, wantAcked: 1},
+		{name: "an incarnation above bigint is dropped", subject: "instance1.t.device-ownership", payload: oversizedFact(t),
+			delivered: 1, wantCalls: 0, wantAcked: 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -182,7 +187,7 @@ func finishes(t *testing.T, what string, f func()) {
 // 🔴 A DROPPED OWNERSHIP FACT DOES NOT REPAIR ITSELF for a device that was sold and reports
 // nothing: it stays in its old owner's scoped view. On its LAST delivery, with the database
 // refusing writes, the fact is held and applied once the store answers. The control (no hold)
-// drops it; a poison fact (connection error, live store) still takes its budget.
+// leaves it unacked; a poison fact (connection error, live store) still takes its budget.
 func TestAnOwnershipFactIsHeldThroughAStoreOutage(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -191,7 +196,7 @@ func TestAnOwnershipFactIsHeldThroughAStoreOutage(t *testing.T) {
 		applied bool
 	}{
 		{"store down, held", true, holdtest.DiskFull, true},
-		{"control: no hold drops it", false, holdtest.DiskFull, false},
+		{"control: no hold", false, holdtest.DiskFull, false},
 		{"poison, store answers", true, holdtest.ConnLost, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -207,10 +212,13 @@ func TestAnOwnershipFactIsHeldThroughAStoreOutage(t *testing.T) {
 			finishes(t, "handle", func() {
 				op.handle(context.Background(), factMessage(t, "instance1.acme.device-ownership", messaging.MaxDeliver, ack))
 			})
-			require.Equal(t, 1, ack.acked)
 			if tc.applied {
+				require.Equal(t, 1, ack.acked)
 				require.Equal(t, int32(4), api.calls.Load(), "three refusals, then applied")
-			} else if tc.hold {
+				return
+			}
+			require.Zero(t, ack.acked)
+			if tc.hold {
 				require.Equal(t, int32(1), api.calls.Load(), "a poison fact is not re-run")
 			}
 		})
@@ -228,4 +236,140 @@ func TestAHeldOwnershipFactIsLeftUnackedOnShutdown(t *testing.T) {
 		op.handle(ctx, factMessage(t, "instance1.acme.device-ownership", messaging.MaxDeliver, ack))
 	})
 	require.Zero(t, ack.acked)
+}
+
+// oversizedFact carries an incarnation the projection refuses on every delivery.
+func oversizedFact(t *testing.T) []byte {
+	t.Helper()
+	b, err := dmproto.MarshalDeviceOwnershipChangedEvent(&dmcontract.DeviceOwnershipChangedEvent{DeviceToken: "pump-1",
+		DeviceIncarnation: math.MaxInt64 + 1, ChangedTime: time.Date(2026, 10, 16, 9, 1, 0, 0, time.UTC)})
+	require.NoError(t, err)
+	return b
+}
+
+func abandonedFact(t *testing.T) messaging.MaxDelivery {
+	t.Helper()
+	msg := factMessage(t, "instance1.acme.device-ownership", messaging.MaxDeliver, &factAck{})
+	return messaging.MaxDelivery{
+		Suffix:   streams.DeviceOwnership,
+		Original: &nats.RawStreamMsg{Subject: msg.Subject, Data: msg.Value},
+	}
+}
+
+func TestOwnershipRecovery(t *testing.T) {
+	transient := errors.New("write failed")
+	for _, tc := range []struct {
+		name       string
+		outcome    messaging.MaxDeliveryOutcome
+		recordErr  error
+		applyErr   error
+		final      bool
+		change     func(*messaging.MaxDelivery)
+		wantWrites int
+		wantErr    error
+	}{
+		{name: "lettered", outcome: messaging.MaxDeliveryLettered, wantWrites: 1},
+		{name: "letter lost", outcome: messaging.MaxDeliveryLost, final: true, wantWrites: 1},
+		{name: "recorder retry", recordErr: transient, wantErr: transient},
+		{name: "deleted", outcome: messaging.MaxDeliveryTenantDeleted},
+		{name: "unattributable", outcome: messaging.MaxDeliveryUnattributable},
+		{name: "retry", outcome: messaging.MaxDeliveryLettered, applyErr: transient, wantWrites: 1, wantErr: transient},
+		{name: "final", outcome: messaging.MaxDeliveryLettered, final: true, applyErr: transient, wantWrites: 1, wantErr: transient},
+		{name: "lost and failed", outcome: messaging.MaxDeliveryLost, final: true, applyErr: transient, wantWrites: 1, wantErr: transient},
+		{name: "purged during write", outcome: messaging.MaxDeliveryLettered, applyErr: fmt.Errorf("write: %w", rdb.ErrTenantPurged), wantWrites: 1},
+		{name: "other stream", outcome: messaging.MaxDeliveryLettered, change: func(d *messaging.MaxDelivery) { d.Suffix = streams.EntityDeleted }},
+		{name: "other instance", outcome: messaging.MaxDeliveryLettered, change: func(d *messaging.MaxDelivery) { d.Original.Subject = "other.acme.device-ownership" }},
+		{name: "other subject", outcome: messaging.MaxDeliveryLettered, change: func(d *messaging.MaxDelivery) { d.Original.Subject += ".extra" }},
+		{name: "malformed", outcome: messaging.MaxDeliveryLettered, change: func(d *messaging.MaxDelivery) { d.Original.Data = []byte{0xff} }},
+		{name: "incarnation above bigint", outcome: messaging.MaxDeliveryLettered, final: true, applyErr: transient,
+			change: func(d *messaging.MaxDelivery) { d.Original.Data = oversizedFact(t) }},
+		{name: "missing", outcome: messaging.MaxDeliveryGone, change: func(d *messaging.MaxDelivery) { d.Original = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := abandonedFact(t)
+			d.Final = tc.final
+			if tc.change != nil {
+				tc.change(&d)
+			}
+			api := &recordingApplier{err: tc.applyErr}
+			op := &OwnershipProcessor{Microservice: &core.Microservice{InstanceId: "instance1"}, Api: api, Hold: holdFor(&holdtest.Store{})}
+			records := 0
+			recoverFact := op.RecoverDeliveries(func(_ context.Context, got messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
+				records++
+				require.Equal(t, d, got)
+				require.Zero(t, api.calls)
+				return tc.outcome, tc.recordErr
+			})
+			outcome, err := recoverFact(t.Context(), d)
+			require.Equal(t, 1, records)
+			require.Equal(t, tc.wantWrites, api.calls)
+			if api.calls > 0 {
+				require.Equal(t, "acme", api.tenant)
+				require.Equal(t, "pump-1", api.device)
+				require.Equal(t, uint64(23), api.incarnation)
+			}
+			require.ErrorIs(t, err, tc.wantErr)
+			if tc.wantErr != nil {
+				require.Empty(t, outcome)
+			} else {
+				require.Equal(t, tc.outcome, outcome)
+			}
+		})
+	}
+}
+
+func TestOwnershipRecoveryHoldsFinalAdvisory(t *testing.T) {
+	d := abandonedFact(t)
+	d.Final = true
+	advisory, ack := holdtest.Msg("advisory", nil, messaging.MaxDeliver)
+	d.Advisory = advisory
+	api := &outageApplier{failures: 2, err: holdtest.DiskFull}
+	stopped, stop := context.WithCancel(t.Context())
+	stop() // The ownership reader may already have stopped before the recorder.
+	op := &OwnershipProcessor{Microservice: &core.Microservice{InstanceId: "instance1"}, Api: api, Hold: holdFor(&holdtest.Store{}), procCtx: stopped}
+	records := 0
+	recoverFact := op.RecoverDeliveries(func(context.Context, messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
+		records++
+		return messaging.MaxDeliveryLettered, nil
+	})
+	outcome, err := recoverFact(t.Context(), d)
+	require.NoError(t, err)
+	require.Equal(t, messaging.MaxDeliveryLettered, outcome)
+	require.Equal(t, int32(3), api.calls.Load())
+	require.Positive(t, ack.Progress.Load())
+	require.Zero(t, ack.Acked.Load())
+	require.Equal(t, 1, records)
+
+	api.calls.Store(0)
+	outcome, err = recoverFact(stopped, d)
+	require.ErrorIs(t, err, storehold.ErrReleased)
+	require.Empty(t, outcome)
+	require.Zero(t, ack.Acked.Load())
+}
+
+type slowOwnershipWrite struct {
+	progress *holdtest.Ack
+	started  bool
+}
+
+func (s *slowOwnershipWrite) ApplyDeviceOwnership(ctx context.Context, _ string, _ []string, _ time.Time, _ uint64) (bool, error) {
+	s.started = s.progress.Progress.Load() > 0
+	if _, ok := ctx.Deadline(); !ok {
+		return false, errors.New("unbounded write")
+	}
+	return true, nil
+}
+
+func TestOwnershipRecoveryProtectsFirstWrite(t *testing.T) {
+	d := abandonedFact(t)
+	msg, ack := holdtest.Msg("advisory", nil, messaging.MaxDeliver)
+	d.Advisory, d.Final = msg, true
+	api := &slowOwnershipWrite{progress: ack}
+	op := &OwnershipProcessor{Microservice: &core.Microservice{InstanceId: "instance1"}, Api: api, Hold: holdFor(&holdtest.Store{})}
+	recoverFact := op.RecoverDeliveries(func(context.Context, messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
+		return messaging.MaxDeliveryLettered, nil
+	})
+	_, err := recoverFact(t.Context(), d)
+	require.NoError(t, err)
+	require.True(t, api.started, "the ACK window was already running before the first store call")
 }

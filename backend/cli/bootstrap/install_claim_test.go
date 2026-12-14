@@ -4,6 +4,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,12 +17,15 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/devicechain-io/dcctl/operator"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -117,6 +121,40 @@ func TestInstallDoesNotWriteAlertRoutingAfterLeaseTakeover(t *testing.T) {
 			require.NotEqual(t, alertConfigSecretName, secret.Name, "install attempted a routing Secret write after takeover")
 		}
 	}
+}
+
+func TestInstallRendersOperatorFromReleaseIndex(t *testing.T) {
+	const version = "v1.18.1"
+	m := pinTestManifest(version, operator.ImageName)
+	artifact := &m.Artifacts[1]
+	artifact.Repository = "release/operator"
+	stampPinTestManifest(t, m)
+	want := DefaultImageRegistry + "/" + artifact.Repository + ":" + version + "@" + artifact.Digest
+
+	typed := kubefake.NewClientset()
+	provider, _ := installClaimFixture(t, storagePreflightDynamic(t, nil), typed, &atomic.Bool{})
+	opts := installClaimOptions(true)
+	opts.ImageRegistry, opts.ImageVersion = DefaultImageRegistry, version
+	stop := errors.New("stop before writing rendered operator manifests")
+	applyOperatorManifests = func(_ context.Context, _ dynamic.Interface, _ discovery.DiscoveryInterface, manifests []byte,
+		_ func(context.Context, *unstructured.Unstructured) error,
+	) error {
+		decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifests), 4096)
+		for {
+			var deployment appsv1.Deployment
+			err := decoder.Decode(&deployment)
+			if errors.Is(err, io.EOF) {
+				t.Fatal("operator render contained no Deployment")
+			}
+			require.NoError(t, err)
+			if deployment.Kind == "Deployment" {
+				require.NotEmpty(t, deployment.Spec.Template.Spec.Containers)
+				require.Equal(t, want, deployment.Spec.Template.Spec.Containers[0].Image)
+				return stop
+			}
+		}
+	}
+	require.ErrorIs(t, Install(t.Context(), provider, opts), stop)
 }
 
 func installClaimOptions(noMonitoring bool) InstallOptions {

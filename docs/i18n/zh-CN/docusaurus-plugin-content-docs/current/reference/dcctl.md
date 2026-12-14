@@ -680,11 +680,11 @@ The commands probe this instance for support. The deprecated dcctl fleet-op read
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl bulk-change abort](#dcctl-bulk-change-abort)	 - Preview. Abort a bulk change
-* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Preview. Create a device bulk change
+* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - 预览。创建设备批量变更
 * [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
 * [dcctl bulk-change lines](#dcctl-bulk-change-lines)	 - Preview. List every page of a bulk change's lines
 * [dcctl bulk-change pause](#dcctl-bulk-change-pause)	 - Preview. Pause a bulk change
-* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Preview. Plan a device bulk change
+* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - 预览。规划设备批量变更
 * [dcctl bulk-change readiness](#dcctl-bulk-change-readiness)	 - Preview. Report whether this instance can run bulk changes
 * [dcctl bulk-change resolve](#dcctl-bulk-change-resolve)	 - Preview. Resolve ambiguous lines of a bulk change as confirmed or failed
 * [dcctl bulk-change resume](#dcctl-bulk-change-resume)	 - Preview. Resume a paused bulk change within its approved contract
@@ -732,13 +732,13 @@ dcctl bulk-change abort TOKEN [flags]
 
 ## dcctl bulk-change create {#dcctl-bulk-change-create}
 
-Preview. Create a device bulk change
+预览。创建设备批量变更
 
 ### Synopsis
 
-Preview. Create a device bulk change.
+预览。创建设备批量变更。
 
-Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.
+使用 `--kind config.set` 时，请提供 `--key`，并提供 `--value` 和 `--type`，或改用 `--unset`。使用 `--kind facets.set` 时，请提供已声明的设备分面键、类型和非空且不全为空白字符的值。
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
 The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
 Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
@@ -754,8 +754,8 @@ dcctl bulk-change create [flags]
       --device stringArray         Preview. Device token; repeat for each device, preserving order
       --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED key (required)
-      --kind string                Preview. Change kind: config.set or facets.set (required)
+      --key string                 预览。已声明的 SHARED 键（必填）。
+      --kind string                预览。变更类型：config.set 或 facets.set（必填）。
       --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Preview. Display name; defaults to the bulk change token
   -o, --output string              Preview. Output format: table or json (default "table")
@@ -1037,13 +1037,13 @@ dcctl bulk-change pause TOKEN [flags]
 
 ## dcctl bulk-change plan {#dcctl-bulk-change-plan}
 
-Preview. Plan a device bulk change
+预览。规划设备批量变更
 
 ### Synopsis
 
-Preview. Plan a device bulk change.
+预览。规划设备批量变更。
 
-Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.
+使用 `--kind config.set` 时，请提供 `--key`，并提供 `--value` 和 `--type`，或改用 `--unset`。使用 `--kind facets.set` 时，请提供已声明的设备分面键、类型和非空且不全为空白字符的值。
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
 The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
 Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
@@ -1059,8 +1059,8 @@ dcctl bulk-change plan [flags]
       --device stringArray         Preview. Device token; repeat for each device, preserving order
       --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED key (required)
-      --kind string                Preview. Change kind: config.set or facets.set (required)
+      --key string                 预览。已声明的 SHARED 键（必填）。
+      --kind string                预览。变更类型：config.set 或 facets.set（必填）。
       --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Preview. Display name; defaults to the bulk change token
   -o, --output string              Preview. Output format: table or json (default "table")
@@ -2728,7 +2728,7 @@ Inspect the DeviceChain instances on this machine
 * [dcctl instances list](#dcctl-instances-list)	 - List the instances bootstrapped on this machine and the clusters they live in
 * [dcctl instances reclaim](#dcctl-instances-reclaim)	 - Take the cluster lock from an operator whose run has stopped
 * [dcctl instances release](#dcctl-instances-release)	 - Remove an instance declaration without destroying the instance
-* [dcctl instances rewrite-storage](#dcctl-instances-rewrite-storage)	 - Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions
+* [dcctl instances rewrite-storage](#dcctl-instances-rewrite-storage)	 - 将所有 Instance 重写为 v1 存储，并从 CRD 的存储版本中移除 v1beta1
 
 ## dcctl instances break-glass {#dcctl-instances-break-glass}
 
@@ -2940,18 +2940,15 @@ dcctl instances release <instance> [flags]
 
 ## dcctl instances rewrite-storage {#dcctl-instances-rewrite-storage}
 
-Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions
+将所有 Instance 重写为 v1 存储，并从 CRD 的存储版本中移除 v1beta1
 
 ### Synopsis
 
-Start or resume the cluster-wide Instance storage rewrite.
+启动或继续整个集群的 Instance 存储重写。
 
-dcctl install switches new Instance writes to v1 storage. This command then rewrites every
-Instance stored before that switch through the v1 endpoint, checks a fresh inventory, and
-only then removes v1beta1 from the Instance CRD's status.storedVersions. It needs the
-verified control-plane snapshot receipt the install required, and holds the cluster lock
-while it runs. An interrupted run resumes where it stopped. A v2 upgrade requires it to
-have completed.
+当 `dcctl install` 将现有 CRD 的存储版本切换为 `v1` 后，运行 `dcctl instances rewrite-storage --kube-context <context>`。该命令使用经过验证的控制平面快照回执，持有集群锁，通过 `v1` 端点重写 Instance，重新列出并核查对象，然后从 `status.storedVersions` 中移除 `v1beta1`。如果重写中断，可再次运行该命令继续。
+
+升级到 v2 需要证明仅使用 `v1` 存储。如果 CRD 从创建起就使用 `v1` 存储，`dcctl install` 写入的检查点即可提供该证明。
 
 ```
 dcctl instances rewrite-storage [flags]
@@ -2961,7 +2958,7 @@ dcctl instances rewrite-storage [flags]
 
 ```
   -h, --help                  help for rewrite-storage
-      --kube-context string   Kubeconfig context of the cluster to rewrite
+      --kube-context string   要重写的集群的 kubeconfig 上下文（必填）
 ```
 
 ### SEE ALSO
@@ -5134,8 +5131,12 @@ install, not the --version it was given: get the dcctl of the newer release, run
 'dcctl install' with it, then upgrade. A release tag (v1.4.0, v1.4.0-rc.1) is that
 release on any registry, a mirror included, so these checks apply to it there too; any
 other tag on a registry of your own (--registry), such as a local build's, is not compared.
-This dcctl's own release is not affected, and a flag-less upgrade is refused only when the
-instance is declared at a release newer than this dcctl.
+This dcctl's own release is not affected. A flag-less upgrade is refused when the instance
+is declared at a release newer than this dcctl, and when it would replace images pinned by
+digest with tags: the instance's release pins images of a release other than the declared
+one (an upgrade that did not finish), or its broker is pinned and the instance's release is
+missing. Images pinned to the declared release itself are kept, so a flag-less upgrade by a
+newer dcctl can still repair an instance on an older pinned release.
 
 It replaces no credential. Every credential the instance is running on is read back
 and kept: the database passwords, the broker's authority and logins, the
@@ -5331,7 +5332,11 @@ Work with tenant event usage
 
 ### Synopsis
 
-每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。一行标记为 `complete=true`，表示 24 个小时汇总均已定稿。每个小时的汇总只计入定稿前存储的事件。
+每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。一行标记为 `complete=true`，表示 24 个小时事件汇总均已定稿。在所属小时汇总定稿后才存储的事件不会计入。因此，即使 `complete=true`，结果仍可能遗漏这些事件。
+
+使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都需要 `usage:read` 权限，并且必须返回所请求的每一天。
+
+所有提供服务的 Pod 均完成升级后，可使用 `--include-dimensions` 在准入计数列（如有）之后追加 `registeredDevices` 和 `commandsAccepted`。CSV 字段为空或 JSON 值为 `null`，表示数据源没有该日已封存的数值。两个维度的覆盖范围相互独立，`complete=true` 不涉及这两个维度。
 
 运维身份需要 `user-management` 的 `tenant:read` 和 `event-management` 的 `usage:read` 权限。验证所有选定的租户和日期后才会发布导出结果。如果任何选定租户在收集前或收集期间开始清除，导出将失败。发生错误时，命令以状态码 1 退出，stdout 无输出，已有输出文件会保留。请在清除租户前导出计费历史。清除会删除用量数据，并从注册表中移除该租户。
 
@@ -5349,12 +5354,14 @@ dcctl usage export [flags]
 ### Options
 
 ```
-      --format string   output format (csv or json) (default "csv")
-      --from string     first day, YYYY-MM-DD UTC (required)
-  -h, --help            help for export
-  -o, --output string   output file path, or - for stdout (default "-")
-      --tenant string   exact tenant token (omit to export all tenants)
-      --to string       last day, YYYY-MM-DD UTC (required)
+      --format string                    output format (csv or json) (default "csv")
+      --from string                      first day, YYYY-MM-DD UTC (required)
+  -h, --help                             help for export
+      --include-admissions stringArray   添加 ai、connectors 或两者（预览版，可用逗号分隔或重复指定）
+      --include-dimensions               追加已注册设备数和已接受命令数
+  -o, --output string                    output file path, or - for stdout (default "-")
+      --tenant string                    exact tenant token (omit to export all tenants)
+      --to string                        last day, YYYY-MM-DD UTC (required)
 ```
 
 ### Options inherited from parent commands

@@ -1,0 +1,15 @@
+{
+  "cluster_name": "dcf-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "cluster_uid": "11111111-1111-1111-1111-111111111111",
+  "data_class": "retained",
+  "database_machine_type": "n2-standard-4",
+  "database_node_count": 3,
+  "location": "us-central1-a",
+  "network": null,
+  "ownership_nonce": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "project_id": "example-project",
+  "services_machine_type": "t2d-standard-4",
+  "services_node_count": 3,
+  "spot": false,
+  "subnetwork": null
+}

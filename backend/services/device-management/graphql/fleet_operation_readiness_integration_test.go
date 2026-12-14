@@ -30,6 +30,11 @@ import (
 // readiness must not accept; cleanup replays the migration, which restores the production guard
 // exactly (the test owns its own database, so nothing else observes the gap).
 func TestFleetOperationReadinessPostgres(t *testing.T) {
+	preview := membershipPreviewProcess(t)
+	enabled := []string{model.FleetKindConfigSet, model.FleetKindDevicesSetEnabled, model.FleetKindFacetsSet}
+	if preview {
+		enabled = append(enabled, model.FleetKindGroupsMembership)
+	}
 	api := newReadinessPostgresApi(t)
 	db := api.RDB.Database
 	ctx := core.WithTenant(context.Background(), "readiness")
@@ -50,9 +55,9 @@ func TestFleetOperationReadinessPostgres(t *testing.T) {
 		require.NoError(t, json.Unmarshal(res.Data, &out))
 		require.Equal(t, 1, out.Readiness.ProtocolVersion)
 		require.Zero(t, out.Readiness.OrphanedAttributeRows)
-		// Served: config.set is executable exactly while the guard is ENFORCED (no orphans here).
+		// Only the kinds enabled on this pod can run under the production guard.
 		if out.Readiness.Enforcement == "ENFORCED" {
-			require.Equal(t, []string{model.FleetKindConfigSet, model.FleetKindFacetsSet}, out.Readiness.ExecutableKinds)
+			require.Equal(t, enabled, out.Readiness.ExecutableKinds)
 		} else {
 			require.Equal(t, []string{}, out.Readiness.ExecutableKinds, out.Readiness.Enforcement)
 		}

@@ -47,17 +47,107 @@ stops before making changes. Restore access to the resource named in the error a
 			"如果任何必要的读取失败，升级会在做出更改前停止。请恢复对错误中指出的资源的访问权限，然后重试。",
 	},
 	{
+		english: "Preview. Create a device bulk change.",
+		spanish: "Vista previa. Crea un cambio masivo en dispositivos.",
+		chinese: "预览。创建设备批量变更。",
+	},
+	{
+		english: "Preview. Plan a device bulk change.",
+		spanish: "Vista previa. Planifica un cambio masivo en dispositivos.",
+		chinese: "预览。规划设备批量变更。",
+	},
+	{
+		english: "Preview. Create a device bulk change",
+		spanish: "Vista previa. Crea un cambio masivo en dispositivos",
+		chinese: "预览。创建设备批量变更",
+	},
+	{
+		english: "Preview. Plan a device bulk change",
+		spanish: "Vista previa. Planifica un cambio masivo en dispositivos",
+		chinese: "预览。规划设备批量变更",
+	},
+	{
+		english: "Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.",
+		spanish: "Para `--kind config.set`, indica `--key` junto con `--value` y `--type`, o con `--unset`. " +
+			"Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo, su tipo y un valor que no esté vacío ni contenga solo espacios.",
+		chinese: "使用 `--kind config.set` 时，请提供 `--key`，并提供 `--value` 和 `--type`，或改用 `--unset`。" +
+			"使用 `--kind facets.set` 时，请提供已声明的设备分面键、类型和非空且不全为空白字符的值。",
+	},
+	{
+		english: "Preview. Declared SHARED key (required)",
+		spanish: "Vista previa. Clave SHARED declarada (obligatoria).",
+		chinese: "预览。已声明的 SHARED 键（必填）。",
+	},
+	{
+		english: "Preview. Change kind: config.set or facets.set (required)",
+		spanish: "Vista previa. Tipo de cambio: config.set o facets.set (obligatorio).",
+		chinese: "预览。变更类型：config.set 或 facets.set（必填）。",
+	},
+	{
+		english: "Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions",
+		spanish: "Reescribe todas las instancias con almacenamiento v1 y retira v1beta1 de las versiones almacenadas del CRD",
+		chinese: "将所有 Instance 重写为 v1 存储，并从 CRD 的存储版本中移除 v1beta1",
+	},
+	{
+		english: `Start or resume the cluster-wide Instance storage rewrite.
+
+Run dcctl instances rewrite-storage --kube-context <context> after dcctl install switches
+an existing CRD to v1 storage. The command uses the verified control-plane snapshot
+receipt, holds the cluster lock, rewrites Instances through the v1 endpoint, checks a
+fresh inventory, and removes v1beta1 from status.storedVersions. Rerun it to resume an
+interrupted rewrite.
+
+A v2 upgrade requires proof of v1-only storage. For a CRD created with v1 storage, the
+checkpoint written by dcctl install already provides that proof.`,
+		spanish: "Inicia o reanuda la reescritura del almacenamiento de instancias en todo el clúster.\n\n" +
+			"Ejecuta `dcctl instances rewrite-storage --kube-context <context>` después de que `dcctl install` cambie a `v1` el almacenamiento de un CRD existente. " +
+			"El comando usa el recibo verificado de la instantánea del plano de control, mantiene el bloqueo del clúster, reescribe las instancias mediante el endpoint `v1`, " +
+			"comprueba un inventario actualizado y elimina `v1beta1` de `status.storedVersions`. Vuelve a ejecutarlo para reanudar una reescritura interrumpida.\n\n" +
+			"Para actualizar a v2, se exige una prueba de que solo se usa el almacenamiento `v1`. Si el CRD se creó con almacenamiento `v1`, " +
+			"el punto de control que registra `dcctl install` ya aporta esa prueba.",
+		chinese: "启动或继续整个集群的 Instance 存储重写。\n\n" +
+			"当 `dcctl install` 将现有 CRD 的存储版本切换为 `v1` 后，运行 `dcctl instances rewrite-storage --kube-context <context>`。" +
+			"该命令使用经过验证的控制平面快照回执，持有集群锁，通过 `v1` 端点重写 Instance，重新列出并核查对象，" +
+			"然后从 `status.storedVersions` 中移除 `v1beta1`。如果重写中断，可再次运行该命令继续。\n\n" +
+			"升级到 v2 需要证明仅使用 `v1` 存储。如果 CRD 从创建起就使用 `v1` 存储，`dcctl install` 写入的检查点即可提供该证明。",
+	},
+	{
+		english: "Kubeconfig context of the cluster to rewrite (required)",
+		spanish: "Contexto de kubeconfig del clúster que se reescribirá (obligatorio)",
+		chinese: "要重写的集群的 kubeconfig 上下文（必填）",
+	},
+	{
 		english: "Export daily tenant event usage as CSV or JSON",
 		spanish: "Exportar el uso diario de eventos por tenant en CSV o JSON",
 		chinese: "以 CSV 或 JSON 格式导出租户的每日事件用量",
 	},
 	{
+		english: "append registered devices and commands accepted",
+		spanish: "añade los dispositivos registrados y los comandos aceptados",
+		chinese: "追加已注册设备数和已接受命令数",
+	},
+	{
+		english: "add ai, connectors, or both (Preview, comma-separated or repeated)",
+		spanish: "añade ai, connectors o ambos (versión preliminar, separados por comas o repitiendo la opción)",
+		chinese: "添加 ai、connectors 或两者（预览版，可用逗号分隔或重复指定）",
+	},
+	{
 		english: `Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
 range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
 tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
-when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
+when the roster is read. A row with complete=true has all 24 hourly event rollups finalized. An
 event stored after its hour was finalized is not counted, so complete=true is not a guarantee
 that every stored event is included.
+
+Use --include-admissions ai,connectors (Preview) to add daily counts and quality for both services.
+Select ai for admitted inference calls or connectors for attempted connector dispatches.
+Counts use the UTC receipt date and are always LOWER_BOUND, even at zero or when events
+are complete. Each selected service must support usage:read and return every requested day.
+
+Use --include-dimensions after upgrading all serving pods to append registeredDevices and
+commandsAccepted after any admission columns. A blank CSV field or JSON null means the
+source has no sealed figure for that day. The two dimensions have independent coverage,
+and complete=true does not describe them.
 
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
@@ -68,14 +158,24 @@ the registry.`,
 		spanish: "Exporta una fila por tenant y por día natural en UTC. El intervalo incluye ambas fechas y admite hasta 366 días. " +
 			"`--from` debe ser igual o posterior a `1970-01-01`. La lista predeterminada incluye todos los tenants registrados, incluso los deshabilitados. " +
 			"Usa `--tenant` para seleccionar un token exacto. El nivel es el que tiene asignado el tenant al leer la lista. " +
-			"Una fila con `complete=true` tiene los 24 agregados horarios cerrados. Cada agregado cuenta los eventos almacenados hasta su cierre.\n\n" +
+			"Una fila con `complete=true` tiene cerrados los 24 agregados horarios de eventos. Los eventos almacenados después de que se cierre su agregado horario quedan fuera del recuento. " +
+			"Por eso, el resultado puede omitir esos eventos incluso si `complete=true`.\n\n" +
+			"Usa `--include-admissions ai,connectors` (versión preliminar) para añadir los recuentos diarios y su calidad. Selecciona `ai` para las llamadas de inferencia admitidas o `connectors` para los intentos de envío de los conectores. Los recuentos se agrupan por fecha de registro en UTC y siempre indican un límite inferior (`LOWER_BOUND`), incluso si son cero o los eventos están completos. Cada servicio seleccionado requiere `usage:read` y debe devolver todos los días solicitados.\n\n" +
+			"Usa `--include-dimensions` cuando todos los pods en servicio estén actualizados para añadir `registeredDevices` y `commandsAccepted` después de las columnas de admisiones, si las hay. " +
+			"Un campo CSV vacío o un `null` en JSON indica que el origen no tiene una cifra sellada para ese día. " +
+			"Cada dimensión tiene su propia cobertura, y `complete=true` no se refiere a ellas.\n\n" +
 			"La identidad del operador necesita `tenant:read` en `user-management` y `usage:read` en `event-management`. " +
 			"La exportación se publica tras verificar todos los tenants y días seleccionados. Si la purga de algún tenant seleccionado comienza antes o durante la recopilación, la exportación falla. " +
 			"En caso de error, el comando termina con estado 1, no escribe nada en stdout y conserva cualquier archivo de salida existente. " +
 			"Exporta el historial de facturación antes de purgar un tenant. La purga borra los datos de uso y elimina al tenant del registro.",
 		chinese: "每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。" +
 			"默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。" +
-			"一行标记为 `complete=true`，表示 24 个小时汇总均已定稿。每个小时的汇总只计入定稿前存储的事件。\n\n" +
+			"一行标记为 `complete=true`，表示 24 个小时事件汇总均已定稿。在所属小时汇总定稿后才存储的事件不会计入。" +
+			"因此，即使 `complete=true`，结果仍可能遗漏这些事件。\n\n" +
+			"使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都需要 `usage:read` 权限，并且必须返回所请求的每一天。\n\n" +
+			"所有提供服务的 Pod 均完成升级后，可使用 `--include-dimensions` 在准入计数列（如有）之后追加 `registeredDevices` 和 `commandsAccepted`。" +
+			"CSV 字段为空或 JSON 值为 `null`，表示数据源没有该日已封存的数值。" +
+			"两个维度的覆盖范围相互独立，`complete=true` 不涉及这两个维度。\n\n" +
 			"运维身份需要 `user-management` 的 `tenant:read` 和 `event-management` 的 `usage:read` 权限。" +
 			"验证所有选定的租户和日期后才会发布导出结果。如果任何选定租户在收集前或收集期间开始清除，导出将失败。" +
 			"发生错误时，命令以状态码 1 退出，stdout 无输出，已有输出文件会保留。请在清除租户前导出计费历史。" +

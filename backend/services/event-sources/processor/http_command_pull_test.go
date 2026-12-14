@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type settlement struct{ tenant, device, command string }
+
 // fakePullBackend is a CommandPullBackend with scripted answers and a record of what it was asked.
 type fakePullBackend struct {
 	mu       sync.Mutex
@@ -30,8 +32,8 @@ type fakePullBackend struct {
 	ackAns   PullAnswer
 	respAns  PullAnswer
 	opErr    error
-	acked    []string
-	answered []string
+	acked    []settlement
+	answered []settlement
 	gotBody  struct {
 		success bool
 		payload *string
@@ -62,17 +64,17 @@ func (f *fakePullBackend) Pull(_ context.Context, _, _ string, limit int) ([]Pul
 	return out, nil
 }
 
-func (f *fakePullBackend) Ack(_ context.Context, _, _, command string) (PullAnswer, error) {
+func (f *fakePullBackend) Ack(_ context.Context, tenant, device, command string) (PullAnswer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.acked = append(f.acked, command)
+	f.acked = append(f.acked, settlement{tenant, device, command})
 	return f.ackAns, f.opErr
 }
 
-func (f *fakePullBackend) Respond(_ context.Context, _, _, command string, success bool, payload, errMsg *string) (PullAnswer, error) {
+func (f *fakePullBackend) Respond(_ context.Context, tenant, device, command string, success bool, payload, errMsg *string) (PullAnswer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.answered = append(f.answered, command)
+	f.answered = append(f.answered, settlement{tenant, device, command})
 	f.gotBody.success, f.gotBody.payload, f.gotBody.errMsg = success, payload, errMsg
 	return f.respAns, f.opErr
 }
@@ -333,6 +335,18 @@ func TestSourceLimitBoundsGuessing(t *testing.T) {
 	h.backend.mu.Unlock()
 }
 
+func TestCommandSettlementUsesAuthenticatedRoute(t *testing.T) {
+	h := newPullHarness(t, nil)
+	for _, tenant := range []string{"acme", "globex"} {
+		path := "/inst-1/" + tenant + "/devices/d1/commands/c1"
+		require.Equal(t, http.StatusNoContent, h.do(t, http.MethodPost, path+"/ack", "tok-d1", "").StatusCode)
+		require.Equal(t, http.StatusNoContent, h.do(t, http.MethodPost, path+"/response", "tok-d1", `{"success":true}`).StatusCode)
+	}
+	want := []settlement{{"acme", "d1", "c1"}, {"globex", "d1", "c1"}}
+	require.Equal(t, want, h.backend.acked)
+	require.Equal(t, want, h.backend.answered)
+}
+
 func TestAckAnswers(t *testing.T) {
 	cases := []struct {
 		ans  PullAnswer
@@ -349,7 +363,7 @@ func TestAckAnswers(t *testing.T) {
 		h.backend.ackAns = c.ans
 		resp := h.do(t, http.MethodPost, pullPath+"/c1/ack", "tok-d1", "")
 		assert.Equal(t, c.want, resp.StatusCode, string(c.ans))
-		assert.Equal(t, []string{"c1"}, h.backend.acked)
+		assert.Equal(t, []settlement{{"acme", "d1", "c1"}}, h.backend.acked)
 	}
 }
 

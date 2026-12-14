@@ -119,12 +119,15 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	// Completion comes before every pause: the thresholds and the dependency clock only hold back lines
 	// still to be posted, and a finished operation paused by them could never be resumed (its counts
 	// never fall) nor reach DISPATCHED.
-	remains, err := fleetPlannedRemains(db, op.ID)
+	post, finish, err := fleetDriveWork(db, op)
 	if err != nil {
 		return nil, err
 	}
-	if !remains {
+	if finish {
 		return api.finishDriven(ctx, res, op)
+	}
+	if !post {
+		return res, nil
 	}
 	// A continuous POST_ERROR hold is the first failure time, on the database clock.
 	// Recheck that retrying lines remain: a stale hold alone must never pause a finished operation.
@@ -137,7 +140,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		Where("operation_id = ? AND hold_code = ? AND hold_since <= ?", op.ID, FleetHoldPostError, dependencyCutoff).
 		Where("EXISTS (?)", db.Model(&FleetOperation{}).Select("1").
 			Where("id = ? AND execution_epoch = ? AND state_changed_at <= ?", op.ID, op.ExecutionEpoch, dependencyCutoff)).
-		Where("EXISTS (?)", fleetDependencyLines(db, op.ID).Select("1")).Count(&unavailable).Error; err != nil {
+		Where("EXISTS (?)", fleetDependencyLines(db, op).Select("1")).Count(&unavailable).Error; err != nil {
 		return nil, err
 	}
 	if unavailable > 0 {
@@ -163,8 +166,9 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		return res, nil
 	}
 
-	// 2. The thresholds.
-	if op.EffFailureThreshold.Valid {
+	// 2. Snapshot thresholds were checked with the wave hints and any
+	// transition rechecks them under the fence. Legacy operations recount.
+	if op.TargetKind != fleetTargetKindSnapshot && op.EffFailureThreshold.Valid {
 		n, err := fleetFailureCount(db, op)
 		if err != nil {
 			return nil, err
@@ -173,7 +177,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 			return api.pauseDriven(ctx, res, op, FleetPauseFailureThreshold)
 		}
 	}
-	if op.EffAmbiguityThreshold.Valid {
+	if op.TargetKind != fleetTargetKindSnapshot && op.EffAmbiguityThreshold.Valid {
 		n, err := fleetAmbiguityCount(db, op)
 		if err != nil {
 			return nil, err
@@ -188,7 +192,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	if err != nil {
 		return nil, err
 	}
-	due, err := fleetDueLines(db, op.ID, allowed)
+	due, err := fleetDueLines(db, op, allowed)
 	if err != nil {
 		return nil, err
 	}
@@ -300,11 +304,11 @@ posting:
 	}
 	// 6. Completion.
 	if res.Hold == "" && !stop {
-		remains, err := fleetPlannedRemains(db, op.ID)
+		_, finish, err := fleetDriveWork(db, op)
 		if err != nil {
 			return res, err
 		}
-		if !remains {
+		if finish {
 			return api.finishDriven(ctx, res, op)
 		}
 	}
@@ -325,15 +329,15 @@ func (union fleetDueLineUnion) MergeClause(c *clause.Clause) { c.Expression = un
 
 // fleetDueLines reads the next lines the driver may post: PLANNED and not backing off, in ordinal order.
 // The posting value is the literal predicate for the reason fleetPlannedRemains gives.
-func fleetDueLines(db *gorm.DB, opID uint, limit int) ([]FleetOperationLine, error) {
+func fleetDueLines(db *gorm.DB, op *FleetOperation, limit int) ([]FleetOperationLine, error) {
 	var due []FleetOperationLine
+	planned := fleetDriverPlans(db.Session(&gorm.Session{}), op)
 	if db.Dialector.Name() == "postgres" {
 		// The first-attempt index supplies ordinal order for this operation,
 		// so it can stop after one batch. For retries, order the elapsed
 		// range by ordinal after seeking by time. The order expression keeps
 		// LIMIT from favoring an ordinal index walk over future retries.
-		planned := db.Session(&gorm.Session{}).Model(&FleetOperationLine{}).
-			Select("id", "ordinal", "tenant_id").Where("operation_id = ? AND "+fleetPlannedPredicate, opID)
+		planned = planned.Select("id", "ordinal", "tenant_id")
 		first := planned.Session(&gorm.Session{}).Where("next_attempt_at IS NULL").Order("ordinal").Limit(limit)
 		retries := planned.Session(&gorm.Session{}).Where("next_attempt_at IS NOT NULL AND next_attempt_at <= ?", fleetSettlementCutoff(db, 0)).
 			Order("ordinal + 0").Limit(limit)
@@ -345,8 +349,8 @@ func fleetDueLines(db *gorm.DB, opID uint, limit int) ([]FleetOperationLine, err
 			Select("id", "ordinal").Order("ordinal").Limit(limit).Find(&due).Error
 		return due, err
 	}
-	err := db.Select("id", "ordinal").Where("operation_id = ? AND "+fleetPlannedPredicate+" AND (next_attempt_at IS NULL OR next_attempt_at <= ?)",
-		opID, fleetTimestamp(db)).Order("ordinal").Limit(limit).Find(&due).Error
+	err := planned.Select("id", "ordinal").Where("(next_attempt_at IS NULL OR next_attempt_at <= ?)", fleetTimestamp(db)).
+		Order("ordinal").Limit(limit).Find(&due).Error
 	return due, err
 }
 
@@ -358,7 +362,7 @@ func (api *Api) holdForUndecidedLines(db *gorm.DB, op *FleetOperation, res *Flee
 		return nil
 	}
 	var n int64
-	if err := fleetDependencyLines(db, op.ID).Count(&n).Error; err != nil {
+	if err := fleetDependencyLines(db, op).Count(&n).Error; err != nil {
 		return err
 	}
 	if n > 0 {
@@ -369,9 +373,19 @@ func (api *Api) holdForUndecidedLines(db *gorm.DB, op *FleetOperation, res *Flee
 
 // Busy devices are ordinary contention. Undecided errors and retryable dependency failures
 // keep POST_ERROR active even on a pass that only waits for next_attempt_at.
-func fleetDependencyLines(db *gorm.DB, opID uint) *gorm.DB {
-	return db.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate+" AND attempts > 0 AND last_error_code IN ?",
-		opID, []string{FleetHoldPostError, "CONNECTION_LOST", "DEADLOCK", "SERIALIZATION", "LOCK_TIMEOUT", "STATEMENT_TIMEOUT", "POST_DEADLINE", "ATTRIBUTE_ROW_BUSY"})
+func fleetDependencyLines(db *gorm.DB, op *FleetOperation) *gorm.DB {
+	return fleetDriverPlans(db, op).Where("attempts > 0 AND last_error_code IN ?",
+		[]string{FleetHoldPostError, "CONNECTION_LOST", "DEADLOCK", "SERIALIZATION", "LOCK_TIMEOUT", "STATEMENT_TIMEOUT", "POST_DEADLINE", "ATTRIBUTE_ROW_BUSY", fleetControlDeferred})
+}
+
+// Both PostgreSQL ranges, SQLite and retry holds use the same active wave.
+// A missing snapshot wave binds NULL and cannot match any line.
+func fleetDriverPlans(db *gorm.DB, op *FleetOperation) *gorm.DB {
+	q := db.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, op.ID)
+	if op.TargetKind == fleetTargetKindSnapshot {
+		q = q.Where("wave_no = ?", op.ActiveWave)
+	}
+	return q
 }
 
 // fleetPlannedRemains answers whether any line of the operation is still PLANNED, reading at most one
@@ -543,12 +557,17 @@ func (api *Api) pauseDriven(ctx context.Context, res *FleetDriveResult, op *Flee
 	return res, nil
 }
 
-// finishDriven moves an operation whose lines have all been decided to DISPATCHED, under the fence, after
-// re-checking under it that nothing is PLANNED (a retry bookkeeping or a cancel cannot have added one).
+// finishDriven rechecks the driver's decision under the exclusive operation fence.
 func (api *Api) finishDriven(ctx context.Context, res *FleetDriveResult, op *FleetOperation) (*FleetDriveResult, error) {
+	var decision *FleetOperationEvent
 	_, err := api.fleetControl(ctx, op.Token, fleetEventDispatched, func(tx *gorm.DB, cur *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		if cur.Dispatch != FleetDispatchRunning || cur.ExecutionEpoch != op.ExecutionEpoch {
 			return nil, nil, illegal(cur, "dispatched")
+		}
+		if cur.TargetKind == fleetTargetKindSnapshot {
+			changes, event, err := advanceFleetWave(tx, cur, now)
+			decision = event
+			return changes, event, err
 		}
 		remains, err := fleetPlannedRemains(tx, cur.ID)
 		if err != nil {
@@ -561,17 +580,30 @@ func (api *Api) finishDriven(ctx context.Context, res *FleetDriveResult, op *Fle
 		if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", cur.ID, FleetPostingPosted).Count(&posted).Error; err != nil {
 			return nil, nil, err
 		}
-		changes := map[string]any{"dispatch": FleetDispatchDispatched, "dispatched_at": now}
-		if posted == 0 || cur.Kind == FleetKindFacetsSet {
-			changes["evidence"], changes["closed_at"] = fleetEvidenceClosedText, now
-		}
-		return changes, &FleetOperationEvent{Kind: fleetEventDispatched}, nil
+		changes, event := fleetDispatchChanges(cur, posted, now)
+		decision = event
+		return changes, event, nil
 	})
-	if err != nil && !isStaleDecision(err) {
+	if err != nil {
+		if isStaleDecision(err) {
+			return res, nil
+		}
 		return res, err
 	}
-	res.Dispatched = err == nil
+	// Report our committed decision even if a successor has since run.
+	res.Dispatched = decision.Kind == fleetEventDispatched
+	if decision.Kind == fleetEventAutoPause {
+		res.Paused = decision.Reason
+	}
 	return res, nil
+}
+
+func fleetDispatchChanges(op *FleetOperation, posted int64, now time.Time) (map[string]any, *FleetOperationEvent) {
+	changes := map[string]any{"dispatch": FleetDispatchDispatched, "dispatched_at": now}
+	if posted == 0 || fleetServerAppliedKind(op.Kind) {
+		changes["evidence"], changes["closed_at"] = fleetEvidenceClosedText, now
+	}
+	return changes, &FleetOperationEvent{Kind: fleetEventDispatched}
 }
 
 // FleetDispatchDispatched is the state an operation rests in once every line has been decided.

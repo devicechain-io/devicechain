@@ -8,6 +8,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -15,6 +16,73 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// The first device's lines run low operation to high, the second's high to
+// low. Pause the first erasure after one UPDATE until the second is blocked
+// on its counter. In line-ID chunk order it would already own the high one.
+func TestFleetExecutionV2PostgresErasureChunks(t *testing.T) {
+	mgr := newPostgresRdbManager(t)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("erase%d", time.Now().UnixNano())), 30*time.Second)
+	defer cancel()
+	db := mgr.DB(ctx)
+	var ops []int64
+	for _, token := range []string{"low", "high"} {
+		op := FleetOperation{Token: token, Name: token, Kind: FleetKindConfigSet, DriverProtocol: 2,
+			Dispatch: "DISPATCHED", TargetKind: "DEVICE_LIST", TargetCount: 2, Intent: "{}", Initiator: "test"}
+		require.NoError(t, db.Create(&op).Error)
+		ops = append(ops, int64(op.ID))
+	}
+	for i, op := range []int64{ops[0], ops[1], ops[1], ops[0]} {
+		device := int64(i/2 + 1)
+		require.NoError(t, db.Create(&FleetOperationLine{OperationId: op, Ordinal: int32(device), Posting: "PLANNED",
+			TargetId: sql.NullInt64{Int64: device, Valid: true}}).Error)
+	}
+	previous := fleetErasureChunk
+	fleetErasureChunk = 1
+	defer func() { fleetErasureChunk = previous }()
+	first, second := db.Begin(), db.Begin()
+	require.NoError(t, first.Error)
+	defer first.Rollback()
+	require.NoError(t, second.Error)
+	defer second.Rollback()
+	var waiter int
+	require.NoError(t, second.Raw("SELECT pg_backend_pid()").Scan(&waiter).Error)
+	var done chan error
+	const hook = "test:erasure-counter-wait"
+	require.NoError(t, db.Callback().Update().After("gorm:update").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.ConnPool != first.Statement.ConnPool || done != nil || tx.Error != nil {
+			return
+		}
+		done = make(chan error, 1)
+		go func() {
+			err := redactFleetDeviceOnTx(second, 2)
+			if err == nil {
+				err = second.Commit().Error
+			} else {
+				_ = second.Rollback()
+			}
+			done <- err
+		}()
+		attributePoll(t, func() (bool, error) {
+			var blocked bool
+			err := first.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", waiter).Scan(&blocked).Error
+			return blocked, err
+		})
+	}))
+	defer func() { _ = db.Callback().Update().Remove(hook) }()
+	require.NoError(t, redactFleetDeviceOnTx(first, 1))
+	require.NotNil(t, done)
+	require.NoError(t, first.Commit().Error)
+	require.NoError(t, <-done)
+	for _, op := range ops {
+		var n int64
+		require.NoError(t, db.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = 'SKIPPED' AND redacted_at IS NOT NULL", op).Count(&n).Error)
+		require.EqualValues(t, 2, n)
+		var total FleetOperationCounter
+		require.NoError(t, db.Where("operation_id = ?", op).Take(&total).Error)
+		require.Equal(t, FleetOperationCountBuckets{Skipped: n}, total.FleetOperationCountBuckets)
+	}
+}
 
 // Two devices have disjoint lines, but share resolutions in two operations.
 // Force opposite event scan plans and hold the lowest event: both deletions
@@ -214,4 +282,136 @@ func TestFleetBulkLineLockOrderOnPostgres(t *testing.T) {
 			require.NoError(t, err, "a writer waiting for the first ID must not hold the second ID")
 		})
 	}
+}
+
+// Shared resolution notes across chunks. The first device's lines span three operations and
+// two chunks: the first chunk resolves through R2 and R1, the second through R3, the lowest ID.
+// The second device fits one chunk and shares R2 and R3. Hold R2 so the first erasure queues on
+// it before the second; once released, an erasure that locked notes per chunk owns R2 and then
+// waits for R3, which the second already holds while it waits for R2. Locking every note once,
+// in ID order after the last chunk, cannot close that cycle.
+func TestFleetErasureSharedNotesAcrossChunksOnPostgres(t *testing.T) {
+	mgr := newPostgresRdbManager(t)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("notes%d", time.Now().UnixNano())), 30*time.Second)
+	defer cancel()
+	db := mgr.DB(ctx)
+	var ops []int64
+	for _, token := range []string{"o1", "o2", "o3"} {
+		op := FleetOperation{Token: token, Name: token, Kind: FleetKindConfigSet, DriverProtocol: 1,
+			Dispatch: "DISPATCHED", TargetKind: "DEVICE_LIST", TargetCount: 2, Intent: "{}", Initiator: "test"}
+		require.NoError(t, db.Create(&op).Error)
+		ops = append(ops, int64(op.ID))
+	}
+	// Created R3, R2, R1, so R3 has the lowest ID and R1 the highest.
+	notes := map[int64]int64{}
+	for _, op := range []int64{ops[2], ops[1], ops[0]} {
+		note := FleetOperationEvent{OperationId: op, Kind: "RESOLUTION", At: time.Now(), Note: sql.NullString{String: "shared", Valid: true}}
+		require.NoError(t, db.Create(&note).Error)
+		notes[op] = int64(note.ID)
+	}
+	line := func(op, device int64) {
+		require.NoError(t, db.Create(&FleetOperationLine{OperationId: op, Ordinal: int32(device), Posting: "POSTED",
+			Settlement: sql.NullString{String: "RESOLVED_CONFIRMED", Valid: true}, ResolutionId: sql.NullInt64{Int64: notes[op], Valid: true},
+			TargetId: sql.NullInt64{Int64: device, Valid: true}}).Error)
+	}
+	for _, op := range ops {
+		line(op, 1)
+	}
+	line(ops[1], 2)
+	line(ops[2], 2)
+	previous := fleetErasureChunk
+	fleetErasureChunk = 2
+	defer func() { fleetErasureChunk = previous }()
+	// One note per statement: the batches must still lock in ascending event ID across the pass.
+	previousBatch := fleetErasureNoteBatch
+	fleetErasureNoteBatch = 1
+	defer func() { fleetErasureNoteBatch = previousBatch }()
+
+	held := db.Begin()
+	require.NoError(t, held.Error)
+	defer held.Rollback()
+	var r2 FleetOperationEvent
+	require.NoError(t, held.Clauses(clause.Locking{Strength: "UPDATE"}).First(&r2, notes[ops[1]]).Error)
+	var holder int
+	require.NoError(t, held.Raw("SELECT pg_backend_pid()").Scan(&holder).Error)
+
+	erase := func(device uint) (int, chan error) {
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		var pid int
+		require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+		done := make(chan error, 1)
+		go func() {
+			err := redactFleetDeviceOnTx(tx, device)
+			if err == nil {
+				err = tx.Commit().Error
+			} else {
+				_ = tx.Rollback()
+			}
+			done <- err
+		}()
+		return pid, done
+	}
+	blocked := func(pid int) {
+		attributePoll(t, func() (bool, error) {
+			var n int
+			err := db.Raw("SELECT cardinality(pg_blocking_pids(?))", pid).Scan(&n).Error
+			return n > 0, err
+		})
+	}
+	firstPid, first := erase(1)
+	blocked(firstPid)
+	secondPid, second := erase(2)
+	blocked(secondPid)
+	require.NoError(t, held.Commit().Error)
+	for _, done := range []chan error{first, second} {
+		select {
+		case err := <-done:
+			require.NoError(t, err, "neither erasure may be the deadlock victim")
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	var cleared int64
+	require.NoError(t, db.Model(&FleetOperationEvent{}).Where("kind = 'RESOLUTION' AND note_redacted_at IS NOT NULL").Count(&cleared).Error)
+	require.EqualValues(t, 3, cleared)
+}
+
+// A device whose lines hold more distinct retained resolutions than one statement can bind
+// (65,535 parameters) is still erased: the notes are bound in sorted batches.
+func TestFleetErasureRedactsMoreNotesThanOneStatementBinds(t *testing.T) {
+	mgr := newPostgresRdbManager(t)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("manynotes%d", time.Now().UnixNano())), 5*time.Minute)
+	defer cancel()
+	db := mgr.DB(ctx)
+	const n = 65536
+	ops := make([]FleetOperation, n)
+	for i := range ops {
+		token := fmt.Sprintf("op%d", i)
+		ops[i] = FleetOperation{Token: token, Name: token, Kind: FleetKindConfigSet, DriverProtocol: 1,
+			Dispatch: "DISPATCHED", TargetKind: "DEVICE_LIST", TargetCount: 1, Intent: "{}", Initiator: "test"}
+	}
+	require.NoError(t, db.CreateInBatches(&ops, 1000).Error)
+	notes := make([]FleetOperationEvent, n)
+	for i := range notes {
+		notes[i] = FleetOperationEvent{OperationId: int64(ops[i].ID), Kind: "RESOLUTION", At: time.Now(),
+			Note: sql.NullString{String: "shared", Valid: true}}
+	}
+	require.NoError(t, db.CreateInBatches(&notes, 1000).Error)
+	lines := make([]FleetOperationLine, n)
+	for i := range lines {
+		lines[i] = FleetOperationLine{OperationId: int64(ops[i].ID), Ordinal: 1, Posting: "POSTED",
+			Settlement:   sql.NullString{String: "RESOLVED_CONFIRMED", Valid: true},
+			ResolutionId: sql.NullInt64{Int64: int64(notes[i].ID), Valid: true},
+			TargetId:     sql.NullInt64{Int64: 1, Valid: true}}
+	}
+	require.NoError(t, db.CreateInBatches(&lines, 1000).Error)
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return redactFleetDeviceOnTx(tx, 1) }))
+
+	var left int64
+	require.NoError(t, db.Model(&FleetOperationEvent{}).Where("kind = 'RESOLUTION' AND (note <> '' OR note_redacted_at IS NULL)").Count(&left).Error)
+	require.Zero(t, left, "every retained resolution note is redacted")
+	require.NoError(t, db.Model(&FleetOperationLine{}).Where("redacted_at IS NULL").Count(&left).Error)
+	require.Zero(t, left)
 }

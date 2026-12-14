@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Typed GraphQL operations against the device-management service.
+import { tenantSession } from '@/auth/tenantSession';
 import { listAll } from './list-all';
 import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
-import { gql } from '@devicechain/client';
+import { gql, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
 import type {
   DevicesQuery,
@@ -1701,7 +1702,8 @@ const CREATE_DETECTION_RULE = graphql(`
 `);
 
 export async function createDetectionRule(request: DetectionRuleCreateRequest): Promise<void> {
-  await withDoorFallback(request, (r) => gql('device-management', CREATE_DETECTION_RULE, { request: r }));
+  await withDoorFallback(request, (r, options) =>
+    gql('device-management', CREATE_DETECTION_RULE, { request: r }, options));
 }
 
 // ── The save door on an older device-management ───────────────────────────
@@ -1727,10 +1729,12 @@ export class RuleDoorUnavailableError extends Error {
 
 async function withDoorFallback<R extends { authoredVia?: AuthoredVia | null }>(
   request: R,
-  send: (request: R) => Promise<unknown>,
+  send: (request: R, options: RequestOptions) => Promise<unknown>,
 ): Promise<void> {
+  const owner = tenantSession;
+  const options = { ownsSession: () => owner === tenantSession };
   try {
-    await send(request);
+    await send(request, options);
     return;
   } catch (err) {
     if (request.authoredVia == null || !refusedAsUnserved(err, AUTHORED_VIA_REFUSAL)) throw err;
@@ -1738,7 +1742,8 @@ async function withDoorFallback<R extends { authoredVia?: AuthoredVia | null }>(
   if (request.authoredVia === 'DESCRIBE') throw new RuleDoorUnavailableError();
   const withoutDoor = { ...request };
   delete withoutDoor.authoredVia;
-  await send(withoutDoor);
+  if (!options.ownsSession()) throw new Error('session changed');
+  await send(withoutDoor, options);
 }
 
 const UPDATE_DETECTION_RULE = graphql(`
@@ -1754,7 +1759,8 @@ export async function updateDetectionRule(
   token: string,
   request: DetectionRuleUpdateRequest,
 ): Promise<void> {
-  await withDoorFallback(request, (r) => gql('device-management', UPDATE_DETECTION_RULE, { token, request: r }));
+  await withDoorFallback(request, (r, options) =>
+    gql('device-management', UPDATE_DETECTION_RULE, { token, request: r }, options));
 }
 
 const DELETE_DETECTION_RULE = graphql(`

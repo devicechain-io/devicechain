@@ -5,6 +5,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 
 	dc "github.com/devicechain-io/dc-k8s/api/v1"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
+	"github.com/devicechain-io/dc-k8s/imageindex"
 )
 
 var (
@@ -78,7 +80,11 @@ func mainContainerName(d *appsv1.Deployment) string {
 
 // observedPodVersions follows controller references by UID. A label alone
 // cannot make a stray Pod count toward a rollout.
-func observedPodVersions(deployments []appsv1.Deployment, sets []appsv1.ReplicaSet, pods []corev1.Pod) map[string][]string {
+//
+// platformOf names a node's os/arch ("" when it cannot be read): a platform child of a
+// pinned index counts only on a node of that platform.
+func observedPodVersions(deployments []appsv1.Deployment, sets []appsv1.ReplicaSet, pods []corev1.Pod,
+	platformOf func(node string) string) map[string][]string {
 	type workload struct {
 		area, container string
 	}
@@ -105,7 +111,8 @@ func observedPodVersions(deployments []appsv1.Deployment, sets []appsv1.ReplicaS
 		}
 		w := owners[owner.UID]
 		if w.area != "" && w.container != "" {
-			if tag, running := runningContainers(pod)[w.container]; running {
+			if evidence, running := runningEvidence(pod)[w.container]; running {
+				tag := evidence.runningTag(pod.Spec.NodeName, platformOf)
 				versions[w.area] = append(versions[w.area], tag)
 			}
 		}
@@ -121,33 +128,114 @@ func appsController(obj metav1.Object, kind string) *metav1.OwnerReference {
 	return nil
 }
 
-func runningContainers(pod *corev1.Pod) map[string]string {
-	var versions map[string]string
+// imageIndexAnnotation carries the image index dcctl pinned, base64-encoded.
+const imageIndexAnnotation = "devicechain.io/image-index"
+
+// The watch can compare legacy tags directly. For an indexed image it must
+// compare all three inputs to the verdict, even when only the pin changes.
+type containerEvidence struct {
+	legacyTag string
+	declared  string
+	imageID   string
+	index     string
+}
+
+func runningEvidence(pod *corev1.Pod) map[string]containerEvidence {
+	var evidence map[string]containerEvidence
 	if pod.Status.Phase != corev1.PodRunning {
 		return nil
 	}
+	index := pod.Annotations[imageIndexAnnotation]
 	for _, c := range pod.Status.ContainerStatuses {
 		if c.State.Running == nil {
 			continue
 		}
-		if versions == nil {
-			versions = make(map[string]string)
+		if evidence == nil {
+			evidence = make(map[string]containerEvidence)
 		}
-		var tag string
-		if !imageDigestPattern.MatchString(c.Image) {
-			tag = imageTag(validValue(c.Image, imageReferencePattern))
-		}
-		if tag == "" {
-			for _, declared := range pod.Spec.Containers {
-				if declared.Name == c.Name {
-					tag = tagFromRuntimeDigest(declared.Image, c.Image, c.ImageID)
-					break
-				}
+		var declared string
+		for _, spec := range pod.Spec.Containers {
+			if spec.Name == c.Name {
+				declared = spec.Image
+				break
 			}
 		}
-		versions[c.Name] = tag
+		if index != "" && strings.Contains(declared, "@") {
+			evidence[c.Name] = containerEvidence{declared: declared, imageID: c.ImageID, index: index}
+		} else {
+			evidence[c.Name] = containerEvidence{legacyTag: legacyRunningTag(declared, c.Image, c.ImageID)}
+		}
 	}
-	return versions
+	return evidence
+}
+
+// runningTag names the release a container runs. A Pod that carries the image index
+// dcctl pinned (the devicechain.io/image-index annotation) is judged strictly: its
+// ImageID must be the index digest, or the child those verified bytes list for the node's
+// own os/arch. Without an ImageID there is no runtime evidence, so nothing is claimed.
+// Every other Pod -- tag-only, or pinned by a renderer that records no index -- is
+// judged exactly as before the annotation existed.
+func (e containerEvidence) runningTag(node string, platformOf func(string) string) string {
+	if e.index == "" {
+		return e.legacyTag
+	}
+	declared := validValue(e.declared, imageReferencePattern)
+	tag := imageTag(declared)
+	if tag == "" {
+		return ""
+	}
+	wantRepo, wantDigest := imageIdentity(declared)
+
+	// Image only echoes what was requested, so it is never evidence here.
+	if e.imageID == "" {
+		return ""
+	}
+	repo, digest := imageIdentity(strings.TrimPrefix(e.imageID, "containerd://"))
+	if digest == "" || (repo != "" && repo != wantRepo) {
+		return ""
+	}
+	if digest == wantDigest {
+		return tag
+	}
+	// Each Pod carries its own revision's index. Never trust a child list
+	// without hashing the original bytes against this Pod's immutable pin.
+	raw, err := base64.StdEncoding.DecodeString(e.index)
+	if err != nil {
+		return ""
+	}
+	children, err := imageindex.ValidateRelease(raw, wantDigest)
+	if err != nil {
+		return ""
+	}
+	// Only a verified child needs a Node read and a retry if that read fails.
+	for _, child := range children {
+		if child.Digest == digest && osArch(child.Platform) == platformOf(node) {
+			return tag
+		}
+	}
+	return ""
+}
+
+// osArch drops a platform's variant: the release index lists one child per os/arch.
+func osArch(platform string) string {
+	parts := strings.SplitN(platform, "/", 3)
+	if len(parts) < 2 {
+		return platform
+	}
+	return parts[0] + "/" + parts[1]
+}
+
+// legacyRunningTag is the observation every Pod without an index record still gets.
+func legacyRunningTag(declared, image, imageID string) string {
+	if !imageDigestPattern.MatchString(image) {
+		if tag := imageTag(validValue(image, imageReferencePattern)); tag != "" {
+			return tag
+		}
+	}
+	if declared == "" {
+		return ""
+	}
+	return tagFromRuntimeDigest(declared, image, imageID)
 }
 
 func tagFromRuntimeDigest(declared string, observed ...string) string {
@@ -194,7 +282,7 @@ func imageIdentity(ref string) (repo, digest string) {
 }
 
 func sameRunningContainers(reader client.Reader, before, after *corev1.Pod) bool {
-	old, current := runningContainers(before), runningContainers(after)
+	old, current := runningEvidence(before), runningEvidence(after)
 	if maps.Equal(old, current) {
 		return true
 	}
@@ -202,9 +290,9 @@ func sameRunningContainers(reader client.Reader, before, after *corev1.Pod) bool
 	if name == "" {
 		return false // Queue the change when the cached owner chain is incomplete.
 	}
-	beforeTag, beforeRunning := old[name]
-	afterTag, afterRunning := current[name]
-	return beforeTag == afterTag && beforeRunning == afterRunning
+	beforeEvidence, beforeRunning := old[name]
+	afterEvidence, afterRunning := current[name]
+	return beforeEvidence == afterEvidence && beforeRunning == afterRunning
 }
 
 // podMainContainer follows the watch cache's owner chain. A missing or replaced
@@ -481,4 +569,41 @@ func degradedVerdict(available, rollout, cert verdict, missing []string) verdict
 	default:
 		return verdict{metav1.ConditionFalse, dc.ReasonNoDegradationObserved, "no workload or broker certificate degradation observed"}
 	}
+}
+
+// nodePlatforms reads each node's os/arch once per pass. A node that cannot be read
+// answers "", which counts no platform child on it: the rollout waits, it does not pass.
+// Nodes are not watched, so a node's recovery sends no event: unread records that a
+// scheduled node could not be read this pass, and the caller schedules its own next look.
+type nodePlatforms struct {
+	ctx    context.Context
+	reader client.Reader
+	seen   map[string]string
+	unread bool
+}
+
+func newNodePlatforms(ctx context.Context, reader client.Reader) *nodePlatforms {
+	return &nodePlatforms{ctx: ctx, reader: reader, seen: map[string]string{}}
+}
+
+func (n *nodePlatforms) of(name string) string {
+	if name == "" {
+		return ""
+	}
+	if platform, ok := n.seen[name]; ok {
+		return platform
+	}
+	var node corev1.Node
+	platform := ""
+	if err := n.reader.Get(n.ctx, client.ObjectKey{Name: name}, &node); err == nil {
+		info := node.Status.NodeInfo
+		if info.OperatingSystem != "" && info.Architecture != "" {
+			platform = info.OperatingSystem + "/" + info.Architecture
+		}
+	}
+	if platform == "" {
+		n.unread = true
+	}
+	n.seen[name] = platform
+	return platform
 }

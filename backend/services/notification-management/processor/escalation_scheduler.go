@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-notification-management/config"
 	"github.com/devicechain-io/dc-notification-management/model"
 	"github.com/rs/zerolog/log"
 )
@@ -49,19 +50,33 @@ type EscalationScheduler struct {
 	// The embedded task supplies the lifecycle octet, the schedule and the pass metrics.
 	*core.PeriodicTask
 
-	Microservice *core.Microservice
-	Api          *model.Api
-	Notifier     *PolicyNotifier
-	defaultMax   int
-	nextTenant   atomic.Uint64
+	Microservice       *core.Microservice
+	Api                *model.Api
+	Notifier           *PolicyNotifier
+	defaultMax         int
+	escalationDisabled bool
+	nextTenant         atomic.Uint64
 }
 
-// NewEscalationScheduler builds the scheduler. interval is the tick period (the
-// granularity at which escalation windows are checked); defaultMax is the service-wide
-// escalation cap applied to a policy that does not set its own MaxEscalations.
+// NewEscalationScheduler builds the scheduler. cfg.EscalationSweepInterval is the tick
+// period (the granularity at which escalation windows are checked) and
+// cfg.DefaultMaxEscalations the service-wide escalation cap applied to a policy that does
+// not set its own MaxEscalations.
+//
+// A negative EscalationSweepSeconds turns timed re-notification off but NOT the scheduler:
+// it still ticks on the default period, because releasing notifications held for quiet
+// hours or a suppression window and sending pending clear notifications are deliveries
+// already owed. Without it those rows would wait forever.
 func NewEscalationScheduler(ms *core.Microservice, api *model.Api, notifier *PolicyNotifier,
-	interval time.Duration, defaultMax int, callbacks core.LifecycleCallbacks) *EscalationScheduler {
-	s := &EscalationScheduler{Microservice: ms, Api: api, Notifier: notifier, defaultMax: defaultMax}
+	cfg *config.NotificationManagementConfiguration, callbacks core.LifecycleCallbacks) *EscalationScheduler {
+	s := &EscalationScheduler{Microservice: ms, Api: api, Notifier: notifier, defaultMax: cfg.DefaultMaxEscalations}
+	var interval time.Duration
+	if cfg.EscalationSweepSeconds < 0 {
+		s.escalationDisabled = true
+		interval = config.NewNotificationManagementConfiguration().EscalationSweepInterval()
+	} else {
+		interval = cfg.EscalationSweepInterval()
+	}
 	s.PeriodicTask = core.NewPeriodicTask(ms.FunctionalArea, "escalation-scheduler", interval,
 		s.runOnce, callbacks, ms.NewPeriodicTaskMetrics("escalation_scheduler"))
 	return s
@@ -217,7 +232,7 @@ func (s *EscalationScheduler) serveTenant(ctx context.Context, tenant string, co
 		return
 	}
 	out.record(s.Notifier.ReleaseHeld(tctx, policies, now))
-	if anyEscalationEnabled(policies) {
+	if !s.escalationDisabled && anyEscalationEnabled(policies) {
 		states, err := s.Api.OpenNotificationStates(tctx)
 		out.record(err)
 		if err == nil {

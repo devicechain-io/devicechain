@@ -14,6 +14,13 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestFleetPostgresFacetRefusesNULAtAdmission(t *testing.T) {
+	p := newPostPG(t, "legacy")
+	e := &postEnv{api: p.api, ctx: p.ctx}
+	declareFleetFacet(t, e, "region", "STRING")
+	requireFacetBulkAdmissionRefused(t, p.api, p.ctx, facetFleetRequest("nul", "region", "STRING", "north\x00west", p.devs[0].Token))
+}
+
 func TestFleetPostgresFacetDeclarationLockAndServerVerdict(t *testing.T) {
 	p := newPostPG(t, "legacy")
 	base := &postEnv{api: p.api, ctx: p.ctx, dev: p.devs[0], lease: p.lease}

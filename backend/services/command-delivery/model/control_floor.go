@@ -56,6 +56,9 @@ type commandControlVerdict struct {
 	ReadAt         time.Time        `gorm:"not null"`
 	RefreshAfter   time.Time        `gorm:"not null;index:idx_command_control_verdicts_refresh"`
 	Decision       control.Decision `gorm:"serializer:json;type:text;not null"`
+
+	ActivationEpoch *int64
+	PolicyRevision  *int64
 }
 
 func (commandControlVerdict) TableName() string { return "command_control_verdicts" }

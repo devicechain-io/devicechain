@@ -285,6 +285,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// it plans and prints, and the apply below is never reached.
 	var infra *upgradeInfraPlan
 	if appliesInfrastructure(st) {
+		if err := precheckBrokerPin(ctx, typed, st); err != nil {
+			return err
+		}
 		if err := runStreamed("Planning the instance's message broker and event store", "infrastructure plan", func() error {
 			var perr error
 			infra, perr = planUpgradeInfra(ctx, st)
@@ -587,7 +590,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	}
 	if st.AlertRouting.Given() {
 		doing("changing where alerts are sent")
-		if _, aerr := applyAlertRoutingUpgrade(ctx, typed, dyn, st.AlertRouting); aerr != nil {
+		if _, aerr := applyAlertRoutingUpgrade(ctx, typed, dyn, st); aerr != nil {
 			return fail("changing where alerts are sent", aerr)
 		}
 		done()
@@ -1186,9 +1189,10 @@ func finishUpgradePhase(ctx context.Context, dyn dynamic.Interface, instance str
 		err = recordRunEnded(cleanup, dyn, "upgrade", instance, st, claim, runErr)
 		// The renewal loop can also detect a takeover while the stamp is in flight.
 		// After a failed rollout too: the loss is joined to the rollout's error, not dropped by it.
-		if err == nil && claim != nil && claim.Lost() {
-			err = fmt.Errorf("the cluster lock was taken over before the upgrade's outcome could be recorded, so it was not: %w",
-				ErrClaimLost)
+		if claim != nil {
+			if lost := claim.cachedLoss(); lost != nil && !errors.Is(err, ErrClaimLost) {
+				err = errors.Join(err, lost)
+			}
 		}
 	}
 	if runErr != nil {

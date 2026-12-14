@@ -480,19 +480,19 @@ namespace DeviceChain.Sitepulse.Tests
         {
             var at = T0;
             var fresh = CardPresenter.Status(Provenance.Replayed, at, at.AddSeconds(1), true, false, false);
-            Assert.AreEqual("replayed", fresh.Tag);
+            Assert.AreEqual("replay", fresh.Tag);
             Assert.AreEqual(DotTone.Ok, fresh.Dot);
             var stale = CardPresenter.Status(Provenance.Replayed, at, at.AddSeconds(8), true, false, false);
-            Assert.AreEqual("replayed · stale 8 s", stale.Tag);
+            Assert.AreEqual("replay · 8 s old", stale.Tag);
             Assert.AreEqual(DotTone.Warn, stale.Dot);
             var gone = CardPresenter.Status(Provenance.Replayed, null, at, true, false, false);
-            Assert.AreEqual("replayed · no data", gone.Tag);
+            Assert.AreEqual("replay · no reading", gone.Tag);
             // an offline render draws no words: a fresh card says nothing, a stale one still says it is stale
             Assert.AreEqual("", CardPresenter.Status(Provenance.Replayed, at, at.AddSeconds(1), true, false, false, replayTag: false).Tag);
-            Assert.AreEqual("stale 8 s", CardPresenter.Status(Provenance.Replayed, at, at.AddSeconds(8), true, false, false, replayTag: false).Tag);
+            Assert.AreEqual("8 s old", CardPresenter.Status(Provenance.Replayed, at, at.AddSeconds(8), true, false, false, replayTag: false).Tag);
             // the other two provenances are as they were
-            Assert.AreEqual("observed", CardPresenter.Status(Provenance.Observed, at, at.AddSeconds(1), true, false, false).Tag);
-            Assert.AreEqual("illustrative", CardPresenter.Status(Provenance.Illustrative, null, at, true, false, false).Tag);
+            Assert.AreEqual("live", CardPresenter.Status(Provenance.Observed, at, at.AddSeconds(1), true, false, false).Tag);
+            Assert.AreEqual("preview", CardPresenter.Status(Provenance.Illustrative, null, at, true, false, false).Tag);
             // and a replayed value is a value that can go stale: a dash for one a minute old, never a number
             Assert.AreEqual(CardPresenter.NoValue, CardPresenter.Row(true, "33 %", at, at.AddSeconds(90), true).Text);
         }

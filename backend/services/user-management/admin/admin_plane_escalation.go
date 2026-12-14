@@ -16,22 +16,23 @@ import (
 // These checks belong at the served resolver boundary: internal service callers may
 // intentionally operate without claims (for example during bootstrap).
 func (s *Service) adminHeld(ctx context.Context) (authSet, error) {
+	return adminHeldIn(ctx, s.iam)
+}
+
+// adminHeldIn is adminHeld read through st, so a write transaction can judge with it.
+func adminHeldIn(ctx context.Context, st *iam.Store) (authSet, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok || claims.Username == "" {
 		return authSet{}, auth.ErrForbidden
 	}
-	caller, err := s.iam.IdentityByEmail(ctx, claims.Username)
+	caller, err := st.IdentityByEmail(ctx, claims.Username)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return authSet{}, auth.ErrForbidden
 	}
 	if err != nil {
 		return authSet{}, err
 	}
-	var lists [][]string
-	for _, role := range caller.SystemRoles {
-		lists = append(lists, role.Authorities)
-	}
-	return newAuthSet(lists...), nil
+	return heldBy(caller), nil
 }
 
 // CheckAdminAuthorities requires the caller to cover every proposed authority.
@@ -234,6 +235,70 @@ func (s *Service) CheckAdminMembership(ctx context.Context, email, tenant string
 		return err
 	}
 	return checkAdminMembership(held, id.Email, tenant, mem)
+}
+
+// boundAdminHeldIn is adminHeldIn for a judgement made inside a write, after the request may
+// have waited on a lock: the authorities must still be the AUTHENTICATED caller's. The caller
+// is read by the token's sign-in name, so while the request waited the identity could have
+// been disabled, or deleted and its address re-created with other roles. A disabled caller is
+// refused, and so is one whose session epoch is not the one the token was minted under (a
+// disable, a delete and re-create, a password reset each move it). Identity tokens, the only
+// tokens the admin plane admits from a person, always carry the epoch.
+func boundAdminHeldIn(ctx context.Context, st *iam.Store) (authSet, error) {
+	claims, ok := auth.ClaimsFromContext(ctx)
+	if !ok || claims.Username == "" {
+		return authSet{}, auth.ErrForbidden
+	}
+	caller, err := st.IdentityByEmail(ctx, claims.Username)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return authSet{}, auth.ErrForbidden
+	}
+	if err != nil {
+		return authSet{}, err
+	}
+	if !caller.Enabled || claims.SessionEpoch != "" && string(claims.SessionEpoch) != caller.SessionEpoch {
+		return authSet{}, auth.ErrForbidden
+	}
+	return heldBy(caller), nil
+}
+
+func heldBy(caller *iam.Identity) authSet {
+	var lists [][]string
+	for _, role := range caller.SystemRoles {
+		lists = append(lists, role.Authorities)
+	}
+	return newAuthSet(lists...)
+}
+
+// recheckAdminMembership judges, inside a membership write's transaction and under the
+// identity's membership lock, the membership that write is about to change, and any roles it
+// is about to grant. The resolver's check ran before the transaction began: a tenant
+// administrator could promote the member in between (the tenant plane takes the same lock),
+// and an operator without the authority to manage the promoted membership would then change
+// it anyway. This is the same check on the row the write actually uses. mem is nil for an
+// addition, which has no membership yet: only the roles it grants are judged.
+//
+// Only a served caller carries claims; an internal caller (bootstrap, tests of the service
+// itself) carries none and is not judged here, exactly as it is not judged at the resolver.
+func recheckAdminMembership(ctx context.Context, tx *iam.Store, email, tenant string, mem *iam.Membership, granting []iam.Role) error {
+	if _, ok := auth.ClaimsFromContext(ctx); !ok {
+		return nil
+	}
+	held, err := boundAdminHeldIn(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if mem != nil {
+		if err := checkAdminMembership(held, email, tenant, mem); err != nil {
+			return err
+		}
+	}
+	for _, role := range granting {
+		if err := checkAdminGrant(held, role.Authorities); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func checkAdminMembership(held authSet, email, tenant string, mem *iam.Membership) error {

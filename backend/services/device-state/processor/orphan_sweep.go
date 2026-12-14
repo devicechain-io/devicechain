@@ -23,6 +23,7 @@ type LiveDevice struct {
 	Token     string
 	ID        int64
 	CreatedAt time.Time
+	Owners    model.Owners
 }
 
 type OrphanSource interface {
@@ -118,7 +119,7 @@ func (s *OrphanSweep) sweepTenant(ctx context.Context, tenant string) (deleted, 
 		}
 		for _, row := range rows {
 			device := live[row.DeviceToken]
-			d, st, e := s.Api.ReconcileDeviceState(ctx, row, device.ID, device.CreatedAt)
+			d, st, e := s.Api.ReconcileDeviceStateAndOwners(ctx, row, device.ID, device.CreatedAt, device.Owners)
 			if errors.Is(e, model.ErrAffinityBucketUnowned) {
 				continue
 			}

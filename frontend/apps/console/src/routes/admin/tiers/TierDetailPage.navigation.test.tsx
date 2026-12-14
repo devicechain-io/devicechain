@@ -77,11 +77,9 @@ describe('TierDetailPage across a direct tier-to-tier navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'go-/admin/tiers/silver' }));
     await waitFor(async () => expect(await nameValue()).toBe('Silver Plan'));
 
+    expect(screen.getByDisplayValue('Silver Plan description')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Silver Plus' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(updateTenantTier).toHaveBeenCalledTimes(1));
-    expect(updateTenantTier.mock.calls[0][0]).toBe('silver');
-    const sent = updateTenantTier.mock.calls[0][1] as { name: string; description: string };
-    expect(sent.name).toBe('Silver Plan');
-    expect(sent.description).toBe('Silver Plan description');
+    await waitFor(() => expect(updateTenantTier).toHaveBeenCalledWith('silver', { name: 'Silver Plus' }));
   });
 });

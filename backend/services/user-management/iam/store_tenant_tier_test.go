@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // seedTier creates a tier and returns it — the test-side stand-in for the seeds the
@@ -17,6 +18,25 @@ func seedTier(t *testing.T, s *Store, token string) *TenantTier {
 	tier := &TenantTier{Token: token}
 	require.NoError(t, s.CreateTenantTier(context.Background(), tier))
 	return tier
+}
+
+// A v1.16 writer saves the entire stale row here. Keep the interleaving
+// reproducible so a return to that writer fails even without overlapping pods.
+func TestTierRenameWritesOnlyName(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	stale := seedTier(t, s, TierGoldToken)
+	current, err := s.TenantTierByToken(ctx, stale.Token)
+	require.NoError(t, err)
+	current.Config = map[string]any{"ingestReadingsPerSecond": float64(5)}
+	require.NoError(t, s.UpdateTenantTier(ctx, current, []string{"config"}))
+
+	stale.Name.String, stale.Name.Valid = "Renamed", true
+	require.NoError(t, s.UpdateTenantTier(ctx, stale, []string{"name"}))
+	got, err := s.TenantTierByToken(ctx, stale.Token)
+	require.NoError(t, err)
+	require.Equal(t, "Renamed", got.Name.String)
+	require.Equal(t, current.Config, got.Config)
 }
 
 // TestUpdateTenantRoundTripsTier pins the write-side of a live tier change (ADR-065
@@ -52,14 +72,14 @@ func TestUpdateTenantRoundTripsTier(t *testing.T) {
 	// silently no-op.
 	up := reload()
 	up.TierID = gold.ID
-	require.NoError(t, s.UpdateTenant(ctx, up))
+	require.NoError(t, s.UpdateTenant(ctx, up, []string{"TierID"}))
 	require.Equal(t, gold.ID, reload().TierID, "re-tiering must persist through UpdateTenant's Select allowlist")
 	require.Equal(t, TierGoldToken, reload().Tier.Token)
 
 	// And back down again: the change is not one-way.
 	down := reload()
 	down.TierID = bronze.ID
-	require.NoError(t, s.UpdateTenant(ctx, down))
+	require.NoError(t, s.UpdateTenant(ctx, down, []string{"TierID"}))
 	require.Equal(t, bronze.ID, reload().TierID)
 }
 
@@ -76,13 +96,36 @@ func TestUpdateTenantPreservesTierWhenOtherFieldsChange(t *testing.T) {
 	rate := 500.0
 	got, err := s.TenantByToken(ctx, "acme")
 	require.NoError(t, err)
+	bronze := seedTier(t, s, TierBronzeToken)
+	current, err := s.TenantByToken(ctx, "acme")
+	require.NoError(t, err)
+	current.TierID = bronze.ID
+	current.Name.String, current.Name.Valid = "Renamed", true
+	require.NoError(t, s.UpdateTenant(ctx, current, []string{"TierID", "Name"}))
 	got.IngestReadingsPerSecond = &rate
-	require.NoError(t, s.UpdateTenant(ctx, got))
+	require.NoError(t, s.UpdateTenant(ctx, got, []string{"IngestReadingsPerSecond"}))
 
 	after, err := s.TenantByToken(ctx, "acme")
 	require.NoError(t, err)
-	require.Equal(t, gold.ID, after.TierID)
+	require.Equal(t, bronze.ID, after.TierID)
+	require.Equal(t, "Renamed", after.Name.String)
 	require.NotNil(t, after.IngestReadingsPerSecond)
+}
+
+func TestUpdateTenantEmptyAndMissing(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	tier := seedTier(t, s, TierGoldToken)
+	row := &Tenant{Token: "acme", TierID: tier.ID}
+	require.NoError(t, s.CreateTenant(ctx, row))
+	row.Name.String, row.Name.Valid = "Unrequested", true
+	require.NoError(t, s.UpdateTenant(ctx, row, nil))
+	got, err := s.TenantByToken(ctx, row.Token)
+	require.NoError(t, err)
+	require.False(t, got.Name.Valid)
+
+	require.NoError(t, s.sys(ctx).Unscoped().Delete(row).Error)
+	require.ErrorIs(t, s.UpdateTenant(ctx, row, []string{"Name"}), gorm.ErrRecordNotFound)
 }
 
 // TestCountTenantsAtTier backs the deletion guard (ADR-065 decision 9): the count
@@ -174,6 +217,61 @@ func TestListTenantsPreloadsTheTier(t *testing.T) {
 	require.Len(t, tenants, 1)
 	require.NotNil(t, tenants[0].Tier, "the admin list resolves each tenant's tier + effective settings")
 	require.Equal(t, TierGoldToken, tenants[0].Tier.Token)
+}
+
+func TestTenantFleetBudgetUsesOneSnapshot(t *testing.T) {
+	for _, read := range []string{"governance", "admin list"} {
+		for _, action := range []string{"delete", "edit"} {
+			t.Run(read+"/"+action, func(t *testing.T) {
+				s := newTestStore(t)
+				ctx := t.Context()
+				const key = "fleetTargetsPerOperation"
+				a := &TenantTier{Token: "silver", Config: map[string]any{key: 5}}
+				b := &TenantTier{Token: "gold", Config: map[string]any{key: 5}}
+				require.NoError(t, s.CreateTenantTier(ctx, a))
+				require.NoError(t, s.CreateTenantTier(ctx, b))
+				tenant := &Tenant{Token: "acme", TierID: a.ID}
+				require.NoError(t, s.CreateTenant(ctx, tenant))
+
+				// Move after the tenant SELECT, before any separate tier SELECT.
+				// The tenant was never entitled to the default or to 99 targets.
+				moved := false
+				require.NoError(t, s.sys(ctx).Callback().Query().After("gorm:query").Before("gorm:preload").
+					Register("test:move_tenant", func(tx *gorm.DB) {
+						if moved || tx.Statement.Table != tenant.TableName() {
+							return
+						}
+						moved = true
+						tenant.TierID = b.ID
+						require.NoError(t, s.UpdateTenant(ctx, tenant, []string{"TierID"}))
+						if action == "delete" {
+							require.NoError(t, s.DeleteTenantTier(ctx, a))
+						} else {
+							a.Config[key] = 99
+							require.NoError(t, s.sys(ctx).Model(a).Select("config").Updates(a).Error)
+						}
+					}))
+
+				var got *Tenant
+				if read == "governance" {
+					var err error
+					got, err = s.TenantByToken(ctx, tenant.Token)
+					require.NoError(t, err)
+				} else {
+					rows, err := s.ListTenants(ctx)
+					require.NoError(t, err)
+					require.Len(t, rows, 1)
+					got = &rows[0]
+				}
+				require.True(t, moved)
+				limit, source, err := got.EffectiveFleetCeiling(key)
+				require.NoError(t, err)
+				require.Equal(t, SourceTier, source)
+				require.NotNil(t, limit)
+				require.Equal(t, 5, *limit)
+			})
+		}
+	}
 }
 
 // TestListTenantTiersOrdersByDisplayOrder pins the S5c sort: display_order ascending,

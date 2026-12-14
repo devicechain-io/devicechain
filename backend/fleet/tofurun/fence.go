@@ -42,6 +42,8 @@ type Outcome struct {
 	Head      StateHead
 	// Applied reports that an apply ran (even one that failed part way).
 	Applied bool
+	// EmptyState is positive evidence from the post-destroy state pull at the applied head.
+	EmptyState bool
 }
 
 // Fence is the writer exclusion seam. Acquire is called once, before any tofu process or any

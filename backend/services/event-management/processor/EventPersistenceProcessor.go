@@ -5,11 +5,14 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	emconfig "github.com/devicechain-io/dc-event-management/config"
 	emmodel "github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/eventenvelope"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
@@ -50,6 +53,11 @@ type EventPersistenceProcessor struct {
 
 	replayEnabled    bool
 	incarnationFloor uint64
+
+	// invalidFence reads the erasure fence for an unreadable message's tenant before its
+	// report is published (see OnInvalidEvent and WithInvalidEventFence). Nil reads as a
+	// fence that cannot be read, so a processor assembled without one keeps no payload.
+	invalidFence func(ctx context.Context, tenant string) error
 
 	messages chan messaging.Message
 	failed   chan failedItem
@@ -238,6 +246,21 @@ func WithPersistence(cfg emconfig.PersistenceConfiguration) ProcessorOption {
 	}
 }
 
+// WithInvalidEventFence gives the processor the erasure-fence read OnInvalidEvent makes before
+// it reports an unreadable message: nil when no fence stands for the tenant, an error answering
+// errors.Is(err, rdb.ErrTenantPurged) when one does, any other error when the fence could not
+// be read. The service passes rdb.CheckTenantFence on the tenant's own database.
+func WithInvalidEventFence(fence func(ctx context.Context, tenant string) error) ProcessorOption {
+	return func(eproc *EventPersistenceProcessor) {
+		eproc.invalidFence = fence
+	}
+}
+
+// invalidFenceTimeout bounds the fence read OnInvalidEvent makes. The read runs on the writer
+// that met the message, so an unreachable database can stall that writer this long per
+// unreadable message, and no longer.
+const invalidFenceTimeout = 2 * time.Second
+
 // WithReplayTracking claims live receipts and preserves legacy keys for previously allocated device IDs.
 func WithReplayTracking(floor uint64) ProcessorOption {
 	return func(eproc *EventPersistenceProcessor) {
@@ -333,13 +356,63 @@ func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.
 		log.Warn().Msg(fmt.Sprintf("Dropping invalid event with no parseable tenant in subject %q", msg.Subject))
 		return
 	}
+	message, payload := "message could not be parsed", msg.Value
+	// 🔴 AN ERASED TENANT'S UNREADABLE MESSAGE IS NOT ARCHIVED. Its report would be a copy of
+	// the bytes on the failed-events stream, kept for the stream's retention after the purge
+	// erased everything else; the database's own record of it is refused by the fence, but the
+	// stream copy is not. So the fence is read here, before anything is published:
+	//
+	//   - fenced: nothing is published. The message is still acked by the writer (it can never
+	//     be read, so redelivery cannot help) and the refusal is logged without its bytes.
+	//   - unreadable fence (an outage, a timeout): the refusal is still reported, but without
+	//     its payload. Keeping the bytes would need the answer the read could not give, so they
+	//     are withheld, failing closed on retention. Holding or redelivering the message
+	//     instead would put an unreadable message back in front of the live stream on every
+	//     retry for as long as the outage lasts, and the writers carry on with live ingest
+	//     exactly as they do now. What is lost is the bytes of a message nothing can read.
+	switch ferr := eproc.readInvalidFence(tenant); {
+	case errors.Is(ferr, rdb.ErrTenantPurged):
+		log.Warn().Str("correlation", msg.CorrelationID()).Uint64("streamSeq", msg.StreamSeq).
+			Msg(fmt.Sprintf("Dropping an unreadable event for an erased tenant (subject %q); nothing archived", msg.Subject))
+		return
+	case ferr != nil:
+		log.Warn().Err(ferr).Str("correlation", msg.CorrelationID()).Uint64("streamSeq", msg.StreamSeq).
+			Msg(fmt.Sprintf("Reporting an unreadable event without its payload: the erasure fence for subject %q could not be read", msg.Subject))
+		message, payload = "message could not be parsed; payload not retained: the tenant's erasure state could not be read", nil
+	}
+	if errors.Is(err, eventenvelope.ErrTenant) {
+		// 🔴 AN ENVELOPE FOR ANOTHER TENANT IS NOT THIS TENANT'S TO KEEP. The report is
+		// published on the SUBJECT's tenant and becomes that tenant's failed-events record, so
+		// it carries none of the envelope: not its bytes (the other tenant's events) and not the
+		// error, which names the tenant the envelope claimed and is shown to the subject
+		// tenant's administrators. The refusal is still reported; the operator's detail is here.
+		log.Warn().Err(err).Str("correlation", msg.CorrelationID()).Uint64("streamSeq", msg.StreamSeq).
+			Msg(fmt.Sprintf("Refusing an event envelope whose tenant is not its subject's (%q); payload not retained", msg.Subject))
+		message, payload, err = "event envelope refused: its tenant is not the subject's; payload not retained",
+			nil, eventenvelope.ErrTenant
+	}
 	failed := resolvedevent.NewFailedEvent(uint(resolvedevent.FailureReason_Invalid), eproc.Microservice.FunctionalArea,
-		"message could not be parsed", err, msg.Value)
+		message, err, payload)
 	// The bytes came from the resolved stream. Upstream authority is unknown.
 	failed.Provenance = &resolvedevent.PFailureProvenance{}
 	eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: msg.CorrelationID(),
 		dedupID: msg.MemberDedupID(messaging.DedupKindFailed, tenant)}
 }
+
+// readInvalidFence is the fence read OnInvalidEvent makes for tenant, bounded by
+// invalidFenceTimeout. A processor with no fence answers as an unreadable one.
+func (eproc *EventPersistenceProcessor) readInvalidFence(tenant string) error {
+	if eproc.invalidFence == nil {
+		return errNoInvalidFence
+	}
+	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), invalidFenceTimeout)
+	defer cancel()
+	return eproc.invalidFence(ctx, tenant)
+}
+
+// errNoInvalidFence is readInvalidFence's answer for a processor assembled without
+// WithInvalidEventFence.
+var errNoInvalidFence = errors.New("no erasure fence read is configured for unreadable events")
 
 // Called when a message can not be persisted. The inbound correlation id (E15)
 // is threaded through from the worker so the emitted failed event carries it.

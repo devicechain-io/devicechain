@@ -52,6 +52,17 @@ func lockIdentityRow(tx *gorm.DB, identityID uint) error {
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", identityID).Find(&held).Error
 }
 
+// lockIdentityForMembership takes an identity's row FOR NO KEY UPDATE, for a transaction that
+// writes the identity's memberships, invitations or sign-in links. It conflicts with every other identity lock
+// (FOR UPDATE, FOR NO KEY UPDATE, FOR SHARE), so it serializes with redemption, unlink and
+// password clearing, but not with the FOR KEY SHARE a foreign-key check takes: an invitation in
+// another tenant naming this identity as its inviter does not wait for it. Two administrators
+// inviting each other across tenants therefore cannot deadlock on the InvitedBy check.
+func lockIdentityForMembership(tx *gorm.DB, identityID uint) error {
+	var held []Identity
+	return tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Select("id").Where("id = ?", identityID).Find(&held).Error
+}
+
 // lockSignedInIdentity is lockIdentityRow for a write made on behalf of a sign-in: under the
 // lock it refuses with ErrMfaSessionEnded an identity that is gone or disabled, or whose session
 // epoch is no longer the one the caller's copy was read at. The request was checked (its
@@ -75,6 +86,25 @@ func lockSignedInIdentity(tx *gorm.DB, id *Identity) error {
 // the read after it says so.
 func (s *Store) LockIdentity(ctx context.Context, identityID uint) error {
 	return lockIdentityRow(s.sys(ctx), identityID)
+}
+
+// LockIdentityForMembership is lockIdentityForMembership in the surrounding transaction.
+func (s *Store) LockIdentityForMembership(ctx context.Context, identityID uint) error {
+	return lockIdentityForMembership(s.sys(ctx), identityID)
+}
+
+// LockIdentitiesForMembership takes several identities' rows FOR NO KEY UPDATE, as
+// LockIdentityForMembership does one, in ascending id order. Every other writer takes one
+// identity at a time, so a set taken in a fixed order cannot wait in a cycle with them, nor
+// with another set taken the same way. Ids that name no identity are skipped.
+func (s *Store) LockIdentitiesForMembership(ctx context.Context, identityIDs []uint) error {
+	if len(identityIDs) == 0 {
+		return nil
+	}
+	// One statement: its rows are locked as the sort returns them, so in id order.
+	var held []Identity
+	return s.sys(ctx).Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Select("id").
+		Where("id IN ?", identityIDs).Order("id").Find(&held).Error
 }
 
 // ResetMfa is the operator's removal of an identity's second factor, in ONE transaction: the

@@ -87,12 +87,19 @@ type Server struct {
 
 	Stats Stats
 
+	// controlDenials receives the latched control-subscription denial; controlConfirmed is the
+	// connection's reconnect count at which both control grants were last confirmed. Both are
+	// set by ServeSessionControl, under mu, before any renewal can succeed.
+	controlDenials   <-chan error
+	controlConfirmed atomic.Uint64
+
 	member          string
 	owner           observedOwner
 	leaseUntil      atomic.Pointer[time.Time]
 	qos1FleetUntil  atomic.Pointer[time.Time]
 	leaseTimer      *time.Timer
 	brokerKicks     *nats.Subscription
+	controlDenied   atomic.Bool
 	routeHealthy    atomic.Bool
 	publishSubjects []string
 	mu              sync.Mutex
@@ -240,11 +247,7 @@ func (s *Server) CheckRoute(ctx context.Context, probe func(context.Context) err
 // renewServingLease renews this replica's membership and, on success, its serving lease.
 func (s *Server) renewServingLease(ctx context.Context) error {
 	started := time.Now()
-	err := s.renewMembership(ctx)
-	if err == nil && s.cfg.Instance != "" {
-		err = s.brokerKicksDenied()
-	}
-	if err != nil {
+	if err := s.renewMembership(ctx); err != nil {
 		s.qos1FleetUntil.Store(nil)
 		s.routeHealthy.Store(false)
 		return err
@@ -253,14 +256,16 @@ func (s *Server) renewServingLease(ctx context.Context) error {
 	if s.qos1 != nil {
 		s.refreshQoS1Fleet(ctx, until)
 	}
-	s.setServingLease(until)
-	return nil
+	return s.setServingLease(until)
 }
 
 func (s *Server) probeRoute(ctx context.Context, probe func(context.Context) error) error {
 	err := probe(ctx)
 	if err == nil && s.qos1 != nil {
 		err = s.qos1.refresh(ctx, s.cfg.Instance, s.cfg.RawUplinks)
+	}
+	if s.controlDenied.Load() {
+		err = nats.ErrPermissionViolation
 	}
 	s.routeHealthy.Store(err == nil)
 	return err
@@ -332,7 +337,7 @@ func (s *Server) routeReadyLocked() bool {
 
 func (s *Server) serving() bool {
 	until := s.leaseUntil.Load()
-	return s.nc.IsConnected() && (s.cfg.Instance == "" || (until != nil && time.Now().Before(*until)))
+	return !s.controlDenied.Load() && s.nc.IsConnected() && (s.cfg.Instance == "" || (until != nil && time.Now().Before(*until)))
 }
 
 // Serve accepts connections until Close.

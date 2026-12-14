@@ -24,6 +24,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sharelink"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -171,6 +172,45 @@ type allSharesExist struct{}
 
 func (allSharesExist) Missing(context.Context, string, string, []string) ([]string, error) {
 	return nil, nil
+}
+
+type duringShareCheck func()
+
+func (f duringShareCheck) Missing(context.Context, string, string, []string) ([]string, error) {
+	f()
+	return nil, nil
+}
+
+func TestShareDashboardDoesNotFollowReusedTokenDuringValidation(t *testing.T) {
+	e := newShareEnv(t)
+	ctx := e.admin("tenant-a")
+	original, _, err := e.api.PublishedDashboard(ctx, "plant")
+	require.NoError(t, err)
+
+	// A second caller replaces the dashboard while the first awaits device-management.
+	caller := NewApi(e.api.RDB)
+	var link *DashboardShareLink
+	caller.ShareTargets = duringShareCheck(func() {
+		deleted, err := e.api.DeleteDashboard(ctx, "plant")
+		require.NoError(t, err)
+		require.True(t, deleted)
+		e.publish(t, "tenant-a", "plant", shareDefinition, "acme")
+		link, _ = e.issue(t, "tenant-a")
+	})
+	dash, err := caller.ShareDashboard(ctx, "plant", []string{"customer:globex"})
+	require.NotNil(t, link)
+	require.NotEqual(t, original.ID, link.DashboardID)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	if dash != nil {
+		t.Errorf("stale request returned dashboard %d", dash.ID)
+	}
+
+	shares, err := e.api.SharesOf(ctx, link.DashboardID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"customer:acme"}, shares[link.DashboardID])
+	var stored DashboardShareLink
+	require.NoError(t, e.api.RDB.DB(ctx).Where("id = ?", link.ID).Take(&stored).Error)
+	assert.Nil(t, stored.RevokedAt)
 }
 
 func adminCtx(tenant, email string, authorities ...string) context.Context {

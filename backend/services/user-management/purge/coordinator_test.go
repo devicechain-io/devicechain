@@ -6,6 +6,7 @@ package purge
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -83,7 +84,7 @@ func (f *fakeStore) Erase(_ context.Context, tenant string, _ time.Time) (Outcom
 	return Outcome{Rows: rows, Deferred: f.deferred, Notes: f.notes}, nil
 }
 
-// harness is a coordinator over an in-memory database, with a clock the test moves.
+// harness is a coordinator over SQLite, with a clock the test moves.
 type harness struct {
 	t     *testing.T
 	iam   *iam.Store
@@ -94,8 +95,13 @@ type harness struct {
 
 func newHarness(t *testing.T, stores ...Store) *harness {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	// Cancelling a sweep can discard the transaction's connection. Keep the
+	// ledger across reconnects so the withdrawal and retry see the same rows.
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "purge.db")), &gorm.Config{})
 	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(&iam.Tenant{}, &iam.TenantPurge{}, &iam.TenantPurgeStore{},
@@ -131,7 +137,7 @@ func (h *harness) deleteTenant(token string) *iam.Tenant {
 }
 
 // pass runs one coordinator pass over every purging tenant — the real loop, reached the
-// way the ticker reaches it, minus the Postgres advisory lock the in-memory database has
+// way the ticker reaches it, minus the Postgres advisory lock SQLite has
 // no equivalent for.
 //
 // 🔴 IT NO LONGER ASSERTS NoError, AND THE INVARIANT MOVED RATHER THAN WEAKENED. A pass now

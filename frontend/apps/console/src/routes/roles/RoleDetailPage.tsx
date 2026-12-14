@@ -162,9 +162,7 @@ function RoleForm({ role, vocabulary }: { role: TenantRole | null; vocabulary: s
       </SectionPanel>
       <SectionPanel title={t('colAuthorities')} description={editable ? t('authoritiesHint') : undefined}>
         <AuthorityChecklist
-          // Before the vocabulary arrives (or for a reader who cannot fetch it) the role's
-          // own authorities still render, so a read-only view is never blank.
-          vocabulary={vocabulary.length > 0 ? vocabulary : authorities}
+          vocabulary={vocabulary}
           value={authorities}
           onChange={setAuthorities}
           held={held}

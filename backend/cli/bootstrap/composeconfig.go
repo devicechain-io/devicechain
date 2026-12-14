@@ -599,7 +599,7 @@ type typedNamespaces interface {
 // deleted between the read and the delete, is success: destroy is re-run precisely
 // when something went wrong the first time. It reports whether it issued the delete, so
 // the caller waits only on a namespace that is actually going.
-func removeInstanceNamespace(ctx context.Context, typed kubernetes.Interface, instance, namespace string) (deleted bool, err error) {
+func removeInstanceNamespace(ctx context.Context, typed kubernetes.Interface, instance, namespace string, confirm func(context.Context) error) (deleted bool, err error) {
 	// The namespace name and the label value are two strings; see ensureNamespaceForRelease.
 	api := typed.CoreV1().Namespaces()
 	ns, err := api.Get(ctx, namespace, metav1.GetOptions{})
@@ -628,7 +628,10 @@ func removeInstanceNamespace(ctx context.Context, typed kubernetes.Interface, in
 	if ns.DeletionTimestamp != nil {
 		return true, nil
 	}
-	if err := api.Delete(ctx, namespace, metav1.DeleteOptions{}); err != nil {
+	if err := confirm(ctx); err != nil {
+		return false, err
+	}
+	if err := api.Delete(ctx, namespace, metav1.DeleteOptions{Preconditions: deletePreconditions(ns.ObjectMeta)}); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
 		}
@@ -676,10 +679,10 @@ type namespaceTeardown struct {
 // 🔑 DELETABLE AT GA, with the rest of the pre-prefix handling: the oldest release a
 // supported instance can have been built by rises past this, and then there is only one
 // candidate again. See hack/upgrade-baseline-policy.
-func removeInstanceNamespaces(ctx context.Context, typed kubernetes.Interface, instance string) (namespaceTeardown, error) {
+func removeInstanceNamespaces(ctx context.Context, typed kubernetes.Interface, instance string, confirm func(context.Context) error) (namespaceTeardown, error) {
 	own := InstanceNamespace(instance)
 	for _, namespace := range []string{own, instance} {
-		deleted, err := removeInstanceNamespace(ctx, typed, instance, namespace)
+		deleted, err := removeInstanceNamespace(ctx, typed, instance, namespace, confirm)
 		if err != nil {
 			return namespaceTeardown{}, err
 		}

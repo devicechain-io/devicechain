@@ -4,23 +4,57 @@
 package model
 
 import (
+	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"gorm.io/gorm"
 )
 
+// ConfigureFleetMembershipPreview runs once before serving or starting workers.
+// Enable only after every group deleter takes the membership lock. The attribute
+// writer guard cannot establish that all old deleters have drained.
+func ConfigureFleetMembershipPreview(getenv func(string) string) error {
+	enabled, err := config.FleetMembershipPreviewEnabled(getenv)
+	if err != nil {
+		return err
+	}
+	if enabled {
+		registerFleetMembershipPreview()
+	}
+	return nil
+}
+
 // A protocol ceiling on its own does not make a kind or target executable.
 // Keep the SQL and Go predicates in step. Report settlement uses only the config arm.
 // In joins these columns belong to the operation header.
-const fleetConfigSettlementSQL = "kind = '" + FleetKindConfigSet + "' AND driver_protocol = 1 AND target_kind = '" + fleetTargetKindDeviceList + "'"
-const fleetDrivableSQL = "(" + fleetConfigSettlementSQL + ") OR (kind = '" + FleetKindFacetsSet + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+var fleetConfigSettlementSQL, fleetDrivableSQL = fleetProtocolSQL()
+
+func fleetProtocolSQL() (string, string) {
+	protocol := "driver_protocol = 1"
+	if attributeClaimsEnabled {
+		protocol = "driver_protocol IN (1, 2)"
+	}
+	config := "kind = '" + FleetKindConfigSet + "' AND " + protocol + " AND target_kind = '" + fleetTargetKindDeviceList + "'"
+	drive := "(" + config + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+	if attributeClaimsEnabled {
+		drive += " OR (kind = '" + FleetKindFacetsSet + "' AND driver_protocol = 3 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+	}
+	return config, drive
+}
+
+const fleetMembershipSQL = "kind = '" + FleetKindGroupsMembership + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "'"
+
+// Disabling Preview stops execution, but the same explicit-list rows still need
+// cancellation, expiry and retention. Keep this in step with fleetCanMaintain.
+func fleetMaintenanceSQL() string {
+	return "(" + fleetDrivableSQL + ") OR (" + fleetMembershipSQL + ")"
+}
 
 func fleetDrivableScope(db *gorm.DB) *gorm.DB {
-	return db.Where("((kind = ? AND driver_protocol = ? AND target_kind = ?) OR (kind = ? AND driver_protocol = ? AND target_kind = ?))",
-		FleetKindConfigSet, 1, fleetTargetKindDeviceList, FleetKindFacetsSet, 2, fleetTargetKindDeviceList)
+	return db.Where("(" + fleetDrivableSQL + ")")
 }
 
 func fleetConfigSettlementScope(db *gorm.DB) *gorm.DB {
-	return db.Where("kind = ? AND driver_protocol = ? AND target_kind = ?", FleetKindConfigSet, 1, fleetTargetKindDeviceList)
+	return db.Where("(" + fleetConfigSettlementSQL + ")")
 }
 
 func fleetOperationDrivable(op *FleetOperation) bool {
@@ -28,25 +62,61 @@ func fleetOperationDrivable(op *FleetOperation) bool {
 }
 
 func fleetCanDrive(kind string, protocol ledger.DriverProtocol, target string) bool {
-	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && protocol == 1) ||
-		(kind == FleetKindFacetsSet && protocol == 2))
+	return fleetCanMaintain(kind, protocol, target) && (kind != FleetKindGroupsMembership || ledger.Executable(kind))
+}
+
+func fleetOperationMaintainable(op *FleetOperation) bool {
+	return fleetCanMaintain(op.Kind, ledger.DriverProtocol(op.DriverProtocol), op.TargetKind)
+}
+
+func fleetCanMaintain(kind string, protocol ledger.DriverProtocol, target string) bool {
+	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && (protocol == 1 || attributeClaimsEnabled && protocol == 2)) ||
+		(fleetServerAppliedKind(kind) && protocol == 2) ||
+		(kind == FleetKindFacetsSet && attributeClaimsEnabled && protocol == 3))
+}
+
+func fleetServerAppliedKind(kind string) bool {
+	return kind == FleetKindFacetsSet || kind == FleetKindDevicesSetEnabled || kind == FleetKindGroupsMembership
 }
 
 func fleetUsesDeviceReports(op *FleetOperation) bool {
 	return op.Kind == FleetKindConfigSet && fleetOperationDrivable(op)
 }
 
-// The dormant snapshot planner can expire and remove its own config.set plans.
-const fleetSnapshotPlanSQL = "kind = '" + FleetKindConfigSet + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindSnapshot + "' AND snapshot_id IS NOT NULL"
-
-func fleetIsSnapshotPlan(op *FleetOperation) bool {
-	return op.Kind == FleetKindConfigSet && op.DriverProtocol == 2 && op.TargetKind == fleetTargetKindSnapshot && op.SnapshotId.Valid
+// Facets already use protocol 2 without claims. Only the claims-specific
+// reservation for each explicit-list kind must fail closed on a lost projection.
+func fleetRequiresControlClaims(op *FleetOperation) bool {
+	return (op.Kind == FleetKindConfigSet || op.Kind == FleetKindFacetsSet) && op.TargetKind == fleetTargetKindDeviceList &&
+		ledger.DriverProtocol(op.DriverProtocol) == fleetProtocolFor(op.Kind, op.TargetKind, true)
 }
 
-// Only the original kind can share protocol 1 with its config-only workers.
+// The dormant snapshot planner can expire and remove its own config.set plans.
+// v1.16 checks the exact target kind both at discovery and after taking
+// the fence. Keep the PLANNING charge but exclude that worker mid-drop.
+const fleetTargetKindSnapshotCleanup = "SNAPSHOT_CLEANUP"
+
+const fleetSnapshotPlanSQL = "kind = '" + FleetKindConfigSet + "' AND driver_protocol = 2 AND snapshot_id IS NOT NULL AND " +
+	"(target_kind = '" + fleetTargetKindSnapshot + "' OR (target_kind = '" + fleetTargetKindSnapshotCleanup + "' AND dispatch = 'PLANNING'))"
+
+func fleetIsSnapshotPlan(op *FleetOperation) bool {
+	return op.Kind == FleetKindConfigSet && op.DriverProtocol == 2 && op.SnapshotId.Valid &&
+		(op.TargetKind == fleetTargetKindSnapshot || op.TargetKind == fleetTargetKindSnapshotCleanup && op.Dispatch == FleetDispatchPlanning)
+}
+
+// Snapshot discovery requires the complete feature set even for a one-key
+// patch without explicit waves. This does not grant permission to drive it.
 func fleetRequiredProtocol(kind, target string) ledger.DriverProtocol {
+	return fleetProtocolFor(kind, target, false)
+}
+
+func fleetProtocolFor(kind, target string, claims bool) ledger.DriverProtocol {
+	snapshot := target == fleetTargetKindSnapshot
 	return ledger.RequiredProtocol(ledger.ProtocolFeatures{
-		KindDispatch: kind != FleetKindConfigSet,
-		Snapshot:     target == fleetTargetKindSnapshot,
+		ControlClaims: claims,
+		KindDispatch:  kind != FleetKindConfigSet,
+		Snapshot:      snapshot,
+		Counters:      snapshot,
+		Waves:         snapshot,
+		MultiKey:      snapshot,
 	})
 }

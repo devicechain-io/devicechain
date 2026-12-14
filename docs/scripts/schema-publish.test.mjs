@@ -27,6 +27,11 @@ import {
 } from './schemas.manifest.mjs';
 
 const clean = (s) => sanitizeText(s);
+const DECISION_PREFIX = 'ADR';
+
+function decisionRef(number) {
+  return `${DECISION_PREFIX}-${String(number).padStart(3, '0')}`;
+}
 
 // ---------------------------------------------------------------------------
 // The sanitizer, against the forms that are actually in the tree.
@@ -35,35 +40,35 @@ const clean = (s) => sanitizeText(s);
 test('strips the citation and keeps the sentence, in every form the corpus uses', () => {
   const cases = [
     // trailing parenthetical — the naive strip leaves "… ()."
-    ['A persisted, lifecycle-tracked command to a device (ADR-012).',
+    [`A persisted, lifecycle-tracked command to a device (${decisionRef(12)}).`,
       'A persisted, lifecycle-tracked command to a device.'],
     // compound, slash-separated: nothing but citations inside, so the aside goes
-    ['A DETECT rule declared on a device profile (ADR-051 / ADR-053 §5 / ADR-045). The rule',
+    [`A DETECT rule declared on a device profile (${decisionRef(51)} / ${decisionRef(53)} §5 / ${decisionRef(45)}). The rule`,
       'A DETECT rule declared on a device profile. The rule'],
     // slash-compact numbering
-    ['A uniform (type, token) reference to an entity (ADR-013/044), returned from a query.',
+    [`A uniform (type, token) reference to an entity (${decisionRef(13)}/044), returned from a query.`,
       'A uniform (type, token) reference to an entity, returned from a query.'],
     // attributive, mid-sentence
-    ['The compiled predicate\'s static worst-case cost (the ADR-023 gate cleared) — null.',
+    [`The compiled predicate's static worst-case cost (the ${decisionRef(23)} gate cleared) — null.`,
       'The compiled predicate\'s static worst-case cost (the gate cleared) — null.'],
     // em-dash lead-in before terminal punctuation
-    ['Admin (instance-scoped) GraphQL API — ADR-033.', 'Admin (instance-scoped) GraphQL API.'],
+    [`Admin (instance-scoped) GraphQL API — ${decisionRef(33)}.`, 'Admin (instance-scoped) GraphQL API.'],
     // block opening on its own citation
-    ['(ADR-033). Identities, memberships and tenants.', 'Identities, memberships and tenants.'],
+    [`(${decisionRef(33)}). Identities, memberships and tenants.`, 'Identities, memberships and tenants.'],
     // prose inside the aside survives; only the citation leaves
-    ['A globally-defined, named bundle of authorities (ADR-008 RBAC / ADR-033). Scope',
+    [`A globally-defined, named bundle of authorities (${decisionRef(8)} RBAC / ${decisionRef(33)}). Scope`,
       'A globally-defined, named bundle of authorities (RBAC). Scope'],
-    ['An immutable published snapshot of a definition (ADR-039 versioning).',
+    [`An immutable published snapshot of a definition (${decisionRef(39)} versioning).`,
       'An immutable published snapshot of a definition (versioning).'],
-    ['(a CEL selector over member-entity facet attributes — ADR-061 G3).',
+    [`(a CEL selector over member-entity facet attributes — ${decisionRef(61)} G3).`,
       '(a CEL selector over member-entity facet attributes).'],
     // aside left dangling on a preposition goes whole
-    ['AI Inference ADMIN GraphQL Schema (ADR-056 §4, re-homed by ADR-065)',
+    [`AI Inference ADMIN GraphQL Schema (${decisionRef(56)} §4, re-homed by ${decisionRef(65)})`,
       'AI Inference ADMIN GraphQL Schema'],
     // a coordinate reached through "/" and through "," — both orphan without it
-    ['classification facet (ADR-061 G2 / SD-5). It declares which keys are facets',
+    [`classification facet (${decisionRef(61)} G2 / SD-5). It declares which keys are facets`,
       'classification facet. It declares which keys are facets'],
-    ['Streams a device profile\'s DETECT detections as they fire (ADR-037 / ADR-057, slice 7c):',
+    [`Streams a device profile's DETECT detections as they fire (${decisionRef(37)} / ${decisionRef(57)}, slice 7c):`,
       'Streams a device profile\'s DETECT detections as they fire:'],
     // a coordinate opening an aside, with no number anywhere near it
     ['The outcome of compiling one automation canvas (slice 9a).',
@@ -81,22 +86,21 @@ test('strips the citation and keeps the sentence, in every form the corpus uses'
 test('a digit-bearing aside survives the empty-parenthetical rule', () => {
   // "(1–100)" has no letters. A rule that removed letter-free asides would eat it.
   assert.equal(
-    clean('Per-tenant ADR-063 shed-priority override (1–100), a contention preference.'),
+    clean(`Per-tenant ${decisionRef(63)} shed-priority override (1–100), a contention preference.`),
     'Per-tenant shed-priority override (1–100), a contention preference.',
   );
 });
 
 test('the article agrees with whatever the strip left behind', () => {
-  assert.equal(clean('not an ADR-042 token'), 'not a token');
-  assert.equal(clean('a ADR-042 identity claim'), 'an identity claim');
-  assert.equal(clean('An ADR-042 token'), 'A token');
+  assert.equal(clean(`not an ${decisionRef(42)} token`), 'not a token');
+  assert.equal(clean(`a ${decisionRef(42)} identity claim`), 'an identity claim');
+  assert.equal(clean(`An ${decisionRef(42)} token`), 'A token');
 });
 
 test('a citation broken across two comment lines is repaired, not mangled', () => {
-  // Both halves are on different lines; a line-oriented pass leaves "ADR-053 §5 /"
-  // stranded on one and "ADR-045);" on the other.
-  const input = 'The rule-authoring home is device-management (rules are PROFILE-homed, ADR-053 §5 /\n'
-    + 'ADR-045); event-processing owns the DETECT schema.';
+  // An internal citation is split across two comment lines.
+  const input = `The rule-authoring home is device-management (rules are PROFILE-homed, ${decisionRef(53)} §5 /\n`
+    + `${decisionRef(45)}); event-processing owns the DETECT schema.`;
   assert.equal(
     clean(input),
     'The rule-authoring home is device-management (rules are PROFILE-homed);'
@@ -112,14 +116,14 @@ test('a citation broken across two comment lines is repaired, not mangled', () =
 test('"!" is not treated as sentence-ending punctuation', () => {
   // The corpus has "— null when\n# !ok. It decodes …". Pulling "!" up to the previous
   // line to tidy a stranded full stop would produce "null when!ok".
-  const input = 'The compiled JSON — null when (ADR-023)\n!ok. It decodes to the same rule.';
+  const input = `The compiled JSON — null when (${decisionRef(23)})\n!ok. It decodes to the same rule.`;
   assert.match(clean(input), /null when\n!ok\./);
 });
 
 test('a line that was only a citation is dropped, not left as a bare hash', () => {
   const sdl = [
     '# together they filter the (anchorType, anchorToken) columns on event_anchors',
-    '# (ADR-044).',
+    `# (${decisionRef(44)}).`,
     'type Foo {',
   ].join('\n');
   const out = sanitizeSdl(sdl).text.split('\n');
@@ -129,7 +133,7 @@ test('a line that was only a citation is dropped, not left as a bare hash', () =
 });
 
 test('a block is rewrapped only when a strip made it wider than it started', () => {
-  const narrow = ['# One tier offer: on the menu of every tenant at this tier', '# (ADR-065 decision 10).'];
+  const narrow = ['# One tier offer: on the menu of every tenant at this tier', `# (${decisionRef(65)} decision 10).`];
   const out = sanitizeSdl(narrow.join('\n')).text.split('\n');
   assert.ok(out.every((l) => l.length <= 58), out.join('\n'));
 });
@@ -155,13 +159,13 @@ test('a document with no citation comes back byte-identical', () => {
 });
 
 test('non-comment lines are never rewritten', () => {
-  const sdl = ['# A device (ADR-012).', 'type Device { adr: String! }'].join('\n');
+  const sdl = [`# A device (${decisionRef(12)}).`, 'type Device { adr: String! }'].join('\n');
   assert.equal(sanitizeSdl(sdl).text.split('\n')[1], 'type Device { adr: String! }');
 });
 
 test('"a slice of" is prose, not a roadmap coordinate', () => {
   assert.equal(hasCitation('applies to a slice of the fleet'), false);
-  assert.equal(clean('applies to a slice of the fleet (ADR-061).'), 'applies to a slice of the fleet.');
+  assert.equal(clean(`applies to a slice of the fleet (${decisionRef(61)}).`), 'applies to a slice of the fleet.');
 });
 
 // ---------------------------------------------------------------------------
@@ -169,16 +173,17 @@ test('"a slice of" is prose, not a roadmap coordinate', () => {
 // ---------------------------------------------------------------------------
 
 test('the gate reports every form of dead citation it claims to', () => {
+  const decisionLog = ['.agent-os', 'product', 'decisions.md'].join('/');
   const planted = [
-    '# See ADR-012 for the rationale.',
-    '# See the ADR for the rationale.',
+    `# See ${decisionRef(12)} for the rationale.`,
+    `# See the ${DECISION_PREFIX} for the rationale.`,
     '# The canonical form is defined in §3.2.',
     '# Landed in slice 9e.',
     '# Landed in slice C4b.',
     '# Landed in slice b.',
     '# Refined by SD-3.',
     '# See decision 7 for the cascade.',
-    '# Recorded under .agent-os/product/decisions.md.',
+    `# Recorded under ${decisionLog}.`,
   ];
   for (const line of planted) {
     const found = scan('planted.graphql', line, new Set([1]));

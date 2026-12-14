@@ -368,6 +368,21 @@ func TestTheAdvisoryLockStatementAndKey(t *testing.T) {
 	require.Error(t, lockTenantArtifacts(context.Background(), pg.Session(&gorm.Session{DryRun: true})))
 }
 
+func TestDispatchLocksAvailableArtifactForShareOnPostgres(t *testing.T) {
+	pg, err := gorm.Open(postgres.New(postgres.Config{DSN: "host=127.0.0.1"}),
+		&gorm.Config{DryRun: true, DisableAutomaticPing: true})
+	require.NoError(t, err)
+	require.NoError(t, rdb.RegisterTenantScoping(pg))
+	var query string
+	require.NoError(t, pg.Callback().Query().After("gorm:query").Register("test:dispatch-lock", func(tx *gorm.DB) {
+		query = tx.Statement.SQL.String()
+	}))
+	_, err = lockAvailableArtifact(pg.WithContext(tenantCtx("acme")), 1)
+	require.NoError(t, err)
+	require.Contains(t, query, "tenant_id")
+	require.Contains(t, query, "FOR SHARE")
+}
+
 func TestIdentityAndTokenAreUniquePerTenant(t *testing.T) {
 	env := newTestEnv(t)
 	_, err := env.api.CreateArtifact(tenantCtx("acme"), validRequest("fw-1", []byte("data")))

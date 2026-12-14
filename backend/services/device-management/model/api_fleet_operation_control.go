@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -144,6 +145,20 @@ type FleetResumeSafety struct {
 	ClearAmbiguityThreshold bool
 }
 
+// Tests can exercise dormant control transactions without enabling posting.
+var fleetControlDrivable = fleetOperationDrivable
+
+func fleetCanControl(op *FleetOperation, transition string) bool {
+	switch transition {
+	case fleetEventPause:
+		return true
+	case fleetEventAbort, fleetEventExpire:
+		return fleetOperationMaintainable(op)
+	default:
+		return fleetControlDrivable(op)
+	}
+}
+
 // fleetControl runs one control transition under the fence. fn runs with the operation row locked and
 // the transition not yet applied; it returns the changes and the event to append.
 // Only an explicit pause may touch a newer protocol: it changes no lines.
@@ -163,7 +178,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	if head == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if transition != fleetEventPause && !fleetOperationDrivable(head) {
+	if !fleetCanControl(head, transition) {
 		return nil, fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 	}
 	// The runtime row is outside the fence's lock order. Publish in autocommit and
@@ -193,7 +208,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&op, head.ID).Error; err != nil {
 			return err
 		}
-		if transition != fleetEventPause && !fleetOperationDrivable(&op) {
+		if !fleetCanControl(&op, transition) {
 			return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 		}
 		now, err := fleetDBNow(tx)
@@ -308,17 +323,24 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 			}
 			return nil, nil, err
 		}
-		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op); err != nil {
+		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op, op.EffPostsPerSecond); err != nil {
 			return nil, nil, err
 		}
 		if err := api.fleetApproveContract(tx, op, by, now); err != nil {
 			return nil, nil, err
 		}
-		return map[string]any{
+		changes := map[string]any{
 			"dispatch": FleetDispatchRunning, "pause_reason": "", "grantee": by.Name,
 			"grant_bound_at": sql.NullTime{Time: now, Valid: true}, "started_at": sql.NullTime{Time: now, Valid: true},
 			"state_changed_by": by.Name, "broker_fail_closed": api.fleetBrokerFailClosed(),
-		}, &FleetOperationEvent{Kind: fleetEventStart, Actor: sql.NullString{String: by.Name, Valid: true},
+		}
+		if op.TargetKind == fleetTargetKindSnapshot {
+			if err := openFleetWave(tx, op, 0, now); err != nil {
+				return nil, nil, err
+			}
+			changes["active_wave"] = 0
+		}
+		return changes, &FleetOperationEvent{Kind: fleetEventStart, Actor: sql.NullString{String: by.Name, Valid: true},
 			ContractVersion: sql.NullInt32{Int32: op.ContractVersion, Valid: true}}, nil
 	})
 }
@@ -345,7 +367,25 @@ func (api *Api) fleetApproveContract(tx *gorm.DB, op *FleetOperation, by FleetAp
 // then K_adm(instance), on the transaction holding both locks until the transition commits.
 // Excluding the candidate before adding one makes start and resume share the same rule,
 // including when a later release lowers a budget below the already-admitted population.
-func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant string, op *FleetOperation) error {
+func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant string, op *FleetOperation, rate int32) error {
+	// The operation is fenced. Refresh the tier on each transition before
+	// taking either admission lock. A resume may propose a lower rate.
+	var limits governance.FleetCeilings
+	tenantEvidence := fleetAdmissionBudgets.tenantEvidenceOpen
+	if op.TargetKind == fleetTargetKindSnapshot {
+		var err error
+		limits, err = api.FleetCeiling.Resolve(ctx, tenant)
+		if err != nil {
+			return err
+		}
+		if op.TargetCount <= 0 || int(op.TargetCount) > limits.TargetsPerOperation {
+			return fleetErr(FleetCodeOperationTooLarge, "snapshot planning is limited to %d members", limits.TargetsPerOperation)
+		}
+		if rate < 1 || int(rate) > limits.AttemptsPerSecond {
+			return fleetQuotaExceeded("tenant.attemptsPerSecond", "the effective rate exceeds the current tenant limit of %d", limits.AttemptsPerSecond)
+		}
+		tenantEvidence = int64(limits.EvidenceOpenLines)
+	}
 	if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 		return err
 	}
@@ -382,11 +422,19 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 		e.Quota = "instance.dispatchingOperations"
 		return e
 	}
+	if op.TargetKind == fleetTargetKindSnapshot {
+		if err := fleetCheckLineBudgets(tx, "tenant", 0, limits.UnpostedLines, limits.RetainedLines); err != nil {
+			return err
+		}
+		if err := fleetCheckLineBudgets(systemTx, "instance", 0, ledger.InstanceUnpostedLines, ledger.InstanceRetainedLines); err != nil {
+			return err
+		}
+	}
 	tenantOpen, err := fleetEvidenceOpenCount(tx, op)
 	if err != nil {
 		return err
 	}
-	if tenantOpen > fleetAdmissionBudgets.tenantEvidenceOpen {
+	if tenantOpen > tenantEvidence {
 		e := fleetErr(FleetCodeQuotaExceeded, "the tenant evidence-open line limit is reached; retry after evidence settles")
 		e.Quota = "tenant.evidenceOpenLines"
 		return e
@@ -403,8 +451,31 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 	return nil
 }
 
+// A snapshot must fit alongside all in-flight report-producing operations.
+// Count the candidate (zero for a new reservation) and RUNNING/PAUSED headers
+// as a set, so a resume includes itself once. A concurrent post can move a
+// line between the two counts, so they must share one statement snapshot.
+func fleetSnapshotExposure(tx *gorm.DB, candidate uint) (int64, error) {
+	active := tx.Model(&FleetOperation{}).Select("id").
+		Where("(id = ? OR dispatch IN ?)", candidate, []string{FleetDispatchRunning, FleetDispatchPaused}).
+		Where("kind NOT IN ?", []string{FleetKindFacetsSet, FleetKindDevicesSetEnabled, FleetKindGroupsMembership})
+	pending := tx.Model(&FleetOperationLine{}).Select("COUNT(*)").
+		Where("operation_id IN (?) AND posting IN ?", active, []string{FleetPostingPlanned, string(ledger.PostingDispatching), string(ledger.PostingUnknown)})
+	open := fleetOpenEvidenceLines(tx).Select("COUNT(*)")
+	var n int64
+	err := tx.Raw("SELECT (?) + (?)", open, pending).Scan(&n).Error
+	return n, err
+}
+
+func fleetOpenEvidenceLines(tx *gorm.DB) *gorm.DB {
+	return tx.Model(&FleetOperationLine{}).
+		Where("posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') AND code <> 'TARGET_ERASED'")
+}
+
 // Count line state, irrespective of the header's dispatch/evidence: aborted operations
-// can still be awaiting evidence. Only the candidate's remaining plans add new exposure.
+// can still be awaiting evidence. For explicit lists only the candidate's remaining plans add new exposure, and
+// only for a kind that waits for a device's report: a facets.set or devices.setEnabled line is settled by the server
+// in the same write that posts it (SERVER_APPLIED), so it never holds evidence open.
 //
 // Two counts, of disjoint sets (POSTED, and the candidate's PLANNED), each written so an index
 // answers it: the open lines are exactly the predicate of the partial index
@@ -413,11 +484,15 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 // every retained line under the admission locks. The literals are the index's predicate, spelled
 // as it is, so the planner can prove the index applies.
 func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
+	if op.TargetKind == fleetTargetKindSnapshot {
+		return fleetSnapshotExposure(tx, op.ID)
+	}
 	var open, planned int64
-	if err := tx.Model(&FleetOperationLine{}).
-		Where("posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') AND code <> 'TARGET_ERASED'").
-		Count(&open).Error; err != nil {
+	if err := fleetOpenEvidenceLines(tx).Count(&open).Error; err != nil {
 		return 0, err
+	}
+	if fleetServerAppliedKind(op.Kind) {
+		return open, nil
 	}
 	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, op.ID).Count(&planned).Error
 	return open + planned, err
@@ -459,24 +534,74 @@ func fleetLockPlannedLines(tx *gorm.DB, opID uint) ([]uint, error) {
 	return ids, err
 }
 
+const fleetAbortChunk = 1000
+
+// Lock ALL planned lines in ID order before the first update takes a counter
+// lock. Otherwise erasure could hold a later line and wait on our counter.
+// Under the operation fence no new plans can appear. Revisit locked pages
+// for the mutations so neither pass retains an operation-sized ID list.
+func fleetCancelPlanned(tx *gorm.DB, opID uint) error {
+	page := func(after uint) ([]uint, error) {
+		return fleetLockPlannedLines(tx.Where("id > ?", after).Limit(fleetAbortChunk), opID)
+	}
+	ids, err := page(0)
+	if err != nil {
+		return err
+	}
+	if len(ids) == fleetAbortChunk {
+		for len(ids) == fleetAbortChunk {
+			ids, err = page(ids[len(ids)-1])
+			if err != nil {
+				return err
+			}
+		}
+		ids, err = page(0)
+		if err != nil {
+			return err
+		}
+	}
+	for len(ids) > 0 {
+		result := tx.Model(&FleetOperationLine{}).Where("id IN ? AND operation_id = ? AND "+fleetPlannedPredicate, ids, opID).
+			Update("posting", FleetPostingCancelled)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != int64(len(ids)) {
+			return errors.New("bulk-change lines changed during cancellation")
+		}
+		if len(ids) < fleetAbortChunk {
+			break
+		}
+		ids, err = page(ids[len(ids)-1])
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // fleetAbortChanges cancels the PLANNED lines and returns the header changes of an abort. An
 // operation that ends with nothing applied holds no evidence, so it is closed at once.
 func fleetAbortChanges(tx *gorm.DB, op *FleetOperation, now time.Time, actor, reason, kind string) (map[string]any, *FleetOperationEvent, error) {
-	ids, err := fleetLockPlannedLines(tx, op.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := tx.Model(&FleetOperationLine{}).Where("id IN ? AND operation_id = ? AND posting = ?", ids, op.ID, FleetPostingPlanned).
-		Update("posting", FleetPostingCancelled).Error; err != nil {
+	if err := fleetCancelPlanned(tx, op.ID); err != nil {
 		return nil, nil, err
 	}
 	var posted int64
-	if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPosted).Count(&posted).Error; err != nil {
+	if op.TargetKind == fleetTargetKindSnapshot {
+		total, err := fleetSnapshotCounts(tx, op)
+		if err != nil {
+			return nil, nil, err
+		}
+		if total.Planned != 0 {
+			return nil, nil, errFleetWaveState
+		}
+		posted = total.Posted
+	} else if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPosted).Count(&posted).Error; err != nil {
 		return nil, nil, err
 	}
 	changes := map[string]any{"dispatch": FleetDispatchAborted, "pause_reason": reason, "state_changed_by": actor,
 		"dispatched_at": sql.NullTime{Time: now, Valid: true}}
-	if posted == 0 || op.Kind == FleetKindFacetsSet {
+	if posted == 0 || fleetServerAppliedKind(op.Kind) {
 		changes["evidence"] = fleetEvidenceClosedText
 		changes["closed_at"] = sql.NullTime{Time: now, Valid: true}
 	}
@@ -566,6 +691,10 @@ func withinContract(op *FleetOperation, rate int32, failure, ambiguity sql.NullI
 // Plan-time refusals never count: an operation approved with five unknown tokens and a threshold of
 // five does not pause at start.
 func fleetFailureCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
+	if op.TargetKind == fleetTargetKindSnapshot {
+		total, err := fleetSnapshotCounts(tx, op)
+		return total.Failures, err
+	}
 	var n int64
 	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND ((posting = ? AND settlement = ?) OR (posting = ? AND refused_at_plan = ?))",
 		op.ID, FleetPostingPosted, string(ledger.SettlementFailed), FleetPostingRefused, false).Count(&n).Error
@@ -573,6 +702,10 @@ func fleetFailureCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 }
 
 func fleetAmbiguityCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
+	if op.TargetKind == fleetTargetKindSnapshot {
+		total, err := fleetSnapshotCounts(tx, op)
+		return total.Ambiguities, err
+	}
 	var n int64
 	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ? AND settlement = ? AND code <> ?",
 		op.ID, FleetPostingPosted, string(ledger.SettlementAmbiguous), "TARGET_ERASED").Count(&n).Error
@@ -655,7 +788,7 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 		if (failure.Valid && failures >= int64(failure.Int32)) || (ambiguity.Valid && ambiguities >= int64(ambiguity.Int32)) {
 			return nil, nil, fleetErr(FleetCodeThresholdStillExceeded, "the failure or ambiguity limit is still reached; raise it within the contract or abort")
 		}
-		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op); err != nil {
+		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op, rate); err != nil {
 			return nil, nil, err
 		}
 		changes := map[string]any{"dispatch": FleetDispatchRunning, "pause_reason": "", "eff_posts_per_second": rate,
@@ -682,6 +815,9 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 // Both the discovery and the re-judgment under the fence read the database's clock: the stamps
 // they compare with were written on it.
 func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
+	if core.IsSystemContext(ctx) {
+		return 0, errors.New("bulk-change expiry must not inherit system authority")
+	}
 	db := api.RDB.DB(ctx)
 	seen, err := fleetDBNow(db)
 	if err != nil {

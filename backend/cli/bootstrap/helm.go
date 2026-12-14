@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -169,6 +170,9 @@ func helmInstall(ctx context.Context, st *State) error {
 		if previous, err = previousReleaseValues(actionConfig, releaseName); err != nil {
 			return err
 		}
+		if st.deployedReleaseValues, err = deployedReleaseValues(actionConfig, releaseName); err != nil {
+			return err
+		}
 		if !st.ValuesOverlayIntent {
 			if err := refuseCarriedUnavailableValues(previous, "the previously installed release's user-supplied values", "upgrade"); err != nil {
 				return err
@@ -307,6 +311,11 @@ func helmInstall(ctx context.Context, st *State) error {
 // values from it, and precheckCarriedRelease runs it before the upgrade's first write, so a
 // refusal here comes while nothing has moved.
 func carriedRelease(st *State, previous map[string]interface{}) (map[string]interface{}, string, error) {
+	source, err := carriedPinSource(st, previous, st.deployedReleaseValues)
+	if err != nil {
+		return nil, "", err
+	}
+	st.carriedImagePins = source
 	// A run that decides the Sparkplug sources (a file, or a withdrawal) is not carried over.
 	if st.SparkplugSourcesGiven {
 		previous = withoutSparkplugSources(previous)
@@ -349,6 +358,9 @@ func precheckCarriedRelease(ctx context.Context, typed kubernetes.Interface, st 
 	}
 	previous, err := previousReleaseValues(cfg, helmReleaseNameFor(st.Instance))
 	if err != nil || previous == nil {
+		return err
+	}
+	if st.deployedReleaseValues, err = deployedReleaseValues(cfg, helmReleaseNameFor(st.Instance)); err != nil {
 		return err
 	}
 	carried, _, err := carriedRelease(st, previous)
@@ -452,6 +464,7 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 			return nil, nil, err
 		}
 		carryReleaseValues(vals, previous)
+		carryReleaseImagePins(vals, st.carriedImagePins)
 		// Offline, before any write: a reference to the instance entry of a copy-shaped name is
 		// refused by its shape, as the chart refuses it.
 		if err := validateCarriedRootKeyEnv(st.Instance, vals); err != nil {
@@ -518,6 +531,21 @@ func previousReleaseValues(cfg *action.Configuration, releaseName string) (map[s
 			"with, which this upgrade has to carry forward: %w", err)
 	}
 	return vals, nil
+}
+
+// deployedReleaseValues returns the user-supplied values of the release's last DEPLOYED revision,
+// or nil when it has none. previousReleaseValues reads the LATEST revision, which is a failed one
+// after an upgrade that did not finish; Helm upgrades from the deployed one, so what that
+// revision pins is what is running.
+func deployedReleaseValues(cfg *action.Configuration, releaseName string) (map[string]interface{}, error) {
+	rel, err := cfg.Releases.Deployed(releaseName)
+	if errors.Is(err, driver.ErrReleaseNotFound) || errors.Is(err, driver.ErrNoDeployedReleases) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the deployed revision of the instance's release: %w", err)
+	}
+	return rel.Config, nil
 }
 
 // newHelmUpgrade builds the upgrade action every re-run of the chart goes through.
@@ -844,7 +872,8 @@ func helmValues(st *State) map[string]interface{} {
 			}}
 		default:
 			mergeFunctionalArea(vals, name, map[string]interface{}{
-				"image": pinnedImageRef(st.ImageRegistry, st.ImageVersion, pin),
+				"image":      pinnedImageRef(st.ImageRegistry, st.ImageVersion, pin),
+				"imageIndex": base64.StdEncoding.EncodeToString(pin.Index),
 			})
 		}
 	}
@@ -886,16 +915,16 @@ func helmValues(st *State) map[string]interface{} {
 // looked only under the new name would find nothing, take the idempotent-success branch,
 // and report success having left the release record behind — turning the one remedy this
 // release offers into a remedy that half-works. See uninstallLegacyRelease.
-func helmUninstall(ctx context.Context, kubeContext, instance string) error {
+func helmUninstall(ctx context.Context, kubeContext, instance string, confirm func(context.Context) error) error {
 	actionConfig, err := helmActionConfigFor(kubeContext)
 	if err != nil {
 		return err
 	}
-	removed, err := uninstallRelease(ctx, actionConfig, kubeContext, helmReleaseNameFor(instance), instance)
+	removed, err := uninstallRelease(ctx, actionConfig, kubeContext, helmReleaseNameFor(instance), instance, confirm)
 	if err != nil {
 		return err
 	}
-	sweptLegacy, err := uninstallLegacyRelease(ctx, actionConfig, kubeContext, instance)
+	sweptLegacy, err := uninstallLegacyRelease(ctx, actionConfig, kubeContext, instance, confirm)
 	if err != nil {
 		return err
 	}
@@ -953,7 +982,7 @@ var helmActionConfigFor = helmActionConfig
 // error — an absent release is idempotent success — and collapsing them is how a destroy
 // ends up reporting that it uninstalled a cluster it never touched. See
 // foreignReleaseRefusal.
-func uninstallRelease(ctx context.Context, cfg *action.Configuration, kubeContext, releaseName, instance string) (bool, error) {
+func uninstallRelease(ctx context.Context, cfg *action.Configuration, kubeContext, releaseName, instance string, confirm func(context.Context) error) (bool, error) {
 	owner, present, err := releaseInstanceNamed(cfg, releaseName)
 	if err != nil {
 		return false, err
@@ -971,6 +1000,9 @@ func uninstallRelease(ctx context.Context, cfg *action.Configuration, kubeContex
 	un.Wait = true
 	un.Timeout = helmTimeout
 	_, err = awaitUninstall(ctx, os.Stdout, kubeContext, func() (*release.UninstallReleaseResponse, error) {
+		if err := confirm(ctx); err != nil {
+			return nil, err
+		}
 		return un.Run(releaseName)
 	})
 	if err != nil && strings.Contains(err.Error(), "not found") {
@@ -1039,9 +1071,8 @@ func uninstallInterruptNotice(kubeContext string) string {
 		"is waiting for it to finish — its pre-delete hooks, the deletes and its post-delete hooks, each "+
 		"allowed up to %s — and will then stop and give back its lock on the cluster.\n"+
 		"  Pressing Ctrl-C again stops waiting immediately, but exits WITHOUT giving back this destroy's "+
-		"lock. Re-running `dcctl destroy` resumes where this one stopped either way, since a destroy or "+
-		"upgrade only warns about a held lock; a bootstrap on this cluster is refused until it is taken "+
-		"back, which you can do if you need to with `dcctl instances reclaim --kube-context %s`.",
+		"lock. Before re-running `dcctl destroy`, make sure the previous process has stopped. If it left "+
+		"the lock behind, use `dcctl instances reclaim --kube-context %s`.",
 		helmTimeout, kubeContext)
 }
 
@@ -1071,7 +1102,7 @@ func uninstallInterruptNotice(kubeContext string) string {
 // 🔑 AN UNATTRIBUTABLE LEGACY RELEASE STILL FAILS CLOSED. releaseInstanceNamed's third
 // answer is an error, and it stays an error here: "there is a DeviceChain release and I
 // cannot tell whose" must never resolve to the branch that deletes it.
-func uninstallLegacyRelease(ctx context.Context, cfg *action.Configuration, kubeContext, instance string) (bool, error) {
+func uninstallLegacyRelease(ctx context.Context, cfg *action.Configuration, kubeContext, instance string, confirm func(context.Context) error) (bool, error) {
 	owner, present, err := releaseInstanceNamed(cfg, legacyHelmReleaseName)
 	if err != nil {
 		return false, err
@@ -1082,7 +1113,7 @@ func uninstallLegacyRelease(ctx context.Context, cfg *action.Configuration, kube
 	out(ctx).println(color.YellowString(
 		"  Instance %q was built by a release that installed under the name %q; removing that "+
 			"release too.", instance, legacyHelmReleaseName))
-	return uninstallRelease(ctx, cfg, kubeContext, legacyHelmReleaseName, instance)
+	return uninstallRelease(ctx, cfg, kubeContext, legacyHelmReleaseName, instance, confirm)
 }
 
 // foreignReleaseError is the refusal below, as a value the CALLER can recognise.

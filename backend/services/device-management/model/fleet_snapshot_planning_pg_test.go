@@ -27,7 +27,14 @@ func newSnapshotPlannerPG(t *testing.T, n int, complete bool) snapshotPlannerFix
 }
 
 func TestFleetPGSnapshotPlanReplay(t *testing.T) {
+	t.Run("wave-promotion", func(t *testing.T) {
+		checkWavePromotion(t, newSnapshotPlannerPG(t, 6, true))
+	})
 	snapshotPlannerReplay(newSnapshotPlannerPG(t, 2, true), f6sResult)
+}
+
+func TestFleetPGSnapshotPlanCopyConcurrentReplay(t *testing.T) {
+	checkSnapshotCopyConcurrentReplay(t, newSnapshotPlannerPG(t, 2003, true))
 }
 
 func TestFleetPGSnapshotPlanAfterCommit(t *testing.T) {
@@ -60,8 +67,22 @@ func TestFleetPGSnapshotPlanDurableVerification(t *testing.T) {
 	snapshotPlannerVerification(newSnapshotPlannerPG(t, 2, true), f6sResult, false)
 }
 
+func TestFleetPGSnapshotPlanVerifiedErasure(t *testing.T) {
+	checkSnapshotVerificationRestart(t, newSnapshotPlannerPG(t, 1003, true), "erasure", f6sResult)
+}
+
+func TestFleetPGSnapshotPlanVerifiedIdentity(t *testing.T) {
+	checkSnapshotVerificationRestart(t, newSnapshotPlannerPG(t, 1003, true), "identity", f6sResult)
+}
+
 func TestFleetPGSnapshotPlanRefusals(t *testing.T) {
-	snapshotPlannerRefusals(newSnapshotPlannerPG(t, fleetSnapshotPlanCap+1, true), f6sResult)
+	// Positive control at the exact cap, in the real-Postgres planner suite.
+	t.Run("copy-100k", func(t *testing.T) {
+		checkSnapshotCopy100K(t, newSnapshotPlannerPG(t, 100_000, true))
+	})
+	t.Run("refusals", func(t *testing.T) {
+		snapshotPlannerRefusals(newSnapshotPlannerPG(t, 100_001, true), f6sResult)
+	})
 }
 
 func TestFleetPGSnapshotPlanAbandonedRecovery(t *testing.T) {
@@ -134,6 +155,14 @@ func TestFleetPGSnapshotPlanExpiryRace(t *testing.T) {
 	}))
 	require.NoError(t, <-expire)
 	snapshotPlannerCheckExpiry(f, f6sResult, <-resume, baseline)
+}
+
+func TestFleetPGSnapshotPlanAdmissionLastSlot(t *testing.T) {
+	checkSnapshotLastSlot(t, newSnapshotPlannerPG(t, 2, true))
+}
+
+func TestFleetPGSnapshotPlanAdmissionAcrossSeal(t *testing.T) {
+	checkSnapshotAdmissionAcrossSeal(t, newSnapshotPlannerPG(t, fleetSnapshotPlanChunk+1, true))
 }
 
 func TestFleetPGSnapshotPlanConcurrentReservation(t *testing.T) {
@@ -253,13 +282,15 @@ func TestFleetPGSnapshotPlanDriverSkip(t *testing.T) {
 	f.api.PrincipalStanding = standing
 	before, err := f.api.FleetOperationRuntimeOf(f.ctx, op)
 	require.NoError(t, err)
-	driven, err := f.api.DriveFleetOperation(f.ctx, op.Token, DefaultFleetCaps)
-	require.NoError(t, err)
+	// A driver that reaches the plan may fail inside the wave scheduler rather than
+	// post, so its error is part of the judged result, not a fixture failure.
+	driven, driveErr := f.api.DriveFleetOperation(f.ctx, op.Token, DefaultFleetCaps)
 	after, err := f.api.FleetOperationRuntimeOf(f.ctx, op)
 	require.NoError(t, err)
 	require.NoError(t, f.db.First(&line, line.ID).Error)
 	f6sResult(t, "protocol two skips the driver and standing check", true,
-		*driven == (FleetDriveResult{}) && standing.asked == 0 && *before == *after && line.Posting == FleetPostingPlanned)
+		driveErr == nil && driven != nil && *driven == (FleetDriveResult{}) && standing.asked == 0 &&
+			*before == *after && line.Posting == FleetPostingPlanned)
 }
 
 func TestFleetPGSnapshotPlanDirectPost(t *testing.T) {

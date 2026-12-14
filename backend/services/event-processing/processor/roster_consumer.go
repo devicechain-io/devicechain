@@ -65,14 +65,29 @@ func (rp *ResolvedEventsProcessor) signalArmRecheck(tenant, deviceToken string) 
 // noted (a device token).
 func validRosterToken(tok string) bool { return len(tok) <= core.MaxTokenLen }
 
-// persistBeforeAck retries op until it commits or the loop shuts down, capping the backoff at
+type persistResult uint8
+
+const (
+	persistInterrupted persistResult = iota
+	persistCommitted
+	persistPurged
+)
+
+// persistBeforeAck reports whether a fact may be acked. Consumers that apply the
+// payload directly must distinguish a purge refusal from a commit via persistFact.
+func (rp *ResolvedEventsProcessor) persistBeforeAck(desc string, op func() error) bool {
+	result := rp.persistFact(desc, op)
+	return result == persistCommitted || result == persistPurged
+}
+
+// persistFact retries op until it commits or the loop shuts down, capping the backoff at
 // maxRulePersistBackoff. It is the durability primitive the fact consumers share (ADR-051): the
 // durable projection — not the finite-retention fact stream — is the restart source of truth, so
 // a fact must stay UNACKED until its rows are committed, defeating the broker's finite redelivery
 // (MaxDeliver) if the store is briefly down. op must be idempotent (a redelivery re-runs it), and
 // cross-fact ordering must be irrelevant (it is: roster keys on the device, rule facts on the
 // unique version token), since this blocks the consumer while the store recovers. desc labels the
-// retry log. Returns false ONLY on shutdown mid-retry — the caller then returns without acking, so
+// retry log. Returns persistInterrupted on shutdown mid-retry — the caller returns without acking, so
 // the fact redelivers next start.
 // 🔴 ONE ERROR IS TERMINAL AND MUST NOT BE RETRIED: the tenant has been deleted and this
 // area's erasure fence refuses its writes (ADR-077). That refusal stands for the whole
@@ -82,26 +97,26 @@ func validRosterToken(tok string) bool { return len(tok) <= core.MaxTokenLen }
 // the broker's own purge then removes the message from under the loop so it could never
 // drain even in principle. The fact is dropped and acked: the projection row it would have
 // written is one the sweep is in the middle of erasing.
-func (rp *ResolvedEventsProcessor) persistBeforeAck(desc string, op func() error) bool {
+func (rp *ResolvedEventsProcessor) persistFact(desc string, op func() error) persistResult {
 	backoff := persistRetryBackoffBase
 	for err := op(); err != nil; err = op() {
 		if errors.Is(err, rdb.ErrTenantPurged) {
 			log.Warn().Str("what", desc).Err(err).
 				Msg("Dropping a fact projection for a deleted tenant; its rows are being erased.")
-			return true
+			return persistPurged
 		}
 		rp.metrics.recordFactPersistRetry()
 		log.Error().Err(err).Str("what", desc).Dur("backoff", backoff).Msg("Failed to persist a fact projection; retrying (fact stays unacked).")
 		select {
 		case <-time.After(backoff):
 		case <-rp.pctx().Done():
-			return false
+			return persistInterrupted
 		}
 		if backoff *= 2; backoff > maxRulePersistBackoff {
 			backoff = maxRulePersistBackoff
 		}
 	}
-	return true
+	return persistCommitted
 }
 
 // runRosterConsumer drains device-management's device-roster fact stream (ADR-051 slice 4c-2b).

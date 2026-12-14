@@ -74,8 +74,8 @@ func TestEveryTerminatingWriterStampsItsOutcome(t *testing.T) {
 		{"publish abandoned after the failure bound", CommandFailed, OutcomeNotDelivered,
 			func(t *testing.T, api *Api, ctx context.Context) string {
 				api.MaxDispatchFailures = 1
-				id, _ := claimed(t, api, ctx, "giveup")
-				if landed, ok, err := api.ReleaseClaim(ctx, id); err != nil || !ok || landed != CommandFailed {
+				id, nonce := sentWithNonce(t, api, ctx, "giveup")
+				if landed, ok, err := api.ReleaseClaim(ctx, id, nonce); err != nil || !ok || landed != CommandFailed {
 					t.Fatalf("ReleaseClaim: landed=%q ok=%v err=%v", landed, ok, err)
 				}
 				return "giveup"
@@ -108,7 +108,7 @@ func TestEveryTerminatingWriterStampsItsOutcome(t *testing.T) {
 				if err := api.RDB.DB(ctx).Where("token = ?", "cmd-s").First(cmd).Error; err != nil {
 					t.Fatal(err)
 				}
-				if landed, _, err := api.ReleaseClaim(ctx, cmd.ID); err != nil || landed != CommandCancelled {
+				if landed, _, err := api.ReleaseClaim(ctx, cmd.ID, cmd.DispatchNonce.String); err != nil || landed != CommandCancelled {
 					t.Fatalf("ReleaseClaim: landed=%q err=%v", landed, err)
 				}
 				return "cmd-s"

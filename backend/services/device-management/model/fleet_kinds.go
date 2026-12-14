@@ -42,9 +42,17 @@ func (k fleetKind) Name() string { return string(k) }
 // Device-management registers the kinds it posts. Only config.set waits for device reports.
 // A registration refused here is a wiring defect, so the process does not start with it.
 func init() {
-	for _, kind := range []fleetKind{FleetKindConfigSet, FleetKindFacetsSet} {
+	for _, kind := range []fleetKind{FleetKindConfigSet, FleetKindFacetsSet, FleetKindDevicesSetEnabled} {
 		if err := ledger.Register(kind); err != nil {
 			panic(err)
 		}
 	}
+}
+
+// Keep admission, readiness and SQL worker selection on the same startup switch.
+func registerFleetMembershipPreview() {
+	if err := ledger.Register(fleetKind(FleetKindGroupsMembership)); err != nil {
+		panic(err)
+	}
+	fleetDrivableSQL += " OR (" + fleetMembershipSQL + ")"
 }

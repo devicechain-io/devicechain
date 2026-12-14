@@ -12,7 +12,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -343,57 +342,40 @@ func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
 		require.NoError(t, db.CreateInBatches(lines, 500).Error)
 		require.NoError(t, db.CreateInBatches(revisions, 500).Error)
 	}
-	var decided atomic.Int64
-	stop, done := make(chan struct{}), make(chan error, 1)
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stop:
-				done <- nil
-				return
-			case <-base.Done():
-				done <- base.Err()
-				return
-			case <-ticker.C:
-				for _, ctx := range contexts {
-					n, err := api.ReconcileFleetLines(ctx, true)
-					if err != nil {
-						done <- err
-						return
-					}
-					decided.Add(n)
+	// The 500/s claim is the reconciler's throughput while it works: every decided line over
+	// the time its passes take, background ticks and the final drain alike. It used to be read
+	// off the final drain alone, which holds only what arrived since the last 5 s tick (a few
+	// hundred lines, sometimes none) and pays ten tenants' fixed per-pass cost, so on a
+	// contended runner a handful of slow round trips decided the verdict (351/s once, with
+	// the reconciler keeping up throughout). The idle waits between ticks are not its work.
+	rate := newSettlementRate(t, api, base)
+	ingest := func(start time.Time) error {
+		for batch := 0; batch < 40; batch++ {
+			for tenant, ctx := range contexts {
+				rows := reports[tenant][batch*25 : (batch+1)*25]
+				for i := range rows {
+					rows[i].CreatedAt = time.Now()
+				}
+				if err := api.RDB.DB(ctx).Create(&rows).Error; err != nil {
+					return err
 				}
 			}
+			time.Sleep(time.Until(start.Add(time.Duration(batch+1) * 500 * time.Millisecond)))
 		}
-	}()
-	start := time.Now()
-	for batch := 0; batch < 40; batch++ {
-		for tenant, ctx := range contexts {
-			rows := reports[tenant][batch*25 : (batch+1)*25]
-			for i := range rows {
-				rows[i].CreatedAt = time.Now()
+		return nil
+	}
+	runSettlementRounds(t, ingest, func() error {
+		decided, busy := rate.decided, rate.busy
+		for _, ctx := range contexts {
+			if err := rate.reconcile(ctx); err != nil {
+				return err
 			}
-			require.NoError(t, api.RDB.DB(ctx).Create(&rows).Error)
 		}
-		if delay := time.Until(start.Add(time.Duration(batch+1) * 500 * time.Millisecond)); delay > 0 {
-			time.Sleep(delay)
-		}
-	}
-	require.LessOrEqual(t, time.Since(start), 21*time.Second, "ingestion must sustain 50 reports/s for each of 10 tenants")
-	close(stop)
-	require.NoError(t, <-done)
-	var tail int64
-	drainStart := time.Now()
-	for _, ctx := range contexts {
-		n, err := api.ReconcileFleetLines(ctx, true)
-		require.NoError(t, err)
-		tail += n
-	}
-	if tail > 0 {
-		require.GreaterOrEqual(t, float64(tail)/time.Since(drainStart).Seconds(), 500.0, "reconciler must sustain the instance post ceiling")
-	}
-	require.EqualValues(t, 10000, decided.Load()+tail)
+		t.Logf("round decided %d lines in %v of passes", rate.decided-decided, rate.busy-busy)
+		return nil
+	})
+	require.EqualValues(t, 10000, rate.decided)
+	t.Logf("reconciler decided 10000 lines in %v of passes (%.2f/s)", rate.busy, rate.perSecond())
+	require.GreaterOrEqual(t, rate.perSecond(), settlementRateFloor, "reconciler must sustain the instance post ceiling")
 	assertReconcilerLagBound(t, api)
 }

@@ -37,6 +37,22 @@ func classOf(t *testing.T, plan *Plan, schema, name string) Entry {
 	return Entry{}
 }
 
+func TestFleetPurgeDeletesLinesBeforeCounters(t *testing.T) {
+	const schema = "device-management"
+	plan, err := classify([]column{
+		col(schema, "fleet_operation_counters", "tenant_id", "character varying"),
+		col(schema, "fleet_operation_lines", "tenant_id", "character varying"),
+		col(schema, "fleet_operation_waves", "tenant_id", "character varying"),
+	}, nil, nil)
+	require.NoError(t, err)
+	var tables []string
+	for _, entry := range plan.Actionable() {
+		require.Equal(t, ClassDirect, entry.Class)
+		tables = append(tables, entry.Table.Name)
+	}
+	require.Equal(t, []string{"fleet_operation_lines", "fleet_operation_counters", "fleet_operation_waves"}, tables)
+}
+
 func TestDeviceTokenDownstreamCheckpointIsExempt(t *testing.T) {
 	const schema, table = "device-management", "device_token_downstream_checkpoints"
 	plan, err := classify([]column{

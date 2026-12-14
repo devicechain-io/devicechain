@@ -297,7 +297,11 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	evidencePath, effect := batchControlEffect(ctx, api, class, retry, opts)
 	// With a validator wired, every admissible device is one it did not refuse: it exists.
 	creditReceiptSetup := creditCampaignEvidence(ctx)
-	receipt := api.controlEnqueueReceipt(ctx, effect)
+	receipt, err := api.beginEnqueue(ctx, effect)
+	if err != nil {
+		creditReceiptSetup()
+		return nil, err
+	}
 	if receipt != nil {
 		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
 	}
@@ -343,7 +347,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		RetryOf:        retryOfValue(retry),
 		OriginClass:    originClassOf(class),
 	}
-	if opts != nil && opts.campaign && receipt != nil {
+	if opts != nil && opts.campaign && receipt != nil && !receipt.activation.Verified {
 		credit := creditCampaignEvidence(ctx)
 		created.ControlFiringEvidence = receipt.campaignEvidence()
 		credit()
@@ -390,7 +394,21 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		if err != nil {
 			return err
 		}
-		admitted := admissible
+		// Resolve holds before allocating scarce headroom in target order.
+		// Missing or stale evidence still defers the entire transaction.
+		var denied []BatchDeviceRefusal
+		var partial *[]BatchDeviceRefusal
+		if request.AllowPartial {
+			partial = &denied
+		}
+		if err := api.admitEnqueue(tx, receipt, request.Name, admissible, partial); err != nil {
+			return err
+		}
+		for _, refusal := range denied {
+			acct.refuse(refusal.Code, boundNone)
+		}
+		refusals = append(refusals, denied...)
+		admitted := withoutRefused(admissible, denied)
 		if len(admitted) > headroom.underLimit {
 			if !request.AllowPartial {
 				// One refusal event for the batch, attributed by asking whether the WHOLE
@@ -431,6 +449,9 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 			admitted = admitted[:headroom.underLimit]
 		}
 
+		if opts != nil && opts.campaign && receipt != nil && receipt.activation.Verified {
+			created.ControlFiringEvidence = receipt.campaignEvidence()
+		}
 		created.Accepted = len(admitted)
 		acct.accepted = len(admitted)
 		// How many of the ADMITTED members wait is a fact about this moment, recorded on

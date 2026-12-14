@@ -17,7 +17,7 @@ import (
 
 // allowedImports is everything a non-test file of this package may import. database/sql is here
 // for the NullString type alone; sqlUses holds it to that. time is allowed only
-// for Time, the caller-supplied lease and admission instant.
+// for Time and Duration, the caller-supplied instants and intervals.
 var allowedImports = map[string]bool{
 	"database/sql": true, "errors": true, "fmt": true, "strings": true, "time": true,
 	"github.com/devicechain-io/dc-microservice/auth": true,
@@ -67,8 +67,8 @@ func impurities(fset *token.FileSet, f *ast.File) []string {
 			return true
 		}
 		switch path := local[x.Name]; {
-		case path == "time" && sel.Sel.Name != "Time":
-			out = append(out, fmt.Sprintf("%s: %s.%s (time.%s); time is imported for Time only", fset.Position(sel.Pos()), x.Name, sel.Sel.Name, sel.Sel.Name))
+		case path == "time" && sel.Sel.Name != "Time" && sel.Sel.Name != "Duration":
+			out = append(out, fmt.Sprintf("%s: %s.%s (time.%s); time is imported for Time and Duration only", fset.Position(sel.Pos()), x.Name, sel.Sel.Name, sel.Sel.Name))
 		case path == "fmt" && !fmtUses[sel.Sel.Name]:
 			out = append(out, fmt.Sprintf("%s: %s.%s (fmt.%s); fmt is imported for Errorf only", fset.Position(sel.Pos()), x.Name, sel.Sel.Name, sel.Sel.Name))
 		case path == "database/sql" && !sqlUses[sel.Sel.Name]:
@@ -133,8 +133,8 @@ func TestThePackageIsPure(t *testing.T) {
 			t.Error(msg)
 		}
 	}
-	if seen != 8 {
-		t.Fatalf("checked %d source files, want 8 (admit, class, decision, derive, doc, floor, point, stamp); a new file must be read by this guard", seen)
+	if seen != 10 {
+		t.Fatalf("checked %d source files, want 10 (activation, admit, class, decision, derive, doc, floor, interlock, point, stamp); a new file must be read by this guard", seen)
 	}
 }
 

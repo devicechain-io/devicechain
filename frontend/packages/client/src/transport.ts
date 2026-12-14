@@ -43,6 +43,7 @@ export const AREAS = [
   'notification-management',
   'update-management',
   'ai-inference/admin',
+  'outbound-connectors/admin',
 ] as const;
 
 export type Area = (typeof AREAS)[number];
@@ -137,6 +138,11 @@ interface GraphQLResponse<T> {
 }
 
 export interface RequestOptions {
+  /**
+   * Checked immediately before each fetch, including schema discovery and 401 replays.
+   * Return false to stop this request if its original session has changed.
+   */
+  ownsSession?: () => boolean;
   /** Skip attaching the Bearer token (login / refresh run unauthenticated). */
   anonymous?: boolean;
   /**
@@ -191,6 +197,9 @@ export async function gql<TResult, TVariables>(
   const query = document.toString();
   const bodyText = JSON.stringify({ query, variables });
   const sendWith = async (init: RequestInit): Promise<Response> => {
+    if (options?.ownsSession !== undefined && options.ownsSession() !== true) {
+      throw new Error('session changed');
+    }
     try {
       return await fetch(areaPath(area), init);
     } catch (err) {

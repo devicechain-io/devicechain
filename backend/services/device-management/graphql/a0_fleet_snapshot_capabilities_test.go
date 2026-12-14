@@ -29,8 +29,8 @@ func TestBulkChangeSnapshotCapabilities(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(data, &response))
 	require.Equal(t, &ledger.SnapshotPlanCapabilities{
-		ContractVersion: 1, DriverProtocol: 2, SupportedKinds: []string{"config.set"},
-		MaxTargets: 256, MaxKeys: 1, MaxIntentBytes: 16384, StartActivated: false,
+		ContractVersion: 2, DriverProtocol: 2, SupportedKinds: []string{"config.set"},
+		MaxTargets: 256, MaxKeys: 16, MaxIntentBytes: 16384, StartActivated: false,
 	}, response.Capabilities)
 	require.False(t, response.Capabilities.CanStart("config.set"))
 

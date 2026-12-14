@@ -313,7 +313,9 @@ type Api struct {
 	// fully supported state, as for BatchMetrics.
 	ControlEvidenceMetrics *ControlEvidenceMetrics
 	ControlJournal         *controljournal.Journal
+	interlocks             controljournal.InterlockSource
 	dispatchFloor          *dispatchFloor
+	commandBoundary        func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action
 	controlBoundaryAdapter func(control.Mode, control.Decision) control.Action
 	// ServiceWriter is this service's own writer reference ("service:<subject>"), named as the
 	// writer of the effects it initiates itself: a campaign's scheduled commands. Empty names
@@ -358,7 +360,8 @@ type CommandDeliveryApi interface {
 	// ReleaseClaim undoes a claim whose dispatch then failed, counting the failure and
 	// clearing sent_time. It reports the status the row landed on as well as whether it
 	// moved: QUEUED for another try, or FAILED once the failures reach the bound.
-	ReleaseClaim(ctx context.Context, id uint) (CommandStatus, bool, error)
+	ReleaseClaim(ctx context.Context, id uint, nonce string) (CommandStatus, bool, error)
+	DeferClaim(ctx context.Context, id uint, nonce string) error
 	// HoldCommand withholds a queued command whose device is authoritatively absent.
 	HoldCommand(ctx context.Context, id uint) (bool, error)
 	// MarkUndeliverable fails a queued command whose transport carries no command path.
@@ -592,7 +595,10 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// transaction below opens, about the same class the row is stamped with. It returns no
 	// error and decides nothing; the answer, or its absence, is copied onto the row.
 	effect := ControlEffect{Class: class, Kind: control.KindDirect, Writer: callerWriter(ctx)}
-	receipt := api.controlEnqueueReceipt(ctx, effect)
+	receipt, err := api.beginEnqueue(ctx, effect)
+	if err != nil {
+		return nil, err
+	}
 	if receipt != nil {
 		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
 	}
@@ -655,6 +661,9 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		insert := tx
 		if !scope.IsScoped() {
 			insert = tx.Clauses(clause.OnConflict{DoNothing: true})
+		}
+		if err := api.admitEnqueue(tx, receipt, request.Name, []string{request.DeviceToken}, nil); err != nil {
+			return err
 		}
 		stampControlEvidence(created, evidence)
 		result := insert.Create(created)
@@ -1289,23 +1298,20 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	ctx, capture := api.beginDispatchCapture(ctx, now)
 	var cmd Command
 	cmd.ID = id
-	res := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
+	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
 		Where("id = ? AND status IN ?", id, claimableStatusStrings()).
 		Where(liveSQL, liveArgs...).
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		Where(heldSQL, heldArgs...).
-		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) }).
-		Updates(map[string]any{
-			"status":         CommandSent.String(),
-			"sent_time":      sql.NullTime{Time: now, Valid: true},
-			"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
-		})
-	if res.Error != nil {
-		return "", false, res.Error
-	}
-	if res.RowsAffected != 1 {
-		return "", false, nil
+		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
+	won, err := api.applyDispatch(claim, map[string]any{
+		"status":         CommandSent.String(),
+		"sent_time":      sql.NullTime{Time: now, Valid: true},
+		"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
+	}, &capture)
+	if err != nil || !won {
+		return "", false, err
 	}
 	route, _ := ctx.Value(dispatchRouteKey{}).(string)
 	if route == "" {
@@ -1322,6 +1328,16 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 // looked like a sequence would invite a comparison the semantics do not support.
 func newDispatchNonce() string {
 	return uuid.NewString()
+}
+
+// DeferClaim retires only the unpublished winner. An admission deferral
+// spends none of the retry budget reserved for marshal and publish failures.
+func (api *Api) DeferClaim(ctx context.Context, id uint, nonce string) error {
+	if nonce == "" {
+		return errControlDeferred
+	}
+	_, _, err := api.retireClaimCounting(ctx, "id = ? AND dispatch_nonce = ?", []any{id, nonce}, CommandQueued, false)
+	return err
 }
 
 // ReleaseClaim returns a claimed-but-undispatched command to the queue, clearing the
@@ -1342,10 +1358,9 @@ func newDispatchNonce() string {
 // and park a deliverable command behind a wake that may never come, because the device
 // never left.
 //
-// The from-state predicate is what makes this safe to run after a failure whose outcome
-// is uncertain. If the publish actually landed and only its acknowledgement was lost,
-// the device may already have answered and moved the row to a terminal state — the
-// release then matches nothing and correctly does nothing.
+// A lost publish acknowledgement can race a response or a transport confirmation.
+// A response leaves SENT, but ConfirmDispatch only rotates the nonce. All three
+// writes must still own the original claim, including the cancelled-batch write.
 // 🔴 A COMMAND WHOSE BATCH HAS BEEN CANCELLED IS RELEASED TO CANCELLED, NOT TO QUEUED,
 // AND WITHOUT THAT THE BATCH CANCEL IS NOT A BRAKE. The sequence is entirely ordinary:
 // the sweep claims a batch's command QUEUED->SENT; the cancel arrives, correctly skips
@@ -1355,22 +1370,8 @@ func newDispatchNonce() string {
 // was stopped — and that row, unlike the ones this design legitimately cannot recall, had
 // never gone anywhere.
 //
-// 🔴 IT IS NO LONGER THE ONLY PATH WITH THAT PROPERTY, AND AN EARLIER VERSION OF THIS COMMENT
-// SAID IT WAS. ParkClaim is a second route out of SENT and back into the dispatchable set, and
-// the exhaustion branch below is a third — all three go through stopCancelledBatchCommand for
-// exactly that reason, so the cancelled-batch check is written once and cannot be present on
-// one route and missing on another. Every OTHER route
-// still predicates on HELD or on QUEUED/HELD/PARKED, and a cancelled row is terminal, so the
-// hold reconciler and the wake drain no-op correctly.
-//
-// ⚠️ IT IS NOT AIRTIGHT, AND AN EARLIER VERSION OF THIS COMMENT CLAIMED IT WAS. One
-// interleaving survives: the first statement evaluates its subquery and sees no committed
-// stamp, the cancel commits, and the second statement then requeues a command whose batch
-// is now called off. Neither the sweep nor MarkSent carries a cancelled-batch predicate,
-// so the next tick delivers it. Closing that would mean testing the batch at CLAIM time,
-// on the hot path, to buy a window that needs a publish failure and a cancel to land in
-// the same microsecond. Documented and accepted rather than silently assumed away — if it
-// ever needs closing, close it at the claim, not here.
+// The exhaustion and requeue writes both check the batch under the same lock
+// as ParkClaim. If cancellation won, retireClaim records CANCELLED instead.
 //
 // 🔴 IT IS ALSO WHERE THE FAILURE IS COUNTED AND WHERE RETRYING STOPS, AND THE RETRY USED TO
 // BE UNBOUNDED. A command nothing can publish — an oversized payload, a tenant whose stream
@@ -1382,11 +1383,6 @@ func newDispatchNonce() string {
 // UndispatchableReason instead of QUEUED — the same honest terminal MarkUndeliverable
 // reaches, for the same reason it reaches it.
 //
-// 🔑 THREE ORDERED WRITES, EACH PREDICATED ON SENT, SO EXACTLY ONE CAN MOVE THE ROW — which
-// is what makes this safe without a transaction, exactly as retireClaim's two are. The
-// cancelled-batch write stays FIRST: a command an operator called off is CANCELLED whatever
-// its dispatch history, because that names the ACTOR and this bound only names an outcome.
-//
 // 🔑 THE BOUND IS TESTED IN SQL AS `dispatch_failures + 1 >= bound`, NOT AGAINST A VALUE
 // READ EARLIER. The count is only correct at the instant of the write — a concurrent
 // dispatcher can have released the same row in between — and a read-then-decide would
@@ -1396,20 +1392,14 @@ func newDispatchNonce() string {
 // events and only this write knows which happened: QUEUED means "we will try again",
 // FAILED means "we have stopped trying", and CANCELLED means the batch was called off. The
 // caller meters the middle one — it is the whole reason the wedge was invisible.
-func (api *Api) ReleaseClaim(ctx context.Context, id uint) (CommandStatus, bool, error) {
-	where, args := "id = ?", []any{id}
-
-	stopped, err := api.stopCancelledBatchCommand(ctx, where, args)
-	if err != nil {
-		return "", false, err
+func (api *Api) ReleaseClaim(ctx context.Context, id uint, nonce string) (CommandStatus, bool, error) {
+	if nonce == "" {
+		return "", false, nil
 	}
-	if stopped {
-		return CommandCancelled, true, nil
-	}
+	where, args := "id = ? AND dispatch_nonce = ?", []any{id, nonce}
 
-	exhausted := api.RDB.DB(ctx).Model(&Command{}).
-		Where(where, args...).
-		Where("status = ? AND dispatch_failures + 1 >= ?", CommandSent.String(), api.maxDispatchFailures()).
+	exhausted := api.releasableClaim(ctx, where, args).
+		Where("dispatch_failures + 1 >= ?", api.maxDispatchFailures()).
 		Updates(terminalUpdate(CommandFailed, OutcomeNotDelivered, map[string]any{
 			"error":             sql.NullString{String: UndispatchableReason, Valid: true},
 			"sent_time":         sql.NullTime{},
@@ -1422,23 +1412,7 @@ func (api *Api) ReleaseClaim(ctx context.Context, id uint) (CommandStatus, bool,
 		return CommandFailed, true, nil
 	}
 
-	res := api.RDB.DB(ctx).Model(&Command{}).
-		Where(where, args...).
-		Where("status = ?", CommandSent.String()).
-		Updates(map[string]any{
-			"status":            CommandQueued.String(),
-			"sent_time":         sql.NullTime{},
-			"dispatch_failures": gorm.Expr("dispatch_failures + 1"),
-		})
-	if res.Error != nil {
-		return "", false, res.Error
-	}
-	if res.RowsAffected != 1 {
-		// Nothing moved, so nothing landed anywhere. The empty status is not a third
-		// outcome: it is the absence of one, and it pairs with moved=false.
-		return "", false, nil
-	}
-	return CommandQueued, true, nil
+	return api.retireClaim(ctx, where, args, CommandQueued)
 }
 
 // UndispatchableReason is the fixed sentence written into a command's Error column when the
@@ -1479,29 +1453,13 @@ const UndispatchableReason = "The platform could not publish this command to its
 // cancelled between a caller's scan and this update. When nothing moved the status is
 // empty; it pairs with moved=false rather than naming a third outcome.
 func (api *Api) ParkClaim(ctx context.Context, token, nonce string) (CommandStatus, bool, error) {
-	return api.retireClaim(ctx, "token = ? AND dispatch_nonce = ?", []any{token, nonce}, CommandParked)
+	// A two-way pull acknowledgement keeps SENT and the nonce. Check the evidence
+	// at the write, since it can arrive after the stranded scan.
+	return api.retireClaim(ctx, "token = ? AND dispatch_nonce = ? AND delivered_time IS NULL", []any{token, nonce}, CommandParked)
 }
 
-// stopCancelledBatchCommand is the FIRST write of every path that takes a SENT row back off
-// a dispatcher: it lands the row on CANCELLED if the batch that created it has been called
-// off, and reports whether it did.
-//
-// 🔴 IT IS WRITTEN ONCE AND SHARED BECAUSE THERE ARE NOW THREE ROUTES OUT OF SENT AND BACK
-// INTO THE DISPATCHABLE SET — the release, the park, and the release's own exhaustion
-// branch. A batch cancel is only a brake if EVERY one of them checks it: a route that
-// omitted the check would return a called-off command to the queue and the device would
-// actuate minutes after an operator was told the fleet write had stopped. Duplicating the
-// subquery per route is how one of them ends up without it.
-//
-// ConfirmDispatch runs it too: the confirm is the last step before a transport actuates, so a
-// called-off batch's command stops there instead of reaching the device. A confirm normally keeps
-// the row in SENT, but one refused because the window closed parks it (parkOutsideWindow) — a
-// fourth route back into the dispatchable set, which carries the cancelled-batch predicate in its
-// own UPDATE for the race this write cannot see.
-//
-// It runs before the caller's own write and both are predicated on SENT, so exactly one of
-// the two can move the row — which is what makes the sequence safe without a transaction.
-// sent_time is cleared because a retired claim did not send anything.
+// stopCancelledBatchCommand settles a still-owned SENT command when its batch
+// has been called off. The caller's predicate also applies to this terminal write.
 func (api *Api) stopCancelledBatchCommand(ctx context.Context, where string, args []any) (bool, error) {
 	stopped := api.RDB.DB(ctx).Model(&Command{}).
 		Where(where, args...).
@@ -1515,11 +1473,7 @@ func (api *Api) stopCancelledBatchCommand(ctx context.Context, where string, arg
 	return stopped.RowsAffected == 1, nil
 }
 
-// cancelledBatchIds is the subquery naming every batch an operator has called off. It is the
-// ONE definition of "this command's batch was cancelled" on the write paths: the routes out of
-// SENT use it through stopCancelledBatchCommand, and ConfirmDispatch folds it into its own
-// predicate. Written once so a brake cannot be spelled one way on one route and another way on
-// the next.
+// cancelledBatchIds names the tenant's batches that an operator has called off.
 func (api *Api) cancelledBatchIds(ctx context.Context) *gorm.DB {
 	return api.RDB.DB(ctx).Model(&CommandBatch{}).
 		Select("id").Where("cancelled_at IS NOT NULL")
@@ -1541,55 +1495,51 @@ func (api *Api) maxDispatchFailures() int {
 	return config.DefaultMaxDispatchFailures
 }
 
-// retireClaim is the shape both ReleaseClaim and ParkClaim need: take a SENT row out of the
-// dispatcher's hands, to CANCELLED if its batch has been called off and to the caller's
-// target otherwise. Callers differ only in how they name the row and where it lands.
-//
-// The cancelled-batch write is stopCancelledBatchCommand, shared with ReleaseClaim so the
-// brake cannot be present on one route out of SENT and missing on another. Both writes are
-// predicated on SENT, so exactly one of them can move the row — which is what makes this
-// safe without a transaction — and both clear sent_time, because a retired claim did not
-// send anything.
-//
-// 🔑 IT DOES NOT TOUCH dispatch_failures, AND THAT IS THE POINT OF THE SPLIT. ParkClaim is
-// this function's other caller, and a park is not a failed dispatch: the publish succeeded
-// and the transport found the device asleep. Counting it would let a queue-mode sleeper
-// accumulate a bound's worth of "failures" over weeks of ordinary operation and then die on
-// the first real one. The increment lives in ReleaseClaim, which is the only caller whose
-// row genuinely failed to go out.
-//
-// 🔑 IT REPORTS WHICH STATUS THE ROW LANDED ON, NOT ONLY THAT IT MOVED, and the distinction
-// is only knowable HERE. Which branch fires depends on whether the batch was called off,
-// which can change between a caller's scan and this write — so a caller that tried to
-// derive the landing from anything it read earlier would be guessing at a race. Callers
-// that do not care collapse it at the call site; the one that meters recoveries does not
-// have to invent a label it cannot observe.
-func (api *Api) retireClaim(ctx context.Context, where string, args []any,
-	target CommandStatus) (CommandStatus, bool, error) {
-	stopped, err := api.stopCancelledBatchCommand(ctx, where, args)
-	if err != nil {
-		return "", false, err
+// releasableClaim checks the batch in the UPDATE that retires the dispatch.
+// On PostgreSQL, FOR SHARE conflicts with CancelCommandBatch's stamp. If the
+// stamp wins, the locking read waits and rechecks cancelled_at. If we win,
+// cancellation waits for this write and its first pass sees the retired row.
+// Lock only the owning batch, and refuse a missing or out-of-tenant parent.
+func (api *Api) releasableClaim(ctx context.Context, where string, args []any) *gorm.DB {
+	batch := api.RDB.DB(ctx).Model(&CommandBatch{}).Select("1").
+		Where("id = commands.batch_id AND cancelled_at IS NULL")
+	if batch.Dialector.Name() == "postgres" {
+		batch = batch.Clauses(clause.Locking{Strength: "SHARE"})
 	}
-	if stopped {
-		return CommandCancelled, true, nil
-	}
-
-	res := api.RDB.DB(ctx).Model(&Command{}).
+	return api.RDB.DB(ctx).Model(&Command{}).
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
-		Updates(map[string]any{
-			"status":    target.String(),
-			"sent_time": sql.NullTime{},
-		})
+		Where("(batch_id IS NULL OR EXISTS (?))", batch)
+}
+
+// retireClaim reports the actual landing so the reconciler can distinguish a
+// park from a cancellation. A stale claim loses both writes on the same nonce.
+func (api *Api) retireClaim(ctx context.Context, where string, args []any,
+	target CommandStatus) (CommandStatus, bool, error) {
+	return api.retireClaimCounting(ctx, where, args, target, target == CommandQueued)
+}
+
+// retireClaimCounting is retireClaim with the retry charge explicit: an
+// admission deferral requeues without spending the publish-failure budget.
+func (api *Api) retireClaimCounting(ctx context.Context, where string, args []any,
+	target CommandStatus, countFailure bool) (CommandStatus, bool, error) {
+	updates := map[string]any{"status": target.String(), "sent_time": sql.NullTime{}}
+	if countFailure {
+		// Only a failed publish spends a retry. Parking a sleeper does not.
+		updates["dispatch_failures"] = gorm.Expr("dispatch_failures + 1")
+	}
+	res := api.releasableClaim(ctx, where, args).Updates(updates)
 	if res.Error != nil {
 		return "", false, res.Error
 	}
-	if res.RowsAffected != 1 {
-		// Nothing moved, so nothing landed anywhere. The empty status is not a third
-		// outcome: it is the absence of one, and it pairs with moved=false.
-		return "", false, nil
+	if res.RowsAffected == 1 {
+		return target, true, nil
 	}
-	return target, true, nil
+	stopped, err := api.stopCancelledBatchCommand(ctx, where, args)
+	if stopped {
+		return CommandCancelled, true, nil
+	}
+	return "", false, err
 }
 
 // HoldCommand withholds a queued command because its device is authoritatively absent,
@@ -1961,25 +1911,20 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 	heldSQL, heldArgs := dispatchableNowWhere(now)
 	ctx, capture := api.beginDispatchCapture(ctx, now)
 	var cmd Command
-	res := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
+	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
 		Where("token = ? AND status IN ?", token, claimableStatusStrings()).
 		Where(liveSQL, liveArgs...).
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		Where(heldSQL, heldArgs...).
-		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) }).
-		Updates(map[string]any{
-			"status":         CommandSent.String(),
-			"sent_time":      sql.NullTime{Time: now, Valid: true},
-			"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
-		})
-	if res.Error != nil {
-		return "", false, res.Error
-	}
-	if res.RowsAffected == 0 {
-		// A lost claim dispatched nothing, so there is no dispatch to name. Handing back
-		// the minted nonce anyway would give the caller a name that matches no row.
-		return "", false, nil
+		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
+	won, err := api.applyDispatch(claim, map[string]any{
+		"status":         CommandSent.String(),
+		"sent_time":      sql.NullTime{Time: now, Valid: true},
+		"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
+	}, &capture)
+	if err != nil || !won {
+		return "", false, err
 	}
 	api.journalDispatch(ctx, &cmd, "", sql.NullString{}, nonce, "MARK_SENT_BY_TOKEN", capture)
 	return nonce, true, nil
@@ -2051,7 +1996,7 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 	captured := time.Now()
 	ctx, capture := api.beginDispatchCapture(ctx, captured)
 	var cmd Command
-	next, won, err := api.rotateDispatch(ctx, where, args, &rotationReceipt{capture: capture, command: &cmd})
+	next, won, err := api.rotateDispatch(ctx, where, args, &rotationReceipt{capture: &capture, command: &cmd})
 	if won {
 		api.journalDispatch(ctx, &cmd, CommandSent.String(), sql.NullString{String: nonce, Valid: true}, next, "CONFIRM_DISPATCH", capture)
 	}
@@ -2096,7 +2041,7 @@ func (api *Api) parkOutsideWindow(ctx context.Context, where string, args []any)
 }
 
 type rotationReceipt struct {
-	capture dispatchCapture
+	capture *dispatchCapture
 	command *Command
 }
 
@@ -2106,11 +2051,13 @@ func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, re
 	next := newDispatchNonce()
 	heldSQL, heldArgs := dispatchableNowWhere(time.Now())
 	query := api.RDB.DB(ctx).Model(&Command{})
+	capture := &dispatchCapture{}
 	if len(receipts) != 0 {
 		receipt := receipts[0]
+		capture = receipt.capture
 		query = receipt.capture.returning(query.Model(receipt.command))
 	}
-	res := query.
+	claim := query.
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
 		Where(heldSQL, heldArgs...).
@@ -2120,16 +2067,13 @@ func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, re
 		// acts, and a device re-created at the token must not receive it.
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		// A killed tenant's agent command must not be actuated even from an envelope already out.
-		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) }).
-		Updates(map[string]any{
-			"sent_time":      sql.NullTime{Time: time.Now(), Valid: true},
-			"dispatch_nonce": sql.NullString{String: next, Valid: true},
-		})
-	if res.Error != nil {
-		return "", false, res.Error
-	}
-	if res.RowsAffected != 1 {
-		return "", false, nil
+		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
+	won, err := api.applyDispatch(claim, map[string]any{
+		"sent_time":      sql.NullTime{Time: time.Now(), Valid: true},
+		"dispatch_nonce": sql.NullString{String: next, Valid: true},
+	}, capture)
+	if err != nil || !won {
+		return "", false, err
 	}
 	return next, true, nil
 }

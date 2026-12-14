@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/devicechain-io/dc-k8s/imageindex"
 	"github.com/devicechain-io/dc-microservice/rolloutfence"
-	"github.com/devicechain-io/dcctl/internal/imageindex"
 )
 
 // The release assets a release publishes for failed-event replay. release.yml uploads the

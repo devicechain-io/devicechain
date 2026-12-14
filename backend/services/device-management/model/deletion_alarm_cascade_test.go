@@ -24,6 +24,56 @@ type deletionCascadePublisher struct {
 	fail   bool
 }
 
+func TestAlarmRaiseCannotCommitAfterOriginatorDeletion(t *testing.T) {
+	api := newDeleteEmitTestApi(t)
+	schema := api.RDB.DB(core.WithSystemContext(context.Background()))
+	require.NoError(t, schema.AutoMigrate(&EntityGroup{}, &AlarmSuppressionWindow{}, &AlarmCycleSuppression{}))
+	api.suppressAlarmEventKickForTest = true
+	ctx := core.WithTenant(context.Background(), "acme")
+	// The consumer already resolved this ID when another replica deleted the device.
+	d := deletionDevice(t, api, ctx, "pump")
+	deleteForOutbox(t, api, ctx, d.Token)
+	raise := func(id uint) error {
+		return api.ApplyAlarmContributorEdge(ctx, id, "hot", "temp", "rule", AlarmEdgeRaised, "MAJOR", nil, tsec(10), new(bool))
+	}
+	err := raise(d.ID)
+	var alarms []Alarm
+	require.NoError(t, api.RDB.DB(ctx).Find(&alarms).Error)
+	require.Empty(t, alarms)
+	require.Empty(t, alarmOutboxRows(t, api, ctx))
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	// In the opposite order the deletion must capture the committed alarm.
+	live := deletionDevice(t, api, ctx, "other")
+	// SQLite omits FOR UPDATE from its SQL. Check the lock request belongs
+	// to the inserting transaction here, and actual blocking on Postgres.
+	var lockedOn gorm.ConnPool
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:alarm_originator_lock", func(tx *gorm.DB) {
+		if _, locking := tx.Statement.Clauses["FOR"]; locking && tx.Statement.Table == "devices" {
+			lockedOn = tx.Statement.ConnPool
+		}
+	}))
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:alarm_insert", func(tx *gorm.DB) {
+		if tx.Statement.Table == "alarms" {
+			require.Same(t, lockedOn, tx.Statement.ConnPool, "hold the device lock through the alarm insert")
+		}
+	}))
+	require.NoError(t, raise(live.ID))
+	require.Len(t, alarmOutboxRows(t, api, ctx), 1)
+	deleteForOutbox(t, api, ctx, live.Token)
+	rows := deletionRows(t, api, ctx)
+	require.Len(t, rows, 2)
+	require.NotNil(t, rows[1].Cascade)
+	var clears []AlarmStateChangeEvent
+	require.NoError(t, json.Unmarshal(*rows[1].Cascade, &clears))
+	require.Len(t, clears, 1)
+	require.Equal(t, AlarmEventCleared, clears[0].EventType)
+	require.Equal(t, live.ID, clears[0].OriginatorId)
+	require.NoError(t, api.RDB.DB(ctx).Find(&alarms).Error)
+	require.Empty(t, alarms)
+}
+
 func TestDeletionAlarmCascadeIncludesAlarmInsertedBeforeDelete(t *testing.T) {
 	api := newDeleteEmitTestApi(t)
 	ctx := core.WithTenant(context.Background(), "acme")

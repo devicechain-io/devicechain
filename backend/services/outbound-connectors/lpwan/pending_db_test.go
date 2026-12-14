@@ -5,6 +5,8 @@ package lpwan
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +30,108 @@ func newDBPending(t *testing.T) *DBPending {
 	require.NoError(t, schema.NewLpwanPendingAcksDeviceRefSchema().Migrate(db))
 	// Re-runnable: replaying the appended migration is a no-op.
 	require.NoError(t, schema.NewLpwanPendingAcksDeviceRefSchema().Migrate(db))
+	require.NoError(t, schema.NewLpwanAckFrameCounterSchema().Migrate(db))
+	require.NoError(t, schema.NewLpwanAckFrameCounterSchema().Migrate(db))
+	require.NoError(t, schema.NewLpwanAckRetryIndex().Migrate(db))
+	require.NoError(t, schema.NewLpwanAckRetryIndex().Migrate(db))
+	require.NoError(t, schema.NewLpwanUnsentUntilSchema().Migrate(db))
+	require.NoError(t, schema.NewLpwanUnsentUntilSchema().Migrate(db))
 	return NewDBPending(&rdb.RdbManager{Database: db})
+}
+
+func TestSweepUsesIndexedRanges(t *testing.T) {
+	s := newDBPending(t)
+	db := s.rdb.Database
+	// Explain the statements actually executed by Expired. An ordered scan of
+	// the whole deadline index still visits every future row on a quiet sweep.
+	var plans []string
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:explain", func(tx *gorm.DB) {
+		var steps []struct{ Detail string }
+		require.NoError(t, db.Raw("EXPLAIN QUERY PLAN "+tx.Statement.SQL.String(), tx.Statement.Vars...).Scan(&steps).Error)
+		for _, step := range steps {
+			plans = append(plans, step.Detail)
+		}
+	}))
+	_, err := s.Expired(context.Background(), time.Now(), 100)
+	require.NoError(t, err)
+	plan := strings.Join(plans, "\n")
+	require.Contains(t, plan, "SEARCH lpwan_pending_acks USING INDEX idx_lpwan_pending_acks_deadline_at (deadline_at<?)")
+	require.Contains(t, plan, "USING INDEX idx_lpwan_pending_acks_retry")
+}
+
+func TestSweepRecoversAcknowledgementWithoutReportRedelivery(t *testing.T) {
+	r := newAckRig(t)
+	ctx := context.Background()
+	store := newDBPending(t)
+	r.f.pending = store
+	p := r.seed(t, func(p *Pending) { p.DeadlineAt = r.now.Add(time.Second) })
+	require.NoError(t, store.Add(ctx, p))
+	r.resp.fail = errors.New("broker down")
+	rep := report("ack", true)
+	rep.FCntDown = 0 // zero is also a valid frame counter
+	require.False(t, r.deliver(t, rep, 1).acked)
+	held, err := store.Lookup(ctx, p.Tenant, p.QueueItemID)
+	require.NoError(t, err)
+	require.True(t, held.DeadlineAt.After(r.now.Add(time.Hour)), "an old pod must not time out this row")
+
+	// A different replica sweeps after even the last expected redelivery.
+	other := newAckRig(t)
+	other.f.pending = store
+	other.now = r.now.Add(time.Hour)
+	// More timeouts than one batch, even in another tenant, must not
+	// displace a device's answer. Fill only the spare slot, oldest first.
+	other.f.opts.SweepBatch = 2
+	for i, item := range []string{"oldest", "middle", "newest"} {
+		require.NoError(t, store.Add(ctx, Pending{Tenant: "other", QueueItemID: item, CommandToken: item,
+			DeadlineAt: r.now.Add(time.Duration(i) * time.Minute)}))
+	}
+	other.f.Sweep(ctx)
+	require.Len(t, other.resp.envs, 2)
+	got := other.resp.envs[0]
+	require.True(t, got.Success)
+	require.Equal(t, "oldest", other.resp.envs[1].CommandToken)
+	require.Equal(t, p.DispatchNonce, got.DispatchNonce)
+	require.JSONEq(t, `{"stage":"acknowledged","queueItemId":"`+itemID+`","fCntDown":0}`, *got.Payload)
+	_, err = store.Lookup(ctx, p.Tenant, p.QueueItemID)
+	require.ErrorIs(t, err, ErrNoPending)
+}
+
+func TestUnsentRetryFencesOldClaimsAndChecksTransmission(t *testing.T) {
+	ctx := context.Background()
+	s := newDBPending(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, s.Add(ctx, Pending{Tenant: "acme", QueueItemID: itemID, DeadlineAt: now}))
+	p, err := s.Lookup(ctx, "acme", itemID)
+	require.NoError(t, err)
+	first, won, err := s.Claim(ctx, p, now, SettleLease, nil)
+	require.NoError(t, err)
+	require.True(t, won)
+	saved, err := s.RecordUnsent(ctx, &Pending{ID: p.ID, Tenant: "other"}, first)
+	require.NoError(t, err)
+	require.False(t, saved)
+	saved, err = s.RecordUnsent(ctx, p, first)
+	require.NoError(t, err)
+	require.True(t, saved)
+
+	// The old claim predicate must lose even with a pre-failure snapshot.
+	_, won, err = s.Claim(ctx, p, first, SettleLease, nil)
+	require.NoError(t, err)
+	require.False(t, won)
+	due, err := s.Expired(ctx, first, 1)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	require.True(t, due[0].Unsent)
+	require.NoError(t, s.MarkTransmitted(ctx, p.Tenant, p.ID, first))
+	second, won, err := s.Claim(ctx, &due[0], first, SettleLease, nil)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NotNil(t, due[0].TransmittedAt, "a late transmission must veto a safe retry")
+	require.NoError(t, s.Delete(ctx, p.Tenant, p.ID, first))
+	_, err = s.Lookup(ctx, p.Tenant, itemID)
+	require.NoError(t, err)
+	require.NoError(t, s.Delete(ctx, p.Tenant, p.ID, second))
+	_, err = s.Lookup(ctx, p.Tenant, itemID)
+	require.ErrorIs(t, err, ErrNoPending)
 }
 
 func TestTheStoreRoundTripsAndIsolatesTenants(t *testing.T) {
@@ -66,7 +169,7 @@ func TestTheStoreRoundTripsAndIsolatesTenants(t *testing.T) {
 	require.True(t, got.TransmittedAt.Equal(first), "the first transmission report wins")
 
 	// A delete needs the lease: without it, or in the wrong tenant, nothing is removed.
-	tok, won, err := s.Claim(ctx, "acme", got.ID, now, time.Minute)
+	tok, won, err := s.Claim(ctx, got, now, time.Minute, nil)
 	require.NoError(t, err)
 	require.True(t, won)
 	require.NoError(t, s.Delete(ctx, "other", got.ID, tok))
@@ -114,20 +217,20 @@ func TestClaimIsAtomicAndExpiresAndHidesTheRecordFromTheSweep(t *testing.T) {
 	p, err := s.Lookup(ctx, "acme", itemID)
 	require.NoError(t, err)
 
-	tok1, won, err := s.Claim(ctx, "acme", p.ID, now, time.Minute)
+	tok1, won, err := s.Claim(ctx, p, now, time.Minute, nil)
 	require.NoError(t, err)
 	require.True(t, won)
-	_, won, err = s.Claim(ctx, "acme", p.ID, now.Add(30*time.Second), time.Minute)
+	_, won, err = s.Claim(ctx, p, now.Add(30*time.Second), time.Minute, nil)
 	require.NoError(t, err)
 	require.False(t, won, "a second settler cannot take a held record")
 	due, err := s.Expired(ctx, now.Add(30*time.Second), 10)
 	require.NoError(t, err)
 	require.Empty(t, due, "a held record is not offered to the sweep")
 
-	_, won, err = s.Claim(ctx, "other", p.ID, now.Add(2*time.Minute), time.Minute)
+	_, won, err = s.Claim(ctx, &Pending{Tenant: "other", ID: p.ID}, now.Add(2*time.Minute), time.Minute, nil)
 	require.NoError(t, err)
 	require.False(t, won, "another tenant cannot claim it")
-	tok2, won, err := s.Claim(ctx, "acme", p.ID, now.Add(2*time.Minute), time.Minute)
+	tok2, won, err := s.Claim(ctx, p, now.Add(2*time.Minute), time.Minute, nil)
 	require.NoError(t, err)
 	require.True(t, won, "an expired lease can be taken again")
 
@@ -150,7 +253,7 @@ func TestDeleteGoneRemovesALeasedRowOfThatTenantOnly(t *testing.T) {
 	}
 	got, err := s.Lookup(ctx, "acme", itemID)
 	require.NoError(t, err)
-	_, won, err := s.Claim(ctx, "acme", got.ID, now, time.Minute)
+	_, won, err := s.Claim(ctx, got, now, time.Minute, nil)
 	require.NoError(t, err)
 	require.True(t, won)
 

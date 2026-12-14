@@ -12,11 +12,11 @@ DeviceChain 是一个运行在 Kubernetes 上的开源 **IoT 平台**，使用 G
 
 DeviceChain 从头重建了 SiteWhere 平台。它保留了 SiteWhere 经过实践验证的领域模型，将庞大的 Java/Spring 技术栈替换为高效、运维简单的微服务，可运行于任何 Kubernetes 集群。
 
-## 完整演示 {#see-it-end-to-end}
+## 看看采石场的一天 {#see-it-end-to-end}
 
-在真实实例上运行的模拟采石场,从一条读数到规则、告警和命令。
+一辆卡车的油量降到 15% 以下，DeviceChain 自动派它去加油，无需人工干预。随后另一辆卡车的胎压开始下降，这一次由调度员决定把它派往哪里。
 
-<YouTubeLite id="VMoWwXf4IAI" title="模拟采石场中的 DeviceChain:读数、规则、告警、命令" />
+<YouTubeLite id="VMoWwXf4IAI" title="模拟采石场中的 DeviceChain：油量不足的卡车与胎压告警" />
 
 ## 为什么选择 DeviceChain {#why-devicechain}
 

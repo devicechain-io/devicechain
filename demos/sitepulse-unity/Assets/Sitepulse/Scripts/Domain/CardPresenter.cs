@@ -119,18 +119,18 @@ namespace DeviceChain.Sitepulse.Domain
         public static StatusView Status(Provenance provenance, DateTimeOffset? newestOccurredAt, DateTimeOffset now, bool streamLive, bool alarm, bool stopped, bool replayTag = true)
         {
             if (provenance == Provenance.Illustrative)
-                return new StatusView(alarm ? DotTone.Warn : stopped ? DotTone.Muted : DotTone.Ok, "illustrative");
+                return new StatusView(alarm ? DotTone.Warn : stopped ? DotTone.Muted : DotTone.Ok, "preview");
             var f = newestOccurredAt.HasValue ? FreshnessRule.Classify(newestOccurredAt.Value, now, streamLive) : Freshness.Gone;
             var age = newestOccurredAt.HasValue ? (int)Math.Max(0.0, (now - newestOccurredAt.Value).TotalSeconds) : 0;
             var dot = f == Freshness.Fresh ? DotTone.Ok : f == Freshness.Stale ? DotTone.Warn : DotTone.Grey;
-            var tag = f == Freshness.Fresh ? "observed" : f == Freshness.Stale ? "stale " + age + " s"
-                : !newestOccurredAt.HasValue ? "no data" : f == Freshness.Gone ? "no data > 1 min" : "no data " + age + " s";
+            var tag = f == Freshness.Fresh ? "live" : f == Freshness.Stale ? age + " s old"
+                : !newestOccurredAt.HasValue ? "no reading" : f == Freshness.Gone ? "no reading for 1 min+" : "last reading " + age + " s ago";
             if (provenance == Provenance.Replayed)
             {
                 // a replayed card ages as the live one did (the clock it is judged by is the recording's), and says it is a replay;
                 // an offline render turns the words off (the footage is disclosed in its description), and a fresh card then says nothing
                 if (!replayTag) tag = f == Freshness.Fresh ? "" : tag;
-                else tag = f == Freshness.Fresh ? "replayed" : "replayed · " + tag;
+                else tag = f == Freshness.Fresh ? "replay" : "replay · " + tag;
             }
 
             return new StatusView(dot, tag);

@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -272,10 +273,10 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 	_, revokeErr := q.Exec(ctx, fmt.Sprintf("REVOKE CONNECT ON DATABASE %s FROM %s", db,
 		pgx.Identifier{rdbProvisionerUsername}.Sanitize()))
 	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
-		return fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err)
+		return errors.Join(grantErr, revokeErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err))
 	}
 	if revokeErr != nil {
-		return fmt.Errorf("taking the provisioner's CONNECT on the database of instance %q back: %w", instance, revokeErr)
+		return errors.Join(grantErr, fmt.Errorf("taking the provisioner's CONNECT on the database of instance %q back: %w", instance, revokeErr))
 	}
 	if grantErr != nil {
 		return fmt.Errorf("letting the database login of area %s connect to the database of instance %q: %w",
@@ -418,11 +419,10 @@ func endAreaLoginSessions(ctx context.Context, q instanceDBQuerier, instance str
 		// pg_terminate_backend with a timeout waits for each session to exit, so the drop does
 		// not find it still dying. One that outlives the wait is the drop's to retry.
 		var ended int
-		termErr := q.QueryRow(ctx, `select count(*) filter (where pg_terminate_backend(pid, 5000))
-			from pg_stat_activity where datname = $1 and usename = current_user and pid <> pg_backend_pid()`,
+		termErr := q.QueryRow(ctx, instanceSessionsSQL,
 			instance).Scan(&ended)
 		if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
-			return fmt.Errorf("returning to the provisioner after acting as %q: %w", name, err)
+			return errors.Join(termErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", name, err))
 		}
 		if termErr != nil {
 			return fmt.Errorf("ending the sessions of the area database login %q on the database of instance %q: %w",

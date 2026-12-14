@@ -145,3 +145,17 @@ func TestAllowSkippedMinorIsOffByDefaultAndReachesTheUpgrade(t *testing.T) {
 		t.Error("the flag does not reach UpgradeOptions.AllowSkippedMinor")
 	}
 }
+
+// The help names every refusal a flag-less upgrade can meet. Index pins added one (replacing
+// digest pins with tags) that the help used to deny, saying only a newer release refuses.
+func TestUpgradeHelpNamesThePinnedImageRefusal(t *testing.T) {
+	long := strings.Join(strings.Fields(upgradeCmd.Long), " ")
+	if strings.Contains(long, "a flag-less upgrade is refused only when") {
+		t.Error("the help still says a newer declared release is the only flag-less refusal")
+	}
+	for _, want := range []string{"replace images pinned by digest with tags", "Images pinned to the declared release itself are kept"} {
+		if !strings.Contains(long, want) {
+			t.Errorf("the upgrade help does not say %q", want)
+		}
+	}
+}

@@ -4,6 +4,7 @@
 package iam
 
 import (
+	"math"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -27,11 +28,11 @@ func TestTierConfigKeysCoverEveryDimension(t *testing.T) {
 	}
 	// Two keys per dimension (rate + burst), plus the standalone non-dimension keys: the
 	// shed priority, the HELD-command ceiling, the three geofence caps and the calculated-
-	// metrics ceiling, the integrations, rule and subscription ceilings and the MFA floor flag. This +10 is the
+	// metrics ceiling, integrations, rules, subscriptions, five fleet ceilings and the MFA floor flag. This +15 is the
 	// guard that a standalone key is neither dropped nor accidentally duplicated per
 	// dimension, and bumping it is meant to be a conscious act: a key that lands without it
 	// fails here.
-	require.Len(t, TierConfigKeys(), len(dims)*2+10)
+	require.Len(t, TierConfigKeys(), len(dims)*2+15)
 }
 
 // TestTierConfigKeysMatchTheKnownDimensions is the half the test above cannot do.
@@ -75,9 +76,46 @@ func TestTierConfigKeysMatchTheKnownDimensions(t *testing.T) {
 		"integrationsPerTenant",
 		"rulesPerTenant",
 		"subscriptionsPerTenant",
+		"fleetTargetsPerOperation", "fleetUnpostedLines", "fleetEvidenceOpenLines",
+		"fleetRetainedLines", "fleetAttemptsPerSecond",
 		// The MFA floor — the one boolean key: a flag, not a ceiling, with no override column.
 		"mfaRequired",
 	}, TierConfigKeys())
+}
+
+func TestFleetTierCeilings(t *testing.T) {
+	for key, max := range map[string]int{
+		"fleetTargetsPerOperation": 100000, "fleetUnpostedLines": 100000, "fleetEvidenceOpenLines": 100000,
+		"fleetRetainedLines": 500000, "fleetAttemptsPerSecond": 400,
+	} {
+		t.Run(key, func(t *testing.T) {
+			v, src, err := (&Tenant{}).EffectiveFleetCeiling(key)
+			require.Error(t, err)
+			require.Nil(t, v)
+			require.Empty(t, src)
+			for _, tier := range []*TenantTier{{}, {Config: map[string]any{"shedPriority": 25}}} {
+				v, src, err := (&Tenant{Tier: tier}).EffectiveFleetCeiling(key)
+				require.NoError(t, err)
+				require.Nil(t, v)
+				require.Equal(t, SourcePlatformDefault, src)
+			}
+			for _, value := range []any{1, float64(max)} {
+				cfg := map[string]any{key: value}
+				require.NoError(t, ValidateTierConfig(cfg))
+				v, src, err := (&Tenant{Tier: &TenantTier{Config: cfg}}).EffectiveFleetCeiling(key)
+				require.NoError(t, err)
+				require.EqualValues(t, value, *v)
+				require.Equal(t, SourceTier, src)
+			}
+			for _, bad := range []any{nil, "2", false, -1, 0, 1.5, math.NaN(), math.Inf(1), max + 1} {
+				cfg := map[string]any{key: bad}
+				require.ErrorContains(t, ValidateTierConfig(cfg), key)
+				v, _, err := (&Tenant{Tier: &TenantTier{Config: cfg}}).EffectiveFleetCeiling(key)
+				require.ErrorContains(t, err, key)
+				require.Nil(t, v)
+			}
+		})
+	}
 }
 
 // TestValidateTierConfigRejectsUnknownKeys is the reason the registry exists
