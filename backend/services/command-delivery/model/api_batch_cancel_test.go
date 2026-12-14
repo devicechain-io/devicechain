@@ -8,10 +8,75 @@ import (
 	"database/sql"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestCancelCommitBetweenParkCheckAndUpdate(t *testing.T) {
+	testCancelDuringRetirement(t, func(t *testing.T) (*Api, *Api) {
+		api := newBatchTestApi(t)
+		return api, api
+	})
+}
+
+func testCancelDuringRetirement(t *testing.T, replicas func(*testing.T) (*Api, *Api)) {
+	for _, target := range []CommandStatus{CommandParked, CommandQueued} {
+		t.Run(target.String(), func(t *testing.T) {
+			a, b := replicas(t)
+			ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), "A"), 10*time.Second)
+			defer cancel()
+			batch := seedBatchWithCommands(t, a, ctx, "fleet", map[string]string{"pump": CommandQueued.String()})
+			cmd := commandRow(t, a, ctx, "cmd-pump")
+			nonce, won, err := a.MarkSent(ctx, cmd.ID)
+			require.NoError(t, err)
+			require.True(t, won)
+
+			// Commit cancellation after any preliminary checks, immediately before
+			// the write that would make the command dispatchable again.
+			var result *BatchCancellation
+			hook := func(tx *gorm.DB) {
+				values, _ := tx.Statement.Dest.(map[string]any)
+				if tx.Statement.Table != "commands" || values["status"] != target.String() {
+					return
+				}
+				var err error
+				result, err = b.CancelCommandBatch(ctx, batch)
+				if err != nil {
+					tx.AddError(err)
+				}
+			}
+			require.NoError(t, a.RDB.Database.Callback().Update().Before("gorm:begin_transaction").
+				Register("test:cancel-before-retirement", hook))
+
+			var landed CommandStatus
+			var moved bool
+			if target == CommandParked {
+				landed, moved, err = a.ParkClaim(ctx, cmd.Token, nonce)
+			} else {
+				landed, moved, err = a.ReleaseClaim(ctx, cmd.ID, nonce)
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result, "cancellation did not run")
+			require.Equal(t, 1, result.AlreadySent)
+			assert.True(t, moved)
+			assert.Equal(t, CommandCancelled, landed)
+			row := commandRow(t, a, ctx, cmd.Token)
+			assert.Equal(t, CommandCancelled.String(), row.Status)
+			assert.Equal(t, OutcomeNotDelivered.String(), row.Outcome.String)
+			assert.False(t, row.SentTime.Valid)
+			drain, err := a.DrainableCommands(ctx, cmd.DeviceToken, 1)
+			require.NoError(t, err)
+			assert.Empty(t, drain)
+			_, won, err = a.MarkSentByToken(ctx, cmd.Token)
+			require.NoError(t, err)
+			assert.False(t, won, "cancelled command was claimed again")
+		})
+	}
+}
 
 // seedBatchWithCommands creates a batch and one command per (deviceToken, status) pair.
 func seedBatchWithCommands(t *testing.T, api *Api, ctx context.Context, token string,
