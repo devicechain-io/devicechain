@@ -283,6 +283,13 @@ func (nmgr *NatsManager) addStreamWithRetry(ctx context.Context, cfg *nats.Strea
 			return nil
 		}
 		if info, ierr := nmgr.js.StreamInfo(cfg.Name, nats.Context(ctx)); ierr == nil && info.Config.Retention == cfg.Retention {
+			// The first retained message can move as readers ack. Compare the
+			// configured start, which must still protect forwarded dedup IDs.
+			if info.Config.FirstSeq != cfg.FirstSeq || !sameStrings(info.Config.Subjects, cfg.Subjects) {
+				return fmt.Errorf("messaging: conflicting replacement for stream %s after %w: "+
+					"first sequence %d, subjects %q; want %d, %q", cfg.Name, err,
+					info.Config.FirstSeq, info.Config.Subjects, cfg.FirstSeq, cfg.Subjects)
+			}
 			return nil
 		}
 		last = err
