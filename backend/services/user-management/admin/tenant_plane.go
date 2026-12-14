@@ -1055,9 +1055,12 @@ type TenantRoleInput struct {
 // requireDefinable refuses a role authority set the caller may not define: an unknown
 // authority (INVALID_VALUE), a system-tier one, or one the caller does not hold
 // (ESCALATION).
-func (s *Service) requireDefinable(a actor, authorities []string) error {
+func (s *Service) requireDefinable(a actor, authorities, stored []string) error {
 	for _, x := range authorities {
-		if !auth.ValidAuthority(x) && !(s.delegatedAlarmAck && auth.IsDelegatedAlarmAckAuthority(x)) {
+		// With Preview off, a role may retain an explicit grant it already
+		// stores. A wildcard does not count, and creates have no stored grants.
+		delegated := auth.IsDelegatedAlarmAckAuthority(x) && (s.delegatedAlarmAck || slices.Contains(stored, x))
+		if !auth.ValidAuthority(x) && !delegated {
 			return integrity.NewRefusal(integrity.ClassInvalid, fmt.Sprintf("unknown authority %q", x))
 		}
 		if auth.Authority(x) == auth.AuthorityAll {
@@ -1101,7 +1104,7 @@ func (s *Service) CreateTenantRole(ctx context.Context, in TenantRoleInput) (*ia
 		if err != nil {
 			return err
 		}
-		if err := s.requireDefinable(a, in.Authorities); err != nil {
+		if err := s.requireDefinable(a, in.Authorities, nil); err != nil {
 			return err
 		}
 		taken, err := tx.CatalogueRoleTokenTaken(ctx, in.Token)
@@ -1172,7 +1175,7 @@ func (s *Service) UpdateTenantRole(ctx context.Context, token string, request *R
 			return refuse(CodeEscalation, "you cannot change a role granting %q, which you do not hold", missing)
 		}
 		authorities := request.Authorities.ApplyTo(r.Authorities)
-		if err := s.requireDefinable(a, authorities); err != nil {
+		if err := s.requireDefinable(a, authorities, r.Authorities); err != nil {
 			return err
 		}
 		if slices.ContainsFunc(authorities, auth.IsDelegatedAlarmAckAuthority) {

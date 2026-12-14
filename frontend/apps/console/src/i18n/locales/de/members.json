@@ -104,7 +104,7 @@
   "roleTokenPlaceholder": "field-technician",
   "instanceRoleReadOnly": "Diese Rolle wird vom Plattformbetreiber definiert. Sie kann Mitgliedern zugewiesen, aber nur vom Betreiber geändert werden.",
   "authoritiesHint": "Befugnisse, die Sie selbst nicht besitzen, sind ausgegraut: Niemand kann mehr vergeben, als er hat.",
-  "authorityAllHint": "Jede Mandantenbefugnis, auch später hinzukommende.",
+  "authorityAllHint": "Alle Mandantenbefugnisse außer denen, die ausdrücklich erteilt werden müssen.",
   "authorityNotHeld": "Sie besitzen diese Befugnis nicht und können sie daher nicht vergeben.",
   "roleSavedToast": "Rolle {{token}} gespeichert.",
   "roleCreatedToast": "Rolle {{token}} erstellt.",

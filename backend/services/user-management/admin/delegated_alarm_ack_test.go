@@ -91,6 +91,42 @@ func TestDelegatedAlarmAckRollout(t *testing.T) {
 	}
 }
 
+func TestDelegatedAlarmAckRoleAfterSwitchOff(t *testing.T) {
+	e, _ := saEnv(t)
+	e.s.SetDelegatedAlarmAck(true)
+	propose, review := string(auth.AlarmDelegatedAckPropose), string(auth.AlarmDelegatedAckReview)
+	initial := []string{"*", propose, review}
+	_, err := e.s.CreateTenantRole(boss(), TenantRoleInput{Token: "ops", Authorities: initial})
+	require.NoError(t, err)
+
+	e.s.SetDelegatedAlarmAck(false)
+	require.NotContains(t, e.s.TenantRoleAuthorities(), propose)
+	require.NotContains(t, e.s.TenantRoleAuthorities(), review)
+	update := func(grants ...string) (*iam.Role, error) {
+		return e.s.UpdateTenantRole(boss(), "ops", &RoleUpdateRequest{
+			Authorities: dcgraphql.OptionalStringListOf(grants),
+		})
+	}
+	// The console resubmits the stored authorities even for a description edit.
+	role, err := e.s.UpdateTenantRole(boss(), "ops", &RoleUpdateRequest{
+		Description: dcgraphql.OptionalStringOf("On call"),
+		Authorities: dcgraphql.OptionalStringListOf(initial),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "On call", role.Description.String)
+	require.ElementsMatch(t, initial, role.Authorities)
+	role, err = update("*", review)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"*", review}, role.Authorities)
+	_, err = update("*", propose)
+	require.Error(t, err, "a wildcard cannot restore a removed explicit grant")
+	role, err = update("*")
+	require.NoError(t, err)
+	require.Equal(t, []string{"*"}, role.Authorities)
+	_, err = update("*", review)
+	require.Error(t, err)
+}
+
 func TestDelegatedAlarmAckRejectsCatalogueAndMachineAssignments(t *testing.T) {
 	e, _ := saEnv(t)
 	e.s.SetDelegatedAlarmAck(true)
