@@ -727,13 +727,20 @@ func prune(tx *gorm.DB, now time.Time) error {
 	return tx.Where("inserted_at < ?", now.Add(-retention)).Delete(&Row{}).Error
 }
 
-func (j *Journal) append(ctx context.Context, tenant string, rows []Row) error {
+func checkCaptureTenant(ctx context.Context, tenant string) error {
 	scoped, ok := core.TenantFromContext(ctx)
 	if !ok || core.IsSystemContext(ctx) {
 		return core.ErrNoTenant
 	}
 	if scoped != tenant {
 		return rdb.ErrTenantMismatch
+	}
+	return nil
+}
+
+func (j *Journal) append(ctx context.Context, tenant string, rows []Row) error {
+	if err := checkCaptureTenant(ctx, tenant); err != nil {
+		return err
 	}
 	db := j.EvidenceDB(ctx, rows[0].Placement)
 	if db == nil {
@@ -884,6 +891,9 @@ func captureSurvives(latest *rdb.PurgedTenant, capturedAt time.Time, incarnation
 // apply its conservative capture cutoff against tenant erasure.
 func (j *Journal) WithCapture(ctx context.Context, tenant string, placement rdb.EvidencePlacement,
 	run func(*gorm.DB, func(time.Time, rdb.TenantIncarnation) bool) error) error {
+	if err := checkCaptureTenant(ctx, tenant); err != nil {
+		return err
+	}
 	db := j.EvidenceDB(ctx, placement)
 	if db == nil {
 		return ErrStoreUnavailable
