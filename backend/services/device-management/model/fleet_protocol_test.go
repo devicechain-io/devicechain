@@ -261,8 +261,6 @@ func TestFleetDormantMembershipControlsAndPosting(t *testing.T) {
 	requireFleetCode(t, err, FleetCodeNewerThanServer)
 	before := protocolLinesForTest(t, db, e.op)
 	require.Equal(t, FleetPostFenceRefused, e.post(t).Outcome)
-	_, err = e.api.AbortFleetOperation(e.ctx, e.op.Token, alice.Name)
-	requireFleetCode(t, err, FleetCodeNewerThanServer)
 	paused, err := e.api.PauseFleetOperation(e.ctx, e.op.Token, alice.Name)
 	require.NoError(t, err)
 	require.Equal(t, FleetDispatchPaused, paused.Dispatch)
@@ -357,8 +355,8 @@ func TestFleetMaintenanceOnlyTouchesImplementedPlanShapes(t *testing.T) {
 	now := time.Now()
 	legacy := seedExpiryOperation(t, api, ctx, "legacy", FleetDispatchReady, now)
 	newKind := seedExpiryOperation(t, api, ctx, "new-kind", FleetDispatchReady, now)
-	dormant := seedExpiryOperation(t, api, ctx, "dormant", FleetDispatchReady, now)
-	require.NoError(t, db.Model(dormant).Updates(map[string]any{"kind": FleetKindGroupsMembership, "driver_protocol": 2}).Error)
+	future := seedExpiryOperation(t, api, ctx, "future", FleetDispatchReady, now)
+	require.NoError(t, db.Model(future).Updates(map[string]any{"kind": FleetKindGroupsMembership, "driver_protocol": 3}).Error)
 	foreignPlan := seedExpiryOperation(t, api, ctx, "foreign-snapshot", FleetDispatchReady, now)
 	require.NoError(t, db.Model(newKind).Update("kind", FleetKindGroupsMembership).Error)
 	require.NoError(t, db.Model(foreignPlan).Updates(map[string]any{
@@ -371,15 +369,15 @@ func TestFleetMaintenanceOnlyTouchesImplementedPlanShapes(t *testing.T) {
 	require.Equal(t, 1, count)
 	require.NoError(t, db.First(legacy, legacy.ID).Error)
 	require.Equal(t, FleetDispatchAborted, legacy.Dispatch)
-	require.NoError(t, db.First(dormant, dormant.ID).Error)
-	require.Equal(t, FleetDispatchReady, dormant.Dispatch)
-	require.NoError(t, db.Model(dormant).Update("dispatch", FleetDispatchAborted).Error)
+	_, err = api.AbortFleetOperation(ctx, future.Token, alice.Name)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
+	require.NoError(t, db.Model(future).Update("dispatch", FleetDispatchAborted).Error)
 	require.NoError(t, db.Model(newKind).Update("dispatch", FleetDispatchAborted).Error)
 	require.NoError(t, db.Model(foreignPlan).Updates(map[string]any{
 		"dispatch": FleetDispatchAborted, "lines_purged_at": now.Add(-2 * fleetTombstoneRetention),
 	}).Error)
 	require.NoError(t, api.RetainFleetOperations(ctx, now))
-	for _, op := range []*FleetOperation{newKind, dormant, foreignPlan} {
+	for _, op := range []*FleetOperation{newKind, future, foreignPlan} {
 		require.NoError(t, db.First(op, op.ID).Error)
 		var line FleetOperationLine
 		require.NoError(t, db.Where("operation_id = ?", op.ID).First(&line).Error)

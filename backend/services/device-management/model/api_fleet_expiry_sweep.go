@@ -29,7 +29,7 @@ type fleetExpiryCursor struct {
 }
 
 func fleetExpiryCandidates(db *gorm.DB, now time.Time) *gorm.DB {
-	return db.Scopes(fleetDrivableScope).
+	return db.Where("("+fleetMaintenanceSQL()+")").
 		Where("(dispatch = ? AND expires_at IS NOT NULL AND expires_at <= ?) OR (dispatch = ? AND created_at <= ?)",
 			FleetDispatchReady, now, FleetDispatchPlanning, now.Add(-ledger.PlanningAbandonedAfter))
 }
@@ -46,7 +46,7 @@ func (api *Api) fleetExpiryTenants(ctx context.Context) ([]string, error) {
 	after := api.fleetExpiryCursor.after
 	api.fleetExpiryCursor.Unlock()
 	discover := func(where string, limit int) ([]string, error) {
-		// Protocol-1 expiries and protocol-2 snapshot plans are discovered separately and
+		// Explicit lists and snapshot plans are discovered separately and
 		// merged, so a tenant holding only a stranded plan still gets its charge back.
 		var tenants []string
 		for _, candidates := range []func(*gorm.DB, time.Time) *gorm.DB{fleetExpiryCandidates, fleetSnapshotPlanExpiryCandidates} {

@@ -145,6 +145,17 @@ type FleetResumeSafety struct {
 	ClearAmbiguityThreshold bool
 }
 
+func fleetCanControl(op *FleetOperation, transition string) bool {
+	switch transition {
+	case fleetEventPause:
+		return true
+	case fleetEventAbort, fleetEventExpire:
+		return fleetOperationMaintainable(op)
+	default:
+		return fleetOperationDrivable(op)
+	}
+}
+
 // fleetControl runs one control transition under the fence. fn runs with the operation row locked and
 // the transition not yet applied; it returns the changes and the event to append.
 // Only an explicit pause may touch a newer protocol: it changes no lines.
@@ -164,7 +175,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	if head == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if transition != fleetEventPause && !fleetOperationDrivable(head) {
+	if !fleetCanControl(head, transition) {
 		return nil, fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 	}
 	// The runtime row is outside the fence's lock order. Publish in autocommit and
@@ -194,7 +205,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&op, head.ID).Error; err != nil {
 			return err
 		}
-		if transition != fleetEventPause && !fleetOperationDrivable(&op) {
+		if !fleetCanControl(&op, transition) {
 			return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 		}
 		now, err := fleetDBNow(tx)
