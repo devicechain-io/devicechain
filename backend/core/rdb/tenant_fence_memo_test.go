@@ -302,7 +302,7 @@ func TestARefusalIsNotRemembered(t *testing.T) {
 }
 
 // A nested Transaction is a SAVEPOINT on the same connection pool, so it shares the outer
-// memo; rolling the savepoint back un-proves nothing, because a proof is a read.
+// memo. Rolling back an ordinary write leaves the outer proof intact.
 func TestANestedTransactionSharesTheOuterMemo(t *testing.T) {
 	db, counter := newFenceMemoDB(t)
 	errNested := errors.New("roll the savepoint back")
@@ -339,6 +339,36 @@ func TestANestedTransactionSharesTheOuterMemo(t *testing.T) {
 	}
 	if strings.Join(names, ",") != "outer-1,outer-2" {
 		t.Errorf("rows after commit = %q; want the two outer rows and not the rolled-back nested one", names)
+	}
+}
+
+func TestFenceProofDoesNotSurviveRollbackOfFenceLift(t *testing.T) {
+	db, _ := newFenceMemoDB(t)
+	plant(t, db, "acme")
+	rollback := errors.New("undo the fence lift")
+	var after error
+	err := db.WithContext(tenantCtx("acme")).Transaction(func(tx *gorm.DB) error {
+		nested := tx.Transaction(func(inner *gorm.DB) error {
+			lift(t, inner, "acme")
+			if err := inner.Create(&widget{Name: "while clear"}).Error; err != nil {
+				return err
+			}
+			return rollback
+		})
+		if !errors.Is(nested, rollback) {
+			return fmt.Errorf("nested transaction returned %v, want %v", nested, rollback)
+		}
+		after = tx.Create(&widget{Name: "after rollback"}).Error
+		return nil // Commit so an incorrectly admitted write is visible below.
+	})
+	if err != nil {
+		t.Fatalf("transaction: %v", err)
+	}
+	if !errors.Is(after, ErrTenantPurged) {
+		t.Errorf("write after rolling back the lift returned %v, want ErrTenantPurged", after)
+	}
+	if n := widgetsOf(t, db, "acme"); n != 0 {
+		t.Errorf("%d widgets survived, want 0", n)
 	}
 }
 
