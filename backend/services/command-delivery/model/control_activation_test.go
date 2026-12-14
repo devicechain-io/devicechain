@@ -423,6 +423,21 @@ func TestPullPastHeldPage(t *testing.T) {
 	db := api.RDB.DB(ctx)
 	var commands []Command
 	require.NoError(t, db.Order("id").Find(&commands).Error)
+	// Paging past 2*MaxPullBatch held claims is slow under -race. Give the
+	// evidence production's lifetimes rather than the fixture's: verdicts live
+	// for the full dispatchVerdictFreshness the dispatch worker grants, and the
+	// floor is restamped just before the pull, as its own worker would.
+	api.ControlEvidence = readerFunc(func(_ context.Context, devices []string) (ControlEvidenceAnswer, error) {
+		decisions := make(map[string]control.Decision)
+		for _, device := range devices {
+			at := time.Now().UTC()
+			v := commandControlVerdict{ReadAt: at, RefreshAfter: at.Add(dispatchVerdictFreshness), Generation: 7, CoverageEpoch: 4,
+				Decision: control.Decision{Result: control.OutcomeAdmitted, Reason: control.ReasonNone}}
+			stampReadinessDecision(&v)
+			decisions[device] = v.Decision
+		}
+		return ControlEvidenceAnswer{Decisions: decisions}, nil
+	})
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
 	api.syncDispatchGroup(ctx, "acme", "reboot", dispatchControlEffect(commands[0]), commands,
@@ -431,7 +446,11 @@ func TestPullPastHeldPage(t *testing.T) {
 	require.NoError(t, db.Where("token = ?", "held-0").Take(&v).Error)
 	v.Decision.Result, v.Decision.Reason, v.Decision.ClaimToken = control.OutcomeWouldRefuse, control.ReasonControlHold, "hold"
 	require.NoError(t, db.Model(&commandControlVerdict{}).Where("token LIKE ?", "held-%").Select("decision").Updates(&v).Error)
+	now := time.Now().UTC()
+	require.NoError(t, db.Model(&commandControlFloor{}).Where("tenant_id = ?", "acme").
+		Updates(map[string]any{"observed_at": now, "synced_at": now}).Error)
 	got, err := api.PullCommands(ctx, "d", 1)
+	t.Logf("pull took %s", time.Since(now))
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, "free", got[0].Command.Token)
