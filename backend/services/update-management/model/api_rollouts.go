@@ -1022,6 +1022,13 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		if artifact == nil || artifact.ID != r.ArtifactId || api.artifactAssignable(artifact) != nil {
 			return pause(PauseArtifactNotAssignable)
 		}
+		available, err := lockAvailableArtifact(tx, r.ArtifactId)
+		if err != nil {
+			return err
+		}
+		if !available {
+			return pause(PauseArtifactNotAssignable)
+		}
 		var compatible []string
 		if err := json.Unmarshal(artifact.CompatibleProfiles, &compatible); err != nil {
 			return fmt.Errorf("artifact %q has an unreadable compatibleProfiles document: %w", artifact.Token, err)

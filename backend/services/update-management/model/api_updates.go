@@ -542,6 +542,13 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 		if err := api.admitUpdate(ctx, deviceToken, artifact.Token); err != nil {
 			return err
 		}
+		available, err := lockAvailableArtifact(tx, artifact.ID)
+		if err != nil {
+			return err
+		}
+		if !available {
+			return refuse(CodeArtifactNotAvailable, "artifact %q is no longer available", artifact.Token)
+		}
 		v, err := api.assignInTx(ctx, tx, deviceToken, artifact, facts)
 		view = v
 		return err
@@ -556,6 +563,17 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 	}
 	api.publishCurrentAssignment(ctx, view)
 	return view, nil
+}
+
+// lockAvailableArtifact rechecks the preflight read and holds the row through
+// commit. PostgreSQL lets dispatchers share the lock but retirement must wait.
+func lockAvailableArtifact(tx *gorm.DB, id uint) (bool, error) {
+	var found []Artifact
+	if tx.Dialector.Name() == "postgres" {
+		tx = tx.Clauses(clause.Locking{Strength: clause.LockingStrengthShare})
+	}
+	res := tx.Select("id").Where("id = ? AND state = ?", id, StateAvailable).Find(&found)
+	return len(found) == 1, res.Error
 }
 
 func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string, artifact *Artifact,
