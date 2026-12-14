@@ -27,8 +27,7 @@ type priorCatalog struct {
 }
 
 // priorCatalogs holds the catalogs of released versions the stock provider plans for besides
-// its own build. v1.14.0 is the release before this one; its tables are those of
-// backend/k8s/functionalarea at tag v1.14.0.
+// its own build. The tables come from backend/k8s/functionalarea at the named tag.
 var priorCatalogs = map[string]priorCatalog{
 	"v1.14.0": {
 		profiles: map[string][]string{
@@ -115,9 +114,19 @@ func StockCatalog(buildRelease string) (ResolveAreas, error) {
 		return nil, err
 	}
 	build := BuildCatalog(buildRelease)
+	current := version.MustParseSemantic(buildRelease)
 	return func(release, profile string, extra []string) ([]string, error) {
 		if release == buildRelease {
 			return build(release, profile, extra)
+		}
+		// The v1.15.0 and v1.16.0 tags shipped exactly v1.14.0's profiles and
+		// hard dependencies. Reuse that snapshot only for earlier releases.
+		switch release {
+		case "v1.15.0", "v1.16.0":
+			if !current.GreaterThan(version.MustParseSemantic(release)) {
+				return nil, ErrUnknownRelease
+			}
+			release = "v1.14.0"
 		}
 		if prior, ok := priorCatalogs[release]; ok {
 			return prior.resolve(profile, extra)
