@@ -31,6 +31,12 @@ func budgetFixture(t *testing.T) (*gorm.DB, *gorm.DB, *time.Time) {
 	}
 	a, b := open(), open()
 	require.NoError(t, a.AutoMigrate(&BudgetScope{}))
+	enableBudgetEnforcement(t)
+	return a, b, &now
+}
+
+func enableBudgetEnforcement(t *testing.T) {
+	t.Helper()
 	original := resolveActionAt
 	t.Cleanup(func() { resolveActionAt = original })
 	resolveActionAt = func(active control.Activation, stamp control.PolicyStamp, d control.Decision, at time.Time) control.Resolution {
@@ -39,7 +45,6 @@ func budgetFixture(t *testing.T) (*gorm.DB, *gorm.DB, *time.Time) {
 		}
 		return original(active, stamp, d, at)
 	}
-	return a, b, &now
 }
 
 func checkSlot(db *gorm.DB, tenant, scope, id string, mode control.Mode) (Row, *Reservation, error) {
@@ -156,5 +161,56 @@ func TestInterlockReasonsCounted(t *testing.T) {
 	} {
 		require.Contains(t, decisionReasons[outcome], reason)
 		require.NotEqual(t, control.ReasonBudgetExhausted, reason)
+	}
+}
+
+func checkObservedBudget(tx *gorm.DB, observed time.Time, maxAge time.Duration) (Row, *Reservation) {
+	row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: "start", Device: "pump"}
+	active := control.Activation{PolicyStamp: control.PolicyStamp{Tenant: "a", Epoch: 1, Revision: 2}, Mode: control.ModeEnforce, Verified: true}
+	_, slot := EvaluateInterlock(tx, &row, active, func(*gorm.DB, string, string) (control.Interlock, *control.Observation, error) {
+		rule := control.Interlock{Version: control.InterlockV1, Policy: active.PolicyStamp,
+			Require: &control.Precondition{Fact: "ready", Want: true, MaxAge: maxAge},
+			Budget:  &control.EffectBudget{Scope: "site", Limit: 1, TTL: time.Minute}}
+		return rule, &control.Observation{Policy: active.PolicyStamp, Device: "pump", Fact: "ready", Value: true, At: observed}, nil
+	})
+	return row, slot
+}
+
+func TestBudgetRechecksObservationAfterLock(t *testing.T) {
+	db, other, now := budgetFixture(t)
+	ctx := core.WithTenant(t.Context(), "a")
+	scope := BudgetScope{TenantId: "a", Scope: "site", Leases: "{}"}
+	require.NoError(t, db.WithContext(ctx).Create(&scope).Error)
+	// Simulate the wait at the row read so the first check always sees fresh evidence.
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:budget_wait", func(tx *gorm.DB) {
+		if tx.Statement.Table == scope.TableName() {
+			*now = now.Add(time.Second)
+		}
+	}))
+	for _, age := range []time.Duration{time.Second, time.Minute} {
+		observed := *now
+		var row Row
+		var slot *Reservation
+		require.NoError(t, db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			row, slot = checkObservedBudget(tx, observed, age)
+			return nil
+		}))
+		require.Equal(t, observed.Add(time.Second), row.CapturedAt)
+		leases, err := loadBudget(other.WithContext(ctx), Reservation{tenant: "a", scope: "site"}, false)
+		require.NoError(t, err)
+		checkBudgetResult(t, age, row, slot, leases)
+	}
+}
+
+func checkBudgetResult(t *testing.T, age time.Duration, row Row, slot *Reservation, leases map[string]lease) {
+	t.Helper()
+	if age == time.Second {
+		require.Equal(t, control.InterlockDefer(control.ReasonObservationStale), row.Decision)
+		require.Nil(t, slot)
+		require.Empty(t, leases)
+	} else {
+		require.Equal(t, control.OutcomeAdmitted, row.Decision.Result)
+		require.NotNil(t, slot)
+		require.Equal(t, slot.token, leases["start"].Token)
 	}
 }
