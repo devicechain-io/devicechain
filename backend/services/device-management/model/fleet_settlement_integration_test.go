@@ -349,51 +349,33 @@ func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
 	// contended runner a handful of slow round trips decided the verdict (351/s once, with
 	// the reconciler keeping up throughout). The idle waits between ticks are not its work.
 	rate := newSettlementRate(t, api, base)
-	stop, done := make(chan struct{}), make(chan error, 1)
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stop:
-				done <- nil
-				return
-			case <-base.Done():
-				done <- base.Err()
-				return
-			case <-ticker.C:
-				for _, ctx := range contexts {
-					if err := rate.reconcile(ctx); err != nil {
-						done <- err
-						return
-					}
+	ingest := func(start time.Time) error {
+		for batch := 0; batch < 40; batch++ {
+			for tenant, ctx := range contexts {
+				rows := reports[tenant][batch*25 : (batch+1)*25]
+				for i := range rows {
+					rows[i].CreatedAt = time.Now()
+				}
+				if err := api.RDB.DB(ctx).Create(&rows).Error; err != nil {
+					return err
 				}
 			}
+			time.Sleep(time.Until(start.Add(time.Duration(batch+1) * 500 * time.Millisecond)))
 		}
-	}()
-	start := time.Now()
-	for batch := 0; batch < 40; batch++ {
-		for tenant, ctx := range contexts {
-			rows := reports[tenant][batch*25 : (batch+1)*25]
-			for i := range rows {
-				rows[i].CreatedAt = time.Now()
+		return nil
+	}
+	runSettlementRounds(t, ingest, func() error {
+		decided, busy := rate.decided, rate.busy
+		for _, ctx := range contexts {
+			if err := rate.reconcile(ctx); err != nil {
+				return err
 			}
-			require.NoError(t, api.RDB.DB(ctx).Create(&rows).Error)
 		}
-		if delay := time.Until(start.Add(time.Duration(batch+1) * 500 * time.Millisecond)); delay > 0 {
-			time.Sleep(delay)
-		}
-	}
-	require.LessOrEqual(t, time.Since(start), 21*time.Second, "ingestion must sustain 50 reports/s for each of 10 tenants")
-	close(stop)
-	require.NoError(t, <-done)
-	// The ticker has stopped. Only the drain writes the counters from here.
-	beforeDrain := rate.decided
-	for _, ctx := range contexts {
-		require.NoError(t, rate.reconcile(ctx))
-	}
+		t.Logf("round decided %d lines in %v of passes", rate.decided-decided, rate.busy-busy)
+		return nil
+	})
 	require.EqualValues(t, 10000, rate.decided)
-	t.Logf("reconciler decided 10000 lines in %v of passes (%d in the final drain)", rate.busy, rate.decided-beforeDrain)
+	t.Logf("reconciler decided 10000 lines in %v of passes (%.2f/s)", rate.busy, rate.perSecond())
 	require.GreaterOrEqual(t, rate.perSecond(), settlementRateFloor, "reconciler must sustain the instance post ceiling")
 	assertReconcilerLagBound(t, api)
 }
