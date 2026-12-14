@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Typed GraphQL operations against the device-management service.
+import { tenantSession } from '@/auth/tenantSession';
 import { listAll } from './list-all';
 import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
 import { gql } from '@devicechain/client';
@@ -1729,6 +1730,7 @@ async function withDoorFallback<R extends { authoredVia?: AuthoredVia | null }>(
   request: R,
   send: (request: R) => Promise<unknown>,
 ): Promise<void> {
+  const owner = tenantSession;
   try {
     await send(request);
     return;
@@ -1738,6 +1740,7 @@ async function withDoorFallback<R extends { authoredVia?: AuthoredVia | null }>(
   if (request.authoredVia === 'DESCRIBE') throw new RuleDoorUnavailableError();
   const withoutDoor = { ...request };
   delete withoutDoor.authoredVia;
+  if (owner !== tenantSession) throw new Error('session changed');
   await send(withoutDoor);
 }
 
