@@ -6,6 +6,7 @@ package usageinventory
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -57,45 +58,47 @@ func sealUsageInventory(tx *gorm.DB, cutoff time.Time) error {
 	if err := tx.Exec(`SET LOCAL statement_timeout = '5s'`).Error; err != nil {
 		return err
 	}
-	// SHARE conflicts with the lock every registry write takes, including writes from
-	// old pods and purge. Acquire it before midnight, drain preceding writers, and
-	// hold it until after the database clock reaches midnight. A fresh READ COMMITTED
-	// snapshot is then exactly the committed registry at the cutoff.
-	if err := tx.Exec(`LOCK TABLE "device-management".devices IN SHARE MODE`).Error; err != nil {
+	// PostgreSQL 16 has no transaction_timeout. Run the entire fence under
+	// one statement timeout, then allow at most one idle second for COMMIT.
+	if err := tx.Exec(`SET LOCAL idle_in_transaction_session_timeout = '1s'`).Error; err != nil {
 		return err
 	}
-	var acrossCutoff bool
-	if err := tx.Raw(`SELECT clock_timestamp() < ?::timestamptz
-		AND clock_timestamp() >= ?::timestamptz - interval '3 seconds'`, cutoff, cutoff).
-		Scan(&acrossCutoff).Error; err != nil {
+	if err := tx.Exec(`SELECT set_config('devicechain.inventory_cutoff', ?, true)`, cutoff.Format(time.RFC3339)).Error; err != nil {
 		return err
 	}
-	if !acrossCutoff {
+	// SHARE drains writers from every release. In READ COMMITTED the INSERT
+	// sees their commits, and no new writer can cross the cutoff until commit.
+	err := tx.Exec(`DO $seal$
+	DECLARE
+		cutoff timestamptz := current_setting('devicechain.inventory_cutoff')::timestamptz;
+		seal_day date := (cutoff AT TIME ZONE 'UTC')::date - 1;
+	BEGIN
+		LOCK TABLE "device-management".devices IN SHARE MODE;
+		IF clock_timestamp() >= cutoff OR clock_timestamp() < cutoff - interval '3 seconds' THEN
+			RAISE SQLSTATE 'DC001' USING MESSAGE = 'outside inventory cutoff window';
+		END IF;
+		PERFORM pg_sleep_until(cutoff);
+		IF clock_timestamp() < cutoff THEN
+			RAISE SQLSTATE 'DC001' USING MESSAGE = 'inventory cutoff not reached';
+		END IF;
+		INSERT INTO "device-management".usage_inventory_seals (day)
+			VALUES (seal_day) ON CONFLICT DO NOTHING;
+		IF FOUND THEN
+			INSERT INTO "device-management".tenant_usage_inventory (tenant_id, day, count)
+			SELECT d.tenant_id, seal_day, count(*) FROM "device-management".devices d
+			WHERE d.deleted_at IS NULL AND NOT EXISTS (
+				SELECT 1 FROM "device-management".purged_tenants p
+				WHERE p.token = d.tenant_id AND p.completed_at IS NULL
+			)
+			GROUP BY d.tenant_id;
+		END IF;
+	END
+	$seal$`).Error
+	var state interface{ SQLState() string }
+	if errors.As(err, &state) && state.SQLState() == "DC001" {
 		return core.ErrPassSkipped
 	}
-	if err := tx.Exec(`SELECT pg_sleep_until(?::timestamptz)`, cutoff).Error; err != nil {
-		return err
-	}
-	var reached bool
-	if err := tx.Raw(`SELECT clock_timestamp() >= ?::timestamptz`, cutoff).Scan(&reached).Error; err != nil {
-		return err
-	}
-	if !reached {
-		return core.ErrPassSkipped
-	}
-	day := cutoff.AddDate(0, 0, -1).Format(usagefeed.DayLayout)
-	seal := tx.Exec(`INSERT INTO "device-management".usage_inventory_seals (day)
-		VALUES (?::date) ON CONFLICT DO NOTHING`, day)
-	if seal.Error != nil || seal.RowsAffected == 0 {
-		return seal.Error
-	}
-	return tx.Exec(`INSERT INTO "device-management".tenant_usage_inventory (tenant_id, day, count)
-		SELECT d.tenant_id, ?::date, count(*) FROM "device-management".devices d
-		WHERE d.deleted_at IS NULL AND NOT EXISTS (
-			SELECT 1 FROM "device-management".purged_tenants p
-			WHERE p.token = d.tenant_id AND p.completed_at IS NULL
-		)
-		GROUP BY d.tenant_id`, day).Error
+	return err
 }
 
 // ReadUsageInventory returns a zero only when the registry's cutoff was sealed.

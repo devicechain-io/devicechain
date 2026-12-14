@@ -428,22 +428,25 @@ func wireUsage(ctx context.Context, peers *svcclient.Peers) error {
 	if err := UsageRollup.Initialize(ctx); err != nil {
 		return err
 	}
-	infra := Microservice.InstanceConfiguration.Infrastructure
-	if peer, err := peers.Seam(infra.DeviceManagement.Endpoint(), auth.UsageRead); err == nil {
-		Api.UsageInventory = usagefeed.Pull(peer, usagefeed.InventoryPath)
-	}
-	if peer, err := peers.Seam(infra.CommandDelivery.Endpoint(), auth.UsageRead); err == nil {
-		Api.UsageCommands = usagefeed.Pull(peer, usagefeed.CommandsPath)
-	}
-	adminSchema := gqlcore.MustParseSchema(graphql.AdminSchemaContent, &graphql.AdminResolver{
-		RefreshUsage: Api.RefreshUsageDimensions,
-	})
+	adminSchema := usageSchema(Api, peers, Microservice.InstanceConfiguration.Infrastructure)
 	admin := gqlcore.NewAdminHttpHandler(adminSchema, map[gqlcore.ContextKey]interface{}{
 		gqlcore.ContextRdbKey: RdbManager,
 		gqlcore.ContextApiKey: Api,
 	}, Microservice.Readiness)
 	Microservice.Mux().Handle("/admin/graphql", admin)
 	return nil
+}
+
+func usageSchema(api *model.Api, peers *svcclient.Peers, infra mscfg.InfrastructureConfiguration) *gqlcore.Schema {
+	if peer, err := peers.Seam(infra.DeviceManagement.Endpoint(), auth.UsageRead); err == nil {
+		api.UsageInventory = usagefeed.Pull(peer, usagefeed.InventoryPath)
+	}
+	if peer, err := peers.Seam(infra.CommandDelivery.Endpoint(), auth.UsageRead); err == nil {
+		api.UsageCommands = usagefeed.Pull(peer, usagefeed.CommandsPath)
+	}
+	return gqlcore.MustParseSchema(graphql.AdminSchemaContent, &graphql.AdminResolver{
+		RefreshUsage: api.RefreshUsageDimensions,
+	})
 }
 
 // wireBackfill builds the calculated-metric backfill worker (ADR-082), unless it is off: the

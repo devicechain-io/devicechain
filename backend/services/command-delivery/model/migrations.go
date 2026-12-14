@@ -69,4 +69,16 @@ var MigrationChain = migrationreg.NewChain("command-delivery",
 // process with a bad chain never starts.
 var Migrations []*gormigrate.Migration
 
-func init() { Migrations = MigrationChain.MustAssemble() }
+func init() {
+	Migrations = MigrationChain.MustAssemble()
+	// An appended migration is too late to bound the original trigger's
+	// installation. Apply the execution policy to both transactions here.
+	for i, migration := range Migrations {
+		switch migration.ID {
+		case "20270310120000", "20270311120000":
+			bounded := *migration
+			bounded.Migrate = withUsageLockBudget(migration.Migrate)
+			Migrations[i] = &bounded
+		}
+	}
+}
