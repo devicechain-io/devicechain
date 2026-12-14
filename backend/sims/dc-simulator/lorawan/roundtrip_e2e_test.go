@@ -296,6 +296,16 @@ func (s *roundTripPending) Claim(_ context.Context, p *lpwan.Pending, now time.T
 	s.lease = now.Add(lease)
 	return s.lease, true, nil
 }
+func (s *roundTripPending) RecordUnsent(_ context.Context, p *lpwan.Pending, token time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.row == nil || s.row.Tenant != p.Tenant || s.row.ID != p.ID || !s.lease.Equal(token) ||
+		s.row.TransmittedAt != nil || s.row.AckFrameCounter != nil {
+		return false, nil
+	}
+	s.row.Unsent = true
+	return true, nil
+}
 func (s *roundTripPending) Delete(_ context.Context, tenant string, id uint, token time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
