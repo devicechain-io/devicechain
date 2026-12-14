@@ -1,5 +1,5 @@
 {
-  "description": "A 26 s seamless loop for the website, 16:9, no dialog, captioned for a viewer: Truck 6 running low, its fuel falling below 15%, DeviceChain sending it to refuel, the truck turning for the fuel bay while two haul trucks pass on their own lanes of the two-way haul road, refuelling, the refuel complete, and the truck back at work. Each caption starts when its recorded event did, never before: the refuel is called complete only at the platform's SUCCESSFUL, and back at work only at the truck's own return to its track. Seven cuts of ONE recorded cycle on SP-HL-0006 that run forward in recorded time and never overlap (the file is \"continuous\", and the planner refuses a cut that starts before the previous one ends); the waits between them are cut, not sped up, because the scene's clock is real time. Wide establishing and crane views of the site alternate with closer follows and an orbit, the loop opens and closes on the same wide pose, and every cut draws the featured truck's card alone (\"maxCards\": 1), so the loop tells one machine's story. Disclose it beside the loop as: Replay of a simulated shift recorded on DeviceChain. Edited for length. (render.json carries the run and the date.) Join the seven shot directories in order; a half-second cross-dissolve at the loop point blends wide to wide.",
+  "description": "A 26 s seamless loop for the website, 16:9, no dialog, captioned for a viewer: Truck 6 running low, its fuel falling below 15%, DeviceChain sending it to refuel, the truck climbing the two-way haul road towards the fuel bay, passing an empty truck in the other lane, refuelling, the refuel complete, and the truck back at work. Each caption starts when its recorded event did, never before: the refuel is called complete only at the platform's SUCCESSFUL, and back at work only at the truck's own return to its track. Seven cuts of ONE recorded cycle on SP-HL-0006 that run forward in recorded time and never overlap (the file is \"continuous\", and the planner refuses a cut that starts before the previous one ends); the waits between them are cut, not sped up, because the scene's clock is real time. Wide establishing and crane views of the site alternate with closer follows and an orbit, the loop opens and closes on the same wide pose, and every cut draws the featured truck's card alone (\"maxCards\": 1), so the loop tells one machine's story. Disclose it beside the loop as: Replay of a simulated shift recorded on DeviceChain. Edited for length. (render.json carries the run and the date.) Join the seven shot directories in order; a half-second cross-dissolve at the loop point blends wide to wide.",
   "fps": 30,
   "continuous": true,
   "shots": [
@@ -65,9 +65,9 @@
       "camera": {
         "rig": "follow",
         "target": "SP-HL-0006",
-        "back": 20,
+        "back": -18,
         "up": 11,
-        "side": -9,
+        "side": -12,
         "fov": 42,
         "lookHeight": 2.0
       },
@@ -151,7 +151,7 @@
         "rowKind": "accepted",
         "contains": "refuel bay"
       },
-      "offset": 33.6,
+      "offset": 81.0,
       "duration": 3.2,
       "camera": {
         "rig": "fixed",
