@@ -142,15 +142,13 @@ func (m *Manager) Acquire(ctx context.Context, spec RunSpec) (*Run, error) {
 			return fmt.Errorf("writerslot: slot for %s vanished", spec.ClusterUID)
 		}
 
-		// Step 3: what the Observer last saw.
-		var fresh struct {
-			Present  bool
+		// Step 3: lock the listing now, but measure its age after the identity lock wait.
+		var listing struct {
 			Complete bool
-			Fresh    bool
+			ListedAt *time.Time
 		}
-		if err := tx.Raw(`SELECT true AS present, observer_list_complete AS complete,
-				(observer_listed_at IS NOT NULL AND observer_listed_at > clock_timestamp() - (? * interval '1 millisecond')) AS fresh
-			FROM cluster_observations WHERE cluster_uid = ? FOR SHARE`, m.cfg.ObservationFreshness.Milliseconds(), spec.ClusterUID).Scan(&fresh).Error; err != nil {
+		if err := tx.Raw(`SELECT observer_list_complete AS complete, observer_listed_at AS listed_at
+			FROM cluster_observations WHERE cluster_uid = ? FOR SHARE`, spec.ClusterUID).Scan(&listing).Error; err != nil {
 			return fmt.Errorf("writerslot: read observation: %w", err)
 		}
 
@@ -226,17 +224,21 @@ func (m *Manager) Acquire(ctx context.Context, spec RunSpec) (*Run, error) {
 			to = StateHeld
 		}
 
-		if !fresh.Present || !fresh.Complete || !fresh.Fresh {
-			return admitRefused("the Observer has no complete listing newer than %v: could not list is not nothing running", m.cfg.ObservationFreshness)
+		// Step 7: sample the database clock with the final admission read.
+		var ops struct {
+			Unsettled int64
+			CheckedAt time.Time
 		}
-
-		// Step 7 is read here only to decide; the Observer's own writes never take the slot row.
-		var unsettled int64
-		if err := tx.Raw(`SELECT count(*) FROM cloud_operations WHERE cluster_uid = ? AND `+unsettledPredicate, spec.ClusterUID).Scan(&unsettled).Error; err != nil {
+		if err := tx.Raw(`SELECT count(*) AS unsettled, clock_timestamp() AS checked_at
+			FROM cloud_operations WHERE cluster_uid = ? AND `+unsettledPredicate, spec.ClusterUID).Scan(&ops).Error; err != nil {
 			return fmt.Errorf("writerslot: read operations: %w", err)
 		}
-		if unsettled > 0 {
-			return admitRefused("%d cloud operation(s) are not settled", unsettled)
+		if !listing.Complete || listing.ListedAt == nil || ops.CheckedAt.IsZero() ||
+			ops.CheckedAt.Sub(*listing.ListedAt) >= m.cfg.ObservationFreshness.Truncate(time.Millisecond) {
+			return admitRefused("the Observer has no complete listing newer than %v: could not list is not nothing running", m.cfg.ObservationFreshness)
+		}
+		if ops.Unsettled > 0 {
+			return admitRefused("%d cloud operation(s) are not settled", ops.Unsettled)
 		}
 
 		// Intent precedes submission: first_submit_at is set in the transaction that takes the slot.

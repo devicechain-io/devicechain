@@ -270,6 +270,12 @@ func lockSlot(tx *gorm.DB, clusterUID string) (*slotRow, error) {
 	if s.DoubtedFrom != nil && !in(*s.DoubtedFrom, StateHeld, StateRecovering) {
 		return nil, unknown("writer_slots.doubted_from", *s.DoubtedFrom)
 	}
+	if s.QuarantineReason != nil && !knownQuarantineReason(*s.QuarantineReason) {
+		return nil, unknown("writer_slots.quarantine_reason", *s.QuarantineReason)
+	}
+	if s.Containment != nil && *s.Containment != "IDENTITY_DISABLED" {
+		return nil, unknown("writer_slots.containment", *s.Containment)
+	}
 	return &s, nil
 }
 
