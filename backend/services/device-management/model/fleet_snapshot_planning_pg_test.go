@@ -30,6 +30,14 @@ func TestFleetPGSnapshotPlanReplay(t *testing.T) {
 	snapshotPlannerReplay(newSnapshotPlannerPG(t, 2, true), f6sResult)
 }
 
+func TestFleetPGSnapshotCopy100K(t *testing.T) {
+	checkSnapshotCopy100K(t, newSnapshotPlannerPG(t, 100_000, true))
+}
+
+func TestFleetPGSnapshotCopyConcurrentReplay(t *testing.T) {
+	checkSnapshotCopyConcurrentReplay(t, newSnapshotPlannerPG(t, 2003, true))
+}
+
 func TestFleetPGSnapshotPlanAfterCommit(t *testing.T) {
 	f := newSnapshotPlannerPG(t, fleetSnapshotPlanChunk+3, true)
 	_, err := f.api.CreateDeviceType(f.ctx, &DeviceTypeCreateRequest{Token: "sensor"})
