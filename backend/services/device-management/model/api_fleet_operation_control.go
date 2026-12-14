@@ -145,6 +145,9 @@ type FleetResumeSafety struct {
 	ClearAmbiguityThreshold bool
 }
 
+// Tests can exercise dormant control transactions without enabling posting.
+var fleetControlDrivable = fleetOperationDrivable
+
 func fleetCanControl(op *FleetOperation, transition string) bool {
 	switch transition {
 	case fleetEventPause:
@@ -152,7 +155,7 @@ func fleetCanControl(op *FleetOperation, transition string) bool {
 	case fleetEventAbort, fleetEventExpire:
 		return fleetOperationMaintainable(op)
 	default:
-		return fleetOperationDrivable(op)
+		return fleetControlDrivable(op)
 	}
 }
 
@@ -326,11 +329,18 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 		if err := api.fleetApproveContract(tx, op, by, now); err != nil {
 			return nil, nil, err
 		}
-		return map[string]any{
+		changes := map[string]any{
 			"dispatch": FleetDispatchRunning, "pause_reason": "", "grantee": by.Name,
 			"grant_bound_at": sql.NullTime{Time: now, Valid: true}, "started_at": sql.NullTime{Time: now, Valid: true},
 			"state_changed_by": by.Name, "broker_fail_closed": api.fleetBrokerFailClosed(),
-		}, &FleetOperationEvent{Kind: fleetEventStart, Actor: sql.NullString{String: by.Name, Valid: true},
+		}
+		if op.TargetKind == fleetTargetKindSnapshot {
+			if err := openFleetWave(tx, op, 0, now); err != nil {
+				return nil, nil, err
+			}
+			changes["active_wave"] = 0
+		}
+		return changes, &FleetOperationEvent{Kind: fleetEventStart, Actor: sql.NullString{String: by.Name, Valid: true},
 			ContractVersion: sql.NullInt32{Int32: op.ContractVersion, Valid: true}}, nil
 	})
 }
@@ -524,19 +534,69 @@ func fleetLockPlannedLines(tx *gorm.DB, opID uint) ([]uint, error) {
 	return ids, err
 }
 
+const fleetAbortChunk = 1000
+
+// Lock ALL planned lines in ID order before the first update takes a counter
+// lock. Otherwise erasure could hold a later line and wait on our counter.
+// Under the operation fence no new plans can appear. Revisit locked pages
+// for the mutations so neither pass retains an operation-sized ID list.
+func fleetCancelPlanned(tx *gorm.DB, opID uint) error {
+	page := func(after uint) ([]uint, error) {
+		return fleetLockPlannedLines(tx.Where("id > ?", after).Limit(fleetAbortChunk), opID)
+	}
+	ids, err := page(0)
+	if err != nil {
+		return err
+	}
+	if len(ids) == fleetAbortChunk {
+		for len(ids) == fleetAbortChunk {
+			ids, err = page(ids[len(ids)-1])
+			if err != nil {
+				return err
+			}
+		}
+		ids, err = page(0)
+		if err != nil {
+			return err
+		}
+	}
+	for len(ids) > 0 {
+		result := tx.Model(&FleetOperationLine{}).Where("id IN ? AND operation_id = ? AND "+fleetPlannedPredicate, ids, opID).
+			Update("posting", FleetPostingCancelled)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != int64(len(ids)) {
+			return errors.New("bulk-change lines changed during cancellation")
+		}
+		if len(ids) < fleetAbortChunk {
+			break
+		}
+		ids, err = page(ids[len(ids)-1])
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // fleetAbortChanges cancels the PLANNED lines and returns the header changes of an abort. An
 // operation that ends with nothing applied holds no evidence, so it is closed at once.
 func fleetAbortChanges(tx *gorm.DB, op *FleetOperation, now time.Time, actor, reason, kind string) (map[string]any, *FleetOperationEvent, error) {
-	ids, err := fleetLockPlannedLines(tx, op.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := tx.Model(&FleetOperationLine{}).Where("id IN ? AND operation_id = ? AND posting = ?", ids, op.ID, FleetPostingPlanned).
-		Update("posting", FleetPostingCancelled).Error; err != nil {
+	if err := fleetCancelPlanned(tx, op.ID); err != nil {
 		return nil, nil, err
 	}
 	var posted int64
-	if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPosted).Count(&posted).Error; err != nil {
+	if op.TargetKind == fleetTargetKindSnapshot {
+		total, err := fleetSnapshotCounts(tx, op)
+		if err != nil {
+			return nil, nil, err
+		}
+		if total.Planned != 0 {
+			return nil, nil, errFleetWaveState
+		}
+		posted = total.Posted
+	} else if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPosted).Count(&posted).Error; err != nil {
 		return nil, nil, err
 	}
 	changes := map[string]any{"dispatch": FleetDispatchAborted, "pause_reason": reason, "state_changed_by": actor,
@@ -631,6 +691,10 @@ func withinContract(op *FleetOperation, rate int32, failure, ambiguity sql.NullI
 // Plan-time refusals never count: an operation approved with five unknown tokens and a threshold of
 // five does not pause at start.
 func fleetFailureCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
+	if op.TargetKind == fleetTargetKindSnapshot {
+		total, err := fleetSnapshotCounts(tx, op)
+		return total.Failures, err
+	}
 	var n int64
 	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND ((posting = ? AND settlement = ?) OR (posting = ? AND refused_at_plan = ?))",
 		op.ID, FleetPostingPosted, string(ledger.SettlementFailed), FleetPostingRefused, false).Count(&n).Error
@@ -638,6 +702,10 @@ func fleetFailureCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 }
 
 func fleetAmbiguityCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
+	if op.TargetKind == fleetTargetKindSnapshot {
+		total, err := fleetSnapshotCounts(tx, op)
+		return total.Ambiguities, err
+	}
 	var n int64
 	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ? AND settlement = ? AND code <> ?",
 		op.ID, FleetPostingPosted, string(ledger.SettlementAmbiguous), "TARGET_ERASED").Count(&n).Error
