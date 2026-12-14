@@ -277,6 +277,23 @@ func TestOwnershipBeforeFirstReportRejectsInvalidIncarnation(t *testing.T) {
 	requireLiveCounts(t, api, "a", "d", 0)
 }
 
+func TestOwnershipSweepCannotUndoConcurrentTransfer(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "ownership-sweep")
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Now().UTC()
+	_, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:old"}, at, 23)
+	require.NoError(t, err)
+	var scanned DeviceState
+	require.NoError(t, api.RDB.DB(ctx).First(&scanned).Error)
+	_, err = api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, at.Add(time.Second), 23)
+	require.NoError(t, err)
+	_, _, err = api.ReconcileDeviceStateAndOwners(ctx, scanned, 23, at, Owners{Anchors: []string{"customer:middle"}, At: at})
+	require.NoError(t, err)
+	var row DeviceState
+	require.NoError(t, api.RDB.DB(ctx).First(&row).Error)
+	require.Equal(t, ownerSet([]string{"customer:new"}), row.ScopeAnchors)
+}
+
 func TestOwnershipIncarnationRules(t *testing.T) {
 	for _, tc := range []struct {
 		r, f          uint64
@@ -376,4 +393,20 @@ func assertLateDeletedEventIsStampedAndReplaced(t *testing.T, api *Api, scopedRe
 		require.NoError(t, api.RDB.DB(oldOwner).Find(&readings).Error)
 		require.Empty(t, readings)
 	}
+}
+
+func TestOwnershipSweepKeepsALaterFactStamp(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "ownership-sweep-later")
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Now().UTC()
+	// A fact read after the sweep's own read (another pod's clock ahead of this one).
+	_, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, at.Add(time.Second), 23)
+	require.NoError(t, err)
+	var scanned DeviceState
+	require.NoError(t, api.RDB.DB(ctx).First(&scanned).Error)
+	_, _, err = api.ReconcileDeviceStateAndOwners(ctx, scanned, 23, at, Owners{Anchors: []string{"customer:old"}, At: at})
+	require.NoError(t, err)
+	var row DeviceState
+	require.NoError(t, api.RDB.DB(ctx).First(&row).Error)
+	require.Equal(t, ownerSet([]string{"customer:new"}), row.ScopeAnchors)
 }

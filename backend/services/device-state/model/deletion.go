@@ -219,6 +219,12 @@ func (api *Api) OrphanPage(ctx context.Context, after uint, limit int) ([]Device
 // it in place, and a fresh answer would delete it by created_at just as a stale one does,
 // so the stale answer loses nothing a current one would keep.
 func (api *Api) ReconcileDeviceState(ctx context.Context, scanned DeviceState, liveID int64, createdAt time.Time) (deleted, stamped bool, err error) {
+	return api.ReconcileDeviceStateAndOwners(ctx, scanned, liveID, createdAt, Owners{})
+}
+
+// ReconcileDeviceStateAndOwners also repairs missed transfers under the same
+// row lock, without creating a projection for a deleted or replaced device.
+func (api *Api) ReconcileDeviceStateAndOwners(ctx context.Context, scanned DeviceState, liveID int64, createdAt time.Time, owners Owners) (deleted, stamped bool, err error) {
 	err = api.deviceTransaction(ctx, scanned.DeviceToken, func(tx *gorm.DB) error {
 		var row DeviceState
 		e := deviceStateQuery(tx).Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", scanned.DeviceToken).First(&row).Error
@@ -238,9 +244,11 @@ func (api *Api) ReconcileDeviceState(ctx context.Context, scanned DeviceState, l
 		if !row.Incarnation.Valid {
 			res := tx.Unscoped().Model(&DeviceState{}).Where("id = ? AND incarnation IS NULL", row.ID).UpdateColumn("incarnation", liveID)
 			stamped = res.RowsAffected > 0
-			return res.Error
+			if res.Error != nil {
+				return res.Error
+			}
 		}
-		return nil
+		return reconcileOwners(tx, scanned, row, owners)
 	})
 	if err != nil {
 		deleted, stamped = false, false

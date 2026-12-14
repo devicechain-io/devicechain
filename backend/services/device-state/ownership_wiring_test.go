@@ -120,11 +120,15 @@ func TestAnOwnershipFactOnTheBrokerRestampsTheLiveView(t *testing.T) {
 
 type ownershipStore struct {
 	holdtest.Store
-	api   *model.Api
-	calls atomic.Int32
+	api       *model.Api
+	calls     atomic.Int32
+	transient atomic.Int32
 }
 
 func (s *ownershipStore) ApplyDeviceOwnership(ctx context.Context, token string, anchors []string, at time.Time, id uint64) (bool, error) {
+	if s.transient.Add(-1) >= 0 {
+		return false, holdtest.ConnLost
+	}
 	if s.Down.Load() {
 		return false, holdtest.DiskFull
 	}
@@ -133,13 +137,33 @@ func (s *ownershipStore) ApplyDeviceOwnership(ctx context.Context, token string,
 }
 
 func TestHeldFinalOwnershipDeliverySurvivesPodReplacement(t *testing.T) {
+	for _, scenario := range []string{"held original", "legacy ACK", "final advisory restart", "unrelated advisory"} {
+		t.Run(scenario, func(t *testing.T) { testOwnershipReplacement(t, scenario) })
+	}
+}
+
+type currentOwnership struct{ at time.Time }
+
+func (currentOwnership) Tenants(context.Context) ([]string, error) { return []string{"acme"}, nil }
+
+func (s currentOwnership) Devices(_ context.Context, tenant string, tokens []string) (map[string]processor.LiveDevice, error) {
+	if tenant != "acme" || len(tokens) != 1 || tokens[0] != "pump" {
+		return nil, fmt.Errorf("unexpected request for %q %v", tenant, tokens)
+	}
+	return map[string]processor.LiveDevice{"pump": {
+		Token: "pump", ID: 23, CreatedAt: s.at,
+		Owners: model.Owners{Anchors: []string{"customer:new"}, At: s.at.Add(time.Hour)},
+	}}, nil
+}
+
+func testOwnershipReplacement(t *testing.T, scenario string) {
 	host, port := startEmbeddedNats(t)
 	savedMs, savedCfg, savedOwners := Microservice, Configuration, OwnershipProcessor
 	t.Cleanup(func() { Microservice, Configuration, OwnershipProcessor = savedMs, savedCfg, savedOwners })
 	ctx := context.Background()
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}))
 	store := &ownershipStore{api: model.NewApi(&rdb.RdbManager{Database: db})}
 	tenant := core.WithTenant(ctx, "acme")
 	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -149,7 +173,8 @@ func TestHeldFinalOwnershipDeliverySurvivesPodReplacement(t *testing.T) {
 	require.NoError(t, err)
 
 	// Keep the service's recorder and the production durable. Each pod has its
-	// own connection and processor, and only the ownership reader is needed.
+	// own connection and processor. The deletion reader shares the recorder.
+	var other messaging.MessageReader
 	pod := func() (*messaging.NatsManager, *processor.OwnershipProcessor) {
 		ms := &core.Microservice{InstanceId: "ownership", FunctionalArea: "device-state", Readiness: core.NewReadinessGate()}
 		ms.UseMetricsRegistry(prometheus.NewRegistry())
@@ -158,6 +183,11 @@ func TestHeldFinalOwnershipDeliverySurvivesPodReplacement(t *testing.T) {
 		Microservice = ms
 		require.NoError(t, parseConfiguration())
 		spec := serviceSpec(func(n *messaging.NatsManager) error {
+			var err error
+			other, err = n.NewReader(streams.EntityDeleted)
+			if err != nil {
+				return err
+			}
 			reader, err := n.NewReader(streams.DeviceOwnership)
 			if err != nil {
 				return err
@@ -199,6 +229,30 @@ func TestHeldFinalOwnershipDeliverySurvivesPodReplacement(t *testing.T) {
 		require.Equal(t, i, msg.NumDelivered)
 		require.NoError(t, msg.NakWithDelay(10*time.Millisecond))
 	}
+	repair := func() {
+		t.Helper()
+		sweep := processor.OrphanSweep{Api: store.api, Source: currentOwnership{at}}
+		require.NoError(t, sweep.Sweep(ctx))
+		var row model.DeviceState
+		require.NoError(t, store.api.RDB.DB(tenant).First(&row).Error)
+		require.Equal(t, []string{"customer:new"}, []string(row.ScopeAnchors))
+		require.EqualValues(t, 23, row.Incarnation.Int64)
+	}
+	if scenario == "legacy ACK" {
+		// v1.16 handles a connection loss with a healthy probe as
+		// Exhausted and ACKs. No advisory will ever reach the new pod.
+		msg, err := old.Reader.ReadMessage(readCtx)
+		require.NoError(t, err)
+		require.Equal(t, messaging.MaxDeliver, msg.NumDelivered)
+		err = old.Hold.RunCtx(ctx, tenant, []messaging.Message{msg}, func(context.Context) error { return holdtest.ConnLost })
+		require.Equal(t, messaging.Exhausted, messaging.Dispose(msg, err))
+		require.NoError(t, msg.Ack())
+		require.NoError(t, first.Conn().Flush())
+		_, replacement := pod()
+		require.NoError(t, replacement.Start(ctx))
+		repair()
+		return
+	}
 	store.Down.Store(true)
 	require.NoError(t, old.Start(ctx))
 	require.Eventually(t, func() bool { return store.Probes.Load() > 0 }, 5*time.Second, 10*time.Millisecond)
@@ -208,6 +262,10 @@ func TestHeldFinalOwnershipDeliverySurvivesPodReplacement(t *testing.T) {
 	// The replacement must hold the advisory while the outage continues.
 	// Keep a second recorder pulling so a missed heartbeat costs a delivery.
 	probes := store.Probes.Load()
+	if scenario == "final advisory restart" {
+		store.Down.Store(false)
+		store.transient.Store(messaging.MaxDeliver - 1)
+	}
 	next, replacement := pod()
 	require.NoError(t, replacement.Start(ctx))
 	require.Eventually(t, func() bool { return store.Probes.Load() > probes }, 5*time.Second, 10*time.Millisecond,
@@ -217,10 +275,53 @@ func TestHeldFinalOwnershipDeliverySurvivesPodReplacement(t *testing.T) {
 	letter, err := js.GetMsg(messaging.StreamName("ownership", streams.DeadLetters), 1)
 	require.NoError(t, err, "recovery must preserve the platform dead letter")
 	require.Equal(t, messaging.ScopedSubject("ownership", "acme", streams.DeadLetters), letter.Subject)
+	capture := messaging.StreamName("ownership", streams.MaxDeliveries)
+	durable := messaging.DurableName("ownership", "device-state", streams.MaxDeliveries)
+	if scenario == "final advisory restart" {
+		require.Eventually(t, func() bool { return store.transient.Load() == 0 }, 8*time.Second, 10*time.Millisecond)
+		store.Down.Store(true)
+		probes = store.Probes.Load()
+		require.Eventually(t, func() bool {
+			info, err := js.ConsumerInfo(capture, durable)
+			return err == nil && info.Delivered.Consumer == messaging.MaxDeliver && info.NumAckPending == 1 && store.Probes.Load() > probes
+		}, 5*time.Second, 10*time.Millisecond, "recorder never held the final advisory")
+		require.NoError(t, replacement.Stop(ctx))
+		require.NoError(t, next.Stop(ctx))
+		store.Down.Store(false)
+		third, healthy := pod()
+		require.NoError(t, healthy.Start(ctx))
+		time.Sleep(time.Second)
+		js, err := third.Conn().JetStream()
+		require.NoError(t, err)
+		info, err := js.ConsumerInfo(capture, durable)
+		require.NoError(t, err)
+		require.EqualValues(t, messaging.MaxDeliver, info.Delivered.Consumer)
+		require.Zero(t, store.calls.Load(), "broker unexpectedly retried an exhausted advisory")
+		repair()
+		return
+	}
+	if scenario == "unrelated advisory" {
+		writer, err := next.NewWriter(streams.EntityDeleted)
+		require.NoError(t, err)
+		require.NoError(t, writer.WriteMessages(tenant, messaging.Message{Key: []byte("other"), Value: []byte("other")}))
+		for i := 1; i <= messaging.MaxDeliver; i++ {
+			msg, err := other.ReadMessage(readCtx)
+			require.NoError(t, err)
+			require.NoError(t, msg.NakWithDelay(10*time.Millisecond))
+		}
+		// The next pull triggers the second max-delivery advisory.
+		pull, stop := context.WithTimeout(ctx, 600*time.Millisecond)
+		defer stop()
+		_, _ = other.ReadMessage(pull)
+		require.Eventually(t, func() bool {
+			_, err := js.GetMsg(messaging.StreamName("ownership", streams.DeadLetters), 2)
+			return err == nil
+		}, 6*time.Second, 20*time.Millisecond, "ownership outage blocked the deletion letter")
+		return
+	}
 	pod()
 	time.Sleep(1500 * time.Millisecond) // Three ack windows with another puller.
-	capture := messaging.StreamName("ownership", streams.MaxDeliveries)
-	info, err := js.ConsumerInfo(capture, messaging.DurableName("ownership", "device-state", streams.MaxDeliveries))
+	info, err := js.ConsumerInfo(capture, durable)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, info.Delivered.Consumer, "the hold spent another advisory delivery")
 	require.Equal(t, 1, info.NumAckPending)

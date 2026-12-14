@@ -57,12 +57,10 @@ import (
 // The rule is a max over a total order, so it commutes, which is what lets the batch path
 // fold a device's events in Go or in SQL and land where merging them one at a time would.
 //
-// What it does not close, stated rather than implied: an event received more than
-// ownershipSettle after a change but resolved from a device-management cache that missed the
-// change's eviction (a broadcast lost with nobody disconnected, see the device-management
-// Caches doc) carries the old owners until that cache expires. The event-history stamp has
-// the same exposure for the same events; it is bounded by that cache's time to live, and
-// the next event resolved after it repairs the live view.
+// Device-management checks the live graph version before using cached event
+// relationships. A missed eviction alone cannot resurrect an earlier version.
+// For quiet devices, the startup and periodic orphan sweep reads current
+// ownership independently of both delivery budgets and legacy readers' ACKs.
 //
 // 🔴 ONLY THE LIVE VIEW IS RESTAMPED. An alarm keeps the stamp it was raised with, as an event
 // does: ADR-081 decision 4 stamps history when it is written, so a customer that owned a
@@ -75,6 +73,28 @@ import (
 // that stamped its receipt time and the device-management pod that stamped the change, and
 // the moment it takes device-management's other replicas to drop a cached owner set.
 const ownershipSettle = 30 * time.Second
+
+// Repair only the stamp we scanned, preserving its precedence against late replay.
+// If another writer won during the lookup, let the next sweep check it.
+func reconcileOwners(tx *gorm.DB, scanned, row DeviceState, owners Owners) error {
+	if owners.At.IsZero() || row.ScopeAnchorsAt.Valid != scanned.ScopeAnchorsAt.Valid ||
+		!row.ScopeAnchorsAt.Time.Equal(scanned.ScopeAnchorsAt.Time) || !slices.Equal(row.ScopeAnchors, scanned.ScopeAnchors) {
+		return nil
+	}
+	current := ownerSet(owners.Anchors)
+	if slices.Equal(row.ScopeAnchors, current) {
+		return nil
+	}
+	// The sweep's read ranks as a fact read at owners.At. A stored stamp at or
+	// after that rank was read no earlier than ours (a pod clock ahead of this
+	// one included), so its owners are never older than the ones we hold.
+	at := storedTime(owners.At).Add(ownershipSettle)
+	if row.ScopeAnchorsAt.Valid && !row.ScopeAnchorsAt.Time.Before(at) {
+		return nil
+	}
+	return tx.Model(&DeviceState{}).Where("id = ?", row.ID).
+		UpdateColumns(map[string]any{"scope_anchors": current, "scope_anchors_at": at}).Error
+}
 
 // Owners is a device's owners as one event carried them, and the precedence of that stamp.
 // A zero At means the event carried no stamp at all, and leaves the stored one alone; an

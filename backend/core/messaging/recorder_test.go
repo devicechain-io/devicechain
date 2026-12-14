@@ -161,6 +161,7 @@ func TestAdvisoryWaitsForTheNextPull(t *testing.T) {
 	srv := startEmbeddedServer(t)
 	rec := &capturedDeliveries{}
 	nmgr, readers := recorderRig(t, srv, uniqueArea("next-pull"), rec.build, streams.RaiseAlarm)
+	require.Equal(t, 1, nmgr.recorder.batchSize(), "a serial recorder can start only one advisory per pull")
 	seq := exhaust(t, nmgr, readers[0], streams.RaiseAlarm)
 
 	// No puller: three whole ack windows and nothing.

@@ -202,9 +202,13 @@ func (op *OwnershipProcessor) RecoverDeliveries(record messaging.MaxDeliveryFunc
 		if err != nil || !applicableFact(fact) {
 			return outcome, nil
 		}
-		// The recorder outlives the ownership reader. Hold its advisory under
-		// its own context and retry only the idempotent projection write.
-		err = op.Hold.RunCtx(ctx, tctx, []messaging.Message{d.Advisory}, func(c context.Context) error {
+		// The recorder serves every stream serially. Give even the first
+		// write a deadline and refresh its ACK window before entering the
+		// store. Longer outages are covered by the independent live sweep.
+		hold, cancel := context.WithTimeout(tctx, 3*time.Second)
+		defer cancel()
+		_ = d.Advisory.InProgress()
+		err = op.Hold.RunCtx(hold, hold, []messaging.Message{d.Advisory}, func(c context.Context) error {
 			_, err := op.Api.ApplyDeviceOwnership(c, fact.DeviceToken, fact.Anchors, fact.ChangedTime, fact.DeviceIncarnation)
 			return err
 		})
