@@ -292,7 +292,7 @@ func TestOwnershipRecovery(t *testing.T) {
 				tc.change(&d)
 			}
 			api := &recordingApplier{err: tc.applyErr}
-			op := &OwnershipProcessor{Microservice: &core.Microservice{InstanceId: "instance1"}, Api: api}
+			op := &OwnershipProcessor{Microservice: &core.Microservice{InstanceId: "instance1"}, Api: api, Hold: holdFor(&holdtest.Store{})}
 			records := 0
 			recoverFact := op.RecoverDeliveries(func(_ context.Context, got messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
 				records++
@@ -345,4 +345,31 @@ func TestOwnershipRecoveryHoldsFinalAdvisory(t *testing.T) {
 	require.ErrorIs(t, err, storehold.ErrReleased)
 	require.Empty(t, outcome)
 	require.Zero(t, ack.Acked.Load())
+}
+
+type slowOwnershipWrite struct {
+	progress *holdtest.Ack
+	started  bool
+}
+
+func (s *slowOwnershipWrite) ApplyDeviceOwnership(ctx context.Context, _ string, _ []string, _ time.Time, _ uint64) (bool, error) {
+	s.started = s.progress.Progress.Load() > 0
+	if _, ok := ctx.Deadline(); !ok {
+		return false, errors.New("unbounded write")
+	}
+	return true, nil
+}
+
+func TestOwnershipRecoveryProtectsFirstWrite(t *testing.T) {
+	d := abandonedFact(t)
+	msg, ack := holdtest.Msg("advisory", nil, messaging.MaxDeliver)
+	d.Advisory, d.Final = msg, true
+	api := &slowOwnershipWrite{progress: ack}
+	op := &OwnershipProcessor{Microservice: &core.Microservice{InstanceId: "instance1"}, Api: api, Hold: holdFor(&holdtest.Store{})}
+	recoverFact := op.RecoverDeliveries(func(context.Context, messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
+		return messaging.MaxDeliveryLettered, nil
+	})
+	_, err := recoverFact(t.Context(), d)
+	require.NoError(t, err)
+	require.True(t, api.started, "the ACK window was already running before the first store call")
 }

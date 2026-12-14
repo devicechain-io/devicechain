@@ -239,6 +239,9 @@ func (nmgr *NatsManager) startRecorder(ctx context.Context) error {
 		stream:  stream,
 		durable: DurableName(nmgr.Microservice.InstanceId, nmgr.Microservice.FunctionalArea, streams.MaxDeliveries),
 		filters: filters,
+		// One synchronous handler. Leave neighbours at the broker until
+		// it can start them, without spending their ACK windows.
+		fetchSize: 1,
 		// No readiness gate: recording an abandoned delivery needs nothing the data plane's
 		// auth provides, and an area that is not ready yet is exactly one that may be
 		// abandoning deliveries.
