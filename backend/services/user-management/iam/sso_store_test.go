@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -99,6 +100,36 @@ func TestCreateConnectionDefaultsTheCeilingAndRefusesAnUnknownKind(t *testing.T)
 
 	err = s.CreateIdpConnection(context.Background(), &IdpConnection{Token: "x", Kind: "weird", Issuer: "i", ClientID: "c"})
 	require.ErrorIs(t, err, ErrInvalidIdpConnection)
+}
+
+// A tenant may start purging after sign-in selects it for provisioning.
+func TestSyncManagedMembershipSkipsPurgingTenant(t *testing.T) {
+	s := newSsoStore(t)
+	ctx := context.Background()
+	ssoTenant(t, s, "acme")
+	ssoTenant(t, s, "globex")
+	conn := ssoConnection(t, s, "okta", IdpKindTenant)
+	require.NoError(t, s.ReplaceConnectionTenants(ctx, conn, []string{"acme", "globex"}))
+	require.NoError(t, s.sys(ctx).Model(conn).Updates(map[string]any{
+		"enabled": true, "discovery_approved_at": time.Now().UTC(),
+	}).Error)
+	id := ssoIdentity(t, s, "pat@example.com")
+	link := &IdentityLink{IdentityID: id.ID, ConnectionID: conn.ID, Subject: "pat"}
+	require.NoError(t, s.CreateIdentityLink(ctx, link))
+	role := Role{Scope: ScopeTenant, Token: "operator"}
+	require.NoError(t, s.CreateRole(ctx, &role))
+	tenant, err := s.TenantByToken(ctx, "acme")
+	require.NoError(t, err)
+	require.NoError(t, s.BeginTenantPurge(ctx, tenant, time.Now().UTC()))
+
+	for _, token := range []string{"acme", "globex"} {
+		changed, err := s.SyncManagedMembership(ctx, id.ID, token, conn.ID, link.ID, []Role{role})
+		require.NoError(t, err)
+		require.Equal(t, token == "globex", changed)
+	}
+	n, err := s.CountMembershipsInTenant(ctx, "acme")
+	require.NoError(t, err)
+	require.Zero(t, n)
 }
 
 func TestConnectionDeleteDisablesManagedMemberships(t *testing.T) {

@@ -238,6 +238,18 @@ func (s *Service) AddScopedMembership(ctx context.Context, email, tenant string,
 	// redemption's FOR UPDATE, but not with an older pod's foreign-key check on the identity
 	// while it inserts the same membership: FOR UPDATE could deadlock with that insert.
 	err = s.iam.InTransaction(ctx, func(tx *iam.Store) error {
+		// Take the tenant before the identity, as InviteMember does. A purge
+		// can have started (or the token changed hands) since the first read.
+		current, err := tx.LockTenant(ctx, tenant)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrTenantDeleted
+		}
+		if err != nil {
+			return err
+		}
+		if current.ID != t.ID || current.PurgeState.Deleted() {
+			return ErrTenantDeleted
+		}
 		if err := tx.LockIdentityForMembership(ctx, id.ID); err != nil {
 			return err
 		}

@@ -683,6 +683,17 @@ func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tena
 		if served == 0 {
 			return nil
 		}
+		// Provisioning checked the tenant before this transaction. Hold it
+		// through the membership write so a purge cannot pass its zero count
+		// in between. Concurrent sign-ins may share the lock.
+		err = tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+			Where("token = ? AND purge_state = ?", tenant, PurgeActive).First(&Tenant{}).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		if err := syncManagedMembershipIn(tx, identityID, tenant, connectionID, roles, &changed); err != nil {
 			return err
 		}

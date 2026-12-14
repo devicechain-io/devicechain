@@ -760,7 +760,31 @@ func (s *Service) DeleteTenant(ctx context.Context, token string) (bool, error) 
 	if err := s.requireTenantActuation(); err != nil {
 		return false, err
 	}
-	if err := s.iam.BeginTenantPurge(ctx, t, time.Now().UTC()); err != nil {
+	// The fast refusal above is advisory. Serialize the decisive count and
+	// the purge with membership creation on this tenant's row.
+	started := false
+	err = s.iam.InTransaction(ctx, func(tx *iam.Store) error {
+		current, err := tx.LockTenant(ctx, token)
+		if err != nil {
+			return err
+		}
+		if current.ID != t.ID {
+			return ErrTenantDeleted
+		}
+		if current.PurgeState.Deleted() {
+			return nil
+		}
+		n, err := tx.CountMembershipsInTenant(ctx, token)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrTenantHasMemberships
+		}
+		started = true
+		return tx.BeginTenantPurge(ctx, current, time.Now().UTC())
+	})
+	if err != nil {
 		return false, err
 	}
 	// Purge is committed even if notification fails. The purging retry path above
@@ -768,7 +792,7 @@ func (s *Service) DeleteTenant(ctx context.Context, token string) (bool, error) 
 	if err := s.notifyTenantPurgeBegan(ctx, token); err != nil {
 		return false, err
 	}
-	return true, nil
+	return started, nil
 }
 
 func (s *Service) notifyTenantPurgeBegan(ctx context.Context, token string) error {
