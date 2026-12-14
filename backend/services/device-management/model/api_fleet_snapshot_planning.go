@@ -79,29 +79,39 @@ func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *Fle
 	if err != nil {
 		return nil, err
 	}
-	safety, err := normalizeFleetSafetyWithLimit(req.Safety, limits.AttemptsPerSecond)
-	if err != nil {
-		return nil, err
-	}
 	input := fleetSnapshotPlanRequest{
 		V: 2, Tenant: tenant, SnapshotID: snapshotID, Name: req.Name, Actor: actor,
-		Kind: req.Kind, Intent: req.ConfigSet, Patch: patch, Safety: safety,
+		Kind: req.Kind, Intent: req.ConfigSet, Patch: patch,
 	}
 	intentJSON, err := input.normalizeIntent()
 	if err != nil {
 		return nil, err
 	}
-	digest, err := ledger.Digest(input)
-	if err != nil {
-		return nil, err
-	}
-	op, err := api.reserveFleetSnapshotPlan(ctx, req.Token, input, intentJSON, digest, limits)
-	if err != nil {
-		return nil, err
-	}
 	plan := fleetSnapshotCopy{fleetSnapshotPlanRequest: input}
-	if op.Dispatch == FleetDispatchPlanning && op.PlanningSpec.Valid && input.Patch != nil && len(input.Patch.Waves) != 0 {
-		if err := plan.assign(api.RDB.DB(ctx), op); err != nil {
+	if plan.needsAssignment() {
+		// Reject invalid cohorts before spending quota or consuming the token.
+		// A sealed replay must work even after the snapshot has been purged.
+		existing, err := api.fleetOperationByToken(ctx, req.Token)
+		if err != nil {
+			return nil, err
+		}
+		if existing == nil {
+			db := api.RDB.DB(ctx)
+			snap, _, err := fleetSnapshotForReservation(db, snapshotID, limits)
+			if err != nil {
+				return nil, err
+			}
+			if err := plan.assign(db, snap.DeviceCount); err != nil {
+				return nil, err
+			}
+		}
+	}
+	op, err := api.reserveFleetSnapshotPlan(ctx, req, &plan.fleetSnapshotPlanRequest, intentJSON, limits)
+	if err != nil {
+		return nil, err
+	}
+	if op.Dispatch == FleetDispatchPlanning && op.PlanningSpec.Valid && plan.needsAssignment() {
+		if err := plan.assign(api.RDB.DB(ctx), op.TargetCount); err != nil {
 			return nil, err
 		}
 	}
@@ -141,13 +151,10 @@ func fleetSnapshotPlanTenant(ctx context.Context) (string, error) {
 	return tenant, nil
 }
 
-func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, input fleetSnapshotPlanRequest, intent, digest string, limits governance.FleetCeilings) (*FleetOperation, error) {
-	spec, err := ledger.Canonical(input)
-	if err != nil {
-		return nil, err
-	}
+func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, req *FleetOperationCreateRequest, input *fleetSnapshotPlanRequest, intent string, limits governance.FleetCeilings) (*FleetOperation, error) {
 	var op FleetOperation
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	token := req.Token
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 			return err
 		}
@@ -157,37 +164,41 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		// This recheck and the reservation write use the connection that holds
 		// both locks. A racing request may have spent the capacity already.
 		err := tx.Where("token = ?", token).First(&op).Error
-		if err == nil {
+		replay := err == nil
+		if !replay && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		// A replay uses the reserved rate to reconstruct the original default.
+		// Dispatch independently checks the current tier before allowing posts.
+		ceiling := limits.AttemptsPerSecond
+		if replay {
+			ceiling = int(op.MaxPostsPerSecond)
+			if rate := req.Safety.MaxPostsPerSecond; rate != nil && *rate != op.MaxPostsPerSecond {
+				return fleetErr(FleetCodeConflict, "operation token %q is already used by a different request", token)
+			}
+		}
+		input.Safety, err = normalizeFleetSafetyWithLimit(req.Safety, ceiling)
+		if err != nil {
+			return err
+		}
+		digest, err := ledger.Digest(input)
+		if err != nil {
+			return err
+		}
+		if replay {
 			if op.RequestDigest != digest || op.ContractVersion != input.contractVersion() {
 				return fleetErr(FleetCodeConflict, "operation token %q is already used by a different request", token)
 			}
 			return nil
 		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		snap, err := fleetSnapshotForPlan(tx, input.SnapshotID)
+		spec, err := ledger.Canonical(input)
 		if err != nil {
 			return err
 		}
-		now, err := fleetDBNow(tx)
+		snap, now, err := fleetSnapshotForReservation(tx, input.SnapshotID, limits)
 		if err != nil {
 			return err
 		}
-		if snap == nil || !snap.ExpiresAt.After(now) {
-			return errFleetSnapshotPlanExpired
-		}
-		if !snap.Complete() {
-			return fleetErr(FleetCodeSnapshotIncomplete, "the snapshot walk has not completed")
-		}
-		if cap := min(fleetSnapshotPlanCap, limits.TargetsPerOperation); int(snap.DeviceCount) > cap {
-			return fleetErr(FleetCodeOperationTooLarge, "snapshot planning is limited to %d members", cap)
-		}
-		if snap.DeviceCount <= 0 {
-			return fleetErr(FleetCodeInvalidRequest, "the snapshot must contain at least one member")
-		}
-		// Reserve the header count alone. Only the fenced copy reads members,
-		// after both admission locks have been released.
 		if err := api.fleetAdmit(ctx, tx, int(snap.DeviceCount), &limits); err != nil {
 			return err
 		}
@@ -223,6 +234,31 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		return nil, err
 	}
 	return &op, nil
+}
+
+// Validate before projecting tokens and again under the admission locks.
+func fleetSnapshotForReservation(db *gorm.DB, id uint, limits governance.FleetCeilings) (*FleetTargetSnapshot, time.Time, error) {
+	snap, err := fleetSnapshotForPlan(db, id)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	now, err := fleetDBNow(db)
+	if err != nil {
+		return nil, now, err
+	}
+	if snap == nil || !snap.ExpiresAt.After(now) {
+		return nil, now, errFleetSnapshotPlanExpired
+	}
+	if !snap.Complete() {
+		return nil, now, fleetErr(FleetCodeSnapshotIncomplete, "the snapshot walk has not completed")
+	}
+	if cap := min(fleetSnapshotPlanCap, limits.TargetsPerOperation); int(snap.DeviceCount) > cap {
+		return nil, now, fleetErr(FleetCodeOperationTooLarge, "snapshot planning is limited to %d members", cap)
+	}
+	if snap.DeviceCount <= 0 {
+		return nil, now, fleetErr(FleetCodeInvalidRequest, "the snapshot must contain at least one member")
+	}
+	return snap, now, nil
 }
 
 func minFleetPlanExpiry(a, b time.Time) time.Time {

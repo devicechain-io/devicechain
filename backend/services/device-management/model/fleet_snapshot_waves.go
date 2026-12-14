@@ -18,14 +18,18 @@ type fleetSnapshotCopy struct {
 	byToken map[string]int
 }
 
-func (p *fleetSnapshotCopy) assign(db *gorm.DB, op *FleetOperation) error {
-	if op.TargetCount <= 0 || op.TargetCount > fleetSnapshotPlanCap {
+func (p *fleetSnapshotCopy) needsAssignment() bool {
+	return p.Patch != nil && len(p.Patch.Waves) > 0 && p.byToken == nil
+}
+
+func (p *fleetSnapshotCopy) assign(db *gorm.DB, count int32) error {
+	if count <= 0 || count > fleetSnapshotPlanCap {
 		return fleetErr(FleetCodeSnapshotIncomplete, "invalid snapshot size")
 	}
-	tokens := make([]string, 0, op.TargetCount)
-	for len(tokens) < int(op.TargetCount) {
+	tokens := make([]string, 0, count)
+	for len(tokens) < int(count) {
 		var page []string
-		n := min(fleetSnapshotPlanChunk, int(op.TargetCount)-len(tokens))
+		n := min(fleetSnapshotPlanChunk, int(count)-len(tokens))
 		if err := db.Model(&FleetTargetSnapshotMember{}).
 			Where("snapshot_id = ? AND ordinal > ?", p.SnapshotID, len(tokens)).
 			Order("ordinal").Limit(n).Pluck("device_token", &page).Error; err != nil {
