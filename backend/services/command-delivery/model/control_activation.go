@@ -33,6 +33,7 @@ func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return active, core.ErrNoTenant
 	}
+	db = db.Session(&gorm.Session{NewDB: true, Context: tenantWideReadContext(ctx)})
 	var policy struct {
 		TenantId        string
 		Effective       control.Mode
@@ -80,6 +81,7 @@ func (api *Api) beginEnqueue(ctx context.Context, effect ControlEffect) (*enqueu
 }
 
 func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Time) (dispatchTenantEpoch, commandControlFloor, error) {
+	tx = tx.Session(&gorm.Session{NewDB: true, Context: tenantWideReadContext(tx.Statement.Context)})
 	var floor commandControlFloor
 	placement := api.RDB.EvidencePlacementOf(tx.Statement.Context)
 	incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, captured)
@@ -129,8 +131,6 @@ func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string
 			if err == nil {
 				continue
 			}
-			// Only a definite refusal can be skipped. Uncertain evidence still
-			// defers the entire batch, even when partial delivery is allowed.
 			if !errors.As(err, &refusal) {
 				return err
 			}

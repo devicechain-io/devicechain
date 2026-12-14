@@ -83,14 +83,14 @@ permission itself.
 ### Options
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -h, --help              help for attr
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant that owns the entity (required)
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as; it must be a member of the tenant (required)
+  -h, --help[=true|false]   help for attr
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant that owns the entity (required)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -129,21 +129,21 @@ dcctl attr get <kind> <token> [key] [flags]
 ### Options
 
 ```
-  -h, --help            help for get
-  -o, --output string   output format: table or json (default "table")
-      --scope string    attribute scope: CLIENT, SERVER, SHARED (default: every scope)
+  -h, --help[=true|false]   help for get
+  -o, --output string       output format: table or json (default "table")
+      --scope string        attribute scope: CLIENT, SERVER, SHARED (default: every scope)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant that owns the entity (required)
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant that owns the entity (required)
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -191,21 +191,21 @@ dcctl attr set <kind> <token> <key> <value> [flags]
 ### Options
 
 ```
-  -h, --help           help for set
-      --scope string   attribute scope: CLIENT, SERVER, SHARED; SHARED is the only scope facets read (default "SHARED")
-      --type string    value type: STRING, LONG, DOUBLE, BOOLEAN, JSON (default: the facet's declared type)
+  -h, --help[=true|false]   help for set
+      --scope string        attribute scope: CLIENT, SERVER, SHARED; SHARED is the only scope facets read (default "SHARED")
+      --type string         value type: STRING, LONG, DOUBLE, BOOLEAN, JSON (default: the facet's declared type)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant that owns the entity (required)
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant that owns the entity (required)
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -237,20 +237,20 @@ dcctl attr unset <kind> <token> <key> [flags]
 ### Options
 
 ```
-  -h, --help           help for unset
-      --scope string   attribute scope: CLIENT, SERVER, SHARED (default "SHARED")
+  -h, --help[=true|false]   help for unset
+      --scope string        attribute scope: CLIENT, SERVER, SHARED (default "SHARED")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant that owns the entity (required)
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant that owns the entity (required)
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -283,7 +283,7 @@ dcctl backup <instance> --destination <dir> [flags]
 ```
       --blob-directory string   Read-only mounted/exported filesystem blob PVC root
       --destination string      New local backup directory (must not exist)
-  -h, --help                    help for backup
+  -h, --help[=true|false]       help for backup
       --kube-context string     Kubernetes context of the installed instance
       --nats-url string         Reachable broker URL (default: port-forward)
 ```
@@ -316,8 +316,8 @@ dcctl backup inspect <backup-set-dir> [flags]
 ### Options
 
 ```
-  -h, --help     help for inspect
-      --verify   Verify every listed snapshot's size and SHA-256 (required)
+  -h, --help[=true|false]     help for inspect
+      --verify[=true|false]   Verify every listed snapshot's size and SHA-256 (required)
 ```
 
 ### SEE ALSO
@@ -354,32 +354,32 @@ dcctl bootstrap <provider> <instance> [flags]
 ### Options
 
 ```
-      --allow-legacy-db-removal                     proceed even though this cluster still runs the pre-CloudNativePG event-store StatefulSet (dc-timescaledb-single). 🔴 This ASSERTS THAT YOU HAVE HANDLED THE DATA — it is not a migration, nothing verifies it, and applying with it set destroys that StatefulSet and brings up an empty database on the same hostname. Dump first, or use it deliberately to discard a local instance
+      --allow-legacy-db-removal[=true|false]        proceed even though this cluster still runs the pre-CloudNativePG event-store StatefulSet (dc-timescaledb-single). 🔴 This ASSERTS THAT YOU HAVE HANDLED THE DATA — it is not a migration, nothing verifies it, and applying with it set destroys that StatefulSet and brings up an empty database on the same hostname. Dump first, or use it deliberately to discard a local instance
       --broker-max-connections int                  cap the platform broker's simultaneous client connections (nats-server max_connections), devices and platform clients alike. It bounds a connection flood against the MQTT port when that is exposed (--mqtt-exposure): every connection costs a TLS handshake and, for a device, an authentication round trip. Size it above your fleet with headroom for a reconnect storm; devices past it are refused. 0 returns to the server's own limit, which is also what an instance that never set it has. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
-      --build                                       build images from source into a local registry (developer path; requires source + ko)
+      --build[=true|false]                          build images from source into a local registry (developer path; requires source + ko)
       --cluster string                              local provider: the kind cluster 'dcctl install local' prepared (default "devicechain")
-      --dev                                         local-developer preset: --build --host localhost --no-tls --yes, and implies --no-escrow (a zero-config http://localhost/ bring-up); rejects contradictory flags
+      --dev[=true|false]                            local-developer preset: --build --host localhost --no-tls --yes, and implies --no-escrow (a zero-config http://localhost/ bring-up); rejects contradictory flags
       --dev-allow-egress strings                    DEVELOPMENT ONLY, local clusters only (kind, minikube, k3d, docker-desktop, rancher-desktop): let tenant webhooks and connectors reach these private destinations (IP addresses or CIDRs, repeatable or comma-separated), for example a service on your own machine or LAN. Recorded on the instance so every upgrade keeps it, shown by 'dcctl instances', and logged as a warning by every service that uses it. The cloud metadata addresses, loopback, link-local and multicast stay blocked whatever you list. 'none' removes it. Refused on any other cluster
-      --dry-run                                     print what would happen without applying changes
+      --dry-run[=true|false]                        print what would happen without applying changes
       --enable-area strings                         additionally deploy a functional area on TOP of the profile (repeatable, e.g. --enable-area lwm2m-ingest --enable-area sparkplug-ingest). Composes with the cluster's --compact setting; validated against the area catalog (unknown area or unmet hard dependency fails before any cluster spin-up)
       --escrow-file string                          where to write the encrypted root-key escrow artifact (default ~/.devicechain/escrow/<instance>-rootkey.escrow). Refuses a path inside ~/.devicechain/instances/<instance>, which 'dcctl destroy' deletes
       --escrow-passphrase-file string               read the escrow passphrase from this file instead of $DCCTL_ESCROW_PASSPHRASE or an interactive prompt (trailing newline stripped)
-  -h, --help                                        help for bootstrap
+  -h, --help[=true|false]                           help for bootstrap
       --host string                                 ingress host to expose the instance on (default devicechain.local; use 'localhost' for a local cluster to skip the /etc/hosts edit)
       --kube-context string                         build the instance on the cluster this context reaches, prepared with 'dcctl install --kube-context'
       --lwm2m-identities string                     path to a JSON file of LwM2M DTLS-PSK credentials to provision: [{identity, psk(base64), tenant, externalId, deviceTypeToken, autoRegister}]. The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). Implies --enable-area lwm2m-ingest on a bootstrap (on an upgrade the area must already run). Validated up front (short PSK / missing tenancy fails before any cluster). A bootstrap over an instance that has identities, given none, is refused unless --withdraw-lwm2m-identities is given
-      --mqtt-device-uplinks                         let a device publish its own payload to its raw-payload MQTT topic for the decoder on its device type's profile (infrastructure.nats.mqttDeviceUplinks). Off by default; turn it on only after every event-sources and device-management replica runs a release that knows the topic, in an upgrade of its own. =false turns it off; a connected device keeps its grant until it reconnects or its session token expires. Recorded on the instance and kept by upgrade when omitted
+      --mqtt-device-uplinks[=true|false]            let a device publish its own payload to its raw-payload MQTT topic for the decoder on its device type's profile (infrastructure.nats.mqttDeviceUplinks). Off by default; turn it on only after every event-sources and device-management replica runs a release that knows the topic, in an upgrade of its own. =false turns it off; a connected device keeps its grant until it reconnects or its session token expires. Recorded on the instance and kept by upgrade when omitted
       --mqtt-exposure string                        how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default, so an upgrade never opens a port. The broker terminates TLS itself and plaintext MQTT is never exposed. Needs --mqtt-host. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
-      --mqtt-fail-closed                            make a QoS 1 PUBACK from the MQTT gateway mean the platform holds the message (infrastructure.nats.mqttFailClosed). The trade: a QoS 1 publish is REFUSED (no PUBACK, connection closed, the device resends) while the broker's MQTT message store has no leader, instead of being acknowledged and possibly lost, and the ingest ceiling is lower, so size the instance below it. It covers QoS 1 only, and its guarantee is stated for a replicated broker (a cluster installed with --ha). --mqtt-fail-closed=false turns it off again. Fixed configuration, recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted; not giving the flag leaves the platform default
+      --mqtt-fail-closed[=true|false]               make a QoS 1 PUBACK from the MQTT gateway mean the platform holds the message (infrastructure.nats.mqttFailClosed). The trade: a QoS 1 publish is REFUSED (no PUBACK, connection closed, the device resends) while the broker's MQTT message store has no leader, instead of being acknowledged and possibly lost, and the ingest ceiling is lower, so size the instance below it. It covers QoS 1 only, and its guarantee is stated for a replicated broker (a cluster installed with --ha). --mqtt-fail-closed=false turns it off again. Fixed configuration, recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted; not giving the flag leaves the platform default
       --mqtt-host string                            the DNS name devices dial for --mqtt-exposure (for example mqtt.example.com): the Gateway routes by it and it is added to the broker's certificate. One per instance. Point its DNS at the ingress controller's address (gateway) or the <broker>-mqtt-lb Service's (loadbalancer)
-      --no-escrow                                   do NOT escrow the secret-store root key. The key then exists only inside the cluster: losing the cluster makes every stored secret permanently unreadable, even from a database backup, because no DeviceChain backup contains etcd. For throwaway instances only; implied by --dev
-      --no-tls                                      serve plain HTTP instead of a self-signed cert (with --host localhost, a zero-config http://localhost/). On by default on a cluster installed without cert-manager, where --no-tls=false is refused
+      --no-escrow[=true|false]                      do NOT escrow the secret-store root key. The key then exists only inside the cluster: losing the cluster makes every stored secret permanently unreadable, even from a database backup, because no DeviceChain backup contains etcd. For throwaway instances only; implied by --dev
+      --no-tls[=true|false]                         serve plain HTTP instead of a self-signed cert (with --host localhost, a zero-config http://localhost/). On by default on a cluster installed without cert-manager, where --no-tls=false is refused
       --object-store string                         where the instance keeps tenant logos and update artifacts: none, filesystem (a volume the chart creates) or s3. Default: a small filesystem store on a cluster dcctl created, none on one it was pointed at with --kube-context. Fixed configuration, recorded on the instance and kept by 'dcctl upgrade'
       --object-store-access-mode string             filesystem store: ReadWriteOnce (default) or ReadWriteMany, which needs a storage class that supports it and is required when more than one pod shares the store
       --object-store-s3-bucket string               s3 store: the bucket (required with --object-store s3)
       --object-store-s3-credentials-secret string   s3 store: <namespace>/<name> of an EXISTING Secret with keys AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, which dcctl copies into the instance's namespace. Never the key itself: no credential is accepted on the command line or written into the instance configuration. Omit to use the pods' own AWS identity, which exists only on a cloud cluster (refused on a cluster dcctl created)
       --object-store-s3-endpoint string             s3 store: the endpoint of an S3-compatible service such as MinIO (an http:// or https:// URL without credentials)
-      --object-store-s3-path-style                  s3 store: address the bucket in the URL path, which MinIO and most S3-compatible services need
+      --object-store-s3-path-style[=true|false]     s3 store: address the bucket in the URL path, which MinIO and most S3-compatible services need
       --object-store-s3-region string               s3 store: the AWS region (required unless --object-store-s3-endpoint is set)
       --object-store-size string                    filesystem store: size of the volume, a Kubernetes quantity (default 5Gi, the chart default)
       --object-store-storage-class string           filesystem store: StorageClass of the volume (default: the cluster's default class)
@@ -390,15 +390,15 @@ dcctl bootstrap <provider> <instance> [flags]
       --restore-tsdb-from string                    disaster recovery: recover the EVENT store from this archive path (the serverName inside the backup bucket, e.g. dc-tsdb) instead of initialising an empty database. 🔴 Only takes effect when the cluster is CREATED — recover by destroying the instance and rebuilding it with this set, not by re-running against a live one. When the backups are in the cluster's in-cluster object store, destroy with --keep-backups: a destroy without it deletes the archive this reads
       --sharding string                             sharding level for this instance: off, scale. off (the default) is one unsharded event path. scale splits inbound and resolved events into three groups, one per broker server, and is not yet available: it requires the r34 qualification. Chosen once, at install, recorded on the instance and never changed. Leave it out to install a raw shardGroups block from --values (a custom configuration)
       --size string                                 size preset for this instance: base, compact, perf-12k, perf-16k, perf-20k. base (the default) is the standard sizing; perf-12k and perf-16k are the measured high-throughput shapes (one cluster without --ha, 12,000 and 16,000 events a second with event envelopes on) and need a multi-node cluster; perf-20k targets 20,000 events a second on the same shape with more broker CPU (throughput sizing, latency unvalidated); compact is the cluster's own setting (dcctl install --size compact), accepted here only on a compact cluster. Recorded on the instance and re-applied by every upgrade. A --values overlay, and an OpenTofu variable you state yourself, win over the preset
-      --skip-preflight                              skip the local-system preflight checks
+      --skip-preflight[=true|false]                 skip the local-system preflight checks
       --sparkplug-source string                     path to a YAML or JSON file of Sparkplug sources to connect: a list of {tenant, hostId, broker{url, username, password | passwordFile | passwordSecretRef{name, key}}, groups, deviceTypeToken, autoRegister, commands{enabled, hostRole, writableMetrics, ...}}. Each source is one Host Application connection out to a customer broker, bound to one tenant. The broker password is written by dcctl into a Secret of its own, dci-<instance>-sparkplug-broker, OUTSIDE the Helm release: the release records only the Secret's name and a salted digest, never the password (or name a Secret you manage yourself with passwordSecretRef, which dcctl neither reads nor writes). The sources are kept by every later upgrade. Implies --enable-area sparkplug-ingest on a bootstrap (on an upgrade the area must already run). Validated up front. A bootstrap over an instance that has sources, given none, is refused unless --withdraw-sparkplug-sources is given
       --trusted-proxies strings                     CIDR ranges of the proxies whose X-Forwarded-For the services believe (infrastructure.http.trustedProxies); repeat or comma-separate. Default: the cluster's pod range, read from its nodes, which is where the ingress controller runs; add a fronting load balancer's ranges when there is one. It is recorded on the instance and kept by every upgrade; "auto" returns to deriving it from the cluster
       --ui string                                   how the bootstrap presents itself: plain (the text output dcctl has always printed), tui (a full-screen terminal UI, when stdin, stdout and stderr are all an interactive terminal; otherwise plain, unchanged), or auto (the terminal UI on an interactive terminal, and plain everywhere else, including with --yes or --dev). --dry-run is always plain (default "plain")
       --values stringArray                          a YAML file of operator tuning (replica counts, resources, an area's own configuration), merged over the values dcctl computes (repeatable; later files win). The overlay is recorded on the instance, so 'dcctl upgrade' keeps applying it; on upgrade, --values REPLACES the recorded overlay. Only tunable values are accepted: a key dcctl owns (images, credentials, endpoints, ingress host and TLS, the area set) is refused, naming it, before anything changes
       --version string                              image version/tag to deploy (default: the published release version, or 'dev' with --build)
-      --withdraw-lwm2m-identities                   remove the instance's LwM2M identities and the Secret holding their pre-shared keys. Not combinable with --lwm2m-identities
-      --withdraw-sparkplug-sources                  remove the instance's Sparkplug sources and the Secret holding their broker passwords. Not combinable with --sparkplug-source
-  -y, --yes                                         assume yes for prompts
+      --withdraw-lwm2m-identities[=true|false]      remove the instance's LwM2M identities and the Secret holding their pre-shared keys. Not combinable with --lwm2m-identities
+      --withdraw-sparkplug-sources[=true|false]     remove the instance's Sparkplug sources and the Secret holding their broker passwords. Not combinable with --sparkplug-source
+  -y, --yes[=true|false]                            assume yes for prompts
 ```
 
 ### SEE ALSO
@@ -416,7 +416,7 @@ Operate on the message broker an instance runs on.
 ### Options
 
 ```
-  -h, --help   help for broker
+  -h, --help[=true|false]   help for broker
 ```
 
 ### SEE ALSO
@@ -464,7 +464,7 @@ dcctl broker facts <instance> [flags]
 ### Options
 
 ```
-  -h, --help                  help for facts
+  -h, --help[=true|false]     help for facts
       --kube-context string   kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
       --since duration        list only the facts stored within this long before now, for example 24h (default: every fact the stream holds)
       --tenant string         list only this tenant's facts (default: every tenant)
@@ -524,14 +524,14 @@ dcctl broker permissions [flags]
 ### Options
 
 ```
-      --device-state-affinity             include the broker grants for device-state affinity
-      --enable-area stringArray           also include this area's login on top of --profile; repeat for more
-      --failed-event-replay               include the dedicated broker grants for failed-event replay (grants do not unlock replay in this release)
-  -h, --help                              help for permissions
-      --instance-id string                the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
-      --profile string                    limit the output to the areas of this deployment profile (default: every area)
-      --resolved-event-shard-groups int   include grants for this many resolved-event shard groups (default: unsharded)
-      --with-shared-login                 also include the transitional dc_service block, for an installation upgraded from a release that had a shared login and not yet retired it
+      --device-state-affinity[=true|false]   include the broker grants for device-state affinity
+      --enable-area stringArray              also include this area's login on top of --profile; repeat for more
+      --failed-event-replay[=true|false]     include the dedicated broker grants for failed-event replay (grants do not unlock replay in this release)
+  -h, --help[=true|false]                    help for permissions
+      --instance-id string                   the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
+      --profile string                       limit the output to the areas of this deployment profile (default: every area)
+      --resolved-event-shard-groups int      include grants for this many resolved-event shard groups (default: unsharded)
+      --with-shared-login[=true|false]       also include the transitional dc_service block, for an installation upgraded from a release that had a shared login and not yet retired it
 ```
 
 ### SEE ALSO
@@ -588,7 +588,7 @@ dcctl broker rebalance <instance> [flags]
 ### Options
 
 ```
-  -h, --help                  help for rebalance
+  -h, --help[=true|false]     help for rebalance
       --kube-context string   kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
 ```
 
@@ -642,9 +642,9 @@ dcctl broker reconcile <instance> [flags]
 ### Options
 
 ```
-      --allow-ceiling-shrink   allow lowering the ceiling of inbound-events, resolved-events or the device capture stream below what it holds, which discards its oldest messages (unread ones included) at once
-  -h, --help                   help for reconcile
-      --kube-context string    kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
+      --allow-ceiling-shrink[=true|false]   allow lowering the ceiling of inbound-events, resolved-events or the device capture stream below what it holds, which discards its oldest messages (unread ones included) at once
+  -h, --help[=true|false]                   help for reconcile
+      --kube-context string                 kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
 ```
 
 ### SEE ALSO
@@ -664,14 +664,14 @@ The commands probe this instance for support. The deprecated dcctl fleet-op read
 ### Options
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -714,14 +714,14 @@ dcctl bulk-change abort TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -760,21 +760,21 @@ dcctl bulk-change create [flags]
       --settle-deadline string     Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
       --token string               Preview. Idempotency token; defaults to the input-derived SHA-256
       --type string                Preview. Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON
-      --unset                      Preview. Remove the key instead of setting a value
+      --unset[=true|false]         Preview. Remove the key instead of setting a value
       --value string               Preview. Value as text; use with --type, including for an empty value
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -794,14 +794,14 @@ An auditor verifies it offline with verify, against the instance's public trust 
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -835,14 +835,14 @@ dcctl bulk-change evidence export TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -864,14 +864,14 @@ dcctl bulk-change evidence initialize [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -901,14 +901,14 @@ dcctl bulk-change evidence trust [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -942,14 +942,14 @@ dcctl bulk-change evidence verify FILE [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -982,14 +982,14 @@ dcctl bulk-change lines TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1019,14 +1019,14 @@ dcctl bulk-change pause TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1065,21 +1065,21 @@ dcctl bulk-change plan [flags]
       --settle-deadline string     Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
       --token string               Preview. Idempotency token; defaults to the input-derived SHA-256
       --type string                Preview. Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON
-      --unset                      Preview. Remove the key instead of setting a value
+      --unset[=true|false]         Preview. Remove the key instead of setting a value
       --value string               Preview. Value as text; use with --type, including for an empty value
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1118,14 +1118,14 @@ dcctl bulk-change readiness [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1151,24 +1151,24 @@ dcctl bulk-change resolve TOKEN [flags]
 ### Options
 
 ```
-      --all-ambiguous    Preview. Resolve every ambiguous line instead of selecting ordinals
-      --note string      Preview. Why, from 1 to 1000 characters (required)
-      --ordinals ints    Preview. Positions of the lines to resolve, starting at 1
-  -o, --output string    Preview. Output format: table or json (default "table")
-      --verdict string   Preview. Verdict: confirmed or failed (required)
+      --all-ambiguous[=true|false]   Preview. Resolve every ambiguous line instead of selecting ordinals
+      --note string                  Preview. Why, from 1 to 1000 characters (required)
+      --ordinals ints                Preview. Positions of the lines to resolve, starting at 1
+  -o, --output string                Preview. Output format: table or json (default "table")
+      --verdict string               Preview. Verdict: confirmed or failed (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1202,14 +1202,14 @@ dcctl bulk-change resume TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1237,30 +1237,30 @@ dcctl bulk-change reverse TOKEN [flags]
 ### Options
 
 ```
-      --ambiguity-threshold int    Preview. Positive ambiguous line count that pauses dispatch; omitted on create: no limit
-      --create                     Preview. Create the reversal in READY; without it nothing is written
-      --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
-      --name string                Preview. Display name; defaults to the reversal token
-      --ordinals ints              Preview. Positions of the original's lines to reverse, starting at 1; default: every applied line
-  -o, --output string              Preview. Output format: table or json (default "table")
-      --override-changed           Preview. Apply every selected line even where the value changed after the original; needs a recent second factor
-      --override-ordinals ints     Preview. Apply these lines even where the value changed after the original; needs a recent second factor
-      --settle-deadline string     Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
-      --token string               Preview. Token of the reversal, unique within the tenant (required)
+      --ambiguity-threshold int         Preview. Positive ambiguous line count that pauses dispatch; omitted on create: no limit
+      --create[=true|false]             Preview. Create the reversal in READY; without it nothing is written
+      --failure-threshold int           Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
+      --max-posts-per-second int        Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
+      --name string                     Preview. Display name; defaults to the reversal token
+      --ordinals ints                   Preview. Positions of the original's lines to reverse, starting at 1; default: every applied line
+  -o, --output string                   Preview. Output format: table or json (default "table")
+      --override-changed[=true|false]   Preview. Apply every selected line even where the value changed after the original; needs a recent second factor
+      --override-ordinals ints          Preview. Apply these lines even where the value changed after the original; needs a recent second factor
+      --settle-deadline string          Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
+      --token string                    Preview. Token of the reversal, unique within the tenant (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1291,14 +1291,14 @@ dcctl bulk-change start TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1348,14 +1348,14 @@ dcctl bulk-change state [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1380,21 +1380,21 @@ dcctl bulk-change status TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
-      --watch           Preview. Wait for DISPATCHED+CLOSED, pause or abort; interrupt to stop waiting
+  -o, --output string        Preview. Output format: table or json (default "table")
+      --watch[=true|false]   Preview. Wait for DISPATCHED+CLOSED, pause or abort; interrupt to stop waiting
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. identity email (required when signing in)
-  -h, --help              Preview. help for bulk changes
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. identity password (required when signing in)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. identity email (required when signing in)
+  -h, --help[=true|false]   Preview. help for bulk changes
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. identity password (required when signing in)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1427,7 +1427,7 @@ dcctl config-schema [flags]
 ### Options
 
 ```
-  -h, --help   help for config-schema
+  -h, --help[=true|false]   help for config-schema
 ```
 
 ### SEE ALSO
@@ -1456,13 +1456,13 @@ This reads the operator plane and authenticates as an identity, not as a tenant.
 ### Options
 
 ```
-      --email string      identity to authenticate as (required)
-  -h, --help              help for dead-letters
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as (required)
+  -h, --help[=true|false]   help for dead-letters
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1498,25 +1498,25 @@ dcctl dead-letters list [flags]
 ### Options
 
 ```
-  -h, --help            help for list
-      --kind string     only this kind: detection-action, notification, command-response, connector-dispatch, event, command, control-fact
-  -o, --output string   output format: table or json (default "table")
-      --page int        records per server round-trip (default 50)
-      --pages int       how many pages to fetch before stopping (default 4)
-      --since string    only records from this RFC3339 time onward (e.g. 2026-09-04T00:00:00Z)
-      --source string   only records written by this functional area
-  -t, --tenant string   only this tenant's records
+  -h, --help[=true|false]   help for list
+      --kind string         only this kind: detection-action, notification, command-response, connector-dispatch, event, command, control-fact
+  -o, --output string       output format: table or json (default "table")
+      --page int            records per server round-trip (default 50)
+      --pages int           how many pages to fetch before stopping (default 4)
+      --since string        only records from this RFC3339 time onward (e.g. 2026-09-04T00:00:00Z)
+      --source string       only records written by this functional area
+  -t, --tenant string       only this tenant's records
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1597,13 +1597,13 @@ dcctl destroy <provider> <instance> [flags]
 ### Options
 
 ```
-      --all                   destroy EVERY instance on this machine (takes no arguments)
-      --dry-run               print what would happen without destroying anything
-  -h, --help                  help for destroy
-      --keep-backups          keep the instance's event-store backups in the cluster's in-cluster object store (they are removed by default; backups in an object store you supplied are never removed). Use it to rebuild the instance from them with --restore-tsdb-from
-      --kube-context string   kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
-      --without-state         skip tofu destroy and remove the instance by its release, database, login and namespace (for an instance whose infrastructure state is lost)
-  -y, --yes                   assume yes for prompts
+      --all[=true|false]             destroy EVERY instance on this machine (takes no arguments)
+      --dry-run[=true|false]         print what would happen without destroying anything
+  -h, --help[=true|false]            help for destroy
+      --keep-backups[=true|false]    keep the instance's event-store backups in the cluster's in-cluster object store (they are removed by default; backups in an object store you supplied are never removed). Use it to rebuild the instance from them with --restore-tsdb-from
+      --kube-context string          kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
+      --without-state[=true|false]   skip tofu destroy and remove the instance by its release, database, login and namespace (for an instance whose infrastructure state is lost)
+  -y, --yes[=true|false]             assume yes for prompts
 ```
 
 ### SEE ALSO
@@ -1624,7 +1624,7 @@ use an operator's tenant credentials; recovery is recorded in the audit log.
 ### Options
 
 ```
-  -h, --help   help for device
+  -h, --help[=true|false]   help for device
 ```
 
 ### SEE ALSO
@@ -1648,7 +1648,7 @@ dcctl device credentials DEVICE_TOKEN [flags]
 ```
       --before-renewal string   show renewals older than this renewal ID
       --email string            tenant identity with device:write
-  -h, --help                    help for credentials
+  -h, --help[=true|false]       help for credentials
   -i, --instance string         instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
       --otp string              one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --page int32              credentials page number (default 1)
@@ -1656,7 +1656,7 @@ dcctl device credentials DEVICE_TOKEN [flags]
       --password string         password for the tenant identity
   -s, --server string           instance host for platform API calls (default "localhost")
   -t, --tenant string           tenant that owns the device
-      --tls                     use HTTPS for platform endpoints (default true)
+      --tls[=true|false]        use HTTPS for platform endpoints (default true)
 ```
 
 ### SEE ALSO
@@ -1691,13 +1691,13 @@ dcctl device recover-token <token> [flags]
       --deletion-generation string       deletion generation returned by deviceTokenQuarantine
       --device-type string               device type token for an immediate create
       --email string                     identity with device:write
-  -h, --help                             help for recover-token
+  -h, --help[=true|false]                help for recover-token
   -i, --instance string                  instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
       --otp string                       one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string                  operator password
   -s, --server string                    instance host for platform API calls (default "localhost")
   -t, --tenant string                    tenant that owns the token
-      --tls                              use https for platform endpoints
+      --tls[=true|false]                 use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -1757,19 +1757,19 @@ dcctl device register [flags]
 ### Options
 
 ```
-      --external-id string     the device's serial number or other external id (required)
-  -h, --help                   help for register
-      --insecure-plaintext     send the request over plaintext http, secret included; for a local test cluster only
-  -i, --instance string        instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --key string             the provisioning profile's provision key (required)
-      --material-file string   file the device's credential is saved to before it is sent, and read back on a re-run (required)
-      --max-attempts int       give up after this many sends (0 keeps trying until --timeout) (default 10)
-      --name string            optional device name, used only when the registration creates the device
-      --secret string          the provisioning profile's provision secret; prefer --secret-file or $DCCTL_PROVISION_SECRET
-      --secret-file string     file holding the provision secret
-  -s, --server string          instance host for platform API calls (default "localhost")
-  -t, --tenant string          tenant the device registers into (required)
-      --timeout duration       give up after this long overall (0 for no limit) (default 10m0s)
+      --external-id string                the device's serial number or other external id (required)
+  -h, --help[=true|false]                 help for register
+      --insecure-plaintext[=true|false]   send the request over plaintext http, secret included; for a local test cluster only
+  -i, --instance string                   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --key string                        the provisioning profile's provision key (required)
+      --material-file string              file the device's credential is saved to before it is sent, and read back on a re-run (required)
+      --max-attempts int                  give up after this many sends (0 keeps trying until --timeout) (default 10)
+      --name string                       optional device name, used only when the registration creates the device
+      --secret string                     the provisioning profile's provision secret; prefer --secret-file or $DCCTL_PROVISION_SECRET
+      --secret-file string                file holding the provision secret
+  -s, --server string                     instance host for platform API calls (default "localhost")
+  -t, --tenant string                     tenant the device registers into (required)
+      --timeout duration                  give up after this long overall (0 for no limit) (default 10m0s)
 ```
 
 ### SEE ALSO
@@ -1797,14 +1797,14 @@ dcctl device token-quarantine <token> [flags]
 ### Options
 
 ```
-      --email string      tenant identity with device:write
-  -h, --help              help for token-quarantine
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the tenant identity
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant that owns the token
-      --tls               use HTTPS for platform endpoints (default true)
+      --email string        tenant identity with device:write
+  -h, --help[=true|false]   help for token-quarantine
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the tenant identity
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant that owns the token
+      --tls[=true|false]    use HTTPS for platform endpoints (default true)
 ```
 
 ### SEE ALSO
@@ -1884,10 +1884,10 @@ dcctl disable-area <provider> <instance> <area> [flags]
 ### Options
 
 ```
-      --dry-run               print what would happen without changing anything
-      --escrow-file string    where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The run checks it still protects the key the instance is running on
-  -h, --help                  help for disable-area
-      --kube-context string   kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
+      --dry-run[=true|false]   print what would happen without changing anything
+      --escrow-file string     where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The run checks it still protects the key the instance is running on
+  -h, --help[=true|false]      help for disable-area
+      --kube-context string    kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
 ```
 
 ### SEE ALSO
@@ -1970,9 +1970,9 @@ dcctl doctor [flags]
 
 ```
       --expect-fail string    the negative control: succeed only when this check alone fails and every other check holds its healthy baseline
-  -h, --help                  help for doctor
+  -h, --help[=true|false]     help for doctor
       --instance string       instance id; its objects are read from namespace dci-<instance> (default "default")
-      --json                  print the report as JSON (the only thing written to stdout)
+      --json[=true|false]     print the report as JSON (the only thing written to stdout)
       --kube-context string   kubeconfig context (default: current context)
       --timeout duration      bound the whole check (default 2m0s)
 ```
@@ -2045,10 +2045,10 @@ dcctl enable-area <provider> <instance> <area> [<area>...] [flags]
 ### Options
 
 ```
-      --dry-run               print what would happen without changing anything
-      --escrow-file string    where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The run checks it still protects the key the instance is running on
-  -h, --help                  help for enable-area
-      --kube-context string   kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
+      --dry-run[=true|false]   print what would happen without changing anything
+      --escrow-file string     where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The run checks it still protects the key the instance is running on
+  -h, --help[=true|false]      help for enable-area
+      --kube-context string    kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
 ```
 
 ### SEE ALSO
@@ -2069,14 +2069,14 @@ member's console shows, under the same grants.
 ### Options
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -h, --help              help for events
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant whose events are read (required)
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as; it must be a member of the tenant (required)
+  -h, --help[=true|false]   help for events
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant whose events are read (required)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -2128,27 +2128,27 @@ dcctl events failed [flags]
 ### Options
 
 ```
-      --device string   only this device token, as the sender named it
-  -h, --help            help for failed
-      --limit int       most records to fetch (default 100)
-  -o, --output string   output format: table or json (default "table")
-      --provenance      show the recorded principal kind and target device
-      --reason string   only this reason: INVALID, API_CALL_FAILED, DEVICE_NOT_FOUND, UNAUTHENTICATED, DEVICE_DISABLED, NOT_GATEWAY_CHILD, INTEGRATION_ALIAS_MISMATCH, DECODE_FAILED, UNKNOWN (any case; '-' for '_')
-      --since string    only records from this RFC3339 time onward, or this long ago (e.g. 2026-09-04T00:00:00Z or 6h); the server reads at most 31 days back
-      --summary         count failures per reason instead of listing them (default window 24h)
-      --until string    only records up to this RFC3339 time, or up to this long ago
+      --device string             only this device token, as the sender named it
+  -h, --help[=true|false]         help for failed
+      --limit int                 most records to fetch (default 100)
+  -o, --output string             output format: table or json (default "table")
+      --provenance[=true|false]   show the recorded principal kind and target device
+      --reason string             only this reason: INVALID, API_CALL_FAILED, DEVICE_NOT_FOUND, UNAUTHENTICATED, DEVICE_DISABLED, NOT_GATEWAY_CHILD, INTEGRATION_ALIAS_MISMATCH, DECODE_FAILED, UNKNOWN (any case; '-' for '_')
+      --since string              only records from this RFC3339 time onward, or this long ago (e.g. 2026-09-04T00:00:00Z or 6h); the server reads at most 31 days back
+      --summary[=true|false]      count failures per reason instead of listing them (default window 24h)
+      --until string              only records up to this RFC3339 time, or up to this long ago
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant whose events are read (required)
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant whose events are read (required)
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -2171,29 +2171,29 @@ dcctl events failed replay [flags]
 ### Options
 
 ```
-      --device string        filter by the claimed device token
-      --dry-run              preview a replay (unavailable in this release)
-  -h, --help                 help for replay
-      --id stringArray       opaque failure ID (repeatable)
-      --limit int            maximum candidates (1–100) (default 100)
-  -o, --output string        output format (table or json) (default "table")
-      --reason string        filter by failure reason
-      --request-id string    reuse this ID with the same selectors to recover an earlier submission
-      --since string         include failures since an RFC3339 time or relative duration
-      --source-area string   filter by the service that recorded the failure
-      --until string         include failures until an RFC3339 time or relative duration
+      --device string          filter by the claimed device token
+      --dry-run[=true|false]   preview a replay (unavailable in this release)
+  -h, --help[=true|false]      help for replay
+      --id stringArray         opaque failure ID (repeatable)
+      --limit int              maximum candidates (1–100) (default 100)
+  -o, --output string          output format (table or json) (default "table")
+      --reason string          filter by failure reason
+      --request-id string      reuse this ID with the same selectors to recover an earlier submission
+      --since string           include failures since an RFC3339 time or relative duration
+      --source-area string     filter by the service that recorded the failure
+      --until string           include failures until an RFC3339 time or relative duration
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant whose events are read (required)
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant whose events are read (required)
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -2211,7 +2211,7 @@ Preview: the executor is installed and verified but executes no operations in th
 ### Options
 
 ```
-  -h, --help                  help for executor
+  -h, --help[=true|false]     help for executor
       --kube-context string   kube-context to target (default: current context)
 ```
 
@@ -2240,11 +2240,11 @@ dcctl executor enroll [flags]
 ### Options
 
 ```
-      --dry-run             validate enrollment and run read-only checks, then print the objects that would be applied
-      --escrow-dir string   directory containing existing instance root-key escrow artifacts (default: the dcctl escrow directory)
-  -h, --help                help for enroll
-      --image string        executor image pinned as ref@sha256:<64 lowercase hex digits>
-      --owner string        executor owner (DNS label, at most 63 characters)
+      --dry-run[=true|false]   validate enrollment and run read-only checks, then print the objects that would be applied
+      --escrow-dir string      directory containing existing instance root-key escrow artifacts (default: the dcctl escrow directory)
+  -h, --help[=true|false]      help for enroll
+      --image string           executor image pinned as ref@sha256:<64 lowercase hex digits>
+      --owner string           executor owner (DNS label, at most 63 characters)
 ```
 
 ### Options inherited from parent commands
@@ -2268,7 +2268,7 @@ Preview: the executor is installed and verified but executes no operations in th
 ### Options
 
 ```
-  -h, --help   help for releases
+  -h, --help[=true|false]   help for releases
 ```
 
 ### Options inherited from parent commands
@@ -2299,8 +2299,8 @@ dcctl executor releases allow [flags]
 ### Options
 
 ```
-      --dry-run   check the enrollment and print the approval that would be written, without writing it
-  -h, --help      help for allow
+      --dry-run[=true|false]   check the enrollment and print the approval that would be written, without writing it
+  -h, --help[=true|false]      help for allow
 ```
 
 ### Options inherited from parent commands
@@ -2328,7 +2328,7 @@ dcctl executor status [flags]
 ### Options
 
 ```
-  -h, --help   help for status
+  -h, --help[=true|false]   help for status
 ```
 
 ### Options inherited from parent commands
@@ -2356,8 +2356,8 @@ dcctl executor unenroll [flags]
 ### Options
 
 ```
-      --force   mark non-terminal operations Refused/Unenrolled even when no executor is enrolled, then remove any enrolled executor
-  -h, --help    help for unenroll
+      --force[=true|false]   mark non-terminal operations Refused/Unenrolled even when no executor is enrolled, then remove any enrolled executor
+  -h, --help[=true|false]    help for unenroll
 ```
 
 ### Options inherited from parent commands
@@ -2377,7 +2377,7 @@ Inspect an instance's high-availability posture
 ### Options
 
 ```
-  -h, --help   help for ha
+  -h, --help[=true|false]   help for ha
 ```
 
 ### SEE ALSO
@@ -2442,14 +2442,14 @@ dcctl ha leaders [flags]
 ### Options
 
 ```
-      --expect-fail           invert the exit status: succeed only if the check FAILS (the negative control)
-  -h, --help                  help for leaders
-      --instance string       instance id; its services and broker run in namespace dci-<instance> (default "default")
-      --json                  print the report as JSON
-      --kube-context string   kubeconfig context (default: current context)
-      --nats-url string       dial this NATS URL instead of opening a port-forward
-      --settle duration       keep re-reading for this long while the broker is UNSETTLED (an election under way, a replica behind). A FAIL is reported at once. 0 disables it (default 30s)
-      --timeout duration      bound the whole check (default 2m0s)
+      --expect-fail[=true|false]   invert the exit status: succeed only if the check FAILS (the negative control)
+  -h, --help[=true|false]          help for leaders
+      --instance string            instance id; its services and broker run in namespace dci-<instance> (default "default")
+      --json[=true|false]          print the report as JSON
+      --kube-context string        kubeconfig context (default: current context)
+      --nats-url string            dial this NATS URL instead of opening a port-forward
+      --settle duration            keep re-reading for this long while the broker is UNSETTLED (an election under way, a replica behind). A FAIL is reported at once. 0 disables it (default 30s)
+      --timeout duration           bound the whole check (default 2m0s)
 ```
 
 ### SEE ALSO
@@ -2508,16 +2508,16 @@ dcctl ha verify [flags]
 ### Options
 
 ```
-      --expect-fail           invert the exit status: succeed only if the check FAILS (the negative control)
-  -h, --help                  help for verify
-      --instance string       instance id; its services and broker run in namespace dci-<instance> (default "default")
-      --json                  print the report as JSON
-      --kube-context string   kubeconfig context (default: current context)
-      --nats-url string       dial this NATS URL instead of opening a port-forward
-      --probe-mqtt            open one MQTT connection first so the broker's $MQTT_* streams exist and their replica factor can be observed. MUTATES the broker (it creates those streams if no client has ever connected), so it is off by default
-      --replicas int          override the declared replica factor (default: read from the instance's deployed configuration)
-      --settle duration       keep re-checking for this long while assertions fail, for the interval in which a RAFT peer set is reconfiguring or a consumer group is remapping. Never turns a failure into a pass: on expiry the last assertion report is returned in full (if the last attempt could not collect state at all, that collection error is returned instead). 0 disables it (default 1m30s)
-      --timeout duration      bound the whole check (default 5m0s)
+      --expect-fail[=true|false]   invert the exit status: succeed only if the check FAILS (the negative control)
+  -h, --help[=true|false]          help for verify
+      --instance string            instance id; its services and broker run in namespace dci-<instance> (default "default")
+      --json[=true|false]          print the report as JSON
+      --kube-context string        kubeconfig context (default: current context)
+      --nats-url string            dial this NATS URL instead of opening a port-forward
+      --probe-mqtt[=true|false]    open one MQTT connection first so the broker's $MQTT_* streams exist and their replica factor can be observed. MUTATES the broker (it creates those streams if no client has ever connected), so it is off by default
+      --replicas int               override the declared replica factor (default: read from the instance's deployed configuration)
+      --settle duration            keep re-checking for this long while assertions fail, for the interval in which a RAFT peer set is reconfiguring or a consumer group is remapping. Never turns a failure into a pass: on expiry the last assertion report is returned in full (if the last attempt could not collect state at all, that collection error is returned instead). 0 disables it (default 1m30s)
+      --timeout duration           bound the whole check (default 5m0s)
 ```
 
 ### SEE ALSO
@@ -2580,19 +2580,19 @@ dcctl ha verify-db [flags]
 ### Options
 
 ```
-      --alias-service string   the Service name clients use, whose selector must be the operator-maintained primary alias; empty skips that check (and says so in the report) (default "dc-postgresql")
-      --cluster string         the CloudNativePG Cluster object to check (default "dc-rdb")
-      --durability string      the dataDurability this store is expected to declare, checked only with --require-synchronous. Empty means "required". The event store runs "preferred" so a lost standby degrades it to asynchronous replication instead of applying backpressure to ingest, so checking it against "required" would report a correct configuration as broken
-      --expect-fail            invert the exit status: succeed only if the check FAILS (the negative control)
-  -h, --help                   help for verify-db
-      --instances int          expected instance count (default: read from the live Cluster spec). State it explicitly for the negative control — read from the spec, a single-instance store expects one instance and duly has one, so it can never fail
-      --json                   print the report as JSON
-      --kube-context string    kubeconfig context (default: current context)
-      --namespace string       namespace holding the CloudNativePG Cluster: dc-system for the shared relational store (dc-rdb), dci-<instance> for that instance's event store (dc-tsdb) (default "dc-system")
-      --require-synchronous    demand synchronous replication. Deliberately NOT derived from the Cluster spec: a pruned or misspelled field leaves a spec that asks for nothing, which a spec-derived check would happily confirm
-      --settle duration        keep re-checking for this long while assertions fail, for the interval in which a failover is completing or a standby rejoining. Never turns a failure into a pass: on expiry the last assertion report is returned in full (if the last attempt could not collect state at all, that collection error is returned instead). 0 disables it (default 1m30s)
-      --timeout duration       bound the whole check (default 5m0s)
-      --timescale-jobs         also assert TimescaleDB background-job health across every database on the server. Continuous aggregates, retention and compression are all background jobs: if the scheduler stops, the database stays up, replicates, fails over and passes every other check here while silently no longer aggregating
+      --alias-service string               the Service name clients use, whose selector must be the operator-maintained primary alias; empty skips that check (and says so in the report) (default "dc-postgresql")
+      --cluster string                     the CloudNativePG Cluster object to check (default "dc-rdb")
+      --durability string                  the dataDurability this store is expected to declare, checked only with --require-synchronous. Empty means "required". The event store runs "preferred" so a lost standby degrades it to asynchronous replication instead of applying backpressure to ingest, so checking it against "required" would report a correct configuration as broken
+      --expect-fail[=true|false]           invert the exit status: succeed only if the check FAILS (the negative control)
+  -h, --help[=true|false]                  help for verify-db
+      --instances int                      expected instance count (default: read from the live Cluster spec). State it explicitly for the negative control — read from the spec, a single-instance store expects one instance and duly has one, so it can never fail
+      --json[=true|false]                  print the report as JSON
+      --kube-context string                kubeconfig context (default: current context)
+      --namespace string                   namespace holding the CloudNativePG Cluster: dc-system for the shared relational store (dc-rdb), dci-<instance> for that instance's event store (dc-tsdb) (default "dc-system")
+      --require-synchronous[=true|false]   demand synchronous replication. Deliberately NOT derived from the Cluster spec: a pruned or misspelled field leaves a spec that asks for nothing, which a spec-derived check would happily confirm
+      --settle duration                    keep re-checking for this long while assertions fail, for the interval in which a failover is completing or a standby rejoining. Never turns a failure into a pass: on expiry the last assertion report is returned in full (if the last attempt could not collect state at all, that collection error is returned instead). 0 disables it (default 1m30s)
+      --timeout duration                   bound the whole check (default 5m0s)
+      --timescale-jobs[=true|false]        also assert TimescaleDB background-job health across every database on the server. Continuous aggregates, retention and compression are all background jobs: if the scheduler stops, the database stays up, replicates, fails over and passes every other check here while silently no longer aggregating
 ```
 
 ### SEE ALSO
@@ -2662,47 +2662,47 @@ dcctl install <provider> [flags]
 ### Options
 
 ```
-      --alert-config string                use this Alertmanager configuration file as it is, for receivers beyond webhook and email (Slack, PagerDuty, OpsGenie, Teams...). It replaces what --alert-webhook and --alert-email would build, so route the Watchdog alert inside it; dcctl checks that it parses and that every route names a receiver it defines
-      --alert-email strings                send alerts to this address (repeatable). Needs --alert-smtp-host and --alert-smtp-from
-      --alert-smtp-from string             sender address for --alert-email
-      --alert-smtp-host string             SMTP server for --alert-email, as host:port (for example smtp.example.com:587)
-      --alert-smtp-password-file string    read the SMTP password from this file, so it never appears in the process list or shell history
-      --alert-smtp-user string             SMTP user for --alert-email. Needs --alert-smtp-password-file
-      --alert-watchdog-webhook string      send the always-firing Watchdog alert to this URL, every minute, so a dead-man's-switch service (Healthchecks, Dead Man's Snitch, Cronitor) tells you when the alerting pipeline itself goes silent. Without it a broken Alertmanager looks exactly like a healthy, quiet cluster
-      --alert-webhook string               send alerts to this webhook URL (Alertmanager's webhook format, which Slack-compatible relays, PagerDuty, Opsgenie and most incident tools accept). Every alert the platform raises is dropped without a receiver. The URL is a credential and is kept in a Secret, never in the infrastructure state. Naming any --alert-* flag restates ALL the routing
-      --allow-legacy-db-removal            proceed even though this cluster still runs the pre-CloudNativePG relational StatefulSet (dc-postgresql). 🔴 This ASSERTS THAT YOU HAVE HANDLED THE DATA — applying with it set destroys that StatefulSet and brings up an empty database on the same hostname
-      --aws-nlb string                     EKS: which ingress controllers' LoadBalancer Services get an AWS Network Load Balancer (service.beta.kubernetes.io/aws-load-balancer-type: nlb) instead of the Classic one a plain Service gets: traefik, nginx, all, or none (turns it off). Only a Network Load Balancer passes the client's address through, which the per-source rate limits and the trusted-proxy rule depend on. Left off, each controller's Service keeps what it has. A value that CHANGES an existing Service replaces its load balancer and so changes the hostname clients resolve: repoint DNS afterwards (the install says so). traefik alone leaves ingress-nginx's Service as it is, for a cluster mid-cutover
-      --backup-credentials-file string     send database backups to an object store you already own, described by this JSON file: {endpointUrl, bucketRdb, bucketTsdb, accessKeyId, secretAccessKey}. Without it the cluster provisions its own in-cluster store, which lives in the same failure domain as the databases it backs up. Keep the file readable only by you
-      --backup-snapshot-class string       take each database's daily base backup as a CSI volume snapshot with this VolumeSnapshotClass instead of a full copy in the backup store. A full copy still goes to the store weekly, WAL archiving is unchanged, and restores still read the store. The class must exist, use deletionPolicy Delete, and belong to the driver that provisions the database volumes. Every instance on the cluster follows it
-      --build                              developer path: ko-build the operator image from this source checkout and push it to a local registry, instead of pulling a published one. Builds ONLY the operator; the service images are an instance's and are built by dcctl bootstrap --build
-      --clear-alert-routing                remove the alert routing: alerts go back to no receiver and the instance reports ALERTS NOT ROUTED
-      --cluster string                     local provider: the kind cluster to create or use (default "devicechain")
-      --compact                            small-footprint preset for the cluster and every instance on it: smaller volumes, lowered JetStream/KV ceilings and scheduling requests, no monitoring stack, and — unless --no-tls=false — no cert-manager and therefore no database backups. Instances on a compact cluster keep the default profile or a smaller one
-      --database-node-selector strings     run the databases only on nodes with this label, as key=value (repeatable; every label must match). Applies to the relational store and to the event store of every instance bootstrapped on the cluster. Refused when too few schedulable nodes match
-      --database-toleration strings        let the databases run on nodes with this taint, written as kubectl taint writes it: key=value:Effect, or key:Effect for any value (repeatable). Needs --database-node-selector
-      --dev                                local-developer preset: --build --yes (builds the operator image from this source checkout); rejects contradictory flags
-      --dry-run                            print what would happen without applying changes
-      --expose-lan                         local provider: create the kind cluster with its ports (80, 443 and the MQTT ports 1883-1885) published on every host interface instead of 127.0.0.1 only, so other machines on the network can reach the console and the broker. Off by default: a local install is reachable only from this machine. Applies only when the cluster is created
-      --ha                                 a replicated relational store (3 CloudNativePG instances, synchronous), and every instance bootstrapped on this cluster HA too: a 3-server NATS cluster with replicated streams and a replicated event store. Needs at least 3 schedulable nodes; database volumes are sized per instance
-  -h, --help                               help for install
-      --kube-context string                install into this existing cluster instead of a local kind cluster (never created or deleted by dcctl)
-      --max-connections int                the relational store's connection budget (default 700 on a first install, and what the cluster has on a re-run). Each instance reserves (its relational services x 40) of it when bootstrapped; the default admits two default-profile instances
-      --mqtt-gateway                       open TCP 8883 on the ingress controller (Traefik) so an instance can serve MQTT over TLS to devices outside the cluster through its Gateway (dcctl bootstrap|upgrade --mqtt-exposure gateway). It publishes a NEW port on the controller's load balancer, so it is off unless asked for. The broker terminates TLS itself; the controller passes the connection through by SNI. Left off, the install keeps whatever the controller's Service has; --mqtt-gateway=false closes it
-      --no-cnpg                            skip the CloudNativePG operator and the database backup plugin — for a cluster that ALREADY runs CNPG, since Helm cannot adopt objects another installer created
-      --no-monitoring                      skip the monitoring stack (Prometheus/Grafana); instances on the cluster render no ServiceMonitors or alerts
-      --no-splash                          with the terminal UI: skip the DeviceChain logo shown before the install starts
-      --no-tls                             with --compact: instances serve plain HTTP, so cert-manager is not installed and database backups (whose plugin needs it) are off. --compact --no-tls=false keeps both
-  -o, --output string                      output format: text (the output dcctl has always printed) or json (the install's events, one JSON object per line on stdout and nothing else there, for automation; it never reads stdin, so a confirmation is given with --yes or the run is refused before it changes anything) (default "text")
-      --registry string                    pull the operator image from this registry (default: the published registry, or the local one with --build)
-      --relational-store-max-wal-mib int   relational store max_wal_size soft checkpoint target in MiB (0: stock default; positive: at least 64). Omitted keeps the recorded choice, or the root default on a first install. Recorded before apply; limited to a quarter of storage by the root
-      --remove-legacy-ingress              remove ingress-nginx from a cluster that still runs it. An install otherwise leaves it serving and installs Traefik beside it. Refused while any Ingress object in the cluster still names its class (each instance must first be moved with 'dcctl upgrade --drop-legacy-ingress'); on a local cluster Traefik takes the node's ports 80 and 443 in the same apply
-      --restore-rdb-at string              stop the relational store's recovery at this RFC3339 timestamp instead of replaying the whole archive. For the disaster where the data was destroyed correctly — a bad migration, a mistaken delete — so pick a moment strictly before the damage. Needs --restore-rdb-from
-      --restore-rdb-from string            disaster recovery: recover the RELATIONAL store from this archive path (the serverName inside the backup bucket, e.g. dc-rdb) instead of initialising an empty database. 🔴 Only takes effect when the store is CREATED — recover by installing into a cluster whose relational store is not there, not by re-running against a live one
-      --size string                        cluster size: base (the default) or compact, which is the same as --compact. The perf sizes are chosen per instance with dcctl bootstrap --size
-      --skip-preflight                     skip the local-system preflight checks
-      --ui string                          how the install presents itself: plain (the text output dcctl has always printed), tui (a full-screen terminal UI, when stdin, stdout and stderr are all an interactive terminal; otherwise plain, unchanged), or auto (the terminal UI on an interactive terminal, and plain everywhere else, including with --yes or --dev). --dry-run is always plain (default "plain")
-      --version string                     install the operator at this released tag (default: the release this dcctl was built for). This is the CLUSTER's version — the instances on it carry their own
-  -y, --yes                                assume yes for prompts
+      --alert-config string                    use this Alertmanager configuration file as it is, for receivers beyond webhook and email (Slack, PagerDuty, OpsGenie, Teams...). It replaces what --alert-webhook and --alert-email would build, so route the Watchdog alert inside it; dcctl checks that it parses and that every route names a receiver it defines
+      --alert-email strings                    send alerts to this address (repeatable). Needs --alert-smtp-host and --alert-smtp-from
+      --alert-smtp-from string                 sender address for --alert-email
+      --alert-smtp-host string                 SMTP server for --alert-email, as host:port (for example smtp.example.com:587)
+      --alert-smtp-password-file string        read the SMTP password from this file, so it never appears in the process list or shell history
+      --alert-smtp-user string                 SMTP user for --alert-email. Needs --alert-smtp-password-file
+      --alert-watchdog-webhook string          send the always-firing Watchdog alert to this URL, every minute, so a dead-man's-switch service (Healthchecks, Dead Man's Snitch, Cronitor) tells you when the alerting pipeline itself goes silent. Without it a broken Alertmanager looks exactly like a healthy, quiet cluster
+      --alert-webhook string                   send alerts to this webhook URL (Alertmanager's webhook format, which Slack-compatible relays, PagerDuty, Opsgenie and most incident tools accept). Every alert the platform raises is dropped without a receiver. The URL is a credential and is kept in a Secret, never in the infrastructure state. Naming any --alert-* flag restates ALL the routing
+      --allow-legacy-db-removal[=true|false]   proceed even though this cluster still runs the pre-CloudNativePG relational StatefulSet (dc-postgresql). 🔴 This ASSERTS THAT YOU HAVE HANDLED THE DATA — applying with it set destroys that StatefulSet and brings up an empty database on the same hostname
+      --aws-nlb string                         EKS: which ingress controllers' LoadBalancer Services get an AWS Network Load Balancer (service.beta.kubernetes.io/aws-load-balancer-type: nlb) instead of the Classic one a plain Service gets: traefik, nginx, all, or none (turns it off). Only a Network Load Balancer passes the client's address through, which the per-source rate limits and the trusted-proxy rule depend on. Left off, each controller's Service keeps what it has. A value that CHANGES an existing Service replaces its load balancer and so changes the hostname clients resolve: repoint DNS afterwards (the install says so). traefik alone leaves ingress-nginx's Service as it is, for a cluster mid-cutover
+      --backup-credentials-file string         send database backups to an object store you already own, described by this JSON file: {endpointUrl, bucketRdb, bucketTsdb, accessKeyId, secretAccessKey}. Without it the cluster provisions its own in-cluster store, which lives in the same failure domain as the databases it backs up. Keep the file readable only by you
+      --backup-snapshot-class string           take each database's daily base backup as a CSI volume snapshot with this VolumeSnapshotClass instead of a full copy in the backup store. A full copy still goes to the store weekly, WAL archiving is unchanged, and restores still read the store. The class must exist, use deletionPolicy Delete, and belong to the driver that provisions the database volumes. Every instance on the cluster follows it
+      --build[=true|false]                     developer path: ko-build the operator image from this source checkout and push it to a local registry, instead of pulling a published one. Builds ONLY the operator; the service images are an instance's and are built by dcctl bootstrap --build
+      --clear-alert-routing[=true|false]       remove the alert routing: alerts go back to no receiver and the instance reports ALERTS NOT ROUTED
+      --cluster string                         local provider: the kind cluster to create or use (default "devicechain")
+      --compact[=true|false]                   small-footprint preset for the cluster and every instance on it: smaller volumes, lowered JetStream/KV ceilings and scheduling requests, no monitoring stack, and — unless --no-tls=false — no cert-manager and therefore no database backups. Instances on a compact cluster keep the default profile or a smaller one
+      --database-node-selector strings         run the databases only on nodes with this label, as key=value (repeatable; every label must match). Applies to the relational store and to the event store of every instance bootstrapped on the cluster. Refused when too few schedulable nodes match
+      --database-toleration strings            let the databases run on nodes with this taint, written as kubectl taint writes it: key=value:Effect, or key:Effect for any value (repeatable). Needs --database-node-selector
+      --dev[=true|false]                       local-developer preset: --build --yes (builds the operator image from this source checkout); rejects contradictory flags
+      --dry-run[=true|false]                   print what would happen without applying changes
+      --expose-lan[=true|false]                local provider: create the kind cluster with its ports (80, 443 and the MQTT ports 1883-1885) published on every host interface instead of 127.0.0.1 only, so other machines on the network can reach the console and the broker. Off by default: a local install is reachable only from this machine. Applies only when the cluster is created
+      --ha[=true|false]                        a replicated relational store (3 CloudNativePG instances, synchronous), and every instance bootstrapped on this cluster HA too: a 3-server NATS cluster with replicated streams and a replicated event store. Needs at least 3 schedulable nodes; database volumes are sized per instance
+  -h, --help[=true|false]                      help for install
+      --kube-context string                    install into this existing cluster instead of a local kind cluster (never created or deleted by dcctl)
+      --max-connections int                    the relational store's connection budget (default 700 on a first install, and what the cluster has on a re-run). Each instance reserves (its relational services x 40) of it when bootstrapped; the default admits two default-profile instances
+      --mqtt-gateway[=true|false]              open TCP 8883 on the ingress controller (Traefik) so an instance can serve MQTT over TLS to devices outside the cluster through its Gateway (dcctl bootstrap|upgrade --mqtt-exposure gateway). It publishes a NEW port on the controller's load balancer, so it is off unless asked for. The broker terminates TLS itself; the controller passes the connection through by SNI. Left off, the install keeps whatever the controller's Service has; --mqtt-gateway=false closes it
+      --no-cnpg[=true|false]                   skip the CloudNativePG operator and the database backup plugin — for a cluster that ALREADY runs CNPG, since Helm cannot adopt objects another installer created
+      --no-monitoring[=true|false]             skip the monitoring stack (Prometheus/Grafana); instances on the cluster render no ServiceMonitors or alerts
+      --no-splash[=true|false]                 with the terminal UI: skip the DeviceChain logo shown before the install starts
+      --no-tls[=true|false]                    with --compact: instances serve plain HTTP, so cert-manager is not installed and database backups (whose plugin needs it) are off. --compact --no-tls=false keeps both
+  -o, --output string                          output format: text (the output dcctl has always printed) or json (the install's events, one JSON object per line on stdout and nothing else there, for automation; it never reads stdin, so a confirmation is given with --yes or the run is refused before it changes anything) (default "text")
+      --registry string                        pull the operator image from this registry (default: the published registry, or the local one with --build)
+      --relational-store-max-wal-mib int       relational store max_wal_size soft checkpoint target in MiB (0: stock default; positive: at least 64). Omitted keeps the recorded choice, or the root default on a first install. Recorded before apply; limited to a quarter of storage by the root
+      --remove-legacy-ingress[=true|false]     remove ingress-nginx from a cluster that still runs it. An install otherwise leaves it serving and installs Traefik beside it. Refused while any Ingress object in the cluster still names its class (each instance must first be moved with 'dcctl upgrade --drop-legacy-ingress'); on a local cluster Traefik takes the node's ports 80 and 443 in the same apply
+      --restore-rdb-at string                  stop the relational store's recovery at this RFC3339 timestamp instead of replaying the whole archive. For the disaster where the data was destroyed correctly — a bad migration, a mistaken delete — so pick a moment strictly before the damage. Needs --restore-rdb-from
+      --restore-rdb-from string                disaster recovery: recover the RELATIONAL store from this archive path (the serverName inside the backup bucket, e.g. dc-rdb) instead of initialising an empty database. 🔴 Only takes effect when the store is CREATED — recover by installing into a cluster whose relational store is not there, not by re-running against a live one
+      --size string                            cluster size: base (the default) or compact, which is the same as --compact. The perf sizes are chosen per instance with dcctl bootstrap --size
+      --skip-preflight[=true|false]            skip the local-system preflight checks
+      --ui string                              how the install presents itself: plain (the text output dcctl has always printed), tui (a full-screen terminal UI, when stdin, stdout and stderr are all an interactive terminal; otherwise plain, unchanged), or auto (the terminal UI on an interactive terminal, and plain everywhere else, including with --yes or --dev). --dry-run is always plain (default "plain")
+      --version string                         install the operator at this released tag (default: the release this dcctl was built for). This is the CLUSTER's version — the instances on it carry their own
+  -y, --yes[=true|false]                       assume yes for prompts
 ```
 
 ### SEE ALSO
@@ -2716,7 +2716,7 @@ Inspect the DeviceChain instances on this machine
 ### Options
 
 ```
-  -h, --help   help for instances
+  -h, --help[=true|false]   help for instances
 ```
 
 ### SEE ALSO
@@ -2735,7 +2735,7 @@ Recover an operator account without signing in, with cluster credentials
 ### Options
 
 ```
-  -h, --help   help for break-glass
+  -h, --help[=true|false]   help for break-glass
 ```
 
 ### SEE ALSO
@@ -2786,12 +2786,12 @@ dcctl instances break-glass mfa-reset [email] [flags]
 ### Options
 
 ```
-      --email string          the operator identity's address (or give it as the argument)
-  -h, --help                  help for mfa-reset
-      --instance string       instance whose pod to run in (required)
-      --kube-context string   kube context of the cluster the instance runs in (default: the one recorded for the instance, else the current one)
-      --password-stdin        read the new password as one line from stdin instead of generating one
-  -y, --yes                   skip the confirmation prompt
+      --email string                  the operator identity's address (or give it as the argument)
+  -h, --help[=true|false]             help for mfa-reset
+      --instance string               instance whose pod to run in (required)
+      --kube-context string           kube context of the cluster the instance runs in (default: the one recorded for the instance, else the current one)
+      --password-stdin[=true|false]   read the new password as one line from stdin instead of generating one
+  -y, --yes[=true|false]              skip the confirmation prompt
 ```
 
 ### SEE ALSO
@@ -2833,8 +2833,8 @@ dcctl instances list [flags]
 ### Options
 
 ```
-  -h, --help            help for list
-  -o, --output string   output format: table or json (default "table")
+  -h, --help[=true|false]   help for list
+  -o, --output string       output format: table or json (default "table")
 ```
 
 ### SEE ALSO
@@ -2878,7 +2878,7 @@ dcctl instances reclaim [flags]
 ### Options
 
 ```
-  -h, --help                  help for reclaim
+  -h, --help[=true|false]     help for reclaim
       --kube-context string   kube context of the cluster whose lock to take (required off the machine that bootstrapped it)
 ```
 
@@ -2926,10 +2926,10 @@ dcctl instances release <instance> [flags]
 ### Options
 
 ```
-      --force                 release even when the cluster's operator does not match this dcctl
-  -h, --help                  help for release
+      --force[=true|false]    release even when the cluster's operator does not match this dcctl
+  -h, --help[=true|false]     help for release
       --kube-context string   kube context of the cluster holding the declaration
-      --yes                   skip the confirmation prompt
+      --yes[=true|false]      skip the confirmation prompt
 ```
 
 ### SEE ALSO
@@ -2960,7 +2960,7 @@ dcctl instances rewrite-storage [flags]
 ### Options
 
 ```
-  -h, --help                  help for rewrite-storage
+  -h, --help[=true|false]     help for rewrite-storage
       --kube-context string   Kubeconfig context of the cluster to rewrite (required)
 ```
 
@@ -2979,14 +2979,14 @@ Preview. Read and change tenant intents using your own tenant identity. Reading 
 ### Options
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3030,14 +3030,14 @@ dcctl intent counts TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3068,14 +3068,14 @@ dcctl intent create [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3106,14 +3106,14 @@ dcctl intent edit TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3143,14 +3143,14 @@ dcctl intent get TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3181,14 +3181,14 @@ dcctl intent list [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3220,14 +3220,14 @@ dcctl intent plans TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3259,14 +3259,14 @@ dcctl intent preview [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3297,14 +3297,14 @@ dcctl intent publish TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3334,14 +3334,14 @@ dcctl intent resume TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3371,14 +3371,14 @@ dcctl intent retire TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3409,14 +3409,14 @@ dcctl intent rollback TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3448,14 +3448,14 @@ dcctl intent shadow-report TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3479,22 +3479,22 @@ dcctl intent status TOKEN [flags]
 ### Options
 
 ```
-      --after string    Preview. Resume a watch after this saved cursor
-  -o, --output string   Preview. Output format: table or json (default "table")
-      --watch           Preview. Pull new events after printing the current snapshot
+      --after string         Preview. Resume a watch after this saved cursor
+  -o, --output string        Preview. Output format: table or json (default "table")
+      --watch[=true|false]   Preview. Pull new events after printing the current snapshot
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3525,14 +3525,14 @@ dcctl intent suspend TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3562,14 +3562,14 @@ dcctl intent versions TOKEN [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      Preview. tenant member sign-in identity (required)
-  -h, --help              Preview. help for intents
-  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   Preview. password for the identity (required)
-  -s, --server string     Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string     Preview. tenant whose intents to read or change (required)
-      --tls               Preview. use https for platform endpoints
+      --email string        Preview. tenant member sign-in identity (required)
+  -h, --help[=true|false]   Preview. help for intents
+  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     Preview. password for the identity (required)
+  -s, --server string       Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string       Preview. tenant whose intents to read or change (required)
+      --tls[=true|false]    Preview. use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3601,9 +3601,9 @@ dcctl preflight [provider] [flags]
 ### Options
 
 ```
-      --build                 check for building images from source (needs Docker even on an existing cluster)
+      --build[=true|false]    check for building images from source (needs Docker even on an existing cluster)
       --cluster string        local provider: the kind cluster the run would create or use (default "devicechain")
-  -h, --help                  help for preflight
+  -h, --help[=true|false]     help for preflight
       --kube-context string   check for installing into this existing cluster instead of a local kind cluster
 ```
 
@@ -3635,14 +3635,14 @@ hands them to inference again.
 ### Options
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -h, --help              help for presence
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant whose devices are affected (required)
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as; it must be a member of the tenant (required)
+  -h, --help[=true|false]   help for presence
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant whose devices are affected (required)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3701,25 +3701,25 @@ dcctl presence demote [flags]
 ### Options
 
 ```
-      --device stringArray   limit the run to this device token, within the source; repeat for more (default: the whole source)
-      --dry-run              list the devices in scope and write nothing
-  -h, --help                 help for demote
-      --page int             devices per server round-trip, 1-1000 (default 200)
-      --reason string        why this source is being released; recorded on every event written (required)
-      --source string        event source whose devices are released, exactly as they report it (required)
-  -y, --yes                  assume yes for prompts
+      --device stringArray     limit the run to this device token, within the source; repeat for more (default: the whole source)
+      --dry-run[=true|false]   list the devices in scope and write nothing
+  -h, --help[=true|false]      help for demote
+      --page int               devices per server round-trip, 1-1000 (default 200)
+      --reason string          why this source is being released; recorded on every event written (required)
+      --source string          event source whose devices are released, exactly as they report it (required)
+  -y, --yes[=true|false]       assume yes for prompts
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant whose devices are affected (required)
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant whose devices are affected (required)
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3752,15 +3752,15 @@ Every bundle is also scanned for values shaped like a secret, and one that holds
 ### Options
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -h, --help              help for product
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --kinds string      comma-separated kinds to include: device-types, profiles, integrations, connectors, dashboards (export default: all)
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant to read or change (required)
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as; it must be a member of the tenant (required)
+  -h, --help[=true|false]   help for product
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --kinds string        comma-separated kinds to include: device-types, profiles, integrations, connectors, dashboards (export default: all)
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant to read or change (required)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3816,25 +3816,25 @@ dcctl product apply <dir> [flags]
 ### Options
 
 ```
-      --allow-suspected-secrets   proceed although the bundle holds values shaped like a secret
-  -h, --help                      help for apply
-      --no-publish                converge drafts and stop; do not publish
-      --republish                 publish every profile, connector and dashboard in the bundle even if nothing seems to have changed
-      --rotate-secrets            send every connector credential whose handle is set, not only to connectors without one
-      --yes                       apply without printing the plan first
+      --allow-suspected-secrets[=true|false]   proceed although the bundle holds values shaped like a secret
+  -h, --help[=true|false]                      help for apply
+      --no-publish[=true|false]                converge drafts and stop; do not publish
+      --republish[=true|false]                 publish every profile, connector and dashboard in the bundle even if nothing seems to have changed
+      --rotate-secrets[=true|false]            send every connector credential whose handle is set, not only to connectors without one
+      --yes[=true|false]                       apply without printing the plan first
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --kinds string      comma-separated kinds to include: device-types, profiles, integrations, connectors, dashboards (export default: all)
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant to read or change (required)
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --kinds string       comma-separated kinds to include: device-types, profiles, integrations, connectors, dashboards (export default: all)
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant to read or change (required)
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3876,21 +3876,21 @@ dcctl product export <dir> [flags]
 ### Options
 
 ```
-  -h, --help          help for export
-      --name string   label for the product, written to product.yaml (default: the existing bundle's)
+  -h, --help[=true|false]   help for export
+      --name string         label for the product, written to product.yaml (default: the existing bundle's)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --kinds string      comma-separated kinds to include: device-types, profiles, integrations, connectors, dashboards (export default: all)
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant to read or change (required)
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --kinds string       comma-separated kinds to include: device-types, profiles, integrations, connectors, dashboards (export default: all)
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant to read or change (required)
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3929,25 +3929,25 @@ dcctl product plan <dir> [flags]
 ### Options
 
 ```
-      --allow-suspected-secrets   proceed although the bundle holds values shaped like a secret
-      --fail-on-changes           exit non-zero when the plan has changes
-  -h, --help                      help for plan
-      --no-publish                converge drafts and stop; do not publish
-      --republish                 publish every profile, connector and dashboard in the bundle even if nothing seems to have changed
-      --rotate-secrets            send every connector credential whose handle is set, not only to connectors without one
+      --allow-suspected-secrets[=true|false]   proceed although the bundle holds values shaped like a secret
+      --fail-on-changes[=true|false]           exit non-zero when the plan has changes
+  -h, --help[=true|false]                      help for plan
+      --no-publish[=true|false]                converge drafts and stop; do not publish
+      --republish[=true|false]                 publish every profile, connector and dashboard in the bundle even if nothing seems to have changed
+      --rotate-secrets[=true|false]            send every connector credential whose handle is set, not only to connectors without one
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --kinds string      comma-separated kinds to include: device-types, profiles, integrations, connectors, dashboards (export default: all)
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant to read or change (required)
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --kinds string       comma-separated kinds to include: device-types, profiles, integrations, connectors, dashboards (export default: all)
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant to read or change (required)
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -3980,20 +3980,20 @@ dcctl product rotate-integration-token <integration-token> [flags]
 ### Options
 
 ```
-  -h, --help   help for rotate-integration-token
+  -h, --help[=true|false]   help for rotate-integration-token
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --kinds string      comma-separated kinds to include: device-types, profiles, integrations, connectors, dashboards (export default: all)
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant to read or change (required)
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --kinds string       comma-separated kinds to include: device-types, profiles, integrations, connectors, dashboards (export default: all)
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant to read or change (required)
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4013,16 +4013,16 @@ the server validates entity types, endpoints and permissions.
 ### Options
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -h, --help              help for relationship
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --json              print JSON (equivalent to --output json)
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-  -o, --output string     output format: table or json (default "table")
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant that owns the relationships (required)
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as; it must be a member of the tenant (required)
+  -h, --help[=true|false]   help for relationship
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --json[=true|false]   print JSON (equivalent to --output json)
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+  -o, --output string       output format: table or json (default "table")
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant that owns the relationships (required)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4049,7 +4049,7 @@ dcctl relationship add <token> [flags]
 ### Options
 
 ```
-  -h, --help                       help for add
+  -h, --help[=true|false]          help for add
       --metadata string            optional relationship metadata string
       --relationship-type string   relationship type token
       --source string              source entity token
@@ -4061,15 +4061,15 @@ dcctl relationship add <token> [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --json              print JSON (equivalent to --output json)
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-  -o, --output string     output format: table or json (default "table")
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant that owns the relationships (required)
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --json[=true|false]   print JSON (equivalent to --output json)
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+  -o, --output string       output format: table or json (default "table")
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant that owns the relationships (required)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4094,7 +4094,7 @@ dcctl relationship list [flags]
 ### Options
 
 ```
-  -h, --help                       help for list
+  -h, --help[=true|false]          help for list
       --page-number int            page to read (starting at 1) (default 1)
       --page-size int              number of relationships per page (default 100)
       --relationship-type string   relationship type token
@@ -4102,21 +4102,21 @@ dcctl relationship list [flags]
       --source-type string         source entity type
       --target string              target entity token
       --target-type string         target entity type
-      --tracked                    filter by whether the relationship type is tracked (default: both)
+      --tracked[=true|false]       filter by whether the relationship type is tracked (default: both)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --json              print JSON (equivalent to --output json)
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-  -o, --output string     output format: table or json (default "table")
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant that owns the relationships (required)
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --json[=true|false]   print JSON (equivalent to --output json)
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+  -o, --output string       output format: table or json (default "table")
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant that owns the relationships (required)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4139,21 +4139,21 @@ dcctl relationship remove <token> [token...] [flags]
 ### Options
 
 ```
-  -h, --help   help for remove
+  -h, --help[=true|false]   help for remove
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --json              print JSON (equivalent to --output json)
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-  -o, --output string     output format: table or json (default "table")
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant that owns the relationships (required)
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --json[=true|false]   print JSON (equivalent to --output json)
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+  -o, --output string       output format: table or json (default "table")
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant that owns the relationships (required)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4180,7 +4180,7 @@ dcctl resgen [flags]
 ### Options
 
 ```
-  -h, --help   help for resgen
+  -h, --help[=true|false]   help for resgen
 ```
 
 ### SEE ALSO
@@ -4219,16 +4219,16 @@ dcctl restore <instance> --from <backup-set> (--plan | --apply --only object-sto
 ### Options
 
 ```
-      --apply                   Restore the resources named by --only into the target instance
-      --blob-directory string   Mounted/exported target filesystem blob PVC root (read-only for --plan, writable for --apply)
-      --force-foreign           Allow a foreign instance or tenant identity; never bypass loss or coverage checks
-      --from string             Local verified backup-set directory (required)
-  -h, --help                    help for restore
-      --kube-context string     Kubernetes context of the installed instance
-      --nats-url string         Reachable broker URL (default: port-forward)
-      --only string             With --apply, the resource to restore: object-store (the only one this release applies)
-      --overwrite-target        With --apply, replace target objects that differ from the backup; objects not in the backup are kept
-      --plan                    Print a plan without applying it
+      --apply[=true|false]              Restore the resources named by --only into the target instance
+      --blob-directory string           Mounted/exported target filesystem blob PVC root (read-only for --plan, writable for --apply)
+      --force-foreign[=true|false]      Allow a foreign instance or tenant identity; never bypass loss or coverage checks
+      --from string                     Local verified backup-set directory (required)
+  -h, --help[=true|false]               help for restore
+      --kube-context string             Kubernetes context of the installed instance
+      --nats-url string                 Reachable broker URL (default: port-forward)
+      --only string                     With --apply, the resource to restore: object-store (the only one this release applies)
+      --overwrite-target[=true|false]   With --apply, replace target objects that differ from the backup; objects not in the backup are kept
+      --plan[=true|false]               Print a plan without applying it
 ```
 
 ### SEE ALSO
@@ -4252,7 +4252,7 @@ dcctl rollout-fence [flags]
 ### Options
 
 ```
-  -h, --help                  help for rollout-fence
+  -h, --help[=true|false]     help for rollout-fence
       --instance string       Instance ID
       --kube-context string   Kubernetes context (default: recorded context or kind-<instance>)
   -o, --output string         output format: text or json (default "text")
@@ -4280,7 +4280,7 @@ dcctl rollout-fence status [flags]
 ### Options
 
 ```
-  -h, --help   help for status
+  -h, --help[=true|false]   help for status
 ```
 
 ### Options inherited from parent commands
@@ -4302,7 +4302,7 @@ Inspect and verify instance secret material
 ### Options
 
 ```
-  -h, --help   help for secrets
+  -h, --help[=true|false]   help for secrets
 ```
 
 ### SEE ALSO
@@ -4324,7 +4324,7 @@ one BEFORE the day you need it.
 ### Options
 
 ```
-  -h, --help   help for escrow
+  -h, --help[=true|false]   help for escrow
 ```
 
 ### SEE ALSO
@@ -4360,7 +4360,7 @@ dcctl secrets escrow show <file> [flags]
 ### Options
 
 ```
-  -h, --help   help for show
+  -h, --help[=true|false]   help for show
 ```
 
 ### SEE ALSO
@@ -4405,10 +4405,10 @@ dcctl secrets escrow verify <file> [flags]
 
 ```
       --escrow-passphrase-file string   read the original passphrase for --open from this file (or $DCCTL_ESCROW_PASSPHRASE)
-  -h, --help                            help for verify
+  -h, --help[=true|false]               help for verify
       --instance string                 instance id to check the artifact against (required)
       --kube-context string             kube-context to target (default: current)
-      --open                            decrypt the artifact and compare its key bytes with the live instance (requires a passphrase)
+      --open[=true|false]               decrypt the artifact and compare its key bytes with the live instance (requires a passphrase)
 ```
 
 ### SEE ALSO
@@ -4428,7 +4428,7 @@ dcctl install and dcctl bootstrap are unchanged by it, and stay the way to scrip
 ### Options
 
 ```
-  -h, --help   help for setup
+  -h, --help[=true|false]   help for setup
 ```
 
 ### SEE ALSO
@@ -4487,13 +4487,13 @@ dcctl setup local [flags]
 ### Options
 
 ```
-      --cluster string        Preview. Start from this local kind cluster, created if it does not exist; it can be changed on screen (default "devicechain")
-      --compact               Preview. Start with the small-footprint cluster preset (as dcctl install --compact); it can be changed on screen
-      --expose-lan            Preview. local provider: create the kind cluster with its ports (80, 443 and the MQTT ports 1883-1885) published on every host interface instead of 127.0.0.1 only, so other machines on the network can reach the console and the broker. Off by default: a local install is reachable only from this machine. Applies only when the cluster is created (as dcctl install --expose-lan)
-      --ha                    Preview. Start with the HA cluster topology (as dcctl install --ha); it can be changed on screen
-  -h, --help                  help for local
-      --kube-context string   Preview. Start from this existing cluster instead of a local kind cluster (never created or deleted by dcctl); it can be changed on screen
-      --no-splash             Preview. Skip the DeviceChain logo shown before the first screen
+      --cluster string            Preview. Start from this local kind cluster, created if it does not exist; it can be changed on screen (default "devicechain")
+      --compact[=true|false]      Preview. Start with the small-footprint cluster preset (as dcctl install --compact); it can be changed on screen
+      --expose-lan[=true|false]   Preview. local provider: create the kind cluster with its ports (80, 443 and the MQTT ports 1883-1885) published on every host interface instead of 127.0.0.1 only, so other machines on the network can reach the console and the broker. Off by default: a local install is reachable only from this machine. Applies only when the cluster is created (as dcctl install --expose-lan)
+      --ha[=true|false]           Preview. Start with the HA cluster topology (as dcctl install --ha); it can be changed on screen
+  -h, --help[=true|false]         help for local
+      --kube-context string       Preview. Start from this existing cluster instead of a local kind cluster (never created or deleted by dcctl); it can be changed on screen
+      --no-splash[=true|false]    Preview. Skip the DeviceChain logo shown before the first screen
 ```
 
 ### SEE ALSO
@@ -4523,12 +4523,12 @@ instance was bootstrapped on).
       --admin-email string      superuser identity that mints the scoped sim identity (default "superuser@devicechain.local")
       --admin-password string   superuser password (default: $DC_ADMIN_PASSWORD, else read from the instance's Secret on the cluster)
       --control-addr string     the dc-simulator process's control API address (default "http://localhost:8090")
-  -h, --help                    help for sim
+  -h, --help[=true|false]       help for sim
   -i, --instance string         instance id (the literal event-ingress path segment; must match the deployed instance.id) (default "devicechain")
       --kube-context string     kube-context to read the superuser password from when none is given (default: the one the instance was bootstrapped on)
       --otp string              one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
   -s, --server string           instance host for platform API calls (default "localhost")
-      --tls                     use https/wss for platform endpoints
+      --tls[=true|false]        use https/wss for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4589,18 +4589,18 @@ dcctl sim create <name> [flags]
 ### Options
 
 ```
-      --episode string       towerpulse episode (classic or night-shift; default classic)
-  -h, --help                 help for create
-      --host-header string   Host the instance Gateway routes on, when --server is an address (an IP or localhost) rather than that host; the sim presents it too (default: the instance's recorded host)
-      --ingress string       device-plane HTTP ingress base URL (default http(s)://<server>:8081)
-      --manifest string      built-in scenario to run (devicepulse, buildingpulse, widgetlab, sitepulse, fleetpulse, towerpulse, harborpulse) (default "devicepulse")
-      --mqtt-broker string   NATS MQTT gateway a scenario's command far end dials (default: the local cluster's published MQTT port on a loopback --server, else ssl://<server>:1883; set it explicitly for any other topology)
-      --mqtt-insecure        skip verification of the MQTT gateway's certificate (defaults ON without --tls, since a local bring-up's gateway cert is self-signed; pass --mqtt-insecure=false to force verification)
-      --seed int             deterministic generation seed for the sim's populations (default 1)
-      --shed-priority int    shed-priority override 1-100 (0 = inherit the tier's); a load-test lever to place a probe tenant in a shed band
-      --tenant-name string   the tenant's display name, as the console shows it (default: the scenario's own, else "<sim> (sim)")
-      --tier string          tenant tier to package the sim at (default: the tier the scenario needs, which create makes if absent, else silver)
-      --tier-config string   with --tier: JSON object of integer limits the named tier must hold, such as '{"ingestReadingsPerSecond":100000}'; create makes the tier if absent and raises (never lowers) a present one, which must already state every limit named
+      --episode string               towerpulse episode (classic or night-shift; default classic)
+  -h, --help[=true|false]            help for create
+      --host-header string           Host the instance Gateway routes on, when --server is an address (an IP or localhost) rather than that host; the sim presents it too (default: the instance's recorded host)
+      --ingress string               device-plane HTTP ingress base URL (default http(s)://<server>:8081)
+      --manifest string              built-in scenario to run (devicepulse, buildingpulse, widgetlab, sitepulse, fleetpulse, towerpulse, harborpulse) (default "devicepulse")
+      --mqtt-broker string           NATS MQTT gateway a scenario's command far end dials (default: the local cluster's published MQTT port on a loopback --server, else ssl://<server>:1883; set it explicitly for any other topology)
+      --mqtt-insecure[=true|false]   skip verification of the MQTT gateway's certificate (defaults ON without --tls, since a local bring-up's gateway cert is self-signed; pass --mqtt-insecure=false to force verification)
+      --seed int                     deterministic generation seed for the sim's populations (default 1)
+      --shed-priority int            shed-priority override 1-100 (0 = inherit the tier's); a load-test lever to place a probe tenant in a shed band
+      --tenant-name string           the tenant's display name, as the console shows it (default: the scenario's own, else "<sim> (sim)")
+      --tier string                  tenant tier to package the sim at (default: the tier the scenario needs, which create makes if absent, else silver)
+      --tier-config string           with --tier: JSON object of integer limits the named tier must hold, such as '{"ingestReadingsPerSecond":100000}'; create makes the tier if absent and raises (never lowers) a present one, which must already state every limit named
 ```
 
 ### Options inherited from parent commands
@@ -4613,7 +4613,7 @@ dcctl sim create <name> [flags]
       --kube-context string     kube-context to read the superuser password from when none is given (default: the one the instance was bootstrapped on)
       --otp string              one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
   -s, --server string           instance host for platform API calls (default "localhost")
-      --tls                     use https/wss for platform endpoints
+      --tls[=true|false]        use https/wss for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4680,7 +4680,7 @@ dcctl sim destroy <name> [flags]
 ### Options
 
 ```
-  -h, --help                 help for destroy
+  -h, --help[=true|false]    help for destroy
       --host-header string   Host the instance Gateway routes on, when --server is an address (an IP or localhost) rather than that host; the sim presents it too (default: the instance's recorded host)
 ```
 
@@ -4694,7 +4694,7 @@ dcctl sim destroy <name> [flags]
       --kube-context string     kube-context to read the superuser password from when none is given (default: the one the instance was bootstrapped on)
       --otp string              one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
   -s, --server string           instance host for platform API calls (default "localhost")
-      --tls                     use https/wss for platform endpoints
+      --tls[=true|false]        use https/wss for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4733,12 +4733,12 @@ dcctl sim run <name> [flags]
 ### Options
 
 ```
-      --day-length duration      harborpulse only: wall time one compressed sim day takes, e.g. 48m (0 keeps the scenario's own 24m day)
-      --emit-interval duration   override the telemetry cadence, e.g. 3s (0 keeps the scenario's own)
-  -h, --help                     help for run
-      --play-devices             sitepulse only: play the device plane in the simulator instead of a Unity player
-      --publish-log string       with --play-devices: append every event the ingress accepted to this NDJSON file
-      --simulator string         path to the dc-simulator binary (default: dc-simulator on PATH)
+      --day-length duration         harborpulse only: wall time one compressed sim day takes, e.g. 48m (0 keeps the scenario's own 24m day)
+      --emit-interval duration      override the telemetry cadence, e.g. 3s (0 keeps the scenario's own)
+  -h, --help[=true|false]           help for run
+      --play-devices[=true|false]   sitepulse only: play the device plane in the simulator instead of a Unity player
+      --publish-log string          with --play-devices: append every event the ingress accepted to this NDJSON file
+      --simulator string            path to the dc-simulator binary (default: dc-simulator on PATH)
 ```
 
 ### Options inherited from parent commands
@@ -4751,7 +4751,7 @@ dcctl sim run <name> [flags]
       --kube-context string     kube-context to read the superuser password from when none is given (default: the one the instance was bootstrapped on)
       --otp string              one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
   -s, --server string           instance host for platform API calls (default "localhost")
-      --tls                     use https/wss for platform endpoints
+      --tls[=true|false]        use https/wss for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4776,7 +4776,7 @@ dcctl sim start <name> [flags]
 ### Options
 
 ```
-  -h, --help   help for start
+  -h, --help[=true|false]   help for start
 ```
 
 ### Options inherited from parent commands
@@ -4789,7 +4789,7 @@ dcctl sim start <name> [flags]
       --kube-context string     kube-context to read the superuser password from when none is given (default: the one the instance was bootstrapped on)
       --otp string              one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
   -s, --server string           instance host for platform API calls (default "localhost")
-      --tls                     use https/wss for platform endpoints
+      --tls[=true|false]        use https/wss for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4814,7 +4814,7 @@ dcctl sim status <name> [flags]
 ### Options
 
 ```
-  -h, --help   help for status
+  -h, --help[=true|false]   help for status
 ```
 
 ### Options inherited from parent commands
@@ -4827,7 +4827,7 @@ dcctl sim status <name> [flags]
       --kube-context string     kube-context to read the superuser password from when none is given (default: the one the instance was bootstrapped on)
       --otp string              one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
   -s, --server string           instance host for platform API calls (default "localhost")
-      --tls                     use https/wss for platform endpoints
+      --tls[=true|false]        use https/wss for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4852,7 +4852,7 @@ dcctl sim stop <name> [flags]
 ### Options
 
 ```
-  -h, --help   help for stop
+  -h, --help[=true|false]   help for stop
 ```
 
 ### Options inherited from parent commands
@@ -4865,7 +4865,7 @@ dcctl sim stop <name> [flags]
       --kube-context string     kube-context to read the superuser password from when none is given (default: the one the instance was bootstrapped on)
       --otp string              one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
   -s, --server string           instance host for platform API calls (default "localhost")
-      --tls                     use https/wss for platform endpoints
+      --tls[=true|false]        use https/wss for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4889,7 +4889,7 @@ dcctl sim windows <name> [flags]
 ### Options
 
 ```
-  -h, --help   help for windows
+  -h, --help[=true|false]   help for windows
 ```
 
 ### Options inherited from parent commands
@@ -4902,7 +4902,7 @@ dcctl sim windows <name> [flags]
       --kube-context string     kube-context to read the superuser password from when none is given (default: the one the instance was bootstrapped on)
       --otp string              one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
   -s, --server string           instance host for platform API calls (default "localhost")
-      --tls                     use https/wss for platform endpoints
+      --tls[=true|false]        use https/wss for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4916,13 +4916,13 @@ Check whether a deleted tenant's data is established as erased
 ### Options
 
 ```
-      --email string      identity to authenticate as (required)
-  -h, --help              help for tenant-deletion
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as (required)
+  -h, --help[=true|false]   help for tenant-deletion
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -4977,23 +4977,23 @@ dcctl tenant-deletion status <token> [flags]
 
 ```
       --epoch string        bind to the deletion at exactly this epoch (RFC 3339, as printed by this command)
-  -h, --help                help for status
+  -h, --help[=true|false]   help for status
       --interval duration   how often --wait polls (default 10s)
   -o, --output string       output format: table or json (default "table")
       --timeout duration    how long --wait polls before giving up (default 30m0s)
       --until string        what to wait for and require: erased (data established as gone) or complete (token released) (default "erased")
-      --wait                poll until the target is reached
+      --wait[=true|false]   poll until the target is reached
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -5065,15 +5065,15 @@ dcctl test <path> [flags]
 ### Options
 
 ```
-      --email string      identity to authenticate as; it must be a member of the tenant (required)
-  -h, --help              help for test
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --junit string      also write the results as JUnit XML to this file
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required unless DCCTL_PASSWORD is set)
-  -s, --server string     instance host for platform API calls (default "localhost")
-  -t, --tenant string     tenant whose rules are tested (required)
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as; it must be a member of the tenant (required)
+  -h, --help[=true|false]   help for test
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --junit string        also write the results as JUnit XML to this file
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required unless DCCTL_PASSWORD is set)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant whose rules are tested (required)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -5270,43 +5270,43 @@ dcctl upgrade <provider> <instance> [flags]
 ### Options
 
 ```
-      --alert-config string                     use this Alertmanager configuration file as it is, for receivers beyond webhook and email (Slack, PagerDuty, OpsGenie, Teams...). It replaces what --alert-webhook and --alert-email would build, so route the Watchdog alert inside it; dcctl checks that it parses and that every route names a receiver it defines
-      --alert-email strings                     send alerts to this address (repeatable). Needs --alert-smtp-host and --alert-smtp-from
-      --alert-smtp-from string                  sender address for --alert-email
-      --alert-smtp-host string                  SMTP server for --alert-email, as host:port (for example smtp.example.com:587)
-      --alert-smtp-password-file string         read the SMTP password from this file, so it never appears in the process list or shell history
-      --alert-smtp-user string                  SMTP user for --alert-email. Needs --alert-smtp-password-file
-      --alert-watchdog-webhook string           send the always-firing Watchdog alert to this URL, every minute, so a dead-man's-switch service (Healthchecks, Dead Man's Snitch, Cronitor) tells you when the alerting pipeline itself goes silent. Without it a broken Alertmanager looks exactly like a healthy, quiet cluster
-      --alert-webhook string                    send alerts to this webhook URL (Alertmanager's webhook format, which Slack-compatible relays, PagerDuty, Opsgenie and most incident tools accept). Every alert the platform raises is dropped without a receiver. The URL is a credential and is kept in a Secret, never in the infrastructure state. Naming any --alert-* flag restates ALL the routing
-      --allow-envelope-downgrade                move to a release below the first one that reads event envelopes even though the streams may still hold one: a service on such a release dead-letters an envelope and the events in it are lost to that service
-      --allow-skipped-minor                     UNSUPPORTED: move more than one minor release ahead of the version the instance's workloads run. Skipping a minor is untested, and this never disables a protection the database enforces
-      --broker-max-connections int              cap the platform broker's simultaneous client connections (nats-server max_connections), devices and platform clients alike. It bounds a connection flood against the MQTT port when that is exposed (--mqtt-exposure): every connection costs a TLS handshake and, for a device, an authentication round trip. Size it above your fleet with headroom for a reconnect storm; devices past it are refused. 0 returns to the server's own limit, which is also what an instance that never set it has. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
-      --clear-alert-routing                     remove the alert routing: alerts go back to no receiver and the instance reports ALERTS NOT ROUTED
-      --dev-allow-egress strings                DEVELOPMENT ONLY, local clusters only (kind, minikube, k3d, docker-desktop, rancher-desktop): let tenant webhooks and connectors reach these private destinations (IP addresses or CIDRs, repeatable or comma-separated), for example a service on your own machine or LAN. Recorded on the instance so every upgrade keeps it, shown by 'dcctl instances', and logged as a warning by every service that uses it. The cloud metadata addresses, loopback, link-local and multicast stay blocked whatever you list. 'none' removes it. Refused on any other cluster
-      --drop-legacy-ingress                     stop rendering the Ingress objects beside the Gateway: run it once DNS points at the new controller, and before 'dcctl install --remove-legacy-ingress' removes ingress-nginx, which it refuses to do while any Ingress object still names its class
-      --dry-run                                 print what would happen without changing anything
-      --escrow-file string                      where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The upgrade checks it still protects the key the instance is running on
-      --escrow-passphrase-file string           read the escrow passphrase from this file (or $DCCTL_ESCROW_PASSPHRASE). Needed to write a missing escrow or open an existing one; without it, only the cleartext header is checked
-      --event-store-checkpoint-timeout string   set the event store's checkpoint_timeout, a Postgres time such as 15min (between 30s and 1d; default 15min). An empty value returns to the default. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
-      --event-store-max-wal-mib int             set the event store's max_wal_size, in MiB (at least 64). An upgrade derives it as a fifth of the event store volume, never below 1024, so a store close to full can keep the previous allowance with 1024. 0 returns to the derived value. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
-  -h, --help                                    help for upgrade
-      --ingress-controller string               which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik), nginx (Ingress objects, served by ingress-nginx) or auto. nginx is DEPRECATED: ingress-nginx is retired upstream, and the choice is kept for one more minor so an instance can be moved off it in its own time. The choice is RECORDED on the instance and kept by every later upgrade, so 'nginx' stays a rollback until 'gateway' or 'auto' says otherwise; auto drops the record and decides from the cluster. With no choice recorded or given, where Traefik runs the instance is served by the Gateway, and while it still has Ingress objects and ingress-nginx remains they are rendered beside it, so the host keeps answering there until --drop-legacy-ingress. nginx needs ingress-nginx on the cluster, and gateway needs Traefik
-      --kube-context string                     kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
-      --lwm2m-identities string                 path to a JSON file of LwM2M DTLS-PSK credentials to provision: [{identity, psk(base64), tenant, externalId, deviceTypeToken, autoRegister}]. The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). Implies --enable-area lwm2m-ingest on a bootstrap (on an upgrade the area must already run). Validated up front (short PSK / missing tenancy fails before any cluster). A bootstrap over an instance that has identities, given none, is refused unless --withdraw-lwm2m-identities is given
-      --mqtt-device-uplinks                     let a device publish its own payload to its raw-payload MQTT topic for the decoder on its device type's profile (infrastructure.nats.mqttDeviceUplinks). Off by default; turn it on only after every event-sources and device-management replica runs a release that knows the topic, in an upgrade of its own. =false turns it off; a connected device keeps its grant until it reconnects or its session token expires. Recorded on the instance and kept by upgrade when omitted
-      --mqtt-exposure string                    how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default, so an upgrade never opens a port. The broker terminates TLS itself and plaintext MQTT is never exposed. Needs --mqtt-host. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
-      --mqtt-fail-closed                        make a QoS 1 PUBACK from the MQTT gateway mean the platform holds the message (infrastructure.nats.mqttFailClosed). The trade: a QoS 1 publish is REFUSED (no PUBACK, connection closed, the device resends) while the broker's MQTT message store has no leader, instead of being acknowledged and possibly lost, and the ingest ceiling is lower, so size the instance below it. It covers QoS 1 only, and its guarantee is stated for a replicated broker (a cluster installed with --ha). --mqtt-fail-closed=false turns it off again. Fixed configuration, recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted; not giving the flag leaves the platform default
-      --mqtt-host string                        the DNS name devices dial for --mqtt-exposure (for example mqtt.example.com): the Gateway routes by it and it is added to the broker's certificate. One per instance. Point its DNS at the ingress controller's address (gateway) or the <broker>-mqtt-lb Service's (loadbalancer)
-      --registry string                         image registry to pull from (default: ghcr.io/devicechain-io)
-      --reset-values                            remove the tuning overlay recorded on the instance: it returns to the values dcctl computes. Cannot be combined with --values
-      --skip-infrastructure                     move only the services: leave this instance's message broker and event store on the configuration they were built with
-      --sparkplug-source string                 path to a YAML or JSON file of Sparkplug sources to connect: a list of {tenant, hostId, broker{url, username, password | passwordFile | passwordSecretRef{name, key}}, groups, deviceTypeToken, autoRegister, commands{enabled, hostRole, writableMetrics, ...}}. Each source is one Host Application connection out to a customer broker, bound to one tenant. The broker password is written by dcctl into a Secret of its own, dci-<instance>-sparkplug-broker, OUTSIDE the Helm release: the release records only the Secret's name and a salted digest, never the password (or name a Secret you manage yourself with passwordSecretRef, which dcctl neither reads nor writes). The sources are kept by every later upgrade. Implies --enable-area sparkplug-ingest on a bootstrap (on an upgrade the area must already run). Validated up front. A bootstrap over an instance that has sources, given none, is refused unless --withdraw-sparkplug-sources is given
-      --trusted-proxies strings                 CIDR ranges of the proxies whose X-Forwarded-For the services believe (infrastructure.http.trustedProxies); repeat or comma-separate. Default: the cluster's pod range, read from its nodes, which is where the ingress controller runs; add a fronting load balancer's ranges when there is one. It is recorded on the instance and kept by every upgrade; "auto" returns to deriving it from the cluster
-      --values stringArray                      a YAML file of operator tuning (replica counts, resources, an area's own configuration), merged over the values dcctl computes (repeatable; later files win). The overlay is recorded on the instance, so 'dcctl upgrade' keeps applying it; on upgrade, --values REPLACES the recorded overlay. Only tunable values are accepted: a key dcctl owns (images, credentials, endpoints, ingress host and TLS, the area set) is refused, naming it, before anything changes
-      --version string                          release version to upgrade to; must be this dcctl's own release (default: the version the instance is declared at)
-      --withdraw-lwm2m-identities               remove the instance's LwM2M identities and the Secret holding their pre-shared keys. Not combinable with --lwm2m-identities
-      --withdraw-sparkplug-sources              remove the instance's Sparkplug sources and the Secret holding their broker passwords. Not combinable with --sparkplug-source
-  -y, --yes                                     assume yes for prompts (an upgrade asks none, so this changes nothing; it is accepted so a script can pass the same flag to install, bootstrap and upgrade)
+      --alert-config string                       use this Alertmanager configuration file as it is, for receivers beyond webhook and email (Slack, PagerDuty, OpsGenie, Teams...). It replaces what --alert-webhook and --alert-email would build, so route the Watchdog alert inside it; dcctl checks that it parses and that every route names a receiver it defines
+      --alert-email strings                       send alerts to this address (repeatable). Needs --alert-smtp-host and --alert-smtp-from
+      --alert-smtp-from string                    sender address for --alert-email
+      --alert-smtp-host string                    SMTP server for --alert-email, as host:port (for example smtp.example.com:587)
+      --alert-smtp-password-file string           read the SMTP password from this file, so it never appears in the process list or shell history
+      --alert-smtp-user string                    SMTP user for --alert-email. Needs --alert-smtp-password-file
+      --alert-watchdog-webhook string             send the always-firing Watchdog alert to this URL, every minute, so a dead-man's-switch service (Healthchecks, Dead Man's Snitch, Cronitor) tells you when the alerting pipeline itself goes silent. Without it a broken Alertmanager looks exactly like a healthy, quiet cluster
+      --alert-webhook string                      send alerts to this webhook URL (Alertmanager's webhook format, which Slack-compatible relays, PagerDuty, Opsgenie and most incident tools accept). Every alert the platform raises is dropped without a receiver. The URL is a credential and is kept in a Secret, never in the infrastructure state. Naming any --alert-* flag restates ALL the routing
+      --allow-envelope-downgrade[=true|false]     move to a release below the first one that reads event envelopes even though the streams may still hold one: a service on such a release dead-letters an envelope and the events in it are lost to that service
+      --allow-skipped-minor[=true|false]          UNSUPPORTED: move more than one minor release ahead of the version the instance's workloads run. Skipping a minor is untested, and this never disables a protection the database enforces
+      --broker-max-connections int                cap the platform broker's simultaneous client connections (nats-server max_connections), devices and platform clients alike. It bounds a connection flood against the MQTT port when that is exposed (--mqtt-exposure): every connection costs a TLS handshake and, for a device, an authentication round trip. Size it above your fleet with headroom for a reconnect storm; devices past it are refused. 0 returns to the server's own limit, which is also what an instance that never set it has. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
+      --clear-alert-routing[=true|false]          remove the alert routing: alerts go back to no receiver and the instance reports ALERTS NOT ROUTED
+      --dev-allow-egress strings                  DEVELOPMENT ONLY, local clusters only (kind, minikube, k3d, docker-desktop, rancher-desktop): let tenant webhooks and connectors reach these private destinations (IP addresses or CIDRs, repeatable or comma-separated), for example a service on your own machine or LAN. Recorded on the instance so every upgrade keeps it, shown by 'dcctl instances', and logged as a warning by every service that uses it. The cloud metadata addresses, loopback, link-local and multicast stay blocked whatever you list. 'none' removes it. Refused on any other cluster
+      --drop-legacy-ingress[=true|false]          stop rendering the Ingress objects beside the Gateway: run it once DNS points at the new controller, and before 'dcctl install --remove-legacy-ingress' removes ingress-nginx, which it refuses to do while any Ingress object still names its class
+      --dry-run[=true|false]                      print what would happen without changing anything
+      --escrow-file string                        where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The upgrade checks it still protects the key the instance is running on
+      --escrow-passphrase-file string             read the escrow passphrase from this file (or $DCCTL_ESCROW_PASSPHRASE). Needed to write a missing escrow or open an existing one; without it, only the cleartext header is checked
+      --event-store-checkpoint-timeout string     set the event store's checkpoint_timeout, a Postgres time such as 15min (between 30s and 1d; default 15min). An empty value returns to the default. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
+      --event-store-max-wal-mib int               set the event store's max_wal_size, in MiB (at least 64). An upgrade derives it as a fifth of the event store volume, never below 1024, so a store close to full can keep the previous allowance with 1024. 0 returns to the derived value. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
+  -h, --help[=true|false]                         help for upgrade
+      --ingress-controller string                 which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik), nginx (Ingress objects, served by ingress-nginx) or auto. nginx is DEPRECATED: ingress-nginx is retired upstream, and the choice is kept for one more minor so an instance can be moved off it in its own time. The choice is RECORDED on the instance and kept by every later upgrade, so 'nginx' stays a rollback until 'gateway' or 'auto' says otherwise; auto drops the record and decides from the cluster. With no choice recorded or given, where Traefik runs the instance is served by the Gateway, and while it still has Ingress objects and ingress-nginx remains they are rendered beside it, so the host keeps answering there until --drop-legacy-ingress. nginx needs ingress-nginx on the cluster, and gateway needs Traefik
+      --kube-context string                       kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
+      --lwm2m-identities string                   path to a JSON file of LwM2M DTLS-PSK credentials to provision: [{identity, psk(base64), tenant, externalId, deviceTypeToken, autoRegister}]. The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). Implies --enable-area lwm2m-ingest on a bootstrap (on an upgrade the area must already run). Validated up front (short PSK / missing tenancy fails before any cluster). A bootstrap over an instance that has identities, given none, is refused unless --withdraw-lwm2m-identities is given
+      --mqtt-device-uplinks[=true|false]          let a device publish its own payload to its raw-payload MQTT topic for the decoder on its device type's profile (infrastructure.nats.mqttDeviceUplinks). Off by default; turn it on only after every event-sources and device-management replica runs a release that knows the topic, in an upgrade of its own. =false turns it off; a connected device keeps its grant until it reconnects or its session token expires. Recorded on the instance and kept by upgrade when omitted
+      --mqtt-exposure string                      how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default, so an upgrade never opens a port. The broker terminates TLS itself and plaintext MQTT is never exposed. Needs --mqtt-host. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
+      --mqtt-fail-closed[=true|false]             make a QoS 1 PUBACK from the MQTT gateway mean the platform holds the message (infrastructure.nats.mqttFailClosed). The trade: a QoS 1 publish is REFUSED (no PUBACK, connection closed, the device resends) while the broker's MQTT message store has no leader, instead of being acknowledged and possibly lost, and the ingest ceiling is lower, so size the instance below it. It covers QoS 1 only, and its guarantee is stated for a replicated broker (a cluster installed with --ha). --mqtt-fail-closed=false turns it off again. Fixed configuration, recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted; not giving the flag leaves the platform default
+      --mqtt-host string                          the DNS name devices dial for --mqtt-exposure (for example mqtt.example.com): the Gateway routes by it and it is added to the broker's certificate. One per instance. Point its DNS at the ingress controller's address (gateway) or the <broker>-mqtt-lb Service's (loadbalancer)
+      --registry string                           image registry to pull from (default: ghcr.io/devicechain-io)
+      --reset-values[=true|false]                 remove the tuning overlay recorded on the instance: it returns to the values dcctl computes. Cannot be combined with --values
+      --skip-infrastructure[=true|false]          move only the services: leave this instance's message broker and event store on the configuration they were built with
+      --sparkplug-source string                   path to a YAML or JSON file of Sparkplug sources to connect: a list of {tenant, hostId, broker{url, username, password | passwordFile | passwordSecretRef{name, key}}, groups, deviceTypeToken, autoRegister, commands{enabled, hostRole, writableMetrics, ...}}. Each source is one Host Application connection out to a customer broker, bound to one tenant. The broker password is written by dcctl into a Secret of its own, dci-<instance>-sparkplug-broker, OUTSIDE the Helm release: the release records only the Secret's name and a salted digest, never the password (or name a Secret you manage yourself with passwordSecretRef, which dcctl neither reads nor writes). The sources are kept by every later upgrade. Implies --enable-area sparkplug-ingest on a bootstrap (on an upgrade the area must already run). Validated up front. A bootstrap over an instance that has sources, given none, is refused unless --withdraw-sparkplug-sources is given
+      --trusted-proxies strings                   CIDR ranges of the proxies whose X-Forwarded-For the services believe (infrastructure.http.trustedProxies); repeat or comma-separate. Default: the cluster's pod range, read from its nodes, which is where the ingress controller runs; add a fronting load balancer's ranges when there is one. It is recorded on the instance and kept by every upgrade; "auto" returns to deriving it from the cluster
+      --values stringArray                        a YAML file of operator tuning (replica counts, resources, an area's own configuration), merged over the values dcctl computes (repeatable; later files win). The overlay is recorded on the instance, so 'dcctl upgrade' keeps applying it; on upgrade, --values REPLACES the recorded overlay. Only tunable values are accepted: a key dcctl owns (images, credentials, endpoints, ingress host and TLS, the area set) is refused, naming it, before anything changes
+      --version string                            release version to upgrade to; must be this dcctl's own release (default: the version the instance is declared at)
+      --withdraw-lwm2m-identities[=true|false]    remove the instance's LwM2M identities and the Secret holding their pre-shared keys. Not combinable with --lwm2m-identities
+      --withdraw-sparkplug-sources[=true|false]   remove the instance's Sparkplug sources and the Secret holding their broker passwords. Not combinable with --sparkplug-source
+  -y, --yes[=true|false]                          assume yes for prompts (an upgrade asks none, so this changes nothing; it is accepted so a script can pass the same flag to install, bootstrap and upgrade)
 ```
 
 ### SEE ALSO
@@ -5320,13 +5320,13 @@ Work with tenant event usage
 ### Options
 
 ```
-      --email string      identity to authenticate as (required)
-  -h, --help              help for usage
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-      --tls               use https for platform endpoints
+      --email string        identity to authenticate as (required)
+  -h, --help[=true|false]   help for usage
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -5378,25 +5378,25 @@ dcctl usage export [flags]
 ### Options
 
 ```
-      --format string                    output format (csv or json) (default "csv")
-      --from string                      first day, YYYY-MM-DD UTC (required)
-  -h, --help                             help for export
-      --include-admissions stringArray   add ai, connectors, or both (Preview, comma-separated or repeated)
-      --include-dimensions               append registered devices and commands accepted
-  -o, --output string                    output file path, or - for stdout (default "-")
-      --tenant string                    exact tenant token (omit to export all tenants)
-      --to string                        last day, YYYY-MM-DD UTC (required)
+      --format string                     output format (csv or json) (default "csv")
+      --from string                       first day, YYYY-MM-DD UTC (required)
+  -h, --help[=true|false]                 help for export
+      --include-admissions stringArray    add ai, connectors, or both (Preview, comma-separated or repeated)
+      --include-dimensions[=true|false]   append registered devices and commands accepted
+  -o, --output string                     output file path, or - for stdout (default "-")
+      --tenant string                     exact tenant token (omit to export all tenants)
+      --to string                         last day, YYYY-MM-DD UTC (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string      identity to authenticate as (required)
-  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string   password for the identity (required)
-  -s, --server string     instance host for platform API calls (default "localhost")
-      --tls               use https for platform endpoints
+      --email string       identity to authenticate as (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+      --tls[=true|false]   use https for platform endpoints
 ```
 
 ### SEE ALSO
@@ -5425,8 +5425,8 @@ dcctl version [flags]
 ### Options
 
 ```
-  -h, --help    help for version
-      --short   print just the version string (for scripts)
+  -h, --help[=true|false]    help for version
+      --short[=true|false]   print just the version string (for scripts)
 ```
 
 ### SEE ALSO
