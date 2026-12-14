@@ -489,6 +489,13 @@ var tableSweepExemptions = map[string]string{
 		"was about to call it. Providers are instance-wide records the drill does not register " +
 		"(ai-inference.secrets above), so no tenant inference reaches a provider and none is recorded. " +
 		"The purge coverage gate proves the table's tenant column.",
+	"device-management.tenant_usage_inventory": "one row per tenant per SEALED UTC day: the registry " +
+		"balance at day-end, written only by sealUsageInventory " +
+		"(backend/services/device-management/internal/usageinventory/usage_inventory.go), and only by a " +
+		"pass that runs within two seconds of UTC midnight while it holds SHARE on devices. A day still in " +
+		"progress has no balance yet, so a tenant seeded and swept inside one UTC day correctly holds none; " +
+		"a drill that straddles a midnight would see a row and report this exemption STALE. The seeded " +
+		"devices themselves are covered, and the purge coverage gate proves the table's tenant column.",
 
 	// ---- instance-level role grants --------------------------------------------
 	"user-management.iam_identity_system_roles": "joins an identity to a SYSTEM role, and only the " +

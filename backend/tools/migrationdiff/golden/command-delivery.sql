@@ -55,6 +55,23 @@ ALTER TABLE ONLY "command-delivery".device_gates
 ALTER TABLE ONLY "command-delivery".device_gates ALTER COLUMN id SET DEFAULT nextval('"command-delivery".device_gates_id_seq'::regclass);
 ALTER TABLE ONLY "command-delivery".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+ALTER TABLE ONLY "command-delivery".tenant_usage_commands
+ ADD CONSTRAINT tenant_usage_commands_pkey PRIMARY KEY (tenant_id, day);
+ALTER TABLE ONLY "command-delivery".usage_command_coverage
+ ADD CONSTRAINT usage_command_coverage_pkey PRIMARY KEY (singleton);
+CREATE FUNCTION "command-delivery".count_usage_commands() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ DECLARE
+ admission_day date := (clock_timestamp() AT TIME ZONE 'UTC')::date;
+ BEGIN
+ INSERT INTO "command-delivery".tenant_usage_commands AS totals (tenant_id, day, count)
+ SELECT tenant_id, admission_day, count(*) FROM usage_admitted_commands
+ GROUP BY tenant_id ORDER BY tenant_id
+ ON CONFLICT (tenant_id, day) DO UPDATE SET count = totals.count + EXCLUDED.count;
+ RETURN NULL;
+ END;
+ $$;
 CREATE FUNCTION "command-delivery".dc_require_dispatch_control() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -609,6 +626,19 @@ CREATE TABLE "command-delivery".purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TABLE "command-delivery".tenant_usage_commands (
+ tenant_id character varying(128) NOT NULL,
+ day date NOT NULL,
+ count bigint NOT NULL,
+ CONSTRAINT tenant_usage_commands_count_check CHECK ((count >= 0))
+);
+CREATE TABLE "command-delivery".usage_command_coverage (
+ singleton boolean NOT NULL,
+ first_day date NOT NULL,
+ sealed_through date,
+ CONSTRAINT usage_command_coverage_singleton_check CHECK (singleton)
+);
+CREATE TRIGGER count_usage_commands AFTER INSERT ON "command-delivery".commands REFERENCING NEW TABLE AS usage_admitted_commands FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".count_usage_commands();
 CREATE TRIGGER dc_enforce_dispatch_control BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
 CREATE TRIGGER dc_enforce_dispatch_control_v2 BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
 CREATE TRIGGER dc_lock_dispatch_coverage BEFORE INSERT OR UPDATE ON "command-delivery".command_control_verdicts FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
