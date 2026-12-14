@@ -402,9 +402,12 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 	if handoff != nil && v.Status == CommandSent.String() {
 		cmd = handoff
 	}
+	current := func(at time.Time) bool {
+		return readinessFloorCurrent(floor, at) && currentReadinessVerdict(v, cmd, floor, at) &&
+			api.RDB.EvidencePlacementOf(tx.Statement.Context) == key.placement
+	}
 	now := time.Now()
-	if !readinessFloorCurrent(floor, now) || !currentReadinessVerdict(v, cmd, floor, now) ||
-		api.RDB.EvidencePlacementOf(tx.Statement.Context) != key.placement {
+	if !current(now) {
 		return nil, errControlDeferred
 	}
 	for _, peer := range peers {
@@ -425,6 +428,12 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 	case control.ActionContinue:
 		if err := api.commandInterlock(tx, active, *row, cmd.ID); err != nil {
 			return nil, err
+		}
+		// The locks keep evidence stable, but the scope wait can outlive
+		// either the floor or the verdict. Handoff has no later SQL guard.
+		row.CapturedAt = time.Now()
+		if !current(row.CapturedAt) {
+			return nil, errControlDeferred
 		}
 		return row, nil
 	case control.ActionRefuse:

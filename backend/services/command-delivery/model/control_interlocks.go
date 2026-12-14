@@ -18,6 +18,9 @@ func (api *Api) commandInterlock(tx *gorm.DB, active control.Activation, row con
 		return nil
 	}
 	row.EffectID = "command/" + strconv.FormatUint(uint64(id), 10)
+	if id == 0 {
+		row.EffectID = "enqueue/" + row.Device
+	}
 	stamp, _ := controljournal.EvaluateInterlock(tx, &row, active, api.interlocks)
 	api.controlBoundary(&row, active, stamp)
 	api.ControlJournal.ObserveInterlock(row)

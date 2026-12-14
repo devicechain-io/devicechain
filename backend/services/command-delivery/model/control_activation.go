@@ -33,6 +33,7 @@ func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return active, core.ErrNoTenant
 	}
+	db = db.Session(&gorm.Session{NewDB: true, Context: tenantWideReadContext(ctx)})
 	var policy struct {
 		TenantId        string
 		Effective       control.Mode
@@ -80,6 +81,7 @@ func (api *Api) beginEnqueue(ctx context.Context, effect ControlEffect) (*enqueu
 }
 
 func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Time) (dispatchTenantEpoch, commandControlFloor, error) {
+	tx = tx.Session(&gorm.Session{NewDB: true, Context: tenantWideReadContext(tx.Statement.Context)})
 	var floor commandControlFloor
 	placement := api.RDB.EvidencePlacementOf(tx.Statement.Context)
 	incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, captured)
@@ -122,20 +124,25 @@ func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string
 			return errControlDeferred
 		}
 		api.controlBoundary(&row, active, r.activation.PolicyStamp)
+		var refusal *EnqueueRejected
 		switch row.Action {
 		case control.ActionContinue:
-			if err := api.commandInterlock(tx, active, row, 0); err != nil {
+			err := api.commandInterlock(tx, active, row, 0)
+			if err == nil {
+				continue
+			}
+			if !errors.As(err, &refusal) {
 				return err
 			}
 		case control.ActionRefuse:
-			const reason = "a control claim covers this command"
-			if partial == nil {
-				return rejected(RejectionCode(d.Reason), reason)
-			}
-			*partial = append(*partial, BatchDeviceRefusal{DeviceToken: device, Code: RejectionCode(d.Reason), Reason: reason})
+			refusal = rejected(RejectionCode(d.Reason), "a control claim covers this command")
 		default:
 			return errControlDeferred
 		}
+		if partial == nil {
+			return refusal
+		}
+		*partial = append(*partial, BatchDeviceRefusal{DeviceToken: device, Code: refusal.Code, Reason: refusal.Reason})
 	}
 	return nil
 }
