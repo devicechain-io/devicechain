@@ -40,7 +40,7 @@ func TestDependencyPins(t *testing.T) {
 		"charm.land/lipgloss/v2":                    "v2.1.1",
 		"github.com/charmbracelet/colorprofile":     "v0.4.3",
 		"github.com/charmbracelet/x/exp/teatest/v2": "v2.0.0-20260311145557-c83711a11ffa",
-		"golang.org/x/term":                         "v0.48.0",
+		"golang.org/x/term":                         "v0.49.0",
 	}
 	for _, line := range strings.Split(string(b), "\n") {
 		fields := strings.Fields(line)
