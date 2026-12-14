@@ -99,27 +99,35 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 }
 
 func TestEveryWriterMustProveCapabilities(t *testing.T) {
+	candidate := Writer{Name: "candidate", IP: "127.0.0.1", UID: "a", ExpectedArea: true}
+	other := Writer{Name: "other", IP: "127.0.0.2", UID: "b", ExpectedArea: true}
 	for _, tc := range []struct {
 		plant, code string
+		fullOnly    bool
 	}{
-		{"v1.16", "LIVE_OLD_WRITER"},
-		{"unknown protocol", "WRITER_PROTOCOL_UNSUPPORTED"},
-		{"shadow only", "WRITER_ENFORCEMENT_UNAVAILABLE"},
-		{"missing pull", "WRITER_TRANSPORT_UNSUPPORTED"},
-		{"changed capabilities", "WRITER_UNVERIFIED"},
-		{"wrong tenant", "WRITER_UNVERIFIED"},
+		{"v1.16", "LIVE_OLD_WRITER", false},
+		{"unknown protocol", "WRITER_PROTOCOL_UNSUPPORTED", false},
+		{"shadow only", "WRITER_ENFORCEMENT_UNAVAILABLE", false},
+		{"missing pull", "WRITER_TRANSPORT_UNSUPPORTED", false},
+		{"wrong tenant", "WRITER_UNVERIFIED", false},
+		{"unknown protocol", "WRITER_UNVERIFIED", true},
+		{"shadow only", "WRITER_UNVERIFIED", true},
+		{"missing pull", "WRITER_UNVERIFIED", true},
 	} {
-		t.Run(tc.plant, func(t *testing.T) {
-			writers := []Writer{{Name: "first", IP: "127.0.0.1", UID: "a", ExpectedArea: true},
-				{Name: "second", IP: "127.0.0.2", UID: "b", ExpectedArea: true}}
+		name := tc.plant
+		if tc.fullOnly {
+			name += " on full read"
+		}
+		t.Run(name, func(t *testing.T) {
 			peer := queryFunc(func(_ context.Context, url, tenant, query string, vars map[string]any, out any) error {
 				for _, field := range []string{"writerProtocol", "canEnforce", "transports"} {
 					require.Contains(t, query, field)
 				}
-				e := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: "a", WriterProtocol: 1,
+				e := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: candidate.UID, WriterProtocol: controljournal.WriterProtocol,
 					CanEnforce: true, Transports: []string{"mqtt", "lwm2m", "sparkplug", "lpwan", "http_pull"}}
-				if strings.Contains(url, writers[1].IP) {
-					e.WriterUID = "b"
+				if strings.Contains(url, other.IP) {
+					e.WriterUID = other.UID
+				} else if !tc.fullOnly || vars["probe"] == false {
 					switch tc.plant {
 					case "v1.16":
 						return &svcclient.GraphQLError{Messages: []string{`Cannot query field "writerProtocol" on type "ControlAdmissionReadinessEvidence".`}}
@@ -132,22 +140,37 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 					case "wrong tenant":
 						e.Tenant = "other"
 					}
-				} else if tc.plant == "changed capabilities" && vars["probe"] == false {
-					e.CanEnforce = false
 				}
 				data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": e})
 				require.NoError(t, err)
 				return json.Unmarshal(data, out)
 			})
-			full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", controljournal.CommandDelivery,
-				config.ServiceEndpoint{Port: 8080}, writers)
-			want, subject := "a", "second"
-			if tc.plant == "changed capabilities" {
-				want, subject = "b", "first"
+			check := func(position string, writers []Writer, wantUID string) {
+				t.Run(position, func(t *testing.T) {
+					full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", controljournal.CommandDelivery,
+						config.ServiceEndpoint{Port: 8080}, writers)
+					require.Equal(t, []controljournal.ReadinessBlocker{{
+						Area: controljournal.CommandDelivery, Code: tc.code, Subject: candidate.Name,
+					}}, blockers)
+					if wantUID == "" {
+						require.Nil(t, full)
+					} else {
+						require.NotNil(t, full)
+						require.Equal(t, wantUID, full.WriterUID)
+					}
+				})
 			}
-			require.NotNil(t, full)
-			require.Equal(t, want, full.WriterUID)
-			require.Equal(t, []controljournal.ReadinessBlocker{{Area: controljournal.CommandDelivery, Code: tc.code, Subject: subject}}, blockers)
+			// Only the first successful full read supplies store evidence.
+			if !tc.fullOnly {
+				check("second", []Writer{other, candidate}, other.UID)
+			}
+			if tc.fullOnly || tc.plant == "v1.16" || tc.plant == "wrong tenant" {
+				check("first", []Writer{candidate, other}, other.UID)
+				check("sole", []Writer{candidate}, "")
+			} else {
+				check("first", []Writer{candidate, other}, candidate.UID)
+				check("sole", []Writer{candidate}, candidate.UID)
+			}
 		})
 	}
 }
