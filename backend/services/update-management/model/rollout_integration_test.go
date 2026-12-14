@@ -99,6 +99,17 @@ func (e *pgRollouts) availableArtifact(t *testing.T, token, version string, cont
 	require.NoError(t, a.CompleteUpload(e.ctx(), art, stamp, ref))
 }
 
+func TestRetirementCommittedBeforeDispatchPreventsAssignmentOnPostgres(t *testing.T) {
+	for _, path := range []string{"direct", "rollout"} {
+		t.Run(path, func(t *testing.T) {
+			e := newPGRollouts(t, 1)
+			ctx, cancel := context.WithTimeout(e.ctx(), 10*time.Second)
+			defer cancel()
+			exerciseRetirementBeforeDispatch(t, ctx, e.replica(), e.replica(), e.desired, path)
+		})
+	}
+}
+
 func TestDispatchDatabaseFailureDoesNotSkipCanaryOnPostgres(t *testing.T) {
 	e := newPGRollouts(t, 4)
 	e.availableArtifact(t, "fw-1", "0.9.0", []byte("firmware one"))

@@ -39,14 +39,18 @@ func testUploadLeaseOwnership(t *testing.T, newAPI func(*testing.T) *Api) {
 			require.True(t, stampB.Equal(stored.UploadingSince.Time), "claim must return the stored stamp")
 			ref := blob.Ref{Backend: "filesystem", Key: "inst/acme/artifacts/lease"}
 			if action == "release" {
-				require.NoError(t, api.ReleaseUpload(ctx, a, stampA))
+				released, err := api.ReleaseUpload(ctx, a, stampA)
+				require.NoError(t, err)
+				require.False(t, released)
 			} else {
 				requireRefusal(t, api.CompleteUpload(ctx, a, stampA, ref), CodeArtifactUploadRaceLost)
 			}
 			_, err = api.ClaimUpload(ctx, a)
 			requireRefusal(t, err, CodeUploadInProgress)
 			// A failed claim must not stop the actual holder from releasing.
-			require.NoError(t, api.ReleaseUpload(ctx, b, stampB))
+			released, err := api.ReleaseUpload(ctx, b, stampB)
+			require.NoError(t, err)
+			require.True(t, released)
 			stampB, err = api.ClaimUpload(ctx, b)
 			require.NoError(t, err)
 			require.NoError(t, api.CompleteUpload(ctx, b, stampB, ref))

@@ -183,7 +183,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusInternalServerError, "internal error")
 		return
 	}
-	defer h.release(artifact, stamp)
+	var unconfirmed *blob.Ref
+	defer func() {
+		if h.release(artifact, stamp) && unconfirmed != nil {
+			h.discard(*unconfirmed, token)
+		}
+	}()
 
 	// 3. Stream.
 	rc := http.NewResponseController(w)
@@ -238,13 +243,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 5. Commit.
 	if err := h.api.CompleteUpload(ctx, artifact, stamp, ref); err != nil {
-		h.discard(ref, token)
 		var re *model.RefusalError
-		if errors.As(err, &re) {
+		if errors.As(err, &re) && re.Code == model.CodeArtifactUploadRaceLost {
+			h.discard(ref, token)
 			refuse(w, r, http.StatusConflict, re.Msg)
 			return
 		}
-		log.Error().Err(err).Str("artifact", token).Msg("recording a verified artifact upload failed")
+		// A lost commit reply leaves the outcome unknown. Only discard if
+		// releasing our lease wins against the completion write.
+		unconfirmed = &ref
+		log.Error().Err(err).Str("artifact", token).Str("ref", ref.String()).Msg("could not confirm a verified artifact upload")
 		refuse(w, r, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -261,13 +269,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // request for the same reason discard does: the usual reason to be here with a dead request
 // is a client that went away, and the lease must still be freed so a retry is not made to
 // wait out its expiry.
-func (h *Handler) release(a *model.Artifact, stamp time.Time) {
+func (h *Handler) release(a *model.Artifact, stamp time.Time) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), cleanupBudget)
 	defer cancel()
 	ctx = core.WithTenant(ctx, a.TenantId)
-	if err := h.api.ReleaseUpload(ctx, a, stamp); err != nil {
+	released, err := h.api.ReleaseUpload(ctx, a, stamp)
+	if err != nil {
 		log.Warn().Err(err).Str("artifact", a.Token).Msg("could not release an artifact upload lease; it expires on its own")
+		return false
 	}
+	return released
 }
 
 // discard deletes an object that failed verification. It runs on a context detached from
