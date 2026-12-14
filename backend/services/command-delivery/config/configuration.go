@@ -6,6 +6,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -316,6 +317,12 @@ func (c *CommandDeliveryConfiguration) Validate() error {
 	if c.DefaultCommandTTLSeconds < MinCommandTTLSeconds {
 		return fmt.Errorf("defaultCommandTtlSeconds must be at least %d (got %d)",
 			MinCommandTTLSeconds, c.DefaultCommandTTLSeconds)
+	}
+	// Startup converts seconds to time.Duration. Overflow can silently disable expiry.
+	const maxTTLSeconds = math.MaxInt64 / int64(time.Second)
+	if int64(c.DefaultCommandTTLSeconds) > maxTTLSeconds {
+		return fmt.Errorf("defaultCommandTtlSeconds must be at most %d (got %d)",
+			maxTTLSeconds, c.DefaultCommandTTLSeconds)
 	}
 	// Same shape for the held-command ceiling: a value below the floor is refused
 	// rather than quietly accepted, because a tiny ceiling is not a conservative

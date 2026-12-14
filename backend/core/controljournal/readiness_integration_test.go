@@ -6,6 +6,7 @@
 package controljournal
 
 import (
+	"context"
 	"net"
 	"net/url"
 	"os"
@@ -20,7 +21,8 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
+func journalPostgres(t *testing.T) (*gorm.DB, string) {
+	t.Helper()
 	env := func(key, fallback string) string {
 		if value := os.Getenv(key); value != "" {
 			return value
@@ -40,11 +42,16 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 
-	// Install an invoker-security dormant guard in a private schema. The journal
-	// reads the actual PostgreSQL catalogs before calling the owner.
-	schema := "readiness_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	schema := "journal_" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	require.NoError(t, db.Exec("CREATE SCHEMA "+schema).Error)
 	t.Cleanup(func() { require.NoError(t, db.Exec("DROP SCHEMA "+schema+" CASCADE").Error) })
+	return db, schema
+}
+
+func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
+	// Install an invoker-security dormant guard in a private schema. The journal
+	// reads the actual PostgreSQL catalogs before calling the owner.
+	db, schema := journalPostgres(t)
 	const source = "BEGIN RETURN NEW; END;"
 	const stamps = "prepared_epoch bigint NOT NULL, prepared_revision bigint NOT NULL"
 	const positive = "CONSTRAINT control_prepared_stamp CHECK (prepared_epoch > 0 AND prepared_revision > 0)"
@@ -112,4 +119,65 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 		require.Equal(t, GuardMissing, guardOf())
 		return nil
 	}))
+}
+
+func TestBudgetRechecksObservationAfterPostgresLockWait(t *testing.T) {
+	db, schema := journalPostgres(t)
+	enableBudgetEnforcement(t)
+	require.NoError(t, db.Exec("CREATE TABLE "+schema+`.control_budget_scopes (
+		tenant_id varchar(128), scope varchar(128), leases text NOT NULL, PRIMARY KEY (tenant_id, scope)
+	)`).Error)
+	require.NoError(t, db.Exec("INSERT INTO "+schema+".control_budget_scopes VALUES ('a', 'site', '{}')").Error)
+
+	for _, age := range []time.Duration{time.Second, time.Minute} {
+		t.Run(age.String(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), "a"), 10*time.Second)
+			defer cancel()
+			begin := func() *gorm.DB {
+				tx := db.WithContext(ctx).Begin()
+				require.NoError(t, tx.Error)
+				require.NoError(t, tx.Exec("SET LOCAL search_path TO "+schema).Error)
+				return tx
+			}
+			holder := begin()
+			key := Reservation{tenant: "a", scope: "site"}
+			require.NoError(t, holder.Exec("SELECT 1 FROM control_budget_scopes WHERE tenant_id = ? AND scope = ? FOR UPDATE", key.tenant, key.scope).Error)
+
+			waiter := begin()
+			defer waiter.Rollback()
+			var pid int
+			var observed time.Time
+			require.NoError(t, waiter.Raw("SELECT pg_backend_pid(), clock_timestamp()").Row().Scan(&pid, &observed))
+			var row Row
+			var slot *Reservation
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				row, slot = checkObservedBudget(waiter, observed, age)
+			}()
+			defer func() {
+				cancel()
+				<-done
+			}()
+
+			// Prove the initial check passed and keep the row locked for a
+			// full second on the database clock, even for the fresh control.
+			require.Eventually(t, func() bool {
+				var ready bool
+				err := holder.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?)) AND clock_timestamp() >= ?",
+					pid, observed.Add(time.Second)).Row().Scan(&ready)
+				return err == nil && ready
+			}, 5*time.Second, 10*time.Millisecond)
+			require.NoError(t, holder.Commit().Error)
+			<-done
+			require.NoError(t, waiter.Commit().Error)
+
+			reader := begin()
+			defer reader.Rollback()
+			leases, err := loadBudget(reader, key, false)
+			require.NoError(t, err)
+			require.False(t, row.CapturedAt.Before(observed.Add(time.Second)))
+			checkBudgetResult(t, age, row, slot, leases)
+		})
+	}
 }
