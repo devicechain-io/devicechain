@@ -448,7 +448,7 @@ func (api *Api) FleetReportCaptureComplete(ctx context.Context, op *FleetOperati
 		return false, gorm.ErrRecordNotFound
 	}
 	// A Preview-off replica can still read a membership change posted by a peer.
-	if op.Kind == FleetKindGroupsMembership || fleetServerAppliedKind(op.Kind) {
+	if fleetServerAppliedKind(op.Kind) {
 		return false, nil
 	}
 	db := api.RDB.DB(ctx)

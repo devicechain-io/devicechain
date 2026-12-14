@@ -37,6 +37,14 @@ func fleetProtocolSQL() (string, string) {
 	return config, "(" + config + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
 }
 
+const fleetMembershipSQL = "kind = '" + FleetKindGroupsMembership + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "'"
+
+// Disabling Preview stops execution, but the same explicit-list rows still need
+// cancellation, expiry and retention. Keep this in step with fleetCanMaintain.
+func fleetMaintenanceSQL() string {
+	return "(" + fleetDrivableSQL + ") OR (" + fleetMembershipSQL + ")"
+}
+
 func fleetDrivableScope(db *gorm.DB) *gorm.DB {
 	return db.Where("(" + fleetDrivableSQL + ")")
 }
@@ -50,13 +58,20 @@ func fleetOperationDrivable(op *FleetOperation) bool {
 }
 
 func fleetCanDrive(kind string, protocol ledger.DriverProtocol, target string) bool {
+	return fleetCanMaintain(kind, protocol, target) && (kind != FleetKindGroupsMembership || ledger.Executable(kind))
+}
+
+func fleetOperationMaintainable(op *FleetOperation) bool {
+	return fleetCanMaintain(op.Kind, ledger.DriverProtocol(op.DriverProtocol), op.TargetKind)
+}
+
+func fleetCanMaintain(kind string, protocol ledger.DriverProtocol, target string) bool {
 	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && (protocol == 1 || attributeClaimsEnabled && protocol == 2)) ||
 		(fleetServerAppliedKind(kind) && protocol == 2))
 }
 
 func fleetServerAppliedKind(kind string) bool {
-	return kind == FleetKindFacetsSet || kind == FleetKindDevicesSetEnabled ||
-		(kind == FleetKindGroupsMembership && ledger.Executable(kind))
+	return kind == FleetKindFacetsSet || kind == FleetKindDevicesSetEnabled || kind == FleetKindGroupsMembership
 }
 
 func fleetUsesDeviceReports(op *FleetOperation) bool {

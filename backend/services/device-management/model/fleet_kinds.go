@@ -54,5 +54,5 @@ func registerFleetMembershipPreview() {
 	if err := ledger.Register(fleetKind(FleetKindGroupsMembership)); err != nil {
 		panic(err)
 	}
-	fleetDrivableSQL += " OR (kind = '" + FleetKindGroupsMembership + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+	fleetDrivableSQL += " OR (" + fleetMembershipSQL + ")"
 }

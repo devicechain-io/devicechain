@@ -75,7 +75,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 				if err != nil {
 					return err
 				}
-				if !fleetOperationDrivable(&op) {
+				if !fleetOperationMaintainable(&op) {
 					// A dropped snapshot plan holds no lines and no charge; only its tombstone ages out.
 					if fleetDroppedSnapshotPlan(&op) && !now.Before(op.LinesPurgedAt.Time.Add(fleetTombstoneRetention)) {
 						return fleetDeleteTombstone(tx, &op, counts)
@@ -257,11 +257,9 @@ func fleetDeleteTombstone(tx *gorm.DB, op *FleetOperation, counts fleetRowCounts
 	return res.Error
 }
 
-// fleetRetentionProtocol is the maintenance scope plus one protocol-2 shape: a snapshot plan
-// the planner or the expiry sweep has already dropped. No build drives protocol 2 yet, so that
-// tombstone is the only protocol-2 row retention may touch, and it may only delete it.
+// Besides explicit lists, retention may only delete tombstones of dropped snapshot plans.
 func fleetRetentionProtocol(db *gorm.DB) *gorm.DB {
-	return db.Where("("+fleetDrivableSQL+") OR ("+fleetSnapshotPlanSQL+" AND dispatch = ? AND lines_purged_at IS NOT NULL)", FleetDispatchAborted)
+	return db.Where("("+fleetMaintenanceSQL()+") OR ("+fleetSnapshotPlanSQL+" AND dispatch = ? AND lines_purged_at IS NOT NULL)", FleetDispatchAborted)
 }
 
 func fleetDroppedSnapshotPlan(op *FleetOperation) bool {
