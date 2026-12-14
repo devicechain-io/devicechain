@@ -90,31 +90,11 @@ type BatchCancellation struct {
 // called off" and "its commands are stopped" become true at the same instant. A crash
 // leaves neither.
 //
-// What that leaves, stated rather than papered over:
-//
-//   - AFTER the commit, a failed publish retires its command instead of requeueing it,
-//     because ReleaseClaim can now see the stamp. This is the case that matters, and it is
-//     closed.
-//   - DURING the transaction, a release that commits before the next pass reads the table
-//     is caught by the pass loop below — that is what the loop is for.
-//   - A release committing between the LAST pass and this transaction's commit is caught
-//     by neither. That row stays dispatchable with its batch called off. It is reported:
-//     it lands in `matched` and in no bucket, which is the gap BatchCancellation documents,
-//     and cancelling again takes it.
-//
-// 🔑 A PARK CAN NOW LAND IN THAT SAME WINDOW, AND IT IS REPORTED WORSE THAN A RELEASE IS.
-// Both routes out of SENT share retireClaim, so both check the cancelled-batch stamp and both
-// miss it on the identical interleaving — the check reads before the stamp commits, the row
-// lands in the target state after the last pass. The difference is what the operator is told:
-// a released row was QUEUED when the passes counted it, so it shows up in `matched` and no
-// bucket. A parked row was still SENT then, so it is counted as `alreadySent` — reported as
-// beyond recall when it is in fact recallable AND armed for the next wake. The remedy is the
-// same (cancel again), but the first report is more misleading, so it is written down here
-// rather than left for someone to infer from the bucket totals.
-//
-// It is safe to call twice — which is also the remedy for both cases. The second call
-// cancels whatever it finds, reports the batch as it now stands, and leaves the original
-// stamp intact.
+// ParkClaim and ReleaseClaim take a shared lock on the batch in the write
+// that would make a command dispatchable. Either that write finishes before
+// the stamp, so the pass below can see it, or it observes the cancellation
+// and retires the command to CANCELLED. Keep the repeated passes for older
+// dispatchers during a rolling upgrade. A repeat cancel leaves the stamp intact.
 func (api *Api) CancelCommandBatch(ctx context.Context, batch *CommandBatch) (*BatchCancellation, error) {
 	result := &BatchCancellation{}
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
