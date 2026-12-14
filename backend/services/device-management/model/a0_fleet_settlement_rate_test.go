@@ -49,10 +49,59 @@ func (r *settlementRate) perSecond() float64 {
 	return float64(r.decided) / r.busy.Seconds()
 }
 
+// The 20 s tick is the drain. A free-running ticker can race the end of
+// ingestion and charge a fifth round of tenant queries to the same workload.
+func runSettlementRounds(t *testing.T, ingest func(time.Time) error, round func() error) {
+	t.Helper()
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		for tick := 1; tick <= 3; tick++ {
+			time.Sleep(time.Until(start.Add(time.Duration(tick) * 5 * time.Second)))
+			if err := round(); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	err := ingest(start)
+	elapsed := time.Since(start)
+	backgroundErr := <-done
+	require.NoError(t, err)
+	require.LessOrEqual(t, elapsed, 21*time.Second, "ingestion must sustain 50 reports/s for each of 10 tenants")
+	require.NoError(t, backgroundErr)
+	require.NoError(t, round())
+}
+
+func TestSettlementRoundSchedule(t *testing.T) {
+	for _, third := range []time.Duration{time.Second, 6 * time.Second} {
+		t.Run(third.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				const ingestion = 20500 * time.Millisecond // finishes just after the old fourth tick
+				var starts []time.Duration
+				runSettlementRounds(t, func(time.Time) error {
+					time.Sleep(ingestion)
+					return nil
+				}, func() error {
+					starts = append(starts, time.Since(start))
+					if len(starts) == 3 {
+						time.Sleep(third)
+					}
+					return nil
+				})
+				require.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second, 15 * time.Second,
+					max(ingestion, 15*time.Second+third)}, starts)
+			})
+		})
+	}
+}
+
 // Use the real fast path with a virtual clock. At 2 ms per decision we
-// exactly meet the ceiling. One extra millisecond inside the CAS must fail.
+// exactly meet the ceiling. Both a 1 ms slowdown and half throughput must fail.
 func TestSettlementRateWindow(t *testing.T) {
-	for _, delay := range []time.Duration{2 * time.Millisecond, 3 * time.Millisecond} {
+	for _, delay := range []time.Duration{2 * time.Millisecond, 3 * time.Millisecond, 4 * time.Millisecond} {
 		t.Run(delay.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				api, ctx, line := settlementFixture(t)
@@ -70,10 +119,14 @@ func TestSettlementRateWindow(t *testing.T) {
 				}))
 				require.NoError(t, rate.reconcile(ctx))
 				require.EqualValues(t, 1, rate.decided)
+				require.Equal(t, 500.0, settlementRateFloor)
 				if delay == 2*time.Millisecond {
 					require.GreaterOrEqual(t, rate.perSecond(), settlementRateFloor)
 				} else {
 					require.Less(t, rate.perSecond(), settlementRateFloor)
+				}
+				if delay == 4*time.Millisecond {
+					require.Equal(t, 250.0, rate.perSecond())
 				}
 				require.Equal(t, delay, rate.busy)
 			})
