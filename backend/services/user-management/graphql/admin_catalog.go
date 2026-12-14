@@ -422,3 +422,5 @@ func wrapTenant(tenant *iam.Tenant, err error) (*AdminTenantResolver, error) {
 // here is how "{}" would end up meaning NULL on one path and an empty document on the
 // other, for the same tenant.
 func parseConfig(s *string) (map[string]any, error) { return admin.ParseConfigJSON(s) }
+
+func (r *AdminTenantResolver) Revision() string { return r.M.EditRevision() }

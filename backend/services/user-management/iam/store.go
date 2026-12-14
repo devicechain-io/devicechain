@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -518,15 +519,8 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 
 // UpdateTenant writes only the admin fields supplied by the caller. Select
 // preserves the Config serializer and writes explicit nil and false values.
-func (s *Store) UpdateTenant(ctx context.Context, t *Tenant, columns []string) error {
-	if len(columns) == 0 {
-		return nil
-	}
-	result := s.sys(ctx).Model(t).Select(columns).Updates(t)
-	if result.Error == nil && result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return result.Error
+func (s *Store) UpdateTenant(ctx context.Context, t *Tenant, columns []string, expected *string) error {
+	return updateCatalogRow(s.sys(ctx), t, t.ID, &t.Revision, columns, expected)
 }
 
 // UpdateTenantFields writes only the named columns of an already-loaded tenant,
@@ -539,7 +533,7 @@ func (s *Store) UpdateTenantFields(ctx context.Context, t *Tenant, fields map[st
 	if len(fields) == 0 {
 		return nil
 	}
-	return s.sys(ctx).Model(t).Updates(fields).Error
+	return updateCatalogFields(s.sys(ctx), t, fields)
 }
 
 // SetTenantEnabled flips a tenant's enabled flag in place.
@@ -548,7 +542,7 @@ func (s *Store) SetTenantEnabled(ctx context.Context, t *Tenant, enabled bool) e
 }
 
 func setTenantEnabled(tx *gorm.DB, t *Tenant, enabled bool) error {
-	return tx.Model(t).Update("enabled", enabled).Error
+	return updateCatalogFields(tx, t, map[string]any{"enabled": enabled})
 }
 
 // ErrTenantPurging is returned when a tenant's purge has begun.
@@ -618,11 +612,11 @@ func (s *Store) SetTenantEnabledAndBumpGeneration(ctx context.Context, t *Tenant
 // instant removes the window, rather than asking every reader to guard against it.
 func (s *Store) BeginTenantPurge(ctx context.Context, t *Tenant, epoch time.Time) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(t).Updates(map[string]any{
+		if err := updateCatalogFields(tx, t, map[string]any{
 			"enabled":     false,
 			"purge_state": PurgePurging,
 			"purge_epoch": epoch,
-		}).Error; err != nil {
+		}); err != nil {
 			return err
 		}
 		rec := TenantPurge{Token: t.Token, Epoch: epoch}
@@ -648,15 +642,27 @@ func (s *Store) ListTenantTiers(ctx context.Context) ([]TenantTier, error) {
 //
 // Presentation only: display_order feeds ListTenantTiers' sort and nothing else. See
 // TenantTier.DisplayOrder for why it is not a rank.
-func (s *Store) ReorderTenantTiers(ctx context.Context, orderedTokens []string) error {
+func (s *Store) ReorderTenantTiers(ctx context.Context, orderedTokens, expectedOrder []string) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		// FOR UPDATE on the read: two concurrent reorders now serialize on these rows
 		// instead of updating them in different orders and deadlocking (Postgres would
 		// kill one with a raw deadlock error, not ErrTierReorderMismatch). The second
 		// reorder blocks until the first commits, then sees its result.
 		var tiers []TenantTier
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Find(&tiers).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Find(&tiers).Error; err != nil {
 			return err
+		}
+
+		// Read the listing order after acquiring the locks. Sorting before a
+		// blocked FOR UPDATE can reflect the previous writer's old order.
+		if expectedOrder != nil {
+			var current []string
+			if err := tx.Model(&TenantTier{}).Order("display_order, token").Pluck("token", &current).Error; err != nil {
+				return err
+			}
+			if !slices.Equal(expectedOrder, current) {
+				return ErrCatalogConflict
+			}
 		}
 
 		// VALIDATE THE WHOLE PERMUTATION BEFORE WRITING ANYTHING. The transaction would
@@ -686,7 +692,7 @@ func (s *Store) ReorderTenantTiers(ctx context.Context, orderedTokens []string) 
 		}
 
 		for i, tok := range orderedTokens {
-			if err := tx.Model(byToken[tok]).Update("display_order", i).Error; err != nil {
+			if err := updateCatalogFields(tx, byToken[tok], map[string]any{"display_order": i}); err != nil {
 				return err
 			}
 		}
@@ -711,15 +717,8 @@ func (s *Store) CreateTenantTier(ctx context.Context, t *TenantTier) error {
 }
 
 // UpdateTenantTier persists only the supplied fields, including explicit clears.
-func (s *Store) UpdateTenantTier(ctx context.Context, t *TenantTier, columns []string) error {
-	if len(columns) == 0 {
-		return nil
-	}
-	result := s.sys(ctx).Model(t).Select(columns).Updates(t)
-	if result.Error == nil && result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return result.Error
+func (s *Store) UpdateTenantTier(ctx context.Context, t *TenantTier, columns []string, expected *string) error {
+	return updateCatalogRow(s.sys(ctx), t, t.ID, &t.Revision, columns, expected)
 }
 
 // DeleteTenantTier hard-deletes a tier row. The caller must first establish that no

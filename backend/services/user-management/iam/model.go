@@ -338,6 +338,8 @@ type TenantTier struct {
 	gorm.Model
 	rdb.NamedEntity
 
+	Revision int64 `gorm:"not null;default:1"`
+
 	Token  string         `gorm:"uniqueIndex;not null;size:128"`
 	Config map[string]any `gorm:"serializer:json"`
 
@@ -374,6 +376,8 @@ func (TenantTier) TableName() string { return "iam_tenant_tiers" }
 type Tenant struct {
 	gorm.Model
 	rdb.NamedEntity
+
+	Revision int64 `gorm:"not null;default:1"`
 
 	Token   string         `gorm:"uniqueIndex;not null;size:128"`
 	Enabled bool           `gorm:"not null"`
