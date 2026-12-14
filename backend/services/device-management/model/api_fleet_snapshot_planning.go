@@ -95,13 +95,31 @@ func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *Fle
 	if err != nil {
 		return nil, err
 	}
+	plan := fleetSnapshotCopy{fleetSnapshotPlanRequest: input}
+	if plan.needsAssignment() {
+		// Reject invalid cohorts before spending quota or consuming the token.
+		// A sealed replay must work even after the snapshot has been purged.
+		existing, err := api.fleetOperationByToken(ctx, req.Token)
+		if err != nil {
+			return nil, err
+		}
+		if existing == nil {
+			db := api.RDB.DB(ctx)
+			snap, _, err := fleetSnapshotForReservation(db, snapshotID, limits)
+			if err != nil {
+				return nil, err
+			}
+			if err := plan.assign(db, snap.DeviceCount); err != nil {
+				return nil, err
+			}
+		}
+	}
 	op, err := api.reserveFleetSnapshotPlan(ctx, req.Token, input, intentJSON, digest, limits)
 	if err != nil {
 		return nil, err
 	}
-	plan := fleetSnapshotCopy{fleetSnapshotPlanRequest: input}
-	if op.Dispatch == FleetDispatchPlanning && op.PlanningSpec.Valid && input.Patch != nil && len(input.Patch.Waves) != 0 {
-		if err := plan.assign(api.RDB.DB(ctx), op); err != nil {
+	if op.Dispatch == FleetDispatchPlanning && op.PlanningSpec.Valid && plan.needsAssignment() {
+		if err := plan.assign(api.RDB.DB(ctx), op.TargetCount); err != nil {
 			return nil, err
 		}
 	}
@@ -166,28 +184,10 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		snap, err := fleetSnapshotForPlan(tx, input.SnapshotID)
+		snap, now, err := fleetSnapshotForReservation(tx, input.SnapshotID, limits)
 		if err != nil {
 			return err
 		}
-		now, err := fleetDBNow(tx)
-		if err != nil {
-			return err
-		}
-		if snap == nil || !snap.ExpiresAt.After(now) {
-			return errFleetSnapshotPlanExpired
-		}
-		if !snap.Complete() {
-			return fleetErr(FleetCodeSnapshotIncomplete, "the snapshot walk has not completed")
-		}
-		if cap := min(fleetSnapshotPlanCap, limits.TargetsPerOperation); int(snap.DeviceCount) > cap {
-			return fleetErr(FleetCodeOperationTooLarge, "snapshot planning is limited to %d members", cap)
-		}
-		if snap.DeviceCount <= 0 {
-			return fleetErr(FleetCodeInvalidRequest, "the snapshot must contain at least one member")
-		}
-		// Reserve the header count alone. Only the fenced copy reads members,
-		// after both admission locks have been released.
 		if err := api.fleetAdmit(ctx, tx, int(snap.DeviceCount), &limits); err != nil {
 			return err
 		}
@@ -223,6 +223,31 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		return nil, err
 	}
 	return &op, nil
+}
+
+// Validate before projecting tokens and again under the admission locks.
+func fleetSnapshotForReservation(db *gorm.DB, id uint, limits governance.FleetCeilings) (*FleetTargetSnapshot, time.Time, error) {
+	snap, err := fleetSnapshotForPlan(db, id)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	now, err := fleetDBNow(db)
+	if err != nil {
+		return nil, now, err
+	}
+	if snap == nil || !snap.ExpiresAt.After(now) {
+		return nil, now, errFleetSnapshotPlanExpired
+	}
+	if !snap.Complete() {
+		return nil, now, fleetErr(FleetCodeSnapshotIncomplete, "the snapshot walk has not completed")
+	}
+	if cap := min(fleetSnapshotPlanCap, limits.TargetsPerOperation); int(snap.DeviceCount) > cap {
+		return nil, now, fleetErr(FleetCodeOperationTooLarge, "snapshot planning is limited to %d members", cap)
+	}
+	if snap.DeviceCount <= 0 {
+		return nil, now, fleetErr(FleetCodeInvalidRequest, "the snapshot must contain at least one member")
+	}
+	return snap, now, nil
 }
 
 func minFleetPlanExpiry(a, b time.Time) time.Time {
@@ -342,6 +367,9 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 		if runtime.CleanupPending {
 			return fleetDropSnapshotPlan(tx, &op, now, op.PauseReason)
 		}
+		if op.TargetKind == fleetTargetKindSnapshotCleanup {
+			return fleetErr(FleetCodeConflict, "missing snapshot cleanup checkpoint")
+		}
 		if op.Dispatch == FleetDispatchReady {
 			if input == nil && op.ExpiresAt.Valid && !op.ExpiresAt.Time.After(now) {
 				return fleetDropSnapshotPlan(tx, &op, now, FleetAbortExpiredUnstarted)
@@ -374,6 +402,14 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 			return fleetErr(FleetCodeSnapshotIncomplete, "invalid legacy snapshot checkpoint")
 		}
 		deadline := minFleetPlanExpiry(op.ExpiresAt.Time, snap.ExpiresAt)
+		upgraded, err := input.upgradeWavePage(tx, &op, &runtime)
+		if err != nil {
+			return err
+		}
+		if upgraded {
+			// Resume copying or start verification under a fresh fence.
+			return fleetSnapshotPlanStillLive(tx, deadline)
+		}
 		if op.PlanningCopied.Int32 == op.TargetCount {
 			if err := fleetSealSnapshotPlan(tx, &op, input, snap, &runtime, now); err != nil {
 				return err
@@ -630,7 +666,16 @@ func (api *Api) expireFleetSnapshotPlans(ctx context.Context, now time.Time, lim
 	}
 	dropped := 0
 	var lastErr error
-	for _, d := range due {
+	// Give every selected plan one turn before revisiting partial drops.
+	// Bound extra work by both the tenant's page budget and its share of
+	// the worker timeout. Each page still releases its fence and commits.
+	until := time.Now().Add(fleetExpiryPassTimeout / fleetExpiryTenantsPerPass)
+	first := len(due)
+	for i := 0; i < len(due) && i < limit; i++ {
+		if i >= first && time.Now().After(until) {
+			break
+		}
+		d := due[i]
 		op, _, err := api.fleetSnapshotPlanStep(ctx, tenant, d.ID, nil, nil)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -641,6 +686,8 @@ func (api *Api) expireFleetSnapshotPlans(ctx context.Context, now time.Time, lim
 		}
 		if op.Dispatch == FleetDispatchAborted {
 			dropped++
+		} else if op.TargetKind == fleetTargetKindSnapshotCleanup {
+			due = append(due, d)
 		}
 	}
 	return dropped, lastErr
@@ -685,7 +732,8 @@ func fleetDropSnapshotPlan(tx *gorm.DB, op *FleetOperation, now time.Time, reaso
 		// Swap READY's actual lines for a full PLANNING reservation in the
 		// first delete transaction. Old admission queries see the same charge.
 		if err := fleetUpdateSnapshotPlanFrom(tx, op.ID, op.Dispatch, map[string]any{
-			"dispatch": FleetDispatchPlanning, "pause_reason": reason, "expires_at": now,
+			"dispatch": FleetDispatchPlanning, "pause_reason": reason,
+			"target_kind": fleetTargetKindSnapshotCleanup, "expires_at": now,
 		}); err != nil {
 			return err
 		}
@@ -700,7 +748,8 @@ func fleetDropSnapshotPlan(tx *gorm.DB, op *FleetOperation, now time.Time, reaso
 	}
 	if err := fleetUpdateSnapshotPlanFrom(tx, op.ID, op.Dispatch, map[string]any{
 		"dispatch": FleetDispatchAborted, "evidence": string(ledger.EvidenceClosed), "pause_reason": reason,
-		"closed_at": now, "lines_purged_at": now, "state_changed_at": now,
+		"target_kind": fleetTargetKindSnapshot, "closed_at": now,
+		"lines_purged_at": now, "state_changed_at": now,
 		"planning_cursor": nil, "planning_copied": nil, "planning_digest": nil,
 	}); err != nil {
 		return err

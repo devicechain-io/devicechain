@@ -68,7 +68,11 @@ func TestSnapshotInvalidFrozenWaves(t *testing.T) {
 		patch.Waves[0].DeviceTokens = canary
 		_, err := f.api.planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", patch, fleetSnapshotPlanHooks{})
 		requireFleetCode(t, err, FleetCodeInvalidRequest)
-		require.Empty(t, f.lines(f.op()))
+		require.Equal(t, snapshotPlannerUsage{}, f.usage())
+		require.Nil(t, f.op())
+		patch.Waves[0].DeviceTokens = []string{"d1"}
+		_, err = f.api.planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", patch, fleetSnapshotPlanHooks{})
+		require.NoError(t, err, "a corrected request can reuse the token")
 	}
 }
 
@@ -171,9 +175,7 @@ func TestSnapshotCleanupRestart(t *testing.T) {
 		require.NoError(t, f.db.Where("operation_id = ?", op.ID).First(&runtime).Error)
 		require.True(t, runtime.CleanupPending)
 		require.False(t, runtime.VerifiedCursor.Valid)
-		for range 3 {
-			require.NoError(t, f.api.SweepExpiredFleetOperations(f.ctx))
-		}
+		require.NoError(t, f.api.SweepExpiredFleetOperations(f.ctx))
 		require.Equal(t, FleetDispatchAborted, f.op().Dispatch)
 		reason := FleetAbortPlanningDropped
 		if sealed {
@@ -184,5 +186,35 @@ func TestSnapshotCleanupRestart(t *testing.T) {
 		require.Equal(t, snapshotPlannerUsage{}, f.usage())
 		require.NoError(t, f.db.Where("operation_id = ?", op.ID).First(&runtime).Error)
 		require.False(t, runtime.CleanupPending)
+		require.Equal(t, fleetTargetKindSnapshot, f.op().TargetKind)
+		var events, waves int64
+		require.NoError(t, f.db.Model(&FleetOperationEvent{}).Where("operation_id = ? AND kind = ?", op.ID, fleetEventExpire).Count(&events).Error)
+		require.EqualValues(t, 1, events)
+		require.NoError(t, f.db.Model(&FleetOperationWave{}).Where("operation_id = ?", op.ID).Count(&waves).Error)
+		require.Zero(t, waves)
 	}
+}
+
+func TestSnapshotCleanupExcludesPreviousWorker(t *testing.T) {
+	f := newSnapshotCopyFixture(t, 2003)
+	op, err := f.plan(fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	now, err := fleetDBNow(f.db)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Model(op).Update("expires_at", now.Add(-time.Minute)).Error)
+	// Freeze both v1.16 predicates, including the recheck for a worker
+	// which selected the operation before the new worker got the fence.
+	for _, remaining := range []int{2003, 1003, 3} {
+		current := f.op()
+		require.Len(t, f.lines(current), remaining)
+		var selected int64
+		require.NoError(t, f.db.Model(&FleetOperation{}).Where(`kind = ? AND driver_protocol = 2 AND target_kind = 'SNAPSHOT'
+			AND snapshot_id IS NOT NULL AND dispatch IN ('PLANNING','READY') AND expires_at IS NOT NULL AND expires_at <= ?`,
+			FleetKindConfigSet, now.Add(time.Hour)).Count(&selected).Error)
+		require.Equal(t, remaining == 2003, selected == 1)
+		require.Equal(t, remaining == 2003, current.Kind == FleetKindConfigSet && current.DriverProtocol == 2 &&
+			current.TargetKind == "SNAPSHOT" && current.SnapshotId.Valid)
+		require.NoError(t, f.api.expireFleetSnapshotPlan(f.ctx, op.ID))
+	}
+	require.Equal(t, FleetAbortExpiredUnstarted, f.op().PauseReason)
 }
