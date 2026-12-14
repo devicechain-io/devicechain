@@ -34,6 +34,11 @@ func claimsWriter(t *testing.T, e *postEnv) {
 	require.NoError(t, e.api.RDB.DB(e.ctx).Create(&claimsTestPolicy{Policy: controljournal.Policy{
 		TenantId: "acme", Effective: control.ModeEnforce, Revision: 3}, ActivationEpoch: 17}).Error)
 
+	forceClaimsWriter(t, "acme")
+}
+
+func forceClaimsWriter(t *testing.T, tenant string) {
+	t.Helper()
 	oldConfig, oldDrive, oldBoundary := fleetConfigSettlementSQL, fleetDrivableSQL, attributeBoundary
 	t.Cleanup(func() {
 		attributeClaimsEnabled = control.Enforced
@@ -44,10 +49,10 @@ func claimsWriter(t *testing.T, e *postEnv) {
 	attributeBoundary = func(_ *controljournal.Journal, row *controljournal.Row, active control.Activation, stamp control.PolicyStamp) control.Action {
 		require.True(t, active.Verified)
 		require.Equal(t, control.ModeEnforce, active.Mode)
-		require.Equal(t, control.PolicyStamp{Tenant: "acme", Epoch: 17, Revision: 3}, stamp)
+		require.Equal(t, control.PolicyStamp{Tenant: tenant, Epoch: 17, Revision: 3}, stamp)
 		require.Equal(t, active.PolicyStamp, stamp)
 		require.Equal(t, row.TenantId, stamp.Tenant)
-		require.Equal(t, "17:3:acme", controlWriteMarker(stamp))
+		require.Equal(t, "17:3:"+tenant, controlWriteMarker(stamp))
 		row.Mode, row.PolicyRevision, row.PolicyRevisionSource = active.Mode, stamp.Revision, "DECISION"
 		row.Action = control.ActionDefer
 		switch row.Decision.Result {
@@ -114,6 +119,49 @@ func TestClaimsRequirementByOperation(t *testing.T) {
 	}
 }
 
+func TestClaimsDeferredDependencyClock(t *testing.T) {
+	e := driveFixture(t, 1, FleetSafetyRequest{})
+	claimsWriter(t, e.postEnv)
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, db.Create(&controljournal.ActivationStage{TenantId: "acme", PreparedEpoch: 18, PreparedRevision: 4}).Error)
+	start := e.now
+	require.Equal(t, FleetHoldPostError, e.drive(t).Hold)
+	var line FleetOperationLine
+	require.NoError(t, db.Where("operation_id = ?", e.op.ID).First(&line).Error)
+	require.Equal(t, "CONTROL_DEFERRED", line.LastErrorCode)
+	e.now = line.NextAttemptAt.Time.Add(-time.Millisecond)
+	require.Equal(t, FleetHoldPostError, e.drive(t).Hold)
+	e.now = start.Add(24 * time.Hour)
+	require.Equal(t, FleetPauseDependency, e.drive(t).Paused)
+}
+
+func TestClaimsFacetReservationSurvivesProjectionLoss(t *testing.T) {
+	e := facetFleetFixture(t)
+	_, err := e.api.AbortFleetOperation(e.ctx, e.op.Token, alice.Name)
+	require.NoError(t, err)
+	declareFleetFacet(t, e, "score", "LONG")
+	legacy := startFacetFleet(t, e, facetFleetRequest("legacy", "score", "LONG", "1", e.dev.Token))
+	oldSQL := fleetDrivableSQL
+	claimsWriter(t, e)
+	db := e.api.RDB.DB(e.ctx)
+	req := facetFleetRequest("claims", "score", "LONG", "2", e.dev.Token)
+	e = startFacetFleet(t, e, req)
+	_, err = e.api.PlaceControlHold(e.ctx, deviceHold(e.dev.Token))
+	require.NoError(t, err)
+	require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&controljournal.Policy{}).Error)
+	require.Equal(t, FleetPostResult{Outcome: FleetPostRetry, Code: "CONTROL_DEFERRED"}, e.post(t))
+	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+	replay, err := e.api.CreateFleetOperation(e.ctx, req, "creator")
+	require.NoError(t, err)
+	require.EqualValues(t, 3, replay.DriverProtocol)
+	var ids []uint
+	require.NoError(t, db.Model(&FleetOperation{}).Where("kind = ?", FleetKindFacetsSet).Where("("+oldSQL+")").Pluck("id", &ids).Error)
+	require.Equal(t, []uint{legacy.op.ID}, ids)
+	require.NoError(t, db.Model(&FleetOperation{}).Where("kind = ?", FleetKindFacetsSet).Scopes(fleetDrivableScope).Pluck("id", &ids).Error)
+	require.ElementsMatch(t, []uint{legacy.op.ID, e.op.ID}, ids)
+	require.Equal(t, FleetPosted, legacy.post(t).Outcome)
+}
+
 func TestClaimsMissingActivationRetries(t *testing.T) {
 	e := claimsPost(t)
 	require.NoError(t, e.api.RDB.DB(e.ctx).Where("tenant_id = ?", "acme").Delete(&controljournal.Policy{}).Error)
@@ -134,6 +182,12 @@ func TestClaimsRefuseAndNeverSettle(t *testing.T) {
 	require.False(t, found)
 	require.Empty(t, e.api.controlObserver().queue)
 	db := e.api.RDB.DB(e.ctx)
+	// A real refused candidate must return before issuing even a conditional UPDATE.
+	recorded, calls := fleetRecordedPG(t)
+	n, err := applyFleetSettlement(recorded.RDB.DB(e.ctx), &fleetSettlementRow{FleetOperationLine: line}, ledger.Verdict{}, true)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.Empty(t, calls.calls)
 	settlementReport(t, db, &line, 1, "APPLIED", "REPORT")
 	for _, pass := range []func() (int64, error){
 		func() (int64, error) { return e.api.ReconcileFleetLines(e.ctx, true) },

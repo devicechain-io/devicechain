@@ -317,6 +317,13 @@ func deleteEntityAttributesOnTx(tx *gorm.DB, etype entity.Type, id uint) error {
 	if err := tx.Unscoped().Where("entity_type = ? AND entity_id = ?", string(etype), id).Find(&rows).Error; err != nil {
 		return err
 	}
+	if etype == entity.TypeDevice && slices.ContainsFunc(rows, func(row EntityAttribute) bool {
+		return row.Scope == string(AttributeScopeShared)
+	}) {
+		if err := markAttributeCleanup(tx); err != nil {
+			return err
+		}
+	}
 	slices.SortFunc(rows, func(a, b EntityAttribute) int {
 		return cmp.Or(strings.Compare(a.AttrKey, b.AttrKey), strings.Compare(a.Scope, b.Scope), cmp.Compare(a.ID, b.ID))
 	})
