@@ -63,6 +63,13 @@ func fleetUsesDeviceReports(op *FleetOperation) bool {
 	return op.Kind == FleetKindConfigSet && fleetOperationDrivable(op)
 }
 
+// Only explicit-device config.set acquires a higher protocol solely for
+// ControlClaims. Snapshots and other kinds already need it without claims.
+func fleetRequiresControlClaims(op *FleetOperation) bool {
+	return op.Kind == FleetKindConfigSet && op.TargetKind == fleetTargetKindDeviceList &&
+		ledger.DriverProtocol(op.DriverProtocol) == fleetProtocolFor(op.Kind, op.TargetKind, true)
+}
+
 // The dormant snapshot planner can expire and remove its own config.set plans.
 const fleetSnapshotPlanSQL = "kind = '" + FleetKindConfigSet + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindSnapshot + "' AND snapshot_id IS NOT NULL"
 

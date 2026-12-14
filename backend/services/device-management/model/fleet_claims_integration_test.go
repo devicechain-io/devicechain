@@ -96,6 +96,24 @@ func TestClaimsPostAndSettle(t *testing.T) {
 	require.Equal(t, string(ledger.SettlementConfirmed), e.reload(t).Settlement.String)
 }
 
+func TestClaimsRequirementByOperation(t *testing.T) {
+	e := postFixture(t, "old", false)
+	claimsWriter(t, e)
+	require.False(t, fleetRequiresControlClaims(e.op), "legacy config.set")
+
+	require.NoError(t, e.api.RDB.DB(core.WithSystemContext(e.ctx)).AutoMigrate(&FleetTargetSnapshot{}, &FleetTargetSnapshotMember{}))
+	f := seedSnapshotPlanner(t, e.api, e.ctx, 1, true)
+	snapshot, err := f.plan(fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	require.True(t, fleetIsSnapshotPlan(snapshot))
+	require.False(t, fleetRequiresControlClaims(snapshot), "snapshot config.set already needs protocol 2 for planning")
+
+	for _, kind := range []string{FleetKindFacetsSet, "future.kind"} {
+		op := &FleetOperation{Kind: kind, TargetKind: fleetTargetKindDeviceList, DriverProtocol: 2}
+		require.False(t, fleetRequiresControlClaims(op), kind)
+	}
+}
+
 func TestClaimsMissingActivationRetries(t *testing.T) {
 	e := claimsPost(t)
 	require.NoError(t, e.api.RDB.DB(e.ctx).Where("tenant_id = ?", "acme").Delete(&controljournal.Policy{}).Error)
