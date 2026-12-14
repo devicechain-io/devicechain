@@ -12,7 +12,7 @@ package bootstrap
 // outside its manifest, the way it writes the Sparkplug broker Secret; the release carries only the
 // Secret's NAME (the pods' secretKeyRef) and a stamp, derived from the Secret's version and salted
 // per instance, that rolls the pods when a key changes. The runtime contract is unchanged: each key
-// reaches lwm2m-ingest as the DC_LWM2M_PSK_<n> env var its identity's pskEnv names.
+// reaches lwm2m-ingest as the env var its identity's pskEnv names.
 //
 // The rest of the rendered identity (identity handle, tenant, external id, device type) is not
 // secret and is CARRIED from the previous release by every later upgrade (carriedValuePaths); a
@@ -105,7 +105,7 @@ func syncLwm2mIdentitiesSecret(ctx context.Context, typed kubernetes.Interface, 
 		return "", postReleaseStep{}, fmt.Errorf("reading Secret %s/%s, which holds the LwM2M pre-shared keys: %w", ns, name, err)
 	}
 	var post postReleaseStep
-	if keep != nil {
+	if keep != nil && len(secretValues(s)) > len(keep) {
 		post = prunePostStep(typed, owner, s, keep, rerun)
 	}
 	return lwm2mCredentialsStamp(st.InstanceUID, s), post, nil
@@ -131,6 +131,22 @@ func settleLwm2mIdentities(ctx context.Context, typed kubernetes.Interface, st *
 		return postReleaseStep{}, err
 	}
 	withLwm2mCredentialsChecksum(vals, stamp)
+	// The first file supplied over a numbered release retires every old
+	// reference. Helm can succeed with old replicas still running. In that
+	// case keep both sets and let the normal cleanup warning name the retry.
+	if len(st.Lwm2mIdentities) > 0 && post.run != nil {
+		prune := post.run
+		post.run = func(ctx context.Context) error {
+			d, err := typed.AppsV1().Deployments(InstanceNamespace(st.Instance)).Get(ctx, lwm2mAreaName, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			if reason := rolloutUnfinished(d); reason != "" {
+				return fmt.Errorf("%s is still rolling out: %s", lwm2mAreaName, reason)
+			}
+			return prune(ctx)
+		}
+	}
 	return post, nil
 }
 

@@ -212,6 +212,10 @@ func Wait(ctx context.Context, c Client, adminURL, token, epoch string, t Target
 		if Reached(d, t) {
 			return d, nil
 		}
+		// Resolve a reusable token only once, before the next poll or progress callback.
+		if epoch == "" {
+			epoch = d.Epoch
+		}
 		if progress != nil {
 			progress(d)
 		}

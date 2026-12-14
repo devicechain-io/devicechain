@@ -175,6 +175,34 @@ func TestAnExplicitEpochBindsToExactlyThatDeletion(t *testing.T) {
 	require.Nil(t, d)
 }
 
+func TestWaitPinsFirstObservedPurgeEpochAcrossTokenReuse(t *testing.T) {
+	const e2 = "2026-11-01T00:00:00Z"
+	for _, replacement := range []tenantRow{
+		{Token: "acme", PurgeState: "active"},
+		{Token: "acme", PurgeState: "purging", PurgeEpoch: ptr(e2)},
+	} {
+		t.Run(replacement.PurgeState, func(t *testing.T) {
+			c := &routedClient{
+				tenants: purgingAcme(),
+				records: []Deletion{{Token: "acme", Epoch: e1, Awaiting: "STORES"}},
+			}
+			d, err := Wait(t.Context(), c, "u", "acme", "", TargetErased, 0, func(p *Deletion) {
+				require.Equal(t, e1, p.Epoch)
+				// Between polls the first purge completes and another tenant takes the token.
+				c.tenants = []tenantRow{replacement}
+				c.records[0].Erased = true
+				c.records[0].CompletedAt = ptr("2026-10-30T00:00:00Z")
+				if replacement.PurgeEpoch != nil {
+					c.records = append(c.records, Deletion{Token: "acme", Epoch: e2, Erased: true, ErasedAt: ptr("2026-11-01T00:06:00Z")})
+				}
+			})
+			require.NoError(t, err)
+			require.Equal(t, &c.records[0], d)
+			require.Equal(t, []string{tenantsQuery, oneQuery, oneQuery}, c.queries)
+		})
+	}
+}
+
 func TestWaitNeverSucceedsOnAPartialOneAndRefusesAnAbsentRecord(t *testing.T) {
 	// Purging tenant whose record is missing: an error, never an older record.
 	c := &routedClient{tenants: purgingAcme()}
