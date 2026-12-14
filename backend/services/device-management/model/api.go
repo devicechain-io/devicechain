@@ -112,6 +112,7 @@ type Api struct {
 	controlObs controlObserver
 
 	ControlJournal *controljournal.Journal
+	interlocks     controljournal.InterlockSource
 	// DeviceCredentialChecker shares password backoff between HTTP uplinks and MQTT connects.
 	DeviceCredentialChecker *credential.Checker
 

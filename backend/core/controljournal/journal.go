@@ -88,6 +88,18 @@ type Row struct {
 func (Row) TableName() string { return "control_admission_journal" }
 func (Row) AuditExempt() bool { return true }
 
+// ObserveInterlock keeps the raw S5 decision separate from the claims
+// receipt. It records a check, never a claim that the transaction committed.
+func (j *Journal) ObserveInterlock(row Row) {
+	if j == nil {
+		return
+	}
+	row.EffectID = "interlock/" + row.EffectID
+	row.Attempt = row.CapturedAt.UnixNano()
+	row.Baseline = "CHECKED"
+	j.Try(row)
+}
+
 // Policy is the local tenant policy projection. A missing row inherits the
 // v1.13 instance default, SHADOW.
 type Policy struct {

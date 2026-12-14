@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -161,7 +162,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		result = FleetPostResult{Outcome: o}
 		return errPostAbandoned
 	}
-	err := api.runDeviceAttributeTx(postCtx, "fleet", func(tx *gorm.DB) error {
+	err := api.runDeviceAttributeTx(postCtx, "fleet", func(tx *gorm.DB) (postErr error) {
 		result, decided, minted, change, devID = FleetPostResult{}, nil, nil, membershipChange{}, 0
 		factRequest, factRemoved, factAt = nil, false, time.Time{}
 		serverApplied, toggled = false, nil
@@ -267,6 +268,22 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 				return errPostDecided
 			}
 			return err
+		}
+		if api.interlocks != nil {
+			var slot *controljournal.Reservation
+			slot, decided, err = api.fleetInterlock(tx, tenant, dev.Token, op.Kind, lineID)
+			if err != nil {
+				return err
+			}
+			// A skipped line commits without an effect. All other unsuccessful
+			// attempts roll the reservation back with the write.
+			if slot != nil {
+				defer func() {
+					if postErr == nil && result.Outcome != FleetPosted {
+						postErr = slot.Release(tx)
+					}
+				}()
+			}
 		}
 		if membershipPost {
 			result, err = postFleetMembershipOnTx(tx, &op, &line, devID, lease)

@@ -84,6 +84,10 @@ func resolveEnabled(active Activation, evidence PolicyStamp, raw Decision, at ti
 			return Resolution{ModeEnforce, ActionContinue}
 		}
 	case OutcomeWouldRefuse:
+		if raw.Reason == ReasonPreconditionFailed && raw.ClaimToken == "" &&
+			raw.ObservedAt != nil && !raw.ObservedAt.IsZero() && raw.ValidUntil != nil {
+			return Resolution{ModeEnforce, ActionRefuse}
+		}
 		if (raw.Reason == ReasonControlHold || raw.Reason == ReasonControlClaim) && raw.ClaimToken != "" {
 			return Resolution{ModeEnforce, ActionRefuse}
 		}

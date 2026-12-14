@@ -313,6 +313,7 @@ type Api struct {
 	// fully supported state, as for BatchMetrics.
 	ControlEvidenceMetrics *ControlEvidenceMetrics
 	ControlJournal         *controljournal.Journal
+	interlocks             controljournal.InterlockSource
 	dispatchFloor          *dispatchFloor
 	commandBoundary        func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action
 	controlBoundaryAdapter func(control.Mode, control.Decision) control.Action

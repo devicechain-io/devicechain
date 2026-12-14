@@ -44,6 +44,8 @@ ALTER TABLE ONLY "command-delivery".control_admission_journal
  ADD CONSTRAINT control_admission_journal_pkey PRIMARY KEY (tenant_id, stage, effect_id, attempt, point);
 ALTER TABLE ONLY "command-delivery".control_admission_policies
  ADD CONSTRAINT control_admission_policies_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "command-delivery".control_budget_scopes
+ ADD CONSTRAINT control_budget_scopes_pkey PRIMARY KEY (tenant_id, scope);
 ALTER TABLE ONLY "command-delivery".device_gate_syncs
  ADD CONSTRAINT device_gate_syncs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".device_gate_syncs ALTER COLUMN id SET DEFAULT nextval('"command-delivery".device_gate_syncs_id_seq'::regclass);
@@ -490,6 +492,11 @@ CREATE TABLE "command-delivery".control_admission_policies (
  CONSTRAINT control_admission_policies_requested_check CHECK (((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying])::text[]))),
  CONSTRAINT control_admission_policies_revision_check CHECK ((revision >= 0)),
  CONSTRAINT control_guard_shadow_only CHECK ((activation_epoch IS NULL))
+);
+CREATE TABLE "command-delivery".control_budget_scopes (
+ tenant_id character varying(128) NOT NULL,
+ scope character varying(128) NOT NULL,
+ leases text NOT NULL
 );
 CREATE TABLE "command-delivery".device_gate_syncs (
  id bigint NOT NULL,
