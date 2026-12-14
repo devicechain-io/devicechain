@@ -637,9 +637,6 @@ func (s *Service) resolveTier(ctx context.Context, token string) (*iam.TenantTie
 // row that has to be a legal one.
 func (s *Service) UpdateTenant(ctx context.Context, token string, request *TenantUpdateRequest) (*iam.Tenant, error) {
 	t, err := s.loadTenant(ctx, token)
-	if request.ExpectedRevision.Value != nil && errors.Is(err, ErrTenantNotFound) {
-		return nil, iam.ErrCatalogConflict
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -678,6 +675,9 @@ func (s *Service) UpdateTenant(ctx context.Context, token string, request *Tenan
 	t.AiExternalEnabled = request.AiExternalEnabled.ApplyTo(t.AiExternalEnabled)
 	overrides.applyTo(t)
 	if err := s.iam.UpdateTenant(ctx, t, request.columns(), request.ExpectedRevision.Value); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrTenantNotFound // deleted between this call's read and its write
+		}
 		return nil, err
 	}
 	return s.iam.TenantByToken(ctx, token)
@@ -950,9 +950,6 @@ func (s *Service) CreateTenantTier(ctx context.Context, in TierInput) (*iam.Tena
 // config key refuses the whole update — a tier half-re-priced is a tier nobody chose.
 func (s *Service) UpdateTenantTier(ctx context.Context, token string, request *TierUpdateRequest) (*iam.TenantTier, error) {
 	t, err := s.loadTier(ctx, token)
-	if request.ExpectedRevision.Value != nil && errors.Is(err, ErrTierNotFound) {
-		return nil, iam.ErrCatalogConflict
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -992,6 +989,9 @@ func (s *Service) UpdateTenantTier(ctx context.Context, token string, request *T
 		columns = append(columns, "config")
 	}
 	if err := s.iam.UpdateTenantTier(ctx, t, columns, request.ExpectedRevision.Value); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrTierNotFound // deleted between this call's read and its write
+		}
 		return nil, err
 	}
 	return s.iam.TenantTierByToken(ctx, token)
