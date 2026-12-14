@@ -1,6 +1,6 @@
 module github.com/devicechain-io/dc-docsgql
 
-go 1.26.5
+go 1.27.0
 
 replace github.com/devicechain-io/dc-microservice => ../../core
 
