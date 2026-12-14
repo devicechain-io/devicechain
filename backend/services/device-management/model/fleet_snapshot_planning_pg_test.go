@@ -68,6 +68,14 @@ func TestFleetPGSnapshotPlanDurableVerification(t *testing.T) {
 	snapshotPlannerVerification(newSnapshotPlannerPG(t, 2, true), f6sResult, false)
 }
 
+func TestFleetPGSnapshotPlanVerifiedErasure(t *testing.T) {
+	checkSnapshotVerificationRestart(t, newSnapshotPlannerPG(t, 1003, true), "erasure", f6sResult)
+}
+
+func TestFleetPGSnapshotPlanVerifiedIdentity(t *testing.T) {
+	checkSnapshotVerificationRestart(t, newSnapshotPlannerPG(t, 1003, true), "identity", f6sResult)
+}
+
 func TestFleetPGSnapshotPlanRefusals(t *testing.T) {
 	snapshotPlannerRefusals(newSnapshotPlannerPG(t, fleetSnapshotPlanCap+1, true), f6sResult)
 }
