@@ -41,15 +41,8 @@ import { parseTierConfig, buildTierConfigPatch, invalidTierScalar, tierScalarMin
 // VIEWS OF ONE SAVE, not two independent forms: both tabs share this component's state
 // and its single `submit`, and each renders the same Save button. The AI tab saves
 // itself, per grant, and carries no such button.
-//
-// 🔴 THE REASON FOR THE SHARED SUBMIT HAS CHANGED AND THE STRUCTURE HAS NOT BEEN
-// REVISITED. It was a correctness requirement: name/description/color were a full replace
-// at the API, so a settings-only save that omitted them CLEARED them. Under the partial
-// update an omitted field is left alone, so a per-tab submit would be safe PROVIDED each
-// tab omitted the keys it does not own — which is not the idiom below, where a blank name
-// is spelled as an explicit `null` and would still clear. Splitting the tabs is a
-// deliberate piece of work rather than a consequence of the conversion, and it is not
-// done here.
+// Compare both tabs to the values that seeded the form. Supplying an unchanged
+// field would overwrite a concurrent edit, including the entire settings blob.
 export function TierForm({
   tier,
   onDone,
@@ -77,6 +70,9 @@ export function TierForm({
   // tier's ceiling is zero" are opposite facts, and the second is not writable at
   // all (a zero ceiling admits nothing, so the server rejects it).
   const [settings, setSettings] = useState<Record<string, string>>(() => parseTierConfig(tier?.config));
+  // The form stays mounted across saves. Advance the baseline only on success,
+  // so a later save never resubmits fields from a previous edit.
+  const [saved, setSaved] = useState({ name, description, color, settings });
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -92,38 +88,28 @@ export function TierForm({
 
   const submit = async () => {
     setFormError(null);
-    // Checked only when the editor rendered: otherwise settings are not being sent at all.
-    const bad = settingsEditorReady ? invalidTierScalar(settings) : null;
+    // Settings are updated as one value. Reverting a field also reverts its edit.
+    const sendSettings = settingsEditorReady && (!editing || Object.entries(settings).some(
+      ([key, value]) => value !== (saved.settings[key] ?? ''),
+    ));
+    const bad = sendSettings ? invalidTierScalar(settings) : null;
     if (bad) {
       setFormError(t('scalarInvalid', { label: t(bad.labelKey), min: tierScalarMin(bad), max: bad.max }));
       return;
     }
     setBusy(true);
     try {
-      // What to send as config — or UNDEFINED to leave the tier's settings alone.
-      // The decision lives in buildTierConfigPatch, which is where its reasoning and
-      // its tests are: sending "{}" built from an editor that never rendered would
-      // clear the tier and re-price every tenant at it.
-      const config = buildTierConfigPatch(dimensions, settings, tier?.config);
+      const config = sendSettings ? buildTierConfigPatch(dimensions, settings, tier?.config) : undefined;
       if (editing) {
         await updateTenantTier(tier.token, {
-          // Explicit nulls: this form renders name and description and seeds them from
-          // the loaded tier, so a cleared box means a cleared field.
-          name: name.trim() || null,
-          description: description.trim() || null,
-          // 🔴 CONFIG IS THE ONE FIELD HERE THAT MUST BE OMITTED RATHER THAN NULLED, AND
-          // THE REASON INVERTED WITH THE CONVERSION. `null` used to decode to the same
-          // nil pointer an omitted key did, so `config ?? null` preserved
-          // buildTierConfigPatch's "leave the settings alone" exactly. Under the
-          // three-state semantic a null CLEARS — which is precisely the silent re-pricing
-          // of every tenant at this tier that buildTierConfigPatch exists to prevent — so
-          // `undefined` is now the only spelling of "leave it alone", and the key has to
-          // be dropped rather than nulled.
-          config,
-          // Color is always sent, like name: "" means "no pill", which the server stores
-          // as null and reads back as null.
-          color,
+          ...(name !== saved.name && { name: name.trim() || null }),
+          ...(description !== saved.description && { description: description.trim() || null }),
+          ...(color !== saved.color && { color }),
+          // Omit, never null: a null config CLEARS the tier's settings and re-prices
+          // every tenant at it.
+          ...(config !== undefined && { config }),
         });
+        setSaved({ name, description, color, settings });
         onDone(t('tierUpdatedToast', { token: tier.token }));
       } else {
         await createTenantTier({
@@ -319,7 +305,7 @@ export function TierForm({
   }
 
   // Edit: tabbed. Basic and Settings are two views of one save (see the component doc), so
-  // each tab renders the same Save button and both persist the whole tier. Each tab owns
+  // each tab renders the same Save button and both persist edits from either tab. Each tab owns
   // its own SectionPanel, so the detail page renders this form WITHOUT wrapping it.
   return (
     <div className="space-y-4">

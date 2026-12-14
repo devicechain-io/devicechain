@@ -624,21 +624,20 @@ func (s *Service) UpdateTenant(ctx context.Context, token string, request *Tenan
 		return nil, err
 	}
 
-	// The tier the tenant currently sits at, so an OMITTED tierToken keeps it. Preloaded
-	// by TenantByToken; a tenant reaching here without one has a broken NOT NULL FK, and
-	// resolveTier's "tierToken is required" refusal is the loud, fail-closed reading —
-	// never a silent re-tier to whatever id happens to be in the row.
-	currentTier := ""
-	if t.Tier != nil {
-		currentTier = t.Tier.Token
-	}
-	tierToken, err := request.TierToken.ApplyToRequired("tierToken", currentTier)
-	if err != nil {
-		return nil, err
-	}
-	tier, err := s.resolveTier(ctx, tierToken)
-	if err != nil {
-		return nil, err
+	// An omitted tierToken must never reassert the tier from our snapshot.
+	tierID := t.TierID
+	if request.TierToken.Set {
+		tierToken, err := request.TierToken.ApplyToRequired("tierToken", "")
+		if err != nil {
+			return nil, err
+		}
+		tier, err := s.resolveTier(ctx, tierToken)
+		if err != nil {
+			return nil, err
+		}
+		tierID = tier.ID
+	} else if t.Tier == nil || t.Tier.Token == "" {
+		return nil, fmt.Errorf("tenant %q: %w", token, ErrTierNotFound)
 	}
 
 	config := t.Config
@@ -649,11 +648,11 @@ func (s *Service) UpdateTenant(ctx context.Context, token string, request *Tenan
 	}
 
 	t.Name = request.Name.ApplyToNullString(t.Name)
-	t.TierID = tier.ID
+	t.TierID = tierID
 	t.Config = config
 	t.AiExternalEnabled = request.AiExternalEnabled.ApplyTo(t.AiExternalEnabled)
 	overrides.applyTo(t)
-	if err := s.iam.UpdateTenant(ctx, t); err != nil {
+	if err := s.iam.UpdateTenant(ctx, t, request.TierToken.Set); err != nil {
 		return nil, err
 	}
 	return s.iam.TenantByToken(ctx, token)
