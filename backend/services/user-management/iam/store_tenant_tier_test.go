@@ -20,6 +20,25 @@ func seedTier(t *testing.T, s *Store, token string) *TenantTier {
 	return tier
 }
 
+// A v1.16 writer saves the entire stale row here. Keep the interleaving
+// reproducible so a return to that writer fails even without overlapping pods.
+func TestTierRenameWritesOnlyName(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	stale := seedTier(t, s, TierGoldToken)
+	current, err := s.TenantTierByToken(ctx, stale.Token)
+	require.NoError(t, err)
+	current.Config = map[string]any{"ingestReadingsPerSecond": float64(5)}
+	require.NoError(t, s.UpdateTenantTier(ctx, current, []string{"config"}))
+
+	stale.Name.String, stale.Name.Valid = "Renamed", true
+	require.NoError(t, s.UpdateTenantTier(ctx, stale, []string{"name"}))
+	got, err := s.TenantTierByToken(ctx, stale.Token)
+	require.NoError(t, err)
+	require.Equal(t, "Renamed", got.Name.String)
+	require.Equal(t, current.Config, got.Config)
+}
+
 // TestUpdateTenantRoundTripsTier pins the write-side of a live tier change (ADR-065
 // decision 14): re-tiering a tenant through UpdateTenant must actually persist.
 //
@@ -53,14 +72,14 @@ func TestUpdateTenantRoundTripsTier(t *testing.T) {
 	// silently no-op.
 	up := reload()
 	up.TierID = gold.ID
-	require.NoError(t, s.UpdateTenant(ctx, up))
+	require.NoError(t, s.UpdateTenant(ctx, up, true))
 	require.Equal(t, gold.ID, reload().TierID, "re-tiering must persist through UpdateTenant's Select allowlist")
 	require.Equal(t, TierGoldToken, reload().Tier.Token)
 
 	// And back down again: the change is not one-way.
 	down := reload()
 	down.TierID = bronze.ID
-	require.NoError(t, s.UpdateTenant(ctx, down))
+	require.NoError(t, s.UpdateTenant(ctx, down, true))
 	require.Equal(t, bronze.ID, reload().TierID)
 }
 
@@ -78,7 +97,7 @@ func TestUpdateTenantPreservesTierWhenOtherFieldsChange(t *testing.T) {
 	got, err := s.TenantByToken(ctx, "acme")
 	require.NoError(t, err)
 	got.IngestReadingsPerSecond = &rate
-	require.NoError(t, s.UpdateTenant(ctx, got))
+	require.NoError(t, s.UpdateTenant(ctx, got, false))
 
 	after, err := s.TenantByToken(ctx, "acme")
 	require.NoError(t, err)
@@ -201,7 +220,7 @@ func TestTenantFleetBudgetUsesOneSnapshot(t *testing.T) {
 						}
 						moved = true
 						tenant.TierID = b.ID
-						require.NoError(t, s.UpdateTenant(ctx, tenant))
+						require.NoError(t, s.UpdateTenant(ctx, tenant, true))
 						if action == "delete" {
 							require.NoError(t, s.DeleteTenantTier(ctx, a))
 						} else {

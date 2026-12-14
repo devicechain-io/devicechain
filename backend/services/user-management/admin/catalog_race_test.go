@@ -80,6 +80,29 @@ func checkMembershipAddRacingTenantPurge(t *testing.T, setup func(*testing.T) (*
 	}
 }
 
+func TestTenantRenamePreservesConcurrentTierAssignment(t *testing.T) {
+	s, db := newPurgeTestServiceDB(t)
+	ctx := t.Context()
+	_, err := s.CreateTenant(ctx, TenantInput{Token: "racing", TierToken: iam.TierGoldToken})
+	require.NoError(t, err)
+	afterCatalogRead(t, db, func(tx *gorm.DB) bool {
+		tenant, ok := tx.Statement.Dest.(*iam.Tenant)
+		return ok && tenant.Token == "racing"
+	}, func() {
+		moved, err := s.UpdateTenant(ctx, "racing", &TenantUpdateRequest{
+			TierToken: dcgraphql.OptionalStringOf(iam.TierBronzeToken),
+		})
+		require.NoError(t, err)
+		require.Equal(t, iam.TierBronzeToken, moved.Tier.Token)
+	})
+	renamed, err := s.UpdateTenant(ctx, "racing", &TenantUpdateRequest{
+		Name: dcgraphql.OptionalStringOf("New name"),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "New name", renamed.Name.String)
+	require.Equal(t, iam.TierBronzeToken, renamed.Tier.Token)
+}
+
 func TestTierRenamePreservesConcurrentBudgetAndOrder(t *testing.T) {
 	s, db := newPurgeTestServiceDB(t)
 	checkTierRenamePreservesConcurrentBudgetAndOrder(t, s, db)

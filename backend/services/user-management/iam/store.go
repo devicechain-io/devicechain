@@ -530,25 +530,25 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 // actually clears rather than leaving a stale `true` that would keep routing the
 // tenant's data to an external model (a fail-OPEN bug this list guards against).
 //
-// TierID (ADR-065) is in the Select list because a tenant's tier may change live
-// (decision 14: settings-only, no flush, no drain — nothing durable is keyed on the
-// tier, so it converges on core/governance's existing 60s TTL). Its NOT NULL FK is
-// what keeps a bad write loud: the caller resolves a tier TOKEN to this id, so an
-// omitted tier would land as 0 and violate the constraint rather than silently
-// re-tiering the tenant.
+// Only select TierID for an explicit reassignment. The loaded ID may already
+// be stale when another administrator moves this tenant.
 //
 // EVERY admin-mutable governance column must appear here. One omitted from the list
 // is silently unwritable: the update appears to succeed while the old value
 // survives, which for a limit means a tightened ceiling never takes effect.
-func (s *Store) UpdateTenant(ctx context.Context, t *Tenant) error {
-	return s.sys(ctx).Model(t).
-		Select("Name", "Config", "TierID", "IngestReadingsPerSecond", "IngestBurst",
-			"OutboundCallsPerSecond", "OutboundBurst", "AiExternalEnabled",
-			"AiInferenceRequestsPerMinute", "AiInferenceBurst", "ShedPriority",
-			"ProvisioningRegistrationsPerSecond", "ProvisioningBurst",
-			"HeldCommandCeiling", "GeoFencePositionCeiling", "GeoFenceCeiling",
-			"GeoFencePositionBudget").
-		Updates(t).Error
+func (s *Store) UpdateTenant(ctx context.Context, t *Tenant, updateTier bool) error {
+	columns := []string{
+		"Name", "Config", "IngestReadingsPerSecond", "IngestBurst",
+		"OutboundCallsPerSecond", "OutboundBurst", "AiExternalEnabled",
+		"AiInferenceRequestsPerMinute", "AiInferenceBurst", "ShedPriority",
+		"ProvisioningRegistrationsPerSecond", "ProvisioningBurst",
+		"HeldCommandCeiling", "GeoFencePositionCeiling", "GeoFenceCeiling",
+		"GeoFencePositionBudget",
+	}
+	if updateTier {
+		columns = append(columns, "TierID")
+	}
+	return s.sys(ctx).Model(t).Select(columns).Updates(t).Error
 }
 
 // UpdateTenantFields writes only the named columns of an already-loaded tenant,

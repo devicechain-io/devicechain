@@ -68,6 +68,7 @@ export function TenantForm({
   // un-tiered tenant the required FK exists to rule out, and which tier a customer
   // is on is a commercial decision, not a form convenience.
   const [tierToken, setTierToken] = useState(tenant?.tier.token ?? '');
+  const [savedTier, setSavedTier] = useState(tierToken);
   const [config, setConfig] = useState(tenant?.config ?? '');
   const [ingestRate, setIngestRate] = useState(tenant?.ingestReadingsPerSecond?.toString() ?? '');
   const [ingestBurst, setIngestBurst] = useState(tenant?.ingestBurst?.toString() ?? '');
@@ -165,7 +166,13 @@ export function TenantForm({
         geoFencePositionBudget: optNum(fencePositionBudget),
       };
       if (editing) {
-        await updateTenant(tenant.token, { name: name.trim() || null, tierToken, config: cfg, ...gov });
+        await updateTenant(tenant.token, {
+          name: name.trim() || null,
+          ...(tierToken !== savedTier && { tierToken }),
+          config: cfg,
+          ...gov,
+        });
+        setSavedTier(tierToken);
         onDone(t('tenantUpdatedToast', { token: tenant.token }));
       } else {
         await createTenant({ token: token.trim(), name: name.trim() || null, tierToken, config: cfg, ...gov });

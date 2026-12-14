@@ -107,17 +107,13 @@ function tenant(overrides: Partial<AdminTenant> = {}): AdminTenant {
   };
 }
 
-// What an unrelated edit must send for EVERY field of the update request.
-//
-// 🔑 The `Record<keyof AdminTenantUpdateRequest, unknown>` annotation is the gate: add a
-// governance column to the schema, regenerate, and this object stops compiling until
-// someone states what the form is expected to do with it. That is the check the previous
-// hand-written list could not make.
-const PRESERVED: Record<keyof AdminTenantUpdateRequest, unknown> = {
+// Only an explicit reassignment sends tierToken. Derive the remaining fields
+// from the schema so adding a governance override requires a new expectation.
+type UnchangedTierRequest = Record<Exclude<keyof AdminTenantUpdateRequest, 'tierToken'>, unknown>;
+const PRESERVED: UnchangedTierRequest = {
   // The edit itself must arrive, or "nothing was destroyed" is satisfied by a form that
   // saved nothing at all.
   name: 'Acme Industrial',
-  tierToken: 'gold',
   config: '{"region":"eu-west"}',
   ingestReadingsPerSecond: 500,
   ingestBurst: 1000,
@@ -131,7 +127,7 @@ const PRESERVED: Record<keyof AdminTenantUpdateRequest, unknown> = {
   heldCommandCeiling: 2500,
   shedPriority: 77,
   // The three geofence caps. They arrive here by the same route the two above did — the
-  // `Record<keyof AdminTenantUpdateRequest, unknown>` annotation stopped compiling the day
+  // `UnchangedTierRequest` annotation stopped compiling the day
   // the schema gained them — which is the whole reason this file derives its key set rather
   // than listing one.
   geoFencePositionCeiling: 640,
@@ -141,9 +137,8 @@ const PRESERVED: Record<keyof AdminTenantUpdateRequest, unknown> = {
 
 // A tenant with no overrides at all must send an explicit null for each, never a value
 // it invented. Same derived key set, so a new column is accounted for on both sides.
-const CLEARED: Record<keyof AdminTenantUpdateRequest, unknown> = {
+const CLEARED: UnchangedTierRequest = {
   name: 'Acme Industrial',
-  tierToken: 'gold',
   config: null,
   ingestReadingsPerSecond: null,
   ingestBurst: null,
@@ -178,7 +173,10 @@ beforeEach(() => {
     Promise.resolve({
       // The tier picker. Save stays DISABLED until a tier is selected, so an empty
       // list here would leave every assertion below about a button that never fired.
-      tenantTiers: [{ id: 'tier-1', ...TIER, description: null, displayOrder: 1 }],
+      tenantTiers: [
+        { id: 'tier-1', ...TIER, description: null, displayOrder: 1 },
+        { id: 'tier-2', ...TIER, token: 'bronze', name: 'Bronze', description: null, displayOrder: 2 },
+      ],
       updateTenant: {},
       createTenant: {},
     }),
@@ -212,6 +210,13 @@ function expectRequest(request: Record<string, unknown>, want: Record<string, un
 }
 
 describe('editing a tenant', () => {
+  it('sends the tier token when the operator changes the assignment', async () => {
+    renderEdit(tenant());
+    fireEvent.click(document.getElementById('t-tier')!);
+    fireEvent.click(await screen.findByText('Bronze'));
+    expect((await clickSave()).tierToken).toBe('bronze');
+  });
+
   it('carries every governance override through an edit that touched none of them', async () => {
     renderEdit(tenant());
     fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Acme Industrial' } });
@@ -329,7 +334,7 @@ describe('creating a tenant', () => {
 
     // Every governance key present and null (nothing was typed), plus the two the
     // create path owns. Asserted whole, so a key the form stops sending fails here.
-    expectRequest(requests()[0], { ...CLEARED, name: 'NewCo', token: 'newco' });
+    expectRequest(requests()[0], { ...CLEARED, tierToken: 'gold', name: 'NewCo', token: 'newco' });
   });
 });
 
@@ -370,7 +375,7 @@ describe('the query that feeds the form', () => {
     // named for the request field, and the one field whose read-back shape differs from
     // its write-back shape.
     expect(selected.has('tier')).toBe(true);
-    for (const field of Object.keys(PRESERVED).filter((f) => f !== 'tierToken')) {
+    for (const field of Object.keys(PRESERVED)) {
       expect({ field, selected: selected.has(field) }).toStrictEqual({ field, selected: true });
     }
   });
