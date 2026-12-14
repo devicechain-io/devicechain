@@ -5343,7 +5343,7 @@ Export daily tenant event usage as CSV or JSON
 Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
 range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
 tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
-when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
+when the roster is read. A row with complete=true has all 24 hourly event rollups finalized. An
 event stored after its hour was finalized is not counted, so complete=true is not a guarantee
 that every stored event is included.
 
@@ -5351,6 +5351,11 @@ Use --include-admissions ai,connectors (Preview) to add daily counts and quality
 Select ai for admitted inference calls or connectors for attempted connector dispatches.
 Counts use the UTC receipt date and are always LOWER_BOUND, even at zero or when events
 are complete. Each selected service must support usage:read and return every requested day.
+
+Use --include-dimensions after upgrading all serving pods to append registeredDevices and
+commandsAccepted after any admission columns. A blank CSV field or JSON null means the
+source has no sealed figure for that day. The two dimensions have independent coverage,
+and complete=true does not describe them.
 
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
@@ -5377,6 +5382,7 @@ dcctl usage export [flags]
       --from string                      first day, YYYY-MM-DD UTC (required)
   -h, --help                             help for export
       --include-admissions stringArray   add ai, connectors, or both (Preview, comma-separated or repeated)
+      --include-dimensions               append registered devices and commands accepted
   -o, --output string                    output file path, or - for stdout (default "-")
       --tenant string                    exact tenant token (omit to export all tenants)
       --to string                        last day, YYYY-MM-DD UTC (required)

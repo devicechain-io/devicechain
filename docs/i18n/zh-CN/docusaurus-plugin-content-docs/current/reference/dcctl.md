@@ -5332,9 +5332,11 @@ Work with tenant event usage
 
 ### Synopsis
 
-每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。一行标记为 `complete=true`，表示 24 个小时汇总均已定稿。在所属小时汇总定稿后才存储的事件不会计入。因此，即使 `complete=true`，结果仍可能遗漏这些事件。
+每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。一行标记为 `complete=true`，表示 24 个小时事件汇总均已定稿。在所属小时汇总定稿后才存储的事件不会计入。因此，即使 `complete=true`，结果仍可能遗漏这些事件。
 
 使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都需要 `usage:read` 权限，并且必须返回所请求的每一天。
+
+所有提供服务的 Pod 均完成升级后，可使用 `--include-dimensions` 在准入计数列（如有）之后追加 `registeredDevices` 和 `commandsAccepted`。CSV 字段为空或 JSON 值为 `null`，表示数据源没有该日已封存的数值。两个维度的覆盖范围相互独立，`complete=true` 不涉及这两个维度。
 
 运维身份需要 `user-management` 的 `tenant:read` 和 `event-management` 的 `usage:read` 权限。验证所有选定的租户和日期后才会发布导出结果。如果任何选定租户在收集前或收集期间开始清除，导出将失败。发生错误时，命令以状态码 1 退出，stdout 无输出，已有输出文件会保留。请在清除租户前导出计费历史。清除会删除用量数据，并从注册表中移除该租户。
 
@@ -5356,6 +5358,7 @@ dcctl usage export [flags]
       --from string                      first day, YYYY-MM-DD UTC (required)
   -h, --help                             help for export
       --include-admissions stringArray   添加 ai、connectors 或两者（预览版，可用逗号分隔或重复指定）
+      --include-dimensions               追加已注册设备数和已接受命令数
   -o, --output string                    output file path, or - for stdout (default "-")
       --tenant string                    exact tenant token (omit to export all tenants)
       --to string                        last day, YYYY-MM-DD UTC (required)

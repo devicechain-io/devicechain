@@ -5332,9 +5332,11 @@ Exportar el uso diario de eventos por tenant en CSV o JSON
 
 ### Synopsis
 
-Exporta una fila por tenant y por día natural en UTC. El intervalo incluye ambas fechas y admite hasta 366 días. `--from` debe ser igual o posterior a `1970-01-01`. La lista predeterminada incluye todos los tenants registrados, incluso los deshabilitados. Usa `--tenant` para seleccionar un token exacto. El nivel es el que tiene asignado el tenant al leer la lista. Una fila con `complete=true` tiene los 24 agregados horarios cerrados. Los eventos almacenados después de que se cierre su agregado horario quedan fuera del recuento. Por eso, el resultado puede omitir esos eventos incluso si `complete=true`.
+Exporta una fila por tenant y por día natural en UTC. El intervalo incluye ambas fechas y admite hasta 366 días. `--from` debe ser igual o posterior a `1970-01-01`. La lista predeterminada incluye todos los tenants registrados, incluso los deshabilitados. Usa `--tenant` para seleccionar un token exacto. El nivel es el que tiene asignado el tenant al leer la lista. Una fila con `complete=true` tiene cerrados los 24 agregados horarios de eventos. Los eventos almacenados después de que se cierre su agregado horario quedan fuera del recuento. Por eso, el resultado puede omitir esos eventos incluso si `complete=true`.
 
 Usa `--include-admissions ai,connectors` (versión preliminar) para añadir los recuentos diarios y su calidad. Selecciona `ai` para las llamadas de inferencia admitidas o `connectors` para los intentos de envío de los conectores. Los recuentos se agrupan por fecha de registro en UTC y siempre indican un límite inferior (`LOWER_BOUND`), incluso si son cero o los eventos están completos. Cada servicio seleccionado requiere `usage:read` y debe devolver todos los días solicitados.
+
+Usa `--include-dimensions` cuando todos los pods en servicio estén actualizados para añadir `registeredDevices` y `commandsAccepted` después de las columnas de admisiones, si las hay. Un campo CSV vacío o un `null` en JSON indica que el origen no tiene una cifra sellada para ese día. Cada dimensión tiene su propia cobertura, y `complete=true` no se refiere a ellas.
 
 La identidad del operador necesita `tenant:read` en `user-management` y `usage:read` en `event-management`. La exportación se publica tras verificar todos los tenants y días seleccionados. Si la purga de algún tenant seleccionado comienza antes o durante la recopilación, la exportación falla. En caso de error, el comando termina con estado 1, no escribe nada en stdout y conserva cualquier archivo de salida existente. Exporta el historial de facturación antes de purgar un tenant. La purga borra los datos de uso y elimina al tenant del registro.
 
@@ -5356,6 +5358,7 @@ dcctl usage export [flags]
       --from string                      first day, YYYY-MM-DD UTC (required)
   -h, --help                             help for export
       --include-admissions stringArray   añade ai, connectors o ambos (versión preliminar, separados por comas o repitiendo la opción)
+      --include-dimensions               añade los dispositivos registrados y los comandos aceptados
   -o, --output string                    output file path, or - for stdout (default "-")
       --tenant string                    exact tenant token (omit to export all tenants)
       --to string                        last day, YYYY-MM-DD UTC (required)

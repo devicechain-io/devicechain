@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"gorm.io/gorm"
 )
 
 func entry(schema, name string, class tenantpurge.Class) tenantpurge.Entry {
@@ -498,4 +499,74 @@ func hasInstanceScope(lit *ast.CompositeLit) bool {
 		}
 	}
 	return false
+}
+
+// The usage-inventory exemption must be exact in both directions: it holds while no sealed
+// day covers the tenant's devices and is lifted once one does. The condition is injected,
+// the real entry's reason and the real effective-map logic are used.
+func TestUsageInventoryExemptionIsConditional(t *testing.T) {
+	const real = "device-management.tenant_usage_inventory"
+	if _, ok := tableSweepExemptUnless[real]; !ok {
+		t.Fatalf("%s has no exemption condition", real)
+	}
+	reason := tableSweepExemptions[real]
+	actionable := []tenantpurge.Entry{entry("device-management", "tenant_usage_inventory", tenantpurge.ClassDirect)}
+	run := func(expected bool, n int64) tableSweepReport {
+		cond := map[string]func(context.Context, *gorm.DB, string) (bool, string, error){
+			real: func(context.Context, *gorm.DB, string) (bool, string, error) {
+				return expected, "sealed day 2026-01-01 covers the tenant's live devices", nil
+			},
+		}
+		eff, lifted, err := effectiveExemptions(context.Background(), nil, "t",
+			map[string]bool{real: true}, map[string]string{real: reason}, cond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := reconcileTableCoverage(actionable, map[string]int64{real: n}, eff)
+		if expected && len(lifted) != 1 || !expected && len(lifted) != 0 {
+			t.Errorf("lifted = %v for expected=%v", lifted, expected)
+		}
+		return rep
+	}
+	// No covering seal: exempt when empty, STALE with rows.
+	if r := run(false, 0); len(r.Exempt) != 1 || !r.ok() {
+		t.Errorf("no seal, 0 rows must be exempt and ok: %+v", r)
+	}
+	if r := run(false, 3); len(r.Stale) != 1 || r.ok() {
+		t.Errorf("no seal, rows must be STALE: %+v", r)
+	}
+	// A sealed day covers the devices: rows are Covered, none is UNCOVERED.
+	if r := run(true, 3); len(r.Covered) != 1 || !r.ok() {
+		t.Errorf("seal, rows must be covered: %+v", r)
+	}
+	if r := run(true, 0); len(r.Uncovered) != 1 || r.ok() {
+		t.Errorf("seal, 0 rows must be UNCOVERED: %+v", r)
+	}
+}
+
+// A condition that cannot be evaluated fails the sweep rather than defaulting to exempt.
+func TestExemptionConditionErrorFailsTheSweep(t *testing.T) {
+	const real = "device-management.tenant_usage_inventory"
+	cond := map[string]func(context.Context, *gorm.DB, string) (bool, string, error){
+		real: func(context.Context, *gorm.DB, string) (bool, string, error) {
+			return false, "", errors.New("boom")
+		},
+	}
+	_, _, err := effectiveExemptions(context.Background(), nil, "t",
+		map[string]bool{real: true}, map[string]string{real: "x"}, cond)
+	if err == nil {
+		t.Fatal("a failing condition must fail the sweep")
+	}
+}
+
+// The condition's SQL, exercised on SQLite stand-ins is not possible (AT TIME ZONE), so
+// the comparison direction is pinned here on the query text.
+func TestUsageInventoryConditionComparesCutoffToEarliestLiveDevice(t *testing.T) {
+	src, err := os.ReadFile("tablesweep.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "AT TIME ZONE 'UTC' > (") {
+		t.Error("the cutoff (day + 1) must be compared as greater than the earliest live device's created_at")
+	}
 }

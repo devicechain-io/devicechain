@@ -345,10 +345,26 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			if err != nil {
 				return err
 			}
+			// Bind this transaction's authorization to the exact next nonce.
+			// Legacy writers cannot claim using another pod's durable verdict.
+			if tx.Dialector.Name() == "postgres" {
+				nonce, ok := updates["dispatch_nonce"].(sql.NullString)
+				if !ok || !nonce.Valid || nonce.String == "" {
+					return errControlDeferred
+				}
+				if err := tx.Exec("SELECT set_config('dc.dispatch_nonce', ?, true)", nonce.String).Error; err != nil {
+					return errors.Join(errControlDeferred, err)
+				}
+			}
 			capture.admission = row
 		}
 		result := claim.Updates(updates)
 		won = result.RowsAffected == 1
+		if active.Verified && !won && result.Error == nil {
+			// We locked a matching row. A guard refusal is retryable, unlike
+			// losing the nonce race before admission.
+			return errControlDeferred
+		}
 		return result.Error
 	})
 	return won && err == nil, err

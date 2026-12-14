@@ -61,6 +61,31 @@ func TestTenantEventUsageServesTheDaysThroughTheSchema(t *testing.T) {
 		string(res.Data))
 }
 
+func TestUsageDimensionsAreAdditiveAndHaveIndependentFinality(t *testing.T) {
+	zero, commands := int64(0), int64(9)
+	api := &fakeUsage{days: []model.TenantEventUsageDay{
+		{TenantId: "acme", Day: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), Complete: true},
+		{TenantId: "acme", Day: time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC), RegisteredDevices: &zero, CommandsAccepted: &commands},
+	}}
+	pulls := 0
+	schema := gql.MustParseSchema(AdminSchemaContent, &AdminResolver{RefreshUsage: func(_ context.Context, tenant string, _, _ time.Time, devices, commands bool) {
+		pulls++
+		assert.Equal(t, "acme", tenant)
+		assert.True(t, devices && commands)
+	}})
+	ctx := usageCtx(&auth.Claims{TokenType: auth.TokenTypeIdentity, Authorities: []string{"usage:read"}}, api)
+	require.Empty(t, schema.Exec(ctx, usageQuery, "", nil).Errors)
+	require.Zero(t, pulls)
+	res := schema.Exec(ctx, `{ tenantEventUsage(tenant: "acme", from: "2026-11-01", to: "2026-11-02") {
+		day complete ...Fields } }
+		fragment Fields on TenantEventUsageDay { inventory: registeredDevices commandsAccepted }`, "", nil)
+	require.Empty(t, res.Errors)
+	require.Equal(t, 1, pulls)
+	assert.JSONEq(t, `{"tenantEventUsage":[
+		{"day":"2026-11-01","complete":true,"inventory":null,"commandsAccepted":null},
+		{"day":"2026-11-02","complete":false,"inventory":0,"commandsAccepted":9}]}`, string(res.Data))
+}
+
 // A tenant admin's "*" token must not read the instance's usage record: tenant:read is system-tier.
 func TestTenantEventUsageRefusesATenantToken(t *testing.T) {
 	schema := gql.MustParseSchema(AdminSchemaContent, &AdminResolver{})
