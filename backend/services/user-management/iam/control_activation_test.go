@@ -43,6 +43,12 @@ func TestActivationRequiresFreshSnapshotAndInstanceLock(t *testing.T) {
 		require.True(t, p.fenced())
 		return nil
 	}))
+	require.NoError(t, s.InTransaction(t.Context(), func(tx *Store) error {
+		p, err := tx.advanceActivation(t.Context(), req)
+		require.ErrorIs(t, err, errActivationFenced)
+		require.Zero(t, p)
+		return nil
+	}))
 	db := s.db.Database
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
