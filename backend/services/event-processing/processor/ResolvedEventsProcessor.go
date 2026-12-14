@@ -1773,6 +1773,22 @@ func (rp *ResolvedEventsProcessor) replayToHead() error {
 	if err != nil {
 		return fmt.Errorf("read how far the resolved-events durable has delivered before replay: %w", err)
 	}
+	// A term can reset the snapshot and then fail to delete the old durable. On
+	// rebind JetStream still reports its start minus one, beyond the new head.
+	// Repair it before replay so fresh events also face the usual command limits.
+	if delivered > head {
+		if rp.leadershipEnabled() && !rp.heldNow() {
+			return errors.New("refusing to recreate the resolved-events durable: partition ownership lost")
+		}
+		rr, ok := rp.ResolvedEventsReader.(messaging.AckFloorRecreator)
+		if !ok {
+			return fmt.Errorf("cannot recreate the resolved-events durable ahead of stream head %d", head)
+		}
+		if err := rr.RecreateAtFloor(); err != nil {
+			return fmt.Errorf("recreate the resolved-events durable ahead of stream head %d: %w", head, err)
+		}
+		delivered = rp.committedSeq
+	}
 	replayed := 0
 	for {
 		msg, err := reader.Read(rp.pctx())
@@ -3253,6 +3269,11 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 			Watermark:   wm,
 			Payload:     payload,
 			FallFloors:  floors,
+		}
+		// The lease can expire during the last publish or serialization, after
+		// the last admission check and before the acknowledgement guard.
+		if rp.leadershipEnabled() && !rp.heldNow() {
+			return false, errors.New("save: partition ownership lost")
 		}
 		saveCtx, saveCancel := context.WithTimeout(ctx, rp.saveTimeout())
 		saveStart := time.Now()
