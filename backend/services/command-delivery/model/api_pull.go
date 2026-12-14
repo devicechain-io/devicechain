@@ -183,6 +183,14 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 		return nil, res.Error
 	}
 	out := make([]*PulledCommand, 0, len(candidates))
+	// Claims commit individually. Returning an error discards the whole response
+	// at the resolver, so stop at the fault and deliver any attempts already spent.
+	onFailure := func(err error) ([]*PulledCommand, error) {
+		if len(out) == 0 {
+			return nil, err
+		}
+		return out, nil
+	}
 	budget := PullResponseBudget
 	for _, c := range candidates {
 		if len(out) == limit {
@@ -197,7 +205,7 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 			// No pull could carry it, whatever else is in the answer: end it rather than claim
 			// it, so its attempts are not spent on an answer the transport will refuse.
 			if err := api.failUnpullable(ctx, c, deviceToken); err != nil {
-				return nil, err
+				return onFailure(err)
 			}
 			continue
 		}
@@ -212,7 +220,7 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return onFailure(err)
 		}
 		if claimed == nil {
 			continue

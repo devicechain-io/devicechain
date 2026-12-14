@@ -5,6 +5,7 @@ package config
 
 import (
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -61,6 +62,21 @@ func TestDefaultCommandTTLValidation(t *testing.T) {
 	err := tooSmall.Validate()
 	if assert.Error(t, err) {
 		assert.Contains(t, err.Error(), "defaultCommandTtlSeconds")
+	}
+}
+
+func TestDefaultCommandTTLRejectsDurationOverflow(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("all positive int values fit in a duration in seconds")
+	}
+	cfg := &CommandDeliveryConfiguration{}
+	err := core.LoadConfiguration([]byte(`{"defaultCommandTtlSeconds":9223372036}`), cfg)
+	assert.NoError(t, err)
+	assert.Equal(t, int64(9223372036), int64(cfg.DefaultCommandTTLSeconds))
+
+	for _, seconds := range []string{"9223372037", "9223372036854775807"} {
+		err := core.LoadConfiguration([]byte(`{"defaultCommandTtlSeconds":`+seconds+`}`), &CommandDeliveryConfiguration{})
+		assert.ErrorContains(t, err, "defaultCommandTtlSeconds", seconds)
 	}
 }
 

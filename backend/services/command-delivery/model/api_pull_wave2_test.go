@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 )
 
@@ -210,6 +211,59 @@ func TestACancelledBatchsRowDoesNotUseUpTheLimit(t *testing.T) {
 	got, err := api.PullCommands(ctx, "d", 1)
 	if err != nil || len(got) != 1 || got[0].Command.Token != "second" {
 		t.Fatalf("pulled %d (err %v), want second", len(got), err)
+	}
+}
+
+func TestPullPreservesCommittedClaimsOnLaterWriteFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		oversized bool
+	}{
+		{"claim", false},
+		{"failUnpullable", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, ctx := pullApi(t)
+			db := api.RDB.DB(ctx)
+			enqueuePull(t, api, ctx, "first", nil, ptr(int32(1)))
+			enqueuePull(t, api, ctx, "second", nil, ptr(int32(1)))
+			if tc.oversized {
+				huge := `"` + strings.Repeat("x", PullResponseBudget/6+10) + `"`
+				require.NoError(t, db.Model(&Command{}).Where("token = ?", "second").
+					Update("payload", datatypes.JSON(huge)).Error)
+			}
+			require.NoError(t, db.Exec(`CREATE TRIGGER reject_second BEFORE UPDATE OF status ON commands
+				WHEN OLD.tenant_id = 'A' AND OLD.token = 'second'
+				BEGIN SELECT RAISE(ABORT, 'second write failed'); END`).Error)
+
+			got, err := api.PullCommands(ctx, "d", 2)
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			require.Equal(t, "first", got[0].Command.Token)
+			require.Equal(t, 1, got[0].Attempt)
+			assertStatus(t, api, ctx, "first", CommandSent)
+
+			// With no earlier winner, the same fault must reach the caller.
+			got, err = api.PullCommands(ctx, "d", 2)
+			require.ErrorContains(t, err, "second write failed")
+			require.Empty(t, got)
+			var second Command
+			require.NoError(t, db.Where("token = ?", "second").Take(&second).Error)
+			require.Equal(t, CommandQueued.String(), second.Status)
+			require.False(t, second.DeliveryAttempts.Valid)
+
+			require.NoError(t, db.Exec("DROP TRIGGER reject_second").Error)
+			got, err = api.PullCommands(ctx, "d", 2)
+			require.NoError(t, err)
+			if tc.oversized {
+				require.Empty(t, got)
+				assertStatus(t, api, ctx, "second", CommandFailed)
+			} else {
+				require.Len(t, got, 1)
+				require.Equal(t, "second", got[0].Command.Token)
+				require.Equal(t, 1, got[0].Attempt)
+			}
+		})
 	}
 }
 

@@ -122,20 +122,27 @@ func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string
 			return errControlDeferred
 		}
 		api.controlBoundary(&row, active, r.activation.PolicyStamp)
+		var refusal *EnqueueRejected
 		switch row.Action {
 		case control.ActionContinue:
-			if err := api.commandInterlock(tx, active, row, 0); err != nil {
+			err := api.commandInterlock(tx, active, row, 0)
+			if err == nil {
+				continue
+			}
+			// Only a definite refusal can be skipped. Uncertain evidence still
+			// defers the entire batch, even when partial delivery is allowed.
+			if !errors.As(err, &refusal) {
 				return err
 			}
 		case control.ActionRefuse:
-			const reason = "a control claim covers this command"
-			if partial == nil {
-				return rejected(RejectionCode(d.Reason), reason)
-			}
-			*partial = append(*partial, BatchDeviceRefusal{DeviceToken: device, Code: RejectionCode(d.Reason), Reason: reason})
+			refusal = rejected(RejectionCode(d.Reason), "a control claim covers this command")
 		default:
 			return errControlDeferred
 		}
+		if partial == nil {
+			return refusal
+		}
+		*partial = append(*partial, BatchDeviceRefusal{DeviceToken: device, Code: refusal.Code, Reason: refusal.Reason})
 	}
 	return nil
 }
