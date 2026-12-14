@@ -5378,14 +5378,14 @@ dcctl usage export [flags]
 ### Options
 
 ```
-      --format string                    output format (csv or json) (default "csv")
-      --from string                      first day, YYYY-MM-DD UTC (required)
-  -h, --help[=true|false]                help for export
-      --include-admissions stringArray   add ai, connectors, or both (Preview, comma-separated or repeated)
-      --include-dimensions               append registered devices and commands accepted
-  -o, --output string                    output file path, or - for stdout (default "-")
-      --tenant string                    exact tenant token (omit to export all tenants)
-      --to string                        last day, YYYY-MM-DD UTC (required)
+      --format string                     output format (csv or json) (default "csv")
+      --from string                       first day, YYYY-MM-DD UTC (required)
+  -h, --help[=true|false]                 help for export
+      --include-admissions stringArray    add ai, connectors, or both (Preview, comma-separated or repeated)
+      --include-dimensions[=true|false]   append registered devices and commands accepted
+  -o, --output string                     output file path, or - for stdout (default "-")
+      --tenant string                     exact tenant token (omit to export all tenants)
+      --to string                         last day, YYYY-MM-DD UTC (required)
 ```
 
 ### Options inherited from parent commands
