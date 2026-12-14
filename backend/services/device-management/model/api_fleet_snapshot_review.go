@@ -110,12 +110,15 @@ func (api *Api) reviewFleetSnapshotPage(ctx context.Context, tenant string, opID
 		if after == 0 {
 			seed = op.RequestDigest
 		}
-		// Old seals have neither wave sizes nor an armed generation. Their
-		// small copies fit in a single page and retain the old hash framing.
-		if len(body.WaveSizes) != 0 {
-			if err := fleetSnapshotGeneration(tx, op.ID, false); err != nil {
+		// The predecessor could record selectors without freezing them, or
+		// seal multiple pages without arming a generation. Neither is safe
+		// to review. Keep single-page, implicit legacy plans readable.
+		if len(body.WaveSizes) == 0 {
+			if body.Count > fleetSnapshotPlanChunk || body.Patch != nil && len(body.Patch.Waves) != 0 {
 				return errFleetSnapshotReviewChanged
 			}
+		} else if err := fleetSnapshotGeneration(tx, op.ID, false); err != nil {
+			return errFleetSnapshotReviewChanged
 		}
 		if err := fleetCheckSnapshotWaves(tx, &op, body.WaveSizes); err != nil {
 			return err

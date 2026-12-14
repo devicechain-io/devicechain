@@ -91,10 +91,16 @@ func fleetRequiresControlClaims(op *FleetOperation) bool {
 }
 
 // The dormant snapshot planner can expire and remove its own config.set plans.
-const fleetSnapshotPlanSQL = "kind = '" + FleetKindConfigSet + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindSnapshot + "' AND snapshot_id IS NOT NULL"
+// v1.16 checks the exact target kind both at discovery and after taking
+// the fence. Keep the PLANNING charge but exclude that worker mid-drop.
+const fleetTargetKindSnapshotCleanup = "SNAPSHOT_CLEANUP"
+
+const fleetSnapshotPlanSQL = "kind = '" + FleetKindConfigSet + "' AND driver_protocol = 2 AND snapshot_id IS NOT NULL AND " +
+	"(target_kind = '" + fleetTargetKindSnapshot + "' OR (target_kind = '" + fleetTargetKindSnapshotCleanup + "' AND dispatch = 'PLANNING'))"
 
 func fleetIsSnapshotPlan(op *FleetOperation) bool {
-	return op.Kind == FleetKindConfigSet && op.DriverProtocol == 2 && op.TargetKind == fleetTargetKindSnapshot && op.SnapshotId.Valid
+	return op.Kind == FleetKindConfigSet && op.DriverProtocol == 2 && op.SnapshotId.Valid &&
+		(op.TargetKind == fleetTargetKindSnapshot || op.TargetKind == fleetTargetKindSnapshotCleanup && op.Dispatch == FleetDispatchPlanning)
 }
 
 // Snapshot discovery requires the complete feature set even for a one-key
