@@ -44,7 +44,7 @@ func seedSnapshotPlanner(t *testing.T, api *Api, ctx context.Context, n int, com
 			DeviceId: int64(1000 + i), DeviceIncarnation: int64(2000 + i), DeviceToken: fmt.Sprintf("d%d", 1+i)}
 	}
 	if n > 0 {
-		require.NoError(t, db.CreateInBatches(&members, 32).Error)
+		require.NoError(t, db.CreateInBatches(&members, 1000).Error)
 	}
 	return snapshotPlannerFixture{t, api, ctx, db, setReq("plan"), snap}
 }
@@ -231,6 +231,7 @@ func snapshotPlannerVerification(f snapshotPlannerFixture, judge snapshotPlanner
 }
 
 func snapshotPlannerRefusals(f snapshotPlannerFixture, judge snapshotPlannerJudge) {
+	f.api.FleetCeiling = snapshotTier(f.t, `{"fleetTargetsPerOperation":100000,"fleetUnpostedLines":100000}`)
 	oversized, err := f.plan(fleetSnapshotPlanHooks{})
 	foreign := core.WithTenant(f.ctx, "foreign")
 	_, foreignErr := f.api.planFleetSnapshot(foreign, f.snap.ID, f.req, "creator", nil, fleetSnapshotPlanHooks{})
