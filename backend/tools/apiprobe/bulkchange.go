@@ -152,10 +152,12 @@ type bcLine struct {
 
 func runBulkChange(ctx context.Context, argv []string) error {
 	if len(argv) < 1 {
-		return failWith(exitSetup, "bulkchange needs an action: seed | start | status | wait | abort | lines | redaction | oldwrite | delete | judge | redacted | priors | report | attrload | lockkey | evidence-bundle | evidence-controls | evidence-interrupted | evidence-purged | evidence-relay")
+		return failWith(exitSetup, "bulkchange needs an action: f6l | seed | start | status | wait | abort | lines | redaction | oldwrite | delete | judge | redacted | priors | report | attrload | lockkey | evidence-bundle | evidence-controls | evidence-interrupted | evidence-purged | evidence-relay")
 	}
 	action, rest := argv[0], argv[1:]
 	switch action {
+	case "f6l":
+		return bcF6L(ctx, rest, os.Stdout)
 	case "evidence-bundle":
 		return bcEvidenceBundle(rest, os.Stdout)
 	case "evidence-controls":
