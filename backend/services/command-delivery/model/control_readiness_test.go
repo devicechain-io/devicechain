@@ -112,6 +112,55 @@ func TestReadinessScansHeldCommandsWithoutChangingThem(t *testing.T) {
 	require.Equal(t, cmd.DispatchNonce, stored.DispatchNonce)
 }
 
+func TestReadinessRequiresConsistentDeviceCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		count    int
+		separate bool
+		change   func(*control.Decision)
+		want     bool
+	}{
+		{"same coverage", 2, false, func(*control.Decision) {}, true},
+		{"membership changed", 2, false, func(d *control.Decision) { d.DeviceCoverage.Generation++ }, false},
+		{"device replaced", 2, false, func(d *control.Decision) { d.DeviceCoverage.Device++ }, false},
+		{"hash changed", 2, false, func(d *control.Decision) { d.CoverageEpoch = "new" }, false},
+		{"different devices", 2, true, func(d *control.Decision) { d.CoverageEpoch = "new" }, true},
+		{"across batches", 129, false, func(d *control.Decision) { d.DeviceCoverage.Generation++ }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, commands, keys, clock, _, _ := heldDispatchFixture(t, tc.count)
+			db := api.RDB.DB(core.WithTenant(t.Context(), "A"))
+			key := keys[0].tenant
+			floor := commandControlFloor{TenantId: key.tenant, Generation: 2}
+			last := commands[len(commands)-1]
+			if !tc.separate {
+				last.DeviceToken, last.Name = commands[0].DeviceToken, "setColor"
+				require.NoError(t, db.Model(last).UpdateColumns(map[string]any{
+					"device_token": last.DeviceToken, "name": last.Name,
+				}).Error)
+			}
+			for _, cmd := range commands {
+				effect := dispatchControlEffect(*cmd)
+				v := commandControlVerdict{
+					TenantId: key.tenant, CommandId: cmd.ID, Token: cmd.Token, CreatedAt: cmd.CreatedAt,
+					Status: cmd.Status, Device: cmd.DeviceToken, Point: cmd.Name, Generation: floor.Generation,
+					Class: effect.Class, Kind: effect.Kind, Writer: effect.Writer,
+					ReadAt: *clock, RefreshAfter: clock.Add(time.Second),
+					Decision: control.Decision{Result: control.OutcomeAdmitted},
+				}
+				stampReadinessDecision(&v)
+				if cmd == last {
+					tc.change(&v.Decision)
+				}
+				require.NoError(t, db.Create(&v).Error)
+			}
+			current, err := readinessVerdicts(db, key, floor, *clock)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, current)
+		})
+	}
+}
+
 func TestReadinessDispatchFloorRequiresRecentCorrectiveRead(t *testing.T) {
 	now := time.Now()
 	floor := commandControlFloor{ObservedAt: now, SyncedAt: &now}

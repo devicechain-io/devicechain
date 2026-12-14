@@ -76,6 +76,13 @@ var errReadinessVerdict = errors.New("missing or stale command verdict")
 
 func readinessVerdicts(tx *gorm.DB, key dispatchTenantEpoch, floor commandControlFloor, now time.Time) (bool, error) {
 	active := []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
+	// Membership can change without advancing the tenant floor. As in dispatch,
+	// all points on a device must agree, even across command batches.
+	type coverage struct {
+		version control.DeviceCoverageVersion
+		hash    string
+	}
+	devices := make(map[string]coverage)
 	var commands []Command
 	err := tx.Select("id", "token", "created_at", "device_token", "name", "status", "dispatch_nonce",
 		"origin_class", "control_kind", "control_writer", "batch_id").
@@ -94,9 +101,15 @@ func readinessVerdicts(tx *gorm.DB, key dispatchTenantEpoch, floor commandContro
 				verdicts[verdict.CommandId] = verdict
 			}
 			for _, cmd := range commands {
-				if !currentReadinessVerdict(verdicts[cmd.ID], &cmd, floor, now) {
+				v := verdicts[cmd.ID]
+				if !currentReadinessVerdict(v, &cmd, floor, now) {
 					return errReadinessVerdict
 				}
+				stamp := coverage{*v.Decision.DeviceCoverage, v.Decision.CoverageEpoch}
+				if prior, ok := devices[cmd.DeviceToken]; ok && prior != stamp {
+					return errReadinessVerdict
+				}
+				devices[cmd.DeviceToken] = stamp
 			}
 			return nil
 		}).Error
