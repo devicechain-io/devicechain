@@ -4,6 +4,9 @@
 package sqlitetest
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
@@ -102,4 +105,69 @@ func TestTheNameIsSafeInAURI(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The pool may drop a connection mid-test, and the database must not go with it.
+// database/sql discards the connection of a transaction whose context ends before it
+// commits (Tx.awaitDone), because this driver implements neither driver.SessionResetter nor
+// driver.Validator. Code under test does that on purpose: a write timeout, or an eviction
+// cancelling a write in flight. With the pool at one connection, as several fixtures set it,
+// the discarded connection was the database's last, so it was freed, and the pool's next
+// connection opened a new, empty database under the same name: every later query failed
+// "no such table".
+func TestACancelledTransactionDoesNotTakeTheDatabaseWithIt(t *testing.T) {
+	db := OpenMemory(t, nil)
+	seedOneRow(t, db)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	before := driverConn(t, sqlDB)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if _, err := tx.Exec("INSERT INTO mem_rows DEFAULT VALUES"); err != nil {
+		t.Fatalf("insert in the transaction: %v", err)
+	}
+	cancel()
+	// Commit sees the context first and leaves the rollback to awaitDone, which discards the
+	// connection. With one connection allowed, the query below cannot start until that
+	// connection has been given back, so it necessarily runs on a NEW one.
+	if err := tx.Commit(); !errors.Is(err, context.Canceled) && !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("commit after cancel: %v, want the context's error", err)
+	}
+
+	var n int64
+	if err := db.Model(&memRow{}).Count(&n).Error; err != nil {
+		t.Fatalf("after a cancelled transaction the database no longer holds its table: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("after a cancelled transaction the table holds %d rows, want the 1 seeded "+
+			"(the cancelled insert rolled back)", n)
+	}
+	// The precondition, so the check above cannot pass over nothing: the pool really did
+	// replace the connection the transaction held.
+	if after := driverConn(t, sqlDB); after == before {
+		t.Fatal("the cancelled transaction's connection was not discarded, so this test " +
+			"exercised nothing")
+	}
+}
+
+// driverConn returns the identity of the driver connection the pool hands out next.
+func driverConn(t *testing.T, sqlDB *sql.DB) any {
+	t.Helper()
+	conn, err := sqlDB.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("conn: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	var dc any
+	if err := conn.Raw(func(c any) error { dc = c; return nil }); err != nil {
+		t.Fatalf("raw: %v", err)
+	}
+	return dc
 }
