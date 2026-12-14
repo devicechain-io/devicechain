@@ -43,11 +43,14 @@ func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
 	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "effective", "revision", "activation_epoch").
 		Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenant).Limit(1).Find(&policy)
 	if result.Error != nil {
-		return active, errors.Join(errControlDeferred, result.Error)
+		return active, result.Error
 	}
 	var pending int64
-	if err := db.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant).Count(&pending).Error; err != nil || pending != 0 {
-		return active, errors.Join(errControlDeferred, err)
+	if err := db.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant).Count(&pending).Error; err != nil {
+		return active, err
+	}
+	if pending != 0 {
+		return active, errControlDeferred
 	}
 	if result.RowsAffected == 0 {
 		return active, nil // Inherited SHADOW.
@@ -85,15 +88,21 @@ func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Tim
 	var floor commandControlFloor
 	placement := api.RDB.EvidencePlacementOf(tx.Statement.Context)
 	incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, captured)
-	if err != nil || !incarnation.Known || !placement.Known || placement.Group < 0 {
-		return dispatchTenantEpoch{}, floor, errors.Join(errControlDeferred, err)
+	if err != nil {
+		return dispatchTenantEpoch{}, floor, err
+	}
+	if !incarnation.Known || !placement.Known || placement.Group < 0 {
+		return dispatchTenantEpoch{}, floor, errControlDeferred
 	}
 	key := dispatchEpoch(tenant, placement, incarnation)
 	err = floorAt(tx.Where("tenant_id = ?", tenant), key).Clauses(clause.Locking{Strength: "SHARE"}).Take(&floor).Error
 	version := control.ClaimFloor{Tenant: tenant, Group: placement.Group, Generation: floor.Generation,
 		Presence: floor.Presence, CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return key, floor, err
+	}
 	if err != nil || !version.Valid() || !readinessFloorCurrent(floor, time.Now()) {
-		return key, floor, errors.Join(errControlDeferred, err)
+		return key, floor, errControlDeferred
 	}
 	return key, floor, nil
 }

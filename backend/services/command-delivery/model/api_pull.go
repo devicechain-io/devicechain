@@ -148,6 +148,17 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 		limit = MaxPullBatch
 	}
 	now := time.Now()
+	if api.checksControl() {
+		// The service client allows ten seconds. Leave time to send committed
+		// attempts back even if a later admission blocks on a database lock.
+		budget := 8 * time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, deadline.Sub(now)/5*4)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
 	if _, err := api.FailUnacknowledgedPulls(ctx, deviceToken, now); err != nil {
 		return nil, err
 	}

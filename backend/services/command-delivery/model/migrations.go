@@ -5,6 +5,7 @@ package model
 
 import (
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-microservice/rdb/migrationreg"
 )
@@ -69,4 +70,27 @@ var MigrationChain = migrationreg.NewChain("command-delivery",
 // process with a bad chain never starts.
 var Migrations []*gormigrate.Migration
 
-func init() { Migrations = MigrationChain.MustAssemble() }
+func init() {
+	Migrations = MigrationChain.MustAssemble()
+	// Coverage temporarily replaces the body that v1.16 probes compare
+	// verbatim. Run the restoring DDL in the same transaction, before
+	// gormigrate can record coverage. Keep both IDs and the standalone
+	// writer replay for databases that already recorded coverage.
+	coverageID := NewDispatchCoverageSchema().ID
+	writer := NewDispatchWriterSchema()
+	for i, migration := range Migrations {
+		if migration.ID == coverageID {
+			coverage := *migration
+			coverage.Migrate = func(db *gorm.DB) error {
+				return db.Transaction(func(tx *gorm.DB) error {
+					if err := migration.Migrate(tx); err != nil {
+						return err
+					}
+					return writer.Migrate(tx)
+				})
+			}
+			Migrations[i] = &coverage
+			break
+		}
+	}
+}
