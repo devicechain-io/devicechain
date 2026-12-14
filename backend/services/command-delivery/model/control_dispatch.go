@@ -341,7 +341,7 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			if read.Error != nil || read.RowsAffected != 1 {
 				return read.Error
 			}
-			row, err := api.dispatchAdmission(tx, &cmd, active)
+			row, err := api.dispatchAdmission(tx, &cmd, active, nil)
 			if err != nil {
 				return err
 			}
@@ -357,7 +357,14 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 // The asynchronous cache can explain a SHADOW dispatch, but cannot authorize
 // one. Lock the matching durable verdict and check other points on this device
 // too: group membership can change independently of the tenant floor.
-func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Activation) (*controljournal.Row, error) {
+func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Activation, handoff *Command) (*controljournal.Row, error) {
+	// The verdict trigger takes this same transaction lock, including on
+	// first insert. Acquire it before reading any verdict or locking its row.
+	if tx.Dialector.Name() == "postgres" {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", active.Tenant, cmd.DeviceToken).Error; err != nil {
+			return nil, errors.Join(errControlDeferred, err)
+		}
+	}
 	key, floor, err := api.lockedControlFloor(tx, active.Tenant, time.Now())
 	if err != nil {
 		return nil, err
@@ -373,6 +380,11 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 		active.Tenant, cmd.DeviceToken, cmd.ID, time.Now()), key).Find(&peers).Error
 	if err != nil {
 		return nil, errors.Join(errControlDeferred, err)
+	}
+	// Only a broker handoff may use either the original claim evidence
+	// or a worker refresh for the exact SENT nonce locked by the caller.
+	if handoff != nil && v.Status == CommandSent.String() {
+		cmd = handoff
 	}
 	now := time.Now()
 	if !readinessFloorCurrent(floor, now) || !currentReadinessVerdict(v, cmd, floor, now) ||
@@ -422,7 +434,7 @@ func (api *Api) CheckDispatchHandoff(ctx context.Context, before *Command, nonce
 			!current.CreatedAt.Equal(before.CreatedAt) || dispatchControlEffect(current) != dispatchControlEffect(*before) {
 			return errors.Join(errControlDeferred, err)
 		}
-		_, err = api.dispatchAdmission(tx, before, active)
+		_, err = api.dispatchAdmission(tx, before, active, &current)
 		return err
 	})
 }

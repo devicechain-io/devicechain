@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -159,7 +160,12 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 	liveSQL, liveArgs := liveWhere(now)
 	heldSQL, heldArgs := dispatchableNowWhere(now)
 	pullSQL, pullArgs := pullableWhere(now)
-	candidates := make([]*Command, 0, limit)
+	scan := limit
+	if api.checksControl() {
+		// A held first candidate must not monopolize a one-command pull.
+		scan = MaxPullBatch
+	}
+	candidates := make([]*Command, 0, scan)
 	res := api.RDB.DB(ctx).
 		Where("device_token = ?", deviceToken).
 		Where(pullSQL, pullArgs...).
@@ -171,7 +177,7 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		Scopes(api.agentDispatchScope(ctx)).
 		Order("id ASC").
-		Limit(limit).
+		Limit(scan).
 		Find(&candidates)
 	if res.Error != nil {
 		return nil, res.Error
@@ -179,6 +185,9 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 	out := make([]*PulledCommand, 0, len(candidates))
 	budget := PullResponseBudget
 	for _, c := range candidates {
+		if len(out) == limit {
+			break
+		}
 		// 🔴 THE SIZE CAP IS APPLIED BEFORE THE CLAIM, NOT AFTER. A command claimed and then
 		// dropped from the answer has spent an attempt and is SENT to a device that never saw it.
 		// A command that fits the budget on its own is always reachable: the first one of an
@@ -196,6 +205,12 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 			break
 		}
 		claimed, err := api.claimForPull(ctx, c, deviceToken)
+		// A refusal or deferral belongs to this candidate. Earlier winners
+		// have already spent an attempt and must reach the device.
+		var refused *EnqueueRejected
+		if errors.Is(err, errControlDeferred) || errors.As(err, &refused) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

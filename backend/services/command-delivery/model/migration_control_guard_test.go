@@ -48,4 +48,22 @@ func TestDispatchGuardMigrationIsDormant(t *testing.T) {
 	require.Contains(t, ddl, "IF OLD.status = 'SENT' AND NEW.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce THEN")
 	require.Contains(t, ddl, "v.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce")
 	require.Contains(t, ddl, "  RETURN NULL;\nEND;")
+
+	// Replay the appended guard over the frozen first version.
+	log.statements = nil
+	for _, migration := range Migrations {
+		if migration.ID == "20270304000000" {
+			require.NoError(t, migration.Migrate(db))
+		}
+	}
+	upgrade := strings.Join(log.statements, "\n")
+	require.Contains(t, upgrade, `IF EXISTS (SELECT 1 FROM "command-delivery".control_activation_stages`)
+	require.Contains(t, upgrade, "peer.device = v.device")
+	require.Contains(t, upgrade, "peer.decision::jsonb -> 'DeviceCoverage' IS DISTINCT FROM v.decision::jsonb -> 'DeviceCoverage'")
+	require.Contains(t, upgrade, "peer.decision::jsonb ->> 'CoverageEpoch' IS DISTINCT FROM v.decision::jsonb ->> 'CoverageEpoch'")
+	require.Contains(t, upgrade, "pg_advisory_xact_lock(hashtext(NEW.tenant_id), hashtext(NEW.device))")
+	require.Contains(t, upgrade, "pg_advisory_xact_lock(hashtext(OLD.tenant_id), hashtext(OLD.device_token))")
+	require.Contains(t, upgrade, `BEFORE INSERT OR UPDATE ON "command-delivery".command_control_verdicts`)
+	require.Contains(t, upgrade, "DISABLE TRIGGER dc_lock_dispatch_coverage")
+	require.NotContains(t, upgrade, "ENABLE TRIGGER")
 }

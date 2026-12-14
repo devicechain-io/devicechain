@@ -924,14 +924,20 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 
 	// MQTT hands off here. The downlink adapters additionally confirm the
 	// envelope nonce immediately before sending to their transport.
+	var handoffErr error
 	if checker, ok := cproc.Api.(interface {
 		CheckDispatchHandoff(context.Context, *model.Command, string) error
 	}); ok {
-		if err := checker.CheckDispatchHandoff(tenantCtx, cmd, nonce); err != nil {
-			return err
-		}
+		handoffErr = checker.CheckDispatchHandoff(tenantCtx, cmd, nonce)
 	} else if control.Enforced {
-		return errors.New("dispatch handoff cannot be verified")
+		handoffErr = errors.New("dispatch handoff cannot be verified")
+	}
+	if handoffErr != nil {
+		if err := cproc.Api.DeferClaim(tenantCtx, cmd.ID, nonce); err != nil {
+			incr(cproc.ClaimsStranded, 1)
+			return errors.Join(handoffErr, err)
+		}
+		return handoffErr
 	}
 	if err := cproc.DeviceCommandsWriter.WriteToDevice(tenantCtx, cmd.DeviceToken, msg); err != nil {
 		cproc.DeviceCommandsWriter.HandleResponse(err)
