@@ -36,7 +36,7 @@ func postgresProbeSQL(t *testing.T) (*gorm.DB, *[]string) {
 
 func TestFleetDueLinesPostgresUsesSeparateRetryRanges(t *testing.T) {
 	db, queries := postgresProbeSQL(t)
-	_, err := fleetDueLines(db, 123, 10)
+	_, err := fleetDueLines(db, &FleetOperation{ID: 123}, 10)
 	require.NoError(t, err)
 	require.NotEmpty(t, *queries)
 	query := (*queries)[len(*queries)-1]
