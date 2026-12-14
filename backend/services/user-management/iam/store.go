@@ -516,39 +516,17 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 	return s.sys(ctx).Create(t).Error
 }
 
-// UpdateTenant persists the ADMIN-mutable fields of an already-loaded tenant (name,
-// config, governance overrides). It Selects exactly those columns rather than a
-// full-row Save: the self-service branding_* columns (ADR-038/058) must NOT be
-// rewritten from the value loaded here — a concurrent logo upload could have moved
-// branding_logo (and GC'd the old blob), so a stale full-row write would point it at
-// a just-deleted object and orphan the new one. Select preserves the JSON serializer
-// on Config and writes a nil governance pointer as NULL (clear-to-inherit).
-//
-// AiExternalEnabled (ADR-056 §6) is in the Select list so an operator can both
-// grant AND revoke consent on update: an explicit Select writes the column even at
-// its zero value (false), and a nil pointer writes NULL — so a revoked consent
-// actually clears rather than leaving a stale `true` that would keep routing the
-// tenant's data to an external model (a fail-OPEN bug this list guards against).
-//
-// Only select TierID for an explicit reassignment. The loaded ID may already
-// be stale when another administrator moves this tenant.
-//
-// EVERY admin-mutable governance column must appear here. One omitted from the list
-// is silently unwritable: the update appears to succeed while the old value
-// survives, which for a limit means a tightened ceiling never takes effect.
-func (s *Store) UpdateTenant(ctx context.Context, t *Tenant, updateTier bool) error {
-	columns := []string{
-		"Name", "Config", "IngestReadingsPerSecond", "IngestBurst",
-		"OutboundCallsPerSecond", "OutboundBurst", "AiExternalEnabled",
-		"AiInferenceRequestsPerMinute", "AiInferenceBurst", "ShedPriority",
-		"ProvisioningRegistrationsPerSecond", "ProvisioningBurst",
-		"HeldCommandCeiling", "GeoFencePositionCeiling", "GeoFenceCeiling",
-		"GeoFencePositionBudget",
+// UpdateTenant writes only the admin fields supplied by the caller. Select
+// preserves the Config serializer and writes explicit nil and false values.
+func (s *Store) UpdateTenant(ctx context.Context, t *Tenant, columns []string) error {
+	if len(columns) == 0 {
+		return nil
 	}
-	if updateTier {
-		columns = append(columns, "TierID")
+	result := s.sys(ctx).Model(t).Select(columns).Updates(t)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
 	}
-	return s.sys(ctx).Model(t).Select(columns).Updates(t).Error
+	return result.Error
 }
 
 // UpdateTenantFields writes only the named columns of an already-loaded tenant,

@@ -355,10 +355,8 @@ func (g GovernanceOverrides) validate() error {
 	return nil
 }
 
-// applyTo writes every override onto a tenant row. A nil field writes NULL, which
-// clears the override back to the platform default — the update is a full replace of
-// the governance fields, not a partial patch. Every field set here must also appear
-// in Store.UpdateTenant's Select allowlist or the write is silently dropped.
+// applyTo populates the model for creation or a selective update. On update
+// only the columns named by the request are persisted.
 func (g GovernanceOverrides) applyTo(t *iam.Tenant) {
 	t.IngestReadingsPerSecond = g.IngestReadingsPerSecond
 	t.IngestBurst = g.IngestBurst
@@ -463,14 +461,36 @@ type TenantUpdateRequest struct {
 	GeoFencePositionBudget             dcgraphql.OptionalInt32
 }
 
-// governanceFor folds every override in this request onto the tenant's CURRENT values,
-// producing the set the update should leave behind. It is what lets the request keep
-// three states per field while validate() and applyTo() stay the single statement of
-// what an override may be and which column it lands in.
-//
-// 🔴 IT FOLDS ONTO t RATHER THAN BUILDING FROM THE REQUEST ALONE, and that is the whole
-// point: a request naming only `name` produces a GovernanceOverrides identical to what
-// the tenant already holds, so applyTo rewrites the same values instead of thirteen NULLs.
+// columns selects only supplied fields, including explicit nulls. The snapshot
+// used to validate the combined overrides may already be stale at write time.
+func (r *TenantUpdateRequest) columns() []string {
+	var columns []string
+	add := func(set bool, column string) {
+		if set {
+			columns = append(columns, column)
+		}
+	}
+	add(r.Name.Set, "Name")
+	add(r.TierToken.Set, "TierID")
+	add(r.Config.Set, "Config")
+	add(r.IngestReadingsPerSecond.Set, "IngestReadingsPerSecond")
+	add(r.IngestBurst.Set, "IngestBurst")
+	add(r.OutboundCallsPerSecond.Set, "OutboundCallsPerSecond")
+	add(r.OutboundBurst.Set, "OutboundBurst")
+	add(r.AiExternalEnabled.Set, "AiExternalEnabled")
+	add(r.AiInferenceRequestsPerMinute.Set, "AiInferenceRequestsPerMinute")
+	add(r.AiInferenceBurst.Set, "AiInferenceBurst")
+	add(r.ProvisioningRegistrationsPerSecond.Set, "ProvisioningRegistrationsPerSecond")
+	add(r.ProvisioningBurst.Set, "ProvisioningBurst")
+	add(r.ShedPriority.Set, "ShedPriority")
+	add(r.HeldCommandCeiling.Set, "HeldCommandCeiling")
+	add(r.GeoFencePositionCeiling.Set, "GeoFencePositionCeiling")
+	add(r.GeoFenceCeiling.Set, "GeoFenceCeiling")
+	add(r.GeoFencePositionBudget.Set, "GeoFencePositionBudget")
+	return columns
+}
+
+// governanceFor folds the request onto the loaded values for validation.
 func (r *TenantUpdateRequest) governanceFor(t *iam.Tenant) GovernanceOverrides {
 	return GovernanceOverrides{
 		IngestReadingsPerSecond:            r.IngestReadingsPerSecond.ApplyTo(t.IngestReadingsPerSecond),
@@ -652,7 +672,7 @@ func (s *Service) UpdateTenant(ctx context.Context, token string, request *Tenan
 	t.Config = config
 	t.AiExternalEnabled = request.AiExternalEnabled.ApplyTo(t.AiExternalEnabled)
 	overrides.applyTo(t)
-	if err := s.iam.UpdateTenant(ctx, t, request.TierToken.Set); err != nil {
+	if err := s.iam.UpdateTenant(ctx, t, request.columns()); err != nil {
 		return nil, err
 	}
 	return s.iam.TenantByToken(ctx, token)

@@ -52,7 +52,7 @@ func TestUpdateTenantRoundTripsAiConsent(t *testing.T) {
 	// Grant consent.
 	tt := reload()
 	tt.AiExternalEnabled = &tru
-	require.NoError(t, s.UpdateTenant(ctx, tt, false))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"AiExternalEnabled"}))
 	require.NotNil(t, reload().AiExternalEnabled)
 	require.True(t, *reload().AiExternalEnabled)
 
@@ -60,19 +60,19 @@ func TestUpdateTenantRoundTripsAiConsent(t *testing.T) {
 	// an explicit Select).
 	tt = reload()
 	tt.AiExternalEnabled = &fls
-	require.NoError(t, s.UpdateTenant(ctx, tt, false))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"AiExternalEnabled"}))
 	require.NotNil(t, reload().AiExternalEnabled)
 	require.False(t, *reload().AiExternalEnabled)
 
 	// Grant again, then revoke to nil — must clear to NULL, not leave a stale true.
 	tt = reload()
 	tt.AiExternalEnabled = &tru
-	require.NoError(t, s.UpdateTenant(ctx, tt, false))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"AiExternalEnabled"}))
 	require.True(t, *reload().AiExternalEnabled)
 
 	tt = reload()
 	tt.AiExternalEnabled = nil
-	require.NoError(t, s.UpdateTenant(ctx, tt, false))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"AiExternalEnabled"}))
 	require.Nil(t, reload().AiExternalEnabled)
 }
 
@@ -105,7 +105,7 @@ func TestUpdateTenantRoundTripsAiGovernance(t *testing.T) {
 	tt := reload()
 	tt.AiInferenceRequestsPerMinute = &rate
 	tt.AiInferenceBurst = &burst
-	require.NoError(t, s.UpdateTenant(ctx, tt, false))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"AiInferenceRequestsPerMinute", "AiInferenceBurst"}))
 	require.NotNil(t, reload().AiInferenceRequestsPerMinute)
 	require.Equal(t, 12.5, *reload().AiInferenceRequestsPerMinute)
 	require.NotNil(t, reload().AiInferenceBurst)
@@ -116,7 +116,7 @@ func TestUpdateTenantRoundTripsAiGovernance(t *testing.T) {
 	tt = reload()
 	tt.AiInferenceRequestsPerMinute = &tighter
 	tt.AiInferenceBurst = &tighterBurst
-	require.NoError(t, s.UpdateTenant(ctx, tt, false))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"AiInferenceRequestsPerMinute", "AiInferenceBurst"}))
 	require.Equal(t, 2.0, *reload().AiInferenceRequestsPerMinute)
 	require.Equal(t, 1, *reload().AiInferenceBurst)
 
@@ -125,7 +125,7 @@ func TestUpdateTenantRoundTripsAiGovernance(t *testing.T) {
 	tt = reload()
 	tt.AiInferenceRequestsPerMinute = nil
 	tt.AiInferenceBurst = nil
-	require.NoError(t, s.UpdateTenant(ctx, tt, false))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"AiInferenceRequestsPerMinute", "AiInferenceBurst"}))
 	require.Nil(t, reload().AiInferenceRequestsPerMinute)
 	require.Nil(t, reload().AiInferenceBurst)
 }

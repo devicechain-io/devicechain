@@ -80,7 +80,7 @@ func checkMembershipAddRacingTenantPurge(t *testing.T, setup func(*testing.T) (*
 	}
 }
 
-func TestTenantRenamePreservesConcurrentTierAssignment(t *testing.T) {
+func TestTenantRenamePreservesConcurrentEdits(t *testing.T) {
 	s, db := newPurgeTestServiceDB(t)
 	ctx := t.Context()
 	_, err := s.CreateTenant(ctx, TenantInput{Token: "racing", TierToken: iam.TierGoldToken})
@@ -90,7 +90,10 @@ func TestTenantRenamePreservesConcurrentTierAssignment(t *testing.T) {
 		return ok && tenant.Token == "racing"
 	}, func() {
 		moved, err := s.UpdateTenant(ctx, "racing", &TenantUpdateRequest{
-			TierToken: dcgraphql.OptionalStringOf(iam.TierBronzeToken),
+			TierToken:         dcgraphql.OptionalStringOf(iam.TierBronzeToken),
+			IngestBurst:       dcgraphql.OptionalInt32Of(200),
+			AiExternalEnabled: dcgraphql.OptionalBoolOf(false),
+			Config:            dcgraphql.OptionalStringOf(`{"region":"west"}`),
 		})
 		require.NoError(t, err)
 		require.Equal(t, iam.TierBronzeToken, moved.Tier.Token)
@@ -101,6 +104,10 @@ func TestTenantRenamePreservesConcurrentTierAssignment(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "New name", renamed.Name.String)
 	require.Equal(t, iam.TierBronzeToken, renamed.Tier.Token)
+	require.Equal(t, iptr(200), renamed.IngestBurst)
+	require.NotNil(t, renamed.AiExternalEnabled)
+	require.False(t, *renamed.AiExternalEnabled)
+	require.Equal(t, "west", renamed.Config["region"])
 }
 
 func TestTierRenamePreservesConcurrentBudgetAndOrder(t *testing.T) {
