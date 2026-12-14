@@ -142,6 +142,7 @@ export type MaskSegment = {
 
 ```ts
 export interface RequestOptions {
+    ownsSession?: () => boolean;
     anonymous?: boolean;
     identity?: boolean;
 }

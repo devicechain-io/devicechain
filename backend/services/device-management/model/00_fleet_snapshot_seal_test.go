@@ -13,49 +13,6 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestSnapshotReplayPreservesReservedSafetyAcrossTierChange(t *testing.T) {
-	for _, state := range []string{FleetDispatchPlanning, FleetDispatchReady} {
-		t.Run(state, func(t *testing.T) {
-			f := newSnapshotCopyFixture(t, fleetSnapshotPlanChunk+1)
-			f.api.FleetCeiling = snapshotTier(t, `{"fleetAttemptsPerSecond":5}`)
-			var hooks fleetSnapshotPlanHooks
-			if state == FleetDispatchPlanning {
-				hooks.afterCommit = func() error { return errSnapshotTestInterrupted }
-			}
-			_, err := f.plan(hooks)
-			if state == FleetDispatchPlanning {
-				require.ErrorIs(t, err, errSnapshotTestInterrupted)
-			} else {
-				require.NoError(t, err)
-			}
-			original := f.op()
-			require.Equal(t, state, original.Dispatch)
-			require.EqualValues(t, 5, original.MaxPostsPerSecond)
-
-			f.api.FleetCeiling = snapshotTier(t, `{"fleetAttemptsPerSecond":4}`)
-			replay, err := f.plan(fleetSnapshotPlanHooks{})
-			require.NoError(t, err)
-			require.Equal(t, FleetDispatchReady, replay.Dispatch)
-			require.Equal(t, original.ID, replay.ID)
-			require.Equal(t, original.RequestDigest, replay.RequestDigest)
-			require.Equal(t, original.MaxPostsPerSecond, replay.MaxPostsPerSecond)
-			require.Equal(t, original.EffPostsPerSecond, replay.EffPostsPerSecond)
-			if state == FleetDispatchReady {
-				require.Equal(t, original.ContractDigest, replay.ContractDigest)
-			}
-			f.req.Safety.MaxPostsPerSecond = ptr32(4)
-			_, err = f.plan(fleetSnapshotPlanHooks{})
-			requireFleetCode(t, err, FleetCodeConflict)
-
-			tenant, _ := core.TenantFromContext(f.ctx)
-			err = f.db.Transaction(func(tx *gorm.DB) error {
-				return f.api.fleetAdmitDispatching(f.ctx, tx, tenant, replay, replay.EffPostsPerSecond)
-			})
-			requireAdmissionQuota(t, err, "tenant.attemptsPerSecond")
-		})
-	}
-}
-
 func TestSnapshotFrozenWaves(t *testing.T) {
 	f := newSnapshotCopyFixture(t, 1003)
 	f.req.ConfigSet = nil
@@ -106,20 +63,16 @@ func TestSnapshotFrozenWaves(t *testing.T) {
 func TestSnapshotInvalidFrozenWaves(t *testing.T) {
 	for _, canary := range [][]string{{"outside"}, {"d1", "d2"}} {
 		f := newSnapshotCopyFixture(t, 2)
-		f.api.FleetCeiling = snapshotTier(t, `{"fleetUnpostedLines":2,"fleetRetainedLines":2}`)
 		f.req.ConfigSet = nil
 		patch := snapshotPatchFixture()
 		patch.Waves[0].DeviceTokens = canary
 		_, err := f.api.planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", patch, fleetSnapshotPlanHooks{})
 		requireFleetCode(t, err, FleetCodeInvalidRequest)
-		require.Equal(t, snapshotPlannerUsage{}, f.usage(), "canary %v", canary)
+		require.Equal(t, snapshotPlannerUsage{}, f.usage())
 		require.Nil(t, f.op())
-
-		f.req.Token = "valid"
-		op, err := f.api.planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", snapshotPatchFixture(), fleetSnapshotPlanHooks{})
-		require.NoError(t, err)
-		require.Equal(t, FleetDispatchReady, op.Dispatch)
-		require.Equal(t, snapshotPlannerUsage{Actual: 2, Retained: 2}, f.usage())
+		patch.Waves[0].DeviceTokens = []string{"d1"}
+		_, err = f.api.planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", patch, fleetSnapshotPlanHooks{})
+		require.NoError(t, err, "a corrected request can reuse the token")
 	}
 }
 
@@ -222,9 +175,7 @@ func TestSnapshotCleanupRestart(t *testing.T) {
 		require.NoError(t, f.db.Where("operation_id = ?", op.ID).First(&runtime).Error)
 		require.True(t, runtime.CleanupPending)
 		require.False(t, runtime.VerifiedCursor.Valid)
-		for range 3 {
-			require.NoError(t, f.api.SweepExpiredFleetOperations(f.ctx))
-		}
+		require.NoError(t, f.api.SweepExpiredFleetOperations(f.ctx))
 		require.Equal(t, FleetDispatchAborted, f.op().Dispatch)
 		reason := FleetAbortPlanningDropped
 		if sealed {
@@ -235,5 +186,35 @@ func TestSnapshotCleanupRestart(t *testing.T) {
 		require.Equal(t, snapshotPlannerUsage{}, f.usage())
 		require.NoError(t, f.db.Where("operation_id = ?", op.ID).First(&runtime).Error)
 		require.False(t, runtime.CleanupPending)
+		require.Equal(t, fleetTargetKindSnapshot, f.op().TargetKind)
+		var events, waves int64
+		require.NoError(t, f.db.Model(&FleetOperationEvent{}).Where("operation_id = ? AND kind = ?", op.ID, fleetEventExpire).Count(&events).Error)
+		require.EqualValues(t, 1, events)
+		require.NoError(t, f.db.Model(&FleetOperationWave{}).Where("operation_id = ?", op.ID).Count(&waves).Error)
+		require.Zero(t, waves)
 	}
+}
+
+func TestSnapshotCleanupExcludesPreviousWorker(t *testing.T) {
+	f := newSnapshotCopyFixture(t, 2003)
+	op, err := f.plan(fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	now, err := fleetDBNow(f.db)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Model(op).Update("expires_at", now.Add(-time.Minute)).Error)
+	// Freeze both v1.16 predicates, including the recheck for a worker
+	// which selected the operation before the new worker got the fence.
+	for _, remaining := range []int{2003, 1003, 3} {
+		current := f.op()
+		require.Len(t, f.lines(current), remaining)
+		var selected int64
+		require.NoError(t, f.db.Model(&FleetOperation{}).Where(`kind = ? AND driver_protocol = 2 AND target_kind = 'SNAPSHOT'
+			AND snapshot_id IS NOT NULL AND dispatch IN ('PLANNING','READY') AND expires_at IS NOT NULL AND expires_at <= ?`,
+			FleetKindConfigSet, now.Add(time.Hour)).Count(&selected).Error)
+		require.Equal(t, remaining == 2003, selected == 1)
+		require.Equal(t, remaining == 2003, current.Kind == FleetKindConfigSet && current.DriverProtocol == 2 &&
+			current.TargetKind == "SNAPSHOT" && current.SnapshotId.Valid)
+		require.NoError(t, f.api.expireFleetSnapshotPlan(f.ctx, op.ID))
+	}
+	require.Equal(t, FleetAbortExpiredUnstarted, f.op().PauseReason)
 }

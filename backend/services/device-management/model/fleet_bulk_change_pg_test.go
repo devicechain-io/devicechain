@@ -257,10 +257,10 @@ func TestFleetPGBulkChangePostingSelection(t *testing.T) {
 		"next_attempt_at": now.Add(time.Hour), "attempts": 1, "last_error_code": "LOCK_TIMEOUT",
 	}).Error)
 	require.NoError(t, db.Model(&lines[1]).Update("next_attempt_at", now.Add(-time.Hour)).Error)
-	due, err := fleetDueLines(db, op.ID, 2)
+	due, err := fleetDueLines(db, op, 2)
 	require.NoError(t, err)
 	var dependencies []uint
-	require.NoError(t, fleetDependencyLines(db, op.ID).Pluck("id", &dependencies).Error)
+	require.NoError(t, fleetDependencyLines(db, op).Pluck("id", &dependencies).Error)
 	unposted, err := fleetUnpostedLines(db)
 	require.NoError(t, err)
 	admission, err := fleetEvidenceOpenCount(db, op)

@@ -261,7 +261,7 @@ func snapshotPlannerRefusals(f snapshotPlannerFixture, judge snapshotPlannerJudg
 	require.NoError(f.t, resolveErr)
 	limits.TargetsPerOperation = 100_001
 	input := fleetSnapshotPlanRequest{Tenant: tenant, SnapshotID: f.snap.ID, Kind: f.req.Kind, Intent: f.req.ConfigSet}
-	_, capErr := f.api.reserveFleetSnapshotPlan(f.ctx, f.req, &input, "{}", limits)
+	_, capErr := f.api.reserveFleetSnapshotPlan(f.ctx, f.req.Token, input, "{}", "oversize", limits)
 	requireFleetCode(f.t, capErr, FleetCodeOperationTooLarge)
 
 	foreign := core.WithTenant(f.ctx, "foreign")

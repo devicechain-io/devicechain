@@ -27,6 +27,9 @@ func newSnapshotPlannerPG(t *testing.T, n int, complete bool) snapshotPlannerFix
 }
 
 func TestFleetPGSnapshotPlanReplay(t *testing.T) {
+	t.Run("wave-promotion", func(t *testing.T) {
+		checkWavePromotion(t, newSnapshotPlannerPG(t, 6, true))
+	})
 	snapshotPlannerReplay(newSnapshotPlannerPG(t, 2, true), f6sResult)
 }
 
@@ -279,13 +282,15 @@ func TestFleetPGSnapshotPlanDriverSkip(t *testing.T) {
 	f.api.PrincipalStanding = standing
 	before, err := f.api.FleetOperationRuntimeOf(f.ctx, op)
 	require.NoError(t, err)
-	driven, err := f.api.DriveFleetOperation(f.ctx, op.Token, DefaultFleetCaps)
-	require.NoError(t, err)
+	// A driver that reaches the plan may fail inside the wave scheduler rather than
+	// post, so its error is part of the judged result, not a fixture failure.
+	driven, driveErr := f.api.DriveFleetOperation(f.ctx, op.Token, DefaultFleetCaps)
 	after, err := f.api.FleetOperationRuntimeOf(f.ctx, op)
 	require.NoError(t, err)
 	require.NoError(t, f.db.First(&line, line.ID).Error)
 	f6sResult(t, "protocol two skips the driver and standing check", true,
-		*driven == (FleetDriveResult{}) && standing.asked == 0 && *before == *after && line.Posting == FleetPostingPlanned)
+		driveErr == nil && driven != nil && *driven == (FleetDriveResult{}) && standing.asked == 0 &&
+			*before == *after && line.Posting == FleetPostingPlanned)
 }
 
 func TestFleetPGSnapshotPlanDirectPost(t *testing.T) {

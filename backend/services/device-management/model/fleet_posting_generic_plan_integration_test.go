@@ -188,7 +188,7 @@ func checkFleetDueLinesWork(t *testing.T, pageCost string) {
 	var fresh []FleetOperationLine
 	call := onlyStatement(t, "10k immediately due", recordLineStatements(db, func(s *gorm.DB) {
 		var err error
-		fresh, err = fleetDueLines(s, ids["fresh"], 10)
+		fresh, err = fleetDueLines(s, &FleetOperation{ID: ids["fresh"]}, 10)
 		require.NoError(t, err)
 	}))
 	require.Len(t, fresh, 10)
@@ -218,7 +218,7 @@ func checkFleetDueLinesWork(t *testing.T, pageCost string) {
 			var due []FleetOperationLine
 			calls := recordLineStatements(db, func(s *gorm.DB) {
 				var err error
-				due, err = fleetDueLines(s, ids[token], 10)
+				due, err = fleetDueLines(s, &FleetOperation{ID: ids[token]}, 10)
 				require.NoError(t, err)
 			})
 			call := onlyStatement(t, token, calls)
@@ -272,7 +272,7 @@ func TestFleetDependencyLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing
 	for _, token := range []string{"backoff", "posted", "others", "empty"} {
 		var n int64
 		calls := recordLineStatements(db, func(s *gorm.DB) {
-			require.NoError(t, fleetDependencyLines(s, ids[token]).Count(&n).Error)
+			require.NoError(t, fleetDependencyLines(s, &FleetOperation{ID: ids[token]}).Count(&n).Error)
 		}, "last_error_code")
 		require.EqualValues(t, 0, n, token)
 		requireGenericIndex(t, db, token, onlyStatement(t, token, calls), FleetPostingPlanned, fleetPlannedIndex, 1)
