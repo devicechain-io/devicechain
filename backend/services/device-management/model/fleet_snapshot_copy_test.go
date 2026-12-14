@@ -29,19 +29,21 @@ func TestSnapshotCopy100K(t *testing.T) {
 
 func checkSnapshotCopy100K(t *testing.T, f snapshotPlannerFixture) {
 	t.Helper()
+	baseline := f.usage()
 	f.api.FleetCeiling = snapshotTier(t, `{"fleetTargetsPerOperation":100000,"fleetUnpostedLines":100000,
 		"fleetEvidenceOpenLines":100000,"fleetRetainedLines":500000}`)
 	// Lose a response halfway through. A new API must continue from the
 	// durable prefix and fill the very last slot of the original reservation.
-	commits := 0
+	commits, stopAt := 0, 0
 	hooks := fleetSnapshotPlanHooks{afterCommit: func() error {
 		commits++
-		if commits == 50 || commits == 100 {
+		if commits == stopAt {
 			return errSnapshotTestInterrupted
 		}
 		return nil
 	}}
 	for _, want := range []int32{50_000, 100_000} {
+		stopAt = int(want) / 1000
 		_, err := f.plan(hooks)
 		require.ErrorIs(t, err, errSnapshotTestInterrupted)
 		op := f.op()
@@ -70,6 +72,39 @@ func checkSnapshotCopy100K(t *testing.T, f snapshotPlannerFixture) {
 			}
 		}
 	}
+
+	ready, err := f.plan(fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	require.Equal(t, op.ID, ready.ID)
+	require.Equal(t, FleetDispatchReady, ready.Dispatch)
+	require.Equal(t, op.PlanningDigest.String, ready.PlanDigest)
+	require.Equal(t, snapshotPlannerUsage{Actual: 100_000, Retained: 100_000}, f.usage())
+	review, err := f.api.reviewFleetSnapshotPlan(f.ctx, ready.ID, ready.ContractDigest)
+	require.NoError(t, err)
+	require.EqualValues(t, 100_000, review.Count)
+	require.Equal(t, ready.PlanDigest, review.PlanDigest)
+	digest, err := ledger.Digest(review)
+	require.NoError(t, err)
+	require.Equal(t, ready.ContractDigest, digest)
+
+	judge := func(t *testing.T, assertion string, expected, observed any) {
+		t.Helper()
+		require.Equal(t, expected, observed, assertion)
+	}
+	snapshotPlannerRecover(f, judge, true, baseline)
+
+	// Strand a different operation above PostgreSQL's 65,535 bind limit.
+	f.req.Token = "abandoned"
+	commits, stopAt = 0, 66
+	_, err = f.plan(hooks)
+	require.ErrorIs(t, err, errSnapshotTestInterrupted)
+	prefix := f.op()
+	require.EqualValues(t, 66_000, prefix.PlanningCopied.Int32)
+	var count int64
+	require.NoError(t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ?", prefix.ID).Count(&count).Error)
+	require.EqualValues(t, 66_000, count)
+	require.Equal(t, snapshotPlannerUsage{Reserved: 100_000, Retained: 100_000}, f.usage())
+	snapshotPlannerRecover(f, judge, false, baseline)
 }
 
 func TestSnapshotCopyReadsOnlyNextIdentities(t *testing.T) {

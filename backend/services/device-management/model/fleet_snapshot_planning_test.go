@@ -254,6 +254,16 @@ func snapshotPlannerVerification(f snapshotPlannerFixture, judge snapshotPlanner
 func snapshotPlannerRefusals(f snapshotPlannerFixture, judge snapshotPlannerJudge) {
 	f.api.FleetCeiling = snapshotTier(f.t, `{"fleetTargetsPerOperation":100000,"fleetUnpostedLines":100000}`)
 	oversized, err := f.plan(fleetSnapshotPlanHooks{})
+	// The resolver itself tops out at 100,000. Inject a higher tenant limit
+	// at reservation so the tenant check alone cannot satisfy this assertion.
+	tenant, _ := core.TenantFromContext(f.ctx)
+	limits, resolveErr := f.api.FleetCeiling.Resolve(f.ctx, tenant)
+	require.NoError(f.t, resolveErr)
+	limits.TargetsPerOperation = 100_001
+	input := fleetSnapshotPlanRequest{Tenant: tenant, SnapshotID: f.snap.ID, Kind: f.req.Kind, Intent: f.req.ConfigSet}
+	_, capErr := f.api.reserveFleetSnapshotPlan(f.ctx, f.req.Token, input, "{}", "oversize", limits)
+	requireFleetCode(f.t, capErr, FleetCodeOperationTooLarge)
+
 	foreign := core.WithTenant(f.ctx, "foreign")
 	_, foreignErr := f.api.planFleetSnapshot(foreign, f.snap.ID, f.req, "creator", nil, fleetSnapshotPlanHooks{})
 	scoped := auth.WithClaims(f.ctx, &auth.Claims{ScopeAnchors: []string{"group:group"}})
@@ -308,6 +318,11 @@ func snapshotPlannerBackgroundRecovery(f snapshotPlannerFixture, judge snapshotP
 	} else {
 		require.ErrorIs(f.t, err, errSnapshotTestInterrupted)
 	}
+	snapshotPlannerRecover(f, judge, sealed, baseline)
+}
+
+func snapshotPlannerRecover(f snapshotPlannerFixture, judge snapshotPlannerJudge, sealed bool, baseline snapshotPlannerUsage) {
+	f.t.Helper()
 	op := f.op()
 	require.NotNil(f.t, op)
 	held := f.usage()
@@ -315,7 +330,13 @@ func snapshotPlannerBackgroundRecovery(f snapshotPlannerFixture, judge snapshotP
 	now, err := fleetDBNow(f.db)
 	require.NoError(f.t, err)
 	require.NoError(f.t, f.db.Model(op).Update("expires_at", now.Add(-time.Minute)).Error)
-	require.NoError(f.t, f.api.SweepExpiredFleetOperations(f.ctx))
+	// Allow one pass per committed page, then replay expiry to check idempotence.
+	for left := op.PlanningCopied.Int32; left > 0; left -= fleetSnapshotPlanChunk {
+		require.NoError(f.t, f.api.SweepExpiredFleetOperations(f.ctx))
+		if f.op().Dispatch == FleetDispatchAborted {
+			break
+		}
+	}
 	require.NoError(f.t, f.api.SweepExpiredFleetOperations(f.ctx))
 	after := f.op()
 	var events int64
@@ -363,7 +384,7 @@ func TestSnapshotPlannerTransactions(t *testing.T) {
 		{"incomplete", 2, false, snapshotPlannerIncomplete},
 		{"source-verification", 2, true, func(f snapshotPlannerFixture, j snapshotPlannerJudge) { snapshotPlannerVerification(f, j, true) }},
 		{"durable-verification", 2, true, func(f snapshotPlannerFixture, j snapshotPlannerJudge) { snapshotPlannerVerification(f, j, false) }},
-		{"refusals", fleetSnapshotPlanCap + 1, true, snapshotPlannerRefusals},
+		{"refusals", 100_001, true, snapshotPlannerRefusals},
 		{"abandoned-recovery", fleetSnapshotPlanChunk + 3, true, func(f snapshotPlannerFixture, j snapshotPlannerJudge) {
 			snapshotPlannerBackgroundRecovery(f, j, false)
 		}},

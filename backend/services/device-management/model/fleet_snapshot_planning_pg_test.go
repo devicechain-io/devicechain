@@ -30,11 +30,7 @@ func TestFleetPGSnapshotPlanReplay(t *testing.T) {
 	snapshotPlannerReplay(newSnapshotPlannerPG(t, 2, true), f6sResult)
 }
 
-func TestFleetPGSnapshotCopy100K(t *testing.T) {
-	checkSnapshotCopy100K(t, newSnapshotPlannerPG(t, 100_000, true))
-}
-
-func TestFleetPGSnapshotCopyConcurrentReplay(t *testing.T) {
+func TestFleetPGSnapshotPlanCopyConcurrentReplay(t *testing.T) {
 	checkSnapshotCopyConcurrentReplay(t, newSnapshotPlannerPG(t, 2003, true))
 }
 
@@ -77,7 +73,13 @@ func TestFleetPGSnapshotPlanVerifiedIdentity(t *testing.T) {
 }
 
 func TestFleetPGSnapshotPlanRefusals(t *testing.T) {
-	snapshotPlannerRefusals(newSnapshotPlannerPG(t, fleetSnapshotPlanCap+1, true), f6sResult)
+	// Positive control at the exact cap, in the real-Postgres planner suite.
+	t.Run("copy-100k", func(t *testing.T) {
+		checkSnapshotCopy100K(t, newSnapshotPlannerPG(t, 100_000, true))
+	})
+	t.Run("refusals", func(t *testing.T) {
+		snapshotPlannerRefusals(newSnapshotPlannerPG(t, 100_001, true), f6sResult)
+	})
 }
 
 func TestFleetPGSnapshotPlanAbandonedRecovery(t *testing.T) {
@@ -152,11 +154,11 @@ func TestFleetPGSnapshotPlanExpiryRace(t *testing.T) {
 	snapshotPlannerCheckExpiry(f, f6sResult, <-resume, baseline)
 }
 
-func TestFleetPGSnapshotAdmissionLastSlot(t *testing.T) {
+func TestFleetPGSnapshotPlanAdmissionLastSlot(t *testing.T) {
 	checkSnapshotLastSlot(t, newSnapshotPlannerPG(t, 2, true))
 }
 
-func TestFleetPGSnapshotAdmissionAcrossSeal(t *testing.T) {
+func TestFleetPGSnapshotPlanAdmissionAcrossSeal(t *testing.T) {
 	checkSnapshotAdmissionAcrossSeal(t, newSnapshotPlannerPG(t, fleetSnapshotPlanChunk+1, true))
 }
 
