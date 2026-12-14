@@ -98,12 +98,24 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 	}
 	// A cheap refusal before any lock. It is repeated once the counters are locked, because
 	// the wait for them can be long enough for an alarm to clear and re-raise.
-	preview, err := api.buildDelegatedAlarmPreview(ctx, caller, req, nil)
-	if err != nil {
-		return nil, err
+	preview, previewErr := api.buildDelegatedAlarmPreview(ctx, caller, req, nil)
+	if previewErr != nil && !errors.Is(previewErr, errDelegatedAlarmTarget) {
+		return nil, previewErr
 	}
-	if !actiongate.DigestEqual(digest, preview.Digest) {
-		return nil, errDelegatedAlarmDigest
+	if previewErr == nil && !actiongate.DigestEqual(digest, preview.Digest) {
+		previewErr = errDelegatedAlarmDigest
+	}
+	if previewErr != nil {
+		// A submission may have committed after the first miss, before the
+		// preview saw a new alarm cycle or a change of ownership.
+		prior, err := lookup(ledger)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, previewErr
+		}
+		if err != nil {
+			return nil, err
+		}
+		return caller.submittedReceipt(prior, req, digest)
 	}
 
 	var receipt *DelegatedAlarmProposal
