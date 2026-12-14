@@ -360,6 +360,7 @@ type CommandDeliveryApi interface {
 	// clearing sent_time. It reports the status the row landed on as well as whether it
 	// moved: QUEUED for another try, or FAILED once the failures reach the bound.
 	ReleaseClaim(ctx context.Context, id uint, nonce string) (CommandStatus, bool, error)
+	DeferClaim(ctx context.Context, id uint, nonce string) error
 	// HoldCommand withholds a queued command whose device is authoritatively absent.
 	HoldCommand(ctx context.Context, id uint) (bool, error)
 	// MarkUndeliverable fails a queued command whose transport carries no command path.
@@ -660,7 +661,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		if !scope.IsScoped() {
 			insert = tx.Clauses(clause.OnConflict{DoNothing: true})
 		}
-		if err := api.admitEnqueue(tx, receipt, request.Name, []string{request.DeviceToken}); err != nil {
+		if err := api.admitEnqueue(tx, receipt, request.Name, []string{request.DeviceToken}, nil); err != nil {
 			return err
 		}
 		stampControlEvidence(created, evidence)
@@ -1328,6 +1329,16 @@ func newDispatchNonce() string {
 	return uuid.NewString()
 }
 
+// DeferClaim retires only the unpublished winner. An admission deferral
+// spends none of the retry budget reserved for marshal and publish failures.
+func (api *Api) DeferClaim(ctx context.Context, id uint, nonce string) error {
+	if nonce == "" {
+		return errControlDeferred
+	}
+	_, _, err := api.retireClaimCounting(ctx, "id = ? AND dispatch_nonce = ?", []any{id, nonce}, CommandQueued, false)
+	return err
+}
+
 // ReleaseClaim returns a claimed-but-undispatched command to the queue, clearing the
 // sent_time the claim stamped and counting the failed dispatch. It reports the status the
 // row landed on and whether this caller's release landed it there.
@@ -1504,8 +1515,15 @@ func (api *Api) releasableClaim(ctx context.Context, where string, args []any) *
 // park from a cancellation. A stale claim loses both writes on the same nonce.
 func (api *Api) retireClaim(ctx context.Context, where string, args []any,
 	target CommandStatus) (CommandStatus, bool, error) {
+	return api.retireClaimCounting(ctx, where, args, target, target == CommandQueued)
+}
+
+// retireClaimCounting is retireClaim with the retry charge explicit: an
+// admission deferral requeues without spending the publish-failure budget.
+func (api *Api) retireClaimCounting(ctx context.Context, where string, args []any,
+	target CommandStatus, countFailure bool) (CommandStatus, bool, error) {
 	updates := map[string]any{"status": target.String(), "sent_time": sql.NullTime{}}
-	if target == CommandQueued {
+	if countFailure {
 		// Only a failed publish spends a retry. Parking a sleeper does not.
 		updates["dispatch_failures"] = gorm.Expr("dispatch_failures + 1")
 	}

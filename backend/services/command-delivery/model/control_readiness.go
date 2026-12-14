@@ -17,7 +17,7 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	guard := controljournal.GuardContract{
 		Schema: controljournal.CommandDelivery, Table: "commands",
 		Trigger: "dc_enforce_dispatch_control", Function: "dc_require_dispatch_control",
-		Source: dispatchGuardFunctionSource, TriggerType: 23, DispatchStamps: true,
+		Source: dispatchCoverageSource, TriggerType: 23, DispatchStamps: true,
 	}
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,

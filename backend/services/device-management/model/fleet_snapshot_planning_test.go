@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
@@ -31,6 +32,26 @@ func seedSnapshotPlanner(t *testing.T, api *Api, ctx context.Context, n int, com
 	t.Helper()
 	api.FleetCeiling = snapshotTier(t, "{}")
 	db := api.RDB.DB(ctx)
+	if db.Dialector.Name() == "sqlite" {
+		// Mirror the counter write of the PostgreSQL statement trigger for
+		// this fixture. The generation trigger itself comes from the migration.
+		setup := api.RDB.DB(core.WithSystemContext(ctx))
+		require.NoError(t, setup.AutoMigrate(&FleetOperationCounter{}, &FleetOperationWave{}))
+		for range 2 {
+			require.NoError(t, schema.NewFleetPlanGenerationSchema().Migrate(setup))
+		}
+		require.NoError(t, setup.Exec(`CREATE TRIGGER test_snapshot_counter AFTER INSERT ON fleet_operation_lines
+BEGIN
+  INSERT INTO fleet_operation_counters (tenant_id, operation_id) VALUES (NEW.tenant_id, NEW.operation_id)
+  ON CONFLICT (tenant_id, operation_id) DO UPDATE SET planned = planned + 1;
+END`).Error)
+		for _, action := range []string{"UPDATE", "DELETE"} {
+			require.NoError(t, setup.Exec(fmt.Sprintf(`CREATE TRIGGER test_snapshot_%s AFTER %s ON fleet_operation_lines
+BEGIN
+  UPDATE fleet_operation_counters SET planned = planned WHERE tenant_id = OLD.tenant_id AND operation_id = OLD.operation_id;
+END`, action, action)).Error)
+		}
+	}
 	now, err := fleetDBNow(db)
 	require.NoError(t, err)
 	snap := FleetTargetSnapshot{Token: "snapshot", GroupId: 1, GroupToken: "group",

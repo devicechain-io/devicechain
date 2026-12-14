@@ -355,6 +355,11 @@ func (f *fakeApi) MarkSent(_ context.Context, id uint) (string, bool, error) {
 	return fmt.Sprintf("nonce-%d-%d", id, len(f.markedSent)), true, nil
 }
 
+func (f *fakeApi) DeferClaim(ctx context.Context, id uint, nonce string) error {
+	_, _, err := f.ReleaseClaim(ctx, id, nonce)
+	return err
+}
+
 func (f *fakeApi) ReleaseClaim(_ context.Context, id uint, _ string) (model.CommandStatus, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

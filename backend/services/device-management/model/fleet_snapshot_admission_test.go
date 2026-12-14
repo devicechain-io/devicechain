@@ -240,6 +240,7 @@ func TestSnapshotAdmissionOutstandingExposure(t *testing.T) {
 	add(f.db, "ready", FleetDispatchReady, FleetKindConfigSet, FleetPostingPlanned)
 	add(f.db, "facets", FleetDispatchRunning, FleetKindFacetsSet, FleetPostingPlanned)
 	add(f.db, "enabled", FleetDispatchPaused, FleetKindDevicesSetEnabled, FleetPostingPlanned)
+	add(f.db, "membership", FleetDispatchRunning, FleetKindGroupsMembership, FleetPostingPlanned)
 	add(f.api.RDB.DB(core.WithTenant(f.ctx, "other")), "foreign", FleetDispatchPaused, FleetKindConfigSet, FleetPostingPlanned)
 	f.api.FleetCeiling = snapshotTier(t, `{"fleetEvidenceOpenLines":6}`)
 	_, err := f.plan(fleetSnapshotPlanHooks{})

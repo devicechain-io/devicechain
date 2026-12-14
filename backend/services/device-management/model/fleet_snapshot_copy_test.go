@@ -100,7 +100,7 @@ func TestSnapshotCopyFraming(t *testing.T) {
 	op := &FleetOperation{PlanningSpec: sql.NullString{Valid: true}}
 	rows := make([]fleetSnapshotPlanMember, 1003)
 	for i := range rows {
-		rows[i] = fleetSnapshotPlanMember{int32(i + 1), int64(i + 10), int64(i + 20), fmt.Sprint(i)}
+		rows[i] = fleetSnapshotPlanMember{int32(i + 1), int64(i + 10), int64(i + 20), fmt.Sprint(i), nil}
 	}
 	sum := func(seed string, members []fleetSnapshotPlanMember) string {
 		d, err := fleetSnapshotPlanContribution(op, seed, members)

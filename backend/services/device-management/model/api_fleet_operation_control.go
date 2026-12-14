@@ -448,7 +448,7 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 func fleetSnapshotExposure(tx *gorm.DB, candidate uint) (int64, error) {
 	active := tx.Model(&FleetOperation{}).Select("id").
 		Where("(id = ? OR dispatch IN ?)", candidate, []string{FleetDispatchRunning, FleetDispatchPaused}).
-		Where("kind NOT IN ?", []string{FleetKindFacetsSet, FleetKindDevicesSetEnabled})
+		Where("kind NOT IN ?", []string{FleetKindFacetsSet, FleetKindDevicesSetEnabled, FleetKindGroupsMembership})
 	pending := tx.Model(&FleetOperationLine{}).Select("COUNT(*)").
 		Where("operation_id IN (?) AND posting IN ?", active, []string{FleetPostingPlanned, string(ledger.PostingDispatching), string(ledger.PostingUnknown)})
 	open := fleetOpenEvidenceLines(tx).Select("COUNT(*)")

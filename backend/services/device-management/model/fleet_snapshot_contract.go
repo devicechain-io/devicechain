@@ -76,6 +76,14 @@ func normalizeSnapshotKey(key FleetConfigSetIntent) (FleetConfigSetIntent, error
 	return normalizeConfigSet(&key)
 }
 
+func (p fleetSnapshotPatch) cohorts() []waves.Cohort {
+	plan := make([]waves.Cohort, len(p.Waves))
+	for i, w := range p.Waves {
+		plan[i] = waves.Cohort(w)
+	}
+	return plan
+}
+
 func (p fleetSnapshotPatch) normalized() (*fleetSnapshotPatch, error) {
 	if p.V != ledger.SnapshotPlanContractVersion {
 		return nil, fleetErr(FleetCodeInvalidRequest, "unknown snapshot patch version %d", p.V)
@@ -96,11 +104,7 @@ func (p fleetSnapshotPatch) normalized() (*fleetSnapshotPatch, error) {
 		seen[key.Key] = true
 		p.Keys[i] = key
 	}
-	plan := make([]waves.Cohort, len(p.Waves))
-	for i, w := range p.Waves {
-		plan[i] = waves.Cohort(w)
-	}
-	if err := waves.Validate(plan); err != nil {
+	if err := waves.Validate(p.cohorts()); err != nil {
 		return nil, fleetErr(FleetCodeInvalidRequest, "invalid snapshot waves: %v", err)
 	}
 	p.Waves = slices.Clone(p.Waves)
