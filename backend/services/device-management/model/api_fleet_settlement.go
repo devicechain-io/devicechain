@@ -234,7 +234,7 @@ func (row *fleetSettlementRow) verdict(documents map[fleetSettlementDocumentKey]
 // applyFleetSettlement is the device-report settlement writer. Its predicate includes
 // the state read by the decision and excludes redaction and foreign protocols.
 func applyFleetSettlement(db *gorm.DB, row *fleetSettlementRow, verdict ledger.Verdict, deadline bool) (int64, error) {
-	if row.Code == "TARGET_ERASED" {
+	if !ledger.Posting(row.Posting).CanSettle() || row.Code == "TARGET_ERASED" {
 		return 0, nil
 	}
 	if row.Settlement.Valid && !ledger.Settlement(row.Settlement.String).Valid() {

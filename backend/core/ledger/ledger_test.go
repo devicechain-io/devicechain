@@ -455,7 +455,8 @@ func TestRequiredProtocolIsOneUntilAFeatureNeedsTwo(t *testing.T) {
 		"snapshot":      {Snapshot: true},
 		"multikey":      {MultiKey: true},
 		"kind dispatch": {KindDispatch: true},
-		"all":           {Counters: true, Waves: true, Snapshot: true, MultiKey: true, KindDispatch: true},
+		"claims":        {ControlClaims: true},
+		"all":           {Counters: true, Waves: true, Snapshot: true, MultiKey: true, KindDispatch: true, ControlClaims: true},
 	} {
 		if got := RequiredProtocol(f); got != 2 {
 			t.Fatalf("%s = %d, want 2", name, got)

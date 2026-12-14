@@ -365,9 +365,17 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err != nil {
 			return err
 		}
+		var refusal *ConfigurationRefusal
 		receipt, err := api.applyAttributePatchTx(postCtx, tx, "device", devID, patch, stamp,
-			attributeControlAttempt{kind: control.KindBulk, read: read})
+			attributeControlAttempt{kind: control.KindBulk, read: read, requireClaims: !facetPost && op.DriverProtocol == 2})
 		if err != nil {
+			if errors.Is(err, errControlDeferred) {
+				return err
+			}
+			if errors.As(err, &refusal) {
+				decided = &fleetDecision{FleetPostingRefused, refusal.Code, refusal.Message}
+				return errPostDecided
+			}
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				decided = &fleetDecision{string(ledger.PostingSkipped), FleetLineTargetGone, "the target device no longer exists"}
 				return errPostDecided
@@ -380,7 +388,6 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		}
 		effectStamp, effectKey = stamp, intent.Key
 		audit = receipt
-		var refusal *ConfigurationRefusal
 		change, minted, err = api.reconcileAttributeWriteOnTx(postCtx, tx, "device", devID, intent.Key, string(AttributeScopeShared))
 		if errors.As(err, &refusal) {
 			decided = &fleetDecision{FleetPostingRefused, refusal.Code, refusal.Message}
@@ -599,6 +606,8 @@ func fleetCheckPostLease(lease FleetLease, tx *gorm.DB) error {
 func fleetRetryableCode(err error) (string, bool) {
 	var busy *AttributeWriteBusyError
 	switch {
+	case errors.Is(err, errControlDeferred), attributeSQLState(err) == "DCC01":
+		return "CONTROL_DEFERRED", true
 	case errors.As(err, &busy):
 		return "ATTRIBUTE_ROW_BUSY", true
 	case errors.Is(err, context.DeadlineExceeded):

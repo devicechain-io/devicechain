@@ -28,15 +28,14 @@ import (
 
 // This file is the control-claim STORE: placing, renewing, releasing and listing control holds,
 // the tenant's claim generation, and the reference a held group version keeps on its
-// materialized membership. It has no effect-path hook: nothing here is called by a write, a
-// command or a fleet line, and nothing here refuses one.
+// materialized membership.
 //
 // 🔴 LOCK ORDER, BINDING: K_family (the device membership family, exclusive) BEFORE K_claims
 // (the tenant's claims, exclusive), and NO device lock after K_claims. A group-scoped change
 // registers or tears down the group version's membership, which is family work; an effect
 // holds its device and then the family, so a claims-first change would wait on the family
-// while an effect that held it waited behind the claims. runControlClaimTx is the only taker
-// of K_claims and takes both in that order; the family and device lock helpers refuse a
+// while an effect that held it waited behind the claims. runControlClaimTx takes K_claims
+// exclusively. Attribute admission takes both locks shared under K_device. Lock helpers refuse a
 // transaction that already holds K_claims (controlClaimLockOrderOK).
 
 // The bounds of a control hold. They are constants of this build, not tenant settings.
@@ -636,6 +635,27 @@ func (api *Api) changeControlHold(ctx context.Context, token string,
 	}
 	api.fireScopingEvictions(ctx, evictions, changed)
 	return claim, nil
+}
+
+// convertControlHoldOnAccessLoss consumes a verified loss of access to this
+// hold by its placer. Never infer loss from a failed lookup. The claim stays
+// live with the same lease, acquisition order, creator and visibility. Moving
+// the head invalidates any evidence granting the old holder an exception.
+func (api *Api) convertControlHoldOnAccessLoss(ctx context.Context, token, principal string) (*ControlClaim, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) {
+		return nil, core.ErrNoTenant
+	}
+	if principal == "" {
+		return nil, ErrInvalidControlHold
+	}
+	return api.changeControlHold(ctx, token, func(_ *gorm.DB, claim *ControlClaim, now time.Time) (map[string]any, error) {
+		if !claim.LiveAt(now) || claim.HolderKind != ControlHolderPrincipal ||
+			claim.HolderRef != control.WriterPrincipalPrefix+principal {
+			return nil, nil
+		}
+		return map[string]any{"holder_kind": "TENANT", "holder_ref": "tenant:" + tenant}, nil
+	})
 }
 
 // RenewControlHold moves a live hold's expiry, earlier or later, never past the latest the hold
