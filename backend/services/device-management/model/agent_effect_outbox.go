@@ -68,6 +68,9 @@ type AgentEffectsDrainResult struct{ Tenants, Failed, Published, Removed int }
 // read, retry update and delete runs under the tenant that owns it.
 func (api *Api) DrainAgentEffects(ctx context.Context, pageSize int) (AgentEffectsDrainResult, error) {
 	var res AgentEffectsDrainResult
+	if core.IsSystemContext(ctx) {
+		return res, errors.New("agent effects drain must not inherit system authority")
+	}
 	if api.AlarmPublisher == nil {
 		return res, ErrNoAgentEffectPublisher
 	}
