@@ -314,9 +314,15 @@ func escapeLike(s string) string {
 // TenantMemberships returns every membership of a tenant with its roles preloaded — the
 // set the last-administrator rule is decided over.
 func (s *Store) TenantMemberships(ctx context.Context, tenant string) ([]Membership, error) {
-	var ids []uint
-	if err := s.sys(ctx).Model(&Membership{}).Where("tenant_id = ?", tenant).Pluck("id", &ids).Error; err != nil {
+	// The tenant's memberships are read first, ids only, as one statement on the tenant (the
+	// read a concurrent writer is ordered against), then with their roles in key batches.
+	var found []Membership
+	if err := s.sys(ctx).Select("id").Where("tenant_id = ?", tenant).Find(&found).Error; err != nil {
 		return nil, err
+	}
+	ids := make([]uint, len(found))
+	for i := range found {
+		ids[i] = found[i].ID
 	}
 	return s.membershipsWithRoles(ctx, ids)
 }
