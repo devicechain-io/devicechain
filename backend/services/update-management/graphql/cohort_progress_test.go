@@ -22,7 +22,7 @@ const cohortProgressFields = `total pending inFlight succeeded failed unknown ca
 
 // cohortProgressPlane seeds all outcome categories, including a missing attempt and an
 // assignment owned by another tenant. Twenty cohorts exercise the batching boundary.
-func cohortProgressPlane(t *testing.T) *plane {
+func cohortProgressPlane(t *testing.T) (*plane, string) {
 	t.Helper()
 	p, _ := rolloutPlane(t)
 	p.api.RolloutSafety = true
@@ -34,7 +34,7 @@ func cohortProgressPlane(t *testing.T) *plane {
 	v, err := p.api.CreateRollout(ctx, model.RolloutCreateRequest{Token: "staged", ArtifactToken: "fw-1",
 		GroupToken: "fleet", MaxInFlight: 1, Cohorts: plan})
 	require.NoError(t, err)
-	addTarget := func(cohort int, status string, assignment uint) {
+	addTarget := func(cohort int, status string, assignment uint) string {
 		t.Helper()
 		target := model.UpdateRolloutTarget{RolloutId: v.Rollout.ID, Cohort: cohort, Status: status,
 			DeviceToken: fmt.Sprintf("target-%d-%s-%d", cohort, strings.ToLower(status), assignment)}
@@ -42,6 +42,7 @@ func cohortProgressPlane(t *testing.T) *plane {
 			target.AssignmentId = sql.NullInt64{Int64: int64(assignment), Valid: true}
 		}
 		require.NoError(t, p.api.RDB.DB(ctx).Create(&target).Error)
+		return target.DeviceToken
 	}
 	for i := range plan {
 		if i != 1 && i != 2 {
@@ -65,15 +66,15 @@ func cohortProgressPlane(t *testing.T) *plane {
 	require.NoError(t, p.api.RDB.DB(other).Create(&foreignAssignment).Error)
 	require.NoError(t, p.api.RDB.DB(other).Create(&model.UpdateAttempt{Token: "foreign-attempt", AssignmentId: foreignAssignment.ID,
 		DeviceToken: "foreign-device", Component: "firmware", State: string(ota.StateUpdated)}).Error)
-	addTarget(2, model.TargetDispatched, foreignAssignment.ID)
+	foreign := addTarget(2, model.TargetDispatched, foreignAssignment.ID)
 	// A foreign target sharing the rollout id must affect neither progress nor search.
 	require.NoError(t, p.api.RDB.DB(other).Create(&model.UpdateRolloutTarget{RolloutId: v.Rollout.ID,
 		DeviceToken: "foreign-target", Cohort: 2, Status: model.TargetPending}).Error)
-	return p
+	return p, foreign
 }
 
 func TestCohortProgressPartitionsRolloutInOneGroupedRead(t *testing.T) {
-	p := cohortProgressPlane(t)
+	p, _ := cohortProgressPlane(t)
 	var grouped atomic.Int32
 	db := p.api.RDB.DB(p.ctx("acme", auth.ArtifactRead))
 	require.NoError(t, db.Callback().Row().After("gorm:row").Register("test:cohort-progress", func(tx *gorm.DB) {
@@ -121,10 +122,10 @@ func TestCohortProgressPartitionsRolloutInOneGroupedRead(t *testing.T) {
 }
 
 func TestCohortTargetFilterOnTheWire(t *testing.T) {
-	p := cohortProgressPlane(t)
+	p, foreign := cohortProgressPlane(t)
 	query := `query($criteria: UpdateRolloutTargetSearchCriteria!) {
 	  updateRolloutTargets(token: "staged", criteria: $criteria) {
-	    results { deviceToken cohort outcome } pagination { totalRecords }
+	    results { deviceToken cohort outcome assignmentToken attemptState } pagination { totalRecords }
 	  }
 	}`
 	for _, tc := range []struct {
@@ -134,6 +135,7 @@ func TestCohortTargetFilterOnTheWire(t *testing.T) {
 		want    int
 	}{
 		{"null", nil, "", 28}, {"first", 1, "", 2}, {"second", 2, "", 8},
+		{"local-success", 2, "SUCCEEDED", 1},
 		{"combined", 2, "FAILED", 2}, {"combined-empty", 1, "SUCCEEDED", 0},
 		{"outside-plan", 20, "", 0}, {"large", 2147483647, "", 0},
 	} {
@@ -147,8 +149,9 @@ func TestCohortTargetFilterOnTheWire(t *testing.T) {
 			var got struct {
 				UpdateRolloutTargets struct {
 					Results []struct {
-						DeviceToken, Outcome string
-						Cohort               int
+						DeviceToken, Outcome          string
+						AssignmentToken, AttemptState *string
+						Cohort                        int
 					}
 					Pagination struct{ TotalRecords int }
 				}
@@ -156,7 +159,20 @@ func TestCohortTargetFilterOnTheWire(t *testing.T) {
 			require.NoError(t, json.Unmarshal(resp.Data, &got))
 			require.Len(t, got.UpdateRolloutTargets.Results, tc.want)
 			require.Equal(t, tc.want, got.UpdateRolloutTargets.Pagination.TotalRecords)
+			seenForeign := false
 			for _, target := range got.UpdateRolloutTargets.Results {
+				if target.DeviceToken == foreign {
+					seenForeign = true
+					require.Nil(t, target.AssignmentToken, "foreign assignment")
+					require.Nil(t, target.AttemptState, "foreign attempt")
+					require.Equal(t, "IN_FLIGHT", target.Outcome)
+				}
+				if tc.outcome == "SUCCEEDED" {
+					require.NotNil(t, target.AssignmentToken)
+					require.NotNil(t, target.AttemptState)
+					require.Equal(t, "assignment-0", *target.AssignmentToken)
+					require.Equal(t, "UPDATED", *target.AttemptState)
+				}
 				require.NotEqual(t, "foreign-target", target.DeviceToken)
 				if tc.cohort != nil {
 					require.Equal(t, tc.cohort, target.Cohort)
@@ -164,6 +180,9 @@ func TestCohortTargetFilterOnTheWire(t *testing.T) {
 				if tc.outcome != "" {
 					require.Equal(t, tc.outcome, target.Outcome)
 				}
+			}
+			if tc.name == "second" {
+				require.True(t, seenForeign)
 			}
 		})
 	}

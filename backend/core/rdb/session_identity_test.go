@@ -53,14 +53,21 @@ func TestEvidenceSessionLeavesTheSharedConfigAlone(t *testing.T) {
 	const stamped = "dc1/dm/0123456789ab/0123456789ab4def8123456789abcdef/shard"
 	pool := &pgx.ConnConfig{}
 	pool.RuntimeParams = map[string]string{"application_name": stamped}
+	// Workers only record; FailNow must run on the test goroutine.
+	errs := make([]error, 8)
+	names := make([]string, 8)
 	var wg sync.WaitGroup
-	for range 8 {
+	for i := range errs {
 		wg.Go(func() {
 			dial := *pool
-			require.NoError(t, evidenceSession(t.Context(), &dial))
-			require.Equal(t, strings.TrimSuffix(stamped, "shard")+"evidence", dial.RuntimeParams["application_name"])
+			errs[i] = evidenceSession(t.Context(), &dial)
+			names[i] = dial.RuntimeParams["application_name"]
 		})
 	}
 	wg.Wait()
+	for i := range errs {
+		require.NoError(t, errs[i])
+		require.Equal(t, strings.TrimSuffix(stamped, "shard")+"evidence", names[i])
+	}
 	require.Equal(t, stamped, pool.RuntimeParams["application_name"], "the pool's own config was rewritten")
 }

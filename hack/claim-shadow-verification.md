@@ -132,7 +132,7 @@ before step 3 and exercise the same mutation on that pod in step 4.
    legacy before-hold enqueue stamp and the new after-hold dispatch decision
    for the same queued effect. The legacy enqueue has no stage row. Read
    both tenant policies and guards again to confirm the candidate deployment
-   left them dormant.
+   left the policies in SHADOW and the guards armed.
 6. Complete the rollout by taking the temporary v1.11 replicas out of
    service. With schema and guards retained, purge the disposable tenant
    through the served lifecycle API and verify both owning stores remove
@@ -143,127 +143,133 @@ before step 3 and exercise the same mutation on that pod in step 4.
    additive schema for this rehearsal and return the instance to the
    candidate images before running Harborpulse.
 
-## v1.15 to v1.16 readiness drill
+## v1.17 mixed writers on kind
 
-Repeat the mixed-pod setup above with v1.15.0 as the starting version. Use
-a fresh cluster and the candidate built from the worktree. Keep the
-v1.15 DM and CD templates for the negative controls. Port-forward the
-candidate user-management Pod's GraphQL port and use an identity token
-with `tenant:read`. Use a separate tenant for a control read to verify
-that planted data defects stay scoped to their tenant.
+Run `bash hack/claim-activation-rig.sh selftest` for the offline judges.
+Run `bash hack/upgrade-rig.sh all` for the disposable kind drill. The data
+upgrade job runs the same `claims` phase after `bulkchange`. To repeat just
+that phase use `bash hack/upgrade-rig.sh claims` with the rig's original
+context and work directory. It needs both seed receipts, the published
+v1.15.0 and v1.16.0 images, and permission to create namespace RBAC. Do
+not run it against a shared instance. It temporarily changes triggers and
+retained observations. Discard the drill cluster after an interrupted run.
 
-For the target tenant, exercise a direct SHARED write, a bulk attribute
-post, command enqueue, campaign firing, and dispatch. Record the effects
-and journal rows. Place a hold before pulling a command and before writing
-its SHARED configuration key. Keep a second command in `HELD` under the
-ordinary delivery window gate so it has a live verdict during every probe.
-Check that each held effect's evaluated verdict and baseline result are
-visible. For a hold that yields `WOULD_REFUSE`, require `SHADOW / CONTINUE`
-on the winning receipt and verify the actual pull and desired revision.
+The coverage tenant supplies a published configuration key and an idle
+device. The original tenant is the policy control. A temporary copy of
+user-management gets its own projected token and a Role that can list
+pods in this namespace. The installed chart's census remains opt-in.
+The rig forwards to individual pods. It measures an unheld SHARED write
+and a one-device command batch, places a live hold and repeats both.
+Direct writes by the holder can be admitted. The equal-class bulk
+command must record `WOULD_REFUSE / CONTROL_HOLD` for that hold. Both
+effects must commit with `SHADOW / CONTINUE`, the same revision increment
+and the same enqueue-time delivery attempt count as their controls (no pull
+handoff is exercised, so later delivery behaviour is not judged here). The evidence joins
+the actual attribute generation or command token and ID. The East Quay
+run above covers the later winning dispatch and held bulk post.
 
-Use the same judge before and during every defect. In a clean run the
-permanent blockers are the ledger's, because its driver still lacks
-ControlClaims, and one `WRITER_INVENTORY_UNAVAILABLE` per area, because this
-release does not mount the census credential (see the activation criteria).
-The policy continues to serve SHADOW. Store evidence still arrives through
-each area's Service. The judge compares the extra blockers exactly, so the
-permanent blockers cannot make a missed defect pass.
+For each area independently the rig adds one copy, checks the exact
+blocker multiset, removes the copy and requires the original multiset.
+The observed response never defines the expected baseline.
+
+| Writer or defect | Expected evidence |
+| --- | --- |
+| Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 1 and cannot enforce. |
+| Another service with the shared instance document | `WRITER_UNVERIFIED` for each owner it cannot prove. |
+| v1.15.0 (no probe), v1.16.0 (no capability fields), relabeled old credential holder | `LIVE_OLD_WRITER` with the actual pod name for its owner. Keep the container name and the volume. |
+| Wrong downward UID, no listener, terminating | `WRITER_UNVERIFIED` with the actual pod name, even with a healthy candidate beside it. |
+| Remove DIRECT or enqueue receipts | `PATH_OBSERVATION_MISSING` for `shared_attribute` or `command_enqueue`. |
+| Age the policy projection, floor or active command verdict | `POLICY_FLOOR_STALE`, `CLAIM_FLOOR_STALE` or `COMMAND_VERDICT_STALE` respectively. |
+| Drop the armed DM guard, demote it to origin-only firing, or turn on the disabled v1.16 CD guard | `DATABASE_GUARD_MISSING`, then `DATABASE_GUARD_INCORRECT` for each of the other two. |
+
+The disabled seed campaign and idle device can leave paths unobserved.
+The rig checks these against the owning journals. It accepts neither a
+missing inventory nor an unavailable store as a substitute. With no
+blockers `prepared` and its alias `ready` are true. `active` stays false.
+The served ENFORCE request must fail for its mode. Compare authoritative
+policy history and both projections before and after each probe. Require
+no activation events or stages and NULL epochs, including verdicts.
+
+Delete a winning enqueue receipt inside a rolled-back transaction and
+repeat the join. Only the receipt check may fail. Submit a real batch
+without a target. Inject its `BATCH_TARGET_AMBIGUOUS` rejection into the
+otherwise successful sample. Only the effect check may fail. An HTTP
+error, a missing response or an unexpected refusal is a failed drill.
+
+### Independent fixtures
+
+The optional S5 source exists only in fixtures. Run the following from
+the root. The first test exercises both dispatch and posting. A failed
+precondition must record `WOULD_REFUSE`. Missing observations and a full
+effect budget must record `WOULD_DEFER`. These are `CHECKED` observations,
+separate from the winning receipt. No reservation changes in SHADOW.
 
 ```bash
-# Set admin_url to the candidate Pod's /admin/graphql URL, tenant to the
-# target tenant token, and identity_token to the operator's identity token.
-readiness() {
-  jq -n --arg tenant "$tenant" '{
-    query: "query($tenant:String!){tenantControlAdmissionReadiness(tenant:$tenant){tenant effectiveMode ready blockers{area code subject}}}",
-    variables: {tenant:$tenant}
-  }' | curl -fsS "$admin_url" -H "Authorization: Bearer $identity_token" \
-    -H 'Content-Type: application/json' --data-binary @-
-}
-
-judge_readiness() {
-  readiness | jq -e --arg tenant "$tenant" --argjson expected "$1" '
-    (.errors // [] | length) == 0 and
-    (.data.tenantControlAdmissionReadiness |
-      .tenant == $tenant and .effectiveMode == "SHADOW" and .ready == false and
-      ([.blockers[] | select(.area == "core" and .code == "LEDGER_CONTROL_CLAIMS_UNAVAILABLE")] | length) == 1 and
-      ([.blockers[] | select(.code == "WRITER_INVENTORY_UNAVAILABLE") | .area] | sort)
-        == ["command-delivery", "device-management"] and
-      ([.blockers[] | select(.code != "LEDGER_CONTROL_CLAIMS_UNAVAILABLE" and .code != "WRITER_INVENTORY_UNAVAILABLE")]
-        | sort_by(.area,.code,.subject)) == ($expected | sort_by(.area,.code,.subject)))'
-}
-
-judge_readiness '[]'
+(cd backend/core && go test -count=1 -run '^TestClaimRigShadowInterlocks$' ./controljournal)
 ```
 
-Each DM and CD process serves one evidence read at a time, at least a
-second apart, and bounds it to half a second, because the read shares the
-shard's journal connection with the live SHADOW writer. Leave more than a
-second between `readiness` calls; a refused read shows as missing evidence,
-never as a pass.
+On each of PG16 and PG17 use the integration suite's disposable Postgres
+instance. Require a named PASS for each fixture. The enforcing transactions
+roll back. The DM fixture requires DCC01 for a missing or stale marker.
+The CD fixture rejects stale stamps and replay of the prior SENT nonce.
 
-Plant one row or catalog defect at a time on the target tenant's owning
-primary. Snapshot affected rows or definitions before changing them and
-restore them after each check. For a floor or verdict that the corrective
-worker is refreshing, repeat the plant and probe until both occur within
-one refresh interval. A probe that never observes the planted blocker
-fails the drill. Before moving on, require `judge_readiness '[]'` again.
+```bash
+export DC_IT_PGHOST=127.0.0.1
+(cd backend/services/device-management && go test -tags integration -count=1 -v -run '^TestPostgresControlGuardEnforcingFixture$' ./model)
+(cd backend/services/command-delivery && go test -tags integration -count=1 -v -run '^TestPostgresDispatchGuardEnforcingFixture$' ./model)
+```
 
-| Defect | Expected extra blocker `area / code / subject` |
-| --- | --- |
-| Remove the tenant's retained DIRECT `attribute_observation` rows from the DM journal. | `device-management / PATH_OBSERVATION_MISSING / shared_attribute` |
-| Remove the tenant's `command_dispatch` journal rows. | `command-delivery / PATH_OBSERVATION_MISSING / command_dispatch` |
-| Set the DM policy projection's `synced_at` more than 60 seconds in the past. | `device-management / POLICY_FLOOR_STALE / <empty>` |
-| Set the current CD floor's `synced_at` more than two seconds in the past and preserve its version tuple. | `command-delivery / CLAIM_FLOOR_STALE / <empty>` |
-| Expire the `HELD` command's verdict by setting its `refresh_after` in the past while leaving the floor fresh. | `command-delivery / COMMAND_VERDICT_STALE / <empty>` |
-| Drop DM's `dc_enforce_control_write` trigger. Recreate and disable it using its original definition. | `device-management / DATABASE_GUARD_MISSING / <empty>` |
-| Enable CD's `dc_enforce_dispatch_control` trigger with both SHADOW constraints still installed. Disable it after the probe. | `command-delivery / DATABASE_GUARD_INCORRECT / <empty>` |
+## Activation qualification for the serving release
 
-With each defect present, repeat the held pull or SHARED write through the
-applicable writer. First capture the readiness result when the effect
-would repopulate an intentionally removed observation. Check the same
-successful baseline effects and compare the authoritative policy
-revision and the two stores' NULL activation epochs before and after the
-readiness queries. Run both binary roll directions with the guards and
-policies retained.
+This is a separate, mandatory RC run once activation is served. A SHADOW
+pass or a fixture pass supplies no activation evidence. This tree has
+no served transition, drain proofs or coordinator pause hooks. The RC
+must supply an executable adapter for those operations. The rig owns
+the writer copies, coordinator kills, ordering and verdicts.
 
-The two `LIVE_OLD_WRITER` defects (a v1.15 DM clone and a v1.15 CD clone,
-each pinned to a successful write) wait for the census credential below. Run
-them in the release that mounts it.
+```bash
+bash hack/claim-activation-rig.sh activation "$adapter" "$kind_context" "$namespace" "$tenant" "$peer"
+```
 
-## v2.0 activation criteria
+The adapter receives `CLAIM_CONTEXT`, `CLAIM_NAMESPACE`, `CLAIM_TENANT`
+and `CLAIM_PEER`. Keep driver state across invocations. Emit only the
+requested result on stdout and fail on timeout or missing evidence.
 
-Before the readiness result can gate ENFORCE:
+1. `readiness` returns the admin GraphQL envelope. Start prepared and
+   inactive. During each overlap `request-blocked` attempts activation
+   and returns `refused`, counts of new `requests`, `events`, `stages` and
+   `epochs`, and `policyChanged` from the stores. The census must recover
+   after the last copy exits.
+2. `hold-old-sql-and-grants` parks an old transaction and retains a SENT
+   grant and an OTA grant. `request-enforce` starts one asynchronous
+   request. Use `wait-prepare-contention` to observe PREPARE waiting for the old
+   write before `release-old-sql`.
+   After PREPARE recovery, `wait-drain sent ota` checks both grants,
+   `release-sent` clears one, `wait-drain ota` checks that the other still
+   blocks commit, and `release-ota` clears the last one.
+3. `wait-barrier STEP` returns the paused coordinator pod. After its
+   deletion `wait-recovery STEP` returns the recovering pod.
+   `read-barrier STEP` reads the durable receipt with `step`, `tenant`,
+   `incarnation`, `epoch`, `revision`, `recovered` and `fenced`.
+   `resume STEP` allows the next barrier. The rig checks the actual pod
+   UIDs, the common stamp, and fencing through both acknowledgements.
+4. `held-bulk-command-and-missing-evidence` exercises the served effects
+   under live holds and unavailable evidence. `legacy-write AREA POD`
+   pins traffic to each resurrected v1.18.0 pod. Observe SQLSTATE and
+   committed claims independently of the API, and observe handoff at
+   the transport. `return-shadow-and-retry` explicitly returns the tenant
+   to SHADOW and repeats the effects before any binary fallback.
+5. `observations` emits the measured fields consumed by
+   `activation_failures` in the rig. Keep the peer in SHADOW throughout.
+   The clean evidence must pass before injecting damage. Each planted
+   guard, ACK, drain, admission, legacy or return defect must fail only
+   the corresponding check. Preserve the raw run evidence with the RC.
 
-- Give the writer census its own credential. Listing pods through the
-  release's shared ServiceAccount would grant every workload that mounts its
-  token namespace-wide pod list, so the census needs a dedicated
-  user-management ServiceAccount. Its Role and RoleBinding must be optional,
-  because an installer identity that cannot create RBAC must still be able to
-  upgrade. Then restore the two `LIVE_OLD_WRITER` controls above.
-- Discover writer credentials beyond `DC_RDB_USER`. A relabeled DM or CD clone
-  can write through the mounted instance document, so the census must count
-  an area's pods by the stores they can reach, not only by the login Secret
-  they name. Plant a relabeled old clone next to a correctly labeled candidate
-  as the negative control.
-- Bind the evidence queries to an identity a peer cannot choose. They trust
-  the service token's subject, and the shared-secret mint accepts a
-  caller-chosen subject, so any holder of the shared secret can read a
-  tenant's readiness evidence as user-management. The evidence is read-only
-  and that holder can already mint `tenant:read`, so this release discloses
-  nothing new, but evidence that gates ENFORCE must come from an area-bound
-  user-management credential.
-
-Close OTA assignment and every other known writer bypass. Verify R10
-conversion makes a live hold tenant-owned when the placer loses access.
-Require the ledger's `ControlClaims` feature at protocol 2 or later, current
-writer and transport coverage, a fresh tenant floor, and catalog verification
-of both owning-store guards. Include re-pull, nonce rotation, reconnect,
-and already-issued grants when judging transport coverage.
-
-Keep intent activation unserved until these prerequisites pass. Future
-actuation goes through the ordinary DM bulk posting boundary with a verified
-intent and contract as the holder and a current claim at posting. Quiesce the
-tenant's writers and drain or invalidate pre-arm transport grants before
-committing the same activation epoch to DM and CD. Resume after both stores
-acknowledge it. A partial activation leaves the tenant fenced. Return the
-tenant to SHADOW before rolling binaries back.
+Keep intent activation unserved until writer coverage, transport coverage
+and the guards qualify. Check that a live hold becomes tenant-owned when
+the placer loses access. Require protocol 2 with ControlClaims, a current
+tenant floor and matching projections. Include OTA assignment, outstanding
+grants, re-pull, nonce rotation and reconnect. A partial activation must
+leave the tenant fenced. Future intent actuation uses the ordinary DM bulk
+posting boundary with a verified intent and contract as the holder and a
+current claim at posting.

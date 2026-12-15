@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -190,8 +191,6 @@ func TestCreateRefusesInvalidDeclarations(t *testing.T) {
 		"zero size":           func(r *ArtifactCreateRequest) { r.SizeBytes = 0 },
 		"negative size":       func(r *ArtifactCreateRequest) { r.SizeBytes = -5 },
 		"no profiles":         func(r *ArtifactCreateRequest) { r.CompatibleProfiles = nil },
-		"bad profile token":   func(r *ArtifactCreateRequest) { r.CompatibleProfiles = []string{"not a token!"} },
-		"too many profiles":   func(r *ArtifactCreateRequest) { r.CompatibleProfiles = manyTokens(65) },
 		"oversize provenance": func(r *ArtifactCreateRequest) { s := string(make([]byte, MaxProvenanceBytes+1)); r.Notes = &s },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -201,6 +200,41 @@ func TestCreateRefusesInvalidDeclarations(t *testing.T) {
 			require.Error(t, err)
 			var re *RefusalError
 			require.True(t, errors.As(err, &re), "got %v", err)
+		})
+	}
+}
+
+func TestCompatibleProfilesValidatedBeforeLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		profiles []string
+		want     int
+	}{
+		{"invalid token", []string{"not a token!"}, 0},
+		{"over limit", manyTokens(65), 0},
+		{"at limit", manyTokens(64), 64},
+		{"duplicates", append(manyTokens(63), " paa ", "paa"), 63},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			ctx := tenantCtx("acme")
+			env.profiles.known["acme"] = tc.profiles
+			req := validRequest("fw-x", []byte("data"))
+			req.CompatibleProfiles = tc.profiles
+			a, err := env.api.CreateArtifact(ctx, req)
+			if tc.want == 0 {
+				requireRefusal(t, err, CodeInvalidArtifact)
+				require.Zero(t, env.profiles.calls)
+				var n int64
+				require.NoError(t, env.api.RDB.DB(ctx).Model(&Artifact{}).Count(&n).Error)
+				require.Zero(t, n)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, env.profiles.calls)
+			var got []string
+			require.NoError(t, json.Unmarshal(a.CompatibleProfiles, &got))
+			require.Equal(t, manyTokens(tc.want), got)
 		})
 	}
 }

@@ -346,6 +346,10 @@ func (es *HttpEventSource) handleIntegration(w http.ResponseWriter, r *http.Requ
 	checked, err := rt.Auth.Check(r.Context(), tenant, slug, bearer)
 	switch {
 	case err == nil:
+	case errors.Is(err, integration.ErrDisabled):
+		m.request("unknown", ResultDisabled)
+		http.Error(w, "this integration is disabled", http.StatusForbidden)
+		return
 	case errors.Is(err, integration.ErrUnauthorized):
 		m.request("unknown", ResultUnauthorized)
 		w.Header().Set("WWW-Authenticate", "Bearer")
@@ -504,7 +508,7 @@ func (es *HttpEventSource) handleIntegration(w http.ResponseWriter, r *http.Requ
 			}
 			continue
 		case integration.Disabled:
-			rt.Auth.Forget(tenant, slug, bearer)
+			rt.Auth.ForgetDisabled(tenant, slug, bearer)
 			m.request(typ, ResultDisabled)
 			http.Error(w, "this integration is disabled", http.StatusForbidden)
 			return
@@ -688,7 +692,7 @@ func (rt *IntegrationRoute) rejectCredential(w http.ResponseWriter, typ, tenant,
 	rt.Auth.Forget(tenant, slug, bearer)
 	rt.Devices.Forget(tenant, slug)
 	if rt.Decoders != nil {
-		rt.Decoders.Forget(tenant)
+		rt.Decoders.Forget(tenant, slug)
 	}
 	rt.Metrics.request(typ, ResultUnauthorized)
 	w.Header().Set("WWW-Authenticate", "Bearer")
@@ -756,7 +760,7 @@ func (es *HttpEventSource) handleDownlinkReports(w http.ResponseWriter, r *http.
 			m.downlinkReport(DownlinkReportUnknownDevice)
 			continue
 		case integration.Disabled:
-			rt.Auth.Forget(tenant, slug, bearer)
+			rt.Auth.ForgetDisabled(tenant, slug, bearer)
 			m.request(typ, ResultDisabled)
 			http.Error(w, "this integration is disabled", http.StatusForbidden)
 			return

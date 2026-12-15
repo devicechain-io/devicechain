@@ -319,6 +319,8 @@ ALTER TABLE ONLY "device-management".fleet_operation_waves
 ALTER TABLE ONLY "device-management".fleet_operations
  ADD CONSTRAINT fleet_operations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".fleet_operations ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_operations_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".fleet_scale_pace_windows
+ ADD CONSTRAINT fleet_scale_pace_windows_pkey PRIMARY KEY (scope, tenant_id);
 ALTER TABLE ONLY "device-management".fleet_target_snapshot_members
  ADD CONSTRAINT fleet_target_snapshot_members_pkey PRIMARY KEY (snapshot_id, ordinal);
 ALTER TABLE ONLY "device-management".fleet_target_snapshots
@@ -2709,6 +2711,12 @@ CREATE TABLE "device-management".fleet_operations (
  CONSTRAINT chk_fleet_operations_dispatch CHECK (((dispatch)::text = ANY ((ARRAY['PLANNING'::character varying, 'READY'::character varying, 'RUNNING'::character varying, 'PAUSED'::character varying, 'DISPATCHED'::character varying, 'ABORTED'::character varying, 'DRAFT'::character varying])::text[]))),
  CONSTRAINT chk_fleet_operations_driver_protocol CHECK ((driver_protocol >= 1)),
  CONSTRAINT chk_fleet_operations_evidence CHECK (((evidence)::text = ANY ((ARRAY['OPEN'::character varying, 'CLOSED'::character varying])::text[])))
+);
+CREATE TABLE "device-management".fleet_scale_pace_windows (
+ scope character varying(16) NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ window_start timestamp with time zone,
+ issued integer DEFAULT 0 NOT NULL
 );
 CREATE TABLE "device-management".fleet_target_snapshot_members (
  snapshot_id bigint NOT NULL,

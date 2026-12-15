@@ -5,11 +5,13 @@ package model
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func inventoryOf(component, version, digest string) ota.Report {
@@ -106,7 +108,8 @@ func TestOlderInventoryCannotReconcileUnknownAttempt(t *testing.T) {
 	}
 }
 
-func TestInventoryOvertakenBeforeAttemptWriteCannotReconcile(t *testing.T) {
+func unknownInventoryAttempt(t *testing.T) (*updateEnv, *UpdateAssignmentView) {
+	t.Helper()
 	e := newUpdateEnv(t)
 	ctx := tenantCtx("acme")
 	e.availableArtifact(t, "acme", "fw-2", "2.0.0", []byte("firmware two"))
@@ -117,6 +120,52 @@ func TestInventoryOvertakenBeforeAttemptWriteCannotReconcile(t *testing.T) {
 	_, err = e.api.SweepDeadlines(context.Background(), 100)
 	require.NoError(t, err)
 	require.Equal(t, ota.StateUnknown, e.state(t, "acme", v))
+
+	return e, v
+}
+
+func TestEqualTimeInventoryReconciliation(t *testing.T) {
+	for _, change := range []string{"digest", "version", "source", "identical"} {
+		t.Run(change, func(t *testing.T) {
+			e, v := unknownInventoryAttempt(t)
+			ctx := tenantCtx("acme")
+			before, err := e.api.attemptOf(ctx, v.Assignment.ID)
+			require.NoError(t, err)
+
+			// The observation committed, but the attempt write did not.
+			version, digest, source := v.Attempt.TargetVersion, v.Attempt.TargetDigest, InstalledSourceInventory
+			switch change {
+			case "digest":
+				digest = digestOf([]byte("other firmware"))
+			case "version":
+				version = "1.0.0"
+			case "source":
+				source = InstalledSourceUpdated
+			}
+			require.NoError(t, e.api.recordInstalled(ctx, "dev-2", 1, "firmware", version, digest, e.clock, source))
+			winner := installed(t, e, "acme", "dev-2")
+			report := inventoryOf("firmware", v.Attempt.TargetVersion, v.Attempt.TargetDigest)
+			verdict, err := e.api.ApplyReport(WithObservedAt(ctx, e.clock), "dev-2", report)
+			require.NoError(t, err)
+			require.Equal(t, winner, installed(t, e, "acme", "dev-2"))
+			after, err := e.api.attemptOf(ctx, v.Assignment.ID)
+			require.NoError(t, err)
+			if change == "identical" {
+				require.Equal(t, ota.VerdictApplied, verdict)
+				require.Equal(t, string(ota.StateUpdated), after.State)
+				require.Equal(t, before.Version+1, after.Version)
+				return
+			}
+			require.Equal(t, ota.VerdictUnconfirmed, verdict)
+			require.Equal(t, before.State, after.State)
+			require.Equal(t, before.Version, after.Version)
+		})
+	}
+}
+
+func TestInventoryOvertakenBeforeAttemptWriteCannotReconcile(t *testing.T) {
+	e, v := unknownInventoryAttempt(t)
+	ctx := tenantCtx("acme")
 
 	// Another replica sees a newer version on the original boot. This changes the
 	// installed observation without changing the attempt's compare-and-set version.
@@ -276,12 +325,20 @@ func TestARetriedUpdatedReportRestoresAnInstalledVersionThatFailedToWrite(t *tes
 	e.advance(time.Minute)
 	updatedAt := e.clock
 	ctx := WithObservedAt(tenantCtx("acme"), updatedAt.Add(-time.Second))
+	fault := errors.New("installed version write failed")
+	failOnce := true
+	require.NoError(t, e.api.RDB.Database.Callback().Create().Before("gorm:create").Register("test:installed", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*DeviceInstalledComponent); ok && failOnce {
+			failOnce = false
+			tx.AddError(fault)
+		}
+	}))
 	verdict, err := e.api.ApplyReport(ctx, "dev-1", report)
+	require.ErrorIs(t, err, fault)
+	require.Empty(t, verdict)
+	completed, err := e.api.attemptOf(ctx, v.Assignment.ID)
 	require.NoError(t, err)
-	require.Equal(t, ota.VerdictApplied, verdict)
-	require.Equal(t, "3.1.0", installed(t, e, "acme", "dev-1")["firmware"].Version)
-	// The write of the installed version is what failed after the attempt committed.
-	require.NoError(t, e.api.RDB.DB(tenantCtx("acme")).Where("device_token = ?", "dev-1").Delete(&DeviceInstalledComponent{}).Error)
+	require.Equal(t, string(ota.StateUpdated), completed.State)
 	require.Empty(t, installed(t, e, "acme", "dev-1"))
 	// A conflicting report at the same sequence cannot trigger duplicate repair.
 	conflicting := running(v, 2, "b2")
@@ -294,7 +351,13 @@ func TestARetriedUpdatedReportRestoresAnInstalledVersionThatFailedToWrite(t *tes
 	verdict, err = e.api.ApplyReport(ctx, "dev-1", report)
 	require.NoError(t, err)
 	require.Equal(t, ota.VerdictDuplicate, verdict)
-	got := installed(t, e, "acme", "dev-1")["firmware"]
+	repaired, err := e.api.attemptOf(ctx, v.Assignment.ID)
+	require.NoError(t, err)
+	require.Equal(t, completed.Version, repaired.Version)
+	rows, err := e.api.InstalledComponents(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	got := rows[0]
 	require.Equal(t, "3.1.0", got.Version)
 	require.Equal(t, v.Attempt.TargetDigest, got.Digest)
 	require.Equal(t, InstalledSourceUpdated, got.Source)

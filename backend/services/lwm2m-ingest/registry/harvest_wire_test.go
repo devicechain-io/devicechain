@@ -15,8 +15,11 @@ import (
 	coapdtls "github.com/plgd-dev/go-coap/v3/dtls"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
+	"github.com/plgd-dev/go-coap/v3/message/pool"
 	"github.com/plgd-dev/go-coap/v3/mux"
 	"github.com/plgd-dev/go-coap/v3/options"
+	"github.com/plgd-dev/go-coap/v3/options/config"
+	"github.com/plgd-dev/go-coap/v3/udp/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -107,15 +110,27 @@ func TestRegisterHarvestsDeviceInfoWithoutDelayingTheRegistration(t *testing.T) 
 	go func() { _ = srv.Serve() }()
 	t.Cleanup(srv.Stop)
 
-	// The device: serves Object 3 text/plain reads, the first of which it holds until released.
+	// Bind can start the first GET before go-coap sends Created. Dispatch GETs off
+	// the device's receive loop so holding the response cannot strand Created behind
+	// the GET. Signal only once the loop is free to process the registration reply.
 	release := make(chan struct{})
-	gotFirst := make(chan struct{}, 1)
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	gotFirst := make(chan struct{})
 	var once sync.Once
+	dispatch := func(req *pool.Message, cc *client.Conn, handler config.HandlerFunc[*client.Conn]) {
+		if req.Code() == codes.GET {
+			go cc.ProcessReceivedMessageWithHandler(req, handler)
+			once.Do(func() { close(gotFirst) })
+			return
+		}
+		cc.ProcessReceivedMessageWithHandler(req, handler)
+	}
 	values := map[string]string{"/3/0/0": "Acme", "/3/0/1": "AC-100", "/3/0/2": "SN-42", "/3/0/3": "1.2.3"} // no battery
 	router := mux.NewRouter()
 	router.DefaultHandle(mux.HandlerFunc(func(w mux.ResponseWriter, r *mux.Message) {
 		path, _ := r.Options().Path()
-		once.Do(func() { gotFirst <- struct{}{}; <-release })
+		<-release
 		v, ok := values["/"+strings.TrimPrefix(path, "/")]
 		if !ok {
 			_ = w.SetResponse(codes.NotFound, message.TextPlain, nil)
@@ -127,7 +142,7 @@ func TestRegisterHarvestsDeviceInfoWithoutDelayingTheRegistration(t *testing.T) 
 		PSK:             func([]byte) ([]byte, error) { return itPSK, nil },
 		PSKIdentityHint: []byte("dev-1"),
 		CipherSuites:    []piondtls.CipherSuiteID{piondtls.TLS_PSK_WITH_AES_128_CCM_8},
-	}, options.WithMux(router))
+	}, options.WithMux(router), options.WithProcessReceivedMessageFunc(dispatch))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
@@ -135,6 +150,7 @@ func TestRegisterHarvestsDeviceInfoWithoutDelayingTheRegistration(t *testing.T) 
 	defer cancel()
 	resp, err := conn.Post(ctx, "/rd", message.TextPlain, nil, query("lt=300")...)
 	require.NoError(t, err)
+	defer conn.ReleaseMessage(resp)
 	require.Equal(t, codes.Created, resp.Code())
 
 	// The harvest is now blocked on the device, and the registration has already finished.
@@ -147,7 +163,7 @@ func TestRegisterHarvestsDeviceInfoWithoutDelayingTheRegistration(t *testing.T) 
 	_, written := sink.get("manufacturer")
 	assert.False(t, written, "nothing is written until the device has answered")
 
-	close(release)
+	unblock()
 	require.Eventually(t, func() bool { harvester.WaitForWrites(); _, ok := sink.get("lwm2m.deviceInfoMissing"); return ok },
 		5*time.Second, 10*time.Millisecond, "the harvest recorded its result")
 
