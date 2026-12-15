@@ -38,6 +38,32 @@ ALTER TABLE ONLY "device-state".projection_affinity_worker_leases
  ADD CONSTRAINT projection_affinity_worker_leases_pkey PRIMARY KEY (worker_id);
 ALTER TABLE ONLY "device-state".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+CREATE CONSTRAINT TRIGGER restore_pending_ownership AFTER UPDATE OF deleted_at ON "device-state".device_states DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (((old.deleted_at = to_timestamp((0)::double precision)) AND (new.deleted_at IS NULL))) EXECUTE FUNCTION "device-state".inherit_pending_ownership();
+CREATE FUNCTION "device-state".inherit_pending_ownership() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_OP = 'UPDATE' THEN
+ UPDATE "device-state".device_states SET deleted_at = OLD.deleted_at
+ WHERE tenant_id = NEW.tenant_id AND id = NEW.id AND deleted_at IS NULL
+ AND last_activity_time IS NULL AND presence_time IS NULL;
+ RETURN NULL;
+ END IF;
+ IF EXISTS (SELECT FROM "device-state".device_states
+ WHERE tenant_id = NEW.tenant_id AND device_token = NEW.device_token AND deleted_at IS NULL) THEN
+ RETURN NEW;
+ END IF;
+ PERFORM pg_advisory_xact_lock(hashtext(NEW.tenant_id), hashtext(NEW.device_token));
+ IF NEW.deleted_at IS NULL THEN
+ UPDATE "device-state".device_states SET deleted_at = NULL
+ WHERE tenant_id = NEW.tenant_id AND device_token = NEW.device_token AND deleted_at = 'epoch';
+ IF FOUND THEN
+ RETURN NULL;
+ END IF;
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE FUNCTION "device-state".sync_inactivity_alarm_time() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -286,6 +312,7 @@ CREATE TABLE "device-state".purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TRIGGER inherit_pending_ownership BEFORE INSERT ON "device-state".device_states FOR EACH ROW EXECUTE FUNCTION "device-state".inherit_pending_ownership();
 CREATE TRIGGER sync_inactivity_alarm_time BEFORE UPDATE OF inactivity_alarm_time, inactivity_alarm_time_v2 ON "device-state".device_states FOR EACH ROW WHEN (((new.inactivity_alarm_time IS DISTINCT FROM old.inactivity_alarm_time) OR (new.inactivity_alarm_time_v2 IS DISTINCT FROM old.inactivity_alarm_time_v2))) EXECUTE FUNCTION "device-state".sync_inactivity_alarm_time();
 CREATE TRIGGER sync_inactivity_alarm_time_insert BEFORE INSERT ON "device-state".device_states FOR EACH ROW WHEN ((new.inactivity_alarm_time IS DISTINCT FROM new.inactivity_alarm_time_v2)) EXECUTE FUNCTION "device-state".sync_inactivity_alarm_time();
 CREATE UNIQUE INDEX idx_device_state_tenant_token ON "device-state".device_states USING btree (tenant_id, device_token);

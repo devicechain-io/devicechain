@@ -124,3 +124,16 @@ func TestInactivityAlarmSyncRetriesBoundedBatches(t *testing.T) {
 	require.ErrorIs(t, newInactivityAlarmTimeSync(5, 0).Migrate(db), fatal)
 	require.Equal(t, len(results), attempts)
 }
+
+// The ordinary gate has no PostgreSQL. Check the registered bridge here,
+// alongside the v1.16 writer replay on the migrated database.
+func TestPendingOwnershipBridgeSQL(t *testing.T) {
+	require.True(t, slices.ContainsFunc(Migrations, func(m *gormigrate.Migration) bool {
+		return m.ID == newPendingOwnershipBridge().ID
+	}))
+	require.Contains(t, pendingOwnershipDDL[0], "WHERE tenant_id = NEW.tenant_id AND device_token = NEW.device_token AND deleted_at = 'epoch';")
+	require.Contains(t, pendingOwnershipDDL[0], "IF FOUND THEN\n            RETURN NULL;")
+	require.Contains(t, pendingOwnershipDDL[0], "AND last_activity_time IS NULL AND presence_time IS NULL")
+	require.Contains(t, pendingOwnershipDDL[1], "BEFORE INSERT")
+	require.Contains(t, pendingOwnershipDDL[3], "DEFERRABLE INITIALLY DEFERRED")
+}
