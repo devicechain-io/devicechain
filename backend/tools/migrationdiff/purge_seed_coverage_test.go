@@ -207,6 +207,7 @@ var purgeSeedExemptions = map[string]string{
 	"device-management.fleet_operation_runtime":                  representedTenantPredicate,
 	"device-management.fleet_operation_waves":                    representedTenantPredicate,
 	"device-management.fleet_operations":                         representedTenantPredicate,
+	"device-management.fleet_scale_pace_windows":                 "Tenant-column erasure is represented by devices. The shared instance pacing row is keyed by the empty tenant and belongs to no tenant.",
 	"device-management.fleet_target_snapshot_members":            representedTenantPredicate,
 	"device-management.fleet_target_snapshots":                   representedTenantPredicate,
 	"device-management.geo_fence_geometry_blobs":                 representedTenantPredicate,
