@@ -51,13 +51,10 @@ func TestDispatchGuardMigrationIsDormant(t *testing.T) {
 	require.Contains(t, ddl, "v.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce")
 	require.Contains(t, ddl, "  RETURN NULL;\nEND;")
 
-	// Replay the appended guard over the frozen first version.
+	// Inspect the frozen coverage DDL alone. The assembled pair needs a
+	// real transaction and is exercised by TestDispatchGuardUpgradeAtomic.
 	log.statements = nil
-	for _, migration := range Migrations {
-		if migration.ID == "20270304000000" {
-			require.NoError(t, migration.Migrate(db))
-		}
-	}
+	require.NoError(t, NewDispatchCoverageSchema().Migrate(db))
 	upgrade := strings.Join(log.statements, "\n")
 	require.Contains(t, upgrade, `IF EXISTS (SELECT 1 FROM "command-delivery".control_activation_stages`)
 	require.Contains(t, upgrade, "peer.device = v.device")

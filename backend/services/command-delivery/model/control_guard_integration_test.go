@@ -8,13 +8,16 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -49,6 +52,35 @@ VALUES ('held', 1, 1, 'PRESENT', 2, 1, 1, now(), now()) ON CONFLICT DO NOTHING`)
 		return NewDispatchWriterSchema().Migrate(tx)
 	}))
 	state, err := dispatchGuardV118().Inspect(db)
+	require.NoError(t, err)
+	require.Equal(t, controljournal.GuardDormant, state)
+
+	// Replay coverage and writer through the real chain, without an outer
+	// transaction, as an upgrade from v1.16 runs them. An overlapping v1.16
+	// pod compares the legacy guard verbatim on its own connection, so probe
+	// it from another connection straight after the coverage DDL too.
+	legacyProbe := func() {
+		t.Helper()
+		dormant, err := legacyDispatchGuardDormant(db)
+		require.NoError(t, err)
+		require.True(t, dormant, "a v1.16 readiness probe would see a changed guard")
+	}
+	legacyProbe()
+	const probeHook = "test:legacy-probe"
+	probed := false
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register(probeHook, func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), dispatchCoverageSource) {
+			probed = true
+			legacyProbe()
+		}
+	}))
+	require.NoError(t, db.Exec(`DELETE FROM "command-delivery".command_delivery_migrations WHERE id IN ?`,
+		[]string{NewDispatchCoverageSchema().ID, NewDispatchWriterSchema().ID}).Error)
+	require.NoError(t, gormigrate.New(db, rdb.MigrationOptions("command-delivery"), Migrations).Migrate())
+	require.NoError(t, db.Callback().Raw().Remove(probeHook))
+	require.True(t, probed)
+	legacyProbe()
+	state, err = dispatchGuardV118().Inspect(db)
 	require.NoError(t, err)
 	require.Equal(t, controljournal.GuardDormant, state)
 	// A busy legacy writer must never leave half an arm or a waiting DDL
