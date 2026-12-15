@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 
@@ -92,11 +93,15 @@ func OpenAuxiliaryPostgres(base *gorm.DB, connections int) (*gorm.DB, *sql.DB, e
 	return db, pool, nil
 }
 
-// Each physical connection inherits its routed store's stamped DSN.
+// Each physical connection inherits its routed store's stamped DSN. pgx hands
+// this hook a SHALLOW copy of the pool's config, so RuntimeParams is the map
+// every concurrent dial shares: replace it, never write into it.
 func evidenceSession(_ context.Context, cfg *pgx.ConnConfig) error {
 	name := cfg.RuntimeParams["application_name"]
 	if strings.HasPrefix(name, "dc1/") {
-		cfg.RuntimeParams["application_name"] = name[:strings.LastIndexByte(name, '/')+1] + "evidence"
+		params := maps.Clone(cfg.RuntimeParams)
+		params["application_name"] = name[:strings.LastIndexByte(name, '/')+1] + "evidence"
+		cfg.RuntimeParams = params
 	}
 	return nil
 }

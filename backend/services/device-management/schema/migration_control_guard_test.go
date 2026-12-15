@@ -90,7 +90,9 @@ func TestDeviceArmRefusesOnlyUnmarkedEnforcedSharedWrites(t *testing.T) {
 	require.NoError(t, db.Exec(`CREATE TABLE "device-management".control_admission_policies
 (tenant_id varchar(128), effective text, activation_epoch bigint, revision bigint)`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO "device-management".control_admission_policies VALUES
-('shadow','SHADOW',NULL,1), ('active','ENFORCE',17,3)`).Error)
+('shadow','SHADOW',NULL,1), ('active','ENFORCE',17,3),
+('noepoch','ENFORCE',NULL,3), ('zeroepoch','ENFORCE',0,3), ('negepoch','ENFORCE',-1,3),
+('zerorev','ENFORCE',17,0), ('negrev','ENFORCE',17,-2)`).Error)
 	_, tail, ok := strings.Cut(DeviceControlGuardArmSource, "IF EXISTS (")
 	require.True(t, ok)
 	predicate, _, ok := strings.Cut(tail, ") THEN")
@@ -114,6 +116,13 @@ func TestDeviceArmRefusesOnlyUnmarkedEnforcedSharedWrites(t *testing.T) {
 		{"DELETE", "active", "", "", "shadow", true},
 		{"DELETE", "active", "", "", "active", false},
 		{"DELETE", "active", "", "17:3:active", "", false},
+		// An ENFORCE projection without a valid stamp refuses even the marker
+		// that formats from it: no marker can name a missing activation.
+		{"INSERT", "", "noepoch", ":3:noepoch", "", true},
+		{"INSERT", "", "zeroepoch", "0:3:zeroepoch", "", true},
+		{"INSERT", "", "negepoch", "-1:3:negepoch", "", true},
+		{"INSERT", "", "zerorev", "17:0:zerorev", "", true},
+		{"INSERT", "", "negrev", "17:-2:negrev", "", true},
 	} {
 		var refused bool
 		require.NoError(t, db.Raw("SELECT EXISTS ("+predicate+") FROM "+

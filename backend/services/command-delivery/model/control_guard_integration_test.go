@@ -409,6 +409,13 @@ func TestPostgresDispatchArmRejectsDriftAndForcedClaims(t *testing.T) {
 		`ALTER TABLE "command-delivery".command_control_verdicts ALTER COLUMN policy_revision SET DEFAULT 1`,
 		`CREATE OR REPLACE FUNCTION "command-delivery".dc_require_dispatch_control_v2() RETURNS trigger
 LANGUAGE plpgsql AS $control$` + dispatchWriterSource + `$control$`,
+		// The v1.16 guard is part of the contract: overlapping v1.16 probes
+		// compare it, so the migration refuses its drift as readiness does.
+		`DROP TRIGGER dc_enforce_dispatch_control ON "command-delivery".commands`,
+		`ALTER TABLE "command-delivery".commands ENABLE TRIGGER dc_enforce_dispatch_control`,
+		`ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control`,
+		`CREATE OR REPLACE FUNCTION "command-delivery".dc_require_dispatch_control() RETURNS trigger
+LANGUAGE plpgsql AS $control$BEGIN RETURN NEW; END;$control$`,
 	} {
 		t.Run(ddl[:12], func(t *testing.T) {
 			tx := db.Begin()

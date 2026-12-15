@@ -4,6 +4,8 @@
 package rdb
 
 import (
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -41,4 +43,24 @@ func TestOwnerConnectionIdentity(t *testing.T) {
 		require.Equal(t, "dc1/dm/unattributed/main", ownerParameters("device-management", "main", map[string]string{})["application_name"])
 	}
 	require.Empty(t, ownerParameters("other", "main", map[string]string{}))
+}
+
+// pgx gives BeforeConnect a shallow copy of the pool's config (stdlib's
+// connector does `connConfig := *c.ConnConfig`), so every concurrent dial
+// sees the same RuntimeParams map. The hook must leave that map untouched;
+// run under -race, a write into it is also reported as a data race.
+func TestEvidenceSessionLeavesTheSharedConfigAlone(t *testing.T) {
+	const stamped = "dc1/dm/0123456789ab/0123456789ab4def8123456789abcdef/shard"
+	pool := &pgx.ConnConfig{}
+	pool.RuntimeParams = map[string]string{"application_name": stamped}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			dial := *pool
+			require.NoError(t, evidenceSession(t.Context(), &dial))
+			require.Equal(t, strings.TrimSuffix(stamped, "shard")+"evidence", dial.RuntimeParams["application_name"])
+		})
+	}
+	wg.Wait()
+	require.Equal(t, stamped, pool.RuntimeParams["application_name"], "the pool's own config was rewritten")
 }

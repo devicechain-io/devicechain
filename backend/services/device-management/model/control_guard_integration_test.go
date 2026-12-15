@@ -157,6 +157,25 @@ WHERE tenant_id = ? AND entity_id = ?`, tenant, fixtureID).Error
 	require.NoError(t, plan.BeforeDelete(tx, tenant))
 	require.NoError(t, deleteRow(tx), "purge must work while the activation record still exists")
 	require.Equal(t, "DCC01", rdb.SQLState(marked("", insertActive)), "purge covers DELETE only")
+
+	// An ENFORCE projection with no valid stamp refuses every write, even
+	// one whose marker formats exactly from that stamp, and nothing persists.
+	for _, stamp := range []struct {
+		epoch    any
+		revision int64
+		marker   string
+	}{
+		{nil, 3, ":3:"}, {int64(0), 3, "0:3:"}, {int64(-1), 3, "-1:3:"},
+		{int64(17), 0, "17:0:"}, // revision CHECK (>= 0) leaves no negative revision to plant
+	} {
+		require.NoError(t, tx.Exec(`UPDATE "device-management".control_admission_policies
+SET activation_epoch = ?, revision = ? WHERE tenant_id = ?`, stamp.epoch, stamp.revision, tenant).Error)
+		require.Equal(t, "DCC01", rdb.SQLState(marked(stamp.marker+tenant, insertActive)), "%+v", stamp)
+		var rows int64
+		require.NoError(t, tx.Raw(`SELECT count(*) FROM "device-management".entity_attributes
+WHERE tenant_id = ? AND entity_id = ?`, tenant, fixtureID).Scan(&rows).Error)
+		require.Zero(t, rows, "%+v", stamp)
+	}
 }
 
 func enforcingGuardTx(t *testing.T, db *gorm.DB, tenant string) *gorm.DB {

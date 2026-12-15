@@ -15,6 +15,11 @@ type GuardContract struct {
 	Schema, Function, DormantSource, ArmedSource string
 	Triggers                                     []GuardTrigger
 	DispatchStamps                               bool
+	// Companion checks catalog objects outside this contract that must stay
+	// exactly as an overlapping older release compares them. A DORMANT or
+	// ARMED catalog whose companion fails is INCORRECT, for readiness, the
+	// grant drain and the arm migration alike.
+	Companion func(*gorm.DB) (bool, error)
 }
 
 type GuardTrigger struct {
@@ -97,7 +102,12 @@ SELECT (SELECT count(*) FROM guard_trigger) = ? AND EXISTS (SELECT 1 FROM expect
   (SELECT bool_and(correct AND tgenabled = 'A' AND prosrc = ?) FROM guard_trigger) AS armed,
   EXISTS (SELECT 1 FROM pg_catalog.pg_db_role_setting s, unnest(s.setconfig) setting
     WHERE (s.setdatabase = 0 OR s.setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()))
-      AND split_part(setting, '=', 1) IN ('devicechain.control_write', 'devicechain.attr_purge_tenant')) AS marker_default,
+      AND split_part(setting, '=', 1) IN ('devicechain.control_write', 'devicechain.attr_purge_tenant'))
+    -- The guard reads the EFFECTIVE value, so a default from the server
+    -- configuration or this pool's startup options counts too. Inspect runs
+    -- in a transaction that has set neither marker itself.
+    OR coalesce(current_setting('devicechain.control_write', true), '') <> ''
+    OR coalesce(current_setting('devicechain.attr_purge_tenant', true), '') <> '' AS marker_default,
   (SELECT count(*) FROM guard_constraint) = 3 AS constraint_present,
   (SELECT count(*) FROM guard_constraint
     WHERE contype = 'c' AND convalidated AND pg_catalog.pg_get_expr(conbin, conrelid) =
@@ -129,7 +139,17 @@ SELECT (SELECT count(*) FROM guard_trigger) = ? AND EXISTS (SELECT 1 FROM expect
 	if err != nil {
 		return "", err
 	}
-	return row.status(guard.DispatchStamps), nil
+	state := row.status(guard.DispatchStamps)
+	if guard.Companion != nil && (state == GuardDormant || state == GuardArmed) {
+		ok, err := guard.Companion(tx)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return GuardIncorrect, nil
+		}
+	}
+	return state, nil
 }
 
 func (row guardCatalog) status(dispatchStamps bool) string {

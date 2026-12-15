@@ -120,6 +120,26 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 			require.NoError(t, conn.Exec(stage).Error)
 		}
 		require.Equal(t, GuardDormant, guardOf())
+
+		// The guard reads the EFFECTIVE marker, so a value this connection
+		// inherits (a startup option, the server file, or a session SET, which
+		// is what a startup option becomes) is a default too, not only a
+		// role or database setting.
+		for _, marker := range []string{"devicechain.control_write", "devicechain.attr_purge_tenant"} {
+			require.NoError(t, conn.Exec("SELECT set_config(?, '1:1:acme', false)", marker).Error)
+			require.Equal(t, GuardIncorrect, guardOf(), marker+" inherited by the session")
+			require.NoError(t, conn.Exec("SELECT set_config(?, '', false)", marker).Error)
+			require.Equal(t, GuardDormant, guardOf(), marker+" cleared")
+		}
+
+		// A companion object outside the contract makes a matching catalog INCORRECT.
+		plain := guard
+		guard.Companion = func(*gorm.DB) (bool, error) { return false, nil }
+		require.Equal(t, GuardIncorrect, guardOf(), "a failed companion")
+		guard.Companion = func(*gorm.DB) (bool, error) { return true, nil }
+		require.Equal(t, GuardDormant, guardOf(), "a passing companion")
+		guard = plain
+
 		require.NoError(t, conn.Exec("DROP TABLE "+controlActivationStages).Error)
 		require.Equal(t, GuardMissing, guardOf())
 		return nil
