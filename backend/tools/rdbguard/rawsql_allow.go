@@ -167,15 +167,15 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- metering ---
 	{
-		Path: "backend/services/device-management/internal/usageinventory/usage_inventory.go", Func: "sealUsageInventory", Count: 2,
-		Why: "one table lock to establish the UTC cutoff across all registry writers, then a grouped " +
+		Path: "backend/services/device-management/internal/usageinventory/usage_inventory.go", Func: "sealUsageInventory", Count: 1,
+		Why: "one statement locks registry writers across the UTC cutoff and computes a grouped " +
 			"registry balance under that lock. The balance is keyed by tenant_id and skips active erasures.",
 	},
 	{
 		Path: "backend/services/command-delivery/model/usage_commands.go", Func: "sealUsageCommands", Count: 1,
 		Why: "the instance-wide accepted-command seal: a table lock, taken only when the single coverage " +
-			"row says a new day is due, drains in-flight admissions before that row is advanced. It reads " +
-			"and writes no tenant rows; the counts are read afterwards under tenant scope.",
+			"row says a new day is due, drains in-flight admissions before that row is advanced. Its trigger folds " +
+			"writer counts grouped by tenant and day. The report reads totals under tenant scope.",
 	},
 	{
 		Path: "backend/services/event-management/model/usage.go", Func: "rollupHour", Count: 4,

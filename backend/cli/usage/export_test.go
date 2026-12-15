@@ -158,11 +158,12 @@ func TestExportAppendsDimensionsAndDistinguishesZeroFromUnavailable(t *testing.T
 }
 
 func TestExportDimensionsRefusesMissingOrInvalidCountWithoutPublishing(t *testing.T) {
+	second := strings.TrimSuffix(secondDay, "}") + `,"registeredDevices":null,"commandsAccepted":12}`
 	for _, invalid := range []string{"", `,"commandsAccepted":-1`, `,"commandsAccepted":1.5`} {
 		roster := registry(activeAlpha)
-		days := report(strings.TrimSuffix(firstDay, "}")+`,"registeredDevices":1`+invalid+"}", secondDay)
+		days := report(strings.TrimSuffix(firstDay, "}")+`,"registeredDevices":1`+invalid+"}", second)
 		f := &fixture{initial: roster, final: roster, dimensions: true, days: map[string]string{"alpha": days}}
-		assertNoExport(t, f, "", "missing or has an invalid")
+		assertNoExport(t, f, "", "usage row for 2024-01-01 is missing or has an invalid")
 	}
 }
 
