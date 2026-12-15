@@ -24,7 +24,21 @@ func newSnapshotCopyFixture(t *testing.T, n int) snapshotPlannerFixture {
 }
 
 func TestSnapshotCopy100K(t *testing.T) {
-	checkSnapshotCopy100K(t, newSnapshotCopyFixture(t, 100_000))
+	f := newSnapshotCopyFixture(t, 100_000)
+	// fleetDropSnapshotPlan takes the next page in lock order (id). Without an
+	// index in that order the remaining lines are sorted on every page of both
+	// recoveries. Production gets it from schema.NewFleetLineLockOrderIndexSchema;
+	// this fixture AutoMigrates the live structs, so it builds the same index.
+	require.NoError(t, f.db.Exec("CREATE INDEX ix_fleet_operation_lines_lock_order ON fleet_operation_lines (tenant_id, operation_id, id)").Error)
+	var ids []uint
+	q := f.db.Session(&gorm.Session{DryRun: true}).Model(&FleetOperationLine{}).
+		Where("operation_id = ?", 1).Scopes(fleetLineLockOrder).Limit(fleetSnapshotPlanChunk+1).Pluck("id", &ids)
+	require.NoError(t, q.Error)
+	var plan []struct{ Detail string }
+	require.NoError(t, f.db.Raw("EXPLAIN QUERY PLAN "+q.Statement.SQL.String(), q.Statement.Vars...).Scan(&plan).Error)
+	require.Contains(t, fmt.Sprint(plan), "SEARCH fleet_operation_lines")
+	require.NotContains(t, fmt.Sprint(plan), "TEMP B-TREE")
+	checkSnapshotCopy100K(t, f)
 }
 
 func checkSnapshotCopy100K(t *testing.T, f snapshotPlannerFixture) {
