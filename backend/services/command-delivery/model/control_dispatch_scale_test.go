@@ -54,6 +54,9 @@ func TestEnforcingFloorsFitOneTick(t *testing.T) {
 	scaleJournal(t, api)
 	now = time.Now().UTC()
 	api.ControlEvidence = heldClockReader{clock: &now}
+	// The lane's freshness cutoff reads the same held clock as the floors it
+	// writes, so a slow run (the race detector) cannot age them between ticks.
+	api.dispatchNow = func() time.Time { return now }
 	var writes atomic.Int32
 	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:floor_batch", func(tx *gorm.DB) {
 		// Count the lane's batched upserts, not the general scan's single rows.

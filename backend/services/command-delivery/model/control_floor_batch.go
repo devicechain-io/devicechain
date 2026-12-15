@@ -7,7 +7,6 @@ import (
 	"context"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
@@ -26,7 +25,7 @@ import (
 // connection. It reports whether it reached the end of the lane.
 func (api *Api) syncEnforcingFloors(ctx context.Context, group int, owned map[string]bool) (complete bool) {
 	after := ""
-	cutoff := time.Now().Add(-dispatchFloorInterval / 2)
+	cutoff := api.dispatchClock().Add(-dispatchFloorInterval / 2)
 	for ctx.Err() == nil {
 		var page []string
 		err := api.ControlJournal.WithFloorRefresh(ctx, group, func(tx *gorm.DB) error {
