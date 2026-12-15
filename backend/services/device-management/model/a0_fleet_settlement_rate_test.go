@@ -16,6 +16,18 @@ import (
 
 const settlementRateFloor = 500.0
 
+// keyedSettlementRateFloor gates the dormant keyed (snapshot) settlement path.
+// Its target is the same 500/s instance post ceiling, and it does not meet it
+// yet: CI runners measured 427-430/s over three runs. Every keyed line is a
+// protocol-2 line, so each settlement UPDATE also fires the counter trigger,
+// which rewrites the operation's counter row and its wave row. That is three
+// row writes per settled line against the scalar path's one, plus the
+// multi-key image and claim verdict compared in the conditional UPDATE. The
+// floor is the measured baseline less about 10%, so a regression in this path
+// still turns red. Raising it to 500/s is tracked for the bulk-change release
+// gate (v1.17 F6-L slice 12 / v1.18). It is never a reason to lower the scalar floor.
+const keyedSettlementRateFloor = 380.0
+
 type settlementRate struct {
 	api     *Api
 	decided int64

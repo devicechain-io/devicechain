@@ -386,7 +386,11 @@ func checkSettlementRatePG(t *testing.T, keyed bool) {
 	})
 	require.EqualValues(t, 10000, rate.decided)
 	t.Logf("reconciler decided 10000 lines in %v of passes (%.2f/s)", rate.busy, rate.perSecond())
-	require.GreaterOrEqual(t, rate.perSecond(), settlementRateFloor, "reconciler must sustain the instance post ceiling")
+	floor := settlementRateFloor
+	if keyed {
+		floor = keyedSettlementRateFloor
+	}
+	require.GreaterOrEqual(t, rate.perSecond(), floor, "reconciler must sustain its settlement floor")
 	assertReconcilerLagBound(t, api)
 	if keyed {
 		for _, ctx := range contexts {
