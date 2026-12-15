@@ -163,6 +163,8 @@ func TestOrphanSweepRepairsOutOfOrderSequenceCommitsOnPostgres(t *testing.T) {
 	require.NoError(t, api.RDB.DB(tenantCtx).First(&reading).Error)
 	require.Equal(t, float64(a.id), reading.Value.Float64)
 
+	assertDelayedOwnershipIgnored(t, api, tenantCtx, uint64(bID), deletedAt.Add(-time.Second))
+
 	// B's deletion arrives only after A's projection has been rebuilt.
 	applied, err := api.ApplyDeviceDeleted(tenantCtx, "d", uint64(bID), deletedAt)
 	require.NoError(t, err)

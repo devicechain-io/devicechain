@@ -350,7 +350,7 @@ func TestSetIdpCaBundleDoesNotRevertAConcurrentEdit(t *testing.T) {
 	live, err := e.store.IdpConnectionByToken(ctx, "tls-idp")
 	require.NoError(t, err)
 	live.Name = "renamed during an incident"
-	require.NoError(t, e.store.UpdateIdpConnection(ctx, live))
+	require.NoError(t, e.store.UpdateIdpConnection(ctx, live, "Name"))
 
 	stale.CaBundle = ""
 	require.NoError(t, e.store.UpdateIdpConnectionFields(ctx, stale, "CaBundle"))

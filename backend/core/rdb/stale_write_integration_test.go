@@ -183,3 +183,22 @@ func TestStaleWriteMovesTheStoredVersionAtMicrosecondPrecision(t *testing.T) {
 	assert.True(t, stored.UpdatedAt.Equal(readAt.Add(time.Microsecond)), "stored %v, want %v", stored.UpdatedAt, readAt.Add(time.Microsecond))
 	assert.Same(t, staleItWidgets, RefuseIfMoved(stored.UpdatedAt, gqlcore.FormatTime(readAt), staleItWidgets))
 }
+
+func TestStaleWriteUpdateLoaded(t *testing.T) {
+	db := staleItDB(t)
+	row := &staleItWidget{Name: "original"}
+	require.NoError(t, db.Create(row).Error)
+	var loaded staleItWidget
+	require.NoError(t, db.First(&loaded, row.ID).Error)
+	later := loaded.UpdatedAt.Add(time.Hour)
+	require.NoError(t, db.Model(row).Updates(map[string]any{"name": "winner", "updated_at": later}).Error)
+	require.NoError(t, UpdateLoaded(db, &loaded, loaded.UpdatedAt, map[string]any{"created_at": later}))
+	var after staleItWidget
+	require.NoError(t, db.First(&after, row.ID).Error)
+	require.Equal(t, "winner", after.Name)
+	require.True(t, after.CreatedAt.Equal(later))
+	require.True(t, after.UpdatedAt.Equal(later.Add(time.Microsecond)))
+	require.NoError(t, db.Unscoped().Delete(row).Error)
+	require.ErrorIs(t, UpdateLoaded(db, &loaded, loaded.UpdatedAt, map[string]any{"name": "late"}), gorm.ErrRecordNotFound)
+	require.ErrorIs(t, db.Unscoped().First(&after, row.ID).Error, gorm.ErrRecordNotFound)
+}

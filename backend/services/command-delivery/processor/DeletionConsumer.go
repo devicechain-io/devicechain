@@ -88,15 +88,9 @@ func (rc *DeletionConsumer) ExecuteStart(ctx context.Context) error {
 
 // handle applies one deletion fact and acks it or leaves it unacked for redelivery.
 func (rc *DeletionConsumer) handle(ctx context.Context, msg messaging.Message) {
-	msgctx, tenant, ok := messaging.TenantContextFromSubject(ctx, msg.Subject)
-	if !ok {
-		log.Warn().Str("subject", msg.Subject).Msg("Entity-deleted fact dropped: the subject names no tenant.")
-		msg.Ack()
-		return
-	}
-	ev, err := entityevent.UnmarshalEntityDeletedEvent(msg.Value)
+	msgctx, ev, err := entityevent.DecodeDeletion(ctx, msg)
 	if err != nil {
-		log.Warn().Err(err).Str("subject", msg.Subject).Msg("Entity-deleted fact dropped: invalid payload.")
+		log.Warn().Err(err).Str("subject", msg.Subject).Msg("Dropping unparseable entity-deleted fact.")
 		msg.Ack()
 		return
 	}
@@ -119,6 +113,7 @@ func (rc *DeletionConsumer) handle(ctx context.Context, msg messaging.Message) {
 		return
 	}
 	if cancelled > 0 {
+		tenant, _ := core.TenantFromContext(msgctx)
 		log.Info().Str("tenant", tenant).Str("device", ev.EntityToken).Int64("cancelled", cancelled).
 			Msg("Cancelled commands covered by device deletion.")
 	}
@@ -128,33 +123,28 @@ func (rc *DeletionConsumer) handle(ctx context.Context, msg messaging.Message) {
 // retryOrDrop leaves a transiently failed fact unacked for redelivery, or dead-letters and acks it
 // once the redelivery cap is reached. A deleted tenant is settled where it stands (messaging.Dispose).
 func (rc *DeletionConsumer) retryOrDrop(ctx context.Context, msg messaging.Message, token string, err error) {
-	switch messaging.Dispose(msg, err) {
-	case messaging.TenantErased:
-		msg.Ack()
-		return
-	case messaging.Exhausted:
-		log.Error().Err(err).Str("device", token).Int("attempts", msg.NumDelivered).
-			Msg("Entity-deleted fact failed past the redelivery cap; dead-lettering.")
-		if rc.dead != nil {
-			payload := msg.Value
-			if len(payload) > maxDeadLetterPayload {
-				payload = payload[:maxDeadLetterPayload]
-			}
-			if derr := rc.dead.WriteFor(ctx, msg, deadletter.Envelope{
-				Reason:     deadletter.ReasonExhausted,
-				Summary:    "an entity-deleted fact could not be applied after every delivery attempt",
-				Detail:     err.Error(),
-				Reference:  token,
-				OccurredAt: time.Now().UTC(),
-				Payload:    payload,
-			}); derr != nil {
-				log.Error().Err(derr).Str("device", token).Msg("LOST entity-deleted fact: it could be neither applied nor dead-lettered.")
-			}
-		}
-		msg.Ack()
-		return
+	if rc.dead != nil {
+		ctx = log.With().Str("device", token).Logger().WithContext(ctx)
 	}
-	log.Warn().Err(err).Str("device", token).Msg("Entity-deleted fact failed; will retry on redelivery.")
+	d := entityevent.SettleDeletion(ctx, msg, err, entityevent.ExhaustionPolicy{
+		Sink: rc.dead,
+		Letter: deadletter.Exhausted{
+			Summary:    "an entity-deleted fact could not be applied after every delivery attempt",
+			Reference:  token,
+			MaxPayload: maxDeadLetterPayload,
+			Lost:       "LOST entity-deleted fact: it could be neither applied nor dead-lettered.",
+		},
+		NoLetterReason: "Entity-deleted fact failed past the redelivery cap without a dead-letter sink.",
+	})
+	switch d {
+	case messaging.Retry:
+		log.Warn().Err(err).Str("device", token).Msg("Entity-deleted fact failed; will retry on redelivery.")
+	case messaging.Exhausted:
+		if rc.dead != nil {
+			log.Error().Err(err).Str("device", token).Int("attempts", msg.NumDelivered).
+				Msg("Entity-deleted fact failed past the redelivery cap; dead-lettering.")
+		}
+	}
 }
 
 // Stop component.

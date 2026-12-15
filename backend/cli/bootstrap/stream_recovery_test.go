@@ -92,6 +92,7 @@ func TestRecoveryHoldClosesMQTTAdmission(t *testing.T) {
 
 func TestHeldBootstrapStagesOnlyObjectStorage(t *testing.T) {
 	typed := fake.NewSimpleClientset()
+	w, _ := recoveryWriters(t)
 	st := &State{Instance: "held", InstanceUID: "instance-generation"}
 	ns := InstanceNamespace(st.Instance)
 	manifest := fmt.Sprintf(`apiVersion: v1
@@ -106,7 +107,7 @@ metadata:
   namespace: %s
   name: application
 `, ns, ns)
-	require.NoError(t, stageRecoveryBlobClaims(t.Context(), typed, st, manifest))
+	require.NoError(t, stageRecoveryBlobClaims(t.Context(), w, typed, st, manifest))
 	claims, err := typed.CoreV1().PersistentVolumeClaims(ns).List(t.Context(), metav1.ListOptions{})
 	require.NoError(t, err)
 	require.Len(t, claims.Items, 1)
@@ -114,7 +115,7 @@ metadata:
 	workloads, err := typed.AppsV1().Deployments(ns).List(t.Context(), metav1.ListOptions{})
 	require.NoError(t, err)
 	require.Empty(t, workloads.Items)
-	require.NoError(t, stageRecoveryBlobClaims(t.Context(), typed, st, manifest))
+	require.NoError(t, stageRecoveryBlobClaims(t.Context(), w, typed, st, manifest))
 	st.InstanceUID = "other-generation"
-	require.ErrorContains(t, stageRecoveryBlobClaims(t.Context(), typed, st, manifest), "different recovery target")
+	require.ErrorContains(t, stageRecoveryBlobClaims(t.Context(), w, typed, st, manifest), "different recovery target")
 }

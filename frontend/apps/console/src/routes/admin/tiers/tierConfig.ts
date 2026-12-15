@@ -6,7 +6,7 @@
 // This is pure and separate from the form because it is the dangerous part: a tier's
 // config is its packaging, and clearing it silently re-prices every tenant at that
 // tier within a minute. The form renders; this decides what to send.
-import { parseJsonObject } from '@/lib/utils';
+import { optNum, parseJsonObject } from '@/lib/utils';
 
 // A dimension, reduced to the two config keys it owns. Structural on purpose — the
 // caller passes the server's dimension list, and this needs nothing else from it.
@@ -96,6 +96,21 @@ export function parseTierConfig(raw: string | null | undefined): Record<string, 
 // parseJsonObject in lib/utils.ts.
 const parseObject = parseJsonObject;
 
+// Omitted and blank fields both inherit. Use this representation for
+// reconciliation and for the exact settings sent on save.
+export function tierValues(settings: Record<string, string>): Record<string, number | true> {
+  const values: Record<string, number | true> = {};
+  for (const [key, raw] of Object.entries(settings)) {
+    if (TIER_FLAGS.some((flag) => flag.key === key)) {
+      if (raw === 'true') values[key] = true;
+    } else {
+      const value = optNum(raw);
+      if (value != null) values[key] = value;
+    }
+  }
+  return values;
+}
+
 // buildTierConfigPatch decides what to send as a tier's `config` on save, returning
 // UNDEFINED to mean "leave the tier's settings exactly as they are".
 //
@@ -125,36 +140,15 @@ export function buildTierConfigPatch(
   // The editor never rendered — say nothing about settings.
   if (dimensions == null || dimensions.length === 0) return undefined;
 
+  const known = new Set([
+    ...dimensions.flatMap((d) => [d.rateField, d.burstField]),
+    ...TIER_SCALARS.map((s) => s.key),
+    ...TIER_FLAGS.map((f) => f.key),
+  ]);
+  const values = tierValues(settings);
   const rendered: Record<string, unknown> = {};
-  const known = new Set<string>();
-  for (const d of dimensions) {
-    for (const key of [d.rateField, d.burstField]) {
-      known.add(key);
-      const raw = (settings[key] ?? '').trim();
-      // An empty field OMITS its key — that is how a tier says "inherit the platform
-      // default", and it is the one legitimate way to clear a ceiling. It is not the
-      // same as zero, which is not writable at all (a zero ceiling admits nothing).
-      if (raw === '') continue;
-      const n = Number(raw);
-      if (Number.isFinite(n)) rendered[key] = n;
-    }
-  }
-
-  // The scalar keys follow the same rule as a dimension's fields: blank omits, a number is
-  // written. A value that is not a valid number is never written (the form refuses it
-  // before this runs), so the key is dropped rather than sent as garbage.
-  for (const s of TIER_SCALARS) {
-    known.add(s.key);
-    const raw = (settings[s.key] ?? '').trim();
-    if (raw === '') continue;
-    const n = Number(raw);
-    if (Number.isFinite(n)) rendered[s.key] = n;
-  }
-
-  // A flag that is on is written as true; off omits the key (the server reads absent as off).
-  for (const f of TIER_FLAGS) {
-    known.add(f.key);
-    if (settings[f.key] === 'true') rendered[f.key] = true;
+  for (const key of known) {
+    if (values[key] !== undefined) rendered[key] = values[key];
   }
 
   // Anything the editor has no field for survives untouched.

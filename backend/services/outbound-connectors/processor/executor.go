@@ -173,15 +173,18 @@ func (e *Executor) executeHTTPCall(ctx context.Context, req *connectorwire.Conne
 			err: fmt.Errorf("httpCall secretRef %q: %w: the %q namespace holds webhook signing keys and "+
 				"cannot be used as a credential", h.SecretRef, httpsink.ErrAuthRefused, webhooksig.ReservedPrefix)}
 	}
+	// ONE resolve budget for every secret this call needs. rateWaitDeadline reserves a single
+	// secretResolveTimeout, so a bearer credential and a signing key must share it, and it ends
+	// sendMargin before the message's AckDeadline like the send does.
+	resolveCtx, cancelResolve := sendContext(ctx, secretResolveTimeout)
+	defer cancelResolve()
 	if h.SecretRef != "" {
 		auth = httpsink.Auth{Mode: httpsink.AuthBearer}
 		// Bound the resolve with its own timeout: it is the one otherwise-unbounded term inside the
 		// wait+resolve+send in-flight budget the egress limiter sizes against AckWait, so an indefinitely
 		// hung secret store (DB) must not pin the message past AckWait into a redelivery. Normally the
 		// resolve is a cached/fast envelope-decrypt, so this ceiling never trips in practice.
-		resolveCtx, cancelResolve := context.WithTimeout(ctx, secretResolveTimeout)
 		resolved, err := e.secrets.Resolve(resolveCtx, req.Tenant, connectorwire.HTTPCredentialSecretName(h.SecretRef))
-		cancelResolve()
 		// It used to be retried to the redelivery cap and then dead-lettered as exhausted, which
 		// reads as "the endpoint kept failing". Dead-lettered now as invalid, it says the rule's
 		// credential does not exist. The letter records it; nothing re-sends it, so this firing's
@@ -205,7 +208,7 @@ func (e *Executor) executeHTTPCall(ctx context.Context, req *connectorwire.Conne
 	// store error is retryable, and neither ever falls through to an unsigned send.
 	var signing *httpsink.Signing
 	if h.SigningSecretRef != "" {
-		keys, oc := e.resolveSigningKeys(ctx, req.Tenant, h.SigningSecretRef)
+		keys, oc := e.resolveSigningKeys(resolveCtx, req.Tenant, h.SigningSecretRef)
 		if oc != nil {
 			return *oc
 		}
@@ -256,9 +259,7 @@ func (e *Executor) executeHTTPCall(ctx context.Context, req *connectorwire.Conne
 // one while a rotation is open. It returns a non-nil outcome when the call must not be made. A
 // handle with no stored key, or a stored value that is not a signing secret, is terminal (a
 // redelivery asks the store the same question); any other store error is retryable.
-func (e *Executor) resolveSigningKeys(ctx context.Context, tenant, handle string) ([]string, *execOutcome) {
-	resolveCtx, cancel := context.WithTimeout(ctx, secretResolveTimeout)
-	defer cancel()
+func (e *Executor) resolveSigningKeys(resolveCtx context.Context, tenant, handle string) ([]string, *execOutcome) {
 	keys, err := webhooksig.ResolveKeys(resolveCtx, model.WebhookSigningBase(handle),
 		func(ctx context.Context, name string) (string, error) {
 			return e.secrets.Resolve(ctx, tenant, name)

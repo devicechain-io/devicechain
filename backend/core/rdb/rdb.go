@@ -76,7 +76,14 @@ func NewRdbManager(ms *core.Microservice, callbacks core.LifecycleCallbacks,
 // callbacks (see tenant_scope.go) can read the per-request/per-message tenant
 // from context. All tenant-scoped data access must go through this.
 func (rdb *RdbManager) DB(ctx context.Context) *gorm.DB {
-	return rdb.routed(ctx).WithContext(ctx)
+	base := rdb.routed(ctx)
+	if s := snapshotFrom(ctx); s != nil {
+		if s.manager != rdb || !s.matches(ctx, base) {
+			return failedDB(base, errSnapshotMismatch)
+		}
+		return s.tx.WithContext(ctx)
+	}
+	return base.WithContext(ctx)
 }
 
 // clampTotal leaves nonnegative values under 2^31 unchanged. Above that, the

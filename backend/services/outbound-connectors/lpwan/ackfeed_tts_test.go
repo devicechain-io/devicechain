@@ -248,3 +248,42 @@ func TestAReportNamingNoDeviceAtAllIsPoison(t *testing.T) {
 	require.Equal(t, 1, r.m.get(AckPoison))
 	require.Empty(t, r.resp.envs)
 }
+
+// A transmission reported after the feed's final read but before UNSENT is persisted is the last window
+// the conditional write guards. Losing it must leave the report unanswered (never a safe-to-retry
+// UNSENT), and the redelivery then sees the transmission and answers it as unanswered.
+func TestRecordUnsentLosingTheRaceToATransmissionPublishesNoRetrySafeAnswer(t *testing.T) {
+	r := newAckRig(t)
+	r.seedTTS(t)
+	r.pend.beforeUnsent = func() {
+		r.pend.mu.Lock()
+		defer r.pend.mu.Unlock()
+		at := r.now
+		for id, p := range r.pend.rows {
+			p.TransmittedAt = &at
+			r.pend.rows[id] = p
+		}
+	}
+	a := r.deliver(t, ttsFailed(0, "pkg/networkserver", "confirmed_multicast_downlink"), 1)
+	require.False(t, a.acked, "the message is left for redelivery")
+	require.Empty(t, r.resp.envs, "no answer, least of all a retry-safe one")
+	require.Equal(t, 1, r.m.get(AckContended))
+	require.False(t, r.pend.rows[1].Unsent, "no UNSENT marker was stored")
+
+	r.pend.beforeUnsent = nil
+	r.now = r.now.Add(SettleLease + time.Second)
+	r.deliver(t, ttsFailed(0, "pkg/networkserver", "confirmed_multicast_downlink"), 2)
+	require.Len(t, r.resp.envs, 1)
+	require.Equal(t, cmddownlink.ReachUnanswered, r.resp.envs[0].Reach)
+}
+
+func TestRecordUnsentStoreFailurePublishesNothing(t *testing.T) {
+	r := newAckRig(t)
+	r.seedTTS(t)
+	r.pend.unsentErr = errors.New("db down")
+	a := r.deliver(t, ttsFailed(0, "pkg/networkserver", "confirmed_multicast_downlink"), 1)
+	require.False(t, a.acked)
+	require.Empty(t, r.resp.envs)
+	require.Equal(t, 1, r.m.get(AckStoreFailed))
+	require.False(t, r.pend.rows[1].Unsent)
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/devicechain-io/dc-microservice/storehold/holdtest"
 	"github.com/devicechain-io/dc-microservice/streams"
@@ -254,6 +255,52 @@ func abandonedFact(t *testing.T) messaging.MaxDelivery {
 		Suffix:   streams.DeviceOwnership,
 		Original: &nats.RawStreamMsg{Subject: msg.Subject, Data: msg.Value},
 	}
+}
+
+func TestDelayedOwnershipCannotReplaceSmallerLiveIncarnation(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	api := model.NewApi(&rdb.RdbManager{Database: db})
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	u := raceUpdate("d", 17, at, 17)
+	u.Identity.Owners = model.Owners{Anchors: []string{"customer:live"}, At: at}
+	require.NoError(t, api.MergeProjectionEvent(ctx, u))
+	assertDelayedOwnershipIgnored(t, api, ctx, 23, at.Add(-time.Minute))
+}
+
+func assertDelayedOwnershipIgnored(t *testing.T, api *model.Api, ctx context.Context, deleted uint64, at time.Time) {
+	t.Helper()
+	snapshot := func() []any {
+		t.Helper()
+		rows := []any{&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestLocation{}, &model.DroppedMeasurement{}}
+		for _, row := range rows {
+			require.NoError(t, api.RDB.DB(ctx).Where("device_token = ?", "d").First(row).Error)
+		}
+		return rows
+	}
+	before := snapshot()
+	anchors := []string{"customer:deleted"}
+	applied, err := api.ApplyDeviceOwnership(ctx, "d", anchors, at, deleted)
+	require.NoError(t, err)
+	require.False(t, applied)
+	require.Equal(t, before, snapshot())
+
+	d := abandonedFact(t)
+	d.Original.Subject = "instance1.a.device-ownership"
+	d.Original.Data, err = dmproto.MarshalDeviceOwnershipChangedEvent(&dmcontract.DeviceOwnershipChangedEvent{
+		DeviceToken: "d", DeviceIncarnation: deleted, Anchors: anchors, ChangedTime: at,
+	})
+	require.NoError(t, err)
+	op := &OwnershipProcessor{Microservice: &core.Microservice{InstanceId: "instance1"}, Api: api, Hold: holdFor(&holdtest.Store{})}
+	recoverFact := op.RecoverDeliveries(func(context.Context, messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
+		return messaging.MaxDeliveryLettered, nil
+	})
+	outcome, err := recoverFact(t.Context(), d)
+	require.NoError(t, err)
+	require.Equal(t, messaging.MaxDeliveryLettered, outcome)
+	require.Equal(t, before, snapshot())
 }
 
 func TestOwnershipRecovery(t *testing.T) {

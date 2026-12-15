@@ -309,20 +309,25 @@ func (api *Api) RenameConnector(ctx context.Context, token string, newToken stri
 		if taken > 0 {
 			return ErrConnectorTokenTaken(token, newToken)
 		}
-		// 🔴 ONE COLUMN, NOT THE WHOLE ROW. Saving `current` would rewrite every field
-		// from a copy loaded a moment ago, so a concurrent edit of the draft's config
-		// landing in that window would be silently reverted by a mutation that changes
-		// only a name. This mutation takes no expectedUpdatedAt precondition, so the
-		// narrow write is what bounds it. It still passes through the token-grammar
-		// callback (a map destination is checked the same way a struct is) and the
-		// tenant-scope callback.
-		// Match the original token as well as the model's ID.
+		// v1.16 deletes history by ID but the parent by token. Pin a
+		// snapshot in the same transaction that releases the token. A stale
+		// delete cannot commit (or remove the credential) if this row lives.
+		var history []uint
+		if err := tx.Model(&ConnectorVersion{}).Where("connector_id = ?", current.ID).
+			Order("version ASC").Limit(1).Pluck("id", &history).Error; err != nil {
+			return err
+		}
+		// Leave concurrent draft edits alone and match both ID and token.
+		changes := map[string]any{"token": newToken}
+		if len(history) != 0 {
+			changes["rename_version_id"] = history[0]
+		}
 		res := rdb.AdvancingFrom(tx, current.UpdatedAt).Model(current).
-			Where("token = ?", token).Update("token", newToken)
+			Where("token = ?", token).Updates(changes)
 		if err := res.Error; err != nil {
 			// THE LOSING RACER ARRIVES HERE rather than through the Count above, and it
 			// must read exactly as the uncontended refusal does. Any uniqueness conflict
-			// on this write is the token's: it changes that one column and no other.
+			// on this write is the token's.
 			if conflict.Is(err) {
 				return ErrConnectorTokenTaken(token, newToken)
 			}
@@ -484,21 +489,21 @@ func (api *Api) RollbackConnector(ctx context.Context, token string, version int
 		return nil, fmt.Errorf("rollback requires re-pointing with updateConnector supplying the credential: %w", err)
 	}
 	// A concurrent edit can invalidate the credential check above.
-	if err := rdb.UpdateIfUnmoved(api.RDB.DB(ctx), conn, conn.UpdatedAt, map[string]any{
-		"type": snapshot.Type, "config": snapshot.Config,
-	}, ErrConflict); err != nil {
-		return nil, err
-	}
-	// Reload for the stored updated_at: the console takes the version from this response as
-	// its next precondition, and the copy in memory carries digits the database drops.
-	reloaded, err := api.ConnectorsByToken(ctx, []string{token})
+	var rolledBack Connector
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := rdb.UpdateIfUnmoved(tx, conn, conn.UpdatedAt, map[string]any{
+			"type": snapshot.Type, "config": snapshot.Config,
+		}, ErrConflict); err != nil {
+			return err
+		}
+		// Return the stored timestamp while the write still holds the row
+		// lock. After commit another connector could own the token.
+		return tx.First(&rolledBack, conn.ID).Error
+	})
 	if err != nil {
 		return nil, err
 	}
-	if len(reloaded) == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	return reloaded[0], nil
+	return &rolledBack, nil
 }
 
 // ErrNotPublished is returned by LatestPublishedConnector when the connector exists but

@@ -54,9 +54,9 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- ddl-catalog ---
 	{
-		Path: "backend/services/command-delivery/model/control_activation.go", Func: "dispatchGuardsMatch", Count: 1,
+		Path: "backend/services/command-delivery/model/control_activation.go", Func: "legacyDispatchGuardDormant", Count: 1,
 		Why: "readiness and activation inspect only PostgreSQL trigger and function metadata to verify the " +
-			"dispatch guards' mode and source. The command and verdict table names identify catalog entries",
+			"v1.16 dispatch guard stays disabled with its frozen source. The command and verdict table names identify catalog entries",
 	},
 	{
 		Path: "backend/services/command-delivery/model/control_activation.go", Func: "Api.CommandGrantsClear", Count: 1,
@@ -219,6 +219,22 @@ var rawSQLAllowList = []siteEntry{
 			"the DISTINCT tenant_id values of commands and command_control_floors after a bound cursor. It " +
 			"selects tenant IDs only and writes nothing; each tenant's floor is then read and recorded under " +
 			"that tenant's own context",
+	},
+
+	{
+		Path: "backend/core/controljournal/journal.go", Func: "Journal.EnforcingDispatchLocators", Count: 1,
+		Why: "system discovery on one evidence shard returns only tenant and command IDs. Both joins " +
+			"equate tenant IDs and the worker reloads each command under its own tenant context",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 1,
+		Why: "claims a bound page of enforcing tenant IDs on one shard. The freshness subquery joins " +
+			"on tenant_id and the optional PostgreSQL expression only takes a transaction advisory lock",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.writeFloorBatch", Count: 1,
+		Why: "finds busy floor keys for the claimed tenants. Both reads bind the same tenant list and " +
+			"the comparison includes tenant_id, placement_epoch and incarnation. Returns tenant IDs only",
 	},
 
 	// --- tenant-write ---

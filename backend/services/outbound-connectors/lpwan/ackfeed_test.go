@@ -43,7 +43,10 @@ type memPending struct {
 	claimErr error
 	// onClaim runs inside Claim, before it answers (a test hook for what happens in that window).
 	onClaim func()
-	lease   map[uint]time.Time
+	// beforeUnsent runs before RecordUnsent takes the lock; unsentErr fails it.
+	beforeUnsent func()
+	unsentErr    error
+	lease        map[uint]time.Time
 	// heldDeleteRefused counts deletes that did not hold the lease.
 	heldDeleteRefused int
 }
@@ -124,6 +127,12 @@ func (m *memPending) Claim(_ context.Context, p *Pending, now time.Time, lease t
 }
 
 func (m *memPending) RecordUnsent(_ context.Context, p *Pending, token time.Time) (bool, error) {
+	if m.beforeUnsent != nil {
+		m.beforeUnsent()
+	}
+	if m.unsentErr != nil {
+		return false, m.unsentErr
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	row, ok := m.rows[p.ID]

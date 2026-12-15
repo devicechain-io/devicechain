@@ -188,6 +188,10 @@ func (s *Service) UpdateRole(ctx context.Context, scope, token string, request *
 	} else {
 		err = s.iam.UpdateRole(ctx, r)
 	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// Deleted between this call's read and its write: the same not-found the read gives.
+		return nil, ErrRoleNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -421,6 +425,8 @@ type TenantInput struct {
 // keeps the shared GovernanceOverrides validate/applyTo pair as the single place the
 // rules live.
 type TenantUpdateRequest struct {
+	ExpectedRevision dcgraphql.OptionalString
+
 	Name dcgraphql.OptionalString
 	// TierToken re-packages the tenant, which is a legitimate live operation (ADR-065
 	// decision 14: settings-only — nothing durable is keyed on the tier, so it needs no
@@ -672,7 +678,10 @@ func (s *Service) UpdateTenant(ctx context.Context, token string, request *Tenan
 	t.Config = config
 	t.AiExternalEnabled = request.AiExternalEnabled.ApplyTo(t.AiExternalEnabled)
 	overrides.applyTo(t)
-	if err := s.iam.UpdateTenant(ctx, t, request.columns()); err != nil {
+	if err := s.iam.UpdateTenant(ctx, t, request.columns(), request.ExpectedRevision.Value); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrTenantNotFound // deleted between this call's read and its write
+		}
 		return nil, err
 	}
 	return s.iam.TenantByToken(ctx, token)
@@ -859,6 +868,8 @@ type TierInput struct {
 // Every field now has it, so config needs no exception: omitted leaves it alone,
 // explicit null (or "" or "{}") clears it, an object replaces it.
 type TierUpdateRequest struct {
+	ExpectedRevision dcgraphql.OptionalString
+
 	Name        dcgraphql.OptionalString
 	Description dcgraphql.OptionalString
 	// Config is the tier's settings blob as a JSON object string, validated against the
@@ -981,7 +992,10 @@ func (s *Service) UpdateTenantTier(ctx context.Context, token string, request *T
 		t.Config = config
 		columns = append(columns, "config")
 	}
-	if err := s.iam.UpdateTenantTier(ctx, t, columns); err != nil {
+	if err := s.iam.UpdateTenantTier(ctx, t, columns, request.ExpectedRevision.Value); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrTierNotFound // deleted between this call's read and its write
+		}
 		return nil, err
 	}
 	return s.iam.TenantTierByToken(ctx, token)
@@ -996,7 +1010,15 @@ func (s *Service) UpdateTenantTier(ctx context.Context, token string, request *T
 // catalog's own bound) and per token (a tier token's own maximum length), so an
 // oversized request is refused with LIMIT_EXCEEDED rather than walked, or echoed in a
 // mismatch error.
-func (s *Service) ReorderTenantTiers(ctx context.Context, orderedTokens []string) error {
+func (s *Service) ReorderTenantTiers(ctx context.Context, orderedTokens, expectedOrder []string) error {
+	if len(expectedOrder) > MaxTenantTiers {
+		return limit.Exceeded("expectedOrder", len(expectedOrder), MaxTenantTiers)
+	}
+	for _, tok := range expectedOrder {
+		if len(tok) > core.MaxTokenLen {
+			return limit.Exceeded("expectedOrder entry length", len(tok), core.MaxTokenLen)
+		}
+	}
 	if len(orderedTokens) > MaxTenantTiers {
 		return limit.Exceeded("orderedTokens", len(orderedTokens), MaxTenantTiers)
 	}
@@ -1005,7 +1027,7 @@ func (s *Service) ReorderTenantTiers(ctx context.Context, orderedTokens []string
 			return limit.Exceeded("orderedTokens entry length", len(tok), core.MaxTokenLen)
 		}
 	}
-	return s.iam.ReorderTenantTiers(ctx, orderedTokens)
+	return s.iam.ReorderTenantTiers(ctx, orderedTokens, expectedOrder)
 }
 
 // DeleteTenantTier removes a tier. Idempotent: a missing tier returns (false, nil).

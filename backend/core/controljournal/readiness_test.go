@@ -62,6 +62,8 @@ func TestAssessReadiness(t *testing.T) {
 		want       ReadinessBlocker
 	}{
 		{name: "clean observations"},
+		{"armed DM", DeviceManagement, func(e *ReadinessEvidence) { e.Guard = GuardArmed }, ReadinessBlocker{}},
+		{"armed CD", CommandDelivery, func(e *ReadinessEvidence) { e.Guard = GuardArmed }, ReadinessBlocker{}},
 		{"missing guard", DeviceManagement, func(e *ReadinessEvidence) { e.Guard = GuardMissing },
 			ReadinessBlocker{Area: DeviceManagement, Code: "DATABASE_GUARD_MISSING"}},
 		{"incorrect guard", CommandDelivery, func(e *ReadinessEvidence) { e.Guard = GuardIncorrect },
@@ -243,7 +245,7 @@ func TestReadinessEvidencePreservesScopedRefusal(t *testing.T) {
 func TestPreparedStampsRequireExplicitValues(t *testing.T) {
 	db := putest.NewSQLiteDB(t, &Row{})
 	dry := db.Session(&gorm.Session{DryRun: true, Initialized: true})
-	_, err := readGuard(dry, GuardContract{})
+	_, err := GuardContract{}.Inspect(dry)
 	require.ErrorIs(t, err, gorm.ErrDryRunModeUnsupported)
 	_, predicate, ok := strings.Cut(dry.Statement.SQL.String(), "FROM prepared WHERE ")
 	require.True(t, ok)
@@ -264,10 +266,14 @@ func TestReadinessGuardRequiresDormantCatalogContract(t *testing.T) {
 		ConstraintCorrect: true, EpochPresent: true, EpochCorrect: true, PreparedPresent: true,
 		PreparedCorrect: true, PreparedKeyCorrect: true, PreparedCheckCorrect: true, StampsPresent: true, StampsCorrect: true}
 	require.Equal(t, GuardDormant, good.status(true))
+	armed := good
+	armed.TriggerCorrect, armed.Armed = false, true
+	require.Equal(t, GuardArmed, armed.status(true))
 	for _, tc := range []struct {
 		name, want string
 		plant      func(*guardCatalog)
 	}{
+		{"marker default", GuardIncorrect, func(g *guardCatalog) { g.MarkerDefault = true }},
 		{"missing trigger", GuardMissing, func(g *guardCatalog) { g.TriggerPresent = false }},
 		{"wrong trigger", GuardIncorrect, func(g *guardCatalog) { g.TriggerCorrect = false }},
 		{"missing shadow constraint", GuardMissing, func(g *guardCatalog) { g.ConstraintPresent = false }},
@@ -300,4 +306,40 @@ func TestReadinessPolicyFloorMustBeCurrentShadow(t *testing.T) {
 	require.Empty(t, readinessPolicyRevision(Policy{}, now))
 	good.Effective = "ENFORCE"
 	require.Empty(t, readinessPolicyRevision(good, now))
+}
+
+// Exercise the catalog predicates the database evaluates even when this
+// gate has no PostgreSQL. SQLite min over booleans is bool_and.
+func TestArmCatalogRequiresEveryTriggerAndValidatedChecks(t *testing.T) {
+	db := putest.NewSQLiteDB(t, &Row{})
+	dry := db.Session(&gorm.Session{DryRun: true, Initialized: true})
+	_, err := GuardContract{}.Inspect(dry)
+	require.ErrorIs(t, err, gorm.ErrDryRunModeUnsupported)
+	query := dry.Statement.SQL.String()
+	_, tail, ok := strings.Cut(query, " AS trigger_correct,")
+	require.True(t, ok)
+	armed, _, ok := strings.Cut(tail, " AS armed,")
+	require.True(t, ok)
+	armed = strings.ReplaceAll(armed, "bool_and", "min")
+	for _, mode := range []string{"A", "O", "D"} {
+		for _, body := range []string{"current", "old"} {
+			var result bool
+			require.NoError(t, db.Raw(`WITH guard_trigger(correct, tgenabled, prosrc) AS
+(VALUES (true,'A','current'), (true,?,?)) SELECT `+armed, mode, body, "current").Row().Scan(&result))
+			require.Equal(t, mode == "A" && body == "current", result)
+		}
+	}
+	for _, required := range []string{
+		"s.relkind = 'r' AND s.relpersistence = 'p'",
+		"t.tgtype = e.\"EventMask\"",
+		"contype = 'c' AND convalidated AND pg_catalog.pg_get_expr",
+		"WHEN 'control_guard_shadow_only' THEN '(activation_epoch IS NULL)'",
+		"WHEN 'control_admission_policies_requested_check'",
+		"WHEN 'control_admission_policies_effective_check'",
+		"END) = 3 AS constraint_correct",
+		"NOT p.prosecdef AND p.proconfig IS NULL",
+		"pg_catalog.pg_db_role_setting",
+	} {
+		require.Contains(t, query, required)
+	}
 }

@@ -10,7 +10,25 @@ import (
 	"gorm.io/gorm"
 )
 
-var _ = MigrationChain.Register(NewDispatchCoverageSchema())
+// The coverage DDL replaces the guard body that v1.16 readiness probes compare
+// verbatim, and the writer migration restores it. Registered with the writer
+// DDL in the same transaction, an overlapping v1.16 pod never sees the body in
+// between. The writer migration keeps its own ID and still runs on its own, for
+// a database that recorded coverage before the two were joined.
+var _ = MigrationChain.Register(withDispatchWriter(NewDispatchCoverageSchema()))
+
+func withDispatchWriter(coverage *gormigrate.Migration) *gormigrate.Migration {
+	migrate := coverage.Migrate
+	coverage.Migrate = func(db *gorm.DB) error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			if err := migrate(tx); err != nil {
+				return err
+			}
+			return NewDispatchWriterSchema().Migrate(tx)
+		})
+	}
+	return coverage
+}
 
 // Both disabled triggers use this snapshot. Once enabled, even a legacy
 // worker's upsert takes the same device lock as dispatchAdmission. The

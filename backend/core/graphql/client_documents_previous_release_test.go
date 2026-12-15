@@ -54,7 +54,20 @@ type previousReleaseExemption struct {
 
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
-var previousReleaseExemptions = map[string]previousReleaseExemption{}
+var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#Tenants":                         {Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "TENANT_REVISION_REFUSAL", Why: tenantRevisionSkew},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#CreateTenant":                    {Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "TENANT_REVISION_REFUSAL", Why: tenantRevisionSkew},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#UpdateTenant":                    {Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "TENANT_REVISION_REFUSAL", Why: tenantRevisionSkew},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SetTenantEnabled":                {Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "TENANT_REVISION_REFUSAL", Why: tenantRevisionSkew},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#TenantTierCatalog":               {Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "TIER_REVISION_REFUSAL", Why: tenantRevisionSkew},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#CreateTenantTier":                {Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "TIER_REVISION_REFUSAL", Why: tenantRevisionSkew},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#UpdateTenantTier":                {Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "TIER_REVISION_REFUSAL", Why: tenantRevisionSkew},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#UpdateTenantWithoutRevision":     {Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "withoutExpectedRevision", Why: "the fallback for an older user-management: its request type grew expectedRevision, which this document never sends (withoutExpectedRevision strips it)"},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#UpdateTenantTierWithoutRevision": {Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "withoutExpectedRevision", Why: "the fallback for an older user-management: its request type grew expectedRevision, which this document never sends (withoutExpectedRevision strips it)"},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#ReorderTenantTiers":              {Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "EXPECTED_ORDER_REFUSAL", Why: "expectedOrder (v1.17): an older user-management does not take it, so the reorder is retried without it; that release still refuses a token set that is not exactly the current tiers"},
+}
+
+const tenantRevisionSkew = "tenant and tier revisions (v1.17): an older user-management serves no revision and takes no expectedRevision, so the edit is retried in the v1.16 shape, unchecked, as that release sent it"
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).

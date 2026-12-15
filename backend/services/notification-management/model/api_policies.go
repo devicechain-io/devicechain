@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sqlnull"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // CreateNotificationPolicy creates a policy and its rule set atomically. Each
@@ -173,16 +174,15 @@ func (api *Api) UpdateNotificationPolicy(ctx context.Context, token string,
 	// needs then — disabling it — and leave it un-fixable short of rewriting its quiet hours.
 	quietEdited := request.QuietHoursTimezone.Set || request.QuietHoursSlots.Set ||
 		request.QuietHoursBypassSeverity.Set
-	quiet := quietHoursColumns{
-		timezone: nullStrPtr(policy.QuietHoursTimezone),
-		slots:    policy.QuietHoursSlots,
-		bypass:   nullStrPtr(policy.QuietHoursBypassSeverity),
+	quietValues := func(p *NotificationPolicy) (quietHoursColumns, error) {
+		return validateQuietHours(
+			request.QuietHoursTimezone.ApplyTo(nullStrPtr(p.QuietHoursTimezone)),
+			request.QuietHoursSlots.ApplyTo(dcgraphql.MetadataStr(p.QuietHoursSlots)),
+			request.QuietHoursBypassSeverity.ApplyTo(nullStrPtr(p.QuietHoursBypassSeverity)))
 	}
+	var quiet quietHoursColumns
 	if quietEdited {
-		quiet, err = validateQuietHours(
-			request.QuietHoursTimezone.ApplyTo(nullStrPtr(policy.QuietHoursTimezone)),
-			request.QuietHoursSlots.ApplyTo(dcgraphql.MetadataStr(policy.QuietHoursSlots)),
-			request.QuietHoursBypassSeverity.ApplyTo(nullStrPtr(policy.QuietHoursBypassSeverity)))
+		quiet, err = quietValues(policy)
 		if err != nil {
 			return nil, err
 		}
@@ -215,58 +215,83 @@ func (api *Api) UpdateNotificationPolicy(ctx context.Context, token string,
 	readAt := policy.UpdatedAt
 
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		policy.Name = request.Name.ApplyToNullString(policy.Name)
-		policy.Description = request.Description.ApplyToNullString(policy.Description)
-		policy.Metadata = metadataJSON
-		policy.ThrottleSeconds = request.ThrottleSeconds.ApplyToNullInt64(policy.ThrottleSeconds)
-		policy.EscalateAfterSeconds = request.EscalateAfterSeconds.ApplyToNullInt64(policy.EscalateAfterSeconds)
-		policy.MaxEscalations = request.MaxEscalations.ApplyToNullInt64(policy.MaxEscalations)
-		policy.Enabled = enabled
-		// The cut-off moves only when the option turns on, never on another edit; it is
-		// cleared when the option turns off so the next opt-in starts fresh.
-		switch {
-		case notifyOnClear && policy.NotifyOnClear && !policy.NotifyOnClearSince.Valid:
-			// Already on with no stamp (it was switched on by a pod from before the column):
-			// pin the cut-off it has been measured against until now, so this edit does not
-			// move it.
-			policy.NotifyOnClearSince = sql.NullTime{Time: readAt, Valid: true}
-		case notifyOnClear && !policy.NotifyOnClear:
-			policy.NotifyOnClearSince = sql.NullTime{Time: time.Now().UTC(), Valid: true}
-		case !notifyOnClear:
-			policy.NotifyOnClearSince = sql.NullTime{}
+		// Quiet hours and the clear cut-off depend on other columns. Without
+		// a version predicate, fold them against the current locked header.
+		legacyCutoff := policy.NotifyOnClear && !policy.NotifyOnClearSince.Valid
+		if expectedUpdatedAt == nil && (quietEdited || request.NotifyOnClear.Set || legacyCutoff) {
+			var current NotificationPolicy
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, policy.ID).Error; err != nil {
+				return err
+			}
+			policy = &current
+			readAt = current.UpdatedAt
+			if quietEdited {
+				quiet, err = quietValues(policy)
+				if err != nil {
+					return err
+				}
+			}
 		}
-		policy.NotifyOnClear = notifyOnClear
-		policy.QuietHoursTimezone = rdb.NullStrOf(quiet.timezone)
-		policy.QuietHoursSlots = quiet.slots
-		policy.QuietHoursBypassSeverity = rdb.NullStrOf(quiet.bypass)
+
+		cols := map[string]any{}
+		if request.Name.Set {
+			cols["name"] = request.Name.ApplyToNullString(policy.Name)
+		}
+		if request.Description.Set {
+			cols["description"] = request.Description.ApplyToNullString(policy.Description)
+		}
+		if request.Metadata.Set {
+			cols["metadata"] = metadataJSON
+		}
+		if request.ThrottleSeconds.Set {
+			cols["throttle_seconds"] = request.ThrottleSeconds.ApplyToNullInt64(policy.ThrottleSeconds)
+		}
+		if request.EscalateAfterSeconds.Set {
+			cols["escalate_after_seconds"] = request.EscalateAfterSeconds.ApplyToNullInt64(policy.EscalateAfterSeconds)
+		}
+		if request.MaxEscalations.Set {
+			cols["max_escalations"] = request.MaxEscalations.ApplyToNullInt64(policy.MaxEscalations)
+		}
+		if request.Enabled.Set {
+			cols["enabled"] = enabled
+		}
+		if request.QuietHoursTimezone.Set {
+			cols["quiet_hours_timezone"] = rdb.NullStrOf(quiet.timezone)
+		}
+		if request.QuietHoursSlots.Set {
+			cols["quiet_hours_slots"] = quiet.slots
+		}
+		if request.QuietHoursBypassSeverity.Set {
+			cols["quiet_hours_bypass_severity"] = rdb.NullStrOf(quiet.bypass)
+		}
+		if request.NotifyOnClear.Set {
+			cols["notify_on_clear"] = notifyOnClear
+			if !notifyOnClear {
+				cols["notify_on_clear_since"] = sql.NullTime{}
+			} else if !policy.NotifyOnClear {
+				cols["notify_on_clear_since"] = sql.NullTime{Time: time.Now().UTC(), Valid: true}
+			}
+		}
+		// Pin the legacy fallback before moving updated_at.
+		if policy.NotifyOnClear && !policy.NotifyOnClearSince.Valid && (!request.NotifyOnClear.Set || notifyOnClear) {
+			cols["notify_on_clear_since"] = sql.NullTime{Time: readAt, Valid: true}
+		}
+		// Write the header first so a miss rolls back before touching any rules.
 		if expectedUpdatedAt == nil {
-			// No precondition: the unconditional write, last write wins.
-			if err := rdb.AdvancingFrom(tx, readAt).Omit("Rules").Save(policy).Error; err != nil {
+			if err := rdb.UpdateLoaded(tx, policy, readAt, cols); err != nil {
 				return err
 			}
 		} else {
-			// The FIRST statement in the transaction, before the rule set is touched: a
-			// refusal returns before the delete below, and the rollback covers the rest.
-			//
-			// The map names every header column this update can change, so it is never
-			// empty, and each value is the folded one — an omitted field writes back what
-			// was read, a cleared one writes NULL, and false and 0 are written rather than
-			// skipped as a struct update would.
-			if err := rdb.UpdateIfUnmoved(tx, policy, readAt, map[string]any{
-				"name":                   policy.Name,
-				"description":            policy.Description,
-				"metadata":               policy.Metadata,
-				"throttle_seconds":       policy.ThrottleSeconds,
-				"escalate_after_seconds": policy.EscalateAfterSeconds,
-				"max_escalations":        policy.MaxEscalations,
-				"enabled":                policy.Enabled,
-				"notify_on_clear":        policy.NotifyOnClear,
-				"notify_on_clear_since":  policy.NotifyOnClearSince,
-
-				"quiet_hours_timezone":        policy.QuietHoursTimezone,
-				"quiet_hours_slots":           policy.QuietHoursSlots,
-				"quiet_hours_bypass_severity": policy.QuietHoursBypassSeverity,
-			}, ErrConflict); err != nil {
+			if len(cols) == 0 {
+				// A rules-only or empty guarded edit must move the version too.
+				cols["name"] = policy.Name
+			}
+			if err := rdb.UpdateIfUnmoved(tx, policy, readAt, cols, ErrConflict); err != nil {
+				if err == ErrConflict {
+					if miss := tx.Select("id").First(&NotificationPolicy{}, policy.ID).Error; miss != nil {
+						return miss
+					}
+				}
 				return err
 			}
 		}

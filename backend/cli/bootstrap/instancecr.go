@@ -454,7 +454,7 @@ func writeInstanceCR(ctx context.Context, dyn dynamic.Interface, id string, spec
 // the first-bootstrap record. Only the bootstrap's write (writeBootstrapDecl) decides
 // it; every other writer carries it.
 func writeInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, spec dcv1beta1.InstanceSpec,
-	dcctlVersion, phase string, mark firstBootstrapMark, hold ...bool) error {
+	dcctlVersion, phase string, mark firstBootstrapMark, hold ...*Writers) error {
 	if err := ValidateInstanceSpec(spec); err != nil {
 		return err
 	}
@@ -471,8 +471,8 @@ func writeInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, sp
 // the spec. An upgrade can retry a conflict by fetching that snapshot and rebuilding
 // the spec together. A bootstrap supplies a fixed spec and does not retry.
 func writeValidatedInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, existing *dcv1beta1.Instance,
-	spec dcv1beta1.InstanceSpec, dcctlVersion, phase string, mark firstBootstrapMark, hold ...bool) error {
-	recovery := len(hold) == 1 && hold[0]
+	spec dcv1beta1.InstanceSpec, dcctlVersion, phase string, mark firstBootstrapMark, hold ...*Writers) error {
+	recovery := len(hold) > 0
 	if err := checkRecoveryDeclaration(existing, recovery); err != nil {
 		return err
 	}
@@ -543,8 +543,20 @@ func writeValidatedInstanceDecl(ctx context.Context, dyn dynamic.Interface, id s
 	if err != nil {
 		return err
 	}
+	write := func(ctx context.Context) error {
+		if existing == nil {
+			_, err := dyn.Resource(instanceGVR).Create(ctx, obj, metav1.CreateOptions{})
+			return err
+		}
+		_, err := dyn.Resource(instanceGVR).Update(ctx, obj, metav1.UpdateOptions{})
+		return err
+	}
+	if recovery {
+		err = hold[0].Attempt(ctx, "writing the held instance declaration", 0, write)
+	} else {
+		err = write(ctx)
+	}
 	if existing == nil {
-		_, err = dyn.Resource(instanceGVR).Create(ctx, obj, metav1.CreateOptions{})
 		if err != nil {
 			return fmt.Errorf("recording the instance declaration %q: %w", id, err)
 		}
@@ -556,7 +568,7 @@ func writeValidatedInstanceDecl(ctx context.Context, dyn dynamic.Interface, id s
 	//
 	// The claim Lease excludes other dcctl runs. The precondition also protects
 	// writes from other clients, including the operator and direct CR edits.
-	if _, err := dyn.Resource(instanceGVR).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+	if err != nil {
 		if apierrors.IsConflict(err) {
 			return fmt.Errorf("the declaration for instance %q changed while this run was writing it; "+
 				"something else is editing it — re-run once you know what: %w", id, err)

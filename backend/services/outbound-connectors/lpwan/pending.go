@@ -130,7 +130,7 @@ func fromRow(r LpwanPendingAck) Pending {
 	return Pending{ID: r.ID, Tenant: r.TenantId, Integration: r.Integration, DeviceToken: r.DeviceToken,
 		DevEUI: r.DevEUI, DeviceRef: deref(r.DeviceRef), CommandToken: r.CommandToken, DispatchNonce: r.DispatchNonce,
 		QueueItemID: r.QueueItemID, DeadlineAt: r.DeadlineAt, TransmittedAt: r.TransmittedAt,
-		AckFrameCounter: r.AckFrameCounter, Unsent: r.UnsentUntil != nil}
+		AckFrameCounter: r.AckFrameCounter, Unsent: r.UnsentUntil != nil && r.AckFrameCounter == nil}
 }
 
 func deref(s *string) string {
@@ -193,19 +193,27 @@ func (s *DBPending) Claim(ctx context.Context, p *Pending, now time.Time, lease 
 	token := now.Add(lease).UTC().Truncate(time.Microsecond)
 	row := LpwanPendingAck{ID: p.ID}
 	q := s.db(ctx, p.Tenant).Model(&row).Where("id = ?", p.ID)
-	updates := map[string]any{"settling_until": token}
+	updates := map[string]any{}
 	if p.Unsent {
-		q = q.Where("unsent_until <= ?", now.UTC())
-		updates = map[string]any{"unsent_until": token, "deadline_at": token}
+		q = q.Where("unsent_until <= ? AND ack_frame_counter IS NULL", now.UTC())
+		updates["unsent_until"] = token
+		updates["deadline_at"] = token
 	} else {
-		q = q.Where("settling_until IS NULL OR settling_until <= ?", now.UTC())
+		// Even a stale snapshot can reclaim an acknowledgement, but never
+		// turn a proven drop into a timeout.
+		q = q.Where("settling_until IS NULL OR settling_until <= ? OR (ack_frame_counter IS NOT NULL AND unsent_until <= ?)", now.UTC(), now.UTC())
+		updates["settling_until"] = gorm.Expr("CASE WHEN ack_frame_counter IS NULL THEN ? ELSE settling_until END", token)
+		updates["unsent_until"] = gorm.Expr("CASE WHEN ack_frame_counter IS NOT NULL THEN ? ELSE unsent_until END", token)
 	}
 	if ack != nil {
 		updates["ack_frame_counter"] = gorm.Expr("COALESCE(ack_frame_counter, ?)", *ack)
-		// An acknowledged frame can no longer time out. Keep it off old
-		// pods' deadline lists during rollout. New sweepers also select
-		// recorded acknowledgements as soon as their lease expires.
-		updates["deadline_at"] = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+		// v1.16 may have listed the row before the ack. Fence its claim
+		// as well as its deadline scan. Like a proven drop, a recorded
+		// ack uses the separate retry lease until publication succeeds.
+		fence := time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+		updates["deadline_at"] = fence
+		updates["settling_until"] = fence
+		updates["unsent_until"] = token
 	}
 	// An Expired snapshot can predate a different settler's entire lease.
 	// Read back the evidence in the same statement that wins the next one.
