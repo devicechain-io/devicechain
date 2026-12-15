@@ -178,6 +178,12 @@ var rawSQLAllowList = []siteEntry{
 			"writer counts grouped by tenant and day. The report reads totals under tenant scope.",
 	},
 	{
+		Path: "backend/services/command-delivery/model/usage_commands.go", Func: "foldUsageCommands", Count: 1,
+		Why: "one bounded batch of the instance-wide seal, under a system context: it moves closed-day writer " +
+			"stripes into the per-tenant totals, grouped and keyed by (tenant_id, day), and touches no day after " +
+			"the drained boundary. Readers see totals only through the tenant-scoped report.",
+	},
+	{
 		Path: "backend/services/event-management/model/usage.go", Func: "rollupHour", Count: 4,
 		Why: "the usage rollup reads EVERY tenant's events for one hour on purpose, under a system context, " +
 			"and writes per-tenant rows: the hour statement GROUPs BY tenant_id and inserts the device set " +

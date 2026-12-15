@@ -4,6 +4,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ func TestCommandUsageCaptureInstallsWithCoverageInOneTransaction(t *testing.T) {
 	db, mock := commandUsageDB(t)
 	// A busy old writer must make the DDL give up its place in the queue.
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL lock_timeout = '250ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	expectUsageTimeouts(mock)
 	mock.ExpectExec(`SAVEPOINT`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`CREATE TABLE`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`CREATE TABLE`).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -41,7 +42,7 @@ func TestCommandUsageCaptureInstallsWithCoverageInOneTransaction(t *testing.T) {
 	mock.ExpectExec(`ROLLBACK TO SAVEPOINT`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectRollback()
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL lock_timeout = '250ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	expectUsageTimeouts(mock)
 	mock.ExpectExec(`SAVEPOINT`).WillReturnResult(sqlmock.NewResult(0, 0))
 	for _, pattern := range []string{
 		`CREATE TABLE IF NOT EXISTS "command-delivery"\.usage_command_coverage`,
@@ -65,17 +66,28 @@ func expectCommandElection(mock sqlmock.Sqlmock, won bool) {
 	mock.ExpectQuery(`SELECT pg_try_advisory_xact_lock`).WillReturnRows(sqlmock.NewRows([]string{"won"}).AddRow(won))
 }
 
-func expectCommandFence(mock sqlmock.Sqlmock) *sqlmock.ExpectedExec {
+func expectUsageTimeouts(mock sqlmock.Sqlmock) {
 	mock.ExpectExec(`SET LOCAL lock_timeout = '250ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`SET LOCAL statement_timeout = '5s'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '1s'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`SET LOCAL idle_in_transaction_session_timeout = '1s'`).WillReturnResult(sqlmock.NewResult(0, 0))
-	return mock.ExpectExec(`DO .*IF NOT EXISTS .*sealed_through IS NULL OR sealed_through < .*THEN RETURN; END IF;.*LOCK TABLE "command-delivery"\.commands IN SHARE MODE;.*UPDATE "command-delivery"\.usage_command_coverage SET sealed_through = GREATEST\(.*clock_timestamp\(\) AT TIME ZONE 'UTC'\)::date - 1\)`)
+}
+
+func expectCommandFence(mock sqlmock.Sqlmock) *sqlmock.ExpectedExec {
+	expectUsageTimeouts(mock)
+	return mock.ExpectExec(`DO .*IF NOT EXISTS .*drained_through IS NULL OR drained_through <= sealed_through.*THEN RETURN; END IF;.*LOCK TABLE "command-delivery"\.commands IN SHARE MODE;.*UPDATE "command-delivery"\.usage_command_coverage SET drained_through = \(clock_timestamp\(\) AT TIME ZONE 'UTC'\)::date - 1;`)
+}
+
+func expectCommandBatch(mock sqlmock.Sqlmock) *sqlmock.ExpectedExec {
+	mock.ExpectBegin()
+	expectCommandElection(mock, true)
+	expectUsageTimeouts(mock)
+	return mock.ExpectExec(`WITH batch AS .*WHERE day <= \(SELECT drained_through .*ORDER BY day LIMIT 512 FOR UPDATE.*DELETE FROM .*tenant_usage_command_stripes.*WHERE s.ctid = b.ctid RETURNING.*INSERT INTO .*tenant_usage_commands .*sum\(count\).*GROUP BY tenant_id, day.*count = totals.count \+ EXCLUDED.count`)
 }
 
 func TestCommandUsageCollectsIndependentWriterStripesAtSeal(t *testing.T) {
 	db, mock := commandUsageDB(t)
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL lock_timeout = '250ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	expectUsageTimeouts(mock)
 	mock.ExpectQuery(`information_schema.tables`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	for _, pattern := range []string{
 		`CREATE TABLE "tenant_usage_command_stripes".*"tenant_id" varchar\(128\).*PRIMARY KEY \("tenant_id","day","writer"\)`,
@@ -121,9 +133,42 @@ func TestReadUsageCommandsDrainsWritersOnlyToAdvanceTheSeal(t *testing.T) {
 		expectCommandElection(mock, true)
 		expectCommandFence(mock).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectCommit()
+		expectCommandBatch(mock).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		expectCommandBatch(mock).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`UPDATE .*usage_command_coverage SET sealed_through = drained_through .*sealed_through IS NULL OR sealed_through < drained_through`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
 		expectCommandUsageRead(mock, cutover, sealed, "2026-11-02", "2026-11-03",
 			sqlmock.NewRows([]string{"tenant_id", "day", "count"}).AddRow("acme", cutover, 4))
 		report, err := ReadUsageCommands(t.Context(), &rdb.RdbManager{Database: db}, "acme", cutover.AddDate(0, 0, -1), sealed.AddDate(0, 0, 5))
+		require.NoError(t, err)
+		require.Equal(t, want, report.Days)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("interrupted catch-up commits a batch and reserves history time", func(t *testing.T) {
+		db, mock := commandUsageDB(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:seal-budget", func(tx *gorm.DB) {
+			end, ok := tx.Statement.Context.Deadline()
+			require.True(t, ok)
+			require.Greater(t, deadline.Sub(end), time.Second)
+		}))
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT sealed_through IS NULL`).WillReturnRows(sqlmock.NewRows([]string{"due"}).AddRow(true))
+		expectCommandElection(mock, true)
+		expectCommandFence(mock).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectCommit()
+		expectCommandBatch(mock).WillReturnResult(sqlmock.NewResult(0, 3))
+		mock.ExpectCommit()
+		expectCommandBatch(mock).WillReturnError(context.DeadlineExceeded)
+		mock.ExpectRollback()
+		expectCommandUsageRead(mock, cutover, sealed, "2026-11-02", "2026-11-03",
+			sqlmock.NewRows([]string{"tenant_id", "day", "count"}).AddRow("acme", cutover, 4))
+		report, err := ReadUsageCommands(ctx, &rdb.RdbManager{Database: db}, "acme", cutover, sealed.AddDate(0, 0, 1))
 		require.NoError(t, err)
 		require.Equal(t, want, report.Days)
 		require.NoError(t, mock.ExpectationsWereMet())

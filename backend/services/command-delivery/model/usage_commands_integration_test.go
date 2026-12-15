@@ -74,7 +74,7 @@ func TestUsageCommandFenceOnPostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(machineryCtx(core.WithTenant(t.Context(), "fence")), 10*time.Second)
 	defer cancel()
 	sys := base.RDB.DB(core.WithSystemContext(t.Context()))
-	require.NoError(t, sys.Exec(`UPDATE "command-delivery".usage_command_coverage SET sealed_through = NULL`).Error)
+	require.NoError(t, sys.Exec(`UPDATE "command-delivery".usage_command_coverage SET sealed_through = NULL, drained_through = NULL`).Error)
 	parked, release := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
@@ -115,4 +115,71 @@ func TestUsageCommandFenceOnPostgres(t *testing.T) {
 	require.Less(t, time.Since(start), 4*time.Second)
 	unblock()
 	require.NoError(t, <-done)
+}
+
+func TestUsageMigrationFrozenAfterTriggerPostgres(t *testing.T) {
+	base := newPostgresApiOn(t, "dcusagefreeze")
+	writer := batchLockReplica(t, base)
+	ctx, cancel := context.WithTimeout(machineryCtx(core.WithTenant(t.Context(), "freeze")), 8*time.Second)
+	defer cancel()
+	parked, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	require.NoError(t, base.RDB.Database.Callback().Raw().After("gorm:raw").Register("test:freeze-ddl", func(tx *gorm.DB) {
+		if tx.Error == nil && strings.Contains(tx.Statement.SQL.String(), "CREATE OR REPLACE TRIGGER count_usage_commands") {
+			close(parked)
+			<-release
+		}
+	}))
+	done := make(chan error, 1)
+	for _, m := range Migrations {
+		if m.ID == "20270310120000" {
+			go func() { done <- m.Migrate(base.RDB.DB(core.WithSystemContext(ctx))) }()
+		}
+	}
+	select {
+	case <-parked:
+	case err := <-done:
+		t.Fatalf("migration finished before trigger was parked: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	writeCtx, stop := context.WithTimeout(ctx, 4*time.Second)
+	defer stop()
+	_, err := writer.CreateCommand(writeCtx, &CommandCreateRequest{Token: "writer", DeviceToken: "outside", Name: "reboot"})
+	unblock()
+	require.NoError(t, err)
+	require.Error(t, <-done, "the server must have rolled back the frozen migration")
+}
+
+func TestUsageBatchResumePostgres(t *testing.T) {
+	base := newPostgresApiOn(t, "dcusagebatch")
+	sys := base.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, sys.Exec(`SET TIME ZONE 'UTC'`).Error)
+	require.NoError(t, sys.Exec(`TRUNCATE "command-delivery".tenant_usage_commands, "command-delivery".tenant_usage_command_stripes`).Error)
+	require.NoError(t, sys.Exec(`UPDATE "command-delivery".usage_command_coverage
+		SET first_day = CURRENT_DATE - 2, drained_through = CURRENT_DATE - 1, sealed_through = CURRENT_DATE - 2`).Error)
+	require.NoError(t, sys.Exec(`INSERT INTO "command-delivery".tenant_usage_command_stripes
+		SELECT 'batch', CURRENT_DATE - 1, i, 1 FROM generate_series(1, 513) i`).Error)
+	require.NoError(t, sys.Exec(`INSERT INTO "command-delivery".tenant_usage_command_stripes VALUES ('batch', CURRENT_DATE, 1, 5)`).Error)
+	require.NoError(t, sys.Exec(`INSERT INTO "command-delivery".tenant_usage_commands VALUES ('batch', CURRENT_DATE - 1, 7)`).Error)
+	require.NoError(t, sys.Transaction(func(tx *gorm.DB) error {
+		more, err := foldUsageCommands(tx)
+		require.True(t, more)
+		return err
+	}))
+	var partial int64
+	require.NoError(t, sys.Raw(`SELECT count FROM "command-delivery".tenant_usage_commands, "command-delivery".usage_command_coverage
+		WHERE tenant_id = 'batch' AND day > sealed_through`).Scan(&partial).Error)
+	require.EqualValues(t, 519, partial)
+	day := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
+	for range 2 {
+		report, err := ReadUsageCommands(t.Context(), base.RDB, "batch", day, day)
+		require.NoError(t, err)
+		require.Len(t, report.Days, 1)
+		require.EqualValues(t, 520, *report.Days[0].Count)
+	}
+	var open int64
+	require.NoError(t, sys.Raw(`SELECT count FROM "command-delivery".tenant_usage_command_stripes WHERE tenant_id = 'batch' AND day = CURRENT_DATE`).Scan(&open).Error)
+	require.EqualValues(t, 5, open)
 }

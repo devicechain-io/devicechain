@@ -16,8 +16,9 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
-	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-microservice/usagefeed"
 	"github.com/glebarez/sqlite"
@@ -25,7 +26,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestUsageSchemaImportsSealedPeerDaysOnFirstRead(t *testing.T) {
+func TestUsageAdminRouteImportsSealedPeerDaysOnFirstRead(t *testing.T) {
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		var count int64
@@ -79,13 +80,35 @@ func TestUsageSchemaImportsSealedPeerDaysOnFirstRead(t *testing.T) {
 		tx.Statement.SQL.WriteString(q)
 	}))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	api := model.NewApi(&rdb.RdbManager{Database: db})
-	schema := usageSchema(api, svcclient.NewPeers(infra, "event-management"), infra)
-	ctx := auth.WithClaims(t.Context(), &auth.Claims{TokenType: auth.TokenTypeIdentity, Authorities: []string{"usage:read"}})
-	ctx = context.WithValue(ctx, gqlcore.ContextApiKey, api)
-	res := schema.Exec(ctx, `{ tenantEventUsage(tenant: "acme", from: "2024-01-01", to: "2024-01-02") {
-		registeredDevices commandsAccepted } }`, "", nil)
-	require.Empty(t, res.Errors)
-	require.JSONEq(t, `{"tenantEventUsage":[{"registeredDevices":17,"commandsAccepted":9},
-		{"registeredDevices":null,"commandsAccepted":null}]}`, string(res.Data))
+
+	oldService, oldDB, oldAPI, oldRollup := Microservice, RdbManager, Api, UsageRollup
+	defer func() {
+		Microservice, RdbManager, Api, UsageRollup = oldService, oldDB, oldAPI, oldRollup
+	}()
+	Microservice = &core.Microservice{FunctionalArea: "event-management", Readiness: core.NewReadinessGate()}
+	Microservice.InstanceConfiguration.Infrastructure = infra
+	// Substitute only the store setup that needs TimescaleDB policies and
+	// analytics grants. Run the production AfterRdb hook on the real mux.
+	afterRdb := eventStoreReady(svcclient.NewPeers(infra, Microservice.FunctionalArea), func(_ context.Context, m *service.Managers) error {
+		RdbManager = m.Rdb
+		Api = model.NewApi(RdbManager)
+		return nil
+	})
+	require.NoError(t, afterRdb(t.Context(), &service.Managers{Rdb: &rdb.RdbManager{Database: db}}))
+
+	key, err := auth.GenerateKeyPair()
+	require.NoError(t, err)
+	require.True(t, Microservice.Readiness.MarkReady(auth.NewValidator(&key.PublicKey)))
+	issuer := auth.NewIssuer(key, "test", time.Minute, time.Hour)
+	id, err := issuer.IssueIdentity("op@example.com", "epoch", "sid", nil, []string{"usage:read"}, "jti")
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(
+		`{"query":"{ tenantEventUsage(tenant: \"acme\", from: \"2024-01-01\", to: \"2024-01-02\") { registeredDevices commandsAccepted } }"}`))
+	req.Header.Set("Authorization", "Bearer "+id.Token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	Microservice.Mux().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.JSONEq(t, `{"data":{"tenantEventUsage":[{"registeredDevices":17,"commandsAccepted":9},
+		{"registeredDevices":null,"commandsAccepted":null}]}}`, rec.Body.String())
 }
