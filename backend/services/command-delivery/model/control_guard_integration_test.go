@@ -19,7 +19,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestPostgresDispatchGuardShadowRollAndRollback(t *testing.T) {
+func TestPostgresDispatchGuardShadowRollAndReplay(t *testing.T) {
 	api := newPostgresApiOn(t, "dcdispatchguardroll")
 	ctx := context.Background()
 	sys := core.WithSystemContext(ctx)
@@ -48,6 +48,38 @@ VALUES ('held', 1, 1, 'PRESENT', 2, 1, 1, now(), now()) ON CONFLICT DO NOTHING`)
 		require.NoError(t, NewDispatchWriterSchema().Migrate(tx))
 		return NewDispatchWriterSchema().Migrate(tx)
 	}))
+	state, err := dispatchGuardV118().Inspect(db)
+	require.NoError(t, err)
+	require.Equal(t, controljournal.GuardDormant, state)
+	// A busy legacy writer must never leave half an arm or a waiting DDL
+	// request that blocks other tenants. Retry after that transaction ends.
+	busy := db.Begin()
+	require.NoError(t, busy.Error)
+	defer busy.Rollback()
+	require.NoError(t, busy.Exec(`LOCK TABLE "command-delivery".command_control_verdicts IN ROW EXCLUSIVE MODE`).Error)
+	start := time.Now()
+	require.ErrorContains(t, NewDispatchGuardArmSchema().Migrate(db), "command_control_verdicts")
+	require.Less(t, time.Since(start), 2*time.Second)
+	state, err = dispatchGuardV118().Inspect(db)
+	require.NoError(t, err)
+	require.Equal(t, controljournal.GuardDormant, state)
+	require.NoError(t, busy.Rollback().Error)
+	// Use one physical connection across the arm, as a pod with a
+	// cached whole-row policy query does. A lost migration marker replays.
+	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+		const warmed = `SELECT * FROM "command-delivery".control_admission_policies LIMIT 1`
+		for range 2 {
+			rows, err := conn.Raw(warmed).Rows()
+			require.NoError(t, err)
+			require.NoError(t, rows.Close())
+			require.NoError(t, NewDispatchGuardArmSchema().Migrate(conn))
+			assertDispatchGuardCatalog(t, conn)
+		}
+		return nil
+	}))
+	var staged int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM "command-delivery".control_activation_stages`).Scan(&staged).Error)
+	require.Zero(t, staged)
 	assertDispatchGuardCatalog(t, db)
 	require.NoError(t, db.Exec(`INSERT INTO "command-delivery".control_admission_policies
 (tenant_id, requested, effective, revision) VALUES ('held', 'INHERIT', 'SHADOW', 1)
@@ -55,12 +87,31 @@ ON CONFLICT (tenant_id) DO NOTHING`).Error)
 	modern := pgCommand(t, api, tenant, "v112", "pump", CommandQueued, time.Time{}, time.Time{}, "")
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	// An old worker can insert and upsert while another connection owns
+	// the per-device lock. Even an exclusive policy lock cannot stall verdicts.
 	lock := db.Begin()
 	require.NoError(t, lock.Error)
 	defer lock.Rollback()
 	require.NoError(t, lock.Exec(`LOCK TABLE "command-delivery".control_admission_policies IN ACCESS EXCLUSIVE MODE`).Error)
+	require.NoError(t, lock.Exec("SELECT pg_advisory_xact_lock(hashtext('held'), hashtext('pump'))").Error)
 	bounded, cancel := context.WithTimeout(tenant, 2*time.Second)
 	defer cancel()
+	for range 2 {
+		out := db.WithContext(bounded).Exec(`INSERT INTO "command-delivery".command_control_verdicts
+(tenant_id, placement_epoch, incarnation, command_id, token, created_at, status, dispatch_nonce,
+ device, point, generation, coverage_epoch, source_epoch, read_at, refresh_after, decision)
+SELECT tenant_id, 1, 1, id, token, created_at, status, dispatch_nonce, device_token, name,
+ 3, 1, 1, now(), now() + interval '1 minute', '{}'
+FROM "command-delivery".commands WHERE id = ?
+ON CONFLICT (tenant_id, placement_epoch, incarnation, command_id) DO UPDATE SET read_at = excluded.read_at`, old.ID)
+		require.NoError(t, out.Error)
+		require.EqualValues(t, 1, out.RowsAffected)
+	}
+	require.NoError(t, lock.Rollback().Error)
+	deviceLock := db.Begin()
+	require.NoError(t, deviceLock.Error)
+	defer deviceLock.Rollback()
+	require.NoError(t, deviceLock.Exec("SELECT pg_advisory_xact_lock(hashtext('held'), hashtext('pump'))").Error)
 	oldWorker := func(status, nonce string) {
 		t.Helper()
 		out := db.WithContext(bounded).Exec(`UPDATE "command-delivery".commands SET status = ?, dispatch_nonce = ? WHERE tenant_id = 'held' AND id = ?`, status, nonce, old.ID)
@@ -75,8 +126,17 @@ ON CONFLICT (tenant_id) DO NOTHING`).Error)
 	require.NoError(t, err)
 	require.True(t, won)
 	require.NotEqual(t, nonce, rotated)
-	oldWorker("SENT", "legacy-rollback")
-	require.NoError(t, lock.Rollback().Error)
+	oldWorker("SENT", "legacy-rotation")
+	require.NoError(t, deviceLock.Rollback().Error)
+	reconnect := pgCommand(t, api, tenant, "reconnect", "offline", CommandParked, time.Time{}, time.Time{}, "")
+	_, won, err = api.MarkSentByToken(tenant, reconnect.Token)
+	require.NoError(t, err)
+	require.True(t, won)
+	api.PullChannels = pullResolver{pull: map[string]bool{"d": true}}
+	enqueuePull(t, api, tenant, "pull", nil, nil)
+	pulled, err := api.PullCommands(tenant, "d", 1)
+	require.NoError(t, err)
+	require.Len(t, pulled, 1)
 	require.NoError(t, api.ControlJournal.Close(ctx))
 	require.False(t, control.Enforced)
 	plan, err := tenantpurge.Classify(sys, db)
@@ -101,6 +161,9 @@ func TestPostgresDispatchGuardEnforcingFixture(t *testing.T) {
 	tx := db.Begin()
 	require.NoError(t, tx.Error)
 	t.Cleanup(func() { _ = tx.Rollback().Error })
+	// This #4090 fixture still exercises the frozen enforcing writer
+	// function. The armed function refuses every forced grant (tested below).
+	require.NoError(t, NewDispatchWriterSchema().Migrate(tx))
 	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".control_admission_policies
 DROP CONSTRAINT control_guard_shadow_only, DROP CONSTRAINT control_admission_policies_effective_check`).Error)
 	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control_v2`).Error)
@@ -219,16 +282,12 @@ WHERE tenant_id = 'active' AND command_id = ?`, stale.ID).Error)
 
 func assertDispatchGuardCatalog(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	var matches int
-	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_catalog.pg_trigger t
-JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-WHERE t.tgrelid = '"command-delivery".commands'::regclass AND t.tgname = 'dc_enforce_dispatch_control'
-  AND NOT t.tgisinternal AND t.tgtype = 23 AND t.tgenabled = 'D' AND t.tgqual IS NULL
-  AND p.oid = '"command-delivery".dc_require_dispatch_control()'::regprocedure AND p.prosrc = ?`, dispatchGuardFunctionSource).Scan(&matches).Error)
-	require.Equal(t, 1, matches)
-	dormant, err := dispatchGuardsMatch(db, "D")
+	state, err := dispatchGuardV118().Inspect(db)
 	require.NoError(t, err)
-	require.True(t, dormant)
+	require.Equal(t, controljournal.GuardArmed, state)
+	legacy, err := legacyDispatchGuardDormant(db)
+	require.NoError(t, err)
+	require.True(t, legacy, "the v1.16 guard stays installed, disabled and unchanged")
 }
 
 func TestPostgresGrantDrainWaitsForLegacyClaim(t *testing.T) {
@@ -246,10 +305,8 @@ func TestPostgresGrantDrainWaitsForLegacyClaim(t *testing.T) {
 	}
 	guards := []string{"commands", "command_control_verdicts"}
 	names := []string{"dc_enforce_dispatch_control_v2", "dc_lock_dispatch_coverage"}
-	for i, table := range guards {
-		setGuard(table, " ENABLE ALWAYS TRIGGER "+names[i])
-		defer setGuard(table, " DISABLE TRIGGER "+names[i])
-	}
+	// The migrations armed both writer triggers already.
+	assertDispatchGuardCatalog(t, db)
 	legacy := db.Begin()
 	require.NoError(t, legacy.Error)
 	defer legacy.Rollback()
@@ -294,4 +351,78 @@ WHERE relation = '"command-delivery".commands'::regclass AND mode = 'ShareLock'
 		require.False(t, clear)
 		setGuard(table, " ENABLE ALWAYS TRIGGER "+names[i])
 	}
+	// An enabled v1.16 guard is drift too, even with both writer triggers armed.
+	setGuard("commands", " ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control")
+	clear, err = api.CommandGrantsClear(tenant, stamp)
+	require.ErrorIs(t, err, errControlDeferred)
+	require.False(t, clear)
+	setGuard("commands", " DISABLE TRIGGER dc_enforce_dispatch_control")
+}
+
+func TestPostgresDispatchArmRejectsDriftAndForcedClaims(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatcharm")
+	ctx := context.Background()
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	assertDispatchGuardCatalog(t, db)
+	for _, ddl := range []string{
+		`ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control_v2`,
+		`ALTER TABLE "command-delivery".commands ENABLE TRIGGER dc_enforce_dispatch_control_v2`,
+		`ALTER TABLE "command-delivery".command_control_verdicts DISABLE TRIGGER dc_lock_dispatch_coverage`,
+		`ALTER TABLE "command-delivery".command_control_verdicts ENABLE TRIGGER dc_lock_dispatch_coverage`,
+		`DROP TRIGGER dc_lock_dispatch_coverage ON "command-delivery".command_control_verdicts`,
+		`ALTER TABLE "command-delivery".control_activation_stages SET UNLOGGED`,
+		`ALTER TABLE "command-delivery".control_admission_policies DROP CONSTRAINT control_guard_shadow_only`,
+		`ALTER TABLE "command-delivery".control_admission_policies DROP CONSTRAINT control_admission_policies_requested_check`,
+		`ALTER TABLE "command-delivery".control_admission_policies DROP CONSTRAINT control_admission_policies_effective_check`,
+		`ALTER TABLE "command-delivery".command_control_verdicts ALTER COLUMN policy_revision SET DEFAULT 1`,
+		`CREATE OR REPLACE FUNCTION "command-delivery".dc_require_dispatch_control_v2() RETURNS trigger
+LANGUAGE plpgsql AS $control$` + dispatchWriterSource + `$control$`,
+	} {
+		t.Run(ddl[:12], func(t *testing.T) {
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			defer tx.Rollback()
+			require.NoError(t, tx.Exec(ddl).Error)
+			state, err := dispatchGuardV118().Inspect(tx)
+			require.NoError(t, err)
+			require.Contains(t, []string{controljournal.GuardMissing, controljournal.GuardIncorrect}, state, ddl)
+			require.ErrorContains(t, NewDispatchGuardArmSchema().Migrate(tx), "unexpected guard")
+		})
+	}
+
+	for _, tenant := range []string{"shadow", "staged", "active"} {
+		pgCommand(t, api, core.WithTenant(ctx, tenant), tenant+"-claim", "pump", CommandQueued, time.Time{}, time.Time{}, "")
+		pgCommand(t, api, core.WithTenant(ctx, tenant), tenant+"-rotate", "pump", CommandSent, time.Time{}, time.Time{}, "")
+	}
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".control_admission_policies
+DROP CONSTRAINT control_guard_shadow_only, DROP CONSTRAINT control_admission_policies_effective_check`).Error)
+	require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".control_activation_stages
+(tenant_id, prepared_epoch, prepared_revision) VALUES ('staged', 17, 3)`).Error)
+	require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".control_admission_policies
+(tenant_id, requested, effective, revision, activation_epoch)
+VALUES ('active', 'SHADOW', 'ENFORCE', 3, 17), ('shadow', 'INHERIT', 'SHADOW', 3, NULL)`).Error)
+	var winners []string
+	require.NoError(t, tx.Raw(`UPDATE "command-delivery".commands SET status = 'SENT', dispatch_nonce = 'new'
+WHERE status = 'QUEUED' RETURNING tenant_id`).Scan(&winners).Error)
+	require.Equal(t, []string{"shadow"}, winners)
+	// A rotation of an already SENT command fails retryably for a fenced
+	// tenant, so the transport never acknowledges a claim it did not win.
+	for _, tenant := range []string{"shadow", "staged", "active"} {
+		require.NoError(t, tx.SavePoint("rotate").Error)
+		out := tx.Exec(`UPDATE "command-delivery".commands SET dispatch_nonce = 'rotated'
+WHERE tenant_id = ? AND token = ?`, tenant, tenant+"-rotate")
+		if tenant == "shadow" {
+			require.NoError(t, out.Error)
+			require.EqualValues(t, 1, out.RowsAffected)
+			continue
+		}
+		require.ErrorContains(t, out.Error, "40001", tenant)
+		require.NoError(t, tx.RollbackTo("rotate").Error)
+	}
+	result := tx.Exec(`UPDATE "command-delivery".commands SET status = 'FAILED' WHERE status = 'SENT'`)
+	require.NoError(t, result.Error)
+	require.EqualValues(t, 4, result.RowsAffected)
 }
