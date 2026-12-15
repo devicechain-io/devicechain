@@ -94,11 +94,13 @@ func rawStates(file *ast.File, report func(token.Pos, string)) {
 // awaiting migration fails too. Remove each entry when its callers move.
 func TestSQLStateVocabulary(t *testing.T) {
 	remaining := map[string]string{
-		"core/rolloutfence/epoch.go":                                                 "P0F03 P0F04",
-		"core/rolloutfence/epoch_postgres_test.go":                                   "42501 P0F01 P0F01 P0F03 P0F03 P0F04 P0F04 P0F04 P0F05",
-		"core/rolloutfence/owner_postgres_test.go":                                   "40001 40001 42501 42501 42501 42501 42501 42501 P0F01 P0F02",
-		"core/rolloutfence/postgres.go":                                              "25001 55P03 P0F01 P0F02 P0F05",
-		"services/automation/model/api_intents.go":                                   "55P03",
+		"core/rolloutfence/epoch.go":               "P0F03 P0F04",
+		"core/rolloutfence/epoch_postgres_test.go": "42501 P0F01 P0F01 P0F03 P0F03 P0F04 P0F04 P0F04 P0F05",
+		"core/rolloutfence/owner_postgres_test.go": "40001 40001 42501 42501 42501 42501 42501 42501 P0F01 P0F02",
+		"core/rolloutfence/postgres.go":            "25001 55P03 P0F01 P0F02 P0F05",
+		"services/automation/model/api_intents.go": "55P03",
+		// A shipped migration is a frozen snapshot and is never edited; its lock-timeout retry keeps its literal.
+		"services/command-delivery/model/migration_usage_stripes.go":                 "55P03",
 		"services/event-management/model/calculated_backfill.go":                     "23505",
 		"services/event-management/model/migration_device_alt_id_key.go":             "40P01 55P03 57014",
 		"services/event-management/model/migration_index_trim.go":                    "40P01 53200 55P03 57014",

@@ -6,7 +6,6 @@ package usageinventory
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -42,6 +41,11 @@ func SealUsageInventory(ctx context.Context, mgr *rdb.RdbManager, now time.Time)
 		return sealUsageInventory(tx, cutoff)
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }
+
+// outsideCutoffState is raised by the seal block below when it runs outside the
+// inventory cutoff window or wakes before the cutoff; the pass is skipped and
+// retried on the next tick.
+const outsideCutoffState = "DC001"
 
 func sealUsageInventory(tx *gorm.DB, cutoff time.Time) error {
 	var elected bool
@@ -94,8 +98,7 @@ func sealUsageInventory(tx *gorm.DB, cutoff time.Time) error {
 		END IF;
 	END
 	$seal$`).Error
-	var state interface{ SQLState() string }
-	if errors.As(err, &state) && state.SQLState() == "DC001" {
+	if rdb.SQLState(err) == outsideCutoffState {
 		return core.ErrPassSkipped
 	}
 	return err
