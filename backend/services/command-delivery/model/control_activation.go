@@ -33,6 +33,7 @@ func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return active, core.ErrNoTenant
 	}
+	db = db.Session(&gorm.Session{NewDB: true, Context: tenantWideReadContext(ctx)})
 	var policy struct {
 		TenantId        string
 		Effective       control.Mode
@@ -80,6 +81,7 @@ func (api *Api) beginEnqueue(ctx context.Context, effect ControlEffect) (*enqueu
 }
 
 func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Time) (dispatchTenantEpoch, commandControlFloor, error) {
+	tx = tx.Session(&gorm.Session{NewDB: true, Context: tenantWideReadContext(tx.Statement.Context)})
 	var floor commandControlFloor
 	placement := api.RDB.EvidencePlacementOf(tx.Statement.Context)
 	incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, captured)
@@ -122,20 +124,25 @@ func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string
 			return errControlDeferred
 		}
 		api.controlBoundary(&row, active, r.activation.PolicyStamp)
+		var refusal *EnqueueRejected
 		switch row.Action {
 		case control.ActionContinue:
-			if err := api.commandInterlock(tx, active, row, 0); err != nil {
+			err := api.commandInterlock(tx, active, row, 0)
+			if err == nil {
+				continue
+			}
+			if !errors.As(err, &refusal) {
 				return err
 			}
 		case control.ActionRefuse:
-			const reason = "a control claim covers this command"
-			if partial == nil {
-				return rejected(RejectionCode(d.Reason), reason)
-			}
-			*partial = append(*partial, BatchDeviceRefusal{DeviceToken: device, Code: RejectionCode(d.Reason), Reason: reason})
+			refusal = rejected(RejectionCode(d.Reason), "a control claim covers this command")
 		default:
 			return errControlDeferred
 		}
+		if partial == nil {
+			return refusal
+		}
+		*partial = append(*partial, BatchDeviceRefusal{DeviceToken: device, Code: refusal.Code, Reason: refusal.Reason})
 	}
 	return nil
 }
@@ -162,20 +169,26 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 			if err := tx.Exec(`LOCK TABLE "command-delivery".commands IN SHARE MODE`).Error; err != nil {
 				return errors.Join(errControlDeferred, err)
 			}
-			var guards int
-			err := tx.Raw(`SELECT count(*) FROM pg_catalog.pg_trigger t
-				JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-				WHERE (t.tgrelid, t.tgname) IN (
-					('"command-delivery".commands'::regclass, 'dc_enforce_dispatch_control'),
-					('"command-delivery".command_control_verdicts'::regclass, 'dc_lock_dispatch_coverage'))
-				AND t.tgenabled = 'A' AND t.tgtype = 23 AND t.tgqual IS NULL AND t.tgattr::text = ''
-				AND p.oid = '"command-delivery".dc_require_dispatch_control()'::regprocedure
-				AND p.prosrc = ?`, dispatchCoverageSource).Scan(&guards).Error
-			if err != nil || guards != 2 {
+			ready, err := dispatchGuardsMatch(tx, "A")
+			if err != nil || !ready {
 				return errors.Join(errControlDeferred, err)
 			}
 		}
 		return tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", tenant, CommandSent.String()).Count(&count).Error
 	})
 	return err == nil && count == 0, err
+}
+
+func dispatchGuardsMatch(tx *gorm.DB, state string) (bool, error) {
+	var guards int
+	err := tx.Raw(`SELECT count(*) FROM pg_catalog.pg_trigger t
+		JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+		WHERE (t.tgrelid, t.tgname) IN (
+			('"command-delivery".commands'::regclass, 'dc_enforce_dispatch_control_v2'),
+			('"command-delivery".command_control_verdicts'::regclass, 'dc_lock_dispatch_coverage'))
+		AND t.tgenabled = ? AND t.tgtype = 23 AND t.tgqual IS NULL AND t.tgattr::text = ''
+		AND NOT t.tgisinternal AND t.tgnargs = 0 AND NOT p.prosecdef AND p.proconfig IS NULL
+		AND p.oid = '"command-delivery".dc_require_dispatch_control_v2()'::regprocedure
+		AND p.prosrc = ?`, state, dispatchWriterSource).Scan(&guards).Error
+	return guards == 2, err
 }

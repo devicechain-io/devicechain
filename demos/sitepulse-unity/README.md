@@ -485,7 +485,8 @@ the low-fuel cycle on SP-HL-0006, the puncture on SP-HL-0003, then the operator'
 which you send from the console or, with `--unattended`, `tools/video_take.py operator` sends). The shots are
 `tools/shots/sitepulse-video.json` (every Unity shot of the script, 16:9), `sitepulse-video-9x16.json` (the portrait cut)
 and `sitepulse-website-loop.json` (a 26 s seamless loop for the website, captioned "Truck 6 is running low", "Fuel below
-15%", "Sent to refuel", "Refuelling complete" and "Back to work", each from its recorded event; disclose it as a replay of
+15%", "Sent to refuel", "On its way to refuel", "Refuelling", "Refuelling complete" and "Back to work", each from its
+recorded event and up for two seconds or more; disclose it as a replay of
 a simulated shift recorded on DeviceChain, edited for length). The take's `video-run.json` gives each step a viewer's
 chapter title and note beside its own log line, and `tools/recording_to_board.py` shows the chapter while still checking
 the log's claims against the recording.

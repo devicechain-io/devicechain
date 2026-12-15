@@ -8,6 +8,8 @@
 package sqlitetest
 
 import (
+	"context"
+	"database/sql"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -82,10 +84,26 @@ func OpenMemory(t testing.TB, cfg *gorm.Config, params ...string) *gorm.DB {
 // OpenDSN opens dsn — normally one MemoryDSN returned — and closes the pool
 // when the test ends. It is for the caller that needs the DSN as well as the handle, to
 // open a second one on the same database. A nil cfg means a zero gorm.Config.
+//
+// 🔴 AN IN-MEMORY DATABASE IS HELD OPEN BY ITS OWN ANCHOR CONNECTION, OUTSIDE THE POOL.
+// A shared-cache in-memory database is freed the moment its last connection closes, and
+// the pool does close connections mid-test: database/sql DISCARDS the connection of any
+// transaction whose context ends before it commits or rolls back (Tx.awaitDone), unless
+// the driver implements both driver.SessionResetter and driver.Validator — and this one
+// implements neither. Production code cancels transactions on purpose (a write timeout; the
+// DETECT tenant eviction cancelling a rule-health write in flight), which on Postgres costs
+// one reconnect. Here, in a pool down to one connection (SetMaxOpenConns(1), as several
+// fixtures need), it freed the whole database: the pool's next connection opened a NEW,
+// EMPTY one under the same name, and every later query failed "no such table" — a fixture
+// artefact that reads exactly like a defect in the code under test. The anchor makes the
+// database's lifetime the test's, not that of whichever pooled connection is open.
 func OpenDSN(t testing.TB, dsn string, cfg *gorm.Config) *gorm.DB {
 	t.Helper()
 	if cfg == nil {
 		cfg = &gorm.Config{}
+	}
+	if strings.Contains(dsn, "mode=memory") {
+		anchorMemoryDatabase(t, dsn)
 	}
 	db, err := gorm.Open(sqlite.Open(dsn), cfg)
 	if err != nil {
@@ -101,4 +119,28 @@ func OpenDSN(t testing.TB, dsn string, cfg *gorm.Config) *gorm.DB {
 		}
 	})
 	return db
+}
+
+// anchorMemoryDatabase opens one connection to the in-memory database at dsn and holds it,
+// idle, until the test ends. Its Cleanup is registered before the pool's, so it runs after
+// it: the database outlives every handle the test was given.
+func anchorMemoryDatabase(t testing.TB, dsn string) {
+	t.Helper()
+	anchorDB, err := sql.Open(sqlite.DriverName, dsn)
+	if err != nil {
+		t.Fatalf("open sqlite anchor %s: %v", dsn, err)
+	}
+	anchor, err := anchorDB.Conn(context.Background())
+	if err != nil {
+		_ = anchorDB.Close()
+		t.Fatalf("open sqlite anchor connection %s: %v", dsn, err)
+	}
+	t.Cleanup(func() {
+		if err := anchor.Close(); err != nil {
+			t.Errorf("closing sqlite anchor connection %s: %v", dsn, err)
+		}
+		if err := anchorDB.Close(); err != nil {
+			t.Errorf("closing sqlite anchor %s: %v", dsn, err)
+		}
+	})
 }

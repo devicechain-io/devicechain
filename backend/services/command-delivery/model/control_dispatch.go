@@ -345,10 +345,26 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			if err != nil {
 				return err
 			}
+			// Bind this transaction's authorization to the exact next nonce.
+			// Legacy writers cannot claim using another pod's durable verdict.
+			if tx.Dialector.Name() == "postgres" {
+				nonce, ok := updates["dispatch_nonce"].(sql.NullString)
+				if !ok || !nonce.Valid || nonce.String == "" {
+					return errControlDeferred
+				}
+				if err := tx.Exec("SELECT set_config('dc.dispatch_nonce', ?, true)", nonce.String).Error; err != nil {
+					return errors.Join(errControlDeferred, err)
+				}
+			}
 			capture.admission = row
 		}
 		result := claim.Updates(updates)
 		won = result.RowsAffected == 1
+		if active.Verified && !won && result.Error == nil {
+			// We locked a matching row. A guard refusal is retryable, unlike
+			// losing the nonce race before admission.
+			return errControlDeferred
+		}
 		return result.Error
 	})
 	return won && err == nil, err
@@ -386,9 +402,12 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 	if handoff != nil && v.Status == CommandSent.String() {
 		cmd = handoff
 	}
+	current := func(at time.Time) bool {
+		return readinessFloorCurrent(floor, at) && currentReadinessVerdict(v, cmd, floor, at) &&
+			api.RDB.EvidencePlacementOf(tx.Statement.Context) == key.placement
+	}
 	now := time.Now()
-	if !readinessFloorCurrent(floor, now) || !currentReadinessVerdict(v, cmd, floor, now) ||
-		api.RDB.EvidencePlacementOf(tx.Statement.Context) != key.placement {
+	if !current(now) {
 		return nil, errControlDeferred
 	}
 	for _, peer := range peers {
@@ -409,6 +428,12 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 	case control.ActionContinue:
 		if err := api.commandInterlock(tx, active, *row, cmd.ID); err != nil {
 			return nil, err
+		}
+		// The locks keep evidence stable, but the scope wait can outlive
+		// either the floor or the verdict. Handoff has no later SQL guard.
+		row.CapturedAt = time.Now()
+		if !current(row.CapturedAt) {
+			return nil, errControlDeferred
 		}
 		return row, nil
 	case control.ActionRefuse:
