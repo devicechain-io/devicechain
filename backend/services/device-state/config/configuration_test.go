@@ -10,6 +10,14 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestDeviceAffinityRequiresExactSpelling(t *testing.T) {
+	for _, raw := range []string{`"OFF"`, `"ON"`, `" off "`, `"on\n"`, `"   "`} {
+		cfg := &DeviceStateConfiguration{}
+		err := core.LoadConfiguration([]byte(`{"projection":{"deviceAffinity":`+raw+`}}`), cfg)
+		assert.ErrorContains(t, err, "projection.deviceAffinity", raw)
+	}
+}
+
 // Loading an empty document succeeds through the ADR-022 decision-1 defaulting
 // and validation hooks (no constraints today).
 func TestLoadEmptyConfiguration(t *testing.T) {

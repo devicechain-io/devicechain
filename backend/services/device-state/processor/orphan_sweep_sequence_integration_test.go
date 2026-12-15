@@ -17,6 +17,47 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDelayedOwnershipRecoveryKeepsScopedVisibility(t *testing.T) {
+	mgr, _ := newFenceBenchManager(t, fmt.Sprintf("dsrecovery%d", time.Now().UnixNano()), true)
+	api := model.NewApi(mgr)
+	assertRecoveredTransfer(t, api)
+	ctx := core.WithTenant(t.Context(), "a")
+	for anchor, want := range map[string]int64{"customer:live": 1, "customer:deleted": 0} {
+		viewer := asViewer(ctx, anchor)
+		for _, table := range []any{&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestLocation{}, &model.DroppedMeasurement{}} {
+			var n int64
+			require.NoError(t, api.RDB.DB(viewer).Model(table).Where("device_token = ?", "d").Count(&n).Error)
+			require.Equal(t, want, n, "%s %T", anchor, table)
+		}
+	}
+}
+
+func TestOrphanRunExcludesPreviousReleaseReplica(t *testing.T) {
+	mgr, _ := newFenceBenchManager(t, fmt.Sprintf("dsorphanlock%d", time.Now().UnixNano()), true)
+	api := model.NewApi(mgr)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	tenant := core.WithTenant(ctx, "a")
+	require.NoError(t, api.MergeProjectionEvent(tenant, raceUpdate("d", 17, time.Now().UTC(), 17)))
+	db, err := mgr.Database.DB()
+	require.NoError(t, err)
+	previous, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer previous.Rollback()
+	// Frozen v1.16 key, held on a different connection until rollback.
+	_, err = previous.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", int64(-6820006127993149567))
+	require.NoError(t, err)
+	source := &countingOrphanSource{}
+	sweep := OrphanSweep{Api: api, Source: source}
+	require.ErrorIs(t, sweep.Run(ctx), core.ErrPassSkipped)
+	require.Zero(t, *source)
+	requireProjection(t, api, tenant, "d", 1)
+	require.NoError(t, previous.Rollback())
+	require.NoError(t, sweep.Run(ctx))
+	require.Equal(t, countingOrphanSource{lists: 1, lookups: 1}, *source)
+	requireProjection(t, api, tenant, "d", 0)
+}
+
 // sequenceOrphanSource queries the authority afresh after the sweep scans the
 // projection. The scratch table has no created_at; stamped rows only compare IDs.
 type sequenceOrphanSource struct {

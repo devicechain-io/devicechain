@@ -19,6 +19,31 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestOrphanRunFailsClosedWhenLockIsUnavailable(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, pool.Close())
+	source := &countingOrphanSource{}
+	sweep := OrphanSweep{Api: model.NewApi(&rdb.RdbManager{Database: db}), Source: source}
+	require.ErrorContains(t, sweep.Run(t.Context()), "acquiring the device-state-orphan-sweep lock")
+	require.Zero(t, source.lists)
+}
+
+type countingOrphanSource struct {
+	lists, lookups int
+}
+
+func (s *countingOrphanSource) Tenants(context.Context) ([]string, error) {
+	s.lists++
+	return []string{"a"}, nil
+}
+
+func (s *countingOrphanSource) Devices(context.Context, string, []string) (map[string]LiveDevice, error) {
+	s.lookups++
+	return map[string]LiveDevice{}, nil
+}
+
 type orphanFake struct {
 	live     map[string]map[string]LiveDevice
 	failures map[string]bool

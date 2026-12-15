@@ -5,7 +5,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +22,7 @@ import (
 	dmproto "github.com/devicechain-io/dc-device-management/proto"
 	"github.com/devicechain-io/dc-device-state/model"
 	"github.com/devicechain-io/dc-device-state/processor"
+	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -25,6 +34,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // 🔑 THE WIRING, THROUGH THE BROKER. A device ownership-changed fact published on
@@ -38,6 +48,12 @@ import (
 // the Start line deleted from afterMicroserviceStarted — a consumer built and never
 // started, which is precisely the wiring fault it exists to catch.
 func TestAnOwnershipFactOnTheBrokerRestampsTheLiveView(t *testing.T) {
+	startOwnershipService(t, nil)
+	checkBrokerOwnership(t)
+}
+
+func startOwnershipService(t *testing.T, configure func(context.Context)) {
+	t.Helper()
 	host, port := startEmbeddedNats(t)
 
 	savedMs, savedCfg, savedApi := Microservice, Configuration, Api
@@ -66,7 +82,7 @@ func TestAnOwnershipFactOnTheBrokerRestampsTheLiveView(t *testing.T) {
 	// of its own, and a bare ":memory:" would give that connection an empty database.
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}))
 	Api = model.NewApi(&rdb.RdbManager{Database: db})
 	tenant := core.WithTenant(context.Background(), "acme-tenant")
 	t0 := time.Date(2026, 10, 16, 9, 0, 0, 0, time.UTC)
@@ -87,6 +103,10 @@ func TestAnOwnershipFactOnTheBrokerRestampsTheLiveView(t *testing.T) {
 	// production (no Rdb or GraphQL manager here: a nil entry is skipped, not refused), and
 	// stopped by beforeMicroserviceStopped, which stops both consumers first.
 	Svc = service.FromManagers(Microservice, service.Managers{Nats: NatsManager})
+	if configure != nil {
+		configure(tenant)
+		require.NoError(t, initializeOrphanSweep(t.Context()))
+	}
 	t.Cleanup(func() {
 		if err := beforeMicroserviceStopped(context.Background()); err != nil {
 			t.Logf("stopping the service: %v", err)
@@ -99,6 +119,85 @@ func TestAnOwnershipFactOnTheBrokerRestampsTheLiveView(t *testing.T) {
 	require.NotNil(t, OwnershipProcessor, "createNatsComponents built no ownership consumer")
 	// Readers fetch only once the service is ready, as in production after the auth gate opens.
 	Microservice.Readiness.MarkReadyWithoutAuthSurface()
+}
+
+// The SQLite broker fixture supplies its own managers. Also check that
+// the real manager initialization hook schedules this same repair.
+func TestServiceInitializesOrphanSweep(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	require.NoError(t, err)
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "afterMicroserviceInitialized" {
+			continue
+		}
+		for call := range ast.Preorder(fn.Body) {
+			if expr, ok := call.(*ast.CallExpr); ok {
+				if name, ok := expr.Fun.(*ast.Ident); ok && name.Name == "initializeOrphanSweep" {
+					return
+				}
+			}
+		}
+	}
+	t.Fatal("service initialization omitted initializeOrphanSweep")
+}
+
+func TestStartupRepairsLegacyAcknowledgedOwnership(t *testing.T) {
+	var lists, identities, ownership atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Query     string
+			Variables struct{ Tokens []string }
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		tenant := r.Header.Get(auth.ServiceTenantHeader)
+		switch {
+		case in.Query == "":
+			_ = json.NewEncoder(w).Encode(auth.ServiceTokenResponse{Token: "sweep-token", ExpiresAt: 1 << 40})
+		case strings.Contains(in.Query, "tenantTokens") && tenant == Microservice.InstanceId:
+			lists.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"tenantTokens":["acme-tenant"]}}`))
+		case tenant != "acme-tenant" || len(in.Variables.Tokens) != 1 || in.Variables.Tokens[0] != "pump-1":
+			http.Error(w, "wrong tenant or page", 400)
+		case strings.Contains(in.Query, "deviceScopeAnchors"):
+			ownership.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"deviceScopeAnchors":[{"deviceToken":"pump-1","anchors":["customer:new"]}]}}`))
+		case strings.Contains(in.Query, "devicesByToken"):
+			identities.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"devicesByToken":[{"token":"pump-1","id":"23","createdAt":"2026-01-01T00:00:00Z"}]}}`))
+		default:
+			http.Error(w, "unexpected operation", 400)
+		}
+	}))
+	t.Cleanup(server.Close)
+	var ctx context.Context
+	startOwnershipService(t, func(tenant context.Context) {
+		ctx = tenant
+		infra := &Microservice.InstanceConfiguration.Infrastructure
+		port := uint32(server.Listener.Addr().(*net.TCPAddr).Port)
+		infra.ServiceAuth.Secret = "secret"
+		infra.UserManagement.Hostname, infra.UserManagement.Port, infra.UserManagement.InternalPort = "127.0.0.1", port, port
+		infra.DeviceManagement.Hostname, infra.DeviceManagement.Port = "127.0.0.1", port
+		require.NoError(t, Api.RDB.DB(ctx).Model(&model.DeviceState{}).Where("device_token = ?", "pump-1").UpdateColumn("incarnation", 23).Error)
+		// SQLite has no PostgreSQL advisory lock. Use the owner queue's
+		// transaction path here. The singleton test covers ordinary pods.
+		Api.SetAffinityMutation(func(c context.Context, _ string, run func(*gorm.DB) error) error {
+			return Api.RDB.DB(c).Transaction(run)
+		})
+	})
+	require.Eventually(t, func() bool {
+		var row model.DeviceState
+		return Api.RDB.DB(ctx).First(&row).Error == nil && len(row.ScopeAnchors) == 1 && row.ScopeAnchors[0] == "customer:new"
+	}, 5*time.Second, 20*time.Millisecond, "quiet device still visible to former owner")
+	require.EqualValues(t, 1, lists.Load())
+	require.EqualValues(t, 2, identities.Load())
+	require.EqualValues(t, 1, ownership.Load())
+}
+
+func checkBrokerOwnership(t *testing.T) {
+	t.Helper()
+	tenant := core.WithTenant(context.Background(), "acme-tenant")
+	t0 := time.Date(2026, 10, 16, 9, 0, 0, 0, time.UTC)
 
 	// Published exactly as device-management publishes it: its own writer, on the tenant's
 	// subject, carrying the device's whole current set.
@@ -111,7 +210,7 @@ func TestAnOwnershipFactOnTheBrokerRestampsTheLiveView(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var row model.DeviceState
-		if err := db.WithContext(tenant).Where("device_token = ?", "pump-1").First(&row).Error; err != nil {
+		if err := Api.RDB.DB(tenant).Where("device_token = ?", "pump-1").First(&row).Error; err != nil {
 			return false
 		}
 		return len(row.ScopeAnchors) == 1 && row.ScopeAnchors[0] == "customer:globex"

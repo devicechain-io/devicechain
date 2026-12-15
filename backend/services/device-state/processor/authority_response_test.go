@@ -5,9 +5,11 @@ package processor
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,12 +25,16 @@ import (
 func TestOrphanSweepRejectsUnexpectedAndDuplicateDeviceIdentities(t *testing.T) {
 	const truck = `{"token":"truck-7","id":"23","createdAt":"2026-11-01T00:00:00Z"}`
 	for _, tc := range []struct {
-		name, answer string
+		name, answer, wantError string
 	}{
-		{"unexpected", `[{"token":"truck-8","id":"23","createdAt":"2026-11-01T00:00:00Z"}]`},
-		{"conflicting", `[` + truck + `,{"token":"truck-7","id":"17","createdAt":"2026-11-01T00:00:00Z"}]`},
-		{"repeated", `[` + truck + `,` + truck + `]`},
-		{"empty", `[]`},
+		{"unexpected", `[{"token":"truck-8","id":"23","createdAt":"2026-11-01T00:00:00Z"}]`, `unexpected device token "truck-8"`},
+		{"conflicting", `[` + truck + `,{"token":"truck-7","id":"17","createdAt":"2026-11-01T00:00:00Z"}]`, `duplicate device token "truck-7"`},
+		{"repeated", `[` + truck + `,` + truck + `]`, `duplicate device token "truck-7"`},
+		{"bad id", `[` + strings.Replace(truck, "23", "bad", 1) + `]`, `invalid identity for device "truck-7"`},
+		{"zero id", `[` + strings.Replace(truck, "23", "0", 1) + `]`, `invalid identity for device "truck-7"`},
+		{"missing creation time", `[{"token":"truck-7","id":"23"}]`, `invalid identity for device "truck-7"`},
+		{"empty", `[]`, ""},
+		{"valid", `[` + truck + `]`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := sqlitetest.OpenMemory(t, nil)
@@ -57,13 +63,41 @@ func TestOrphanSweepRejectsUnexpectedAndDuplicateDeviceIdentities(t *testing.T) 
 			for i, rows := range before {
 				require.Len(t, rows, 1, "%T", tables[i])
 			}
+			var identities, ownership atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(`{"data":{"devicesByToken":` + tc.answer + `}}`))
+				var in struct{ Query string }
+				_ = json.NewDecoder(r.Body).Decode(&in)
+				switch {
+				case strings.Contains(in.Query, "deviceScopeAnchors"):
+					ownership.Add(1)
+					_, _ = w.Write([]byte(`{"data":{"deviceScopeAnchors":[{"deviceToken":"truck-7","anchors":["customer:new"]}]}}`))
+				case strings.Contains(in.Query, "devicesByToken"):
+					answer := tc.answer
+					if identities.Add(1) > 1 {
+						answer = `[` + truck + `]`
+					}
+					_, _ = w.Write([]byte(`{"data":{"devicesByToken":` + answer + `}}`))
+				default:
+					http.Error(w, "unexpected operation", http.StatusBadRequest)
+				}
 			}))
 			defer server.Close()
 			sweep := OrphanSweep{Api: api, Source: &DeviceLookup{Client: orphanLookupClient(t), DMURL: server.URL}}
 			deleted, stamped, err := sweep.sweepTenant(ctx, "a")
 			require.Zero(t, stamped)
+			if tc.name == "valid" {
+				require.NoError(t, err)
+				require.Zero(t, deleted)
+				require.EqualValues(t, 1, ownership.Load())
+				require.EqualValues(t, 2, identities.Load())
+				var row model.DeviceState
+				require.NoError(t, api.RDB.DB(ctx).First(&row).Error)
+				require.Equal(t, rdb.Anchors{"customer:new"}, row.ScopeAnchors)
+				require.Equal(t, before[1:], snapshot()[1:])
+				return
+			}
+			assert.EqualValues(t, 1, identities.Load())
+			assert.Zero(t, ownership.Load())
 			if tc.answer == "[]" {
 				require.NoError(t, err)
 				require.Equal(t, 1, deleted)
@@ -72,7 +106,7 @@ func TestOrphanSweepRejectsUnexpectedAndDuplicateDeviceIdentities(t *testing.T) 
 				}
 				return
 			}
-			assert.Error(t, err)
+			assert.EqualError(t, err, tc.wantError)
 			assert.Zero(t, deleted)
 			assert.Equal(t, before, snapshot())
 		})
