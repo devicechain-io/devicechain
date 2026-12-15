@@ -226,9 +226,6 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err := rdb.ReadFenceIfEnforced(tx.Statement.Context, tx, tenant); err != nil {
 			return err
 		}
-		if op.TargetKind == fleetTargetKindSnapshot && !api.snapshotActivated() {
-			return abandon(FleetPostFenceRefused)
-		}
 		if err := fleetActivationCheck(tx); err != nil {
 			if errors.Is(err, ErrFleetOperationNotActivated) {
 				return abandon(FleetPostNotActivated)
