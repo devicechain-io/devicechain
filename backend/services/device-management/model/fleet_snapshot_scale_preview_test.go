@@ -42,28 +42,97 @@ func newScaleCensus() (*snapshotScaleCensus, *scaleClock) {
 	return &snapshotScaleCensus{self: "self", now: func() time.Time { return clock.now }}, clock
 }
 
-// Open only after a full settle period of clean censuses, and only for a lease.
+// census takes one census at the clock's current time, read in no time at all.
+func census(c *snapshotScaleCensus, clock *scaleClock, pods []SnapshotScalePod, err error) {
+	c.observe(clock.now, pods, err)
+}
+
+// settle runs clean censuses one period apart until activation opens.
+func settle(t *testing.T, c *snapshotScaleCensus, clock *scaleClock, pods []SnapshotScalePod) {
+	t.Helper()
+	for range snapshotScaleSettle / SnapshotScaleCensusPeriod {
+		census(c, clock, pods, nil)
+		require.False(t, c.activated(), "open before the settle period")
+		clock.advance(SnapshotScaleCensusPeriod)
+	}
+	census(c, clock, pods, nil)
+	require.True(t, c.activated())
+}
+
+// Open only after a full settle period of clean censuses, and only for a lease counted
+// from the start of the read that renewed it.
 func TestSnapshotScaleCensusSettlesThenLeases(t *testing.T) {
 	c, clock := newScaleCensus()
 	clean := []SnapshotScalePod{scalePod("self"), scalePod("peer")}
-	c.observe(clean, nil)
-	require.False(t, c.activated(), "a first clean census proves nothing yet")
-	clock.advance(snapshotScaleSettle - time.Nanosecond)
-	c.observe(clean, nil)
-	require.False(t, c.activated(), "one nanosecond short of the settle period")
-	clock.advance(time.Nanosecond)
-	c.observe(clean, nil)
-	require.True(t, c.activated())
+	settle(t, c, clock, clean)
 	clock.advance(snapshotScaleLease - time.Nanosecond)
 	require.True(t, c.activated())
 	clock.advance(time.Nanosecond)
 	require.False(t, c.activated(), "a census that stops renewing must lapse")
-	c.observe(clean, nil)
-	require.True(t, c.activated(), "an unbroken clean run resumes at once")
+	clock.advance(time.Nanosecond)
+	census(c, clock, clean, nil)
+	require.False(t, c.activated(), "a clean read after a gap longer than the lease restarts the settle period")
+	c, clock = newScaleCensus()
+	settle(t, c, clock, clean)
 	c.withdraw()
 	require.False(t, c.activated())
-	c.observe(clean, nil)
+	census(c, clock, clean, nil)
 	require.False(t, c.activated(), "withdraw restarts the settle period")
+}
+
+// A read that answers late describes a cluster that may have moved on: it closes, and
+// the lease is counted from when the read started.
+func TestSnapshotScaleCensusRefusesAStaleRead(t *testing.T) {
+	c, clock := newScaleCensus()
+	clean := []SnapshotScalePod{scalePod("self")}
+	settle(t, c, clock, clean)
+	started := clock.now
+	clock.advance(snapshotScaleReadBound + time.Nanosecond)
+	c.observe(started, clean, nil)
+	require.False(t, c.activated(), "a read slower than the bound must close")
+
+	c, clock = newScaleCensus()
+	settle(t, c, clock, clean)
+	started = clock.now.Add(SnapshotScaleCensusPeriod)
+	clock.advance(SnapshotScaleCensusPeriod + snapshotScaleReadBound)
+	c.observe(started, clean, nil)
+	require.True(t, c.activated())
+	clock.now = started.Add(snapshotScaleLease)
+	require.False(t, c.activated(), "the lease runs from the read's start, not its answer")
+}
+
+// The read itself is bounded, so a hung inventory cannot hold the census open.
+func TestSnapshotScaleCensusBoundsTheRead(t *testing.T) {
+	var opted Api
+	opted.EnableSnapshotScalePreview("self", func(ctx context.Context) ([]SnapshotScalePod, error) {
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok, "the inventory read must carry a deadline")
+		require.LessOrEqual(t, time.Until(deadline), snapshotScaleReadBound)
+		return nil, ctx.Err()
+	})
+	require.NoError(t, opted.RunSnapshotScaleCensus(context.Background()))
+}
+
+// A post that checked activation must fail its final check once the census closed,
+// even if a later census has opened it again.
+func TestSnapshotScaleGuardIsBoundToItsGeneration(t *testing.T) {
+	c, clock := newScaleCensus()
+	clean := []SnapshotScalePod{scalePod("self")}
+	settle(t, c, clock, clean)
+	guard := c.guard()
+	require.True(t, guard())
+	census(c, clock, append(clean, SnapshotScalePod{UID: "old", Image: "old"}), nil)
+	require.False(t, guard(), "withdrawn under the post")
+	settle(t, c, clock, clean)
+	require.True(t, c.activated())
+	require.False(t, guard(), "a reopening must not validate a post checked before the close")
+	require.True(t, c.guard()())
+
+	lease := FleetLease{Deadline: time.Now().Add(time.Minute), active: c.guard()}
+	require.NoError(t, fleetCheckPostLease(lease, nil))
+	c.withdraw()
+	require.ErrorIs(t, fleetCheckPostLease(lease, nil), errFleetLeaseExpired)
+	require.NoError(t, fleetCheckPostLease(FleetLease{Deadline: time.Now().Add(time.Minute)}, nil), "no guard: unchanged")
 }
 
 // Every dirty census closes at once and restarts the settle period.
@@ -95,14 +164,11 @@ func TestSnapshotScaleCensusRefusesAnyOtherWriter(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, clock := newScaleCensus()
 			clean := []SnapshotScalePod{scalePod("self")}
-			c.observe(clean, nil)
-			clock.advance(snapshotScaleSettle)
-			c.observe(clean, nil)
-			require.True(t, c.activated())
-			c.observe(tc.pods, tc.err)
+			settle(t, c, clock, clean)
+			census(c, clock, tc.pods, tc.err)
 			require.False(t, c.activated())
-			clock.advance(time.Second)
-			c.observe(clean, nil)
+			clock.advance(SnapshotScaleCensusPeriod)
+			census(c, clock, clean, nil)
 			require.False(t, c.activated(), "a dirty census must restart the settle period")
 		})
 	}
@@ -128,14 +194,17 @@ func TestSnapshotScalePreviewOnlyLiftsTheCapForAnOptedInConvergedInstall(t *test
 	var opted Api
 	opted.EnableSnapshotScalePreview("self", func(context.Context) ([]SnapshotScalePod, error) { return pods, nil })
 	require.True(t, opted.SnapshotScalePreview())
-	require.True(t, opted.FleetScalePacing())
+	require.False(t, opted.FleetScalePacing(), "scale pacing waits for convergence, beside replicas that count permits the earlier way")
 	clock := &scaleClock{now: time.Unix(1_800_000_000, 0)}
 	opted.snapshotScale.now = func() time.Time { return clock.now }
 	require.False(t, opted.snapshotActivated(), "opting in alone must not activate")
 	pods = []SnapshotScalePod{scalePod("self")}
+	for range snapshotScaleSettle / SnapshotScaleCensusPeriod {
+		require.NoError(t, opted.RunSnapshotScaleCensus(context.Background()))
+		clock.advance(SnapshotScaleCensusPeriod)
+	}
 	require.NoError(t, opted.RunSnapshotScaleCensus(context.Background()))
-	clock.advance(snapshotScaleSettle)
-	require.NoError(t, opted.RunSnapshotScaleCensus(context.Background()))
+	require.True(t, opted.FleetScalePacing())
 	caps = opted.SnapshotCapabilities()
 	require.True(t, caps.StartActivated)
 	require.EqualValues(t, MaxFleetTargetSnapshotMembers, caps.MaxTargets)
@@ -143,4 +212,5 @@ func TestSnapshotScalePreviewOnlyLiftsTheCapForAnOptedInConvergedInstall(t *test
 	require.NoError(t, opted.RunSnapshotScaleCensus(context.Background()))
 	require.False(t, opted.SnapshotCapabilities().StartActivated)
 	require.EqualValues(t, fleetSnapshotLegacyCap, opted.SnapshotCapabilities().MaxTargets)
+	require.False(t, opted.FleetScalePacing(), "a mixed census returns to the earlier accounting")
 }

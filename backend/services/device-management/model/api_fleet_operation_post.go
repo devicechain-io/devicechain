@@ -47,6 +47,8 @@ type FleetLease struct {
 	Epoch    int64
 	Grantee  string
 	Deadline time.Time
+	// active, when set, must still hold at the final step (fleetCheckPostLease).
+	active func() bool
 }
 
 // FleetPostOutcome is what one attempt to post a line came to.
@@ -183,6 +185,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if !api.fleetCanPost(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
 			return abandon(FleetPostFenceRefused)
 		}
+		lease.active = api.snapshotPostGuard(&op)
 		facetPost := op.Kind == FleetKindFacetsSet
 		enablePost := op.Kind == FleetKindDevicesSetEnabled
 		membershipPost = op.Kind == FleetKindGroupsMembership
@@ -651,6 +654,11 @@ func fleetCheckPostLease(lease FleetLease, tx *gorm.DB) error {
 	if time.Now().After(lease.Deadline) {
 		return errFleetLeaseExpired
 	}
+	// Snapshot activation withdrawn since the post's own check: roll back like an
+	// expired lease. The next pass holds the operation NOT_ACTIVATED.
+	if lease.active != nil && !lease.active() {
+		return errFleetLeaseExpired
+	}
 	return nil
 }
 
@@ -710,6 +718,7 @@ func (api *Api) recordFleetRefusal(ctx context.Context, tenant string, opID, lin
 			result = FleetPostResult{Outcome: FleetPostFenceRefused}
 			return errPostAbandoned
 		}
+		lease.active = api.snapshotPostGuard(&op)
 		var expected *FleetOperationLine
 		if len(original) != 0 {
 			expected = original[0]

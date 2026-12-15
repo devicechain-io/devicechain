@@ -40,9 +40,15 @@ const (
 	// A census must stay clean this long before it activates anything, so a pod that
 	// was only just created has time to appear in the inventory.
 	snapshotScaleSettle = 30 * time.Second
-	// A passed census is good for this long. A census that stops running (stuck read,
-	// stopped task) withdraws activation by expiry, never by an explicit step.
-	snapshotScaleLease = 3 * SnapshotScaleCensusPeriod
+	// One inventory read may take this long. A slower answer describes a cluster that
+	// may already have changed, so it counts as a failed census.
+	snapshotScaleReadBound = 2 * time.Second
+	// A passed census is good for this long, counted from when its read STARTED, not
+	// when it answered. Two clean censuses further apart than this are not one unbroken
+	// run: a pod could have come and gone between them, so the settle period restarts.
+	// A census that stops running (stuck read, stopped task) withdraws activation by
+	// expiry, never by an explicit step.
+	snapshotScaleLease = 2 * SnapshotScaleCensusPeriod
 )
 
 // SnapshotScalePod is one device-management pod as the census sees it: the pod's UID, the
@@ -69,31 +75,43 @@ type snapshotScaleCensus struct {
 	inventory  SnapshotScaleInventory
 	now        func() time.Time
 	mu         sync.Mutex
-	cleanSince time.Time
+	cleanSince time.Time // start of the first read of the current clean run
+	lastClean  time.Time // start of the latest clean read
 	until      atomic.Pointer[time.Time]
+	// generation changes every time activation closes. A transaction that checked
+	// activation under one generation cannot be validated by a later reopening.
+	generation atomic.Uint64
 }
 
-// observe judges one census. A failed read, a missing self, a pod of another image or
-// digest, or a pod whose digest is not known yet restarts the settle period and withdraws
-// activation.
-func (c *snapshotScaleCensus) observe(pods []SnapshotScalePod, err error) {
+// observe judges one census whose read started at started. A failed or slow read, a
+// missing self, a pod of another image or digest, or a pod whose digest is not known yet
+// withdraws activation and restarts the settle period. So does a gap: a clean read that
+// started more than a lease after the previous one.
+func (c *snapshotScaleCensus) observe(started time.Time, pods []SnapshotScalePod, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.now()
-	if err != nil || !snapshotScaleClean(c.self, pods) {
-		c.cleanSince = time.Time{}
-		c.until.Store(nil)
+	if err != nil || c.now().Sub(started) > snapshotScaleReadBound || !snapshotScaleClean(c.self, pods) {
+		c.closeLocked()
 		return
+	}
+	if !c.lastClean.IsZero() && started.Sub(c.lastClean) > snapshotScaleLease {
+		c.closeLocked()
 	}
 	if c.cleanSince.IsZero() {
-		c.cleanSince = now
+		c.cleanSince = started
 	}
-	if now.Sub(c.cleanSince) < snapshotScaleSettle {
-		c.until.Store(nil)
+	c.lastClean = started
+	if started.Sub(c.cleanSince) < snapshotScaleSettle {
 		return
 	}
-	until := now.Add(snapshotScaleLease)
+	until := started.Add(snapshotScaleLease)
 	c.until.Store(&until)
+}
+
+func (c *snapshotScaleCensus) closeLocked() {
+	c.cleanSince, c.lastClean = time.Time{}, time.Time{}
+	c.until.Store(nil)
+	c.generation.Add(1)
 }
 
 func snapshotScaleClean(self string, pods []SnapshotScalePod) bool {
@@ -127,14 +145,31 @@ func (c *snapshotScaleCensus) activated() bool {
 	return until != nil && c.now().Before(*until)
 }
 
+// guard returns a check that stays true only while activation is open in the
+// generation it was taken in. A census that closed in between, even one that has
+// since reopened, fails it.
+func (c *snapshotScaleCensus) guard() func() bool {
+	gen := c.generation.Load()
+	return func() bool { return c.activated() && c.generation.Load() == gen }
+}
+
 func (c *snapshotScaleCensus) withdraw() {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.cleanSince = time.Time{}
-	c.until.Store(nil)
+	c.closeLocked()
+}
+
+// snapshotPostGuard is checked again at a snapshot post's final transactional step, so
+// a census that closed while the post ran rolls it back. Nil (no recheck) for any
+// install that did not opt in, and for explicit-list operations.
+func (api *Api) snapshotPostGuard(op *FleetOperation) func() bool {
+	if api == nil || api.snapshotScale == nil || op.TargetKind != fleetTargetKindSnapshot {
+		return nil
+	}
+	return api.snapshotScale.guard()
 }
 
 // EnableSnapshotScalePreview installs the census and the scale pacer on an opted-in
@@ -154,8 +189,11 @@ func (api *Api) RunSnapshotScaleCensus(ctx context.Context) error {
 	if c == nil || c.inventory == nil {
 		return errors.New("snapshot scale census is not enabled")
 	}
-	pods, err := c.inventory(ctx)
-	c.observe(pods, err)
+	started := c.now()
+	readCtx, cancel := context.WithTimeout(ctx, snapshotScaleReadBound)
+	defer cancel()
+	pods, err := c.inventory(readCtx)
+	c.observe(started, pods, err)
 	return err
 }
 

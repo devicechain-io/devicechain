@@ -38,7 +38,8 @@ func TestSnapshotScalePreviewWiring(t *testing.T) {
 	var opted model.Api
 	require.NoError(t, configureSnapshotScalePreview(&opted, env("true")))
 	require.True(t, opted.SnapshotScalePreview())
-	require.True(t, opted.FleetScalePacing())
+	require.True(t, opted.SnapshotScalePreview())
+	require.False(t, opted.FleetScalePacing(), "scale pacing waits for a converged census")
 	// Opted in without a cluster credential: every census fails, activation stays closed.
 	require.Error(t, opted.RunSnapshotScaleCensus(context.Background()))
 	require.False(t, opted.SnapshotCapabilities().StartActivated)
