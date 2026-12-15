@@ -60,6 +60,21 @@ stale_extra() {
     | select(.code|endswith("_STALE")) | select(. as $b | $e | index([$b]) == null)] | length > 0' <<<"$2" >/dev/null
 }
 
+# A retry is allowed only when removing the unexpected *_STALE blockers leaves
+# EXACTLY the expected multiset: stale stamps may be the only discrepancy.
+stale_retry() {
+  stale_extra "$1" "$2" || return 1
+  jq -e --argjson e "$1" '.data.tenantControlAdmissionReadiness |=
+    (.blockers |= [.[] | select((.code|endswith("_STALE")|not) or (. as $b | $e | index([$b]) != null))]
+     | .prepared=($e==[]) | .ready=.prepared)' <<<"$2" |
+    judge_readiness "$1"
+}
+
+# True when the reply lists this exact blocker: the planted defect was seen.
+has_blocker() {
+  jq -e --argjson b "$1" '.data.tenantControlAdmissionReadiness.blockers | index([$b]) != null' <<<"$2" >/dev/null
+}
+
 require_clean() {
   local failures
   failures="$(shadow_failures <<<"$1")"
@@ -206,6 +221,26 @@ PODS
   ! stale_extra '[{"area":"a","code":"COMMAND_VERDICT_STALE","subject":""}]' "$clean" || die "an expected stale blocker was retried"
   ! stale_extra '[]' '{"data":{"tenantControlAdmissionReadiness":{"blockers":[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"}]}}}' ||
     die "a non-stale blocker was retried"
+  # A stale blocker never excuses another discrepancy: a missing writer plus a stale stamp is not retried.
+  clean='{"data":{"tenantControlAdmissionReadiness":{"tenant":"east","effectiveMode":"SHADOW","active":false,"prepared":false,"ready":false,
+    "blockers":[{"area":"a","code":"COMMAND_VERDICT_STALE","subject":""}]}}}'
+  tenant=east
+  stale_retry '[]' "$clean" || die "a lone stale blocker was not retried"
+  ! stale_retry '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"}]' "$clean" || die "a missing writer was hidden by a stale blocker"
+  ! stale_retry '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"}]'     "$(jq '.data.tenantControlAdmissionReadiness.blockers+=[{"area":"a","code":"LIVE_OLD_WRITER","subject":"q"}]' <<<"$clean")" ||
+    die "a wrong writer subject was hidden by a stale blocker"
+  # The planted blocker must be in the accepted reply, whatever the path list says by then.
+  extra='{"area":"device-management","code":"PATH_OBSERVATION_MISSING","subject":"shared_attribute"}'
+  has_blocker "$extra" "$(jq --argjson b "$extra" '.data.tenantControlAdmissionReadiness.blockers=[$b]' <<<"$clean")" || die "a planted blocker was not found"
+  ! has_blocker "$extra" "$(jq '.data.tenantControlAdmissionReadiness.blockers=[]' <<<"$clean")" || die "a repaired path passed as the planted blocker"
+  [[ "$(declare -f defect)" == *'probe "$expected" "$reply" "$blocker"'* ]] || die "a planted defect is not required in the accepted reply"
+  # A terminating writer is refreshed BEFORE its deletion, and nothing slow runs between the delete and the census.
+  local body
+  body="$(declare -f mixed)"
+  body="${body#*terminating\)}"
+  body="${body%%;;*}"
+  [[ "$body" == *'write_effect'*'terminate_copy'* && "$body" != *'terminate_copy'*'write_effect'* ]] ||
+    die "the terminating writer is not refreshed before its deletion"
   # The retry must wait out the readiness interval (the journal's is one second).
   (( readiness_gap > 1 )) || die "readiness retries are not spaced"
   [[ "$(declare -f probe)" == *'sleep "$readiness_gap"'* ]] || die "probe retries without waiting"
@@ -318,7 +353,7 @@ clone() {
       elif $kind=="unreachable" then
         .containers[0] |= (.image="registry.k8s.io/pause:3.10" | del(.args,.command,.readinessProbe,.livenessProbe,.startupProbe))
       elif $kind=="terminating" then
-        .terminationGracePeriodSeconds=45 | .containers[0].lifecycle.preStop={sleep:{seconds:30}}
+        .terminationGracePeriodSeconds=75 | .containers[0].lifecycle.preStop={sleep:{seconds:60}}
       else . end) |
     if $kind=="relabeled" or $kind=="unreachable" then del(.spec.template.metadata.labels["devicechain.io/functional-area"]) else . end' |
     k create -f -
@@ -368,7 +403,7 @@ with_paths() {
 }
 
 probe() {
-  local want="$1" preset="${2:-}" expected reply revision before after i n
+  local want="$1" preset="${2:-}" must="${3:-}" expected reply revision before after i n
   for ((n=0;n<6;n++)); do
     for ((i=0;i<5;i++)); do
       before="$(current_paths)"
@@ -380,11 +415,15 @@ probe() {
     done
     [[ "$before" == "$after" ]] || die "observed paths kept moving: $before then $after"
     expected="$(with_paths "$want" "$after")"
-    if judge_readiness "$expected" <<<"$reply"; then break; fi
+    if judge_readiness "$expected" <<<"$reply"; then
+      # The path list is derived afresh, so a planted path defect must still be IN the answer.
+      [[ -z "$must" ]] || has_blocker "$must" "$reply" || die "inconclusive: the planted blocker $must was repaired before it was read"
+      break
+    fi
     # A policy floor or verdict stamp is repaired by its refresher a moment
     # after the write that expired it. Retry only when the reply differs by
     # such a blocker; the answer finally accepted is still exact.
-    [[ "$n" -lt 5 ]] && stale_extra "$expected" "$reply" || die "wanted $expected, got $reply"
+    [[ "$n" -lt 5 ]] && stale_retry "$expected" "$reply" || die "wanted $expected, got $reply"
     preset=""
     sleep "$readiness_gap"
   done
@@ -588,12 +627,19 @@ mixed() {
           code=LIVE_OLD_WRITER
           forward "$pod"
           write_effect "$area" "$url" ;;
-        terminating) terminate_copy ;;
+        terminating)
+          # Refresh both owners first: nothing slow may run between the
+          # deletion request and the census, or the pod could be gone.
+          write_effect "$dm" "$dm_url"
+          write_effect "$cd_area" "$cd_url"
+          terminate_copy ;;
       esac
-      # Journal traffic drives both policy refreshers. A long image pull
-      # must not leave the untouched owner with a stale projection.
-      write_effect "$dm" "$dm_url"
-      write_effect "$cd_area" "$cd_url"
+      if [[ "$kind" != terminating ]]; then
+        # Journal traffic drives both policy refreshers. A long image pull
+        # must not leave the untouched owner with a stale projection.
+        write_effect "$dm" "$dm_url"
+        write_effect "$cd_area" "$cd_url"
+      fi
       additions="$(inventory | jq -ce --arg p "$pod" --arg a "$area" --arg c "$code" '
         [.[] | select(.subject==$p) | if .area==$a then .code=$c else . end] |
         select(any(.[]; .area==$a and .code==$c))')"
@@ -651,7 +697,7 @@ defect() {
     sql "$restore_db" "$restore"
     restore=""
   done
-  probe "$expected" "$reply"
+  probe "$expected" "$reply" "$blocker"
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
   sql "$restore_db" "$restore"
