@@ -138,13 +138,37 @@ func (s *Store) OwnedRoleTokenTaken(ctx context.Context, token string) (bool, er
 }
 
 // MembershipsHoldingRole returns every membership that holds a role, with its tenant roles
-// preloaded.
+// preloaded, in id order.
 func (s *Store) MembershipsHoldingRole(ctx context.Context, roleID uint) ([]Membership, error) {
-	var ms []Membership
-	err := s.sys(ctx).Preload("TenantRoles").
-		Where("id IN (SELECT membership_id FROM iam_membership_tenant_roles WHERE role_id = ?)", roleID).
-		Find(&ms).Error
-	return ms, err
+	var ids []uint
+	if err := s.holdersOf(ctx, roleID).Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return s.membershipsWithRoles(ctx, ids)
+}
+
+// IdentitiesHoldingRole returns the identity of every membership that holds a role.
+func (s *Store) IdentitiesHoldingRole(ctx context.Context, roleID uint) ([]uint, error) {
+	var ids []uint
+	err := s.holdersOf(ctx, roleID).Pluck("identity_id", &ids).Error
+	return ids, err
+}
+
+func (s *Store) holdersOf(ctx context.Context, roleID uint) *gorm.DB {
+	return s.sys(ctx).Model(&Membership{}).
+		Where("id IN (SELECT membership_id FROM iam_membership_tenant_roles WHERE role_id = ?)", roleID)
+}
+
+// membershipsWithRoles loads the memberships with the given ids and their tenant roles, in id
+// order. The ids are a set the store built (every holder of a role, every member of a tenant),
+// and gorm preloads a many-to-many association with one IN over every parent's id, so they are
+// loaded in key batches: as one statement, a set past the driver's limit fails the read.
+func (s *Store) membershipsWithRoles(ctx context.Context, ids []uint) ([]Membership, error) {
+	return rdb.LoadByKeyBatches(ids, func(batch []uint) ([]Membership, error) {
+		var ms []Membership
+		err := s.sys(ctx).Preload("TenantRoles").Where("id IN ?", batch).Order("id").Find(&ms).Error
+		return ms, err
+	})
 }
 
 // ---- memberships ------------------------------------------------------------------------
@@ -290,9 +314,11 @@ func escapeLike(s string) string {
 // TenantMemberships returns every membership of a tenant with its roles preloaded — the
 // set the last-administrator rule is decided over.
 func (s *Store) TenantMemberships(ctx context.Context, tenant string) ([]Membership, error) {
-	var ms []Membership
-	err := s.sys(ctx).Preload("TenantRoles").Where("tenant_id = ?", tenant).Find(&ms).Error
-	return ms, err
+	var ids []uint
+	if err := s.sys(ctx).Model(&Membership{}).Where("tenant_id = ?", tenant).Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return s.membershipsWithRoles(ctx, ids)
 }
 
 // ---- invitations ------------------------------------------------------------------------

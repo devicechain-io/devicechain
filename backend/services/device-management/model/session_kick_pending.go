@@ -89,6 +89,23 @@ func sortedUniqueTokens(in []string) []string {
 	return slices.Compact(out)
 }
 
+// deviceTokensOf reads, in tx, the tokens of the devices with the given ids, a deleted device's
+// included, sorted and without duplicates. The ids are a set the caller built (every device a
+// revocation reaches), so they are read in key batches: one IN over all of them would bind a
+// parameter per device, and a fleet past the driver's limit would roll the revocation back.
+func deviceTokensOf(tx *gorm.DB, ids []uint) ([]string, error) {
+	tokens, err := rdb.LoadByKeyBatches(ids, func(batch []uint) ([]string, error) {
+		var got []string
+		err := tx.Session(&gorm.Session{NewDB: true}).Unscoped().Model(&Device{}).
+			Where("id IN ?", batch).Pluck("token", &got).Error
+		return got, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sortedUniqueTokens(tokens), nil
+}
+
 // queueSessionKicksOnTx records, in tx (the transaction of the credential change), that the
 // given devices of tenant owe a kick to origin. With no kicker wired there are no sessions of
 // ours to end and nothing is recorded. Tokens are upserted in sorted order so two writers

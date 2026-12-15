@@ -1247,13 +1247,9 @@ func (s *Service) UpdateTenantRole(ctx context.Context, token string, request *R
 // lockRoleHolders locks the identities of every membership holding role roleID, in id order
 // (iam.Store.LockIdentitiesForMembership).
 func lockRoleHolders(ctx context.Context, tx *iam.Store, roleID uint) error {
-	holders, err := tx.MembershipsHoldingRole(ctx, roleID)
+	ids, err := tx.IdentitiesHoldingRole(ctx, roleID)
 	if err != nil {
 		return err
-	}
-	ids := make([]uint, 0, len(holders))
-	for i := range holders {
-		ids = append(ids, holders[i].IdentityID)
 	}
 	return tx.LockIdentitiesForMembership(ctx, ids)
 }

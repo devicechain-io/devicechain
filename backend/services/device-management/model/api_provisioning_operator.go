@@ -192,8 +192,8 @@ func (api *Api) RevokeProvisionedDevices(ctx context.Context, profileToken strin
 		for _, c := range disabled {
 			ids = append(ids, c.DeviceId)
 		}
-		var tokens []string
-		if err := tx.Unscoped().Model(&Device{}).Where("id IN ?", ids).Pluck("token", &tokens).Error; err != nil {
+		tokens, err := deviceTokensOf(tx, ids)
+		if err != nil {
 			return err
 		}
 		return api.queueSessionKicksOnTx(tx, tenant, profileId, tokens)
