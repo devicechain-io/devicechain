@@ -105,6 +105,7 @@ func TestFleetOperationModelsMatchTheMigration(t *testing.T) {
 	require.NoError(t, schema.NewFleetServerAppliedSchema().Migrate(migrated))
 	require.NoError(t, schema.NewFleetExecutionV2Schema().Migrate(migrated))
 	require.NoError(t, schema.NewFleetScalePlanningSchema().Migrate(migrated))
+	require.NoError(t, schema.NewFleetPostClaimsSchema().Migrate(migrated))
 	live := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, live.AutoMigrate(fleetModels...))
 	require.NoError(t, live.AutoMigrate(&FleetOperationCounter{}, &FleetOperationWave{}))

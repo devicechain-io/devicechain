@@ -61,6 +61,7 @@ type AttributeChange struct {
 	Generation   int64
 }
 type AttributeReceipt struct {
+	activation   control.Activation
 	controlRows  []controljournal.Row
 	controlProof *attributeControlProof
 	Changes      []AttributeChange
@@ -392,15 +393,20 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 	if len(attempts) > 0 {
 		effect.Kind, read = attempts[0].kind, attempts[0].read
 	}
+	required := len(attempts) > 0 && attempts[0].requireClaims
+	if required && (!shared || !attributeClaimsEnabled) {
+		return nil, errControlDeferred
+	}
 	if shared && attributeClaimsEnabled {
 		active, err := attributeActivation(tx)
 		if err != nil {
 			return nil, err
 		}
-		if len(attempts) > 0 && attempts[0].requireClaims && active.Mode != control.ModeEnforce {
+		if required && active.Mode != control.ModeEnforce {
 			return nil, errControlDeferred
 		}
 		if active.Mode == control.ModeEnforce {
+			receipt.activation = active
 			// The first change of a repeated key must differ from the
 			// original image. One decision covers all its writes.
 			var keys []string
