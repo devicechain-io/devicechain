@@ -4,6 +4,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -146,20 +147,34 @@ func TestSnapshotPostReplacement(t *testing.T) {
 
 func TestSnapshotPostFinalState(t *testing.T) {
 	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", ValueType: "STRING", Value: sptr("new")})
-	g := createDynamicGroup(t, e.api, e.ctx, "combined", `attr["k"] == "new" && attr["z"] == 7`)
-	v, err := e.api.PublishEntityGroup(e.ctx, g.Token, nil, nil, "tester")
-	require.NoError(t, err)
-	require.NoError(t, e.api.RegisterGroupVersionForScoping(e.ctx, g.Token, v.Version))
+	// One group per key of the patch and one over both: a recompute that looks up only
+	// one of the keys misses the group selected by the other alone.
+	type scoped struct {
+		id      uint
+		version int32
+	}
+	var groups []scoped
+	for _, sel := range [][2]string{{"k-alone", `attr["k"] == "new"`}, {"z-alone", `attr["z"] == 7`},
+		{"combined", `attr["k"] == "new" && attr["z"] == 7`}} {
+		g := createDynamicGroup(t, e.api, e.ctx, sel[0], sel[1])
+		v, err := e.api.PublishEntityGroup(e.ctx, g.Token, nil, nil, "tester")
+		require.NoError(t, err)
+		require.NoError(t, e.api.RegisterGroupVersionForScoping(e.ctx, g.Token, v.Version))
+		groups = append(groups, scoped{g.ID, v.Version})
+	}
 	// Count membership writes even when a second insert would be a no-op.
 	db := e.api.RDB.DB(e.ctx)
 	require.NoError(t, db.Exec(`CREATE TABLE touches (n INTEGER)`).Error)
 	require.NoError(t, db.Exec(`CREATE TRIGGER membership_touch BEFORE INSERT ON entity_group_memberships
 BEGIN INSERT INTO touches VALUES (1); END`).Error)
 	require.Equal(t, FleetPosted, e.post(t).Outcome)
-	require.True(t, isMemberOf(t, e.api, e.ctx, "device", e.dev.ID, g.ID, v.Version))
+	for _, g := range groups {
+		require.True(t, isMemberOf(t, e.api, e.ctx, "device", e.dev.ID, g.id, g.version), g.id)
+	}
+	// One membership write per group: the keys share one recompute.
 	var count int
 	require.NoError(t, db.Raw("SELECT count(*) FROM touches").Row().Scan(&count))
-	require.Equal(t, 1, count)
+	require.Equal(t, len(groups), count)
 	require.EqualValues(t, 1, countRevisions(t, e.api, e.ctx))
 	require.JSONEq(t, `{"k":"new","z":7}`, readConfig(t, e.api, e.ctx).Desired.Document)
 }
@@ -252,7 +267,17 @@ func TestSnapshotPostFences(t *testing.T) {
 			case "incarnation":
 				require.NoError(t, db.Model(&e.line).Update("target_incarnation", 999).Error)
 			case "retarget":
-				require.NoError(t, db.Model(&e.line).Update("target_id", e.dev.ID+1).Error)
+				// Between the unlocked read that picks the device and the locked re-read, move the
+				// line to another device with a matching incarnation: only the identity comparison
+				// against the first read can tell.
+				fleetPostHook = func(s string, tx *gorm.DB) {
+					if s == "read" {
+						other := e.dev.ID + 1
+						require.NoError(t, tx.Model(&FleetOperationLine{ID: e.line.ID}).Updates(map[string]any{
+							"target_id": other, "target_incarnation": deviceIncarnationOf(other)}).Error)
+					}
+				}
+				t.Cleanup(func() { fleetPostHook = nil })
 			case "seal":
 				require.NoError(t, db.Model(e.op).Update("planning_spec", "{}").Error)
 				want = FleetPostFenceRefused
@@ -324,6 +349,31 @@ func TestSnapshotPostRefusal(t *testing.T) {
 			assertNoSnapshotEffect(t, e)
 		})
 	}
+}
+
+// A refusal decided in the effect's transaction is recorded in a second one that
+// takes the device lock again. Missing it there is the same retryable attempt as
+// missing it the first time, with the same backoff.
+func TestSnapshotRefusalBusyDeviceBacksOff(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "unknown", Unset: true})
+	original, discovery := fleetTryDeviceLock, fleetDrivableSQL
+	t.Cleanup(func() { fleetTryDeviceLock, fleetPostHook, fleetDrivableSQL = original, nil, discovery })
+	// Retry bookkeeping is confined to discoverable operations, as an activated build's snapshot plans are.
+	fleetDrivableSQL = fleetSnapshotPlanSQL
+	fleetPostHook = func(stage string, _ *gorm.DB) {
+		if stage == "done" {
+			fleetTryDeviceLock = func(context.Context, *gorm.DB, uint) (bool, error) { return false, nil }
+		}
+	}
+	before := fleetClock()
+	require.Equal(t, FleetPostResult{Outcome: FleetPostBusy, Code: "DEVICE_BUSY"}, e.post(t))
+	line := e.reload(t)
+	require.Equal(t, FleetPostingPlanned, line.Posting)
+	require.EqualValues(t, 1, line.Attempts)
+	require.Equal(t, "DEVICE_BUSY", line.LastErrorCode)
+	require.True(t, line.NextAttemptAt.Valid)
+	require.False(t, line.NextAttemptAt.Time.Before(before.Add(time.Second)))
+	assertNoSnapshotEffect(t, e)
 }
 
 func TestSnapshotReversalExcludedBeforeDecoding(t *testing.T) {

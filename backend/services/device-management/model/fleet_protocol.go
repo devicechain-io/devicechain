@@ -88,10 +88,17 @@ func fleetUsesDeviceReports(op *FleetOperation) bool {
 	return op.Kind == FleetKindConfigSet && fleetOperationDrivable(op)
 }
 
-// Protocol filters older engines. Only the reservation records whether
-// losing the policy projection must hold this write.
+// A reservation written by this release records whether losing the policy
+// projection must hold the write. One written by an older release leaves the
+// column NULL, and for those the claims-specific explicit-list protocol is the
+// only record of it, so NULL keeps the older rule and never reads as "not
+// required". Facets already use protocol 2 without claims.
 func fleetRequiresControlClaims(op *FleetOperation) bool {
-	return op.ClaimsRequired.Valid && op.ClaimsRequired.Bool
+	if op.ClaimsRequired.Valid {
+		return op.ClaimsRequired.Bool
+	}
+	return (op.Kind == FleetKindConfigSet || op.Kind == FleetKindFacetsSet) && op.TargetKind == fleetTargetKindDeviceList &&
+		ledger.DriverProtocol(op.DriverProtocol) == fleetProtocolFor(op.Kind, op.TargetKind, true)
 }
 
 // The dormant snapshot planner can expire and remove its own config.set plans.

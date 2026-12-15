@@ -134,6 +134,12 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 			if attributeYieldHook != nil {
 				attributeYieldHook(attempt)
 			}
+		case errors.Is(err, errConfigurationDeclarationMoved):
+			// Every attempt re-reads the declaration, so the next one validates against the
+			// version that moved it. The bound still holds against a publish storm.
+			if attempt == attributeWriteAttempts-1 {
+				return err
+			}
 		case rdb.IsDeadlock(err):
 			deviceAttributeWriteDeadlocks.WithLabelValues(path).Inc()
 			if deadlocks >= attributeWriteDeadlockRetries || attempt == attributeWriteAttempts-1 {
