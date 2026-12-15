@@ -134,10 +134,11 @@ func suppressionScopeIntersects(anchors []string, current map[string]bool) bool 
 }
 
 type suppressionCacheEntry struct {
-	loaded time.Time
+	loaded  time.Time
+	fillSeq uint64
 	// revisions are the (ID, version) pairs of the rows the windows were compiled from, ordered by
-	// ID. A count and a version sum cannot tell one version-1 window from its version-1 replacement;
-	// the ordered pairs can, and at most 500 live windows per tenant keeps them cheap to compare.
+	// ID. The pairs distinguish replacements with the same count and version sum. The probe covers
+	// up to 500 live windows per tenant plus windows that ended in the last ten minutes.
 	revisions []suppressionRevision
 	windows   []compiledWindow
 }
@@ -157,7 +158,9 @@ type suppressionCache struct {
 	// happened since it began, so a lookup that read the database before a local write can never
 	// put back what that write invalidated.
 	generation uint64
-	tenants    map[string]suppressionCacheEntry
+	// fillSeq orders overlapping fills even when a peer write causes no local invalidation.
+	fillSeq uint64
+	tenants map[string]suppressionCacheEntry
 }
 
 func (api *Api) suppressionWindows(ctx context.Context) ([]compiledWindow, error) {
@@ -169,10 +172,12 @@ func (api *Api) suppressionWindows(ctx context.Context) ([]compiledWindow, error
 	api.suppressionCache.Lock()
 	cached, found := api.suppressionCache.tenants[tenant]
 	generation := api.suppressionCache.generation
+	api.suppressionCache.fillSeq++
+	fillSeq := api.suppressionCache.fillSeq
 	api.suppressionCache.Unlock()
 	found = found && now.Sub(cached.loaded) < 5*time.Second
-	// An empty tenant is checked at most every five seconds. Replica-created
-	// windows may be missed for this bounded interval, failing toward paging.
+	// An empty result skips the probe for five seconds. A window created on a
+	// peer may be missed during that interval, failing toward paging.
 	if found && len(cached.revisions) == 0 {
 		return cached.windows, nil
 	}
@@ -200,6 +205,10 @@ func (api *Api) suppressionWindows(ctx context.Context) ([]compiledWindow, error
 		// Invalidated while this fill read the database: its answer may predate the write.
 		return compiled, nil
 	}
+	if api.suppressionCache.tenants[tenant].fillSeq > fillSeq {
+		// A fill that started later already published its result for this tenant.
+		return compiled, nil
+	}
 	if api.suppressionCache.tenants == nil {
 		api.suppressionCache.tenants = make(map[string]suppressionCacheEntry)
 	}
@@ -209,7 +218,9 @@ func (api *Api) suppressionWindows(ctx context.Context) ([]compiledWindow, error
 			delete(api.suppressionCache.tenants, key)
 		}
 	}
-	api.suppressionCache.tenants[tenant] = suppressionCacheEntry{loaded: now, revisions: revisions, windows: compiled}
+	api.suppressionCache.tenants[tenant] = suppressionCacheEntry{
+		loaded: now, fillSeq: fillSeq, revisions: revisions, windows: compiled,
+	}
 	return compiled, nil
 }
 

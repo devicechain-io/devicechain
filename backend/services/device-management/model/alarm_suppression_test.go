@@ -887,6 +887,41 @@ func TestSuppressionCacheLateEmptyFillDoesNotOutliveInvalidation(t *testing.T) {
 	require.Equal(t, w.Token, match.WindowToken)
 }
 
+func TestSuppressionCacheLateEmptyFillCannotOverwriteNewerFill(t *testing.T) {
+	api, ctx, id := newSuppressionTestApi(t)
+	w := suppressionTestWindow()
+	start := time.Now().UTC().Add(-time.Minute)
+	end := start.Add(time.Hour)
+	w.StartTime, w.EndTime = &start, &end
+
+	fills := 0
+	suppressionFillHookForTest = func() {
+		fills++
+		if fills != 1 {
+			return
+		}
+		// Simulate a peer write without local invalidation, then let the second
+		// fill publish before the first one returns from this hook.
+		require.NoError(t, api.RDB.DB(ctx).Create(&w).Error)
+		match, err := api.SuppressionFor(ctx, id, "hot", "MINOR", start)
+		require.NoError(t, err)
+		require.NotNil(t, match)
+		require.Equal(t, w.Token, match.WindowToken)
+	}
+	t.Cleanup(func() { suppressionFillHookForTest = nil })
+
+	match, err := api.SuppressionFor(ctx, id, "hot", "MINOR", start)
+	require.NoError(t, err)
+	require.Nil(t, match, "the first fill read an empty tenant")
+	require.Equal(t, 2, fills)
+
+	match, err = api.SuppressionFor(ctx, id, "hot", "MINOR", start)
+	require.NoError(t, err)
+	require.NotNil(t, match, "the late empty fill overwrote the newer window")
+	require.Equal(t, w.Token, match.WindowToken)
+	require.Equal(t, 2, fills, "the newer entry should still be cached")
+}
+
 // Replacing one version-1 window with another on a peer replica leaves count and sum(version)
 // unchanged; the cached windows must still be judged stale.
 func TestSuppressionCacheDetectsAReplacedWindowOfTheSameVersion(t *testing.T) {
