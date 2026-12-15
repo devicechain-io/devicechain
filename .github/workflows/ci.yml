@@ -1006,6 +1006,9 @@ jobs:
           # The bootstrap snapshot-currency test fails instead of skipping when the
           # release tags are missing: the checkout above fetches them for exactly it.
           DC_REQUIRE_TAGS: "1"
+          # The processor broker suite takes a few minutes. Leave time to
+          # print a package timeout dump even if the runner is slow.
+          GO_TEST_TIMEOUT: ${{ matrix.entry.module == 'backend/services/event-processing' && matrix.entry.leg == 'rest' && '10m' || '20m' }}
         # Every package, the operator's controllers included. That package holds
         # the CEL suite the `envtest binaries` step installs an API server for, and
         # it used to be dropped here as "a scaffold that asserts nothing" — so the

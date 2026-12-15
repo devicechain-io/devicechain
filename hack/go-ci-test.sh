@@ -12,7 +12,7 @@ export DC_REQUIRE_TAGS=1
 mapfile -t args < "$args_file" || exit 1
 output="$output_dir/go-test.json"
 set +e
-go test -json -count=1 -timeout 20m "${args[@]}" | tee "$output" | jq -rj 'select(.Action == "output") | .Output // empty'
+go test -json -count=1 -timeout "${GO_TEST_TIMEOUT:-20m}" "${args[@]}" | tee "$output" | jq -rj 'select(.Action == "output") | .Output // empty'
 statuses=("${PIPESTATUS[@]}")
 set -e
 gate_status=0
