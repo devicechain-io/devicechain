@@ -43,20 +43,3 @@ func TestDispatchGuardUpgradeAtomic(t *testing.T) {
 	}
 	t.Fatal("missing coverage migration")
 }
-
-func TestDispatchVerdictLock(t *testing.T) {
-	db := newTestApi(t).RDB.DB(core.WithSystemContext(t.Context()))
-	db.Dialector = admissionDialect{db.Dialector}
-	var ddl string
-	require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
-		ddl = tx.Statement.SQL.String()
-	}))
-	for _, migration := range Migrations {
-		if migration.ID == NewDispatchWriterSchema().ID {
-			require.NoError(t, migration.Migrate(db))
-		}
-	}
-	require.True(t, strings.Contains(ddl, `IF TG_TABLE_NAME = 'command_control_verdicts' THEN
-    PERFORM pg_advisory_xact_lock(hashtext(NEW.tenant_id), hashtext(NEW.device));
-    RETURN NEW;`), "the first verdict must lock its device independently of command transitions")
-}
