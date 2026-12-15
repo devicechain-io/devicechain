@@ -6,9 +6,9 @@
 # "selftest" needs only bash and jq. "activation" is the separate PR8 drill.
 set -euo pipefail
 umask 077
-dm=device-management
-cd_area=command-delivery
-um=user-management
+dm="device-management"
+cd_area="command-delivery"
+um="user-management"
 die() { echo "claim rig: $*" >&2; exit 1; }
 
 # Compare multisets, including subjects. A missing field, unavailable store,
@@ -208,6 +208,7 @@ request() {
 }
 
 login() {
+  # shellcheck disable=SC2016 # a GraphQL document; its $ names are GraphQL variables
   local query='mutation($e:String!,$p:String!){login(email:$e,password:$p){identityToken}}'
   jq -Rnc --arg q "$query" '{query:$q,variables:{e:"superuser@devicechain.local",p:input}}' <<<"$admin_pw" |
     curl -fsS --max-time 15 -H 'Content-Type: application/json' --data-binary @- "$um_url" |
