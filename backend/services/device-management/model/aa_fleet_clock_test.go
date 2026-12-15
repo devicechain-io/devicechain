@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Record the PostgreSQL branch's round trips without pretending SQLite can test
@@ -138,6 +139,19 @@ func fleetRecordedPG(t *testing.T) (*Api, *fleetSQLRecorder) {
 	r := &fleetSQLRecorder{ConnPool: db.Statement.ConnPool}
 	db.Config.ConnPool, db.Statement.ConnPool = r, r
 	return NewApi(&rdb.RdbManager{Database: db}), r
+}
+
+func TestFleetPostgresWallClock(t *testing.T) {
+	api, recorder := fleetRecordedPG(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	db := api.RDB.DB(ctx)
+	require.Equal(t, gorm.Expr("clock_timestamp()"), fleetTimestamp(db))
+	require.Empty(t, recorder.calls)
+	_, err := fleetDBNow(db)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Len(t, recorder.calls, 1)
+	require.Equal(t, "SELECT clock_timestamp()", recorder.calls[0].query)
 }
 
 func TestFleetPostgresPacerIsOneDatabaseTimedStatement(t *testing.T) {
@@ -363,8 +377,19 @@ func TestFleetControlStampsAndJudgesOnTheFleetClock(t *testing.T) {
 	at(now, contract.ApprovedAt, "approved_at")
 	at(now, contract.ActivatedAt, "activated_at")
 
-	now = tick()
+	// Model time spent waiting for the operation lock. A sample taken before
+	// the locked read would stamp both the row and the event a minute early.
+	now = clock.Add(time.Minute)
+	queries := db.Callback().Query()
+	require.NoError(t, queries.After("gorm:query").Register("test:pause_clock", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*FleetOperation); ok {
+			if lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking); ok && lock.Strength == "UPDATE" {
+				clock = now
+			}
+		}
+	}))
 	_, err = api.PauseFleetOperation(ctx, "live", alice.Name)
+	require.NoError(t, queries.Remove("test:pause_clock"))
 	require.NoError(t, err)
 	at(now, reload(live).StateChangedAt, "pause state_changed_at")
 	require.True(t, now.Equal(lastEvent(live).At), "PAUSE event")
