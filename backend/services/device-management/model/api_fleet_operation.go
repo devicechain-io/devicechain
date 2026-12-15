@@ -218,6 +218,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 			Token: req.Token, Name: req.Name, Kind: n.kind, ReversalOf: reversalOf,
 			Dispatch: FleetDispatchPlanning, Evidence: FleetEvidenceOpen,
 			RequestDigest: n.requestDigest, Intent: n.intentJSON, ContractVersion: 1,
+			ClaimsRequired: sql.NullBool{Bool: active.Mode == control.ModeEnforce, Valid: true},
 			DriverProtocol: int32(fleetProtocolFor(n.kind, fleetTargetKindDeviceList, active.Mode == control.ModeEnforce)),
 			TargetKind:     fleetTargetKindDeviceList, TargetCount: int32(len(plan.Lines)),
 			MaxPostsPerSecond: int32(*n.safety.MaxPostsPerSecond), EffPostsPerSecond: int32(*n.safety.MaxPostsPerSecond),
