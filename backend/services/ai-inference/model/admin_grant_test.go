@@ -154,3 +154,41 @@ func checkConcurrentGrantAndRevoke(t *testing.T, newAPI func(*testing.T) *Api) {
 		})
 	}
 }
+
+func TestConcurrentClearFunctionModelReportsOneRemoval(t *testing.T) {
+	db := sqlitetest.OpenDSN(t, filepath.Join(t.TempDir(), "clear.db")+"?_pragma=journal_mode(WAL)", nil)
+	checkConcurrentClearFunctionModel(t, newTestApiOn(t, db))
+}
+
+func checkConcurrentClearFunctionModel(t *testing.T, api *Api) {
+	t.Helper()
+	db := api.RDB.Database
+	require.NoError(t, db.AutoMigrate(&rdb.AuditEvent{}))
+	require.NoError(t, rdb.RegisterAuditJournal(db))
+	ctx := adminCtx()
+	mustProvider(t, api, "sonnet")
+	require.NoError(t, api.SetFunctionModel(ctx, "acme", FunctionRuleDrafting, "sonnet"))
+	require.NoError(t, api.sys(ctx).Connection(func(conn *gorm.DB) error {
+		other := NewApi(&rdb.RdbManager{Database: conn}, api.Secrets)
+		fired := false
+		require.NoError(t, db.Callback().Delete().Before("gorm:delete").Register("test:clear_first", func(tx *gorm.DB) {
+			if fired || tx.Statement.Table != (AIFunctionAssignment{}).TableName() {
+				return
+			}
+			fired = true
+			removed, err := other.ClearFunctionModel(ctx, "acme", FunctionRuleDrafting)
+			require.NoError(t, err)
+			require.True(t, removed)
+		}))
+		removed, err := api.ClearFunctionModel(ctx, "acme", FunctionRuleDrafting)
+		require.NoError(t, err)
+		require.True(t, fired)
+		require.False(t, removed)
+		return nil
+	}))
+	events := assignmentAudit(t, db)
+	require.Len(t, events, 2)
+	require.Equal(t, "create", events[0].Operation)
+	require.Equal(t, "delete", events[1].Operation)
+	require.Equal(t, events[0].EntityPK, events[1].EntityPK)
+}
