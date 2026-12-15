@@ -436,11 +436,18 @@ var rawSQLAllowList = []siteEntry{
 			"formatted-in text is the model's quoted table name.",
 	},
 	{
-		Path: "backend/services/device-management/model/api_fleet_operation_drive.go", Func: "Api.AcquireFleetPermits", Count: 1,
+		Path: "backend/services/device-management/model/api_fleet_operation_drive.go", Func: "Api.acquireFleetPermits", Count: 1,
 		Why: "the bulk-change pacer: ONE statement that locks the operation's runtime row, reads the database clock " +
 			"after the lock and grants permits from it, so replicas with skewed process clocks share one window. " +
 			"The SQL is a constant that binds the tenant explicitly (tenant_id = @tenant, from core.TenantFromContext, " +
 			"refusing core.ErrNoTenant before it runs); the UPDATE touches only the row that predicate locked.",
+	},
+	{
+		Path: "backend/services/device-management/model/api_fleet_scale_pacing.go", Func: "Api.acquireFleetScalePermits", Count: 3,
+		Why: "the dormant scale pacer's shared windows: it seeds, locks and charges exactly two rows, the caller's own " +
+			"tenant window (tenant_id bound from core.TenantFromContext, refusing core.ErrNoTenant first) and the one " +
+			"instance window, whose owner is the empty tenant id and which holds only a count and a window start, no " +
+			"tenant data. The lock query is a constant with FOR UPDATE appended on PostgreSQL only.",
 	},
 	{
 		Path: "backend/services/device-management/model/api_fleet_settlement.go", Func: "fleetSettlementRead", Count: 1,
