@@ -50,8 +50,10 @@ func TestCommandTTLAfterDatabaseInitialization(t *testing.T) {
 		{"configured", `{"defaultCommandTtlSeconds":137}`, 137},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			natsHost, natsPort := startEmbeddedNats(t)
 			Microservice = &core.Microservice{InstanceId: instance, FunctionalArea: "command-delivery", Readiness: core.NewReadinessGate()}
 			Microservice.UseMetricsRegistry(prometheus.NewRegistry())
+			Microservice.InstanceConfiguration.Infrastructure.Nats = mscfg.NatsConfiguration{Hostname: natsHost, Port: natsPort}
 			Microservice.InstanceConfiguration.Persistence.Rdb = mscfg.DatastoreConfiguration{
 				Type: "postgres95",
 				Configuration: map[string]interface{}{
@@ -60,6 +62,7 @@ func TestCommandTTLAfterDatabaseInitialization(t *testing.T) {
 			}
 			Microservice.MicroserviceConfigurationRaw = []byte(tc.raw)
 			require.NoError(t, afterMicroserviceInitialized(t.Context()))
+			defer NatsManager.Conn().Close()
 			pool, err := RdbManager.Database.DB()
 			require.NoError(t, err)
 			defer pool.Close()
