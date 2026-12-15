@@ -18,6 +18,55 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestHandoffRequiresValidDownstreamPubAckBeforeSettlement(t *testing.T) {
+	_, preview := qos1Broker(t, true)
+	js := qos1Topology(t, preview, 100, 1)
+	target := qos1Target(t, qos1Subject)
+	reader := messaging.MQTT5QueueReaderConfig(qos1Instance, qos1Generation, target.Lane)
+	reader.AckWait = 150 * time.Millisecond
+	_, err := js.UpdateConsumer(target.Stream, reader)
+	require.NoError(t, err)
+	sub, err := js.PullSubscribe("", reader.Durable, nats.Bind(target.Stream, reader.Durable))
+	require.NoError(t, err)
+
+	record := nats.NewMsg(messaging.MQTT5QueueAppendSubject(qos1Instance, target.Lane, qos1Tenant))
+	record.Header.Set(messaging.MQTT5HeaderOriginalSubject, qos1Subject)
+	record.Header.Set(messaging.MQTT5HeaderTenantIncarnation, qos1Stamp.Format(time.RFC3339Nano))
+	stored, err := js.PublishMsg(record)
+	require.NoError(t, err)
+
+	current := func(context.Context, string, time.Time) error { return nil }
+	destination := messaging.StreamName(qos1Instance, streams.DeviceEventsCapture)
+	for i, ack := range []*nats.PubAck{
+		nil,
+		{Stream: target.Stream, Sequence: 1},
+		{Stream: destination, Sequence: 0},
+		{Stream: destination, Sequence: 1},
+	} {
+		msgs, err := sub.Fetch(1, nats.MaxWait(3*time.Second))
+		require.NoError(t, err)
+		meta, err := msgs[0].Metadata()
+		require.NoError(t, err)
+		require.Equal(t, stored.Sequence, meta.Sequence.Stream)
+		require.EqualValues(t, i+1, meta.NumDelivered)
+		dst := &observedQueueJS{publish: func(*nats.Msg, ...nats.PubOpt) (*nats.PubAck, error) {
+			return ack, nil
+		}}
+		err = handoffQoS1(t.Context(), dst, qos1Instance, qos1Generation, target.Lane, msgs[0], current)
+		if i < 3 {
+			require.ErrorContains(t, err, "downstream storage confirmation", "ack %+v", ack)
+			info, err := js.ConsumerInfo(target.Stream, reader.Durable)
+			require.NoError(t, err)
+			require.Equal(t, 1, info.NumAckPending)
+		} else {
+			require.NoError(t, err)
+		}
+	}
+	info, err := js.StreamInfo(target.Stream)
+	require.NoError(t, err)
+	require.Zero(t, info.State.Msgs)
+}
+
 // A record whose tenant is gone, or was recreated since the record was accepted, can never
 // be delivered. Left unacknowledged it would hold its tenant's share of the queue for ever
 // (WorkQueue retention, no age limit), so the worker acknowledges it without publishing.

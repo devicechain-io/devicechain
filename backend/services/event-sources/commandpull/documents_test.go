@@ -49,6 +49,30 @@ func (r *documentRecorder) Query(_ context.Context, target, tenant, query string
 	return json.Unmarshal([]byte(documentResponse), out)
 }
 
+func TestCommandPullPreservesTenantDeviceAndLimit(t *testing.T) {
+	r := &documentRecorder{responses: map[string]string{
+		"acme":   `{"pullCommands":[{"token":"c1"}]}`,
+		"globex": `{"pullCommands":[{"token":"c2"}]}`,
+	}}
+	b := New(r, "device-management", "command-delivery")
+	for _, tc := range []struct {
+		tenant, device, command string
+		limit                   int
+	}{
+		{"acme", "d1", "c1", 3},
+		{"globex", "d1", "c2", 7},
+		{"globex", "d2", "c2", 1},
+	} {
+		r.calls = nil
+		cmds, err := b.Pull(t.Context(), tc.tenant, tc.device, tc.limit)
+		require.NoError(t, err)
+		require.Equal(t, []documentCall{
+			{"command-delivery", tc.tenant, pullMutation, map[string]any{"deviceToken": tc.device, "limit": float64(tc.limit)}},
+		}, r.calls)
+		require.Equal(t, []processor.PulledCommand{{Token: tc.command}}, cmds)
+	}
+}
+
 func TestCommandSettlementPreservesTenantAndDevice(t *testing.T) {
 	r := &documentRecorder{responses: map[string]string{
 		"acme":   `{"acknowledgeCommandDelivery":"RECORDED","respondToPulledCommand":"NOT_ANSWERABLE"}`,

@@ -191,10 +191,17 @@ type DecoderLookup struct {
 type Decoders struct {
 	cfg     DecoderConfig
 	backend DecoderBackend
-	sf      singleflight.Group
 
 	mu      sync.Mutex
 	entries map[string]decoderEntry
+	flights map[string]*decoderFlights
+}
+
+// Only tenants with outstanding lookups need a group. Forget detaches the group so new
+// callers cannot join an old flight and its eventual answer cannot refill the cache.
+type decoderFlights struct {
+	sf      singleflight.Group
+	callers int
 }
 
 type decoderEntry struct {
@@ -205,7 +212,12 @@ type decoderEntry struct {
 
 // NewDecoders builds the cache over a backend.
 func NewDecoders(backend DecoderBackend, cfg DecoderConfig) *Decoders {
-	return &Decoders{cfg: cfg.withDefaults(), backend: backend, entries: make(map[string]decoderEntry)}
+	return &Decoders{
+		cfg:     cfg.withDefaults(),
+		backend: backend,
+		entries: make(map[string]decoderEntry),
+		flights: make(map[string]*decoderFlights),
+	}
 }
 
 // Lookup returns the plan for a device type. An error is a failure to ask or to understand the
@@ -213,14 +225,14 @@ func NewDecoders(backend DecoderBackend, cfg DecoderConfig) *Decoders {
 // it answers a token that stopped matching.
 func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, deviceTypeToken string) (DecoderLookup, error) {
 	key := tenant + "\x00" + integration + "\x00" + deviceTypeToken
-	stale, fresh, have := d.get(key, d.cfg.Now())
-	if have && fresh {
+	stale, have, flights := d.begin(tenant, key, d.cfg.Now())
+	if flights == nil {
 		return DecoderLookup{Plan: stale.plan, Cached: true, Unsupported: stale.unsupported}, nil
 	}
 	// The flight is keyed on the bearer too: a flight runs with its first caller's token, and a
 	// token that device-management rejects must not become the answer of waiters that hold a
 	// good one.
-	v, err, _ := d.sf.Do(key+sep+bearer, func() (any, error) {
+	v, err, _ := flights.sf.Do(key+sep+bearer, func() (any, error) {
 		// A flight is shared by callers whose contexts differ: run it detached, as the device
 		// lookup does.
 		plan, err := d.backend.Decoder(context.WithoutCancel(ctx), tenant, integration, bearer, deviceTypeToken)
@@ -230,7 +242,7 @@ func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, devi
 				d.cfg.OnUnsupported()
 			}
 			e := decoderEntry{unsupported: true, at: d.cfg.Now()}
-			d.put(key, e)
+			d.put(tenant, key, e, flights)
 			return e, nil
 		case err != nil:
 			return nil, err
@@ -238,11 +250,12 @@ func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, devi
 			return nil, ErrDecoderUnauthenticated
 		}
 		e := decoderEntry{plan: *plan, at: d.cfg.Now()}
-		d.put(key, e)
+		d.put(tenant, key, e, flights)
 		return e, nil
 	})
+	current := d.end(tenant, flights)
 	if err != nil {
-		if have && !errors.Is(err, ErrDecoderUnauthenticated) {
+		if have && current && !errors.Is(err, ErrDecoderUnauthenticated) {
 			return DecoderLookup{Plan: stale.plan, Cached: true, Stale: true, Unsupported: stale.unsupported}, nil
 		}
 		return DecoderLookup{}, err
@@ -251,26 +264,49 @@ func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, devi
 	return DecoderLookup{Plan: e.plan, Unsupported: e.unsupported}, nil
 }
 
-// get returns the entry for key, whether it is still fresh, and whether there is one to serve at
-// all (fresh, or stale within StaleMax).
-func (d *Decoders) get(key string, now time.Time) (e decoderEntry, fresh, ok bool) {
+// begin returns a fresh hit without a flight. On a miss, register under the same lock
+// as the stale fallback so Forget invalidates both together.
+func (d *Decoders) begin(tenant, key string, now time.Time) (decoderEntry, bool, *decoderFlights) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	e, ok = d.entries[key]
-	if !ok {
-		return decoderEntry{}, false, false
+	e, have := d.entries[key]
+	if have {
+		age := now.Sub(e.at)
+		if age < d.cfg.TTL {
+			return e, true, nil
+		}
+		if age >= d.cfg.StaleMax {
+			delete(d.entries, key)
+			have = false
+		}
 	}
-	age := now.Sub(e.at)
-	if age >= d.cfg.StaleMax {
-		delete(d.entries, key)
-		return decoderEntry{}, false, false
+	f := d.flights[tenant]
+	if f == nil {
+		f = &decoderFlights{}
+		d.flights[tenant] = f
 	}
-	return e, age < d.cfg.TTL, true
+	f.callers++
+	return e, have, f
 }
 
-func (d *Decoders) put(key string, e decoderEntry) {
+// end reports whether the caller's stale fallback still belongs to the current group.
+func (d *Decoders) end(tenant string, f *decoderFlights) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	f.callers--
+	current := d.flights[tenant] == f
+	if current && f.callers == 0 {
+		delete(d.flights, tenant)
+	}
+	return current
+}
+
+func (d *Decoders) put(tenant, key string, e decoderEntry, flights *decoderFlights) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.flights[tenant] != flights {
+		return
+	}
 	if _, ok := d.entries[key]; !ok && len(d.entries) >= d.cfg.Entries {
 		evictSome(d.entries, d.cfg.Entries/16+1, func(old decoderEntry) bool { return e.at.Sub(old.at) >= d.cfg.StaleMax })
 	}
@@ -283,6 +319,7 @@ func (d *Decoders) Forget(tenant string) {
 	prefix := tenant + "\x00"
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	delete(d.flights, tenant)
 	for k := range d.entries {
 		if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
 			delete(d.entries, k)
