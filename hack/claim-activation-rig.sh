@@ -444,17 +444,17 @@ head_revision() {
     WHERE tenant_id='$tenant' AND device_id=$device"
 }
 
-# The DM prefetch reads claims beside the write. The capture waits for it
-# within one 100 ms deadline from its launch, and a read that is refused or
-# still running records an evidence gap (UNKNOWN, see dm_gap_reasons) by
-# design. That is routine while the evidence reader (two connections) is
-# still busy with the preceding bulk-change stage, or with the coverage reads
-# a queued command keeps asking for. Retry the EFFECT, never the judgment:
-# each attempt is its own write and generation, judged in full. A write still
-# gapped after five is judged as a gap with its own reason. A slow runner can
-# still gap every try, so a decided DM verdict cannot be required here; the
-# counts are printed. The CD leg carries the raw
-# would-refuse evidence, and Harborpulse the DM bulk path's.
+# The DM prefetch reads claims beside the write. The write joins it before
+# its transaction, within one 100 ms deadline from its launch, and a read that
+# is refused or still running records an evidence gap (UNKNOWN, see
+# dm_gap_reasons) by design. That is routine while the evidence reader (two
+# connections) is still busy with the preceding bulk-change stage, or with the
+# coverage reads a queued command keeps asking for. Retry the EFFECT, never the
+# judgment: each attempt is its own write and generation, judged in full. A
+# write still gapped after five is judged as a gap with its own reason. One
+# write may gap every try on a slow runner, but a run in which NO direct write
+# was decided is a capture that never judges, and the run fails on it. The CD
+# leg carries the raw would-refuse evidence, and Harborpulse the DM bulk path's.
 receipt_rows() {
   local db="$1" query="$2" i rows=""
   for ((i=0;i<30;i++)); do
@@ -772,6 +772,7 @@ shadow() {
   unchanged
   [[ "$planted" == true ]] || die "live controls did not run"
   echo "DM direct writes: $dm_decided decided, $dm_gaps judged as evidence gaps"
+  (( dm_decided > 0 )) || die "no DM direct write was decided: every one of $dm_gaps was an evidence gap"
   echo "SHADOW mixed writers and independent controls passed"
 }
 

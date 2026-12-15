@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,7 +82,62 @@ func TestAttributeJournalDirectSharedOnPostgres(t *testing.T) {
 				counts[fmt.Sprintf("%s/%s/%s", row.Decision.Result, row.Decision.Reason, row.Decision.ClaimToken)]++
 			}
 			require.Equal(t, map[string]int{fmt.Sprintf("%s/%s/%s", want, control.ReasonNone, token): writes}, counts)
+
+			// The locked admission path, reading the same claims under its own locks, decides the
+			// same effect alike.
+			id, err := api.ResolveEntityToken(ctx, "device", "d-humid")
+			require.NoError(t, err)
+			require.NoError(t, api.runDeviceAttributeTx(ctx, "parity", func(tx *gorm.DB) error {
+				require.NoError(t, lockAttributeOwnerTx(ctx, tx, "device", id))
+				capture, err := api.lockedAttributeControl(tx, id, control.Activation{PolicyStamp: control.PolicyStamp{Tenant: tenant}})
+				require.NoError(t, err)
+				locked := capture.decision(id, "climate", control.Effect{Kind: control.KindDirect, Stamp: attributeStampFor(ctx)})
+				require.Equal(t, want, locked.Result, "%+v", locked)
+				require.Equal(t, token, locked.ClaimToken)
+				return nil
+			}))
 		})
+	}
+}
+
+// A direct write joins a slow evidence read BEFORE its transaction, so the wait holds no device or
+// attribute lock: a second write to the same device, arriving while the first is still waiting for
+// its evidence, commits first. Joined inside the transaction, the second would queue behind the
+// first's locks until its budget ran out.
+func TestAttributeEvidenceWaitHoldsNoLockOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	enablePGAttributeJournal(t, api)
+	release := make(chan struct{})
+	var parked atomic.Bool
+	reading := make(chan struct{})
+	attributeControlReadHook = func() {
+		if parked.CompareAndSwap(false, true) {
+			close(reading)
+			<-release
+		}
+	}
+	t.Cleanup(func() { attributeControlReadHook = nil })
+
+	first := make(chan error, 1)
+	go func() {
+		climate := "first"
+		_, err := api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: "device", Entity: "d-humid",
+			Scope: string(AttributeScopeShared), AttrKey: "climate", ValueType: string(AttributeValueString), Value: &climate})
+		first <- err
+	}()
+	<-reading
+	setSharedClimate(t, api, ctx, "d-humid", "second")
+	select {
+	case err := <-first:
+		t.Fatalf("the first write finished before the second (%v): its evidence wait held the device", err)
+	default:
+	}
+	close(release)
+	require.NoError(t, <-first)
+	rows := finishAttributeJournal(t, api, ctx)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		require.NotEqual(t, control.ReasonWriteBoundaryUnverified, row.Decision.Reason, "%+v", row.Decision)
 	}
 }
 

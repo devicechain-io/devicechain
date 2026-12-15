@@ -146,6 +146,7 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 	var touched membershipChange
 	stamp := attributeStampFor(ctx)
 	read := api.prefetchAttributeControl(ctx, deviceType, shared, deviceId)
+	api.awaitAttributeControl(ctx, read)
 
 	err = api.runDeviceAttributeTx(ctx, path, func(tx *gorm.DB) error {
 		writes, minted, touched = nil, nil, membershipChange{}
