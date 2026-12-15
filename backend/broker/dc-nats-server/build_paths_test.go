@@ -39,10 +39,9 @@ func TestEveryBuildPathBuildsReproducibly(t *testing.T) {
 	}{
 		// The release's ko build: the image that is published.
 		{".github/workflows/release.yml", conditional, 1},
-		// CI's generic image build, so it builds what the release builds.
-		{".github/workflows/ci.yml", conditional, 1},
-		// CI's broker smoke step, which runs the image it builds.
-		{".github/workflows/ci.yml", []string{"GOWORK: \"off\"\n          GOFLAGS: -buildvcs=false\n"}, 1},
+		// CI's image smoke: the generic ko build of the broker and the smoke step that runs the
+		// image it builds both run under this one export (hack/image-smoke.sh).
+		{"hack/image-smoke.sh", []string{"export GOWORK=off GOFLAGS=-buildvcs=false"}, 1},
 		// The local registry build the upgrade drill and every --build bring-up use.
 		{"deploy/local/build-images.sh", []string{`build_one "$ROOT/backend/broker/dc-nats-server" "$REGISTRY/dc-nats-server" GOWORK=off GOFLAGS=-buildvcs=false`}, 1},
 		// dcctl --build.
