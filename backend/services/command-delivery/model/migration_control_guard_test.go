@@ -5,6 +5,8 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +27,14 @@ type dispatchGuardDDLLog struct {
 func (l *dispatchGuardDDLLog) Trace(_ context.Context, _ time.Time, sql func() (string, int64), _ error) {
 	statement, _ := sql()
 	l.statements = append(l.statements, statement)
+}
+
+// SHA-256 of the raw dispatchGuardFunctionSource string in v1.16.0's
+// model/migration_control_guard.go, including both boundary newlines.
+func requireLegacyGuardSource(t *testing.T, source string) {
+	t.Helper()
+	require.Equal(t, "4b506181c42e5982cd8ac1cc9a659b0adb86338c1bcf163e484985abbf4a5cd7",
+		fmt.Sprintf("%x", sha256.Sum256([]byte(source))), "an overlapping v1.16 pod compares the function body byte for byte")
 }
 
 func TestDispatchGuardMigrationIsDormant(t *testing.T) {
@@ -85,6 +95,7 @@ func TestDispatchWriterGuardContract(t *testing.T) {
 	}
 	ddl := strings.Join(log.statements, "\n")
 	t.Run("overlap", func(t *testing.T) {
+		requireLegacyGuardSource(t, dispatchGuardFunctionSource)
 		require.Contains(t, ddl, `dc_require_dispatch_control() RETURNS trigger
 LANGUAGE plpgsql AS $control$`+dispatchGuardFunctionSource+`$control$`)
 		require.Contains(t, ddl, "DISABLE TRIGGER dc_enforce_dispatch_control_v2")
