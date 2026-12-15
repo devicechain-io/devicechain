@@ -187,6 +187,8 @@ type HeldCommandCeilingResolver interface {
 }
 
 type Api struct {
+	// dispatchScanTurn counts general evidence-scan ticks; see syncDispatchEvidence.
+	dispatchScanTurn        uint64
 	AgentDecider            actiongate.Decider
 	CommandProposalsEnabled bool
 	ProposalTargets         ProposalTargetReader
