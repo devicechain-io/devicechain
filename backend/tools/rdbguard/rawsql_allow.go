@@ -54,9 +54,9 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- ddl-catalog ---
 	{
-		Path: "backend/services/command-delivery/model/control_activation.go", Func: "dispatchGuardsMatch", Count: 1,
+		Path: "backend/services/command-delivery/model/control_activation.go", Func: "legacyDispatchGuardDormant", Count: 1,
 		Why: "readiness and activation inspect only PostgreSQL trigger and function metadata to verify the " +
-			"dispatch guards' mode and source. The command and verdict table names identify catalog entries",
+			"v1.16 dispatch guard stays disabled with its frozen source. The command and verdict table names identify catalog entries",
 	},
 	{
 		Path: "backend/services/command-delivery/model/control_activation.go", Func: "Api.CommandGrantsClear", Count: 1,

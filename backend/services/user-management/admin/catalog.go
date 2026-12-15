@@ -188,6 +188,10 @@ func (s *Service) UpdateRole(ctx context.Context, scope, token string, request *
 	} else {
 		err = s.iam.UpdateRole(ctx, r)
 	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// Deleted between this call's read and its write: the same not-found the read gives.
+		return nil, ErrRoleNotFound
+	}
 	if err != nil {
 		return nil, err
 	}

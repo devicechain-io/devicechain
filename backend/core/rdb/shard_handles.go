@@ -55,7 +55,7 @@ func (rdb *RdbManager) openShards(ctx context.Context, pgconf *PostgresConfig) (
 		return nil, err
 	}
 	for _, sc := range pgconf.Shards {
-		dsn, err := rdb.computePostgresDsn(sc.postgresConfigOf())
+		dsn, err := rdb.computePostgresPoolDsn(sc.postgresConfigOf(), "shard")
 		if err != nil {
 			return fail(fmt.Errorf("shard group %d: %w", sc.Group, err))
 		}

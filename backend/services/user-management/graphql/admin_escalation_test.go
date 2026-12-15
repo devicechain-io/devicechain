@@ -385,7 +385,7 @@ func TestAdminIdpGrantsNoEscalationOnTheWire(t *testing.T) {
 				require.NoError(t, e.store.ReplaceIdpRoleMappings(ctx, conn.ID, "acme", []iam.IdpRoleMapping{{GroupValue: "admins", RoleID: role.ID}}))
 				conn.DefaultTenantRoles = []string{"tenant-admin"}
 				conn.JitEnabled = true
-				require.NoError(t, e.store.UpdateIdpConnection(ctx, conn))
+				require.NoError(t, e.store.UpdateIdpConnection(ctx, conn, "DefaultTenantRoles", "JitEnabled"))
 			}
 			before, err := e.store.IdpConnectionByToken(ctx, conn.Token)
 			require.NoError(t, err)
@@ -572,7 +572,7 @@ func TestAdminConnectionGrantsNoEscalationOnTheWire(t *testing.T) {
 					require.NoError(t, err)
 					require.NoError(t, e.store.ReplaceIdpRoleMappings(ctx, conn.ID, "other", []iam.IdpRoleMapping{{GroupValue: "admins", RoleID: role.ID}}))
 				}
-				require.NoError(t, e.store.UpdateIdpConnection(ctx, conn))
+				require.NoError(t, e.store.UpdateIdpConnection(ctx, conn, "Name", "GroupsClaim", "DefaultTenantRoles"))
 				_, err := e.svc.AddMembership(ctx, "plain@example.com", "acme", []string{"viewer"})
 				require.NoError(t, err)
 				plain, err := e.store.IdentityByEmail(ctx, "plain@example.com")
@@ -644,7 +644,7 @@ func TestAdminConnectionUpdatesPreserveUnrelatedAndUnchangedFields(t *testing.T)
 	conn.Name = "Tenant connection"
 	conn.GroupsClaim = "groups"
 	conn.DefaultTenantRoles = []string{"tenant-admin"}
-	require.NoError(t, e.store.UpdateIdpConnection(context.Background(), conn))
+	require.NoError(t, e.store.UpdateIdpConnection(context.Background(), conn, "Name", "GroupsClaim", "DefaultTenantRoles"))
 	for _, request := range []string{`{name:"Renamed"}`, `{groupsClaim:"groups"}`} {
 		query := `mutation { updateIdpConnection(token:"tenant-idp",request:` + request + `) { token } }`
 		require.Empty(t, e.schema.Exec(e.ctx("helen"), query, "", nil).Errors)
