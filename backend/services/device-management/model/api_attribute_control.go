@@ -122,7 +122,12 @@ func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]c
 	for _, key := range keys {
 		row := rows[key]
 		row.TenantId, row.CapturedAt = active.Tenant, now
-		switch attributeBoundary(api.ControlJournal, &row, active, active.PolicyStamp) {
+		action := attributeBoundary(api.ControlJournal, &row, active, active.PolicyStamp)
+		if !active.Verified || row.Mode != control.ModeEnforce || row.Action != action ||
+			row.TenantId != active.Tenant || row.PolicyRevisionSource != "DECISION" || row.PolicyRevision != active.Revision {
+			return errControlDeferred
+		}
+		switch action {
 		case control.ActionContinue:
 			rows[key] = row
 		case control.ActionRefuse:

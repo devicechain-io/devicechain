@@ -127,7 +127,7 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 		// Every expression uses the locked row's current state. A resolution or
 		// settlement which committed after the hint read must not be overwritten.
 		changes := map[string]any{
-			"target_key": "", "prior": nil, "posted_value": nil, "detail": "", "redacted_at": now,
+			"target_key": "", "prior": nil, "posted_value": nil, "claim_verdict": nil, "detail": "", "redacted_at": now,
 			"posting":    gorm.Expr("CASE WHEN posting = 'PLANNED' THEN 'SKIPPED' ELSE posting END"),
 			"code":       gorm.Expr("CASE WHEN posting = 'PLANNED' OR (posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS')) THEN 'TARGET_ERASED' ELSE code END"),
 			"settlement": gorm.Expr("CASE WHEN posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') THEN 'AMBIGUOUS' ELSE settlement END"),
