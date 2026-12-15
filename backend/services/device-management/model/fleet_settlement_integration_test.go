@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func postedSettlementPG(t *testing.T) *postPG {
@@ -317,6 +318,11 @@ func TestSettlementConcurrentTenThousandOnPostgres(t *testing.T) {
 }
 
 func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
+	t.Run("scalar", func(t *testing.T) { checkSettlementRatePG(t, false) })
+	t.Run("keyed", func(t *testing.T) { checkSettlementRatePG(t, true) })
+}
+
+func checkSettlementRatePG(t *testing.T, keyed bool) {
 	// Its own instance database: the run ends on the reconciler lag, an instance-wide reading.
 	api := NewApi(driverPGManager(t))
 	base, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -328,6 +334,10 @@ func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
 		ctx := core.WithTenant(base, fmt.Sprintf("settlerate%d-%02d", stamp, tenant))
 		contexts[tenant] = ctx
 		db := api.RDB.DB(ctx)
+		if keyed {
+			reports[tenant] = keyedSettlementLoadPG(t, api, ctx, tenant)
+			continue
+		}
 		op := &FleetOperation{Token: "load", Kind: "config.set", Name: "load", Dispatch: "DISPATCHED", DriverProtocol: 1, RequestDigest: "x", Intent: `{"key":"k"}`, TargetKind: "DEVICE_LIST", TargetCount: 1000, MaxPostsPerSecond: 50, EffPostsPerSecond: 50, SettleDeadlineS: 60, Initiator: "test"}
 		require.NoError(t, db.Create(op).Error)
 		lines := make([]FleetOperationLine, 1000)
@@ -378,4 +388,125 @@ func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
 	t.Logf("reconciler decided 10000 lines in %v of passes (%.2f/s)", rate.busy, rate.perSecond())
 	require.GreaterOrEqual(t, rate.perSecond(), settlementRateFloor, "reconciler must sustain the instance post ceiling")
 	assertReconcilerLagBound(t, api)
+	if keyed {
+		for _, ctx := range contexts {
+			db := api.RDB.DB(ctx)
+			var op FleetOperationCounter
+			var wave FleetOperationWave
+			require.NoError(t, db.First(&op).Error)
+			require.NoError(t, db.First(&wave).Error)
+			var confirmed int64
+			require.NoError(t, db.Model(&FleetOperationLine{}).Where("posting = 'POSTED' AND settlement = 'CONFIRMED'").Count(&confirmed).Error)
+			require.EqualValues(t, 1000, confirmed)
+			want := FleetOperationCountBuckets{Posted: confirmed}
+			require.Equal(t, want, op.FleetOperationCountBuckets)
+			require.Equal(t, want, wave.FleetOperationCountBuckets)
+		}
+	}
+}
+
+func keyedSettlementLoadPG(t *testing.T, api *Api, ctx context.Context, tenant int) []DeviceConfigurationReport {
+	t.Helper()
+	const count = 1000
+	f := seedSnapshotPlanner(t, api, ctx, count, true)
+	base := 100000 * (tenant + 1)
+	require.NoError(t, f.db.Model(&FleetTargetSnapshotMember{}).Where("snapshot_id = ?", f.snap.ID).Updates(map[string]any{
+		"device_id": gorm.Expr("device_id + ?", base), "device_incarnation": gorm.Expr("device_id + ?", base),
+	}).Error)
+	f.req.ConfigSet = nil
+	patch := snapshotPatchFixture()
+	patch.Waves = nil
+	op, err := api.planFleetSnapshot(ctx, f.snap.ID, f.req, "creator", patch, fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	require.NoError(t, f.db.Model(&FleetOperationContract{}).Where("operation_id = ?", op.ID).
+		Updates(map[string]any{"approved_at": now, "activated_at": now}).Error)
+	require.NoError(t, f.db.Model(op).Updates(map[string]any{"claims_required": true, "dispatch": "DISPATCHED"}).Error)
+	require.NoError(t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Updates(map[string]any{
+		"posting": "POSTED", "image_version": 2, "posted_value": settlementPatchImage,
+		"posted_revision": 5, "claim_verdict": settlementStampJSON(t, op.TenantId, true),
+	}).Error)
+	docs := make([]DeviceConfigurationRevision, count)
+	reports := make([]DeviceConfigurationReport, count)
+	large := `{"zone":7,"other":"` + strings.Repeat("x", 64000) + `"}`
+	for i, line := range f.lines(op) {
+		id := uint(line.TargetId.Int64)
+		doc := `{"zone":7}`
+		if i%5 == 0 {
+			doc = large
+		}
+		docs[i] = DeviceConfigurationRevision{DeviceId: id, Revision: 5, Document: doc, Digest: "x"}
+		reports[i] = DeviceConfigurationReport{DeviceId: id, Revision: 5, Status: "APPLIED", Source: "REPORT", Digest: "x"}
+	}
+	require.NoError(t, f.db.CreateInBatches(docs, 100).Error)
+	return reports
+}
+
+// Race the three evidence paths with foreground writers. A previously
+// resolved verdict must receive its contradiction exactly once, regardless
+// of which pass wins. The erased target may have settled before erasure.
+func TestKeyedSettlementWritersOnPostgres(t *testing.T) {
+	api := NewApi(driverPGManager(t))
+	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), "settlementrace"), time.Minute)
+	defer cancel()
+	f := seedSnapshotPlanner(t, api, ctx, 6, true)
+	require.NoError(t, f.db.Model(&FleetTargetSnapshotMember{}).Where("snapshot_id = ?", f.snap.ID).
+		Update("device_incarnation", gorm.Expr("device_id")).Error)
+	op := startWaveFixture(t, f)
+	t.Cleanup(func() {
+		// Abort cannot reach a dormant snapshot operation; end it directly.
+		db := api.RDB.DB(core.WithTenant(context.Background(), "settlementrace"))
+		require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", op.ID).Update("dispatch", FleetDispatchAborted).Error)
+	})
+	lines := f.lines(op)
+	require.NoError(t, f.db.Model(op).Update("claims_required", true).Error)
+	require.NoError(t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ? AND wave_no = 0", op.ID).Updates(map[string]any{
+		"posting": "POSTED", "image_version": 2, "posted_value": settlementPatchImage,
+		"posted_revision": 5, "claim_verdict": settlementStampJSON(t, op.TenantId, true), "settle_by": time.Now().Add(-time.Minute),
+	}).Error)
+	require.NoError(t, f.db.Model(&lines[0]).Update("settlement", "RESOLVED_FAILED").Error)
+	for _, line := range lines[:2] {
+		require.NoError(t, f.db.Create(&DeviceConfigurationRevision{DeviceId: uint(line.TargetId.Int64), Revision: 5, Document: `{"zone":7}`, Digest: "x"}).Error)
+		settlementReport(t, f.db, &line, 5, "APPLIED", "REPORT")
+	}
+	writers := []func() error{
+		func() error { _, err := api.ReconcileFleetLines(ctx, true); return err },
+		func() error { _, err := api.ReconcileFleetLines(ctx, false); return err },
+		func() error { _, err := api.DeadlineFleetLines(ctx); return err },
+		func() error { _, err := api.finishDriven(ctx, &FleetDriveResult{}, op); return err },
+		// Abort reaches snapshot operations only once they are maintainable
+		// (served activation). A pause is the control writer open to them now.
+		func() error { _, err := api.PauseFleetOperation(ctx, op.Token, alice.Name); return err },
+		func() error {
+			return f.db.Transaction(func(tx *gorm.DB) error {
+				return redactFleetDeviceOnTx(tx, uint(lines[1].TargetId.Int64))
+			})
+		},
+	}
+	start, done := make(chan struct{}), make(chan error, len(writers))
+	for _, write := range writers {
+		go func() { <-start; done <- write() }()
+	}
+	close(start)
+	for range writers {
+		require.NoError(t, <-done)
+	}
+	_, err := api.ReconcileFleetLines(ctx, false)
+	require.NoError(t, err)
+	lines = f.lines(op)
+	require.Equal(t, "RESOLVED_FAILED", lines[0].Settlement.String)
+	require.True(t, lines[1].RedactedAt.Valid)
+	var contradictions int64
+	require.NoError(t, f.db.Model(&FleetOperationEvent{}).Where("kind = 'CONTRADICTING_EVIDENCE'").Count(&contradictions).Error)
+	require.EqualValues(t, 1, contradictions)
+	var counter FleetOperationCounter
+	require.NoError(t, f.db.First(&counter).Error)
+	require.Equal(t, FleetOperationCountBuckets{Posted: 2, Planned: 4}, counter.FleetOperationCountBuckets)
+	var waves []FleetOperationWave
+	require.NoError(t, f.db.Order("wave_no").Find(&waves).Error)
+	require.Len(t, waves, 3)
+	require.Equal(t, FleetOperationCountBuckets{Posted: 2}, waves[0].FleetOperationCountBuckets)
+	for _, wave := range waves[1:] {
+		require.Equal(t, FleetOperationCountBuckets{Planned: int64(wave.FrozenSize)}, wave.FleetOperationCountBuckets)
+	}
 }
