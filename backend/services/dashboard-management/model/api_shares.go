@@ -83,13 +83,9 @@ func (api *Api) ShareDashboard(ctx context.Context, token string, anchors []stri
 
 	var dash *Dashboard
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		locked, err := lockDashboard(tx, token)
+		locked, err := lockPinnedDashboard(tx, token, dashboardID)
 		if err != nil {
 			return err
-		}
-		// The token may have been reused while device-management checked the anchors.
-		if locked.ID != dashboardID {
-			return gorm.ErrRecordNotFound
 		}
 		// 🔴 THE SET IS CHANGED BY DIFFERENCE, NOT REPLACED. A share kept across the call keeps
 		// its row and so its created_at, which is what a public share link pins (ShareSince):
@@ -142,6 +138,18 @@ func (api *Api) ShareDashboard(ctx context.Context, token string, anchors []stri
 		return nil, err
 	}
 	return dash, nil
+}
+
+// The token must still name the dashboard seen before device-management checked the anchors.
+func lockPinnedDashboard(tx *gorm.DB, token string, id uint) (*Dashboard, error) {
+	locked, err := rdb.LockPinned[Dashboard](tx, id, "UPDATE")
+	if err != nil {
+		return nil, err
+	}
+	if locked.Token != token {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return locked, nil
 }
 
 // confirmShareTargets asks device-management about every anchor of the list, one lookup per
