@@ -333,8 +333,10 @@ head_revision() {
 
 # The DM prefetch reads claims beside the write and never delays it, so a
 # write that commits first records an evidence gap (UNKNOWN /
-# WRITE_BOUNDARY_UNVERIFIED) by design. Retry the EFFECT, never the judgment:
-# each attempt is its own write and generation, judged in full.
+# WRITE_BOUNDARY_UNVERIFIED) by design. That is routine while the evidence
+# reader (two connections) is still busy with the preceding bulk-change
+# stage. Retry the EFFECT, never the judgment: each attempt is its own write
+# and generation, judged in full, and a reader that never frees fails.
 receipt_rows() {
   local db="$1" query="$2" i rows=""
   for ((i=0;i<30;i++)); do
@@ -350,7 +352,7 @@ write_effect() {
   if [[ -n "$hold" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
   if [[ "$area" == "$dm" ]]; then
     db="$dm_db"
-    for ((try=1;try<=5;try++)); do
+    for ((try=1;try<=30;try++)); do
       sequence=$((sequence+1)); id="$run-$sequence"
       prior="$(head_revision)"
       jq -nc --arg id "$id" '{query:"mutation($r:EntityAttributeSetRequest!){setEntityAttribute(request:$r){attrKey}}",
@@ -367,7 +369,9 @@ write_effect() {
       rows="$(receipt_rows "$db" "$query")"
       [[ -n "$rows" ]] || die "no winning receipt for $id"
       jq -e 'length==1 and .[0].result=="UNKNOWN" and .[0].reason=="WRITE_BOUNDARY_UNVERIFIED"' <<<"$rows" >/dev/null || break
+      [[ "$try" -lt 30 ]] || die "every DM write left an evidence gap; is the evidence reader saturated?"
       echo "$id: the prefetch lost the race to its write (evidence gap); writing again"
+      sleep 2
     done
   else
     sequence=$((sequence+1)); id="$run-$sequence"
