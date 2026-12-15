@@ -402,6 +402,28 @@ func TestTheLastRealAnswerIsServedStaleWhenAskingFails(t *testing.T) {
 	require.ErrorIs(t, err, ErrDecoderUnauthenticated)
 }
 
+func TestDecoderFallbackExpiresDuringRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk := newClock()
+		f := &decoderFake{plan: &DecoderPlan{Present: true}}
+		d := NewDecoders(f, DecoderConfig{Now: clk.now, StaleMax: 15 * time.Minute})
+		lookup := func() error {
+			_, err := d.Lookup(t.Context(), "acme", "cs", "tok", "meter")
+			return err
+		}
+		require.NoError(t, lookup())
+		clk.advance(15*time.Minute - time.Second)
+		f.gate, f.err = make(chan struct{}), errors.New("down")
+		done := make(chan error, 1)
+		go func() { done <- lookup() }()
+		synctest.Wait()
+		require.EqualValues(t, 2, f.calls.Load())
+		clk.advance(time.Second)
+		close(f.gate)
+		require.ErrorIs(t, <-done, f.err)
+	})
+}
+
 // One caller's rejected token is not the answer of a waiter holding a good one.
 func TestAFlightIsNotSharedAcrossBearers(t *testing.T) {
 	gate := make(chan struct{})

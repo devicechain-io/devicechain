@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/integrationcodec"
@@ -356,6 +357,71 @@ func TestForgetDropsARememberedAnswer(t *testing.T) {
 	_, err = a.Check(context.Background(), "acme", "cs", "right-token")
 	require.NoError(t, err)
 	require.EqualValues(t, 2, f.authCalls.Load())
+}
+
+func TestAuthForgetInvalidatesPendingRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		down bool
+	}{
+		{"successful response", false},
+		{"stale fallback", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, c := newFakeBackend(), newClock()
+				a := newAuth(f, c)
+				check := func() error {
+					_, err := a.Check(t.Context(), "acme", "cs", "right-token")
+					return err
+				}
+				require.NoError(t, check())
+				c.advance(time.Minute)
+				f.block, f.down = make(chan struct{}), tc.down
+				done := make(chan error, 1)
+				go func() { done <- check() }()
+				synctest.Wait()
+				require.EqualValues(t, 2, f.authCalls.Load())
+				a.Forget("acme", "cs", "right-token")
+				close(f.block)
+				require.ErrorIs(t, <-done, ErrUnauthorized)
+				require.True(t, a.WouldAsk("acme", "cs", "right-token"))
+
+				f.down = false
+				f.good["acme/cs"] = "replacement"
+				require.ErrorIs(t, check(), ErrUnauthorized)
+				require.EqualValues(t, 3, f.authCalls.Load())
+			})
+		})
+	}
+}
+
+func TestAuthForgetSeparatesWaitersAndProtectsNewAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeBackend()
+		a := newAuth(f, newClock())
+		check := func() error {
+			_, err := a.Check(t.Context(), "acme", "cs", "right-token")
+			return err
+		}
+		gate := make(chan struct{})
+		f.block = gate
+		done := make(chan error, 1)
+		go func() { done <- check() }()
+		synctest.Wait()
+		require.EqualValues(t, 1, f.authCalls.Load())
+		a.Forget("acme", "cs", "right-token")
+
+		// Only the original request is blocked. A new check can finish first.
+		f.block = nil
+		require.NoError(t, check())
+		require.EqualValues(t, 2, f.authCalls.Load())
+		f.good["acme/cs"] = "replacement"
+		close(gate)
+		require.ErrorIs(t, <-done, ErrUnauthorized)
+		require.NoError(t, check(), "the detached rejection evicted the new answer")
+		require.EqualValues(t, 2, f.authCalls.Load())
+	})
 }
 
 func TestAFailedAuthenticationIsMarkedOnTheIntegrationAtMostOnceAMinute(t *testing.T) {
