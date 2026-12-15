@@ -68,6 +68,24 @@ func TestNotificationOrderingMigrationIsReplayable(t *testing.T) {
 	}
 }
 
+func TestOrderedSeverityUpgradeLeavesExistingWritersUnverified(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	require.NoError(t, db.Exec("CREATE TABLE notification_states (severity text, severity_at datetime)").Error)
+	i := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270312120000" })
+	require.NotEqual(t, -1, i)
+	for range 2 {
+		require.NoError(t, db.Exec("INSERT INTO notification_states (severity) VALUES ('MAJOR')").Error)
+		require.NoError(t, Migrations[i].Migrate(db))
+	}
+	var count int
+	require.NoError(t, db.Raw("SELECT count(*) FROM notification_states WHERE ordered_severity IS NULL AND severity_cycle IS NULL").Row().Scan(&count))
+	require.Equal(t, 2, count)
+}
+
 // The offline Go gate has no PostgreSQL server. Pin the rollout SQL here as well
 // as exercising it in migrationdiff against actual PostgreSQL writers.
 func TestPolicyScopeSyncMigrationSQL(t *testing.T) {

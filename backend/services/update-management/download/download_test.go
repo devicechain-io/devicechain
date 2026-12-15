@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -381,6 +382,53 @@ func TestACapabilityIsRefusedBeforeAnyBytesAreOpened(t *testing.T) {
 	resp, _ := get(t, good)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.EqualValues(t, 1, e.store.opens.Load())
+}
+
+// Frozen v1.16.0 vectors, generated independently with Python hmac/sha256.
+// The MAC covers uvarint-length-prefixed tag "dc-update-download-capability-v1",
+// tenant, device, assignment, digest, artifact and the signed varint expiry.
+// One fixed assignment lets us check the old verifier's exact expected MAC
+// without sharing any encoding or signing code with the current issuer.
+func TestDownloadAcrossV116RollingUpgrade(t *testing.T) {
+	const oldGrant = "eyJ2IjoxLCJ0IjoiYWNtZSIsImQiOiJkZXYtMSIsImEiOiJhc2ctMTE2IiwiZyI6InNoYTI1Njo4YTBiYmIwN2JmNWU0Njg4OGZkZGNiYjUxODEyZTgyNjk5NDRiODNjMTIzZjcxYTNjYzBmMTQ3NGM5NDNjYWNmIiwieCI6ImZ3LTEiLCJlIjoxNzkxNzIwMzAwfQ.iBSHtnggKnGnN3SdSQs860Bx7056FN4FZSu_vvHs7rA"
+	const digest = "sha256:8a0bbb07bf5e46888fddcbb51812e8269944b83c123f71a3cc0f1474c943cacf"
+	e := newEnv(t, 4)
+	ctx := ctxOf("acme")
+	ref := secrets.SecretRef{Scope: secrets.ScopeTenant, Tenant: "acme", Name: "update/download-capability-key"}
+	created, err := secrets.CreateIfAbsent(ctx, e.api.Secrets, ref, bytes.Repeat([]byte{11}, 32))
+	require.NoError(t, err)
+	require.True(t, created)
+	data := []byte("firmware 1.16")
+	art := e.artifact(t, "acme", "fw-1", data)
+	asg := model.UpdateAssignment{Token: "asg-116", DeviceToken: "dev-1", Component: "firmware", ArtifactId: art.ID,
+		DeviceIncarnation: sql.NullInt64{Int64: 1, Valid: true}}
+	require.NoError(t, e.api.RDB.DB(ctx).Create(&asg).Error)
+	require.NoError(t, e.api.RDB.DB(ctx).Create(&model.UpdateAttempt{Token: "att-116", AssignmentId: asg.ID,
+		DeviceToken: "dev-1", Component: "firmware", State: string(ota.StateQueued), TargetDigest: digest}).Error)
+
+	got, err := e.api.VerifyCapability(ctx, oldGrant, "fw-1")
+	require.NoError(t, err)
+	require.Equal(t, &model.Capability{Tenant: "acme", DeviceToken: "dev-1", AssignmentID: "asg-116",
+		ArtifactTok: "fw-1", Digest: digest, Expires: time.Unix(1791720300, 0).UTC()}, got)
+	resp, body := get(t, e.srv.URL+"/updates/download/fw-1?cap="+oldGrant)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, data, body)
+
+	// The reverse direction uses a different expiry (ten minutes).
+	grant, err := e.api.GrantDownload(ctx, "dev-1", "asg-116")
+	require.NoError(t, err)
+	u, err := url.Parse(grant.URL)
+	require.NoError(t, err)
+	payload, mac, ok := strings.Cut(u.Query().Get("cap"), ".")
+	require.True(t, ok)
+	claims, err := base64.RawURLEncoding.DecodeString(payload)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"v":1,"t":"acme","d":"dev-1","a":"asg-116","g":"`+digest+`","x":"fw-1","e":1791720600}`, string(claims))
+	require.Equal(t, "UHUzBsuoS9X5_PMy7Qg1nl_amRQ8S_PmYEDtBmnhFFI", mac)
+	require.Equal(t, time.Unix(1791720600, 0).UTC(), grant.ExpiresAt)
+	resp, body = get(t, e.rebase(t, grant.URL))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, data, body)
 }
 
 func TestACapabilityExpires(t *testing.T) {

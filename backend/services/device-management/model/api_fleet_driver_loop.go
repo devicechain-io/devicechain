@@ -16,6 +16,13 @@ const (
 	fleetDriverOperationsPerPass = 10
 	fleetDriverPostsPerReplica   = 4
 	fleetDriverPassTimeout       = 45 * time.Second
+
+	// A scale pass reads and charges at most one batch per operation. At
+	// 400/s a batch is 80 ms of permits. Keep a second operation's worth
+	// of slots available and measure each attempt with bulkMetrics.post.
+	fleetScaleBatch           = 32
+	fleetScaleWorkers         = 8
+	fleetScalePostsPerReplica = 16
 )
 
 // State belongs to this Api (one service replica), never to the cluster or a tenant.
@@ -23,7 +30,15 @@ type fleetDriverState struct {
 	sync.Mutex
 	after string
 	posts chan struct{}
+
+	// Immutable for the replica lifetime. No production writer until
+	// convergence is proven and the throughput gate has passed.
+	scale bool
 }
+
+// FleetScalePacing keeps the service cadence and permit path on the same
+// side of the rolling-upgrade boundary. A tier grant cannot enable it.
+func (api *Api) FleetScalePacing() bool { return api.fleetDriver.scale }
 
 type fleetDriverCandidate struct {
 	TenantID string `gorm:"column:tenant_id"`
@@ -53,12 +68,16 @@ func (api *Api) fleetDriverCandidates(ctx context.Context) ([]fleetDriverCandida
 	return candidates, err
 }
 
-// acquireFleetDriverPost shares four slots across every operation and overlapping pass on a replica.
+// acquireFleetDriverPost shares slots across every operation and overlapping pass on a replica.
 func (api *Api) acquireFleetDriverPost(ctx context.Context) (func(), error) {
 	state := &api.fleetDriver
 	state.Lock()
 	if state.posts == nil {
-		state.posts = make(chan struct{}, fleetDriverPostsPerReplica)
+		slots := fleetDriverPostsPerReplica
+		if state.scale {
+			slots = fleetScalePostsPerReplica
+		}
+		state.posts = make(chan struct{}, slots)
 	}
 	posts := state.posts
 	state.Unlock()
@@ -84,11 +103,14 @@ func (api *Api) RunFleetDriver(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Each pass visits each selected operation once, even when it still
+	// has permits. Rotate tenants before returning for another batch.
+	caps := DefaultFleetCaps
 	errs := make([]error, len(candidates))
 	var wg sync.WaitGroup
 	for i, candidate := range candidates {
 		run := func() {
-			_, errs[i] = api.DriveFleetOperation(core.WithTenant(ctx, candidate.TenantID), candidate.Token, DefaultFleetCaps)
+			_, errs[i] = api.DriveFleetOperation(core.WithTenant(ctx, candidate.TenantID), candidate.Token, caps)
 		}
 		if api.RDB.Database.Dialector.Name() != "postgres" {
 			run() // SQLite fixtures allow one writer at a time.

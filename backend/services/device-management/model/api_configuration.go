@@ -207,9 +207,12 @@ func reconcileDeclaredConfiguration(ctx context.Context, tx *gorm.DB, deviceId u
 	} else {
 		// The caller validated against a declaration it read before this lock. A publish
 		// that committed since must not be overtaken by a revision built on the old one.
-		_, current, err := activeConfigurationDeclaration(tx, deviceId)
-		if err != nil {
-			return nil, err
+		// readErr, not err: a shadowed err here would hide the document read's
+		// failure below from the check after this block, which then dereferences
+		// a nil document.
+		_, current, readErr := activeConfigurationDeclaration(tx, deviceId)
+		if readErr != nil {
+			return nil, readErr
 		}
 		if !sameDeclarationVersion(current, declared.version) {
 			return nil, errConfigurationDeclarationMoved

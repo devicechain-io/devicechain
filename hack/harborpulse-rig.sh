@@ -357,7 +357,10 @@ judge() {
   local want="$1" rc="$2" report="$3" passed
   if [[ -z "$want" ]]; then
     case "$rc" in
-      0) return 0 ;;
+      0)
+        jq -e '[.invariants[] | select(.name=="east-quay-hold") | .passed] == [true]' "$report" >/dev/null ||
+          { echo "the clean day lacks a single passing east-quay-hold"; return 1; }
+        return 0 ;;
       1) echo "the clean day FAILED: $(jq -r '[.invariants[] | select(.passed | not) | "\(.name): \(.detail)"] | join("; ")' "$report" 2>/dev/null)" ;;
       2) echo "the clean day has NO VERDICT: $(jq -r '.noVerdict // "no report"' "$report" 2>/dev/null)" ;;
       *) echo "the verifier exited $rc" ;;
@@ -432,9 +435,10 @@ offline_controls() {
 shell_selftest() {
   local d="$state_dir/judge" out
   mkdir -p "$d"
-  printf '%s\n' '{"invariants":[{"name":"flood-escalates","passed":true},{"name":"backfill-stored","passed":true}]}' >"$d/green.json"
+  printf '%s\n' '{"invariants":[{"name":"east-quay-hold","passed":true},{"name":"flood-escalates","passed":true},{"name":"backfill-stored","passed":true}]}' >"$d/green.json"
   printf '%s\n' '{"invariants":[{"name":"flood-escalates","passed":false,"detail":"x"},{"name":"backfill-stored","passed":true}]}' >"$d/flood-red.json"
   printf '%s\n' '{"noVerdict":"the day never started"}' >"$d/none.json"
+  if judge "" 0 "$d/flood-red.json" >/dev/null; then fail "judge: a missing hold invariant passed"; fi
   judge "" 0 "$d/green.json" >/dev/null || fail "judge: a clean day that passed was judged wrong"
   judge flood-escalates 1 "$d/flood-red.json" >/dev/null || fail "judge: a control red on its own invariant was judged wrong"
   pass "judge: a passing clean day and a control red on its own invariant are accepted"

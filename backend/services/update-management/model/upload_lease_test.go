@@ -4,12 +4,26 @@
 package model
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/blob"
 	"github.com/stretchr/testify/require"
 )
+
+func TestFailedReleaseDoesNotConfirmLeaseOwnership(t *testing.T) {
+	api := newTestEnv(t).api
+	ctx, cancel := context.WithCancel(tenantCtx("acme"))
+	a, err := api.CreateArtifact(ctx, validRequest("lease", []byte("data")))
+	require.NoError(t, err)
+	stamp, err := api.ClaimUpload(ctx, a)
+	require.NoError(t, err)
+	cancel()
+	released, err := api.ReleaseUpload(ctx, a, stamp)
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, released)
+}
 
 func TestUploadLeaseOwnership(t *testing.T) {
 	testUploadLeaseOwnership(t, func(t *testing.T) *Api { return newTestEnv(t).api })

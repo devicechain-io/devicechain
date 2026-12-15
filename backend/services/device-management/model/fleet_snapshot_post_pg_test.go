@@ -6,6 +6,7 @@
 package model
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -18,29 +19,13 @@ func TestFleetPGSnapshotPlanConcurrentPosters(t *testing.T) {
 	t.Cleanup(func() {
 		require.NoError(t, f.db.Model(e.op).Update("dispatch", FleetDispatchAborted).Error)
 	})
-	entered, release := make(chan struct{}), make(chan struct{})
-	fleetEffectHook = func() { close(entered); <-release }
-	t.Cleanup(func() { fleetEffectHook = nil })
-	done := make(chan error, 1)
-	var winner FleetPostResult
-	go func() {
-		var err error
-		winner, err = f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
-		done <- err
-	}()
-	select {
-	case <-entered:
-	case err := <-done:
-		t.Fatalf("first poster did not reach the patch: %v, %v", winner, err)
-	case <-f.ctx.Done():
-		t.Fatal(f.ctx.Err())
-	}
+	first := startBlockedPoster(t, f, e)
 	other, err := f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
-	close(release)
-	require.NoError(t, <-done)
+	first.release()
+	require.NoError(t, <-first.done)
 	require.NoError(t, err)
 	require.Equal(t, FleetPostBusy, other.Outcome)
-	require.Equal(t, FleetPosted, winner.Outcome)
+	require.Equal(t, FleetPosted, first.result.Outcome)
 	require.Equal(t, FleetPostLostRace, e.post(t).Outcome)
 	require.EqualValues(t, 1, countRevisions(t, e.api, e.ctx))
 	require.JSONEq(t, `{"k":"new","z":7}`, readConfig(t, e.api, e.ctx).Desired.Document)
@@ -63,30 +48,7 @@ func TestFleetPGSnapshotPlanPostRacesPublish(t *testing.T) {
 	_, v1, err := activeConfigurationDeclaration(f.db, e.dev.ID)
 	require.NoError(t, err)
 
-	entered, release := make(chan struct{}), make(chan struct{})
-	var once bool
-	fleetEffectHook = func() {
-		if !once {
-			once = true
-			close(entered)
-			<-release
-		}
-	}
-	t.Cleanup(func() { fleetEffectHook = nil })
-	done := make(chan error, 1)
-	var posted FleetPostResult
-	go func() {
-		var err error
-		posted, err = f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
-		done <- err
-	}()
-	select {
-	case <-entered:
-	case err := <-done:
-		t.Fatalf("the poster did not reach the patch: %v, %v", posted, err)
-	case <-f.ctx.Done():
-		t.Fatal(f.ctx.Err())
-	}
+	poster := startBlockedPoster(t, f, e)
 	_, err = f.api.SetDeviceProfileConfigurationDeclaration(f.ctx, "prof", []ConfigurationKey{
 		{Key: "z", ValueType: "LONG"}, {Key: "k", ValueType: "STRING"}, {Key: "x", ValueType: "STRING"}})
 	require.NoError(t, err)
@@ -99,9 +61,9 @@ func TestFleetPGSnapshotPlanPostRacesPublish(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, synced)
 	require.Equal(t, *v2, *synced.ProfileVersionId)
-	close(release)
-	require.NoError(t, <-done)
-	require.Equal(t, FleetPosted, posted.Outcome)
+	poster.release()
+	require.NoError(t, <-poster.done)
+	require.Equal(t, FleetPosted, poster.result.Outcome)
 
 	var revs []DeviceConfigurationRevision
 	require.NoError(t, f.db.Where("device_id = ?", e.dev.ID).Order("revision").Find(&revs).Error)
@@ -111,4 +73,100 @@ func TestFleetPGSnapshotPlanPostRacesPublish(t *testing.T) {
 	require.NotNil(t, latest.ProfileVersionId)
 	require.Equal(t, *v2, *latest.ProfileVersionId, "a revision minted after the publish must carry the published version")
 	require.JSONEq(t, `{"k":"new","x":"on","z":7}`, string(latest.Document))
+}
+
+// A publish on every attempt exhausts the retry budget. The line must then be left
+// PLANNED with a retryable DECLARATION_MOVED and a persisted backoff, and nothing
+// the attempts did may survive: no attribute, revision or control effect.
+func TestFleetPGSnapshotPlanPostDeclarationKeepsMoving(t *testing.T) {
+	f := newSnapshotPlannerPG(t, 1, true)
+	e := startPostingPatch(t, f, false, FleetConfigSetIntent{Key: "k", ValueType: "STRING", Value: sptr("new")})
+	t.Cleanup(func() {
+		require.NoError(t, f.db.Model(e.op).Update("dispatch", FleetDispatchAborted).Error)
+	})
+	// Retry bookkeeping is confined to discoverable operations, as an activated build's snapshot plans are.
+	discovery := fleetDrivableSQL
+	t.Cleanup(func() { fleetDrivableSQL = discovery })
+	fleetDrivableSQL = fleetSnapshotPlanSQL
+	revisions := countRevisions(t, e.api, e.ctx)
+	declarations := [][]ConfigurationKey{
+		{{Key: "z", ValueType: "LONG"}, {Key: "k", ValueType: "STRING"}, {Key: "x", ValueType: "STRING"}},
+		{{Key: "z", ValueType: "LONG"}, {Key: "k", ValueType: "STRING"}},
+	}
+	// The hook runs after the attempt read its declaration and before the
+	// configuration lock re-reads it, so every attempt sees the version move.
+	moves := 0
+	fleetEffectHook = func() {
+		_, err := f.api.SetDeviceProfileConfigurationDeclaration(f.ctx, "prof", declarations[moves%2])
+		require.NoError(t, err)
+		_, err = f.api.PublishDeviceProfile(f.ctx, "prof", nil, nil, "tester")
+		require.NoError(t, err)
+		moves++
+	}
+	t.Cleanup(func() { fleetEffectHook = nil })
+
+	before := fleetClock()
+	result, err := f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostResult{Outcome: FleetPostRetry, Code: "DECLARATION_MOVED"}, result)
+	require.Equal(t, attributeWriteAttempts, moves, "every attempt must reach the patch and be moved")
+
+	line := e.reload(t)
+	require.Equal(t, FleetPostingPlanned, line.Posting)
+	require.Equal(t, "DECLARATION_MOVED", line.LastErrorCode)
+	require.True(t, line.NextAttemptAt.Valid)
+	require.False(t, line.NextAttemptAt.Time.Before(before), "the backoff must be persisted on the line")
+
+	var generations int64
+	require.NoError(t, f.db.Model(&AttributeGeneration{}).Count(&generations).Error)
+	require.Zero(t, generations)
+	var written int64
+	require.NoError(t, f.db.Model(&EntityAttribute{}).Where("entity_id = ? AND attr_key IN ?", e.dev.ID, []string{"k", "z"}).
+		Count(&written).Error)
+	require.Zero(t, written)
+	require.Equal(t, revisions, countRevisions(t, e.api, e.ctx))
+	require.Empty(t, e.api.controlObserver().queue)
+}
+
+type blockedPoster struct {
+	release func()
+	done    chan error
+	result  FleetPostResult
+}
+
+// startBlockedPoster posts the line in the background and holds it at its first
+// effect until released. Release is idempotent and also runs at cleanup, which then
+// joins the poster before the shared hook is restored, so a failed assertion never
+// leaves the poster blocked; the wait also ends with the fixture's context.
+func startBlockedPoster(t *testing.T, f snapshotPlannerFixture, e *postEnv) *blockedPoster {
+	t.Helper()
+	entered, gate, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	b := &blockedPoster{done: make(chan error, 1)}
+	var released, first sync.Once
+	b.release = func() { released.Do(func() { close(gate) }) }
+	fleetEffectHook = func() {
+		first.Do(func() {
+			close(entered)
+			select {
+			case <-gate:
+			case <-f.ctx.Done():
+			}
+		})
+	}
+	t.Cleanup(func() { fleetEffectHook = nil })
+	t.Cleanup(func() { b.release(); <-finished })
+	go func() {
+		defer close(finished)
+		var err error
+		b.result, err = f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
+		b.done <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-b.done:
+		t.Fatalf("the poster did not reach the patch: %v, %v", b.result, err)
+	case <-f.ctx.Done():
+		t.Fatal(f.ctx.Err())
+	}
+	return b
 }
