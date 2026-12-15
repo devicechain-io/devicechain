@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/maintwindow"
@@ -357,11 +358,10 @@ func (api *Api) CreateCampaign(ctx context.Context, req *CampaignCreateRequest) 
 	return c, nil
 }
 
-// isUniqueViolation recognises a unique-index refusal from Postgres, or from the SQLite the
-// unit tests run on.
+// Both campaign and proposal writes can return the original driver error
+// or GORM's translated duplicate sentinel.
 func isUniqueViolation(err error) bool {
-	return rdb.IsUniqueViolation(err) || errors.Is(err, gorm.ErrDuplicatedKey) ||
-		strings.Contains(err.Error(), "UNIQUE constraint failed")
+	return conflict.Is(err) || errors.Is(err, gorm.ErrDuplicatedKey)
 }
 
 // CampaignsByToken finds campaigns by token.

@@ -118,8 +118,7 @@ var (
 		"you are not an approver of this proposal: approvers hold an approver role in the agent policy, the write the action needs, and an active second factor", true)
 	errSelfApproval = actiongate.Refusal(actiongate.CodeSelfApproval,
 		"the person an agent acted for cannot approve its proposal here: it needs another person", true)
-	errConcurrentApproval = actiongate.Refusal(actiongate.CodeConcurrentApproval,
-		"another decision on this proposal landed at the same time; reload it and try again", false)
+	errConcurrentApproval = actiongate.ErrConcurrentApproval
 )
 
 // ApproveAgentProposal records approver's approval of the proposal token, bound to digest.

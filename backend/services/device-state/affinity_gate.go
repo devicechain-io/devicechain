@@ -123,7 +123,7 @@ func (g *affinityGate) verifyBrokerFeeds(ctx context.Context, broker *messaging.
 // path's statements stay exactly the legacy ones.
 func explainOffRefusal(err error) error {
 	var pgErr *pgconn.PgError
-	if err == nil || !errors.As(err, &pgErr) || (pgErr.Code != "42501" && pgErr.Code != "42P06") {
+	if err == nil || !errors.As(err, &pgErr) || (!rdb.IsInsufficientPrivilege(pgErr) && !rdb.IsDuplicateSchema(pgErr)) {
 		return err
 	}
 	return fmt.Errorf("%w (device-state: the database refused the instance login. On an instance bootstrapped "+

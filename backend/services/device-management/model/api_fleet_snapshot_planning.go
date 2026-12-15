@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -226,7 +227,7 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		}
 		return fleetSnapshotPlanStillLive(tx, op.ExpiresAt.Time)
 	})
-	if lockTimedOut(err) {
+	if rdb.IsLockNotAvailable(err) {
 		return nil, fleetErr(FleetCodeAdmissionBusy, "fleet operation admission is busy; retry")
 	}
 	if err != nil {

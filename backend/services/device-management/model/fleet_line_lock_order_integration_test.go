@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -233,7 +234,7 @@ func TestFleetAbortWaitsForLastPageBeforeUpdatingOnPostgres(t *testing.T) {
 	}))
 	defer func() { _ = db.Callback().Update().Remove(hook) }()
 	_, _, err := fleetAbortChanges(writer, p.op, time.Now(), "test", "", fleetEventAbort)
-	require.Equal(t, "55P03", attributeSQLState(err))
+	require.True(t, rdb.IsLockNotAvailable(err), "want lock_not_available, got %v", err)
 	require.False(t, updated, "abort must wait on the final page before updating the first")
 	require.NoError(t, writer.Rollback().Error)
 	require.NoError(t, held.Rollback().Error)

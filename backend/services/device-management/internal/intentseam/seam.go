@@ -32,7 +32,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"gorm.io/gorm"
@@ -293,16 +293,11 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 	// budgetEnd cannot lose that race; a parent deadline earlier than the budget fires before
 	// budgetEnd, so it is never mistaken for this statement's timeout.
 	overBudget := errors.Is(ctx.Err(), context.DeadlineExceeded) || !s.clock().Before(budgetEnd)
-	if isStatementTimeout(err) || (err != nil && parent.Err() == nil && overBudget) {
+	if rdb.IsStatementCanceled(err) || (err != nil && parent.Err() == nil && overBudget) {
 		err = seamErr(CodeSeamTimeout, "the %s statement exceeded its %s budget; no partial answer is given", op, timeout)
 	}
 	seamStatements.WithLabelValues(op, resultOf(err, rejected)).Inc()
 	return err
-}
-
-func isStatementTimeout(err error) bool {
-	var pg *pgconn.PgError
-	return errors.As(err, &pg) && pg.Code == "57014"
 }
 
 func resultOf(err error, rejected bool) string {

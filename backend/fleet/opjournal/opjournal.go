@@ -33,6 +33,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
 // State is an operation's state.
@@ -511,7 +512,7 @@ func utc(t *time.Time) *time.Time {
 
 func isUniqueViolation(err error, constraint string) bool {
 	var pg *pgconn.PgError
-	return errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == constraint
+	return errors.As(err, &pg) && rdb.IsUniqueViolation(pg) && pg.ConstraintName == constraint
 }
 
 // rejectDuplicateKeys fails when any JSON object in raw repeats a key.

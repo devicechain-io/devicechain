@@ -142,7 +142,7 @@ func TestFleetPGBulkChangeGroupLock(t *testing.T) {
 	// A different session tries the same row lock as delete, while the chunk still owns tx.
 	var got EntityGroup
 	err = db.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).First(&got, group.ID).Error
-	state := attributeSQLState(err)
+	state := rdb.SQLState(err)
 	if state != "55P03" {
 		require.NoError(t, err)
 	}
@@ -310,7 +310,7 @@ func TestFleetPGBulkChangePlannedLineLock(t *testing.T) {
 	require.Equal(t, []uint{lines[0].ID, lines[1].ID, lines[2].ID}, ids)
 	var line FleetOperationLine
 	err = db.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).First(&line, lines[0].ID).Error
-	state := attributeSQLState(err)
+	state := rdb.SQLState(err)
 	if state != "55P03" {
 		require.NoError(t, err)
 	}

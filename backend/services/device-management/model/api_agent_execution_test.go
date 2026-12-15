@@ -340,7 +340,7 @@ func TestAgentExecutionLockErrors(t *testing.T) {
 	for _, code := range []string{"55P03", "57014", "40P01"} {
 		t.Run(code, func(t *testing.T) {
 			err := fmt.Errorf("wrapped: %w", &pgconn.PgError{Code: code})
-			got := agentExecutionLockError(err)
+			got := actiongate.ExecutionLockError(err)
 			if code == "55P03" {
 				require.True(t, actiongate.IsCode(got, "CONCURRENT_APPROVAL"))
 			} else {

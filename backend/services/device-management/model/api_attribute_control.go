@@ -249,7 +249,7 @@ func attributeReadFailure(read func() error) (reason control.Reason) {
 		return ""
 	case errors.Is(err, ErrControlProtocolUnsupported):
 		return control.ReasonUnsupportedProtocol
-	case lockTimedOut(err) || attributeSQLState(err) == "57014":
+	case rdb.IsLockNotAvailable(err) || rdb.IsStatementCanceled(err):
 		return control.ReasonTimeout
 	default:
 		return controljournal.ClaimReadFailure(err).Reason

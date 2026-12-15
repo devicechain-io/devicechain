@@ -108,6 +108,7 @@ backend/core/test/bearerparse_repo_test.go
 backend/core/test/frontend/state_test.go
 backend/core/test/globallogger_repo_test.go
 backend/core/test/servicemint_skew_repo_test.go
+backend/core/test/sqlstate_repo_test.go
 backend/core/test/storagegrowth_repo_test.go
 backend/core/userclient/refusal_codes_test.go
 backend/core/webhooksig/keys.go
