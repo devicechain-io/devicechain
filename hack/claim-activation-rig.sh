@@ -37,11 +37,23 @@ shadow_failures() {
   ]'
 }
 
-# A DM write whose prefetch lost the race is judged as an evidence gap. Every
-# committed generation gets this judgment, not only the last one tried.
+# A DM write whose evidence read did not finish is judged as an evidence gap.
+# Every committed generation gets this judgment, not only the last one tried.
+# $2 is the gap's reason, which must be one of dm_gap_reasons.
 gap_sample() {
-  jq -nc --argjson rows "$1" '{success:true,attempts:0,controlAttempts:0,revisionDelta:1,controlDelta:1,
-    rows:$rows,result:"UNKNOWN",reason:"WRITE_BOUNDARY_UNVERIFIED",claim:""}'
+  jq -nc --argjson rows "$1" --arg reason "${2:-WRITE_BOUNDARY_UNVERIFIED}" '{success:true,attempts:0,controlAttempts:0,revisionDelta:1,controlDelta:1,
+    rows:$rows,result:"UNKNOWN",reason:$reason,claim:""}'
+}
+
+# The UNKNOWN reasons a DM direct write records when its evidence read is
+# missing rather than wrong: a busy evidence reader (CLAIM_STORE_UNAVAILABLE),
+# a read still running at the capture's deadline (TIMEOUT), a cancelled caller
+# (BUDGET_EXHAUSTED), and the previous release's capture that did not wait
+# (WRITE_BOUNDARY_UNVERIFIED). Any other UNKNOWN is a defect, never a gap.
+dm_gap_reasons='["WRITE_BOUNDARY_UNVERIFIED","TIMEOUT","CLAIM_STORE_UNAVAILABLE","BUDGET_EXHAUSTED"]'
+dm_gap_reason() {
+  jq -er --argjson gaps "$dm_gap_reasons" 'if length==1 and .[0].result=="UNKNOWN" and (.[0].reason as $r | $gaps | index($r)) != null
+    then .[0].reason else empty end' <<<"$1"
 }
 
 # The journal refuses a second readiness read inside its interval, so a retry
@@ -195,6 +207,16 @@ PODS
   for change in '.baseline="CHECKED"' '.mode="ENFORCE"' '.action="REFUSE"' '.claim_token="hold"'; do
     [[ "$(gap_sample "$(jq -c "[.rows[0] | $change]" <<<"$sample")" | shadow_failures)" != '[]' ]] ||
       die "a gap receipt with $change was accepted"
+  done
+  # Only a missing evidence read is a gap; a wrong one is a defect.
+  for reason in WRITE_BOUNDARY_UNVERIFIED TIMEOUT CLAIM_STORE_UNAVAILABLE BUDGET_EXHAUSTED; do
+    [[ "$(dm_gap_reason "[{\"result\":\"UNKNOWN\",\"reason\":\"$reason\"}]")" == "$reason" ]] ||
+      die "a $reason gap was not recognised"
+    [[ "$(gap_sample "$(jq -c ".rows[0].reason=\"$reason\" | .rows" <<<"$sample")" "$reason" | shadow_failures)" == '[]' ]] ||
+      die "a clean $reason gap receipt was refused"
+  done
+  for row in '{"result":"UNKNOWN","reason":"INVALID_EVIDENCE"}' '{"result":"UNKNOWN","reason":"READER_PANIC"}' '{"result":"ADMITTED","reason":"NONE"}'; do
+    [[ -z "$(dm_gap_reason "[$row]" || true)" ]] || die "$row was taken for an evidence gap"
   done
   # A deletion control over an unobserved path is vacuous and must not pass.
   extra='{"area":"device-management","code":"PATH_OBSERVATION_MISSING","subject":"shared_attribute"}'
@@ -422,16 +444,16 @@ head_revision() {
     WHERE tenant_id='$tenant' AND device_id=$device"
 }
 
-# The DM prefetch reads claims beside the write and never delays it, so a
-# write that commits first records an evidence gap (UNKNOWN /
-# WRITE_BOUNDARY_UNVERIFIED) by design. That is routine while the evidence
-# reader (two connections) is still busy with the preceding bulk-change
-# stage, or with the coverage reads a queued command keeps asking for. Retry
-# the EFFECT, never the judgment: each attempt is its own write and
-# generation, judged in full. A write still gapped after five is judged as a
-# gap. The direct-write capture never waits for its prefetch, and on an idle
-# PostgreSQL it loses nearly every time, so a decided DM verdict cannot be
-# required here; the counts are printed. The CD leg carries the raw
+# The DM prefetch reads claims beside the write. The capture waits for it
+# within one 100 ms deadline from its launch, and a read that is refused or
+# still running records an evidence gap (UNKNOWN, see dm_gap_reasons) by
+# design. That is routine while the evidence reader (two connections) is
+# still busy with the preceding bulk-change stage, or with the coverage reads
+# a queued command keeps asking for. Retry the EFFECT, never the judgment:
+# each attempt is its own write and generation, judged in full. A write still
+# gapped after five is judged as a gap with its own reason. A slow runner can
+# still gap every try, so a decided DM verdict cannot be required here; the
+# counts are printed. The CD leg carries the raw
 # would-refuse evidence, and Harborpulse the DM bulk path's.
 receipt_rows() {
   local db="$1" query="$2" i rows=""
@@ -444,7 +466,7 @@ receipt_rows() {
 }
 
 write_effect() {
-  local area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation
+  local area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation gap
   # The hold refuses the command. An operator's direct SHARED write is
   # admitted under it, so the DM leg expects ADMITTED either way.
   if [[ -n "$hold" && "$area" == "$cd_area" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
@@ -466,7 +488,8 @@ write_effect() {
         AND j.stage='attribute_observation' AND j.kind='DIRECT'"
       rows="$(receipt_rows "$db" "$query")"
       [[ -n "$rows" ]] || die "no winning receipt for $id"
-      if ! jq -e 'length==1 and .[0].result=="UNKNOWN" and .[0].reason=="WRITE_BOUNDARY_UNVERIFIED"' <<<"$rows" >/dev/null; then
+      gap="$(dm_gap_reason "$rows" || true)"
+      if [[ -z "$gap" ]]; then
         dm_decided=$((dm_decided+1))
         break
       fi
@@ -474,14 +497,14 @@ write_effect() {
         # Still a gap: judge it AS a gap. The effect, SHADOW / CONTINUE and the
         # receipt's identity are still required; only the raw verdict is absent.
         dm_gaps=$((dm_gaps+1))
-        result=UNKNOWN; reason=WRITE_BOUNDARY_UNVERIFIED; claim=""
+        result=UNKNOWN; reason="$gap"; claim=""
         echo "$id: evidence gap after $try writes; judged as a gap"
         break
       fi
       # A retry must not launder a bad receipt: judge this gap in full, as the
       # final one is, before its generation is forgotten.
-      require_clean "$(gap_sample "$rows")"
-      echo "$id: the prefetch lost the race to its write (evidence gap); writing again"
+      require_clean "$(gap_sample "$rows" "$gap")"
+      echo "$id: no evidence read for its write ($gap, an evidence gap); writing again"
       sleep 2
     done
   else
