@@ -715,7 +715,7 @@ func mapProvisionError(err error) error {
 		return refusal
 	case errors.Is(err, rdb.ErrTenantPurged):
 		return ErrProvisioningFailed
-	case lockTimedOut(err):
+	case rdb.IsLockNotAvailable(err):
 		return ErrX509RenewalBusy
 	default:
 		return err

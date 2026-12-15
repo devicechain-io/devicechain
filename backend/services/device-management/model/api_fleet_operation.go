@@ -82,9 +82,6 @@ func fleetSetLockTimeout(tx *gorm.DB, d string) error {
 	return tx.Exec("SELECT set_config('lock_timeout', ?, true)", d).Error
 }
 
-// lockTimedOut reports a 55P03 (lock_not_available).
-func lockTimedOut(err error) bool { return attributeSQLState(err) == "55P03" }
-
 // CreateFleetOperation is the two-step create. It is idempotent on the operation token: the same
 // request replays the original and writes nothing, a different request under the token is a
 // CONFLICT, and a header a crashed earlier call left in PLANNING is finished by the replay.
@@ -236,7 +233,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		return nil
 	})
 	if err != nil {
-		if lockTimedOut(err) {
+		if rdb.IsLockNotAvailable(err) {
 			return nil, fleetErr(FleetCodeAdmissionBusy, "fleet operation admission is busy; retry")
 		}
 		// A racing create of the same token won the unique index: it is a replay, not an error.

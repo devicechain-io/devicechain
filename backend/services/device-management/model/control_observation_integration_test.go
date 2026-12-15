@@ -222,7 +222,7 @@ func TestLockedCommandEvidenceLeavesValidationAndPostingIntactOnPostgres(t *test
 		switch {
 		case errors.Is(err, errCommandEvidenceBusy):
 			busy++
-		case attributeSQLState(err) == "55P03":
+		case rdb.IsLockNotAvailable(err):
 			timedOut++
 		default:
 			t.Fatalf("unexpected evidence result while the claim heads were locked: %v", err)

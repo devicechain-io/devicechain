@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
@@ -182,7 +183,7 @@ func (api *Api) ResolveAmbiguousFleetLines(ctx context.Context, req FleetAmbigui
 		return nil
 	})
 	if err != nil {
-		if lockTimedOut(err) {
+		if rdb.IsLockNotAvailable(err) {
 			return nil, fleetErr(FleetCodeFencePending, "the bulk change is busy; retry")
 		}
 		return nil, err

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -172,7 +173,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		}
 		// 1-2. The fence, shared, and the state under it.
 		if err := fleetFence(tx, fleetOpKey(tenant, opID), true, "POST"); err != nil {
-			if lockTimedOut(err) {
+			if rdb.IsLockNotAvailable(err) {
 				return abandon(FleetPostFenceBusy)
 			}
 			return err
@@ -617,6 +618,7 @@ func fleetCheckPostLease(lease FleetLease, tx *gorm.DB) error {
 }
 
 const fleetControlDeferred = "CONTROL_DEFERRED"
+const controlDeferredState = "DCC01"
 
 // fleetRetryableCode names a failure that leaves a line PLANNED to try again: a deadlock, a
 // serialization failure, a lock or statement timeout, the transaction's own deadline, a busy row,
@@ -625,25 +627,21 @@ const fleetControlDeferred = "CONTROL_DEFERRED"
 func fleetRetryableCode(err error) (string, bool) {
 	var busy *AttributeWriteBusyError
 	switch {
-	case errors.Is(err, errControlDeferred), attributeSQLState(err) == "DCC01":
+	case errors.Is(err, errControlDeferred), rdb.SQLState(err) == controlDeferredState:
 		return fleetControlDeferred, true
 	case errors.As(err, &busy):
 		return "ATTRIBUTE_ROW_BUSY", true
 	case errors.Is(err, context.DeadlineExceeded):
 		return "POST_DEADLINE", true
-	case connectionLost(err), strings.HasPrefix(attributeSQLState(err), "08"):
+	case actiongate.ConnectionLost(err), strings.HasPrefix(rdb.SQLState(err), "08"), rdb.IsServerUnavailable(err):
 		return "CONNECTION_LOST", true
-	}
-	switch attributeSQLState(err) {
-	case "57P01", "57P02", "57P03": // server shutdown, crash or temporarily unavailable
-		return "CONNECTION_LOST", true
-	case "40P01":
+	case rdb.IsDeadlock(err):
 		return "DEADLOCK", true
-	case "40001":
+	case rdb.IsSerializationFailure(err):
 		return "SERIALIZATION", true
-	case "55P03":
+	case rdb.IsLockNotAvailable(err):
 		return "LOCK_TIMEOUT", true
-	case "57014":
+	case rdb.IsStatementCanceled(err):
 		return "STATEMENT_TIMEOUT", true
 	}
 	return "", false
@@ -659,7 +657,7 @@ func (api *Api) recordFleetRefusal(ctx context.Context, tenant string, opID, lin
 			return err
 		}
 		if err := fleetFence(tx, fleetOpKey(tenant, opID), true, "POST"); err != nil {
-			if lockTimedOut(err) {
+			if rdb.IsLockNotAvailable(err) {
 				result = FleetPostResult{Outcome: FleetPostFenceBusy}
 				return nil
 			}
@@ -692,7 +690,7 @@ func (api *Api) recordFleetRefusal(ctx context.Context, tenant string, opID, lin
 		return result, nil
 	}
 	if err != nil {
-		if lockTimedOut(err) {
+		if rdb.IsLockNotAvailable(err) {
 			return FleetPostResult{Outcome: FleetPostFenceBusy}, nil
 		}
 		return FleetPostResult{}, err

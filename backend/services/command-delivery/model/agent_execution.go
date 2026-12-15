@@ -6,59 +6,20 @@ package model
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
 	"errors"
-	"io"
-	"net"
 	"slices"
 	"strconv"
-	"strings"
-	"syscall"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
-	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
-
-func setAgentExecutionTimeouts(tx *gorm.DB) error {
-	if tx.Dialector.Name() != "postgres" {
-		return nil
-	}
-	if err := tx.Exec("SET LOCAL lock_timeout = '3s'").Error; err != nil {
-		return err
-	}
-	return tx.Exec("SET LOCAL statement_timeout = '8s'").Error
-}
-func agentExecutionLockError(err error) error {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "55P03" {
-		return errConcurrentApproval
-	}
-	return err
-}
-func connectionLost(err error) bool {
-	for _, cause := range []error{driver.ErrBadConn, io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, syscall.ECONNRESET, syscall.EPIPE, pgconn.ErrConnClosed} {
-		if errors.Is(err, cause) {
-			return true
-		}
-	}
-	return false
-}
-func proposalUniqueViolation(err error) bool {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "23505" {
-		return true
-	}
-	return errors.Is(err, gorm.ErrDuplicatedKey) || conflict.Is(err) || (err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed"))
-}
 
 var errRefusedAtCommitPoint = errors.New("agent proposal refused at commit point")
 
@@ -113,12 +74,12 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	decisionAsked := false
 	var created *Command
 	err = api.RDB.DB(attrCtx).Transaction(func(tx *gorm.DB) error {
-		if err := setAgentExecutionTimeouts(tx); err != nil {
+		if err := actiongate.SetExecutionTimeouts(tx, 3*time.Second, 8*time.Second); err != nil {
 			return err
 		}
 		var locked AgentProposal
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("token = ?", p.Token).First(&locked).Error; err != nil {
-			return agentExecutionLockError(err)
+			return actiongate.ExecutionLockError(err)
 		}
 		if locked.State != string(actiongate.StateProposed) || locked.Revision != p.Revision {
 			return actiongate.ErrNotPending
@@ -250,8 +211,7 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 		}
 		return nil
 	})
-	var pg *pgconn.PgError
-	if (errors.As(err, &pg) && pg.Code == "25P03") || (decisionAsked && connectionLost(err)) {
+	if rdb.IsIdleInTransactionTimeout(err) || (decisionAsked && actiongate.ConnectionLost(err)) {
 		return nil, actiongate.ErrPolicyUnavailable
 	}
 	if errors.Is(err, errFenceNeedsReenable) {
@@ -302,7 +262,7 @@ func (api *Api) insertProposalCommandTx(ctx context.Context, tx *gorm.DB, create
 		return err
 	}
 	err := tx.Create(created).Error
-	if proposalUniqueViolation(err) {
+	if isUniqueViolation(err) {
 		return actiongate.Refusal("TOKEN_IN_USE", "command token or proposal effect is already in use", false)
 	}
 	return err

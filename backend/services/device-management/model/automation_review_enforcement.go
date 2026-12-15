@@ -15,6 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -77,10 +78,11 @@ func mapAutomationReviewGuard(err error) error {
 		return err
 	}
 	code := ""
-	switch pg.Code {
-	case "DCR01":
+	const reviewRequired, profileProtected = "DCR01", "DCR02"
+	switch rdb.SQLState(pg) {
+	case reviewRequired:
 		code = "REVIEW_REQUIRED"
-	case "DCR02":
+	case profileProtected:
 		code = "PROFILE_PROTECTED"
 	default:
 		return err

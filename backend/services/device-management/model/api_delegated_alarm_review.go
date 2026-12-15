@@ -108,7 +108,7 @@ func (api *Api) reviewDelegatedAlarmACK(ctx context.Context, customer, token, di
 	}
 
 	err = ledger.Transaction(func(tx *gorm.DB) error {
-		if err := setAgentExecutionTimeouts(tx); err != nil {
+		if err := actiongate.SetExecutionTimeouts(tx, lockTimeout, statementTimeout); err != nil {
 			return err
 		}
 		// Pin the same immutable submission. Read the decision in a fresh statement

@@ -216,7 +216,7 @@ func (api *Api) ProposeCommand(ctx context.Context, proposer actiongate.Proposer
 		return tx.Create(row).Error
 	})
 	if err != nil {
-		if proposalUniqueViolation(err) {
+		if isUniqueViolation(err) {
 			prior, readErr := api.proposalByRequest(ctx, proposer, req.RequestId)
 			if readErr == nil && prior != nil {
 				return existingCommandOutcome(prior, i)

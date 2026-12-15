@@ -330,8 +330,7 @@ func isCatalogRace(err error) bool {
 
 // A deadlock aborts the DROP statement. Match the driver's SQLSTATE even if the error is wrapped.
 func isRetryableDropError(err error) bool {
-	var state interface{ SQLState() string }
-	return (errors.As(err, &state) && state.SQLState() == "40P01") || isCatalogRace(err)
+	return rdb.IsDeadlock(err) || isCatalogRace(err)
 }
 
 func logRetry(format string, args ...any) { fmt.Printf(format+"\n", args...) }

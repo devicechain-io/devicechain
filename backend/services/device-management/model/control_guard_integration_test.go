@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -133,16 +134,16 @@ WHERE tenant_id = ? AND entity_id = ?`, tenant, fixtureID).Error
 		})
 	}
 	insertActive := func(tx *gorm.DB) error { return insert(tx, tenant) }
-	require.Equal(t, "DCC01", attributeSQLState(marked("", insertActive)))
-	require.Equal(t, "DCC01", attributeSQLState(marked("16:3:"+tenant, insertActive)))
-	require.Equal(t, "DCC01", attributeSQLState(marked("17:2:"+tenant, insertActive)))
-	require.Equal(t, "DCC01", attributeSQLState(marked("17:3:other", insertActive)))
+	require.Equal(t, "DCC01", rdb.SQLState(marked("", insertActive)))
+	require.Equal(t, "DCC01", rdb.SQLState(marked("16:3:"+tenant, insertActive)))
+	require.Equal(t, "DCC01", rdb.SQLState(marked("17:2:"+tenant, insertActive)))
+	require.Equal(t, "DCC01", rdb.SQLState(marked("17:3:other", insertActive)))
 	require.NoError(t, marked("17:3:"+tenant, insertActive))
 	// A successful nested GORM transaction keeps its local settings until the outer
 	// transaction ends. Reset explicitly to emulate the next writer's transaction.
 	require.NoError(t, tx.Exec(`SELECT set_config('devicechain.control_write', '', true)`).Error)
-	require.Equal(t, "DCC01", attributeSQLState(marked("", update)))
-	require.Equal(t, "DCC01", attributeSQLState(marked("", deleteRow)))
+	require.Equal(t, "DCC01", rdb.SQLState(marked("", update)))
+	require.Equal(t, "DCC01", rdb.SQLState(marked("", deleteRow)))
 	require.NoError(t, marked("17:3:"+tenant, update))
 	require.NoError(t, marked("17:3:"+tenant, func(tx *gorm.DB) error {
 		return tx.Exec(`UPDATE "device-management".entity_attributes SET scope = 'SHARED'
@@ -155,7 +156,7 @@ WHERE tenant_id = ? AND entity_id = ?`, tenant, fixtureID).Error
 	attrprotocol.RegisterPurge(plan)
 	require.NoError(t, plan.BeforeDelete(tx, tenant))
 	require.NoError(t, deleteRow(tx), "purge must work while the activation record still exists")
-	require.Equal(t, "DCC01", attributeSQLState(marked("", insertActive)), "purge covers DELETE only")
+	require.Equal(t, "DCC01", rdb.SQLState(marked("", insertActive)), "purge covers DELETE only")
 }
 
 func enforcingGuardTx(t *testing.T, db *gorm.DB, tenant string) *gorm.DB {
@@ -186,7 +187,7 @@ func TestClaimsFirstPrepareWaitsForWriterOnPostgres(t *testing.T) {
 	defer prepare.Rollback()
 	require.NoError(t, prepare.Exec("SET LOCAL lock_timeout = '250ms'").Error)
 	stage := &controljournal.ActivationStage{TenantId: tenant, PreparedEpoch: 17, PreparedRevision: 3}
-	require.Equal(t, "55P03", attributeSQLState(prepare.Create(stage).Error))
+	require.Equal(t, "55P03", rdb.SQLState(prepare.Create(stage).Error))
 	require.NoError(t, writer.Rollback().Error)
 	retry := db.Begin()
 	require.NoError(t, retry.Error)

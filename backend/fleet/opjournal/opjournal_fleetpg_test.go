@@ -8,7 +8,6 @@ package opjournal
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -16,13 +15,13 @@ import (
 	"time"
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-fleet/internal/pgtest"
 	"github.com/devicechain-io/dc-fleet/schema"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
 var (
@@ -453,7 +452,7 @@ func TestFleetPGJournalLockOrder(t *testing.T) {
 			return tx.Exec(`SELECT 1 FROM provider_instances WHERE id = 'i1' FOR UPDATE`).Error
 		})
 		<-done
-		require.True(t, isDeadlock(err) || isDeadlock(holderErr), "want a deadlock, got %v / %v", err, holderErr)
+		require.True(t, rdb.IsDeadlock(err) || rdb.IsDeadlock(holderErr), "want a deadlock, got %v / %v", err, holderErr)
 	})
 }
 
@@ -480,11 +479,6 @@ func poll(db *gorm.DB, probe string) error {
 		}
 	}
 	return fmt.Errorf("timed out waiting for: %s", probe)
-}
-
-func isDeadlock(err error) bool {
-	var pg *pgconn.PgError
-	return errors.As(err, &pg) && pg.Code == "40P01"
 }
 
 // The database keeps an operation's state and its events in step: a change without its event does

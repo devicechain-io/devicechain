@@ -18,7 +18,6 @@ package model
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -27,7 +26,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -285,8 +284,7 @@ func TestTheSweepLocksInBatchOrder(t *testing.T) {
 						return tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
 							Where("device_token = ?", key.token).First(&state).Error
 					})
-					var pgErr *pgconn.PgError
-					locked := errors.As(err, &pgErr) && pgErr.Code == "55P03"
+					locked := rdb.IsLockNotAvailable(err)
 					if err != nil && !locked {
 						t.Fatalf("probe %s/%s: %v", key.tenant, key.token, describeDBError(err))
 					}
@@ -364,8 +362,7 @@ func TestADeadlockErrorCarriesTheServersDetail(t *testing.T) {
 			t.Fatalf("waiting for the deadlock statements: %v", ctx.Err())
 		}
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(losingErr, &pgErr) || pgErr.Code != "40P01" {
+	if !rdb.IsDeadlock(losingErr) {
 		t.Fatalf("losing statement: %s; want PostgreSQL deadlock (40P01)", describeDBError(losingErr))
 	}
 	if description := describeDBError(losingErr); !strings.Contains(description, "blocked by process") {

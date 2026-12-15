@@ -5,59 +5,26 @@ package model
 
 import (
 	"context"
-	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"slices"
 	"sort"
-	"syscall"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 const (
-	lockTimeout      = "3s"
-	statementTimeout = "8s"
+	lockTimeout      = 3 * time.Second
+	statementTimeout = 8 * time.Second
 )
-
-func setAgentExecutionTimeouts(tx *gorm.DB) error {
-	if tx.Dialector.Name() != "postgres" {
-		return nil
-	}
-	if err := tx.Exec("SET LOCAL lock_timeout = '" + lockTimeout + "'").Error; err != nil {
-		return err
-	}
-	return tx.Exec("SET LOCAL statement_timeout = '" + statementTimeout + "'").Error
-}
-
-func agentExecutionLockError(err error) error {
-	var pgerr *pgconn.PgError
-	if errors.As(err, &pgerr) && pgerr.Code == "55P03" {
-		return errConcurrentApproval
-	}
-	return err
-}
-
-// connectionLost recognizes transport loss, including pgx's closed-connection sentinel.
-func connectionLost(err error) bool {
-	for _, cause := range []error{driver.ErrBadConn, io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, syscall.ECONNRESET, syscall.EPIPE, pgconn.ErrConnClosed} {
-		if errors.Is(err, cause) {
-			return true
-		}
-	}
-	return false
-}
 
 var errRefusedAtCommitPoint = errors.New("agent proposal refused at commit point")
 
@@ -89,12 +56,12 @@ func (api *Api) executeAlarmProposalAttempt(ctx context.Context, approver action
 	var reasons []string
 	decisionAsked := false
 	err := api.RDB.DB(attrCtx).Transaction(func(tx *gorm.DB) error {
-		if err := setAgentExecutionTimeouts(tx); err != nil {
+		if err := actiongate.SetExecutionTimeouts(tx, lockTimeout, statementTimeout); err != nil {
 			return err
 		}
 		var locked AgentProposal
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("token = ?", p.Token).First(&locked).Error; err != nil {
-			return agentExecutionLockError(err)
+			return actiongate.ExecutionLockError(err)
 		}
 		if locked.State != string(actiongate.StateProposed) || locked.Revision != p.Revision {
 			return actiongate.ErrNotPending
@@ -153,7 +120,7 @@ func (api *Api) executeAlarmProposalAttempt(ctx context.Context, approver action
 			var alarms []*Alarm
 			end := min(start+rdb.MaxLookupKeys, len(lockTargets))
 			if err := rdb.FindByKeys(tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("token"), &alarms, "token", lockTargets[start:end]); err != nil {
-				return agentExecutionLockError(err)
+				return actiongate.ExecutionLockError(err)
 			}
 			for _, alarm := range alarms {
 				byToken[alarm.Token] = alarm
@@ -292,8 +259,7 @@ func (api *Api) executeAlarmProposalAttempt(ctx context.Context, approver action
 		return nil
 	})
 	// Postgres terminated the idle transaction before the decision could commit.
-	var pgerr *pgconn.PgError
-	if (errors.As(err, &pgerr) && pgerr.Code == "25P03") || (decisionAsked && connectionLost(err)) {
+	if rdb.IsIdleInTransactionTimeout(err) || (decisionAsked && actiongate.ConnectionLost(err)) {
 		return nil, actiongate.ErrPolicyUnavailable
 	}
 	if errors.Is(err, errFenceNeedsReenable) {

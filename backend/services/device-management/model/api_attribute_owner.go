@@ -97,15 +97,8 @@ type attributeTxState struct {
 	pool   gorm.ConnPool
 }
 
-func attributeSQLState(err error) string {
-	var state interface{ SQLState() string }
-	if errors.As(err, &state) {
-		return state.SQLState()
-	}
-	return ""
-}
 func attributeRowError(err error) error {
-	if attributeSQLState(err) == "55P03" {
+	if rdb.IsLockNotAvailable(err) {
 		return fmt.Errorf("%w: %v", errAttributeRowBusy, err)
 	}
 	return err
@@ -140,7 +133,7 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 			if attributeYieldHook != nil {
 				attributeYieldHook(attempt)
 			}
-		case attributeSQLState(err) == "40P01":
+		case rdb.IsDeadlock(err):
 			deviceAttributeWriteDeadlocks.WithLabelValues(path).Inc()
 			if deadlocks >= attributeWriteDeadlockRetries || attempt == attributeWriteAttempts-1 {
 				return err
