@@ -314,8 +314,8 @@ func (m *Manager) SetIdpJit(ctx context.Context, token string, enabled bool, def
 	}
 	sort.Strings(tokens)
 	conn.JitEnabled, conn.DefaultTenantRoles = enabled, tokens
-	if err := m.iam.UpdateIdpConnection(ctx, conn); err != nil {
-		return nil, err
+	if err := m.iam.UpdateIdpConnection(ctx, conn, "JitEnabled", "DefaultTenantRoles"); err != nil {
+		return nil, idpWriteErr(err)
 	}
 	m.recordAuth(ctx, rdb.AuditOpRoleMappingChanged, actor(ctx), "")
 	log.Info().Str("connection", conn.Token).Bool("jit", enabled).Msg("Provisioning settings changed.")

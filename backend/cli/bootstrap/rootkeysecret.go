@@ -133,12 +133,12 @@ func matchingRootKey(secret *corev1.Secret, instance, legacy string) (string, er
 
 // ensureRootKeySecret copies the existing key once. Matching Secrets are reused
 // as-is, including externally managed ones. A racing creator is checked as well.
-func ensureRootKeySecret(ctx context.Context, typed kubernetes.Interface, instance, key string) error {
+func ensureRootKeySecret(ctx context.Context, typed kubernetes.Interface, instance, key string, hold ...*Writers) error {
 	if _, err := (config.SecretsConfiguration{RootKey: key}).DecodedRootKey(); err != nil {
 		return err
 	}
 	ns, name := InstanceNamespace(instance), rootKeySecretName(instance)
-	api := typed.CoreV1().Secrets(ns)
+	api := secretAPI(typed, ns, hold)
 	existing, err := api.Get(ctx, name, metav1.GetOptions{})
 	if err == nil {
 		_, err = matchingRootKey(existing, instance, key)

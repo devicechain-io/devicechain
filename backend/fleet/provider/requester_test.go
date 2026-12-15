@@ -366,6 +366,38 @@ func TestDeliveryPreflight(t *testing.T) {
 	require.Zero(t, f.kube.creates)
 }
 
+func TestDeliveryRecoversAfterSuccessfulCreateCheckpointFailure(t *testing.T) {
+	ctx := t.Context()
+	f := newDelivery(t, "Upgrade")
+	checkpointErr := errors.New("checkpoint unavailable")
+	f.kube.beforeCreate = func(context.Context) {
+		// The reservation is durable. Fail only the save of the returned UID.
+		f.saveErr = checkpointErr
+	}
+	require.ErrorIs(t, f.reconcile(ctx), checkpointErr)
+	require.NotNil(t, f.kube.object)
+	uid := string(f.kube.object.UID)
+	require.NotEmpty(t, uid)
+	require.True(t, f.d.Attempted)
+	require.Empty(t, f.d.ObservedUID)
+	require.NotNil(t, f.d.RetryAt)
+	require.Empty(t, f.events)
+
+	f.saveErr, f.kube.beforeCreate = nil, nil
+	f.kube.decide(executor.Registry{api.ActionUpgrade: nil})
+	f.kube.object.Status.Phase = api.OperationSucceeded
+	f.now = f.d.RetryAt.Add(time.Second)
+	reads := f.kube.reads
+	require.NoError(t, f.reconcile(ctx))
+	require.Equal(t, reads+1, f.kube.reads, "recover by GET of the reserved operation")
+	require.Equal(t, 1, f.kube.creates)
+	require.Equal(t, uid, f.d.ObservedUID)
+	require.Equal(t, opjournal.StateSucceeded, f.op.State)
+	require.ErrorIs(t, f.reconcile(ctx), opjournal.ErrStale)
+	require.Len(t, f.events, 1)
+	require.Contains(t, string(f.events[0].Detail), uid)
+}
+
 func TestDeliveryLostResponseAndVerdicts(t *testing.T) {
 	for _, tc := range []struct {
 		action string
