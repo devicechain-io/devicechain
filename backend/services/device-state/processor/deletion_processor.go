@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-state/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/entityevent"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -111,13 +112,7 @@ func (op *DeletionProcessor) ExecuteTerminate(context.Context) error { return ni
 // the DATABASE refused is held (Hold), not counted against that budget, because dropping a
 // fact leaves old live data visible until the orphan sweep repairs it.
 func (op *DeletionProcessor) handle(ctx context.Context, msg messaging.Message) {
-	tctx, tenant, ok := messaging.TenantContextFromSubject(ctx, msg.Subject)
-	if !ok {
-		log.Warn().Str("subject", msg.Subject).Msg("Dropping device entity-deleted fact with no parseable tenant")
-		_ = msg.Ack()
-		return
-	}
-	fact, err := entityevent.UnmarshalEntityDeletedEvent(msg.Value)
+	tctx, fact, err := entityevent.DecodeDeletion(ctx, msg)
 	if err != nil {
 		log.Error().Err(err).Str("subject", msg.Subject).Msg("Dropping unparseable device entity-deleted fact")
 		_ = msg.Ack()
@@ -127,6 +122,7 @@ func (op *DeletionProcessor) handle(ctx context.Context, msg messaging.Message) 
 		_ = msg.Ack()
 		return
 	}
+	tenant, _ := core.TenantFromContext(tctx)
 	var applied bool
 	holdCtx := op.procCtx
 	if holdCtx == nil {
@@ -141,14 +137,11 @@ func (op *DeletionProcessor) handle(ctx context.Context, msg messaging.Message) 
 			deferAffinityFact(msg)
 			return
 		}
-		switch messaging.Dispose(msg, err) {
-		case messaging.TenantErased:
-			_ = msg.Ack()
-		case messaging.Exhausted:
-			log.Error().Err(err).Str("tenant", tenant).Str("device", fact.EntityToken).Int("delivered", msg.NumDelivered).
-				Msg("Giving up on a device entity-deleted fact; the orphan sweep will repair its live view")
-			_ = msg.Ack()
-		default:
+		d := entityevent.SettleDeletion(tctx, msg, err, entityevent.ExhaustionPolicy{
+			Letter:         deadletter.Exhausted{Reference: fact.EntityToken},
+			NoLetterReason: "Giving up on a device entity-deleted fact; the orphan sweep will repair its live view",
+		})
+		if d == messaging.Retry {
 			// Left UNACKED, not nak'd: AckWait paces the redelivery, where an immediate nak
 			// would burn the delivery ceiling in milliseconds inside an outage.
 			log.Warn().Err(err).Str("tenant", tenant).Str("device", fact.EntityToken).
