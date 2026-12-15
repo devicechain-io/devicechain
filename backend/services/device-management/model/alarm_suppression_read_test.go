@@ -204,7 +204,7 @@ func TestSuppressionStatusLoadsWindowsOnce(t *testing.T) {
 	status, err := r.api.AlarmSuppressionStatus(r.ctx, alarms)
 	require.NoError(t, err)
 	require.Len(t, status, 3)
-	require.Equal(t, 2, count, "one signature and one load for the entire batch")
+	require.Equal(t, 1, count, "one load for the entire batch (a cold cache has no revisions to probe)")
 	require.Equal(t, 1, deviceCount, "device facts memoized for the status call")
 }
 

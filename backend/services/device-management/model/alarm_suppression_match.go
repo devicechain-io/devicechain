@@ -135,13 +135,31 @@ func suppressionScopeIntersects(anchors []string, current map[string]bool) bool 
 
 type suppressionCacheEntry struct {
 	loaded  time.Time
-	count   int64
-	version int64
-	windows []compiledWindow
+	fillSeq uint64
+	// revisions are the (ID, version) pairs of the rows the windows were compiled from, ordered by
+	// ID. The pairs distinguish replacements with the same count and version sum. The probe covers
+	// up to 500 live windows per tenant plus windows that ended in the last ten minutes.
+	revisions []suppressionRevision
+	windows   []compiledWindow
 }
+
+type suppressionRevision struct {
+	ID      uint
+	Version int64
+}
+
+// suppressionFillHookForTest runs after a fill read the database and before it stores its answer.
+// Replaced only by serial package tests.
+var suppressionFillHookForTest func()
 
 type suppressionCache struct {
 	sync.Mutex
+	// generation advances on every invalidation. A fill stores its answer only if no invalidation
+	// happened since it began, so a lookup that read the database before a local write can never
+	// put back what that write invalidated.
+	generation uint64
+	// fillSeq orders overlapping fills even when a peer write causes no local invalidation.
+	fillSeq uint64
 	tenants map[string]suppressionCacheEntry
 }
 
@@ -152,34 +170,45 @@ func (api *Api) suppressionWindows(ctx context.Context) ([]compiledWindow, error
 	}
 	now := time.Now()
 	api.suppressionCache.Lock()
-	negative, found := api.suppressionCache.tenants[tenant]
+	cached, found := api.suppressionCache.tenants[tenant]
+	generation := api.suppressionCache.generation
+	api.suppressionCache.fillSeq++
+	fillSeq := api.suppressionCache.fillSeq
 	api.suppressionCache.Unlock()
-	// An empty tenant is checked at most every five seconds. Replica-created
-	// windows may be missed for this bounded interval, failing toward paging.
-	if found && negative.count == 0 && now.Sub(negative.loaded) < 5*time.Second {
-		return negative.windows, nil
+	found = found && now.Sub(cached.loaded) < 5*time.Second
+	// An empty result skips the probe for five seconds. A window created on a
+	// peer may be missed during that interval, failing toward paging.
+	if found && len(cached.revisions) == 0 {
+		return cached.windows, nil
 	}
 	db := api.RDB.DB(suppressionFactContext(ctx)).Scopes(suppressionLiveAt(now.Add(-10 * time.Minute)))
-	var signature struct {
-		Count   int64
-		Version int64
+	if found {
+		var current []suppressionRevision
+		if err := db.Session(&gorm.Session{}).Model(&AlarmSuppressionWindow{}).
+			Select("id, version").Order("id").Scan(&current).Error; err != nil {
+			return nil, err
+		}
+		if slices.Equal(cached.revisions, current) {
+			return cached.windows, nil
+		}
 	}
-	if err := db.Session(&gorm.Session{}).Model(&AlarmSuppressionWindow{}).
-		Select("count(*) AS count, COALESCE(sum(version), 0) AS version").Scan(&signature).Error; err != nil {
-		return nil, err
-	}
-	api.suppressionCache.Lock()
-	entry, ok := api.suppressionCache.tenants[tenant]
-	api.suppressionCache.Unlock()
-	if ok && now.Sub(entry.loaded) < 5*time.Second && entry.count == signature.Count && entry.version == signature.Version {
-		return entry.windows, nil
-	}
-	compiled, err := loadSuppressionWindows(db)
+	compiled, revisions, err := loadSuppressionWindows(db)
 	if err != nil {
 		return nil, err
 	}
+	if suppressionFillHookForTest != nil {
+		suppressionFillHookForTest()
+	}
 	api.suppressionCache.Lock()
 	defer api.suppressionCache.Unlock()
+	if api.suppressionCache.generation != generation {
+		// Invalidated while this fill read the database: its answer may predate the write.
+		return compiled, nil
+	}
+	if api.suppressionCache.tenants[tenant].fillSeq > fillSeq {
+		// A fill that started later already published its result for this tenant.
+		return compiled, nil
+	}
 	if api.suppressionCache.tenants == nil {
 		api.suppressionCache.tenants = make(map[string]suppressionCacheEntry)
 	}
@@ -189,7 +218,9 @@ func (api *Api) suppressionWindows(ctx context.Context) ([]compiledWindow, error
 			delete(api.suppressionCache.tenants, key)
 		}
 	}
-	api.suppressionCache.tenants[tenant] = suppressionCacheEntry{loaded: now, count: signature.Count, version: signature.Version, windows: compiled}
+	api.suppressionCache.tenants[tenant] = suppressionCacheEntry{
+		loaded: now, fillSeq: fillSeq, revisions: revisions, windows: compiled,
+	}
 	return compiled, nil
 }
 
@@ -200,15 +231,20 @@ func suppressionLiveAt(at time.Time) func(*gorm.DB) *gorm.DB {
 	}
 }
 
-func loadSuppressionWindows(db *gorm.DB) ([]compiledWindow, error) {
+// loadSuppressionWindows also returns the (ID, version) revisions of every row read, invalid rows
+// included, ordered by ID: the windows and their revisions come from one statement, so they describe
+// one database state.
+func loadSuppressionWindows(db *gorm.DB) ([]compiledWindow, []suppressionRevision, error) {
 	// Decode JSON per row: valid jsonb can still have the wrong document shape.
 	// One such row must not prevent other, valid windows from being evaluated.
 	var stored []suppressionStoredWindow
-	if err := db.Session(&gorm.Session{}).Model(&AlarmSuppressionWindow{}).Scan(&stored).Error; err != nil {
-		return nil, err
+	if err := db.Session(&gorm.Session{}).Model(&AlarmSuppressionWindow{}).Order("id").Scan(&stored).Error; err != nil {
+		return nil, nil, err
 	}
 	rows := make([]AlarmSuppressionWindow, 0, len(stored))
+	revisions := make([]suppressionRevision, 0, len(stored))
 	for _, row := range stored {
+		revisions = append(revisions, suppressionRevision{ID: row.ID, Version: row.Version})
 		w := row.AlarmSuppressionWindow
 		if err := json.Unmarshal(row.TargetsJSON, &w.Targets); err != nil {
 			log.Error().Err(err).Str("window", w.Token).Msg("Skipping invalid alarm suppression targets")
@@ -224,8 +260,7 @@ func loadSuppressionWindows(db *gorm.DB) ([]compiledWindow, error) {
 		}
 		rows = append(rows, w)
 	}
-	compiled := compileSuppressionWindows(rows)
-	return compiled, nil
+	return compileSuppressionWindows(rows), revisions, nil
 }
 
 // SuppressionFor evaluates the current device, never the alarm's historical scope stamp.
@@ -235,7 +270,7 @@ func (api *Api) SuppressionFor(ctx context.Context, deviceId uint, alarmKey, sev
 	if at.Before(time.Now().Add(-10 * time.Minute)) {
 		db := api.RDB.DB(suppressionFactContext(ctx)).Scopes(suppressionLiveAt(at)).
 			Where("start_time <= ? OR (kind = ? AND (valid_from IS NULL OR valid_from <= ?))", at, SuppressionRecurring, at)
-		windows, err = loadSuppressionWindows(db)
+		windows, _, err = loadSuppressionWindows(db)
 	} else {
 		windows, err = api.suppressionWindows(ctx)
 	}
