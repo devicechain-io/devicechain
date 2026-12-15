@@ -5,6 +5,9 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +72,22 @@ func TestANegativeDrainWindowIsRefusedAtLoad(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "infrastructure.shutdown.drainSeconds")
 	assert.Contains(t, err.Error(), "-3", "the refusal must quote the value it read")
+}
+
+func TestShutdownRejectsArithmeticOverflowAtLoad(t *testing.T) {
+	check := func(drain, grace int64) {
+		t.Helper()
+		doc := fmt.Sprintf(`{"drainSeconds":%d,"terminationGracePeriodSeconds":%d}`, drain, grace)
+		_, err := loadShutdown(t, withShutdown(doc))
+		assert.ErrorContains(t, err, "infrastructure.shutdown.drainSeconds", doc)
+	}
+	check(math.MaxInt, 30)
+	if strconv.IntSize == 64 {
+		check(1<<62, 30)
+		// Fits the half-budget rule but cannot be expressed in nanoseconds.
+		seconds := int64(math.MaxInt64/time.Second) + 1
+		check(seconds, 2*seconds)
+	}
 }
 
 // The misconfiguration this pairing was added to catch: a drain longer than the

@@ -160,17 +160,18 @@ func EvaluateInterlock(tx *gorm.DB, row *Row, active control.Activation, source 
 		row.Decision = control.InterlockDefer(control.ReasonBudgetUnavailable)
 		return rule.Policy, nil
 	}
-	at, err := interlockNow(tx)
-	if err != nil {
-		row.Decision = control.InterlockDefer(control.ReasonBudgetUnavailable)
-		return rule.Policy, nil
-	}
 	// The budget row can be waited on. Re-read the rule and the observation
 	// after that wait: a contrary fact committed meanwhile must refuse, and
 	// a rule that changed is no longer the one this slot was sized for.
 	fresh, obs, err := source(tx, row.Device, row.Point)
 	if err != nil || !sameInterlock(rule, fresh) {
 		row.Decision = control.InterlockDefer(control.ReasonInterlockInvalid)
+		return rule.Policy, nil
+	}
+	// The evidence read can itself outlast the observation.
+	at, err := interlockNow(tx)
+	if err != nil {
+		row.Decision = control.InterlockDefer(control.ReasonBudgetUnavailable)
 		return rule.Policy, nil
 	}
 	row.CapturedAt = at

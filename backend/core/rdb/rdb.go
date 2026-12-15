@@ -474,7 +474,7 @@ func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(
 	// When the server does not confirm the release, the connection is discarded instead: a
 	// pooled session that may still hold the lock would block every later caller. And an
 	// unconfirmed release means fn may have finished WITHOUT the lock (the session ended
-	// between two guard checks), so a call that would otherwise succeed fails instead.
+	// between two guard checks). Report lock loss even when fn also failed.
 	defer func() {
 		released, uerr := releaseAdvisoryLock(conn, key)
 		if uerr == nil && released {
@@ -483,13 +483,10 @@ func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(
 		log.Warn().Err(uerr).Bool("released", released).Int64("key", key).
 			Msg("Could not confirm the advisory lock's release; discarding its connection, which ends the session.")
 		discardConn(conn)
-		if err == nil {
-			cause := uerr
-			if cause == nil {
-				cause = errors.New("the session no longer held the lock at release")
-			}
-			err = fmt.Errorf("%w (key %d): %w", ErrAdvisoryLockLost, key, cause)
+		if uerr == nil {
+			uerr = errors.New("the session no longer held the lock at release")
 		}
+		err = errors.Join(err, fmt.Errorf("%w (key %d): %w", ErrAdvisoryLockLost, key, uerr))
 	}()
 
 	// fn runs on a context the guard cancels if this session loses the lock while fn runs.

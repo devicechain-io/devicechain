@@ -275,6 +275,39 @@ func checkBudgetResult(t *testing.T, age time.Duration, row Row, slot *Reservati
 	}
 }
 
+func TestInterlockExpiresDuringEvidenceReread(t *testing.T) {
+	for _, delay := range []time.Duration{time.Second, time.Second - time.Nanosecond} {
+		t.Run(delay.String(), func(t *testing.T) {
+			db, other, now := budgetFixture(t)
+			ctx := core.WithTenant(t.Context(), "a")
+			active := control.Activation{PolicyStamp: control.PolicyStamp{Tenant: "a", Epoch: 1, Revision: 2}, Mode: control.ModeEnforce, Verified: true}
+			rule := control.Interlock{Version: control.InterlockV1, Policy: active.PolicyStamp,
+				Require: &control.Precondition{Fact: "ready", Want: true, MaxAge: time.Second},
+				Budget:  &control.EffectBudget{Scope: "site", Limit: 1, TTL: time.Minute}}
+			obs := &control.Observation{Policy: rule.Policy, Device: "pump", Fact: "ready", Value: true, At: *now}
+			calls := 0
+			source := func(*gorm.DB, string, string) (control.Interlock, *control.Observation, error) {
+				calls++
+				if calls == 2 {
+					*now = now.Add(delay)
+				}
+				return rule, obs, nil
+			}
+			row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: "start", Device: "pump"}
+			var slot *Reservation
+			require.NoError(t, db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				_, slot = EvaluateInterlock(tx, &row, active, source)
+				return nil
+			}))
+			require.Equal(t, 2, calls)
+			leases, err := loadBudget(other.WithContext(ctx), Reservation{tenant: "a", scope: "site"}, false)
+			require.NoError(t, err)
+			checkBudgetResult(t, delay, row, slot, leases)
+			require.Equal(t, *now, row.CapturedAt)
+		})
+	}
+}
+
 func TestInterlockRereadsObservationAfterBudgetWait(t *testing.T) {
 	db, _, now := budgetFixture(t)
 	ctx := core.WithTenant(t.Context(), "a")

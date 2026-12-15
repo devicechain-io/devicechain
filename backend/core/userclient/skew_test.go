@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -109,5 +110,57 @@ func TestSkewNegotiation(t *testing.T) {
 				t.Fatalf("expected discovery before operation; got %d", discoveries)
 			}
 		})
+	}
+}
+
+func TestMutationAcrossMixedVersionPodsIsNeverReplayed(t *testing.T) {
+	const query = `mutation($r:Request!){save(request:$r){name}}`
+	input := func() map[string]any {
+		return map[string]any{"r": map[string]any{"children": []any{map[string]any{"name": "kept", "modern": true}}}}
+	}
+	old := graphql.MustParseSchema(skewOldSchema, nil)
+	discoveries, posts := 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodOptions:
+			discoveries++
+			_ = json.NewEncoder(w).Encode(map[string]any{"format": 1, "schema": skewNewSchema})
+		case http.MethodPost:
+			posts++
+			var body struct {
+				Query     string
+				Variables map[string]any
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if body.Query != query || !reflect.DeepEqual(body.Variables, input()) {
+				t.Errorf("mutation changed on the wire: %+v", body)
+			}
+			if posts == 1 {
+				errs := old.ValidateWithVariables(body.Query, body.Variables)
+				if len(errs) == 0 {
+					t.Error("old pod accepted the new input")
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"errors": errs})
+				return
+			}
+			// A replay could reach a new pod and mask the first refusal.
+			_, _ = w.Write([]byte(`{"data":{"save":{"name":"kept"}}}`))
+		default:
+			t.Errorf("unexpected method %s", r.Method)
+		}
+	}))
+	defer srv.Close()
+	s := NewTenantSession(srv.Client(), srv.URL, "", "", "tenant").WithSchemaNegotiation(func(string) string { return skewOldSchema })
+	s.access, s.expiresAt = "token", time.Now().Add(time.Hour)
+	variables := input()
+	err := s.Query(t.Context(), srv.URL, query, variables, nil)
+	var refusal *GraphQLError
+	if !errors.As(err, &refusal) || !strings.Contains(strings.Join(refusal.Messages, " "), "modern") {
+		t.Errorf("expected the old pod's refusal of modern, got %v", err)
+	}
+	if discoveries != 1 || posts != 1 || !reflect.DeepEqual(variables, input()) {
+		t.Fatalf("discoveries=%d posts=%d input=%v", discoveries, posts, variables)
 	}
 }

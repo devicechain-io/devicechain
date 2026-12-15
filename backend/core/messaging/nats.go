@@ -226,10 +226,10 @@ type NatsManager struct {
 	// and this manager holds its login. See identity.go.
 	identityLogin *string
 	identity      *identityLink
-	// retentionPending is the streams (suffix -> name) found holding an older retention
+	// retentionPending tracks, by suffix, streams found holding an older retention
 	// than declared, which core/streams permits to be drained and recreated; see
 	// retention_migration.go. Guarded by streamMu.
-	retentionPending map[string]string
+	retentionPending map[string]pendingRetention
 	// retentionDrainBound and retentionDrainPoll override the drain wait's bound and poll
 	// interval when non-zero; production leaves them zero.
 	retentionDrainBound, retentionDrainPoll, retentionAddBackoff time.Duration

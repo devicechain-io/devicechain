@@ -205,3 +205,43 @@ func advisoryWaiterMessages(t *testing.T, logs string) map[int]string {
 	}
 	return messages
 }
+
+func TestWithAdvisoryLockPreservesLockLossAndCallbackError(t *testing.T) {
+	workErr := errors.New("work failed")
+	for _, tc := range []struct {
+		name   string
+		unlock error
+	}{
+		{"unlock error", errors.New("release failed")},
+		{"not held", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &advisoryTestDriver{query: func(_ context.Context, stmt string) (driver.Rows, error) {
+				switch stmt {
+				case "SELECT pg_try_advisory_lock($1)":
+					return &advisoryTestRows{columns: []string{"held"}, values: [][]driver.Value{{true}}}, nil
+				case "SELECT pg_advisory_unlock($1)":
+					if tc.unlock != nil {
+						return nil, tc.unlock
+					}
+					return &advisoryTestRows{columns: []string{"released"}, values: [][]driver.Value{{false}}}, nil
+				default:
+					return nil, fmt.Errorf("unexpected query: %s", stmt)
+				}
+			}}
+			pool := sql.OpenDB(d)
+			defer pool.Close()
+			db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{DisableAutomaticPing: true})
+			require.NoError(t, err)
+			err = (&RdbManager{Database: db}).WithAdvisoryLock(t.Context(), 1, func(context.Context) error {
+				return workErr
+			})
+			require.ErrorIs(t, err, workErr)
+			require.ErrorIs(t, err, ErrAdvisoryLockLost)
+			if tc.unlock != nil {
+				require.ErrorIs(t, err, tc.unlock)
+			}
+			require.True(t, d.closed, "unconfirmed release returned the connection to the pool")
+		})
+	}
+}

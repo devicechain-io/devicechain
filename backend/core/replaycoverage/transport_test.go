@@ -644,15 +644,26 @@ func TestNoCensusAfterDeparture(t *testing.T) {
 func TestDepartureWaitsForARunningCensus(t *testing.T) {
 	r := newRig(t)
 	es := r.client(t, OwnerEventSources)
-	release, err := es.hold(deadline(t, time.Second), "acme")
+	release, err := es.hold(deadline(t, time.Second), "acme", false)
 	require.NoError(t, err)
 	_, err = es.Depart(deadline(t, 50*time.Millisecond), "acme")
 	require.ErrorIs(t, err, ErrUnavailable)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Empty(t, r.ledger.recorded())
 	release()
-	_, err = es.Depart(deadline(t, 5*time.Second), "acme")
+
+	ctx := deadline(t, 5*time.Second)
+	_, err = es.Census(ctx, "acme", []Route{esMQTT})
+	require.ErrorIs(t, err, ErrDeparted)
+	require.Empty(t, r.ledger.recorded())
+	_, err = es.Census(ctx, "beta", []Route{esMQTT})
 	require.NoError(t, err)
+	_, err = es.Depart(ctx, "acme")
+	require.NoError(t, err)
+	require.Equal(t, []ledgerCall{
+		{Op: "census", Tenant: "beta", Owner: OwnerEventSources, Routes: []Route{esMQTT}, Replica: es.Replica()},
+		{Op: "depart", Tenant: "acme", Owner: OwnerEventSources, Replica: es.Replica()},
+	}, r.ledger.recorded())
 }
 
 // A replica tracks its own lease per tenant: it has lapsed until a census succeeds, and again

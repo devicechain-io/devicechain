@@ -172,3 +172,42 @@ func TestTheReceiptPoolKeepsTheErasureFence(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, insertReceipts(db, "erased", []string{"k"}), rdb.ErrTenantPurged)
 }
+
+func TestReadDailyPostgresUTCAndTenantIsolation(t *testing.T) {
+	live, _ := liveArea(t)
+	sys := core.WithSystemContext(t.Context())
+	db := live.DB(sys)
+	require.NoError(t, db.AutoMigrate(&dailyReceipt{}))
+	// New York switches to daylight time at 07:00 UTC on March 10.
+	midnight := time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)
+	first := midnight.AddDate(0, 0, -1)
+	last := midnight.AddDate(0, 0, 1)
+	for _, tenant := range []string{"acme", "beta"} {
+		require.NoError(t, db.Create(&[]dailyReceipt{
+			{tenant, first.Add(-time.Microsecond)},
+			{tenant, first},
+			{tenant, midnight.Add(-time.Microsecond)},
+			{tenant, midnight},
+			{tenant, midnight.Add(time.Microsecond)},
+			{tenant, midnight.Add(7*time.Hour - time.Microsecond)},
+			{tenant, midnight.Add(7 * time.Hour)},
+			{tenant, last.AddDate(0, 0, 1)},
+		}).Error)
+	}
+
+	// SET LOCAL and both reads share a single PostgreSQL session.
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		pinned := &rdb.RdbManager{Database: tx}
+		for _, zone := range []string{"America/New_York", "Asia/Tokyo"} {
+			require.NoError(t, tx.Exec("SELECT set_config('TimeZone', ?, true)", zone).Error)
+			days, err := ReadDaily(sys, pinned, &dailyReceipt{}, "acme", first, last)
+			require.NoError(t, err, zone)
+			require.Equal(t, []UsageDay{
+				{"acme", first, 2, "LOWER_BOUND"},
+				{"acme", midnight, 4, "LOWER_BOUND"},
+				{"acme", last, 0, "LOWER_BOUND"},
+			}, days, zone)
+		}
+		return nil
+	}))
+}
