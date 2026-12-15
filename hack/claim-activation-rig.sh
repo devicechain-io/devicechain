@@ -545,6 +545,10 @@ mixed() {
       sleep 2
       probe "$expected"
       remove_copy
+      # A terminating copy can hold remove_copy for its whole grace period,
+      # long enough for an owner's policy floor to age past its window.
+      write_effect "$dm" "$dm_url"
+      write_effect "$cd_area" "$cd_url"
       probe "$base"
       echo "$area $kind: exact blockers and no transition"
     done
