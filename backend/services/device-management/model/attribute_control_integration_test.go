@@ -9,9 +9,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -42,6 +44,101 @@ func requireReadyAttributePrefetch(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { attributeControlPrefetchHook = nil })
+}
+
+// A direct SHARED write is recorded with a decided SHADOW verdict, not UNKNOWN /
+// WRITE_BOUNDARY_UNVERIFIED because the capture did not wait for its own prefetch. The verdict is
+// admission's: the holder's own write over its hold is ADMITTED, another person's is
+// MANUAL_OVER_HOLD. Production ordering throughout: a test hook that waits masks a missed prefetch.
+func TestAttributeJournalDirectSharedOnPostgres(t *testing.T) {
+	for _, holder := range []string{"", "tester", "colleague"} {
+		t.Run(fmt.Sprintf("holder=%q", holder), func(t *testing.T) {
+			api, ctx, tenant := controlPG(t)
+			want, token := control.OutcomeAdmitted, ""
+			if holder != "" {
+				holderCtx := auth.WithClaims(core.WithTenant(ctx, tenant),
+					&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: tenant, Username: holder})
+				hold, err := api.PlaceControlHold(holderCtx, pgDeviceHold("d-humid"))
+				require.NoError(t, err)
+				if holder != "tester" {
+					want, token = control.OutcomeManualOverHold, hold.Token
+				}
+			}
+			enablePGAttributeJournal(t, api)
+			const writes = 10
+			for i := range writes {
+				setSharedClimate(t, api, ctx, "d-humid", fmt.Sprintf("value-%d", i))
+			}
+			rows := finishAttributeJournal(t, api, ctx)
+			require.Len(t, rows, writes)
+			counts := make(map[string]int)
+			for _, row := range rows {
+				require.Equal(t, control.ModeShadow, row.Mode)
+				require.Equal(t, control.ActionContinue, row.Action)
+				require.Equal(t, controljournal.BaselineCommitted, row.Baseline)
+				require.Equal(t, control.KindDirect, row.Kind)
+				require.Equal(t, control.ClassManual, row.Class)
+				require.Equal(t, attributeStampFor(ctx).Writer, row.Writer)
+				counts[fmt.Sprintf("%s/%s/%s", row.Decision.Result, row.Decision.Reason, row.Decision.ClaimToken)]++
+			}
+			require.Equal(t, map[string]int{fmt.Sprintf("%s/%s/%s", want, control.ReasonNone, token): writes}, counts)
+
+			// The locked admission path, reading the same claims under its own locks, decides the
+			// same effect alike.
+			id, err := api.ResolveEntityToken(ctx, "device", "d-humid")
+			require.NoError(t, err)
+			require.NoError(t, api.runDeviceAttributeTx(ctx, "parity", func(tx *gorm.DB) error {
+				require.NoError(t, lockAttributeOwnerTx(ctx, tx, "device", id))
+				capture, err := api.lockedAttributeControl(tx, id, control.Activation{PolicyStamp: control.PolicyStamp{Tenant: tenant}})
+				require.NoError(t, err)
+				locked := capture.decision(id, "climate", control.Effect{Kind: control.KindDirect, Stamp: attributeStampFor(ctx)})
+				require.Equal(t, want, locked.Result, "%+v", locked)
+				require.Equal(t, token, locked.ClaimToken)
+				return nil
+			}))
+		})
+	}
+}
+
+// A direct write joins a slow evidence read BEFORE its transaction, so the wait holds no device or
+// attribute lock: a second write to the same device, arriving while the first is still waiting for
+// its evidence, commits first. Joined inside the transaction, the second would queue behind the
+// first's locks until its budget ran out.
+func TestAttributeEvidenceWaitHoldsNoLockOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	enablePGAttributeJournal(t, api)
+	release := make(chan struct{})
+	var parked atomic.Bool
+	reading := make(chan struct{})
+	attributeControlReadHook = func() {
+		if parked.CompareAndSwap(false, true) {
+			close(reading)
+			<-release
+		}
+	}
+	t.Cleanup(func() { attributeControlReadHook = nil })
+
+	first := make(chan error, 1)
+	go func() {
+		climate := "first"
+		_, err := api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: "device", Entity: "d-humid",
+			Scope: string(AttributeScopeShared), AttrKey: "climate", ValueType: string(AttributeValueString), Value: &climate})
+		first <- err
+	}()
+	<-reading
+	setSharedClimate(t, api, ctx, "d-humid", "second")
+	select {
+	case err := <-first:
+		t.Fatalf("the first write finished before the second (%v): its evidence wait held the device", err)
+	default:
+	}
+	close(release)
+	require.NoError(t, <-first)
+	rows := finishAttributeJournal(t, api, ctx)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		require.NotEqual(t, control.ReasonWriteBoundaryUnverified, row.Decision.Reason, "%+v", row.Decision)
+	}
 }
 
 func TestAttributeJournalConfigurationPathsOnPostgres(t *testing.T) {

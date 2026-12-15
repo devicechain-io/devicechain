@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/svcclient"
@@ -24,10 +25,18 @@ type deviceBackendFake struct {
 	err   error
 	// good, when set, is the only credential id that authenticates; any other is refused.
 	good string
+	// gate, when set, holds every call until it is closed.
+	gate chan struct{}
 }
 
 func (f *deviceBackendFake) DeviceDecoder(_ context.Context, _, _ string, cred DeviceCredential) (*DecoderPlan, error) {
 	f.calls.Add(1)
+	f.mu.Lock()
+	gate := f.gate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
@@ -230,6 +239,42 @@ func TestDeviceDecodersStaleOnErrorUntilStaleMax(t *testing.T) {
 	ck.t = ck.t.Add(2 * DefaultDecoderTTL)
 	_, err = d.Lookup(ctx, "acme", "m2", cred1)
 	require.ErrorIs(t, err, ErrDeviceDecoderUnsupported)
+}
+
+// A stale plan that crosses StaleMax while device-management is being asked is not served when the
+// question fails: the bound is judged when the answer is given, not when the lookup began.
+func TestDeviceDecodersFallbackExpiresDuringRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk := newClock()
+		be := &deviceBackendFake{plan: &DecoderPlan{Present: true}}
+		d := NewDeviceDecoders(be, DeviceDecoderConfig{Now: clk.now, StaleMax: 15 * time.Minute})
+		lookup := func() (DeviceLookup, error) { return d.Lookup(t.Context(), "acme", "m1", cred1) }
+		l, err := lookup()
+		require.NoError(t, err)
+		require.True(t, l.Authenticated)
+
+		clk.advance(15*time.Minute - time.Second)
+		gate := make(chan struct{})
+		be.mu.Lock()
+		be.gate, be.err = gate, errors.New("down")
+		be.mu.Unlock()
+		type res struct {
+			l   DeviceLookup
+			err error
+		}
+		done := make(chan res, 1)
+		go func() {
+			l, err := lookup()
+			done <- res{l, err}
+		}()
+		synctest.Wait()
+		require.EqualValues(t, 2, be.calls.Load())
+		clk.advance(time.Second)
+		close(gate)
+		r := <-done
+		require.Error(t, r.err, "a plan past StaleMax is not served, however young it was when the lookup began")
+		require.False(t, r.l.Authenticated)
+	})
 }
 
 func TestDeviceDecodersErrorsAreNotCached(t *testing.T) {
