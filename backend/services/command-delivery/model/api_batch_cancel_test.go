@@ -11,10 +11,24 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+// The default gate checks the generated PostgreSQL update. The integration
+// suite checks the actual wait and both outcomes of the blocking transaction.
+func TestRetirementLocksTheLiveBatch(t *testing.T) {
+	db, _ := commandUsageDB(t)
+	api := NewApi(&rdb.RdbManager{Database: db})
+	ctx := core.WithTenant(t.Context(), "acme")
+	sql := db.ToSQL(func(_ *gorm.DB) *gorm.DB {
+		return api.releasableClaim(ctx, "id = ?", []any{1}).
+			Session(&gorm.Session{DryRun: true, SkipDefaultTransaction: true}).Update("status", CommandParked.String())
+	})
+	require.Regexp(t, `EXISTS \(SELECT 1 FROM "command_batches" .*cancelled_at IS NULL.* FOR SHARE\)`, sql)
+}
 
 func TestCancelCommitBetweenParkCheckAndUpdate(t *testing.T) {
 	testCancelDuringRetirement(t, func(t *testing.T) (*Api, *Api) {

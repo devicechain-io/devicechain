@@ -61,6 +61,7 @@ VALUES ('held', 1, 1, 'PRESENT', 2, 1, 1, now(), now()) ON CONFLICT DO NOTHING`)
 	// it from another connection straight after the coverage DDL too.
 	legacyProbe := func() {
 		t.Helper()
+		requireLegacyGuardCatalog(t, db)
 		dormant, err := legacyDispatchGuardDormant(db)
 		require.NoError(t, err)
 		require.True(t, dormant, "a v1.16 readiness probe would see a changed guard")
@@ -312,8 +313,20 @@ WHERE tenant_id = 'active' AND command_id = ?`, stale.ID).Error)
 	require.Equal(t, "fresh-authorization", nonce)
 }
 
+func requireLegacyGuardCatalog(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	var source string
+	require.NoError(t, db.Raw(`SELECT p.prosrc FROM pg_catalog.pg_trigger t
+JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+WHERE t.tgrelid = '"command-delivery".commands'::regclass
+  AND t.tgname = 'dc_enforce_dispatch_control' AND t.tgenabled = 'D'
+  AND p.oid = '"command-delivery".dc_require_dispatch_control()'::regprocedure`).Row().Scan(&source))
+	requireLegacyGuardSource(t, source)
+}
+
 func assertDispatchGuardCatalog(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	requireLegacyGuardCatalog(t, db)
 	state, err := dispatchGuardV118().Inspect(db)
 	require.NoError(t, err)
 	require.Equal(t, controljournal.GuardArmed, state)

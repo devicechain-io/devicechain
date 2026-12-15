@@ -37,6 +37,141 @@ func batchLockReplica(t *testing.T, base *Api) *Api {
 	return NewApi(mgr)
 }
 
+func TestPostgresConcurrentRetriesCoverFailedDeviceOnce(t *testing.T) {
+	a := newPostgresApi(t)
+	b := batchLockReplica(t, a)
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), "retry-race"), 15*time.Second)
+	defer cancel()
+	original := seedBatchWithCommands(t, a, ctx, "original", map[string]string{"pump": CommandQueued.String()})
+	cmd := commandRow(t, a, ctx, "cmd-pump")
+	failed, err := a.MarkUndeliverable(ctx, cmd.ID, "no path")
+	require.NoError(t, err)
+	require.True(t, failed)
+
+	ready := make(chan struct{}, 2)
+	release := make(chan struct{})
+	barrier := retryBarrier(func(ctx context.Context) error {
+		ready <- struct{}{}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	type result struct {
+		batch *CommandBatch
+		err   error
+	}
+	results := make(chan result, 2)
+	for i, api := range []*Api{a, b} {
+		api.BatchValidator = barrier
+		go func() {
+			batch, err := api.RetryCommandBatch(ctx, &CommandBatchRetryRequest{
+				Token: fmt.Sprintf("retry-%d", i), Of: original.Token, DeviceTokens: []string{"pump"},
+			})
+			results <- result{batch, err}
+		}()
+	}
+	for range 2 {
+		select {
+		case <-ready:
+		case r := <-results:
+			t.Fatalf("retry returned before validation barrier: %v", r.err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	close(release)
+	wins := 0
+	for range 2 {
+		r := <-results
+		if r.err != nil {
+			wantCode(t, r.err, RejectRetryNotEligible)
+			require.Nil(t, r.batch)
+			continue
+		}
+		require.Equal(t, 1, r.batch.Accepted)
+		wins++
+	}
+	require.Equal(t, 1, wins)
+	var batches []CommandBatch
+	require.NoError(t, a.RDB.DB(ctx).Where("retry_of = ?", original.Token).Find(&batches).Error)
+	require.Len(t, batches, 1)
+	var added []Command
+	require.NoError(t, a.RDB.DB(ctx).Where("id <> ?", cmd.ID).Find(&added).Error)
+	require.Len(t, added, 1)
+	require.EqualValues(t, batches[0].ID, added[0].BatchId.Int64)
+	require.Equal(t, "pump", added[0].DeviceToken)
+}
+
+func TestRetirementWaitsForUncommittedCancellation(t *testing.T) {
+	a := newPostgresApiOn(t, "dcretirecancel")
+	b := batchLockReplica(t, a)
+	for _, target := range []CommandStatus{CommandParked, CommandQueued} {
+		for _, commit := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/commit=%t", target, commit), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), fmt.Sprintf("tenant-%s-%t", target, commit)), 10*time.Second)
+				defer cancel()
+				batch := seedBatchWithCommands(t, a, ctx, "fleet", map[string]string{"pump": CommandQueued.String()})
+				cmd := commandRow(t, a, ctx, "cmd-pump")
+				nonce, won, err := a.MarkSent(ctx, cmd.ID)
+				require.NoError(t, err)
+				require.True(t, won)
+				tx := a.RDB.DB(ctx).Begin()
+				require.NoError(t, tx.Error)
+				defer tx.Rollback()
+				stamp := tx.Model(&CommandBatch{}).Where("id = ?", batch.ID).Update("cancelled_at", time.Now())
+				require.NoError(t, stamp.Error)
+				require.EqualValues(t, 1, stamp.RowsAffected)
+
+				type result struct {
+					status CommandStatus
+					moved  bool
+					err    error
+				}
+				done := make(chan result, 1)
+				go func() {
+					var r result
+					if target == CommandParked {
+						r.status, r.moved, r.err = b.ParkClaim(ctx, cmd.Token, nonce)
+					} else {
+						r.status, r.moved, r.err = b.ReleaseClaim(ctx, cmd.ID, nonce)
+					}
+					done <- r
+				}()
+				// Only the batch stamp is held. Observe its actual waiter before resolving it.
+				require.Eventually(t, func() bool {
+					var waiting bool
+					err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks
+WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waiting).Error
+					return err == nil && waiting
+				}, 3*time.Second, 10*time.Millisecond, "retirement did not wait for the batch stamp")
+				want, failures := target, 0
+				if commit {
+					require.NoError(t, tx.Commit().Error)
+					want = CommandCancelled
+				} else {
+					require.NoError(t, tx.Rollback().Error)
+					if target == CommandQueued {
+						failures = 1
+					}
+				}
+				got := <-done
+				require.NoError(t, got.err)
+				require.True(t, got.moved)
+				require.Equal(t, want, got.status)
+				row := commandRow(t, a, ctx, cmd.Token)
+				require.Equal(t, want.String(), row.Status)
+				require.EqualValues(t, failures, row.DispatchFailures)
+				_, won, err = a.MarkSentByToken(ctx, cmd.Token)
+				require.NoError(t, err)
+				require.Equal(t, !commit, won)
+			})
+		}
+	}
+}
+
 func TestPostgresCancelCommitBetweenParkCheckAndUpdate(t *testing.T) {
 	testCancelDuringRetirement(t, func(t *testing.T) (*Api, *Api) {
 		a := newPostgresApi(t)
