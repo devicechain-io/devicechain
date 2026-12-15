@@ -97,10 +97,7 @@ func stillHoldsTheCluster(ctx context.Context, st *State, before string) error {
 		// entries instead.
 		return nil
 	}
-	if err := st.Claim.ConfirmHeld(ctx); err != nil {
-		return fmt.Errorf("stopping before %s: %w", before, err)
-	}
-	return nil
+	return claimFence{st.Claim}.Confirm(ctx, before)
 }
 
 // lockFence is stillHoldsTheCluster as a confirm function, for a writer that asks before each

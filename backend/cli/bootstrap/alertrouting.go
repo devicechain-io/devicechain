@@ -534,67 +534,65 @@ func PrecheckAlertRoutingUpgrade(ctx context.Context, typed kubernetes.Interface
 // The operator's status writes move the same resourceVersion, so a conflict is retried
 // from a fresh read, and every attempt confirms the Lease again before it patches.
 func patchAlertRouting(ctx context.Context, typed kubernetes.Interface, dyn dynamic.Interface, st *State, id string, routing dcv1beta1.AlertRouting) error {
-	var first *dcv1beta1.Instance
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		existing, err := readInstanceCR(ctx, dyn, id)
-		if err != nil || existing == nil {
-			return err
-		}
+	validate := func(first, existing *dcv1beta1.Instance) error {
 		if existing.DeletionTimestamp != nil || (id == st.Instance && st.InstanceUID != "" && string(existing.UID) != st.InstanceUID) {
 			return fmt.Errorf("instance %q was replaced or is being deleted", id)
 		}
 		if first == nil {
-			first = existing
-		} else {
-			if err := stillHoldsTheCluster(ctx, st, "retrying alert routing publication"); err != nil {
-				return err
-			}
-			before, had := first.Annotations[dcv1beta1.AnnotationAlertRouting]
-			now, has := existing.Annotations[dcv1beta1.AnnotationAlertRouting]
-			if existing.UID != first.UID || had != has || before != now {
-				return fmt.Errorf("instance %q or its alert routing changed during publication", id)
-			}
-			current, err := effectiveAlertRouting(ctx, typed, dyn)
-			if err != nil {
-				return err
-			}
-			if current.Format() != routing.Format() {
-				return fmt.Errorf("Alertmanager routing changed while publishing on instance %q", id)
-			}
+			return nil
 		}
-		return patchAlertRoutingOnce(ctx, dyn, st, existing, routing)
+		if err := stillHoldsTheCluster(ctx, st, "retrying alert routing publication"); err != nil {
+			return err
+		}
+		before, had := first.Annotations[dcv1beta1.AnnotationAlertRouting]
+		now, has := existing.Annotations[dcv1beta1.AnnotationAlertRouting]
+		if existing.UID != first.UID || had != has || before != now {
+			return fmt.Errorf("instance %q or its alert routing changed during publication", id)
+		}
+		current, err := effectiveAlertRouting(ctx, typed, dyn)
+		if err != nil {
+			return err
+		}
+		if current.Format() != routing.Format() {
+			return fmt.Errorf("Alertmanager routing changed while publishing on instance %q", id)
+		}
+		return nil
+	}
+	err := retryInstanceCAS(ctx, instanceCAS{
+		backoff:   retry.DefaultRetry,
+		retryable: apierrors.IsConflict,
+		confirm:   lockFence(st, "publishing the alert routing on instance "+id),
+		validate:  validate,
+		read: func() (*dcv1beta1.Instance, error) {
+			return readInstanceCR(ctx, dyn, id)
+		},
+		missingVersion: func() error {
+			return fmt.Errorf("refusing to publish the alert routing on instance %q without a resourceVersion", id)
+		},
+		prepare: func(existing *dcv1beta1.Instance) (instanceWrite, error) {
+			patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+				"resourceVersion": existing.ResourceVersion,
+				"annotations":     map[string]string{dcv1beta1.AnnotationAlertRouting: routing.Format()},
+			}})
+			if err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context) error {
+				_, err := dyn.Resource(instanceGVR).Patch(ctx, existing.Name, types.MergePatchType, patch, metav1.PatchOptions{})
+				if isInstanceNotFound(err, existing.Name) {
+					return nil
+				}
+				if err != nil && !apierrors.IsConflict(err) {
+					return fmt.Errorf("publishing the alert routing on instance %q: %w", existing.Name, err)
+				}
+				return err
+			}, nil
+		},
 	})
 	if apierrors.IsConflict(err) {
 		return fmt.Errorf("publishing the alert routing on instance %q: %w", id, err)
 	}
 	return err
-}
-
-func patchAlertRoutingOnce(ctx context.Context, dyn dynamic.Interface, st *State, existing *dcv1beta1.Instance, routing dcv1beta1.AlertRouting) error {
-	id := existing.Name
-	if existing.ResourceVersion == "" {
-		return fmt.Errorf("refusing to publish the alert routing on instance %q without a resourceVersion", id)
-	}
-	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
-		"resourceVersion": existing.ResourceVersion,
-		"annotations":     map[string]string{dcv1beta1.AnnotationAlertRouting: routing.Format()},
-	}})
-	if err != nil {
-		return err
-	}
-	if err := stillHoldsTheCluster(ctx, st, "publishing the alert routing on instance "+id); err != nil {
-		return err
-	}
-	if _, err := dyn.Resource(instanceGVR).Patch(ctx, id, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
-		if isInstanceNotFound(err, id) {
-			return nil
-		}
-		if apierrors.IsConflict(err) {
-			return err
-		}
-		return fmt.Errorf("publishing the alert routing on instance %q: %w", id, err)
-	}
-	return nil
 }
 
 // effectiveAlertRouting is what the cluster's alerts do RIGHT NOW: the routing the

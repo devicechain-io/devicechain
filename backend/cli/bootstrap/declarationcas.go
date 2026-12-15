@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 )
 
@@ -44,47 +45,55 @@ const maxDeclarationStatusRetries = 5
 // cluster lock between a conflict and its retry must not write the retry.
 func updateInstanceMetadata(ctx context.Context, dyn dynamic.Interface, instance, what string,
 	confirm func(context.Context) error, mutate func(*dcv1beta1.Instance) (bool, error)) error {
-	var first *dcv1beta1.Instance
-	for attempt := 0; ; attempt++ {
-		if err := confirm(ctx); err != nil {
-			return err
-		}
-		// Read for WRITE: the Update below sends the whole object back.
-		inst, err := readInstanceCRForWrite(ctx, dyn, instance)
-		if err != nil {
-			return err
-		}
-		if inst == nil {
-			return fmt.Errorf("the declaration for instance %q disappeared before %s could be recorded; "+
-				"re-run to start from a clean read", instance, what)
-		}
-		if first == nil {
-			first = inst.DeepCopy()
-		} else if !onlyStatusMoved(first, inst) {
-			return declarationEditedError(instance, what)
-		}
-		changed, err := mutate(inst)
-		if err != nil {
-			return err
-		}
-		if !changed {
+	// Only an Update conflict is retryable here. A read, mutation or fence
+	// error must be returned as-is, even if it wraps a Kubernetes conflict.
+	conflict := declarationEditedError(instance, what)
+	return retryInstanceCAS(ctx, instanceCAS{
+		backoff:   wait.Backoff{Steps: maxDeclarationStatusRetries + 1},
+		retryable: func(err error) bool { return err == conflict },
+		confirm:   confirm,
+		read: func() (*dcv1beta1.Instance, error) {
+			// Preserve the entry check even for a missing or unchanged declaration.
+			if err := confirm(ctx); err != nil {
+				return nil, err
+			}
+			inst, err := readInstanceCRForWrite(ctx, dyn, instance)
+			if err == nil && inst == nil {
+				return nil, fmt.Errorf("the declaration for instance %q disappeared before %s could be recorded; "+
+					"re-run to start from a clean read", instance, what)
+			}
+			return inst, err
+		},
+		validate: func(first, inst *dcv1beta1.Instance) error {
+			if first != nil && !onlyStatusMoved(first, inst) {
+				return declarationEditedError(instance, what)
+			}
 			return nil
-		}
-		obj, err := instanceToUnstructured(inst)
-		if err != nil {
-			return err
-		}
-		_, err = dyn.Resource(instanceGVR).Update(ctx, obj, metav1.UpdateOptions{})
-		if err == nil {
-			return nil
-		}
-		if !apierrors.IsConflict(err) {
-			return fmt.Errorf("recording %s on instance %q: %w", what, instance, err)
-		}
-		if attempt >= maxDeclarationStatusRetries {
-			return declarationEditedError(instance, what)
-		}
-	}
+		},
+		missingVersion: func() error {
+			return fmt.Errorf("the declaration for instance %q carries no resourceVersion; refusing to update it", instance)
+		},
+		prepare: func(inst *dcv1beta1.Instance) (instanceWrite, error) {
+			changed, err := mutate(inst)
+			if err != nil || !changed {
+				return nil, err
+			}
+			obj, err := instanceToUnstructured(inst)
+			if err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context) error {
+				_, err := dyn.Resource(instanceGVR).Update(ctx, obj, metav1.UpdateOptions{})
+				if apierrors.IsConflict(err) {
+					return conflict
+				}
+				if err != nil {
+					return fmt.Errorf("recording %s on instance %q: %w", what, instance, err)
+				}
+				return nil
+			}, nil
+		},
+	})
 }
 
 func declarationEditedError(instance, what string) error {

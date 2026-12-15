@@ -170,13 +170,19 @@ func TestAlertPublicationRetriesStatusConflict(t *testing.T) {
 	st, _ := heldState(t, &State{Instance: "prod"})
 	obj := declaredInstance(t, "prod", nil)
 	obj.SetResourceVersion("20")
+	withField(t, obj, "kept", "spec", "futureSetting")
 	dyn := stackClient(alertConfigSecretName, obj)
-	bumped := false
-	dyn.PrependReactor("patch", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
-		if bumped {
+	var sent []string
+	dyn.PrependReactor("patch", "instances", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		var patch unstructured.Unstructured
+		if err := json.Unmarshal(a.(clienttesting.PatchAction).GetPatch(), &patch.Object); err != nil {
+			t.Fatal(err)
+		}
+		sent = append(sent, patch.GetResourceVersion())
+		if len(sent) > 1 {
 			return false, nil, nil
 		}
-		bumped = true
+
 		status := obj.DeepCopy()
 		status.SetResourceVersion("21")
 		if err := dyn.Tracker().Update(instanceGVR, status, ""); err != nil {
@@ -186,8 +192,16 @@ func TestAlertPublicationRetriesStatusConflict(t *testing.T) {
 	})
 	routing := dcv1beta1.AlertRouting{Receivers: []string{"webhook"}}
 	errs := publishAlertRoutingForInstances(t.Context(), fake.NewSimpleClientset(alertConfigSecret("config", routing)), dyn, st, []string{"prod"}, routing)
-	if len(errs) != 0 || readBack(t, dyn, "prod").Annotations[dcv1beta1.AnnotationAlertRouting] != routing.Format() {
-		t.Fatalf("a status-only conflict failed the publication: %v", errs)
+	if !slices.Equal(sent, []string{"20", "21"}) || len(errs) != 0 ||
+		readBack(t, dyn, "prod").Annotations[dcv1beta1.AnnotationAlertRouting] != routing.Format() {
+		t.Fatalf("a status-only conflict failed the publication: revisions %q, errors %v", sent, errs)
+	}
+	raw, err := dyn.Tracker().Get(instanceGVR, "", "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := unstructured.NestedString(raw.(*unstructured.Unstructured).Object, "spec", "futureSetting"); err != nil || got != "kept" {
+		t.Fatalf("narrow patch lost a newer declaration field: got %q, error %v", got, err)
 	}
 }
 
@@ -234,6 +248,49 @@ func TestAlertSecretConfirmsImmediatelyBeforeWrite(t *testing.T) {
 				if a.GetVerb() != "get" {
 					t.Errorf("unexpected %s after takeover", a.GetVerb())
 				}
+			}
+		})
+	}
+}
+
+func TestAlertPublicationRevalidatesAfterConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"replacement", "instance \"prod\" or its alert routing changed during publication"},
+		{"annotation", "instance \"prod\" or its alert routing changed during publication"},
+		{"effective route", "Alertmanager routing changed while publishing on instance \"prod\""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _ := heldState(t, &State{Instance: "prod"})
+			obj := declaredInstance(t, "prod", nil)
+			obj.SetUID("original")
+			obj.SetResourceVersion("20")
+			dyn := stackClient(alertConfigSecretName, obj)
+			routing := dcv1beta1.AlertRouting{Receivers: []string{"webhook"}}
+			typed := fake.NewSimpleClientset(alertConfigSecret("config", routing))
+			dyn.PrependReactor("patch", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
+				next := obj.DeepCopy()
+				next.SetResourceVersion("21")
+				switch tc.name {
+				case "replacement":
+					next.SetUID("replacement")
+				case "annotation":
+					next.SetAnnotations(map[string]string{dcv1beta1.AnnotationAlertRouting: ""})
+				case "effective route":
+					if err := typed.CoreV1().Secrets(monitoringNamespace).Delete(t.Context(), alertConfigSecretName, metav1.DeleteOptions{}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := dyn.Tracker().Update(instanceGVR, next, ""); err != nil {
+					t.Fatal(err)
+				}
+				return true, nil, apierrors.NewConflict(instanceGVR.GroupResource(), "prod", errors.New("moved"))
+			})
+			err := patchAlertRouting(t.Context(), typed, dyn, st, "prod", routing)
+			if err == nil || err.Error() != tc.want || countVerb(dyn, "patch") != 1 {
+				t.Fatalf("got %v and %d patches, want %q after one patch", err, countVerb(dyn, "patch"), tc.want)
 			}
 		})
 	}
