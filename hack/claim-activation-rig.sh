@@ -163,6 +163,9 @@ PODS
       legacySQLState:"DCC01",legacyClaims:0,legacyHandoffs:0,returnedMode:"SHADOW",returnedActive:false,
       resumedPosts:1,resumedHandoffs:1}')"
   activation_controls "$sample"
+  # A stale path list is replaced, not merged: writers stay, paths come from the journals.
+  [[ "$(with_paths '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"old"}]'       '[{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]')" ==     '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]' ]] ||
+    die "with_paths kept a stale path or dropped a writer"
   echo "Claim rig judges passed (fixtures only)"
 }
 
@@ -306,9 +309,31 @@ readiness() {
     curl -fsS --max-time 10 -H "@$tmp/identity" -H 'Content-Type: application/json' --data-binary @- "$admin_url"
 }
 
+# Background dispatches keep committing receipts, so a path can become
+# observed at any moment. Derive the path blockers from the journals on both
+# sides of the readiness read and require them to agree, instead of carrying
+# a list derived once at the start.
+current_paths() {
+  local d c
+  d="$(missing_paths "$dm" "$dm_db" "('shared_attribute','attribute_observation','DIRECT','COMMITTED'),('bulk_attribute','attribute_observation','BULK','COMMITTED')")" || return 1
+  c="$(missing_paths "$cd_area" "$cd_db" "('command_enqueue','command_enqueue','','COMMITTED'),('command_dispatch','command_dispatch','','COMMITTED'),('campaign_firing','campaign_firing','','DISPATCHED')")" || return 1
+  jq -nce --argjson d "$d" --argjson c "$c" '$d+$c'
+}
+
+with_paths() {
+  jq -ce --argjson p "$2" '[.[] | select(.code!="PATH_OBSERVATION_MISSING")] + $p' <<<"$1"
+}
+
 probe() {
-  local expected="$1" reply revision
-  if [[ $# -gt 1 ]]; then reply="$2"; else reply="$(readiness)"; fi
+  local expected="$1" reply revision before after i
+  for ((i=0;i<5;i++)); do
+    before="$(current_paths)"
+    if [[ $# -gt 1 && "$i" == 0 ]]; then reply="$2"; else reply="$(readiness)"; fi
+    after="$(current_paths)"
+    [[ "$before" != "$after" ]] || break
+  done
+  [[ "$before" == "$after" ]] || die "observed paths kept moving: $before then $after"
+  expected="$(with_paths "$expected" "$after")"
   judge_readiness "$expected" <<<"$reply" || die "wanted $expected, got $reply"
   revision="$(jq -er '.data.tenantControlAdmissionPolicy | select(.effectiveMode=="SHADOW") | .activationRevision' <<<"$reply")"
   jq -nc --arg t "$tenant" --arg r "$revision" '{query:"mutation($t:String!,$r:String!){setTenantControlAdmissionPolicy(tenant:$t,requestedMode:\"ENFORCE\",expectedRevision:$r,reason:\"mixed writer drill\"){effectiveMode}}",variables:{t:$t,r:$r}}' |
@@ -521,13 +546,24 @@ defect() {
     '.+[{area:$a,code:$c,subject:$s}]' <<<"$base")"
   # A refresh may beat the probe. Retry only an exact restoration
   # of the baseline, and always require that we saw the planted defect.
-  local attempt reply
+  local attempt reply blocker
+  blocker="$(jq -nc --arg a "$area" --arg c "$code" --arg s "$subject" '{area:$a,code:$c,subject:$s}')"
+  if [[ "$code" == PATH_OBSERVATION_MISSING ]] &&
+      jq -e --argjson b "$blocker" 'index([$b])!=null' <<<"$(current_paths)" >/dev/null; then
+    # Removing receipts for a path that is already unobserved proves nothing.
+    echo "$area $code $subject: SKIPPED, the path was never observed, so this control would be vacuous"
+    return
+  fi
   for attempt in 1 2 3 4 5; do
     sleep 2
     sql "$restore_db" "$plant"
     restore="$undo"
+    if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then
+      jq -e --argjson b "$blocker" 'index([$b])!=null' <<<"$(current_paths)" >/dev/null ||
+        die "removing the $subject receipts did not leave the path unobserved"
+    fi
     reply="$(readiness)"
-    if [[ "$code" != *_STALE || "$attempt" == 5 ]] || ! judge_readiness "$base" <<<"$reply"; then
+    if [[ "$code" != *_STALE || "$attempt" == 5 ]] || ! judge_readiness "$(with_paths "$base" "$(current_paths)")" <<<"$reply"; then
       break
     fi
     sql "$restore_db" "$restore"
@@ -622,11 +658,9 @@ shadow() {
   sleep 3
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
-  local writers paths_dm paths_cd
+  local writers
   writers="$(inventory)"
-  paths_dm="$(missing_paths "$dm" "$dm_db" "('shared_attribute','attribute_observation','DIRECT','COMMITTED'),('bulk_attribute','attribute_observation','BULK','COMMITTED')")"
-  paths_cd="$(missing_paths "$cd_area" "$cd_db" "('command_enqueue','command_enqueue','','COMMITTED'),('command_dispatch','command_dispatch','','COMMITTED'),('campaign_firing','campaign_firing','','DISPATCHED')")"
-  base="$(jq -nce --argjson w "$writers" --argjson d "$paths_dm" --argjson c "$paths_cd" '$w+$d+$c')"
+  base="$(with_paths "$writers" "$(current_paths)")"
   probe "$base"
   mixed
   store_controls
