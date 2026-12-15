@@ -55,6 +55,8 @@ ALTER TABLE ONLY "command-delivery".device_gates
 ALTER TABLE ONLY "command-delivery".device_gates ALTER COLUMN id SET DEFAULT nextval('"command-delivery".device_gates_id_seq'::regclass);
 ALTER TABLE ONLY "command-delivery".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+ALTER TABLE ONLY "command-delivery".tenant_usage_command_stripes
+ ADD CONSTRAINT tenant_usage_command_stripes_pkey PRIMARY KEY (tenant_id, day, writer);
 ALTER TABLE ONLY "command-delivery".tenant_usage_commands
  ADD CONSTRAINT tenant_usage_commands_pkey PRIMARY KEY (tenant_id, day);
 ALTER TABLE ONLY "command-delivery".usage_command_coverage
@@ -65,10 +67,10 @@ CREATE FUNCTION "command-delivery".count_usage_commands() RETURNS trigger
  DECLARE
  admission_day date := (clock_timestamp() AT TIME ZONE 'UTC')::date;
  BEGIN
- INSERT INTO "command-delivery".tenant_usage_commands AS totals (tenant_id, day, count)
- SELECT tenant_id, admission_day, count(*) FROM usage_admitted_commands
+ INSERT INTO "command-delivery".tenant_usage_command_stripes AS totals (tenant_id, day, writer, count)
+ SELECT tenant_id, admission_day, pg_backend_pid(), count(*) FROM usage_admitted_commands
  GROUP BY tenant_id ORDER BY tenant_id
- ON CONFLICT (tenant_id, day) DO UPDATE SET count = totals.count + EXCLUDED.count;
+ ON CONFLICT (tenant_id, day, writer) DO UPDATE SET count = totals.count + EXCLUDED.count;
  RETURN NULL;
  END;
  $$;
@@ -154,6 +156,20 @@ BEGIN
  RETURN NEW;
 END;
 $$;
+CREATE FUNCTION "command-delivery".seal_usage_commands() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ WITH closed AS (
+ DELETE FROM "command-delivery".tenant_usage_command_stripes
+ WHERE day <= NEW.sealed_through RETURNING tenant_id, day, count
+ )
+ INSERT INTO "command-delivery".tenant_usage_commands AS totals (tenant_id, day, count)
+ SELECT tenant_id, day, sum(count) FROM closed GROUP BY tenant_id, day
+ ON CONFLICT (tenant_id, day) DO UPDATE SET count = totals.count + EXCLUDED.count;
+ RETURN NEW;
+ END;
+ $$;
 CREATE INDEX "idx_command-delivery_agent_proposals_deleted_at" ON "command-delivery".agent_proposals USING btree (deleted_at);
 CREATE INDEX "idx_command-delivery_agent_proposals_expires_at" ON "command-delivery".agent_proposals USING btree (expires_at);
 CREATE INDEX "idx_command-delivery_agent_proposals_proposer_client" ON "command-delivery".agent_proposals USING btree (proposer_client);
@@ -536,6 +552,13 @@ CREATE TABLE "command-delivery".purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TABLE "command-delivery".tenant_usage_command_stripes (
+ tenant_id character varying(128) NOT NULL,
+ day date NOT NULL,
+ writer integer NOT NULL,
+ count bigint NOT NULL,
+ CONSTRAINT tenant_usage_command_stripes_count_check CHECK ((count >= 0))
+);
 CREATE TABLE "command-delivery".tenant_usage_commands (
  tenant_id character varying(128) NOT NULL,
  day date NOT NULL,
@@ -552,6 +575,7 @@ CREATE TRIGGER count_usage_commands AFTER INSERT ON "command-delivery".commands 
 CREATE TRIGGER dc_enforce_dispatch_control BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
 CREATE TRIGGER dc_enforce_dispatch_control_v2 BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
 CREATE TRIGGER dc_lock_dispatch_coverage BEFORE INSERT OR UPDATE ON "command-delivery".command_control_verdicts FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
+CREATE TRIGGER seal_usage_commands BEFORE UPDATE OF sealed_through ON "command-delivery".usage_command_coverage FOR EACH ROW EXECUTE FUNCTION "command-delivery".seal_usage_commands();
 CREATE UNIQUE INDEX uix_agent_proposals_request ON "command-delivery".agent_proposals USING btree (tenant_id, proposer_client, proposer_sub, request_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_agent_proposals_tenant_token ON "command-delivery".agent_proposals USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_campaign_cycles_key ON "command-delivery".campaign_cycles USING btree (tenant_id, campaign_id, cycle_key);
