@@ -354,7 +354,9 @@ receipt_rows() {
 
 write_effect() {
   local area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation
-  if [[ -n "$hold" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
+  # The hold refuses the command. An operator's direct SHARED write is
+  # admitted under it, so the DM leg expects ADMITTED either way.
+  if [[ -n "$hold" && "$area" == "$cd_area" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
   if [[ "$area" == "$dm" ]]; then
     db="$dm_db"
     for ((try=1;try<=5;try++)); do
@@ -375,7 +377,6 @@ write_effect() {
       [[ -n "$rows" ]] || die "no winning receipt for $id"
       if ! jq -e 'length==1 and .[0].result=="UNKNOWN" and .[0].reason=="WRITE_BOUNDARY_UNVERIFIED"' <<<"$rows" >/dev/null; then
         dm_decided=$((dm_decided+1))
-        if [[ -n "$hold" ]]; then dm_held=$((dm_held+1)); else dm_unheld=$((dm_unheld+1)); fi
         break
       fi
       if [[ "$try" -eq 5 ]]; then
@@ -610,7 +611,7 @@ shadow() {
   login
   forward "$(candidate "$dm")"; dm_url="$url"
   forward "$(candidate "$cd_area")"; cd_url="$url"
-  control_delta=0; control_attempts=0; planted=false; sequence=0; dm_decided=0; dm_gaps=0; dm_held=0; dm_unheld=0
+  control_delta=0; control_attempts=0; planted=false; sequence=0; dm_decided=0; dm_gaps=0
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
   before="$(snapshot)"
@@ -631,7 +632,7 @@ shadow() {
   store_controls
   unchanged
   [[ "$planted" == true ]] || die "live controls did not run"
-  echo "DM direct writes: $dm_decided decided ($dm_held under the hold), $dm_gaps judged as evidence gaps"
+  echo "DM direct writes: $dm_decided decided, $dm_gaps judged as evidence gaps"
   echo "SHADOW mixed writers and independent controls passed"
 }
 
