@@ -46,20 +46,29 @@ func startPostingPatch(t *testing.T, f snapshotPlannerFixture, enforce bool, sec
 	if f.db.Dialector.Name() == "sqlite" {
 		installWaveRecount(t, f)
 	}
-	old, caps := fleetControlDrivable, fleetPostingCapabilities
-	t.Cleanup(func() { fleetControlDrivable, fleetPostingCapabilities = old, caps })
-	fleetControlDrivable = fleetIsSnapshotPlan
+	activateSnapshotFixture(t, f.api)
 	e.op, err = f.api.StartFleetOperation(f.ctx, op.Token, op.ContractDigest, alice)
 	require.NoError(t, err)
 	e.lease = FleetLease{Epoch: e.op.ExecutionEpoch, Grantee: alice.Name, Deadline: time.Now().Add(time.Minute)}
 	e.line = f.lines(op)[0]
+	active := f.api.fleetSnapshots
+	f.api.fleetSnapshots = nil
 	require.Equal(t, FleetPostFenceRefused, e.post(t).Outcome)
-	fleetPostingCapabilities = func() ledger.SnapshotPlanCapabilities {
-		c := FleetSnapshotCapabilities()
-		c.StartActivated = true
-		return c
-	}
+	f.api.fleetSnapshots = active
 	return e
+}
+
+func TestSnapshotPostAfterTighterResume(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	_, err := e.api.PauseFleetOperation(e.ctx, e.op.Token, alice.Name)
+	require.NoError(t, err)
+	limit := int32(1)
+	safety := &FleetResumeSafety{FailureThreshold: &limit}
+	resumed, err := e.api.ResumeFleetOperation(e.ctx, e.op.Token, e.op.ContractDigest, safety, alice)
+	require.NoError(t, err)
+	require.NotEqual(t, resumed.FailureThreshold, resumed.EffFailureThreshold)
+	e.op, e.lease.Epoch = resumed, resumed.ExecutionEpoch
+	require.Equal(t, FleetPosted, e.post(t).Outcome)
 }
 
 func TestSnapshotPostKeyedImagesAndPublication(t *testing.T) {

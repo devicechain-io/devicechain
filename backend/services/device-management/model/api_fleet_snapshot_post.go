@@ -14,15 +14,12 @@ import (
 	"gorm.io/gorm"
 )
 
-// Only isolated posting fixtures supply an activated capability. Discovery,
-// start and the scheduler remain closed independently.
-var fleetPostingCapabilities = FleetSnapshotCapabilities
-
-func fleetPostDrivable(op *FleetOperation) bool {
+// Called under the posting fence, including the refusal transaction.
+func (api *Api) fleetCanPost(op *FleetOperation) bool {
 	if op.TargetKind != fleetTargetKindSnapshot {
 		return fleetOperationDrivable(op)
 	}
-	caps := fleetPostingCapabilities()
+	caps := api.SnapshotCapabilities()
 	return caps.CanStart(op.Kind) && fleetIsSnapshotPlan(op) && op.SnapshotId.Int64 > 0 &&
 		op.ContractVersion == ledger.SnapshotPlanContractVersion && op.PlanningSpec.Valid &&
 		op.ClaimsRequired.Valid && !op.ReversalOf.Valid && op.ActiveWave.Valid && op.ActiveWave.Int32 >= 0
@@ -35,10 +32,22 @@ func fleetPostingPatch(tx *gorm.DB, op *FleetOperation, tenant string) (*fleetSn
 	if err := tx.Where("operation_id = ? AND version = ?", op.ID, op.ContractVersion).First(&contract).Error; err != nil {
 		return nil, err
 	}
+	// Resume may tighten effective limits. Verify them separately before
+	// comparing the immutable ceilings with the approved seal.
+	header := *op
+	if op.Dispatch != FleetDispatchReady {
+		if !withinContract(op, op.EffPostsPerSecond, op.EffFailureThreshold, op.EffAmbiguityThreshold) {
+			return nil, errFleetSnapshotReviewChanged
+		}
+		header.EffPostsPerSecond = header.MaxPostsPerSecond
+		header.EffFailureThreshold = header.FailureThreshold
+		header.EffAmbiguityThreshold = header.AmbiguityThreshold
+	}
 	var body fleetSnapshotReview
 	if !contract.ApprovedAt.Valid || !contract.ActivatedAt.Valid || contract.Digest != op.ContractDigest ||
 		json.Unmarshal([]byte(contract.Body), &body) != nil || body.Patch == nil ||
-		int(op.ActiveWave.Int32) >= len(body.WaveSizes) || !body.matchesOperation(op, &contract, tenant) {
+		body.contractVersion() != op.ContractVersion || op.ActiveWave.Int32 < 0 ||
+		int(op.ActiveWave.Int32) >= len(body.WaveSizes) || !body.matchesOperation(&header, &contract, tenant) {
 		return nil, errFleetSnapshotReviewChanged
 	}
 	intent, err := body.normalizeIntent()
