@@ -17,6 +17,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func budgetFixture(t *testing.T) (*gorm.DB, *gorm.DB, *time.Time) {
@@ -275,44 +276,97 @@ func checkBudgetResult(t *testing.T, age time.Duration, row Row, slot *Reservati
 	}
 }
 
-func TestInterlockRereadsObservationAfterBudgetWait(t *testing.T) {
-	db, _, now := budgetFixture(t)
+func TestInterlockUsesClockAfterSecondRead(t *testing.T) {
+	db, other, now := budgetFixture(t)
 	ctx := core.WithTenant(t.Context(), "a")
+	_, first, err := checkSlot(db, "a", "site", "old", control.ModeEnforce)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+
 	active := control.Activation{PolicyStamp: control.PolicyStamp{Tenant: "a", Epoch: 1, Revision: 2}, Mode: control.ModeEnforce, Verified: true}
-	rule := control.Interlock{Version: 1, Policy: active.PolicyStamp,
-		Require: &control.Precondition{Fact: "door_closed", Want: true, MaxAge: time.Minute},
-		Budget:  &control.EffectBudget{Scope: "site", Limit: 1, TTL: time.Minute}}
-	for name, second := range map[string]func(*control.Observation) control.Interlock{
-		// A contrary fact commits while the dispatch waits on the scope row.
-		"contrary": func(obs *control.Observation) control.Interlock { obs.Value = false; return rule },
-		// The rule itself changed during the wait.
-		"rule": func(*control.Observation) control.Interlock {
-			changed := rule
-			changed.Budget = &control.EffectBudget{Scope: "site", Limit: 2, TTL: time.Minute}
-			return changed
-		},
+	row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: "start", Device: "pump"}
+	calls := 0
+	source := func(tx *gorm.DB, device, point string) (control.Interlock, *control.Observation, error) {
+		calls++
+		if calls == 2 {
+			// The previous lease expires as the new observation arrives.
+			*now = now.Add(time.Minute)
+		}
+		rule := control.Interlock{Version: 1, Policy: active.PolicyStamp,
+			Require: &control.Precondition{Fact: "ready", Want: true, MaxAge: time.Second},
+			Budget:  &control.EffectBudget{Scope: "site", Limit: 1, TTL: time.Minute}}
+		return rule, &control.Observation{Policy: rule.Policy, Device: device, Fact: "ready", At: *now, Value: true}, nil
+	}
+	var slot *Reservation
+	require.NoError(t, db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, slot = EvaluateInterlock(tx, &row, active, source)
+		return nil
+	}))
+	require.Equal(t, 2, calls)
+	require.Equal(t, control.OutcomeAdmitted, row.Decision.Result, "reason: %s", row.Decision.Reason)
+	require.Equal(t, *now, row.CapturedAt)
+	require.NotNil(t, slot)
+	leases, err := loadBudget(other.WithContext(ctx), *slot, false)
+	require.NoError(t, err)
+	require.Equal(t, map[string]lease{"start": {Token: slot.token, Until: now.Add(time.Minute)}}, leases)
+}
+
+func TestInterlockRereadsObservationAfterBudgetWait(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result control.Outcome
+		reason control.Reason
+	}{
+		{"contrary", control.OutcomeWouldRefuse, control.ReasonPreconditionFailed},
+		{"replacement", control.OutcomeWouldDefer, control.ReasonInterlockInvalid},
+		{"scope", control.OutcomeWouldDefer, control.ReasonInterlockInvalid},
+		{"precondition", control.OutcomeWouldDefer, control.ReasonInterlockInvalid},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			db, other, now := budgetFixture(t)
+			ctx := core.WithTenant(t.Context(), "a")
+			active := control.Activation{PolicyStamp: control.PolicyStamp{Tenant: "a", Epoch: 1, Revision: 2}, Mode: control.ModeEnforce, Verified: true}
+			rule := control.Interlock{Version: 1, Policy: active.PolicyStamp,
+				Require: &control.Precondition{Fact: "door_closed", Want: true, MaxAge: time.Minute},
+				Budget:  &control.EffectBudget{Scope: "site", Limit: 1, TTL: time.Minute}}
+			locked := false
+			require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:budget_read", func(tx *gorm.DB) {
+				if tx.Statement.Table == (BudgetScope{}).TableName() {
+					lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
+					locked = ok && lock.Strength == "UPDATE" && tx.RowsAffected == 1
+				}
+			}))
 			calls := 0
 			source := func(tx *gorm.DB, device, point string) (control.Interlock, *control.Observation, error) {
 				calls++
+				require.Equal(t, calls == 2, locked, "only the reread should follow the locking query")
 				obs := &control.Observation{Policy: rule.Policy, Device: device, Fact: "door_closed", At: *now, Value: true}
-				if calls == 1 {
-					return rule, obs, nil
+				if locked {
+					switch tc.name {
+					case "contrary":
+						obs.Value = false
+					case "replacement":
+						rule.Budget = &control.EffectBudget{Scope: "site", Limit: 2, TTL: time.Minute}
+					case "scope":
+						rule.Budget.Scope = "other"
+					case "precondition":
+						rule.Require.MaxAge *= 2
+					}
 				}
-				return second(obs), obs, nil
+				return rule, obs, nil
 			}
-			row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: name, Device: "pump"}
+			row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: tc.name, Device: "pump"}
 			var slot *Reservation
 			require.NoError(t, db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 				_, slot = EvaluateInterlock(tx, &row, active, source)
 				return nil
 			}))
-			require.Equal(t, 2, calls, "the source is read again after the budget row")
-			require.NotEqual(t, control.OutcomeAdmitted, row.Decision.Result)
+			require.Equal(t, 2, calls)
+			require.Equal(t, tc.result, row.Decision.Result)
+			require.Equal(t, tc.reason, row.Decision.Reason)
 			require.Nil(t, slot)
 			var saved BudgetScope
-			require.NoError(t, db.WithContext(ctx).Take(&saved).Error)
+			require.NoError(t, other.WithContext(ctx).Take(&saved).Error)
 			require.JSONEq(t, "{}", saved.Leases)
 		})
 	}
