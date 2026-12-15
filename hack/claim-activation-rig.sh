@@ -54,6 +54,12 @@ vacuous_control() {
   jq -e --argjson b "$1" 'index([$b])!=null' <<<"$2" >/dev/null
 }
 
+# True when the reply carries a *_STALE blocker the expectation does not.
+stale_extra() {
+  jq -e --argjson e "$1" '[.data.tenantControlAdmissionReadiness.blockers[]?
+    | select(.code|endswith("_STALE")) | select(. as $b | $e | index([$b]) == null)] | length > 0' <<<"$2" >/dev/null
+}
+
 require_clean() {
   local failures
   failures="$(shadow_failures <<<"$1")"
@@ -194,6 +200,12 @@ PODS
   extra='{"area":"device-management","code":"PATH_OBSERVATION_MISSING","subject":"shared_attribute"}'
   vacuous_control "$extra" "[$extra]" || die "an unobserved path was not called vacuous"
   ! vacuous_control "$extra" '[]' || die "an observed path was called vacuous"
+  # A transient stale stamp is retried; any other difference is not.
+  clean='{"data":{"tenantControlAdmissionReadiness":{"blockers":[{"area":"a","code":"COMMAND_VERDICT_STALE","subject":""}]}}}'
+  stale_extra '[]' "$clean" || die "a stale extra blocker was not recognised"
+  ! stale_extra '[{"area":"a","code":"COMMAND_VERDICT_STALE","subject":""}]' "$clean" || die "an expected stale blocker was retried"
+  ! stale_extra '[]' '{"data":{"tenantControlAdmissionReadiness":{"blockers":[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"}]}}}' ||
+    die "a non-stale blocker was retried"
   # The retry must wait out the readiness interval (the journal's is one second).
   (( readiness_gap > 1 )) || die "readiness retries are not spaced"
   declare -f probe | grep -q 'sleep "\$readiness_gap"' || die "probe retries without waiting"
@@ -356,17 +368,26 @@ with_paths() {
 }
 
 probe() {
-  local expected="$1" reply revision before after i
-  for ((i=0;i<5;i++)); do
-    before="$(current_paths)"
-    if [[ $# -gt 1 && "$i" == 0 ]]; then reply="$2"; else reply="$(readiness)"; fi
-    after="$(current_paths)"
-    [[ "$before" != "$after" ]] || break
+  local want="$1" preset="${2:-}" expected reply revision before after i n
+  for ((n=0;n<6;n++)); do
+    for ((i=0;i<5;i++)); do
+      before="$(current_paths)"
+      if [[ -n "$preset" ]]; then reply="$preset"; else reply="$(readiness)"; fi
+      after="$(current_paths)"
+      [[ "$before" != "$after" ]] || break
+      preset=""
+      sleep "$readiness_gap"
+    done
+    [[ "$before" == "$after" ]] || die "observed paths kept moving: $before then $after"
+    expected="$(with_paths "$want" "$after")"
+    if judge_readiness "$expected" <<<"$reply"; then break; fi
+    # A policy floor or verdict stamp is repaired by its refresher a moment
+    # after the write that expired it. Retry only when the reply differs by
+    # such a blocker; the answer finally accepted is still exact.
+    [[ "$n" -lt 5 ]] && stale_extra "$expected" "$reply" || die "wanted $expected, got $reply"
+    preset=""
     sleep "$readiness_gap"
   done
-  [[ "$before" == "$after" ]] || die "observed paths kept moving: $before then $after"
-  expected="$(with_paths "$expected" "$after")"
-  judge_readiness "$expected" <<<"$reply" || die "wanted $expected, got $reply"
   revision="$(jq -er '.data.tenantControlAdmissionPolicy | select(.effectiveMode=="SHADOW") | .activationRevision' <<<"$reply")"
   jq -nc --arg t "$tenant" --arg r "$revision" '{query:"mutation($t:String!,$r:String!){setTenantControlAdmissionPolicy(tenant:$t,requestedMode:\"ENFORCE\",expectedRevision:$r,reason:\"mixed writer drill\"){effectiveMode}}",variables:{t:$t,r:$r}}' |
     curl -fsS --max-time 10 -H "@$tmp/identity" -H 'Content-Type: application/json' --data-binary @- "$admin_url" |
