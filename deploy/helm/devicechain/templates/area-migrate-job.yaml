@@ -151,6 +151,10 @@ spec:
           args:
             - migrate
           env:
+            - name: DC_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
             - name: DC_INSTANCE_ID
               value: {{ $root.Values.instance.id | quote }}
             - name: DC_MICROSERVICE_ID

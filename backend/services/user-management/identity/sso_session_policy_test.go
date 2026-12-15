@@ -263,7 +263,7 @@ func TestTenantUpdateDoesNotTouchSsoEnforced(t *testing.T) {
 	require.True(t, ten.SsoEnforced)
 	ten.Name.Valid, ten.Name.String = true, "Renamed"
 	ten.SsoEnforced = false // a stale copy, as a concurrent editor would hold
-	require.NoError(t, e.store.UpdateTenant(ctx, ten, []string{"Name"}))
+	require.NoError(t, e.store.UpdateTenant(ctx, ten, []string{"Name"}, nil))
 	again, err := e.store.TenantByToken(ctx, "acme")
 	require.NoError(t, err)
 	require.True(t, again.SsoEnforced, "an unrelated tenant edit switched single sign-on enforcement off")

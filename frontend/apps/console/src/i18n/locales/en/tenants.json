@@ -1,4 +1,5 @@
 {
+  "editConflict": "This tenant changed while you were editing. Review the latest settings and retry.",
   "ssoDisabledToast": "Single sign-on is no longer required for {{token}}.",
   "ssoEnabledToast": "Single sign-on is now required for {{token}}.",
   "ssoEnableConfirm": "Members of {{token}} will be able to sign in only through single sign-on. Their password sessions end at their next token refresh, within minutes. Superusers are not affected.",

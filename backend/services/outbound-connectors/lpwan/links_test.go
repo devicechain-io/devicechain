@@ -137,6 +137,30 @@ func (s pagedLinks) LatestPublishedConnectorByID(ctx context.Context, id uint) (
 	return s.Api.LatestPublishedConnectorByID(ctx, id)
 }
 
+func TestStoreLinksResolvesSameIntegrationInTwoTenants(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.Connector{}, &model.ConnectorVersion{}))
+	api := model.NewApi(&rdb.RdbManager{Database: db}, nil)
+	sec := &fakeSecrets{byHandle: map[string]string{}}
+	keys := map[string]string{"acme": "first-key", "other": "second-key"}
+	for tenant, key := range keys {
+		ctx := core.WithTenant(context.Background(), tenant)
+		c, err := api.CreateConnector(ctx, &model.ConnectorCreateRequest{Token: "link", Type: lw, Config: cfg("cs1")})
+		require.NoError(t, err)
+		_, err = api.PublishConnector(ctx, "link", nil, nil, "author", nil)
+		require.NoError(t, err)
+		sec.byHandle[model.ConnectorSecretName(c.ID)] = key
+	}
+	links := NewStoreLinks(api, sec)
+	for tenant, key := range keys {
+		target, err := links.Resolve(context.Background(), tenant, "cs1")
+		require.NoError(t, err)
+		require.Equal(t, key, target.APIKey)
+	}
+}
+
 func TestStoreLinksRefusesAmbiguityAcrossChangingPages(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)

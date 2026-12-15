@@ -70,6 +70,9 @@ func builders() []builder {
 		return func(t *testing.T, pg *PostgresConfig) (string, error) { return f(rdbFixture(t, nil), pg) }
 	}
 	return []builder{
+		{"computePostgresPoolDsn", func(t *testing.T, pg *PostgresConfig) (string, error) {
+			return rdbFixture(t, nil).computePostgresPoolDsn(pg, "shard")
+		}, "prod"},
 		{"computePostgresDsn", onManager((*RdbManager).computePostgresDsn), "prod"},
 		{"computePostgresInstanceDatabaseUrl", onManager((*RdbManager).computePostgresInstanceDatabaseUrl), "prod"},
 		// The guest connection (guest.go). It reaches a database this service does not

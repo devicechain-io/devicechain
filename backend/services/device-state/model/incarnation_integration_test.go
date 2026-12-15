@@ -16,6 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReplacementOwnerCannotReadLegacyIncarnationChildrenOnPostgres(t *testing.T) {
+	assertLegacyOwnershipIsolated(t, newPostgresProjectionApi(t, "legacyownership"), true)
+}
+
 func TestLateDeletedEventNewOwnerSeesOnlyNewIncarnation(t *testing.T) {
 	assertLateDeletedEventIsStampedAndReplaced(t, newPostgresProjectionApi(t, "lateincarnation"), true)
 }

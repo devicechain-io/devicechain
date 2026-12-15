@@ -295,13 +295,15 @@ func (api *Api) RenameNotificationChannel(ctx context.Context, token string,
 		if len(taken) > 0 {
 			return ErrChannelTokenTaken(token, newToken)
 		}
-		renamed.Token = newToken
-		if err := tx.Save(renamed).Error; err != nil {
+		// Only the token is written. The row was loaded BEFORE this transaction, so a
+		// whole-row Save would rewrite every other column from that read, reverting a
+		// concurrent edit (disabling the channel, say), and would INSERT the row again if
+		// it had been deleted meanwhile. A deleted channel is a not-found instead.
+		if err := rdb.UpdateLoaded(tx, renamed, renamed.UpdatedAt, map[string]any{"token": newToken}); err != nil {
 			// The losing side of a race gets here rather than through the lookup above.
 			// It must read the same as the uncontended refusal, because a caller cannot
 			// write two error handlers for one condition that only differ by timing.
-			// Any uniqueness conflict on this Save is the token's: the row was loaded in
-			// this transaction, so every other column rewrites a value it already held.
+			// Any uniqueness conflict on this write is the token's: it is the only column.
 			if conflict.Is(err) {
 				return ErrChannelTokenTaken(token, newToken)
 			}
@@ -312,7 +314,15 @@ func (api *Api) RenameNotificationChannel(ctx context.Context, token string,
 	if err != nil {
 		return nil, err
 	}
-	return renamed, nil
+	// Served as stored: the other columns are the current ones, not the earlier read's.
+	stored, err := api.NotificationChannelsByToken(ctx, []string{newToken})
+	if err != nil {
+		return nil, err
+	}
+	if len(stored) == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return stored[0], nil
 }
 
 // ErrChannelTokenTaken is the refusal a rename onto an occupied token produces, from

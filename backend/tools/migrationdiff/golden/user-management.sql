@@ -650,7 +650,8 @@ CREATE TABLE "user-management".iam_tenant_tiers (
  token character varying(128) NOT NULL,
  config text,
  display_order bigint DEFAULT 0 NOT NULL,
- color character varying(32)
+ color character varying(32),
+ revision bigint DEFAULT 1 NOT NULL
 );
 CREATE TABLE "user-management".iam_tenant_vpartition_overrides (
  tenant_token character varying(128) NOT NULL,
@@ -700,7 +701,8 @@ CREATE TABLE "user-management".iam_tenants (
  sso_enforced boolean DEFAULT false NOT NULL,
  provisioning_registrations_per_second numeric,
  provisioning_burst bigint,
- mfa_required boolean DEFAULT false NOT NULL
+ mfa_required boolean DEFAULT false NOT NULL,
+ revision bigint DEFAULT 1 NOT NULL
 );
 CREATE TABLE "user-management".iam_vpartition_assignments (
  vpartition bigint NOT NULL,

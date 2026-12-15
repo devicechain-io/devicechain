@@ -14,7 +14,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { TierPill, tierSwatch } from '@/components/tiers/TierPill';
-import { useEditFields } from '../useEditFields';
+import { isEditConflict, useEditFields } from '../useEditFields';
 import { cn } from '@/lib/utils';
 import { useQuery } from '@/lib/hooks/use-query';
 import {
@@ -26,10 +26,14 @@ import {
 } from '@/lib/api/admin';
 import { errMessage, dimensionLabel, dimensionUnit } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
-import { parseTierConfig, buildTierConfigPatch, invalidTierScalar, tierScalarMin, TIER_FLAGS, TIER_SCALARS } from '@/routes/admin/tiers/tierConfig';
+import { tierValues, parseTierConfig, buildTierConfigPatch, invalidTierScalar, tierScalarMin, TIER_FLAGS, TIER_SCALARS } from '@/routes/admin/tiers/tierConfig';
 
 function tierFields(tier?: AdminTenantTierDetail) {
   return { name: tier?.name ?? '', description: tier?.description ?? '', color: tier?.color ?? '' };
+}
+
+function identityValues(fields: ReturnType<typeof tierFields>) {
+  return { name: fields.name.trim(), description: fields.description.trim(), color: fields.color };
 }
 
 function tierSettings(tier?: AdminTenantTierDetail) {
@@ -55,10 +59,12 @@ function tierSettings(tier?: AdminTenantTierDetail) {
 export function TierForm({
   tier,
   onDone,
+  onConflict,
   aiModelsPanel,
 }: {
   tier?: AdminTenantTierDetail;
   onDone: (message: string) => void;
+  onConflict?: () => void;
   // When provided (edit only), the form renders tabbed and this is the AI-models tab.
   aiModelsPanel?: ReactNode;
 }) {
@@ -71,10 +77,10 @@ export function TierForm({
   const { data: palette } = useQuery(listTierColorPalette, []);
 
   const [token, setToken] = useState(tier?.token ?? '');
-  const identity = useEditFields(tier, tierFields);
+  const identity = useEditFields(tier, tierFields, identityValues);
   const { name, description, color } = identity.fields;
-  const saved = identity.baseline;
-  const limits = useEditFields(tier, tierSettings);
+  const saved = identityValues(identity.baseline);
+  const limits = useEditFields(tier, tierSettings, tierValues);
   const settings = limits.fields;
   const setSetting = (key: string, value: string) => limits.edit({ [key]: value });
   const [formError, setFormError] = useState<string | null>(null);
@@ -101,9 +107,11 @@ export function TierForm({
     setBusy(true);
     try {
       if (editing) {
+        const values = identityValues(identity.fields);
         const updated = await updateTenantTier(tier.token, {
-          ...(name.trim() !== saved.name.trim() && { name: name.trim() || null }),
-          ...(description.trim() !== saved.description.trim() && { description: description.trim() || null }),
+          expectedRevision: identity.saved!.revision,
+          ...(values.name !== saved.name && { name: values.name || null }),
+          ...(values.description !== saved.description && { description: values.description || null }),
           ...(color !== saved.color && { color }),
           // Omit, never null: a null config CLEARS the tier's settings and re-prices
           // every tenant at it.
@@ -123,7 +131,12 @@ export function TierForm({
         onDone(t('tierCreatedToast', { token: token.trim() }));
       }
     } catch (err) {
-      setFormError(errMessage(err));
+      if (editing && isEditConflict(err)) {
+        setFormError(t('editConflict'));
+        onConflict?.();
+      } else {
+        setFormError(errMessage(err));
+      }
     } finally {
       setBusy(false);
     }

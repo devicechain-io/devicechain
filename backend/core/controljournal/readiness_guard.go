@@ -3,16 +3,27 @@
 
 package controljournal
 
-import "gorm.io/gorm"
+import (
+	"encoding/json"
 
-// GuardContract describes the dormant guard installed by an owning migration.
+	"gorm.io/gorm"
+)
+
+// GuardContract pins both installation states of one owner's shared function.
+// Every trigger must match the same version in one catalog snapshot.
 type GuardContract struct {
-	Schema, Table, Trigger, Function, Source string
-	TriggerType                              int
-	DispatchStamps                           bool
+	Schema, Function, DormantSource, ArmedSource string
+	Triggers                                     []GuardTrigger
+	DispatchStamps                               bool
+}
+
+type GuardTrigger struct {
+	Table, Trigger string
+	EventMask      int
 }
 
 type guardCatalog struct {
+	Armed, MarkerDefault                                                 bool
 	TriggerPresent, TriggerCorrect, ConstraintPresent, ConstraintCorrect bool
 	EpochPresent, EpochCorrect, StampsPresent, StampsCorrect             bool
 	PreparedPresent, PreparedCorrect                                     bool
@@ -35,29 +46,42 @@ type ActivationStage struct {
 func (ActivationStage) TableName() string { return "control_activation_stages" }
 func (ActivationStage) AuditExempt() bool { return true }
 
-func readGuard(tx *gorm.DB, guard GuardContract) (string, error) {
+// Inspect returns installation evidence only. Neither state authorizes effects.
+func (guard GuardContract) Inspect(tx *gorm.DB) (string, error) {
+	triggers, err := json.Marshal(guard.Triggers)
+	if err != nil {
+		return "", err
+	}
 	var row guardCatalog
-	err := tx.Raw(`
+	err = tx.Raw(`
 WITH scope AS (
   SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = ?
+), expected AS (
+  SELECT * FROM pg_catalog.jsonb_to_recordset(?::jsonb)
+    AS e("Table" text, "Trigger" text, "EventMask" integer)
 ), guard_trigger AS (
-  SELECT t.*, p.prosrc, p.proname, p.pronamespace, p.prosecdef, p.proconfig,
-    l.lanname
-  FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+  SELECT t.tgenabled, p.prosrc,
+    (NOT t.tgisinternal AND t.tgtype = e."EventMask" AND t.tgqual IS NULL AND t.tgattr::text = ''
+      AND t.tgnargs = 0 AND NOT p.prosecdef AND p.proconfig IS NULL AND l.lanname = 'plpgsql'
+      AND p.pronamespace = (SELECT oid FROM scope) AND p.proname = ? AND p.pronargs = 0
+      AND p.provolatile = 'v' AND c.relkind = 'r' AND c.relpersistence = 'p') AS correct
+  FROM expected e JOIN pg_catalog.pg_class c
+    ON c.relnamespace = (SELECT oid FROM scope) AND c.relname = e."Table"
+  JOIN pg_catalog.pg_trigger t ON t.tgrelid = c.oid AND t.tgname = e."Trigger"
   JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
   JOIN pg_catalog.pg_language l ON l.oid = p.prolang
-  WHERE c.relnamespace = (SELECT oid FROM scope) AND c.relname = ? AND t.tgname = ?
 ), policy_table AS (
   SELECT oid FROM pg_catalog.pg_class
   WHERE relnamespace = (SELECT oid FROM scope) AND relname = ?
 ), guard_constraint AS (
   SELECT * FROM pg_catalog.pg_constraint
-  WHERE conrelid = (SELECT oid FROM policy_table) AND conname = 'control_guard_shadow_only'
+  WHERE conrelid = (SELECT oid FROM policy_table) AND conname IN
+    ('control_guard_shadow_only', 'control_admission_policies_requested_check', 'control_admission_policies_effective_check')
 ), epoch AS (
   SELECT * FROM pg_catalog.pg_attribute
   WHERE attrelid = (SELECT oid FROM policy_table) AND attname = 'activation_epoch' AND NOT attisdropped
 ), stage_table AS (
-  SELECT oid, relkind FROM pg_catalog.pg_class
+  SELECT oid, relkind, relpersistence FROM pg_catalog.pg_class
   WHERE relnamespace = (SELECT oid FROM scope) AND relname = ?
 ), prepared AS (
   SELECT * FROM pg_catalog.pg_attribute
@@ -68,24 +92,29 @@ WITH scope AS (
   WHERE c.relnamespace = (SELECT oid FROM scope) AND c.relname = ?
     AND a.attname IN ('activation_epoch', 'policy_revision') AND NOT a.attisdropped
 )
-SELECT EXISTS (SELECT 1 FROM guard_trigger) AS trigger_present,
-  EXISTS (SELECT 1 FROM guard_trigger
-    WHERE NOT tgisinternal AND tgtype = ? AND tgenabled = 'D' AND tgqual IS NULL AND tgattr::text = ''
-      AND tgnargs = 0 AND NOT prosecdef AND proconfig IS NULL AND lanname = 'plpgsql'
-      AND pronamespace = (SELECT oid FROM scope) AND proname = ? AND prosrc = ?) AS trigger_correct,
-  EXISTS (SELECT 1 FROM guard_constraint) AS constraint_present,
-  EXISTS (SELECT 1 FROM guard_constraint
-    WHERE contype = 'c' AND convalidated AND pg_catalog.pg_get_expr(conbin, conrelid) = '(activation_epoch IS NULL)'
-  ) AS constraint_correct,
+SELECT (SELECT count(*) FROM guard_trigger) = ? AND EXISTS (SELECT 1 FROM expected) AS trigger_present,
+  (SELECT bool_and(correct AND tgenabled = 'D' AND prosrc = ?) FROM guard_trigger) AS trigger_correct,
+  (SELECT bool_and(correct AND tgenabled = 'A' AND prosrc = ?) FROM guard_trigger) AS armed,
+  EXISTS (SELECT 1 FROM pg_catalog.pg_db_role_setting s, unnest(s.setconfig) setting
+    WHERE (s.setdatabase = 0 OR s.setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()))
+      AND split_part(setting, '=', 1) IN ('devicechain.control_write', 'devicechain.attr_purge_tenant')) AS marker_default,
+  (SELECT count(*) FROM guard_constraint) = 3 AS constraint_present,
+  (SELECT count(*) FROM guard_constraint
+    WHERE contype = 'c' AND convalidated AND pg_catalog.pg_get_expr(conbin, conrelid) =
+      CASE conname
+        WHEN 'control_guard_shadow_only' THEN '(activation_epoch IS NULL)'
+        WHEN 'control_admission_policies_effective_check' THEN $$((effective)::text = 'SHADOW'::text)$$
+        WHEN 'control_admission_policies_requested_check' THEN $$((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying])::text[]))$$
+      END) = 3 AS constraint_correct,
   EXISTS (SELECT 1 FROM epoch) AS epoch_present,
-  EXISTS (SELECT 1 FROM epoch WHERE atttypid = 'bigint'::regtype AND NOT attnotnull AND NOT atthasdef) AS epoch_correct,
+  EXISTS (SELECT 1 FROM epoch WHERE atttypid = 'bigint'::regtype AND NOT attnotnull AND NOT atthasdef AND attidentity = '') AS epoch_correct,
   (SELECT count(*) FROM prepared) = 2 AS prepared_present,
   (SELECT count(*) FROM prepared WHERE atttypid = 'bigint'::regtype AND attnotnull
     AND NOT atthasdef AND attidentity = '') = 2 AS prepared_correct,
   EXISTS (SELECT 1 FROM stage_table s
     JOIN pg_catalog.pg_attribute a ON a.attrelid = s.oid
     JOIN pg_catalog.pg_constraint k ON k.conrelid = s.oid
-    WHERE s.relkind = 'r' AND a.attname = 'tenant_id' AND NOT a.attisdropped
+    WHERE s.relkind = 'r' AND s.relpersistence = 'p' AND a.attname = 'tenant_id' AND NOT a.attisdropped
       AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'character varying(128)'
       AND k.contype = 'p' AND k.conkey = ARRAY[a.attnum]) AS prepared_key_correct,
   EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
@@ -94,10 +123,9 @@ SELECT EXISTS (SELECT 1 FROM guard_trigger) AS trigger_present,
       AND pg_catalog.pg_get_expr(conbin, conrelid) = '((prepared_epoch > 0) AND (prepared_revision > 0))')
     AS prepared_check_correct,
   (SELECT count(*) FROM stamps) = 2 AS stamps_present,
-  (SELECT count(*) FROM stamps WHERE atttypid = 'bigint'::regtype AND NOT attnotnull AND NOT atthasdef) = 2 AS stamps_correct
-`, guard.Schema, guard.Table, guard.Trigger, "control_admission_policies", controlActivationStages,
-		"command_control_verdicts",
-		guard.TriggerType, guard.Function, guard.Source).Scan(&row).Error
+  (SELECT count(*) FROM stamps WHERE atttypid = 'bigint'::regtype AND NOT attnotnull AND NOT atthasdef AND attidentity = '') = 2 AS stamps_correct
+`, guard.Schema, string(triggers), guard.Function, "control_admission_policies", controlActivationStages,
+		"command_control_verdicts", len(guard.Triggers), guard.DormantSource, guard.ArmedSource).Scan(&row).Error
 	if err != nil {
 		return "", err
 	}
@@ -108,9 +136,12 @@ func (row guardCatalog) status(dispatchStamps bool) string {
 	if !row.TriggerPresent || !row.ConstraintPresent || !row.EpochPresent || !row.PreparedPresent || (dispatchStamps && !row.StampsPresent) {
 		return GuardMissing
 	}
-	if !row.TriggerCorrect || !row.ConstraintCorrect || !row.EpochCorrect || !row.PreparedCorrect ||
+	if row.MarkerDefault || (!row.TriggerCorrect && !row.Armed) || !row.ConstraintCorrect || !row.EpochCorrect || !row.PreparedCorrect ||
 		!row.PreparedKeyCorrect || !row.PreparedCheckCorrect || (dispatchStamps && !row.StampsCorrect) {
 		return GuardIncorrect
+	}
+	if row.Armed {
+		return GuardArmed
 	}
 	return GuardDormant
 }

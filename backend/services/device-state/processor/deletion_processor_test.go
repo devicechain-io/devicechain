@@ -4,6 +4,7 @@
 package processor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/entityevent"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,7 +67,14 @@ func TestDeletionConsumerUsesSubjectTenantAndDisposesFacts(t *testing.T) {
 			ack := &factAck{}
 			api := &deletedApplier{err: tc.err}
 			msg := messaging.NewConsumedMessage("instance.tenant-a.entity-deleted", b, tc.delivered, nil, ack)
-			(&DeletionProcessor{Api: api}).handle(core.WithTenant(context.Background(), "wrong"), msg)
+			var logs bytes.Buffer
+			ctx := zerolog.New(&logs).WithContext(core.WithTenant(context.Background(), "wrong"))
+			(&DeletionProcessor{Api: api}).handle(ctx, msg)
+			if tc.name == "exhausted" {
+				require.Contains(t, logs.String(), "the orphan sweep will repair its live view")
+			} else {
+				require.Empty(t, logs.String())
+			}
 			require.Equal(t, tc.calls, api.calls)
 			require.Equal(t, tc.acked, ack.acked)
 			if api.calls > 0 {
