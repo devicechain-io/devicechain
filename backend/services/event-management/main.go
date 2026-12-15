@@ -417,6 +417,17 @@ func wireRollupTail(ctx context.Context) error {
 	return RollupHour.Initialize(ctx)
 }
 
+// eventStoreReady is the AfterRdb hook. The admin route depends on the
+// initialized store and API, and must be registered before serving begins.
+func eventStoreReady(peers *svcclient.Peers, initialize func(context.Context, *service.Managers) error) func(context.Context, *service.Managers) error {
+	return func(ctx context.Context, m *service.Managers) error {
+		if err := initialize(ctx, m); err != nil {
+			return err
+		}
+		return wireUsage(ctx, peers)
+	}
+}
+
 // wireUsage builds the usage rollup sweep and registers the admin plane that serves its record.
 //
 // The admin handler is the instance-scoped /admin/graphql endpoint: it validates IDENTITY-tier
@@ -558,7 +569,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Config:     Configuration.TsdbConfiguration,
 		},
 		// Runs once the rdb manager is initialized and before the other two are built.
-		AfterRdb: func(ctx context.Context, m *service.Managers) error {
+		AfterRdb: eventStoreReady(peers, func(ctx context.Context, m *service.Managers) error {
 			RdbManager = m.Rdb
 
 			// Create RDB caches.
@@ -667,8 +678,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					replayResolverProbeState = newReplayResolverProbeState()
 				}
 			}
-			return wireUsage(ctx, peers)
-		},
+			return nil
+		}),
 		Nats: &service.NatsSpec{OnCreate: createNatsComponents},
 		GraphQL: &service.GraphQLSpec{
 			Schema:                graphql.SchemaContent,

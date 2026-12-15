@@ -31,16 +31,23 @@ type usageCommandCount struct {
 func (usageCommandCount) TableName() string { return "tenant_usage_commands" }
 
 // ReadUsageCommands serves each tenant's accepted-command counts for the SEALED days in
-// range. A day is sealed once a pass has drained the command writers after its cutoff
-// (sealUsageCommands), and sealing is instance-wide and done once per day, so history is
-// read without touching the commands table's lock at all. A day not yet sealed (including
-// one whose seal could not take the lock) is simply absent: unavailable, never a guess.
+// range. Sealing drains writers after the cutoff and folds their counts in
+// batches. Reading the published history takes no lock on commands.
+// A day not yet sealed is simply absent: unavailable, never a guess.
 func ReadUsageCommands(ctx context.Context, mgr *rdb.RdbManager, tenant string, from, to time.Time) (usagefeed.Report, error) {
-	if err := sealUsageCommands(ctx, mgr); err != nil {
+	// Keep at least half of a short caller deadline for the history read.
+	budget := 1500 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/2)
+	}
+	sealCtx, cancel := context.WithTimeout(ctx, budget)
+	err := sealUsageCommands(sealCtx, mgr)
+	cancel()
+	if err != nil {
 		log.Debug().Err(err).Msg("Accepted-command seal not advanced; serving the days already sealed")
 	}
 	report := usagefeed.Report{Tenant: tenant}
-	err := mgr.DB(core.WithTenant(ctx, tenant)).Transaction(func(tx *gorm.DB) error {
+	err = mgr.DB(core.WithTenant(ctx, tenant)).Transaction(func(tx *gorm.DB) error {
 		incarnation, err := usagefeed.Incarnation(tx, tenant)
 		if err != nil {
 			return err
@@ -76,52 +83,83 @@ func ReadUsageCommands(ctx context.Context, mgr *rdb.RdbManager, tenant string, 
 	return report, err
 }
 
-// sealUsageCommands advances the instance-wide sealed-through day to yesterday, at most
-// once per UTC day. The trigger buckets an admission by the clock at its INSERT, but the
-// row only becomes visible at COMMIT, so a transaction that inserted before midnight can
-// still be adding to yesterday after midnight. Taking SHARE on commands waits for every
-// such writer (from any pod, of any release) to finish; once it is held, any later INSERT
-// reads a clock at or after the lock, so yesterday can no longer change.
-//
-// The common case reads one row and takes no lock: the lock is requested only on the
-// first pass after a cutoff, bounded by a short lock_timeout, and a timeout just leaves
-// the day unsealed for a later pass.
+// Drain pre-midnight writers once. Only this transaction takes SHARE.
+// A committed drain can be resumed after cancellation, even on another pod.
+// Old sealers use the same advisory lock and their trigger still folds any
+// remaining stripes before publishing coverage.
 func sealUsageCommands(ctx context.Context, mgr *rdb.RdbManager) error {
-	return mgr.DB(core.WithSystemContext(ctx)).Transaction(func(tx *gorm.DB) error {
+	db := mgr.DB(core.WithSystemContext(ctx))
+	opts := &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	var fold bool
+	err := db.Transaction(func(tx *gorm.DB) error {
 		var due bool
 		if err := tx.Raw(`SELECT sealed_through IS NULL OR sealed_through < (clock_timestamp() AT TIME ZONE 'UTC')::date - 1
 			FROM "command-delivery".usage_command_coverage`).Scan(&due).Error; err != nil || !due {
 			return err
 		}
-		var won bool
-		if err := tx.Raw(`SELECT pg_try_advisory_xact_lock(hashtextextended('command-delivery:usage-seal', 0))`).
-			Scan(&won).Error; err != nil || !won {
+		won, err := claimUsageSeal(tx)
+		if err != nil || !won {
 			return err
 		}
-		if err := tx.Exec(`SET LOCAL lock_timeout = '250ms'`).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec(`SET LOCAL statement_timeout = '5s'`).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec(`SET LOCAL idle_in_transaction_session_timeout = '1s'`).Error; err != nil {
-			return err
-		}
-		// A reader can win after a previous winner committed. Recheck in a
-		// fresh snapshot before taking SHARE. Keep the fence and the update
-		// under one server statement deadline, even on PostgreSQL 16.
+		fold = true
+		// Recheck after election. Finish the prior drain before moving the
+		// target again so a growing backlog cannot starve publication.
 		return tx.Exec(`DO $seal$
 		BEGIN
 			IF NOT EXISTS (SELECT 1 FROM "command-delivery".usage_command_coverage
-				WHERE sealed_through IS NULL OR sealed_through < (clock_timestamp() AT TIME ZONE 'UTC')::date - 1)
+				WHERE (sealed_through IS NULL OR sealed_through < (clock_timestamp() AT TIME ZONE 'UTC')::date - 1)
+				AND (drained_through IS NULL OR drained_through <= sealed_through))
 			THEN RETURN; END IF;
 			LOCK TABLE "command-delivery".commands IN SHARE MODE;
 			UPDATE "command-delivery".usage_command_coverage
-			SET sealed_through = GREATEST(COALESCE(sealed_through, '-infinity'::date),
-				(clock_timestamp() AT TIME ZONE 'UTC')::date - 1);
+			SET drained_through = (clock_timestamp() AT TIME ZONE 'UTC')::date - 1;
 		END
 		$seal$`).Error
-	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	}, opts)
+	for err == nil && fold {
+		fold = false
+		err = db.Transaction(func(tx *gorm.DB) error {
+			won, err := claimUsageSeal(tx)
+			if err != nil || !won {
+				return err
+			}
+			fold, err = foldUsageCommands(tx)
+			return err
+		}, opts)
+	}
+	return err
+}
+
+func claimUsageSeal(tx *gorm.DB) (bool, error) {
+	var won bool
+	if err := tx.Raw(`SELECT pg_try_advisory_xact_lock(hashtextextended('command-delivery:usage-seal', 0))`).
+		Scan(&won).Error; err != nil || !won {
+		return false, err
+	}
+	return true, setUsageTimeouts(tx)
+}
+
+// Each batch atomically trades stripes for totals. A failed batch restores
+// its stripes, while earlier commits remain invisible to sealed-day readers.
+// An empty batch proves the legacy coverage trigger has no work left.
+func foldUsageCommands(tx *gorm.DB) (bool, error) {
+	result := tx.Exec(`WITH batch AS (
+		SELECT ctid FROM "command-delivery".tenant_usage_command_stripes
+		WHERE day <= (SELECT drained_through FROM "command-delivery".usage_command_coverage)
+		ORDER BY day LIMIT 512 FOR UPDATE
+	), closed AS (
+		DELETE FROM "command-delivery".tenant_usage_command_stripes s USING batch b
+		WHERE s.ctid = b.ctid RETURNING s.tenant_id, s.day, s.count
+	)
+	INSERT INTO "command-delivery".tenant_usage_commands AS totals (tenant_id, day, count)
+	SELECT tenant_id, day, sum(count) FROM closed GROUP BY tenant_id, day
+	ON CONFLICT (tenant_id, day) DO UPDATE SET count = totals.count + EXCLUDED.count`)
+	if result.Error != nil || result.RowsAffected != 0 {
+		return result.RowsAffected != 0, result.Error
+	}
+	return false, tx.Exec(`UPDATE "command-delivery".usage_command_coverage
+		SET sealed_through = drained_through
+		WHERE drained_through IS NOT NULL AND (sealed_through IS NULL OR sealed_through < drained_through)`).Error
 }
 
 func usageCommandBounds(from, to time.Time, completedAt *time.Time, coverage, sealedThrough time.Time) (time.Time, time.Time) {

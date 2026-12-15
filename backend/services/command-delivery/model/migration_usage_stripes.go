@@ -26,7 +26,7 @@ func withUsageLockBudget(migrate func(*gorm.DB) error) func(*gorm.DB) error {
 	return func(db *gorm.DB) error {
 		for attempt := 0; ; attempt++ {
 			err := db.Transaction(func(tx *gorm.DB) error {
-				if err := tx.Exec(`SET LOCAL lock_timeout = '250ms'`).Error; err != nil {
+				if err := setUsageTimeouts(tx); err != nil {
 					return err
 				}
 				return migrate(tx)
@@ -42,6 +42,21 @@ func withUsageLockBudget(migrate func(*gorm.DB) error) func(*gorm.DB) error {
 			}
 		}
 	}
+}
+
+// Bound both the wait for a lock and its retention if the client freezes
+// between statements (including between CREATE TRIGGER and COMMIT).
+func setUsageTimeouts(tx *gorm.DB) error {
+	for _, stmt := range []string{
+		`SET LOCAL lock_timeout = '250ms'`,
+		`SET LOCAL statement_timeout = '1s'`,
+		`SET LOCAL idle_in_transaction_session_timeout = '1s'`,
+	} {
+		if err := tx.Exec(stmt).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Admission and sealing share this migration's private snapshot. Backend

@@ -512,6 +512,7 @@ func TestUsageInventoryExemptionIsConditional(t *testing.T) {
 // command the tenant admitted, then they must hold a row.
 func TestUsageCommandsExemptionIsConditional(t *testing.T) {
 	testUsageExemptionIsConditional(t, "command-delivery", "tenant_usage_commands")
+	testUsageExemptionIsConditional(t, "command-delivery", "tenant_usage_command_stripes")
 }
 
 func testUsageExemptionIsConditional(t *testing.T, area, table string) {
@@ -582,5 +583,32 @@ func TestUsageInventoryConditionComparesCutoffToEarliestLiveDevice(t *testing.T)
 	}
 	if !strings.Contains(string(src), "AT TIME ZONE 'UTC' > (") {
 		t.Error("the cutoff (day + 1) must be compared as greater than the earliest live device's created_at")
+	}
+}
+
+func TestCommandUsageWindow(t *testing.T) {
+	mon := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	tue := mon.AddDate(0, 0, 1)
+	for _, tc := range []struct {
+		name            string
+		window          commandUsageWindow
+		totals, stripes bool
+	}{
+		{"before seal", commandUsageWindow{LastAdmission: &mon}, false, true},
+		{"sealed boundary requires a total even if missing", commandUsageWindow{SealedThrough: &mon, FirstAdmission: &mon, LastAdmission: &mon}, true, false},
+		{"new day requires stripes too", commandUsageWindow{SealedThrough: &mon, FirstAdmission: &mon, FirstTotal: &mon, LastAdmission: &tue}, true, true},
+		{"missing total with later admission", commandUsageWindow{SealedThrough: &mon, FirstAdmission: &mon, LastAdmission: &tue, LastStripe: &tue}, true, true},
+		{"missing during drain", commandUsageWindow{DrainedThrough: &mon, FirstAdmission: &mon, LastAdmission: &mon}, false, true},
+		{"insert crossed midnight", commandUsageWindow{SealedThrough: &mon, FirstAdmission: &mon, LastAdmission: &mon, LastStripe: &tue}, false, true},
+		{"partly folded", commandUsageWindow{DrainedThrough: &mon, FirstTotal: &mon, LastStripe: &mon}, true, true},
+		{"folded before publication", commandUsageWindow{DrainedThrough: &mon, FirstTotal: &mon, LastAdmission: &mon}, true, false},
+		{"stale sealed stripe", commandUsageWindow{SealedThrough: &tue, FirstAdmission: &mon, LastStripe: &mon}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			totals, stripes := tc.window.expected()
+			if totals != tc.totals || stripes != tc.stripes {
+				t.Fatalf("totals=%v stripes=%v, want %v and %v", totals, stripes, tc.totals, tc.stripes)
+			}
+		})
 	}
 }

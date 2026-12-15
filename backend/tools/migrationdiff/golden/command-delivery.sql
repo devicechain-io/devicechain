@@ -210,6 +210,7 @@ CREATE INDEX idx_commands_stranded_sent ON "command-delivery".commands USING btr
 CREATE INDEX idx_commands_tenant_status ON "command-delivery".commands USING btree (tenant_id, status) WHERE (deleted_at IS NULL);
 CREATE INDEX idx_commands_window_waiting ON "command-delivery".commands USING btree (tenant_id, window_token) WHERE ((deleted_at IS NULL) AND (window_token IS NOT NULL) AND ((status)::text = ANY ((ARRAY['QUEUED'::character varying, 'HELD'::character varying, 'PARKED'::character varying])::text[])));
 CREATE INDEX idx_device_gates_disabled ON "command-delivery".device_gates USING btree (tenant_id, device_token) WHERE disabled;
+CREATE INDEX idx_usage_command_stripes_day ON "command-delivery".tenant_usage_command_stripes USING btree (day);
 CREATE SCHEMA "command-delivery";
 CREATE SEQUENCE "command-delivery".agent_proposals_id_seq
  START WITH 1
@@ -569,6 +570,7 @@ CREATE TABLE "command-delivery".usage_command_coverage (
  singleton boolean NOT NULL,
  first_day date NOT NULL,
  sealed_through date,
+ drained_through date,
  CONSTRAINT usage_command_coverage_singleton_check CHECK (singleton)
 );
 CREATE TRIGGER count_usage_commands AFTER INSERT ON "command-delivery".commands REFERENCING NEW TABLE AS usage_admitted_commands FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".count_usage_commands();
