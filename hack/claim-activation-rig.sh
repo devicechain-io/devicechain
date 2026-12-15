@@ -331,22 +331,46 @@ head_revision() {
     WHERE tenant_id='$tenant' AND device_id=$device"
 }
 
+# The DM prefetch reads claims beside the write and never delays it, so a
+# write that commits first records an evidence gap (UNKNOWN /
+# WRITE_BOUNDARY_UNVERIFIED) by design. Retry the EFFECT, never the judgment:
+# each attempt is its own write and generation, judged in full.
+receipt_rows() {
+  local db="$1" query="$2" i rows=""
+  for ((i=0;i<30;i++)); do
+    rows="$(sql "$db" "$query")"
+    [[ -z "$rows" ]] || break
+    sleep .3
+  done
+  printf '%s' "$rows"
+}
+
 write_effect() {
-  sequence=$((sequence+1))
-  local area="$1" endpoint="$2" id="$run-$sequence" prior delta=0 attempts=0 db query rows result=ADMITTED reason=NONE claim="" i
+  local area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation
+  if [[ -n "$hold" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
   if [[ "$area" == "$dm" ]]; then
-    prior="$(head_revision)"
-    jq -nc --arg id "$id" '{query:"mutation($r:EntityAttributeSetRequest!){setEntityAttribute(request:$r){attrKey}}",
-      variables:{r:{entityType:"device",entity:"apiprobe-device",scope:"SHARED",attrKey:"apiprobe-config-mode",valueType:"STRING",value:$id}}}' |
-      request "$endpoint" access | jq -e '.setEntityAttribute.attrKey=="apiprobe-config-mode"' >/dev/null
-    delta=$(( $(head_revision) - prior ))
-    [[ "$delta" == 1 ]] || die "desired revision advanced by $delta"
     db="$dm_db"
-    query="SELECT jsonb_agg(j) FROM \"$dm\".entity_attribute_generations g JOIN \"$dm\".control_admission_journal j
-      ON j.tenant_id=g.tenant_id AND j.point=g.attr_key AND j.effect_id='attribute/'||g.device_id||'/SHARED/'||g.generation
-      WHERE g.tenant_id='$tenant' AND g.device_id=$device AND g.scope='SHARED' AND g.attr_key='apiprobe-config-mode'
-      AND j.stage='attribute_observation' AND j.kind='DIRECT'"
+    for ((try=1;try<=5;try++)); do
+      sequence=$((sequence+1)); id="$run-$sequence"
+      prior="$(head_revision)"
+      jq -nc --arg id "$id" '{query:"mutation($r:EntityAttributeSetRequest!){setEntityAttribute(request:$r){attrKey}}",
+        variables:{r:{entityType:"device",entity:"apiprobe-device",scope:"SHARED",attrKey:"apiprobe-config-mode",valueType:"STRING",value:$id}}}' |
+        request "$endpoint" access | jq -e '.setEntityAttribute.attrKey=="apiprobe-config-mode"' >/dev/null
+      delta=$(( $(head_revision) - prior ))
+      [[ "$delta" == 1 ]] || die "desired revision advanced by $delta"
+      generation="$(sql "$db" "SELECT max(generation) FROM \"$dm\".entity_attribute_generations
+        WHERE tenant_id='$tenant' AND device_id=$device AND scope='SHARED' AND attr_key='apiprobe-config-mode'")"
+      [[ "$generation" =~ ^[0-9]+$ ]] || die "no generation for $id"
+      query="SELECT jsonb_agg(j) FROM \"$dm\".control_admission_journal j
+        WHERE j.tenant_id='$tenant' AND j.point='apiprobe-config-mode' AND j.effect_id='attribute/$device/SHARED/$generation'
+        AND j.stage='attribute_observation' AND j.kind='DIRECT'"
+      rows="$(receipt_rows "$db" "$query")"
+      [[ -n "$rows" ]] || die "no winning receipt for $id"
+      jq -e 'length==1 and .[0].result=="UNKNOWN" and .[0].reason=="WRITE_BOUNDARY_UNVERIFIED"' <<<"$rows" >/dev/null || break
+      echo "$id: the prefetch lost the race to its write (evidence gap); writing again"
+    done
   else
+    sequence=$((sequence+1)); id="$run-$sequence"
     jq -nc --arg id "$id" '{query:"mutation($r:CommandBatchCreateRequest!){createCommandBatch(request:$r){batch{accepted} rejection{code}}}",
       variables:{r:{token:$id,name:"reboot",payload:"{\"delaySeconds\":5}",deviceTokens:["apiprobe-device"],allowPartial:false}}}' |
       request "$endpoint" access | jq -e '.createCommandBatch | .rejection==null and .batch.accepted==1' >/dev/null
@@ -357,21 +381,14 @@ write_effect() {
     [[ "$attempts" =~ ^[0-9]+$ ]] || die "missing command"
     query="SELECT jsonb_agg(j) $from JOIN \"$cd_area\".control_admission_journal j ON j.tenant_id=c.tenant_id
       AND j.effect_id=c.token AND j.attempt=c.id AND j.point=c.name AND j.stage='command_enqueue' $where"
-    if [[ -n "$hold" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
+    rows="$(receipt_rows "$db" "$query")"
+    [[ -n "$rows" ]] || die "no winning receipt for $id"
   fi
-  for ((i=0;i<30;i++)); do
-    rows="$(sql "$db" "$query")"
-    [[ -z "$rows" ]] || break
-    sleep .3
-  done
-  [[ -n "$rows" ]] || die "no winning receipt for $id"
   if [[ -z "$hold" ]]; then
     if [[ "$area" == "$dm" ]]; then control_delta="$delta"; else control_attempts="$attempts"; fi
   fi
   local sample
-  sample="$(jq -nc --argjson rows "$rows" --arg result "$result" --arg reason "$reason" --arg claim "$claim" \
-    --argjson delta "$delta" --argjson attempts "$attempts" --argjson cd "$control_delta" --argjson ca "$control_attempts" \
-    --arg area "$area" '{success:true,rows:$rows,result:$result,reason:$reason,claim:$claim,revisionDelta:$delta,attempts:$attempts,
+  sample="$(jq -nc --argjson rows "$rows" --arg result "$result" --arg reason "$reason" --arg claim "$claim"     --argjson delta "$delta" --argjson attempts "$attempts" --argjson cd "$control_delta" --argjson ca "$control_attempts"     --arg area "$area" '{success:true,rows:$rows,result:$result,reason:$reason,claim:$claim,revisionDelta:$delta,attempts:$attempts,
       controlDelta:(if $area=="device-management" then $cd else 0 end),controlAttempts:(if $area=="command-delivery" then $ca else 0 end)}')"
   require_clean "$sample"
   if [[ "$area" == "$cd_area" && -n "$hold" && "$endpoint" == "$cd_url" && "$planted" == false ]]; then
