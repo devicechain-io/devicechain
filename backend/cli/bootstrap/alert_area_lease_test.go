@@ -205,6 +205,37 @@ func TestAlertPublicationRetriesStatusConflict(t *testing.T) {
 	}
 }
 
+// Ownership lost while the retry rereads the effective routing (after its own Lease check)
+// is only caught by the confirmation immediately before dispatch; it must stop the patch.
+func TestAlertPublicationRetryLosesTheLeaseDuringRevalidation(t *testing.T) {
+	st, steal := heldState(t, &State{Instance: "prod"})
+	obj := declaredInstance(t, "prod", nil)
+	obj.SetResourceVersion("20")
+	dyn := stackClient(alertConfigSecretName, obj)
+	patches := 0
+	dyn.PrependReactor("patch", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
+		patches++
+		status := obj.DeepCopy()
+		status.SetResourceVersion("21")
+		if err := dyn.Tracker().Update(instanceGVR, status, ""); err != nil {
+			t.Fatal(err)
+		}
+		return true, nil, apierrors.NewConflict(instanceGVR.GroupResource(), "prod", errors.New("status moved"))
+	})
+	routing := dcv1beta1.AlertRouting{Receivers: []string{"webhook"}}
+	typed := fake.NewSimpleClientset(alertConfigSecret("config", routing))
+	typed.PrependReactor("get", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
+		if patches > 0 {
+			steal()
+		}
+		return false, nil, nil
+	})
+	errs := publishAlertRoutingForInstances(t.Context(), typed, dyn, st, []string{"prod"}, routing)
+	if patches != 1 || len(errs) != 1 || !errors.Is(errs[0], ErrClaimLost) {
+		t.Fatalf("a Lease lost during revalidation must stop the retry: %d patches, errors %v", patches, errs)
+	}
+}
+
 func TestAlertPublicationConfirmsAfterInstanceRead(t *testing.T) {
 	st, steal := heldState(t, &State{Instance: "prod"})
 	dyn := declarationClient(declaredInstance(t, "prod", nil))
