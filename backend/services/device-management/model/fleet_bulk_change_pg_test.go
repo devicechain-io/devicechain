@@ -143,7 +143,7 @@ func TestFleetPGBulkChangeGroupLock(t *testing.T) {
 	var got EntityGroup
 	err = db.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).First(&got, group.ID).Error
 	state := rdb.SQLState(err)
-	if state != "55P03" {
+	if !rdb.IsLockNotAvailable(err) {
 		require.NoError(t, err)
 	}
 	f6sResult(t, "snapshot conflicts with group deletion", "55P03", state)
@@ -311,7 +311,7 @@ func TestFleetPGBulkChangePlannedLineLock(t *testing.T) {
 	var line FleetOperationLine
 	err = db.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).First(&line, lines[0].ID).Error
 	state := rdb.SQLState(err)
-	if state != "55P03" {
+	if !rdb.IsLockNotAvailable(err) {
 		require.NoError(t, err)
 	}
 	f6sResult(t, "planned line selection holds its row locks", "55P03", state)

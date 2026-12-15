@@ -274,25 +274,56 @@ func TestConcurrentFinalApprovalReturnsConcurrentApprovalFast(t *testing.T) {
 	require.Equal(t, string(actiongate.StateExecuted), got.State)
 }
 
+// The execution transaction carries its own lock and statement bounds. They are read on the
+// execution's own connection when it takes the proposal row lock, so the test sees what the
+// production path set rather than what the helper would set.
 func TestAgentExecutionTimeouts(t *testing.T) {
 	api, ctx := newPostgresIntegrationApi(t)
 	api.KillFeed = NewKillFeed(0, nil)
 	api.KillFeed.Beat(api.KillFeed.Now())
-	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := actiongate.SetExecutionTimeouts(tx, lockTimeout, statementTimeout); err != nil {
-			return err
+	require.NoError(t, api.RDB.DB(ctx).Create(&Alarm{
+		TokenReference: rdb.TokenReference{Token: "a1"}, OriginatorType: string(entity.TypeDevice), OriginatorId: 1,
+		AlarmKey: "k", MetricKey: "m", State: string(AlarmStateActive), Severity: string(AlarmSeverityMajor), RaisedTime: time.Now(),
+	}).Error)
+	api.AgentDecider = &fixedExecutionDecider{fakeDecider: fakeDecider{act: approveOne(), exec: execApprove(1, "boss")}}
+	out, err := api.ProposeAlarmAction(ctx, rigAgent, AlarmProposalRequest{Action: AlarmProposalAck, AlarmTokens: []string{"a1"}, RequestId: "timeouts"})
+	require.NoError(t, err)
+
+	seen := captureExecutionTimeouts(t, api.RDB.Database)
+	got, err := api.ApproveAgentProposal(ctx, approver("boss", time.Now()), out.Proposal.Token, out.Digest)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateExecuted), got.State)
+	require.Equal(t, []string{"3s/8s"}, *seen, "lock_timeout/statement_timeout inside the execution transaction")
+}
+
+// captureExecutionTimeouts records lock_timeout/statement_timeout on the connection that takes
+// an AgentProposal FOR UPDATE NOWAIT lock, which only the execution transaction does.
+func captureExecutionTimeouts(t *testing.T, db *gorm.DB) *[]string {
+	t.Helper()
+	var seen []string
+	name := "test:execution_timeouts"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(name, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*AgentProposal); !ok || tx.Error != nil {
+			return
 		}
-		var lock, statement string
-		if err := tx.Raw("SHOW lock_timeout").Scan(&lock).Error; err != nil {
-			return err
+		lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
+		if !ok || lock.Options != "NOWAIT" {
+			return
 		}
-		if err := tx.Raw("SHOW statement_timeout").Scan(&statement).Error; err != nil {
-			return err
+		var lockTimeout, statementTimeout string
+		session := tx.Session(&gorm.Session{NewDB: true})
+		if err := session.Raw("SHOW lock_timeout").Scan(&lockTimeout).Error; err != nil {
+			_ = tx.AddError(err)
+			return
 		}
-		require.Equal(t, lockTimeout.String(), lock)
-		require.Equal(t, statementTimeout.String(), statement)
-		return nil
+		if err := session.Raw("SHOW statement_timeout").Scan(&statementTimeout).Error; err != nil {
+			_ = tx.AddError(err)
+			return
+		}
+		seen = append(seen, lockTimeout+"/"+statementTimeout)
 	}))
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(name) })
+	return &seen
 }
 
 func TestOverlappingTargetExecutionsDoNotDeadlock(t *testing.T) {

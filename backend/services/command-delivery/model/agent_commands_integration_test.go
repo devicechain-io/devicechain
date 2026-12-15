@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type fixedCommandDecider struct {
@@ -87,6 +88,49 @@ func pgCommandConnection(api *Api, ready chan<- struct{}, start <-chan struct{},
 		return run(&caller)
 	})
 }
+
+// The execution transaction carries its own lock and statement bounds. They are read on the
+// execution's own connection when it takes the proposal row lock, so the test sees what the
+// production path set rather than what the helper would set.
+func TestPostgresAgentExecutionTimeouts(t *testing.T) {
+	api, ctx, p := pgAgentSetup(t)
+	seen := captureExecutionTimeouts(t, api.RDB.Database)
+	got, err := api.ApproveAgentProposal(ctx, approver("boss", time.Now()), p.Token, p.Digest)
+	require.NoError(t, err)
+	require.Equal(t, "EXECUTED", got.State)
+	require.Equal(t, []string{"3s/8s"}, *seen, "lock_timeout/statement_timeout inside the execution transaction")
+}
+
+// captureExecutionTimeouts records lock_timeout/statement_timeout on the connection that takes
+// an AgentProposal FOR UPDATE NOWAIT lock, which only the execution transaction does.
+func captureExecutionTimeouts(t *testing.T, db *gorm.DB) *[]string {
+	t.Helper()
+	var seen []string
+	name := "test:execution_timeouts"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(name, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*AgentProposal); !ok || tx.Error != nil {
+			return
+		}
+		lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
+		if !ok || lock.Options != "NOWAIT" {
+			return
+		}
+		var lockTimeout, statementTimeout string
+		session := tx.Session(&gorm.Session{NewDB: true})
+		if err := session.Raw("SHOW lock_timeout").Scan(&lockTimeout).Error; err != nil {
+			_ = tx.AddError(err)
+			return
+		}
+		if err := session.Raw("SHOW statement_timeout").Scan(&statementTimeout).Error; err != nil {
+			_ = tx.AddError(err)
+			return
+		}
+		seen = append(seen, lockTimeout+"/"+statementTimeout)
+	}))
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(name) })
+	return &seen
+}
+
 func TestPostgresAgentConcurrentFinalApprovals(t *testing.T) {
 	api, ctx, p := pgAgentSetup(t)
 	start := make(chan struct{})
