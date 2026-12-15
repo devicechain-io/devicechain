@@ -101,3 +101,51 @@ func TestANewConfigSetBulkChangeRefusesARoundedLong(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"key":"k","unset":false,"valueType":"LONG","value":"9007199254740993"}`, op.Intent)
 }
+
+func TestConfigSetReplaysLegacyRoundedLong(t *testing.T) {
+	for _, dispatch := range []string{FleetDispatchReady, FleetDispatchPlanning} {
+		t.Run(dispatch, func(t *testing.T) {
+			e := postFixtureWithValueType(t, "7", false, "LONG")
+			raw := &FleetOperationCreateRequest{Token: "legacy", Name: "legacy", Kind: FleetKindConfigSet, DeviceTokens: []string{e.dev.Token},
+				ConfigSet: &FleetConfigSetIntent{Key: "k", ValueType: "LONG", Value: sptr("9007199254740993.0")}}
+			rounded := FleetConfigSetIntent{Key: "k", ValueType: "LONG", Value: sptr("9007199254740992")}
+			op := seedLegacyFleet(t, e, raw, rounded, dispatch == FleetDispatchReady)
+			require.Equal(t, dispatch, op.Dispatch)
+
+			replayed, err := e.api.CreateFleetOperation(e.ctx, raw, "creator")
+			require.NoError(t, err)
+			require.Equal(t, op.ID, replayed.ID)
+			require.Equal(t, FleetDispatchReady, replayed.Dispatch)
+			require.Equal(t, op.RequestDigest, replayed.RequestDigest)
+			require.Equal(t, op.Intent, replayed.Intent)
+
+			stored, err := e.api.fleetOperationByToken(e.ctx, raw.Token)
+			require.NoError(t, err)
+			require.NotNil(t, stored)
+			require.Equal(t, op.ID, stored.ID)
+			require.Equal(t, op.RequestDigest, stored.RequestDigest)
+			require.Equal(t, op.Intent, stored.Intent)
+			var lines int64
+			require.NoError(t, e.api.RDB.DB(e.ctx).Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Count(&lines).Error)
+			require.EqualValues(t, 1, lines)
+		})
+	}
+}
+
+func TestPreviewAndPlanRequireAnExactLong(t *testing.T) {
+	api, ctx := fleetFixture(t, 1)
+	req := &FleetOperationCreateRequest{Kind: FleetKindConfigSet, DeviceTokens: []string{"d1"},
+		ConfigSet: &FleetConfigSetIntent{Key: "k", ValueType: "LONG", Value: sptr("1e-400")}}
+	_, err := api.PlanFleetOperation(ctx, req)
+	requireFleetCode(t, err, FleetCodeInvalidRequest)
+	_, err = api.PreviewIntentBulkChange(ctx, req.Kind, req.ConfigSet, req.DeviceTokens)
+	requireFleetCode(t, err, FleetCodeInvalidRequest)
+
+	req.ConfigSet.Value = sptr("9007199254740993")
+	plan, err := api.PlanFleetOperation(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, plan.Admitted)
+	preview, err := api.PreviewIntentBulkChange(ctx, req.Kind, req.ConfigSet, req.DeviceTokens)
+	require.NoError(t, err)
+	require.Equal(t, plan, preview)
+}
