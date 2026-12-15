@@ -44,6 +44,13 @@ gap_sample() {
     rows:$rows,result:"UNKNOWN",reason:($rows[0].reason // "WRITE_BOUNDARY_UNVERIFIED"),claim:""}'
 }
 
+# Writes tolerated while the evidence reader has no free slot (about a minute).
+unavailable_budget=30
+
+unavailable_gap() {
+  jq -e 'length==1 and .[0].result=="UNKNOWN" and .[0].reason=="CLAIM_STORE_UNAVAILABLE"' <<<"$1" >/dev/null
+}
+
 # The two evidence gaps a DM write can record before its claim read lands: the
 # prefetch lost the race, or the claim store was briefly unavailable. Both are
 # retried; only the first may be the final, judged answer.
@@ -214,6 +221,11 @@ PODS
   # A briefly unavailable claim store is a retried gap too; an unrelated reason is not.
   transient_gap '[{"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE"}]' || die "an unavailable claim store was not retried"
   transient_gap '[{"result":"UNKNOWN","reason":"WRITE_BOUNDARY_UNVERIFIED"}]' || die "a lost prefetch race was not retried"
+  unavailable_gap '[{"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE"}]' || die "a busy evidence reader was not recognised"
+  ! unavailable_gap '[{"result":"UNKNOWN","reason":"WRITE_BOUNDARY_UNVERIFIED"}]' || die "a lost prefetch race was called a busy reader"
+  (( unavailable_budget >= 20 )) || die "the evidence-reader wait is shorter than the reads it waits for"
+  [[ "$(declare -f write_effect)" == *'unavailable_gap "$rows"'* && "$(declare -f write_effect)" == *'try=$((try-1))'* ]] ||
+    die "write_effect does not wait for a busy evidence reader"
   ! transient_gap '[{"result":"ADMITTED","reason":"NONE"}]' || die "a decided receipt was retried"
   ! transient_gap '[{"result":"UNKNOWN","reason":"POLICY_UNAVAILABLE"}]' || die "an unrelated gap was retried"
   [[ "$(shadow_failures <<<"$(gap_sample '[{"mode":"SHADOW","action":"CONTINUE","baseline":"COMMITTED","result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE","claim_token":""}]')")" == '[]' ]] ||
@@ -367,7 +379,7 @@ clone() {
       elif $kind=="unreachable" then
         .containers[0] |= (.image="registry.k8s.io/pause:3.10" | del(.args,.command,.readinessProbe,.livenessProbe,.startupProbe))
       elif $kind=="terminating" then
-        .terminationGracePeriodSeconds=75 | .containers[0].lifecycle.preStop={sleep:{seconds:60}}
+        .terminationGracePeriodSeconds=45 | .containers[0].lifecycle.preStop={sleep:{seconds:30}}
       else . end) |
     if $kind=="relabeled" or $kind=="unreachable" then del(.spec.template.metadata.labels["devicechain.io/functional-area"]) else . end' |
     k create -f -
@@ -497,7 +509,7 @@ receipt_rows() {
 }
 
 write_effect() {
-  local area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation
+  local unavailable=0 area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation
   # The hold refuses the command. An operator's direct SHARED write is
   # admitted under it, so the DM leg expects ADMITTED either way.
   if [[ -n "$hold" && "$area" == "$cd_area" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
@@ -523,10 +535,20 @@ write_effect() {
         dm_decided=$((dm_decided+1))
         break
       fi
+      if unavailable_gap "$rows"; then
+        # The evidence reader has two slots and refuses a third read instead of
+        # queueing it. Slots stay held while the preceding stages' reads finish,
+        # which can outlast five quick writes. Wait for them, judging every
+        # receipt in full; a store that never frees a slot fails loudly.
+        unavailable=$((unavailable+1))
+        (( unavailable <= unavailable_budget )) || die "the claim store stayed unavailable for $id ($unavailable writes)"
+        require_clean "$(gap_sample "$rows")"
+        echo "$id: the evidence reader is busy (claim store unavailable); writing again"
+        sleep 2
+        try=$((try-1))
+        continue
+      fi
       if [[ "$try" -eq 5 ]]; then
-        # A claim store that is still unavailable after five writes is a failure, not a gap.
-        jq -e '.[0].reason=="WRITE_BOUNDARY_UNVERIFIED"' <<<"$rows" >/dev/null || die "the claim store stayed unavailable for $id"
-
         # Still a gap: judge it AS a gap. The effect, SHADOW / CONTINUE and the
         # receipt's identity are still required; only the raw verdict is absent.
         dm_gaps=$((dm_gaps+1))
