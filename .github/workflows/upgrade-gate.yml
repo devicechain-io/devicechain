@@ -792,6 +792,10 @@ jobs:
         if: env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh reviewroll
 
+      - name: Pin old claim writers and verify exact readiness blockers under SHADOW
+        if: env.DC_UPGRADE_MODE == 'data'
+        run: hack/upgrade-rig.sh claims
+
       # -------------------------------------------------------------------
       # DRILL B -- the recreate drill. This release does not upgrade onto the
       # baseline, so what is measured is the refusal an operator will actually meet.

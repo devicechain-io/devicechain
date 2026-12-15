@@ -5,11 +5,13 @@ package model
 
 import (
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestAReCreatedDeviceIsNotOfferedTheDeletedDevicesUpdate(t *testing.T) {
@@ -153,6 +155,46 @@ func TestDeviceDeletedVoidsOnlyCoveredAssignmentsAndForgetsCachedFacts(t *testin
 			}
 		})
 	}
+}
+
+func TestDeletionRetriesTargetAfterAttemptCancellation(t *testing.T) {
+	e := newRolloutEnv(t, 2)
+	ctx := tenantCtx("acme")
+	e.create(t, "r1", 1, nil)
+	_, err := e.api.StartRollout(ctx, "r1")
+	require.NoError(t, err)
+	targets := e.targets(t, "r1", ptr(OutcomeInFlight))
+	require.Len(t, targets, 1)
+	target := targets[0]
+	device := target.Target.DeviceToken
+	fault := errors.New("target cancellation failed")
+	failOnce := true
+	require.NoError(t, e.api.RDB.Database.Callback().Update().Before("gorm:update").Register("test:cancel-target", func(tx *gorm.DB) {
+		values, _ := tx.Statement.Dest.(map[string]any)
+		if failOnce && tx.Statement.Table == "update_rollout_targets" && values["status"] == TargetCancelled {
+			failOnce = false
+			tx.AddError(fault)
+		}
+	}))
+
+	deleted := e.clock
+	require.ErrorIs(t, e.api.DeviceDeleted(ctx, device, 1, deleted), fault)
+	v, err := e.api.AssignmentByToken(ctx, target.AssignmentToken)
+	require.NoError(t, err)
+	require.Equal(t, string(ota.StateCancelled), v.Attempt.State)
+	checkTarget := func(want string) {
+		t.Helper()
+		var got UpdateRolloutTarget
+		require.NoError(t, e.api.RDB.DB(ctx).First(&got, target.Target.ID).Error)
+		require.Equal(t, want, got.Status)
+	}
+	checkTarget(TargetDispatched)
+	require.Equal(t, []string{ota.KindUpdateAssignment, ota.KindUpdateCancel}, e.desired.kinds(t, device))
+	require.NoError(t, e.api.DeviceDeleted(ctx, device, 1, deleted))
+	checkTarget(TargetCancelled)
+	require.Zero(t, e.rollout(t, "r1").Progress.Occupied())
+	require.Equal(t, 1, e.step(t, "r1").Dispatched)
+	require.Equal(t, []string{ota.KindUpdateAssignment, ota.KindUpdateCancel}, e.desired.kinds(t, device))
 }
 
 func TestDeletionSupersedesAttemptsThatCannotFinishCancellationAndCancelsRolloutTargets(t *testing.T) {

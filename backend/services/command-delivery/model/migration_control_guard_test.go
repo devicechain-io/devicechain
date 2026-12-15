@@ -114,6 +114,7 @@ LANGUAGE plpgsql AS $control$`+dispatchGuardFunctionSource+`$control$`)
 func TestV118ArmSnapshot(t *testing.T) {
 	guard := dispatchGuardV118()
 	require.NotEqual(t, guard.DormantSource, guard.ArmedSource)
+	require.NotNil(t, guard.Companion, "the v1.16 guard must stay registered beside the armed one")
 	require.Contains(t, dispatchArmInstall, "$control$"+guard.ArmedSource+"$control$")
 	require.Equal(t, 2, strings.Count(dispatchArmLock, "LOCK TABLE"))
 	require.Contains(t, dispatchArmLock, "IN SHARE ROW EXCLUSIVE MODE;")

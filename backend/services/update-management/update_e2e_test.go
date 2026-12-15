@@ -184,6 +184,11 @@ func (f *e2e) settle() {
 
 func startE2E(t *testing.T) *e2e {
 	t.Helper()
+	return startE2EWithTTL(t, 600)
+}
+
+func startE2EWithTTL(t *testing.T, seconds int) *e2e {
+	t.Helper()
 	host, port := startEmbeddedNats(t)
 
 	prevMs, prevCfg, prevNats, prevApi, prevSvc, prevRdb := Microservice, Configuration, NatsManager, Api, Svc, RdbManager
@@ -203,14 +208,13 @@ func startE2E(t *testing.T) *e2e {
 	infra.UserManagement = mscfg.UserManagementConfiguration{Hostname: "um", Port: 8080, InternalPort: 8080}
 	infra.DeviceManagement = mscfg.DeviceManagementConfiguration{Hostname: "dm", Port: 8080}
 	infra.Secrets = mscfg.SecretsConfiguration{RootKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))}
-	Microservice.MicroserviceConfigurationRaw = []byte(`{"updates":{"allowUnverifiedArtifacts":false}}`)
+	Microservice.MicroserviceConfigurationRaw = fmt.Appendf(nil, `{"updates":{"allowUnverifiedArtifacts":false,"capabilityTtlSeconds":%d}}`, seconds)
 	require.NoError(t, parseConfiguration())
 
 	// The download endpoint is served by the service own mux, as in production.
 	f.srv = httptest.NewServer(Microservice.Mux())
 	t.Cleanup(f.srv.Close)
 	Configuration.Updates.DownloadBaseURL = f.srv.URL
-	Configuration.Updates.CapabilityTTLSeconds = 600
 	Configuration.Updates.Deadlines = config.DeadlinesConfiguration{
 		AcknowledgeSeconds: 3600, DownloadSeconds: 600, VerifySeconds: 300, InstallSeconds: 1800, ConfirmSeconds: 1200}
 
@@ -497,6 +501,28 @@ func (f *e2e) letters() []deadletter.Envelope {
 		out = append(out, env)
 	}
 	return out
+}
+
+func TestConfiguredCapabilityLifetime(t *testing.T) {
+	f := startE2EWithTTL(t, 60)
+	ctx := ctxOf("acme")
+	f.artifact("acme", "fw-1", "1.0.0", image(1024))
+	v, err := Api.AssignArtifact(ctx, "dev-1", "fw-1")
+	require.NoError(t, err)
+	grant, err := Api.GrantDownload(ctx, "dev-1", v.Assignment.Token)
+	require.NoError(t, err)
+	require.Equal(t, f.now().Add(time.Minute), grant.ExpiresAt)
+	check := func(want int) {
+		t.Helper()
+		resp, err := http.Get(grant.URL)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, want, resp.StatusCode)
+	}
+	f.advance(time.Minute - time.Nanosecond)
+	check(http.StatusOK)
+	f.advance(time.Nanosecond)
+	check(http.StatusForbidden)
 }
 
 func TestTheServiceWiringServesTheDownloadRouteAndTheDeviceChannels(t *testing.T) {
