@@ -123,6 +123,7 @@ backend/k8s/api/v1beta1/executor_crd_test.go
 backend/k8s/api/v1beta1/executor_schema_test.go
 backend/k8s/api/v1beta1/instance_crd_test.go
 backend/k8s/config/executor_security_test.go
+backend/k8s/config/fleetmanager_chart_test.go
 backend/k8s/controllers/executor_test.go
 backend/k8s/controllers/instance_cel_test.go
 backend/k8s/controllers/instance_coexistence_test.go
@@ -257,6 +258,8 @@ backend/tools/docsgql/sdldesc/fleet_operation_test.go
 backend/tools/docsgql/sdldesc/sdldesc_test.go
 backend/tools/migrationdiff/chaincheck/main.go
 backend/tools/migrationdiff/harness_test.go
+backend/tools/patterns/check.go
+backend/tools/patterns/patterns_test.go
 backend/tools/playground/playground_test.go
 backend/tools/promqlguard/dashboard_leases_test.go
 backend/tools/rdbguard/rawsql_test.go
@@ -273,6 +276,7 @@ examples/ota-device/internal/device/device_test.go
 examples/ota-device/internal/testutil/testutil.go
 examples/ota-device/internal/verify/verify_test.go
 examples/ota-device/internal/wire/conformance_test.go
+deploy/charttest/fleet_test.go
 deploy/charttest/root_key_lookup_test.go
 backend/core/cmd/release-baseline-tag/main_test.go
 backend/core/cmd/release-baseline-tag/workflow_test.go

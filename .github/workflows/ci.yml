@@ -1301,6 +1301,17 @@ jobs:
       - name: no bcrypt compare outside the credential primitive
         run: hack/check-credential-compare.sh
 
+      # The shared-helper catalog (backend/core/PATTERNS.md and the checked-in project skill)
+      # is generated from the `Pattern:` blocks in package doc comments. A stale copy, a block
+      # that names a symbol or example that no longer exists, or a core package that exports
+      # helpers with neither a block nor a `Pattern-exempt:` marker fails here. The self-test
+      # plants each of those and requires the finding that names it.
+      - name: shared-patterns catalog self-test
+        run: hack/check-shared-patterns.sh --self-test
+
+      - name: shared-patterns catalog is current
+        run: hack/check-shared-patterns.sh
+
       - name: Mojibake guard self-test
         run: hack/check-mojibake.sh --self-test
 
@@ -2978,6 +2989,15 @@ jobs:
 
       - name: helm lint
         run: helm lint deploy/helm/devicechain
+
+      # The Preview fleet manager chart. Its tag is required (no floating default), so lint
+      # and render with one; the refusals it states are asserted in deploy/charttest/fleet_test.go,
+      # which renders through the same schema validation helm install applies.
+      - name: helm lint (fleet manager chart)
+        run: |
+          set -euo pipefail
+          helm lint deploy/helm/devicechain-fleet --set-string image.tag=v0.0.0
+          helm template devicechain-fleet deploy/helm/devicechain-fleet --namespace dc-fleet --include-crds --set-string image.tag=v0.0.0 >/dev/null
 
       - name: chart refusals actually refuse
         # 🔴 `helm lint` CANNOT FAIL ON A `fail`. It renders in LintMode, where a

@@ -71,6 +71,7 @@ use (
 	./backend/tools/migrationdiff
 	./backend/tools/muxguard
 	./backend/tools/ocspresponder
+	./backend/tools/patterns
 	./backend/tools/phaseguard
 	./backend/tools/playground
 	./backend/tools/promqlguard

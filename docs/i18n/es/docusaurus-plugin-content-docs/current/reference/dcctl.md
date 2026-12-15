@@ -37,6 +37,7 @@ dcctl [command]
 * [dcctl enable-area](#dcctl-enable-area)	 - Turn on a functional area on a running instance
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Install or remove the observation-only fleet manager on a management cluster
 * [dcctl ha](#dcctl-ha)	 - Inspect an instance's high-availability posture
 * [dcctl install](#dcctl-install)	 - Prepare a cluster for DeviceChain instances
 * [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
@@ -2371,6 +2372,116 @@ dcctl executor unenroll [flags]
 ### SEE ALSO
 
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+
+## dcctl fleet-manager {#dcctl-fleet-manager}
+
+Preview. Install or remove the observation-only fleet manager on a management cluster
+
+### Synopsis
+
+Preview. The fleet manager runs on a management cluster and, in this release, is
+observation-only: it records that a fleet manager exists on the cluster and observes that
+record. It holds no credentials, writes nothing, and does not create, change or remove any
+DeviceChain instance. It is separate from the operator that dcctl install manages.
+
+The command, its flags and its output are Preview and may change in a minor release.
+
+### Options
+
+```
+  -h, --help[=true|false]     help for fleet-manager
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl fleet-manager install](#dcctl-fleet-manager-install)	 - Preview. Install the fleet manager, or upgrade the one this command installed
+* [dcctl fleet-manager uninstall](#dcctl-fleet-manager-uninstall)	 - Preview. Remove the fleet manager, keeping its CustomResourceDefinition and namespace
+
+## dcctl fleet-manager install {#dcctl-fleet-manager-install}
+
+Preview. Install the fleet manager, or upgrade the one this command installed
+
+### Synopsis
+
+Preview. The fleet manager runs on a management cluster and, in this release, is
+observation-only: it records that a fleet manager exists on the cluster and observes that
+record. It holds no credentials, writes nothing, and does not create, change or remove any
+DeviceChain instance. It is separate from the operator that dcctl install manages.
+
+The command, its flags and its output are Preview and may change in a minor release.
+
+Installs the devicechain-fleet chart carried in this dcctl as the Helm release devicechain-fleet:
+the FleetManager CustomResourceDefinition, the cluster's FleetManager record, and one replica of
+this release's operator image in its fleet-manager mode, pinned by the digest the release
+published. Re-running it upgrades the same release; it refuses a release in another namespace,
+one it did not install, one with an operation in progress, and a downgrade.
+
+```
+dcctl fleet-manager install [flags]
+```
+
+### Options
+
+```
+      --dry-run[=true|false]   Preview. check the cluster and render the release without changing anything
+  -h, --help[=true|false]      help for install
+      --image-digest string    Preview. sha256 digest pinning --image-tag
+      --image-tag string       Preview. operator image tag to install instead of this dcctl's release (for a development build)
+      --registry string        Preview. registry to pull the operator image from, for a mirror (default: the published registry)
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Install or remove the observation-only fleet manager on a management cluster
+
+## dcctl fleet-manager uninstall {#dcctl-fleet-manager-uninstall}
+
+Preview. Remove the fleet manager, keeping its CustomResourceDefinition and namespace
+
+### Synopsis
+
+Preview. The fleet manager runs on a management cluster and, in this release, is
+observation-only: it records that a fleet manager exists on the cluster and observes that
+record. It holds no credentials, writes nothing, and does not create, change or remove any
+DeviceChain instance. It is separate from the operator that dcctl install manages.
+
+The command, its flags and its output are Preview and may change in a minor release.
+
+Uninstalls the Helm release devicechain-fleet: the FleetManager record, the Deployment, its
+ServiceAccount and permissions. The CustomResourceDefinition and the namespace are kept. A
+namespace with no release is a no-op. Requires --yes.
+
+```
+dcctl fleet-manager uninstall [flags]
+```
+
+### Options
+
+```
+  -h, --help[=true|false]   help for uninstall
+      --yes[=true|false]    Preview. confirm the uninstall
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Install or remove the observation-only fleet manager on a management cluster
 
 ## dcctl ha {#dcctl-ha}
 

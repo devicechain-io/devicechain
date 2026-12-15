@@ -158,6 +158,16 @@ hack/                         license headers, dev scripts, and the nine VALIDAT
 _legacy/                      archived pre-migration SiteWhere code — NOT in the workspace, not built; do not edit
 ```
 
+## Shared patterns — check before you write a helper
+
+Before writing a helper, retry loop, chunking loop, cache or lock sequence, look the need up in
+[`backend/core/PATTERNS.md`](backend/core/PATTERNS.md): SQL `IN` lists and batch lookups, row locking,
+consistent reads, stale writes, the database clock, per-tenant sweeps, Postgres error classification. The
+project skill `devicechain-shared-patterns` (`.claude/skills/`) carries the same catalog and loads on those tasks.
+The catalog is generated from the `Pattern:` block in each package's doc comment, so a new shared helper in
+`backend/core` adds its block (format: `backend/tools/patterns/block.go`) or an explicit `Pattern-exempt:`
+marker, and `hack/check-shared-patterns.sh` fails a stale catalog or a package with neither.
+
 ## Planning & decisions — read before proposing architecture
 
 > **`.agent-os/` is a gitignored symlink to a private planning workspace** — it exists only in

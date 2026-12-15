@@ -368,7 +368,12 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 	if tally.delivered > 0 {
 		// Each policy is settled from ITS OWN destinations. One policy's success must not
 		// delete another policy's page that was skipped or failed.
+		// A failed retry write for one policy must not stop the page that went out from being
+		// settled and recorded: left leased, it would be sent again when its lease ends, with
+		// no throttle or escalation basis recorded for the first send. Errors are returned
+		// once everything independent of them is done.
 		var released []*model.NotificationDeferral
+		var settleErrs []error
 		for _, d := range claimed {
 			switch outcome := releaseOutcome(targets[d.PolicyId], deliveries); outcome {
 			case outcomeDelivered:
@@ -378,7 +383,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 				n.countHeld(d, quietDroppedPolicy, 1)
 			default:
 				if err := n.settleUndelivered(ctx, alarm, d, outcome, now, failure); err != nil {
-					return err
+					settleErrs = append(settleErrs, err)
 				}
 			}
 		}
@@ -392,11 +397,15 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		// message to beat); at-least-once, as dispatch documents.
 		// With no state row, a v1.16 pod that consumed a de-escalation while the page was
 		// held updated nothing and left no trace (it cannot be told from "no de-escalation").
-		// Ask the owner now, so the first page does not record an obsolete severity that
-		// routes later reminders. An unavailable lookup keeps the held severity: fail toward
-		// paging, like every other optional lookup here.
+		// Take the owner's answer when the pass has one, so the first page does not record an
+		// obsolete severity that routes later reminders. Either way the row is recorded
+		// UNVERIFIED: an unavailable lookup keeps the held severity (fail toward paging), and
+		// the scheduler asks the owner again before it routes a reminder, so a failed lookup
+		// here never certifies the held severity for good.
 		recordSeverity := latest.Severity
+		record := n.api.RecordPagedFrom
 		if state == nil {
+			record = n.api.RecordUnverifiedPage
 			// The pass's batched status read already carries the owner's live facts.
 			status := suppressions[alarm]
 			if status.State == "ACTIVE" && model.SeverityAtOrAbove(status.Severity, "INDETERMINATE") {
@@ -412,7 +421,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 			// describes the cycle it was raised in, and RecordNotification ignores it as stale
 			// rather than writing it into the newer cycle as that cycle's first page.
 			var err error
-			recorded, err = n.api.RecordPagedFrom(sctx, alarm, latest.AlarmKey, recordSeverity,
+			recorded, err = record(sctx, alarm, latest.AlarmKey, recordSeverity,
 				event.RaisedTime, now, pagedTargets(tally.targets), eventSource(&event), event.OccurredTime, now)
 			return err
 		}); err != nil {
@@ -420,7 +429,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 				Msg("Released a held notification but failed to record notification state")
 		}
 		n.announceLateClear(ctx, &event, recorded)
-		return nil
+		return errors.Join(settleErrs...)
 	}
 	if tally.retryable() == 0 {
 		// Every channel refused it; a retry cannot change a refusal. The ordinary dispatch
@@ -431,16 +440,19 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		}
 		return nil
 	}
+	// Each policy's deferral is settled on its own: one failed write leaves only that row on
+	// its lease, never the others.
+	errs := []error{failure}
 	for _, d := range claimed {
 		outcome := releaseOutcome(targets[d.PolicyId], deliveries)
 		if outcome == outcomeNoRoute {
 			outcome = outcomeRefused
 		}
 		if err := n.settleUndelivered(ctx, alarm, d, outcome, now, failure); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return failure
+	return errors.Join(errs...)
 }
 
 type releaseResult int
