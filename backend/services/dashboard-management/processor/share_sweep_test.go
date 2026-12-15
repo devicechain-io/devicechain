@@ -18,6 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type existenceLookup struct {
@@ -115,6 +116,55 @@ func TestShareSweepEnumeratesTenantsAndCountsRepairs(t *testing.T) {
 	// Repair is idempotent; later passes cannot add more changes.
 	require.NoError(t, s.sweep(context.Background()))
 	require.EqualValues(t, 2, testutil.ToFloat64(changes.WithLabelValues("deleted")))
+}
+
+func TestShareSweepRejectsSystemContextBeforeDiscovery(t *testing.T) {
+	api, db := sharesApi(t)
+	unexpected := func(*gorm.DB) { t.Error("system context reached the database") }
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:share-discovery", unexpected))
+	require.NoError(t, db.Callback().Delete().Before("gorm:delete").Register("test:budget-prune", unexpected))
+	ctx := core.WithSystemContext(core.WithTenant(t.Context(), "t1"))
+	require.Error(t, (&ShareSweep{API: api}).sweep(ctx))
+}
+
+func TestShareSweepIsolatesTenantFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		tenants int
+		failAll bool
+		partial bool
+	}{
+		{"one of one", 1, true, true},
+		{"one of two", 2, false, true},
+		{"two of two", 2, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, db := sharesApi(t)
+			at := time.Now().UTC().Add(-time.Hour)
+			tenants := []string{"t1", "t2"}[:tc.tenants]
+			for _, tenant := range tenants {
+				share(t, db, tenant, 1, "customer", "acme", at)
+			}
+			lookup := &existenceLookup{failAt: 1}
+			if tc.failAll {
+				lookup.err = errors.New("outage")
+			}
+			api.ShareTargets = lookup
+			err := (&ShareSweep{API: api}).sweep(core.WithTenant(t.Context(), "parent"))
+			require.ErrorContains(t, err, "lookup unavailable")
+			require.Equal(t, tc.partial, errors.Is(err, core.ErrPassPartial))
+			require.Equal(t, tc.tenants, lookup.calls)
+			for _, tenant := range tenants {
+				var count int64
+				require.NoError(t, db.WithContext(core.WithTenant(t.Context(), tenant)).Model(&model.DashboardShare{}).Count(&count).Error)
+				if tc.failAll || tenant == "t1" {
+					require.EqualValues(t, 1, count, "failed tenant %s", tenant)
+				} else {
+					require.Zero(t, count, "healthy tenant %s", tenant)
+				}
+			}
+		})
+	}
 }
 
 func TestShareSweepPreservesSharesInsertedAfterLookup(t *testing.T) {

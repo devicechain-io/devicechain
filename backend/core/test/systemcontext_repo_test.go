@@ -76,12 +76,10 @@ var sanctionedSystemContexts = map[string][]string{
 	// The campaign tick and the campaign pruner each list the tenants that have campaigns (or
 	// open claims), then do each tenant's work under core.WithTenant.
 	"backend/services/command-delivery/model/api_campaign.go": {"Api.TickCampaigns", "Api.PruneCampaignHistory"},
-	// The share sweep lists only tenant IDs, then repairs each tenant under WithTenant.
 	// An anonymous share-link viewer carries no tenant until its link names one: this reads only
 	// the tenant column of the row matching the credential's keyed digest (unique instance-wide),
 	// and every read after it runs under that tenant's own core.WithTenant.
-	"backend/services/dashboard-management/model/share_links.go":     {"Api.OpenShareLink"},
-	"backend/services/dashboard-management/processor/share_sweep.go": {"ShareSweep.sweep"},
+	"backend/services/dashboard-management/model/share_links.go": {"Api.OpenShareLink"},
 	// The retirement pass lists gate tenants across the instance, then scopes each bounded cancel.
 	"backend/services/command-delivery/processor/HoldReconciler.go":     {"CommandDeliveryProcessor.readHeldPage", "CommandDeliveryProcessor.retireCoveredCommands"},
 	"backend/services/command-delivery/processor/StrandedReconciler.go": {"CommandDeliveryProcessor.reconcileStrandedPage"},
