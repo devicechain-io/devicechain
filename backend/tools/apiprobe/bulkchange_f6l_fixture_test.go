@@ -28,6 +28,9 @@ type fakeFixtureAPI struct {
 	wrongToken  int
 	countDelta  int
 	unpublished bool
+	// lostReplies facet batches are applied but answer with a transport error,
+	// as a timed-out request on a loaded instance does.
+	lostReplies int
 }
 
 func (a *fakeFixtureAPI) Query(_ context.Context, _, doc string, vars map[string]any, out any) error {
@@ -57,10 +60,16 @@ func (a *fakeFixtureAPI) Query(_ context.Context, _, doc string, vars map[string
 			outcome := "SET"
 			if _, ok := a.created[tok]; !ok || tok == a.refuseFacet {
 				outcome = "REFUSED"
+			} else if a.tagged[tok] > 0 {
+				outcome = "EXISTS"
 			} else {
 				a.tagged[tok]++
 			}
 			rows = append(rows, map[string]any{"row": i + 1, "token": tok, "outcome": outcome})
+		}
+		if a.lostReplies > 0 {
+			a.lostReplies--
+			return fmt.Errorf("userclient: call dm: context deadline exceeded")
 		}
 		reply = map[string]any{"rows": rows}
 	case f6lCountDoc:
@@ -106,6 +115,28 @@ func TestF6LFixturePopulatesExactlyTheCohort(t *testing.T) {
 	}
 	if f6lTargets != 100_000 || f.device(f6lTargets) != "f6l-test-100000" {
 		t.Fatalf("device tokens must stay distinct at the gate's size: %s", f.device(f6lTargets))
+	}
+}
+
+// A facet batch whose reply was lost is sent again; the repeat reports EXISTS for
+// the devices it already tagged. A batch that never answers still fails the fixture.
+func TestF6LFixtureResendsALostFacetBatch(t *testing.T) {
+	const count = 2_500
+	f := newF6LFixture("f6l-test", count)
+	api := newFakeFixtureAPI()
+	api.lostReplies = f6lFacetAttempts - 1
+	if _, err := f6lPopulate(context.Background(), api, "dm", f, io.Discard); err != nil {
+		t.Fatalf("a lost reply that a resend recovers failed the fixture: %v", err)
+	}
+	for n := 1; n <= count; n++ {
+		if tok := f.device(n); api.tagged[tok] != 1 {
+			t.Fatalf("%s tagged %d times", tok, api.tagged[tok])
+		}
+	}
+	api = newFakeFixtureAPI()
+	api.lostReplies = 1_000
+	if _, err := f6lPopulate(context.Background(), api, "dm", f, io.Discard); err == nil {
+		t.Fatal("a facet batch that never answered passed")
 	}
 }
 

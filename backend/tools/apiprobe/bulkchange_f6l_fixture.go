@@ -178,7 +178,9 @@ func f6lPopulate(ctx context.Context, q querier, url string, f f6lFixture, stdou
 		return nil, err
 	}
 	fmt.Fprintf(stdout, "  %d devices created\n", f.Count)
-	if err := f6lBatches(ctx, f.Count, func(first, n int) error { return f6lFacetBatch(ctx, q, url, f, first, n) }); err != nil {
+	if err := f6lBatches(ctx, f.Count, func(first, n int) error {
+		return f6lRetry(ctx, func() error { return f6lFacetBatch(ctx, q, url, f, first, n) })
+	}); err != nil {
 		return nil, err
 	}
 	fmt.Fprintf(stdout, "  %d cohort facets set\n", f.Count)
@@ -248,6 +250,22 @@ func f6lBatches(ctx context.Context, count int, fn func(first, n int) error) err
 		first = ctx.Err()
 	}
 	return first
+}
+
+// f6lFacetAttempts bounds the retries of one facet batch. Setting a facet value is
+// idempotent (a repeat reports EXISTS, which the batch accepts), so a batch whose
+// response was lost to a timeout on a loaded instance is simply sent again. Device
+// creation is not retried: a repeat would collide with the devices it made.
+const f6lFacetAttempts = 3
+
+func f6lRetry(ctx context.Context, fn func() error) error {
+	var err error
+	for range f6lFacetAttempts {
+		if err = fn(); err == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	return err
 }
 
 func f6lCreateBatch(ctx context.Context, q querier, url string, f f6lFixture, first, n int) error {
