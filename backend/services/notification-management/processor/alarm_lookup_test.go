@@ -80,7 +80,7 @@ func TestOrphanAlarmSweep(t *testing.T) {
 			// Match the store's cycleKey precision when writing the fixture directly.
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			old := now.Add(-2 * OrphanAlarmHorizon)
-			require.NoError(t, api.RDB.DB(ctx).Model(&model.NotificationState{}).Where("1 = 1").Updates(map[string]any{"created_at": old, "cycle_raised_at": old}).Error)
+			require.NoError(t, api.RDB.DB(ctx).Model(&model.NotificationState{}).Where("1 = 1").Updates(map[string]any{"created_at": old, "cycle_raised_at": old, "severity_cycle": old}).Error)
 			states, err := api.OpenNotificationStates(ctx)
 			require.NoError(t, err)
 			require.Len(t, states, 1)
@@ -92,7 +92,7 @@ func TestOrphanAlarmSweep(t *testing.T) {
 				lookup.err = errors.New("owner unavailable")
 			}
 			if mode == "recent" {
-				require.NoError(t, api.RDB.DB(ctx).Model(states[0]).Update("cycle_raised_at", now).Error)
+				require.NoError(t, api.RDB.DB(ctx).Model(states[0]).Updates(map[string]any{"cycle_raised_at": now, "severity_cycle": now}).Error)
 			}
 			n.AlarmLookup = lookup
 			err = n.SweepOrphans(ctx, now)

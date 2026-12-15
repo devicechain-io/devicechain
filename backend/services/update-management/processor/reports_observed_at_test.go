@@ -5,16 +5,21 @@ package processor
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-update-management/model"
 	"github.com/devicechain-io/dc-update-management/schema"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // oneDevice answers that dev-1 of acme exists, at incarnation 1.
@@ -27,19 +32,76 @@ func (oneDevice) DeviceOf(_ context.Context, tenant, device string) (model.Devic
 	return model.DeviceFacts{Incarnation: 1, Profile: "gateway"}, true, nil
 }
 
+func reportsAPI(t *testing.T, replica time.Time) *model.Api {
+	t.Helper()
+	db := sqlitetest.OpenMemory(t, nil)
+	for _, m := range schema.Migrations {
+		require.NoError(t, m.Migrate(db))
+	}
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	return &model.Api{RDB: &rdb.RdbManager{Database: db}, Clock: func() time.Time { return replica }, Devices: oneDevice{}}
+}
+
+func TestUpdatedWriteFailureLeavesReportForRedelivery(t *testing.T) {
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	api := reportsAPI(t, now)
+	ctx := core.WithTenant(context.Background(), "acme")
+	db := api.RDB.DB(ctx)
+	digest := "sha256:" + strings.Repeat("a", 64)
+	art := model.Artifact{TokenReference: rdb.TokenReference{Token: "fw-1"}, Kind: model.KindFirmware,
+		Name: "fw", Version: "1.0.0", Component: "firmware", Digest: digest, SizeBytes: 1,
+		State: model.StateAvailable, TrustStatus: model.TrustUnverified, CompatibleProfiles: []byte(`["gateway"]`)}
+	require.NoError(t, db.Create(&art).Error)
+	asg := model.UpdateAssignment{Token: "asg-1", DeviceToken: "dev-1", Component: "firmware", ArtifactId: art.ID,
+		DeviceIncarnation: sql.NullInt64{Int64: 1, Valid: true}}
+	require.NoError(t, db.Create(&asg).Error)
+	attempt := model.UpdateAttempt{Token: "att-1", AssignmentId: asg.ID, DeviceToken: "dev-1", Component: "firmware",
+		State: string(ota.StateUpdating), TargetDigest: digest, TargetVersion: art.Version, RequiresReboot: true, InstallBootId: "a"}
+	require.NoError(t, db.Create(&attempt).Error)
+	failOnce := true
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:installed", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*model.DeviceInstalledComponent); ok && failOnce {
+			failOnce = false
+			tx.AddError(errors.New("installed version unavailable"))
+		}
+	}))
+	c := newConsumer(t, api)
+	body := strings.TrimSuffix(progressBody("RUNNING"), "}") + `,"running":{"version":"1.0.0","digest":"` + digest + `"}}`
+	ack := &ackRecorder{}
+	msg := messaging.NewConsumedMessage(reportsSubject, []byte(body), 1, nil, ack)
+	msg.AppendTime = now.Add(-time.Minute)
+	c.handle(context.Background(), msg)
+	require.Zero(t, ack.acks)
+	require.False(t, failOnce)
+	var completed model.UpdateAttempt
+	require.NoError(t, db.First(&completed, attempt.ID).Error)
+	require.Equal(t, string(ota.StateUpdated), completed.State)
+	rows, err := api.InstalledComponents(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Empty(t, rows)
+
+	msg.NumDelivered++
+	c.handle(context.Background(), msg)
+	require.Equal(t, 1, ack.acks)
+	rows, err = api.InstalledComponents(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, art.Version, rows[0].Version)
+	require.Equal(t, digest, rows[0].Digest)
+	require.True(t, rows[0].ObservedAt.Equal(msg.AppendTime))
+	var after model.UpdateAttempt
+	require.NoError(t, db.First(&after, attempt.ID).Error)
+	require.Equal(t, completed.Version, after.Version)
+}
+
 // 🔴 A REPORT IS ORDERED BY ITS BROKER APPEND TIME, NOT BY THE CLOCK OF THE REPLICA THAT HANDLES IT.
 // The consumer is the only place the append time is known, so it has to hand it to the model: a
 // consumer that drops it makes every redelivered older report look like the newest one. This drives
 // the consumer against the real model, so what is pinned is the observation time the row is stored
 // with, not that some value was put on a context.
 func TestAReportCarriesItsBrokerAppendTimeIntoTheModel(t *testing.T) {
-	db := sqlitetest.OpenMemory(t, nil)
-	for _, m := range schema.Migrations {
-		require.NoError(t, m.Migrate(db))
-	}
-	require.NoError(t, rdb.RegisterTenantScoping(db))
 	replica := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	api := &model.Api{RDB: &rdb.RdbManager{Database: db}, Clock: func() time.Time { return replica }, Devices: oneDevice{}}
+	api := reportsAPI(t, replica)
 	c := newConsumer(t, api)
 	ctx := core.WithTenant(context.Background(), "acme")
 	inventory := func(version string, appended time.Time) {
