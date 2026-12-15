@@ -701,9 +701,20 @@ func TestSuppressionCacheDoesNotLockDuringDatabaseWork(t *testing.T) {
 	}
 	require.NoError(t, api.RDB.Database.Callback().Row().Before("gorm:row").Register("test:suppression-cache-unlocked", check))
 	t.Cleanup(func() { _ = api.RDB.Database.Callback().Row().Remove("test:suppression-cache-unlocked") })
+	w := suppressionTestWindow()
+	start := time.Now().UTC().Add(-time.Minute)
+	end := start.Add(time.Hour)
+	w.StartTime, w.EndTime = &start, &end
+	require.NoError(t, api.RDB.DB(ctx).Create(&w).Error)
 	_, err := api.suppressionWindows(ctx)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, calls, 2, "signature and window load must both be observed")
+	// A second window, written behind the cache's back, makes the next lookup probe and reload.
+	w2 := suppressionTestWindow()
+	w2.Token, w2.StartTime, w2.EndTime = "second", &start, &end
+	require.NoError(t, api.RDB.DB(ctx).Create(&w2).Error)
+	_, err = api.suppressionWindows(ctx)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, calls, 3, "the load, the revision probe and the reload must all be observed")
 }
 
 func TestSuppressionHistoricalAndRecentEndedWindows(t *testing.T) {
@@ -821,13 +832,13 @@ func TestSuppressionNegativeCacheIsTenantLocalAndInvalidated(t *testing.T) {
 	t.Cleanup(func() { _ = db.Callback().Row().Remove("test:negative") })
 	_, err := api.suppressionWindows(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 2, count)
+	require.Equal(t, 1, count, "a cold tenant is one load; there are no revisions to probe")
 	_, err = api.suppressionWindows(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 2, count, "empty tenant needs no repeat database query")
+	require.Equal(t, 1, count, "empty tenant needs no repeat database query")
 	_, err = api.suppressionWindows(core.WithTenant(ctx, "other"))
 	require.NoError(t, err)
-	require.Equal(t, 4, count, "negative cache is tenant-local")
+	require.Equal(t, 2, count, "negative cache is tenant-local")
 	w := suppressionTestWindow()
 	_, err = api.CreateAlarmSuppressionWindow(ctx, &w)
 	require.NoError(t, err)
@@ -837,7 +848,7 @@ func TestSuppressionNegativeCacheIsTenantLocalAndInvalidated(t *testing.T) {
 	require.False(t, exists, "local creation invalidates the negative cache")
 	_, err = api.suppressionWindows(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 6, count)
+	require.Equal(t, 3, count)
 	api.suppressionCache.Lock()
 	entry := api.suppressionCache.tenants["other"]
 	entry.loaded = time.Now().Add(-5 * time.Second)
@@ -845,5 +856,62 @@ func TestSuppressionNegativeCacheIsTenantLocalAndInvalidated(t *testing.T) {
 	api.suppressionCache.Unlock()
 	_, err = api.suppressionWindows(core.WithTenant(ctx, "other"))
 	require.NoError(t, err)
-	require.Equal(t, 8, count, "negative cache expires at five seconds")
+	require.Equal(t, 4, count, "negative cache expires at five seconds")
+}
+
+// A lookup that read an empty tenant before a local creation must not store that emptiness after the
+// creation invalidated the cache: the creator's next alarm is suppressed at once, not five seconds on.
+func TestSuppressionCacheLateEmptyFillDoesNotOutliveInvalidation(t *testing.T) {
+	api, ctx, id := newSuppressionTestApi(t)
+	w := suppressionTestWindow()
+	start := time.Now().UTC().Add(-time.Minute)
+	end := start.Add(time.Hour)
+	w.StartTime, w.EndTime = &start, &end
+	created := false
+	suppressionFillHookForTest = func() {
+		if created {
+			return
+		}
+		created = true
+		_, err := api.CreateAlarmSuppressionWindow(ctx, &w)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { suppressionFillHookForTest = nil })
+	match, err := api.SuppressionFor(ctx, id, "hot", "MINOR", start)
+	require.NoError(t, err)
+	require.Nil(t, match, "this lookup read the tenant before the window existed")
+	require.True(t, created)
+	match, err = api.SuppressionFor(ctx, id, "hot", "MINOR", start)
+	require.NoError(t, err)
+	require.NotNil(t, match, "the empty answer read before the creation outlived its invalidation")
+	require.Equal(t, w.Token, match.WindowToken)
+}
+
+// Replacing one version-1 window with another on a peer replica leaves count and sum(version)
+// unchanged; the cached windows must still be judged stale.
+func TestSuppressionCacheDetectsAReplacedWindowOfTheSameVersion(t *testing.T) {
+	api, ctx, id := newSuppressionTestApi(t)
+	start := time.Now().UTC().Add(-time.Minute)
+	end := start.Add(time.Hour)
+	old := suppressionTestWindow()
+	old.Token, old.StartTime, old.EndTime = "old", &start, &end
+	old.Targets = []AlarmSuppressionTarget{{Type: "DEVICE", Token: "elsewhere"}}
+	_, err := api.CreateAlarmSuppressionWindow(ctx, &old)
+	require.NoError(t, err)
+	replica := NewApi(api.RDB)
+	match, err := replica.SuppressionFor(ctx, id, "hot", "MINOR", start)
+	require.NoError(t, err)
+	require.Nil(t, match)
+
+	_, err = api.DeleteAlarmSuppressionWindow(ctx, "old")
+	require.NoError(t, err)
+	repl := suppressionTestWindow()
+	repl.Token, repl.StartTime, repl.EndTime = "new", &start, &end
+	_, err = api.CreateAlarmSuppressionWindow(ctx, &repl)
+	require.NoError(t, err)
+
+	match, err = replica.SuppressionFor(ctx, id, "hot", "MINOR", start)
+	require.NoError(t, err)
+	require.NotNil(t, match, "a replaced window with an equal count and version sum served the old windows")
+	require.Equal(t, "new", match.WindowToken)
 }
