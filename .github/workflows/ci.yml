@@ -1301,6 +1301,17 @@ jobs:
       - name: no bcrypt compare outside the credential primitive
         run: hack/check-credential-compare.sh
 
+      # The shared-helper catalog (backend/core/PATTERNS.md and the checked-in project skill)
+      # is generated from the `Pattern:` blocks in package doc comments. A stale copy, a block
+      # that names a symbol or example that no longer exists, or a core package that exports
+      # helpers with neither a block nor a `Pattern-exempt:` marker fails here. The self-test
+      # plants each of those and requires the finding that names it.
+      - name: shared-patterns catalog self-test
+        run: hack/check-shared-patterns.sh --self-test
+
+      - name: shared-patterns catalog is current
+        run: hack/check-shared-patterns.sh
+
       - name: Mojibake guard self-test
         run: hack/check-mojibake.sh --self-test
 
