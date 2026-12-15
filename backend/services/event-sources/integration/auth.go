@@ -15,11 +15,13 @@ import (
 	"github.com/devicechain-io/dc-microservice/integrationcodec"
 )
 
-// The refusals Check can return. The route maps them to 401, 429 and 503.
+// The refusals Check can return. The route maps them to 401, 403, 429 and 503.
 var (
 	// ErrUnauthorized: no such integration, or the bearer token did not match. One answer to
 	// both, as device-management gives them.
 	ErrUnauthorized = errors.New("integration authentication failed")
+	// ErrDisabled means a device lookup confirmed disablement while Check was refreshing.
+	ErrDisabled = errors.New("this integration is disabled")
 	// ErrLimited: the integration's bad-credential budget is spent, so the credential was not
 	// even checked.
 	ErrLimited = errors.New("too many failed authentications for this integration")
@@ -204,7 +206,7 @@ func (a *Authenticator) refresh(ctx context.Context, f *authFlight, key, tenant,
 	defer a.mu.Unlock()
 	defer close(f.done)
 	if a.flights[key] != f {
-		f.err = ErrUnauthorized
+		// Forget already recorded why this flight was detached.
 		return
 	}
 	delete(a.flights, key)
@@ -297,13 +299,24 @@ func (a *Authenticator) WouldAsk(tenant, integration, bearer string) bool {
 	return !ok || now.Sub(e.at) >= a.cfg.Fresh
 }
 
-// Forget drops a token's positive answer, for a caller that has learned from device-management
-// that it no longer holds (a rotation, a disable).
+// Forget drops a token's positive answer after device-management rejects the credential.
 func (a *Authenticator) Forget(tenant, integration, bearer string) {
+	a.forget(tenant, integration, bearer, ErrUnauthorized)
+}
+
+// ForgetDisabled refuses pending checks without reporting a bad credential.
+func (a *Authenticator) ForgetDisabled(tenant, integration, bearer string) {
+	a.forget(tenant, integration, bearer, ErrDisabled)
+}
+
+func (a *Authenticator) forget(tenant, integration, bearer string, reason error) {
 	key := cacheKey(tenant, integration, bearer)
 	a.mu.Lock()
 	delete(a.entries, key)
-	delete(a.flights, key)
+	if f := a.flights[key]; f != nil {
+		f.err = reason
+		delete(a.flights, key)
+	}
 	a.mu.Unlock()
 }
 

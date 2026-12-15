@@ -65,4 +65,12 @@ func TestCommandUsageSweepAcrossMidnightPostgres(t *testing.T) {
 	check(true, false)
 	exec(`INSERT INTO "command-delivery".commands VALUES ('acme', '2026-11-03 00:00:00+00')`)
 	check(true, true)
+	// The installation day (the day before first_day) is counted by the trigger from the
+	// migration on, so a broken trigger there must still be seen: admissions on that day,
+	// nothing in either table, and first_day tomorrow.
+	exec(`DELETE FROM "command-delivery".commands`)
+	exec(`DELETE FROM "command-delivery".tenant_usage_commands`)
+	exec(`UPDATE "command-delivery".usage_command_coverage SET sealed_through = NULL`)
+	exec(`INSERT INTO "command-delivery".commands VALUES ('acme', '2026-11-01 12:00:00+00')`)
+	check(false, true)
 }
