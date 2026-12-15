@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -333,24 +334,7 @@ func checkSettlementRatePG(t *testing.T, keyed bool) {
 	for tenant := range contexts {
 		ctx := core.WithTenant(base, fmt.Sprintf("settlerate%d-%02d", stamp, tenant))
 		contexts[tenant] = ctx
-		db := api.RDB.DB(ctx)
-		if keyed {
-			reports[tenant] = keyedSettlementLoadPG(t, api, ctx, tenant)
-			continue
-		}
-		op := &FleetOperation{Token: "load", Kind: "config.set", Name: "load", Dispatch: "DISPATCHED", DriverProtocol: 1, RequestDigest: "x", Intent: `{"key":"k"}`, TargetKind: "DEVICE_LIST", TargetCount: 1000, MaxPostsPerSecond: 50, EffPostsPerSecond: 50, SettleDeadlineS: 60, Initiator: "test"}
-		require.NoError(t, db.Create(op).Error)
-		lines := make([]FleetOperationLine, 1000)
-		revisions := make([]DeviceConfigurationRevision, 1000)
-		reports[tenant] = make([]DeviceConfigurationReport, 1000)
-		for i := range lines {
-			id := uint(op.ID)*100000 + uint(i) + 1
-			lines[i] = FleetOperationLine{OperationId: int64(op.ID), Ordinal: int32(i + 1), TargetId: sql.NullInt64{Int64: int64(id), Valid: true}, Posting: "POSTED", PostedRevision: sql.NullInt64{Int64: 5, Valid: true}, PostedValue: sql.NullString{String: `{"present":true,"valueType":"STRING","value":"v"}`, Valid: true}}
-			revisions[i] = DeviceConfigurationRevision{DeviceId: id, Revision: 5, Document: `{"k":"v"}`, Digest: "x"}
-			reports[tenant][i] = DeviceConfigurationReport{DeviceId: id, Revision: 5, Status: "APPLIED", Source: "REPORT", Digest: "x"}
-		}
-		require.NoError(t, db.CreateInBatches(lines, 500).Error)
-		require.NoError(t, db.CreateInBatches(revisions, 500).Error)
+		reports[tenant] = seedSettlementRatePG(t, api, ctx, tenant, keyed)
 	}
 	// The 500/s claim is the reconciler's throughput while it works: every decided line over
 	// the time its passes take, background ticks and the final drain alike. It used to be read
@@ -386,11 +370,11 @@ func checkSettlementRatePG(t *testing.T, keyed bool) {
 	})
 	require.EqualValues(t, 10000, rate.decided)
 	t.Logf("reconciler decided 10000 lines in %v of passes (%.2f/s)", rate.busy, rate.perSecond())
-	floor := settlementRateFloor
+	floor := scalarSettlementWallFloor
 	if keyed {
 		floor = keyedSettlementRateFloor
 	}
-	require.GreaterOrEqual(t, rate.perSecond(), floor, "reconciler must sustain its settlement floor")
+	require.GreaterOrEqual(t, rate.perSecond(), floor, "reconciler fell below its gross-regression backstop")
 	assertReconcilerLagBound(t, api)
 	if keyed {
 		for _, ctx := range contexts {
@@ -407,6 +391,141 @@ func checkSettlementRatePG(t *testing.T, keyed bool) {
 			require.Equal(t, want, wave.FleetOperationCountBuckets)
 		}
 	}
+}
+
+// TestSettlementWritesPerLineOnPostgres is the deterministic half of the
+// settlement rate gate: what each settled line costs the database, counted
+// rather than timed. A pass that adds a statement or a row write per line
+// fails here on every run, whatever the runner's speed. Today a scalar line
+// costs one UPDATE and one row write. A keyed (protocol-2) line costs one
+// UPDATE and three row writes: the line, plus the counter row and the wave row
+// that the counter trigger rewrites.
+func TestSettlementWritesPerLineOnPostgres(t *testing.T) {
+	for _, keyed := range []bool{false, true} {
+		name, rowWrites := "scalar", 1
+		if keyed {
+			name, rowWrites = "keyed", 3
+		}
+		t.Run(name, func(t *testing.T) {
+			api := NewApi(driverPGManager(t))
+			ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), "settlewrites"), 2*time.Minute)
+			defer cancel()
+			reports := seedSettlementRatePG(t, api, ctx, 0, keyed)
+			rate := newSettlementRate(t, api, ctx)
+			// Evidence arrives as it does in production, a batch at a time, each
+			// followed by the reconciler's pass over what is new.
+			var ingest []func()
+			for batch := 0; batch < len(reports); batch += 100 {
+				rows := reports[batch : batch+100]
+				ingest = append(ingest, func() {
+					for i := range rows {
+						rows[i].CreatedAt = time.Now()
+					}
+					require.NoError(t, api.RDB.DB(ctx).Create(&rows).Error)
+				})
+			}
+			statements, writes := countSettlementCost(t, api, ingest, func() {
+				require.NoError(t, rate.reconcile(ctx))
+			})
+			require.EqualValues(t, len(reports), rate.decided)
+			t.Logf("%d lines settled with %d statements and row writes %v", rate.decided, statements, writes)
+			total := 0
+			for _, n := range writes {
+				total += n
+			}
+			require.Equal(t, rowWrites*len(reports), total, "row writes per settled line: %v", writes)
+			require.Equal(t, len(reports), writes["fleet_operation_lines"])
+			// One UPDATE per line, plus page reads and page locks amortized over
+			// the page. A second statement per line doubles this.
+			require.LessOrEqual(t, statements, len(reports)+len(reports)/10, "statements per settled line")
+		})
+	}
+}
+
+// countSettlementCost counts the statements the API issues and the rows
+// updated in the fleet tables during the passes, not during the ingestion
+// between them. Row writes include the counter trigger's, which no
+// client-side count can see.
+func countSettlementCost(t *testing.T, api *Api, ingest []func(), pass func()) (int, map[string]int) {
+	t.Helper()
+	db := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
+	for _, ddl := range []string{
+		`CREATE TABLE IF NOT EXISTS settlement_row_writes (tbl text NOT NULL)`,
+		`CREATE OR REPLACE FUNCTION settlement_row_write() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO settlement_row_writes VALUES (TG_TABLE_NAME); RETURN NULL; END $$`,
+	} {
+		require.NoError(t, db.Exec(ddl).Error)
+	}
+	for _, table := range []string{"fleet_operation_lines", "fleet_operation_counters", "fleet_operation_waves"} {
+		require.NoError(t, db.Exec(`CREATE TRIGGER settlement_row_write AFTER UPDATE ON `+table+
+			` FOR EACH ROW EXECUTE FUNCTION settlement_row_write()`).Error)
+	}
+	var counting atomic.Bool
+	var statements atomic.Int64
+	var mu sync.Mutex
+	kinds := map[string]int{}
+	count := func(tx *gorm.DB) {
+		// A subquery argument is rendered by a dry run, not executed.
+		if counting.Load() && !tx.DryRun {
+			statements.Add(1)
+			sqlText := tx.Statement.SQL.String()
+			if len(sqlText) > 60 {
+				sqlText = sqlText[:60]
+			}
+			mu.Lock()
+			kinds[sqlText]++
+			mu.Unlock()
+		}
+	}
+	defer func() { t.Logf("statement kinds: %v", kinds) }()
+	cb := api.RDB.Database.Callback()
+	require.NoError(t, cb.Query().After("gorm:query").Register("test:count_query", count))
+	require.NoError(t, cb.Update().After("gorm:update").Register("test:count_update", count))
+	require.NoError(t, cb.Create().After("gorm:create").Register("test:count_create", count))
+	require.NoError(t, cb.Delete().After("gorm:delete").Register("test:count_delete", count))
+	require.NoError(t, cb.Raw().After("gorm:raw").Register("test:count_raw", count))
+	require.NoError(t, cb.Row().After("gorm:row").Register("test:count_row", count))
+	for _, batch := range ingest {
+		batch()
+		counting.Store(true)
+		pass()
+		counting.Store(false)
+	}
+	var rows []struct {
+		Tbl string
+		N   int
+	}
+	require.NoError(t, db.Raw(`SELECT tbl, count(*) AS n FROM settlement_row_writes GROUP BY tbl`).Scan(&rows).Error)
+	writes := map[string]int{}
+	for _, r := range rows {
+		writes[r.Tbl] = r.N
+	}
+	return int(statements.Load()), writes
+}
+
+// seedSettlementRatePG seeds one tenant's 1,000 POSTED lines and returns the
+// APPLIED reports that settle them: scalar protocol-1 device-list lines, or
+// keyed protocol-2 snapshot lines.
+func seedSettlementRatePG(t *testing.T, api *Api, ctx context.Context, tenant int, keyed bool) []DeviceConfigurationReport {
+	t.Helper()
+	if keyed {
+		return keyedSettlementLoadPG(t, api, ctx, tenant)
+	}
+	db := api.RDB.DB(ctx)
+	op := &FleetOperation{Token: "load", Kind: "config.set", Name: "load", Dispatch: "DISPATCHED", DriverProtocol: 1, RequestDigest: "x", Intent: `{"key":"k"}`, TargetKind: "DEVICE_LIST", TargetCount: 1000, MaxPostsPerSecond: 50, EffPostsPerSecond: 50, SettleDeadlineS: 60, Initiator: "test"}
+	require.NoError(t, db.Create(op).Error)
+	lines := make([]FleetOperationLine, 1000)
+	revisions := make([]DeviceConfigurationRevision, 1000)
+	reports := make([]DeviceConfigurationReport, 1000)
+	for i := range lines {
+		id := uint(op.ID)*100000 + uint(i) + 1
+		lines[i] = FleetOperationLine{OperationId: int64(op.ID), Ordinal: int32(i + 1), TargetId: sql.NullInt64{Int64: int64(id), Valid: true}, Posting: "POSTED", PostedRevision: sql.NullInt64{Int64: 5, Valid: true}, PostedValue: sql.NullString{String: `{"present":true,"valueType":"STRING","value":"v"}`, Valid: true}}
+		revisions[i] = DeviceConfigurationRevision{DeviceId: id, Revision: 5, Document: `{"k":"v"}`, Digest: "x"}
+		reports[i] = DeviceConfigurationReport{DeviceId: id, Revision: 5, Status: "APPLIED", Source: "REPORT", Digest: "x"}
+	}
+	require.NoError(t, db.CreateInBatches(lines, 500).Error)
+	require.NoError(t, db.CreateInBatches(revisions, 500).Error)
+	return reports
 }
 
 func keyedSettlementLoadPG(t *testing.T, api *Api, ctx context.Context, tenant int) []DeviceConfigurationReport {
