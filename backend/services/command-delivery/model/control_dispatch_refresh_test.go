@@ -191,3 +191,44 @@ func TestAScanThatOverrunsHalfATickResumesOnTheNext(t *testing.T) {
 	require.Equal(t, 1, *reads, "one page is read before the tick's paging budget is spent")
 	require.Equal(t, commands[dispatchFloorPage-1].ID, cursor, "the next tick resumes after the first page")
 }
+
+// pointStallReader answers like heldClockReader, except that a question about the stalled
+// point waits out the whole tick, as a device-management that keeps timing out does.
+type pointStallReader struct {
+	heldClockReader
+	stalled string
+	asked   *[]string
+}
+
+func (r pointStallReader) ReadControlEvidence(ctx context.Context, devices []string, point string, effect ControlEffect) (ControlEvidenceAnswer, error) {
+	*r.asked = append(*r.asked, point)
+	if point == r.stalled {
+		<-ctx.Done()
+		return ControlEvidenceAnswer{}, ctx.Err()
+	}
+	return r.heldClockReader.ReadControlEvidence(ctx, devices, point, effect)
+}
+
+// TestAStalledQuestionCannotStarveTheTenantsOtherQuestions: one tenant's questions share the
+// tick's deadline. If the question asked first always uses it up, a fixed command-ID order
+// would leave the later question unasked on every tick; the scan starts one question later
+// each tick instead.
+func TestAStalledQuestionCannotStarveTheTenantsOtherQuestions(t *testing.T) {
+	api, _, _, _, _, _ := heldDispatchFixture(t, 0)
+	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
+	for i, name := range []string{"setDim", "setColor"} {
+		_, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: fmt.Sprintf("stall-%d", i),
+			DeviceToken: "lamp-stall", Name: name})
+		require.NoError(t, err)
+	}
+	var asked []string
+	api.ControlEvidence = pointStallReader{api.ControlEvidence.(heldClockReader), "setDim", &asked}
+	var floorCursor string
+	_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
+	require.True(t, ok)
+	var cursor uint
+	for range 2 {
+		api.syncDispatchEvidence(context.Background(), 0, &cursor)
+	}
+	require.Contains(t, asked, "setColor", "two ticks asked only %v", asked)
+}

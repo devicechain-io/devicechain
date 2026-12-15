@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -192,12 +193,16 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 				ids = append(ids, due[0].ID)
 				due = due[1:]
 			}
-			api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, api.dispatchClock())
+			api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, api.dispatchClock(), 0)
 			if ctx.Err() != nil || api.dispatchClock().Sub(started) >= dispatchFloorInterval/2 {
 				return
 			}
 		}
 	}
+	// The general scan asks a tenant's questions in command-ID order, and they share this tick's
+	// deadline. Start one question later each tick, so a question that keeps using up the
+	// deadline cannot leave the same later questions unasked every tick.
+	turn := int(atomic.AddUint64(&api.dispatchScanTurn, 1) % (1 << 30))
 	for {
 		candidates, err := api.ControlJournal.DispatchCommandLocators(ctx, group, *cursor, dispatchFloorPage, active)
 		if err != nil {
@@ -211,7 +216,7 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 				byTenant[candidate.TenantId] = append(byTenant[candidate.TenantId], candidate.ID)
 			}
 			for tenant, ids := range byTenant {
-				api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, at)
+				api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, at, turn)
 			}
 		}
 		if len(candidates) < dispatchFloorPage {
@@ -225,7 +230,9 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 	}
 }
 
-func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, at time.Time) {
+// rotate shifts where the tenant's questions start; the ENFORCE lane passes 0 to keep its
+// nearest-expiry order.
+func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, at time.Time, rotate int) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || core.IsSystemContext(ctx) {
 		return
@@ -270,6 +277,10 @@ func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, a
 			order = append(order, q)
 		}
 		groups[q] = append(groups[q], cmd)
+	}
+	if n := len(order); n > 1 && rotate > 0 {
+		k := rotate % n
+		order = append(order[k:], order[:k]...)
 	}
 	for _, q := range order {
 		api.syncDispatchGroup(ctx, tenant, q.point, q.effect, groups[q], capture)
