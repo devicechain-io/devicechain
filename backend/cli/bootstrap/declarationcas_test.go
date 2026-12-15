@@ -178,10 +178,8 @@ func TestAMetadataRetryAsksTheLockAgain(t *testing.T) {
 	dyn := declarationClient(declaredInstance(t, "prod", nil))
 	updates := raceOnFirstUpdate(t, dyn, operatorStatusWrite)
 	lost := errors.New("cluster lock lost")
-	asked := 0
 	confirm := func(context.Context) error {
-		asked++
-		if asked > 1 {
+		if *updates > 0 {
 			return lost
 		}
 		return nil
@@ -192,5 +190,65 @@ func TestAMetadataRetryAsksTheLockAgain(t *testing.T) {
 	}
 	if *updates != 1 {
 		t.Fatalf("%d updates; the retry wrote without the lock", *updates)
+	}
+}
+
+func TestMetadataConfirmsAfterPreparingEachUpdate(t *testing.T) {
+	for _, attempt := range []int{1, 2} {
+		dyn := declarationClient(declaredInstance(t, "prod", nil))
+		updates := raceOnFirstUpdate(t, dyn, operatorStatusWrite)
+		prepared := 0
+		confirm := func(context.Context) error {
+			if prepared == attempt {
+				return ErrClaimLost
+			}
+			return nil
+		}
+		err := updateInstanceMetadata(t.Context(), dyn, "prod", "the overlay", confirm, func(inst *dcv1beta1.Instance) (bool, error) {
+			prepared++
+			inst.Annotations[AnnotationValuesOverlay] = "edited"
+			return true, nil
+		})
+		if !errors.Is(err, ErrClaimLost) || *updates != attempt-1 {
+			t.Fatalf("lost claim preparing attempt %d: %d updates, got %v", attempt, *updates, err)
+		}
+	}
+}
+
+func TestMetadataUsesTheReadRevision(t *testing.T) {
+	for _, revision := range []string{"", "different"} {
+		dyn := declarationClient(declaredInstance(t, "prod", nil))
+		err := updateInstanceMetadata(t.Context(), dyn, "prod", "test", noFence, func(inst *dcv1beta1.Instance) (bool, error) {
+			inst.ResourceVersion = revision
+			return true, nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "resourceVersion") || countVerb(dyn, "update") != 0 {
+			t.Fatalf("edited revision %q: want refusal without an update, got %v", revision, err)
+		}
+	}
+}
+
+func TestMetadataRefusesAnUnversionedWrite(t *testing.T) {
+	obj := declaredInstance(t, "prod", nil)
+	dyn := declarationClient()
+	dyn.PrependReactor("get", "instances", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, obj, nil
+	})
+	err := recordDevAllowEgress(t.Context(), dyn, "prod", []string{"10.0.0.0/8"}, noFence)
+	if err == nil || !strings.Contains(err.Error(), "resourceVersion") || countVerb(dyn, "update") != 0 {
+		t.Fatalf("missing revision: want refusal without an update, got %v", err)
+	}
+}
+
+func TestMetadataDoesNotRetryAFenceConflict(t *testing.T) {
+	dyn := declarationClient(declaredInstance(t, "prod", nil))
+	conflict := apierrors.NewConflict(instanceGVR.GroupResource(), "prod", errors.New("claim moved"))
+	calls := 0
+	err := mutateInstanceAnnotations(t.Context(), dyn, "prod", func(context.Context) error {
+		calls++
+		return conflict
+	}, func(map[string]string) bool { return true })
+	if err != conflict || calls != 1 || countVerb(dyn, "update") != 0 {
+		t.Fatalf("fence conflict: got %v after %d checks", err, calls)
 	}
 }
