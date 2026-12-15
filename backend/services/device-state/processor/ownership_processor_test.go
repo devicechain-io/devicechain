@@ -270,6 +270,25 @@ func TestDelayedOwnershipCannotReplaceSmallerLiveIncarnation(t *testing.T) {
 	assertDelayedOwnershipIgnored(t, api, ctx, 23, at.Add(-time.Minute))
 }
 
+func TestDelayedOwnershipRecoveryAfterTransfer(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	api := model.NewApi(&rdb.RdbManager{Database: db})
+	assertRecoveredTransfer(t, api)
+}
+
+func assertRecoveredTransfer(t *testing.T, api *model.Api) {
+	t.Helper()
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	require.NoError(t, api.MergeProjectionEvent(ctx, raceUpdate("d", 17, at, 17)))
+	applied, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:live"}, at.Add(time.Minute), 17)
+	require.NoError(t, err)
+	require.True(t, applied)
+	assertDelayedOwnershipIgnored(t, api, ctx, 17, at)
+}
+
 func assertDelayedOwnershipIgnored(t *testing.T, api *model.Api, ctx context.Context, deleted uint64, at time.Time) {
 	t.Helper()
 	snapshot := func() []any {
@@ -354,6 +373,8 @@ func TestOwnershipRecovery(t *testing.T) {
 				require.Equal(t, "acme", api.tenant)
 				require.Equal(t, "pump-1", api.device)
 				require.Equal(t, uint64(23), api.incarnation)
+				require.Equal(t, []string{"customer:globex", "area:north"}, api.anchors)
+				require.Equal(t, time.Date(2026, 10, 16, 9, 1, 0, 0, time.UTC), api.changed)
 			}
 			require.ErrorIs(t, err, tc.wantErr)
 			if tc.wantErr != nil {
