@@ -303,30 +303,35 @@ func TestAddMembershipRefusesADeletedTenant(t *testing.T) {
 	require.ErrorIs(t, err, ErrTenantDeleted)
 }
 
-// A deleted tenant must not pin its tier forever. The row keeps its NOT NULL tier_id
-// (it survives to reserve the token), so counting tombstones would refuse every future
-// tier deletion with "move them to another tier first" — naming tenants an operator
-// can neither see nor move.
-func TestDeletedTenantsDoNotBlockTierDeletion(t *testing.T) {
+func TestPurgingTenantPinsTierUntilCompletion(t *testing.T) {
 	s := newPurgeTestService(t)
+	checkPurgingTenantPinsTier(t, s)
+}
+
+func checkPurgingTenantPinsTier(t *testing.T, s *Service) {
+	t.Helper()
 	ctx := context.Background()
-	createTenant(t, s, "acme")
-	_, err := s.DeleteTenant(ctx, "acme")
+	const tier = "purge-only"
+	require.NoError(t, s.iam.CreateTenantTier(ctx, &iam.TenantTier{Token: tier}))
+	_, err := s.CreateTenant(ctx, TenantInput{Token: "purge-me", TierToken: tier})
 	require.NoError(t, err)
-
-	removed, err := s.DeleteTenantTier(ctx, iam.TierSilverToken)
-	require.NoError(t, err, "a tier whose only tenant was deleted must be removable")
-	require.True(t, removed)
-
-	// The negative control: a LIVE tenant still pins its tier, so the exclusion above
-	// narrowed the count rather than disabling the guard.
-	createTenant2 := func(token, tier string) {
-		_, err := s.CreateTenant(ctx, TenantInput{Token: token, TierToken: tier})
-		require.NoError(t, err)
-	}
-	createTenant2("live-one", iam.TierGoldToken)
-	_, err = s.DeleteTenantTier(ctx, iam.TierGoldToken)
+	_, err = s.DeleteTenantTier(ctx, tier)
 	require.ErrorIs(t, err, ErrTierInUse)
+	started, err := s.DeleteTenant(ctx, "purge-me")
+	require.NoError(t, err)
+	require.True(t, started)
+	tierRow, err := s.iam.TenantTierByToken(ctx, tier)
+	require.NoError(t, err)
+	active, err := s.CountTenantsAtTier(ctx, tierRow.ID)
+	require.NoError(t, err)
+	require.Zero(t, active, "the catalog counts only active tenants")
+	removed, err := s.DeleteTenantTier(ctx, tier)
+	require.ErrorIs(t, err, ErrTierInUse)
+	require.False(t, removed)
+	completePurgeOf(t, s, "purge-me", 0)
+	removed, err = s.DeleteTenantTier(ctx, tier)
+	require.NoError(t, err)
+	require.True(t, removed)
 }
 
 // completePurgeOf drives the REAL completion path for a token: it reads the tenant row the

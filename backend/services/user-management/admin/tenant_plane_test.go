@@ -605,6 +605,60 @@ func TestATenantRoleInUseCannotBeDeleted(t *testing.T) {
 
 // ---- invitations -------------------------------------------------------------------------
 
+func TestInvitationsAreTenantScopedAndStablyPaged(t *testing.T) {
+	e := newPlaneEnv(t)
+	tenants := []string{"acme", "globex"}
+	callers := map[string]context.Context{}
+	type invitation struct {
+		id    uint
+		email string
+	}
+	issued := map[string][]invitation{}
+	for _, tenant := range tenants {
+		admin := "boss@" + tenant + ".example"
+		e.member(t, admin, tenant, []string{iam.TenantAdminRoleToken})
+		callers[tenant] = as(admin, tenant, "*")
+	}
+	// Interleave tenants. The first three timestamps tie across a page
+	// boundary. Give the reissue an earlier timestamp to distinguish the
+	// primary sort from simply ordering all rows by descending ID.
+	at := time.Now().UTC().Truncate(time.Second)
+	for _, name := range []string{"ann", "bob", "cy", "ann"} {
+		for _, tenant := range tenants {
+			email := name + "@" + tenant + ".example"
+			var code string
+			var err error
+			created := at
+			if len(issued[tenant]) == 3 {
+				_, code, err = e.s.ReissueInvitation(callers[tenant], email)
+				created = at.Add(-time.Minute)
+			} else {
+				_, code, err = e.s.InviteMember(callers[tenant], InviteInput{Email: email})
+			}
+			require.NoError(t, err)
+			row, err := e.s.iam.InvitationByDigest(t.Context(), InvitationDigest(code))
+			require.NoError(t, err)
+			require.NoError(t, e.db.WithContext(core.WithSystemContext(t.Context())).Model(row).
+				UpdateColumn("created_at", created).Error)
+			issued[tenant] = append(issued[tenant], invitation{row.ID, email})
+		}
+	}
+	for _, tenant := range tenants {
+		rows := issued[tenant]
+		want := []invitation{rows[2], rows[1], rows[0], rows[3]}
+		for page := 1; page <= 3; page++ {
+			items, pag, err := e.s.Invitations(callers[tenant], rdb.Pagination{PageNumber: int32(page), PageSize: 2})
+			require.NoError(t, err)
+			require.EqualValues(t, 4, pag.TotalRecords)
+			got := make([]invitation, 0, len(items))
+			for _, item := range items {
+				got = append(got, invitation{item.Invitation.ID, item.Email})
+			}
+			require.Equal(t, want[(page-1)*2:min(page*2, len(want))], got, "%s page %d", tenant, page)
+		}
+	}
+}
+
 func TestInviteCreatesADisabledMembershipAndAnOpenInvitation(t *testing.T) {
 	e := newPlaneEnv(t)
 	e.member(t, "boss@acme.example", "acme", []string{iam.TenantAdminRoleToken})
