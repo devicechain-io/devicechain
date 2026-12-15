@@ -1,0 +1,130 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/pem"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/stretchr/testify/require"
+)
+
+// buildApis reads the opt-in: unset leaves the replica capped and unpaced, "true"
+// installs the census and the scale pacer, and anything else refuses to start.
+func TestSnapshotScalePreviewWiring(t *testing.T) {
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			if k == model.EnvSnapshotScalePreview {
+				return v
+			}
+			return ""
+		}
+	}
+	var plain model.Api
+	require.NoError(t, configureSnapshotScalePreview(&plain, env("")))
+	require.False(t, plain.SnapshotScalePreview())
+	require.False(t, plain.FleetScalePacing())
+
+	var opted model.Api
+	require.NoError(t, configureSnapshotScalePreview(&opted, env("true")))
+	require.True(t, opted.SnapshotScalePreview())
+	require.True(t, opted.FleetScalePacing())
+	// Opted in without a cluster credential: every census fails, activation stays closed.
+	require.Error(t, opted.RunSnapshotScaleCensus(context.Background()))
+	require.False(t, opted.SnapshotCapabilities().StartActivated)
+
+	var typo model.Api
+	require.Error(t, configureSnapshotScalePreview(&typo, env("yes")))
+	require.False(t, typo.SnapshotScalePreview())
+}
+
+func rawPod(uid, area, container, image, imageID, phase string) map[string]any {
+	labels := map[string]any{}
+	if area != "" {
+		labels["devicechain.io/functional-area"] = area
+	}
+	return map[string]any{
+		"metadata": map[string]any{"uid": uid, "labels": labels},
+		"spec":     map[string]any{"containers": []any{map[string]any{"name": container, "image": image}}},
+		"status": map[string]any{"phase": phase, "containerStatuses": []any{
+			map[string]any{"name": container, "imageID": imageID}}},
+	}
+}
+
+// The inventory counts a predecessor however it is recognised (label, container name or
+// image), leaves other areas out, and reads every page of the list.
+func TestSnapshotScaleInventoryCountsEveryDeviceManagementPod(t *testing.T) {
+	const cand, candID = "reg/device-management:new", "reg/device-management@sha256:aa"
+	pages := [][]any{
+		{
+			rawPod("self", "device-management", "device-management", cand, candID, "Running"),
+			rawPod("es", "event-sources", "event-sources", "reg/event-sources:new", "x", "Running"),
+		},
+		{
+			rawPod("by-label", "device-management", "app", "reg/other:old", "y", "Running"),
+			rawPod("by-name", "", "device-management", "reg/whatever:old", "z", "Pending"),
+			rawPod("by-image", "", "dm", "ghcr.io/devicechain-io/device-management:v1.16.0", "w", "Running"),
+			rawPod("done", "device-management", "device-management", "old", "", "Succeeded"),
+		},
+	}
+	var calls int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
+		require.Equal(t, "/api/v1/namespaces/dci-x/pods", r.URL.Path)
+		page, next := pages[0], "more"
+		if r.URL.Query().Get("continue") == "more" {
+			page, next = pages[1], ""
+		}
+		calls++
+		_ = json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"continue": next}, "items": page})
+	}))
+	defer srv.Close()
+	mount := t.TempDir()
+	write := func(name, body string) {
+		require.NoError(t, os.WriteFile(filepath.Join(mount, name), []byte(body), 0o600))
+	}
+	write("namespace", "dci-x")
+	write("token", "tok")
+	write("ca.crt", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	host, port, err := net.SplitHostPort(u.Host)
+	require.NoError(t, err)
+	getenv := func(k string) string {
+		return map[string]string{"KUBERNETES_SERVICE_HOST": host, "KUBERNETES_SERVICE_PORT": port}[k]
+	}
+	pods, err := inClusterSnapshotScaleInventory(getenv, mount)(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
+	byUID := map[string]model.SnapshotScalePod{}
+	for _, p := range pods {
+		byUID[p.UID] = p
+	}
+	require.Len(t, byUID, 5, "every device-management pod and nothing else: %+v", pods)
+	require.NotContains(t, byUID, "es")
+	require.Equal(t, model.SnapshotScalePod{UID: "self", Image: cand, ImageID: candID}, byUID["self"])
+	require.True(t, byUID["done"].Finished)
+	require.Equal(t, "ghcr.io/devicechain-io/device-management:v1.16.0", byUID["by-image"].Image)
+
+	// A refused or truncated list is an error, never a smaller census.
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"remainingItemCount": 3}, "items": []any{}})
+	})
+	_, err = inClusterSnapshotScaleInventory(getenv, mount)(context.Background())
+	require.Error(t, err)
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	_, err = inClusterSnapshotScaleInventory(getenv, mount)(context.Background())
+	require.Error(t, err)
+	_, err = inClusterSnapshotScaleInventory(func(string) string { return "" }, mount)(context.Background())
+	require.Error(t, err, "outside a cluster the census cannot pass")
+}

@@ -1,0 +1,163 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// EnvSnapshotScalePreview is the process opt-in for 100k snapshot bulk changes. It is
+// read from the environment, never from the shared configuration document, so a pod of
+// an earlier release still parses everything it is given. The chart sets it, together
+// with the pod inventory credential the census needs, when fleetSnapshotScalePreview is
+// enabled. With it unset (the default) or "false", nothing below runs, the planner stays
+// at its legacy cap and snapshot activation stays closed.
+const EnvSnapshotScalePreview = "DC_FLEET_SNAPSHOT_SCALE_PREVIEW"
+
+// SnapshotScalePreviewEnabled reads the opt-in. Any value but "", "false" or "true"
+// refuses to start, so a typo never decides the question either way.
+func SnapshotScalePreviewEnabled(getenv func(string) string) (bool, error) {
+	switch getenv(EnvSnapshotScalePreview) {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false", EnvSnapshotScalePreview)
+	}
+}
+
+const (
+	// SnapshotScaleCensusPeriod is how often each replica takes the writer census.
+	SnapshotScaleCensusPeriod = 5 * time.Second
+	// A census must stay clean this long before it activates anything, so a pod that
+	// was only just created has time to appear in the inventory.
+	snapshotScaleSettle = 30 * time.Second
+	// A passed census is good for this long. A census that stops running (stuck read,
+	// stopped task) withdraws activation by expiry, never by an explicit step.
+	snapshotScaleLease = 3 * SnapshotScaleCensusPeriod
+)
+
+// SnapshotScalePod is one device-management pod as the census sees it: the pod's UID, the
+// image its device-management container was given, the image digest it is actually running
+// (empty until the container has started) and whether the pod has finished for good.
+type SnapshotScalePod struct {
+	UID      string
+	Image    string
+	ImageID  string
+	Finished bool
+}
+
+// SnapshotScaleInventory lists every device-management pod of the instance, whatever its
+// release. main.go supplies one backed by the Kubernetes API.
+type SnapshotScaleInventory func(context.Context) ([]SnapshotScalePod, error)
+
+// snapshotScaleCensus opens snapshot activation on an opted-in install once every
+// device-management pod runs this replica's own image digest, and has for
+// snapshotScaleSettle. A pod of an earlier release cannot carry a snapshot change, so a
+// census that sees one, cannot find this replica, or cannot read the inventory keeps
+// activation closed.
+type snapshotScaleCensus struct {
+	self       string
+	inventory  SnapshotScaleInventory
+	now        func() time.Time
+	mu         sync.Mutex
+	cleanSince time.Time
+	until      atomic.Pointer[time.Time]
+}
+
+// observe judges one census. A failed read, a missing self, a pod of another image or
+// digest, or a pod whose digest is not known yet restarts the settle period and withdraws
+// activation.
+func (c *snapshotScaleCensus) observe(pods []SnapshotScalePod, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if err != nil || !snapshotScaleClean(c.self, pods) {
+		c.cleanSince = time.Time{}
+		c.until.Store(nil)
+		return
+	}
+	if c.cleanSince.IsZero() {
+		c.cleanSince = now
+	}
+	if now.Sub(c.cleanSince) < snapshotScaleSettle {
+		c.until.Store(nil)
+		return
+	}
+	until := now.Add(snapshotScaleLease)
+	c.until.Store(&until)
+}
+
+func snapshotScaleClean(self string, pods []SnapshotScalePod) bool {
+	var own *SnapshotScalePod
+	for i := range pods {
+		if self != "" && pods[i].UID == self {
+			own = &pods[i]
+		}
+	}
+	if own == nil || own.Finished || own.Image == "" || !strings.Contains(own.ImageID, "@sha256:") {
+		return false
+	}
+	for _, p := range pods {
+		// A finished pod runs nothing. Every other one, starting, running or terminating,
+		// may still write, so it must be this very build.
+		if p.Finished {
+			continue
+		}
+		if p.Image != own.Image || p.ImageID != own.ImageID {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *snapshotScaleCensus) activated() bool {
+	if c == nil {
+		return false
+	}
+	until := c.until.Load()
+	return until != nil && c.now().Before(*until)
+}
+
+func (c *snapshotScaleCensus) withdraw() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cleanSince = time.Time{}
+	c.until.Store(nil)
+}
+
+// EnableSnapshotScalePreview installs the census and the scale pacer on an opted-in
+// replica. self is this pod's UID. Call it once, before the bulk-change driver is built.
+func (api *Api) EnableSnapshotScalePreview(self string, inventory SnapshotScaleInventory) {
+	api.snapshotScale = &snapshotScaleCensus{self: self, inventory: inventory, now: time.Now}
+	api.fleetDriver.scale = true
+}
+
+// SnapshotScalePreview reports whether this replica opted in.
+func (api *Api) SnapshotScalePreview() bool { return api != nil && api.snapshotScale != nil }
+
+// RunSnapshotScaleCensus takes one census. It returns the read error so the periodic
+// task counts it, after withdrawing activation.
+func (api *Api) RunSnapshotScaleCensus(ctx context.Context) error {
+	c := api.snapshotScale
+	if c == nil || c.inventory == nil {
+		return errors.New("snapshot scale census is not enabled")
+	}
+	pods, err := c.inventory(ctx)
+	c.observe(pods, err)
+	return err
+}
+
+// WithdrawSnapshotScale closes activation at once, for shutdown.
+func (api *Api) WithdrawSnapshotScale() { api.snapshotScale.withdraw() }

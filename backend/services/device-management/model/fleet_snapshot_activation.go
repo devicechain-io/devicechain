@@ -159,7 +159,15 @@ func (a *fleetSnapshotActivation) verifiedUntil(start time.Time, in rolloutfence
 }
 
 func (api *Api) snapshotActivated() bool {
-	if api == nil || api.fleetSnapshots == nil {
+	if api == nil {
+		return false
+	}
+	// An install that opted in (fleet_snapshot_scale_preview.go) proves convergence by
+	// its own census. Every other install has no census and falls through.
+	if api.snapshotScale.activated() {
+		return true
+	}
+	if api.fleetSnapshots == nil {
 		return false
 	}
 	a := api.fleetSnapshots

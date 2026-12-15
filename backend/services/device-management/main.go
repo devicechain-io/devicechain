@@ -529,6 +529,9 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	// Wrap api around rdb manager, then wrap a caching decorator over it for the hot
 	// inbound-event resolution path.
 	api := model.NewApi(rdbm)
+	if err := configureSnapshotScalePreview(api, os.Getenv); err != nil {
+		return nil, nil, err
+	}
 	api.ProfileCapabilitiesEnabled = cfg.ProfileCapabilitiesEnabled
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	api.TokenQuarantine = tokenQuarantineBroker{nats: nmgr, strict: api.FleetNatsConfig.MqttFailClosed}
@@ -1455,6 +1458,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = initFleetDriver(); err != nil {
 				return err
 			}
+			if err = initSnapshotScaleCensus(); err != nil {
+				return err
+			}
 			if err = initFleetSettlement(); err != nil {
 				return err
 			}
@@ -1630,6 +1636,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	// configuration, refuses nothing, and a pod of the previous release simply does not run it.
 	if Api != nil {
 		Api.StartControlObservation()
+	}
+	if SnapshotScaleCensus != nil {
+		if err = SnapshotScaleCensus.Start(ctx); err != nil {
+			return err
+		}
 	}
 	if FleetDriver != nil {
 		if err = FleetDriver.Start(ctx); err != nil {
@@ -1862,6 +1873,13 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 			return err
 		}
 	}
+	if SnapshotScaleCensus != nil {
+		// Close activation once the census has stopped renewing it, not at lease expiry.
+		defer Api.WithdrawSnapshotScale()
+		if err := SnapshotScaleCensus.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if FleetSettlement != nil {
 		if err := FleetSettlement.Stop(ctx); err != nil {
 			return err
@@ -1992,6 +2010,11 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 	}
 	if FleetTargetSnapshotSweep != nil {
 		if err := FleetTargetSnapshotSweep.Terminate(ctx); err != nil {
+			return err
+		}
+	}
+	if SnapshotScaleCensus != nil {
+		if err := SnapshotScaleCensus.Terminate(ctx); err != nil {
 			return err
 		}
 	}

@@ -600,6 +600,17 @@
         }
       }
     },
+    "fleetSnapshotScalePreview": {
+      "type": "object",
+      "description": "Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Lift the 256-target snapshot planner cap on device-management, once every device-management pod runs the same image digest."
+        }
+      }
+    },
     "serviceAccount": {
       "type": "object",
       "properties": {

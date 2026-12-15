@@ -1271,6 +1271,14 @@ serviceAccount:
 claimReadinessCensus:
   enabled: false
 
+# Preview. Opt in to 100,000-target snapshot bulk changes on this instance. Off, every
+# device-management replica keeps the 256-target planner cap and snapshot activation stays
+# closed. On, device-management runs under a dedicated ServiceAccount that may only list the
+# instance namespace's pods, and opens activation only while every device-management pod it
+# sees runs its own image digest; a pod of any other release closes it at once.
+fleetSnapshotScalePreview:
+  enabled: false
+
 # NetworkPolicy for outbound-connectors: a SECOND, network-level layer over the tenant
 # egress boundary.
 #

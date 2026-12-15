@@ -407,6 +407,10 @@ automation
 {{- printf "dc-%s-claim-readiness" .Values.instance.id -}}
 {{- end -}}
 
+{{- define "devicechain.snapshotScaleCensusName" -}}
+{{- printf "dc-%s-snapshot-scale" .Values.instance.id -}}
+{{- end -}}
+
 {{/*
 devicechain.deviceAffinityOn — "true" when device-state is enabled and its configuration says
 projection.deviceAffinity is "on", and empty otherwise. Only then does the chart render the affinity
