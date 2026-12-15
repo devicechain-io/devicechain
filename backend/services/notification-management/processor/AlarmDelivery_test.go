@@ -51,6 +51,171 @@ func TestLateDeescalationCannotRegressSameCycleSeverity(t *testing.T) {
 	require.Equal(t, "MINOR", states[0].Severity)
 }
 
+func TestEscalationReplansAfterSeverityChangesDuringSuppressionCheck(t *testing.T) {
+	clock := outsideQuiet
+	n, api, adapter, ctx := quietFixture(t, "", "", "", &clock)
+	raised := clock
+	require.NoError(t, api.RecordNotification(ctx, "a1", "k", "CRITICAL", raised, raised))
+	policies := enabledPolicies(t, api, ctx)
+	p := policies[0]
+	p.Rules[0].Severity = "CRITICAL"
+	p.EscalateAfterSeconds.Valid, p.EscalateAfterSeconds.Int64 = true, 10
+	clock = clock.Add(time.Minute)
+	open := func() *model.NotificationState {
+		t.Helper()
+		rows, err := api.OpenNotificationStates(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		return rows[0]
+	}
+	snapshot := open()
+	n.SuppressionLookup = suppressionFunc(func(context.Context, []string) (map[string]SuppressionStatus, error) {
+		require.NoError(t, api.TouchSeverity(ctx, "a1", "k", "MINOR", raised, raised.Add(time.Second)))
+		return nil, nil
+	})
+	require.NoError(t, n.Escalate(ctx, snapshot, policies, clock, 5))
+	current := open()
+	require.Equal(t, "MINOR", current.Severity)
+	require.Zero(t, current.EscalationLevel)
+	require.Zero(t, adapter.calls)
+	n.SuppressionLookup = nil
+	p.Rules[0].Severity = "MINOR"
+	require.NoError(t, n.Escalate(ctx, current, policies, clock, 5))
+	require.Equal(t, 1, adapter.calls)
+}
+
+func TestHeldPoliciesShareOnlyTheirOwnDestinationResults(t *testing.T) {
+	clock := insideQuiet
+	n, api, recovered, ctx := quietFixture(t, "Europe/Berlin", quietSlots, "", &clock)
+	n.attempts = 1
+	other, err := api.CreateNotificationChannel(ctx, &model.NotificationChannelCreateRequest{
+		Token: "smtp-2", ChannelType: model.ChannelTypeSMTP, Enabled: true,
+		Config: strPointer(`{"host":"smtp2.example.com","from":"alarms@example.com"}`),
+	})
+	require.NoError(t, err)
+	add := func(token, channel string) uint {
+		t.Helper()
+		p, err := api.CreateNotificationPolicy(ctx, &model.NotificationPolicyCreateRequest{
+			Token: token, Enabled: true, QuietHoursTimezone: strPointer("Europe/Berlin"), QuietHoursSlots: &quietSlots,
+			Rules: []*model.NotificationRuleCreateRequest{{
+				Severity: model.SeverityAny, ChannelToken: channel, Recipients: strPointer(`["ops@x.com"]`),
+			}},
+		})
+		require.NoError(t, err)
+		return p.ID
+	}
+	add("shared", "smtp-1")
+	skipped := add("skipped", "smtp-2")
+	require.NoError(t, n.Notify(ctx, eventAt(dmcontract.AlarmEventRaised, "MAJOR", clock)))
+	require.Len(t, heldRows(t, api, ctx), 3)
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.NotificationDeferral{}).
+		Where("policy_id = ?", skipped).Update("attempts", maxReleaseAttempts-1).Error)
+	timeout := &funcAdapter{fn: func(int) error { return context.DeadlineExceeded }}
+	n.adapters[model.ChannelTypeSMTP] = timeout
+	policies := enabledPolicies(t, api, ctx)
+	clock = quietEnds
+	pass := &tenantPass{deadline: time.Now().Add(time.Minute), timedOut: map[uint]bool{other.ID: true}}
+	require.Error(t, n.ReleaseHeld(context.WithValue(ctx, tenantPassKey{}, pass), policies, clock))
+	require.Equal(t, 1, timeout.calls)
+	rows := heldRows(t, api, ctx)
+	require.Len(t, rows, 3)
+	for _, row := range rows {
+		if row.PolicyId == skipped {
+			require.Equal(t, maxReleaseAttempts-1, row.Attempts)
+			require.False(t, row.LeaseUntil.Valid)
+		} else {
+			require.Equal(t, 1, row.Attempts, "both contributors share the failed send")
+		}
+	}
+	n.adapters[model.ChannelTypeSMTP] = recovered
+	require.NoError(t, n.ReleaseHeld(ctx, policies, clock.Add(time.Second)))
+	require.Equal(t, 1, recovered.calls)
+	require.Len(t, heldRows(t, api, ctx), 2)
+}
+
+// One policy's success must not delete another policy's held page that was skipped.
+func TestHeldPolicyKeepsItsPageWhenAnotherPolicyDelivered(t *testing.T) {
+	clock := insideQuiet
+	n, api, ok, ctx := quietFixture(t, "Europe/Berlin", quietSlots, "", &clock)
+	n.attempts = 1
+	other, err := api.CreateNotificationChannel(ctx, &model.NotificationChannelCreateRequest{
+		Token: "smtp-2", ChannelType: model.ChannelTypeSMTP, Enabled: true,
+		Config: strPointer(`{"host":"smtp2.example.com","from":"alarms@example.com"}`),
+	})
+	require.NoError(t, err)
+	skipped, err := api.CreateNotificationPolicy(ctx, &model.NotificationPolicyCreateRequest{
+		Token: "skipped", Enabled: true, QuietHoursTimezone: strPointer("Europe/Berlin"), QuietHoursSlots: &quietSlots,
+		Rules: []*model.NotificationRuleCreateRequest{{
+			Severity: model.SeverityAny, ChannelToken: "smtp-2", Recipients: strPointer(`["ops@x.com"]`),
+		}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, n.Notify(ctx, eventAt(dmcontract.AlarmEventRaised, "MAJOR", clock)))
+	require.Len(t, heldRows(t, api, ctx), 2)
+	policies := enabledPolicies(t, api, ctx)
+	clock = quietEnds
+	pass := &tenantPass{deadline: time.Now().Add(time.Minute), timedOut: map[uint]bool{other.ID: true}}
+	require.NoError(t, n.ReleaseHeld(context.WithValue(ctx, tenantPassKey{}, pass), policies, clock))
+	require.Equal(t, 1, ok.calls)
+	rows := heldRows(t, api, ctx)
+	require.Len(t, rows, 1, "only the policy that was skipped keeps its page")
+	require.Equal(t, skipped.ID, rows[0].PolicyId)
+	require.Zero(t, rows[0].Attempts)
+	require.False(t, rows[0].LeaseUntil.Valid)
+}
+
+func TestLegacySeverityWriteRequiresRepairBeforeRouting(t *testing.T) {
+	clock := outsideQuiet
+	n, api, adapter, ctx := quietFixture(t, "", "", "", &clock)
+	raised := clock
+	latest := raised.Add(3 * time.Second)
+	record := func() *model.NotificationState {
+		t.Helper()
+		row, err := api.RecordPagedFrom(ctx, "a1", "k", "CRITICAL", raised, latest, nil,
+			model.AlarmSource{DeviceName: "pump"}, latest, latest)
+		require.NoError(t, err)
+		return row
+	}
+	record()
+	legacy := func() *model.NotificationState {
+		t.Helper()
+		// Pre-ordering TouchSeverity only guarded the cycle.
+		require.NoError(t, api.RDB.DB(ctx).Model(&model.NotificationState{}).Where("alarm_token = ?", "a1").
+			Where("(cycle_raised_at IS NULL OR cycle_raised_at = ?)", raised).Update("severity", "MINOR").Error)
+		rows, err := api.OpenNotificationStates(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.True(t, rows[0].NeedsSeverityCheck())
+		return rows[0]
+	}
+	legacy()
+	// A v1.16 pod's severity-only write may be a genuine newer de-escalation. Replaying the
+	// older ordered event must not erase it; only the owner can settle which is current.
+	replayed := record()
+	require.Equal(t, "MINOR", replayed.Severity, "an older replay must not undo a legacy de-escalation")
+	require.True(t, replayed.NeedsSeverityCheck(), "the disagreement stays visible until reconciled")
+	dirty := legacy()
+	clock = raised.Add(time.Minute)
+	policies := enabledPolicies(t, api, ctx)
+	policies[0].EscalateAfterSeconds.Valid, policies[0].EscalateAfterSeconds.Int64 = true, 10
+	require.Error(t, n.Escalate(ctx, dirty, policies, clock, 5))
+	require.Zero(t, adapter.calls)
+	n.SuppressionLookup = suppressionFunc(func(context.Context, []string) (map[string]SuppressionStatus, error) {
+		return map[string]SuppressionStatus{"a1": {State: "ACTIVE", Severity: "CRITICAL"}}, nil
+	})
+	policies[0].Rules[0].Severity = "CRITICAL"
+	require.NoError(t, n.Escalate(ctx, dirty, policies, clock, 5))
+	rows, err := api.OpenNotificationStates(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.False(t, rows[0].NeedsSeverityCheck())
+	require.Equal(t, "CRITICAL", rows[0].Severity)
+	require.True(t, rows[0].SeverityAt.Time.Equal(clock.UTC().Truncate(time.Microsecond)), "reconciled at the lookup")
+	require.Zero(t, rows[0].EscalationLevel)
+	require.NoError(t, n.Escalate(ctx, rows[0], policies, clock, 5))
+	require.Equal(t, 1, adapter.calls)
+}
+
 func TestLegacyReleaseLeaseSurvivesCurrentPolicyEdit(t *testing.T) {
 	clock := insideQuiet
 	n, api, other, ctx := quietFixture(t, "Europe/Berlin", quietSlots, "", &clock)

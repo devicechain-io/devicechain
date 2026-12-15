@@ -39,7 +39,7 @@ func TestOrphanSweepLifecycleWire(t *testing.T) {
 			n, _, api, ctx := pagedThenDue(t, namedAlarm())
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			old := now.Add(-2 * OrphanAlarmHorizon)
-			require.NoError(t, api.RDB.DB(ctx).Model(&model.NotificationState{}).Where("1 = 1").Updates(map[string]any{"created_at": old, "cycle_raised_at": old}).Error)
+			require.NoError(t, api.RDB.DB(ctx).Model(&model.NotificationState{}).Where("1 = 1").Updates(map[string]any{"created_at": old, "cycle_raised_at": old, "severity_cycle": old}).Error)
 			states, err := api.OpenNotificationStates(ctx)
 			require.NoError(t, err)
 			require.Len(t, states, 1)
