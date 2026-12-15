@@ -782,7 +782,7 @@ func removeMfaFactors(ctx context.Context, tx *gorm.DB, sealed secrets.SecretSto
 // The tenant's EFFECTIVE requirement is MfaEffectivelyRequired: the tier can force it on, and
 // this setter cannot clear that floor.
 func (s *Store) SetTenantMfaRequired(ctx context.Context, t *Tenant, required bool) error {
-	if err := s.sys(ctx).Model(t).Update("mfa_required", required).Error; err != nil {
+	if err := s.UpdateTenantFields(ctx, t, map[string]any{"mfa_required": required}); err != nil {
 		return err
 	}
 	t.MfaRequired = required

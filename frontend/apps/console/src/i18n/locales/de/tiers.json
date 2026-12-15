@@ -1,4 +1,5 @@
 {
+  "editConflict": "Diese Stufe wurde während der Bearbeitung geändert. Prüfen Sie die aktuellen Einstellungen und versuchen Sie es erneut.",
   "aiModelsLoadError": "Die KI-Modelle dieser Stufe konnten nicht geladen werden.",
   "ceilingsDescription": "Die Standardwerte, an die jeder Mandant dieser Stufe gebunden ist. Lassen Sie ein Feld leer für den Plattformstandard – das ist ein echtes Limit, niemals unbegrenzt. Einem einzelnen Mandanten kann weiterhin eine Überschreibung gewährt werden, die als Ausnahme zu dieser Stufe erfasst wird.",
   "ceilingsHeading": "Obergrenzen",

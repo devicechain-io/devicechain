@@ -12,10 +12,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n/config';
 import { never, renderListPage } from '@/test/list-page';
 
-const h = vi.hoisted(() => ({ list: vi.fn() }));
+const h = vi.hoisted(() => ({ list: vi.fn(), reorder: vi.fn() }));
+
+vi.mock('@dnd-kit/core', async (orig) => ({
+  ...(await orig<typeof import('@dnd-kit/core')>()),
+  DndContext: ({ children, onDragEnd }: import('@dnd-kit/core').DndContextProps) => (
+    <>
+      <button onClick={() => onDragEnd?.({ active: { id: 'gold' }, over: { id: 'silver' } } as import('@dnd-kit/core').DragEndEvent)}>Drop</button>
+      {children}
+    </>
+  ),
+}));
 
 vi.mock('@/lib/api/admin', async (orig) => ({
   ...(await orig<typeof import('@/lib/api/admin')>()),
+  reorderTenantTiers: h.reorder,
   listTenantTierCatalog: (...a: unknown[]) => h.list(...a),
 }));
 
@@ -54,6 +65,14 @@ describe('TiersPage', () => {
     expect(alert.textContent).toContain('upstream exploded');
     expect(screen.queryByText(t('tiers:empty'))).toBeNull();
     expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it('sends the pre-drag order with the proposed order', async () => {
+    h.list.mockResolvedValue([row(), { ...row(), token: 'silver', name: 'Silver' }]);
+    renderListPage(<TiersPage />);
+    await screen.findByText('Silver');
+    fireEvent.click(screen.getByText('Drop'));
+    expect(h.reorder).toHaveBeenCalledWith(['silver', 'gold'], ['gold', 'silver']);
   });
 
   it('lists a row that opens its detail route', async () => {

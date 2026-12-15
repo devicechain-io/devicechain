@@ -22,7 +22,7 @@ const (
 // on or off. It writes that one column, so it can neither be clobbered by nor clobber the
 // tenant update path.
 func (s *Store) SetTenantSsoEnforced(ctx context.Context, t *Tenant, enforced bool) error {
-	if err := s.sys(ctx).Model(t).Update("sso_enforced", enforced).Error; err != nil {
+	if err := s.UpdateTenantFields(ctx, t, map[string]any{"sso_enforced": enforced}); err != nil {
 		return err
 	}
 	t.SsoEnforced = enforced

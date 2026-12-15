@@ -1,4 +1,5 @@
 {
+  "editConflict": "Dieser Mandant wurde während der Bearbeitung geändert. Prüfen Sie die aktuellen Einstellungen und versuchen Sie es erneut.",
   "ssoDisabledToast": "Single Sign-On ist für {{token}} nicht mehr erforderlich.",
   "ssoEnabledToast": "Single Sign-On ist für {{token}} jetzt erforderlich.",
   "ssoEnableConfirm": "Mitglieder von {{token}} können sich nur noch über Single Sign-On anmelden. Ihre Passwort-Sitzungen enden bei der nächsten Token-Aktualisierung, innerhalb von Minuten. Superuser sind nicht betroffen.",
