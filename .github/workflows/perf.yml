@@ -67,11 +67,14 @@ jobs:
         run: hack/go-mod-download.sh --workspace
       - name: Decoder timing gates
         working-directory: backend/core
+        env:
+          # The two untagged scaling checks in the same package skip without this; the nightly runs them too.
+          DECODE_PERF_GATE: "1"
         run: |
           set -o pipefail
           go test -tags perf -count=1 -p 1 -timeout 20m -json ./payloaddecode/ | tee "$RUNNER_TEMP/decoder.json" |
             "$GITHUB_WORKSPACE/hack/check-perf-count.sh" \
-              TestPerfGate TestPerfGateGoesRedWithSlowNative TestCostTrackerOverhead TestNativeCostsMatchMeasuredTime
+              TestPerfGate TestPerfGateGoesRedWithSlowNative TestCostTrackerOverhead TestNativeCostsMatchMeasuredTime \n              TestFixedCostNativesDoNotScaleWithTheFrame TestNativeCostChecksFlagUnderDeclaration
       - name: Upload the raw test events
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
