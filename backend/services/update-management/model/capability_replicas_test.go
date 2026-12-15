@@ -6,6 +6,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,18 +53,44 @@ func TestConcurrentFirstMintKeepsOneKey(t *testing.T) {
 	b := replica(&missOnce{SecretStore: shared})
 	c := replica(shared)
 
+	ctx := context.Background()
 	exp := e.clock.Add(5 * time.Minute)
-	capA, err := a.MintCapability(context.Background(), Capability{Tenant: "acme", DeviceToken: "dev-1",
-		AssignmentID: "asg-1", Digest: "sha256:x", ArtifactTok: "fw-1", Expires: exp})
+	first := Capability{Tenant: "acme", DeviceToken: "dev-1", AssignmentID: "asg-1", Digest: "sha256:x", ArtifactTok: "fw-1", Expires: exp}
+	second := Capability{Tenant: "acme", DeviceToken: "dev-2", AssignmentID: "asg-2", Digest: "sha256:y", ArtifactTok: "fw-2", Expires: exp}
+	capA, err := a.MintCapability(ctx, first)
 	require.NoError(t, err)
-	// B read before A's row was visible, so it creates a key of its own.
-	_, err = b.MintCapability(context.Background(), Capability{Tenant: "acme", DeviceToken: "dev-2",
-		AssignmentID: "asg-2", Digest: "sha256:y", ArtifactTok: "fw-2", Expires: exp})
+	// B's forced miss loses the insert. Both its first and cached mint must use A's key.
+	capB, err := b.MintCapability(ctx, second)
 	require.NoError(t, err)
+	again, err := b.MintCapability(ctx, second)
+	require.NoError(t, err)
+	for name, verifier := range map[string]*Api{"A": a, "B": b, "cold C": c} {
+		for _, grant := range []struct {
+			raw  string
+			want Capability
+		}{{capA, first}, {capB, second}, {again, second}} {
+			got, err := verifier.VerifyCapability(ctx, grant.raw, grant.want.ArtifactTok)
+			require.NoError(t, err, "%s checking %s", name, grant.want.AssignmentID)
+			require.Equal(t, &grant.want, got)
+		}
+	}
+}
 
-	// A third replica, with nothing cached, must accept what A minted.
-	_, err = c.VerifyCapability(context.Background(), capA, "fw-1")
-	require.NoError(t, err, "a capability minted by replica A is refused by replica C: the tenant key was overwritten")
+// Keep a model-level known answer for the v1.16.0 signer. The HTTP test
+// also exercises this format against an actual assignment and artifact.
+func TestV116CapabilitySignature(t *testing.T) {
+	e := newUpdateEnv(t)
+	ctx := tenantCtx("acme")
+	ref := secrets.SecretRef{Scope: secrets.ScopeTenant, Tenant: "acme", Name: "update/download-capability-key"}
+	created, err := secrets.CreateIfAbsent(ctx, e.api.Secrets, ref, bytes.Repeat([]byte{11}, 32))
+	require.NoError(t, err)
+	require.True(t, created)
+	raw, err := e.api.MintCapability(ctx, Capability{Tenant: "acme", DeviceToken: "dev-1", AssignmentID: "asg-116",
+		Digest: digestOf([]byte("firmware 1.16")), ArtifactTok: "fw-1", Expires: time.Unix(1791720300, 0)})
+	require.NoError(t, err)
+	_, mac, ok := strings.Cut(raw, ".")
+	require.True(t, ok)
+	require.Equal(t, "iBSHtnggKnGnN3SdSQs860Bx7056FN4FZSu_vvHs7rA", mac)
 }
 
 // Rows the sweep skips must not starve the rows behind them.

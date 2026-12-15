@@ -177,6 +177,52 @@ func (e *rolloutEnv) assignmentCount(t *testing.T, device string) int64 {
 	return n
 }
 
+// A FOR SHARE read in autocommit mode releases its lock before the insert.
+// Check both statements use the same transaction even in the SQLite suite.
+func TestDispatchRechecksAvailabilityInAssignmentTransaction(t *testing.T) {
+	for _, path := range []string{"direct", "rollout"} {
+		t.Run(path, func(t *testing.T) {
+			e := newRolloutEnv(t, 1)
+			exerciseDispatchTransaction(t, tenantCtx("acme"), e.api, path, nil)
+		})
+	}
+}
+
+func exerciseDispatchTransaction(t *testing.T, ctx context.Context, api *Api, path string, beforeInsert func(gorm.ConnPool)) {
+	t.Helper()
+	if path == "rollout" {
+		_, err := api.CreateRollout(ctx, RolloutCreateRequest{Token: "r1", ArtifactToken: "fw-2", GroupToken: "fleet", MaxInFlight: 1})
+		require.NoError(t, err)
+	}
+	var read, insert gorm.ConnPool
+	callbacks := api.RDB.Database.Callback()
+	require.NoError(t, callbacks.Query().After("gorm:query").Register("test:availability", func(tx *gorm.DB) {
+		if tx.Statement.Table == "artifacts" && tx.RowsAffected == 1 && len(tx.Statement.Selects) == 1 && tx.Statement.Selects[0] == "id" {
+			read = tx.Statement.ConnPool
+		}
+	}))
+	require.NoError(t, callbacks.Create().Before("gorm:create").Register("test:assignment", func(tx *gorm.DB) {
+		if tx.Statement.Table == "update_assignments" {
+			insert = tx.Statement.ConnPool
+			if beforeInsert != nil {
+				beforeInsert(insert)
+			}
+		}
+	}))
+	if path == "direct" {
+		_, err := api.AssignArtifact(ctx, "dev-0", "fw-2")
+		require.NoError(t, err)
+	} else {
+		v, err := api.StartRollout(ctx, "r1")
+		require.NoError(t, err)
+		require.Equal(t, 1, v.Progress.InFlight)
+	}
+	require.NotNil(t, read, "availability was not rechecked")
+	require.Same(t, insert, read, "availability recheck must share the assignment transaction")
+	_, transactional := read.(gorm.TxCommitter)
+	require.True(t, transactional, "availability recheck ran in autocommit")
+}
+
 func TestRetirementCommittedBeforeDispatchPreventsAssignment(t *testing.T) {
 	for _, path := range []string{"direct", "rollout"} {
 		t.Run(path, func(t *testing.T) {
@@ -611,6 +657,18 @@ func TestRolloutsAreTenantIsolated(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, gv.Rollout.TargetCount)
 	require.Equal(t, 2, e.rollout(t, "r1").Rollout.TargetCount)
+
+	// Simulate a corrupt reference from Acme to Globex's dispatched assignment.
+	var foreign UpdateAssignment
+	require.NoError(t, e.api.RDB.DB(other).First(&foreign).Error)
+	ctx := tenantCtx("acme")
+	require.NoError(t, e.api.RDB.DB(ctx).Model(&UpdateRolloutTarget{}).
+		Where("status = ?", TargetDispatched).Update("assignment_id", foreign.ID).Error)
+	joined := e.targets(t, "r1", ptr(OutcomeInFlight))
+	require.Len(t, joined, 1)
+	require.EqualValues(t, foreign.ID, joined[0].Target.AssignmentId.Int64)
+	require.Empty(t, joined[0].AssignmentToken, "foreign assignment token")
+	require.Empty(t, joined[0].AttemptState, "foreign attempt state")
 }
 
 // A rollout of a tenant that has been deleted is neither stepped nor controlled.
