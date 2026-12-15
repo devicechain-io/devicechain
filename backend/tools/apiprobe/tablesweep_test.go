@@ -597,7 +597,9 @@ func TestCommandUsageWindow(t *testing.T) {
 		{"before seal", commandUsageWindow{LastAdmission: &mon}, false, true},
 		{"sealed boundary requires a total even if missing", commandUsageWindow{SealedThrough: &mon, FirstAdmission: &mon, LastAdmission: &mon}, true, false},
 		{"new day requires stripes too", commandUsageWindow{SealedThrough: &mon, FirstAdmission: &mon, FirstTotal: &mon, LastAdmission: &tue}, true, true},
-		{"missing total with later admission", commandUsageWindow{SealedThrough: &mon, FirstAdmission: &mon, LastAdmission: &tue, LastStripe: &tue}, true, true},
+		// created_at precedes the trigger's own clock, so Monday's stamp can be Tuesday's count.
+		{"midnight crossing with a later admission", commandUsageWindow{SealedThrough: &mon, FirstAdmission: &mon, LastAdmission: &tue, LastStripe: &tue}, false, true},
+		{"later admission without any stripe needs the total", commandUsageWindow{SealedThrough: &mon, FirstAdmission: &mon, LastAdmission: &tue}, true, true},
 		{"missing during drain", commandUsageWindow{DrainedThrough: &mon, FirstAdmission: &mon, LastAdmission: &mon}, false, true},
 		{"insert crossed midnight", commandUsageWindow{SealedThrough: &mon, FirstAdmission: &mon, LastAdmission: &mon, LastStripe: &tue}, false, true},
 		{"partly folded", commandUsageWindow{DrainedThrough: &mon, FirstTotal: &mon, LastStripe: &mon}, true, true},
