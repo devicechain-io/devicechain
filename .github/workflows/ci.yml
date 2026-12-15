@@ -1366,6 +1366,17 @@ jobs:
       - name: shared-patterns catalog is current
         run: hack/check-shared-patterns.sh
 
+      # New code must not re-invent a core helper: time.Duration(<field>) * time.<Unit>,
+      # time.Sleep as synchronisation in a test, and an IN list built from a generated slice
+      # and sent whole. Each finding names the helper or precedent to use; the sites that
+      # exist are allowlisted per function in hack/reuse-lint-allowlist.txt. The self-test
+      # plants each shape and requires it to be named by file and line.
+      - name: reuse-helpers guard self-test
+        run: hack/check-reuse-helpers.sh --self-test
+
+      - name: no re-invented duration, sleep-sync or IN-list helper in new code
+        run: hack/check-reuse-helpers.sh
+
       - name: Mojibake guard self-test
         run: hack/check-mojibake.sh --self-test
 
