@@ -1,0 +1,660 @@
+#!/usr/bin/env bash
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Run "shadow" through upgrade-rig.sh claims on its disposable kind instance.
+# "selftest" needs only bash and jq. "activation" is the separate PR8 drill.
+set -euo pipefail
+umask 077
+dm=device-management
+cd_area=command-delivery
+um=user-management
+die() { echo "claim rig: $*" >&2; exit 1; }
+
+# Compare multisets, including subjects. A missing field, unavailable store,
+# or one writer disappearing while a second appears must never count as a pass.
+judge_readiness() {
+  jq -e --arg tenant "$tenant" --argjson expected "$1" '
+    (.errors // [] | length == 0) and
+    (.data.tenantControlAdmissionReadiness |
+      .tenant == $tenant and .effectiveMode == "SHADOW" and
+      .active == false and .prepared == ($expected == []) and .ready == .prepared and
+      (.blockers | sort_by(.area,.code,.subject)) == ($expected | sort_by(.area,.code,.subject)))' >/dev/null
+}
+
+# One failure list for the clean effects and both controls. The receipt is
+# joined to the committed generation/command ID, never merely to the device.
+shadow_failures() {
+  jq -ce '[
+    if .success != true or .attempts != .controlAttempts or .revisionDelta != .controlDelta
+       or (.attempts|type) != "number" or (.revisionDelta|type) != "number"
+    then "effect" else empty end,
+    if (.rows|length) != 1 or (.rows[0] |
+        .mode != "SHADOW" or .action != "CONTINUE" or .baseline != "COMMITTED")
+       or .rows[0].result != .result or .rows[0].reason != .reason
+       or .rows[0].claim_token != .claim
+    then "receipt" else empty end
+  ]'
+}
+
+require_clean() {
+  local failures
+  failures="$(shadow_failures <<<"$1")"
+  [[ "$failures" == '[]' ]] || die "$failures for $1"
+}
+
+controls() {
+  local sample="$1" missing refused
+  require_clean "$sample"
+  missing="$(jq '.rows=[]' <<<"$sample" | shadow_failures)"
+  refused="$(jq '.success=false' <<<"$sample" | shadow_failures)"
+  [[ "$missing" == '["receipt"]' && "$refused" == '["effect"]' ]] ||
+    die "independent controls failed: missing=$missing refused=$refused"
+}
+
+# PR8 supplies the served transitions and pause points. Judge observed facts
+# separately from the driver. A recovery must preserve the stamp at every
+# durable barrier and release only after both matching acknowledgements.
+activation_failures() {
+  jq -ce '
+    . as $run |
+    def stamp: [.tenant,.incarnation,.epoch,.revision];
+    def positive: type=="number" and .>0 and floor==.;
+    [
+      if .guards != {dm:"A",cd:"A",coverage:"A"} then "guard" else empty end,
+      if .oldWriteAcrossPrepare != true or .sentAcrossDrain != true or .otaAcrossDrain != true or
+         .commitWhileBusy != false or .handoffWhileFenced != false or .drained != true
+      then "drain" else empty end,
+      [.barriers[].step] as $steps |
+      if (.tenant|type!="string" or length==0) or (.incarnation|positive|not) or
+         (.epoch|positive|not) or (.revision|positive|not) or
+         ($steps[:3] != ["PREPARE","QUIESCE","COMMIT"] or
+          ($steps[3:]|sort) != ["command-delivery","device-management"] or
+          any(.barriers[]; stamp != ($run|stamp) or .recovered != true or
+            (.beforeUID|type!="string" or length==0) or (.afterUID|type!="string" or length==0) or
+            .beforeUID == .afterUID) or
+          any(.barriers[:4][]; .fenced != true) or .activeCount != 1 or
+          .active != true or .peer == .tenant or (.peer|type!="string" or length==0) or
+          .peerMode != "SHADOW" or .peerEpoch != null or (has("peerEpoch")|not))
+      then "barrier" else empty end,
+      if .heldBulk != "CONTROL_HOLD" or .heldCommand != "CONTROL_HOLD" or
+         .missingEvidence != "DEFER" or .heldWrites != 0 or .heldHandoffs != 0
+      then "admission" else empty end,
+      if .legacySQLState != "DCC01" or .legacyClaims != 0 or .legacyHandoffs != 0
+      then "legacy" else empty end,
+      if .returnedMode != "SHADOW" or .returnedActive != false or .resumedPosts != 1 or
+         .resumedHandoffs != 1 then "return" else empty end
+    ]'
+}
+
+activation_controls() {
+  local sample="$1" change want got
+  [[ "$(activation_failures <<<"$sample")" == '[]' ]] || die "activation evidence failed"
+  while read -r want change; do
+    got="$(jq "$change" <<<"$sample" | activation_failures)"
+    [[ "$got" == "[\"$want\"]" ]] || die "$change failed $got instead of $want"
+  done <<'CASES'
+guard .guards.dm="D"
+barrier .barriers|=.[0:4]
+barrier .barriers[3].incarnation+=1
+barrier .barriers[1].afterUID=.barriers[1].beforeUID
+barrier .barriers[3].fenced=false
+barrier .activeCount=2
+barrier .peerMode="ENFORCE"
+drain .commitWhileBusy=true
+drain .otaAcrossDrain=false
+drain .sentAcrossDrain=false
+legacy .legacySQLState=""
+legacy .legacyClaims=1
+legacy .legacyHandoffs=1
+admission .heldBulk="POSTED"
+admission .heldCommand="SENT"
+admission .missingEvidence="CONTINUE"
+return .resumedHandoffs=0
+CASES
+}
+
+selftest() {
+  local tenant=east clean blocked extra sample change
+  local actual
+  actual="$(expected_writers dci-test-config <<'PODS'
+{"items":[
+  {"metadata":{"name":"new","labels":{"devicechain.io/functional-area":"device-management"}},
+   "spec":{"containers":[{"env":[{"name":"DC_RDB_USER","valueFrom":{"secretKeyRef":{"name":"dm-login"}}}]}]}},
+  {"metadata":{"name":"copy"},"spec":{"containers":[{"envFrom":[{"secretRef":{"name":"dm-login"}}]}]}},
+  {"metadata":{"name":"shared"},"spec":{"volumes":[{"secret":{"secretName":"dci-test-config-mount-0123456789abcdef"}}]}},
+  {"metadata":{"name":"other"},"spec":{"containers":[{}]}}
+]}
+PODS
+)"
+  jq -e '[.[]|[.area,.subject,.code]]|sort == ([
+    ["device-management","new","WRITER_ENFORCEMENT_UNAVAILABLE"],
+    ["device-management","copy","WRITER_UNVERIFIED"],
+    ["device-management","shared","WRITER_UNVERIFIED"],
+    ["command-delivery","shared","WRITER_UNVERIFIED"]]|sort)' <<<"$actual" >/dev/null || die "writer census"
+  clean='{"data":{"tenantControlAdmissionReadiness":{"tenant":"east","prepared":true,"ready":true,"active":false,"effectiveMode":"SHADOW","blockers":[]}}}'
+  judge_readiness '[]' <<<"$clean" || die "clean readiness"
+  extra='[{"area":"device-management","code":"LIVE_OLD_WRITER","subject":"old-dm"}]'
+  blocked="$(jq --argjson b "$extra" '.data.tenantControlAdmissionReadiness |= (.prepared=false | .ready=false | .blockers=$b)' <<<"$clean")"
+  judge_readiness "$extra" <<<"$blocked" || die "blocked readiness"
+  for change in '.active=true' '.prepared=true' '.blockers=[]' '.blockers+=.blockers' \
+      '.blockers[0].subject="other"' '.blockers[0].code="WRITER_UNVERIFIED"' '.blockers[0].area="command-delivery"'; do
+    if jq ".data.tenantControlAdmissionReadiness |= ($change)" <<<"$blocked" | judge_readiness "$extra"; then die "$change"; fi
+  done
+  sample='{"success":true,"attempts":0,"controlAttempts":0,"revisionDelta":1,"controlDelta":1,
+    "result":"WOULD_REFUSE","reason":"CONTROL_HOLD","claim":"hold",
+    "rows":[{"mode":"SHADOW","action":"CONTINUE","baseline":"COMMITTED","result":"WOULD_REFUSE","reason":"CONTROL_HOLD","claim_token":"hold"}]}'
+  controls "$sample"
+  for change in '.attempts+=1' '.revisionDelta=0' '.rows[0].action="REFUSE"' '.rows[0].mode="ENFORCE"' \
+      '.rows[0].result="ADMITTED"' '.rows[0].claim_token="other"' '.rows+=.rows'; do
+    [[ "$(jq "$change" <<<"$sample" | shadow_failures)" != '[]' ]] || die "$change"
+  done
+  sample="$(jq -nc '
+    {tenant:"east",incarnation:3,epoch:17,revision:7} as $id |
+    $id + {guards:{dm:"A",cd:"A",coverage:"A"},oldWriteAcrossPrepare:true,sentAcrossDrain:true,
+      otaAcrossDrain:true,commitWhileBusy:false,handoffWhileFenced:false,drained:true,
+      barriers:(["PREPARE","QUIESCE","COMMIT","device-management","command-delivery"] |
+        map($id + {step:.,beforeUID:"a",afterUID:"b",recovered:true,fenced:true})),
+      activeCount:1,active:true,peer:"west",peerMode:"SHADOW",peerEpoch:null,
+      heldBulk:"CONTROL_HOLD",heldCommand:"CONTROL_HOLD",missingEvidence:"DEFER",heldWrites:0,heldHandoffs:0,
+      legacySQLState:"DCC01",legacyClaims:0,legacyHandoffs:0,returnedMode:"SHADOW",returnedActive:false,
+      resumedPosts:1,resumedHandoffs:1}')"
+  activation_controls "$sample"
+  echo "Claim rig judges passed (fixtures only)"
+}
+
+k() { kubectl --context "$context" -n "$ns" "$@"; }
+sql() {
+  kubectl --context "$context" -n dc-system exec -i "$pg" -- psql -XAtq -v ON_ERROR_STOP=1 \
+    -U postgres -d "$1" <<<"$2" | tr -d '\r'
+}
+
+cleanup() {
+  local rc=$? pid
+  if [[ -n "$restore" ]]; then sql "$restore_db" "$restore" || rc=1; fi
+  if [[ -n "$hold" ]]; then
+    jq -nc --arg t "$hold" '{query:"mutation($t:String!){releaseControlHold(token:$t){token}}",variables:{t:$t}}' |
+      request "$dm_url" access | jq -e --arg h "$hold" '.releaseControlHold.token==$h' >/dev/null || rc=1
+  fi
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  k delete deployment,role,rolebinding,serviceaccount -l "claim-rig=$run" --wait=true --timeout=120s >/dev/null
+  rm -f "$tmp"/{identity,access,forward}
+  rmdir "$tmp"
+  return "$rc"
+}
+
+# Use a pod-specific forward even for UM. Never let a Service select the writer.
+forward() {
+  local pod="$1" port i pid
+  : >"$tmp/forward"
+  kubectl --context "$context" -n "$ns" port-forward "pod/$pod" :8080 >"$tmp/forward" 2>&1 &
+  pid=$!
+  pids+=("$pid")
+  for ((i=0; i<80; i++)); do
+    kill -0 "$pid" || die "forward lost for $pod"
+    port="$(sed -nE 's/^Forwarding from 127\.0\.0\.1:([0-9]+) .*/\1/p' "$tmp/forward")"
+    if [[ "$port" =~ ^[0-9]+$ ]]; then url="http://127.0.0.1:$port/graphql"; return; fi
+    sleep .25
+  done
+  die "no forward for $pod"
+}
+
+request() {
+  curl -fsS --max-time 15 -H "Content-Type: application/json" -H "@$tmp/$2" --data-binary @- "$1" |
+    jq -ce 'select((.errors // []) == [] and .data != null) | .data'
+}
+
+login() {
+  local query='mutation($e:String!,$p:String!){login(email:$e,password:$p){identityToken}}'
+  jq -Rnc --arg q "$query" '{query:$q,variables:{e:"superuser@devicechain.local",p:input}}' <<<"$admin_pw" |
+    curl -fsS --max-time 15 -H 'Content-Type: application/json' --data-binary @- "$um_url" |
+    jq -er '.data.login.identityToken | select(length>0) | "Authorization: Bearer "+.' >"$tmp/identity"
+  jq -c --arg q "$query" '{query:$q,variables:{e:.identity.email,p:.identity.password}}' "$seed" |
+    curl -fsS --max-time 15 -H 'Content-Type: application/json' --data-binary @- "$um_url" |
+    jq -ce --arg t "$tenant" '.data.login.identityToken | select(length>0) |
+      {query:"mutation($i:String!,$t:String!){selectTenant(identityToken:$i,tenant:$t){accessToken}}",variables:{t:$t,i:.}}' |
+    curl -fsS --max-time 15 -H 'Content-Type: application/json' --data-binary @- "$um_url" |
+    jq -er '.data.selectTenant.accessToken | select(length>0) | "Authorization: Bearer "+.' >"$tmp/access"
+}
+
+# Temporary copy of UM with the opt-in census projection. No permissions
+# change for the instance's shared account or any existing Deployment.
+census() {
+  local name="$run-census"
+  for resource in serviceaccount role rolebinding; do
+    local args=()
+    case "$resource" in
+      role) args=(--verb=list --resource=pods) ;;
+      rolebinding) args=(--role="$name" --serviceaccount="$ns:$name") ;;
+    esac
+    k create "$resource" "$name" "${args[@]}" --dry-run=client -o json |
+      jq --arg run "$run" '.metadata.labels["claim-rig"]=$run' | k create -f -
+  done
+  clone "$um" census
+  forward "$pod"
+  um_url="$url"
+  admin_url="${url%/graphql}/admin/graphql"
+}
+
+candidate() {
+  k get pods -l "devicechain.io/functional-area=$1,!claim-rig" -o json |
+    jq -er '[.items[] | select(.metadata.deletionTimestamp==null and
+      any(.status.conditions[]; .type=="Ready" and .status=="True"))][0].metadata.name'
+}
+
+clone() {
+  local area="$1" kind="$2" name="$run-$2" image=""
+  case "$kind" in
+    v*) image="$registry/$area:$kind"; name="${name//./-}" ;;
+    relabeled) image="$registry/$area:${legacy_tag:-v1.16.0}" ;;
+  esac
+  k get deployment "$area" -o json |
+    jq --arg n "$name" --arg run "$run" --arg kind "$kind" --arg image "$image" --arg secret "$config" '
+    {apiVersion,kind,metadata:{name:$n,labels:{"claim-rig":$run}},
+      spec:{replicas:1,selector:{matchLabels:{"claim-copy":$n}},template:.spec.template}} |
+    .spec.template.metadata.labels += {"claim-rig":$run,"claim-copy":$n} |
+    .spec.template.spec |= (
+      if $image!="" then .containers[0].image=$image else . end |
+      if $kind=="census" then
+        .serviceAccountName=$n | .automountServiceAccountToken=false |
+        .containers[0].env += [{name:"DC_CLAIM_READINESS_CONFIG_SECRET",value:$secret}] |
+        .containers[0].volumeMounts += [{name:"census",mountPath:"/var/run/devicechain/claim-readiness",readOnly:true}] |
+        .volumes += [{name:"census",projected:{sources:[
+          {serviceAccountToken:{path:"token",expirationSeconds:3600}},
+          {configMap:{name:"kube-root-ca.crt"}},
+          {downwardAPI:{items:[{path:"namespace",fieldRef:{fieldPath:"metadata.namespace"}}]}}]}}]
+      elif $kind=="wrong-uid" then
+        .containers[0].env |= map(if .name=="DC_POD_UID" then {name:.name,value:"wrong-uid"} else . end)
+      elif $kind=="unreachable" then
+        .containers[0] |= (.image="registry.k8s.io/pause:3.10" | del(.args,.command,.readinessProbe,.livenessProbe,.startupProbe))
+      elif $kind=="terminating" then
+        .terminationGracePeriodSeconds=45 | .containers[0].lifecycle.preStop={sleep:{seconds:30}}
+      else . end) |
+    if $kind=="relabeled" or $kind=="unreachable" then del(.spec.template.metadata.labels["devicechain.io/functional-area"]) else . end' |
+    k create -f -
+  k rollout status "deployment/$name" --timeout=240s
+  pod="$(k get pods -l "claim-copy=$name" -o json | jq -er '.items|select(length==1)|.[0].metadata.name')"
+  copy="$name"
+}
+
+snapshot() {
+  local area db state
+  sql "$um_db" "SELECT jsonb_build_array(
+    (SELECT coalesce(jsonb_agg(p ORDER BY tenant_id,revision),'[]') FROM \"$um\".iam_control_admission_policy_revisions p
+      WHERE tenant_id IN ('','$tenant','$peer')),
+    (SELECT count(*) FROM \"$um\".iam_control_activation_events WHERE tenant_id IN ('$tenant','$peer')))" |
+    jq -ce 'select(.[1]==0)' || return 1
+  for area in "$dm" "$cd_area"; do
+    db="$dm_db"; if [[ "$area" == "$cd_area" ]]; then db="$cd_db"; fi
+    state="$(sql "$db" "SET search_path=\"$area\";
+      SELECT jsonb_build_object('policies',(SELECT jsonb_agg(to_jsonb(p)-'synced_at' ORDER BY tenant_id)
+        FROM control_admission_policies p WHERE tenant_id IN ('$tenant','$peer')),
+        'stages',(SELECT count(*) FROM control_activation_stages WHERE tenant_id IN ('$tenant','$peer')))")" || return 1
+    jq -ce --arg t "$tenant" 'select(.stages==0 and any(.policies[]; .tenant_id==$t) and
+      all(.policies[]; .effective=="SHADOW" and has("activation_epoch") and .activation_epoch==null))' <<<"$state" || return 1
+  done
+  sql "$cd_db" "SELECT count(*) FROM \"$cd_area\".command_control_verdicts
+    WHERE tenant_id IN ('$tenant','$peer') AND activation_epoch IS NOT NULL" | grep -x 0
+}
+
+readiness() {
+  jq -nc --arg t "$tenant" '{query:"query($t:String!){tenantControlAdmissionReadiness(tenant:$t){tenant effectiveMode prepared ready active blockers{area code subject}} tenantControlAdmissionPolicy(tenant:$t){activationRevision effectiveMode}}",variables:{t:$t}}' |
+    curl -fsS --max-time 10 -H "@$tmp/identity" -H 'Content-Type: application/json' --data-binary @- "$admin_url"
+}
+
+probe() {
+  local expected="$1" reply revision
+  if [[ $# -gt 1 ]]; then reply="$2"; else reply="$(readiness)"; fi
+  judge_readiness "$expected" <<<"$reply" || die "wanted $expected, got $reply"
+  revision="$(jq -er '.data.tenantControlAdmissionPolicy | select(.effectiveMode=="SHADOW") | .activationRevision' <<<"$reply")"
+  jq -nc --arg t "$tenant" --arg r "$revision" '{query:"mutation($t:String!,$r:String!){setTenantControlAdmissionPolicy(tenant:$t,requestedMode:\"ENFORCE\",expectedRevision:$r,reason:\"mixed writer drill\"){effectiveMode}}",variables:{t:$t,r:$r}}' |
+    curl -fsS --max-time 10 -H "@$tmp/identity" -H 'Content-Type: application/json' --data-binary @- "$admin_url" |
+    jq -e '.data.setTenantControlAdmissionPolicy==null and (.errors|length)==1 and
+      (.errors[0].message|contains("requestedMode must be INHERIT or SHADOW"))' >/dev/null || die "wrong refusal"
+  unchanged
+}
+
+unchanged() {
+  local after
+  after="$(snapshot)" || die "missing policy, stage or activation epoch changed"
+  [[ "$after" == "$before" ]] || die "policy changed"
+}
+
+# One device, one declared key, one batch member. Compare actual deltas
+# against the same candidate's unheld control, not against wall-clock totals.
+head_revision() {
+  sql "$dm_db" "SELECT max(revision) FROM \"$dm\".device_configuration_revisions
+    WHERE tenant_id='$tenant' AND device_id=$device"
+}
+
+write_effect() {
+  sequence=$((sequence+1))
+  local area="$1" endpoint="$2" id="$run-$sequence" prior delta=0 attempts=0 db query rows result=ADMITTED reason=NONE claim="" i
+  if [[ "$area" == "$dm" ]]; then
+    prior="$(head_revision)"
+    jq -nc --arg id "$id" '{query:"mutation($r:EntityAttributeSetRequest!){setEntityAttribute(request:$r){attrKey}}",
+      variables:{r:{entityType:"device",entity:"apiprobe-device",scope:"SHARED",attrKey:"apiprobe-config-mode",valueType:"STRING",value:$id}}}' |
+      request "$endpoint" access | jq -e '.setEntityAttribute.attrKey=="apiprobe-config-mode"' >/dev/null
+    delta=$(( $(head_revision) - prior ))
+    [[ "$delta" == 1 ]] || die "desired revision advanced by $delta"
+    db="$dm_db"
+    query="SELECT jsonb_agg(j) FROM \"$dm\".entity_attribute_generations g JOIN \"$dm\".control_admission_journal j
+      ON j.tenant_id=g.tenant_id AND j.point=g.attr_key AND j.effect_id='attribute/'||g.device_id||'/SHARED/'||g.generation
+      WHERE g.tenant_id='$tenant' AND g.device_id=$device AND g.scope='SHARED' AND g.attr_key='apiprobe-config-mode'
+      AND j.stage='attribute_observation' AND j.kind='DIRECT'"
+  else
+    jq -nc --arg id "$id" '{query:"mutation($r:CommandBatchCreateRequest!){createCommandBatch(request:$r){batch{accepted} rejection{code}}}",
+      variables:{r:{token:$id,name:"reboot",payload:"{\"delaySeconds\":5}",deviceTokens:["apiprobe-device"],allowPartial:false}}}' |
+      request "$endpoint" access | jq -e '.createCommandBatch | .rejection==null and .batch.accepted==1' >/dev/null
+    db="$cd_db"
+    local from="FROM \"$cd_area\".commands c JOIN \"$cd_area\".command_batches b ON b.tenant_id=c.tenant_id AND b.id=c.batch_id"
+    local where="WHERE c.tenant_id='$tenant' AND b.token='$id' AND c.device_token='apiprobe-device' AND c.name='reboot'"
+    attempts="$(sql "$db" "SELECT coalesce(c.delivery_attempts,0) $from $where")"
+    [[ "$attempts" =~ ^[0-9]+$ ]] || die "missing command"
+    query="SELECT jsonb_agg(j) $from JOIN \"$cd_area\".control_admission_journal j ON j.tenant_id=c.tenant_id
+      AND j.effect_id=c.token AND j.attempt=c.id AND j.point=c.name AND j.stage='command_enqueue' $where"
+    if [[ -n "$hold" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
+  fi
+  for ((i=0;i<30;i++)); do
+    rows="$(sql "$db" "$query")"
+    [[ -z "$rows" ]] || break
+    sleep .3
+  done
+  [[ -n "$rows" ]] || die "no winning receipt for $id"
+  if [[ -z "$hold" ]]; then
+    if [[ "$area" == "$dm" ]]; then control_delta="$delta"; else control_attempts="$attempts"; fi
+  fi
+  local sample
+  sample="$(jq -nc --argjson rows "$rows" --arg result "$result" --arg reason "$reason" --arg claim "$claim" \
+    --argjson delta "$delta" --argjson attempts "$attempts" --argjson cd "$control_delta" --argjson ca "$control_attempts" \
+    --arg area "$area" '{success:true,rows:$rows,result:$result,reason:$reason,claim:$claim,revisionDelta:$delta,attempts:$attempts,
+      controlDelta:(if $area=="device-management" then $cd else 0 end),controlAttempts:(if $area=="command-delivery" then $ca else 0 end)}')"
+  require_clean "$sample"
+  if [[ "$area" == "$cd_area" && -n "$hold" && "$endpoint" == "$cd_url" && "$planted" == false ]]; then
+    live_controls "$sample" "$query" "$id"
+    planted=true
+  fi
+}
+
+# Reuse the exact winner read in a rolled-back deletion. Feed the same
+# effect judge an actual refused response from this pod, preserving the
+# good receipt so a missing journal row cannot explain its failure.
+live_controls() {
+  local sample="$1" query="$2" id="$3" removed got response
+  removed="$(sql "$cd_db" "BEGIN;
+    DELETE FROM \"$cd_area\".control_admission_journal j USING \"$cd_area\".commands c, \"$cd_area\".command_batches b
+      WHERE j.tenant_id='$tenant' AND c.tenant_id=j.tenant_id AND b.tenant_id=j.tenant_id AND b.token='$id'
+        AND c.batch_id=b.id AND j.effect_id=c.token AND j.attempt=c.id AND j.stage='command_enqueue';
+    SELECT coalesce(($query),'[]'::jsonb); ROLLBACK;")"
+  got="$(jq --argjson rows "$removed" '.rows=$rows' <<<"$sample" | shadow_failures)"
+  [[ "$got" == '["receipt"]' ]] || die "deleted winner failed $got"
+  response="$(jq -nc --arg t "$id-refused" '{query:"mutation($r:CommandBatchCreateRequest!){createCommandBatch(request:$r){batch{accepted} rejection{code}}}",
+    variables:{r:{token:$t,name:"reboot",allowPartial:false}}}' | request "$cd_url" access |
+    jq -ce '.createCommandBatch | select(.batch==null and .rejection.code=="BATCH_TARGET_AMBIGUOUS")')"
+  got="$(jq --argjson response "$response" '.success=($response.batch.accepted==1 and $response.rejection==null)' \
+    <<<"$sample" | shadow_failures)"
+  [[ "$got" == '["effect"]' ]] || die "refused request failed $got"
+}
+
+# The apiprobe campaign is intentionally disabled. Derive absent paths
+# independently from committed observations, not from the readiness answer.
+missing_paths() {
+  local area="$1" db="$2" paths="$3"
+  sql "$db" "SELECT coalesce(jsonb_agg(jsonb_build_object('area','$area','code','PATH_OBSERVATION_MISSING','subject',path)),'[]')
+    FROM (VALUES $paths) AS required(path,stage,kind,baseline)
+    WHERE NOT EXISTS (SELECT 1 FROM \"$area\".control_admission_journal j
+      WHERE tenant_id='$tenant' AND j.stage=required.stage AND (required.kind='' OR j.kind=required.kind)
+      AND j.inserted_at > now()-interval '7 days' AND j.baseline=required.baseline AND mode='SHADOW' AND action='CONTINUE'
+      AND result IN ('ADMITTED','MANUAL_OVER_HOLD','WOULD_REFUSE'))"
+}
+
+# Each shared instance document is a possible login to BOTH stores. A
+# different service cannot answer the UID/area-bound question for that store.
+inventory() { k get pods -o json | expected_writers "$config"; }
+
+expected_writers() {
+  jq -ce --arg dm "$dm" --arg cd "$cd_area" --arg config "$1" '
+    def owner: .metadata.labels["devicechain.io/functional-area"];
+    def containers: (.spec.containers[]?,.spec.initContainers[]?,.spec.ephemeralContainers[]?);
+    def credentials:
+      (containers | .env[]?.valueFrom.secretKeyRef.name, .envFrom[]?.secretRef.name),
+      (.spec.volumes[]? | .secret.secretName, .projected.sources[]?.secret.name);
+    [($dm,$cd) as $area |
+      [.items[] | select(owner==$area) | containers | .env[]? |
+        select(.name=="DC_RDB_USER") | .valueFrom.secretKeyRef.name // empty] as $logins |
+      .items[] | select(.status.phase!="Succeeded" and .status.phase!="Failed") |
+      select(owner==$area or any(credentials | strings; . as $s |
+        $s==$config or startswith($config+"-mount-") or ($logins|index($s))!=null)) |
+      {area:$area,subject:.metadata.name,code:(if owner==$area
+        then "WRITER_ENFORCEMENT_UNAVAILABLE" else "WRITER_UNVERIFIED" end)}] |
+    select(length>0)'
+}
+
+terminate_copy() {
+  k delete deployment "$copy" --cascade=foreground --wait=false
+  k wait --for=jsonpath='{.metadata.deletionTimestamp}' "pod/$pod" --timeout=10s
+}
+
+remove_copy() {
+  k delete deployment "$copy" --ignore-not-found --wait=true --timeout=120s
+  k wait --for=delete "pod/$pod" --timeout=120s
+  sleep 2
+}
+
+mixed() {
+  local area kind expected code additions
+  for area in "$dm" "$cd_area"; do
+    for kind in v1.15.0 v1.16.0 relabeled wrong-uid unreachable terminating; do
+      clone "$area" "$kind"
+      code=WRITER_UNVERIFIED
+      case "$kind" in
+        v*|relabeled)
+          code=LIVE_OLD_WRITER
+          forward "$pod"
+          write_effect "$area" "$url" ;;
+        terminating) terminate_copy ;;
+      esac
+      # Journal traffic drives both policy refreshers. A long image pull
+      # must not leave the untouched owner with a stale projection.
+      write_effect "$dm" "$dm_url"
+      write_effect "$cd_area" "$cd_url"
+      additions="$(inventory | jq -ce --arg p "$pod" --arg a "$area" --arg c "$code" '
+        [.[] | select(.subject==$p) | if .area==$a then .code=$c else . end] |
+        select(any(.[]; .area==$a and .code==$c))')"
+      expected="$(jq -c --argjson x "$additions" '.+$x' <<<"$base")"
+      sleep 2
+      probe "$expected"
+      remove_copy
+      probe "$base"
+      echo "$area $kind: exact blockers and no transition"
+    done
+  done
+}
+
+defect() {
+  local area="$1" code="$2" subject="$3" plant="$4" undo="$5" expected
+  restore_db="$dm_db"
+  if [[ "$area" == "$cd_area" ]]; then restore_db="$cd_db"; fi
+  expected="$(jq -c --arg a "$area" --arg c "$code" --arg s "$subject" \
+    '.+[{area:$a,code:$c,subject:$s}]' <<<"$base")"
+  # A refresh may beat the probe. Retry only an exact restoration
+  # of the baseline, and always require that we saw the planted defect.
+  local attempt reply
+  for attempt in 1 2 3 4 5; do
+    sleep 2
+    sql "$restore_db" "$plant"
+    restore="$undo"
+    reply="$(readiness)"
+    if [[ "$code" != *_STALE || "$attempt" == 5 ]] || ! judge_readiness "$base" <<<"$reply"; then
+      break
+    fi
+    sql "$restore_db" "$restore"
+    restore=""
+  done
+  probe "$expected" "$reply"
+  write_effect "$dm" "$dm_url"
+  write_effect "$cd_area" "$cd_url"
+  sql "$restore_db" "$restore"
+  restore=""
+  sleep 3
+  probe "$base"
+  echo "$area $code $subject: detected and restored"
+}
+
+store_controls() {
+  local area table trigger definition path filter backup
+  for area in "$dm" "$cd_area"; do
+    table="\"$area\".control_admission_journal"
+    path=shared_attribute
+    filter="stage='attribute_observation' AND kind='DIRECT'"
+    if [[ "$area" == "$cd_area" ]]; then path=command_enqueue; filter="stage='command_enqueue'"; fi
+    backup="\"$area\".\"$run-backup\""
+    defect "$area" PATH_OBSERVATION_MISSING "$path" \
+      "BEGIN; CREATE TABLE $backup AS WITH removed AS (DELETE FROM $table WHERE tenant_id='$tenant' AND $filter RETURNING *) SELECT * FROM removed; COMMIT;" \
+      "BEGIN; INSERT INTO $table SELECT * FROM $backup; DROP TABLE $backup; COMMIT;"
+  done
+  table="\"$dm\".entity_attributes"
+  trigger=dc_enforce_control_write
+  definition="$(sql "$dm_db" "SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid='$table'::regclass AND tgname='$trigger' AND tgenabled='D'")"
+  [[ "$definition" == CREATE* ]] || die "missing dormant DM guard"
+  defect "$dm" DATABASE_GUARD_MISSING "" "DROP TRIGGER $trigger ON $table" \
+    "BEGIN; $definition; ALTER TABLE $table DISABLE TRIGGER $trigger; COMMIT;"
+  table="\"$cd_area\".commands"
+  trigger=dc_enforce_dispatch_control
+  defect "$cd_area" DATABASE_GUARD_INCORRECT "" "ALTER TABLE $table ENABLE TRIGGER $trigger" \
+    "ALTER TABLE $table DISABLE TRIGGER $trigger"
+  # The normal refreshers repair timestamps. Restore a saved stamp only
+  # if the worker has not already replaced the planted value.
+  stale "$dm" POLICY_FLOOR_STALE control_admission_policies synced_at ""
+  stale "$cd_area" CLAIM_FLOOR_STALE command_control_floors synced_at ""
+  stale "$cd_area" COMMAND_VERDICT_STALE command_control_verdicts refresh_after \
+    "AND command_id IN (SELECT id FROM \"$cd_area\".commands WHERE tenant_id='$tenant' AND status IN ('QUEUED','HELD','PARKED','SENT'))"
+}
+
+stale() {
+  local area="$1" code="$2" table="\"$1\".$3" col="$4" predicate="$5" backup="\"$1\".\"$run-stamps\""
+  defect "$area" "$code" "" \
+    "BEGIN; CREATE TABLE $backup AS SELECT ctid AS old_id,$col AS stamp FROM $table WHERE tenant_id='$tenant' $predicate;
+     ALTER TABLE $backup ADD COLUMN new_id tid;
+     WITH changed AS (UPDATE $table t SET $col='2000-01-01' FROM $backup b WHERE t.ctid=b.old_id RETURNING t.ctid,b.old_id)
+     UPDATE $backup b SET new_id=c.ctid FROM changed c WHERE c.old_id=b.old_id; COMMIT;" \
+    "BEGIN; UPDATE $table t SET $col=b.stamp FROM $backup b WHERE t.tenant_id='$tenant' AND t.ctid=b.new_id AND t.$col='2000-01-01';
+     DROP TABLE $backup; COMMIT;"
+}
+
+shadow() {
+  context="$1"; ns="$2"; pg="$3"; dm_db="$4"; cd_db="$5"; um_db="$6"; seed="$7"; registry="$9"
+  [[ "$context" == kind-* && "$ns" == dci-* ]] || die "expected the upgrade rig kind instance"
+  tenant="$(jq -er .tenant "$seed")"
+  peer="$(jq -er .tenant "$8")"
+  [[ "$tenant" =~ ^[a-zA-Z0-9_-]+$ && "$peer" =~ ^[a-zA-Z0-9_-]+$ && "$tenant" != "$peer" ]] || die "bad tenants"
+  IFS= read -r admin_pw
+  config="$ns-config"
+  run="claims-$$-$RANDOM"
+  tmp="$(mktemp -d)"
+  pids=(); restore=""; hold=""
+  trap cleanup EXIT
+  device="$(sql "$dm_db" "SELECT id FROM \"$dm\".devices WHERE tenant_id='$tenant' AND token='apiprobe-device' AND deleted_at IS NULL")"
+  [[ "$device" =~ ^[0-9]+$ ]] || die "no seeded device"
+  census
+  login
+  forward "$(candidate "$dm")"; dm_url="$url"
+  forward "$(candidate "$cd_area")"; cd_url="$url"
+  control_delta=0; control_attempts=0; planted=false; sequence=0
+  write_effect "$dm" "$dm_url"
+  write_effect "$cd_area" "$cd_url"
+  before="$(snapshot)"
+  hold="$(jq -nc '{query:"mutation($r:ControlHoldPlaceRequest!){placeControlHold(request:$r){token}}",
+    variables:{r:{scope:{kind:"DEVICE",token:"apiprobe-device"},points:[{kind:"ALL"}],
+      expiresAt:(now+7200|todate),reason:"mixed writer SHADOW rehearsal"}}}' |
+    request "$dm_url" access | jq -er '.placeControlHold.token | select(length>0)')"
+  sleep 3
+  write_effect "$dm" "$dm_url"
+  write_effect "$cd_area" "$cd_url"
+  local writers paths_dm paths_cd
+  writers="$(inventory)"
+  paths_dm="$(missing_paths "$dm" "$dm_db" "('shared_attribute','attribute_observation','DIRECT','COMMITTED'),('bulk_attribute','attribute_observation','BULK','COMMITTED')")"
+  paths_cd="$(missing_paths "$cd_area" "$cd_db" "('command_enqueue','command_enqueue','','COMMITTED'),('command_dispatch','command_dispatch','','COMMITTED'),('campaign_firing','campaign_firing','','DISPATCHED')")"
+  base="$(jq -nce --argjson w "$writers" --argjson d "$paths_dm" --argjson c "$paths_cd" '$w+$d+$c')"
+  probe "$base"
+  mixed
+  store_controls
+  unchanged
+  [[ "$planted" == true ]] || die "live controls did not run"
+  echo "SHADOW mixed writers and independent controls passed"
+}
+
+# The v2 coordinator and grant APIs don't exist in the dormant release.
+# The RC adapter supplies those operations and raw observations. The rig
+# controls the pod lifecycle, barrier order, fault schedule and verdict.
+activation() {
+  local driver="$1" area kind expected step owner uid replacement ack facts barriers='[]' evidence
+  context="$2"; ns="$3"; tenant="$4"; peer="$5"
+  [[ -x "$driver" && "$context" == kind-* && "$ns" == dci-* && -n "$tenant" && -n "$peer" && "$peer" != "$tenant" ]] ||
+    die "activation requires the RC adapter and two distinct tenants in a disposable kind instance"
+  export CLAIM_CONTEXT="$context" CLAIM_NAMESPACE="$ns" CLAIM_TENANT="$tenant" CLAIM_PEER="$peer"
+  run="claims-$$-$RANDOM"
+  config="$ns-config"
+  legacy_tag=v1.18.0
+  registry=ghcr.io/devicechain-io
+  trap 'k delete deployment -l "claim-rig=$run" --wait=true --timeout=120s' EXIT
+  "$driver" readiness | judge_readiness '[]'
+  for area in "$dm" "$cd_area"; do
+    for kind in v1.18.0 relabeled wrong-uid unreachable terminating; do
+      clone "$area" "$kind"
+      if [[ "$kind" == terminating ]]; then terminate_copy; fi
+      expected=WRITER_UNVERIFIED
+      case "$kind" in v*|relabeled) expected=LIVE_OLD_WRITER ;; esac
+      sleep 2
+      "$driver" readiness | judge_readiness "$(jq -nc --arg a "$area" --arg c "$expected" --arg p "$pod" \
+        '[{area:$a,code:$c,subject:$p}]')"
+      "$driver" request-blocked | jq -e '.refused==true and .requests==0 and .events==0 and .stages==0 and .epochs==0 and .policyChanged==false' >/dev/null
+      remove_copy
+    done
+  done
+  "$driver" readiness | judge_readiness '[]'
+  "$driver" hold-old-sql-and-grants
+  "$driver" request-enforce
+  "$driver" wait-prepare-contention
+  "$driver" release-old-sql
+  for step in PREPARE QUIESCE COMMIT "$dm" "$cd_area"; do
+    owner="$("$driver" wait-barrier "$step")"
+    uid="$(coordinator_uid "$owner")"
+    k delete pod "$owner" --grace-period=0 --force --wait=true
+    replacement="$("$driver" wait-recovery "$step")"
+    ack="$("$driver" read-barrier "$step" | jq -ce --arg s "$step" --arg old "$uid" \
+      --arg new "$(coordinator_uid "$replacement")" 'select(.step==$s) + {beforeUID:$old,afterUID:$new}')"
+    barriers="$(jq -ce --argjson row "$ack" '.+[$row]' <<<"$barriers")"
+    "$driver" resume "$step"
+    if [[ "$step" == PREPARE ]]; then
+      "$driver" wait-drain sent ota
+      "$driver" release-sent
+      "$driver" wait-drain ota
+      "$driver" release-ota
+    fi
+  done
+  "$driver" held-bulk-command-and-missing-evidence
+  for area in "$dm" "$cd_area"; do
+    clone "$area" v1.18.0
+    "$driver" legacy-write "$area" "$pod"
+    remove_copy
+  done
+  "$driver" return-shadow-and-retry
+  facts="$("$driver" observations)"
+  evidence="$(jq -ce --arg t "$tenant" --arg p "$peer" --argjson b "$barriers" \
+    'select(.tenant==$t and .peer==$p) + {barriers:$b}' <<<"$facts")"
+  activation_controls "$evidence"
+  echo "Activation, recovery and return to SHADOW passed"
+}
+
+coordinator_uid() {
+  k get pod "$1" -o json | jq -er --arg um "$um" \
+    'select(.metadata.labels["devicechain.io/functional-area"]==$um) | .metadata.uid | select(length>0)'
+}
+
+case "${1:-}" in
+  selftest) selftest ;;
+  shadow) shift; shadow "$@" ;;
+  activation) shift; activation "$@" ;;
+  *) die "usage: bash hack/claim-activation-rig.sh selftest | shadow (via upgrade-rig.sh claims) | activation ADAPTER CONTEXT NAMESPACE TENANT PEER" ;;
+esac
