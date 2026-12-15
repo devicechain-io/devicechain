@@ -331,7 +331,7 @@ func (n *PolicyNotifier) Notify(ctx context.Context, event *dmcontract.AlarmStat
 		return n.announceClear(ctx, event, false, false)
 	case dmcontract.AlarmEventDeescalated:
 		return n.applyLifecycle(ctx, event.AlarmToken, "de-escalation", func(c context.Context) error {
-			return n.api.TouchSeverity(c, event.AlarmToken, event.Severity, event.RaisedTime)
+			return n.api.TouchSeverity(c, event.AlarmToken, event.Severity, event.RaisedTime, event.OccurredTime)
 		})
 	case dmcontract.AlarmEventRaised, dmcontract.AlarmEventEscalated:
 		return n.dispatch(ctx, event)

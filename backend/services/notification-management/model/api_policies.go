@@ -276,10 +276,12 @@ func (api *Api) UpdateNotificationPolicy(ctx context.Context, token string,
 			// the new ones: released if the policy is no longer quiet for it, held again
 			// (to the new end) if it still is. Without this, shortening tonight's quiet
 			// hours would still wait for the end of the stretch that held the page.
-			// Keep release_at intact for senders already holding a lease. Older
-			// schedulers rely on that column alone to avoid a second delivery.
+			// A legacy sender changes release_at alone. Only shorten a known
+			// hold whose schedule is still intact. Unknown legacy rows keep
+			// their existing deadline, just like an in-flight lease.
 			now := time.Now()
 			if err := tx.Model(&NotificationDeferral{}).Where("policy_id = ?", policy.ID).
+				Where("release_at = hold_until").
 				Where("lease_until IS NULL OR lease_until <= ?", now).
 				Update("release_at", now).Error; err != nil {
 				return err
