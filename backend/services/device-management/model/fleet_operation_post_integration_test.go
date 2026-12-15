@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -95,7 +96,7 @@ func TestTheTryLockTakesTheSameKeyAsTheBlockingLock(t *testing.T) {
 	require.NoError(t, waiter.Exec(`SELECT set_config('lock_timeout', '300ms', true)`).Error)
 	err := waiter.Exec(`SELECT "device-management".dc_entity_attr_lock('device', ?)`, id).Error
 	require.Error(t, err)
-	require.Equal(t, "55P03", attributeSQLState(err))
+	require.Equal(t, "55P03", rdb.SQLState(err))
 }
 
 func TestConcurrentPostersOfOneLineApplyTheEffectOnce(t *testing.T) {

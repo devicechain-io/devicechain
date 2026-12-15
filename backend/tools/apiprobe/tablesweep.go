@@ -501,6 +501,15 @@ var tableSweepExemptions = map[string]string{
 		"sealed day's cutoff falls after the tenant's earliest live device, and the table must then hold a " +
 		"row. The seeded devices themselves are covered, and the purge coverage gate proves the table's " +
 		"tenant column.",
+	"command-delivery.tenant_usage_commands": "one row per tenant per SEALED UTC day of accepted " +
+		"commands. Admissions are counted into tenant_usage_command_stripes (one row per writer), and a " +
+		"day's stripes are folded into this table only when the coverage row's sealed_through is advanced " +
+		"past it (the seal_usage_commands trigger, backend/services/command-delivery/model/" +
+		"migration_usage_stripes.go), which happens on the first usage read after that UTC day ends. A " +
+		"tenant seeded and swept inside one UTC day therefore holds its count in the stripes, which are " +
+		"swept and covered, and none here yet. This exemption holds only while no sealed day covers a " +
+		"command the tenant admitted: tableSweepExemptUnless lifts it automatically once one does, and the " +
+		"table must then hold a row. The purge coverage gate proves the table's tenant column.",
 
 	// ---- instance-level role grants --------------------------------------------
 	"user-management.iam_identity_system_roles": "joins an identity to a SYSTEM role, and only the " +
@@ -545,6 +554,7 @@ var tableSweepExemptions = map[string]string{
 // errors fails the sweep: it never defaults to exempt.
 var tableSweepExemptUnless = map[string]func(ctx context.Context, db *gorm.DB, tenant string) (rowsExpected bool, why string, err error){
 	"device-management.tenant_usage_inventory": usageInventoryRowsExpected,
+	"command-delivery.tenant_usage_commands":   usageCommandsRowsExpected,
 }
 
 // usageInventoryRowsExpected: sealUsageInventory inserts a seal for day D and, in the same
@@ -570,6 +580,31 @@ func usageInventoryRowsExpected(ctx context.Context, db *gorm.DB, tenant string)
 		return false, "", nil
 	}
 	return true, "sealed day " + *day + " covers the tenant's live devices", nil
+}
+
+// usageCommandsRowsExpected: sealing day D folds every stripe of a day <= D into
+// tenant_usage_commands in the same transaction, so the tenant must hold a row once the
+// sealed day has passed a day on which it admitted a command inside the covered range.
+// A command's created_at and the trigger's admission clock can straddle midnight, so only
+// a command from a day strictly BEFORE sealed_through lifts the exemption: the condition
+// may hold the exemption a day longer, never demand a row that cannot exist.
+func usageCommandsRowsExpected(ctx context.Context, db *gorm.DB, tenant string) (bool, string, error) {
+	var day *string
+	err := db.WithContext(ctx).Raw(`SELECT to_char(c.sealed_through, 'YYYY-MM-DD')
+		FROM "command-delivery".usage_command_coverage c
+		WHERE c.sealed_through IS NOT NULL AND EXISTS (
+			SELECT 1 FROM "command-delivery".commands m
+			WHERE m.tenant_id = ?
+			AND (m.created_at AT TIME ZONE 'UTC')::date >= c.first_day
+			AND (m.created_at AT TIME ZONE 'UTC')::date < c.sealed_through
+		)`, tenant).Scan(&day).Error
+	if err != nil {
+		return false, "", err
+	}
+	if day == nil {
+		return false, "", nil
+	}
+	return true, "sealed day " + *day + " covers a command the tenant admitted", nil
 }
 
 // liftedExemption records a conditional exemption that was dropped for this scan.

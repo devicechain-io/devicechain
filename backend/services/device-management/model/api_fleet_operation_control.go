@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -243,7 +244,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		bulkMetrics.transition(enteredDispatch, reason)
 	}
 	bulkMetrics.refused(err)
-	if lockTimedOut(err) {
+	if rdb.IsLockNotAvailable(err) {
 		err = fleetErr(FleetCodeFencePending, "the operation is still draining in-flight work; retry")
 	}
 	var refusal *FleetOperationError
@@ -391,7 +392,7 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 	}
 	for _, key := range []int64{fleetAdmissionTenantKey(tenant), fleetAdmissionInstanceKey()} {
 		if err := fleetLock(tx, key, false); err != nil {
-			if lockTimedOut(err) {
+			if rdb.IsLockNotAvailable(err) {
 				return fleetErr(FleetCodeAdmissionBusy, "bulk change admission is busy; retry")
 			}
 			return err

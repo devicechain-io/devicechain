@@ -76,7 +76,7 @@ func requireProposalAudit(t *testing.T, line map[string]any, proposal, verdict s
 
 func TestReadAuditHasNoProposalDecision(t *testing.T) {
 	// Reads of the proposal ledger are still reads, including after an action on the same session.
-	_, url := newRecordingUpstream(t, `{"data":{"proposeAlarmAction":{"status":"PENDING_APPROVAL","verdict":"APPROVE","proposal":{"token":"p1"}},"agentProposal":{"token":"p1"},"agentProposals":{"results":[{"token":"p1"}]},"devices":{"results":[]}}}`)
+	_, url := newRecordingUpstream(t, `{"data":{"proposeAlarmAction":{"status":"PENDING_APPROVAL","verdict":"APPROVE","proposal":{"token":"p1"}},"agentProposal":{"token":"p1"},"agentProposals":{"results":[{"token":"p1"}],"pagination":{"totalRecords":1}},"devices":{"results":[]}}}`)
 	cs, _ := proposalSession(t, url, true, "read-only act:alarms")
 	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "propose_alarm_action", Arguments: proposalArguments()})
 	mustSucceed(t, res, err)

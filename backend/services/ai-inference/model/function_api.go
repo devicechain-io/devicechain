@@ -233,10 +233,8 @@ func (api *Api) ClearFunctionModel(ctx context.Context, tenantToken, function st
 	case err != nil:
 		return false, err
 	}
-	if err := api.sys(ctx).Delete(&existing).Error; err != nil {
-		return false, err
-	}
-	return true, nil
+	result := api.sys(ctx).Delete(&existing)
+	return result.Error == nil && result.RowsAffected == 1, result.Error
 }
 
 // ListFunctionAssignments returns one tenant's stored choices with their providers, for

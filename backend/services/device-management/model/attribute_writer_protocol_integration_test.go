@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -52,7 +53,7 @@ func markAsProtocolWriter(t *testing.T, tx *gorm.DB) {
 func requireDCAP1(t *testing.T, err error, what string) {
 	t.Helper()
 	require.Error(t, err, what)
-	require.Equal(t, "DCAP1", attributeSQLState(err), what)
+	require.Equal(t, "DCAP1", rdb.SQLState(err), what)
 }
 
 func TestTheDatabaseRefusesAnUnmarkedDeviceSharedAttributeWrite(t *testing.T) {
@@ -163,7 +164,7 @@ func TestTheShippedGuardReadsAsEnforcedAndActivationHoldsItInPlace(t *testing.T)
 			return tx.Exec(ddl).Error
 		})
 		require.Error(t, err, ddl)
-		require.Equal(t, "55P03", attributeSQLState(err), ddl)
+		require.Equal(t, "55P03", rdb.SQLState(err), ddl)
 	}
 	close(release)
 	require.NoError(t, <-done)

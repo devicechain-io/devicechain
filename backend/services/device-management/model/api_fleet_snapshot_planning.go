@@ -10,9 +10,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -191,10 +193,19 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		if err := api.fleetAdmit(ctx, tx, int(snap.DeviceCount), &limits); err != nil {
 			return err
 		}
+		var required sql.NullBool
+		if input.Patch != nil {
+			active, err := attributeActivation(tx)
+			if err != nil {
+				return err
+			}
+			required = sql.NullBool{Bool: active.Mode == control.ModeEnforce, Valid: true}
+		}
 		s := input.Safety
 		op = FleetOperation{
 			Token: token, Name: input.Name, Kind: input.Kind, Dispatch: FleetDispatchPlanning, Evidence: FleetEvidenceOpen,
 			RequestDigest: digest, Intent: intent, ContractVersion: input.contractVersion(),
+			ClaimsRequired: required,
 			DriverProtocol: int32(fleetRequiredProtocol(input.Kind, fleetTargetKindSnapshot)),
 			TargetKind:     fleetTargetKindSnapshot, TargetCount: snap.DeviceCount,
 			SnapshotId:     sql.NullInt64{Int64: int64(snap.ID), Valid: true},
@@ -216,7 +227,7 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		}
 		return fleetSnapshotPlanStillLive(tx, op.ExpiresAt.Time)
 	})
-	if lockTimedOut(err) {
+	if rdb.IsLockNotAvailable(err) {
 		return nil, fleetErr(FleetCodeAdmissionBusy, "fleet operation admission is busy; retry")
 	}
 	if err != nil {

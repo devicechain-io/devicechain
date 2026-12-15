@@ -212,7 +212,7 @@ func (api *Api) runControlClaimTx(ctx context.Context, group bool, fn func(tx *g
 		}
 		return fn(tx, now)
 	})
-	if lockTimedOut(err) {
+	if rdb.IsLockNotAvailable(err) {
 		return fmt.Errorf("%w: %v", ErrControlClaimsBusy, err)
 	}
 	return err

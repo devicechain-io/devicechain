@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/usagefeed"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -30,48 +31,33 @@ func usageInventoryDB(t *testing.T) (*gorm.DB, sqlmock.Sqlmock) {
 func TestUsageInventorySealsOnlyAcrossTheCutoff(t *testing.T) {
 	cutoff := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name                string
-		before, after, seal bool
+		name string
+		late bool
 	}{
-		{name: "day end", before: true, after: true, seal: true},
-		{name: "another replica sealed", before: true, after: true},
-		{name: "lock acquired too late"},
-		{name: "clock has not reached cutoff", before: true},
+		{name: "day end"},
+		{name: "missed cutoff", late: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := usageInventoryDB(t)
 			mock.ExpectBegin()
 			mock.ExpectQuery(`SELECT pg_try_advisory_xact_lock`).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 			mock.ExpectExec(`SET LOCAL lock_timeout`).WillReturnResult(sqlmock.NewResult(0, 0))
-			mock.ExpectExec(`SET LOCAL statement_timeout`).WillReturnResult(sqlmock.NewResult(0, 0))
-			mock.ExpectExec(`LOCK TABLE "device-management"\.devices IN SHARE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
-			mock.ExpectQuery(`SELECT clock_timestamp\(\) < .*AND clock_timestamp`).WithArgs(cutoff, cutoff).
-				WillReturnRows(sqlmock.NewRows([]string{"before"}).AddRow(tc.before))
-			if tc.before {
-				mock.ExpectExec(`SELECT pg_sleep_until`).WithArgs(cutoff).WillReturnResult(sqlmock.NewResult(0, 1))
-				mock.ExpectQuery(`SELECT clock_timestamp\(\) >=`).WithArgs(cutoff).
-					WillReturnRows(sqlmock.NewRows([]string{"after"}).AddRow(tc.after))
-				if tc.after {
-					var affected int64
-					if tc.seal {
-						affected = 1
-					}
-					mock.ExpectExec(`INSERT INTO "device-management"\.usage_inventory_seals .*ON CONFLICT DO NOTHING`).
-						WithArgs("2026-11-01").WillReturnResult(sqlmock.NewResult(0, affected))
-					if tc.seal {
-						mock.ExpectExec(`INSERT INTO "device-management"\.tenant_usage_inventory .*count\(\*\).*WHERE d.deleted_at IS NULL AND NOT EXISTS .*p.completed_at IS NULL.*GROUP BY d.tenant_id`).
-							WithArgs("2026-11-01").WillReturnResult(sqlmock.NewResult(0, 2))
-					}
-				}
-			}
-			if tc.after {
-				mock.ExpectCommit()
-			} else {
+			mock.ExpectExec(`SET LOCAL statement_timeout = '5s'`).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec(`SET LOCAL idle_in_transaction_session_timeout = '1s'`).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec(`SELECT set_config`).WithArgs(cutoff.Format(time.RFC3339)).WillReturnResult(sqlmock.NewResult(0, 1))
+			// The server must run the entire fence in one statement, even if the
+			// client stops responding immediately after it sends the lock request.
+			block := mock.ExpectExec(`DO .*LOCK TABLE "device-management"\.devices IN SHARE MODE;.*clock_timestamp\(\) >= cutoff.*interval '3 seconds'.*pg_sleep_until\(cutoff\).*clock_timestamp\(\) < cutoff.*INSERT INTO "device-management"\.usage_inventory_seals .*ON CONFLICT DO NOTHING;.*IF FOUND THEN.*INSERT INTO "device-management"\.tenant_usage_inventory .*count\(\*\).*WHERE d.deleted_at IS NULL AND NOT EXISTS .*p.completed_at IS NULL.*GROUP BY d.tenant_id`)
+			if tc.late {
+				block.WillReturnError(&pgconn.PgError{Code: "DC001"})
 				mock.ExpectRollback()
+			} else {
+				block.WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectCommit()
 			}
 			mgr := &rdb.RdbManager{Database: db}
 			err := SealUsageInventory(t.Context(), mgr, cutoff.Add(-time.Second))
-			if tc.after {
+			if !tc.late {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, core.ErrPassSkipped)

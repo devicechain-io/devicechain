@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"gorm.io/gorm/clause"
@@ -23,6 +24,9 @@ func (api *Api) DeferNotifications(ctx context.Context, deferrals []*Notificatio
 	if len(deferrals) == 0 {
 		return nil
 	}
+	for _, d := range deferrals {
+		d.HoldUntil = sql.NullTime{Time: d.ReleaseAt, Valid: true}
+	}
 	return api.RDB.DB(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "tenant_id"}, {Name: "alarm_token"}, {Name: "policy_id"}},
 		DoUpdates: clause.Assignments(map[string]any{
@@ -33,6 +37,7 @@ func (api *Api) DeferNotifications(ctx context.Context, deferrals []*Notificatio
 			"lease_until": clause.Expr{SQL: "CASE WHEN excluded.occurred_time > notification_deferrals.occurred_time " +
 				"THEN NULL ELSE notification_deferrals.lease_until END"},
 			"release_at": clause.Column{Table: "excluded", Name: "release_at"},
+			"hold_until": clause.Column{Table: "excluded", Name: "hold_until"},
 			"updated_at": clause.Column{Table: "excluded", Name: "updated_at"},
 			"attempts":   clause.Column{Table: "excluded", Name: "attempts"},
 			// The event columns move together, and only forward in event time.
@@ -120,7 +125,15 @@ func (api *Api) FinishNotificationDeferral(ctx context.Context, d *NotificationD
 func (api *Api) RetryNotificationDeferral(ctx context.Context, d *NotificationDeferral, at time.Time) error {
 	return api.RDB.DB(ctx).Model(&NotificationDeferral{ID: d.ID}).
 		Where("occurred_time = ?", d.OccurredTime).
-		Updates(map[string]any{"release_at": at, "lease_until": nil, "attempts": d.Attempts + 1}).Error
+		Updates(map[string]any{"release_at": at, "hold_until": at, "lease_until": nil, "attempts": d.Attempts + 1}).Error
+}
+
+// ReturnUnattemptedDeferral releases only our lease and leaves the retry
+// count alone. A replacement event or a later sender must keep its schedule.
+func (api *Api) ReturnUnattemptedDeferral(ctx context.Context, d *NotificationDeferral, now time.Time) error {
+	return api.RDB.DB(ctx).Model(&NotificationDeferral{ID: d.ID}).
+		Where("occurred_time = ? AND lease_until = ?", d.OccurredTime, d.LeaseUntil.Time).
+		Updates(map[string]any{"release_at": now, "hold_until": now, "lease_until": nil}).Error
 }
 
 // ResolveNotificationDeferrals deletes what is held for an alarm that was acknowledged or
@@ -176,7 +189,7 @@ func (api *Api) RescheduleNotificationDeferral(ctx context.Context, d *Notificat
 	// The model carries the row's id so the audit journal records which row moved.
 	return api.RDB.DB(ctx).Model(&NotificationDeferral{ID: d.ID}).
 		Where("updated_at = ?", d.UpdatedAt).
-		Update("release_at", at).Error
+		Updates(map[string]any{"release_at": at, "hold_until": at}).Error
 }
 
 // DistinctDeferralTenants lists the tenants holding any deferred notification. It runs
@@ -203,7 +216,7 @@ func (api *Api) NotificationDeferralsByAlarmToken(ctx context.Context, alarmToke
 // concurrent replacement; callers re-hold only after a successful live suppression lookup.
 func (api *Api) RescheduleSuppressedNotificationDeferral(ctx context.Context, d *NotificationDeferral, at time.Time, window string) error {
 	return api.RDB.DB(ctx).Model(&NotificationDeferral{ID: d.ID}).Where("updated_at = ?", d.UpdatedAt).
-		Updates(map[string]any{"release_at": at, "held_by_window": window}).Error
+		Updates(map[string]any{"release_at": at, "hold_until": at, "held_by_window": window}).Error
 }
 
 // ResolveNotificationDeferralsWithAudit returns the window-held subset actually deleted,

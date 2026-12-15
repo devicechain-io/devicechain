@@ -8,6 +8,7 @@ package model
 import (
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm/clause"
 )
@@ -22,7 +23,7 @@ func TestFleetPostgresEnabledLocksDeviceBeforeEffect(t *testing.T) {
 	fleetEffectHook = func() {
 		var dev Device
 		err := db.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).First(&dev, e.dev.ID).Error
-		require.Equal(t, "55P03", attributeSQLState(err), "a concurrent edit must wait for the poster's row lock")
+		require.Equal(t, "55P03", rdb.SQLState(err), "a concurrent edit must wait for the poster's row lock")
 		checked = true
 	}
 	t.Cleanup(func() { fleetEffectHook = nil })

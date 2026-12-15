@@ -10,6 +10,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
@@ -176,7 +177,7 @@ func TestAttributeOldDeleteT2DeadlockIsResolvedNeverSilent(t *testing.T) {
 		// serialized: the writer committed, then the delete removed the device (and may have left the
 		// writer's row, which the sweep removes below)
 	case writeErr == nil && deleteErr != nil:
-		if attributeSQLState(deleteErr) != "40P01" {
+		if !rdb.IsDeadlock(deleteErr) {
 			t.Fatalf("the old delete failed with %v, not a deadlock", deleteErr)
 		}
 		var n int64
@@ -184,7 +185,7 @@ func TestAttributeOldDeleteT2DeadlockIsResolvedNeverSilent(t *testing.T) {
 			t.Fatalf("the delete lost the deadlock but the device is gone (count %d, err %v)", n, err)
 		}
 	case writeErr != nil && deleteErr == nil:
-		if !errors.Is(writeErr, gorm.ErrRecordNotFound) && attributeSQLState(writeErr) != "40P01" {
+		if !errors.Is(writeErr, gorm.ErrRecordNotFound) && !rdb.IsDeadlock(writeErr) {
 			t.Fatalf("the writer failed with %v: after a lost deadlock it must be refused as not found, or give up on 40P01", writeErr)
 		}
 	default:

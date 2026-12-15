@@ -430,7 +430,7 @@ func (api *Api) deregisterGroupVersionOnTx(ctx context.Context, tx *gorm.DB, gro
 // only then, preserving pay-nothing for tenants with no rule-scoped groups — and whether a
 // device ENTERED OR LEFT an access scope (ADR-081), when the caller announces its new
 // anchors (afterMembershipRecompute).
-func (api *Api) recomputeMembershipForAttr(ctx context.Context, db *gorm.DB, entityType string, entityId uint, attrKey string) (membershipChange, error) {
+func (api *Api) recomputeMembershipForAttr(ctx context.Context, db *gorm.DB, entityType string, entityId uint, keys ...string) (membershipChange, error) {
 	// Serialize this family's membership maintenance BEFORE reading the reverse index (ADR-062
 	// S5): a concurrent write to a DIFFERENT facet of the same entity, a Register, or a
 	// Deregister must not write-skew the read-model. Reading refs FIRST (the prior shape) let
@@ -452,7 +452,8 @@ func (api *Api) recomputeMembershipForAttr(ctx context.Context, db *gorm.DB, ent
 	}
 	refs := make([]EntityGroupFacetRef, 0)
 	if err := db.
-		Where("facet_key = ? AND member_type = ?", attrKey, entityType).
+		Distinct("group_id", "selector_version", "group_token").
+		Where("facet_key IN ? AND member_type = ?", keys, entityType).
 		Find(&refs).Error; err != nil {
 		return membershipChange{}, err
 	}
@@ -705,15 +706,27 @@ func (api *Api) writeAttrThenRecompute(ctx context.Context, entityType string, e
 // membership, configuration and access-outbox path. Publish only after commit.
 func (api *Api) reconcileAttributeWriteOnTx(ctx context.Context, tx *gorm.DB, entityType string, entityId uint,
 	attrKey, scope string) (membershipChange, *DeviceConfigurationRevision, error) {
+	return api.reconcileAttributePatchOnTx(ctx, tx, entityType, entityId, scope, []string{attrKey}, nil)
+}
+
+// A declared patch has already checked every key against one active profile.
+func (api *Api) reconcileAttributePatchOnTx(ctx context.Context, tx *gorm.DB, entityType string, entityId uint,
+	scope string, keys []string, declared *configurationDeclaration) (membershipChange, *DeviceConfigurationRevision, error) {
 	var change membershipChange
 	if membershipScopeEligible(entityType, scope) {
 		var err error
-		change, err = api.recomputeMembershipForAttr(ctx, tx, entityType, entityId, attrKey)
+		change, err = api.recomputeMembershipForAttr(ctx, tx, entityType, entityId, keys...)
 		if err != nil {
 			return change, nil, err
 		}
 	}
-	minted, err := api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, attrKey, true)
+	var minted *DeviceConfigurationRevision
+	var err error
+	if declared != nil {
+		minted, err = reconcileDeclaredConfiguration(ctx, tx, entityId, declared, keys, true)
+	} else {
+		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, keys[0], true)
+	}
 	if err != nil {
 		return change, nil, err
 	}

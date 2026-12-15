@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	coreauth "github.com/devicechain-io/dc-microservice/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -101,6 +102,78 @@ func TestSessionCapsCallerAndDelete(t *testing.T) {
 		t.Fatalf("DELETE: %d %s", w.Code, w.Body.String())
 	}
 	requireSession(t, wire("a@b.c", http.MethodPost, "", sessionInitialize))
+}
+
+func TestConcurrentInitializeClaimsLastSlotExactlyOnce(t *testing.T) {
+	for name, caps := range map[string]sessionCaps{
+		"process": {total: 1, caller: 2},
+		"caller":  {total: 2, caller: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newServer(testClient("http://unused.invalid"))
+			defer func() {
+				for session := range s.Sessions() {
+					_ = session.Close()
+				}
+			}()
+			entered := make(chan struct{}, 2)
+			release := make(chan struct{})
+			// Hold the first initialize inside the SDK, before a live session exists.
+			sdk := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+				entered <- struct{}{}
+				<-release
+				return s
+			}, nil)
+			h := limitSessions(sdk, s, caps)
+			wire := func(method, id string, body io.Reader) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, testResource, body)
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("Accept", "application/json, text/event-stream")
+				r.Header.Set("Mcp-Session-Id", id)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				return w
+			}
+			initialize := func() *httptest.ResponseRecorder {
+				return wire(http.MethodPost, "", strings.NewReader(sessionInitialize))
+			}
+			first := make(chan *httptest.ResponseRecorder, 1)
+			go func() { first <- initialize() }()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				close(release)
+				t.Fatal("first initialize never reached SDK")
+			}
+
+			// Wait until the contender is reading its body inside limitSessions.
+			reader, writer := io.Pipe()
+			second := make(chan *httptest.ResponseRecorder, 1)
+			go func() { second <- wire(http.MethodPost, "", reader) }()
+			_, _ = io.WriteString(writer, sessionInitialize)
+			_ = writer.Close()
+			select {
+			case <-entered:
+				t.Error("second initialize entered SDK before the first session was recorded")
+			case <-time.After(100 * time.Millisecond):
+			}
+			close(release)
+			winner, loser := <-first, <-second
+			id := requireSession(t, winner)
+			requireSessionRefusal(t, loser)
+			live := 0
+			for range s.Sessions() {
+				live++
+			}
+			if live != 1 {
+				t.Fatalf("got %d live sessions, want one", live)
+			}
+			if w := wire(http.MethodDelete, id, nil); w.Code != http.StatusNoContent {
+				t.Fatalf("DELETE: %d %s", w.Code, w.Body.String())
+			}
+			requireSession(t, initialize())
+		})
+	}
 }
 
 func TestSessionCapsProcess(t *testing.T) {

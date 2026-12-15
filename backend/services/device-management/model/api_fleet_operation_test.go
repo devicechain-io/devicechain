@@ -385,7 +385,7 @@ func TestAdmissionLineBudgetCountsPlannedLines(t *testing.T) {
 	for i := range rows {
 		rows[i] = FleetOperationLine{OperationId: int64(filler.ID), Ordinal: int32(i + 1), Posting: FleetPostingPlanned}
 	}
-	require.NoError(t, db.CreateInBatches(&rows, 1000).Error)
+	require.NoError(t, db.CreateInBatches(&rows, 500).Error)
 	_, err := api.CreateFleetOperation(ctx, setReq("t", "d1"), "alice")
 	var fe *FleetOperationError
 	require.True(t, errors.As(err, &fe), "%v", err)

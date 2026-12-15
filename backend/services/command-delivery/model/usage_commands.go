@@ -93,17 +93,34 @@ func sealUsageCommands(ctx context.Context, mgr *rdb.RdbManager) error {
 			FROM "command-delivery".usage_command_coverage`).Scan(&due).Error; err != nil || !due {
 			return err
 		}
+		var won bool
+		if err := tx.Raw(`SELECT pg_try_advisory_xact_lock(hashtextextended('command-delivery:usage-seal', 0))`).
+			Scan(&won).Error; err != nil || !won {
+			return err
+		}
 		if err := tx.Exec(`SET LOCAL lock_timeout = '250ms'`).Error; err != nil {
 			return err
 		}
-		if err := tx.Exec(`LOCK TABLE "command-delivery".commands IN SHARE MODE`).Error; err != nil {
+		if err := tx.Exec(`SET LOCAL statement_timeout = '5s'`).Error; err != nil {
 			return err
 		}
-		// The day is read AFTER the lock is held, so it cannot name a day a drained writer
-		// was still adding to.
-		return tx.Exec(`UPDATE "command-delivery".usage_command_coverage
+		if err := tx.Exec(`SET LOCAL idle_in_transaction_session_timeout = '1s'`).Error; err != nil {
+			return err
+		}
+		// A reader can win after a previous winner committed. Recheck in a
+		// fresh snapshot before taking SHARE. Keep the fence and the update
+		// under one server statement deadline, even on PostgreSQL 16.
+		return tx.Exec(`DO $seal$
+		BEGIN
+			IF NOT EXISTS (SELECT 1 FROM "command-delivery".usage_command_coverage
+				WHERE sealed_through IS NULL OR sealed_through < (clock_timestamp() AT TIME ZONE 'UTC')::date - 1)
+			THEN RETURN; END IF;
+			LOCK TABLE "command-delivery".commands IN SHARE MODE;
+			UPDATE "command-delivery".usage_command_coverage
 			SET sealed_through = GREATEST(COALESCE(sealed_through, '-infinity'::date),
-				(clock_timestamp() AT TIME ZONE 'UTC')::date - 1)`).Error
+				(clock_timestamp() AT TIME ZONE 'UTC')::date - 1);
+		END
+		$seal$`).Error
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }
 

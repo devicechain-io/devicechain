@@ -111,6 +111,9 @@ func fleetReversibleDispatch(dispatch string) bool {
 
 // fleetReversalAdmissible is every refusal that depends only on the original's header.
 func fleetReversalAdmissible(orig *FleetOperation) error {
+	if orig.TargetKind == fleetTargetKindSnapshot || orig.TargetKind == fleetTargetKindSnapshotCleanup {
+		return fleetErr(FleetCodeReversalNotReversible, "a snapshot bulk change cannot be reversed")
+	}
 	if !fleetOperationDrivable(orig) {
 		return fleetErr(FleetCodeNewerThanServer, "bulk change %q was created by a newer release", orig.Token)
 	}
@@ -157,6 +160,9 @@ func ordinals64(in []int32) []int64 {
 func normalizeFleetReversal(req *FleetReversalRequest, orig *FleetOperation) (*fleetNormalized, error) {
 	if orig.Kind != FleetKindConfigSet {
 		return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q cannot be reversed by this build", orig.Kind)
+	}
+	if orig.TargetKind == fleetTargetKindSnapshot || orig.TargetKind == fleetTargetKindSnapshotCleanup {
+		return nil, fleetReversalAdmissible(orig)
 	}
 	origIntent, err := fleetIntentFrom(orig.Intent)
 	if err != nil {
@@ -543,6 +549,9 @@ func fleetReversalOnTx(tx *gorm.DB, op *FleetOperation, line *FleetOperationLine
 	}
 	if err != nil {
 		return nil, err
+	}
+	if orig.ImageVersion != 1 {
+		return refuse(FleetCodeReversalNotReversible, "only scalar images can be reversed")
 	}
 	if orig.RedactedAt.Valid || !orig.Prior.Valid || !orig.PostedValue.Valid || orig.Posting != FleetPostingPosted {
 		return refuse(FleetLinePriorRedacted, "the original line's before-image was erased")

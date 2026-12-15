@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/governance"
 )
 
 // Defaults for the ai-inference service (ADR-056 §4). The service is a synchronous,
@@ -122,12 +123,10 @@ func (c *AiInferenceConfiguration) Validate() error {
 	if c.MaxOutputTokens <= 0 {
 		return fmt.Errorf("maxOutputTokens must be positive, got %d", c.MaxOutputTokens)
 	}
-	// Never unlimited: a non-positive ceiling is rejected at startup rather than
-	// coerced, so an operator who meant to widen the limit cannot accidentally remove
-	// it (0 would otherwise mean "meter nothing" to the caller's eye and "admit
-	// nothing" to the token bucket).
-	if c.InferenceRequestsPerMinute <= 0 {
-		return fmt.Errorf("inferenceRequestsPerMinute must be positive, got %v", c.InferenceRequestsPerMinute)
+	// A positive per-minute rate can round to zero in the limiter's units.
+	// Reject it before the resolver substitutes its fallback ceiling.
+	if governance.AIInference.PerSecond(c.InferenceRequestsPerMinute) <= 0 {
+		return fmt.Errorf("inferenceRequestsPerMinute must be positive after conversion to requests per second, got %v", c.InferenceRequestsPerMinute)
 	}
 	if c.InferenceBurst <= 0 {
 		return fmt.Errorf("inferenceBurst must be positive, got %d", c.InferenceBurst)

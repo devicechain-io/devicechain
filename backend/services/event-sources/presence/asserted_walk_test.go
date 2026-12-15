@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -16,6 +17,7 @@ import (
 // a server that has stopped making progress is staged; failOnPage makes one page fail
 // mid-walk.
 type pagingClient struct {
+	requests     []pageRequest
 	rows         int
 	ignoreCursor bool
 	failOnPage   int // 1-based; 0 disables
@@ -34,7 +36,14 @@ type pagingClient struct {
 // a stopwatch.
 const patienceLimit = 12
 
-func (c *pagingClient) Query(_ context.Context, _, _, _ string, vars map[string]any, out any) error {
+type pageRequest struct {
+	tenant, source, after string
+}
+
+func (c *pagingClient) Query(_ context.Context, _, tenant, _ string, vars map[string]any, out any) error {
+	source, _ := vars["source"].(string)
+	cursor, _ := vars["afterId"].(string)
+	c.requests = append(c.requests, pageRequest{tenant, source, cursor})
 	c.calls++
 	if c.failOnPage == c.calls {
 		return errors.New("device-state is unavailable")
@@ -54,15 +63,51 @@ func (c *pagingClient) Query(_ context.Context, _, _, _ string, vars map[string]
 	if !ok {
 		return errors.New("unexpected out type")
 	}
+	base := 1_700_000_000_000_000_000
+	if tenant == "globex" {
+		base = 1_800_000_000_000_000_000
+	}
 	for id := after + 1; id <= c.rows && len(resp.AssertedDeviceStates) < pageSize; id++ {
 		resp.AssertedDeviceStates = append(resp.AssertedDeviceStates, assertedRow{
 			Id:          strconv.Itoa(id),
 			DeviceToken: fmt.Sprintf("dev-%04d", id),
-			SessionId:   strconv.Itoa(1_700_000_000_000_000_000 + id),
+			SessionId:   strconv.Itoa(base + id),
 			Active:      true,
 		})
 	}
 	return nil
+}
+
+func TestAssertedProjectionScopesEveryPageToRequestedTenant(t *testing.T) {
+	client := &pagingClient{rows: assertedStatesPageSize + 1}
+	r := NewGraphQLProjectionReader(client, "http://device-state/graphql")
+	for _, tc := range []struct {
+		tenant, source string
+		base           uint64
+	}{
+		{"acme", "mqtt1", 1_700_000_000_000_000_000},
+		{"globex", "mqtt2", 1_800_000_000_000_000_000},
+	} {
+		client.requests = nil
+		states, err := r.AssertedStates(t.Context(), tc.tenant, tc.source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []pageRequest{{tc.tenant, tc.source, ""}, {tc.tenant, tc.source, strconv.Itoa(assertedStatesPageSize)}}
+		if !slices.Equal(client.requests, want) {
+			t.Fatalf("got page requests %v, want %v", client.requests, want)
+		}
+		if len(states) != client.rows {
+			t.Fatalf("%s got %d of %d devices", tc.tenant, len(states), client.rows)
+		}
+		for id := 1; id <= client.rows; id++ {
+			token := fmt.Sprintf("dev-%04d", id)
+			d := states[DeviceKey(tc.tenant, token)]
+			if d.Tenant != tc.tenant || d.DeviceToken != token || d.SessionId != tc.base+uint64(id) {
+				t.Fatalf("unexpected state for %s/%s: %+v", tc.tenant, token, d)
+			}
+		}
+	}
 }
 
 // TestTheProjectionSnapshotIsWalkedInPages is the size fix on the reconciler's side.

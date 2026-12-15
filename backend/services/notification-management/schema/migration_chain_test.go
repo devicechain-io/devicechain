@@ -43,6 +43,31 @@ func TestDeferralLeaseMigrationIsReplayable(t *testing.T) {
 	require.Equal(t, 2, count)
 }
 
+func TestNotificationOrderingMigrationIsReplayable(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	i := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270311120000" })
+	require.NotEqual(t, -1, i)
+	require.NoError(t, db.Exec("CREATE TABLE notification_states (id INTEGER PRIMARY KEY)").Error)
+	require.NoError(t, db.Exec("CREATE TABLE notification_deferrals (id INTEGER PRIMARY KEY)").Error)
+	require.NoError(t, db.Exec("INSERT INTO notification_states (id) VALUES (1)").Error)
+	require.NoError(t, db.Exec("INSERT INTO notification_deferrals (id) VALUES (1)").Error)
+	for range 2 {
+		require.NoError(t, Migrations[i].Migrate(db))
+	}
+	for _, query := range []string{
+		"SELECT count(*) FROM notification_states WHERE severity_at IS NULL",
+		"SELECT count(*) FROM notification_deferrals WHERE hold_until IS NULL",
+	} {
+		var count int
+		require.NoError(t, db.Raw(query).Row().Scan(&count))
+		require.Equal(t, 1, count)
+	}
+}
+
 // The offline Go gate has no PostgreSQL server. Pin the rollout SQL here as well
 // as exercising it in migrationdiff against actual PostgreSQL writers.
 func TestPolicyScopeSyncMigrationSQL(t *testing.T) {
