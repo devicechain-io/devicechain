@@ -10,6 +10,12 @@
 // fragmentMasking is off in codegen, so fragments would only add unused locals).
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/user-management-admin';
+import {
+  refusedAsUnserved,
+  unservedArgument,
+  unservedField,
+  unservedInputField,
+} from '@/lib/api/rolling-upgrade';
 import type {
   IdentitiesQuery,
   TenantsQuery,
@@ -75,6 +81,37 @@ export const SETTING_SOURCE = {
 
 // ── Queries ───────────────────────────────────────────────────────────────
 
+// ── Rolling upgrade: tenant and tier revisions ──────────────────────────
+//
+// A v1.16 user-management pod serves no `revision` on tenants and tiers, takes no
+// `expectedRevision` on their updates and no `expectedOrder` on a tier reorder, and refuses
+// any document that names them. Mid-upgrade a request can land on such a pod, so each of
+// those operations retries in the older shape on that exact refusal (lib/api/rolling-upgrade).
+// A record read from an older pod carries an empty revision, and an edit based on it sends
+// no expected revision: that pod could not check one, and a newer one must not be asked to
+// match a revision nobody read.
+const TENANT_REVISION_REFUSAL = [
+  unservedField('AdminTenant', 'revision'),
+  unservedInputField('AdminTenantUpdateRequest', 'expectedRevision'),
+];
+const TIER_REVISION_REFUSAL = [
+  unservedField('AdminTenantTier', 'revision'),
+  unservedInputField('AdminTenantTierUpdateRequest', 'expectedRevision'),
+];
+
+function withoutRevision<T extends object>(record: T): T & { revision: string } {
+  return { ...record, revision: '' };
+}
+
+function withExpectedRevision<T extends { expectedRevision?: string | null }>(request: T): T {
+  return request.expectedRevision === '' ? withoutExpectedRevision(request) : request;
+}
+
+function withoutExpectedRevision<T extends { expectedRevision?: string | null }>(request: T): T {
+  const { expectedRevision: _unserved, ...rest } = request;
+  return rest as T;
+}
+
 const IDENTITIES = graphql(`
   query Identities {
     identities {
@@ -102,103 +139,126 @@ export async function listIdentities(): Promise<AdminIdentity[]> {
   return data.identities;
 }
 
-const TENANTS = graphql(`
-  query Tenants {
-    tenants {
-      id
-      revision
+// Everything the tenant list reads except `revision`, which a v1.16 user-management pod
+// does not serve. Every tenant document below selects it through a fragment so the shape
+// with and without the revision cannot drift apart.
+graphql(`
+  fragment AdminTenantListFields on AdminTenant {
+    id
+    token
+    name
+    enabled
+    # The deletion lifecycle. Deleting a tenant does not remove it on the spot: the
+    # row survives while its data is reclaimed across every functional area, holding
+    # its token so nothing can be created at it in the meantime — every area stores
+    # that tenant's rows under the token, and a tenant created at it too early would
+    # inherit them. The row (and the token) go once the reclamation finishes.
+    purgeState
+    purgeEpoch
+    # Whether the tenant's people must sign in through single sign-on.
+    ssoEnforced
+    # The tenant's own second-factor requirement, and whether its tier requires one (which
+    # no tenant setting can turn off).
+    mfaRequired
+    mfaRequiredByTier
+    tier {
       token
       name
-      enabled
-      # The deletion lifecycle. Deleting a tenant does not remove it on the spot: the
-      # row survives while its data is reclaimed across every functional area, holding
-      # its token so nothing can be created at it in the meantime — every area stores
-      # that tenant's rows under the token, and a tenant created at it too early would
-      # inherit them. The row (and the token) go once the reclamation finishes.
-      purgeState
-      purgeEpoch
-      # Whether the tenant's people must sign in through single sign-on.
-      ssoEnforced
-      # The tenant's own second-factor requirement, and whether its tier requires one (which
-      # no tenant setting can turn off).
-      mfaRequired
-      mfaRequiredByTier
-      tier {
-        token
+      color
+    }
+    config
+    ingestReadingsPerSecond
+    ingestBurst
+    outboundCallsPerSecond
+    outboundBurst
+    aiExternalEnabled
+    aiInferenceRequestsPerMinute
+    aiInferenceBurst
+    provisioningRegistrationsPerSecond
+    provisioningBurst
+    # 🔴 Selected so the edit form can SHOW them — and, because TenantForm restates
+    # every field it renders on every save, so it can carry them over rather than
+    # sending a null for a value it never read.
+    #
+    # This used to be the only thing standing between an unrelated edit and an erased
+    # ceiling: updateTenant was a full replace, so a field this query did not read back
+    # was a field the next save silently cleared. It was first written here for
+    # heldCommandCeiling with shedPriority left out for a release, which is exactly the
+    # failure it describes. The server now leaves an omitted field alone, so the
+    # failure mode is bounded to the fields the form does render — but a form that
+    # renders a field it cannot read back still shows a blank and then clears it, so
+    # every override above stays selected.
+    heldCommandCeiling
+    shedPriority
+    geoFencePositionCeiling
+    geoFenceCeiling
+    geoFencePositionBudget
+    # What the tenant is ACTUALLY metered at, with the provenance that makes it
+    # readable as tier + delta (ADR-065 decision 7). Resolved server-side by the
+    # same cascade the data plane reads its ceilings through — deliberately not
+    # recomputed here from the fields above, which would be a second implementation
+    # that eventually tells an operator something the platform does not do.
+    #
+    # Selected only on this query, not on the tenant-returning mutations: the one
+    # screen that renders it reads through listTenants and reloads after a write.
+    effectiveSettings {
+      dimension {
         name
-        color
-      }
-      config
-      ingestReadingsPerSecond
-      ingestBurst
-      outboundCallsPerSecond
-      outboundBurst
-      aiExternalEnabled
-      aiInferenceRequestsPerMinute
-      aiInferenceBurst
-      provisioningRegistrationsPerSecond
-      provisioningBurst
-      # 🔴 Selected so the edit form can SHOW them — and, because TenantForm restates
-      # every field it renders on every save, so it can carry them over rather than
-      # sending a null for a value it never read.
-      #
-      # This used to be the only thing standing between an unrelated edit and an erased
-      # ceiling: updateTenant was a full replace, so a field this query did not read back
-      # was a field the next save silently cleared. It was first written here for
-      # heldCommandCeiling with shedPriority left out for a release, which is exactly the
-      # failure it describes. The server now leaves an omitted field alone, so the
-      # failure mode is bounded to the fields the form does render — but a form that
-      # renders a field it cannot read back still shows a blank and then clears it, so
-      # every override above stays selected.
-      heldCommandCeiling
-      shedPriority
-      geoFencePositionCeiling
-      geoFenceCeiling
-      geoFencePositionBudget
-      # What the tenant is ACTUALLY metered at, with the provenance that makes it
-      # readable as tier + delta (ADR-065 decision 7). Resolved server-side by the
-      # same cascade the data plane reads its ceilings through — deliberately not
-      # recomputed here from the fields above, which would be a second implementation
-      # that eventually tells an operator something the platform does not do.
-      #
-      # Selected only on this query, not on the tenant-returning mutations: the one
-      # screen that renders it reads through listTenants and reloads after a write.
-      effectiveSettings {
-        dimension {
-          name
-          label
-          rateUnit
-        }
-        rate {
-          source
-          value
-          tier
-          override
-        }
-        burst {
-          source
-          value
-          tier
-          override
-        }
-      }
-      effectiveScalarSettings {
-        key
         label
+        rateUnit
+      }
+      rate {
         source
         value
         tier
         override
       }
-      createdAt
-      updatedAt
+      burst {
+        source
+        value
+        tier
+        override
+      }
+    }
+    effectiveScalarSettings {
+      key
+      label
+      source
+      value
+      tier
+      override
+    }
+    createdAt
+    updatedAt
+  }
+`);
+
+const TENANTS = graphql(`
+  query Tenants {
+    tenants {
+      ...AdminTenantListFields
+      revision
+    }
+  }
+`);
+
+const TENANTS_WITHOUT_REVISION = graphql(`
+  query TenantsWithoutRevision {
+    tenants {
+      ...AdminTenantListFields
     }
   }
 `);
 
 export async function listTenants(): Promise<AdminTenant[]> {
-  const data = await gql('user-management/admin', TENANTS, undefined, { identity: true });
-  return data.tenants;
+  try {
+    const data = await gql('user-management/admin', TENANTS, undefined, { identity: true });
+    return data.tenants;
+  } catch (err) {
+    if (!refusedAsUnserved(err, TENANT_REVISION_REFUSAL)) throw err;
+  }
+  const data = await gql('user-management/admin', TENANTS_WITHOUT_REVISION, undefined, { identity: true });
+  return data.tenants.map(withoutRevision);
 }
 
 // The governance dimensions the platform declares (ADR-023). Enumerated from the
@@ -248,20 +308,36 @@ export async function listTenantTiers(): Promise<AdminTenantTier[]> {
 // top of the picker's vocabulary. Kept separate from TENANT_TIERS above rather than
 // widening it — tenantCount runs a query per tier, which the tenant form's dropdown
 // should not pay for.
+// A tier as the management screen and the tier mutations return it, except `revision`,
+// which a v1.16 user-management pod does not serve.
+graphql(`
+  fragment AdminTenantTierDetailFields on AdminTenantTier {
+    id
+    token
+    name
+    description
+    config
+    color
+    displayOrder
+    tenantCount
+    createdAt
+    updatedAt
+  }
+`);
+
 const TENANT_TIER_CATALOG = graphql(`
   query TenantTierCatalog {
     tenantTiers {
-      id
+      ...AdminTenantTierDetailFields
       revision
-      token
-      name
-      description
-      config
-      color
-      displayOrder
-      tenantCount
-      createdAt
-      updatedAt
+    }
+  }
+`);
+
+const TENANT_TIER_CATALOG_WITHOUT_REVISION = graphql(`
+  query TenantTierCatalogWithoutRevision {
+    tenantTiers {
+      ...AdminTenantTierDetailFields
     }
   }
 `);
@@ -276,47 +352,58 @@ export type AdminTenantDeletionStore = AdminTenantDeletion['stores'][number];
 export type TenantDeletionSearchResults = TenantDeletionsQuery['tenantDeletions'];
 
 export async function listTenantTierCatalog(): Promise<AdminTenantTierDetail[]> {
-  const data = await gql('user-management/admin', TENANT_TIER_CATALOG, undefined, { identity: true });
-  return data.tenantTiers;
+  try {
+    const data = await gql('user-management/admin', TENANT_TIER_CATALOG, undefined, { identity: true });
+    return data.tenantTiers;
+  } catch (err) {
+    if (!refusedAsUnserved(err, TIER_REVISION_REFUSAL)) throw err;
+  }
+  const data = await gql('user-management/admin', TENANT_TIER_CATALOG_WITHOUT_REVISION, undefined, { identity: true });
+  return data.tenantTiers.map(withoutRevision);
 }
 
 const CREATE_TENANT_TIER = graphql(`
   mutation CreateTenantTier($request: AdminTenantTierCreateRequest!) {
     createTenantTier(request: $request) {
-      id
+      ...AdminTenantTierDetailFields
       revision
-      token
-      name
-      description
-      config
-      color
-      displayOrder
-      tenantCount
-      createdAt
-      updatedAt
+    }
+  }
+`);
+
+const CREATE_TENANT_TIER_WITHOUT_REVISION = graphql(`
+  mutation CreateTenantTierWithoutRevision($request: AdminTenantTierCreateRequest!) {
+    createTenantTier(request: $request) {
+      ...AdminTenantTierDetailFields
     }
   }
 `);
 
 export async function createTenantTier(request: AdminTenantTierCreateRequest): Promise<AdminTenantTierDetail> {
-  const data = await gql('user-management/admin', CREATE_TENANT_TIER, { request }, { identity: true });
-  return data.createTenantTier;
+  try {
+    const data = await gql('user-management/admin', CREATE_TENANT_TIER, { request }, { identity: true });
+    return data.createTenantTier;
+  } catch (err) {
+    // Refused before it ran: a validation error means no tier was created.
+    if (!refusedAsUnserved(err, TIER_REVISION_REFUSAL)) throw err;
+  }
+  const data = await gql('user-management/admin', CREATE_TENANT_TIER_WITHOUT_REVISION, { request }, { identity: true });
+  return withoutRevision(data.createTenantTier);
 }
 
 const UPDATE_TENANT_TIER = graphql(`
   mutation UpdateTenantTier($token: String!, $request: AdminTenantTierUpdateRequest!) {
     updateTenantTier(token: $token, request: $request) {
-      id
+      ...AdminTenantTierDetailFields
       revision
-      token
-      name
-      description
-      config
-      color
-      displayOrder
-      tenantCount
-      createdAt
-      updatedAt
+    }
+  }
+`);
+
+const UPDATE_TENANT_TIER_WITHOUT_REVISION = graphql(`
+  mutation UpdateTenantTierWithoutRevision($token: String!, $request: AdminTenantTierUpdateRequest!) {
+    updateTenantTier(token: $token, request: $request) {
+      ...AdminTenantTierDetailFields
     }
   }
 `);
@@ -333,8 +420,21 @@ export async function updateTenantTier(
   token: string,
   request: AdminTenantTierUpdateRequest,
 ): Promise<AdminTenantTierDetail> {
-  const data = await gql('user-management/admin', UPDATE_TENANT_TIER, { token, request }, { identity: true });
-  return data.updateTenantTier;
+  const sent = withExpectedRevision(request);
+  try {
+    const data = await gql('user-management/admin', UPDATE_TENANT_TIER, { token, request: sent }, { identity: true });
+    return data.updateTenantTier;
+  } catch (err) {
+    if (!refusedAsUnserved(err, TIER_REVISION_REFUSAL)) throw err;
+  }
+  // An older pod has no revision to check, so the edit is sent as that release sent it.
+  const data = await gql(
+    'user-management/admin',
+    UPDATE_TENANT_TIER_WITHOUT_REVISION,
+    { token, request: withoutExpectedRevision(request) },
+    { identity: true },
+  );
+  return withoutRevision(data.updateTenantTier);
 }
 
 const DELETE_TENANT_TIER = graphql(`
@@ -376,6 +476,18 @@ const REORDER_TENANT_TIERS = graphql(`
   }
 `);
 
+const REORDER_TENANT_TIERS_WITHOUT_EXPECTED_ORDER = graphql(`
+  mutation ReorderTenantTiersWithoutExpectedOrder($orderedTokens: [String!]!) {
+    reorderTenantTiers(orderedTokens: $orderedTokens) {
+      id
+      token
+      displayOrder
+    }
+  }
+`);
+
+const EXPECTED_ORDER_REFUSAL = [unservedArgument('Mutation', 'reorderTenantTiers', 'expectedOrder')];
+
 // Set the operator's listing order for the whole catalog. orderedTokens MUST be exactly
 // the current tiers — the server refuses a stale set (one missing a tier just added, or
 // naming one just deleted) rather than silently dropping it, which is a free
@@ -384,10 +496,22 @@ export async function reorderTenantTiers(
   orderedTokens: string[],
   expectedOrder: string[],
 ): Promise<{ token: string; displayOrder: number }[]> {
+  try {
+    const data = await gql(
+      'user-management/admin',
+      REORDER_TENANT_TIERS,
+      { orderedTokens, expectedOrder },
+      { identity: true },
+    );
+    return data.reorderTenantTiers;
+  } catch (err) {
+    if (!refusedAsUnserved(err, EXPECTED_ORDER_REFUSAL)) throw err;
+  }
+  // An older pod still refuses a token set that is not exactly the current tiers.
   const data = await gql(
     'user-management/admin',
-    REORDER_TENANT_TIERS,
-    { orderedTokens, expectedOrder },
+    REORDER_TENANT_TIERS_WITHOUT_EXPECTED_ORDER,
+    { orderedTokens },
     { identity: true },
   );
   return data.reorderTenantTiers;
@@ -714,36 +838,52 @@ export async function deleteRole(scope: string, token: string): Promise<boolean>
 
 // ── Tenant mutations ────────────────────────────────────────────────────
 
+// A tenant as the tenant mutations return it, except `revision`, which a v1.16
+// user-management pod does not serve.
+graphql(`
+  fragment AdminTenantRecordFields on AdminTenant {
+    id
+    token
+    name
+    enabled
+    tier {
+      token
+      name
+      color
+    }
+    config
+    ingestReadingsPerSecond
+    ingestBurst
+    outboundCallsPerSecond
+    outboundBurst
+    aiExternalEnabled
+    aiInferenceRequestsPerMinute
+    aiInferenceBurst
+    provisioningRegistrationsPerSecond
+    provisioningBurst
+    heldCommandCeiling
+    shedPriority
+    geoFencePositionCeiling
+    geoFenceCeiling
+    geoFencePositionBudget
+    createdAt
+    updatedAt
+  }
+`);
+
 const CREATE_TENANT = graphql(`
   mutation CreateTenant($request: AdminTenantCreateRequest!) {
     createTenant(request: $request) {
-      id
+      ...AdminTenantRecordFields
       revision
-      token
-      name
-      enabled
-      tier {
-        token
-        name
-        color
-      }
-      config
-      ingestReadingsPerSecond
-      ingestBurst
-      outboundCallsPerSecond
-      outboundBurst
-      aiExternalEnabled
-      aiInferenceRequestsPerMinute
-      aiInferenceBurst
-      provisioningRegistrationsPerSecond
-      provisioningBurst
-      heldCommandCeiling
-      shedPriority
-      geoFencePositionCeiling
-      geoFenceCeiling
-      geoFencePositionBudget
-      createdAt
-      updatedAt
+    }
+  }
+`);
+
+const CREATE_TENANT_WITHOUT_REVISION = graphql(`
+  mutation CreateTenantWithoutRevision($request: AdminTenantCreateRequest!) {
+    createTenant(request: $request) {
+      ...AdminTenantRecordFields
     }
   }
 `);
@@ -775,40 +915,30 @@ const CREATE_TENANT = graphql(`
 // loading a tenant that HAS an override, editing something unrelated, and asserting the
 // value survives — and it is now the load-bearing one of the two.
 export async function createTenant(request: Required<AdminTenantCreateRequest>): Promise<AdminTenantRecord> {
-  const data = await gql('user-management/admin', CREATE_TENANT, { request }, { identity: true });
-  return data.createTenant;
+  try {
+    const data = await gql('user-management/admin', CREATE_TENANT, { request }, { identity: true });
+    return data.createTenant;
+  } catch (err) {
+    // Refused before it ran: a validation error means no tenant was created.
+    if (!refusedAsUnserved(err, TENANT_REVISION_REFUSAL)) throw err;
+  }
+  const data = await gql('user-management/admin', CREATE_TENANT_WITHOUT_REVISION, { request }, { identity: true });
+  return withoutRevision(data.createTenant);
 }
 
 const UPDATE_TENANT = graphql(`
   mutation UpdateTenant($token: String!, $request: AdminTenantUpdateRequest!) {
     updateTenant(token: $token, request: $request) {
-      id
+      ...AdminTenantRecordFields
       revision
-      token
-      name
-      enabled
-      tier {
-        token
-        name
-        color
-      }
-      config
-      ingestReadingsPerSecond
-      ingestBurst
-      outboundCallsPerSecond
-      outboundBurst
-      aiExternalEnabled
-      aiInferenceRequestsPerMinute
-      aiInferenceBurst
-      provisioningRegistrationsPerSecond
-      provisioningBurst
-      heldCommandCeiling
-      shedPriority
-      geoFencePositionCeiling
-      geoFenceCeiling
-      geoFencePositionBudget
-      createdAt
-      updatedAt
+    }
+  }
+`);
+
+const UPDATE_TENANT_WITHOUT_REVISION = graphql(`
+  mutation UpdateTenantWithoutRevision($token: String!, $request: AdminTenantUpdateRequest!) {
+    updateTenant(token: $token, request: $request) {
+      ...AdminTenantRecordFields
     }
   }
 `);
@@ -820,47 +950,49 @@ export async function updateTenant(
   token: string,
   request: AdminTenantUpdateRequest,
 ): Promise<AdminTenantRecord> {
-  const data = await gql('user-management/admin', UPDATE_TENANT, { token, request }, { identity: true });
-  return data.updateTenant;
+  const sent = withExpectedRevision(request);
+  try {
+    const data = await gql('user-management/admin', UPDATE_TENANT, { token, request: sent }, { identity: true });
+    return data.updateTenant;
+  } catch (err) {
+    if (!refusedAsUnserved(err, TENANT_REVISION_REFUSAL)) throw err;
+  }
+  // An older pod has no revision to check, so the edit is sent as that release sent it.
+  const data = await gql(
+    'user-management/admin',
+    UPDATE_TENANT_WITHOUT_REVISION,
+    { token, request: withoutExpectedRevision(request) },
+    { identity: true },
+  );
+  return withoutRevision(data.updateTenant);
 }
 
 const SET_TENANT_ENABLED = graphql(`
   mutation SetTenantEnabled($token: String!, $enabled: Boolean!) {
     setTenantEnabled(token: $token, enabled: $enabled) {
-      id
+      ...AdminTenantRecordFields
       revision
-      token
-      name
-      enabled
-      tier {
-        token
-        name
-        color
-      }
-      config
-      ingestReadingsPerSecond
-      ingestBurst
-      outboundCallsPerSecond
-      outboundBurst
-      aiExternalEnabled
-      aiInferenceRequestsPerMinute
-      aiInferenceBurst
-      provisioningRegistrationsPerSecond
-      provisioningBurst
-      heldCommandCeiling
-      shedPriority
-      geoFencePositionCeiling
-      geoFenceCeiling
-      geoFencePositionBudget
-      createdAt
-      updatedAt
+    }
+  }
+`);
+
+const SET_TENANT_ENABLED_WITHOUT_REVISION = graphql(`
+  mutation SetTenantEnabledWithoutRevision($token: String!, $enabled: Boolean!) {
+    setTenantEnabled(token: $token, enabled: $enabled) {
+      ...AdminTenantRecordFields
     }
   }
 `);
 
 export async function setTenantEnabled(token: string, enabled: boolean): Promise<AdminTenantRecord> {
-  const data = await gql('user-management/admin', SET_TENANT_ENABLED, { token, enabled }, { identity: true });
-  return data.setTenantEnabled;
+  try {
+    const data = await gql('user-management/admin', SET_TENANT_ENABLED, { token, enabled }, { identity: true });
+    return data.setTenantEnabled;
+  } catch (err) {
+    if (!refusedAsUnserved(err, TENANT_REVISION_REFUSAL)) throw err;
+  }
+  const data = await gql('user-management/admin', SET_TENANT_ENABLED_WITHOUT_REVISION, { token, enabled }, { identity: true });
+  return withoutRevision(data.setTenantEnabled);
 }
 
 // Requires (or stops requiring) single sign-on for a tenant. The server refuses to turn it

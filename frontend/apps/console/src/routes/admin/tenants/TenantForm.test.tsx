@@ -349,9 +349,17 @@ describe('the query that feeds the form', () => {
     //
     // Top-level fields are indented exactly four spaces by the printer; `tier`'s children
     // get six. Anchoring on that is what makes this measure the selection it names.
-    const selected = new Set(
-      [...document.matchAll(/^ {4}(\w+)/gm)].map((m) => m[1]),
-    );
+    //
+    // Every field but `revision` comes through the AdminTenantListFields fragment, so the
+    // fallback for an older user-management reads the same shape. The printer appends the
+    // fragment after the query with ITS top-level fields at two spaces (children at four),
+    // so each part is read at its own top level with the same exact anchoring.
+    const [query, fragment = ''] = document.split(/^\s*fragment AdminTenantListFields\b/m);
+    expect(query).toMatch(/^ {4}\.\.\.AdminTenantListFields$/m);
+    const selected = new Set([
+      ...[...query.matchAll(/^ {4}(\w+)/gm)].map((m) => m[1]),
+      ...[...fragment.matchAll(/^ {2}(\w+)/gm)].map((m) => m[1]),
+    ]);
     // tierToken is written as `tier { token }` — an object selection rather than a scalar
     // named for the request field, and the one field whose read-back shape differs from
     // its write-back shape.
