@@ -221,6 +221,22 @@ var rawSQLAllowList = []siteEntry{
 			"that tenant's own context",
 	},
 
+	{
+		Path: "backend/core/controljournal/journal.go", Func: "Journal.EnforcingDispatchLocators", Count: 1,
+		Why: "system discovery on one evidence shard returns only tenant and command IDs. Both joins " +
+			"equate tenant IDs and the worker reloads each command under its own tenant context",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 1,
+		Why: "claims a bound page of enforcing tenant IDs on one shard. The freshness subquery joins " +
+			"on tenant_id and the optional PostgreSQL expression only takes a transaction advisory lock",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.writeFloorBatch", Count: 1,
+		Why: "finds busy floor keys for the claimed tenants. Both reads bind the same tenant list and " +
+			"the comparison includes tenant_id, placement_epoch and incarnation. Returns tenant IDs only",
+	},
+
 	// --- tenant-write ---
 	{
 		Path: "backend/services/command-delivery/model/control_dispatch_worker.go", Func: "Api.saveDispatchVerdict", Count: 1,
