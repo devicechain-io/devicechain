@@ -123,6 +123,7 @@ selftest() {
    "spec":{"containers":[{"env":[{"name":"DC_RDB_USER","valueFrom":{"secretKeyRef":{"name":"dm-login"}}}]}]}},
   {"metadata":{"name":"copy"},"spec":{"containers":[{"envFrom":[{"secretRef":{"name":"dm-login"}}]}]}},
   {"metadata":{"name":"shared"},"spec":{"volumes":[{"secret":{"secretName":"dci-test-config-mount-0123456789abcdef"}}]}},
+  {"metadata":{"name":"direct"},"spec":{"volumes":[{"projected":{"sources":[{"secret":{"name":"dci-test-config"}}]}}]}},
   {"metadata":{"name":"other"},"spec":{"containers":[{}]}}
 ]}
 PODS
@@ -131,7 +132,9 @@ PODS
     ["device-management","new","WRITER_ENFORCEMENT_UNAVAILABLE"],
     ["device-management","copy","WRITER_UNVERIFIED"],
     ["device-management","shared","WRITER_UNVERIFIED"],
-    ["command-delivery","shared","WRITER_UNVERIFIED"]]|sort)' <<<"$actual" >/dev/null || die "writer census"
+    ["command-delivery","shared","WRITER_UNVERIFIED"],
+    ["device-management","direct","WRITER_UNVERIFIED"],
+    ["command-delivery","direct","WRITER_UNVERIFIED"]]|sort)' <<<"$actual" >/dev/null || die "writer census"
   clean='{"data":{"tenantControlAdmissionReadiness":{"tenant":"east","prepared":true,"ready":true,"active":false,"effectiveMode":"SHADOW","blockers":[]}}}'
   judge_readiness '[]' <<<"$clean" || die "clean readiness"
   extra='[{"area":"device-management","code":"LIVE_OLD_WRITER","subject":"old-dm"}]'
@@ -515,12 +518,21 @@ store_controls() {
   done
   table="\"$dm\".entity_attributes"
   trigger=dc_enforce_control_write
-  definition="$(sql "$dm_db" "SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid='$table'::regclass AND tgname='$trigger' AND tgenabled='D'")"
-  [[ "$definition" == CREATE* ]] || die "missing dormant DM guard"
+  # The guards are ARMED (ENABLE ALWAYS) since the arming migrations; with no
+  # tenant in ENFORCE the armed bodies pass every write.
+  definition="$(sql "$dm_db" "SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid='$table'::regclass AND tgname='$trigger' AND tgenabled='A'")"
+  [[ "$definition" == CREATE* ]] || die "missing armed DM guard"
   defect "$dm" DATABASE_GUARD_MISSING "" "DROP TRIGGER $trigger ON $table" \
-    "BEGIN; $definition; ALTER TABLE $table DISABLE TRIGGER $trigger; COMMIT;"
+    "BEGIN; $definition; ALTER TABLE $table ENABLE ALWAYS TRIGGER $trigger; COMMIT;"
+  # An armed guard demoted to origin-only firing is neither state readiness accepts.
+  defect "$dm" DATABASE_GUARD_INCORRECT "" "ALTER TABLE $table ENABLE TRIGGER $trigger" \
+    "ALTER TABLE $table ENABLE ALWAYS TRIGGER $trigger"
+  # The v1.16 guard stays installed and disabled beside the armed writer
+  # triggers, because overlapping v1.16 probes compare it.
   table="\"$cd_area\".commands"
   trigger=dc_enforce_dispatch_control
+  [[ "$(sql "$cd_db" "SELECT count(*) FROM pg_trigger WHERE tgrelid='$table'::regclass AND tgname='$trigger' AND tgenabled='D'")" == 1 ]] ||
+    die "missing disabled v1.16 CD guard"
   defect "$cd_area" DATABASE_GUARD_INCORRECT "" "ALTER TABLE $table ENABLE TRIGGER $trigger" \
     "ALTER TABLE $table DISABLE TRIGGER $trigger"
   # The normal refreshers repair timestamps. Restore a saved stamp only

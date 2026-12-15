@@ -132,7 +132,7 @@ before step 3 and exercise the same mutation on that pod in step 4.
    legacy before-hold enqueue stamp and the new after-hold dispatch decision
    for the same queued effect. The legacy enqueue has no stage row. Read
    both tenant policies and guards again to confirm the candidate deployment
-   left them dormant.
+   left the policies in SHADOW and the guards armed.
 6. Complete the rollout by taking the temporary v1.11 replicas out of
    service. With schema and guards retained, purge the disposable tenant
    through the served lifecycle API and verify both owning stores remove
@@ -179,7 +179,7 @@ The observed response never defines the expected baseline.
 | Wrong downward UID, no listener, terminating | `WRITER_UNVERIFIED` with the actual pod name, even with a healthy candidate beside it. |
 | Remove DIRECT or enqueue receipts | `PATH_OBSERVATION_MISSING` for `shared_attribute` or `command_enqueue`. |
 | Age the policy projection, floor or active command verdict | `POLICY_FLOOR_STALE`, `CLAIM_FLOOR_STALE` or `COMMAND_VERDICT_STALE` respectively. |
-| Drop the DM guard or turn on the dormant CD guard | `DATABASE_GUARD_MISSING` or `DATABASE_GUARD_INCORRECT`. |
+| Drop the armed DM guard, demote it to origin-only firing, or turn on the disabled v1.16 CD guard | `DATABASE_GUARD_MISSING`, then `DATABASE_GUARD_INCORRECT` for each of the other two. |
 
 The disabled seed campaign and idle device can leave paths unobserved.
 The rig checks these against the owning journals. It accepts neither a
