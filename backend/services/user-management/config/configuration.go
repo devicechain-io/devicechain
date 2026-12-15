@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -565,8 +566,14 @@ func validateIssuerUrl(raw string) error {
 	if err != nil {
 		return fmt.Errorf("not a valid URL: %w", err)
 	}
-	if !u.IsAbs() || u.Host == "" {
+	if !u.IsAbs() || u.Hostname() == "" {
 		return fmt.Errorf("must be an absolute URL with a host (got %q)", raw)
+	}
+	if u.Port() != "" || strings.HasSuffix(u.Host, ":") {
+		port, err := strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || port == 0 {
+			return fmt.Errorf("port must be between 1 and 65535")
+		}
 	}
 	// The raw string is what gets stamped as "iss" and concatenated into endpoint
 	// URLs, so reject anything the parsed-field checks below would miss on a

@@ -1021,7 +1021,7 @@ func (s *Service) DeleteTenantTier(ctx context.Context, token string) (bool, err
 	if err != nil {
 		return false, err
 	}
-	n, err := s.iam.CountTenantsAtTier(ctx, t.ID)
+	n, err := s.iam.CountTierReferences(ctx, t.ID)
 	if err != nil {
 		return false, err
 	}

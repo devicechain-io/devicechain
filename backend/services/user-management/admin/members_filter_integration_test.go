@@ -128,6 +128,10 @@ func TestPostgresMembershipAddRacingTenantPurge(t *testing.T) {
 	}
 }
 
+func TestPostgresTierDeletionWhileLastTenantIsPurging(t *testing.T) {
+	checkPurgingTenantPinsTier(t, newPostgresPlaneEnv(t).s)
+}
+
 func TestPostgresTierRenamePreservesConcurrentBudgetAndOrder(t *testing.T) {
 	e := newPostgresPlaneEnv(t)
 	checkTierRenamePreservesConcurrentBudgetAndOrder(t, e.s, e.db)

@@ -368,6 +368,14 @@ func (s *Store) PurgeRecordForToken(ctx context.Context, token string) (*TenantP
 	return &out, nil
 }
 
+// PurgeStore reads one ledger line under the caller's open purge lock.
+// A store not yet swept has no prior rows or clean window.
+func (s *Store) PurgeStore(ctx context.Context, purgeID uint, name string) (TenantPurgeStore, error) {
+	var line TenantPurgeStore
+	err := s.sys(ctx).Where("tenant_purge_id = ? AND store = ?", purgeID, name).Find(&line).Error
+	return line, err
+}
+
 // PurgeStores returns a purge's ledger lines, ordered by store name for a stable report.
 func (s *Store) PurgeStores(ctx context.Context, purgeID uint) ([]TenantPurgeStore, error) {
 	var out []TenantPurgeStore

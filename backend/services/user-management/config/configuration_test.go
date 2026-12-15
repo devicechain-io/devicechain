@@ -221,6 +221,35 @@ func TestOAuthDisabledByDefault(t *testing.T) {
 	assert.NoError(t, cfg.Validate())
 }
 
+func TestLoadRejectsIssuerWithoutHostnameOrWithInvalidPort(t *testing.T) {
+	for _, tc := range []struct {
+		url string
+		ok  bool
+	}{
+		{"https://:443", false},
+		{"https://example.com:", false},
+		{"https://example.com:0", false},
+		{"https://example.com:65536", false},
+		{"https://example.com:99999", false},
+		{"https://example.com", true},
+		{"https://example.com:65535", true},
+		{"https://[2001:db8::1]:443", true},
+		{"http://[::1]:8080", true},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			doc := fmt.Sprintf(`{"auth":{"issuerUrl":%q}}`, tc.url)
+			cfg := &UserManagementConfiguration{}
+			err := core.LoadConfiguration([]byte(doc), cfg)
+			if tc.ok {
+				require.NoError(t, err)
+				require.Equal(t, tc.url, cfg.Auth.IssuerUrl)
+			} else {
+				require.ErrorContains(t, err, "auth.issuerUrl")
+			}
+		})
+	}
+}
+
 // A configured issuer URL turns OAuth on and passes validation.
 func TestOAuthEnabledWithIssuer(t *testing.T) {
 	cfg := NewUserManagementConfiguration()

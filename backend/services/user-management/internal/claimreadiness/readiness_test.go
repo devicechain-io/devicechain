@@ -174,6 +174,51 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 	}
 }
 
+func TestTerminalPodRequiresUnambiguousWriterDeparture(t *testing.T) {
+	const area = controljournal.DeviceManagement
+	var current pod
+	current.Metadata.Labels = map[string]string{"devicechain.io/instance": "acme", "devicechain.io/functional-area": area}
+	current.Metadata.Name, current.Metadata.UID = "new", "new-uid"
+	current.Status.Phase, current.Status.PodIP = "Running", "127.0.0.1"
+	peer := queryFunc(func(_ context.Context, _, tenant, _ string, _ map[string]any, out any) error {
+		evidence := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: current.Metadata.UID,
+			WriterProtocol: controljournal.WriterProtocol, CanEnforce: true,
+			Transports: []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}}
+		data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": evidence})
+		require.NoError(t, err)
+		return json.Unmarshal(data, out)
+	})
+	for _, tc := range []struct {
+		name, status string
+		gone         bool
+	}{
+		{"lost node", `{"phase":"Failed","reason":"NodeLost"}`, false},
+		{"running", `{"phase":"Failed","containerStatuses":[{"state":{"running":{}}}]}`, false},
+		{"init", `{"phase":"Failed","initContainerStatuses":[{"state":{"running":{}}}]}`, false},
+		{"ephemeral", `{"phase":"Succeeded","ephemeralContainerStatuses":[{"state":{"running":{}}}]}`, false},
+		{"failed", `{"phase":"Failed","containerStatuses":[{"state":{"terminated":{}}}]}`, true},
+		{"succeeded", `{"phase":"Succeeded","containerStatuses":[{"state":{"terminated":{}}}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := current
+			old.Metadata.Name, old.Metadata.UID = "old", "old-uid"
+			require.NoError(t, json.Unmarshal([]byte(tc.status), &old.Status))
+			writers := classifyPods("acme", "", []pod{current, old})[area]
+			full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", area, config.ServiceEndpoint{Port: 8080}, writers)
+			require.NotNil(t, full)
+			require.Equal(t, current.Metadata.UID, full.WriterUID)
+			if tc.gone {
+				require.Len(t, writers, 1)
+				require.Empty(t, blockers)
+			} else {
+				require.Len(t, writers, 2)
+				require.Equal(t, Writer{Name: "old", UID: "old-uid", ExpectedArea: true}, writers[1])
+				require.Equal(t, []controljournal.ReadinessBlocker{{Area: area, Code: "WRITER_UNVERIFIED", Subject: "old"}}, blockers)
+			}
+		})
+	}
+}
+
 func TestInventoryRejectsIncompleteLastPage(t *testing.T) {
 	for _, last := range []string{`{}`, `{"metadata":{"remainingItemCount":1},"items":[]}`} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

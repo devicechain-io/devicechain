@@ -723,7 +723,7 @@ func (s *Store) UpdateTenantTier(ctx context.Context, t *TenantTier, columns []s
 }
 
 // DeleteTenantTier hard-deletes a tier row. The caller must first establish that no
-// tenant still references it (see CountTenantsAtTier); the FK is RESTRICT, so a
+// tenant still references it (see CountTierReferences); the FK is RESTRICT, so a
 // missed check fails loudly rather than orphaning tenants — but it fails as a
 // REFERENCE_VIOLATION with a neutral sentence that names no tenant, which is why the
 // caller checks and refuses with ErrTierInUse's account instead.
@@ -735,17 +735,17 @@ func (s *Store) DeleteTenantTier(ctx context.Context, t *TenantTier) error {
 	return s.sys(ctx).Unscoped().Delete(t).Error
 }
 
-// CountTenantsAtTier returns how many tenants are packaged at a tier — the guard
-// the admin uses before deleting one (ADR-065 decision 9 / the ADR-044
-// ErrEntityInUse pattern).
+// CountTierReferences includes purging tenants until CompleteTenantPurge
+// removes their rows and releases the required tier foreign key.
+func (s *Store) CountTierReferences(ctx context.Context, tierID uint) (int64, error) {
+	var n int64
+	err := s.sys(ctx).Unscoped().Model(&Tenant{}).Where("tier_id = ?", tierID).Count(&n).Error
+	return n, err
+}
+
+// CountTenantsAtTier is the active tenant count exposed by the catalog.
 func (s *Store) CountTenantsAtTier(ctx context.Context, tierID uint) (int64, error) {
 	var n int64
-	// LIVE tenants only. A deleted tenant keeps its NOT NULL tier_id forever (the row
-	// survives to reserve its token), so counting tombstones would make any tier that
-	// ever hosted a now-deleted tenant permanently undeletable — and the refusal would
-	// say "move them to another tier first" about tenants an operator cannot see or
-	// move. The FK still protects the rows themselves; this is the question a human is
-	// actually asking, which is "is anyone using this tier".
 	err := s.sys(ctx).Model(&Tenant{}).
 		Where("tier_id = ? AND purge_state = ?", tierID, PurgeActive).Count(&n).Error
 	return n, err
