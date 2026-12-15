@@ -167,7 +167,7 @@ jobs:
       - name: Go batching self-test
         run: |
           python3 hack/ci-go-batch.py --self-test
-          python3 hack/test-ci-go-batch.py
+          python3 -I hack/test-ci-go-batch.py
           python3 hack/ci-image-batch.py --self-test
           hack/image-smoke.sh --self-test
 
@@ -1795,7 +1795,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG || needs.discover.outputs.baseline_tag }}
-    # Informational during rollout. Add this to ci-complete after 10 consecutive green runs.
+    # Already in ci-complete.needs. Remove this override and the check-ci-gate-complete.sh
+    # exception after 10 consecutive green runs of the PG17 service integration job.
     continue-on-error: true
     strategy:
       matrix:
@@ -4068,7 +4069,12 @@ jobs:
         working-directory: backend/core
         env:
           GOWORK: "off"
-        run: go test ./payloaddecode -run 'Determinism' -count=1 -v
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test ./payloaddecode -run 'Determinism' -count=1 -json |
+            tee "$RUNNER_TEMP/determinism.json" | jq -rj 'select(.Action == "output") | .Output'
+          bash ../../hack/check-no-silent-skips.sh "$RUNNER_TEMP/determinism.json" --determinism
 
   # ---------------------------------------------------------------------------
   # Video recorder (hack/video-capture): the pure parts of the unattended console recorder -- shot-list
@@ -4328,12 +4334,14 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          echo "$NEEDS" | jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' | sort > /tmp/results
-          if [ ! -s /tmp/results ]; then
+          results="$(mktemp)"
+          trap 'rm -f "$results"' EXIT
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' | sort > "$results"
+          if [ ! -s "$results" ]; then
             echo "::error::no upstream results were reported; this gate examined nothing"
             exit 1
           fi
-          column -t /tmp/results || cat /tmp/results
+          column -t "$results" || cat "$results"
           # skip_ok <job> prints the reason a skipped <job> is intended, or nothing.
           skip_ok() {
             jq -r --arg job "$1" '
@@ -4358,7 +4366,7 @@ jobs:
             fi
             echo "::error::$job: $result"
             bad=1
-          done < /tmp/results
+          done < "$results"
           if [ "$bad" -ne 0 ]; then
             echo "::error::one or more required jobs did not succeed (see the table above)"
             exit 1
@@ -4372,4 +4380,4 @@ jobs:
             fi
             exit 1
           fi
-          echo "all $(wc -l < /tmp/results) jobs succeeded or were skipped by the plan"
+          echo "all $(wc -l < "$results") jobs succeeded or were skipped by the plan"
