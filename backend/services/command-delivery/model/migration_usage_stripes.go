@@ -14,11 +14,14 @@ import (
 
 var _ = MigrationChain.Register(&gormigrate.Migration{
 	ID:      "20270311120000",
-	Migrate: installUsageStripes,
+	Migrate: withUsageLockBudget(installUsageStripes),
 })
 
 // Bound each attempt independently. A pending CREATE TRIGGER otherwise
 // blocks new admissions while it waits for an earlier writer to commit.
+// Both usage migrations (20270310120000 and this one) register through it, so
+// the chain carries the bounded functions itself: Migrations stays exactly what
+// MigrationChain assembles, which the migration-chains check requires.
 func withUsageLockBudget(migrate func(*gorm.DB) error) func(*gorm.DB) error {
 	return func(db *gorm.DB) error {
 		for attempt := 0; ; attempt++ {
