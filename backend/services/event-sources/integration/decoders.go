@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -197,7 +198,7 @@ type Decoders struct {
 	flights map[string]*decoderFlights
 }
 
-// Only tenants with outstanding lookups need a group. Forget detaches the group so new
+// Only integrations with outstanding lookups need a group. Forget detaches the group so new
 // callers cannot join an old flight and its eventual answer cannot refill the cache.
 type decoderFlights struct {
 	sf      singleflight.Group
@@ -220,12 +221,17 @@ func NewDecoders(backend DecoderBackend, cfg DecoderConfig) *Decoders {
 	}
 }
 
+func decoderPrefix(tenant, integration string) string {
+	return tenant + "\x00" + integration + "\x00"
+}
+
 // Lookup returns the plan for a device type. An error is a failure to ask or to understand the
 // answer, and must be answered 503, except ErrDecoderUnauthenticated, which the route answers as
 // it answers a token that stopped matching.
 func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, deviceTypeToken string) (DecoderLookup, error) {
-	key := tenant + "\x00" + integration + "\x00" + deviceTypeToken
-	stale, have, flights := d.begin(tenant, key, d.cfg.Now())
+	prefix := decoderPrefix(tenant, integration)
+	key := prefix + deviceTypeToken
+	stale, have, flights := d.begin(prefix, key, d.cfg.Now())
 	if flights == nil {
 		return DecoderLookup{Plan: stale.plan, Cached: true, Unsupported: stale.unsupported}, nil
 	}
@@ -242,7 +248,7 @@ func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, devi
 				d.cfg.OnUnsupported()
 			}
 			e := decoderEntry{unsupported: true, at: d.cfg.Now()}
-			d.put(tenant, key, e, flights)
+			d.put(prefix, key, e, flights)
 			return e, nil
 		case err != nil:
 			return nil, err
@@ -250,10 +256,10 @@ func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, devi
 			return nil, ErrDecoderUnauthenticated
 		}
 		e := decoderEntry{plan: *plan, at: d.cfg.Now()}
-		d.put(tenant, key, e, flights)
+		d.put(prefix, key, e, flights)
 		return e, nil
 	})
-	current := d.end(tenant, flights)
+	current := d.end(prefix, flights)
 	if err != nil {
 		// The plan can cross StaleMax while the backend is answering.
 		if have && current && !errors.Is(err, ErrDecoderUnauthenticated) && d.cfg.Now().Sub(stale.at) < d.cfg.StaleMax {
@@ -267,7 +273,7 @@ func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, devi
 
 // begin returns a fresh hit without a flight. On a miss, register under the same lock
 // as the stale fallback so Forget invalidates both together.
-func (d *Decoders) begin(tenant, key string, now time.Time) (decoderEntry, bool, *decoderFlights) {
+func (d *Decoders) begin(prefix, key string, now time.Time) (decoderEntry, bool, *decoderFlights) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	e, have := d.entries[key]
@@ -281,31 +287,31 @@ func (d *Decoders) begin(tenant, key string, now time.Time) (decoderEntry, bool,
 			have = false
 		}
 	}
-	f := d.flights[tenant]
+	f := d.flights[prefix]
 	if f == nil {
 		f = &decoderFlights{}
-		d.flights[tenant] = f
+		d.flights[prefix] = f
 	}
 	f.callers++
 	return e, have, f
 }
 
 // end reports whether the caller's stale fallback still belongs to the current group.
-func (d *Decoders) end(tenant string, f *decoderFlights) bool {
+func (d *Decoders) end(prefix string, f *decoderFlights) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	f.callers--
-	current := d.flights[tenant] == f
+	current := d.flights[prefix] == f
 	if current && f.callers == 0 {
-		delete(d.flights, tenant)
+		delete(d.flights, prefix)
 	}
 	return current
 }
 
-func (d *Decoders) put(tenant, key string, e decoderEntry, flights *decoderFlights) {
+func (d *Decoders) put(prefix, key string, e decoderEntry, flights *decoderFlights) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.flights[tenant] != flights {
+	if d.flights[prefix] != flights {
 		return
 	}
 	if _, ok := d.entries[key]; !ok && len(d.entries) >= d.cfg.Entries {
@@ -314,15 +320,14 @@ func (d *Decoders) put(tenant, key string, e decoderEntry, flights *decoderFligh
 	d.entries[key] = e
 }
 
-// Forget drops every remembered plan of a tenant, for a caller that has learned its credential no
-// longer holds.
-func (d *Decoders) Forget(tenant string) {
-	prefix := tenant + "\x00"
+// Forget drops the plans and detaches pending lookups for one integration across bearers.
+func (d *Decoders) Forget(tenant, integration string) {
+	prefix := decoderPrefix(tenant, integration)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	delete(d.flights, tenant)
+	delete(d.flights, prefix)
 	for k := range d.entries {
-		if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
+		if strings.HasPrefix(k, prefix) {
 			delete(d.entries, k)
 		}
 	}

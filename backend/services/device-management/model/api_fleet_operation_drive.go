@@ -82,7 +82,7 @@ var fleetStandingAuthorities = []string{string("device:write"), string("fleet:op
 func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps FleetCaps) (_ *FleetDriveResult, passErr error) {
 	res := &FleetDriveResult{}
 	op := &FleetOperation{}
-	err := api.RDB.DB(ctx).Scopes(fleetDrivableScope).
+	err := api.RDB.DB(ctx).Scopes(api.fleetExecutableScope).
 		Where("token = ? AND dispatch = ?", token, FleetDispatchRunning).First(op).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return res, nil

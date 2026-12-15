@@ -6,6 +6,7 @@ package processor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -288,8 +289,65 @@ func TestSuppressionReleaseAfterALegacyPodLostTheDeescalation(t *testing.T) {
 	clock = clock.Add(time.Minute)
 	p.EscalateAfterSeconds.Valid, p.EscalateAfterSeconds.Int64 = true, 10
 	p.Rules[0].Severity = "MINOR"
+	// No row vouched for the page's severity, so the first reminder pass asks the owner and
+	// sends nothing from the unverified plan; the next one reminds.
+	require.True(t, open[0].NeedsSeverityCheck())
 	require.NoError(t, n.Escalate(ctx, open[0], []*model.NotificationPolicy{p}, clock, 5))
-	require.Equal(t, "MINOR", rec.sent[len(rec.sent)-1].Alarm.Severity)
+	require.Len(t, rec.sent, 1)
+	open, err = api.OpenNotificationStates(ctx)
+	require.NoError(t, err)
+	require.False(t, open[0].NeedsSeverityCheck())
+	require.NoError(t, n.Escalate(ctx, open[0], []*model.NotificationPolicy{p}, clock, 5))
+	require.Len(t, rec.sent, 2, "the reminder itself must be sent")
+	require.Equal(t, "MINOR", rec.sent[1].Alarm.Severity)
+	require.Equal(t, 1, mustOpen(t, api, ctx).EscalationLevel)
+}
+
+func mustOpen(t *testing.T, api *model.Api, ctx context.Context) *model.NotificationState {
+	t.Helper()
+	open, err := api.OpenNotificationStates(ctx)
+	require.NoError(t, err)
+	require.Len(t, open, 1)
+	return open[0]
+}
+
+// The same v1.16 write, but the owner cannot be asked when the held page is released. The
+// page still goes out at the held severity, and that fallback must not be certified: once
+// the owner answers, reminders follow its severity, not the held one.
+func TestHeldReleaseWithTheOwnerDownStaysUnverified(t *testing.T) {
+	clock := outsideQuiet
+	n, api, _, ctx := suppressionReleaseFixture(t, "", "", "", &clock)
+	rec := &msgRecorder{}
+	n.adapters[model.ChannelTypeSMTP] = rec
+	require.NoError(t, n.Notify(ctx, suppressedEvent(clock, clock.Add(time.Minute))))
+	res := api.RDB.DB(ctx).Model(&model.NotificationState{}).Where("alarm_token = ?", "a1").Update("severity", "MINOR")
+	require.NoError(t, res.Error)
+	require.Zero(t, res.RowsAffected, "the v1.16 de-escalation finds no row")
+	owner := func(context.Context, []string) (map[string]SuppressionStatus, error) {
+		return nil, errors.New("device-management unavailable")
+	}
+	n.SuppressionLookup = suppressionFunc(func(c context.Context, tokens []string) (map[string]SuppressionStatus, error) {
+		return owner(c, tokens)
+	})
+	clock = clock.Add(time.Minute)
+	require.NoError(t, n.ReleaseHeld(ctx, enabledPolicies(t, api, ctx), clock))
+	require.Len(t, rec.sent, 1)
+	require.Equal(t, "MAJOR", rec.sent[0].Alarm.Severity, "the first page fails toward paging")
+	row := mustOpen(t, api, ctx)
+	require.Equal(t, "MAJOR", row.Severity)
+	require.True(t, row.NeedsSeverityCheck(), "a failed lookup must not certify the held severity")
+
+	// The owner recovers.
+	owner = func(context.Context, []string) (map[string]SuppressionStatus, error) {
+		return map[string]SuppressionStatus{"a1": {State: "ACTIVE", Severity: "MINOR"}}, nil
+	}
+	p := enabledPolicies(t, api, ctx)[0]
+	p.EscalateAfterSeconds.Valid, p.EscalateAfterSeconds.Int64 = true, 10
+	clock = clock.Add(time.Minute)
+	require.NoError(t, n.Escalate(ctx, row, []*model.NotificationPolicy{p}, clock, 5))
+	require.NoError(t, n.Escalate(ctx, mustOpen(t, api, ctx), []*model.NotificationPolicy{p}, clock, 5))
+	require.Len(t, rec.sent, 2, "the reminder itself must be sent")
+	require.Equal(t, "MINOR", rec.sent[1].Alarm.Severity, "reminders follow the owner, not the held severity")
 }
 
 func TestSuppressionReleaseKeepsDeescalationBeforeFirstPage(t *testing.T) {

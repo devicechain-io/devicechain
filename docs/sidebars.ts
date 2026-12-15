@@ -297,6 +297,7 @@ const sidebars: SidebarsConfig = {
             'deployment/install-terminal-ui',
             'deployment/production-hardening',
             'deployment/kubernetes-operator',
+            'deployment/fleet-manager',
             'deployment/cluster-lock',
             'deployment/ingress-cutover',
             'deployment/connecting-from-outside',

@@ -11376,8 +11376,24 @@ input BulkChangeCreateRequest {
   groupsMembership: BulkChangeGroupsMembershipInput
   """Preview. Tokens of the devices to change, at most 10000. A token that names no device in this tenant becomes a refused line."""
   deviceTokens: [String!]!
+  """Preview. Frozen target for createBulkChange only. Supply an empty deviceTokens list when using a snapshot. Requires snapshot activation."""
+  snapshotToken: String
+  """Preview. Ordered snapshot configuration changes, in place of configSet."""
+  snapshotKeys: [BulkChangeConfigSetInput!]
+  """Preview. Optional ordered waves for the snapshot."""
+  snapshotWaves: [BulkChangeSnapshotWaveInput!]
   """Preview. The limits to run under."""
   safety: BulkChangeCreateSafety
+}
+
+"""Preview. A named subset of the frozen target selected by tokens or cumulative percentage."""
+input BulkChangeSnapshotWaveInput {
+  """Preview. Wave name."""
+  name: String!
+  """Preview. Explicit members from the snapshot."""
+  deviceTokens: [String!]
+  """Preview. Cumulative percentage of the remaining members."""
+  percentage: Int
 }
 
 """Preview. Criteria for listing operations."""

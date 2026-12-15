@@ -58,7 +58,9 @@ func readerBufferDrops(t *testing.T, ms *core.Microservice) int64 {
 // alarmRule raises (and, on the falling edge, clears) one alarm: the shape of the r19 mix, where
 // every derived event is a raise or a clear.
 func alarmRule() rules.Rule {
+	threshold := 80.0
 	return rules.Rule{ID: "acme/p@1/r1", Name: "r", Type: rules.TypeThreshold, Severity: rules.SeverityMajor,
+		When:    rules.Condition{Metric: "temperature", Op: rules.OpGt, Threshold: &threshold},
 		Actions: []rules.Action{{Type: rules.ActionRaiseAlarm, RaiseAlarm: &rules.RaiseAlarmAction{AlarmKey: "overheat"}}}}
 }
 
@@ -307,6 +309,7 @@ func reactBrokerClock(t *testing.T, ackWait time.Duration, workers int, resolver
 	reg := prometheus.NewRegistry()
 	ms.UseMetricsRegistry(reg)
 	reactRegistries.Store(ms, reg)
+	t.Cleanup(func() { reactRegistries.Delete(ms) })
 	ms.InstanceConfiguration.Infrastructure.Nats = b.natsConfig()
 	var reader messaging.MessageReader
 	nmgr := messaging.NewNatsManager(ms, core.NewNoOpLifecycleCallbacks(), func(m *messaging.NatsManager) error {
@@ -318,11 +321,14 @@ func reactBrokerClock(t *testing.T, ackWait time.Duration, workers int, resolver
 	nmgr.RecordMaxDeliveries(deadletter.MaxDeliveryRecorder(dl))
 	nmgr.SetAckWaitForTesting(t, ackWait)
 	require.NoError(t, nmgr.Initialize(context.Background()))
-	require.NoError(t, nmgr.Start(context.Background()))
+	require.NoError(t, nmgr.Start(t.Context()))
+	// Closing just the connection leaves the sampler and recorder running.
+	// Stop them after the dispatcher and before deleting the instance streams.
 	t.Cleanup(func() {
-		if c := nmgr.Conn(); c != nil && !c.IsClosed() {
-			c.Close()
-		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, nmgr.Stop(ctx))
+		require.NoError(t, ctx.Err())
 	})
 	w, err := nmgr.NewWriter(streams.DerivedEvents)
 	require.NoError(t, err)
@@ -343,6 +349,27 @@ func reactBrokerClock(t *testing.T, ackWait time.Duration, workers int, resolver
 		t.Cleanup(func() { _ = rd.Stop(context.Background()) })
 	}
 	return publish, start, ms, b
+}
+
+func TestReactBrokerReleasesItsResources(t *testing.T) {
+	var ms *core.Microservice
+	var closed func() bool
+	t.Run("owner", func(t *testing.T) {
+		_, start, service := reactBroker(t, time.Second, 2, reactFakeResolver{rule: alarmRule(), found: true},
+			func(nmgr *messaging.NatsManager) react.AlarmSink {
+				closed = nmgr.Conn().IsClosed
+				return newOrderSink(0)
+			}, nil)
+		ms = service
+		require.False(t, closed())
+		_, ok := reactRegistries.Load(ms)
+		require.True(t, ok)
+		start()
+	})
+	require.NotNil(t, closed)
+	require.True(t, closed(), "the broker connection outlived its test")
+	_, ok := reactRegistries.Load(ms)
+	require.False(t, ok, "the registry retained the service after cleanup")
 }
 
 // hangOnce is an alarm sink that, on the first request for one device, waits until its context
@@ -503,8 +530,13 @@ func (c *countingAlarms) Dispatch(ctx context.Context, req react.AlarmRequest) e
 // how fast it dispatches them through the real raise-alarm publish.
 func reactDrainRate(t *testing.T, workers, devices, perDevice int, ruleLatency time.Duration) (rate float64, maxInFlight int64) {
 	t.Helper()
+	// Only a successful compile is cached. An invalid rule would compile and
+	// write to the shared log sink on every timed dispatch.
+	rule := alarmRule()
+	_, err := rules.Compile(rule, rules.DefaultLimits())
+	require.NoError(t, err)
 	sink := &countingAlarms{}
-	publish, start, ms := reactBroker(t, 30*time.Second, workers, latentResolver{rule: alarmRule(), latency: ruleLatency},
+	publish, start, ms := reactBroker(t, 30*time.Second, workers, latentResolver{rule: rule, latency: ruleLatency},
 		func(nmgr *messaging.NatsManager) react.AlarmSink {
 			w, err := nmgr.NewWriter(streams.RaiseAlarm)
 			require.NoError(t, err)
@@ -542,9 +574,15 @@ func TestReactDrainsTheR19MixWellAboveItsRate(t *testing.T) {
 	const ruleLatency = 5 * time.Millisecond
 	const offered = 194.0
 
-	serial, serialMax := reactDrainRate(t, 1, 50, 8, ruleLatency)
-	t.Logf("workers=1: %.0f derived events/s, max in flight %d (rule read %s)", serial, serialMax, ruleLatency)
-	require.Equal(t, int64(1), serialMax)
+	// Finish the serial reader's cleanup before measuring the worker pool.
+	var serial float64
+	t.Run("serial", func(t *testing.T) {
+		var serialMax int64
+		serial, serialMax = reactDrainRate(t, 1, 50, 8, ruleLatency)
+		t.Logf("workers=1: %.0f derived events/s, max in flight %d (rule read %s)", serial, serialMax, ruleLatency)
+		require.Equal(t, int64(1), serialMax)
+	})
+	require.Positive(t, serial)
 
 	lanes, lanesMax := reactDrainRate(t, config.DefaultReactWorkers, 500, 8, ruleLatency)
 	t.Logf("workers=%d: %.0f derived events/s, max in flight %d (rule read %s)", config.DefaultReactWorkers, lanes, lanesMax, ruleLatency)

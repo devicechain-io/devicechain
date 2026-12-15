@@ -37,7 +37,7 @@ func (r *AlarmSuppressionReader) load(ctx context.Context) error {
 	if !r.loaded {
 		r.loaded = true
 		if r.at.Before(time.Now().Add(-10 * time.Minute)) {
-			r.windows, r.err = loadSuppressionWindows(r.api.RDB.DB(suppressionFactContext(ctx)).Scopes(suppressionLiveAt(r.at)).
+			r.windows, _, r.err = loadSuppressionWindows(r.api.RDB.DB(suppressionFactContext(ctx)).Scopes(suppressionLiveAt(r.at)).
 				Where("start_time <= ? OR (kind = ? AND (valid_from IS NULL OR valid_from <= ?))", r.at, SuppressionRecurring, r.at))
 		} else {
 			r.windows, r.err = r.api.suppressionWindows(ctx)

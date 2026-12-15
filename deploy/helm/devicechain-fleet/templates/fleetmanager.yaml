@@ -1,0 +1,16 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+
+The cluster's one FleetManager. The kind admits only the name `cluster`, and its
+spec.namespace — the namespace the fleet manager runs in — is immutable once set,
+so it is written from the release namespace and never from a value.
+*/}}
+apiVersion: core.devicechain.io/v1alpha1
+kind: FleetManager
+metadata:
+  name: cluster
+  labels:
+    {{- include "dcfleet.labels" . | nindent 4 }}
+spec:
+  namespace: {{ .Release.Namespace }}

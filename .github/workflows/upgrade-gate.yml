@@ -627,6 +627,14 @@ jobs:
       # -------------------------------------------------------------------
       # DRILL A -- the data drill. The baseline is upgradeable onto this release.
       # -------------------------------------------------------------------
+      # The approval the review-roll phase carries across the upgrade must be recorded by the
+      # BASELINE. A failure here must not stand between the drill and its primary result, so it
+      # does not stop the job; the review-roll step below then fails for want of its state.
+      - name: Record a review approval on the baseline for the review-roll phase to carry across
+        if: env.DC_UPGRADE_MODE == 'data'
+        continue-on-error: true
+        run: hack/upgrade-rig.sh reviewroll-seed
+
       - name: Upgrade, the way the documentation says to
         if: env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh upgrade
@@ -776,6 +784,13 @@ jobs:
       - name: A bulk change through the upgraded pods while a baseline pod writes, deletes and restarts
         if: env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh bulkchange
+
+      # Review approval and protected publish while a baseline user-management serves an upgraded
+      # device-management, and again after convergence. Without this step the workflow would pass
+      # a release whose mixed-version approval or publish no longer works.
+      - name: Review approval and protected publish across the user-management roll
+        if: env.DC_UPGRADE_MODE == 'data'
+        run: hack/upgrade-rig.sh reviewroll
 
       - name: Pin old claim writers and verify exact readiness blockers under SHADOW
         if: env.DC_UPGRADE_MODE == 'data'

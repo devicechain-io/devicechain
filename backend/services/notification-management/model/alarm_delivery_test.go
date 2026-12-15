@@ -53,37 +53,32 @@ func TestSeverityArrivesBeforePageAndSurvivesLegacyOverwrite(t *testing.T) {
 		Where("(cycle_raised_at IS NULL OR cycle_raised_at = ?)", testCycle).Update("severity", "WARNING").Error)
 	dirty := mustState(t, api, ctx, "a")
 	require.True(t, dirty.NeedsSeverityCheck())
-	won, err := api.ClaimEscalation(ctx, dirty, at.Add(time.Minute))
-	require.NoError(t, err)
-	require.False(t, won)
 	touch("MAJOR", at.Add(123*time.Nanosecond))
 	require.Equal(t, "WARNING", mustState(t, api, ctx, "a").Severity)
 	// Replaying the exact ordered event must NOT undo the legacy write: it may be a
 	// genuine newer de-escalation, and only the owner can settle it.
 	touch("MINOR", at)
 	require.Equal(t, "WARNING", mustState(t, api, ctx, "a").Severity)
-	require.True(t, mustState(t, api, ctx, "a").NeedsSeverityCheck())
-	// An owner lookup that raced a concurrent write is refused; a current one settles it,
-	// and moves the ordering clock to the lookup so a delayed older event cannot overtake it.
+	require.True(t, mustState(t, api, ctx, "a").SeverityUnverified, "the evidence is kept")
+	// The touches recorded that evidence, so the snapshot read before them is refused.
+	require.NoError(t, api.ReconcileSeverity(ctx, dirty, "MINOR", at.Add(time.Second)))
+	require.Equal(t, "WARNING", mustState(t, api, ctx, "a").Severity)
+	// A current one settles it. The answer's time is kept apart from the event clock.
 	observed := at.Add(10 * time.Second)
-	require.NoError(t, api.ReconcileSeverity(ctx, dirty, "WARNING", observed))
+	require.NoError(t, api.ReconcileSeverity(ctx, mustState(t, api, ctx, "a"), "WARNING", observed))
 	settled := mustState(t, api, ctx, "a")
 	require.Equal(t, "WARNING", settled.Severity)
 	require.False(t, settled.NeedsSeverityCheck())
-	require.True(t, settled.SeverityAt.Time.Equal(observed))
-	touch("MAJOR", at.Add(5*time.Second)) // older than the lookup: already reflected in it
-	require.Equal(t, "WARNING", mustState(t, api, ctx, "a").Severity)
-	touch("MAJOR", observed.Add(time.Second))
-	require.Equal(t, "MAJOR", mustState(t, api, ctx, "a").Severity)
-}
-
-// A v1.16 pod's severity update is `UPDATE ... SET severity = ? WHERE alarm_token = ?`:
-// with no state row it changes nothing and leaves no trace.
-func TestLegacyDeescalationBeforeFirstPageUpdatesNoRow(t *testing.T) {
-	api, ctx := newTestApi(t), tenantCtx("A")
-	res := api.RDB.DB(ctx).Model(&NotificationState{}).Where("alarm_token = ?", "a").Update("severity", "MINOR")
-	require.NoError(t, res.Error)
-	require.Zero(t, res.RowsAffected)
+	require.True(t, settled.SeverityAt.Time.Equal(at))
+	require.True(t, settled.SeverityCheckedAt.Time.Equal(observed))
+	// An event from before the answer may or may not be reflected in it: ask again.
+	touch("MAJOR", at.Add(5*time.Second))
+	require.True(t, mustState(t, api, ctx, "a").NeedsSeverityCheck())
+	require.NoError(t, api.ReconcileSeverity(ctx, mustState(t, api, ctx, "a"), "WARNING", observed.Add(time.Second)))
+	touch("MAJOR", observed.Add(2*time.Second))
+	after := mustState(t, api, ctx, "a")
+	require.Equal(t, "MAJOR", after.Severity)
+	require.False(t, after.NeedsSeverityCheck())
 }
 
 func TestPruneKeepsAPendingSeverityForANewCycle(t *testing.T) {

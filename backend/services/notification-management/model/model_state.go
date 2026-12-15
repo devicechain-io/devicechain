@@ -49,6 +49,17 @@ type NotificationState struct {
 	// case. A de-escalation may precede the first page of a later cycle.
 	OrderedSeverity string `gorm:"size:16"`
 	SeverityCycle   sql.NullTime
+	// SeverityUnverified keeps the evidence of an unordered write once its trace is gone.
+	// An older pod writes Severity alone (or creates the row with no clock); the next
+	// ordered event would otherwise make the columns agree again and hide that the routed
+	// severity was never checked. Only an owner reconciliation clears it. Older pods never
+	// write it, so their rows rely on the evidence NeedsSeverityCheck reads directly.
+	SeverityUnverified bool `gorm:"not null;default:false"`
+	// SeverityCheckedAt is the notifier-clock time an owner lookup settled the severity of
+	// SeverityCycle. It is not an event time: an event that occurred before it may or may
+	// not be reflected in the owner's answer, so such an event marks the row unverified
+	// instead of being ordered against it.
+	SeverityCheckedAt sql.NullTime
 	// PositionDerived caches the alarm's classification as a read pre-filter.
 	// Device-management verifies cached false at read time. True is sticky across cycles;
 	// nil is unknown (including old producers/rows) and is withheld like true.

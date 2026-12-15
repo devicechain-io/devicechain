@@ -86,6 +86,28 @@ func TestOrderedSeverityUpgradeLeavesExistingWritersUnverified(t *testing.T) {
 	require.Equal(t, 2, count)
 }
 
+// The verification columns are added without a backfill and replay cleanly. An insert that
+// names neither column, as a v1.16 pod's does, still succeeds and reads as not flagged: such
+// a row is recognized by its missing severity clock instead.
+func TestSeverityVerificationMigrationIsReplayable(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	require.NoError(t, db.Exec("CREATE TABLE notification_states (severity text, severity_at datetime)").Error)
+	i := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270313120000" })
+	require.NotEqual(t, -1, i)
+	for range 2 {
+		require.NoError(t, db.Exec("INSERT INTO notification_states (severity) VALUES ('MAJOR')").Error)
+		require.NoError(t, Migrations[i].Migrate(db))
+	}
+	require.NoError(t, db.Exec("INSERT INTO notification_states (severity) VALUES ('MINOR')").Error)
+	var count int
+	require.NoError(t, db.Raw("SELECT count(*) FROM notification_states WHERE severity_unverified = false AND severity_checked_at IS NULL").Row().Scan(&count))
+	require.Equal(t, 3, count)
+}
+
 // The offline Go gate has no PostgreSQL server. Pin the rollout SQL here as well
 // as exercising it in migrationdiff against actual PostgreSQL writers.
 func TestPolicyScopeSyncMigrationSQL(t *testing.T) {

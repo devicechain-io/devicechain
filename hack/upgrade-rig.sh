@@ -7909,6 +7909,7 @@ rr_before="$rr_dir/before.row"
 rr_copy="rr-um-baseline"
 rr_fixtures="$repo_root/hack/testdata/upgrade-rig-reviewroll"
 rr_reds=""
+rr_done=""
 
 # rr_expected <source tree> prints `run` when that tree binds approvals to an incarnation and `skip`
 # when it does not. Exit 2 when the tree cannot be read. Read from the served schema, not a test file.
@@ -8057,6 +8058,9 @@ rr_j_published() {
   rr_is_num "${3:-}" && rr_is_num "${4:-}" || { echo "$1: a version count is not a number (before '${3:-}', after '${4:-}')"; return 1; }
   (($3 >= 1)) || { echo "$1: the profile had no protected version"; return 1; }
   ((${4} == ${3} + 1)) || { echo "$1: the profile went from $3 to $4 version(s), wanted exactly one more"; return 1; }
+  # Versions are allocated MAX+1 from 1, so the new one is the persisted count: a publish that
+  # reports a version the database did not write is not the publish that was measured.
+  ((version == ${4})) || { echo "$1: the publish reported version $version but the profile now holds $4 version(s)"; return 1; }
   state="$(rr_row_parts "${5:-}" | sed -n 1p)"
   [[ "$state" == CONSUMED ]] || { echo "$1: the review reads '${state:-unread}', wanted CONSUMED"; return 1; }
   echo "$1: published version $version ($3 -> $4 versions), and the review is CONSUMED"
@@ -8123,6 +8127,27 @@ rr_j_controls() {
   esac
   [[ "$2" == "$want" ]] || { echo "$1: controls [$2], wanted [$want]"; return 1; }
   echo "$1 controls went red as expected [$want]"
+}
+
+# rr_j_rounds <capability> <rounds that completed>: the controls prove the judges can fail, not that
+# the positive rounds ran, so the verdict also names every round that did.
+rr_j_rounds() {
+  case "$1" in
+  legacy) echo "legacy: its roll is judged by its own N1-N8 controls"; return 0 ;;
+  bound) ;;
+  *) echo "unknown review capability '$1'"; return 1 ;;
+  esac
+  [[ "$2" == mixed,after,rotated ]] || { echo "bound: rounds [$2], wanted [mixed,after,rotated]"; return 1; }
+  echo "bound rounds ran [mixed,after,rotated]"
+}
+
+# rr_bound_roll <tenant> <approver> <profile>: the mixed-window round, the window's close, and the
+# round after convergence. Its own function so the self-test can prove neither is omitted.
+rr_bound_roll() {
+  rr_open_window
+  rr_round mixed "$1" "$2" "$3"
+  rr_close_window
+  rr_round after "$1" "$2" "$3"
 }
 
 # ---- the SQL the phase reads its verdicts from. Pure. ----
@@ -8203,8 +8228,10 @@ rr_routes() {
   local svc ips eps deadline=$((SECONDS + 120))
   svc="$(au_k get services -l "devicechain.io/functional-area=user-management" -o jsonpath='{.items[0].metadata.name}')"
   [[ -n "$svc" ]] || fail "this instance has no user-management Service"
-  ips="$(au_pod_ips "$1")"
   while :; do
+    # The pod set is read again every pass: a pod replaced during convergence must be
+    # compared by its replacement's address, not waited for until the deadline.
+    ips="$(au_pod_ips "$1")"
     eps="$(au_endpoint_ips "$svc")"
     au_j_routes_only "$svc" "$eps" "$ips" >/dev/null && break
     ((SECONDS < deadline)) || break
@@ -8376,6 +8403,7 @@ rr_round() {
   else
     rr_green "$publish" rr_j_published "$phase protected publish" "$ev" "$before" "$after" "$row"
   fi
+  rr_done+="${rr_done:+,}$phase"
 }
 
 cmd_reviewroll() {
@@ -8406,6 +8434,7 @@ cmd_reviewroll() {
   au_pg="$(pg_pod)"
   rdb_db="$(rdb_database "$au_pg" automation_reviews)"
   rr_reds=""
+  rr_done=""
   trap au_cleanup EXIT
 
   source_kind="$(rr_source "$baseline_src")" || fail "cannot establish $baseline_tag review capabilities"
@@ -8421,10 +8450,7 @@ cmd_reviewroll() {
   bound)
     rr_green E4 rr_j_carried "$baseline_tag approval" "$before" "$row_a" "$approver"
     rr_preservation_controls "$before" "$row_a" "$approver"
-    rr_open_window
-    rr_round mixed "$tenant" "$approver" "$bound_p"
-    rr_close_window
-    rr_round after "$tenant" "$approver" "$bound_p"
+    rr_bound_roll "$tenant" "$approver" "$bound_p"
     ;;
   *) fail "unknown review capability '$source_kind'" ;;
   esac
@@ -8441,6 +8467,7 @@ cmd_reviewroll() {
   au_cleanup
   trap - EXIT
   rr_green controls rr_j_controls "$source_kind" "$rr_reds"
+  rr_green rounds rr_j_rounds "$source_kind" "$rr_done"
   if [[ "$source_kind" == bound ]]; then
     say "REVIEW ROLL — approved and published with $baseline_tag and again after convergence.
 The carried binding survived and published. Removal, replacement and rotation controls passed."
@@ -8594,6 +8621,17 @@ selftest_reviewroll() {
     rr_j_controls bound "$e" >/dev/null && fail "SELF-TEST FAILED: incomplete bound controls accepted"
   done
   rr_j_controls legacy N7,N8,N2,N4,N1,N5,N3 >/dev/null && fail "SELF-TEST FAILED: incomplete legacy controls accepted"
+  rr_j_rounds bound mixed,after,rotated >/dev/null || fail "SELF-TEST FAILED: complete bound rounds rejected"
+  for e in after,rotated mixed,rotated mixed,after rotated,mixed,after ''; do
+    rr_j_rounds bound "$e" >/dev/null && fail "SELF-TEST FAILED: bound rounds [$e] accepted"
+  done
+  # The orchestration, with the cluster steps stubbed: dropping either round must turn it red.
+  (rr_done=""; rr_open_window() { :; }; rr_close_window() { :; }
+    rr_round() { rr_done+="${rr_done:+,}$1"; }
+    rr_bound_roll t a p
+    [[ "$rr_done" == mixed,after ]] || exit 1) || fail "SELF-TEST FAILED: the bound roll does not run both positive rounds"
+  rr_j_published t "$(sed 's/"version":2/"version":3/' "$f/publish-published.json")" 1 2 "$row_consumed" >/dev/null &&
+    fail "SELF-TEST FAILED: a publish reporting a version the database did not write was accepted"
   note "the carried binding must match and rotation must refuse without publishing or consuming ✓"
 
   # The planted SQL names the review and tenant it is given, and rolls back.

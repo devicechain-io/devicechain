@@ -75,7 +75,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 				if err != nil {
 					return err
 				}
-				if !fleetOperationMaintainable(&op) {
+				if !fleetOperationMaintainable(&op) && !fleetRetainSnapshot(&op) {
 					// A dropped snapshot plan holds no lines and no charge; only its tombstone ages out.
 					if fleetDroppedSnapshotPlan(&op) && !now.Before(op.LinesPurgedAt.Time.Add(fleetTombstoneRetention)) {
 						return fleetDeleteTombstone(tx, &op, counts)
@@ -257,9 +257,15 @@ func fleetDeleteTombstone(tx *gorm.DB, op *FleetOperation, counts fleetRowCounts
 	return res.Error
 }
 
-// Besides explicit lists, retention may only delete tombstones of dropped snapshot plans.
+// Only post-planning v2 operations enter regular retention. Earlier plans
+// remain the planner's responsibility until reduced to a tombstone.
+func fleetRetainSnapshot(op *FleetOperation) bool {
+	return fleetSnapshotV2(op) && (op.Dispatch == FleetDispatchRunning || op.Dispatch == FleetDispatchPaused ||
+		op.Dispatch == FleetDispatchDispatched || op.Dispatch == FleetDispatchAborted)
+}
+
 func fleetRetentionProtocol(db *gorm.DB) *gorm.DB {
-	return db.Where("("+fleetMaintenanceSQL()+") OR ("+fleetSnapshotPlanSQL+" AND dispatch = ? AND lines_purged_at IS NOT NULL)", FleetDispatchAborted)
+	return db.Where("("+fleetMaintenanceSQL()+") OR ("+fleetSnapshotV2SQL+" AND dispatch IN ('RUNNING','PAUSED','DISPATCHED','ABORTED')) OR ("+fleetSnapshotPlanSQL+" AND dispatch = ? AND lines_purged_at IS NOT NULL)", FleetDispatchAborted)
 }
 
 func fleetDroppedSnapshotPlan(op *FleetOperation) bool {
