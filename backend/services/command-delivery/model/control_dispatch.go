@@ -345,10 +345,26 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			if err != nil {
 				return err
 			}
+			// Bind this transaction's authorization to the exact next nonce.
+			// Legacy writers cannot claim using another pod's durable verdict.
+			if tx.Dialector.Name() == "postgres" {
+				nonce, ok := updates["dispatch_nonce"].(sql.NullString)
+				if !ok || !nonce.Valid || nonce.String == "" {
+					return errControlDeferred
+				}
+				if err := tx.Exec("SELECT set_config('dc.dispatch_nonce', ?, true)", nonce.String).Error; err != nil {
+					return err
+				}
+			}
 			capture.admission = row
 		}
 		result := claim.Updates(updates)
 		won = result.RowsAffected == 1
+		if active.Verified && !won && result.Error == nil {
+			// We locked a matching row. A guard refusal is retryable, unlike
+			// losing the nonce race before admission.
+			return errControlDeferred
+		}
 		return result.Error
 	})
 	return won && err == nil, err
@@ -362,7 +378,7 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 	// first insert. Acquire it before reading any verdict or locking its row.
 	if tx.Dialector.Name() == "postgres" {
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", active.Tenant, cmd.DeviceToken).Error; err != nil {
-			return nil, errors.Join(errControlDeferred, err)
+			return nil, err
 		}
 	}
 	key, floor, err := api.lockedControlFloor(tx, active.Tenant, time.Now())
@@ -372,23 +388,29 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 	var v commandControlVerdict
 	err = floorAt(tx.Where("tenant_id = ? AND command_id = ?", active.Tenant, cmd.ID), key).
 		Clauses(clause.Locking{Strength: "SHARE"}).Take(&v).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
 	if err != nil || !v.matchesActivation(active) {
-		return nil, errors.Join(errControlDeferred, err)
+		return nil, errControlDeferred
 	}
 	var peers []commandControlVerdict
 	err = floorAt(tx.Where("tenant_id = ? AND device = ? AND command_id <> ? AND refresh_after > ?",
 		active.Tenant, cmd.DeviceToken, cmd.ID, time.Now()), key).Find(&peers).Error
 	if err != nil {
-		return nil, errors.Join(errControlDeferred, err)
+		return nil, err
 	}
 	// Only a broker handoff may use either the original claim evidence
 	// or a worker refresh for the exact SENT nonce locked by the caller.
 	if handoff != nil && v.Status == CommandSent.String() {
 		cmd = handoff
 	}
+	current := func(at time.Time) bool {
+		return readinessFloorCurrent(floor, at) && currentReadinessVerdict(v, cmd, floor, at) &&
+			api.RDB.EvidencePlacementOf(tx.Statement.Context) == key.placement
+	}
 	now := time.Now()
-	if !readinessFloorCurrent(floor, now) || !currentReadinessVerdict(v, cmd, floor, now) ||
-		api.RDB.EvidencePlacementOf(tx.Statement.Context) != key.placement {
+	if !current(now) {
 		return nil, errControlDeferred
 	}
 	for _, peer := range peers {
@@ -409,6 +431,12 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 	case control.ActionContinue:
 		if err := api.commandInterlock(tx, active, *row, cmd.ID); err != nil {
 			return nil, err
+		}
+		// The locks keep evidence stable, but the scope wait can outlive
+		// either the floor or the verdict. Handoff has no later SQL guard.
+		row.CapturedAt = time.Now()
+		if !current(row.CapturedAt) {
+			return nil, errControlDeferred
 		}
 		return row, nil
 	case control.ActionRefuse:

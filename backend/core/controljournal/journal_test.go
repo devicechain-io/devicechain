@@ -902,3 +902,71 @@ func TestBoundaryDiscardsEvidenceFromAnotherTenant(t *testing.T) {
 	j.BoundaryFor(&row, activeFor("a"), stamp("a"))
 	require.Equal(t, stamp("a"), seen[1])
 }
+
+func TestWithCaptureRejectsTenantMismatch(t *testing.T) {
+	db := journalDB(t)
+	require.NoError(t, db.Database.AutoMigrate(&rdb.PurgedTenant{}))
+	cut := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, db.Database.Create(&rdb.PurgedTenant{Token: "a", Epoch: cut, PlantedAt: cut, CompletedAt: &cut}).Error)
+	require.NoError(t, rdb.RegisterTenantScoping(db.Database))
+	j := &Journal{live: db, stores: make(map[int]*gorm.DB)}
+	ctx := core.WithTenant(t.Context(), "a")
+	placement := db.EvidencePlacementOf(ctx)
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		tenant string
+		want   error
+	}{
+		{"mismatch", ctx, "b", rdb.ErrTenantMismatch},
+		{"missing", t.Context(), "a", core.ErrNoTenant},
+		{"system", core.WithSystemContext(ctx), "a", core.ErrNoTenant},
+		{"matching", ctx, "a", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			err := j.WithCapture(tc.ctx, tc.tenant, placement, func(_ *gorm.DB, accepts func(time.Time, rdb.TenantIncarnation) bool) error {
+				called = true
+				if tc.want != nil {
+					t.Errorf("unexpected callback, pre-purge capture accepted = %v", accepts(cut.Add(-time.Second), rdb.TenantIncarnation{}))
+					return nil
+				}
+				require.False(t, accepts(cut.Add(-time.Second), rdb.TenantIncarnation{}))
+				require.True(t, accepts(cut.Add(time.Second), rdb.TenantIncarnation{}))
+				return nil
+			})
+			require.ErrorIs(t, err, tc.want)
+			require.Equal(t, tc.want == nil, called)
+		})
+	}
+}
+
+func TestDispatchCommandLocatorsLegacyReceiptCorrelation(t *testing.T) {
+	db := journalDB(t)
+	require.NoError(t, db.Database.Exec(`CREATE TABLE commands (
+		id INTEGER PRIMARY KEY, tenant_id VARCHAR(128), token TEXT, status TEXT, control_kind TEXT, deleted_at DATETIME
+	)`).Error)
+	require.NoError(t, db.Database.Exec(`INSERT INTO commands (id, tenant_id, token, status) VALUES
+		(1, 'a', 'tenant', 'SUCCESSFUL'), (2, 'a', 'effect', 'SUCCESSFUL'),
+		(3, 'a', 'attempt', 'SUCCESSFUL'), (4, 'a', 'stage', 'SUCCESSFUL'),
+		(5, 'a', 'exact', 'SUCCESSFUL'), (6, 'a', 'active', 'QUEUED')`).Error)
+	require.NoError(t, rdb.RegisterTenantScoping(db.Database))
+	// Each of the first four receipts differs from its command on just one key.
+	for _, row := range []Row{
+		{TenantId: "b", EffectID: "tenant", Attempt: 1, Stage: StageCommandEnqueue},
+		{TenantId: "a", EffectID: "other", Attempt: 2, Stage: StageCommandEnqueue},
+		{TenantId: "a", EffectID: "attempt", Attempt: 30, Stage: StageCommandEnqueue},
+		{TenantId: "a", EffectID: "stage", Attempt: 4, Stage: StageCommandDispatch},
+		{TenantId: "a", EffectID: "exact", Attempt: 5, Stage: StageCommandEnqueue},
+		{TenantId: "a", EffectID: "active", Attempt: 6, Stage: StageCommandEnqueue},
+	} {
+		require.NoError(t, db.DB(core.WithTenant(t.Context(), row.TenantId)).Create(&row).Error)
+	}
+	j := &Journal{live: db, stores: make(map[int]*gorm.DB)}
+	got, err := j.DispatchCommandLocators(t.Context(), 0, 0, 10, []string{"QUEUED"})
+	require.NoError(t, err)
+	require.Equal(t, []DispatchCommandLocator{
+		{TenantId: "a", ID: 1}, {TenantId: "a", ID: 2}, {TenantId: "a", ID: 3},
+		{TenantId: "a", ID: 4}, {TenantId: "a", ID: 6},
+	}, got)
+}

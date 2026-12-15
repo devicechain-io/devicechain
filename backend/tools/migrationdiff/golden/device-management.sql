@@ -68,9 +68,9 @@ ALTER SEQUENCE "device-management".provisioning_profiles_id_seq OWNED BY "device
 ALTER SEQUENCE "device-management".secrets_id_seq OWNED BY "device-management".secrets.id;
 ALTER SEQUENCE "device-management".semantic_contexts_id_seq OWNED BY "device-management".semantic_contexts.id;
 ALTER SEQUENCE "device-management".static_membership_generations_id_seq OWNED BY "device-management".static_membership_generations.id;
-ALTER TABLE "device-management".entity_attributes DISABLE TRIGGER dc_enforce_control_write;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol_origin;
+ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_control_write;
 ALTER TABLE ONLY "device-management".agent_actuation_fences
  ADD CONSTRAINT agent_actuation_fences_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".agent_effect_outboxes
@@ -405,6 +405,10 @@ ALTER TABLE ONLY "device-management".semantic_contexts ALTER COLUMN id SET DEFAU
 ALTER TABLE ONLY "device-management".static_membership_generations
  ADD CONSTRAINT static_membership_generations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".static_membership_generations ALTER COLUMN id SET DEFAULT nextval('"device-management".static_membership_generations_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".tenant_usage_inventory
+ ADD CONSTRAINT tenant_usage_inventory_pkey PRIMARY KEY (tenant_id, day);
+ALTER TABLE ONLY "device-management".usage_inventory_seals
+ ADD CONSTRAINT usage_inventory_seals_pkey PRIMARY KEY (day);
 CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_group_facet_refs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
 CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_group_memberships DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
 CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_groups DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
@@ -774,9 +778,10 @@ BEGIN
  IF old_tenant IS NOT NULL OR new_tenant IS NOT NULL THEN
  IF EXISTS (
  SELECT 1 FROM "device-management".control_admission_policies p
- WHERE p.tenant_id IN (old_tenant, new_tenant) AND p.effective = 'ENFORCE' AND p.activation_epoch > 0
- AND current_setting('devicechain.control_write', true)
- IS DISTINCT FROM format('%s:%s:%s', p.activation_epoch, p.revision, p.tenant_id)
+ WHERE p.tenant_id IN (old_tenant, new_tenant) AND p.effective = 'ENFORCE'
+ AND (p.activation_epoch IS NULL OR p.activation_epoch <= 0 OR p.revision <= 0
+ OR current_setting('devicechain.control_write', true)
+ IS DISTINCT FROM format('%s:%s:%s', p.activation_epoch, p.revision, p.tenant_id))
  AND (TG_OP <> 'DELETE' OR current_setting('devicechain.attr_purge_tenant', true) IS DISTINCT FROM p.tenant_id)
  ) THEN
  RAISE EXCEPTION 'device SHARED attribute write without a current control marker' USING ERRCODE = 'DCC01';
@@ -3002,6 +3007,15 @@ CREATE TABLE "device-management".static_membership_generations (
  member_type character varying(32) NOT NULL,
  member_id bigint NOT NULL,
  generation bigint NOT NULL
+);
+CREATE TABLE "device-management".tenant_usage_inventory (
+ tenant_id character varying(128) NOT NULL,
+ day date NOT NULL,
+ count bigint NOT NULL,
+ CONSTRAINT tenant_usage_inventory_count_check CHECK ((count >= 0))
+);
+CREATE TABLE "device-management".usage_inventory_seals (
+ day date NOT NULL
 );
 CREATE TRIGGER alarm_position_stale BEFORE UPDATE OF contributor_version ON "device-management".alarms FOR EACH ROW EXECUTE FUNCTION "device-management".alarm_position_stale();
 CREATE TRIGGER automation_review_guard_device_update BEFORE UPDATE OF device_type_id ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();

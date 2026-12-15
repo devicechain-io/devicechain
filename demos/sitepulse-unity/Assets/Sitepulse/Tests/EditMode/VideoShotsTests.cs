@@ -78,17 +78,19 @@ namespace DeviceChain.Sitepulse.Tests
             Row(207.0, Truck, "received", "goto-refuel (…c-1)");
             Row(207.1, Truck, "accepted", "refuel bay: route 212 m, ETA 48 s");
             Route(207.1, Truck, 0, 0, 40, 0, 40, 30);
-            Route(240, Truck);
-            Row(240, Truck, "arrived", "refuel queue: bay free, 0 in line");
-            Row(250, Truck, "refuelling", "service started at 14.6% fuel");
-            Obs(252.0, SyntheticRun.Alarm(Token(Truck), "al-1", "low-fuel", "CLEARED", U(252)));
-            Row(290, Truck, "refuelling", "service finished: 14.6% -> 95.0%");
-            Row(290, Truck, "outcome", "SUCCESS: refuelled 14.6% to 95.0%");
-            Obs(291.0, SyntheticRun.Command(Token(Truck), "c-1", "goto-refuel", "SUCCESSFUL", U(205.4), U(291)));
-            Row(292, Truck, "returning", "back to work: route 180 m, ETA 30 s");
-            Route(292, Truck, 40, 30, 80, 30);
-            Route(330, Truck);
-            Row(330, Truck, "working", "back on its track");
+            // as in a real take, the truck finishes the load it is taking before it leaves for the bay, so service starts
+            // well over a minute after the command (the recorded take behind the website loop: 180 s)
+            Route(300, Truck);
+            Row(300, Truck, "arrived", "refuel queue: bay free, 0 in line");
+            Row(310, Truck, "refuelling", "service started at 14.6% fuel");
+            Obs(312.0, SyntheticRun.Alarm(Token(Truck), "al-1", "low-fuel", "CLEARED", U(312)));
+            Row(350, Truck, "refuelling", "service finished: 14.6% -> 95.0%");
+            Row(350, Truck, "outcome", "SUCCESS: refuelled 14.6% to 95.0%");
+            Obs(351.0, SyntheticRun.Command(Token(Truck), "c-1", "goto-refuel", "SUCCESSFUL", U(205.4), U(351)));
+            Row(352, Truck, "returning", "back to work: route 180 m, ETA 30 s");
+            Route(352, Truck, 40, 30, 80, 30);
+            Route(390, Truck);
+            Row(390, Truck, "working", "back on its track");
 
             // the puncture, and the operator's command from the console
             if (withTyre)
@@ -662,13 +664,13 @@ namespace DeviceChain.Sitepulse.Tests
         static Shot[] Loop => Load("sitepulse-website-loop.json").Shots.ToArray();
 
         [Test]
-        public void TheLoopIsAboutHalfAMinuteOfSixteenByNineWithNoDialogJustFiveShortCaptions()
+        public void TheLoopIsAboutHalfAMinuteOfSixteenByNineWithNoDialogJustShortCaptions()
         {
             var shots = Loop;
-            Assert.AreEqual(26.2, shots.Sum(s => s.Duration), 1e-9);
+            Assert.AreEqual(26.5, shots.Sum(s => s.Duration), 1e-9);
             Assert.IsTrue(shots.All(s => s.Width == 1920 && s.Height == 1080));
             var chips = shots.SelectMany(s => s.Chips).Select(c => c.Text).ToArray();
-            CollectionAssert.AreEqual(new[] { "Truck 6 is running low", "Fuel below 15%", "Sent to refuel", "Refuelling complete", "Back to work" }, chips);
+            CollectionAssert.AreEqual(new[] { "Truck 6 is running low", "Fuel below 15%", "Sent to refuel", "On its way to refuel", "Refuelling", "Refuelling complete", "Back to work" }, chips);
             Assert.IsTrue(chips.All(c => c.Split(' ').Length <= 6), "a caption is read once: six words at most");
         }
 
@@ -741,16 +743,33 @@ namespace DeviceChain.Sitepulse.Tests
             var story = new List<(string chip, double runSeconds)>();
             foreach (var p in plan)
                 foreach (var c in p.Chips) story.Add((c.Text, p.Start + c.From));
-            CollectionAssert.AreEqual(new[] { "Truck 6 is running low", "Fuel below 15%", "Sent to refuel", "Refuelling complete", "Back to work" }, story.Select(x => x.chip).ToArray());
+            CollectionAssert.AreEqual(new[] { "Truck 6 is running low", "Fuel below 15%", "Sent to refuel", "On its way to refuel", "Refuelling", "Refuelling complete", "Back to work" }, story.Select(x => x.chip).ToArray());
             for (var i = 1; i < story.Count; i++) Assert.Greater(story[i].runSeconds, story[i - 1].runSeconds, story[i].chip + " comes after " + story[i - 1].chip);
             Assert.Less(story.Single(x => x.chip == "Truck 6 is running low").runSeconds, 205.0, "the opening says the tank is low, before any alarm claims it");
             Assert.AreEqual(205.0, story.Single(x => x.chip == "Fuel below 15%").runSeconds, 1e-6, "the alarm line the platform sent");
-            Assert.AreEqual(207.25, story.Single(x => x.chip == "Sent to refuel").runSeconds, 1e-6, "just after the command's SENT (206.5)");
-            Assert.AreEqual(291.0, story.Single(x => x.chip == "Refuelling complete").runSeconds, 1e-6, "the platform's SUCCESSFUL, after the truck's own service finished (290)");
-            Assert.AreEqual(330.0, story.Single(x => x.chip == "Back to work").runSeconds, 1e-6, "the truck's own row: back on its track");
+            Assert.AreEqual(206.8, story.Single(x => x.chip == "Sent to refuel").runSeconds, 1e-6, "just after the command's SENT (206.5)");
+            Assert.AreEqual(351.0, story.Single(x => x.chip == "Refuelling complete").runSeconds, 1e-6, "the platform's SUCCESSFUL, after the truck's own service finished (350)");
+            Assert.AreEqual(390.0, story.Single(x => x.chip == "Back to work").runSeconds, 1e-6, "the truck's own row: back on its track");
+            Assert.AreEqual(310.7, story.Single(x => x.chip == "Refuelling").runSeconds, 1e-6, "after the truck's own row: service started (310)");
+            Assert.Less(story.Single(x => x.chip == "On its way to refuel").runSeconds, 310.0, "on its way before it is at the bay");
             // the cuts run forward in time: the loop never plays the cycle backwards
             for (var i = 1; i < plan.Count; i++) Assert.GreaterOrEqual(plan[i].Start, plan[i - 1].Start + plan[i - 1].Shot.Duration - 1e-6, plan[i].Shot.Name);
             Assert.IsTrue(plan.All(p => !p.Shot.Camera.Machines().Except(new[] { "SP-HL-0006" }).Any()));
+        }
+
+        [Test]
+        public void EveryCaptionOfTheLoopStaysLongEnoughToReadAndTheLastEndsBeforeTheDissolve()
+        {
+            using var take = new VideoTake();
+            var plan = ShotPlanner.Plan(Load("sitepulse-website-loop.json"), take.Data);
+            foreach (var c in plan.SelectMany(p => p.Chips))
+                Assert.GreaterOrEqual(c.Until - c.From, 2.0 - 1e-9, "\"" + c.Text + "\" is read with the sound off: two seconds at least");
+            // the page plays one pass and then moves on, so the last caption is the last thing a visitor reads; the
+            // half-second dissolve back to the opening takes the final 0.5 s of the last cut
+            var last = plan.Last();
+            Assert.LessOrEqual(last.Chips.Max(c => c.Until), last.Shot.Duration - 0.5 + 1e-9, "\"Back to work\" is finished before the dissolve");
+            // only the wide view of the route after the command goes without words, so the story never goes quiet for long
+            Assert.AreEqual(1, plan.Count(p => p.Chips.Count == 0), "one cut without a caption");
         }
 
         [Test]

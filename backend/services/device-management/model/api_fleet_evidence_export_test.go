@@ -177,6 +177,14 @@ func newFleetEvidenceTestSnapshot(t *testing.T) fleetEvidenceSnapshot {
 	_, err = api.ResumeFleetOperation(ctx, op.Token, op.ContractDigest, nil, bob)
 	require.NoError(t, err)
 	db := api.RDB.DB(ctx)
+	fleetEvidenceSQLiteOctets(t, db)
+	require.NoError(t, db.Model(op).Update("dispatch", FleetDispatchDispatched).Error)
+	require.NoError(t, db.First(op, op.ID).Error)
+	return fleetEvidenceSnapshot{tx: db, tenant: "acme", operation: *op}
+}
+
+func fleetEvidenceSQLiteOctets(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	// Scan builds SQL inside gorm:row. Build it after scoping so older SQLite
 	// engines receive their own byte-length expression with the same predicates.
 	require.NoError(t, db.Callback().Row().After("dc:scope_row").Before("gorm:row").Register("test:evidence_sqlite_octets", func(tx *gorm.DB) {
@@ -190,9 +198,29 @@ func newFleetEvidenceTestSnapshot(t *testing.T) fleetEvidenceSnapshot {
 			tx.Statement.SQL.WriteString(strings.ReplaceAll(query, "octet_length(body)", "length(CAST(body AS BLOB))"))
 		}
 	}))
-	require.NoError(t, db.Model(op).Update("dispatch", FleetDispatchDispatched).Error)
-	require.NoError(t, db.First(op, op.ID).Error)
-	return fleetEvidenceSnapshot{tx: db, tenant: "acme", operation: *op}
+}
+
+func TestClaimsEvidenceRoundTrip(t *testing.T) {
+	e := claimsPost(t)
+	db := e.api.RDB.DB(e.ctx)
+	require.Equal(t, FleetPosted, e.post(t).Outcome)
+	line := e.reload(t)
+	_, err := e.api.DriveFleetOperation(e.ctx, e.op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	settlementReport(t, db, &line, line.PostedRevision.Int64, "APPLIED", "REPORT")
+	_, err = e.api.ReconcileFleetLines(e.ctx, false)
+	require.NoError(t, err)
+	require.NoError(t, db.First(e.op, e.op.ID).Error)
+	require.Equal(t, "CLOSED", e.op.Evidence)
+	fleetEvidenceSQLiteOctets(t, db)
+	s := fleetEvidenceSnapshot{tx: db, tenant: "acme", operation: *e.op}
+	var raw bytes.Buffer
+	summary, err := s.write(&raw, fleetEvidenceTestIssuer, time.Now())
+	require.NoError(t, err)
+	body := decodeFleetEvidenceTestBody(t, raw.Bytes())
+	require.EqualValues(t, 2, body.header.DriverProtocol)
+	require.Equal(t, sptr("CONFIRMED"), body.targets[0].Settlement)
+	require.False(t, verifyFleetEvidenceTestBody(t, raw.Bytes(), summary, s.tenant).Unsettled)
 }
 
 func TestFleetEvidenceSQLiteRewritesContractOctetLength(t *testing.T) {

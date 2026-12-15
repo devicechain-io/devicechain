@@ -4,6 +4,7 @@
 package model
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -22,6 +23,51 @@ func installInterlock(api *Api, device string) *control.Observation {
 			Require: &control.Precondition{Fact: "idle", Want: true, MaxAge: time.Minute}}, obs, nil
 	}
 	return obs
+}
+
+func TestPartialBatchRecordsInterlockRefusalBeforeCeiling(t *testing.T) {
+	api, _ := commandActivationFixture(t)
+	ctx := machineryCtx(tenantCtx())
+	api.DefaultHeldCommandCeiling = 1
+	stamp := control.PolicyStamp{Tenant: "acme", Epoch: 17, Revision: 3}
+	observed := time.Now()
+	api.interlocks = func(_ *gorm.DB, device, _ string) (control.Interlock, *control.Observation, error) {
+		rule := control.Interlock{Version: 1, Policy: stamp,
+			Require: &control.Precondition{Fact: "idle", Want: true, MaxAge: time.Minute}}
+		return rule, &control.Observation{Policy: stamp, Device: device, Fact: "idle",
+			At: observed, Value: device != "busy"}, nil
+	}
+	req := batchRequest("interlocked", []string{"busy", "free", "overflow"})
+	var refusal *EnqueueRejected
+	_, err := api.CreateCommandBatch(ctx, req)
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, RejectionCode(control.ReasonPreconditionFailed), refusal.Code)
+
+	req.AllowPartial = true
+	observed = time.Now().Add(-time.Hour)
+	_, err = api.CreateCommandBatch(ctx, req)
+	require.ErrorIs(t, err, errControlDeferred)
+	var count int64
+	for _, model := range []any{&CommandBatch{}, &Command{}} {
+		require.NoError(t, api.RDB.DB(ctx).Model(model).Count(&count).Error)
+		require.Zero(t, count)
+	}
+
+	observed = time.Now()
+	batch, err := api.CreateCommandBatch(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, batch.Accepted)
+	written := commandsOf(t, api, ctx, batch.Token)
+	require.Len(t, written, 1)
+	require.Equal(t, "free", written[0].DeviceToken)
+	var denied []BatchDeviceRefusal
+	require.NotNil(t, batch.Refusals)
+	require.NoError(t, json.Unmarshal(*batch.Refusals, &denied))
+	require.Len(t, denied, 2)
+	require.Equal(t, "busy", denied[0].DeviceToken)
+	require.Equal(t, RejectionCode(control.ReasonPreconditionFailed), denied[0].Code)
+	require.Equal(t, "overflow", denied[1].DeviceToken)
+	require.Equal(t, RejectHeldCeilingExceeded, denied[1].Code)
 }
 
 func TestCommandInterlockBeforeEnqueueAndDispatch(t *testing.T) {

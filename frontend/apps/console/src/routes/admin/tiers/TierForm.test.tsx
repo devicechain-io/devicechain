@@ -25,6 +25,7 @@
 // The transport is the only seam faked; the form and the request it builds run for real,
 // which is the only reason asserting on what went out means anything.
 import '@/i18n/config';
+import { GraphQLRequestError } from '@devicechain/client';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -45,6 +46,7 @@ import type { AdminTenantTierDetail } from '@/lib/api/admin';
 function tier(overrides: Partial<AdminTenantTierDetail> = {}): AdminTenantTierDetail {
   return {
     id: 'tier-1',
+    revision: 'r1',
     token: 'gold',
     name: 'Gold',
     description: 'The gold packaging',
@@ -93,6 +95,40 @@ describe('TierForm scalar settings', () => {
   });
   afterEach(cleanup);
 
+  it('preserves a conflicting draft and retries with refreshed MFA and revision', async () => {
+    const view = render(<TierForm tier={tier()} onDone={vi.fn()} />);
+    fireEvent.change(await screen.findByDisplayValue('2000'), { target: { value: '100' } });
+    gqlMock.mockRejectedValueOnce(new GraphQLRequestError('refused', 200, [{ message: 'changed', extensions: { code: 'CONFLICT' } }]));
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await screen.findByText('This tier changed while you were editing. Review the latest settings and retry.');
+    expect(updateRequest()).toEqual({ expectedRevision: 'r1', config: '{"ingestReadingsPerSecond":100}' });
+    const fresh = tier({ revision: 'r2', config: '{"ingestReadingsPerSecond":2000,"mfaRequired":true}' });
+    view.rerender(<TierForm tier={fresh} onDone={vi.fn()} />);
+    expect(screen.getByDisplayValue('100')).toBeDefined();
+    gqlMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(updateRequest()).toEqual({ expectedRevision: 'r2', config: '{"ingestReadingsPerSecond":100,"mfaRequired":true}' });
+  });
+
+  it('reconciles blank flags, trimmed text and equivalent numbers during a save', async () => {
+    const done = vi.fn();
+    render(<TierForm tier={tier()} onDone={done} />);
+    const limit = await screen.findByDisplayValue('2000');
+    let finish!: (result: { updateTenantTier: AdminTenantTierDetail }) => void;
+    gqlMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    fireEvent.change(limit, { target: { value: '2000.0' } });
+    fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: ' Gold ' } });
+    const flag = screen.getByRole('checkbox');
+    fireEvent.click(flag);
+    fireEvent.click(flag);
+    finish({ updateTenantTier: tier({ name: 'New', config: '{"ingestReadingsPerSecond":99,"mfaRequired":true}' }) });
+    await waitFor(() => expect(done).toHaveBeenCalledOnce());
+    expect(screen.getByDisplayValue('99')).toBeDefined();
+    expect(screen.getByDisplayValue('New')).toBeDefined();
+    expect(flag.getAttribute('aria-checked')).toBe('true');
+  });
+
   it('sends only the rename once dimensions have loaded, even after reverting a limit', async () => {
     render(<TierForm tier={tier()} onDone={() => {}} />);
     const limit = await screen.findByDisplayValue('2000');
@@ -101,13 +137,58 @@ describe('TierForm scalar settings', () => {
     fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: 'Gold Plus' } });
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
 
-    await waitFor(() => expect(updateRequest()).toEqual({ name: 'Gold Plus' }));
+    await waitFor(() => expect(updateRequest()).toEqual({ expectedRevision: 'r1', name: 'Gold Plus' }));
+  });
+
+  it('omits equivalent numbers and trimmed text while saving a color change', async () => {
+    render(<TierForm tier={tier()} onDone={vi.fn()} />);
+    fireEvent.change(await screen.findByDisplayValue('2000'), { target: { value: '2000.0' } });
+    fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: ' Gold ' } });
+    fireEvent.change(screen.getByDisplayValue('The gold packaging'), { target: { value: 'The gold packaging ' } });
+    fireEvent.click(screen.getByRole('radio', { name: /no color/i }));
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(updateRequest()).toStrictEqual({ expectedRevision: 'r1', color: '' }));
+  });
+
+  it('distinguishes an explicit zero from an inherited limit', async () => {
+    render(<TierForm tier={tier()} onDone={vi.fn()} />);
+    await screen.findByDisplayValue('2000');
+    fireEvent.change(document.getElementById('tier-integrationsPerTenant')!, { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(updateRequest()?.config).toBeDefined());
+    expect(JSON.parse(updateRequest()!.config as string).integrationsPerTenant).toBe(0);
+  });
+
+  it('merges returned and refreshed settings with a limit edited during the save', async () => {
+    const onDone = vi.fn();
+    const view = render(<TierForm tier={tier()} onDone={onDone} />);
+    await screen.findByDisplayValue('2000');
+    let finish!: (result: { updateTenantTier: AdminTenantTierDetail }) => void;
+    const pending = new Promise<{ updateTenantTier: AdminTenantTierDetail }>((resolve) => { finish = resolve; });
+    gqlMock.mockReturnValueOnce(pending);
+    fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: 'Plus' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    fireEvent.change(document.getElementById('tier-ingestBurst')!, { target: { value: '70' } });
+    finish({ updateTenantTier: tier({ name: 'Plus', config: '{"ingestReadingsPerSecond":300}' }) });
+    await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
+    expect(screen.getByDisplayValue('300')).toBeDefined();
+    const refreshed = tier({ name: 'Plus', config: '{"ingestReadingsPerSecond":400,"shedPriority":40}' });
+    view.rerender(<TierForm tier={refreshed} onDone={onDone} />);
+    await screen.findByDisplayValue('400');
+    gqlMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(updateRequest()?.config).toBeDefined());
+    expect(JSON.parse(updateRequest()!.config as string)).toEqual({
+      ingestReadingsPerSecond: 400, ingestBurst: 70, shedPriority: 40,
+    });
   });
 
   it('does not resend a saved limit on a later rename in the same form', async () => {
     const onDone = vi.fn();
     render(<TierForm tier={tier()} onDone={onDone} />);
-    fireEvent.change(await screen.findByDisplayValue('2000'), { target: { value: '100' } });
+    const rate = await screen.findByDisplayValue('2000');
+    gqlMock.mockResolvedValueOnce({ updateTenantTier: tier({ config: '{"ingestReadingsPerSecond":100}' }) });
+    fireEvent.change(rate, { target: { value: '100' } });
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
     await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
     expect(JSON.parse(updateRequest()!.config as string)).toEqual({ ingestReadingsPerSecond: 100 });
@@ -115,7 +196,7 @@ describe('TierForm scalar settings', () => {
     gqlMock.mockClear();
     fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: 'Gold Plus' } });
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
-    await waitFor(() => expect(updateRequest()).toStrictEqual({ name: 'Gold Plus' }));
+    await waitFor(() => expect(updateRequest()).toStrictEqual({ expectedRevision: 'r1', name: 'Gold Plus' }));
   });
 
   it('sends explicit clears for edited fields only', async () => {
@@ -124,7 +205,7 @@ describe('TierForm scalar settings', () => {
     fireEvent.change(screen.getByDisplayValue('The gold packaging'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
 
-    await waitFor(() => expect(updateRequest()).toEqual({ description: null, config: '{}' }));
+    await waitFor(() => expect(updateRequest()).toEqual({ expectedRevision: 'r1', description: null, config: '{}' }));
   });
 
   it('shows, edits and sends the held, shed and geofence settings', async () => {
@@ -144,7 +225,7 @@ describe('TierForm scalar settings', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /save/i })[0]);
 
     await waitFor(() => expect(updateRequest()).toBeDefined());
-    expect(Object.keys(updateRequest()!)).toEqual(['config']);
+    expect(Object.keys(updateRequest()!)).toEqual(['expectedRevision', 'config']);
     expect(JSON.parse(updateRequest()!.config as string)).toEqual({
       ingestReadingsPerSecond: 2000,
       shedPriority: 90,

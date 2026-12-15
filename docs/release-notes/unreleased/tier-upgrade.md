@@ -4,12 +4,12 @@ section: before-upgrade
 
 ## en
 
-- **Tier administration.** Avoid concurrent tier edits and tenant reassignments until all v1.16 user-management pods have drained. An old pod can write the entire tier row during a rename and overwrite limits saved by another operator. Reload open console forms after the upgrade.
+- **Tenant and tier edits.** Avoid concurrent edits to the same tenant or tier until both the user-management and frontend rollouts finish. Then reload every console tab that was open before the upgrade before making further edits. A v1.16 pod can write a stale row, and an old tab can resend unchanged fields, even when you only rename a tenant.
 
 ## es
 
-- **Administración de niveles.** Evite editar niveles o reasignar inquilinos de forma simultánea hasta que se hayan retirado todos los pods de user-management de la versión v1.16. Al cambiar el nombre de un nivel, un pod antiguo puede escribir la fila completa y sobrescribir los límites guardados por otro operador. Vuelva a cargar los formularios abiertos en la consola tras la actualización.
+- **Edición de inquilinos y niveles.** Evite los cambios simultáneos en un mismo inquilino o nivel hasta que terminen los despliegues de user-management y del frontend. Después, antes de volver a editar, recargue todas las pestañas de la consola que estaban abiertas antes de la actualización. Un pod de v1.16 puede escribir una fila desactualizada y una pestaña antigua puede reenviar campos sin cambios, incluso al cambiar solo el nombre de un inquilino.
 
 ## zh-CN
 
-- **租户等级管理。** 在所有 v1.16 版 user-management Pod 退出之前，请避免并发编辑等级或调整租户所属的等级。重命名等级时，旧版 Pod 可能会写回整行数据，覆盖其他运维人员已保存的限额。升级后，请重新加载控制台中已打开的表单。
+- **编辑租户和等级。** 在 user-management 和前端都完成滚动升级之前，请勿并发编辑同一租户或等级。升级完成后，请重新加载升级前已打开的所有控制台标签页，再继续编辑。即使只是重命名租户，v1.16 版 Pod 也可能写回过期的整行数据，旧标签页也可能重新提交未修改的字段。

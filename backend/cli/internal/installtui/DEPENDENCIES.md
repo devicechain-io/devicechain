@@ -7,7 +7,7 @@ The inventory covers 41 module paths, 45 selected versions and 60 license/notice
 files. Standalone and workspace builds select different versions of x/exp,
 x/telemetry and x/tools/go/expect; all selected versions are retained below.
 
-Audited on 2026-11-30 against standalone CLI and workspace selected versions, using
+Audited on 2026-12-14 against standalone CLI and workspace selected versions, using
 module-cache sources (fetched and verified against go.sum when a fresh cache lacks
 them). The six roots are the Charm v2 family (Bubble Tea, Lip Gloss, Bubbles and
 test-only teatest), colorprofile and x/term, at the specification's exact pins.
@@ -44,7 +44,7 @@ executes an in-memory Tea/teatest loop and checks the adopted Bubbles APIs.
 | Module | Selected version | Reviewed terms |
 | --- | --- | --- |
 | `charm.land/bubbles/v2` | `v2.2.2` | MIT |
-| `charm.land/bubbletea/v2` | `v2.1.2` | MIT |
+| `charm.land/bubbletea/v2` | `v2.2.0` | MIT |
 | `charm.land/lipgloss/v2` | `v2.1.1` | MIT |
 | `github.com/MakeNowJust/heredoc` | `v1.0.0` | MIT |
 | `github.com/atotto/clipboard` | `v0.1.4` | BSD-3-Clause |
@@ -72,18 +72,18 @@ executes an in-memory Tea/teatest loop and checks the adopted Bubbles APIs.
 | `github.com/sahilm/fuzzy` | `v0.1.3` | MIT |
 | `github.com/xo/terminfo` | `v1.0.0` | MIT |
 | `github.com/yuin/goldmark` | `v1.4.13` | MIT |
-| `golang.org/x/crypto` | `v0.60.0` | BSD-3-Clause, Go-patent-grant |
+| `golang.org/x/crypto` | `v0.61.0` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/exp` | `v0.0.0-20260410095643-746e56fc9e2f` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/exp` | `v0.0.0-20261014143641-f0251eb4aa3e` | BSD-3-Clause, Go-patent-grant |
-| `golang.org/x/mod` | `v0.43.0` | BSD-3-Clause, Go-patent-grant |
-| `golang.org/x/net` | `v0.64.0` | BSD-3-Clause, Go-patent-grant |
+| `golang.org/x/mod` | `v0.44.0` | BSD-3-Clause, Go-patent-grant |
+| `golang.org/x/net` | `v0.65.0` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/sync` | `v0.25.0` | BSD-3-Clause, Go-patent-grant |
-| `golang.org/x/sys` | `v0.50.0` | BSD-3-Clause, Go-patent-grant |
+| `golang.org/x/sys` | `v0.51.0` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/telemetry` | `v0.0.0-20261009151841-97e8ea77aa2a` | BSD-3-Clause, Go-patent-grant |
-| `golang.org/x/telemetry` | `v0.0.0-20261116191925-e77a43154acb` | BSD-3-Clause, Go-patent-grant |
-| `golang.org/x/term` | `v0.48.0` | BSD-3-Clause, Go-patent-grant |
-| `golang.org/x/text` | `v0.44.0` | BSD-3-Clause, Go-patent-grant |
-| `golang.org/x/tools` | `v0.53.0` | BSD-3-Clause, Go-patent-grant |
+| `golang.org/x/telemetry` | `v0.0.0-20261209163622-71384a4e5764` | BSD-3-Clause, Go-patent-grant |
+| `golang.org/x/term` | `v0.49.0` | BSD-3-Clause, Go-patent-grant |
+| `golang.org/x/text` | `v0.45.0` | BSD-3-Clause, Go-patent-grant |
+| `golang.org/x/tools` | `v0.54.0` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/tools/go/expect` | `v0.1.0-deprecated` | BSD-3-Clause |
 | `golang.org/x/tools/go/expect` | `v0.1.1-deprecated` | BSD-3-Clause |
 | `golang.org/x/tools/go/packages/packagestest` | `v0.1.1-deprecated` | BSD-3-Clause |

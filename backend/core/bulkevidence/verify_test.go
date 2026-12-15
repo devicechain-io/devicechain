@@ -117,6 +117,14 @@ func TestPinnedIdentity(t *testing.T) {
 	}
 }
 
+func TestSignedClaimsEvidence(t *testing.T) {
+	rows := goldenRecords()
+	rows[0] = replace(t, rows[0], `"driverProtocol":1`, `"driverProtocol":2`)
+	if _, err := Verify(strings.NewReader(sign(t, rows, nil)), readTrust(t, goldenTrust), pinnedExpected); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSignedMalformedBody(t *testing.T) {
 	trust := readTrust(t, goldenTrust)
 	for _, tc := range []struct {
@@ -138,7 +146,7 @@ func TestSignedMalformedBody(t *testing.T) {
 		{"unknown auth material", 1, `"activatedAt":`, `"actorSession":"secret","activatedAt":`, ErrSchema},
 		{"unknown nested field", 1, `"reversalOf":null`, `"reversalOf":null,"unexpected":1`, ErrSchema},
 		{"unknown record", 2, `"type":"target"`, `"type":"other"`, ErrSchema},
-		{"unknown driver protocol", 0, `"driverProtocol":1`, `"driverProtocol":2`, ErrSchema},
+		{"unknown driver protocol", 0, `"driverProtocol":1`, `"driverProtocol":3`, ErrSchema},
 		{"unknown operation kind", 0, `"kind":"config.set"`, `"kind":"config.other"`, ErrSchema},
 		{"unknown target kind", 0, `"targetKind":"DEVICE_LIST"`, `"targetKind":"LIVE_GROUP"`, ErrSchema},
 		{"unknown dispatch", 0, `"dispatchState":"DISPATCHED"`, `"dispatchState":"READY"`, ErrSchema},

@@ -188,6 +188,10 @@ func (s *Service) UpdateRole(ctx context.Context, scope, token string, request *
 	} else {
 		err = s.iam.UpdateRole(ctx, r)
 	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// Deleted between this call's read and its write: the same not-found the read gives.
+		return nil, ErrRoleNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -355,10 +359,8 @@ func (g GovernanceOverrides) validate() error {
 	return nil
 }
 
-// applyTo writes every override onto a tenant row. A nil field writes NULL, which
-// clears the override back to the platform default — the update is a full replace of
-// the governance fields, not a partial patch. Every field set here must also appear
-// in Store.UpdateTenant's Select allowlist or the write is silently dropped.
+// applyTo populates the model for creation or a selective update. On update
+// only the columns named by the request are persisted.
 func (g GovernanceOverrides) applyTo(t *iam.Tenant) {
 	t.IngestReadingsPerSecond = g.IngestReadingsPerSecond
 	t.IngestBurst = g.IngestBurst
@@ -423,6 +425,8 @@ type TenantInput struct {
 // keeps the shared GovernanceOverrides validate/applyTo pair as the single place the
 // rules live.
 type TenantUpdateRequest struct {
+	ExpectedRevision dcgraphql.OptionalString
+
 	Name dcgraphql.OptionalString
 	// TierToken re-packages the tenant, which is a legitimate live operation (ADR-065
 	// decision 14: settings-only — nothing durable is keyed on the tier, so it needs no
@@ -463,14 +467,36 @@ type TenantUpdateRequest struct {
 	GeoFencePositionBudget             dcgraphql.OptionalInt32
 }
 
-// governanceFor folds every override in this request onto the tenant's CURRENT values,
-// producing the set the update should leave behind. It is what lets the request keep
-// three states per field while validate() and applyTo() stay the single statement of
-// what an override may be and which column it lands in.
-//
-// 🔴 IT FOLDS ONTO t RATHER THAN BUILDING FROM THE REQUEST ALONE, and that is the whole
-// point: a request naming only `name` produces a GovernanceOverrides identical to what
-// the tenant already holds, so applyTo rewrites the same values instead of thirteen NULLs.
+// columns selects only supplied fields, including explicit nulls. The snapshot
+// used to validate the combined overrides may already be stale at write time.
+func (r *TenantUpdateRequest) columns() []string {
+	var columns []string
+	add := func(set bool, column string) {
+		if set {
+			columns = append(columns, column)
+		}
+	}
+	add(r.Name.Set, "Name")
+	add(r.TierToken.Set, "TierID")
+	add(r.Config.Set, "Config")
+	add(r.IngestReadingsPerSecond.Set, "IngestReadingsPerSecond")
+	add(r.IngestBurst.Set, "IngestBurst")
+	add(r.OutboundCallsPerSecond.Set, "OutboundCallsPerSecond")
+	add(r.OutboundBurst.Set, "OutboundBurst")
+	add(r.AiExternalEnabled.Set, "AiExternalEnabled")
+	add(r.AiInferenceRequestsPerMinute.Set, "AiInferenceRequestsPerMinute")
+	add(r.AiInferenceBurst.Set, "AiInferenceBurst")
+	add(r.ProvisioningRegistrationsPerSecond.Set, "ProvisioningRegistrationsPerSecond")
+	add(r.ProvisioningBurst.Set, "ProvisioningBurst")
+	add(r.ShedPriority.Set, "ShedPriority")
+	add(r.HeldCommandCeiling.Set, "HeldCommandCeiling")
+	add(r.GeoFencePositionCeiling.Set, "GeoFencePositionCeiling")
+	add(r.GeoFenceCeiling.Set, "GeoFenceCeiling")
+	add(r.GeoFencePositionBudget.Set, "GeoFencePositionBudget")
+	return columns
+}
+
+// governanceFor folds the request onto the loaded values for validation.
 func (r *TenantUpdateRequest) governanceFor(t *iam.Tenant) GovernanceOverrides {
 	return GovernanceOverrides{
 		IngestReadingsPerSecond:            r.IngestReadingsPerSecond.ApplyTo(t.IngestReadingsPerSecond),
@@ -652,7 +678,10 @@ func (s *Service) UpdateTenant(ctx context.Context, token string, request *Tenan
 	t.Config = config
 	t.AiExternalEnabled = request.AiExternalEnabled.ApplyTo(t.AiExternalEnabled)
 	overrides.applyTo(t)
-	if err := s.iam.UpdateTenant(ctx, t, request.TierToken.Set); err != nil {
+	if err := s.iam.UpdateTenant(ctx, t, request.columns(), request.ExpectedRevision.Value); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrTenantNotFound // deleted between this call's read and its write
+		}
 		return nil, err
 	}
 	return s.iam.TenantByToken(ctx, token)
@@ -839,6 +868,8 @@ type TierInput struct {
 // Every field now has it, so config needs no exception: omitted leaves it alone,
 // explicit null (or "" or "{}") clears it, an object replaces it.
 type TierUpdateRequest struct {
+	ExpectedRevision dcgraphql.OptionalString
+
 	Name        dcgraphql.OptionalString
 	Description dcgraphql.OptionalString
 	// Config is the tier's settings blob as a JSON object string, validated against the
@@ -961,7 +992,10 @@ func (s *Service) UpdateTenantTier(ctx context.Context, token string, request *T
 		t.Config = config
 		columns = append(columns, "config")
 	}
-	if err := s.iam.UpdateTenantTier(ctx, t, columns); err != nil {
+	if err := s.iam.UpdateTenantTier(ctx, t, columns, request.ExpectedRevision.Value); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrTierNotFound // deleted between this call's read and its write
+		}
 		return nil, err
 	}
 	return s.iam.TenantTierByToken(ctx, token)
@@ -976,7 +1010,15 @@ func (s *Service) UpdateTenantTier(ctx context.Context, token string, request *T
 // catalog's own bound) and per token (a tier token's own maximum length), so an
 // oversized request is refused with LIMIT_EXCEEDED rather than walked, or echoed in a
 // mismatch error.
-func (s *Service) ReorderTenantTiers(ctx context.Context, orderedTokens []string) error {
+func (s *Service) ReorderTenantTiers(ctx context.Context, orderedTokens, expectedOrder []string) error {
+	if len(expectedOrder) > MaxTenantTiers {
+		return limit.Exceeded("expectedOrder", len(expectedOrder), MaxTenantTiers)
+	}
+	for _, tok := range expectedOrder {
+		if len(tok) > core.MaxTokenLen {
+			return limit.Exceeded("expectedOrder entry length", len(tok), core.MaxTokenLen)
+		}
+	}
 	if len(orderedTokens) > MaxTenantTiers {
 		return limit.Exceeded("orderedTokens", len(orderedTokens), MaxTenantTiers)
 	}
@@ -985,7 +1027,7 @@ func (s *Service) ReorderTenantTiers(ctx context.Context, orderedTokens []string
 			return limit.Exceeded("orderedTokens entry length", len(tok), core.MaxTokenLen)
 		}
 	}
-	return s.iam.ReorderTenantTiers(ctx, orderedTokens)
+	return s.iam.ReorderTenantTiers(ctx, orderedTokens, expectedOrder)
 }
 
 // DeleteTenantTier removes a tier. Idempotent: a missing tier returns (false, nil).

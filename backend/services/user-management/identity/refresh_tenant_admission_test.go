@@ -129,7 +129,7 @@ func TestEditingATenantDoesNotRefuseItsRefreshTokens(t *testing.T) {
 	tenant, err := e.store.TenantByToken(ctx, "acme")
 	require.NoError(t, err)
 	tenant.Name = sql.NullString{String: "Acme, renamed", Valid: true}
-	require.NoError(t, e.store.UpdateTenant(ctx, tenant, false))
+	require.NoError(t, e.store.UpdateTenant(ctx, tenant, []string{"Name"}, nil))
 	edited, err := e.store.TenantByToken(ctx, "acme")
 	require.NoError(t, err)
 	require.True(t, edited.UpdatedAt.Truncate(time.Second).After(at),

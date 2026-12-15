@@ -80,7 +80,7 @@ func checkMembershipAddRacingTenantPurge(t *testing.T, setup func(*testing.T) (*
 	}
 }
 
-func TestTenantRenamePreservesConcurrentTierAssignment(t *testing.T) {
+func TestTenantRenamePreservesConcurrentEdits(t *testing.T) {
 	s, db := newPurgeTestServiceDB(t)
 	ctx := t.Context()
 	_, err := s.CreateTenant(ctx, TenantInput{Token: "racing", TierToken: iam.TierGoldToken})
@@ -90,7 +90,10 @@ func TestTenantRenamePreservesConcurrentTierAssignment(t *testing.T) {
 		return ok && tenant.Token == "racing"
 	}, func() {
 		moved, err := s.UpdateTenant(ctx, "racing", &TenantUpdateRequest{
-			TierToken: dcgraphql.OptionalStringOf(iam.TierBronzeToken),
+			TierToken:         dcgraphql.OptionalStringOf(iam.TierBronzeToken),
+			IngestBurst:       dcgraphql.OptionalInt32Of(200),
+			AiExternalEnabled: dcgraphql.OptionalBoolOf(false),
+			Config:            dcgraphql.OptionalStringOf(`{"region":"west"}`),
 		})
 		require.NoError(t, err)
 		require.Equal(t, iam.TierBronzeToken, moved.Tier.Token)
@@ -101,6 +104,10 @@ func TestTenantRenamePreservesConcurrentTierAssignment(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "New name", renamed.Name.String)
 	require.Equal(t, iam.TierBronzeToken, renamed.Tier.Token)
+	require.Equal(t, iptr(200), renamed.IngestBurst)
+	require.NotNil(t, renamed.AiExternalEnabled)
+	require.False(t, *renamed.AiExternalEnabled)
+	require.Equal(t, "west", renamed.Config["region"])
 }
 
 func TestTierRenamePreservesConcurrentBudgetAndOrder(t *testing.T) {
@@ -132,7 +139,7 @@ func checkTierRenamePreservesConcurrentBudgetAndOrder(t *testing.T, s *Service, 
 		return ok && tier.Token == gold
 	}, func() {
 		setBudget(`{"geoFencePositionBudget":40000}`)
-		require.NoError(t, s.ReorderTenantTiers(ctx, order))
+		require.NoError(t, s.ReorderTenantTiers(ctx, order, nil))
 	})
 	_, err = s.UpdateTenantTier(ctx, gold, &TierUpdateRequest{Name: dcgraphql.OptionalStringOf("Gold Plus")})
 	require.NoError(t, err)
@@ -140,6 +147,7 @@ func checkTierRenamePreservesConcurrentBudgetAndOrder(t *testing.T, s *Service, 
 	require.NoError(t, err)
 	assert.Equal(t, "Gold Plus", tier.Name.String)
 	assert.Equal(t, float64(40000), tier.Config[iam.GeoFencePositionBudgetConfigKey])
+	assert.Equal(t, int64(5), tier.Revision)
 	assert.Equal(t, len(order)-1, tier.DisplayOrder)
 	tenant, err := s.iam.TenantByToken(ctx, "inheritor")
 	require.NoError(t, err)
@@ -147,4 +155,56 @@ func checkTierRenamePreservesConcurrentBudgetAndOrder(t *testing.T, s *Service, 
 	require.NotNil(t, budget)
 	assert.Equal(t, iam.SourceTier, source)
 	assert.Equal(t, 40000, *budget)
+}
+
+func TestTenantRevisionCheckedAtWrite(t *testing.T) {
+	s, db := newPurgeTestServiceDB(t)
+	ctx := t.Context()
+	row, err := s.CreateTenant(ctx, TenantInput{Token: "racing", TierToken: iam.TierGoldToken})
+	require.NoError(t, err)
+	expected := row.EditRevision()
+	afterCatalogRead(t, db, func(tx *gorm.DB) bool {
+		_, ok := tx.Statement.Dest.(*iam.Tenant)
+		return ok
+	}, func() {
+		require.NoError(t, s.iam.SetTenantMfaRequired(ctx, row, true))
+	})
+	_, err = s.UpdateTenant(ctx, row.Token, &TenantUpdateRequest{
+		ExpectedRevision:  dcgraphql.OptionalStringOf(expected),
+		AiExternalEnabled: dcgraphql.OptionalBoolOf(true),
+	})
+	require.ErrorIs(t, err, iam.ErrCatalogConflict)
+	got, err := s.iam.TenantByToken(ctx, row.Token)
+	require.NoError(t, err)
+	require.True(t, got.MfaRequired)
+	require.Nil(t, got.AiExternalEnabled)
+}
+
+func TestTenantServiceWritersAdvanceRevision(t *testing.T) {
+	s, _ := newPurgeTestServiceDB(t)
+	ctx := t.Context()
+	row, err := s.CreateTenant(ctx, TenantInput{Token: "first", TierToken: iam.TierGoldToken})
+	require.NoError(t, err)
+	other, err := s.CreateTenant(ctx, TenantInput{Token: "other", TierToken: iam.TierGoldToken})
+	require.NoError(t, err)
+	wrong := other.EditRevision()
+	_, err = s.UpdateTenant(ctx, row.Token, &TenantUpdateRequest{ExpectedRevision: dcgraphql.OptionalStringOf(wrong)})
+	require.ErrorIs(t, err, iam.ErrCatalogConflict)
+
+	// Deliberately reuse a stale model so assigning its revision + 1 would fail.
+	revision := row.Revision
+	check := func(err error) {
+		t.Helper()
+		require.NoError(t, err)
+		got, err := s.iam.TenantByToken(ctx, row.Token)
+		require.NoError(t, err)
+		revision++
+		require.Equal(t, revision, got.Revision)
+	}
+	check(s.iam.UpdateTenantFields(ctx, row, map[string]any{"locale": "es"}))
+	check(s.iam.SetTenantSsoEnforced(ctx, row, true))
+	check(s.iam.SetTenantMfaRequired(ctx, row, true))
+	check(s.iam.SetTenantEnabled(ctx, row, false))
+	_, err = s.DeleteTenant(ctx, row.Token)
+	check(err)
 }

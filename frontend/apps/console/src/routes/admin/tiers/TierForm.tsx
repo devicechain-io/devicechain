@@ -14,6 +14,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { TierPill, tierSwatch } from '@/components/tiers/TierPill';
+import { isEditConflict, useEditFields } from '../useEditFields';
 import { cn } from '@/lib/utils';
 import { useQuery } from '@/lib/hooks/use-query';
 import {
@@ -25,7 +26,19 @@ import {
 } from '@/lib/api/admin';
 import { errMessage, dimensionLabel, dimensionUnit } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
-import { parseTierConfig, buildTierConfigPatch, invalidTierScalar, tierScalarMin, TIER_FLAGS, TIER_SCALARS } from '@/routes/admin/tiers/tierConfig';
+import { tierValues, parseTierConfig, buildTierConfigPatch, invalidTierScalar, tierScalarMin, TIER_FLAGS, TIER_SCALARS } from '@/routes/admin/tiers/tierConfig';
+
+function tierFields(tier?: AdminTenantTierDetail) {
+  return { name: tier?.name ?? '', description: tier?.description ?? '', color: tier?.color ?? '' };
+}
+
+function identityValues(fields: ReturnType<typeof tierFields>) {
+  return { name: fields.name.trim(), description: fields.description.trim(), color: fields.color };
+}
+
+function tierSettings(tier?: AdminTenantTierDetail) {
+  return parseTierConfig(tier?.config);
+}
 
 // TierForm creates a tier (tier absent) or edits one (tier present, token fixed).
 //
@@ -46,10 +59,12 @@ import { parseTierConfig, buildTierConfigPatch, invalidTierScalar, tierScalarMin
 export function TierForm({
   tier,
   onDone,
+  onConflict,
   aiModelsPanel,
 }: {
   tier?: AdminTenantTierDetail;
   onDone: (message: string) => void;
+  onConflict?: () => void;
   // When provided (edit only), the form renders tabbed and this is the AI-models tab.
   aiModelsPanel?: ReactNode;
 }) {
@@ -62,22 +77,14 @@ export function TierForm({
   const { data: palette } = useQuery(listTierColorPalette, []);
 
   const [token, setToken] = useState(tier?.token ?? '');
-  const [name, setName] = useState(tier?.name ?? '');
-  const [description, setDescription] = useState(tier?.description ?? '');
-  const [color, setColor] = useState(tier?.color ?? '');
-  // Settings are held as raw strings keyed by config key, so an empty field stays
-  // distinguishable from a zero — "this tier declares no ceiling here" and "this
-  // tier's ceiling is zero" are opposite facts, and the second is not writable at
-  // all (a zero ceiling admits nothing, so the server rejects it).
-  const [settings, setSettings] = useState<Record<string, string>>(() => parseTierConfig(tier?.config));
-  // The form stays mounted across saves. Advance the baseline only on success,
-  // so a later save never resubmits fields from a previous edit.
-  const [saved, setSaved] = useState({ name, description, color, settings });
+  const identity = useEditFields(tier, tierFields, identityValues);
+  const { name, description, color } = identity.fields;
+  const saved = identityValues(identity.baseline);
+  const limits = useEditFields(tier, tierSettings, tierValues);
+  const settings = limits.fields;
+  const setSetting = (key: string, value: string) => limits.edit({ [key]: value });
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const setSetting = (key: string, value: string) =>
-    setSettings((prev) => ({ ...prev, [key]: value }));
 
   // A flag is held as 'true' (on) or blank (off), beside the numbers.
   const setFlag = (key: string, on: boolean) => setSetting(key, on ? 'true' : '');
@@ -88,10 +95,10 @@ export function TierForm({
 
   const submit = async () => {
     setFormError(null);
-    // Settings are updated as one value. Reverting a field also reverts its edit.
-    const sendSettings = settingsEditorReady && (!editing || Object.entries(settings).some(
-      ([key, value]) => value !== (saved.settings[key] ?? ''),
-    ));
+    // Compare the serialized values, including flag and blank-vs-zero semantics.
+    const config = buildTierConfigPatch(dimensions, settings, limits.saved?.config);
+    const sendSettings = settingsEditorReady && (!editing ||
+      config !== buildTierConfigPatch(dimensions, limits.baseline, limits.saved?.config));
     const bad = sendSettings ? invalidTierScalar(settings) : null;
     if (bad) {
       setFormError(t('scalarInvalid', { label: t(bad.labelKey), min: tierScalarMin(bad), max: bad.max }));
@@ -99,17 +106,19 @@ export function TierForm({
     }
     setBusy(true);
     try {
-      const config = sendSettings ? buildTierConfigPatch(dimensions, settings, tier?.config) : undefined;
       if (editing) {
-        await updateTenantTier(tier.token, {
-          ...(name !== saved.name && { name: name.trim() || null }),
-          ...(description !== saved.description && { description: description.trim() || null }),
+        const values = identityValues(identity.fields);
+        const updated = await updateTenantTier(tier.token, {
+          expectedRevision: identity.saved!.revision,
+          ...(values.name !== saved.name && { name: values.name || null }),
+          ...(values.description !== saved.description && { description: values.description || null }),
           ...(color !== saved.color && { color }),
           // Omit, never null: a null config CLEARS the tier's settings and re-prices
           // every tenant at it.
-          ...(config !== undefined && { config }),
+          ...(sendSettings && { config }),
         });
-        setSaved({ name, description, color, settings });
+        identity.accept(updated);
+        limits.accept(updated);
         onDone(t('tierUpdatedToast', { token: tier.token }));
       } else {
         await createTenantTier({
@@ -122,7 +131,12 @@ export function TierForm({
         onDone(t('tierCreatedToast', { token: token.trim() }));
       }
     } catch (err) {
-      setFormError(errMessage(err));
+      if (editing && isEditConflict(err)) {
+        setFormError(t('editConflict'));
+        onConflict?.();
+      } else {
+        setFormError(errMessage(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -155,7 +169,7 @@ export function TierForm({
           id="tier-name"
           value={name}
           placeholder={t('namePlaceholder')}
-          onChange={(e) => setName(e.target.value)}
+          onChange={(e) => identity.edit({ name: e.target.value })}
         />
       </FormField>
       <FormField
@@ -167,7 +181,7 @@ export function TierForm({
           id="tier-description"
           value={description}
           placeholder={t('descriptionPlaceholder')}
-          onChange={(e) => setDescription(e.target.value)}
+          onChange={(e) => identity.edit({ description: e.target.value })}
         />
       </FormField>
 
@@ -182,7 +196,7 @@ export function TierForm({
             tone="bare"
             className="gap-1.5"
             value={color}
-            onValueChange={setColor}
+            onValueChange={(value) => identity.edit({ color: value })}
             options={[
               // "No color" is a first-class choice, not the absence of one — a neutral
               // swatch, always offered, and the empty string is its value.

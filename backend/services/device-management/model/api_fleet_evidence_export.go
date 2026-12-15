@@ -122,7 +122,7 @@ func fleetEvidenceEligibility(op FleetOperation, capturedAt time.Time) error {
 	default:
 		return ErrFleetEvidenceUnavailable
 	}
-	if op.Kind != FleetKindConfigSet || op.TargetKind != fleetTargetKindDeviceList || op.DriverProtocol != 1 {
+	if !fleetUsesDeviceReports(&op) {
 		return ErrFleetEvidenceUnavailable
 	}
 	if op.TargetCount > bulkevidence.MaxTargets {

@@ -54,11 +54,20 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- ddl-catalog ---
 	{
-		Path: "backend/services/command-delivery/model/control_activation.go", Func: "Api.CommandGrantsClear", Count: 2,
-		Why: "the activation quiescence proof, PostgreSQL only: a LOCK TABLE on commands in SHARE mode that " +
-			"waits out in-flight claimers and reads no row, then a pg_catalog read that checks the two dispatch " +
-			"guard triggers are enabled and bound to the expected function body. Neither touches a tenant row; " +
-			"the tenant's own SENT count is then read through Model(&Command{}) with its predicate",
+		Path: "backend/services/command-delivery/model/control_activation.go", Func: "legacyDispatchGuardDormant", Count: 1,
+		Why: "readiness and activation inspect only PostgreSQL trigger and function metadata to verify the " +
+			"v1.16 dispatch guard stays disabled with its frozen source. The command and verdict table names identify catalog entries",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_activation.go", Func: "Api.CommandGrantsClear", Count: 1,
+		Why: "the PostgreSQL SHARE lock on commands waits out in-flight claimers and reads no rows. " +
+			"The subsequent SENT count uses Model(&Command{}) with the tenant predicate",
+	},
+	{
+		Path: "backend/services/device-management/model/api_attribute_control.go", Func: "attributeActivation", Count: 1,
+		Why: "a LOCK TABLE on control_activation_stages IN SHARE MODE NOWAIT, PostgreSQL only and only while " +
+			"attribute claims are enforced: it fences a concurrent prepare or commit before the stage and policy " +
+			"are read, and reads no row. Those reads go through gorm on the tenant's own context",
 	},
 	{
 		Path: "backend/cli/bootstrap/disablearea_role.go", Func: "takeBackDropGrants", Count: 1,
@@ -150,6 +159,17 @@ var rawSQLAllowList = []siteEntry{
 	},
 
 	// --- metering ---
+	{
+		Path: "backend/services/device-management/internal/usageinventory/usage_inventory.go", Func: "sealUsageInventory", Count: 2,
+		Why: "one table lock to establish the UTC cutoff across all registry writers, then a grouped " +
+			"registry balance under that lock. The balance is keyed by tenant_id and skips active erasures.",
+	},
+	{
+		Path: "backend/services/command-delivery/model/usage_commands.go", Func: "sealUsageCommands", Count: 1,
+		Why: "the instance-wide accepted-command seal: a table lock, taken only when the single coverage " +
+			"row says a new day is due, drains in-flight admissions before that row is advanced. It reads " +
+			"and writes no tenant rows; the counts are read afterwards under tenant scope.",
+	},
 	{
 		Path: "backend/services/event-management/model/usage.go", Func: "rollupHour", Count: 4,
 		Why: "the usage rollup reads EVERY tenant's events for one hour on purpose, under a system context, " +

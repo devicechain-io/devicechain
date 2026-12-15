@@ -17,8 +17,7 @@ const SupportedDriverProtocol DriverProtocol = 2
 const ControlClaimsSupported = true
 
 // ProtocolFeatures names what an operation uses that an older engine would mishandle silently.
-// Each field is true only for a capability that exists in a release that defines protocol 2: an
-// older engine would post such an operation without maintaining its counters, ignore its wave
+// An older engine would post such an operation without maintaining its counters, ignore its wave
 // gates, or apply a config.set effect or settlement rule to a different kind of line.
 type ProtocolFeatures struct {
 	Counters      bool
@@ -33,6 +32,12 @@ type ProtocolFeatures struct {
 // and store the answer; nothing may default it, because a defaulted protocol is a wrong one the
 // first time a release adds a feature. The column has no default and refuses less than 1.
 func RequiredProtocol(f ProtocolFeatures) DriverProtocol {
+	// Kind dispatch already needs protocol 2. A claims-bound facet must
+	// be distinguishable from those legacy reservations even after policy
+	// loss. Protocol 3 stays above the advertised ceiling while dormant.
+	if f.KindDispatch && f.ControlClaims {
+		return 3
+	}
 	if f.Counters || f.Waves || f.Snapshot || f.MultiKey || f.KindDispatch || f.ControlClaims {
 		return 2
 	}

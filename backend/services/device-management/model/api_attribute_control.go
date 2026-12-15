@@ -42,6 +42,15 @@ func attributeActivation(tx *gorm.DB) (control.Activation, error) {
 		return active, core.ErrNoTenant
 	}
 	db := tx.WithContext(ctx)
+	// FOR SHARE cannot lock an absent stage (or the first policy). Take
+	// SHARE before either read. It allows concurrent writers but conflicts
+	// with the ROW EXCLUSIVE taken by every prepare/commit stage mutation.
+	// Defer immediately if a transition already owns the table.
+	if db.Dialector.Name() == "postgres" {
+		if err := db.Exec(`LOCK TABLE "device-management".control_activation_stages IN SHARE MODE NOWAIT`).Error; err != nil {
+			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+		}
+	}
 	var policy struct {
 		TenantId        string
 		Effective       control.Mode
@@ -122,8 +131,23 @@ func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]c
 			return errControlDeferred
 		}
 	}
-	if tx.Dialector.Name() == "postgres" {
-		if err := fact.Exec("SELECT set_config('devicechain.control_write', ?, true)", controlWriteMarker(active.PolicyStamp)).Error; err != nil {
+	return markControlWrite(fact, active.PolicyStamp)
+}
+
+// A device cascade owns K_dev and the device row. An orphan batch rechecks
+// owner absence in its DELETE. Neither changes desired state on a live device.
+// Both must respect a prepared transition and use the current tenant stamp.
+func markAttributeCleanup(tx *gorm.DB) error {
+	active, err := attributeActivation(tx)
+	if err != nil || active.Mode != control.ModeEnforce {
+		return err
+	}
+	return markControlWrite(tx.WithContext(controlFactContext(tx.Statement.Context)), active.PolicyStamp)
+}
+
+func markControlWrite(fact *gorm.DB, stamp control.PolicyStamp) error {
+	if fact.Dialector.Name() == "postgres" {
+		if err := fact.Exec("SELECT set_config('devicechain.control_write', ?, true)", controlWriteMarker(stamp)).Error; err != nil {
 			return fmt.Errorf("%w: %w", errControlDeferred, err)
 		}
 	}

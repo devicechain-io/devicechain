@@ -210,7 +210,7 @@ func TestUpdateTenantRoundTripsTheGeoFenceCaps(t *testing.T) {
 	for i, c := range geoFenceCapKeys {
 		*c.column(tt) = inp(100 + i)
 	}
-	require.NoError(t, s.UpdateTenant(ctx, tt, false))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"GeoFencePositionCeiling", "GeoFenceCeiling", "GeoFencePositionBudget"}, nil))
 	back := reload()
 	for i, c := range geoFenceCapKeys {
 		got := *c.column(back)
@@ -224,7 +224,7 @@ func TestUpdateTenantRoundTripsTheGeoFenceCaps(t *testing.T) {
 	for _, c := range geoFenceCapKeys {
 		*c.column(tt) = inp(5)
 	}
-	require.NoError(t, s.UpdateTenant(ctx, tt, false))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"GeoFencePositionCeiling", "GeoFenceCeiling", "GeoFencePositionBudget"}, nil))
 	for _, c := range geoFenceCapKeys {
 		require.Equalf(t, 5, **c.column(reload()), "tightening %s did not take effect", c.name)
 	}
@@ -235,7 +235,7 @@ func TestUpdateTenantRoundTripsTheGeoFenceCaps(t *testing.T) {
 	for _, c := range geoFenceCapKeys {
 		*c.column(tt) = nil
 	}
-	require.NoError(t, s.UpdateTenant(ctx, tt, false))
+	require.NoError(t, s.UpdateTenant(ctx, tt, []string{"GeoFencePositionCeiling", "GeoFenceCeiling", "GeoFencePositionBudget"}, nil))
 	for _, c := range geoFenceCapKeys {
 		require.Nilf(t, *c.column(reload()),
 			"clearing %s must write NULL (inherit), not leave the old cap in place", c.name)
