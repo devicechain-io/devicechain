@@ -384,17 +384,7 @@ func (api *Api) UpdateDashboard(ctx context.Context, token string, request *Dash
 		}
 	}
 
-	// Reload for the freshly-bumped updated_at — the caller advances its precondition
-	// baseline from the returned value. Reloaded by the ARGUMENT, which is the only
-	// thing that names the row: the update input carries no token at all.
-	reloaded, err := api.DashboardsByToken(ctx, []string{token})
-	if err != nil {
-		return nil, err
-	}
-	if len(reloaded) == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	return reloaded[0], nil
+	return api.reloadDraft(ctx, token, current.ID)
 }
 
 // ErrNotPublished is returned by PublishedDashboard when the dashboard exists but has
@@ -662,13 +652,17 @@ func (api *Api) RollbackDashboard(ctx context.Context, token string, version int
 			return nil, gorm.ErrRecordNotFound
 		}
 	}
-	// Reload for the stored updated_at: the console takes the version from this response as
-	// its next precondition, and the copy in memory carries digits the database drops.
+	return api.reloadDraft(ctx, token, dash.ID)
+}
+
+// Reload the stored updated_at for the caller's next precondition. A dashboard
+// recreated under the same token cannot supply that baseline.
+func (api *Api) reloadDraft(ctx context.Context, token string, id uint) (*Dashboard, error) {
 	reloaded, err := api.DashboardsByToken(ctx, []string{token})
 	if err != nil {
 		return nil, err
 	}
-	if len(reloaded) == 0 {
+	if len(reloaded) == 0 || reloaded[0].ID != id {
 		return nil, gorm.ErrRecordNotFound
 	}
 	return reloaded[0], nil
@@ -808,7 +802,7 @@ func (api *Api) DeleteDashboard(ctx context.Context, token string) (bool, error)
 		}
 		// Its public links are revoked with it, in this transaction, so the list says why they
 		// stopped. (A link whose version row is gone opens nothing anyway.)
-		if err := revokeShareLinks(tx, shareLinkActor(ctx), ShareRevokedDashboardGo, time.Now().UTC(),
+		if _, err := revokeShareLinks(tx, shareLinkActor(ctx), ShareRevokedDashboardGo, time.Now().UTC(),
 			"dashboard_id = ?", dashboardID); err != nil {
 			return err
 		}

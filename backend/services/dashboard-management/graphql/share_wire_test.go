@@ -175,6 +175,23 @@ func TestScopedCallerSeesOnlySharedDashboards(t *testing.T) {
 	}
 }
 
+func TestPublishedDashboardIsNullWhenShareDisappearsAfterLookup(t *testing.T) {
+	f := newShareFixture(t)
+	f.dashboard(t, "acme-tenant", "d", true, "acme")
+	removed := false
+	require.NoError(t, f.db.Callback().Query().After("gorm:query").Register("test:unshare", func(tx *gorm.DB) {
+		if !removed && tx.Statement.Table == "dashboards" && tx.RowsAffected == 1 {
+			removed = true
+			_, err := f.api.ShareDashboard(f.author("acme-tenant"), "d", nil)
+			if err != nil {
+				_ = tx.AddError(err)
+			}
+		}
+	}))
+	require.JSONEq(t, `{"publishedDashboard":null}`, string(published(t, f.member("customer:acme"), "d")))
+	require.True(t, removed)
+}
+
 // 🔴 Every customer a share names must exist; one that does not fails the whole request with
 // NOT_FOUND and leaves the dashboard's shares as they were. A share of a customer nobody
 // checked would grant a customer created later under that token.

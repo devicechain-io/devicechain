@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	util "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/stretchr/testify/assert"
@@ -202,6 +203,97 @@ func replaceAfterDashboardLookup(t *testing.T, api *Api, ctx context.Context) *D
 		replacement = *current
 	}))
 	return &replacement
+}
+
+func TestDraftWritesNeverReturnAReusedToken(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		rollback, guarded bool
+	}{
+		{"update", false, false},
+		{"guarded update", false, true},
+		{"rollback", true, false},
+		{"guarded rollback", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newTestApi(t)
+			ctx := core.WithTenant(t.Context(), "acme")
+			seedDraft(t, api, ctx)
+			_, original, err := api.PublishDashboard(ctx, "d", nil, nil, "alice", nil)
+			require.NoError(t, err)
+			var expected *string
+			if tc.guarded {
+				expected = util.FormatTime(original.UpdatedAt)
+			}
+
+			var replacement *Dashboard
+			require.NoError(t, api.RDB.Database.Callback().Update().After("gorm:commit_or_rollback_transaction").
+				Register("test:replace_after_write", func(tx *gorm.DB) {
+					if tx.Statement.Table != "dashboards" || replacement != nil {
+						return
+					}
+					require.NoError(t, tx.Error)
+					require.EqualValues(t, 1, tx.RowsAffected)
+					ok, err := api.DeleteDashboard(ctx, "d")
+					require.NoError(t, err)
+					require.True(t, ok)
+					replacement, err = api.CreateDashboard(ctx, &DashboardCreateRequest{Token: "d", Definition: `{"replacement":true}`})
+					require.NoError(t, err)
+				}))
+
+			var got *Dashboard
+			if tc.rollback {
+				got, err = api.RollbackDashboard(ctx, "d", 1, expected)
+			} else {
+				got, err = api.UpdateDashboard(ctx, "d", &DashboardUpdateRequest{Definition: util.OptionalStringOf(defB)}, expected)
+			}
+			require.NotNil(t, replacement)
+			require.NotEqual(t, original.ID, replacement.ID)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			assert.Nil(t, got)
+			rows, err := api.DashboardsByToken(ctx, []string{"d"})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Equal(t, replacement.ID, rows[0].ID)
+			assert.JSONEq(t, string(replacement.Definition), string(rows[0].Definition))
+			assert.True(t, rows[0].UpdatedAt.Equal(replacement.UpdatedAt))
+		})
+	}
+}
+
+func TestPublishedDashboardRechecksScopeBeforeReadingSnapshot(t *testing.T) {
+	api := newTestApi(t)
+	api.ShareTargets = allSharesExist{}
+	author := core.WithTenant(t.Context(), "tenant-a")
+	seedDraft(t, api, author)
+	_, dash, err := api.PublishDashboard(author, "d", nil, nil, "alice", nil)
+	require.NoError(t, err)
+	_, err = api.ShareDashboard(author, "d", []string{"customer:acme"})
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(core.WithTenant(t.Context(), "tenant-b")).Create(&DashboardShare{
+		DashboardID: dash.ID, AnchorKind: "customer", AnchorToken: "acme",
+	}).Error)
+	member := auth.WithClaims(author, &auth.Claims{TokenType: auth.TokenTypeAccess,
+		Authorities: []string{string(auth.DashboardRead)}, ScopeAnchors: []string{"customer:acme"}})
+	_, _, err = api.PublishedDashboard(member, "d")
+	require.NoError(t, err)
+
+	removed := false
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:unshare", func(tx *gorm.DB) {
+		if !removed && tx.Statement.Table == "dashboards" && tx.RowsAffected == 1 {
+			removed = true
+			_, err := api.ShareDashboard(author, "d", nil)
+			require.NoError(t, err)
+		}
+	}))
+	got, snapshot, err := api.PublishedDashboard(member, "d")
+	require.True(t, removed)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Nil(t, got)
+	require.Nil(t, snapshot)
+	_, snapshot, err = api.PublishedDashboard(author, "d")
+	require.NoError(t, err)
+	require.JSONEq(t, defA, string(snapshot.Definition))
 }
 
 func TestPublishedDashboardDoesNotFollowAReusedToken(t *testing.T) {

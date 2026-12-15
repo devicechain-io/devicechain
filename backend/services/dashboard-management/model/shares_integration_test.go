@@ -89,6 +89,10 @@ func pgDashboard(t *testing.T, api *Api, token string, anchors ...string) *Dashb
 	return d
 }
 
+func TestPostgresConcurrentSingleAndBulkRevokeAuditExactlyOnce(t *testing.T) {
+	checkSingleAndBulkRevoke(t, shareEnvOn(t, pgApi(t).RDB.Database))
+}
+
 // The scope predicate on the real server: a member lists and opens only what is shared with
 // its scope; the author is the control.
 func TestPostgresScopedDashboardReads(t *testing.T) {

@@ -164,8 +164,8 @@ func TestDeleteDashboardLocksParentBeforeVersionCleanup(t *testing.T) {
 		WithArgs(7, "acme").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`DELETE FROM "dashboard_shares" WHERE dashboard_id = \$1`).
 		WithArgs(7, "acme").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(`SELECT .*FROM "dashboard_share_links" WHERE dashboard_id = \$1`).
-		WithArgs(7, "acme").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`UPDATE "dashboard_share_links" SET .* WHERE dashboard_id = \$3 AND revoked_at IS NULL AND .*"tenant_id" = \$4 RETURNING `).
+		WithArgs(sqlmock.AnyArg(), ShareRevokedDashboardGo, 7, "acme").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectExec(`DELETE FROM "dashboards" WHERE id = \$1`).
 		WithArgs(7, "acme").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()

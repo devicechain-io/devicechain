@@ -112,7 +112,7 @@ func (api *Api) ShareDashboard(ctx context.Context, token string, anchors []stri
 				return err
 			}
 			if row.AnchorKind == auth.AnchorKindCustomer {
-				if err := revokeShareLinks(tx, shareLinkActor(ctx), ShareRevokedUnshared, time.Now().UTC(),
+				if _, err := revokeShareLinks(tx, shareLinkActor(ctx), ShareRevokedUnshared, time.Now().UTC(),
 					"dashboard_id = ? AND customer_token = ?", locked.ID, row.AnchorToken); err != nil {
 					return err
 				}
