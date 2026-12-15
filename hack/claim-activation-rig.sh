@@ -41,7 +41,14 @@ shadow_failures() {
 # committed generation gets this judgment, not only the last one tried.
 gap_sample() {
   jq -nc --argjson rows "$1" '{success:true,attempts:0,controlAttempts:0,revisionDelta:1,controlDelta:1,
-    rows:$rows,result:"UNKNOWN",reason:"WRITE_BOUNDARY_UNVERIFIED",claim:""}'
+    rows:$rows,result:"UNKNOWN",reason:($rows[0].reason // "WRITE_BOUNDARY_UNVERIFIED"),claim:""}'
+}
+
+# The two evidence gaps a DM write can record before its claim read lands: the
+# prefetch lost the race, or the claim store was briefly unavailable. Both are
+# retried; only the first may be the final, judged answer.
+transient_gap() {
+  jq -e 'length==1 and .[0].result=="UNKNOWN" and (.[0].reason=="WRITE_BOUNDARY_UNVERIFIED" or .[0].reason=="CLAIM_STORE_UNAVAILABLE")' <<<"$1" >/dev/null
 }
 
 # The journal refuses a second readiness read inside its interval, so a retry
@@ -204,6 +211,13 @@ PODS
   # A stale path list is replaced, not merged: writers stay, paths come from the journals.
   [[ "$(with_paths '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"old"}]'       '[{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]')" ==     '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]' ]] ||
     die "with_paths kept a stale path or dropped a writer"
+  # A briefly unavailable claim store is a retried gap too; an unrelated reason is not.
+  transient_gap '[{"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE"}]' || die "an unavailable claim store was not retried"
+  transient_gap '[{"result":"UNKNOWN","reason":"WRITE_BOUNDARY_UNVERIFIED"}]' || die "a lost prefetch race was not retried"
+  ! transient_gap '[{"result":"ADMITTED","reason":"NONE"}]' || die "a decided receipt was retried"
+  ! transient_gap '[{"result":"UNKNOWN","reason":"POLICY_UNAVAILABLE"}]' || die "an unrelated gap was retried"
+  [[ "$(shadow_failures <<<"$(gap_sample '[{"mode":"SHADOW","action":"CONTINUE","baseline":"COMMITTED","result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE","claim_token":""}]')")" == '[]' ]] ||
+    die "a clean store-unavailable gap was refused"
   # A retried DM write is judged as a gap before it is forgotten.
   sample="$(gap_sample '[{"mode":"SHADOW","action":"CONTINUE","baseline":"COMMITTED","result":"UNKNOWN","reason":"WRITE_BOUNDARY_UNVERIFIED","claim_token":""}]')"
   [[ "$(shadow_failures <<<"$sample")" == '[]' ]] || die "a clean gap receipt was refused"
@@ -505,11 +519,14 @@ write_effect() {
         AND j.stage='attribute_observation' AND j.kind='DIRECT'"
       rows="$(receipt_rows "$db" "$query")"
       [[ -n "$rows" ]] || die "no winning receipt for $id"
-      if ! jq -e 'length==1 and .[0].result=="UNKNOWN" and .[0].reason=="WRITE_BOUNDARY_UNVERIFIED"' <<<"$rows" >/dev/null; then
+      if ! transient_gap "$rows"; then
         dm_decided=$((dm_decided+1))
         break
       fi
       if [[ "$try" -eq 5 ]]; then
+        # A claim store that is still unavailable after five writes is a failure, not a gap.
+        jq -e '.[0].reason=="WRITE_BOUNDARY_UNVERIFIED"' <<<"$rows" >/dev/null || die "the claim store stayed unavailable for $id"
+
         # Still a gap: judge it AS a gap. The effect, SHADOW / CONTINUE and the
         # receipt's identity are still required; only the raw verdict is absent.
         dm_gaps=$((dm_gaps+1))
