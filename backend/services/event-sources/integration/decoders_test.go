@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/payloaddecode/plancost"
@@ -154,6 +155,72 @@ func TestTheCacheIsBounded(t *testing.T) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	require.LessOrEqual(t, len(d.entries), 32)
+}
+
+func TestDecoderFlightCrossingForgetCannotRefillCache(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"plan", nil},
+		{"old device-management", ErrDecoderUnsupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &decoderFake{plan: &DecoderPlan{Present: true, ProfileVersionToken: "meter@1"}}
+			d := NewDecoders(f, DecoderConfig{})
+			lookup := func(tenant string) (DecoderLookup, error) {
+				return d.Lookup(t.Context(), tenant, "cs", "tok", "meter")
+			}
+			_, err := lookup("globex")
+			require.NoError(t, err)
+
+			f.gate, f.err = make(chan struct{}), tc.err
+			done := make(chan error, 1)
+			go func() {
+				_, err := lookup("acme")
+				done <- err
+			}()
+			require.Eventually(t, func() bool { return f.calls.Load() == 2 }, time.Second, time.Millisecond)
+			d.Forget("acme")
+			close(f.gate)
+			require.NoError(t, <-done)
+
+			f.plan, f.err = &DecoderPlan{Present: true, ProfileVersionToken: "meter@2"}, nil
+			got, err := lookup("acme")
+			require.NoError(t, err)
+			require.False(t, got.Cached, "a pre-Forget lookup refilled the cache")
+			require.Equal(t, "meter@2", got.Plan.ProfileVersionToken)
+			got, err = lookup("globex")
+			require.NoError(t, err)
+			require.True(t, got.Cached)
+			require.Equal(t, "meter@1", got.Plan.ProfileVersionToken)
+			require.EqualValues(t, 3, f.calls.Load())
+		})
+	}
+}
+
+func TestDecoderForgetSeparatesWaitersAndInvalidatesStaleFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &decoderFake{plan: &DecoderPlan{Present: true}}
+		d := NewDecoders(f, DecoderConfig{})
+		lookup := func() error {
+			_, err := d.Lookup(t.Context(), "acme", "cs", "tok", "meter")
+			return err
+		}
+		require.NoError(t, lookup())
+		time.Sleep(DefaultDecoderTTL)
+		f.gate, f.err = make(chan struct{}), errors.New("unavailable")
+		done := make(chan error, 2)
+		go func() { done <- lookup() }()
+		synctest.Wait()
+		d.Forget("acme")
+		go func() { done <- lookup() }()
+		synctest.Wait()
+		close(f.gate)
+		require.ErrorIs(t, <-done, f.err)
+		require.ErrorIs(t, <-done, f.err)
+		require.EqualValues(t, 3, f.calls.Load(), "the new lookup joined a pre-Forget flight")
+	})
 }
 
 func TestForgetDropsOnlyThatTenantsPlans(t *testing.T) {

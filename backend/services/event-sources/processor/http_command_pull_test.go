@@ -21,6 +21,11 @@ import (
 
 type settlement struct{ tenant, device, command string }
 
+type commandClaim struct {
+	tenant, device string
+	limit          int
+}
+
 // fakePullBackend is a CommandPullBackend with scripted answers and a record of what it was asked.
 type fakePullBackend struct {
 	mu       sync.Mutex
@@ -29,6 +34,8 @@ type fakePullBackend struct {
 	queue    []PulledCommand // handed out once, then gone
 	pullErr  error
 	pulls    int
+	claims   []commandClaim
+	pending  map[[2]string][]PulledCommand
 	ackAns   PullAnswer
 	respAns  PullAnswer
 	opErr    error
@@ -52,12 +59,19 @@ func (f *fakePullBackend) Authenticate(_ context.Context, tenant, token string) 
 	return f.tokens[token], nil
 }
 
-func (f *fakePullBackend) Pull(_ context.Context, _, _ string, limit int) ([]PulledCommand, error) {
+func (f *fakePullBackend) Pull(_ context.Context, tenant, device string, limit int) ([]PulledCommand, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pulls++
 	if f.pullErr != nil {
 		return nil, f.pullErr
+	}
+	if f.pending != nil {
+		f.claims = append(f.claims, commandClaim{tenant, device, limit})
+		key := [2]string{tenant, device}
+		out := f.pending[key]
+		delete(f.pending, key)
+		return out, nil
 	}
 	out := f.queue
 	f.queue = nil
@@ -333,6 +347,31 @@ func TestSourceLimitBoundsGuessing(t *testing.T) {
 	h.backend.mu.Lock()
 	assert.Zero(t, h.backend.pulls, "no guess reached command-delivery")
 	h.backend.mu.Unlock()
+}
+
+func TestCommandPollPreservesAuthenticatedTenantAndDevice(t *testing.T) {
+	h := newPullHarness(t, nil)
+	h.backend.pending = map[[2]string][]PulledCommand{
+		{"acme", "d1"}:   {{Token: "c1"}},
+		{"globex", "d1"}: {{Token: "c2"}},
+		{"acme", "d2"}:   {{Token: "c3"}},
+	}
+	for _, tc := range []struct{ tenant, device, command string }{
+		{"acme", "d1", "c1"},
+		{"globex", "d1", "c2"},
+		{"acme", "d2", "c3"},
+	} {
+		path := "/inst-1/" + tc.tenant + "/devices/" + tc.device + "/commands?wait=0"
+		resp := h.do(t, http.MethodGet, path, "tok-"+tc.device, "")
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, tc.tenant, h.backend.authTenant)
+		var body pullBody
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		require.Equal(t, []pullWire{{Token: tc.command}}, body.Commands)
+	}
+	require.Equal(t, []commandClaim{
+		{"acme", "d1", pullBatch}, {"globex", "d1", pullBatch}, {"acme", "d2", pullBatch},
+	}, h.backend.claims)
 }
 
 func TestCommandSettlementUsesAuthenticatedRoute(t *testing.T) {
