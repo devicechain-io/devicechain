@@ -112,6 +112,11 @@ func (api *Api) RecordPaged(ctx context.Context, alarmToken, alarmKey, severity 
 // time the page was sent, advanced independently and only forward within the cycle.
 func (api *Api) RecordPagedFrom(ctx context.Context, alarmToken, alarmKey, severity string,
 	raisedTime, at time.Time, targets []PagedTarget, src AlarmSource, sourceAt, notifiedAt time.Time) (*NotificationState, error) {
+	return api.recordPaged(ctx, alarmToken, alarmKey, severity, raisedTime, at, targets, src, sourceAt, notifiedAt)
+}
+
+func (api *Api) recordPaged(ctx context.Context, alarmToken, alarmKey, severity string,
+	raisedTime, at time.Time, targets []PagedTarget, src AlarmSource, sourceAt, notifiedAt time.Time) (*NotificationState, error) {
 	raised := cycleKey(raisedTime)
 	// The database keeps microseconds; an event time compared raw against what it stored would
 	// let an older event inside the same microsecond pass as newer.
@@ -524,17 +529,18 @@ func terminalStampIsNull(s *NotificationState, column string) bool {
 }
 
 // mergeSeverity keeps the ordered event separate from the legacy, writable
-// severity column. A replay can restore a clobbered value only when it agrees
-// with both the ordered value and its time, even at database precision.
+// severity column. When the two disagree, a legacy pod wrote severity alone
+// and its write may be a genuine newer de-escalation, so no replay may undo
+// it: the disagreement stays visible (NeedsSeverityCheck) until the scheduler
+// reconciles it against the alarm owner.
 func (s *NotificationState) mergeSeverity(severity string, cycle sql.NullTime, at time.Time, newerSource bool) bool {
 	if s.SeverityCycle.Valid && (!cycle.Valid || cycle.Time.Before(s.SeverityCycle.Time)) {
 		return false
 	}
 	if s.SeverityAt.Valid && !at.After(s.SeverityAt.Time) {
-		if !at.Equal(s.SeverityAt.Time) || severity != s.OrderedSeverity || s.Severity == severity {
-			return false
-		}
-	} else if !newerSource {
+		return false
+	}
+	if !newerSource {
 		return false
 	}
 	s.SeverityCycle = cycle
@@ -587,14 +593,20 @@ func (s *NotificationState) NeedsSeverityCheck() bool {
 }
 
 // ReconcileSeverity repairs a mixed-writer snapshot only if it is still
-// current. Live status has no event time, so never advance the watermark
-// to the scheduler's wall clock.
-func (api *Api) ReconcileSeverity(ctx context.Context, expected *NotificationState, severity string) error {
+// current.
+func (api *Api) ReconcileSeverity(ctx context.Context, expected *NotificationState, severity string, observedAt time.Time) error {
 	if !expected.NeedsSeverityCheck() || expected.pendingSeverity() || !SeverityAtOrAbove(severity, "INDETERMINATE") {
 		return errors.New("cannot reconcile alarm severity")
 	}
+	// The owner's answer reflects every event that occurred before the lookup, so the
+	// ordering clock moves to the lookup: a delayed older event must not look newer than
+	// the live value it was just reconciled to.
+	at := observedAt.UTC().Truncate(time.Microsecond)
+	if expected.SeverityAt.Valid && expected.SeverityAt.Time.After(at) {
+		at = expected.SeverityAt.Time
+	}
 	return api.escalationSnapshot(ctx, expected).Where("updated_at = ?", expected.UpdatedAt).
-		Updates(map[string]any{"severity": severity, "ordered_severity": severity, "severity_cycle": expected.CycleRaisedAt}).Error
+		Updates(map[string]any{"severity": severity, "ordered_severity": severity, "severity_cycle": expected.CycleRaisedAt, "severity_at": at}).Error
 }
 
 // OpenNotificationStates loads the caller tenant's escalation candidates: rows for
@@ -744,6 +756,11 @@ func (api *Api) PruneResolvedStates(ctx context.Context, before time.Time) (int6
 		Where("(cleared_at IS NOT NULL OR acknowledged_at IS NOT NULL)").
 		Where("(cleared_at IS NULL OR cleared_at < ?)", before).
 		Where("(acknowledged_at IS NULL OR acknowledged_at < ?)", before).
+		// A newer cycle's de-escalation recorded before its first page lives on this
+		// row; deleting it would lose the severity. A pending one that never gets a
+		// page is still pruned once it is itself older than the cutoff.
+		Where("NOT (severity_cycle IS NOT NULL AND cycle_raised_at IS NOT NULL AND severity_cycle > cycle_raised_at "+
+			"AND (severity_at IS NULL OR severity_at >= ?))", before).
 		Delete(&NotificationState{})
 	return result.RowsAffected, result.Error
 }

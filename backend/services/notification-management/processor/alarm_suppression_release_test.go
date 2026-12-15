@@ -259,6 +259,39 @@ func TestReRaiseInsideWindowHoldsNewCycleDropsOld(t *testing.T) {
 	}
 }
 
+// A v1.16 pod consumed the de-escalation while the page was held: its severity UPDATE found
+// no row and left no trace, so the row the release creates must take the owner's severity.
+func TestSuppressionReleaseAfterALegacyPodLostTheDeescalation(t *testing.T) {
+	clock := outsideQuiet
+	n, api, _, ctx := suppressionReleaseFixture(t, "", "", "", &clock)
+	rec := &msgRecorder{}
+	n.adapters[model.ChannelTypeSMTP] = rec
+	p := enabledPolicies(t, api, ctx)[0]
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.NotificationRule{}).Where("policy_id = ?", p.ID).Update("severity", "MAJOR").Error)
+	e := suppressedEvent(clock, clock.Add(time.Minute))
+	require.NoError(t, n.Notify(ctx, e))
+	// The legacy update shape: nothing to change, nothing recorded.
+	res := api.RDB.DB(ctx).Model(&model.NotificationState{}).Where("alarm_token = ?", "a1").Update("severity", "MINOR")
+	require.NoError(t, res.Error)
+	require.Zero(t, res.RowsAffected)
+	client, url := suppressionWire(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"alarmSuppressionStatus":[{"alarmToken":"a1","severity":"MINOR","state":"ACTIVE","suppression":null}]}}`))
+	})
+	n.SuppressionLookup = NewSuppressionLookup(client, url)
+	clock = clock.Add(time.Minute)
+	require.NoError(t, n.ReleaseHeld(ctx, enabledPolicies(t, api, ctx), clock))
+	require.Len(t, rec.sent, 1)
+	open, err := api.OpenNotificationStates(ctx)
+	require.NoError(t, err)
+	require.Len(t, open, 1)
+	require.Equal(t, "MINOR", open[0].Severity, "the first page must not record the obsolete held severity")
+	clock = clock.Add(time.Minute)
+	p.EscalateAfterSeconds.Valid, p.EscalateAfterSeconds.Int64 = true, 10
+	p.Rules[0].Severity = "MINOR"
+	require.NoError(t, n.Escalate(ctx, open[0], []*model.NotificationPolicy{p}, clock, 5))
+	require.Equal(t, "MINOR", rec.sent[len(rec.sent)-1].Alarm.Severity)
+}
+
 func TestSuppressionReleaseKeepsDeescalationBeforeFirstPage(t *testing.T) {
 	clock := outsideQuiet
 	n, api, _, ctx := suppressionReleaseFixture(t, "", "", "", &clock)

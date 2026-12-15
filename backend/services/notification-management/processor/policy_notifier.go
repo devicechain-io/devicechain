@@ -841,7 +841,7 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 		if status.State != "ACTIVE" {
 			return fmt.Errorf("cannot verify severity for alarm %q", state.AlarmToken)
 		}
-		return n.api.ReconcileSeverity(ctx, state, status.Severity)
+		return n.api.ReconcileSeverity(ctx, state, status.Severity, n.clock())
 	}
 
 	deliveries := n.planEscalation(state, policies, now, defaultMax)

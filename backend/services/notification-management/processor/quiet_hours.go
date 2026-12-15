@@ -363,15 +363,46 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		}
 	}
 	tally := n.deliverAll(rctx, deliveries, message, alarm, model.AttemptTriggerQuietHoursRelease)
+	failure := fmt.Errorf("all %d deliveries failed releasing held notifications for alarm %q",
+		len(deliveries), alarm)
 	if tally.delivered > 0 {
-		n.finish(ctx, alarm, claimed)
+		// Each policy is settled from ITS OWN destinations. One policy's success must not
+		// delete another policy's page that was skipped or failed.
+		var released []*model.NotificationDeferral
 		for _, d := range claimed {
+			switch outcome := releaseOutcome(targets[d.PolicyId], deliveries); outcome {
+			case outcomeDelivered:
+				released = append(released, d)
+			case outcomeNoRoute:
+				n.finish(ctx, alarm, []*model.NotificationDeferral{d})
+				n.countHeld(d, quietDroppedPolicy, 1)
+			default:
+				if err := n.settleUndelivered(ctx, alarm, d, outcome, now, failure); err != nil {
+					return err
+				}
+			}
+		}
+		n.finish(ctx, alarm, released)
+		for _, d := range released {
 			n.countHeld(d, quietReleased, 1)
 		}
 		// Settled, not logged-and-dropped: the page is out and its deferral rows are deleted, so
 		// this write is the only record that it happened. Without it the alarm has no throttle
 		// basis and never escalates. Held on the notifier's own Holder (the scheduler has no
 		// message to beat); at-least-once, as dispatch documents.
+		// With no state row, a v1.16 pod that consumed a de-escalation while the page was
+		// held updated nothing and left no trace (it cannot be told from "no de-escalation").
+		// Ask the owner now, so the first page does not record an obsolete severity that
+		// routes later reminders. An unavailable lookup keeps the held severity: fail toward
+		// paging, like every other optional lookup here.
+		recordSeverity := latest.Severity
+		if state == nil {
+			// The pass's batched status read already carries the owner's live facts.
+			status := suppressions[alarm]
+			if status.State == "ACTIVE" && model.SeverityAtOrAbove(status.Severity, "INDETERMINATE") {
+				recordSeverity = status.Severity
+			}
+		}
 		var recorded *model.NotificationState
 		if err := n.settle(ctx, func(c context.Context) error {
 			sctx, scancel := context.WithTimeout(c, recordTimeout)
@@ -381,7 +412,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 			// describes the cycle it was raised in, and RecordNotification ignores it as stale
 			// rather than writing it into the newer cycle as that cycle's first page.
 			var err error
-			recorded, err = n.api.RecordPagedFrom(sctx, alarm, latest.AlarmKey, latest.Severity,
+			recorded, err = n.api.RecordPagedFrom(sctx, alarm, latest.AlarmKey, recordSeverity,
 				event.RaisedTime, now, pagedTargets(tally.targets), eventSource(&event), event.OccurredTime, now)
 			return err
 		}); err != nil {
@@ -400,46 +431,84 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		}
 		return nil
 	}
-	failure := fmt.Errorf("all %d deliveries failed releasing held notifications for alarm %q",
-		len(deliveries), alarm)
 	for _, d := range claimed {
-		// A failed destination spends an attempt only for policies that
-		// routed to it, including those sharing a deduplicated delivery.
-		failed, skipped := false, false
-		for _, i := range targets[d.PolicyId] {
-			switch deliveries[i].result {
-			case deliveryFailed:
-				failed = true
-			case deliveryUnattempted:
-				skipped = true
-			}
+		outcome := releaseOutcome(targets[d.PolicyId], deliveries)
+		if outcome == outcomeNoRoute {
+			outcome = outcomeRefused
 		}
-		if !failed && !skipped {
-			n.finish(ctx, alarm, []*model.NotificationDeferral{d})
-			n.countHeld(d, quietDroppedExhausted, 1)
-			continue
-		}
-		if !failed {
-			if err := n.api.ReturnUnattemptedDeferral(ctx, d, now); err != nil {
-				return fmt.Errorf("returning unattempted notification: %w", err)
-			}
-			continue
-		}
-		if d.Attempts+1 >= maxReleaseAttempts {
-			n.finish(ctx, alarm, []*model.NotificationDeferral{d})
-			n.countHeld(d, quietDroppedExhausted, 1)
-			log.Error().Str("alarm", alarm).Uint("policy", d.PolicyId).Int("attempts", d.Attempts+1).
-				Msg("Dead-lettering a held notification: every release attempt reached no channel, " +
-					"so nobody was paged about it")
-			n.deadLetterHeld(ctx, d, deadletter.ReasonExhausted, failure)
-			continue
-		}
-		// If this write fails the row keeps its lease, and comes due again when it ends.
-		if err := n.api.RetryNotificationDeferral(ctx, d, now.Add(releaseRetryDelay(d.Attempts+1))); err != nil {
-			return fmt.Errorf("putting back held notifications after a failed release: %w", err)
+		if err := n.settleUndelivered(ctx, alarm, d, outcome, now, failure); err != nil {
+			return err
 		}
 	}
 	return failure
+}
+
+type releaseResult int
+
+const (
+	outcomeDelivered releaseResult = iota
+	outcomeFailed
+	outcomeSkipped
+	outcomeRefused
+	outcomeNoRoute
+)
+
+// releaseOutcome reduces one policy's own destinations to what must happen to its deferral.
+// A destination shared with another policy counts for both.
+func releaseOutcome(indices []int, deliveries []delivery) releaseResult {
+	if len(indices) == 0 {
+		return outcomeNoRoute
+	}
+	failed, skipped := false, false
+	for _, i := range indices {
+		switch deliveries[i].result {
+		case deliveryOK:
+			return outcomeDelivered
+		case deliveryFailed:
+			failed = true
+		case deliveryUnattempted:
+			skipped = true
+		}
+	}
+	switch {
+	case failed:
+		return outcomeFailed
+	case skipped:
+		return outcomeSkipped
+	}
+	return outcomeRefused
+}
+
+// settleUndelivered decides one policy's deferral whose own destinations delivered nothing:
+// refused is final, a skipped send is returned without spending an attempt, and a failed one
+// is retried until it is out of attempts, then dead-lettered.
+func (n *PolicyNotifier) settleUndelivered(ctx context.Context, alarm string, d *model.NotificationDeferral,
+	outcome releaseResult, now time.Time, failure error) error {
+	switch outcome {
+	case outcomeRefused:
+		n.finish(ctx, alarm, []*model.NotificationDeferral{d})
+		n.countHeld(d, quietDroppedExhausted, 1)
+		return nil
+	case outcomeSkipped:
+		if err := n.api.ReturnUnattemptedDeferral(ctx, d, now); err != nil {
+			return fmt.Errorf("returning unattempted notification: %w", err)
+		}
+		return nil
+	}
+	if d.Attempts+1 >= maxReleaseAttempts {
+		n.finish(ctx, alarm, []*model.NotificationDeferral{d})
+		n.countHeld(d, quietDroppedExhausted, 1)
+		log.Error().Str("alarm", alarm).Uint("policy", d.PolicyId).Int("attempts", d.Attempts+1).
+			Msg("Dead-lettering a held notification: every release attempt reached no channel, " +
+				"so nobody was paged about it")
+		n.deadLetterHeld(ctx, d, deadletter.ReasonExhausted, failure)
+		return nil
+	}
+	// If this write fails the row keeps its lease, and comes due again when it ends.
+	if err := n.api.RetryNotificationDeferral(ctx, d, now.Add(releaseRetryDelay(d.Attempts+1))); err != nil {
+		return fmt.Errorf("putting back held notifications after a failed release: %w", err)
+	}
+	return nil
 }
 
 // releaseLease is how long a leased deferral is left alone by every other release: long

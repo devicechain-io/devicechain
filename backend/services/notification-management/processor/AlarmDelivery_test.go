@@ -133,6 +133,37 @@ func TestHeldPoliciesShareOnlyTheirOwnDestinationResults(t *testing.T) {
 	require.Len(t, heldRows(t, api, ctx), 2)
 }
 
+// One policy's success must not delete another policy's held page that was skipped.
+func TestHeldPolicyKeepsItsPageWhenAnotherPolicyDelivered(t *testing.T) {
+	clock := insideQuiet
+	n, api, ok, ctx := quietFixture(t, "Europe/Berlin", quietSlots, "", &clock)
+	n.attempts = 1
+	other, err := api.CreateNotificationChannel(ctx, &model.NotificationChannelCreateRequest{
+		Token: "smtp-2", ChannelType: model.ChannelTypeSMTP, Enabled: true,
+		Config: strPointer(`{"host":"smtp2.example.com","from":"alarms@example.com"}`),
+	})
+	require.NoError(t, err)
+	skipped, err := api.CreateNotificationPolicy(ctx, &model.NotificationPolicyCreateRequest{
+		Token: "skipped", Enabled: true, QuietHoursTimezone: strPointer("Europe/Berlin"), QuietHoursSlots: &quietSlots,
+		Rules: []*model.NotificationRuleCreateRequest{{
+			Severity: model.SeverityAny, ChannelToken: "smtp-2", Recipients: strPointer(`["ops@x.com"]`),
+		}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, n.Notify(ctx, eventAt(dmcontract.AlarmEventRaised, "MAJOR", clock)))
+	require.Len(t, heldRows(t, api, ctx), 2)
+	policies := enabledPolicies(t, api, ctx)
+	clock = quietEnds
+	pass := &tenantPass{deadline: time.Now().Add(time.Minute), timedOut: map[uint]bool{other.ID: true}}
+	require.NoError(t, n.ReleaseHeld(context.WithValue(ctx, tenantPassKey{}, pass), policies, clock))
+	require.Equal(t, 1, ok.calls)
+	rows := heldRows(t, api, ctx)
+	require.Len(t, rows, 1, "only the policy that was skipped keeps its page")
+	require.Equal(t, skipped.ID, rows[0].PolicyId)
+	require.Zero(t, rows[0].Attempts)
+	require.False(t, rows[0].LeaseUntil.Valid)
+}
+
 func TestLegacySeverityWriteRequiresRepairBeforeRouting(t *testing.T) {
 	clock := outsideQuiet
 	n, api, adapter, ctx := quietFixture(t, "", "", "", &clock)
@@ -158,7 +189,11 @@ func TestLegacySeverityWriteRequiresRepairBeforeRouting(t *testing.T) {
 		return rows[0]
 	}
 	legacy()
-	require.Equal(t, "CRITICAL", record().Severity, "replaying the exact ordered event repairs the legacy overwrite")
+	// A v1.16 pod's severity-only write may be a genuine newer de-escalation. Replaying the
+	// older ordered event must not erase it; only the owner can settle which is current.
+	replayed := record()
+	require.Equal(t, "MINOR", replayed.Severity, "an older replay must not undo a legacy de-escalation")
+	require.True(t, replayed.NeedsSeverityCheck(), "the disagreement stays visible until reconciled")
 	dirty := legacy()
 	clock = raised.Add(time.Minute)
 	policies := enabledPolicies(t, api, ctx)
@@ -175,7 +210,7 @@ func TestLegacySeverityWriteRequiresRepairBeforeRouting(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.False(t, rows[0].NeedsSeverityCheck())
 	require.Equal(t, "CRITICAL", rows[0].Severity)
-	require.True(t, rows[0].SeverityAt.Time.Equal(latest))
+	require.True(t, rows[0].SeverityAt.Time.Equal(clock.UTC().Truncate(time.Microsecond)), "reconciled at the lookup")
 	require.Zero(t, rows[0].EscalationLevel)
 	require.NoError(t, n.Escalate(ctx, rows[0], policies, clock, 5))
 	require.Equal(t, 1, adapter.calls)

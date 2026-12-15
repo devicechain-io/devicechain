@@ -58,11 +58,60 @@ func TestSeverityArrivesBeforePageAndSurvivesLegacyOverwrite(t *testing.T) {
 	require.False(t, won)
 	touch("MAJOR", at.Add(123*time.Nanosecond))
 	require.Equal(t, "WARNING", mustState(t, api, ctx, "a").Severity)
+	// Replaying the exact ordered event must NOT undo the legacy write: it may be a
+	// genuine newer de-escalation, and only the owner can settle it.
 	touch("MINOR", at)
-	require.Equal(t, "MINOR", mustState(t, api, ctx, "a").Severity)
-	// An owner lookup started before the replay must not undo it.
-	require.NoError(t, api.ReconcileSeverity(ctx, dirty, "WARNING"))
-	require.Equal(t, "MINOR", mustState(t, api, ctx, "a").Severity)
+	require.Equal(t, "WARNING", mustState(t, api, ctx, "a").Severity)
+	require.True(t, mustState(t, api, ctx, "a").NeedsSeverityCheck())
+	// An owner lookup that raced a concurrent write is refused; a current one settles it,
+	// and moves the ordering clock to the lookup so a delayed older event cannot overtake it.
+	observed := at.Add(10 * time.Second)
+	require.NoError(t, api.ReconcileSeverity(ctx, dirty, "WARNING", observed))
+	settled := mustState(t, api, ctx, "a")
+	require.Equal(t, "WARNING", settled.Severity)
+	require.False(t, settled.NeedsSeverityCheck())
+	require.True(t, settled.SeverityAt.Time.Equal(observed))
+	touch("MAJOR", at.Add(5*time.Second)) // older than the lookup: already reflected in it
+	require.Equal(t, "WARNING", mustState(t, api, ctx, "a").Severity)
+	touch("MAJOR", observed.Add(time.Second))
+	require.Equal(t, "MAJOR", mustState(t, api, ctx, "a").Severity)
+}
+
+// A v1.16 pod's severity update is `UPDATE ... SET severity = ? WHERE alarm_token = ?`:
+// with no state row it changes nothing and leaves no trace.
+func TestLegacyDeescalationBeforeFirstPageUpdatesNoRow(t *testing.T) {
+	api, ctx := newTestApi(t), tenantCtx("A")
+	res := api.RDB.DB(ctx).Model(&NotificationState{}).Where("alarm_token = ?", "a").Update("severity", "MINOR")
+	require.NoError(t, res.Error)
+	require.Zero(t, res.RowsAffected)
+}
+
+func TestPruneKeepsAPendingSeverityForANewCycle(t *testing.T) {
+	api, ctx := newTestApi(t), tenantCtx("A")
+	require.NoError(t, api.RecordNotification(ctx, "a", "k", "MAJOR", testCycle, testCycle))
+	require.NoError(t, api.MarkCleared(ctx, "a", "k", "MAJOR", testCycle, testCycle.Add(time.Second)))
+	raised := testCycle.Add(time.Hour)
+	require.NoError(t, api.TouchSeverity(ctx, "a", "k", "MINOR", raised, raised.Add(time.Second)))
+	cutoff := testCycle.Add(30 * time.Minute) // the clear is older than this, the pending severity is not
+	n, err := api.PruneResolvedStates(ctx, cutoff)
+	require.NoError(t, err)
+	require.Zero(t, n, "the new cycle's pending severity must survive the sweep")
+	require.Equal(t, "MINOR", mustState(t, api, ctx, "a").OrderedSeverity)
+	// An abandoned pending severity (itself older than the cutoff) is still pruned.
+	n, err = api.PruneResolvedStates(ctx, raised.Add(time.Hour))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+}
+
+func TestPendingCycleSeverityExcludesAnOpenPagedRow(t *testing.T) {
+	api, ctx := newTestApi(t), tenantCtx("A")
+	require.NoError(t, api.RecordNotification(ctx, "a", "k", "MAJOR", testCycle, testCycle))
+	require.Equal(t, []string{"a"}, openTokens(t, api, ctx))
+	// The clear has not arrived, yet a later cycle's de-escalation did: the row is not an
+	// escalation candidate until that cycle's first page is recorded.
+	raised := testCycle.Add(time.Minute)
+	require.NoError(t, api.TouchSeverity(ctx, "a", "k", "MINOR", raised, raised.Add(time.Second)))
+	require.Empty(t, openTokens(t, api, ctx))
 }
 
 func TestClaimChecksSeveritySnapshot(t *testing.T) {
