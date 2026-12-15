@@ -34,7 +34,6 @@ UPDATE fleet_operation_counters` + counts + match + `;
 UPDATE fleet_operation_waves` + counts + ` AND wave_no=NEW.wave_no` + match + ` AND wave_no=NEW.wave_no;
 END`
 	require.NoError(t, db.Exec(trigger).Error)
-	require.NoError(t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ?", f.op().ID).Update("attempts", 0).Error)
 }
 
 func startWaveFixture(t *testing.T, f snapshotPlannerFixture) *FleetOperation {
@@ -55,10 +54,7 @@ func startWaveFixture(t *testing.T, f snapshotPlannerFixture) *FleetOperation {
 	requireFleetCode(t, err, FleetCodeNewerThanServer)
 	require.False(t, f.op().ActiveWave.Valid)
 
-	// Admit only the fixture's scheduler. Posting and settlement stay gated.
-	control, discovery := fleetControlDrivable, fleetDrivableSQL
-	t.Cleanup(func() { fleetControlDrivable, fleetDrivableSQL = control, discovery })
-	fleetControlDrivable, fleetDrivableSQL = fleetIsSnapshotPlan, fleetSnapshotPlanSQL
+	activateSnapshotFixture(t, f.api)
 	op, err = f.api.StartFleetOperation(f.ctx, op.Token, op.ContractDigest, alice)
 	require.NoError(t, err)
 	require.Equal(t, sql.NullInt32{Valid: true}, op.ActiveWave)

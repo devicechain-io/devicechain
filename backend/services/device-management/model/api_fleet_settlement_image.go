@@ -73,6 +73,9 @@ func (row *fleetSettlementRow) expectedValues() (map[string]*ledger.Raw, error) 
 		}
 		images = map[string]fleetValueImage{intent.Key: image}
 	case 2:
+		if !row.PostedRevision.Valid {
+			return nil, errors.New("keyed image missing posted revision")
+		}
 		if row.TargetKind != fleetTargetKindSnapshot || !row.ClaimsRequired.Valid || !row.TargetId.Valid ||
 			row.TargetId.Int64 <= 0 || !row.TargetIncarnation.Valid || row.TargetIncarnation.Int64 != deviceIncarnationOf(uint(row.TargetId.Int64)) || !row.SealedBody.Valid {
 			return nil, errors.New("invalid snapshot identity or seal")

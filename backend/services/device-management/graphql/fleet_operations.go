@@ -80,7 +80,16 @@ type FleetOperationCreateSafetyInput struct {
 	SettleDeadlineSeconds *int32
 }
 
+type FleetSnapshotWaveInput struct {
+	Name         string
+	DeviceTokens *[]string
+	Percentage   *int32
+}
+
 type FleetOperationCreateRequestInput struct {
+	SnapshotToken     *string
+	SnapshotKeys      *[]FleetConfigSetInput
+	SnapshotWaves     *[]FleetSnapshotWaveInput
 	Token             string
 	Name              string
 	Kind              string
@@ -92,17 +101,26 @@ type FleetOperationCreateRequestInput struct {
 	Safety            *FleetOperationCreateSafetyInput
 }
 
+func (in FleetOperationCreateRequestInput) snapshotInput() bool {
+	return in.SnapshotToken != nil || in.SnapshotKeys != nil || in.SnapshotWaves != nil
+}
+
+func (in FleetConfigSetInput) intent() model.FleetConfigSetIntent {
+	cs := model.FleetConfigSetIntent{Key: in.Key, Value: in.Value}
+	if in.ValueType != nil {
+		cs.ValueType = *in.ValueType
+	}
+	if in.Unset != nil {
+		cs.Unset = *in.Unset
+	}
+	return cs
+}
+
 func (in FleetOperationCreateRequestInput) toModel() *model.FleetOperationCreateRequest {
 	req := &model.FleetOperationCreateRequest{Token: in.Token, Name: in.Name, Kind: in.Kind, DeviceTokens: in.DeviceTokens}
 	if in.ConfigSet != nil {
-		cs := &model.FleetConfigSetIntent{Key: in.ConfigSet.Key, Value: in.ConfigSet.Value}
-		if in.ConfigSet.ValueType != nil {
-			cs.ValueType = *in.ConfigSet.ValueType
-		}
-		if in.ConfigSet.Unset != nil {
-			cs.Unset = *in.ConfigSet.Unset
-		}
-		req.ConfigSet = cs
+		cs := in.ConfigSet.intent()
+		req.ConfigSet = &cs
 	}
 	if in.FacetsSet != nil {
 		req.FacetsSet = &model.FleetFacetsSetIntent{Key: in.FacetsSet.Key, ValueType: in.FacetsSet.ValueType, Value: in.FacetsSet.Value}
@@ -184,6 +202,9 @@ func (r *SchemaResolver) PlanBulkChange(ctx context.Context, args struct {
 	if _, err := fleetCaller(ctx, fleetWriteAuthorities...); err != nil {
 		return nil, err
 	}
+	if args.Request.snapshotInput() {
+		return nil, &model.FleetOperationError{Code: model.FleetCodeInvalidRequest, Message: "snapshot review requires a sealed bulk change"}
+	}
 	plan, err := r.GetApi(ctx).PlanFleetOperation(ctx, args.Request.toModel())
 	if err != nil {
 		return nil, err
@@ -198,7 +219,33 @@ func (r *SchemaResolver) CreateBulkChange(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	op, err := r.GetApi(ctx).CreateFleetOperation(ctx, args.Request.toModel(), initiator)
+	in, api := args.Request, r.GetApi(ctx)
+	var op *model.FleetOperation
+	if in.snapshotInput() {
+		var keys []model.FleetConfigSetIntent
+		if in.SnapshotKeys != nil {
+			keys = make([]model.FleetConfigSetIntent, 0, len(*in.SnapshotKeys))
+			for _, key := range *in.SnapshotKeys {
+				keys = append(keys, key.intent())
+			}
+		}
+		var waves []model.FleetSnapshotWave
+		if in.SnapshotWaves != nil {
+			for _, w := range *in.SnapshotWaves {
+				wave := model.FleetSnapshotWave{Name: w.Name}
+				if w.DeviceTokens != nil {
+					wave.DeviceTokens = *w.DeviceTokens
+				}
+				if w.Percentage != nil {
+					wave.Percentage = *w.Percentage
+				}
+				waves = append(waves, wave)
+			}
+		}
+		op, err = api.CreateFleetSnapshotOperation(ctx, in.SnapshotToken, in.toModel(), keys, waves, initiator)
+	} else {
+		op, err = api.CreateFleetOperation(ctx, in.toModel(), initiator)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -16,6 +16,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSnapshotCreateClosed(t *testing.T) {
+	const doc = `mutation($request: BulkChangeCreateRequest!) {
+		createBulkChange(request: $request) { token }
+	}`
+	request := map[string]any{
+		"token": "op", "name": "op", "kind": "config.set", "snapshotToken": "frozen", "deviceTokens": []any{},
+		"configSet": map[string]any{"key": "site", "value": "north", "valueType": "STRING"},
+	}
+	vars := map[string]any{"request": request}
+	claims := person(auth.DeviceWrite, auth.FleetOperate)
+	ctx, _ := fleetWireCtx(t, claims)
+	_, errs := execFleet(t, ctx, doc, vars)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0], "BULK_CHANGES_NOT_ACTIVATED")
+	request["deviceTokens"] = []any{"d1"}
+	_, errs = execFleet(t, ctx, doc, vars)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0], "provide one snapshot")
+	request["deviceTokens"] = []any{}
+	claims.ScopeAnchors = []string{"group:group"}
+	_, errs = execFleet(t, auth.WithClaims(ctx, claims), doc, vars)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0], auth.ErrScopeUnsupported.Error())
+}
+
 func TestBulkChangeSnapshotCapabilities(t *testing.T) {
 	const query = `{ bulkChangeSnapshotCapabilities {
   contractVersion driverProtocol supportedKinds maxTargets maxKeys maxIntentBytes startActivated

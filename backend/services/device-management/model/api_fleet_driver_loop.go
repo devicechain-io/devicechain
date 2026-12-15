@@ -54,7 +54,7 @@ func (api *Api) fleetDriverCandidates(ctx context.Context) ([]fleetDriverCandida
 	state.Lock()
 	defer state.Unlock()
 	db := api.RDB.DB(core.WithSystemContext(ctx))
-	running := db.Model(&FleetOperation{}).Scopes(fleetDrivableScope).
+	running := db.Model(&FleetOperation{}).Scopes(api.fleetExecutableScope).
 		Select("fleet_operations.tenant_id, token, row_number() OVER (PARTITION BY fleet_operations.tenant_id ORDER BY runtime.driver_seen_at NULLS FIRST, fleet_operations.id) AS tenant_rank").
 		Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id").
 		Where("dispatch = ?", FleetDispatchRunning)

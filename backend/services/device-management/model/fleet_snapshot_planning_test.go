@@ -19,6 +19,13 @@ import (
 	"gorm.io/gorm"
 )
 
+// Private planner fixtures also exercise the previous release's v1 writes.
+func allowPlannerFixture() bool { return true }
+
+func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *FleetOperationCreateRequest, actor string, patch *fleetSnapshotPatch, hooks fleetSnapshotPlanHooks) (*FleetOperation, error) {
+	return api.planSnapshot(ctx, allowPlannerFixture, snapshotID, req, actor, patch, hooks)
+}
+
 type snapshotPlannerFixture struct {
 	t    *testing.T
 	api  *Api
@@ -42,8 +49,10 @@ func seedSnapshotPlanner(t *testing.T, api *Api, ctx context.Context, n int, com
 		}
 		require.NoError(t, setup.Exec(`CREATE TRIGGER test_snapshot_counter AFTER INSERT ON fleet_operation_lines
 BEGIN
-  INSERT INTO fleet_operation_counters (tenant_id, operation_id) VALUES (NEW.tenant_id, NEW.operation_id)
+  INSERT INTO fleet_operation_counters (tenant_id, operation_id, planned) VALUES (NEW.tenant_id, NEW.operation_id, 1)
   ON CONFLICT (tenant_id, operation_id) DO UPDATE SET planned = planned + 1;
+  UPDATE fleet_operation_waves SET planned = planned + 1
+    WHERE tenant_id = NEW.tenant_id AND operation_id = NEW.operation_id AND wave_no = NEW.wave_no;
 END`).Error)
 		for _, action := range []string{"UPDATE", "DELETE"} {
 			require.NoError(t, setup.Exec(fmt.Sprintf(`CREATE TRIGGER test_snapshot_%s AFTER %s ON fleet_operation_lines
@@ -261,7 +270,7 @@ func snapshotPlannerRefusals(f snapshotPlannerFixture, judge snapshotPlannerJudg
 	require.NoError(f.t, resolveErr)
 	limits.TargetsPerOperation = 100_001
 	input := fleetSnapshotPlanRequest{Tenant: tenant, SnapshotID: f.snap.ID, Kind: f.req.Kind, Intent: f.req.ConfigSet}
-	_, capErr := f.api.reserveFleetSnapshotPlan(f.ctx, f.req.Token, input, "{}", "oversize", limits)
+	_, capErr := f.api.reserveFleetSnapshotPlan(f.ctx, f.req.Token, input, "{}", "oversize", limits, allowPlannerFixture)
 	requireFleetCode(f.t, capErr, FleetCodeOperationTooLarge)
 
 	foreign := core.WithTenant(f.ctx, "foreign")
