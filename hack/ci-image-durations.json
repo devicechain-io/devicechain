@@ -1,0 +1,86 @@
+{
+  "source": "ci merge_group image-smoke jobs with success (runs 49594726028, 49594731008, 49610045720, 2026-12-15); started-to-completed seconds, including setup",
+  "regenerate": "gh api repos/<repo>/actions/runs/<id>/jobs for full merge_group runs; keep the max of each image-smoke job's seconds",
+  "modules": {
+    "backend/admin/dc-broker-admin": {
+      "samples": 3,
+      "max_seconds": 48
+    },
+    "backend/broker/dc-nats-server": {
+      "samples": 3,
+      "max_seconds": 94
+    },
+    "backend/edge/dc-edge-agent": {
+      "samples": 3,
+      "max_seconds": 73
+    },
+    "backend/k8s": {
+      "samples": 3,
+      "max_seconds": 107
+    },
+    "backend/services/ai-inference": {
+      "samples": 3,
+      "max_seconds": 64
+    },
+    "backend/services/automation": {
+      "samples": 3,
+      "max_seconds": 73
+    },
+    "backend/services/command-delivery": {
+      "samples": 3,
+      "max_seconds": 69
+    },
+    "backend/services/dashboard-management": {
+      "samples": 3,
+      "max_seconds": 72
+    },
+    "backend/services/device-management": {
+      "samples": 3,
+      "max_seconds": 84
+    },
+    "backend/services/device-state": {
+      "samples": 3,
+      "max_seconds": 74
+    },
+    "backend/services/event-management": {
+      "samples": 3,
+      "max_seconds": 64
+    },
+    "backend/services/event-processing": {
+      "samples": 3,
+      "max_seconds": 85
+    },
+    "backend/services/event-sources": {
+      "samples": 3,
+      "max_seconds": 73
+    },
+    "backend/services/lwm2m-ingest": {
+      "samples": 3,
+      "max_seconds": 66
+    },
+    "backend/services/mcp": {
+      "samples": 3,
+      "max_seconds": 81
+    },
+    "backend/services/notification-management": {
+      "samples": 3,
+      "max_seconds": 73
+    },
+    "backend/services/outbound-connectors": {
+      "samples": 3,
+      "max_seconds": 79
+    },
+    "backend/services/sparkplug-ingest": {
+      "samples": 3,
+      "max_seconds": 71
+    },
+    "backend/services/update-management": {
+      "samples": 3,
+      "max_seconds": 70
+    },
+    "backend/services/user-management": {
+      "samples": 3,
+      "max_seconds": 87
+    }
+  }
+}

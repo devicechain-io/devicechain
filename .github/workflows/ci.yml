@@ -122,6 +122,9 @@ jobs:
       # their image inputs changed), from hack/ci-select.py; every image off a pull request, except
       # none on a push to main (a cache warm-up).
       smoke: ${{ steps.select.outputs.smoke }}
+      # The same images grouped for the runners: hack/ci-image-batch.py pairs them from fixed
+      # measured durations and proves the pairs cover the selected images exactly once.
+      smoke_batches: ${{ steps.select.outputs.smoke_batches }}
       # "true" only for a DRAFT pull request, which plans none of the heavy jobs and whose
       # ci-complete therefore fails. "false" everywhere else; ci-complete refuses any other value.
       draft: ${{ steps.select.outputs.draft }}
@@ -165,6 +168,8 @@ jobs:
         run: |
           python3 hack/ci-go-batch.py --self-test
           python3 hack/test-ci-go-batch.py
+          python3 hack/ci-image-batch.py --self-test
+          hack/image-smoke.sh --self-test
 
       - name: Discover Go modules
         id: mod
@@ -386,6 +391,11 @@ jobs:
           case "$tui_windows" in true|false) ;; *) echo "::error::tui_windows verdict is '$tui_windows'"; exit 1 ;; esac
           smoke="$(jq -c '.smoke' <<<"$sel")"
           jq -e 'type == "array"' <<<"$smoke" >/dev/null || { echo "::error::smoke plan is '$smoke'"; exit 1; }
+          # Group the selected images for the runners; this proves the groups cover the FULL list and
+          # the selected matrix covers the selected images exactly once, or fails discover.
+          smoke_batches="$(SMOKE_ALL="$SMOKE_MODULES" SMOKE="$smoke" python3 hack/ci-image-batch.py select)"
+          jq -e 'type == "array"' <<<"$smoke_batches" >/dev/null || { echo "::error::smoke batches are '$smoke_batches'"; exit 1; }
+          echo "smoke_batches=$smoke_batches" >> "$GITHUB_OUTPUT"
           draft="$(jq -r '.draft' <<<"$sel")"
           case "$draft" in true|false) ;; *) echo "::error::draft verdict is '$draft'"; exit 1 ;; esac
           cache_warm="$(jq -r '.cache_warm' <<<"$sel")"
@@ -3734,9 +3744,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The planned images among the discovered services (backend/services/<name>), the
-        # operator, the edge agent, the broker admin and the broker, assembled by discover.
-        module: ${{ fromJson(needs.discover.outputs.smoke) }}
+        # Two images to a runner (hack/ci-image-batch.py), the planned ones among the discovered
+        # services, the operator, the edge agent, the broker admin and the broker. {name, modules}.
+        batch: ${{ fromJson(needs.discover.outputs.smoke_batches) }}
+    name: image-smoke (${{ matrix.batch.name }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -3747,15 +3758,6 @@ jobs:
         with:
           go-version-file: go.work
           cache: false
-
-      # Prefetch the module graph with a bounded retry, then a different-infrastructure
-      # fallback, so one dropped stream from the module proxy does not fail this job
-      # before it builds anything. See hack/go-mod-download.sh for why the last attempt
-      # rewrites the proxy list with `|` (any error) rather than the default `,` (404/410
-      # only), and for the fact that checksum verification stays on. It resolves the module
-      # graph the way the build does and fails if it modifies go.mod, go.sum or go.work.sum.
-      - name: go mod download
-        run: hack/go-mod-download.sh "${{ matrix.module }}"
 
       # Install ko ourselves rather than via ko-build/setup-ko. The action has now
       # failed this job in two different ways, and both come from it fetching over the
@@ -3842,118 +3844,23 @@ jobs:
           echo "$dest" >> "$GITHUB_PATH"
           "$dest/ko" version
 
-      - name: ko build (local, no push)
-        working-directory: ${{ matrix.module }}
+      # Every image of the batch is built and checked, one after another, each in its own log group
+      # with its own PASS/FAIL line (also in the job summary); one failing does not skip the other.
+      # The per-image checks (hack/image-smoke.sh) are the ones this job ran one image at a time:
+      # the module graph prefetch (hack/go-mod-download.sh), the ko build with retry, and then
+      #   - user-management: the break-glass subcommand exists at the path dcctl execs, in the
+      #     REAL image (ko names the binary after the main package's last path element);
+      #   - k8s: the build used the pinned base (hack/check-ko-base-used.sh);
+      #   - the broker: built reproducibly (its own go.mod, no VCS stamp), RUN against the
+      #     upstream negative control (hack/broker-image-smoke.sh), and shown reproducible across
+      #     commits (hack/broker-image-reproducible.sh).
+      - name: build and check the images
         env:
-          KO_DOCKER_REPO: ghcr.io/devicechain-io
-          # Built through hack/ko-build.sh, which points ko at the repo's .ko.yaml (ko reads
-          # it from its working directory only; this step runs in the module directory).
-          # 🔴 THE BROKER IS BUILT REPRODUCIBLY, so a release that did not change it publishes the
-          # SAME digest and does not roll it: from its own go.mod (GOWORK=off; in workspace mode it
-          # would link whatever versions the whole workspace selects, so a bump in an unrelated
-          # module would change it) and with no VCS stamp (-buildvcs=false; the revision would make
-          # every commit a new binary, and nats-server reports it as its git_commit). Every path that
-          # builds the broker sets both: backend/broker/dc-nats-server/build_paths_test.go checks.
-          GOWORK: ${{ matrix.module == 'backend/broker/dc-nats-server' && 'off' || '' }}
-          GOFLAGS: ${{ matrix.module == 'backend/broker/dc-nats-server' && '-buildvcs=false' || '' }}
-        # --local loads to the runner's Docker daemon and never pushes to a
-        # registry. --base-import-paths keeps the local tag deterministic.
-        #
-        # Retry with backoff: the distroless base (cgr.dev/chainguard/static)
-        # lives on a public registry that intermittently returns
-        # MANIFEST_UNKNOWN for the :latest tag, flaking otherwise-green builds.
-        # The retry absorbs those transient blips without masking a real
-        # build failure (which fails all three attempts deterministically).
+          IMAGES: ${{ matrix.batch.modules }}
         run: |
-          for attempt in 1 2 3; do
-            if "$GITHUB_WORKSPACE/hack/ko-build.sh" --local --base-import-paths ./; then
-              exit 0
-            fi
-            echo "::warning::ko build attempt ${attempt}/3 failed (likely a transient base-image registry blip); retrying..." >&2
-            sleep $((attempt * 15))
-          done
-          echo "::error::ko build failed after 3 attempts" >&2
-          exit 1
+          # shellcheck disable=SC2086
+          hack/image-smoke.sh $IMAGES
 
-      # The break-glass path, in the REAL image. `dcctl instances break-glass mfa-reset` execs the
-      # service binary at a fixed path inside the pod; ko names that binary after the last element
-      # of the main package's import path (dc-user-management, not user-management), and nothing
-      # but a built image can say so. This step runs the path the command uses, taken from the
-      # constant itself, and expects the subcommand's own refusal outside a pod: that proves the
-      # path exists AND that main hands `break-glass` to the subcommand instead of starting the
-      # service. A wrong path fails at docker run, not at an operator's worst moment.
-      - name: break-glass subcommand exists at the path dcctl execs
-        if: matrix.module == 'backend/services/user-management'
-        working-directory: ${{ matrix.module }}
-        env:
-          KO_DOCKER_REPO: ghcr.io/devicechain-io
-        run: |
-          set -euo pipefail
-          bin="$(sed -n 's/^[[:space:]]*userManagementBinary[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/backend/cli/bootstrap/breakglass.go")"
-          [ -n "$bin" ] || { echo "::error::userManagementBinary not found in backend/cli/bootstrap/breakglass.go"; exit 1; }
-          img="$("$GITHUB_WORKSPACE/hack/ko-build.sh" --local --base-import-paths ./ | tail -n 1)"
-          echo "image: $img  binary: $bin"
-          set +e
-          out="$(docker run --rm --entrypoint "$bin" "$img" break-glass mfa-reset --email x@example.com 2>&1)"
-          rc=$?
-          set -e
-          echo "$out"
-          [ "$rc" -eq 1 ] || { echo "::error::expected exit 1 (the subcommand's refusal), got $rc"; exit 1; }
-          echo "$out" | grep -q "inside a user-management pod" || { echo "::error::the refusal was not the break-glass subcommand's"; exit 1; }
-
-      # The watcher for the config line above. Builds ONE image (the operator, whose modules
-      # this job has already downloaded) and reads the base ko recorded in it; it must be the
-      # digest .ko.yaml pins. Without KO_CONFIG_PATH it records the bare tag and fails.
-      - name: ko build uses the pinned base
-        if: matrix.module == 'backend/k8s'
-        env:
-          KO_CHECK_MODULE: backend/k8s
-        run: hack/check-ko-base-used.sh
-
-      # The broker image is the one image whose job is on the wire, so it is RUN, not only
-      # built: the module's tests run an embedded server, and this runs what the release
-      # publishes (ko's build, the base image, its non-root user and its PATH) in a container
-      # and checks it from outside — the device certificate request and the callout seeing the
-      # chain, token devices unaffected, a SIGHUP and `-sl=reload` keeping the setting, the
-      # chart's preStop `nats-server -sl=ldm` reaching a clean exit, and the negative control:
-      # the same checks must FAIL against the upstream image. See hack/broker-image-smoke.sh.
-      - name: broker image smoke (run it, then the upstream negative control)
-        if: matrix.module == 'backend/broker/dc-nats-server'
-        working-directory: ${{ matrix.module }}
-        env:
-          KO_DOCKER_REPO: ko.local/dc-nats-server
-          # 🔴 THE BROKER IS BUILT REPRODUCIBLY, so a release that did not change it publishes the
-          # SAME digest and does not roll it: from its own go.mod (GOWORK=off; in workspace mode it
-          # would link whatever versions the whole workspace selects, so a bump in an unrelated
-          # module would change it) and with no VCS stamp (-buildvcs=false; the revision would make
-          # every commit a new binary, and nats-server reports it as its git_commit). Every path that
-          # builds the broker sets both: backend/broker/dc-nats-server/build_paths_test.go checks.
-          GOWORK: "off"
-          GOFLAGS: -buildvcs=false
-        run: |
-          set -euo pipefail
-          ref=""
-          for attempt in 1 2 3; do
-            if ref="$("$GITHUB_WORKSPACE/hack/ko-build.sh" --bare --local --platform=linux/amd64 ./ | tail -n1)" && [ -n "$ref" ]; then
-              break
-            fi
-            echo "::warning::ko build attempt ${attempt}/3 failed; retrying..." >&2
-            ref=""
-            sleep $((attempt * 15))
-          done
-          [ -n "$ref" ] || { echo "::error::could not build the broker image" >&2; exit 1; }
-          echo "built $ref"
-          "$GITHUB_WORKSPACE/hack/broker-image-smoke.sh" "$ref"
-
-      # A release that did not change the broker must not roll it, which needs the broker's
-      # image to be a function of its own inputs and not of the commit. Build it at a SECOND
-      # commit that changes nothing under the module (an empty commit: every VCS stamp moves)
-      # and require the same image; then build once more WITHOUT -buildvcs=false and require a
-      # DIFFERENT one, so a gate that could not see a stamp cannot pass. See
-      # hack/broker-image-reproducible.sh.
-      - name: broker image is reproducible across commits
-        if: matrix.module == 'backend/broker/dc-nats-server'
-        run: hack/broker-image-reproducible.sh
 
   # ---------------------------------------------------------------------------
   # API compatibility: does this change break a client written against the last
