@@ -577,7 +577,9 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 	case errors.Is(err, errPostAbandoned):
 		return api.fleetAbandoned(ctx, lineID, result)
 	case errors.Is(err, errPostDecided):
-		return api.recordFleetRefusal(postCtx, tenant, opID, lineID, lease, *decided, expected)
+		// Not postCtx: the refusal is bounded by the lease on its own, and must
+		// not inherit what the failed attempt already spent of its post budget.
+		return api.recordFleetRefusal(ctx, tenant, opID, lineID, lease, *decided, expected)
 	}
 	if code, retryable := fleetRetryableCode(err); retryable {
 		if rerr := api.RecordFleetLineRetry(ctx, lineID, code, time.Time{}); rerr != nil {
@@ -786,7 +788,9 @@ func (api *Api) recordFleetRefusal(ctx context.Context, tenant string, opID, lin
 	if errors.Is(err, errFleetClaimLost) {
 		return FleetPostResult{Outcome: FleetPostLostRace}, nil
 	}
-	if errors.Is(err, errFleetLeaseExpired) {
+	if errors.Is(err, errFleetLeaseExpired) ||
+		(errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(lease.Deadline)) {
+		// A refusal the lease deadline cut short is an expired lease, not an error.
 		return FleetPostResult{Outcome: FleetPostLeaseExpired}, nil
 	}
 	if errors.Is(err, errFleetSnapshotReviewChanged) || errors.Is(err, errSnapshotInactive) {
