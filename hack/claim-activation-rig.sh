@@ -350,10 +350,10 @@ probe() {
 unchanged() {
   local after b a i
   after="$(snapshot)" || die "missing policy, stage or activation epoch changed"
-  mapfile -t b <<<"$before"
+  mapfile -t b <<<"$policy_before"
   mapfile -t a <<<"$after"
   [[ "${#a[@]}" == "${#b[@]}" && "${a[0]}" == "${b[0]}" && "${a[-1]}" == "${b[-1]}" ]] ||
-    die "policy history or verdict epochs changed: before $before after $after"
+    die "policy history or verdict epochs changed: before $policy_before after $after"
   for ((i=1; i<${#b[@]}-1; i++)); do
     jq -e --argjson after "${a[i]}" '
       .stages == $after.stages and
@@ -663,7 +663,7 @@ shadow() {
   control_delta=0; control_attempts=0; planted=false; sequence=0; dm_decided=0; dm_gaps=0
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
-  before="$(snapshot)"
+  policy_before="$(snapshot)"
   hold="$(jq -nc '{query:"mutation($r:ControlHoldPlaceRequest!){placeControlHold(request:$r){token}}",
     variables:{r:{scope:{kind:"DEVICE",token:"apiprobe-device"},points:[{kind:"ALL"}],
       expiresAt:(now+7200|todate),reason:"mixed writer SHADOW rehearsal"}}}' |
