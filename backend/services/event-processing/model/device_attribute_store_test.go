@@ -11,6 +11,8 @@ import (
 	dccore "github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -284,5 +286,41 @@ func TestDeviceAttributeStore_CompositeKeyAndScopedPurge(t *testing.T) {
 	}
 	if v, ok := find(t, s, "beta", "d1", "SHARED", "k"); !ok || v != 100 {
 		t.Fatalf("beta's same-token row must survive a scoped purge, got v=%v ok=%v", v, ok)
+	}
+}
+
+func TestReconcileInsertSweepsConcurrentDevicePurge(t *testing.T) {
+	ctx := context.Background()
+	s := newTestAttributeStore(t)
+	attr := DeviceAttribute{Tenant: "beta", DeviceToken: "d1", Scope: "SHARED", AttrKey: "tempLimit", Value: 80, LastEventAt: attrBase}
+	require.NoError(t, s.Upsert(ctx, &attr))
+
+	// Commit a purge after the first fence query returned no rows, before Create.
+	purged := false
+	require.NoError(t, s.rdb.Database.Callback().Query().After("gorm:query").Register("test:purge_after_read", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*DeviceAttributeDeletion); ok && !purged {
+			require.NoError(t, tx.Error)
+			require.Zero(t, tx.RowsAffected)
+			purged = true
+			require.NoError(t, s.PurgeDevice(ctx, "acme", "d1", attrBase.Add(time.Hour)))
+		}
+	}))
+	attr.Tenant = "acme"
+	applied, err := s.InsertIfAbsent(ctx, &attr)
+	require.NoError(t, err)
+	require.True(t, purged)
+	assert.False(t, applied, "the stale insert counted as a repair")
+	_, found := find(t, s, "acme", "d1", "SHARED", "tempLimit")
+	assert.False(t, found, "the deleted device retained its threshold")
+
+	attr.Value = 50
+	attr.LastEventAt = attrBase.Add(2 * time.Hour)
+	applied, err = s.InsertIfAbsent(ctx, &attr)
+	require.NoError(t, err)
+	require.True(t, applied)
+	for tenant, want := range map[string]float64{"acme": 50, "beta": 80} {
+		got, found := find(t, s, tenant, "d1", "SHARED", "tempLimit")
+		require.True(t, found, tenant)
+		assert.Equal(t, want, got, tenant)
 	}
 }

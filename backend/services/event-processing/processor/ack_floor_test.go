@@ -85,6 +85,7 @@ func hookedStore(t *testing.T) (*model.SnapshotStore, *afterSave) {
 // syncDerived records the detections published, safely: the loop writes while the test reads.
 type syncDerived struct {
 	mu     sync.Mutex
+	events []runtime.DerivedEvent
 	raised map[string]int
 	other  int
 }
@@ -99,6 +100,7 @@ func (w *syncDerived) WriteMessages(_ context.Context, msgs ...messaging.Message
 		if err := json.Unmarshal(m.Value, &de); err != nil {
 			return err
 		}
+		w.events = append(w.events, de)
 		if de.Edge == runtime.EdgeRaised && de.RuleID == "acme/hot" {
 			w.raised[de.Series]++
 		} else {

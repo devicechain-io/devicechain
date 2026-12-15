@@ -4,10 +4,13 @@
 package config
 
 import (
+	"math"
 	"testing"
+	"time"
 
 	detectcore "github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
 )
 
 // ApplyDefaults fills the checkpoint cadence when unset and leaves explicit values.
@@ -54,45 +57,49 @@ func TestApplyDefaults(t *testing.T) {
 // hatch — unset defaults to the platform ceiling, never unlimited).
 func TestValidateRejectsNegativeBudget(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		cfg  EventProcessingConfiguration
+		field string
+		set   func(*EventProcessingConfiguration)
 	}{
-		{"negative rules", EventProcessingConfiguration{CheckpointEvents: 100, CheckpointIntervalSeconds: 10, MaxRulesPerTenant: -1}},
-		{"negative keys", EventProcessingConfiguration{CheckpointEvents: 100, CheckpointIntervalSeconds: 10, MaxLiveKeysPerTenant: -1}},
-		{"negative outbound rate", EventProcessingConfiguration{CheckpointEvents: 100, CheckpointIntervalSeconds: 10, OutboundCallsPerSecond: -1}},
-		{"negative outbound burst", EventProcessingConfiguration{CheckpointEvents: 100, CheckpointIntervalSeconds: 10, OutboundBurst: -1}},
+		{"maxRulesPerTenant", func(c *EventProcessingConfiguration) { c.MaxRulesPerTenant = -1 }},
+		{"maxLiveKeysPerTenant", func(c *EventProcessingConfiguration) { c.MaxLiveKeysPerTenant = -1 }},
+		{"maxRetainedSamplesPerTenant", func(c *EventProcessingConfiguration) { c.MaxRetainedSamplesPerTenant = -1 }},
+		{"maxRuleDurationSeconds", func(c *EventProcessingConfiguration) { c.MaxRuleDurationSeconds = -1 }},
+		{"outboundCallsPerSecond", func(c *EventProcessingConfiguration) { c.OutboundCallsPerSecond = -1 }},
+		{"outboundBurst", func(c *EventProcessingConfiguration) { c.OutboundBurst = -1 }},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.cfg.Validate(); err == nil {
-				t.Fatal("expected validation error for a negative budget, got nil")
-			}
+		t.Run(tc.field, func(t *testing.T) {
+			c := NewEventProcessingConfiguration()
+			require.NoError(t, c.Validate())
+			tc.set(c)
+			require.ErrorContains(t, c.Validate(), tc.field)
 		})
 	}
 }
 
-// Validate fails closed on a non-positive checkpoint cadence (a zero/negative value
-// would never checkpoint or checkpoint every event, breaking ack-on-checkpoint).
-func TestValidateRejectsNonPositiveCadence(t *testing.T) {
-	cases := []struct {
-		name string
-		cfg  EventProcessingConfiguration
-	}{
-		{"zero events", EventProcessingConfiguration{CheckpointEvents: 0, CheckpointIntervalSeconds: 10}},
-		{"negative events", EventProcessingConfiguration{CheckpointEvents: -1, CheckpointIntervalSeconds: 10}},
-		{"zero interval", EventProcessingConfiguration{CheckpointEvents: 100, CheckpointIntervalSeconds: 0}},
-		{"negative interval", EventProcessingConfiguration{CheckpointEvents: 100, CheckpointIntervalSeconds: -5}},
+func TestValidateRuleDurationOverflow(t *testing.T) {
+	c := NewEventProcessingConfiguration()
+	require.NoError(t, c.Validate())
+	maxSeconds := int64(math.MaxInt64) / int64(time.Second)
+	if int64(int(maxSeconds)) != maxSeconds {
+		return // every representable setting fits in time.Duration on 32-bit platforms
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.cfg.Validate(); err == nil {
-				t.Fatal("expected validation error, got nil")
-			}
-		})
-	}
+	c.MaxRuleDurationSeconds = int(maxSeconds)
+	require.NoError(t, c.Validate())
+	c.MaxRuleDurationSeconds++
+	require.ErrorContains(t, c.Validate(), "maxRuleDurationSeconds")
+}
 
-	valid := EventProcessingConfiguration{CheckpointEvents: 100, CheckpointIntervalSeconds: 10, CheckpointTimeoutSeconds: 10}
-	if err := valid.Validate(); err != nil {
-		t.Fatalf("valid config rejected: %v", err)
+func TestValidateRejectsNonPositiveCadence(t *testing.T) {
+	for _, n := range []int{0, -1} {
+		c := NewEventProcessingConfiguration()
+		require.NoError(t, c.Validate())
+		c.CheckpointEvents = n
+		require.ErrorContains(t, c.Validate(), "checkpointEvents")
+
+		c = NewEventProcessingConfiguration()
+		require.NoError(t, c.Validate())
+		c.CheckpointIntervalSeconds = n
+		require.ErrorContains(t, c.Validate(), "checkpointIntervalSeconds")
 	}
 }
 
