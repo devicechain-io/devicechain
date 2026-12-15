@@ -119,6 +119,7 @@ csharp-api|api-compat: C# SDK public surface against the release baseline|dotnet
 unity-shared-sources|sim-traffic: Unity package source rules shared with the dotnet sidecar|git|^demos/shared/io\.devicechain\.sim-traffic/|^hack/check-unity-shared-sources\.sh$
 gke-extraction-plans|opentofu: GKE extraction no-op plan gate|tofu|^deploy/(gke|opentofu)/|^hack/check-gke-extraction-plans\.sh$
 fleet-release-plans|opentofu: fleet prior-release no-op plans|linux tofu python3 go git|^deploy/(fleet/|opentofu/modules/gke-cluster/|internal/fleetrelease/)|^hack/(fixtures/fleet-release-state/|(check-fleet-release-plans|capture-fleet-release-state|api-baseline|changelog-base|tofu-roots)\.sh$)|^\.github/workflows/ci\.yml$
+perf-wallclock|perf lane: no untagged wall-clock assertion, plus its self-test|python3 git|^backend/.*_test\.go$|^hack/(check-no-untagged-wallclock\.(py|sh)|wallclock-allowlist\.txt)$
 pre-pr-coverage|self-tests: every CI guard runs here or is excluded with a reason|python3|^\.github/workflows/|^hack/(pre-pr\.sh|check-pre-pr-coverage\.py)$
 actionlint|actions: actionlint (with shellcheck)|actionlint shellcheck|^\.github/workflows/
 EOF
@@ -145,6 +146,7 @@ check-detected-license.sh|asks the GitHub API what license it detects on the def
 check-image-pulls.sh|pulls images from registries; needs network and a container runtime
 check-ko-base-pin.sh|its liveness half needs a gh token and the bump workflow's state; offline it only reports SKIPPED
 check-fleetpg-count.sh|a stdin filter over a real-Postgres `go test -tags fleetpg -json` stream (needs DC_FLEET_PG_DSN); CI runs it inside hack/migration-diff.sh verify
+check-perf-count.sh|a stdin filter over a perf-tagged `go test -json` stream, which only the nightly and pre-tag perf workflow produces (the decoder group's can be run by hand with -tags perf); there is no stream to filter here
 check-no-silent-skips.sh|a stdin filter over a go test -json stream, run after every go leg; there is no stream to filter here
 check-go-work-sum.sh|per-module and resolves modules over the network; the full sweep in CLAUDE.md runs it
 check-go-mod-tidy.sh|per-module GOWORK=off resolve over the network; the full sweep in CLAUDE.md runs it
@@ -375,6 +377,11 @@ run_dashboards() {
 
 # CI's step runs only --self-test, which includes the real comparison.
 run_egress_ranges() { hack/check-egress-ranges.sh --self-test; }
+
+run_perf_wallclock() {
+  python3 hack/check-no-untagged-wallclock.py --self-test
+  python3 hack/check-no-untagged-wallclock.py
+}
 
 # --- guards added so that pre-pr.sh runs what CI runs (see hack/check-pre-pr-coverage.py) ---
 run_credential_compare() {
