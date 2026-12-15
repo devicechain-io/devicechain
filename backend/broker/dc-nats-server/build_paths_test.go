@@ -5,6 +5,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -39,9 +40,7 @@ func TestEveryBuildPathBuildsReproducibly(t *testing.T) {
 	}{
 		// The release's ko build: the image that is published.
 		{".github/workflows/release.yml", conditional, 1},
-		// CI's image smoke: the generic ko build of the broker and the smoke step that runs the
-		// image it builds both run under this one export (hack/image-smoke.sh).
-		{"hack/image-smoke.sh", []string{"export GOWORK=off GOFLAGS=-buildvcs=false"}, 1},
+		// CI's image smoke is judged by TestImageSmokeBuildsTheBrokerReproducibly below, which runs it.
 		// The local registry build the upgrade drill and every --build bring-up use.
 		{"deploy/local/build-images.sh", []string{`build_one "$ROOT/backend/broker/dc-nats-server" "$REGISTRY/dc-nats-server" GOWORK=off GOFLAGS=-buildvcs=false`}, 1},
 		// dcctl --build.
@@ -83,5 +82,65 @@ func TestToolchainMatchesTheWorkspace(t *testing.T) {
 	}
 	if mod != work {
 		t.Fatalf("the broker's go.mod toolchain is %q, go.work's is %q: move them together", mod, work)
+	}
+}
+
+// TestImageSmokeBuildsTheBrokerReproducibly runs hack/image-smoke.sh for the broker against stub
+// helpers that record the GOWORK and GOFLAGS each ko build is invoked with, and requires both of
+// the broker's builds (the generic one and the one the smoke runs) to see the reproducible pair,
+// and the other module's build not to.
+func TestImageSmokeBuildsTheBrokerReproducibly(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is required to run hack/image-smoke.sh: %v", err)
+	}
+	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile(filepath.Join(repo, "hack", "image-smoke.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(tmp, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := filepath.Join(tmp, "builds.log")
+	write("hack/image-smoke.sh", string(script))
+	write("hack/go-mod-download.sh", "#!/usr/bin/env bash\nexit 0\n")
+	write("hack/broker-image-smoke.sh", "#!/usr/bin/env bash\nexit 0\n")
+	write("hack/broker-image-reproducible.sh", "#!/usr/bin/env bash\nexit 0\n")
+	write("hack/ko-build.sh", "#!/usr/bin/env bash\necho \"$(basename \"$PWD\") GOWORK=${GOWORK-unset} GOFLAGS=${GOFLAGS-unset}\" >> \"$BUILD_LOG\"\necho ko.local/image\n")
+	for _, m := range []string{"backend/broker/dc-nats-server", "backend/services/plain"} {
+		if err := os.MkdirAll(filepath.Join(tmp, m), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(bash, "hack/image-smoke.sh", "backend/broker/dc-nats-server", "backend/services/plain")
+	cmd.Dir = tmp
+	cmd.Env = append(os.Environ(), "GITHUB_WORKSPACE="+tmp, "BUILD_LOG="+log, "GOWORK=", "GOFLAGS=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("image-smoke.sh: %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSpace(string(b)), "\n")
+	want := []string{
+		"dc-nats-server GOWORK=off GOFLAGS=-buildvcs=false",
+		"dc-nats-server GOWORK=off GOFLAGS=-buildvcs=false",
+		"plain GOWORK= GOFLAGS=",
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("ko builds saw %q, want %q", got, want)
 	}
 }

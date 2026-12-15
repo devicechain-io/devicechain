@@ -24,7 +24,7 @@ ko_build_retry() {
       return 0
     fi
     echo "::warning::ko build attempt ${attempt}/3 failed (likely a transient base-image registry blip); retrying..." >&2
-    sleep $((attempt * 15))
+    sleep $((attempt * ${DC_SMOKE_SLEEP_UNIT:-15}))
   done
   echo "::error::ko build failed after 3 attempts" >&2
   return 1
@@ -39,8 +39,8 @@ check_break_glass() {
   [ -n "$bin" ] || { echo "::error::userManagementBinary not found in backend/cli/bootstrap/breakglass.go"; return 1; }
   img="$("$ROOT/hack/ko-build.sh" --local --base-import-paths ./ | tail -n 1)" || return 1
   echo "image: $img  binary: $bin"
-  out="$(docker run --rm --entrypoint "$bin" "$img" break-glass mfa-reset --email x@example.com 2>&1)"
-  rc=$?
+  rc=0
+  out="$(docker run --rm --entrypoint "$bin" "$img" break-glass mfa-reset --email x@example.com 2>&1)" || rc=$?
   echo "$out"
   [ "$rc" -eq 1 ] || { echo "::error::expected exit 1 (the subcommand's refusal), got $rc"; return 1; }
   grep -q "inside a user-management pod" <<<"$out" || { echo "::error::the refusal was not the break-glass subcommand's"; return 1; }
@@ -57,7 +57,7 @@ check_broker() {
     fi
     echo "::warning::ko build attempt ${attempt}/3 failed; retrying..." >&2
     ref=""
-    sleep $((attempt * 15))
+    sleep $((attempt * ${DC_SMOKE_SLEEP_UNIT:-15}))
   done
   [ -n "$ref" ] || { echo "::error::could not build the broker image" >&2; return 1; }
   echo "built $ref"
@@ -102,11 +102,16 @@ smoke_module() {
 
 run_batch() {
   local step="$1"; shift
-  local failed=() m
+  local failed=() m rc
   [ "$#" -gt 0 ] || { echo "::error::image-smoke: no module given" >&2; return 2; }
   for m in "$@"; do
     echo "::group::image-smoke $m"
-    if "$step" "$m"; then
+    # A STANDALONE command, never an `if`/`||` condition: bash ignores errexit inside anything run as
+    # a condition, subshell and `set -e` within it included, which would turn every failed check
+    # into a PASS. This script does not run under set -e itself, so the status is read here.
+    "$step" "$m"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
       echo "::endgroup::"
       echo "PASS $m"
       [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- PASS \`$m\`" >> "$GITHUB_STEP_SUMMARY"
@@ -124,21 +129,52 @@ run_batch() {
   fi
 }
 
+# Stubs for every external command smoke_module runs, in a scratch tree, so the REAL smoke_module
+# and run_batch are what the self-test judges. STUB_FAIL names the one thing that must fail.
+make_stubs() {
+  local d="$1"
+  mkdir -p "$d/hack" "$d/bin" "$d/backend/cli/bootstrap" "$d/good" "$d/bad"
+  local m
+  for m in backend/services/user-management backend/k8s backend/broker/dc-nats-server backend/services/plain; do
+    mkdir -p "$d/$m"
+  done
+  echo 'userManagementBinary = "/dc-user-management"' > "$d/backend/cli/bootstrap/breakglass.go"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$d/hack/go-mod-download.sh"
+  printf '#!/usr/bin/env bash\n[ "${STUB_FAIL:-}" = "ko:$(basename "$PWD")" ] && exit 1\necho ko.local/image\n' > "$d/hack/ko-build.sh"
+  printf '#!/usr/bin/env bash\n[ "${STUB_FAIL:-}" = base ] && exit 1\nexit 0\n' > "$d/hack/check-ko-base-used.sh"
+  printf '#!/usr/bin/env bash\n[ "${STUB_FAIL:-}" = broker ] && exit 1\nexit 0\n' > "$d/hack/broker-image-smoke.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$d/hack/broker-image-reproducible.sh"
+  printf '#!/usr/bin/env bash\nif [ "${STUB_FAIL:-}" = refusal ]; then echo "something else"; else echo "run it inside a user-management pod"; fi\nexit 1\n' > "$d/bin/docker"
+  chmod +x "$d"/hack/*.sh "$d/bin/docker"
+}
+
 self_test() {
-  local out rc ran
-  fake_ok() { echo "ran $1"; }
-  fake_bad() { echo "ran $1"; [ "$1" != b ]; }
-  out="$(run_batch fake_bad a b c 2>&1)"; rc=$?
-  [ "$rc" -eq 1 ] || { echo "self-test: a failing image must fail the batch (rc=$rc)"; exit 1; }
-  ran="$(grep -c '^ran ' <<<"$out")"
-  [ "$ran" -eq 3 ] || { echo "self-test: a failing image stopped the batch ($ran of 3 ran)"; exit 1; }
-  if ! { grep -q '^FAIL b$' <<<"$out" && grep -q '^PASS a$' <<<"$out" && grep -q '^PASS c$' <<<"$out"; }; then
-    echo "self-test: the verdict lines do not name each image"; echo "$out"; exit 1
-  fi
-  out="$(run_batch fake_ok a b 2>&1)"; rc=$?
-  [ "$rc" -eq 0 ] || { echo "self-test: an all-green batch failed"; exit 1; }
-  run_batch fake_ok >/dev/null 2>&1 && { echo "self-test: an empty batch passed"; exit 1; }
-  echo "ok: a failing image is named, does not stop its batchmate, and fails the batch; an empty batch is refused"
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  SELFTEST_TMP="$tmp"
+  trap 'rm -rf "$SELFTEST_TMP"' EXIT
+  make_stubs "$tmp"
+  ROOT="$tmp"
+  export PATH="$tmp/bin:$PATH" DC_SMOKE_SLEEP_UNIT=0
+  unset GITHUB_STEP_SUMMARY
+  expect() { # label, STUB_FAIL, expected rc, modules...
+    local label="$1" fail="$2" want="$3"; shift 3
+    out="$(STUB_FAIL="$fail" run_batch smoke_module "$@" 2>&1)"; rc=$?
+    if [ "$rc" -ne "$want" ]; then echo "self-test: $label: rc=$rc, want $want"; echo "$out"; exit 1; fi
+  }
+  expect "a clean batch" "" 0 backend/services/plain backend/services/user-management backend/k8s backend/broker/dc-nats-server
+  grep -q '^PASS backend/k8s$' <<<"$out" || { echo "self-test: no PASS line"; exit 1; }
+  local u=backend/services/user-management
+  expect "three failed ko builds" "ko:plain" 1 backend/services/plain
+  grep -q '^FAIL backend/services/plain$' <<<"$out" || { echo "self-test: a failed ko build did not name its image"; echo "$out"; exit 1; }
+  expect "a wrong break-glass refusal" refusal 1 $u
+  expect "a failed pinned-base check" base 1 backend/k8s
+  expect "a failed broker smoke" broker 1 backend/broker/dc-nats-server
+  expect "a failed image before a good batchmate" "ko:plain" 1 backend/services/plain backend/k8s
+  grep -q '^FAIL backend/services/plain$' <<<"$out" && grep -q '^PASS backend/k8s$' <<<"$out" \
+    || { echo "self-test: a failed image must be named and must not stop its batchmate"; echo "$out"; exit 1; }
+  expect "an empty batch" "" 2
+  echo "ok: the real checks fail on a failed ko build, wrong break-glass refusal, failed base check and failed broker smoke; a failure is named and the batchmate still runs; clean and empty batches behave"
 }
 
 if [ "${1:-}" = --self-test ]; then
