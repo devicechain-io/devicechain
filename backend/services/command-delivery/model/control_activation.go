@@ -178,12 +178,9 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 			if err := tx.Exec(`LOCK TABLE "command-delivery".commands IN SHARE MODE`).Error; err != nil {
 				return errors.Join(errControlDeferred, err)
 			}
+			// ARMED includes the companion: the v1.16 guard installed, disabled, unchanged.
 			state, err := dispatchGuardV118().Inspect(tx)
 			if err != nil || state != controljournal.GuardArmed {
-				return errors.Join(errControlDeferred, err)
-			}
-			legacy, err := legacyDispatchGuardDormant(tx)
-			if err != nil || !legacy {
 				return errors.Join(errControlDeferred, err)
 			}
 		}

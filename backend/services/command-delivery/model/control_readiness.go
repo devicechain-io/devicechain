@@ -18,17 +18,7 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
-			// The v1.16 guard must stay installed and disabled beside the
-			// writer triggers, because overlapping v1.16 probes compare it.
-			if out.Guard == controljournal.GuardDormant || out.Guard == controljournal.GuardArmed {
-				ok, err := legacyDispatchGuardDormant(tx)
-				if err != nil {
-					return err
-				}
-				if !ok {
-					out.Guard = controljournal.GuardIncorrect
-				}
-			}
+			// The guard contract's companion already checked the v1.16 trigger.
 			for _, path := range []struct {
 				stage    controljournal.Stage
 				baseline string

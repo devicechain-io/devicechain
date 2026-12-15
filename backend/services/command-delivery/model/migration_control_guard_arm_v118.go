@@ -50,7 +50,8 @@ END;
 // dispatchGuardV118 pins the catalog for the arm migration and owner readiness.
 // It arms the writer triggers that 20270305000000 installed disabled. The
 // v1.16 trigger and its function stay exactly as overlapping v1.16 probes
-// expect them (see legacyDispatchGuardDormant).
+// expect them: the companion check makes any drift there INCORRECT, so the
+// migration, readiness and the grant drain all refuse it.
 func dispatchGuardV118() controljournal.GuardContract {
 	return controljournal.GuardContract{
 		Schema: "command-delivery", Function: "dc_require_dispatch_control_v2",
@@ -60,6 +61,7 @@ func dispatchGuardV118() controljournal.GuardContract {
 			{Table: "command_control_verdicts", Trigger: "dc_lock_dispatch_coverage", EventMask: 23},
 		},
 		DispatchStamps: true,
+		Companion:      legacyDispatchGuardDormant,
 	}
 }
 
