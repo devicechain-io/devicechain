@@ -486,10 +486,12 @@ SPLITS = {
 #
 # device-management/model: `model 1/2` took 19-21 min on the six green main runs to 2026-11-27
 # against 6.4-9.9 for `model 2/2` (race step 1090 s against 302 s on run 46030093086), because
-# round-robin dealt both of these to it. Each fills a table to a per-tenant ceiling through SQLite
+# round-robin dealt admission-budget and revoke-ceiling to it. Each fills a table through SQLite
 # and is ~10 s plain but 252 s and 292 s under -race (measured locally), ~25-30x where the package
 # as a whole is ~10x. TestEvictAfterCommitStartsNoEvictionPastTheBound is as long plain (9.8 s)
 # but takes 0.00 s under -race, so it stays dealt: a leg of its own would buy nothing.
+# In job 152495751882 the 100k snapshot lifecycle took 22 s plain and about 12 min under
+# -race (11:59:01-12:11:03 in the SQL log), exhausting the shared shard's 30 min budget.
 # ---------------------------------------------------------------------------------------------
 ALONE = {
     "backend/services/device-management": {
@@ -497,6 +499,7 @@ ALONE = {
         "model": {
             "admission-budget": "TestAdmissionLineBudgetCountsPlannedLines",
             "revoke-ceiling": "TestRevokeStopsAtThePerTenantCeiling",
+            "snapshot-copy": "TestSnapshotCopy100K",
         },
     },
 }
@@ -1887,6 +1890,13 @@ def self_test():
         print(("  ok: " if cond else "  FAIL: ") + what)
         if not cond:
             fails.append(what)
+
+    print("==> repository split regressions")
+    snapshot = "TestSnapshotCopy100K"
+    model = [g for g in legs_for("backend/services/device-management") if g["pkgs"] == "./model/"]
+    expect(sum(g["tests"] == snapshot for g in model) == 1
+           and all(snapshot in g["skip_tests"].split() for g in model if g["shard"]),
+           "the 100k snapshot lifecycle runs once outside the shared model shards")
 
     print("==> repository reader regressions")
     reader_ws = Workspace(
