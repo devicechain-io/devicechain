@@ -199,9 +199,8 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 			}
 		}
 	}
-	// A tenant's questions share this tick's deadline. Each visit to the same questions starts
-	// one question later (see scanRotation), so a question that keeps using up the deadline
-	// cannot leave the same later questions unasked on every visit.
+	// Rotate each tenant's pages independently so a question that exhausts the
+	// tick cannot keep the same later questions waiting on every pass.
 	for {
 		candidates, err := api.ControlJournal.DispatchCommandLocators(ctx, group, *cursor, dispatchFloorPage, active)
 		if err != nil {
@@ -278,19 +277,18 @@ func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, a
 		}
 		groups[q] = append(groups[q], cmd)
 	}
-	if n := len(order); n > 1 && rotate {
-		// Rotate a canonical order, so a position names the same question on every visit to
-		// this set, whatever command IDs carried it this time.
+	if n := len(order); rotate && n > 0 {
+		// Compare question names in canonical order regardless of command IDs.
 		names := make(map[question]string, n)
 		for _, q := range order {
 			names[q] = questionName(q.point, q.effect)
 		}
 		slices.SortFunc(order, func(a, b question) int { return strings.Compare(names[a], names[b]) })
-		set := make([]string, n)
+		sorted := make([]string, n)
 		for i, q := range order {
-			set[i] = names[q]
+			sorted[i] = names[q]
 		}
-		k := api.dispatchScanRotation.Next(scanRotationKey{group: group, tenant: tenant, questions: questionSetKey(set)}, n)
+		k := api.dispatchScanRotation.Next(group, tenant, sorted)
 		order = append(order[k:], order[:k]...)
 	}
 	for _, q := range order {

@@ -15,50 +15,53 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
+func (r *scanRotation) len() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var count int
+	for _, pages := range r.tenants {
+		count += len(pages.last)
+	}
+	return count
+}
+
 func TestScanRotationGivesEveryQuestionTheFirstTurnInEachRound(t *testing.T) {
 	var r scanRotation
-	key := scanRotationKey{group: 0, tenant: "A", questions: "a\x1eb\x1ec"}
 	var starts []int
 	for range 6 {
-		starts = append(starts, r.Next(key, 3))
+		starts = append(starts, r.Next(0, "A", []string{"a", "b", "c"}))
+		r.EndCycle(0)
 	}
 	require.Equal(t, []int{0, 1, 2, 0, 1, 2}, starts)
-	require.Zero(t, r.Next(scanRotationKey{questions: "single"}, 1), "a single question has nowhere else to start")
 }
 
-func TestScanRotationKeepsEachShardTenantAndQuestionSetApart(t *testing.T) {
+func TestScanRotationFollowsTheLastNameAcrossPageChanges(t *testing.T) {
 	var r scanRotation
-	a0 := scanRotationKey{group: 0, tenant: "A", questions: "a\x1eb"}
-	a1 := scanRotationKey{group: 1, tenant: "A", questions: "a\x1eb"}
-	b0 := scanRotationKey{group: 0, tenant: "B", questions: "a\x1eb"}
-	c0 := scanRotationKey{group: 0, tenant: "A", questions: "a\x1eb\x1ec"}
-	require.Equal(t, 0, r.Next(a0, 2))
-	// Visits to other shards, tenants and question sets do not move A's position on shard 0.
-	for range 3 {
-		r.Next(a1, 2)
-		r.Next(b0, 2)
-		r.Next(c0, 3)
-		r.EndCycle(1)
-	}
-	require.Equal(t, 1, r.Next(a0, 2))
-	require.Equal(t, 0, r.Next(a0, 2))
+	require.Zero(t, r.Next(0, "A", []string{"c"}))
+	require.Zero(t, r.Next(0, "A", []string{"a", "b"}))
+	r.EndCycle(0)
+	require.Equal(t, 2, r.Next(0, "A", []string{"a", "b", "d"}), "continue after the missing c")
+	require.Equal(t, 1, r.Next(0, "A", []string{"a", "b"}), "the second page follows its own a")
+	r.EndCycle(0)
+	require.Zero(t, r.Next(0, "A", []string{"a", "b"}), "wrap after d")
+	r.EndCycle(0)
+	require.Equal(t, 1, r.len(), "the second page disappeared")
 }
 
-func TestScanRotationForgetsWhatACompletedCycleDidNotVisit(t *testing.T) {
+func TestScanRotationForgetsOnlyAbsentPagesOfTheCompletedShard(t *testing.T) {
 	var r scanRotation
-	visited := scanRotationKey{group: 0, tenant: "A", questions: "a\x1eb"}
-	gone := scanRotationKey{group: 0, tenant: "B", questions: "a\x1eb"}
-	otherShard := scanRotationKey{group: 1, tenant: "C", questions: "a\x1eb"}
-	r.Next(visited, 2)
-	r.Next(gone, 2)
-	r.Next(otherShard, 2)
-	r.EndCycle(0) // all three were visited in shard 0's cycle 0, or belong to shard 1
+	names := []string{"a", "b"}
+	r.Next(0, "A", names)
+	r.Next(0, "B", names)
+	r.Next(1, "A", names)
+	r.EndCycle(0)
 	require.Equal(t, 3, r.len())
-	require.Equal(t, 1, r.Next(visited, 2))
-	r.EndCycle(0) // B was not visited during cycle 1
+	require.Equal(t, 1, r.Next(0, "A", names))
+	r.EndCycle(0)
 	require.Equal(t, 2, r.len())
-	require.Equal(t, 0, r.Next(gone, 2), "a forgotten position starts over")
-	require.Equal(t, 1, r.Next(otherShard, 2), "another shard's cycle does not forget shard 1's positions")
+	require.Zero(t, r.Next(0, "B", names), "a forgotten page starts over")
+	r.EndCycle(1)
+	require.Equal(t, 1, r.Next(1, "A", names), "shard 0 did not reset shard 1")
 }
 
 // cancellingStallReader answers like heldClockReader, except that a question about the stalled
@@ -98,24 +101,12 @@ func stalledScan(t *testing.T, n, ticks int, withOtherShard bool) []bool {
 			DeviceToken: fmt.Sprintf("lamp-%03d", i), Name: name})
 		require.NoError(t, err)
 	}
-	var asked []string
-	var endTick context.CancelFunc
-	api.ControlEvidence = cancellingStallReader{api.ControlEvidence.(heldClockReader), "setDim", &endTick, &asked}
-	start := *clock
-	var floorCursor string
+	scan := evidenceScanTick(t, api, clock, "setDim")
 	var cursor, otherCursor uint
 	var colorAsked []bool
 	for tick := range ticks {
-		// Far enough apart that every stored verdict is due again: each visit asks DM afresh.
-		*clock = start.Add(time.Duration(tick) * 2 * time.Hour)
-		_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
-		require.True(t, ok)
-		tickCtx, cancel := context.WithCancel(context.Background())
-		endTick = cancel
-		asked = asked[:0]
 		firstPage := cursor == 0
-		api.syncDispatchEvidence(tickCtx, 0, &cursor)
-		cancel()
+		asked := scan(&cursor)
 		if firstPage {
 			require.Contains(t, asked, "setDim", "tick %d", tick)
 			colorAsked = append(colorAsked, slices.Contains(asked, "setColor"))
@@ -125,6 +116,103 @@ func stalledScan(t *testing.T, n, ticks int, withOtherShard bool) []bool {
 		}
 	}
 	return colorAsked
+}
+
+// evidenceScanTick advances far enough between ticks that every verdict is due again.
+func evidenceScanTick(t *testing.T, api *Api, clock *time.Time, stalled string) func(*uint) []string {
+	t.Helper()
+	var asked []string
+	var endTick context.CancelFunc
+	api.ControlEvidence = cancellingStallReader{api.ControlEvidence.(heldClockReader), stalled, &endTick, &asked}
+	var floorCursor string
+	return func(cursor *uint) []string {
+		t.Helper()
+		_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
+		require.True(t, ok)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		endTick = cancel
+		asked = nil
+		api.syncDispatchEvidence(ctx, 0, cursor)
+		*clock = clock.Add(2 * time.Hour)
+		return asked
+	}
+}
+
+func TestDispatchScanRotatesIdenticalPagesIndependently(t *testing.T) {
+	api, commands, _, clock, _, _ := heldDispatchFixture(t, 2*dispatchFloorPage)
+	db := api.RDB.DB(core.WithTenant(context.Background(), "A"))
+	colors := []*Command{commands[0], commands[dispatchFloorPage]}
+	for _, cmd := range colors {
+		require.NoError(t, db.Model(cmd).Update("name", "setColor").Error)
+	}
+	scan := evidenceScanTick(t, api, clock, "setDim")
+	var cursor uint
+	for cycle, first := range []string{"setColor", "setDim", "setColor"} {
+		for page, cmd := range colors {
+			at := *clock
+			asked := scan(&cursor)
+			require.NotEmpty(t, asked)
+			require.Equal(t, first, asked[0], "cycle %d page %d", cycle, page)
+			if first == "setColor" {
+				var v commandControlVerdict
+				require.NoError(t, db.Where("command_id = ?", cmd.ID).Take(&v).Error)
+				require.Equal(t, cmd.DeviceToken, v.Device)
+				require.True(t, at.Equal(v.ReadAt), "stale evidence for %s", cmd.DeviceToken)
+			}
+		}
+		require.Empty(t, scan(&cursor)) // Empty page after the two full pages.
+		require.Zero(t, cursor)
+	}
+}
+
+func TestDispatchScanRotatesThroughChangingQuestions(t *testing.T) {
+	api, commands, _, clock, _, _ := heldDispatchFixture(t, 3)
+	db := api.RDB.DB(core.WithTenant(context.Background(), "A"))
+	require.NoError(t, db.Model(commands[1]).Update("name", "setFan").Error)
+	scan := evidenceScanTick(t, api, clock, "setDim")
+	var cursor uint
+	var starts []string
+	for _, name := range []string{"setX", "setY", "setX", "setY"} {
+		require.NoError(t, db.Model(commands[2]).Update("name", name).Error)
+		asked := scan(&cursor)
+		require.Zero(t, cursor)
+		require.NotEmpty(t, asked)
+		starts = append(starts, asked[0])
+	}
+	require.Equal(t, []string{"setDim", "setFan", "setX", "setY"}, starts)
+}
+
+func TestDispatchScanRotatesInCanonicalOrder(t *testing.T) {
+	api, commands, _, clock, _, _ := heldDispatchFixture(t, 3)
+	db := api.RDB.DB(core.WithTenant(context.Background(), "A"))
+	scan := evidenceScanTick(t, api, clock, "")
+	var cursor uint
+	names := []string{"setColor", "setDim", "setFan"}
+	for _, first := range []string{"setColor", "setDim", "setFan"} {
+		for i, name := range names {
+			require.NoError(t, db.Model(commands[i]).Update("name", name).Error)
+		}
+		asked := scan(&cursor)
+		require.Zero(t, cursor)
+		require.Len(t, asked, 3)
+		require.Equal(t, first, asked[0])
+		slices.Reverse(names)
+	}
+}
+
+func TestDispatchScanForgetsAbsentTenant(t *testing.T) {
+	api, commands, _, clock, _, _ := heldDispatchFixture(t, 2)
+	db := api.RDB.DB(core.WithTenant(context.Background(), "A"))
+	require.NoError(t, db.Model(commands[0]).Update("name", "setColor").Error)
+	scan := evidenceScanTick(t, api, clock, "")
+	var cursor uint
+	require.Len(t, scan(&cursor), 2)
+	require.Equal(t, 1, api.dispatchScanRotation.len())
+	require.NoError(t, db.Where("tenant_id = ?", "A").Delete(&Command{}).Error)
+	require.Empty(t, scan(&cursor))
+	require.Zero(t, cursor)
+	require.Zero(t, api.dispatchScanRotation.len())
 }
 
 // TestAStalledQuestionGetsNoMoreThanItsShareOfFirstTurns is the full-page case: with exactly
