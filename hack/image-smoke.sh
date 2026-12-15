@@ -43,7 +43,7 @@ check_break_glass() {
   rc=$?
   echo "$out"
   [ "$rc" -eq 1 ] || { echo "::error::expected exit 1 (the subcommand's refusal), got $rc"; return 1; }
-  echo "$out" | grep -q "inside a user-management pod" || { echo "::error::the refusal was not the break-glass subcommand's"; return 1; }
+  grep -q "inside a user-management pod" <<<"$out" || { echo "::error::the refusal was not the break-glass subcommand's"; return 1; }
 }
 
 # The broker is RUN, not only built (hack/broker-image-smoke.sh), built bare for that, and must be
