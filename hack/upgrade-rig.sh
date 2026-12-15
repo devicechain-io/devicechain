@@ -78,6 +78,7 @@
 #   hack/upgrade-rig.sh stringmetric  a STRING metric is declared, a text reading posted over the HTTP ingress
 #                                 reads back through both read doors, and an aggregate over it is refused;
 #                                 a probe reading the wrong field is shown to fail with MISMATCH
+#   hack/upgrade-rig.sh claims     pin old claim writers and damage readiness evidence under SHADOW
 #   hack/upgrade-rig.sh bulkchange a 2,000-device bulk change runs through an upgraded pod while a BASELINE pod
 #                                 writes, deletes and restarts; every baseline write is accepted, every prior
 #                                 matches the revisions, every line settles on evidence, deleted devices are
@@ -4368,6 +4369,19 @@ $APIPROBE_EXIT_MISMATCH (MISMATCH) was required; a failure for another reason do
   stringmetric_cleanup
   trap - EXIT
   say "STRING METRIC SERVED — a text reading read back exactly through both doors, an aggregate over it was refused, and the read was shown to fail"
+}
+
+# Run after the coverage seed. Only the disposable second tenant is written.
+cmd_claims() {
+  local pod dm_db cd_db um_db admin_pw
+  [[ -s "$sweep_receipt" && -s "$receipt" ]] || fail "claims needs the baseline and tablesweep receipts"
+  pod="$(pg_pod)"
+  dm_db="$(rdb_database "$pod" entity_attributes)"
+  cd_db="$(rdb_database "$pod" command_control_verdicts)"
+  um_db="$(rdb_database "$pod" iam_control_activation_events)"
+  admin_pw="$(superuser_password)" || fail "could not read the bootstrap password"
+  bash "$repo_root/hack/claim-activation-rig.sh" shadow "$kube_context" "$(instance_namespace)" \
+    "$pod" "$dm_db" "$cd_db" "$um_db" "$sweep_receipt" "$receipt" "$published_registry" <<<"$admin_pw"
 }
 
 # ---------------------------------------------------------------------------
@@ -9369,6 +9383,7 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_baseline_writable
   selftest_v19
   selftest_bulkchange
+  bash "$repo_root/hack/claim-activation-rig.sh" selftest
   selftest_automation
   selftest_reviewroll
   selftest_drill_reads
@@ -9849,6 +9864,7 @@ attrlock) cmd_attrlock ;;
 attrguard) cmd_attrguard ;;
 stringmetric) cmd_stringmetric ;;
 bulkchange) cmd_bulkchange ;;
+claims) cmd_claims ;;
 reviewroll-seed) cmd_reviewroll_seed ;;
 reviewroll) cmd_reviewroll ;;
 evidence-qualification) cmd_evidence_qualification ;;
@@ -9943,6 +9959,7 @@ and event history belongs to the DR drill, not this one."
   cmd_attrguard
   cmd_stringmetric
   cmd_bulkchange
+  cmd_claims
   cmd_reviewroll
   # LAST of all: it changes what the instance runs (a new area, a new Helm revision), which every phase
   # above measured without. Its record is then judged, so a run told to expect it cannot end green
@@ -9951,5 +9968,5 @@ and event history belongs to the DR drill, not this one."
   cmd_automation_ranwhat
   say "UPGRADE DRILL COMPLETE — data survived, the operator is in step, and the broker and event store carry this release's settings."
   ;;
-*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | reviewroll-seed | reviewroll | evidence-qualification | automation | all | selftest | down" ;;
+*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | claims | reviewroll-seed | reviewroll | evidence-qualification | automation | all | selftest | down" ;;
 esac

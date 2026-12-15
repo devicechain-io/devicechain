@@ -217,33 +217,35 @@ func TestFleetDriverPostgresThreeReplicasExactlyOnce2000(t *testing.T) {
 	}
 }
 
-func TestFleetDriverPostgresTenantBFinishesWithinTwiceSolo(t *testing.T) {
+// Fairness is judged by post ORDER, never by wall-clock ratios on a shared runner. Both
+// operations run at 50 posts/s, so a fair driver interleaves them window by window and B's
+// 50 lines are all posted while A has posted about as many. A starved B would post only
+// after A's 2,000 lines. The bound allows A two extra pacing windows (lost turns under
+// replica contention), far below what starvation produces.
+func TestFleetDriverPostgresTenantBInterleavesWithTenantA(t *testing.T) {
 	openTheEngine(t)
 	mgr := driverPGManager(t)
 	apis := []*Api{NewApi(mgr), NewApi(mgr)}
 	for _, api := range apis {
 		api.PrincipalStanding = driverStanding{}
 	}
-	measure := func(mixed bool) time.Duration {
-		suffix := time.Now().UnixNano()
-		if mixed {
-			driverPGOperation(t, apis[0], fmt.Sprintf("a%d", suffix), 2000)
-		}
-		bctx, b := driverPGOperation(t, apis[0], fmt.Sprintf("b%d", suffix), 50)
-		start := time.Now()
-		runDriverReplicas(t, apis, context.Background(), func() bool {
-			var cur FleetOperation
-			return mgr.DB(bctx).First(&cur, b.ID).Error == nil && cur.Dispatch == FleetDispatchDispatched
-		})
-		return time.Since(start)
-	}
-	solo := measure(false)
-	mixed := measure(true)
-	// Both replicas' four posting slots are shared by A's and B's permits, so B's posts take about
-	// twice as long per pass: 2x is the expected cost, not a margin. Passes run once a second, so a
-	// finish time is quantized to that tick; one tick of allowance keeps a 1.4 s solo from failing at
-	// 2.85 s. Starvation (B waiting on A's 2,000 lines) is tens of seconds and still fails.
-	require.LessOrEqual(t, mixed, 2*solo+time.Second, "solo %s, mixed %s", solo, mixed)
+	const perWindow, bLines = 50, 50
+	suffix := time.Now().UnixNano()
+	actx, a := driverPGOperation(t, apis[0], fmt.Sprintf("a%d", suffix), 2000)
+	bctx, b := driverPGOperation(t, apis[0], fmt.Sprintf("b%d", suffix), bLines)
+	runDriverReplicas(t, apis, context.Background(), func() bool {
+		var cur FleetOperation
+		return mgr.DB(bctx).First(&cur, b.ID).Error == nil && cur.Dispatch == FleetDispatchDispatched
+	})
+	var bLast time.Time
+	require.NoError(t, mgr.DB(bctx).Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", b.ID, FleetPostingPosted).
+		Select("max(posted_at)").Row().Scan(&bLast))
+	var bPosted, aBefore int64
+	require.NoError(t, mgr.DB(bctx).Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", b.ID, FleetPostingPosted).Count(&bPosted).Error)
+	require.EqualValues(t, bLines, bPosted)
+	require.NoError(t, mgr.DB(actx).Model(&FleetOperationLine{}).
+		Where("operation_id = ? AND posting = ? AND posted_at <= ?", a.ID, FleetPostingPosted, bLast).Count(&aBefore).Error)
+	require.LessOrEqual(t, aBefore, int64(bLines+2*perWindow), "tenant A posted %d lines before tenant B's last", aBefore)
 }
 
 func TestFleetDriverPostgresDependencyPauseUsesDatabaseClock(t *testing.T) {

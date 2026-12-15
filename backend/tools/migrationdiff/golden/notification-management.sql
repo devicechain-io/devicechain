@@ -265,7 +265,9 @@ CREATE TABLE "notification-management".notification_states (
  source_at timestamp with time zone,
  escalation_base_at timestamp with time zone,
  position_derived boolean,
- severity_at timestamp with time zone
+ severity_at timestamp with time zone,
+ ordered_severity character varying(16),
+ severity_cycle timestamp with time zone
 );
 CREATE TABLE "notification-management".purged_tenants (
  token character varying(128) NOT NULL,

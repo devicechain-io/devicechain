@@ -5,16 +5,12 @@ package model
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 	"time"
 )
 
 // testCycle is the alarm cycle (RaisedTime) the single-cycle state tests run in.
-var (
-	testCycle    = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	testCycleKey = sql.NullTime{Time: testCycle, Valid: true}
-)
+var testCycle = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 // An alarm token outlives a clear: device-management re-raises the SAME token on a fresh
 // cycle. These tests pin that the per-alarm state row follows the cycle, and that the
@@ -51,7 +47,7 @@ func TestANewCycleReopensTheState(t *testing.T) {
 	}
 	for i := 0; i < 3; i++ {
 		s := mustState(t, api, ctx, "a")
-		if won, err := api.ClaimEscalation(ctx, "a", s.EscalationLevel, s.CycleRaisedAt, c1.Add(time.Duration(i+1)*time.Minute)); err != nil || !won {
+		if won, err := api.ClaimEscalation(ctx, s, c1.Add(time.Duration(i+1)*time.Minute)); err != nil || !won {
 			t.Fatalf("cycle one tier %d: won=%v err=%v", i+1, won, err)
 		}
 	}
@@ -276,7 +272,7 @@ func TestAnEscalationClaimForAnEarlierCycleLoses(t *testing.T) {
 	if err := api.RecordNotification(ctx, "a", "k", "CRITICAL", c2, c2); err != nil {
 		t.Fatal(err)
 	}
-	won, err := api.ClaimEscalation(ctx, "a", read.EscalationLevel, read.CycleRaisedAt, c2.Add(time.Second))
+	won, err := api.ClaimEscalation(ctx, read, c2.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +280,7 @@ func TestAnEscalationClaimForAnEarlierCycleLoses(t *testing.T) {
 		t.Fatal("a claim planned against cycle one escalated cycle two")
 	}
 	// The counterweight: the same claim against the cycle the row is in wins.
-	won, err = api.ClaimEscalation(ctx, "a", 0, mustState(t, api, ctx, "a").CycleRaisedAt, c2.Add(time.Second))
+	won, err = api.ClaimEscalation(ctx, mustState(t, api, ctx, "a"), c2.Add(time.Second))
 	if err != nil || !won {
 		t.Fatalf("a claim against the current cycle must win: won=%v err=%v", won, err)
 	}
@@ -439,7 +435,7 @@ func TestAnEscalationClaimForAnUnrecordedCycleLosesOnceOneIsRecorded(t *testing.
 	if err := api.RecordNotification(ctx, "a", "k", "CRITICAL", c2, c2); err != nil {
 		t.Fatal(err)
 	}
-	won, err := api.ClaimEscalation(ctx, "a", read.EscalationLevel, read.CycleRaisedAt, c2.Add(time.Second))
+	won, err := api.ClaimEscalation(ctx, read, c2.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

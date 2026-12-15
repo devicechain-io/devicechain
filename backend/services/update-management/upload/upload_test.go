@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,20 +190,30 @@ func TestUploadHappyPathStoresVerifiedBytesAndMarksAvailable(t *testing.T) {
 }
 
 func TestUploadCommitErrorDoesNotDeleteCommittedObject(t *testing.T) {
-	for _, committed := range []bool{true, false} {
-		t.Run(fmt.Sprintf("committed=%t", committed), func(t *testing.T) {
+	for _, tc := range []struct{ committed, failRelease bool }{{true, false}, {false, false}, {true, true}} {
+		t.Run(fmt.Sprintf("committed=%t/failRelease=%t", tc.committed, tc.failRelease), func(t *testing.T) {
 			e := newEnv(t)
 			content := []byte("verified firmware")
 			e.declare("acme", "fw-1", content)
 
-			// Fault only the availability transition, leaving lease writes alone.
+			// Fail completion either before writing or after its commit.
 			inject := func(tx *gorm.DB) {
 				if values, ok := tx.Statement.Dest.(map[string]any); ok && values["state"] == model.StateAvailable {
 					tx.AddError(errors.New("injected completion error"))
 				}
 			}
 			updates := e.api.RDB.Database.Callback().Update()
-			if committed {
+			var releaseFailed atomic.Bool
+			if tc.failRelease {
+				require.NoError(t, updates.Before("gorm:update").Register("test:release", func(tx *gorm.DB) {
+					values, _ := tx.Statement.Dest.(map[string]any)
+					if stamp, ok := values["uploading_since"]; ok && stamp == nil && values["state"] == nil {
+						releaseFailed.Store(true)
+						tx.AddError(errors.New("injected release error"))
+					}
+				}))
+			}
+			if tc.committed {
 				require.NoError(t, updates.After("gorm:commit_or_rollback_transaction").Register("test:lost_commit_reply", inject))
 			} else {
 				require.NoError(t, updates.Before("gorm:update").Register("test:failed_write", inject))
@@ -210,7 +221,8 @@ func TestUploadCommitErrorDoesNotDeleteCommittedObject(t *testing.T) {
 
 			status(t, e.put(e.writer("acme"), "fw-1", bytes.NewReader(content)), http.StatusInternalServerError)
 			a := e.state("acme", "fw-1")
-			if !committed {
+			require.Equal(t, tc.failRelease, releaseFailed.Load())
+			if !tc.committed {
 				require.Equal(t, model.StateUploading, a.State)
 				require.False(t, a.BlobRef.Valid)
 				require.Empty(t, e.objects(), "a failed write must clean up its object")
@@ -218,6 +230,9 @@ func TestUploadCommitErrorDoesNotDeleteCommittedObject(t *testing.T) {
 			}
 			require.Equal(t, model.StateAvailable, a.State)
 			require.True(t, a.BlobRef.Valid)
+			require.Len(t, e.objects(), 1, "cleanup discarded the committed object")
+			status(t, e.put(e.writer("acme"), "fw-1", bytes.NewReader(content)), http.StatusConflict)
+			require.Equal(t, a.BlobRef, e.state("acme", "fw-1").BlobRef)
 			ref, err := blob.ParseRef(a.BlobRef.String)
 			require.NoError(t, err)
 			rc, _, err := e.store.Open(ctxFor("acme"), ref)

@@ -203,7 +203,11 @@ func escalationFixture() (*model.NotificationState, []*model.NotificationPolicy,
 	// compare-and-swap on escalation_level, so a fixture at a tier the row is not at would
 	// lose the claim and never deliver — which would make the terminal-classification test
 	// above pass for the wrong reason.
-	return openState("CRITICAL", now.Add(-10*time.Minute), 0), []*model.NotificationPolicy{p}, now
+	state := openState("CRITICAL", now.Add(-10*time.Minute), 0)
+	state.OrderedSeverity = state.Severity
+	state.SeverityAt = state.LastNotifiedAt
+	state.SeverityAt.Time = state.SeverityAt.Time.Truncate(time.Microsecond)
+	return state, []*model.NotificationPolicy{p}, now
 }
 
 // TestEscalateTreatsAPurgedTenantAsTerminal is the same classification as
