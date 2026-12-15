@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 const (
@@ -213,4 +214,30 @@ func TestSnapshotScalePreviewOnlyLiftsTheCapForAnOptedInConvergedInstall(t *test
 	require.False(t, opted.SnapshotCapabilities().StartActivated)
 	require.EqualValues(t, fleetSnapshotLegacyCap, opted.SnapshotCapabilities().MaxTargets)
 	require.False(t, opted.FleetScalePacing(), "a mixed census returns to the earlier accounting")
+}
+
+// A census that closes while a snapshot post is inside its transaction rolls the post
+// back at the final step, through the real posting path.
+func TestSnapshotScaleWithdrawalUnderAPostRollsItBack(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	c, clock := newScaleCensus()
+	e.api.fleetSnapshots, e.api.snapshotScale = nil, c
+	settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
+	fleetPostHook = func(stage string, _ *gorm.DB) {
+		if stage == "claimed" {
+			c.withdraw()
+			settle(t, c, clock, []SnapshotScalePod{scalePod("self")}) // reopened, in a new generation
+		}
+	}
+	t.Cleanup(func() { fleetPostHook = nil })
+	facts, desired := &captureAttr{}, &recordingDesired{}
+	e.api.DeviceAttributePublisher, e.api.DeviceDesiredPublisher = facts, desired
+	require.Equal(t, FleetPostLeaseExpired, e.post(t).Outcome)
+	require.Empty(t, facts.events)
+	require.Empty(t, desired.snapshot())
+	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+	assertNoSnapshotEffect(t, e)
+
+	fleetPostHook = nil
+	require.Equal(t, FleetPosted, e.post(t).Outcome, "the control: an undisturbed census posts")
 }
