@@ -96,6 +96,44 @@ func TestSweepRecoversAcknowledgementWithoutReportRedelivery(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoPending)
 }
 
+func TestRecordedAckFencesPreviouslyListedV116Sweeper(t *testing.T) {
+	r := newAckRig(t)
+	ctx := context.Background()
+	s := newDBPending(t)
+	r.f.pending = s
+	p := r.seed(t, func(p *Pending) { p.DeadlineAt = r.now.Add(-time.Minute) })
+	require.NoError(t, s.Add(ctx, p))
+
+	// v1.16 lists before the acknowledgement and claims by ID much later.
+	var listed []LpwanPendingAck
+	require.NoError(t, s.db(ctx, p.Tenant).
+		Where("deadline_at <= ? AND (settling_until IS NULL OR settling_until <= ?)", r.now.UTC(), r.now.UTC()).
+		Order("deadline_at ASC").Limit(1).Find(&listed).Error)
+	require.Len(t, listed, 1)
+	r.resp.fail = errors.New("broker down")
+	rep := report("ack", true)
+	rep.FCntDown = 37
+	require.False(t, r.deliver(t, rep, 1).acked)
+	r.now = r.now.Add(SettleLease + time.Second)
+	id := listed[0].ID
+	res := s.db(ctx, p.Tenant).Model(&LpwanPendingAck{ID: id}).
+		Where("id = ? AND (settling_until IS NULL OR settling_until <= ?)", id, r.now.UTC()).
+		Update("settling_until", r.now.Add(SettleLease).UTC().Truncate(time.Microsecond))
+	require.NoError(t, res.Error)
+	require.Zero(t, res.RowsAffected, "v1.16 would publish a timeout")
+
+	other := newAckRig(t)
+	other.now = r.now
+	other.f.pending = s
+	other.f.Sweep(ctx)
+	require.Len(t, other.resp.envs, 1)
+	got := other.resp.envs[0]
+	require.True(t, got.Success)
+	require.JSONEq(t, `{"stage":"acknowledged","queueItemId":"`+itemID+`","fCntDown":37}`, *got.Payload)
+	_, err := s.Lookup(ctx, p.Tenant, itemID)
+	require.ErrorIs(t, err, ErrNoPending)
+}
+
 func TestUnsentRetryFencesOldClaimsAndChecksTransmission(t *testing.T) {
 	ctx := context.Background()
 	s := newDBPending(t)
