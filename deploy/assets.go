@@ -63,6 +63,15 @@ var opentofu embed.FS
 //go:embed all:helm/devicechain
 var helmChart embed.FS
 
+// fleetHelmChart holds the Preview fleet manager chart, which `dcctl
+// fleet-manager install` applies to a management cluster. It is a separate
+// chart and a separate embed: the instance chart never carries it, so nothing an
+// instance install renders can reach the fleet manager's kind or permissions.
+// all: for the same reason as helmChart (templates/_helpers.tpl).
+//
+//go:embed all:helm/devicechain-fleet
+var fleetHelmChart embed.FS
+
 // kindClusterConfig is the kind cluster topology the local provider creates: a
 // control-plane node labelled ingress-ready with host-port mappings (80/443 for
 // ingress, 1883 for MQTT) plus the localhost:5000 registry mirror. Shared with
@@ -128,6 +137,16 @@ func OpenTofuCluster() fs.FS {
 // level (suitable for the Helm loader).
 func HelmChart() fs.FS {
 	sub, err := fs.Sub(helmChart, "helm/devicechain")
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}
+
+// FleetHelmChart returns the embedded Preview fleet manager chart, rooted so
+// Chart.yaml is at the top level (suitable for the Helm loader).
+func FleetHelmChart() fs.FS {
+	sub, err := fs.Sub(fleetHelmChart, "helm/devicechain-fleet")
 	if err != nil {
 		panic(err)
 	}

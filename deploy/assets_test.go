@@ -31,7 +31,7 @@ func collect(t *testing.T, fsys fs.FS) []string {
 // state and tfvars hold secrets/per-machine values and must never ship in a
 // binary.
 func TestNoSecretsEmbedded(t *testing.T) {
-	all := strings.Join(append(collect(t, OpenTofu()), collect(t, HelmChart())...), " ")
+	all := strings.Join(append(append(collect(t, OpenTofu()), collect(t, HelmChart())...), collect(t, FleetHelmChart())...), " ")
 	for _, forbidden := range []string{"tfstate", "tfvars", ".terraform"} {
 		if strings.Contains(all, forbidden) {
 			t.Errorf("embedded asset matches %q — secret/state leak into the binary", forbidden)

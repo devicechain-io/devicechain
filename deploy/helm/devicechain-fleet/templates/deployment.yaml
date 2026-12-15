@@ -1,0 +1,83 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+
+The fleet manager: the release's operator image run in its fleet-manager mode,
+which observes the FleetManager resource and does nothing else.
+
+The arguments are FIXED, not values. `--fleet-manager` is the mode; the operator
+refuses to combine it with the executor mode, and an argument list a value could
+extend is a way to switch it into another one. Leader election is off because this
+is a single replica that is never rolled with an overlap (strategy Recreate), and
+turning it on would need a Lease permission the ClusterRole deliberately omits.
+Metrics are off, so the pod listens only on its probe port.
+
+The probes are liveness pings of the manager process. A ready pod means the
+observer is running; it is not evidence of any fleet operation.
+*/}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "dcfleet.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dcfleet.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "dcfleet.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dcfleet.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "dcfleet.name" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: manager
+          image: {{ include "dcfleet.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --fleet-manager
+            - --leader-elect=false
+            - --metrics-bind-address=0
+            - --health-probe-bind-address=:8081
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: probes
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}

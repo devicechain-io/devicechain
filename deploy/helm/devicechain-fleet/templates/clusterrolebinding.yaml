@@ -1,0 +1,18 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "dcfleet.name" . }}
+  labels:
+    {{- include "dcfleet.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "dcfleet.name" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "dcfleet.name" . }}
+    namespace: {{ .Release.Namespace }}

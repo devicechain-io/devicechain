@@ -267,7 +267,7 @@ READERS = [
     ("backend/k8s", "controllers", ["deploy/opentofu/modules/cnpg-cluster/chart/**"], [], "controllers/snapshotretention_helm_test.go:31; executor_test.go reads ../config/executor/requester-role.yaml inside the module"),
     # executor_security_test.go walks every Helm manifest for requester bindings
     # and the chart templates for accidental executor installation.
-    ("backend/k8s", "config", ["deploy/helm/**"], [], "config/executor_security_test.go"),
+    ("backend/k8s", "config", ["deploy/helm/**"], [], "config/executor_security_test.go; config/fleetmanager_chart_test.go"),
     # Both tests copy/read the current CLI refusal probe; git baseline trees are
     # mocked temporary fixtures, not additional current-tree dependencies.
     ("backend/k8s", "executor", ["backend/cli/bootstrap/foundation_probe_test.go"], [], "executor/foundation_test.go, executor/foundation_execution_test.go"),
@@ -411,7 +411,7 @@ IN_MODULE = {
     ("backend/services/device-management", "schema"): "parses ../model/api_fleet_settlement.go, a file in its own module",
     ("backend/services/update-management", "download"): "\"../\" strings are filename-sanitiser fixtures (attachmentName), not file reads",
     ("backend/cli", "backup"): "path-traversal fixtures (\"../outside\") and in-module testdata",
-    ("deploy", "charttest"): "loads ../helm/devicechain, the chart inside the deploy module",
+    ("deploy", "charttest"): "loads ../helm/devicechain and ../helm/devicechain-fleet, the charts inside the deploy module",
     ("backend/cli", "dcdir"): "walks its own module; \"../escape\" is a refused-input fixture",
     ("backend/cli", "internal/kubeisolation"): "walks its own module",
     ("backend/cli", "internal/installtui/_buildcheck"): "resolves its own module root for the six-target cross-build",
