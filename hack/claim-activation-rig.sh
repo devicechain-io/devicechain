@@ -37,6 +37,23 @@ shadow_failures() {
   ]'
 }
 
+# A DM write whose prefetch lost the race is judged as an evidence gap. Every
+# committed generation gets this judgment, not only the last one tried.
+gap_sample() {
+  jq -nc --argjson rows "$1" '{success:true,attempts:0,controlAttempts:0,revisionDelta:1,controlDelta:1,
+    rows:$rows,result:"UNKNOWN",reason:"WRITE_BOUNDARY_UNVERIFIED",claim:""}'
+}
+
+# The journal refuses a second readiness read inside its interval, so a retry
+# after a moving path list must wait it out or it reports unavailable evidence.
+readiness_gap=2
+
+# True when the blocker for an unobserved path is still listed: a deletion
+# control run now would remove nothing, and prove nothing.
+vacuous_control() {
+  jq -e --argjson b "$1" 'index([$b])!=null' <<<"$2" >/dev/null
+}
+
 require_clean() {
   local failures
   failures="$(shadow_failures <<<"$1")"
@@ -166,6 +183,20 @@ PODS
   # A stale path list is replaced, not merged: writers stay, paths come from the journals.
   [[ "$(with_paths '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"old"}]'       '[{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]')" ==     '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]' ]] ||
     die "with_paths kept a stale path or dropped a writer"
+  # A retried DM write is judged as a gap before it is forgotten.
+  sample="$(gap_sample '[{"mode":"SHADOW","action":"CONTINUE","baseline":"COMMITTED","result":"UNKNOWN","reason":"WRITE_BOUNDARY_UNVERIFIED","claim_token":""}]')"
+  [[ "$(shadow_failures <<<"$sample")" == '[]' ]] || die "a clean gap receipt was refused"
+  for change in '.baseline="CHECKED"' '.mode="ENFORCE"' '.action="REFUSE"' '.claim_token="hold"'; do
+    [[ "$(gap_sample "$(jq -c "[.rows[0] | $change]" <<<"$sample")" | shadow_failures)" != '[]' ]] ||
+      die "a gap receipt with $change was accepted"
+  done
+  # A deletion control over an unobserved path is vacuous and must not pass.
+  extra='{"area":"device-management","code":"PATH_OBSERVATION_MISSING","subject":"shared_attribute"}'
+  vacuous_control "$extra" "[$extra]" || die "an unobserved path was not called vacuous"
+  ! vacuous_control "$extra" '[]' || die "an observed path was called vacuous"
+  # The retry must wait out the readiness interval (the journal's is one second).
+  (( readiness_gap > 1 )) || die "readiness retries are not spaced"
+  declare -f probe | grep -q 'sleep "\$readiness_gap"' || die "probe retries without waiting"
   echo "Claim rig judges passed (fixtures only)"
 }
 
@@ -331,6 +362,7 @@ probe() {
     if [[ $# -gt 1 && "$i" == 0 ]]; then reply="$2"; else reply="$(readiness)"; fi
     after="$(current_paths)"
     [[ "$before" != "$after" ]] || break
+    sleep "$readiness_gap"
   done
   [[ "$before" == "$after" ]] || die "observed paths kept moving: $before then $after"
   expected="$(with_paths "$expected" "$after")"
@@ -425,6 +457,9 @@ write_effect() {
         echo "$id: evidence gap after $try writes; judged as a gap"
         break
       fi
+      # A retry must not launder a bad receipt: judge this gap in full, as the
+      # final one is, before its generation is forgotten.
+      require_clean "$(gap_sample "$rows")"
       echo "$id: the prefetch lost the race to its write (evidence gap); writing again"
       sleep 2
     done
@@ -565,18 +600,27 @@ defect() {
   # of the baseline, and always require that we saw the planted defect.
   local attempt reply blocker
   blocker="$(jq -nc --arg a "$area" --arg c "$code" --arg s "$subject" '{area:$a,code:$c,subject:$s}')"
-  if [[ "$code" == PATH_OBSERVATION_MISSING ]] &&
-      jq -e --argjson b "$blocker" 'index([$b])!=null' <<<"$(current_paths)" >/dev/null; then
-    # Removing receipts for a path that is already unobserved proves nothing.
-    echo "$area $code $subject: SKIPPED, the path was never observed, so this control would be vacuous"
-    return
+  if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then
+    # Removing receipts for a path that is unobserved proves nothing, so first
+    # make a qualifying observation. A path that cannot be observed leaves the
+    # drill inconclusive, never green.
+    local round
+    for ((round=0;round<6;round++)); do
+      vacuous_control "$blocker" "$(current_paths)" || break
+      write_effect "$dm" "$dm_url"
+      write_effect "$cd_area" "$cd_url"
+      sleep 2
+    done
+    if vacuous_control "$blocker" "$(current_paths)"; then
+      die "inconclusive: $area $subject was never observed, so its deletion control would be vacuous"
+    fi
   fi
   for attempt in 1 2 3 4 5; do
     sleep 2
     sql "$restore_db" "$plant"
     restore="$undo"
     if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then
-      jq -e --argjson b "$blocker" 'index([$b])!=null' <<<"$(current_paths)" >/dev/null ||
+      vacuous_control "$blocker" "$(current_paths)" ||
         die "removing the $subject receipts did not leave the path unobserved"
     fi
     reply="$(readiness)"
