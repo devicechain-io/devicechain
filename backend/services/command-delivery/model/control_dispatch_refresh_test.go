@@ -211,8 +211,9 @@ func (r pointStallReader) ReadControlEvidence(ctx context.Context, devices []str
 
 // TestAStalledQuestionCannotStarveTheTenantsOtherQuestions: one tenant's questions share the
 // tick's deadline. If the question asked first always uses it up, a fixed command-ID order
-// would leave the later question unasked on every tick; the scan starts one question later
-// each tick instead.
+// would leave the later question unasked on every tick; each visit starts one question later
+// instead (see TestAStalledQuestionGetsNoMoreThanItsShareOfFirstTurns for the page shapes and
+// shard interleavings a tick counter got wrong).
 func TestAStalledQuestionCannotStarveTheTenantsOtherQuestions(t *testing.T) {
 	api, _, _, _, _, _ := heldDispatchFixture(t, 0)
 	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
