@@ -8,6 +8,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -19,7 +20,8 @@ func (api *Api) commandInterlock(tx *gorm.DB, active control.Activation, row con
 	}
 	row.EffectID = "command/" + strconv.FormatUint(uint64(id), 10)
 	if id == 0 {
-		row.EffectID = "enqueue/" + row.Device
+		// Assign once per check, before the journal can retry the append.
+		row.EffectID = "enqueue/" + uuid.NewString()
 	}
 	stamp, _ := controljournal.EvaluateInterlock(tx, &row, active, api.interlocks)
 	api.controlBoundary(&row, active, stamp)

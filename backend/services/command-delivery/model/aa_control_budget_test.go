@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -73,7 +74,7 @@ func TestSameTickEnqueueInterlocks(t *testing.T) {
 	require.NoError(t, err)
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	defer api.ControlJournal.Close(ctx)
-	for _, device := range []string{"one", "two"} {
+	for _, device := range []string{"one", "one", "two"} {
 		obs := installInterlock(api, device)
 		obs.At, obs.Value = at, true
 		row := controljournal.Row{TenantId: "acme", Stage: controljournal.StageCommandEnqueue, Point: "reboot", Device: device}
@@ -82,7 +83,7 @@ func TestSameTickEnqueueInterlocks(t *testing.T) {
 	require.NoError(t, api.ControlJournal.Close(ctx))
 	var devices []string
 	require.NoError(t, db.Model(&controljournal.Row{}).Where("baseline = ? AND attempt = ?", "CHECKED", at.UnixNano()).Pluck("device", &devices).Error)
-	require.ElementsMatch(t, []string{"one", "two"}, devices)
+	require.ElementsMatch(t, []string{"one", "one", "two"}, devices)
 }
 
 func budgetCommand(t *testing.T) (*Api, context.Context, *Command) {
@@ -154,27 +155,31 @@ func TestHandoffRechecksAfterBudgetWait(t *testing.T) {
 
 func TestLostDispatchRollsBackBudget(t *testing.T) {
 	api, ctx, cmd := budgetCommand(t)
+	ctx = controljournal.WithBudgetEnforcementForTest(ctx)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.Exec("CREATE TRIGGER lose BEFORE UPDATE ON commands BEGIN SELECT RAISE(IGNORE); END").Error)
-	// The build gate is closed in this package. Stage the lease on the same
-	// transaction as the real budget read, before the trigger vetoes dispatch.
-	source := api.interlocks
-	staged := false
-	api.interlocks = func(tx *gorm.DB, device, point string) (control.Interlock, *control.Observation, error) {
-		rule, obs, err := source(tx, device, point)
-		leases := `{"command/1":{"Token":"test","Until":"2099-01-01T00:00:00Z"}}`
-		result := tx.Model(&controljournal.BudgetScope{}).Where("scope = ?", "site").UpdateColumn("leases", leases)
-		require.NoError(t, result.Error)
-		staged = result.RowsAffected == 1
-		return rule, obs, err
-	}
-	// A verified activation reports the vetoed update as a retryable deferral
-	// (#4079 review); either way the attempt's reservation must roll back.
+	// Veto only if the real reservation is visible inside the claim transaction.
+	require.NoError(t, db.Exec(`CREATE TRIGGER lose BEFORE UPDATE ON commands
+		WHEN (SELECT leases FROM control_budget_scopes WHERE tenant_id = 'acme' AND scope = 'site') <> '{}'
+		BEGIN SELECT RAISE(IGNORE); END`).Error)
 	_, won, err := api.MarkSent(ctx, cmd.ID)
 	require.ErrorIs(t, err, errControlDeferred)
 	require.False(t, won)
-	require.True(t, staged)
 	var scope controljournal.BudgetScope
 	require.NoError(t, db.Take(&scope).Error)
 	require.JSONEq(t, "{}", scope.Leases)
+
+	require.NoError(t, db.Exec("DROP TRIGGER lose").Error)
+	_, won, err = api.MarkSent(ctx, cmd.ID)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NoError(t, db.Take(&scope).Error)
+	var leases map[string]struct {
+		Token string
+		Until time.Time
+	}
+	require.NoError(t, json.Unmarshal([]byte(scope.Leases), &leases))
+	require.Len(t, leases, 1)
+	saved := leases[fmt.Sprintf("command/%d", cmd.ID)]
+	require.NotEmpty(t, saved.Token)
+	require.True(t, saved.Until.After(time.Now()))
 }

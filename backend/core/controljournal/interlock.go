@@ -4,8 +4,10 @@
 package controljournal
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -19,6 +21,14 @@ import (
 // InterlockSource is installed only in isolated fixtures. A configured source
 // must supply an explicit rule for the effect. A failed lookup is uncertainty.
 type InterlockSource func(tx *gorm.DB, device, point string) (control.Interlock, *control.Observation, error)
+
+type budgetFixtureKey struct{}
+
+// WithBudgetEnforcementForTest lets an isolated effect-owner test exercise
+// reservation writes in its transaction without changing the process-wide gate.
+func WithBudgetEnforcementForTest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, budgetFixtureKey{}, true)
+}
 
 // BudgetScope is the serialization point for all replicas of one owner.
 // An effect and its slot commit or roll back in the same transaction. The
@@ -131,6 +141,15 @@ func interlockNow(tx *gorm.DB) (time.Time, error) {
 // A SHADOW verdict may inspect occupancy but cannot acquire or renew a slot.
 func EvaluateInterlock(tx *gorm.DB, row *Row, active control.Activation, source InterlockSource) (control.PolicyStamp, *Reservation) {
 	rule, obs, err := source(tx, row.Device, row.Point)
+	// The source may reuse its storage when we read again after the lock.
+	if rule.Require != nil {
+		requirement := *rule.Require
+		rule.Require = &requirement
+	}
+	if rule.Budget != nil {
+		budget := *rule.Budget
+		rule.Budget = &budget
+	}
 	row.Decision = control.InterlockDefer(control.ReasonInterlockInvalid)
 	tenant, ok := core.TenantFromContext(tx.Statement.Context)
 	if err != nil || !ok || tenant != row.TenantId || core.IsSystemContext(tx.Statement.Context) {
@@ -154,13 +173,11 @@ func EvaluateInterlock(tx *gorm.DB, row *Row, active control.Activation, source 
 		return rule.Policy, nil
 	}
 	write := resolved.Mode == control.ModeEnforce
+	if testing.Testing() && tx.Statement.Context.Value(budgetFixtureKey{}) == true {
+		write = active.Verified && active.Mode == control.ModeEnforce && active.PolicyStamp == rule.Policy
+	}
 	key := Reservation{tenant: tenant, scope: b.Scope, effect: row.EffectID}
 	leases, err := loadBudget(tx, key, write)
-	if err != nil {
-		row.Decision = control.InterlockDefer(control.ReasonBudgetUnavailable)
-		return rule.Policy, nil
-	}
-	at, err := interlockNow(tx)
 	if err != nil {
 		row.Decision = control.InterlockDefer(control.ReasonBudgetUnavailable)
 		return rule.Policy, nil
@@ -171,6 +188,11 @@ func EvaluateInterlock(tx *gorm.DB, row *Row, active control.Activation, source 
 	fresh, obs, err := source(tx, row.Device, row.Point)
 	if err != nil || !sameInterlock(rule, fresh) {
 		row.Decision = control.InterlockDefer(control.ReasonInterlockInvalid)
+		return rule.Policy, nil
+	}
+	at, err := interlockNow(tx)
+	if err != nil {
+		row.Decision = control.InterlockDefer(control.ReasonBudgetUnavailable)
 		return rule.Policy, nil
 	}
 	row.CapturedAt = at
