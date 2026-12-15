@@ -11,26 +11,19 @@ import (
 var _ = MigrationChain.Register(newPendingOwnershipBridge())
 
 // v1.16 inserts a blank row to lock a first presence claim and a populated
-// row for a heartbeat. Neither path can read a soft-deleted conflict. Hand
-// the pending stamp to the insert atomically, before either conflict arm.
-// The SQL snapshots only the columns needed by the bridge.
+// row for a heartbeat. Neither path can read a soft-deleted conflict, so a
+// pending ownership stamp (hidden under the reserved epoch marker) must become
+// visible before either conflict arm. The trigger runs as the inserting login,
+// which the previous release only grants INSERT and UPDATE on this table, so it
+// reveals the row with an UPDATE and never deletes. The insert then meets the
+// revealed row in its ordinary conflict arm. The SQL snapshots only the columns
+// the bridge needs.
 const pendingOwnershipFunction = `CREATE OR REPLACE FUNCTION "device-state".take_pending_ownership() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE
-    pending_id bigint;
-    pending_anchors text[];
-    pending_at timestamptz;
 BEGIN
-    DELETE FROM "device-state".device_states
+    UPDATE "device-state".device_states SET deleted_at = NULL
     WHERE tenant_id = NEW.tenant_id AND device_token = NEW.device_token
-        AND deleted_at = TIMESTAMPTZ '1970-01-01 00:00:00+00'
-        AND (incarnation IS NULL OR incarnation <= NEW.incarnation)
-    RETURNING incarnation, scope_anchors, scope_anchors_at INTO pending_id, pending_anchors, pending_at;
-    IF FOUND AND pending_id IS NOT DISTINCT FROM NEW.incarnation
-        AND (NEW.scope_anchors_at IS NULL OR NEW.scope_anchors_at < pending_at) THEN
-        NEW.scope_anchors := pending_anchors;
-        NEW.scope_anchors_at := pending_at;
-    END IF;
+        AND deleted_at = TIMESTAMPTZ '1970-01-01 00:00:00+00';
     RETURN NEW;
 END;
 $$;`

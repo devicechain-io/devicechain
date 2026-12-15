@@ -65,21 +65,10 @@ $$;
 CREATE FUNCTION "device-state".take_pending_ownership() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
-DECLARE
- pending_id bigint;
- pending_anchors text[];
- pending_at timestamptz;
 BEGIN
- DELETE FROM "device-state".device_states
+ UPDATE "device-state".device_states SET deleted_at = NULL
  WHERE tenant_id = NEW.tenant_id AND device_token = NEW.device_token
- AND deleted_at = TIMESTAMPTZ '1970-01-01 00:00:00+00'
- AND (incarnation IS NULL OR incarnation <= NEW.incarnation)
- RETURNING incarnation, scope_anchors, scope_anchors_at INTO pending_id, pending_anchors, pending_at;
- IF FOUND AND pending_id IS NOT DISTINCT FROM NEW.incarnation
- AND (NEW.scope_anchors_at IS NULL OR NEW.scope_anchors_at < pending_at) THEN
- NEW.scope_anchors := pending_anchors;
- NEW.scope_anchors_at := pending_at;
- END IF;
+ AND deleted_at = TIMESTAMPTZ '1970-01-01 00:00:00+00';
  RETURN NEW;
 END;
 $$;
