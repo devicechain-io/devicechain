@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	dctest "github.com/devicechain-io/dc-microservice/test"
 )
@@ -26,7 +27,9 @@ var logSink *dctest.LogSink
 func TestMain(m *testing.M) {
 	logSink = dctest.InstallLogSink()
 	code := m.Run()
-	if err := stopSharedBroker(); err != nil {
+	// go test's timeout is disarmed once m.Run returns, so a stuck shutdown would otherwise
+	// stay silent after the last PASS: BoundedTeardown panics with every goroutine stack.
+	if err := dctest.BoundedTeardown("shared JetStream broker shutdown", 30*time.Second, stopSharedBroker); err != nil {
 		fmt.Fprintf(os.Stderr, "processor tests: shared JetStream broker teardown: %v\n", err)
 		if code == 0 {
 			code = 1
