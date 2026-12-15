@@ -43,6 +43,45 @@ func TestDecideVerdictTable(t *testing.T) {
 	}
 }
 
+func TestDecideMany(t *testing.T) {
+	rev := settlementRevision(5)
+	number, null, bad := Raw("22.0"), Raw("null"), Raw("{")
+	doc := map[string]Raw{"x": Raw("22"), "y": null, "extra": Raw("false")}
+	report := &Report{Revision: 6, Status: "REJECTED", Detail: strings.Repeat("界", 513), FromLog: true, Source: "REPORT"}
+	confirmed := SettlementResolvedConfirmed
+	for _, status := range []string{"REJECTED", "APPLIED"} {
+		report.Status = status
+		got := DecideMany(rev, map[string]*Raw{"x": &number}, report, doc, &confirmed)
+		x := doc["x"]
+		if want := Decide(PostedImage{rev, &number}, report, &x, &confirmed); got != want {
+			t.Fatalf("one-key verdict %+v, want %+v", got, want)
+		}
+		if many := DecideMany(rev, map[string]*Raw{"y": &null, "x": &number, "z": nil}, report, doc, &confirmed); many != got {
+			t.Fatalf("matching patch %+v, want %+v", many, got)
+		}
+		for _, expected := range []map[string]*Raw{
+			{"x": &number, "y": nil}, {"x": &number, "z": &null}, {"x": &number, "y": &number},
+		} {
+			v := DecideMany(rev, expected, report, doc, &confirmed)
+			if v.Settlement != SettlementSuperseded || !v.Contradicts || v.Code != "" || v.Detail != "" {
+				t.Fatalf("mismatching patch: %+v", v)
+			}
+		}
+	}
+	report.GapThrough = rev
+	if v := DecideMany(rev, map[string]*Raw{"x": &number}, report, doc, nil); v.Basis != "LATEST_STATE" {
+		t.Fatalf("gap: %+v", v)
+	}
+	for _, expected := range []map[string]*Raw{nil, {}, {"": nil}, {"x": nil, "z": &bad}} {
+		if DecideMany(rev, expected, report, doc, nil).Decided {
+			t.Fatal("invalid expected image acquired a verdict")
+		}
+	}
+	if DecideMany(rev, map[string]*Raw{"z": nil}, report, nil, nil).Decided {
+		t.Fatal("missing document read as an empty object")
+	}
+}
+
 func TestDecidePrecedenceAndBasis(t *testing.T) {
 	v := Raw(`true`)
 	p := PostedImage{Revision: settlementRevision(5), Value: &v}
