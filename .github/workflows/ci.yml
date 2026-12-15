@@ -95,7 +95,10 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read  # look up the merge_group run once per landing
     outputs:
+      cache_warm: ${{ steps.select.outputs.cache_warm }}
+      tested_sha: ${{ steps.landing.outputs.tested_sha }}
       services: ${{ steps.svc.outputs.services }}
       modules: ${{ steps.mod.outputs.modules }}
       go_batches: ${{ steps.mod.outputs.go_batches }}
@@ -166,6 +169,7 @@ jobs:
 
       - name: Go batching self-test
         run: |
+          python3 -I hack/ci-cache-warm.py --self-test
           python3 hack/ci-go-batch.py --self-test
           python3 -I hack/test-ci-go-batch.py
           python3 hack/ci-image-batch.py --self-test
@@ -418,6 +422,7 @@ jobs:
             exit 1
           fi
           {
+            echo "cache_warm=$cache_warm"
             echo "go_legs=$go_legs"
             echo "integration=$integ"
             echo "frontend=$frontend"
@@ -427,6 +432,14 @@ jobs:
             echo "smoke=$smoke"
             echo "draft=$draft"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Check whether the merge queue tested this commit
+        id: landing
+        if: steps.select.outputs.cache_warm == 'true'
+        continue-on-error: true  # no evidence means full population
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I hack/ci-cache-warm.py --prove >> "$GITHUB_OUTPUT"
 
       # Resolve once with full Git history. The fleet foundation and roll tests
       # receive the tag selected by the same rule as the service-token skew judge.
@@ -747,11 +760,25 @@ jobs:
 
       - name: Restore the Go build cache
         id: go-cache
+        continue-on-error: ${{ needs.discover.outputs.cache_warm == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.entry.cache_group }}]-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum') }}
           restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.entry.cache_group }}]-
+
+      # Only the redundant build and test work can be elided. Keep live scans,
+      # envtest, dependency checks and the independent migration-chains job.
+      - name: Decide Go cache population
+        id: warm
+        if: needs.discover.outputs.cache_warm == 'true'
+        continue-on-error: true
+        env:
+          TESTED_SHA: ${{ needs.discover.outputs.tested_sha }}
+          ENTRY: ${{ toJson(matrix.entry) }}
+          RESTORE_OUTCOME: ${{ steps.go-cache.outcome }}
+          CACHE_HIT: ${{ steps.go-cache.outputs.cache-hit }}
+        run: python3 -I hack/ci-cache-warm.py --decide >> "$GITHUB_OUTPUT"
 
       - name: Validate selected modules in this batch
         if: matrix.entry.batch
@@ -783,7 +810,7 @@ jobs:
       # less the package's ALONE tests (LEG_SKIP_TESTS), each of which runs by name in a leg of
       # its own (LEG_TESTS): a test too long for any shard to balance (hack/ci-select.py ALONE).
       - name: Resolve this leg's packages
-        if: ${{ !matrix.entry.batch }}
+        if: ${{ !matrix.entry.batch && steps.warm.outputs.skip != 'true' }}
         env:
           LEG_PKGS: ${{ matrix.entry.pkgs }}
           LEG_EXCLUDE: ${{ matrix.entry.exclude }}
@@ -805,7 +832,7 @@ jobs:
           fi
 
       - name: go build
-        if: matrix.entry.static
+        if: matrix.entry.static && steps.warm.outputs.skip != 'true'
         working-directory: ${{ matrix.entry.module }}
         run: go build ./...
 
@@ -1019,7 +1046,7 @@ jobs:
         run: hack/govulncheck.sh --ci "$MODULE"
 
       - name: go test
-        if: ${{ !matrix.entry.batch }}
+        if: ${{ !matrix.entry.batch && steps.warm.outputs.skip != 'true' }}
         working-directory: ${{ matrix.entry.module }}
         env:
           # The bootstrap snapshot-currency test fails instead of skipping when the
@@ -1136,7 +1163,7 @@ jobs:
       # stay full (as must a push to main's cache-saving legs: their entries are what PRs restore).
       # The plain `go test` step above is NOT narrowed; it still runs every package of the leg.
       - name: race detector
-        if: ${{ !matrix.entry.batch }}
+        if: ${{ !matrix.entry.batch && steps.warm.outputs.skip != 'true' }}
         env:
           MODULE: ${{ matrix.entry.module }}
           DC_RACE_SCOPE: ${{ matrix.entry.race_scope }}
@@ -1171,6 +1198,11 @@ jobs:
       - name: go.mod and go.sum are tidy
         if: ${{ !cancelled() && matrix.entry.static }}
         run: hack/check-go-mod-tidy.sh --module "${{ matrix.entry.module }}"
+
+      # A hard restore failure still fails the job, after running the full path.
+      - name: Report failed Go cache restore
+        if: steps.go-cache.outcome == 'failure'
+        run: exit 1
 
       # The one writer of this leg's cache group (see the restore step): its saver module's static
       # leg, on a push to main, after every step above succeeded, and only when the exact key was
