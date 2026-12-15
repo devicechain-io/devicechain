@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -186,14 +187,7 @@ func inactivityAlarmSyncBackfillPass(db *gorm.DB) (bool, error) {
 }
 
 func isInactivityAlarmSyncLockConflict(err error) bool {
-	var coded interface{ SQLState() string }
-	if !errors.As(err, &coded) {
-		return false
-	}
-	switch coded.SQLState() {
-	case "55P03", "40P01": // lock_not_available, deadlock_detected
-		return true
-	default:
-		return false
-	}
+	// This migration retries lock waits and deadlocks only. Serialization
+	// failures still stop the migration so it can be replayed from the top.
+	return rdb.IsLockNotAvailable(err) || rdb.IsDeadlock(err)
 }

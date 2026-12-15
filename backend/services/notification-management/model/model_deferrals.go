@@ -48,6 +48,9 @@ type NotificationDeferral struct {
 	// LeaseUntil distinguishes an active send from an editable hold. Older policy
 	// editors may move ReleaseAt while a send is in flight.
 	LeaseUntil sql.NullTime
+	// HoldUntil mirrors ReleaseAt only when scheduling a hold. Legacy
+	// senders move ReleaseAt alone, invalidating the match for editors.
+	HoldUntil sql.NullTime
 	// Attempts counts releases that reached no channel and were put back for another try.
 	Attempts int
 	Event    datatypes.JSON `gorm:"not null"`

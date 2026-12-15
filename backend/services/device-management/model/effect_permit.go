@@ -250,7 +250,7 @@ func acquirePermitOn(tx *gorm.DB, req permitRequest, owner string) (permitResult
 	})
 	if err != nil {
 		var conflictErr *pgconn.PgError
-		if !errors.As(err, &conflictErr) || conflictErr.Code != "23505" || conflictErr.ConstraintName != "effect_permits_pkey" {
+		if !errors.As(err, &conflictErr) || !rdb.IsUniqueViolation(conflictErr) || conflictErr.ConstraintName != "effect_permits_pkey" {
 			return permitResult{}, err
 		}
 		return loadPermitReplay(tx, req)

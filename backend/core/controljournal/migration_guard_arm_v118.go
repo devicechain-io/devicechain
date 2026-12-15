@@ -5,11 +5,11 @@ package controljournal
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
@@ -62,8 +62,7 @@ func ArmGuardV118(db *gorm.DB, id string, guard GuardContract, lock, install str
 func retryGuardLock(ctx context.Context, attempt func() error) error {
 	for n := 1; ; n++ {
 		err := attempt()
-		var conflict interface{ SQLState() string }
-		if n == 3 || !errors.As(err, &conflict) || (conflict.SQLState() != "55P03" && conflict.SQLState() != "40P01") {
+		if n == 3 || (!rdb.IsLockNotAvailable(err) && !rdb.IsDeadlock(err)) {
 			return err
 		}
 		select {

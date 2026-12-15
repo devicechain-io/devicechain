@@ -127,3 +127,33 @@ func TestProviderBindingMoveSecretFailureKeepsOldDestination(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderRotationFailureRollsBackMetadataAndVersion(t *testing.T) {
+	api := newTestApi(t)
+	ctx := adminCtx()
+	row, err := api.CreateAIProvider(ctx, claudeReq("primary", strp("old")))
+	require.NoError(t, err)
+	expected := dcgraphql.FormatTime(row.UpdatedAt)
+	fail := true
+	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register("test:fail_rotation", func(tx *gorm.DB) {
+		if fail && tx.Statement.Table == "secrets" {
+			tx.AddError(errBindingSecretWrite)
+		}
+	}))
+	req := &AIProviderUpdateRequest{
+		Model:  dcgraphql.OptionalStringOf("replacement"),
+		Secret: dcgraphql.OptionalStringOf("new"),
+	}
+	_, err = api.UpdateAIProvider(ctx, row.Token, req, expected)
+	require.ErrorIs(t, err, errBindingSecretWrite)
+	_, stored := providerOf(t, api, ctx, row.Token)
+	require.Equal(t, row.ModelID, stored.ModelID)
+	require.True(t, row.UpdatedAt.Equal(stored.UpdatedAt))
+	require.Equal(t, "old", secretValue(t, api, ctx, row.Token))
+
+	fail = false
+	got, err := api.UpdateAIProvider(ctx, row.Token, req, expected)
+	require.NoError(t, err)
+	require.Equal(t, "replacement", got.ModelID)
+	require.Equal(t, "new", secretValue(t, api, ctx, row.Token))
+}

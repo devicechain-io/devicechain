@@ -120,12 +120,12 @@ func TestCommitPointNamesEveryApproverSession(t *testing.T) {
 
 func TestConnectionLostClassifier(t *testing.T) {
 	for _, err := range []error{driver.ErrBadConn, io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, syscall.ECONNRESET, syscall.EPIPE, pgconn.ErrConnClosed} {
-		require.True(t, connectionLost(err))
-		require.True(t, connectionLost(fmt.Errorf("wrapped: %w", err)))
+		require.True(t, actiongate.ConnectionLost(err))
+		require.True(t, actiongate.ConnectionLost(fmt.Errorf("wrapped: %w", err)))
 	}
-	require.False(t, connectionLost(nil))
-	require.False(t, connectionLost(errors.New("conn closed")), "message text is not evidence")
-	require.False(t, connectionLost(&pgconn.PgError{Code: "23505"}))
+	require.False(t, actiongate.ConnectionLost(nil))
+	require.False(t, actiongate.ConnectionLost(errors.New("conn closed")), "message text is not evidence")
+	require.False(t, actiongate.ConnectionLost(&pgconn.PgError{Code: "23505"}))
 }
 
 func TestConnectionLostAfterCommitPointIsPolicyUnavailable(t *testing.T) {

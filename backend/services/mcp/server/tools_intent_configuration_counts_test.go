@@ -55,6 +55,35 @@ func TestIntentConfigurationCountToolRequiresBothAuthoritiesAndForwardsBearer(t 
 	}
 }
 
+func TestConfigurationCountsDistinguishesOldPodFromResolverFailure(t *testing.T) {
+	const missing = `{"message":"Cannot query field \"intentConfigurationCounts\" on type \"Query\".","locations":[{"line":2,"column":3}]}`
+	const other = `{"message":"Unknown type \"IntentConfigurationCountSnapshot\".","locations":[{"line":8,"column":44}]}`
+	const resolver = `{"message":"Cannot query field \"intentConfigurationCounts\" for this caller","path":["intentConfigurationCounts"],"extensions":{"code":"FORBIDDEN"}}`
+	const upgrade = "intent configuration counts are unavailable on this automation version"
+	for _, tc := range []struct {
+		name, entries, want string
+	}{
+		{"old pod", missing, upgrade},
+		{"field reported second", other + "," + missing, upgrade},
+		{"other validation", other, "Unknown type"},
+		{"resolver", resolver, "for this caller"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, url := newRecordingUpstream(t, `{"errors":[`+tc.entries+`]}`)
+			cs, _ := servedToolSessionWithScopes(t, testClient(url), "read-only intents", []string{"intent:read", "device:read"})
+			res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "get_intent_configuration_counts", Arguments: map[string]any{"token": "weather"}})
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+			require.Len(t, res.Content, 1)
+			message := res.Content[0].(*mcp.TextContent).Text
+			require.Contains(t, message, tc.want)
+			if tc.want != upgrade {
+				require.NotContains(t, message, upgrade)
+			}
+		})
+	}
+}
+
 func TestConfigurationCountReasonRejectsUpstreamText(t *testing.T) {
 	var out GetIntentConfigurationCountsOutput
 	require.ErrorContains(t, json.Unmarshal([]byte(`{"reason":"a free-text upstream error"}`), &out), "unrecognized configuration count reason")

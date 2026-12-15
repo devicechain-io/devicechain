@@ -278,7 +278,7 @@ func requirePriorAffinityMarker(db *gorm.DB, instance string) error {
 		instance).Scan(&provisioned).Error
 	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+		if errors.As(err, &pgErr) && rdb.IsUndefinedTable(pgErr) {
 			return errAffinityUpgradeRequiresExistingDeviceState
 		}
 		return fmt.Errorf("device-state bootstrap: checking for a prior affinity marker: %w", err)

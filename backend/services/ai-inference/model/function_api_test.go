@@ -960,3 +960,91 @@ func TestTheDeleteRefusalNamesEveryReasonAtOnce(t *testing.T) {
 	assert.Contains(t, msg, "tenant(s)", "names the tenant grant")
 	assert.Contains(t, msg, "acme", "names the assigning tenant")
 }
+
+func TestResolveTierDefaultUsesSameSnapshot(t *testing.T) {
+	db := sqlitetest.OpenDSN(t, filepath.Join(t.TempDir(), "default.db")+"?_pragma=journal_mode(WAL)", nil)
+	checkTierDefaultSnapshot(t, newTestApiOn(t, db))
+}
+
+func grantDefaultPair(t *testing.T, api *Api) {
+	t.Helper()
+	for _, token := range []string{"first", "second"} {
+		mustProvider(t, api, token)
+		require.NoError(t, api.GrantProviderToTier(adminCtx(), "gold", token))
+	}
+	require.NoError(t, api.SetTierDefault(adminCtx(), "gold", "first"))
+}
+
+func checkTierDefaultSnapshot(t *testing.T, api *Api) {
+	t.Helper()
+	grantDefaultPair(t, api)
+	ctx := adminCtx()
+	require.NoError(t, api.sys(ctx).Connection(func(conn *gorm.DB) error {
+		writer := NewApi(&rdb.RdbManager{Database: conn}, api.Secrets)
+		fired := false
+		// Change the default after the menu has read both enabled providers.
+		require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:switch_default", func(tx *gorm.DB) {
+			if fired || tx.Statement.Table != "ai_providers" {
+				return
+			}
+			fired = true
+			_, err := writer.UpdateAIProvider(ctx, "second", disableProvider(), nil)
+			require.NoError(t, err)
+			require.NoError(t, writer.SetTierDefault(ctx, "gold", "second"))
+		}))
+		chosen := resolveFor(t, api, "acme", "gold")
+		require.True(t, fired)
+		require.NotNil(t, chosen)
+		require.Equal(t, "first", chosen.Token)
+		require.Nil(t, resolveFor(t, api, "acme", "gold"), "the new default is disabled")
+		return nil
+	}))
+}
+
+func TestSetTierDefaultMissingPromotionRollsBack(t *testing.T) {
+	checkMissingPromotion(t, newTestApi(t))
+}
+
+func checkMissingPromotion(t *testing.T, api *Api) {
+	t.Helper()
+	ctx := adminCtx()
+	db := api.RDB.Database
+	grantDefaultPair(t, api)
+	require.NoError(t, db.AutoMigrate(&rdb.AuditEvent{}))
+	require.NoError(t, rdb.RegisterAuditJournal(db))
+	fired := false
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:revoke_target", func(tx *gorm.DB) {
+		target, ok := tx.Statement.Model.(*AIProviderTierGrant)
+		if !ok || !target.IsDefault || fired {
+			return
+		}
+		fired = true
+		if db.Dialector.Name() == "sqlite" {
+			// SQLite holds the write lock after demotion. Simulate the missing
+			// target by making just the promotion match no rows.
+			tx.Where("1 = 0")
+			return
+		}
+		// Postgres allows a separate connection to revoke the target while
+		// the promotion transaction holds the incumbent's row lock.
+		removed, err := api.RevokeProviderFromTier(ctx, "gold", "second")
+		require.NoError(t, err)
+		require.True(t, removed)
+	}))
+	require.ErrorIs(t, api.SetTierDefault(ctx, "gold", "second"), gorm.ErrRecordNotFound)
+	require.True(t, fired)
+	grants, err := api.ListTierGrants(ctx)
+	require.NoError(t, err)
+	events := tierGrantAudit(t, db)
+	if db.Dialector.Name() == "postgres" {
+		require.Len(t, grants, 1)
+		require.Len(t, events, 1)
+		require.Equal(t, "delete", events[0].Operation)
+	} else {
+		require.Len(t, grants, 2)
+		require.False(t, grants[1].IsDefault)
+		require.Empty(t, events)
+	}
+	require.Equal(t, "first", grants[0].Provider.Token)
+	require.True(t, grants[0].IsDefault)
+}

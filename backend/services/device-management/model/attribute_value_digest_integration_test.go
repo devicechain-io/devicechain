@@ -68,7 +68,7 @@ func TestAttributeValueDigestExpandAndFutureContract(t *testing.T) {
 	small := attributeDigestIncompressible(2400, "before")
 	require.NoError(t, set("blob", "SHARED", small))
 	large := attributeDigestIncompressible(3072, "large")
-	require.Equal(t, "54000", attributeSQLState(legacySet("probe", large)), "main's raw index refuses the writer-valid value")
+	require.Equal(t, "54000", rdb.SQLState(legacySet("probe", large)), "main's raw index refuses the writer-valid value")
 	migration := schema.NewAttributeValueDigestIndexSchema()
 	for range 2 {
 		require.NoError(t, migration.Migrate(api.RDB.Database))
@@ -99,7 +99,7 @@ func TestAttributeValueDigestExpandAndFutureContract(t *testing.T) {
 	require.NoError(t, set("live", "SHARED", small))
 	require.NoError(t, legacySet("blob", small))
 	require.NoError(t, legacySet("old", small))
-	require.Equal(t, "54000", attributeSQLState(legacySet("probe", large)), "the old index still imposes its limit this release")
+	require.Equal(t, "54000", rdb.SQLState(legacySet("probe", large)), "the old index still imposes its limit this release")
 	require.Error(t, set("blob", "SHARED", large))
 
 	// Future contract scenario ONLY: prove the digest index can store and find

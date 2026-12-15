@@ -26,8 +26,8 @@ import (
 const TokenQuarantinedCode = "TOKEN_QUARANTINED"
 
 func mapTokenQuarantineError(token string, err error) error {
-	var state interface{ SQLState() string }
-	if errors.As(err, &state) && state.SQLState() == "DC001" {
+	const quarantineState = "DC001"
+	if rdb.SQLState(err) == quarantineState {
 		return &TokenQuarantinedError{Token: token}
 	}
 	return err

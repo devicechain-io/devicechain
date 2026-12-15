@@ -279,7 +279,7 @@ func TestAgentExecutionTimeouts(t *testing.T) {
 	api.KillFeed = NewKillFeed(0, nil)
 	api.KillFeed.Beat(api.KillFeed.Now())
 	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := setAgentExecutionTimeouts(tx); err != nil {
+		if err := actiongate.SetExecutionTimeouts(tx, lockTimeout, statementTimeout); err != nil {
 			return err
 		}
 		var lock, statement string
@@ -289,8 +289,8 @@ func TestAgentExecutionTimeouts(t *testing.T) {
 		if err := tx.Raw("SHOW statement_timeout").Scan(&statement).Error; err != nil {
 			return err
 		}
-		require.Equal(t, lockTimeout, lock)
-		require.Equal(t, statementTimeout, statement)
+		require.Equal(t, lockTimeout.String(), lock)
+		require.Equal(t, statementTimeout.String(), statement)
 		return nil
 	}))
 }

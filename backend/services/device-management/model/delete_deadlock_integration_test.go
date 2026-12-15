@@ -7,13 +7,12 @@ package model
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -79,8 +78,8 @@ func deleteRaceWaiter(db *gorm.DB, blocker int, query string) int {
 
 func requireNoDeleteDeadlock(t *testing.T, err error) {
 	t.Helper()
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
+
+	if rdb.IsDeadlock(err) {
 		t.Fatalf("pre-existing delete lock cycle reproduced (40P01): %v", err)
 	}
 }

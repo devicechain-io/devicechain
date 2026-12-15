@@ -10,7 +10,9 @@ import (
 
 var _ = MigrationChain.Register(&gormigrate.Migration{
 	ID: "20270310120000",
-	Migrate: func(db *gorm.DB) error {
+	// The DDL below is unchanged; only its execution is bounded (withUsageLockBudget), so a
+	// queued CREATE TRIGGER cannot hold admissions behind it. Not yet in a release.
+	Migrate: withUsageLockBudget(func(db *gorm.DB) error {
 		// The tables, the trigger and the first covered day become visible together.
 		// CREATE TRIGGER takes a lock that conflicts with every command writer, so the
 		// migration waits for in-flight admissions, and every INSERT after it, from a pod
@@ -23,7 +25,7 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 			}
 			return nil
 		})
-	},
+	}),
 })
 
 // usageCommandsDDL is this migration's own snapshot of the command admission counter,

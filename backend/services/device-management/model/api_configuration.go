@@ -96,6 +96,15 @@ func computeDeviceConfiguration(db *gorm.DB, deviceId uint) (*ConfigurationDocum
 	if err != nil {
 		return nil, nil, err
 	}
+	return computeDeclaredConfiguration(db, deviceId, declared, versionId)
+}
+
+type configurationDeclaration struct {
+	keys    []ConfigurationKey
+	version *uint
+}
+
+func computeDeclaredConfiguration(db *gorm.DB, deviceId uint, declared []ConfigurationKey, versionId *uint) (*ConfigurationDocument, *uint, error) {
 	attrs := make([]*EntityAttribute, 0)
 	if err := db.Where("entity_type = ? AND entity_id = ? AND scope = ?",
 		string(entity.TypeDevice), deviceId, string(AttributeScopeShared)).Find(&attrs).Error; err != nil {
@@ -172,15 +181,28 @@ func (api *Api) reconcileDeviceConfigurationOnTx(ctx context.Context, tx *gorm.D
 	if !slices.ContainsFunc(declared, func(k ConfigurationKey) bool { return k.Key == attrKey }) {
 		return nil, nil
 	}
+	return reconcileDeclaredConfiguration(ctx, tx, deviceId, nil, []string{attrKey}, written)
+}
+
+func reconcileDeclaredConfiguration(ctx context.Context, tx *gorm.DB, deviceId uint, declared *configurationDeclaration, keys []string, written bool) (*DeviceConfigurationRevision, error) {
 	if err := lockDeviceConfiguration(ctx, tx, deviceId); err != nil {
 		return nil, err
 	}
-	doc, versionId, err := computeDeviceConfiguration(tx, deviceId)
+	var doc *ConfigurationDocument
+	var versionId *uint
+	var err error
+	if declared == nil {
+		doc, versionId, err = computeDeviceConfiguration(tx, deviceId)
+	} else {
+		doc, versionId, err = computeDeclaredConfiguration(tx, deviceId, declared.keys, declared.version)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if err := validateConfigurationWrite(doc, attrKey, written); err != nil {
-		return nil, err
+	for _, key := range keys {
+		if err := validateConfigurationWrite(doc, key, written); err != nil {
+			return nil, err
+		}
 	}
 	if len(doc.Canonical) > MaxConfigurationDocumentBytes {
 		// A delete can shrink a document still over the cap after a profile change.

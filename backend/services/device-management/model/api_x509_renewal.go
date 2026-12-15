@@ -511,7 +511,7 @@ func (api *Api) CompleteX509Renewal(ctx context.Context, found *X509Connect, ver
 		}
 		return deleteX509AdmissionSweep(tx, sweep)
 	})
-	if lockTimedOut(err) {
+	if rdb.IsLockNotAvailable(err) {
 		return ErrX509RenewalBusy
 	}
 	if err != nil {

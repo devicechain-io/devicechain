@@ -505,16 +505,30 @@ func hasInstanceScope(lit *ast.CompositeLit) bool {
 // day covers the tenant's devices and is lifted once one does. The condition is injected,
 // the real entry's reason and the real effective-map logic are used.
 func TestUsageInventoryExemptionIsConditional(t *testing.T) {
-	const real = "device-management.tenant_usage_inventory"
+	testUsageExemptionIsConditional(t, "device-management", "tenant_usage_inventory")
+}
+
+// The accepted-command totals follow the same rule: exempt until a sealed day covers a
+// command the tenant admitted, then they must hold a row.
+func TestUsageCommandsExemptionIsConditional(t *testing.T) {
+	testUsageExemptionIsConditional(t, "command-delivery", "tenant_usage_commands")
+}
+
+func testUsageExemptionIsConditional(t *testing.T, area, table string) {
+	t.Helper()
+	real := area + "." + table
 	if _, ok := tableSweepExemptUnless[real]; !ok {
 		t.Fatalf("%s has no exemption condition", real)
 	}
 	reason := tableSweepExemptions[real]
-	actionable := []tenantpurge.Entry{entry("device-management", "tenant_usage_inventory", tenantpurge.ClassDirect)}
+	if reason == "" {
+		t.Fatalf("%s has no exemption reason", real)
+	}
+	actionable := []tenantpurge.Entry{entry(area, table, tenantpurge.ClassDirect)}
 	run := func(expected bool, n int64) tableSweepReport {
 		cond := map[string]func(context.Context, *gorm.DB, string) (bool, string, error){
 			real: func(context.Context, *gorm.DB, string) (bool, string, error) {
-				return expected, "sealed day 2026-01-01 covers the tenant's live devices", nil
+				return expected, "sealed day 2026-01-01 covers the tenant", nil
 			},
 		}
 		eff, lifted, err := effectiveExemptions(context.Background(), nil, "t",

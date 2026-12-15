@@ -15,7 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -253,8 +253,7 @@ func TestEveryEdgeDeleteHoldsItsRowWhenItStampsTheDeletion(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, deleted)
 			werr := writerErr()
-			var pgErr *pgconn.PgError
-			require.True(t, errors.As(werr, &pgErr) && pgErr.Code == "55P03",
+			require.True(t, rdb.IsLockNotAvailable(werr),
 				"the %s row was writable after its deletion was stamped (writer returned %v)", tc.etype, werr)
 		})
 	}

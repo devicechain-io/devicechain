@@ -92,8 +92,11 @@ func TestProviderUpdateReloadsSameRowAfterConcurrentRename(t *testing.T) {
 				fired, interleaved := false, false
 				var replacement *AIProvider
 				// Interleave real API calls after the update commits, before its reload.
-				require.NoError(t, api.RDB.Database.Callback().Update().After("gorm:commit_or_rollback_transaction").Register("test:rename_after_write", func(tx *gorm.DB) {
-					if fired || tx.Statement.Table != "ai_providers" || tx.Error != nil || tx.RowsAffected == 0 {
+				require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:rename_after_write", func(tx *gorm.DB) {
+					// The update callback now runs inside the secret transaction.
+					// The single-row reload runs after the outer commit.
+					_, reload := tx.Statement.Dest.(*AIProvider)
+					if fired || !reload || tx.Statement.Table != "ai_providers" {
 						return
 					}
 					fired = true
@@ -173,4 +176,29 @@ func TestProviderDeleteTargetsCheckedRowAfterTokenReuse(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, replacement.ID, rows[0].ID)
 	assert.Equal(t, "primary", rows[0].Token)
+}
+
+func TestProviderPartialUpdatePreservesConcurrentDisable(t *testing.T) {
+	api := newTestApi(t)
+	ctx := adminCtx()
+	row := mustProvider(t, api, "primary")
+	require.True(t, row.Enabled)
+	fired := false
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:disable_after_read", func(tx *gorm.DB) {
+		if fired || tx.Statement.Table != "ai_providers" {
+			return
+		}
+		fired = true
+		disabled, err := api.UpdateAIProvider(ctx, row.Token, disableProvider(), nil)
+		require.NoError(t, err)
+		require.False(t, disabled.Enabled)
+	}))
+
+	got, err := api.UpdateAIProvider(ctx, row.Token, &AIProviderUpdateRequest{
+		Description: dcgraphql.OptionalStringOf("edited"),
+	}, nil)
+	require.True(t, fired)
+	require.NoError(t, err)
+	require.Equal(t, "edited", got.Description.String)
+	require.False(t, got.Enabled, "a description edit must not undo a disable")
 }

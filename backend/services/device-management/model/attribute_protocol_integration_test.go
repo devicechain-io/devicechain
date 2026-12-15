@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -193,7 +194,7 @@ func testAttributePurgeMarker(t *testing.T, f attributeProtocolFixture) {
 	require.NotNil(t, mark)
 	plan.BeforeDelete = nil
 	_, err = tenantpurge.Sweep(sys, f.api.RDB.Database, plan, f.tenant, time.Now(), nil)
-	require.Equal(t, "DCAP1", attributeSQLState(err), "the hook-free counterweight must reject")
+	require.Equal(t, "DCAP1", rdb.SQLState(err), "the hook-free counterweight must reject")
 	err = f.api.RDB.DB(sys).Transaction(func(tx *gorm.DB) error {
 		if err := mark(tx, f.tenant); err != nil {
 			return err
@@ -223,11 +224,11 @@ func TestAttributeProtocolRejectsRawWrites(t *testing.T) {
 	db := f.api.RDB.DB(f.ctx)
 	err := db.Exec(`INSERT INTO entity_attributes (tenant_id, entity_type, entity_id, scope, attr_key, value_type, last_updated)
 VALUES (?, 'device', ?, 'SERVER', 'raw-insert', 'STRING', CURRENT_TIMESTAMP)`, f.tenant, f.device.ID).Error
-	require.Equal(t, "DCAP1", attributeSQLState(err))
+	require.Equal(t, "DCAP1", rdb.SQLState(err))
 	err = db.Exec("UPDATE entity_attributes SET value='raw-update' WHERE tenant_id=? AND id=?", f.tenant, row.ID).Error
-	require.Equal(t, "DCAP1", attributeSQLState(err))
+	require.Equal(t, "DCAP1", rdb.SQLState(err))
 	err = db.Unscoped().Delete(row).Error
-	require.Equal(t, "DCAP1", attributeSQLState(err))
+	require.Equal(t, "DCAP1", rdb.SQLState(err))
 }
 
 func assertAttributeMarker(t *testing.T, db *gorm.DB, want string) {

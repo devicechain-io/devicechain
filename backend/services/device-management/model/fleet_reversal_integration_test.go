@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -132,7 +133,7 @@ func TestTheContraIndexAdmitsOneAppliedReversalPerOriginalLine(t *testing.T) {
 	require.NoError(t, db.Model(&FleetOperationLine{}).Where("id = ?", lines[0].ID).Update("posting", "POSTED").Error)
 	err := db.Model(&FleetOperationLine{}).Where("id = ?", lines[1].ID).Update("posting", "POSTED").Error
 	require.Error(t, err, "a second applied contra violates the index")
-	require.Equal(t, "23505", attributeSQLState(err))
+	require.Equal(t, "23505", rdb.SQLState(err))
 }
 
 // M17 on a real server: an interactive write that commits after the poster's unlocked read of the line,
