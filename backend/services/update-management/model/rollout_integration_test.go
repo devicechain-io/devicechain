@@ -32,6 +32,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-update-management/schema"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // pgRollouts is one area database with two replicas over it, and a tenant of its own per test so a
@@ -106,6 +107,48 @@ func TestRetirementCommittedBeforeDispatchPreventsAssignmentOnPostgres(t *testin
 			ctx, cancel := context.WithTimeout(e.ctx(), 10*time.Second)
 			defer cancel()
 			exerciseRetirementBeforeDispatch(t, ctx, e.replica(), e.replica(), e.desired, path)
+		})
+	}
+}
+
+// A retiring v1.16.0 pod issues an ordinary UPDATE. Pause after the
+// availability check and ask PostgreSQL which backend blocks that UPDATE.
+func TestRetirementWaitsForDispatchCommitOnPostgres(t *testing.T) {
+	for _, path := range []string{"direct", "rollout"} {
+		t.Run(path, func(t *testing.T) {
+			e := newPGRollouts(t, 1)
+			ctx, cancel := context.WithTimeout(e.ctx(), 30*time.Second)
+			defer cancel()
+			dispatcher, other := e.replica(), e.replica()
+			db := other.RDB.DB(ctx)
+			done := make(chan error, 1)
+			exerciseDispatchTransaction(t, ctx, dispatcher, path, func(tx gorm.ConnPool) {
+				var pid int
+				require.NoError(t, tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+				go func() {
+					_, err := other.RetireArtifact(ctx, "fw-2")
+					done <- err
+				}()
+				require.Eventually(t, func() bool {
+					var waiting bool
+					return db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+						WHERE ? = ANY(pg_blocking_pids(pid)) AND query ILIKE 'UPDATE %artifacts%')`, pid).
+						Scan(&waiting).Error == nil && waiting
+				}, 10*time.Second, 10*time.Millisecond, "retirement did not wait for dispatch")
+			})
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-ctx.Done():
+				t.Fatal("retirement did not resume after dispatch committed")
+			}
+			art, err := other.ArtifactByToken(ctx, "fw-2")
+			require.NoError(t, err)
+			require.Equal(t, StateRetired, art.State)
+			var rows []UpdateAssignment
+			require.NoError(t, db.Find(&rows).Error)
+			require.Len(t, rows, 1)
+			require.Equal(t, art.ID, rows[0].ArtifactId)
 		})
 	}
 }

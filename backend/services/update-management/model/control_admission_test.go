@@ -35,6 +35,19 @@ func TestUpdateControlGrantDrain(t *testing.T) {
 	_, err := e.api.AssignArtifact(ctx, "dev-1", "fw-1")
 	require.ErrorIs(t, err, errUpdateDeferred)
 	a.quiesced = now.Add(-MaxCapabilityTTL)
+	// Evidence remains fresh after the drain deadline. An early commit
+	// must still defer even once every pre-quiescence grant has expired.
+	e.advance(time.Second)
+	a.committed = now.Add(-time.Nanosecond)
+	_, err = e.api.AssignArtifact(ctx, "dev-1", "fw-1")
+	require.ErrorIs(t, err, errUpdateDeferred)
+	require.Empty(t, e.desired.sent)
+	for _, row := range []any{&UpdateAssignment{}, &UpdateAttempt{}} {
+		var n int64
+		require.NoError(t, e.api.RDB.DB(ctx).Model(row).Count(&n).Error)
+		require.Zero(t, n, "%T", row)
+	}
+	a.committed = now
 	a.evidence.Revision--
 	_, err = e.api.AssignArtifact(ctx, "dev-1", "fw-1")
 	require.ErrorIs(t, err, errUpdateDeferred)

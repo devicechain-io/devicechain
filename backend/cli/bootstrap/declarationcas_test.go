@@ -215,6 +215,34 @@ func TestMetadataConfirmsAfterPreparingEachUpdate(t *testing.T) {
 	}
 }
 
+// The retried Update must carry the revision of the FRESH read, not the first one: after a
+// status-only conflict (revision 20 -> 21) the two outgoing writes are exactly 20 then 21.
+func TestMetadataRetrySendsTheFreshRevision(t *testing.T) {
+	obj := declaredInstance(t, "prod", nil)
+	obj.SetResourceVersion("20")
+	dyn := declarationClient(obj)
+	var sent []string
+	dyn.PrependReactor("update", "instances", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		sent = append(sent, a.(k8stesting.UpdateAction).GetObject().(*unstructured.Unstructured).GetResourceVersion())
+		if len(sent) > 1 {
+			return false, nil, nil
+		}
+		status := obj.DeepCopy()
+		status.SetResourceVersion("21")
+		if err := dyn.Tracker().Update(instanceGVR, status, ""); err != nil {
+			t.Fatal(err)
+		}
+		return true, nil, apierrors.NewConflict(instanceGVR.GroupResource(), "prod", errors.New("status moved"))
+	})
+	err := updateInstanceMetadata(t.Context(), dyn, "prod", "test", noFence, func(inst *dcv1beta1.Instance) (bool, error) {
+		inst.Annotations = map[string]string{"retry": "yes"}
+		return true, nil
+	})
+	if err != nil || len(sent) != 2 || sent[0] != "20" || sent[1] != "21" {
+		t.Fatalf("want writes at revisions [20 21], got %q (error %v)", sent, err)
+	}
+}
+
 func TestMetadataUsesTheReadRevision(t *testing.T) {
 	for _, revision := range []string{"", "different"} {
 		dyn := declarationClient(declaredInstance(t, "prod", nil))

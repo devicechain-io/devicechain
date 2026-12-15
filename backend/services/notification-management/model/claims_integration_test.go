@@ -131,7 +131,7 @@ func TestIntegrationNotificationClaims(t *testing.T) {
 			require.True(t, state.CycleRaisedAt.Valid)
 			require.True(t, raised.Truncate(time.Microsecond).Equal(state.CycleRaisedAt.Time))
 			require.Equal(t, 1, raceClaims(t, api, ctx, 16, func(a *Api) (bool, error) {
-				return a.ClaimEscalation(ctx, token, 0, state.CycleRaisedAt, raised.Add(time.Minute))
+				return a.ClaimEscalation(ctx, state, raised.Add(time.Minute))
 			}))
 			got := claimState(t, api, ctx, token)
 			require.Equal(t, 1, got.EscalationLevel)
