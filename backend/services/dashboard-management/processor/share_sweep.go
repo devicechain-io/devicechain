@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-dashboard-management/model"
@@ -46,27 +47,28 @@ func (s *ShareSweep) Run(ctx context.Context) error {
 }
 
 func (s *ShareSweep) sweep(ctx context.Context) error {
+	// WithTenant retains system authority. Refuse it before any work or discovery.
+	if core.IsSystemContext(ctx) {
+		return errors.New("dashboard share sweep must not inherit system authority")
+	}
 	// The public share endpoint's counters hold no tenant data; a bucket idle for seven days
 	// (an expired or revoked link's, a quiet tenant's) is removed here. A failure is logged and
 	// left for the next pass: a stale counter only costs a row.
 	if err := s.API.PruneShareBudgets(ctx); err != nil {
 		log.Warn().Err(err).Msg("Dashboard share budget prune failed")
 	}
-	// This is the sole cross-tenant read: enumerate only tenant IDs, then restore tenant scoping.
-	var tenants []string
-	if err := s.API.RDB.DB(core.WithSystemContext(ctx)).Model(&model.DashboardShare{}).Distinct("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
+	tenants, err := s.API.RDB.TenantsWith(ctx, &model.DashboardShare{})
+	if err != nil {
 		return err
 	}
-	failed := 0
-	var last error
-	for _, tenant := range tenants {
-		if _, err := s.sweepTenant(core.WithTenant(ctx, tenant), tenant); err != nil {
-			failed++
-			last = err
+	_, err = core.ForEachTenant(ctx, tenants, func(tctx context.Context, tenant string) error {
+		_, err := s.sweepTenant(tctx, tenant)
+		if err != nil {
 			log.Warn().Err(err).Str("tenant", tenant).Msg("Dashboard share sweep skipped tenant")
 		}
-	}
-	return core.PassResult(len(tenants), failed, last)
+		return err
+	})
+	return err
 }
 
 type sweepAnchor struct {
