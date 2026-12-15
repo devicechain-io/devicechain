@@ -224,12 +224,12 @@ func TestABatchKeepsColumnsItDoesNotFold(t *testing.T) {
 	}
 }
 
-// The lock read selects exactly the columns the fold touches (and the id and token that name the
-// row), not the whole row: the same list the write-back writes. Recorded from the Query callback,
+// The lock read selects the columns the fold touches, including the marker
+// it clears for a first report. Recorded from the Query callback,
 // where gorm still holds the Select. The two reads that lock are the locked path's, and the
 // heartbeat upsert's fallback for a swept device.
 func TestTheLockReadSelectsOnlyTheColumnsTheFoldTouches(t *testing.T) {
-	want := []string{"active", "external_id", "id", "device_token", "incarnation", "last_activity_time",
+	want := []string{"active", "deleted_at", "external_id", "id", "device_token", "incarnation", "last_activity_time",
 		"inactivity_alarm_time_v2", "last_connect_time", "last_disconnect_time", "presence_source", "presence_time", "session_id", "source",
 		"scope_anchors", "scope_anchors_at"} // the owners stamp is folded too (applyOwners)
 	sort.Strings(want)

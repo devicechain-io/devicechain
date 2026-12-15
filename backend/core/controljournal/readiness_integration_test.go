@@ -59,8 +59,12 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
 		require.NoError(t, conn.Exec("SET search_path TO "+schema).Error)
 		defer func() { require.NoError(t, conn.Exec("RESET search_path").Error) }()
-		require.NoError(t, conn.AutoMigrate(&Policy{}))
 		for _, ddl := range []string{
+			`CREATE TABLE control_admission_policies (
+				tenant_id varchar(128) PRIMARY KEY,
+				requested varchar(16) NOT NULL CHECK (requested IN ('INHERIT', 'SHADOW')),
+				effective varchar(16) NOT NULL CHECK (effective = 'SHADOW'),
+				revision bigint NOT NULL, synced_at timestamptz)`,
 			"ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint",
 			"ALTER TABLE control_admission_policies ADD CONSTRAINT control_guard_shadow_only CHECK (activation_epoch IS NULL)",
 			stage,
@@ -73,8 +77,8 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 		}
 		j := &Journal{db: &rdb.RdbManager{Database: conn}}
 		ctx := core.WithTenant(t.Context(), "acme")
-		guard := GuardContract{Schema: schema, Table: "guarded_effect", Trigger: "guard_effect",
-			Function: "require_guard", Source: source, TriggerType: 19}
+		guard := GuardContract{Schema: schema, Function: "require_guard", DormantSource: source,
+			Triggers: []GuardTrigger{{Table: "guarded_effect", Trigger: "guard_effect", EventMask: 19}}}
 		var readOnly string
 		evidence, err := j.ReadReadiness(ctx, "acme", guard, func(tx *gorm.DB, _ time.Time, _ *ReadinessEvidence) error {
 			return tx.Raw("SHOW transaction_read_only").Row().Scan(&readOnly)
@@ -94,6 +98,7 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 			return evidence.Guard
 		}
 		for _, tc := range []struct{ name, want, alter string }{
+			{"unlogged stage", GuardIncorrect, "SET UNLOGGED"},
 			{"missing revision", GuardMissing, "DROP COLUMN prepared_revision"},
 			{"integer epoch", GuardIncorrect, "ALTER COLUMN prepared_epoch TYPE integer"},
 			{"nullable revision", GuardIncorrect, "ALTER COLUMN prepared_revision DROP NOT NULL"},

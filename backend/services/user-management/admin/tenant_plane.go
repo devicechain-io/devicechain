@@ -1230,6 +1230,9 @@ func (s *Service) UpdateTenantRole(ctx context.Context, token string, request *R
 		r.Description = request.Description.ApplyToNullString(r.Description)
 		r.Authorities = authorities
 		if err := tx.UpdateRole(ctx, r); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrTenantRoleNotFound
+			}
 			return err
 		}
 		updated, err = tx.TenantOwnedRole(ctx, caller.Tenant, token)

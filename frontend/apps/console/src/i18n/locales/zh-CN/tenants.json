@@ -1,4 +1,5 @@
 {
+  "editConflict": "编辑期间，此租户已被修改。请查看最新设置后重试。",
   "ssoDisabledToast": "{{token}} 不再要求单点登录。",
   "ssoEnabledToast": "{{token}} 现在要求单点登录。",
   "ssoEnableConfirm": "{{token}} 的成员将只能通过单点登录登录。他们的密码会话将在下次令牌刷新时结束，通常在几分钟内。超级用户不受影响。",

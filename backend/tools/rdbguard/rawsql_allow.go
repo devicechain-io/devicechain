@@ -54,9 +54,9 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- ddl-catalog ---
 	{
-		Path: "backend/services/command-delivery/model/control_activation.go", Func: "dispatchGuardsMatch", Count: 1,
+		Path: "backend/services/command-delivery/model/control_activation.go", Func: "legacyDispatchGuardDormant", Count: 1,
 		Why: "readiness and activation inspect only PostgreSQL trigger and function metadata to verify the " +
-			"dispatch guards' mode and source. The command and verdict table names identify catalog entries",
+			"v1.16 dispatch guard stays disabled with its frozen source. The command and verdict table names identify catalog entries",
 	},
 	{
 		Path: "backend/services/command-delivery/model/control_activation.go", Func: "Api.CommandGrantsClear", Count: 1,
@@ -85,6 +85,13 @@ var rawSQLAllowList = []siteEntry{
 		Path: "backend/core/test/secretstest/postgres.go", Func: "Stores", Count: 2,
 		Why: "integration-test helper only (build tag integration): CREATE SCHEMA and its cleanup's DROP SCHEMA " +
 			"... CASCADE for a throwaway schema whose name is secrets_it_ plus a nanosecond timestamp, formatted " +
+			"in because a schema name cannot be bound and must be unique per run. DDL on that test schema " +
+			"alone; touches no row",
+	},
+	{
+		Path: "backend/services/ai-inference/internal/testpg/postgres.go", Func: "Open", Count: 2,
+		Why: "integration-test helper only (build tag integration): CREATE SCHEMA and its cleanup's DROP SCHEMA " +
+			"... CASCADE for a throwaway schema whose name is ai_resolution_ plus a nanosecond timestamp, formatted " +
 			"in because a schema name cannot be bound and must be unique per run. DDL on that test schema " +
 			"alone; touches no row",
 	},
@@ -160,15 +167,15 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- metering ---
 	{
-		Path: "backend/services/device-management/internal/usageinventory/usage_inventory.go", Func: "sealUsageInventory", Count: 2,
-		Why: "one table lock to establish the UTC cutoff across all registry writers, then a grouped " +
+		Path: "backend/services/device-management/internal/usageinventory/usage_inventory.go", Func: "sealUsageInventory", Count: 1,
+		Why: "one statement locks registry writers across the UTC cutoff and computes a grouped " +
 			"registry balance under that lock. The balance is keyed by tenant_id and skips active erasures.",
 	},
 	{
 		Path: "backend/services/command-delivery/model/usage_commands.go", Func: "sealUsageCommands", Count: 1,
 		Why: "the instance-wide accepted-command seal: a table lock, taken only when the single coverage " +
-			"row says a new day is due, drains in-flight admissions before that row is advanced. It reads " +
-			"and writes no tenant rows; the counts are read afterwards under tenant scope.",
+			"row says a new day is due, drains in-flight admissions before that row is advanced. Its trigger folds " +
+			"writer counts grouped by tenant and day. The report reads totals under tenant scope.",
 	},
 	{
 		Path: "backend/services/event-management/model/usage.go", Func: "rollupHour", Count: 4,
@@ -219,6 +226,22 @@ var rawSQLAllowList = []siteEntry{
 			"the DISTINCT tenant_id values of commands and command_control_floors after a bound cursor. It " +
 			"selects tenant IDs only and writes nothing; each tenant's floor is then read and recorded under " +
 			"that tenant's own context",
+	},
+
+	{
+		Path: "backend/core/controljournal/journal.go", Func: "Journal.EnforcingDispatchLocators", Count: 1,
+		Why: "system discovery on one evidence shard returns only tenant and command IDs. Both joins " +
+			"equate tenant IDs and the worker reloads each command under its own tenant context",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 1,
+		Why: "claims a bound page of enforcing tenant IDs on one shard. The freshness subquery joins " +
+			"on tenant_id and the optional PostgreSQL expression only takes a transaction advisory lock",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.writeFloorBatch", Count: 1,
+		Why: "finds busy floor keys for the claimed tenants. Both reads bind the same tenant list and " +
+			"the comparison includes tenant_id, placement_epoch and incarnation. Returns tenant IDs only",
 	},
 
 	// --- tenant-write ---

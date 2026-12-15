@@ -175,6 +175,7 @@ function TenantDetail() {
       )}
       <TenantForm
         tenant={tenant}
+        onConflict={reload}
         onDone={(m) => {
           toast(m);
           reload();

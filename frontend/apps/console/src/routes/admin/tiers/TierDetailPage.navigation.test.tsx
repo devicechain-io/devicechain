@@ -15,6 +15,7 @@ const { updateTenantTier } = vi.hoisted(() => ({ updateTenantTier: vi.fn() }));
 function tier(token: string, name: string) {
   return {
     id: `id-${token}`,
+    revision: `rev-${token}`,
     token,
     name,
     description: `${name} description`,
@@ -80,6 +81,6 @@ describe('TierDetailPage across a direct tier-to-tier navigation', () => {
     expect(screen.getByDisplayValue('Silver Plan description')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Silver Plus' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(updateTenantTier).toHaveBeenCalledWith('silver', { name: 'Silver Plus' }));
+    await waitFor(() => expect(updateTenantTier).toHaveBeenCalledWith('silver', { expectedRevision: 'rev-silver', name: 'Silver Plus' }));
   });
 });

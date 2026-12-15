@@ -49,6 +49,8 @@ type FleetOperation struct {
 	// of an older release never works an operation a newer release defined.
 	DriverProtocol int32 `gorm:"not null;check:chk_fleet_operations_driver_protocol,driver_protocol >= 1"`
 
+	ClaimsRequired sql.NullBool // NULL on legacy reservations, which predate enforcement.
+
 	Intent      string `gorm:"not null;type:text"`
 	TargetKind  string `gorm:"not null;size:16"`
 	TargetCount int32  `gorm:"not null"`
@@ -157,6 +159,8 @@ type FleetOperationLine struct {
 	Settlement sql.NullString `gorm:"size:24;index:idx_fleet_operation_lines_settlement,priority:2;check:chk_fleet_operation_lines_settlement,settlement IS NULL OR (posting = 'POSTED' AND settlement IN ('CONFIRMED','FAILED','SUPERSEDED','AMBIGUOUS','RESOLVED_CONFIRMED','RESOLVED_FAILED','SERVER_APPLIED'))"`
 	Code       string         `gorm:"not null;size:64;default:''"`
 	Detail     string         `gorm:"not null;size:512;default:''"`
+
+	ClaimVerdict sql.NullString `gorm:"type:text"`
 
 	Prior          sql.NullString `gorm:"type:text;check:chk_fleet_operation_lines_prior,prior IS NULL OR posting = 'POSTED'"`
 	PostedValue    sql.NullString `gorm:"type:text"`

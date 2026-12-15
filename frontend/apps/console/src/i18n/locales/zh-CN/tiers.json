@@ -1,4 +1,5 @@
 {
+  "editConflict": "编辑期间，此等级已被修改。请查看最新设置后重试。",
   "aiModelsLoadError": "无法加载此层级的 AI 模型。",
   "ceilingsDescription": "此层级的每个租户所受的默认限制。留空表示使用平台默认值，这是一个真实的限制，绝不是不限量。仍可为单个租户设置覆盖值，该覆盖值会被记录为此层级的例外。",
   "ceilingsHeading": "上限",

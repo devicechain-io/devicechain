@@ -19,7 +19,7 @@ func TestGraphQLURLGolden(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, tc.want)
 		}
 	}
-	for _, e := range []ServiceEndpoint{{Hostname: "peer"}, {Port: 80}, {}} {
+	for _, e := range []ServiceEndpoint{{Hostname: "peer"}, {Port: 80}, {}, {Hostname: "   ", Port: 80}, {Hostname: "	", Port: 80}} {
 		if e.Configured() {
 			t.Fatalf("partial endpoint considered configured: %+v", e)
 		}

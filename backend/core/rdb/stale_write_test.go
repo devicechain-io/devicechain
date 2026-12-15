@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/conflict"
+	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
@@ -22,8 +23,9 @@ import (
 // the guarded write touches anything but the row it names.
 type staleWidget struct {
 	gorm.Model
-	Name  string
-	Parts []staleWidgetPart `gorm:"foreignKey:WidgetID"`
+	Name    string
+	Enabled bool
+	Parts   []staleWidgetPart `gorm:"foreignKey:WidgetID"`
 }
 
 type staleWidgetPart struct {
@@ -364,4 +366,66 @@ func TestAdvancingFromStoresTheClockWhenItHasMoved(t *testing.T) {
 	now = later
 	require.NoError(t, rdb.AdvancingFrom(db, loaded.UpdatedAt).Model(&loaded).Update("name", "x").Error)
 	assert.True(t, readWidget(t, db, row.ID).UpdatedAt.Equal(later))
+}
+
+func TestUpdateLoaded(t *testing.T) {
+	db := newStaleWidgetDBAt(t, func() time.Time { return frozen })
+	row := &staleWidget{Name: "original", Enabled: true, Parts: []staleWidgetPart{{Label: "part"}}}
+	require.NoError(t, db.Create(row).Error)
+	loaded := readWidget(t, db, row.ID)
+	require.Len(t, loaded.Parts, 1)
+	require.NoError(t, db.Unscoped().Delete(&loaded.Parts[0]).Error)
+	require.NoError(t, db.Model(&staleWidget{}).Where("id = ?", row.ID).UpdateColumn("name", "winner").Error)
+
+	cols := map[string]any{"enabled": false}
+	require.NoError(t, rdb.UpdateLoaded(db, &loaded, loaded.UpdatedAt, cols))
+	require.Equal(t, map[string]any{"enabled": false}, cols)
+	after := readWidget(t, db, row.ID)
+	assert.Equal(t, "winner", after.Name)
+	assert.False(t, after.Enabled)
+	assert.Empty(t, after.Parts)
+	assert.True(t, after.UpdatedAt.Equal(floorOf(frozen)))
+
+	// A child-only change still invalidates an editor's previous version.
+	require.NoError(t, rdb.UpdateLoaded(db, &after, after.UpdatedAt, nil))
+	require.True(t, readWidget(t, db, row.ID).UpdatedAt.After(floorOf(frozen)))
+	require.NoError(t, db.Unscoped().Delete(row).Error)
+	require.ErrorIs(t, rdb.UpdateLoaded(db, &loaded, loaded.UpdatedAt, cols), gorm.ErrRecordNotFound)
+	var count int64
+	require.NoError(t, db.Unscoped().Model(row).Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestUpdateLoadedRequiresLoadedKeyAndOwnsVersion(t *testing.T) {
+	db := newStaleWidgetDB(t)
+	row := &staleWidget{Name: "original"}
+	require.NoError(t, db.Create(row).Error)
+	require.ErrorContains(t, rdb.UpdateLoaded(db.Where("name = ?", "original"), &staleWidget{}, frozen,
+		map[string]any{"name": "other"}), "needs the loaded row")
+	for _, key := range []string{"updated_at", "UpdatedAt"} {
+		require.ErrorContains(t, rdb.UpdateLoaded(db, row, row.UpdatedAt, map[string]any{key: frozen}), "version")
+	}
+	require.Equal(t, "original", readWidget(t, db, row.ID).Name)
+}
+
+func TestUpdateLoadedRetainsTenantScope(t *testing.T) {
+	type scopedWidget struct {
+		gorm.Model
+		rdb.TenantScoped
+		Name string
+	}
+	db := newStaleWidgetDB(t)
+	require.NoError(t, db.AutoMigrate(&scopedWidget{}))
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	a := db.WithContext(core.WithTenant(t.Context(), "A"))
+	b := db.WithContext(core.WithTenant(t.Context(), "B"))
+	row := &scopedWidget{Name: "original"}
+	require.NoError(t, a.Create(row).Error)
+	cols := map[string]any{"name": "other"}
+	require.ErrorIs(t, rdb.UpdateLoaded(db, row, row.UpdatedAt, cols), core.ErrNoTenant)
+	require.ErrorIs(t, rdb.UpdateLoaded(b, row, row.UpdatedAt, cols), gorm.ErrRecordNotFound)
+	var stored scopedWidget
+	require.NoError(t, a.First(&stored, row.ID).Error)
+	require.Equal(t, "original", stored.Name)
+	require.NoError(t, rdb.UpdateLoaded(a, &stored, stored.UpdatedAt, cols))
 }

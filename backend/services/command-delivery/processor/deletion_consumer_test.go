@@ -4,17 +4,20 @@
 package processor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/entityevent"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -80,26 +83,49 @@ func TestDeletionConsumerUsesTheSharedFailureDisposition(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		err           error
+		noSink        bool
 		acks, letters int
 	}{
-		{"exhausted", errors.New("write failed"), 1, 1},
-		{"erased", rdb.ErrTenantPurged, 1, 0},
-		{"hold released", messaging.ErrHoldReleased, 0, 0},
+		{"exhausted", errors.New("write failed"), false, 1, 1},
+		{"no sink", errors.New("write failed"), true, 1, 0},
+		{"erased", rdb.ErrTenantPurged, false, 1, 0},
+		{"hold released", messaging.ErrHoldReleased, false, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := &deletionFake{err: tc.err}
 			dead := &deadRecorder{}
-			rc := NewDeletionConsumer(&core.Microservice{InstanceId: "inst", FunctionalArea: "command-delivery"}, nil, core.NewNoOpLifecycleCallbacks(), api, testDeadSink(dead))
+			ms := &core.Microservice{InstanceId: "inst", FunctionalArea: "command-delivery"}
+			var sink *deadletter.Sink
+			if !tc.noSink {
+				sink = deadletter.NewProducer(ms).NewSink(dead)
+			}
+			rc := NewDeletionConsumer(ms, nil, core.NewNoOpLifecycleCallbacks(), api, sink)
 			payload, err := entityevent.MarshalEntityDeletedEvent(&entityevent.EntityDeletedEvent{
 				EntityType: entity.TypeDevice, EntityToken: "valve-7", DeletedTime: time.Now().UTC(),
 			})
 			require.NoError(t, err)
+			// Unknown protobuf fields put the fact over the cap without changing the token.
+			payload = append(payload, bytes.Repeat([]byte{0x28, 1}, 2100)...)
 			ack := &gateAck{}
 			msg := messaging.NewConsumedMessage("inst.acme.entity-deleted", payload, messaging.MaxDeliver, nil, ack).
 				WithOrigin(messaging.Origin{Suffix: streams.EntityDeleted, Stream: "inst_entity-deleted", Consumer: "inst_command-delivery_entity-deleted", Seq: 5})
-			rc.handle(context.Background(), msg)
-			assert.Equal(t, tc.acks, ack.n)
-			assert.Len(t, dead.msgs, tc.letters)
+			var logs bytes.Buffer
+			rc.handle(zerolog.New(&logs).WithContext(t.Context()), msg)
+			require.Len(t, api.calls, 1)
+			require.Equal(t, tc.acks, ack.n)
+			require.Len(t, dead.msgs, tc.letters)
+			if tc.noSink {
+				require.Contains(t, logs.String(), "without a dead-letter sink")
+			}
+			if tc.letters > 0 {
+				letter, err := deadletter.Unmarshal(dead.msgs[0].Value)
+				require.NoError(t, err)
+				require.Equal(t, deadletter.ReasonExhausted, letter.Reason)
+				require.Equal(t, "valve-7", letter.Reference)
+				require.Equal(t, tc.err.Error(), letter.Detail)
+				require.Equal(t, "an entity-deleted fact could not be applied after every delivery attempt", letter.Summary)
+				require.Equal(t, payload[:4096], []byte(letter.Payload))
+			}
 		})
 	}
 }

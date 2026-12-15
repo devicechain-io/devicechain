@@ -333,7 +333,8 @@ var exemptions = []Exemption{
 		Schema: "command-delivery", Name: "usage_command_coverage", Class: ClassExempt,
 		Reason: "a single instance-wide row holding the first UTC day the command admission " +
 			"counter covers and the last day it has sealed: two dates. It names no tenant; the " +
-			"counts live in tenant_usage_commands, which carries tenant_id and is swept.",
+			"counts live in tenant_usage_command_stripes (open days) and tenant_usage_commands " +
+			"(sealed days), which carry tenant_id and are swept.",
 	},
 	{
 		Schema: "ai-inference", Name: "usage_ai_coverage", Class: ClassExempt,

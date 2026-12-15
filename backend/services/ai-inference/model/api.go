@@ -312,7 +312,6 @@ func (api *Api) UpdateAIProvider(ctx context.Context, token string, request *AIP
 		return nil, err
 	}
 	beforeBinding, afterBinding := providerBinding(current.Kind, current.Endpoint), providerBinding(kind, endpoint)
-	bindingChanged := len(beforeBinding.Diff(afterBinding)) != 0
 	if err := credbinding.Guard("AI provider", token, beforeBinding, afterBinding, request.Secret.Set, func() (bool, error) { return api.Secrets.Exists(ctx, AIProviderSecretRef(current.ID)) }); err != nil {
 		return nil, err
 	}
@@ -325,22 +324,38 @@ func (api *Api) UpdateAIProvider(ctx context.Context, token string, request *AIP
 		}
 	}
 
-	fields := map[string]any{
-		"name":        name,
-		"description": description,
-		"kind":        kind,
-		"endpoint":    endpoint,
-		"model":       modelID,
-		"params":      params,
-		"enabled":     enabled,
-	}
-
 	write := func(db *gorm.DB) error {
-		if expectedUpdatedAt != nil {
-			return rdb.UpdateIfUnmoved(db, current, current.UpdatedAt, fields, ErrConflict)
+		// Changes to the destination or key depend on the binding we checked.
+		// Protect that snapshot even without a caller-supplied version.
+		if expectedUpdatedAt != nil || request.Kind.Set || request.Endpoint.Set || request.Secret.Set {
+			return rdb.UpdateIfUnmoved(db, current, current.UpdatedAt, map[string]any{
+				"name":        name,
+				"description": description,
+				"kind":        kind,
+				"endpoint":    endpoint,
+				"model":       modelID,
+				"params":      params,
+				"enabled":     enabled,
+			}, ErrConflict)
 		}
-		// Last-write-wins for the folded fields only. The loaded primary key
-		// preserves a concurrent rename and identifies the row for the journal.
+		// Only write supplied fields. In particular, a description edit must
+		// never restore the enabled flag read before a concurrent disable.
+		fields := map[string]any{}
+		if request.Name.Set {
+			fields["name"] = name
+		}
+		if request.Description.Set {
+			fields["description"] = description
+		}
+		if request.Model.Set {
+			fields["model"] = modelID
+		}
+		if request.Params.Set {
+			fields["params"] = params
+		}
+		if request.Enabled.Set {
+			fields["enabled"] = enabled
+		}
 		res := rdb.AdvancingFrom(db, current.UpdatedAt).Model(current).Updates(fields)
 		if res.Error != nil {
 			return res.Error
@@ -351,9 +366,9 @@ func (api *Api) UpdateAIProvider(ctx context.Context, token string, request *AIP
 		return nil
 	}
 
-	if bindingChanged && secret != nil {
-		// The destination and its key must commit together. In particular, a
-		// lost version race must roll back a successful replacement or clear.
+	if secret != nil {
+		// A key change and its provider version must commit together even
+		// when the destination stays the same.
 		err = api.sys(ctx).Transaction(func(tx *gorm.DB) error {
 			store, err := secrets.BindTx(api.Secrets, tx)
 			if err != nil {
@@ -364,7 +379,6 @@ func (api *Api) UpdateAIProvider(ctx context.Context, token string, request *AIP
 			}
 			return write(tx)
 		})
-		secret = nil // Already applied in the transaction.
 	} else {
 		err = write(api.sys(ctx))
 	}
@@ -372,15 +386,18 @@ func (api *Api) UpdateAIProvider(ctx context.Context, token string, request *AIP
 		return nil, err
 	}
 	// Reload the row we wrote even if its token has since been renamed or reused.
-	return api.reloadWithSecret(ctx, current.ID, secret)
+	var reloaded AIProvider
+	if err := api.sys(ctx).First(&reloaded, current.ID).Error; err != nil {
+		return nil, err
+	}
+	return &reloaded, nil
 }
 
 // RenameAIProvider changes a provider's token, and changes nothing else.
 //
 // 🔴 IT EXISTS BECAUSE THE RENAME WAS A REAL CAPABILITY THE UPDATE PAYLOAD CARRIED. The
 // write-only key handle is keyed by the provider's IMMUTABLE ID (AIProviderSecretRef),
-// so a rename keeps it bound — which reloadWithSecret's comment has said in as many
-// words since the handle was designed. Grants and function assignments reference the
+// so a rename keeps it bound. Grants and function assignments reference the
 // provider by its numeric id too, so a rename cannot orphan a tier's menu or a tenant's
 // choice either.
 //
@@ -516,22 +533,6 @@ func updatedSecret(field dcgraphql.OptionalString) *string {
 		return &cleared
 	}
 	return field.Value
-}
-
-// reloadWithSecret applies the write-only secret (keyed by the provider's immutable
-// id, so a rename never orphans it) and reloads that same id in the system scope
-// for the bumped updated_at, even if its token has been renamed or reused.
-func (api *Api) reloadWithSecret(ctx context.Context, id uint, secret *string) (*AIProvider, error) {
-	if secret != nil {
-		if err := applyProviderSecret(ctx, api.Secrets, id, secret); err != nil {
-			return nil, err
-		}
-	}
-	var reloaded AIProvider
-	if err := api.sys(ctx).First(&reloaded, id).Error; err != nil {
-		return nil, err
-	}
-	return &reloaded, nil
 }
 
 // applyProviderSecret writes the provider's API key to the store to match the

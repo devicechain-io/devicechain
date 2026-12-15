@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
+	"github.com/devicechain-io/dc-outbound-connectors/schema"
 	"github.com/glebarez/sqlite"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
@@ -47,6 +49,8 @@ func newTestApiDSN(t *testing.T, dsn string) *Api {
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(&Connector{}, &ConnectorVersion{}))
 	require.NoError(t, rdb.CreateTenantTokenIndex(db, &Connector{}))
+	require.NoError(t, schema.NewConnectorRenameSchema().Migrate(db))
+	require.NoError(t, schema.NewConnectorRenameSchema().Migrate(db))
 	require.NoError(t, secrets.NewSecretStoreSchema().Migrate(db))
 	kek, err := secrets.NewInstanceKeyProvider(testRootKey)
 	require.NoError(t, err)
@@ -233,6 +237,81 @@ func TestRenameConnectorRejectsSourceRenameAndReuse(t *testing.T) {
 	}
 }
 
+func TestRollbackReturnsTheConnectorItActuallyUpdated(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	a, err := api.CreateConnector(ctx, &ConnectorCreateRequest{Token: "pager", Type: string(ConnectorTypeMQTT), Config: mqttConfig})
+	require.NoError(t, err)
+	_, err = api.PublishConnector(ctx, "pager", nil, nil, "author", nil)
+	require.NoError(t, err)
+	_, err = api.UpdateConnector(ctx, "pager", connectorEdit(ConnectorTypeKafka, `{"addresses":["k:9092"],"topic":"t"}`), nil)
+	require.NoError(t, err)
+	b, err := api.CreateConnector(ctx, &ConnectorCreateRequest{Token: "other", Type: string(ConnectorTypeMQTT), Config: mqttConfig})
+	require.NoError(t, err)
+
+	// Only a reload outside the write transaction allows another writer in.
+	lookups := 0
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:reuse_rollback", func(tx *gorm.DB) {
+		if _, inTx := tx.Statement.ConnPool.(gorm.TxCommitter); inTx || tx.Statement.Table != "connectors" {
+			return
+		}
+		lookups++
+		if lookups == 2 {
+			require.NoError(t, api.RDB.DB(ctx).Model(a).Update("token", "archived").Error)
+			require.NoError(t, api.RDB.DB(ctx).Model(b).Update("token", "pager").Error)
+		}
+	}))
+
+	got, err := api.RollbackConnector(ctx, "pager", 1)
+	require.NoError(t, err)
+	require.Equal(t, a.ID, got.ID)
+	require.Equal(t, "pager", got.Token)
+	require.JSONEq(t, mqttConfig, string(got.Config))
+	require.Equal(t, 1, lookups)
+	var stored Connector
+	require.NoError(t, api.RDB.Database.Transaction(func(tx *gorm.DB) error {
+		return tx.WithContext(ctx).First(&stored, a.ID).Error
+	}))
+	require.True(t, got.UpdatedAt.Equal(stored.UpdatedAt))
+}
+
+func TestConnectorDiscoveryByIDIsTenantConfined(t *testing.T) {
+	api := newTestApi(t)
+	ctx := context.Background()
+	tenants := []context.Context{core.WithTenant(ctx, "acme"), core.WithTenant(ctx, "other")}
+	var ids [2][]uint
+	for i, tenant := range tenants {
+		rows := make([]Connector, rdb.MaxPageSize+1)
+		for j := range rows {
+			rows[j].ID = uint(2*j + i + 1)
+			rows[j].Token = fmt.Sprintf("link-%d", j)
+			rows[j].Type = "mqtt"
+			rows[j].Config = []byte(mqttConfig)
+			ids[i] = append(ids[i], rows[j].ID)
+		}
+		require.NoError(t, api.RDB.DB(tenant).CreateInBatches(&rows, 50).Error)
+		_, err := api.PublishConnector(tenant, rows[rdb.MaxPageSize].Token, nil, nil, "author", nil)
+		require.NoError(t, err)
+	}
+	for i, tenant := range tenants {
+		first, err := api.ConnectorIDsAfter(tenant, 0)
+		require.NoError(t, err)
+		require.Equal(t, ids[i][:rdb.MaxPageSize], first)
+		last, err := api.ConnectorIDsAfter(tenant, first[len(first)-1])
+		require.NoError(t, err)
+		require.Equal(t, ids[i][rdb.MaxPageSize:], last)
+		v, err := api.LatestPublishedConnectorByID(tenant, last[0])
+		require.NoError(t, err)
+		require.Equal(t, last[0], v.ConnectorID)
+		_, err = api.LatestPublishedConnectorByID(tenant, ids[1-i][rdb.MaxPageSize])
+		require.ErrorIs(t, err, ErrNotPublished)
+	}
+	_, err := api.ConnectorIDsAfter(ctx, 0)
+	require.ErrorIs(t, err, core.ErrNoTenant)
+	_, err = api.LatestPublishedConnectorByID(ctx, ids[0][rdb.MaxPageSize])
+	require.ErrorIs(t, err, core.ErrNoTenant)
+}
+
 func TestRenameConnectorReturnsTheRowItUpdated(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(context.Background(), "acme")
@@ -264,6 +343,84 @@ func TestRenameConnectorReturnsTheRowItUpdated(t *testing.T) {
 	require.Positive(t, lookups, "the hook must observe the initial lookup")
 	require.Equal(t, a.ID, got.ID)
 	require.Equal(t, "alerts", got.Token)
+}
+
+func TestV116DeleteOverlappingRenameAndTokenReuse(t *testing.T) {
+	api := newTestApiDSN(t, ":memory:?_pragma=foreign_keys(1)")
+	checkV116DeleteOverlappingRenameAndTokenReuse(t, api, core.WithTenant(context.Background(), "acme"))
+}
+
+func checkV116DeleteOverlappingRenameAndTokenReuse(t *testing.T, api *Api, ctx context.Context) {
+	t.Helper()
+	create := func(secret string) *ConnectorVersion {
+		t.Helper()
+		_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{
+			Token: "shared", Type: string(ConnectorTypeMQTT), Config: mqttConfig, Secret: &secret,
+		})
+		require.NoError(t, err)
+		v, err := api.PublishConnector(ctx, "shared", nil, nil, "author", nil)
+		require.NoError(t, err)
+		return v
+	}
+	a := create("first")
+	matches, err := api.ConnectorsByToken(ctx, []string{"shared"})
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	id := matches[0].ID
+	_, err = api.RenameConnector(ctx, "shared", "renamed")
+	require.NoError(t, err)
+	b := create("second")
+
+	// Resume v1.16 after its lookup. Only a failed transaction prevents
+	// that pod from also removing the original connector's credential.
+	oldDelete := func(token string) error {
+		tx := api.RDB.DB(ctx).Begin()
+		if tx.Error != nil {
+			return tx.Error
+		}
+		if err := tx.Unscoped().Where("connector_id = ?", id).Delete(&ConnectorVersion{}).Error; err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Unscoped().Where("token = ?", token).Delete(&Connector{}).Error; err != nil {
+			tx.Rollback()
+			return err
+		}
+		if tx.Dialector.Name() == "sqlite" {
+			// SQLite leaves the transaction open when a deferred key fails at
+			// COMMIT, so run the commit-time check by hand and abort. PostgreSQL
+			// aborts the transaction itself.
+			var violations []map[string]any
+			if err := tx.Raw("PRAGMA foreign_key_check").Scan(&violations).Error; err != nil {
+				tx.Rollback()
+				return err
+			}
+			if len(violations) != 0 {
+				tx.Rollback()
+				return fmt.Errorf("deferred foreign key violated at commit: %v", violations)
+			}
+		}
+		return tx.Commit().Error
+	}
+	err = oldDelete("shared")
+	if err == nil {
+		ref, err := ConnectorSecretRef(ctx, id)
+		require.NoError(t, err)
+		require.NoError(t, api.Secrets.Delete(ctx, ref))
+	}
+	assert.Error(t, err)
+	for token, want := range map[string]*ConnectorVersion{"renamed": a, "shared": b} {
+		got, err := api.LatestPublishedConnector(ctx, token)
+		if assert.NoError(t, err, token) {
+			assert.Equal(t, want.ID, got.ID)
+			assert.Equal(t, want.ConnectorID, got.ConnectorID)
+		}
+	}
+	require.Equal(t, "first", secretValue(t, api, ctx, "renamed"))
+	require.Equal(t, "second", secretValue(t, api, ctx, "shared"))
+
+	// The deferred check must still permit a matching versions-first delete.
+	require.NoError(t, oldDelete("renamed"))
 }
 
 func TestDeleteConnectorCannotSplitIdentityAcrossRenameAndReuse(t *testing.T) {

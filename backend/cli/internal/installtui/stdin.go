@@ -18,10 +18,9 @@ import (
 
 // stdinGate is the one reader of stdin for the life of a run.
 //
-// 🔴 THE PROGRAM'S READER CAN OUTLIVE THE PROGRAM. When Bubble Tea is killed, or recovers
-// a panic, it returns without waiting for its input loop, and a read that loop already
-// started is still under way. If the plain prompt then read stdin as well, two readers
-// would race for one answer: whichever got the "y" would decide, and the other would
+// 🔴 THE PROGRAM'S READER CAN OUTLIVE THE PROGRAM. Bubble Tea bounds the wait for its
+// input loop on shutdown. If a read is still under way when the plain prompt starts,
+// two readers would race for one answer: whichever got the "y" would decide, and the other would
 // block. So the program never reads stdin itself. It reads through this gate, every read
 // of stdin goes through one lock, and handOver closes the program's side: from then on it
 // reads nothing, and whatever its last read was given is passed to the plain prompt.
@@ -34,8 +33,8 @@ import (
 // screen), for the life of the process; it never reads stdin again, so it cannot take
 // the plain prompt's answer. No release up to the pins fixes it.
 //
-// On Unix the program reads through the gate, and the gate, not Bubble Tea, owns the
-// cancelable reader under that read (see programFile). On a Windows console Bubble Tea
+// On Unix Bubble Tea can cancel its wait for input. The gate can also cancel a read
+// already inside programRead (see stopProgram). On a Windows console Bubble Tea
 // reads console input records from the console handle directly, which no reader can stand
 // in for without losing resize and key events, so there the gate serialises the plain
 // prompt's reads only.
@@ -113,13 +112,9 @@ func (g *stdinGate) programSource() (io.Reader, error) {
 // stopProgram ends the program's reading, once its Run has returned: a read under way is
 // cancelled without taking any input, and every later one reads nothing.
 //
-// 🔴 THE READER IS CLOSED ONLY AFTER ITS READ HAS RETURNED. Bubble Tea v2.1.1, killed or
-// recovering a panic, cancels its cancelable reader and closes it at once, while its input
-// loop may still be inside the reader's wait, reading the very descriptors the close tears
-// down (a data race inside cancelreader, between its Close and its wait's Fd calls). So the
-// program is never given a reader Bubble Tea can close: here the cancel comes first, then
-// the read lock, which a read under way holds until it has returned, and only then the
-// close. A reader that cannot cancel (a platform without one) is left as it is: a read it
+// Cancel before taking readMu so an idle read can wake up. Only close the gate's
+// reader after that read has released the lock and stopped using its descriptors.
+// A reader that cannot cancel (a platform without one) is left as it is: a read it
 // has under way takes nothing from the plain prompt, to which it passes what it reads.
 func (g *stdinGate) stopProgram() {
 	g.mu.Lock()
@@ -295,3 +290,4 @@ func (f gatedFile) Read(p []byte) (int, error)  { return f.g.programRead(p) }
 func (f gatedFile) Write(p []byte) (int, error) { return f.f.Write(p) }
 func (f gatedFile) Close() error                { return nil }
 func (f gatedFile) Fd() uintptr                 { return f.f.Fd() }
+func (f gatedFile) Name() string                { return f.f.Name() }

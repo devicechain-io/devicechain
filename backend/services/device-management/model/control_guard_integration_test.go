@@ -21,7 +21,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestPostgresControlGuardShadowRollAndRollback(t *testing.T) {
+func TestPostgresControlGuardShadowRollAndReplay(t *testing.T) {
 	api, ctx, tenant := controlPG(t)
 	sys := core.WithSystemContext(ctx)
 	db := api.RDB.DB(sys)
@@ -37,6 +37,25 @@ func TestPostgresControlGuardShadowRollAndRollback(t *testing.T) {
 		require.NoError(t, schema.NewControlGuardSchema().Migrate(tx))
 		return schema.NewControlGuardSchema().Migrate(tx)
 	}))
+	state, err := schema.DeviceGuardV118().Inspect(db)
+	require.NoError(t, err)
+	require.Equal(t, controljournal.GuardDormant, state)
+	// Use one physical connection across the arm, as a pod with a
+	// cached whole-row policy query does. A lost migration marker replays.
+	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+		const warmed = `SELECT * FROM "device-management".control_admission_policies LIMIT 1`
+		for range 2 {
+			rows, err := conn.Raw(warmed).Rows()
+			require.NoError(t, err)
+			require.NoError(t, rows.Close())
+			require.NoError(t, schema.NewControlGuardArmSchema().Migrate(conn))
+			assertDeviceControlGuardCatalog(t, conn)
+		}
+		return nil
+	}))
+	var staged int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM "device-management".control_activation_stages`).Scan(&staged).Error)
+	require.Zero(t, staged)
 	assertDeviceControlGuardCatalog(t, db)
 	var after string
 	require.NoError(t, db.Raw(`SELECT prosrc FROM pg_catalog.pg_proc WHERE oid = '"device-management".dc_require_attr_protocol()'::regprocedure`).Scan(&after).Error)
@@ -48,10 +67,6 @@ func TestPostgresControlGuardShadowRollAndRollback(t *testing.T) {
 
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
 	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
-	lock := db.Begin()
-	require.NoError(t, lock.Error)
-	defer lock.Rollback()
-	require.NoError(t, lock.Exec(`LOCK TABLE "device-management".control_admission_policies IN ACCESS EXCLUSIVE MODE`).Error)
 	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	oldWorkerWrite := func(value string) {
@@ -66,8 +81,18 @@ WHERE tenant_id = ? AND entity_type = 'device' AND scope = 'SHARED' AND attr_key
 	oldWorkerWrite("legacy-mixed")
 	setSharedClimate(t, api, bounded, "d-arid", "v112-mixed")
 	oldWorkerWrite("legacy-rollback")
-	require.NoError(t, lock.Rollback().Error)
 	require.NoError(t, api.FlushControlObservations(ctx))
+	deleted, err := api.DeleteDevice(ctx, "d-humid")
+	require.NoError(t, err)
+	require.True(t, deleted)
+	seedDevice(t, api, ctx, "old-orphan")
+	setSharedClimate(t, api, ctx, "old-orphan", "legacy")
+	orphan := controlDeviceID(t, api, ctx, "old-orphan")
+	require.NoError(t, db.Exec("DELETE FROM devices WHERE id = ? AND tenant_id = ?", orphan, tenant).Error)
+	require.NoError(t, api.SweepDeviceAttributeOrphans(ctx))
+	remaining, err := api.CountOrphanedDeviceAttributes(ctx)
+	require.NoError(t, err)
+	require.Zero(t, remaining)
 	require.NoError(t, api.ControlJournal.Close(ctx))
 	require.False(t, control.Enforced)
 	plan, err := tenantpurge.Classify(sys, db)
@@ -138,10 +163,9 @@ func enforcingGuardTx(t *testing.T, db *gorm.DB, tenant string) *gorm.DB {
 	tx := db.Begin()
 	require.NoError(t, tx.Error)
 	t.Cleanup(func() { _ = tx.Rollback().Error })
-	// Only this rolled-back fixture may remove the v1.13 constraints and arm a tenant.
+	// Only this rolled-back fixture may remove the constraints and force a tenant.
 	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".control_admission_policies
 DROP CONSTRAINT control_guard_shadow_only, DROP CONSTRAINT control_admission_policies_effective_check`).Error)
-	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_control_write`).Error)
 	require.NoError(t, tx.Exec(`INSERT INTO "device-management".control_admission_policies
 (tenant_id, requested, effective, revision, activation_epoch) VALUES (?, 'SHADOW', 'ENFORCE', 3, 17)`, tenant).Error)
 	return tx
@@ -206,15 +230,14 @@ func TestClaimsWriterAndCleanupOnPostgres(t *testing.T) {
 	require.NoError(t, tx.Exec(clearMarker).Error)
 	require.NoError(t, refuseDeleteOfGateway(tx, id))
 	require.NoError(t, deleteEntityAttributesOnTx(tx, entity.TypeDevice, id))
+	var left int64
+	require.NoError(t, tx.Unscoped().Model(&EntityAttribute{}).Where("entity_id IN ?", []uint{id, orphan}).Count(&left).Error)
+	require.Zero(t, left)
 }
 
 func assertDeviceControlGuardCatalog(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	var matches int
-	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_catalog.pg_trigger t
-JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-WHERE t.tgrelid = '"device-management".entity_attributes'::regclass AND t.tgname = 'dc_enforce_control_write'
-  AND NOT t.tgisinternal AND t.tgtype = 31 AND t.tgenabled = 'D' AND t.tgqual IS NULL
-  AND p.oid = '"device-management".dc_require_control_write()'::regprocedure AND p.prosrc = ?`, schema.DeviceControlGuardFunctionSource).Scan(&matches).Error)
-	require.Equal(t, 1, matches)
+	state, err := schema.DeviceGuardV118().Inspect(db)
+	require.NoError(t, err)
+	require.Equal(t, controljournal.GuardArmed, state)
 }

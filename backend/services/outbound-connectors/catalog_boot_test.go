@@ -53,13 +53,13 @@ func TestStartsUnderItsDeclaredCatalogWithTheLpwanDownlinkEnabled(t *testing.T) 
 	require.NotNil(t, LpwanAcks, "the acknowledgement feed was not built")
 }
 
-func startUnderCatalog(t *testing.T, rawConfig string, configure func(*core.Microservice)) {
+func startUnderCatalog(t *testing.T, rawConfig string, configure func(*core.Microservice), brokerOpts ...permtest.Option) *permtest.Broker {
 	t.Helper()
 	instance := fmt.Sprintf("catalogboot%d", time.Now().UnixNano())
 	// The broker holds the area's login to exactly the permissions natsauth generates for it, so this
 	// is also the area's permission test: the real wiring runs against it and the broker's log of
 	// refusals is asserted empty at the end.
-	broker := permtest.Start(t, instance)
+	broker := permtest.Start(t, instance, brokerOpts...)
 
 	savedMs, savedCfg, savedSvc, savedNats := Microservice, Configuration, Svc, NatsManager
 	savedMetrics, savedUnres, savedDead := DispatchMetrics, EgressUnresolved, DeadLetters
@@ -118,4 +118,5 @@ func startUnderCatalog(t *testing.T, rawConfig string, configure func(*core.Micr
 		"starting under the catalog: connector-dispatch reader, connector-dispatch-dead and dead-letters writers, max-delivery recorder")
 	require.NotNil(t, Consumer, "createNatsComponents built no dispatch consumer")
 	broker.RequireNoViolations(t)
+	return broker
 }

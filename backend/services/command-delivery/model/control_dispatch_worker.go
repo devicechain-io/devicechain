@@ -101,6 +101,13 @@ func (api *Api) runControlFloorSync(ctx context.Context, group int, age, pending
 func (api *Api) syncControlFloors(ctx context.Context, group int, after *string) (populated, complete, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchFloorInterval)
 	defer cancel()
+	// An enforcing build refreshes its ENFORCE tenants first. The general
+	// scan below still covers every other tenant with what is left of the
+	// tick: readiness needs a current floor before a tenant can activate.
+	owned := make(map[string]bool)
+	if api.checksControl() {
+		api.syncEnforcingFloors(ctx, group, owned)
+	}
 	page, err := api.ControlJournal.ControlFloorTenants(ctx, group, *after, dispatchFloorPage)
 	if err != nil {
 		return false, false, false
@@ -137,7 +144,7 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, after *string)
 		}
 		*after = tenant
 		tctx := core.WithTenant(ctx, tenant)
-		if api.RDB.EvidencePlacementOf(tctx).Group != group {
+		if owned[tenant] || api.RDB.EvidencePlacementOf(tctx).Group != group {
 			continue
 		}
 		fact, err := api.readControlFloor(tctx)
@@ -162,11 +169,35 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, after *string)
 // starts over on the tick after a short page (not one idle tick later), and pages on within the
 // tick while half of it is left; only a shard too large for that falls behind, and its dispatches
 // defer, which is the fail-closed answer.
+//
+// An enforcing build first spends the half-tick budget on ENFORCE tenants, fairly across
+// tenants and nearest expiry first, so a SHADOW backlog cannot starve them. The ID scan then
+// continues with what is left: SHADOW verdicts still gate readiness before activation.
 func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uint) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchFloorInterval)
 	defer cancel()
 	started := api.dispatchClock()
 	active := []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
+	if api.checksControl() {
+		// Re-rank every tick. A moving expiry order is not an ID cursor.
+		due, err := api.ControlJournal.EnforcingDispatchLocators(ctx, group, dispatchFloorCapacity, active)
+		if err != nil {
+			return
+		}
+		for len(due) > 0 {
+			// Preserve tenant turns, coalescing consecutive work for DM.
+			tenant := due[0].TenantId
+			var ids []uint
+			for len(due) > 0 && due[0].TenantId == tenant && len(ids) < dispatchFloorPage {
+				ids = append(ids, due[0].ID)
+				due = due[1:]
+			}
+			api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, api.dispatchClock())
+			if ctx.Err() != nil || api.dispatchClock().Sub(started) >= dispatchFloorInterval/2 {
+				return
+			}
+		}
+	}
 	for {
 		candidates, err := api.ControlJournal.DispatchCommandLocators(ctx, group, *cursor, dispatchFloorPage, active)
 		if err != nil {
@@ -224,12 +255,24 @@ func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, a
 		effect ControlEffect
 	}
 	groups := make(map[question][]Command)
+	byID := make(map[uint]Command, len(commands))
 	for _, cmd := range commands {
+		byID[cmd.ID] = cmd
+	}
+	var order []question
+	for _, id := range ids {
+		cmd, found := byID[id]
+		if !found {
+			continue
+		}
 		q := question{cmd.Name, dispatchControlEffect(cmd)}
+		if _, exists := groups[q]; !exists {
+			order = append(order, q)
+		}
 		groups[q] = append(groups[q], cmd)
 	}
-	for q, commands := range groups {
-		api.syncDispatchGroup(ctx, tenant, q.point, q.effect, commands, capture)
+	for _, q := range order {
+		api.syncDispatchGroup(ctx, tenant, q.point, q.effect, groups[q], capture)
 	}
 }
 

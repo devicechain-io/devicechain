@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // SQLite has no statement trigger. Recount the tiny fixture after updates.
@@ -159,8 +160,17 @@ func TestFleetWaveDueAndRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, FleetHoldPostError, r.Hold)
 	require.Equal(t, op.ExecutionEpoch, f.op().ExecutionEpoch)
+	// Only a later wave has a dependency failure. Contention in the
+	// active wave must clear the previous hold even during backoff.
+	require.NoError(t, f.db.Model(&lines[2]).Updates(map[string]any{"attempts": 1, "last_error_code": FleetHoldPostError}).Error)
+	require.NoError(t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ? AND wave_no = 0", op.ID).
+		Update("last_error_code", "DEVICE_BUSY").Error)
+	r, err = f.api.DriveFleetOperation(f.ctx, op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	require.Empty(t, r.Hold)
 	rt, err := f.api.FleetOperationRuntimeOf(f.ctx, op)
 	require.NoError(t, err)
+	require.Empty(t, rt.HoldCode)
 	require.Zero(t, rt.PaceIssued)
 }
 
@@ -207,6 +217,54 @@ WHEN NEW.kind='WAVE_OPENED' BEGIN SELECT RAISE(ABORT, 'reject promotion'); END`)
 	require.False(t, f.op().ClosedAt.Valid)
 }
 
+func TestFleetWaveErasedSuccessors(t *testing.T) {
+	f := newSnapshotCopyFixture(t, 6)
+	op := startWaveFixture(t, f)
+	lines := f.lines(op)
+	require.NoError(t, f.db.Model(op).Update("eff_failure_threshold", 1).Error)
+	require.NoError(t, f.db.Model(&lines[0]).Update("posting", "REFUSED").Error)
+	require.NoError(t, f.db.Model(&lines[1]).Update("posting", "POSTED").Error)
+	require.NoError(t, f.db.Transaction(func(tx *gorm.DB) error {
+		for _, line := range lines[2:] {
+			if err := redactFleetDeviceOnTx(tx, uint(line.TargetId.Int64)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	// No posting remains, but wave zero still needs its evidence.
+	r, err := f.api.DriveFleetOperation(f.ctx, op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	require.Empty(t, r.Paused)
+	require.Equal(t, op.ExecutionEpoch, f.op().ExecutionEpoch)
+	require.NoError(t, f.db.Model(&lines[1]).Update("settlement", "CONFIRMED").Error)
+	for wave := 1; wave <= 2; wave++ {
+		r, err = f.api.DriveFleetOperation(f.ctx, op.Token, DefaultFleetCaps)
+		require.NoError(t, err)
+		require.Empty(t, r.Paused)
+		require.EqualValues(t, wave, f.op().ActiveWave.Int32)
+	}
+	r, err = f.api.DriveFleetOperation(f.ctx, op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	require.True(t, r.Dispatched)
+	require.Equal(t, FleetDispatchDispatched, f.op().Dispatch)
+}
+
+func TestFleetWaveCounterMismatchBeforePosting(t *testing.T) {
+	f := newSnapshotCopyFixture(t, 6)
+	op := startWaveFixture(t, f)
+	line := f.lines(op)[0]
+	require.NoError(t, f.db.Model(&line).Updates(map[string]any{"posting": "POSTED", "settlement": "FAILED"}).Error)
+	require.NoError(t, f.db.Model(op).Update("eff_failure_threshold", 1).Error)
+	// Both levels still cover their targets, but the total hides the
+	// failure while another line in the active wave remains eligible.
+	require.NoError(t, f.db.Model(&FleetOperationCounter{}).Where("operation_id = ?", op.ID).Update("failures", 0).Error)
+	_, err := f.api.DriveFleetOperation(f.ctx, op.Token, DefaultFleetCaps)
+	require.ErrorIs(t, err, errFleetWaveState)
+	require.Equal(t, op.ExecutionEpoch, f.op().ExecutionEpoch)
+}
+
 func TestFleetWaveCounterIntegrity(t *testing.T) {
 	f := newSnapshotCopyFixture(t, 3)
 	op := startWaveFixture(t, f)
@@ -249,17 +307,27 @@ func TestFleetAbortBoundedAndOrdered(t *testing.T) {
 		more[i] = FleetOperationLine{OperationId: int64(op.ID), Ordinal: int32(i + 3), Posting: FleetPostingPlanned}
 	}
 	require.NoError(t, db.CreateInBatches(&more, 200).Error)
+	var planned []uint
+	require.NoError(t, db.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = 'PLANNED'", op.ID).Pluck("id", &planned).Error)
+	require.Len(t, planned, len(more)+1)
+	unlocked := make(map[uint]bool, len(planned))
+	for _, id := range planned {
+		unlocked[id] = true
+	}
 	var sizes []int64
-	var locked int64
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:abort-pages", func(tx *gorm.DB) {
 		if tx.Statement.Table == "fleet_operation_lines" && len(sizes) == 0 {
 			require.Contains(t, tx.Statement.SQL.String(), "ORDER BY id LIMIT")
-			locked += tx.RowsAffected
+			require.Equal(t, clause.Locking{Strength: "UPDATE"}, tx.Statement.Clauses["FOR"].Expression)
+			// Rereading page one must not count toward locking the last page.
+			for _, id := range *tx.Statement.Dest.(*[]uint) {
+				delete(unlocked, id)
+			}
 		}
 	}))
 	require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:abort-updates", func(tx *gorm.DB) {
 		if tx.Statement.Table == "fleet_operation_lines" {
-			require.GreaterOrEqual(t, locked, int64(len(more)+1))
+			require.Empty(t, unlocked, "abort updated lines before locking all planned IDs")
 			sizes = append(sizes, tx.RowsAffected)
 		}
 	}))
