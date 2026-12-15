@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -42,6 +43,46 @@ func requireReadyAttributePrefetch(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { attributeControlPrefetchHook = nil })
+}
+
+// A direct SHARED write is recorded with a decided SHADOW verdict, not UNKNOWN /
+// WRITE_BOUNDARY_UNVERIFIED because the capture did not wait for its own prefetch. The verdict is
+// admission's: the holder's own write over its hold is ADMITTED, another person's is
+// MANUAL_OVER_HOLD. Production ordering throughout: a test hook that waits masks a missed prefetch.
+func TestAttributeJournalDirectSharedOnPostgres(t *testing.T) {
+	for _, holder := range []string{"", "tester", "colleague"} {
+		t.Run(fmt.Sprintf("holder=%q", holder), func(t *testing.T) {
+			api, ctx, tenant := controlPG(t)
+			want, token := control.OutcomeAdmitted, ""
+			if holder != "" {
+				holderCtx := auth.WithClaims(core.WithTenant(ctx, tenant),
+					&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: tenant, Username: holder})
+				hold, err := api.PlaceControlHold(holderCtx, pgDeviceHold("d-humid"))
+				require.NoError(t, err)
+				if holder != "tester" {
+					want, token = control.OutcomeManualOverHold, hold.Token
+				}
+			}
+			enablePGAttributeJournal(t, api)
+			const writes = 10
+			for i := range writes {
+				setSharedClimate(t, api, ctx, "d-humid", fmt.Sprintf("value-%d", i))
+			}
+			rows := finishAttributeJournal(t, api, ctx)
+			require.Len(t, rows, writes)
+			counts := make(map[string]int)
+			for _, row := range rows {
+				require.Equal(t, control.ModeShadow, row.Mode)
+				require.Equal(t, control.ActionContinue, row.Action)
+				require.Equal(t, controljournal.BaselineCommitted, row.Baseline)
+				require.Equal(t, control.KindDirect, row.Kind)
+				require.Equal(t, control.ClassManual, row.Class)
+				require.Equal(t, attributeStampFor(ctx).Writer, row.Writer)
+				counts[fmt.Sprintf("%s/%s/%s", row.Decision.Result, row.Decision.Reason, row.Decision.ClaimToken)]++
+			}
+			require.Equal(t, map[string]int{fmt.Sprintf("%s/%s/%s", want, control.ReasonNone, token): writes}, counts)
+		})
+	}
 }
 
 func TestAttributeJournalConfigurationPathsOnPostgres(t *testing.T) {

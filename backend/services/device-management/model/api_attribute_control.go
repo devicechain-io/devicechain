@@ -169,6 +169,7 @@ type attributeControlRead struct {
 	placement rdb.EvidencePlacement
 	livePool  gorm.ConnPool
 	ready     chan struct{}
+	deadline  time.Time
 	snapshot  attributeControlSnapshot
 }
 
@@ -220,10 +221,13 @@ func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope 
 		close(read.ready)
 		return read
 	}
+	// One 100 ms budget from launch, including scheduling and any wait at
+	// the write boundary. A retry cannot start a second wait budget.
+	read.deadline = time.Now().Add(attributeControlReadBudget)
 	go func() {
 		defer close(read.ready)
 		defer api.commandEvidence.releaseSlot()
-		readCtx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), attributeControlReadBudget)
+		readCtx, cancel := context.WithDeadline(core.WithTenant(context.Background(), tenant), read.deadline)
 		defer cancel()
 		read.snapshot.failure = attributeReadFailure(func() error {
 			return api.controlReadOnPlacement(readCtx, read.placement, func(tx *gorm.DB) error {
@@ -290,6 +294,24 @@ func (api *Api) readAttributeControlSnapshot(tx *gorm.DB, tenant string, id uint
 	snapshot.coverage, snapshot.version = coverage, version
 	return nil
 }
+
+func (read *attributeControlRead) await(ctx context.Context) attributeControlSnapshot {
+	// Prefer an already published snapshot, including a synchronous failure.
+	select {
+	case <-read.ready:
+		return read.snapshot
+	default:
+	}
+	select {
+	case <-read.ready:
+		return read.snapshot
+	case <-ctx.Done():
+		return attributeControlSnapshot{failure: control.ReasonBudgetExhausted}
+	case <-time.After(time.Until(read.deadline)):
+		return attributeControlSnapshot{failure: control.ReasonTimeout}
+	}
+}
+
 func (api *Api) captureAttributeControl(ctx context.Context, tx *gorm.DB, read *attributeControlRead) attributeControlCapture {
 	capture := attributeControlCapture{at: time.Now(), placement: api.RDB.EvidencePlacementOf(ctx)}
 	if read != nil {
@@ -298,12 +320,8 @@ func (api *Api) captureAttributeControl(ctx context.Context, tx *gorm.DB, read *
 			// Do not let that write produce evidence on the new primary.
 			capture.placement = rdb.EvidencePlacement{Group: -1, Known: true}
 		} else if read.placement == capture.placement {
-			select {
-			case <-read.ready:
-				capture.snapshot = read.snapshot
-				return capture
-			default:
-			}
+			capture.snapshot = read.await(ctx)
+			return capture
 		} else {
 			capture.placement = read.placement
 		}
