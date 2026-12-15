@@ -343,10 +343,23 @@ probe() {
   unchanged
 }
 
+# The authoritative history and the event count must match exactly. An owner
+# projection may gain a row for a tenant it had not yet seen (its refresher
+# creates rows on first traffic); snapshot already requires every row to be
+# SHADOW with a NULL epoch. Every row present before must be unchanged.
 unchanged() {
-  local after
+  local after b a i
   after="$(snapshot)" || die "missing policy, stage or activation epoch changed"
-  [[ "$after" == "$before" ]] || die "policy changed"
+  mapfile -t b <<<"$before"
+  mapfile -t a <<<"$after"
+  [[ "${#a[@]}" == "${#b[@]}" && "${a[0]}" == "${b[0]}" && "${a[-1]}" == "${b[-1]}" ]] ||
+    die "policy history or verdict epochs changed: before $before after $after"
+  for ((i=1; i<${#b[@]}-1; i++)); do
+    jq -e --argjson after "${a[i]}" '
+      .stages == $after.stages and
+      all(.policies[]; . as $p | any($after.policies[]; . == $p))' <<<"${b[i]}" >/dev/null ||
+      die "an owner projection changed: before ${b[i]} after ${a[i]}"
+  done
 }
 
 # One device, one declared key, one batch member. Compare actual deltas
