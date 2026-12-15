@@ -84,14 +84,26 @@ func (s *ConfigurationCountObservation) Valid(bound int) bool {
 	if s.Profiles == nil {
 		return false
 	}
-	var members int64
+	// Profiles are disjoint subsets. Members without a profile must still
+	// form a valid cohort, including both quiet and non-quiet counts.
+	remaining := s.Group
 	for token, cohort := range s.Profiles {
-		if token == "" || !cohort.valid(bound) {
+		if token == "" || !cohort.valid(int(remaining.MemberCount)) {
 			return false
 		}
-		members += int64(cohort.MemberCount)
+		remaining.MemberCount -= cohort.MemberCount
+		remaining.Quiet -= cohort.Quiet
+		remaining.DesiredRecord.InSync -= cohort.DesiredRecord.InSync
+		remaining.DesiredRecord.Drifted -= cohort.DesiredRecord.Drifted
+		remaining.DesiredRecord.KeyUndeclared -= cohort.DesiredRecord.KeyUndeclared
+		remaining.DesiredRecord.DeclaredTypeMismatch -= cohort.DesiredRecord.DeclaredTypeMismatch
+		remaining.Reported.NeverReported -= cohort.Reported.NeverReported
+		remaining.Reported.Confirmed -= cohort.Reported.Confirmed
+		remaining.Reported.Rejected -= cohort.Reported.Rejected
+		remaining.Reported.Pending -= cohort.Reported.Pending
+		remaining.Reported.Unverified -= cohort.Reported.Unverified
 	}
-	return members <= int64(s.Group.MemberCount)
+	return remaining.valid(bound)
 }
 
 type ConfigurationCountSnapshot struct {
@@ -383,9 +395,6 @@ func (api *Api) completeConfigurationCounts(ctx context.Context, lease *configur
 			!current.PublishedVersion.Valid || current.PublishedVersion.Int32 != row.Version {
 			return nil
 		}
-		if ctx.Err() != nil || !active(ctx, row.TenantId) {
-			return ctx.Err()
-		}
 		// Either row lock can outlast the lease. Lock in claim order, then check
 		// expiry against the database clock instead of the start of tickTx.
 		var locked configurationCountRow
@@ -394,6 +403,9 @@ func (api *Api) completeConfigurationCounts(ctx context.Context, lease *configur
 			Limit(1).Find(&locked)
 		if res.Error != nil || res.RowsAffected == 0 {
 			return res.Error
+		}
+		if ctx.Err() != nil || !active(ctx, row.TenantId) {
+			return ctx.Err()
 		}
 		now, err := api.dbNow(tx)
 		if err != nil {

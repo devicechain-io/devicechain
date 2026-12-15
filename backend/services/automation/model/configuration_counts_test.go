@@ -249,6 +249,180 @@ func TestConfigurationCountCompletionFencesLifecycleLeaseAndPurge(t *testing.T) 
 	}
 }
 
+func TestConfigurationCountCompletionChecksTenantAfterCountLock(t *testing.T) {
+	st := configurationCountStorage(t)
+	api := st.api(newStoreSeam())
+	ctx := tenantCtx(tenantA)
+	in := mustPublish(t, api, tenantA, create(t, api, tenantA, "counts", spec{}))
+	_, err := api.ReadConfigurationCounts(ctx, in.Token, nil)
+	require.NoError(t, err)
+	key := configurationCountRow{TenantId: tenantA, IntentId: int64(in.ID)}
+	lease, err := api.claimConfigurationCounts(ctx, key)
+	require.NoError(t, err)
+	require.NotNil(t, lease)
+	read := func() configurationCountRow {
+		t.Helper()
+		row := key
+		require.NoError(t, api.RDB.DB(ctx).Take(&row).Error)
+		return row
+	}
+	before := read()
+	// SQLite has no row locks. Flip activity as the locking query returns.
+	active := true
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:deactivate-after-count-lock", func(tx *gorm.DB) {
+		if _, locking := tx.Statement.Clauses["FOR"]; locking && tx.Statement.Table == key.TableName() {
+			active = false
+		}
+	}))
+	observation := &ConfigurationCountObservation{ObservedAt: time.Now().UTC(), Profiles: map[string]ConfigurationCohort{}}
+	err = api.completeConfigurationCounts(ctx, lease, observation, nil, func(context.Context, string) bool { return active })
+	require.NoError(t, err)
+	require.False(t, active)
+	require.Equal(t, before, read())
+	require.NoError(t, api.completeConfigurationCounts(ctx, lease, observation, nil, func(context.Context, string) bool { return true }))
+	require.True(t, read().Snapshot.Valid)
+}
+
+func TestConfigurationCountQueriesRejectForeignRowsWithMatchingIntentID(t *testing.T) {
+	st := configurationCountStorage(t)
+	api := st.api(newStoreSeam())
+	ctx := tenantCtx(tenantA)
+	in := mustPublish(t, api, tenantA, create(t, api, tenantA, "counts", spec{}))
+	_, err := api.ReadConfigurationCounts(ctx, in.Token, nil)
+	require.NoError(t, err)
+	row := configurationCountRow{TenantId: tenantA, IntentId: int64(in.ID)}
+	require.NoError(t, api.RDB.DB(ctx).Take(&row).Error)
+	foreign := row
+	foreign.TenantId = tenantB
+	require.NoError(t, api.RDB.DB(tenantCtx(tenantB)).Create(&foreign).Error)
+	candidates, err := api.configurationCountCandidates(t.Context())
+	require.NoError(t, err)
+	require.Len(t, candidates, 1)
+	require.Equal(t, tenantA, candidates[0].TenantId)
+	require.Equal(t, row.IntentId, candidates[0].IntentId)
+
+	require.NoError(t, st.raw("UPDATE intent_versions SET tenant_id = ? WHERE tenant_id = ? AND intent_id = ?", tenantB, tenantA, in.ID))
+	// Isolate the helper's explicit tenant predicate from the tenant callback.
+	system := api.RDB.DB(core.WithSystemContext(t.Context()))
+	_, err = configurationCountVersion(system, tenantA, row.IntentId, row.Version)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = api.ReadConfigurationCounts(ctx, in.Token, nil)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	observe := countObserverFunc(func(context.Context, string, int32, int) (*ConfigurationCountObservation, error) {
+		t.Fatal("foreign specification reached the observer")
+		return nil, nil
+	})
+	err = api.RefreshConfigurationCounts(t.Context(), observe, func(context.Context, string) bool { return true })
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	for _, want := range []configurationCountRow{row, foreign} {
+		got := configurationCountRow{TenantId: want.TenantId, IntentId: want.IntentId}
+		require.NoError(t, api.RDB.DB(tenantCtx(want.TenantId)).Take(&got).Error)
+		require.Equal(t, want, got)
+	}
+}
+
+func TestConfigurationCountObservationRejectsImpossibleProfileTotals(t *testing.T) {
+	one := ConfigurationCohort{
+		MemberCount:   1,
+		DesiredRecord: DesiredConfigurationCounts{InSync: 1},
+		Reported:      ReportedConfigurationCounts{Confirmed: 1},
+		Quiet:         1,
+	}
+	observation := &ConfigurationCountObservation{
+		ObservedAt: time.Now().UTC(),
+		Group: ConfigurationCohort{
+			MemberCount:   2,
+			DesiredRecord: DesiredConfigurationCounts{InSync: 1, Drifted: 1},
+			Reported:      ReportedConfigurationCounts{Confirmed: 1, NeverReported: 1},
+			Quiet:         1,
+		},
+		Profiles: map[string]ConfigurationCohort{"first": one},
+	}
+	require.True(t, observation.Valid(2), "a profile may cover only part of the group")
+	other := ConfigurationCohort{
+		MemberCount:   1,
+		DesiredRecord: DesiredConfigurationCounts{Drifted: 1},
+		Reported:      ReportedConfigurationCounts{NeverReported: 1},
+	}
+	observation.Profiles["second"] = other
+	require.True(t, observation.Valid(2))
+
+	// Each profile fits separately. Only their sum contradicts the group.
+	for _, field := range []string{"reported", "desired", "quiet", "non-quiet"} {
+		t.Run(field, func(t *testing.T) {
+			first, second := one, other
+			switch field {
+			case "reported":
+				second.Reported = first.Reported
+			case "desired":
+				second.DesiredRecord = first.DesiredRecord
+			case "quiet":
+				second.Quiet = 1
+			case "non-quiet":
+				first.Quiet = 0
+			}
+			observation.Profiles["first"], observation.Profiles["second"] = first, second
+			require.False(t, observation.Valid(2))
+			require.Equal(t, "MALFORMED_SNAPSHOT", configurationCountFailure(observation, nil, 2))
+		})
+	}
+}
+
+func TestConfigurationCountRefreshResumesAcrossEqualDueKeys(t *testing.T) {
+	st := configurationCountStorage(t)
+	api := st.api(newStoreSeam())
+	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	api.Now = func() time.Time { return now }
+	seed := func(tenant, token string) configurationCountRow {
+		t.Helper()
+		in := mustPublish(t, api, tenant, create(t, api, tenant, token, spec{key: token, maxDevices: 10}))
+		ctx := tenantCtx(tenant)
+		_, err := api.ReadConfigurationCounts(ctx, token, nil)
+		require.NoError(t, err)
+		row := configurationCountRow{TenantId: tenant, IntentId: int64(in.ID)}
+		require.NoError(t, api.RDB.DB(ctx).Take(&row).Error)
+		return row
+	}
+	// B sorts last by tenant but first by ID. Every due timestamp is identical.
+	seed(tenantB, "healthy")
+	var page []configurationCountRow
+	for i := range countCandidateLimit {
+		page = append(page, seed(tenantA, fmt.Sprintf("blocked-%d", i)))
+	}
+	broken := seed(tenantA, "broken")
+	require.NoError(t, st.raw("UPDATE intent_versions SET spec = '{}' WHERE tenant_id = ? AND intent_id = ?", tenantA, broken.IntentId))
+
+	var observed []string
+	observe := countObserverFunc(func(ctx context.Context, _ string, _ int32, _ int) (*ConfigurationCountObservation, error) {
+		tenant, _ := core.TenantFromContext(ctx)
+		observed = append(observed, tenant)
+		return &ConfigurationCountObservation{ObservedAt: now, Profiles: map[string]ConfigurationCohort{}}, nil
+	})
+	active := func(context.Context, string) bool { return true }
+	require.NoError(t, api.RefreshConfigurationCounts(t.Context(), observe, func(_ context.Context, tenant string) bool {
+		return tenant == tenantB
+	}))
+	require.Empty(t, observed)
+	// Even after A becomes active, resume strictly after the last key in the page.
+	require.ErrorContains(t, api.RefreshConfigurationCounts(t.Context(), observe, active), "configuration counts cannot read intent")
+	require.NoError(t, api.RefreshConfigurationCounts(t.Context(), observe, active))
+	require.Equal(t, []string{tenantB}, observed)
+	for _, want := range append(page, broken) {
+		got := configurationCountRow{TenantId: tenantA, IntentId: want.IntentId}
+		require.NoError(t, api.RDB.DB(tenantCtx(tenantA)).Take(&got).Error)
+		require.Equal(t, want, got)
+	}
+
+	// Success resets discovery to the oldest key. Drain the original page in order.
+	for _, row := range page {
+		require.NoError(t, api.RefreshConfigurationCounts(t.Context(), observe, active))
+		got := configurationCountRow{TenantId: tenantA, IntentId: row.IntentId}
+		require.NoError(t, api.RDB.DB(tenantCtx(tenantA)).Take(&got).Error)
+		require.True(t, got.Snapshot.Valid)
+	}
+	require.Len(t, observed, 1+countCandidateLimit)
+}
+
 func TestConfigurationCountRefreshLeavesShadowEvaluationAlone(t *testing.T) {
 	st := configurationCountStorage(t)
 	fleet := mixedFleet()
