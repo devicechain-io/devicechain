@@ -93,11 +93,15 @@ const escalationWorkers = 4
 // same pass is still waiting for a worker (contended). A tenant alone with its backlog
 // keeps going rather than idling until the next tick. A nil contended always enforces.
 type tenantPass struct {
-	deadline         time.Time
-	contended        func() bool
-	exhausted        bool
-	timedOut         map[uint]bool
-	suppressions     map[string]SuppressionStatus
+	deadline     time.Time
+	contended    func() bool
+	exhausted    bool
+	timedOut     map[uint]bool
+	suppressions map[string]SuppressionStatus
+	// statuses is the owner's full answer for every alarm the pass asked about (asked), so an
+	// unverified severity is checked from the same batch rather than one lookup per alarm.
+	statuses         map[string]SuppressionStatus
+	asked            map[string]bool
 	oldestDueSeconds float64
 }
 
@@ -243,12 +247,14 @@ func (s *EscalationScheduler) serveTenant(ctx context.Context, tenant string, co
 			var due []int
 			if s.Notifier.SuppressionLookup != nil {
 				for i, state := range states {
-					if s.Notifier.escalationCandidate(state, policies, now, s.defaultMax) {
+					if s.Notifier.escalationCandidate(state, policies, now, s.defaultMax) ||
+						state.NeedsSeverityCheck() && anyEscalationDue(state, policies, now, s.defaultMax) {
 						due = append(due, i)
 					}
 				}
 			}
 			pass.suppressions = make(map[string]SuppressionStatus)
+			pass.statuses, pass.asked = make(map[string]SuppressionStatus), make(map[string]bool)
 			nextDue := 0
 			for i, state := range states {
 				if err := ctx.Err(); err != nil {
@@ -266,8 +272,14 @@ func (s *EscalationScheduler) serveTenant(ctx context.Context, tenant string, co
 						for _, j := range due[nextDue:end] {
 							tokens = append(tokens, states[j].AlarmToken)
 						}
-						for token, status := range s.Notifier.lookupSuppressions(tctx, tokens, now, 5*time.Second) {
-							pass.suppressions[token] = status
+						for token, status := range s.Notifier.lookupSuppressionStatuses(tctx, tokens, 5*time.Second) {
+							pass.statuses[token] = status
+							if status.suppressedAt(now) {
+								pass.suppressions[token] = status
+							}
+						}
+						for _, token := range tokens {
+							pass.asked[token] = true
 						}
 					}
 					nextDue++
