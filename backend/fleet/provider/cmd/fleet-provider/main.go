@@ -6,11 +6,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-fleet/provider"
@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/json"
 )
 
 const pollInterval = 15 * time.Second
@@ -65,7 +66,10 @@ func serve() error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := startReaders(ctx, store, os.Getenv("DC_PROVIDER_CLUSTER_READERS")); err != nil {
+	launch := func(target clusterReader, reader client.Reader) {
+		go observeCluster(ctx, store, target, reader)
+	}
+	if err := startReaders(os.Getenv("DC_PROVIDER_CLUSTER_READERS"), newReader, launch); err != nil {
 		return err
 	}
 	addr := os.Getenv("DC_PROVIDER_LISTEN")
@@ -79,7 +83,7 @@ func serve() error {
 	return server.ListenAndServeTLS(cert, key)
 }
 
-func startReaders(ctx context.Context, store *provider.PostgresStore, path string) error {
+func startReaders(path string, build func(clusterReader, *runtime.Scheme) (client.Reader, error), launch func(clusterReader, client.Reader)) error {
 	if path == "" {
 		return nil
 	}
@@ -88,28 +92,40 @@ func startReaders(ctx context.Context, store *provider.PostgresStore, path strin
 		return errors.New("reading provider cluster reader configuration failed")
 	}
 	var readers []clusterReader
-	if err := json.Unmarshal(raw, &readers); err != nil {
+	if issues, err := json.UnmarshalStrict(raw, &readers); err != nil || len(issues) != 0 || readers == nil {
 		return errors.New("invalid provider cluster reader configuration")
 	}
 	scheme := runtime.NewScheme()
 	if err := dcv1beta1.AddToScheme(scheme); err != nil {
 		return err
 	}
-	for _, target := range readers {
-		if target.Project == "" || target.ClusterID == "" || target.Kubeconfig == "" {
+	clients := make([]client.Reader, len(readers))
+	for i, target := range readers {
+		if strings.TrimSpace(target.Project) == "" || strings.TrimSpace(target.ClusterID) == "" || strings.TrimSpace(target.Kubeconfig) == "" {
 			return errors.New("a cluster reader requires a project, registered cluster ID and kubeconfig")
 		}
-		cfg, err := clientcmd.BuildConfigFromFlags("", target.Kubeconfig)
+		clients[i], err = build(target, scheme)
 		if err != nil {
-			return errors.New("loading a provider cluster kubeconfig failed")
+			return err
 		}
-		reader, err := client.New(cfg, client.Options{Scheme: scheme})
-		if err != nil {
-			return errors.New("creating a provider cluster reader failed")
-		}
-		go observeCluster(ctx, store, target, reader)
+	}
+	// No observer may publish until every configured client is ready.
+	for i, target := range readers {
+		launch(target, clients[i])
 	}
 	return nil
+}
+
+func newReader(target clusterReader, scheme *runtime.Scheme) (client.Reader, error) {
+	cfg, err := clientcmd.BuildConfigFromFlags("", target.Kubeconfig)
+	if err != nil {
+		return nil, errors.New("loading a provider cluster kubeconfig failed")
+	}
+	reader, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, errors.New("creating a provider cluster reader failed")
+	}
+	return reader, nil
 }
 
 func observeCluster(ctx context.Context, store *provider.PostgresStore, target clusterReader, reader client.Reader) {

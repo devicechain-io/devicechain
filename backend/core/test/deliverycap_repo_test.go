@@ -38,9 +38,6 @@ var sanctionedDisposeCallers = map[deliveryCapSite]string{
 	{"backend/services/event-management/processor/persist_batch.go", "EventPersistenceWorker.dispose"}:                     "Owns the handling error and consumer-specific acknowledgement effects.",
 	{"backend/services/notification-management/processor/NotificationProcessor.go", "NotificationProcessor.dispatchOne"}:   "Owns the handling error and consumer-specific acknowledgement effects.",
 	{"backend/services/user-management/deadletters/consumer.go", "Consumer.handle"}:                                        "Owns the handling error and consumer-specific acknowledgement effects.",
-	{"backend/services/command-delivery/processor/DeletionConsumer.go", "DeletionConsumer.retryOrDrop"}:                    "Owns the handling error and consumer-specific acknowledgement effects.",
-	{"backend/services/device-state/processor/deletion_processor.go", "DeletionProcessor.handle"}:                          "Owns the handling error and consumer-specific acknowledgement effects.",
-	{"backend/services/update-management/processor/deletion_consumer.go", "DeletionConsumer.retryOrDrop"}:                  "Owns the handling error and consumer-specific acknowledgement effects.",
 }
 
 func checkDeliveryCapRepo(t *testing.T, kind string, ledger map[deliveryCapSite]string) {

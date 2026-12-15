@@ -420,6 +420,26 @@ func TestFleetPGDestroyRequestAdmittedOnce(t *testing.T) {
 	require.Equal(t, 1, n)
 }
 
+func TestFleetPGUnresolvedCloudErrorSurvivesIncompleteReplay(t *testing.T) {
+	f := newFx(t, BackendGCS, Config{})
+	failed := CloudOperation{Name: "op-1", Status: OpDone, ErrorCode: "13", Source: SourceRunnerLog}
+	require.NoError(t, f.mgr.RecordOperation(f.ctx, clusterA, failed))
+
+	// A complete listing can still omit the error details reported by the runner.
+	replay := CloudOperation{Name: failed.Name, Status: OpDone, Source: SourceObserverList}
+	require.NoError(t, f.mgr.RecordObservation(f.ctx, clusterA, Observation{Complete: true}, replay))
+	_, err := f.mgr.Acquire(f.ctx, f.spec(run1, KindChange))
+	refused(t, err, ErrNotAdmitted)
+	require.ErrorContains(t, err, "not settled")
+	var code string
+	require.NoError(t, f.db.Raw(`SELECT error_code FROM cloud_operations WHERE cluster_uid = ? AND operation_name = ?`,
+		clusterA, failed.Name).Scan(&code).Error)
+	require.Equal(t, failed.ErrorCode, code)
+
+	require.NoError(t, f.mgr.ResolveOperation(f.ctx, clusterA, failed.Name, ResolutionReconciled))
+	f.acquire(run1, KindChange)
+}
+
 func TestFleetPGAcquireRefusals(t *testing.T) {
 	t.Run("every non-FREE state refuses, including one the code does not know", func(t *testing.T) {
 		for _, state := range []string{StateHeld, StateUncertain, StateExcluded, StateRecovering, StateQuarantined} {

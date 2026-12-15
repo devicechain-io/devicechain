@@ -5,6 +5,8 @@ package config
 
 import (
 	"fmt"
+	"math"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -378,9 +380,8 @@ type DeviceManagementConfiguration struct {
 
 	// MaxEventFutureSkewSeconds bounds how far a device-reported occurred time may lead
 	// the server-stamped processed time; a reading past that ceiling is stored AT the
-	// ceiling. Unset (0) defaults to 300s; a negative value disables the bound, which
-	// lets any device freeze its own presence and poison every strictly-newer projection
-	// it feeds — see core/eventtime for what that costs.
+	// ceiling. Unset (0) defaults to 300s. Negative values and values that overflow
+	// a duration are rejected so the bound cannot silently be disabled.
 	//
 	// 🔴 UPGRADE ORDER MATTERS ONCE, AT THE RELEASE THAT MOVED THIS KEY HERE. The bound
 	// used to be applied downstream, by the detection engine, on events it read off the
@@ -724,6 +725,11 @@ func (c *DeviceManagementConfiguration) Validate() error {
 		return fmt.Errorf("maxEventFutureSkewSeconds must not be negative (got %d): a negative "+
 			"value disables the clock-skew bound, which lets one far-future timestamp freeze a "+
 			"device's presence permanently", c.MaxEventFutureSkewSeconds)
+	}
+	// Resolution converts seconds to nanoseconds. Check before multiplying.
+	const maxSeconds = math.MaxInt64 / int64(time.Second)
+	if int64(c.MaxEventFutureSkewSeconds) > maxSeconds {
+		return fmt.Errorf("maxEventFutureSkewSeconds must not exceed %d (got %d)", maxSeconds, c.MaxEventFutureSkewSeconds)
 	}
 	if err := c.Resolution.Validate(c.RdbConfiguration); err != nil {
 		return err

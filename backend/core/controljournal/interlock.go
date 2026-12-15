@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/google/uuid"
@@ -42,11 +43,18 @@ type Reservation struct {
 	tenant, scope, effect, token string
 }
 
+// Only the service clock and tenant-wide budget use this handle. Preserve
+// the transaction and tenant, and leave the source and effect caller-scoped.
+func interlockDB(tx *gorm.DB) *gorm.DB {
+	return tx.Session(&gorm.Session{NewDB: true, Context: auth.WithClaims(tx.Statement.Context, nil)})
+}
+
 func loadBudget(tx *gorm.DB, key Reservation, write bool) (map[string]lease, error) {
 	tenant, ok := core.TenantFromContext(tx.Statement.Context)
 	if !ok || tenant == "" || tenant != key.tenant || core.IsSystemContext(tx.Statement.Context) {
 		return nil, core.ErrNoTenant
 	}
+	tx = interlockDB(tx)
 	var row BudgetScope
 	q := tx.Where("tenant_id = ? AND scope = ?", tenant, key.scope)
 	if write {
@@ -83,7 +91,7 @@ func saveBudget(tx *gorm.DB, key Reservation, leases map[string]lease) error {
 	if err != nil {
 		return err
 	}
-	result := tx.Model(&BudgetScope{}).Where("tenant_id = ? AND scope = ?", key.tenant, key.scope).
+	result := interlockDB(tx).Model(&BudgetScope{}).Where("tenant_id = ? AND scope = ?", key.tenant, key.scope).
 		UpdateColumn("leases", string(data))
 	if result.Error != nil {
 		return result.Error
@@ -113,7 +121,7 @@ func interlockNow(tx *gorm.DB) (time.Time, error) {
 		return tx.NowFunc(), nil
 	}
 	var at time.Time
-	err := tx.Raw("SELECT clock_timestamp()").Row().Scan(&at)
+	err := interlockDB(tx).Raw("SELECT clock_timestamp()").Row().Scan(&at)
 	return at, err
 }
 
@@ -157,6 +165,14 @@ func EvaluateInterlock(tx *gorm.DB, row *Row, active control.Activation, source 
 		row.Decision = control.InterlockDefer(control.ReasonBudgetUnavailable)
 		return rule.Policy, nil
 	}
+	// The budget row can be waited on. Re-read the rule and the observation
+	// after that wait: a contrary fact committed meanwhile must refuse, and
+	// a rule that changed is no longer the one this slot was sized for.
+	fresh, obs, err := source(tx, row.Device, row.Point)
+	if err != nil || !sameInterlock(rule, fresh) {
+		row.Decision = control.InterlockDefer(control.ReasonInterlockInvalid)
+		return rule.Policy, nil
+	}
 	row.CapturedAt = at
 	row.Decision = rule.Check(tenant, row.Device, obs, at)
 	if row.Decision.Result != control.OutcomeAdmitted {
@@ -188,4 +204,10 @@ func EvaluateInterlock(tx *gorm.DB, row *Row, active control.Activation, source 
 		return rule.Policy, nil
 	}
 	return rule.Policy, &key
+}
+
+func sameInterlock(a, b control.Interlock) bool {
+	return a.Version == b.Version && a.Policy == b.Policy &&
+		(a.Require == nil) == (b.Require == nil) && (a.Require == nil || *a.Require == *b.Require) &&
+		(a.Budget == nil) == (b.Budget == nil) && (a.Budget == nil || *a.Budget == *b.Budget)
 }

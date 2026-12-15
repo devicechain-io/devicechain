@@ -66,6 +66,15 @@ func slotTestDB(t *testing.T, query func(string) driver.Rows) *gorm.DB {
 	return db
 }
 
+// The fleetpg replay test exercises settlement. Also guard the conflict clause
+// emitted for an observer listing without error details in the untagged suite.
+func TestObserverReplayKeepsStoredErrorCode(t *testing.T) {
+	db := slotTestDB(t, nil).Session(&gorm.Session{DryRun: true, Initialized: true})
+	err := recordOperationTx(db, "cluster", CloudOperation{Name: "op", Status: OpDone, Source: SourceObserverList})
+	require.NoError(t, err)
+	require.Contains(t, db.Statement.SQL.String(), "error_code = COALESCE(EXCLUDED.error_code, cloud_operations.error_code)")
+}
+
 func TestAcquireFreshnessAtAdmission(t *testing.T) {
 	listed := time.Unix(100, 0)
 	for _, delay := range []time.Duration{0, time.Second, 2 * time.Second} {

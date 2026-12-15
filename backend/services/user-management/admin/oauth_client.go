@@ -190,6 +190,10 @@ func (s *Service) UpdateOAuthClient(ctx context.Context, clientId string, reques
 	c.RedirectURIs = uris
 	c.Scopes = scopes
 	if err := s.iam.UpdateOAuthClient(ctx, c); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// Deleted between this call's read and its write: the same not-found the read gives.
+			return nil, ErrOAuthClientNotFound
+		}
 		return nil, err
 	}
 	return s.iam.OAuthClientByClientId(ctx, clientId)
