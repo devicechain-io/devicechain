@@ -159,15 +159,54 @@ func (s *Store) holdersOf(ctx context.Context, roleID uint) *gorm.DB {
 		Where("id IN (SELECT membership_id FROM iam_membership_tenant_roles WHERE role_id = ?)", roleID)
 }
 
-// membershipsWithRoles loads the memberships with the given ids and their tenant roles, in id
-// order. The ids are a set the store built (every holder of a role, every member of a tenant),
-// and gorm preloads a many-to-many association with one IN over every parent's id, so they are
-// loaded in key batches: as one statement, a set past the driver's limit fails the read.
+// membershipRoleLink is one row of the many-to-many table behind Membership.TenantRoles. It
+// carries no tenant column: the memberships it joins were already read tenant-aware.
+type membershipRoleLink struct{ MembershipID, RoleID uint }
+
+func (membershipRoleLink) TableName() string { return "iam_membership_tenant_roles" }
+
+// membershipsWithRoles loads memberships and their tenant roles in ascending id order.
+// Bound both sides of the join: even one batch of memberships can reference more
+// distinct roles than the driver can bind in a single many-to-many preload.
 func (s *Store) membershipsWithRoles(ctx context.Context, ids []uint) ([]Membership, error) {
 	return rdb.LoadByKeyBatches(ids, func(batch []uint) ([]Membership, error) {
 		var ms []Membership
-		err := s.sys(ctx).Preload("TenantRoles").Where("id IN ?", batch).Order("id").Find(&ms).Error
-		return ms, err
+		if err := s.sys(ctx).Where("id IN ?", batch).Order("id").Find(&ms).Error; err != nil {
+			return nil, err
+		}
+		var links []membershipRoleLink
+		if err := s.sys(ctx).Where("membership_id IN ?", batch).Find(&links).Error; err != nil {
+			return nil, err
+		}
+		members := make(map[uint]*Membership, len(ms))
+		for i := range ms {
+			ms[i].TenantRoles = []Role{}
+			members[ms[i].ID] = &ms[i]
+		}
+		var roleIDs []uint
+		byRole := make(map[uint][]*Membership)
+		for _, link := range links {
+			if m := members[link.MembershipID]; m != nil {
+				if _, seen := byRole[link.RoleID]; !seen {
+					roleIDs = append(roleIDs, link.RoleID)
+				}
+				byRole[link.RoleID] = append(byRole[link.RoleID], m)
+			}
+		}
+		roles, err := rdb.LoadByKeyBatches(roleIDs, func(ids []uint) ([]Role, error) {
+			var roles []Role
+			err := s.sys(ctx).Where("id IN ?", ids).Order("id").Find(&roles).Error
+			return roles, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, role := range roles {
+			for _, m := range byRole[role.ID] {
+				m.TenantRoles = append(m.TenantRoles, role)
+			}
+		}
+		return ms, nil
 	})
 }
 

@@ -142,3 +142,48 @@ func mustRoleID(t *testing.T, e *planeEnv, token string) uint {
 	require.NoError(t, err)
 	return r.ID
 }
+
+func TestNarrowingRefusesAHolderAddedAfterTheIdentityLocks(t *testing.T) {
+	e := newPlaneEnv(t)
+	e.member(t, "boss@acme.example", "acme", []string{iam.TenantAdminRoleToken})
+	boss := as("boss@acme.example", "acme", "*")
+	r, err := e.s.CreateTenantRole(boss, TenantRoleInput{Token: "admins", Authorities: []string{"member:write", "member:read"}})
+	require.NoError(t, err)
+	e.member(t, "ann@acme.example", "acme", []string{"admins"})
+	e.member(t, "new@acme.example", "acme", nil)
+	ctx := context.Background()
+	id, err := e.s.iam.IdentityByEmail(ctx, "new@acme.example")
+	require.NoError(t, err)
+	mem, err := e.s.iam.MembershipByIdentityTenant(ctx, id.ID, "acme")
+	require.NoError(t, err)
+
+	// Simulate an operator's grant becoming visible at the tenant-wide read.
+	// SQLite runs the injection on the same connection, so it rolls back too.
+	injected := false
+	const hook = "test:grant-before-tenant-read"
+	require.NoError(t, e.db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]iam.Membership); !ok || injected ||
+			len(tx.Statement.Selects) != 1 || tx.Statement.Selects[0] != "id" {
+			return
+		}
+		injected = true
+		_, err := tx.Statement.ConnPool.ExecContext(tx.Statement.Context,
+			"INSERT INTO iam_membership_tenant_roles (membership_id, role_id) VALUES (?, ?)", mem.ID, r.ID)
+		tx.AddError(err)
+	}))
+	narrow := &RoleUpdateRequest{Authorities: graphql.OptionalStringListOf([]string{"member:read"})}
+	_, err = e.s.UpdateTenantRole(boss, "admins", narrow)
+	require.NoError(t, e.db.Callback().Query().Remove(hook))
+	require.True(t, injected)
+	require.ErrorIs(t, err, iam.ErrRoleConflict)
+	stored, err := e.s.iam.TenantOwnedRole(ctx, "acme", "admins")
+	require.NoError(t, err)
+	require.Equal(t, r.Authorities, stored.Authorities)
+
+	// On retry both holders are locked and boss remains an independent admin.
+	_, err = e.s.SetMembershipRoles(ctx, id.Email, "acme", []string{"admins"})
+	require.NoError(t, err)
+	updated, err := e.s.UpdateTenantRole(boss, "admins", narrow)
+	require.NoError(t, err)
+	require.Equal(t, []string{"member:read"}, updated.Authorities)
+}

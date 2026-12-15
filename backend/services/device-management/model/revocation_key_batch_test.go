@@ -173,11 +173,29 @@ func TestWithdrawingAnAnchorReachesAFleetLargerThanOneStatementCanBind(t *testin
 	f := newProvFixture(t)
 	fleet := f.x509Fleet("a", 1)
 	f.api.SessionKicker = nil // see TestRevokingAProfileReachesAFleetLargerThanOneStatementCanBind
-	bulkFleet(t, f.api.RDB.DB(f.ctx), fleet.devices[0], bulkFleetSize-1)
+	db := f.api.RDB.DB(f.ctx)
+	bulkFleet(t, db, fleet.devices[0], bulkFleetSize-1)
+	var want []uint
+	require.NoError(t, db.Model(&Device{}).Order("id").Pluck("id", &want).Error)
+	require.Len(t, want, bulkFleetSize)
+	ev := &captureEvictor{}
+	f.api.CacheEvictor = ev
 
 	got, err := f.api.UpdateDeviceTrustAnchor(f.ctx, "a", setEnabled(false))
 	require.NoError(t, err)
 	require.False(t, got.Enabled)
+	require.Len(t, ev.credentialEvicts, 1)
+	require.Equal(t, fleet.anchor.TenantId, ev.credentialEvicts[0].tenant)
+	require.Equal(t, want, ev.credentialEvicts[0].deviceIds)
+}
+
+// The withdrawal query selects DISTINCT device ids, so exercise repeated and zero ids directly.
+func TestEvictDeviceCredentialsSkipsZeroAndFoldsDuplicates(t *testing.T) {
+	ev := &captureEvictor{}
+	api := &Api{CacheEvictor: ev}
+	api.evictDeviceCredentials(t.Context(), "acme", 3, 0, 1, 3, 2, 0, 1)
+	api.evictDeviceCredentials(t.Context(), "acme", 0, 0)
+	require.Equal(t, []credentialEvict{{"acme", []uint{1, 2, 3}}}, ev.credentialEvicts)
 }
 
 func TestAWithdrawalWhoseSecondTokenBatchFailsChangesNothing(t *testing.T) {

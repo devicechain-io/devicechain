@@ -1196,28 +1196,37 @@ func (s *Service) UpdateTenantRole(ctx context.Context, token string, request *R
 		// every tenant-plane writer uses; nothing takes an identity and then a tenant. The
 		// holders are read again under the locks, for the narrowing checks below.
 		narrowing := narrows(newAuthSet(r.Authorities), newAuthSet(authorities))
+		var locked map[uint]bool
 		if narrowing || narrows(newAuthSet(authorities), newAuthSet(r.Authorities)) {
-			if err := lockRoleHolders(ctx, tx, r.ID); err != nil {
+			holderIDs, err := tx.IdentitiesHoldingRole(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			locked, err = tx.LockIdentitiesForMembership(ctx, holderIDs)
+			if err != nil {
 				return err
 			}
 		}
 		if narrowing {
-			holders, err := tx.MembershipsHoldingRole(ctx, r.ID)
-			if err != nil {
-				return err
-			}
-			for i := range holders {
-				if err := s.requireAbove(a, &holders[i]); err != nil {
-					return err
-				}
-			}
 			before, err := tx.TenantMemberships(ctx, caller.Tenant)
 			if err != nil {
 				return err
 			}
+			// An operator can assign this role without taking the tenant lock. Judge
+			// and project every holder in this same read, or retry if a new holder
+			// would require taking another identity lock out of order.
 			after := map[uint]*iam.Membership{}
-			for i := range holders {
-				next := holders[i]
+			for i := range before {
+				next := before[i]
+				if !slices.ContainsFunc(next.TenantRoles, func(role iam.Role) bool { return role.ID == r.ID }) {
+					continue
+				}
+				if !locked[next.IdentityID] {
+					return iam.ErrRoleConflict
+				}
+				if err := s.requireAbove(a, &next); err != nil {
+					return err
+				}
 				next.TenantRoles = withRole(next.TenantRoles, r.ID, authorities)
 				after[next.ID] = &next
 			}
@@ -1242,16 +1251,6 @@ func (s *Service) UpdateTenantRole(ctx context.Context, token string, request *R
 		return nil, err
 	}
 	return updated, nil
-}
-
-// lockRoleHolders locks the identities of every membership holding role roleID, in id order
-// (iam.Store.LockIdentitiesForMembership).
-func lockRoleHolders(ctx context.Context, tx *iam.Store, roleID uint) error {
-	ids, err := tx.IdentitiesHoldingRole(ctx, roleID)
-	if err != nil {
-		return err
-	}
-	return tx.LockIdentitiesForMembership(ctx, ids)
 }
 
 // withRole returns roles with the role id's authorities replaced.
