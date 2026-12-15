@@ -468,10 +468,10 @@ func (s *Store) CreateRole(ctx context.Context, r *Role) error {
 	return s.sys(ctx).Create(r).Error
 }
 
-// UpdateRole persists the mutable fields of an already-loaded role (name,
-// description, authorities). Save writes by primary key.
+// UpdateRole also guards the snapshot used to validate an edit when the
+// caller supplied no version. Authority checks must hold at write time.
 func (s *Store) UpdateRole(ctx context.Context, r *Role) error {
-	return rdb.AdvancingFrom(s.sys(ctx), r.UpdatedAt).Save(r).Error
+	return s.SaveRoleIfUnmoved(ctx, r)
 }
 
 // ErrRoleConflict tells an editor to reload a role that changed since it was read.
@@ -480,12 +480,8 @@ var ErrRoleConflict = rdb.NewStaleWriteError("role")
 // SaveRoleIfUnmoved atomically persists an already validated role only while its
 // loaded version still matches. Keep the loaded record for audit identity.
 func (s *Store) SaveRoleIfUnmoved(ctx context.Context, r *Role) error {
-	authorities, err := json.Marshal(r.Authorities)
-	if err != nil {
-		return err
-	}
-	return rdb.UpdateIfUnmoved(s.sys(ctx), r, r.UpdatedAt, map[string]any{
-		"name": r.Name, "description": r.Description, "authorities": string(authorities),
+	return updateIAMRecord(s.sys(ctx), r, r.ID, r.UpdatedAt, map[string]any{
+		"name": r.Name, "description": r.Description, "authorities": r.Authorities,
 	}, ErrRoleConflict)
 }
 
@@ -785,11 +781,48 @@ func (s *Store) UpdateOAuthClientProvisioned(ctx context.Context, c *OAuthClient
 	return s.sys(ctx).Model(c).Select("redirect_uris", "scopes", "secret_hash").Updates(c).Error
 }
 
-// UpdateOAuthClient persists the mutable fields of an already-loaded client
-// (name/description, redirect URIs, scopes) by primary key. Save writes every
-// column, so the caller loads-then-mutates to avoid clobbering client_id.
+var errOAuthClientConflict = rdb.NewStaleWriteError("OAuth client")
+
+// UpdateOAuthClient checks the folded registration against the loaded version.
+// A disable or secret rotation is never part of this edit.
 func (s *Store) UpdateOAuthClient(ctx context.Context, c *OAuthClient) error {
-	return s.sys(ctx).Save(c).Error
+	return updateIAMRecord(s.sys(ctx), c, c.ID, c.UpdatedAt, map[string]any{
+		"name": c.Name, "description": c.Description,
+		"redirect_uris": c.RedirectURIs, "scopes": c.Scopes,
+	}, errOAuthClientConflict)
+}
+
+// These edits validate a combination of fields from a single snapshot. Refuse
+// an intervening change rather than apply the result to a different version.
+func updateIAMRecord(db *gorm.DB, row any, id uint, readAt time.Time, cols map[string]any, stale *rdb.StaleWriteError) error {
+	// Map updates bypass GORM's serializer:json. Preserve its SQL NULL for nil.
+	for column, value := range cols {
+		switch value.(type) {
+		case []string, map[string]string:
+			data, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			if string(data) == "null" {
+				cols[column] = nil
+			} else {
+				cols[column] = string(data)
+			}
+		}
+	}
+	err := rdb.UpdateIfUnmoved(db, row, readAt, cols, stale)
+	if !errors.Is(err, stale) {
+		return err
+	}
+	// The guarded UPDATE matches zero rows for both a conflict and a delete.
+	var count int64
+	if err := db.Model(row).Where("id = ?", id).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return stale
 }
 
 // SetOAuthClientEnabled flips a client's enabled flag in place.
