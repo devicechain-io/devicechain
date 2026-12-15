@@ -340,8 +340,6 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 	if err != nil {
 		return fmt.Errorf("reading the ledger for %q: %w", t.Token, err)
 	}
-	cleanSince := cleanSinceByStore(previous)
-	carried := rowsByStore(previous)
 
 	// 🔴 A LEDGER LINE FOR A STORE NOBODY ASKS ABOUT ANY MORE STILL COUNTS. Completion
 	// otherwise consults only the CURRENT store set, so de-registering a store — or
@@ -366,12 +364,6 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 		})
 	}
 
-	total := int64(0)
-	// The lines this pass wrote, kept so the completion decision is made from them rather
-	// than from a second read: Waiting below is the same function anything reporting purge
-	// progress calls, so the coordinator and that surface cannot drift into two slightly
-	// different readings of the same ledger.
-	lines := make([]iam.TenantPurgeStore, 0, len(c.stores))
 	for _, store := range c.stores {
 		select {
 		case <-ctx.Done():
@@ -379,17 +371,28 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 		default:
 		}
 		name := store.Name()
-		// Commit the invalidation first. An external erase can succeed even if
-		// saving its result fails. Only a recorded empty sweep may restore the
-		// old timestamp, otherwise the next pass must start both windows anew.
-		if cleanSince[name] != nil {
-			if err := withOpenPurge(func(tx *iam.Store) error {
-				return tx.RecordPurgeStore(sys, &iam.TenantPurgeStore{
-					TenantPurgeID: rec.ID, Store: name, Rows: carried[name], AttemptedAt: c.now(),
-				})
-			}); err != nil {
-				return fmt.Errorf("invalidating %q's clean result for %q: %w", name, t.Token, err)
+		// A peer may already have restarted this store's window. Read the
+		// current line under lock and commit its invalidation before erasing
+		// anything externally, even if the eventual result cannot be saved.
+		var prior iam.TenantPurgeStore
+		var invalidated time.Time
+		if err := withOpenPurge(func(tx *iam.Store) error {
+			var err error
+			prior, err = tx.PurgeStore(sys, rec.ID, name)
+			if err != nil || prior.ID == 0 {
+				return err
 			}
+			// Use PostgreSQL timestamp precision and advance even if the clock
+			// has not moved since the previous writer.
+			invalidated = time.Now().UTC().Truncate(time.Microsecond)
+			if !invalidated.After(prior.UpdatedAt) {
+				invalidated = prior.UpdatedAt.Add(time.Microsecond)
+			}
+			return tx.RecordPurgeStore(sys, &iam.TenantPurgeStore{
+				TenantPurgeID: rec.ID, Store: name, Rows: prior.Rows, AttemptedAt: c.now(), UpdatedAt: invalidated,
+			})
+		}); err != nil {
+			return fmt.Errorf("invalidating %q's clean result for %q: %w", name, t.Token, err)
 		}
 
 		// 🔴 ROWS ACCUMULATE ACROSS PASSES; THEY ARE NOT THIS PASS'S FIGURE. An erasure is
@@ -398,34 +401,64 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 		// elapsed. So a per-pass count is ZERO on every pass that could ever complete, and
 		// the row count the deletion record cites as evidence would read 0 for every real
 		// purge while every test using a fake that re-reports its rows looked healthy.
-		var line *iam.TenantPurgeStore
 		if err := withOpenPurge(func(tx *iam.Store) error {
+			current, err := tx.PurgeStore(sys, rec.ID, name)
+			if err != nil {
+				return err
+			}
+			if current.Complete || !current.UpdatedAt.Equal(invalidated) {
+				return fmt.Errorf("another pass changed the ledger for %q", name)
+			}
+			if !prior.Complete {
+				prior.CleanSince = nil
+			}
 			started := time.Now()
-			line = c.eraseOne(ctx, store, t.Token, epoch, rec.ID, cleanSince[name])
+			line := c.eraseOne(ctx, store, t.Token, epoch, rec.ID, prior.CleanSince)
 			// Only this pass's progress counts towards the metric.
 			c.metrics.recordErase(name, line.Rows, time.Since(started))
 			tally.addLine(line)
-			line.Rows += carried[name]
+			line.Rows += prior.Rows
 			return tx.RecordPurgeStore(sys, line)
 		}); err != nil {
 			return fmt.Errorf("sweeping and recording %q for %q: %w", name, t.Token, err)
 		}
-		total += line.Rows
-		lines = append(lines, *line)
 	}
 
-	// One decision, shared. The second window is not a longer version of the first:
-	// settling asks whether everything already admitted has finished arriving, the token
-	// hold asks whether anything can still be admitted at all — and completion is what
-	// re-opens that door, because removing the row makes every device-plane gate read the
-	// token as an unknown tenant, which they treat as not deleted.
-	p := Waiting(lines, epoch, c.now(), c.settle, c.tokenHold)
-	// 🔴 THE ERASURE CLAIM FOLLOWS THE SAME DECISION, IN BOTH DIRECTIONS. It stands only once
-	// every store is clean and the settle window has elapsed (the token hold is a separate,
-	// later gate), and it is withdrawn the moment a store reports anything else. A claim that
-	// could only be set would keep saying "erased" over a tenant whose data had come back.
-	if err := c.syncErasureClaim(sys, rec, p, lines); err != nil {
-		return err
+	// Re-read all evidence and keep the deletion record locked through
+	// the decision, fence lift and release. A peer cannot restart a window
+	// between the last read and completion.
+	var lines []iam.TenantPurgeStore
+	var total int64
+	var p Progress
+	if err := withOpenPurge(func(tx *iam.Store) error {
+		var err error
+		lines, err = tx.PurgeStores(sys, rec.ID)
+		if err != nil {
+			return err
+		}
+		if len(lines) < len(c.stores) {
+			return fmt.Errorf("incomplete purge ledger for %q", t.Token)
+		}
+		if orphan := unaskedIncompleteStore(lines, c.stores); orphan != "" {
+			return fmt.Errorf("incomplete purge line for unregistered store %q", orphan)
+		}
+		p = Waiting(lines, epoch, c.now(), c.settle, c.tokenHold)
+		if err := c.syncErasureClaim(sys, tx, rec, p, lines); err != nil {
+			return err
+		}
+		if p.Awaiting != WaitNone {
+			return nil
+		}
+		// Release only after every area can accept a successor's writes.
+		if err := c.liftFences(ctx, t.Token); err != nil {
+			return err
+		}
+		for _, line := range lines {
+			total += line.Rows
+		}
+		return tx.CompleteTenantPurge(sys, t, rec, total, c.now())
+	}); err != nil {
+		return fmt.Errorf("deciding the purge of %q: %w", t.Token, err)
 	}
 	claimDecided = true
 	switch p.Awaiting {
@@ -441,26 +474,6 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 		return nil
 	}
 
-	// 🔴 LIFT THE FENCES BEFORE RELEASING THE TOKEN, NOT AFTER. Completion is the act
-	// that makes the token reusable, and every area's erasure fence refuses writes for
-	// the token while it stands — so a token released ahead of the lift would belong to a
-	// successor that could never write, with nothing missing anywhere to explain it. The
-	// other order fails safely: a crash between the two leaves the fences down while the
-	// token is still reserved, which is exactly the state the token hold has already
-	// established is safe.
-	//
-	// A store that cannot lift its fence blocks the purge. It is not a partial success to
-	// record: this pass has not established that the areas are reopenable, and the next
-	// pass will try again with the token still held.
-	if err := withOpenPurge(func(_ *iam.Store) error {
-		return c.liftFences(ctx, t.Token)
-	}); err != nil {
-		return err
-	}
-
-	if err := c.iam.CompleteTenantPurge(sys, t, rec, total, c.now()); err != nil {
-		return fmt.Errorf("completing the purge of %q: %w", t.Token, err)
-	}
 	c.recordCompletion(epoch, lines)
 	log.Info().Str("tenant", t.Token).Time("epoch", epoch).Int64("rows", total).
 		Msg("Tenant purge complete; token released")
@@ -476,7 +489,7 @@ func erasureStands(p Progress, lines []iam.TenantPurgeStore) bool {
 	return p.Awaiting == WaitTokenHold || p.Awaiting == WaitNone
 }
 
-func (c *Coordinator) syncErasureClaim(ctx context.Context, rec *iam.TenantPurge, p Progress,
+func (c *Coordinator) syncErasureClaim(ctx context.Context, tx *iam.Store, rec *iam.TenantPurge, p Progress,
 	lines []iam.TenantPurgeStore) error {
 	if !erasureStands(p, lines) {
 		var notClean []string
@@ -485,7 +498,7 @@ func (c *Coordinator) syncErasureClaim(ctx context.Context, rec *iam.TenantPurge
 				notClean = append(notClean, l.Store)
 			}
 		}
-		withdrew, err := c.iam.WithdrawPurgeErased(ctx, rec)
+		withdrew, err := tx.WithdrawPurgeErased(ctx, rec)
 		if err != nil {
 			return fmt.Errorf("withdrawing the erasure claim for %q: %w", rec.Token, err)
 		}
@@ -494,7 +507,7 @@ func (c *Coordinator) syncErasureClaim(ctx context.Context, rec *iam.TenantPurge
 		}
 		return nil
 	}
-	made, err := c.iam.ConfirmPurgeErased(ctx, rec, c.now())
+	made, err := tx.ConfirmPurgeErased(ctx, rec, c.now())
 	if err != nil {
 		return fmt.Errorf("recording the erasure claim for %q: %w", rec.Token, err)
 	}
@@ -631,29 +644,6 @@ func (c *Coordinator) eraseOne(ctx context.Context, store Store, tenant string, 
 		line.CleanSince = wasCleanSince
 	}
 	return line
-}
-
-// cleanSinceByStore indexes the previous pass's clean-since timestamps by store name, so
-// a store that has been clean all along keeps its original timestamp instead of restarting
-// the settle window on every pass.
-func cleanSinceByStore(lines []iam.TenantPurgeStore) map[string]*time.Time {
-	out := make(map[string]*time.Time, len(lines))
-	for i := range lines {
-		if lines[i].Complete && lines[i].CleanSince != nil {
-			out[lines[i].Store] = lines[i].CleanSince
-		}
-	}
-	return out
-}
-
-// rowsByStore indexes what each store has erased so far, so the running total survives the
-// passes on which there is nothing left to delete.
-func rowsByStore(lines []iam.TenantPurgeStore) map[string]int64 {
-	out := make(map[string]int64, len(lines))
-	for i := range lines {
-		out[lines[i].Store] = lines[i].Rows
-	}
-	return out
 }
 
 // unaskedIncompleteStore returns the name of a ledger line that is not complete and whose

@@ -620,13 +620,15 @@ func (s *Store) ListIdpRoleMappings(ctx context.Context, connectionID uint) ([]I
 // The mappings' ConnectionID and TenantId are set here, never taken from the caller.
 func (s *Store) ReplaceIdpRoleMappings(ctx context.Context, connectionID uint, tenant string, mappings []IdpRoleMapping) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		var n int64
-		if err := tx.Model(&IdpConnectionTenant{}).
-			Where("connection_id = ? AND tenant_id = ?", connectionID, tenant).Count(&n).Error; err != nil {
-			return err
-		}
-		if n == 0 {
+		// Serialize replacements on the served tenant, even when there are
+		// no mapping rows to lock. A waiting DELETE sees the prior commit.
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("connection_id = ? AND tenant_id = ?", connectionID, tenant).Take(&IdpConnectionTenant{}).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("%w: %q", ErrTenantNotServed, tenant)
+		}
+		if err != nil {
+			return err
 		}
 		if err := tx.Where("connection_id = ? AND tenant_id = ?", connectionID, tenant).
 			Delete(&IdpRoleMapping{}).Error; err != nil {

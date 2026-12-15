@@ -119,6 +119,31 @@ func TestPublishVersionLimitKeepsOverLimitDashboardsUsable(t *testing.T) {
 	assert.Zero(t, count)
 }
 
+// A surviving ID alone is insufficient. Simulate a changed token on the
+// locked row even though the current API has no dashboard rename operation.
+func TestShareDashboardLocksOriginalIDAndRechecksToken(t *testing.T) {
+	sqldb, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqldb.Close() })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqldb}), &gorm.Config{DisableAutomaticPing: true})
+	require.NoError(t, err)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	api := NewApi(&rdb.RdbManager{Database: db})
+	ctx := core.WithTenant(context.Background(), "acme")
+	mock.ExpectQuery(`SELECT .*FROM "dashboards" `).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "token", "tenant_id"}).AddRow(7, "d", "acme"))
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT .*FROM "dashboards" WHERE "dashboards"."id" = \$1 .*FOR UPDATE$`).
+		WithArgs(7, "acme", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "token", "tenant_id"}).AddRow(7, "moved", "acme"))
+	mock.ExpectRollback()
+
+	dash, err := api.ShareDashboard(ctx, "d", nil)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Nil(t, dash)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 // Both the old and current publishers lock the parent before inserting. Delete
 // must hold that same lock from before version cleanup through commit.
 func TestDeleteDashboardLocksParentBeforeVersionCleanup(t *testing.T) {

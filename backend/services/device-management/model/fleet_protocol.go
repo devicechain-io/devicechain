@@ -38,7 +38,12 @@ func fleetProtocolSQL() (string, string) {
 	if attributeClaimsEnabled {
 		drive += " OR (kind = '" + FleetKindFacetsSet + "' AND driver_protocol = 3 AND target_kind = '" + fleetTargetKindDeviceList + "')"
 	}
-	return config, drive
+	// Already posted patches still need evidence after activation is lost.
+	// Keep this arm out of drive, scalar export and bulk resolution.
+	snapshot := "kind = '" + FleetKindConfigSet + "' AND target_kind = '" + fleetTargetKindSnapshot + "'" +
+		" AND driver_protocol = 2 AND contract_version = 2 AND snapshot_id > 0 AND planning_spec IS NOT NULL" +
+		" AND plan_digest <> '' AND contract_digest <> '' AND dispatch IN " + fleetSettlementFastDispatch
+	return "(" + config + ") OR (" + snapshot + ")", drive
 }
 
 const fleetMembershipSQL = "kind = '" + FleetKindGroupsMembership + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "'"

@@ -20,18 +20,18 @@ import (
 
 // The coordinator asks for store names when checking the registry and again
 // when it reaches each store. Switch owners only after the first store ran.
-type handoffBroker struct {
-	*Broker
+type handoffStore struct {
+	Store
 	first *fakeStore
 	reuse func()
 }
 
-func (b *handoffBroker) Name() string {
+func (b *handoffStore) Name() string {
 	if b.first.calls > 0 && b.reuse != nil {
 		b.reuse()
 		b.reuse = nil
 	}
-	return b.Broker.Name()
+	return b.Store.Name()
 }
 
 func TestStalePurgePassCannotEraseSuccessorBrokerMessages(t *testing.T) {
@@ -64,7 +64,7 @@ func TestStalePurgePassCannotEraseSuccessorBrokerMessages(t *testing.T) {
 	var completed *iam.TenantPurge
 	var ledger map[string]iam.TenantPurgeStore
 	first := &fakeStore{name: StoreRelational}
-	h.coord.stores = []Store{first, &handoffBroker{Broker: broker, first: first, reuse: func() {
+	h.coord.stores = []Store{first, &handoffStore{Store: broker, first: first, reuse: func() {
 		require.NoError(t, peer.PurgeTenant(ctx, tenant))
 		completed = erasureRecord(t, h, "acme", epoch)
 		require.NotNil(t, completed.CompletedAt)
@@ -86,6 +86,58 @@ func TestStalePurgePassCannotEraseSuccessorBrokerMessages(t *testing.T) {
 	require.Equal(t, iam.PurgeActive, live.PurgeState)
 	require.Equal(t, completed, erasureRecord(t, h, "acme", epoch))
 	require.Equal(t, ledger, h.ledger("acme", epoch))
+}
+
+func TestOverlappingPurgeCannotCompleteOverNewerDirtyEvidence(t *testing.T) {
+	for _, late := range []string{StoreRelational, StoreTelemetry} {
+		t.Run(late, func(t *testing.T) {
+			ctx := t.Context()
+			a, b := &fakeStore{name: StoreRelational}, &fakeStore{name: StoreTelemetry}
+			h := newHarness(t, a, b)
+			h.coord.tokenHold = erasedHold
+			tenant := h.deleteTenant("acme")
+			epoch := *tenant.PurgeEpoch
+			require.NoError(t, h.passResult())
+			h.clock = h.clock.Add(erasedHold + MintSlack)
+			restarted := h.clock
+
+			// The peer finds late rows either in the store already swept or
+			// in the one the original pass is just about to sweep.
+			peer := NewCoordinator(&core.Microservice{FunctionalArea: "user-management"}, h.iam, h.coord.db,
+				[]Store{a, b}, time.Minute, settleWindow, erasedHold, core.NewNoOpLifecycleCallbacks())
+			peer.now = h.coord.now
+			first := &fakeStore{name: StoreRelational}
+			h.coord.stores = []Store{first, &handoffStore{Store: b, first: first, reuse: func() {
+				store := a
+				if late == StoreTelemetry {
+					store = b
+				}
+				store.rows, store.erased = 7, nil
+				require.NoError(t, peer.PurgeTenant(ctx, tenant))
+				h.clock = h.clock.Add(time.Second)
+			}}}
+			require.NoError(t, h.coord.PurgeTenant(ctx, tenant))
+			require.True(t, h.exists("acme"))
+			rec := erasureRecord(t, h, "acme", epoch)
+			require.Nil(t, rec.CompletedAt)
+			require.Nil(t, rec.ErasedAt)
+			line := h.ledger("acme", epoch)[late]
+			require.EqualValues(t, 7, line.Rows)
+			require.NotNil(t, line.CleanSince)
+			require.True(t, line.CleanSince.Equal(restarted))
+
+			h.clock = restarted.Add(settleWindow)
+			require.NoError(t, h.passResult())
+			require.NotNil(t, erasureRecord(t, h, "acme", epoch).ErasedAt)
+			h.clock = restarted.Add(erasedHold + MintSlack - time.Second)
+			require.NoError(t, h.passResult())
+			require.True(t, h.exists("acme"))
+			h.clock = h.clock.Add(time.Second)
+			require.NoError(t, h.passResult())
+			require.False(t, h.exists("acme"))
+			require.EqualValues(t, 7, erasureRecord(t, h, "acme", epoch).Rows)
+		})
+	}
 }
 
 func TestFailedLedgerWriteAfterLateRowsRestartsBothWindows(t *testing.T) {
