@@ -62,6 +62,11 @@ func pgConnectorApi(t *testing.T) (*Api, context.Context) {
 	return api, core.WithTenant(ctx, "occ"+strconv.FormatInt(time.Now().UnixNano(), 36))
 }
 
+func TestV116DeleteOverlappingRenameAndTokenReuseOnPostgres(t *testing.T) {
+	api, ctx := pgConnectorApi(t)
+	checkV116DeleteOverlappingRenameAndTokenReuse(t, api, ctx)
+}
+
 // holdDraft opens a transaction that has written the draft row and not committed it.
 func holdDraft(t *testing.T, api *Api, ctx context.Context, token string, changes map[string]any) *gorm.DB {
 	t.Helper()
