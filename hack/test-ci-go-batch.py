@@ -112,8 +112,19 @@ esac
         assert proc.returncode != 0, proc.stdout
         print("ok: narrowed race verdict on push is refused")
         proc, calls, report = run(entries=[])
-        assert proc.returncode == 0 and not calls and not report and "skipped" in proc.stdout, proc.stdout
-        print("ok: empty executor selection performs no checks")
+        assert proc.returncode != 0 and not calls and not report and "empty batch" in proc.stdout, proc.stdout
+        print("ok: empty dispatched batch refused")
+        # A successful producer that silently drops the last record must still turn the job red.
+        script("bin/jq", '''if [[ "$1" == -c ]]; then
+  jq_real -c '.[0]'
+else
+  jq_real "$@"
+fi
+'''.replace("jq_real", '"' + Path(shutil.which("jq")).as_posix() + '"'))
+        proc, calls, report = run()
+        assert proc.returncode != 0 and "processed 1 of 2" in proc.stdout, proc.stdout
+        assert first in report and second not in report, report
+        print("ok: truncated dispatch refused after one of two entries")
     print("go-ci-batch executor self-test passed")
 
 

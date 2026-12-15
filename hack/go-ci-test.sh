@@ -16,7 +16,9 @@ go test -json -count=1 -timeout "${GO_TEST_TIMEOUT:-20m}" "${args[@]}" | tee "$o
 statuses=("${PIPESTATUS[@]}")
 set -e
 gate_status=0
-bash "$GITHUB_WORKSPACE/hack/check-no-silent-skips.sh" "$output" || gate_status=$?
+evidence=()
+if [[ ${args[0]} == -run ]]; then evidence=(--expected "$args_file.expected"); fi
+bash "$GITHUB_WORKSPACE/hack/check-no-silent-skips.sh" "$output" "${evidence[@]}" || gate_status=$?
 for status in "${statuses[@]}"; do
   if [ "$status" -ne 0 ]; then exit "$status"; fi
 done
