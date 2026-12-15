@@ -130,6 +130,10 @@ func TestPartialUpdate(t *testing.T) {
 		NewApi:   newPartialUpdateService,
 		Context:  putest.TenantContext(partialUpdateTenant),
 		Families: partialUpdateFamilies(),
+		ExternallyDriven: map[string]string{
+			"TenantUpdateRequest.ExpectedRevision": "TestCatalogEditors and TestTenantRevisionCheckedAtWrite",
+			"TierUpdateRequest.ExpectedRevision":   "TestCatalogEditors",
+		},
 
 		// The strictness probe. A ROLE is used because it is the cheapest token-keyed
 		// create in this service — one table, no references, no tier to resolve — so a

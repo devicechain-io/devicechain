@@ -140,7 +140,7 @@ func TestJitNeverForInstanceConnection(t *testing.T) {
 	// ...and a row forced on (as only a direct write could) still provisions nobody.
 	conn := e.reloadConn(t, "ops-idp")
 	conn.JitEnabled = true
-	require.NoError(t, e.store.UpdateIdpConnection(ctx, conn))
+	require.NoError(t, e.store.UpdateIdpConnection(ctx, conn, "JitEnabled"))
 	l, _, _, _ := e.signIn(t, "ops-idp", "sub-eve", "eve@ops-corp.com")
 	e.refused(t, l, "ops-idp", SsoOutcomeRefusedLinkRequired)
 	_, err = e.store.IdentityByEmail(ctx, "eve@ops-corp.com")
@@ -570,7 +570,7 @@ func TestOverageIsReadForACustomGroupsClaim(t *testing.T) {
 	ctx := context.Background()
 	conn := e.reloadConn(t, "acme-idp")
 	conn.GroupsClaim = "roles"
-	require.NoError(t, e.store.UpdateIdpConnection(ctx, conn))
+	require.NoError(t, e.store.UpdateIdpConnection(ctx, conn, "GroupsClaim"))
 	e.tenantRole(t, "operator", "device:write")
 	e.jit(t, "acme-idp", true)
 	e.mapping(t, "acme-idp", "acme", "ops", "operator")

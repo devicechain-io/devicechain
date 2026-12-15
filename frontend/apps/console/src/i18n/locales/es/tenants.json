@@ -1,4 +1,5 @@
 {
+  "editConflict": "Este inquilino cambió mientras lo editaba. Revise la configuración más reciente y vuelva a intentarlo.",
   "ssoDisabledToast": "Ya no se exige el inicio de sesión único para {{token}}.",
   "ssoEnabledToast": "Ahora se exige el inicio de sesión único para {{token}}.",
   "ssoEnableConfirm": "Los miembros de {{token}} solo podrán iniciar sesión mediante el inicio de sesión único. Sus sesiones con contraseña terminan en la próxima renovación del token, en cuestión de minutos. Los superusuarios no se ven afectados.",

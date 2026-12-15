@@ -258,8 +258,18 @@ func (m *Manager) putConnectionSecret(ctx context.Context, conn *iam.IdpConnecti
 	if err := m.secrets.Put(ctx, ref, []byte(secret)); err != nil {
 		return err
 	}
-	conn.ClientSecretRef = ref.Name
-	return m.iam.UpdateIdpConnection(ctx, conn)
+	if err := m.iam.SetIdpClientSecretRef(ctx, conn, ref.Name); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// The connection was deleted after it was read, and its delete has already
+			// removed the secret it knew of: do not leave this one behind it.
+			if derr := m.secrets.Delete(ctx, ref); derr != nil {
+				return errors.Join(ErrIdpNotFound, derr)
+			}
+			return ErrIdpNotFound
+		}
+		return err
+	}
+	return nil
 }
 
 // SetIdpConnectionSecret replaces a connection's client secret. WRITE-ONLY: no call returns
@@ -380,10 +390,38 @@ func (m *Manager) UpdateIdpConnection(ctx context.Context, token string, req *Id
 		}
 	}
 	conn.Enabled = enabled
-	if err := m.iam.UpdateIdpConnection(ctx, conn); err != nil {
-		return nil, err
+	// Only the fields this request set: an omitted field is not written, so it cannot carry
+	// this call's read over a concurrent change. The version guard still covers the checks
+	// above, which read the claims and the approval beside them.
+	var fields []string
+	for _, f := range []struct {
+		set  bool
+		name string
+	}{
+		{req.Name.Set, "Name"}, {req.ClientID.Set, "ClientID"}, {req.EmailClaim.Set, "EmailClaim"},
+		{req.GroupsClaim.Set, "GroupsClaim"}, {req.Scopes.Set, "Scopes"}, {req.RequiredAmr.Set, "RequiredAmr"},
+		{req.Enabled.Set, "Enabled"}, {req.ProviderSignOut.Set, "ProviderSignOut"},
+	} {
+		if f.set {
+			fields = append(fields, f.name)
+		}
+	}
+	if len(fields) == 0 {
+		return m.connectionDetail(ctx, conn)
+	}
+	if err := m.iam.UpdateIdpConnection(ctx, conn, fields...); err != nil {
+		return nil, idpWriteErr(err)
 	}
 	return m.IdpConnection(ctx, token)
+}
+
+// idpWriteErr names a connection deleted between an operation's read and its write as the
+// same not-found the read would have returned.
+func idpWriteErr(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrIdpNotFound
+	}
+	return err
 }
 
 // SetIdpCaBundle replaces a connection's private CA bundle; an empty bundle clears it,
@@ -457,8 +495,8 @@ func (m *Manager) SetIdpRequiredClaims(ctx context.Context, token string, claims
 		return nil, err
 	}
 	conn.RequiredClaims = claims
-	if err := m.iam.UpdateIdpConnection(ctx, conn); err != nil {
-		return nil, err
+	if err := m.iam.UpdateIdpConnection(ctx, conn, "RequiredClaims"); err != nil {
+		return nil, idpWriteErr(err)
 	}
 	return m.IdpConnection(ctx, token)
 }
@@ -581,8 +619,10 @@ func (m *Manager) ApproveIdpDiscovery(ctx context.Context, token, fingerprint st
 	}
 	now := time.Now().UTC()
 	conn.DiscoveryApprovedAt, conn.DiscoveryApprovedBy = &now, actor(ctx)
-	if err := m.iam.UpdateIdpConnection(ctx, conn); err != nil {
-		return nil, err
+	// Version-guarded: a refresh that replaced the snapshot after this read moved the row, so
+	// an approval of the fingerprint checked above can never land on a different snapshot.
+	if err := m.iam.UpdateIdpConnection(ctx, conn, "DiscoveryApprovedAt", "DiscoveryApprovedBy"); err != nil {
+		return nil, idpWriteErr(err)
 	}
 	return m.IdpConnection(ctx, token)
 }

@@ -521,3 +521,28 @@ func BenchmarkPgxScan(b *testing.B) {
 		})
 	}
 }
+
+func TestOwnerStartupNameSurvivesReconnect(t *testing.T) {
+	t.Setenv("DC_POD_UID", "01234567-89ab-4def-8123-456789abcdef")
+	host, port := itServer(t)
+	m := rdbFixture(t, nil)
+	m.Microservice.FunctionalArea = "update-management"
+	m.Microservice.InstanceId = "postgres"
+	pg := &PostgresConfig{Hostname: host, Port: int32(port), Username: "postgres", Password: "postgres", SslMode: "disable"}
+	dsn, err := m.computePostgresPoolDsn(pg, "shard")
+	require.NoError(t, err)
+	_, db := openPgxPair(t, dsn, func() *gorm.Config { return &gorm.Config{} })
+	aux, pool, err := OpenAuxiliaryPostgres(db, 1)
+	require.NoError(t, err)
+	defer pool.Close()
+	for kind, handle := range map[string]*gorm.DB{"shard": db, "evidence": aux} {
+		sqlDB, err := handle.DB()
+		require.NoError(t, err)
+		sqlDB.SetMaxIdleConns(0)
+		for range 2 {
+			var name string
+			require.NoError(t, sqlDB.QueryRow("SHOW application_name").Scan(&name))
+			require.Equal(t, "dc1/ota/"+ownerBuild()+"/0123456789ab4def8123456789abcdef/"+kind, name)
+		}
+	}
+}

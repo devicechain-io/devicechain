@@ -18,6 +18,7 @@ const TIER = { token: 'gold', name: 'Gold', color: '#d4af37' };
 function tenant(token: string, name: string): AdminTenant {
   return {
     id: `id-${token}`,
+    revision: `rev-${token}`,
     token,
     name,
     enabled: true,
@@ -111,6 +112,6 @@ describe('TenantDetailPage across a direct tenant-to-tenant navigation', () => {
     await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(save);
     await waitFor(() => expect(updateTenant).toHaveBeenCalledTimes(1));
-    expect(updateTenant).toHaveBeenCalledWith('globex', { name: 'Globex Plus' });
+    expect(updateTenant).toHaveBeenCalledWith('globex', { expectedRevision: 'rev-globex', name: 'Globex Plus' });
   });
 });

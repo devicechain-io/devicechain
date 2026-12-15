@@ -4,6 +4,7 @@
 package model
 
 import (
+	"database/sql"
 	"errors"
 	"strconv"
 	"time"
@@ -60,32 +61,38 @@ func fleetDriveWork(db *gorm.DB, op *FleetOperation) (post, finish bool, err err
 	if !op.ActiveWave.Valid || op.ActiveWave.Int32 < 0 {
 		return false, false, errFleetWaveState
 	}
-	counts, err := fleetSnapshotCounts(db, op)
+	// Read both levels at one snapshot. A post or erasure committing
+	// between two READ COMMITTED queries could otherwise look like drift.
+	var waves []FleetOperationWave
+	var counts FleetOperationCountBuckets
+	err = db.Transaction(func(tx *gorm.DB) error {
+		waves, counts, err = fleetCheckedWaves(tx, op, false)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return false, false, err
 	}
-	var wave FleetOperationWave
-	if err := db.Where("operation_id = ? AND wave_no = ?", op.ID, op.ActiveWave.Int32).Take(&wave).Error; err != nil {
-		return false, false, err
-	}
-	if !wave.OpenedAt.Valid || !wave.covers(wave.FrozenSize) {
-		return false, false, errFleetWaveState
-	}
-	if wave.DrainedAt.Valid || counts.pauseReason(op) != "" {
+	wave := waves[op.ActiveWave.Int32]
+	if wave.DrainedAt.Valid || (counts.postingPending() && counts.pauseReason(op) != "") {
 		return false, true, nil // stale epoch or a possible pause, recheck under the fence
 	}
 	if wave.Planned > 0 {
 		return true, false, nil
 	}
-	return false, !wave.postingPending() && (wave.AwaitingEvidence == 0 || !counts.postingPending()), nil
+	last := int(op.ActiveWave.Int32)+1 == len(waves)
+	return false, !wave.postingPending() && (wave.AwaitingEvidence == 0 || last), nil
 }
 
-// Called under fleetControl's exclusive fence. Erasure doesn't take that
-// fence, so lock the operation counter first, in the trigger's lock order.
-// No line locks may be taken afterwards. Check the bounded frozen partition
-// against the independent operation total before changing any wave.
-func fleetLockedWaves(tx *gorm.DB, op *FleetOperation) ([]FleetOperationWave, FleetOperationCountBuckets, error) {
-	total, err := fleetSnapshotCounts(tx.Clauses(clause.Locking{Strength: "UPDATE"}), op)
+// Check the bounded frozen partition against the operation total before
+// posting or changing waves. Erasure doesn't take fleetControl's fence, so
+// under the fence lock the counter first, in the trigger's lock order.
+// No line locks may be taken afterwards.
+func fleetCheckedWaves(tx *gorm.DB, op *FleetOperation, underFence bool) ([]FleetOperationWave, FleetOperationCountBuckets, error) {
+	counter := tx
+	if underFence {
+		counter = tx.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	total, err := fleetSnapshotCounts(counter, op)
 	if err != nil {
 		return nil, total, err
 	}
@@ -98,6 +105,9 @@ func fleetLockedWaves(tx *gorm.DB, op *FleetOperation) ([]FleetOperationWave, Fl
 		active = op.ActiveWave.Int32
 		if active < 0 || int(active) >= len(waves) {
 			return nil, total, errFleetWaveState
+		}
+		if !underFence && waves[active].DrainedAt.Valid {
+			return waves, total, nil // another driver may have advanced since discovery
 		}
 	}
 	var sum FleetOperationCountBuckets
@@ -132,7 +142,7 @@ func openFleetWave(tx *gorm.DB, op *FleetOperation, no int32, now time.Time) err
 		if op.ActiveWave.Valid {
 			return errFleetWaveState
 		}
-		if _, _, err := fleetLockedWaves(tx, op); err != nil {
+		if _, _, err := fleetCheckedWaves(tx, op, true); err != nil {
 			return err
 		}
 	}
@@ -154,7 +164,7 @@ func advanceFleetWave(tx *gorm.DB, op *FleetOperation, now time.Time) (map[strin
 	if !op.ActiveWave.Valid {
 		return nil, nil, errFleetWaveState
 	}
-	waves, total, err := fleetLockedWaves(tx, op)
+	waves, total, err := fleetCheckedWaves(tx, op, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -163,7 +173,7 @@ func advanceFleetWave(tx *gorm.DB, op *FleetOperation, now time.Time) (map[strin
 	last := int(next) == len(waves)
 	// Nothing remains to hold back after the final posting decision. Its
 	// outstanding evidence continues to settle independently of dispatch.
-	if !last || total.postingPending() {
+	if total.postingPending() {
 		if reason := total.pauseReason(op); reason != "" {
 			return map[string]any{"dispatch": FleetDispatchPaused, "pause_reason": reason},
 				&FleetOperationEvent{Kind: fleetEventAutoPause, Reason: reason}, nil

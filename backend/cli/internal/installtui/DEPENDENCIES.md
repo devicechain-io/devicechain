@@ -7,7 +7,7 @@ The inventory covers 41 module paths, 45 selected versions and 60 license/notice
 files. Standalone and workspace builds select different versions of x/exp,
 x/telemetry and x/tools/go/expect; all selected versions are retained below.
 
-Audited on 2026-11-30 against standalone CLI and workspace selected versions, using
+Audited on 2026-12-14 against standalone CLI and workspace selected versions, using
 module-cache sources (fetched and verified against go.sum when a fresh cache lacks
 them). The six roots are the Charm v2 family (Bubble Tea, Lip Gloss, Bubbles and
 test-only teatest), colorprofile and x/term, at the specification's exact pins.
@@ -44,7 +44,7 @@ executes an in-memory Tea/teatest loop and checks the adopted Bubbles APIs.
 | Module | Selected version | Reviewed terms |
 | --- | --- | --- |
 | `charm.land/bubbles/v2` | `v2.2.2` | MIT |
-| `charm.land/bubbletea/v2` | `v2.1.2` | MIT |
+| `charm.land/bubbletea/v2` | `v2.2.0` | MIT |
 | `charm.land/lipgloss/v2` | `v2.1.1` | MIT |
 | `github.com/MakeNowJust/heredoc` | `v1.0.0` | MIT |
 | `github.com/atotto/clipboard` | `v0.1.4` | BSD-3-Clause |

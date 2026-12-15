@@ -194,6 +194,7 @@ func writeOwnedSecret(
 	owner secretOwner,
 	spec ownedSecret,
 	now func() time.Time,
+	hold ...*Writers,
 ) error {
 	if owner.UID == "" {
 		// Not defensive padding: without a UID the staleness check below degrades to
@@ -207,7 +208,7 @@ func writeOwnedSecret(
 			"generation could not be told from this one's", spec.Namespace, spec.Name, what)
 	}
 
-	api := typed.CoreV1().Secrets(spec.Namespace)
+	api := secretAPI(typed, spec.Namespace, hold)
 	if spec.CreateOnly {
 		return createOwnedSecret(ctx, api, owner, spec, now)
 	}

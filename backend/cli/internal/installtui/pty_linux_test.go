@@ -152,7 +152,13 @@ func TestPTYRestoresTheTerminalOnSuccess(t *testing.T) {
 	if code := r.wait(); code != 0 {
 		t.Fatalf("exit %d; terminal:\n%q", code, r.out.String())
 	}
-	assertRestored(t, r.out.String(), "dcctl install: succeeded")
+	// This quick exit follows Bubble Tea's startup queries. Require the DA1 drain
+	// to have run: the PTY never answers it, so only cancellation can end the read.
+	out := r.out.String()
+	if !strings.Contains(out, "\x1b[c") && !strings.Contains(out, "\x1b[0c") {
+		t.Fatalf("shutdown did not query primary device attributes:\n%q", out)
+	}
+	assertRestored(t, out, "dcctl install: succeeded")
 }
 
 func TestPTYRestoresTheTerminalOnFailure(t *testing.T) {

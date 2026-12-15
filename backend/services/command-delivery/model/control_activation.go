@@ -43,11 +43,14 @@ func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
 	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "effective", "revision", "activation_epoch").
 		Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenant).Limit(1).Find(&policy)
 	if result.Error != nil {
-		return active, errors.Join(errControlDeferred, result.Error)
+		return active, result.Error
 	}
 	var pending int64
-	if err := db.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant).Count(&pending).Error; err != nil || pending != 0 {
-		return active, errors.Join(errControlDeferred, err)
+	if err := db.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant).Count(&pending).Error; err != nil {
+		return active, err
+	}
+	if pending != 0 {
+		return active, errControlDeferred
 	}
 	if result.RowsAffected == 0 {
 		return active, nil // Inherited SHADOW.
@@ -85,15 +88,21 @@ func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Tim
 	var floor commandControlFloor
 	placement := api.RDB.EvidencePlacementOf(tx.Statement.Context)
 	incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, captured)
-	if err != nil || !incarnation.Known || !placement.Known || placement.Group < 0 {
-		return dispatchTenantEpoch{}, floor, errors.Join(errControlDeferred, err)
+	if err != nil {
+		return dispatchTenantEpoch{}, floor, err
+	}
+	if !incarnation.Known || !placement.Known || placement.Group < 0 {
+		return dispatchTenantEpoch{}, floor, errControlDeferred
 	}
 	key := dispatchEpoch(tenant, placement, incarnation)
 	err = floorAt(tx.Where("tenant_id = ?", tenant), key).Clauses(clause.Locking{Strength: "SHARE"}).Take(&floor).Error
 	version := control.ClaimFloor{Tenant: tenant, Group: placement.Group, Generation: floor.Generation,
 		Presence: floor.Presence, CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return key, floor, err
+	}
 	if err != nil || !version.Valid() || !readinessFloorCurrent(floor, time.Now()) {
-		return key, floor, errors.Join(errControlDeferred, err)
+		return key, floor, errControlDeferred
 	}
 	return key, floor, nil
 }
@@ -169,8 +178,12 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 			if err := tx.Exec(`LOCK TABLE "command-delivery".commands IN SHARE MODE`).Error; err != nil {
 				return errors.Join(errControlDeferred, err)
 			}
-			ready, err := dispatchGuardsMatch(tx, "A")
-			if err != nil || !ready {
+			state, err := dispatchGuardV118().Inspect(tx)
+			if err != nil || state != controljournal.GuardArmed {
+				return errors.Join(errControlDeferred, err)
+			}
+			legacy, err := legacyDispatchGuardDormant(tx)
+			if err != nil || !legacy {
 				return errors.Join(errControlDeferred, err)
 			}
 		}
@@ -179,16 +192,16 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 	return err == nil && count == 0, err
 }
 
-func dispatchGuardsMatch(tx *gorm.DB, state string) (bool, error) {
+// legacyDispatchGuardDormant checks the v1.16 guard that overlapping v1.16
+// readiness probes still compare: installed, disabled and unchanged.
+func legacyDispatchGuardDormant(tx *gorm.DB) (bool, error) {
 	var guards int
 	err := tx.Raw(`SELECT count(*) FROM pg_catalog.pg_trigger t
 		JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-		WHERE (t.tgrelid, t.tgname) IN (
-			('"command-delivery".commands'::regclass, 'dc_enforce_dispatch_control_v2'),
-			('"command-delivery".command_control_verdicts'::regclass, 'dc_lock_dispatch_coverage'))
-		AND t.tgenabled = ? AND t.tgtype = 23 AND t.tgqual IS NULL AND t.tgattr::text = ''
+		WHERE t.tgrelid = '"command-delivery".commands'::regclass AND t.tgname = 'dc_enforce_dispatch_control'
+		AND t.tgenabled = 'D' AND t.tgtype = 23 AND t.tgqual IS NULL AND t.tgattr::text = ''
 		AND NOT t.tgisinternal AND t.tgnargs = 0 AND NOT p.prosecdef AND p.proconfig IS NULL
-		AND p.oid = '"command-delivery".dc_require_dispatch_control_v2()'::regprocedure
-		AND p.prosrc = ?`, state, dispatchWriterSource).Scan(&guards).Error
-	return guards == 2, err
+		AND p.oid = '"command-delivery".dc_require_dispatch_control()'::regprocedure
+		AND p.prosrc = ?`, dispatchGuardFunctionSource).Scan(&guards).Error
+	return guards == 1, err
 }
