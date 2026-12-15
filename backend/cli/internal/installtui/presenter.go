@@ -227,8 +227,8 @@ func (p Presenter) Run(ctx context.Context, e installflow.Engine, req installflo
 	var startOnce sync.Once
 	start := func() { startOnce.Do(func() { close(started) }) }
 
-	// A screen that stops accepting writes is a failed renderer. Bubble Tea discards its
-	// write errors, so they are caught here: the program is stopped and the run falls back.
+	// Bubble Tea reports write errors when Run returns. Stop it on the first failed
+	// write so the run can fall back even if the screen is waiting for input.
 	var screenFailed atomic.Bool
 	screen := &latchWriter{w: p.Stdout, failed: func() {
 		if screenFailed.CompareAndSwap(false, true) {

@@ -18,28 +18,27 @@ import (
 
 // The whole-row-Save guard.
 //
-// An exported Update* method on a service model Api that loads a row, applies the request's
+// An exported Update* (or Rename*) method that loads a row, applies the request's
 // named fields to the struct and then calls .Save(row) rewrites EVERY column from the
 // stale read, so a concurrent writer's change to a field the request omitted is silently
 // reverted (customers #2447, areas #2452 and notification channels were each fixed one at
-// a time). The fix shape is to write only the named columns (Model(row).Omit(clause.
-// Associations).Updates(map) or rdb.AdvancingFrom), validating before writing.
+// a time). Save can also insert a deleted row. Write only the named columns.
 //
-// This test parses every non-test source file under backend/services/*/model and fails on
-// any Save call inside an exported Update* function that is not (a) version-guarded by
-// rdb.AdvancingFrom in the same call chain, or (b) listed, with a reason, in
+// This test parses every non-test source file under backend/services and backend/fleet.
+// AdvancingFrom sets the clock only. Require an explicit updated_at equality on
+// that chain or a listing, with a reason, in
 // savescan_allowlist.txt. A listed entry that no longer offends also fails, so a fix PR
 // must delete its line. It reads files outside its own module, so it is only as fresh as
 // `go test -count=1` (CI passes it).
 //
-// Scope limit: only Save calls written directly inside the Update* function body (closures
+// Scope limit: only Save calls written directly inside the Update* or Rename* function body (closures
 // included). A Save hidden in a helper the method calls is not seen.
 
 const savescanAllowlist = "savescan_allowlist.txt"
 
 // savescanFinding is one offending (file, function) pair.
 type savescanFinding struct {
-	File string // slash path relative to backend/services
+	File string // slash path relative to backend/services, or fleet/...
 	Func string
 	Line int
 }
@@ -47,7 +46,7 @@ type savescanFinding struct {
 func (f savescanFinding) key() string { return f.File + " " + f.Func }
 
 // scanSaveOffenders reports every exported Update* function in src that calls .Save(...)
-// outside an rdb.AdvancingFrom chain.
+// outside an AdvancingFrom chain with a version predicate.
 func scanSaveOffenders(file, src string) ([]savescanFinding, error) {
 	fset := token.NewFileSet()
 	parsed, err := parser.ParseFile(fset, file, src, 0)
@@ -57,7 +56,7 @@ func scanSaveOffenders(file, src string) ([]savescanFinding, error) {
 	var out []savescanFinding
 	for _, d := range parsed.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Body == nil || !fn.Name.IsExported() || !strings.HasPrefix(fn.Name.Name, "Update") {
+		if !ok || fn.Body == nil || !fn.Name.IsExported() || !isWriteMethod(fn.Name.Name) {
 			continue
 		}
 		seen := false
@@ -73,8 +72,8 @@ func scanSaveOffenders(file, src string) ([]savescanFinding, error) {
 			if !ok || sel.Sel.Name != "Save" {
 				return true
 			}
-			if chainCalls(sel.X, "AdvancingFrom") {
-				return true // version-guarded: a concurrent change fails instead of reverting
+			if versionGuarded(sel.X) {
+				return true
 			}
 			seen = true
 			out = append(out, savescanFinding{File: file, Func: fn.Name.Name, Line: fset.Position(call.Pos()).Line})
@@ -84,24 +83,34 @@ func scanSaveOffenders(file, src string) ([]savescanFinding, error) {
 	return out, nil
 }
 
-// chainCalls reports whether expr's receiver chain contains a call to a function named name.
-func chainCalls(expr ast.Expr, name string) bool {
+// isWriteMethod names the exported methods this guard holds to a named-column write: an
+// Update* edit and a Rename* (a token change is an edit of one column, and a whole-row Save
+// there reverts or resurrects exactly as an update's does).
+func isWriteMethod(name string) bool {
+	return strings.HasPrefix(name, "Update") || strings.HasPrefix(name, "Rename")
+}
+
+func versionGuarded(expr ast.Expr) bool {
+	var guarded bool
 	for {
-		call, ok := expr.(*ast.CallExpr)
+		call, ok := ast.Unparen(expr).(*ast.CallExpr)
 		if !ok {
 			return false
 		}
-		switch fun := call.Fun.(type) {
-		case *ast.SelectorExpr:
-			if fun.Sel.Name == name {
-				return true
-			}
-			expr = fun.X
-		case *ast.Ident:
-			return fun.Name == name
-		default:
+		fun, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
 			return false
 		}
+		if fun.Sel.Name == "AdvancingFrom" {
+			return guarded
+		}
+		if fun.Sel.Name == "Where" && len(call.Args) == 2 {
+			if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				sql, _ := strconv.Unquote(lit.Value)
+				guarded = guarded || sql == "updated_at = ?"
+			}
+		}
+		expr = fun.X
 	}
 }
 
@@ -129,35 +138,57 @@ func loadSavescanAllowlist(t *testing.T) map[string]string {
 	return out
 }
 
-func TestNoWholeRowSaveInUpdateMethods(t *testing.T) {
-	root := filepath.Join("..", "..", "..", "services")
-	files, err := filepath.Glob(filepath.Join(root, "*", "model", "*.go"))
-	if err == nil {
-		// A model package carved into sub-packages (device-management's model/identity) keeps
-		// its update methods under this guard: one level down is scanned too.
-		var nested []string
-		nested, err = filepath.Glob(filepath.Join(root, "*", "model", "*", "*.go"))
-		files = append(files, nested...)
-	}
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no model sources found under %s (err=%v): the guard would pass vacuously", root, err)
-	}
+func scanSaveTrees(t *testing.T, root string) []savescanFinding {
+	t.Helper()
 	var found []savescanFinding
-	for _, p := range files {
-		if strings.HasSuffix(p, "_test.go") {
-			continue
+	for _, dir := range []string{"services", "fleet"} {
+		count := 0
+		err := filepath.WalkDir(filepath.Join(root, dir), func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			fs, err := scanSaveOffenders(strings.TrimPrefix(filepath.ToSlash(rel), "services/"), string(b))
+			found = append(found, fs...)
+			count++
+			return err
+		})
+		if err != nil || count == 0 {
+			t.Fatalf("scan %s: %d sources, err=%v", dir, count, err)
 		}
-		b, err := os.ReadFile(p)
-		if err != nil {
+	}
+	return found
+}
+
+func TestSaveScannerScope(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"services/example/iam", "fleet/a/b/c"} {
+		path := filepath.Join(root, dir)
+		if err := os.MkdirAll(path, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		rel, _ := filepath.Rel(root, p)
-		fs, err := scanSaveOffenders(filepath.ToSlash(rel), string(b))
-		if err != nil {
-			t.Fatalf("parse %s: %v", p, err)
+		for _, file := range []string{"store.go", "store_test.go"} {
+			src := []byte("package p; func UpdateOne() { db.Save(row) }")
+			if err := os.WriteFile(filepath.Join(path, file), src, 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
-		found = append(found, fs...)
 	}
+	got := scanSaveTrees(t, root)
+	if len(got) != 2 || got[0].File != "example/iam/store.go" || got[1].File != "fleet/a/b/c/store.go" {
+		t.Fatalf("wrong scan coverage: %+v", got)
+	}
+}
+
+func TestNoWholeRowSaveInUpdateMethods(t *testing.T) {
+	found := scanSaveTrees(t, filepath.Join("..", "..", ".."))
 	allow := loadSavescanAllowlist(t)
 	hit := map[string]bool{}
 	var bad []string
@@ -177,14 +208,11 @@ func TestNoWholeRowSaveInUpdateMethods(t *testing.T) {
 	sort.Strings(stale)
 	if len(bad) > 0 {
 		t.Errorf("Update* methods that Save a whole loaded row (a concurrent writer's change to an omitted field is reverted).\n"+
-			"Write only the named columns (Model(row).Omit(clause.Associations).Updates(map) / rdb.AdvancingFrom) with a race test, or,\n"+
+			"Write only the named columns (rdb.UpdateLoaded / rdb.UpdateIfUnmoved) with a race test, or,\n"+
 			"for a genuine whole-object replacement, add a justified line to %s:\n  %s", savescanAllowlist, strings.Join(bad, "\n  "))
 	}
 	if len(stale) > 0 {
 		t.Errorf("stale %s entries (no longer offending; delete them):\n  %s", savescanAllowlist, strings.Join(stale, "\n  "))
-	}
-	if len(found) == 0 {
-		t.Errorf("scanner found no offenders at all: either every debt is paid (then delete this guard's allowlist expectations) or the scanner is broken")
 	}
 }
 
@@ -201,21 +229,25 @@ func (api *Api) UpdateWidget(ctx context.Context, token string) (*W, error) {
 func (api *Api) UpdateInTx(ctx context.Context) error {
 	return api.RDB.Tx(ctx, func(tx *gorm.DB) error { return tx.Save(row).Error })
 }
+func UpdateClock() error { return rdb.AdvancingFrom(tx, readAt).Omit("Rules").Save(p).Error }
+func UpdateUnrelated() error { return rdb.AdvancingFrom(tx, readAt).Where("id = ?", id).Save(p).Error }
+func (api *Api) RenameWidget(ctx context.Context) error { row.Token = "b"; return tx.Save(row).Error }
 `
 	const good = `package m
 func (api *Api) UpdateWidget(ctx context.Context) error {
 	return api.RDB.DB(ctx).Model(row).Updates(map[string]any{"name": "x"}).Error
 }
 func (api *Api) UpdateGuarded(ctx context.Context) error {
-	return rdb.AdvancingFrom(tx, readAt).Omit("Rules").Save(p).Error
+	return rdb.AdvancingFrom(tx, readAt).Where("updated_at = ?", readAt).Omit("Rules").Save(p).Error
 }
 func (api *Api) createThing(ctx context.Context) error { return db.Save(x).Error }
 func (api *Api) UpdateNested(ctx context.Context) error {
-	return rdb.AdvancingFrom(tx, readAt).Where("a").Omit("Rules").Save(p).Error
+	return rdb.AdvancingFrom(tx, readAt).Where("updated_at = ?", readAt).Where("a").Omit("Rules").Save(p).Error
 }
 `
 	got, err := scanSaveOffenders("m/x.go", bad)
-	if err != nil || len(got) != 2 || got[0].Func != "UpdateWidget" || got[1].Func != "UpdateInTx" {
+	if err != nil || len(got) != 5 || got[0].Func != "UpdateWidget" || got[1].Func != "UpdateInTx" ||
+		got[2].Func != "UpdateClock" || got[3].Func != "UpdateUnrelated" || got[4].Func != "RenameWidget" {
 		t.Fatalf("planted offenders not caught: %+v err=%v", got, err)
 	}
 	if got, err := scanSaveOffenders("m/y.go", good); err != nil || len(got) != 0 {

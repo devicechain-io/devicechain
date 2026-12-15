@@ -130,11 +130,16 @@ func (r *AdminResolver) UpdateTenantTier(ctx context.Context, args struct {
 // tenant:write) and returns the catalog in the new order. Presentation only.
 func (r *AdminResolver) ReorderTenantTiers(ctx context.Context, args struct {
 	OrderedTokens []string
+	ExpectedOrder *[]string
 }) ([]*AdminTenantTierResolver, error) {
 	if err := auth.Authorize(ctx, auth.TenantWrite); err != nil {
 		return nil, err
 	}
-	if err := r.getAdminService(ctx).ReorderTenantTiers(ctx, args.OrderedTokens); err != nil {
+	var expected []string
+	if args.ExpectedOrder != nil {
+		expected = *args.ExpectedOrder
+	}
+	if err := r.getAdminService(ctx).ReorderTenantTiers(ctx, args.OrderedTokens, expected); err != nil {
 		return nil, err
 	}
 	// Build the payload from the service directly rather than calling r.TenantTiers, which
@@ -186,3 +191,5 @@ func wrapTier(tier *iam.TenantTier, err error) (*AdminTenantTierResolver, error)
 	}
 	return &AdminTenantTierResolver{M: *tier}, nil
 }
+
+func (r *AdminTenantTierResolver) Revision() string { return r.M.EditRevision() }

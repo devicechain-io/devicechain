@@ -22,6 +22,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -49,10 +50,8 @@ func checkRecoveryDeclaration(inst *dcv1beta1.Instance, hold bool) error {
 }
 
 func writeHeldInstanceDeclaration(ctx context.Context, st *State, spec dcv1beta1.InstanceSpec, fresh bool) error {
-	if st.Claim == nil {
-		return fmt.Errorf("stream recovery hold requires the cluster claim")
-	}
-	if err := st.Claim.CheckHeld(ctx); err != nil {
+	w, err := newWriters(ctx, st.Claim)
+	if err != nil {
 		return err
 	}
 	dyn, _, typed, err := kubeClients(st.KubeContext)
@@ -77,7 +76,7 @@ func writeHeldInstanceDeclaration(ctx context.Context, st *State, spec dcv1beta1
 			return err
 		}
 	}
-	return writeInstanceDecl(ctx, dyn, st.Instance, spec, st.DcctlVersion, dcv1beta1.PhaseBootstrapping, markLive, true)
+	return writeInstanceDecl(ctx, dyn, st.Instance, spec, st.DcctlVersion, dcv1beta1.PhaseBootstrapping, markLive, w)
 }
 
 func prepareRecoveryLogin(ctx context.Context, st *State) error {
@@ -104,11 +103,50 @@ func prepareRecoveryLogin(ctx context.Context, st *State) error {
 }
 
 func writeRecoveryLogin(ctx context.Context, typed kubernetes.Interface, st *State) error {
+	w, err := newWriters(ctx, st.Claim)
+	if err != nil {
+		return err
+	}
 	return writeOwnedSecret(ctx, typed, instanceOwner(st.Instance, st.InstanceUID), ownedSecret{
 		Name: recoveryRecordName, Namespace: InstanceNamespace(st.Instance),
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string]string{natsLoginPasswordKey: st.recoveryPassword},
-	}, time.Now)
+	}, time.Now, w)
+}
+
+// Recovery shares the Secret reconciliation code with ordinary bootstrap.
+// Its ownership checks and reads must finish before we confirm each write.
+type recoverySecrets struct {
+	typedcorev1.SecretInterface
+	w *Writers
+}
+
+func secretAPI(typed kubernetes.Interface, ns string, hold []*Writers) typedcorev1.SecretInterface {
+	api := typed.CoreV1().Secrets(ns)
+	if len(hold) == 0 {
+		return api
+	}
+	return recoverySecrets{api, hold[0]}
+}
+
+func (s recoverySecrets) Create(ctx context.Context, obj *corev1.Secret, opts metav1.CreateOptions) (*corev1.Secret, error) {
+	var created *corev1.Secret
+	err := s.w.Attempt(ctx, "creating recovery Secret "+obj.Name, 0, func(ctx context.Context) error {
+		var err error
+		created, err = s.SecretInterface.Create(ctx, obj, opts)
+		return err
+	})
+	return created, err
+}
+
+func (s recoverySecrets) Update(ctx context.Context, obj *corev1.Secret, opts metav1.UpdateOptions) (*corev1.Secret, error) {
+	var updated *corev1.Secret
+	err := s.w.Attempt(ctx, "updating recovery Secret "+obj.Name, 0, func(ctx context.Context) error {
+		var err error
+		updated, err = s.SecretInterface.Update(ctx, obj, opts)
+		return err
+	})
+	return updated, err
 }
 
 func readRecoveryLogin(ctx context.Context, typed kubernetes.Interface, instance, uid string) (string, error) {
@@ -131,10 +169,8 @@ func prepareHeldInstanceConfig(ctx context.Context, st *State) error {
 		out(ctx).wouldDo("prepare credentials and keep the instance workloads held")
 		return nil
 	}
-	if st.Claim == nil {
-		return fmt.Errorf("stream recovery hold requires the cluster claim")
-	}
-	if err := st.Claim.CheckHeld(ctx); err != nil {
+	w, err := newWriters(ctx, st.Claim)
+	if err != nil {
 		return err
 	}
 	ch, err := loadEmbeddedChart()
@@ -160,10 +196,10 @@ func prepareHeldInstanceConfig(ctx context.Context, st *State) error {
 	if err != nil {
 		return err
 	}
-	if err := stageRecoveryBlobClaims(ctx, typed, st, manifest); err != nil {
+	if err := stageRecoveryBlobClaims(ctx, w, typed, st, manifest); err != nil {
 		return err
 	}
-	if err := writeInstanceConfigSecrets(ctx, typed, st, secrets); err != nil {
+	if err := writeInstanceConfigSecrets(ctx, typed, st, secrets, w); err != nil {
 		return err
 	}
 	ns := InstanceNamespace(st.Instance)
@@ -171,22 +207,27 @@ func prepareHeldInstanceConfig(ctx context.Context, st *State) error {
 	if err != nil {
 		return err
 	}
-	if err := st.Claim.CheckHeld(ctx); err != nil {
-		return err
-	}
-	_, err = typed.CoreV1().ConfigMaps(ns).Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: recoveryRecordName, Namespace: ns},
-		Data:       map[string]string{"instance": st.InstanceUID, "generation": generation},
-	}, metav1.CreateOptions{})
+	err = createRecoveryRecord(ctx, w, typed, ns, st.InstanceUID, generation)
 	if err == nil {
 		out(ctx).println("Instance infrastructure is ready and workloads are held for stream recovery.")
 	}
 	return err
 }
 
+func createRecoveryRecord(ctx context.Context, w *Writers, typed kubernetes.Interface, ns, uid, generation string) error {
+	record := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: recoveryRecordName, Namespace: ns},
+		Data:       map[string]string{"instance": uid, "generation": generation},
+	}
+	return w.Attempt(ctx, "creating the stream recovery record", 0, func(ctx context.Context) error {
+		_, err := typed.CoreV1().ConfigMaps(ns).Create(ctx, record, metav1.CreateOptions{})
+		return err
+	})
+}
+
 // Stage the chart's storage so the existing object apply can run during the hold.
 // Helm can adopt the claim when workloads are eventually released.
-func stageRecoveryBlobClaims(ctx context.Context, typed kubernetes.Interface, st *State, manifest string) error {
+func stageRecoveryBlobClaims(ctx context.Context, w *Writers, typed kubernetes.Interface, st *State, manifest string) error {
 	ns := InstanceNamespace(st.Instance)
 	claims := typed.CoreV1().PersistentVolumeClaims(ns)
 	for _, doc := range releaseutil.SplitManifests(manifest) {
@@ -217,7 +258,10 @@ func stageRecoveryBlobClaims(ctx context.Context, typed kubernetes.Interface, st
 		}
 		maps.Copy(pvc.Annotations, identity)
 		pvc.Labels["app.kubernetes.io/managed-by"] = "Helm"
-		_, err := claims.Create(ctx, &pvc, metav1.CreateOptions{})
+		err := w.Attempt(ctx, "creating recovery volume claim "+pvc.Name, 0, func(ctx context.Context) error {
+			_, err := claims.Create(ctx, &pvc, metav1.CreateOptions{})
+			return err
+		})
 		if apierrors.IsAlreadyExists(err) {
 			existing, err := claims.Get(ctx, pvc.Name, metav1.GetOptions{})
 			if err != nil {
@@ -348,27 +392,40 @@ func WithHeldStreamTarget(ctx context.Context, kubeContext, instance string, app
 	}
 	target.Areas = areas
 	if claim != nil {
-		target.Save = func(journal backup.StreamJournal) error {
-			if err := claim.CheckHeld(ctx); err != nil {
-				return err
-			}
-			live, err := recoveryBrokerGeneration(ctx, typed, ns)
-			if err != nil {
-				return err
-			}
-			if live != generation {
-				return fmt.Errorf("held broker generation changed during stream restore")
-			}
-			raw, err := json.Marshal(journal)
-			if err != nil {
-				return err
-			}
-			record.Data["journal"] = string(raw)
-			record, err = maps.Update(ctx, record, metav1.UpdateOptions{})
+		w, err := newWriters(ctx, claim)
+		if err != nil {
 			return err
 		}
+		target.Save = recoveryJournalSaver(ctx, w, typed, record, generation)
 	}
 	return run(target)
+}
+
+func recoveryJournalSaver(ctx context.Context, w *Writers, typed kubernetes.Interface, record *corev1.ConfigMap, generation string) func(backup.StreamJournal) error {
+	ns := record.Namespace
+	maps := typed.CoreV1().ConfigMaps(ns)
+	return func(journal backup.StreamJournal) error {
+		live, err := recoveryBrokerGeneration(ctx, typed, ns)
+		if err != nil {
+			return err
+		}
+		if live != generation {
+			return fmt.Errorf("held broker generation changed during stream restore")
+		}
+		raw, err := json.Marshal(journal)
+		if err != nil {
+			return err
+		}
+		next := record.DeepCopy()
+		next.Data["journal"] = string(raw)
+		return w.Attempt(ctx, "updating the stream recovery journal", 0, func(ctx context.Context) error {
+			updated, err := maps.Update(ctx, next, metav1.UpdateOptions{})
+			if err == nil {
+				record = updated
+			}
+			return err
+		})
+	}
 }
 
 // ResumeStreamRecovery evaluates the held receipt under the apply claim.

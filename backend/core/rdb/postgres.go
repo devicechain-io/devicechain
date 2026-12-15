@@ -50,7 +50,7 @@ func (rdb *RdbManager) computePostgresInstanceDatabaseUrl(pg *PostgresConfig) (s
 	}
 	return postgresURL(pg.Username, pg.Password, pg.Hostname, pg.Port,
 		rdb.Microservice.InstanceId, sslMode,
-		map[string]string{"connect_timeout": ownedConnectTimeoutSeconds}), nil
+		rdb.poolParameters("maint", map[string]string{"connect_timeout": ownedConnectTimeoutSeconds})), nil
 }
 
 // Assure that functional area schema is created before connecting to it.
@@ -101,6 +101,10 @@ func (rdb *RdbManager) assurePostgresSchema(ctx context.Context, pgconfig *Postg
 // service at startup, not be silently downgraded into one that happens to
 // connect.
 func (rdb *RdbManager) computePostgresDsn(pg *PostgresConfig) (string, error) {
+	return rdb.computePostgresPoolDsn(pg, "main")
+}
+
+func (rdb *RdbManager) computePostgresPoolDsn(pg *PostgresConfig, kind string) (string, error) {
 	sslMode, err := resolveSslMode(pg.SslMode)
 	if err != nil {
 		return "", err
@@ -124,13 +128,13 @@ func (rdb *RdbManager) computePostgresDsn(pg *PostgresConfig) (string, error) {
 	}
 	dsn := postgresKeywordDSN(pg.Username, pg.Password, pg.Hostname, pg.Port,
 		rdb.Microservice.InstanceId, sslMode,
-		map[string]string{
+		rdb.poolParameters(kind, map[string]string{
 			"search_path": searchPath,
 			// gorm.Open dials as part of opening — it probes the server version — and
 			// takes no context, so this is the ONLY thing bounding that dial. Without it
 			// the retry wrapper around it can spend an unbounded time in one attempt.
 			"connect_timeout": ownedConnectTimeoutSeconds,
-		})
+		}))
 	// Never log the password (C1): emit only the non-sensitive connection
 	// coordinates. PostgresConfig.Password is treated as redacted everywhere.
 	// sslMode is logged deliberately: "is this link encrypted" is the kind of

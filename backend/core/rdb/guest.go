@@ -219,14 +219,14 @@ func (g *Guest) computeGuestDsn(pg *PostgresConfig) (string, error) {
 		return "", fmt.Errorf("guest connection %q: %w", g.name, err)
 	}
 	return postgresKeywordDSN(pg.Username, pg.Password, pg.Hostname, pg.Port,
-		g.microservice.InstanceId, sslMode, map[string]string{
+		g.microservice.InstanceId, sslMode, ownerParameters(g.microservice.FunctionalArea, "guest", map[string]string{
 			"search_path": "public",
 			// connect_timeout bounds the DIAL, which the context above cannot: a
 			// cancelled context unblocks this pod's shutdown but a pass that is merely
 			// slow still has to give up on its own. Five seconds is generous for a
 			// same-cluster hop and short against the coordinator's 60s tick.
 			"connect_timeout": guestConnectTimeoutSeconds,
-		}), nil
+		})), nil
 }
 
 // DB returns a gorm handle bound to ctx. Connect must have succeeded first.

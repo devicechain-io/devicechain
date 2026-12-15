@@ -152,44 +152,72 @@ func AdvancingFrom(db *gorm.DB, readAt time.Time) *gorm.DB {
 func UpdateIfUnmoved(db *gorm.DB, record any, readAt time.Time, assignments map[string]any,
 	stale *StaleWriteError) error {
 	mustHaveStale(stale)
-	if len(assignments) == 0 {
-		return errors.New("rdb.UpdateIfUnmoved: no columns to write")
+	return updateLoaded(db, record, readAt, assignments, stale)
+}
+
+// UpdateLoaded writes only cols on a loaded row, without a version precondition.
+// An empty map still advances updated_at (e.g. a child-only edit). Associations
+// are omitted. A missing row returns gorm.ErrRecordNotFound and is never inserted.
+// Reload before serving the stored version, as for UpdateIfUnmoved.
+func UpdateLoaded[T any](db *gorm.DB, loaded *T, readAt time.Time, cols map[string]any) error {
+	if loaded == nil {
+		return errors.New("rdb.UpdateLoaded: nil row")
+	}
+	return updateLoaded(db, loaded, readAt, cols, nil)
+}
+
+func updateLoaded(db *gorm.DB, record any, readAt time.Time, assignments map[string]any, stale *StaleWriteError) error {
+	op := "rdb.UpdateIfUnmoved"
+	if stale == nil {
+		op = "rdb.UpdateLoaded"
+	}
+	if stale != nil && len(assignments) == 0 {
+		return errors.New(op + ": no columns to write")
 	}
 	stmt := &gorm.Statement{DB: db}
 	if err := stmt.Parse(record); err != nil {
-		return fmt.Errorf("rdb.UpdateIfUnmoved: %w", err)
+		return fmt.Errorf("%s: %w", op, err)
 	}
 	pk := stmt.Schema.PrioritizedPrimaryField
 	if pk == nil {
-		return fmt.Errorf("rdb.UpdateIfUnmoved: %s has no primary key", stmt.Schema.Name)
+		return fmt.Errorf("%s: %s has no primary key", op, stmt.Schema.Name)
 	}
 	ctx := db.Statement.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if _, zero := pk.ValueOf(ctx, reflect.Indirect(reflect.ValueOf(record))); zero {
-		return fmt.Errorf("rdb.UpdateIfUnmoved: the %s passed has no primary key; it needs the loaded row",
+		return fmt.Errorf("%s: the %s passed has no primary key; it needs the loaded row", op,
 			stmt.Schema.Name)
 	}
 	version := stmt.Schema.LookUpField(versionColumn)
 	if version == nil {
-		return fmt.Errorf("rdb.UpdateIfUnmoved: %s has no %s column to version it by",
+		return fmt.Errorf("%s: %s has no %s column to version it by", op,
 			stmt.Schema.Name, versionColumn)
 	}
 	for _, key := range []string{version.DBName, version.Name} {
 		if _, set := assignments[key]; set {
-			return fmt.Errorf("rdb.UpdateIfUnmoved: %s is the version this write sets; do not assign it", key)
+			return fmt.Errorf("%s: %s is the version this write sets; do not assign it", op, key)
 		}
 	}
-	write := maps.Clone(assignments) // the caller's map is theirs; it is never written to
+	write := make(map[string]any, len(assignments)) // the caller's map is theirs; it is never written to
+	maps.Copy(write, assignments)
 	write[version.DBName] = nextVersion(db, readAt)
-	res := db.Model(record).Omit(clause.Associations).
-		Where(versionColumn+" = ?", readAt).
-		Updates(write)
+	q := db.Model(record).Omit(clause.Associations)
+	if stale != nil {
+		q = q.Where(versionColumn+" = ?", readAt)
+	} else if db.Dialector.Name() == "postgres" {
+		// A concurrent writer may already have advanced past our clock.
+		write[version.DBName] = gorm.Expr("GREATEST(updated_at + INTERVAL '1 microsecond', ?)", write[version.DBName])
+	}
+	res := q.Updates(write)
 	if res.Error != nil {
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
+		if stale == nil {
+			return gorm.ErrRecordNotFound
+		}
 		return stale
 	}
 	return nil
