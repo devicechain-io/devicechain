@@ -257,21 +257,21 @@ func refuseForeignAreaConfigSecrets(ctx context.Context, typed kubernetes.Interf
 }
 
 // writeInstanceConfigSecrets writes every Secret in set, in order.
-func writeInstanceConfigSecrets(ctx context.Context, typed kubernetes.Interface, st *State, set instanceConfigSecretSet) error {
+func writeInstanceConfigSecrets(ctx context.Context, typed kubernetes.Interface, st *State, set instanceConfigSecretSet, hold ...*Writers) error {
 	owner := instanceOwner(st.Instance, st.InstanceUID)
 	if _, enabled := set.RuntimeChecksums["automation"]; enabled {
-		if err := writeIntentEventKeys(ctx, typed, st, owner); err != nil {
+		if err := writeIntentEventKeys(ctx, typed, st, owner, hold...); err != nil {
 			return err
 		}
 	}
 	for _, s := range set.Secrets {
-		if err := writeOwnedSecret(ctx, typed, owner, s, time.Now); err != nil {
+		if err := writeOwnedSecret(ctx, typed, owner, s, time.Now, hold...); err != nil {
 			return err
 		}
 	}
 	// Persist the legacy copy first, so a rerun after an interrupted install
 	// rediscovers the same key before attempting to create the dedicated Secret.
-	return ensureRootKeySecret(ctx, typed, st.Instance, st.Values["secretsRootKey"])
+	return ensureRootKeySecret(ctx, typed, st.Instance, st.Values["secretsRootKey"], hold...)
 }
 
 const intentEventKeysEntry = "intent-event-keys"
@@ -281,13 +281,13 @@ func intentEventKeysSecretName(instance string) string {
 }
 
 // A relational restore starts a new cursor generation because the journal may have rewound.
-func writeIntentEventKeys(ctx context.Context, typed kubernetes.Interface, st *State, owner secretOwner) error {
+func writeIntentEventKeys(ctx context.Context, typed kubernetes.Interface, st *State, owner secretOwner, hold ...*Writers) error {
 	ns := InstanceNamespace(st.Instance)
 	name := intentEventKeysSecretName(st.Instance)
 	if owner.UID == "" {
 		return fmt.Errorf("refusing to mint %s/%s: the instance declaration has no UID", ns, name)
 	}
-	secrets := typed.CoreV1().Secrets(ns)
+	secrets := secretAPI(typed, ns, hold)
 	current, err := secrets.Get(ctx, name, metav1.GetOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("reading automation's cursor Secret %s: %w", name, err)
