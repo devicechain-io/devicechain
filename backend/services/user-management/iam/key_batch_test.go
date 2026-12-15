@@ -6,6 +6,7 @@ package iam
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
@@ -58,6 +59,10 @@ func TestApproverCandidatesBatchBothIdentitiesAndFactors(t *testing.T) {
 	for i := range ids {
 		ids[i] = uint(i + 1)
 	}
+	// 65k rows through SQLite outlast the production snapshot bound under the race detector.
+	prev := ReadSnapshotTimeout
+	ReadSnapshotTimeout = time.Minute
+	t.Cleanup(func() { ReadSnapshotTimeout = prev })
 	var got map[uint]bool
 	err := s.ReadSnapshot(context.Background(), func(ctx context.Context) error {
 		var err error
