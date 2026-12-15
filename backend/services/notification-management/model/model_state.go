@@ -44,6 +44,11 @@ type NotificationState struct {
 	// SeverityAt orders severity changes within a cycle. Held releases and
 	// scheduled pages can advance LastNotifiedAt without a newer alarm event.
 	SeverityAt sql.NullTime
+	// Older pods can overwrite Severity without writing SeverityAt. Keep the
+	// value and cycle that went with the clock so readers can detect that
+	// case. A de-escalation may precede the first page of a later cycle.
+	OrderedSeverity string `gorm:"size:16"`
+	SeverityCycle   sql.NullTime
 	// PositionDerived caches the alarm's classification as a read pre-filter.
 	// Device-management verifies cached false at read time. True is sticky across cycles;
 	// nil is unknown (including old producers/rows) and is withheld like true.

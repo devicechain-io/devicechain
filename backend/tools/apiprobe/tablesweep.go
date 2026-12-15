@@ -177,6 +177,11 @@ var tableSweepExemptions = map[string]string{
 		"wave execution is not enabled in this release, and the protocol-2 kind that does run (facets.set) posts without " +
 		"waves, so no operation is ever divided into waves. The table's tenant column is proved by the purge coverage " +
 		"gate, and its counts by device-management's Postgres storage suite.",
+	"device-management.fleet_scale_pace_windows": "the shared permit windows of the bulk-change scale pacer, " +
+		"written only on the scale posting path, which no deployment selects in this release: nothing sets the " +
+		"driver's scale flag, so every bulk change paces through its operation's runtime row and this table stays " +
+		"empty. The table's tenant column is proved by the purge coverage gate, and its windows by device-management's " +
+		"Postgres scale pacing suite.",
 	"device-management.automation_review_break_glass": "written only by a break-glass rollback, " +
 		"device-type re-point or device move on a protected profile, which requires a person's sign-in " +
 		"with a second factor verified within the policy's step-up age (15 minutes by default). The " +

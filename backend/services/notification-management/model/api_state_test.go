@@ -191,7 +191,7 @@ func TestOpenStatesAndClaimEscalation(t *testing.T) {
 
 	// Claim the first tier: wins, advances level to 1 and re-arms the notify window.
 	escAt := now.Add(time.Minute)
-	claimed, err := api.ClaimEscalation(ctx, "open-1", 0, testCycleKey, escAt)
+	claimed, err := api.ClaimEscalation(ctx, open[0], escAt)
 	if err != nil || !claimed {
 		t.Fatalf("first claim: claimed=%v err=%v", claimed, err)
 	}
@@ -205,7 +205,7 @@ func TestOpenStatesAndClaimEscalation(t *testing.T) {
 	}
 
 	// A stale re-claim at the same expected level LOSES (the CAS token moved) → no change.
-	claimed, err = api.ClaimEscalation(ctx, "open-1", 0, testCycleKey, escAt.Add(time.Minute))
+	claimed, err = api.ClaimEscalation(ctx, open[0], escAt.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("stale claim err: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestOpenStatesAndClaimEscalation(t *testing.T) {
 	}
 
 	// Claiming a resolved alarm never wins (the CAS predicate excludes acked/cleared).
-	claimed, err = api.ClaimEscalation(ctx, "acked", 0, testCycleKey, escAt)
+	claimed, err = api.ClaimEscalation(ctx, mustState(t, api, ctx, "acked"), escAt)
 	if err != nil {
 		t.Fatalf("claim acked err: %v", err)
 	}
@@ -404,7 +404,7 @@ func TestRecordedSourceAdvancesAfterEscalation(t *testing.T) {
 		t.Fatal(err)
 	}
 	escAt := t0.Add(time.Hour)
-	claimed, err := api.ClaimEscalation(ctx, "alarm-1", 0, row.CycleRaisedAt, escAt)
+	claimed, err := api.ClaimEscalation(ctx, row, escAt)
 	if err != nil || !claimed {
 		t.Fatalf("claim = %v, %v", claimed, err)
 	}

@@ -134,6 +134,48 @@ func TestWithNoDeviceLookupDeviceFacingOperationsFailClosed(t *testing.T) {
 	require.Equal(t, ota.StateQueued, e.state(t, "acme", v))
 }
 
+func TestDeviceFactsAndInvalidationAreTenantScoped(t *testing.T) {
+	for _, first := range []string{"acme", "globex"} {
+		t.Run(first+"-first", func(t *testing.T) {
+			e := newUpdateEnv(t)
+			acme, globex := tenantCtx("acme"), tenantCtx("globex")
+			e.devices.incarnations = map[string]uint64{"acme/dev-1": 17, "globex/dev-1": 23}
+			e.availableArtifact(t, "globex", "fw-1", "1.0.0", []byte("firmware"))
+			v, err := e.api.AssignArtifact(globex, "dev-1", "fw-1")
+			require.NoError(t, err)
+			e.devices.disabled = map[string]bool{"globex/dev-1": true}
+			base := e.devices.lookups
+			report := inventoryOf("firmware", "1.0.0", v.Artifact.Digest)
+			disabled := func() {
+				t.Helper()
+				_, err := e.api.ApplyReport(globex, "dev-1", report)
+				require.ErrorIs(t, err, ErrDeviceDisabled)
+			}
+			if first == "globex" {
+				disabled()
+			}
+			e.mustApply(t, "acme", "dev-1", report, VerdictUnknownAssignment)
+			require.EqualValues(t, 17, installed(t, e, "acme", "dev-1")["firmware"].DeviceIncarnation)
+			disabled()
+			require.Equal(t, base+2, e.devices.lookups)
+			require.NoError(t, e.api.DeviceRosterChanged(acme, "dev-1", false))
+			_, err = e.api.ApplyReport(globex, "dev-1", progress(v, 1, ota.StageReceived, "boot"))
+			require.ErrorIs(t, err, ErrDeviceDisabled)
+			require.Equal(t, base+2, e.devices.lookups, "Acme evicted Globex")
+			e.mustApply(t, "acme", "dev-1", report, VerdictUnknownAssignment)
+			require.Equal(t, base+3, e.devices.lookups)
+			require.NoError(t, e.api.DeviceDeleted(acme, "dev-1", 17, e.clock))
+			disabled()
+			require.Equal(t, base+3, e.devices.lookups, "Acme deletion evicted Globex")
+			require.Empty(t, installed(t, e, "globex", "dev-1"))
+			after, err := e.api.AssignmentByToken(globex, v.Assignment.Token)
+			require.NoError(t, err)
+			require.Equal(t, v.Attempt.Version, after.Attempt.Version)
+			require.Equal(t, string(ota.StateQueued), after.Attempt.State)
+		})
+	}
+}
+
 // The disabled answer is remembered for DisabledCacheTTL and no longer, both ways, and a failed
 // lookup is never remembered.
 func TestTheDisabledAnswerIsCachedForTheTTLAndErrorsAreNot(t *testing.T) {
