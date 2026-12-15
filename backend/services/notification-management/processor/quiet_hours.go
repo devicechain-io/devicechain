@@ -291,7 +291,8 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		// dies here leaves it to come due again when the lease runs out. The lease is
 		// measured from the wall clock at THIS moment, not the pass's `now`, which is as old
 		// as every release this pass has already sent.
-		won, err := n.api.LeaseNotificationDeferral(ctx, d, n.clock().Add(n.releaseLease()))
+		until := n.clock().Add(n.releaseLease())
+		won, err := n.api.LeaseNotificationDeferral(ctx, d, until)
 		if err != nil {
 			return fmt.Errorf("leasing held notification: %w", err)
 		}
@@ -300,6 +301,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 			// read; either way this copy must not be sent.
 			continue
 		}
+		d.LeaseUntil = sql.NullTime{Time: until, Valid: true}
 		claimed = append(claimed, d)
 		deliveries = n.appendRuleDeliveries(p.Token, d.Severity, p.Rules, seen, deliveries)
 		if latest == nil || d.OccurredTime.After(latest.OccurredTime) {
@@ -398,6 +400,14 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 	failure := fmt.Errorf("all %d deliveries failed releasing held notifications for alarm %q",
 		len(deliveries), alarm)
 	for _, d := range claimed {
+		// A timeout memo or an exhausted dispatch budget can skip every
+		// retryable destination. Give the next pass the same attempt.
+		if tally.failed == 0 && tally.unattempted > 0 {
+			if err := n.api.ReturnUnattemptedDeferral(ctx, d, now); err != nil {
+				return fmt.Errorf("returning unattempted notification: %w", err)
+			}
+			continue
+		}
 		if d.Attempts+1 >= maxReleaseAttempts {
 			n.finish(ctx, alarm, []*model.NotificationDeferral{d})
 			n.countHeld(d, quietDroppedExhausted, 1)

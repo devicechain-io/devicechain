@@ -112,10 +112,10 @@ func TestSuppressionReleaseSeverityFallback(t *testing.T) {
 						Where("alarm_token = ?", "a1").Update("cycle_raised_at", nil).Error)
 				}
 				if mode == "unknown-tier" {
-					require.NoError(t, api.TouchSeverity(ctx, "a1", "UNKNOWN", raised))
+					require.NoError(t, api.TouchSeverity(ctx, "a1", "UNKNOWN", raised, raised.Add(time.Second)))
 				}
 				if mode == "wildcard-tier" {
-					require.NoError(t, api.TouchSeverity(ctx, "a1", model.SeverityAny, raised))
+					require.NoError(t, api.TouchSeverity(ctx, "a1", model.SeverityAny, raised, raised.Add(time.Second)))
 				}
 			}
 			clock = clock.Add(time.Hour)

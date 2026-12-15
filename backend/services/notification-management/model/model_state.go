@@ -41,6 +41,9 @@ type NotificationState struct {
 	AlarmToken string `gorm:"not null;size:128"`
 	AlarmKey   string `gorm:"not null;size:256"`
 	Severity   string `gorm:"size:16"`
+	// SeverityAt orders severity changes within a cycle. Held releases and
+	// scheduled pages can advance LastNotifiedAt without a newer alarm event.
+	SeverityAt sql.NullTime
 	// PositionDerived caches the alarm's classification as a read pre-filter.
 	// Device-management verifies cached false at read time. True is sticky across cycles;
 	// nil is unknown (including old producers/rows) and is withheld like true.

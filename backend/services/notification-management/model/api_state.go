@@ -118,6 +118,10 @@ func (api *Api) RecordPagedFrom(ctx context.Context, alarmToken, alarmKey, sever
 	if !sourceAt.IsZero() {
 		sourceAt = sourceAt.UTC().Truncate(time.Microsecond)
 	}
+	severityAt := sourceAt
+	if severityAt.IsZero() {
+		severityAt = at.UTC().Truncate(time.Microsecond)
+	}
 	var out *NotificationState
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		found := &NotificationState{}
@@ -129,6 +133,7 @@ func (api *Api) RecordPagedFrom(ctx context.Context, alarmToken, alarmKey, sever
 					AlarmToken:       alarmToken,
 					AlarmKey:         alarmKey,
 					Severity:         severity,
+					SeverityAt:       sql.NullTime{Time: severityAt, Valid: true},
 					FirstNotifiedAt:  sql.NullTime{Time: at, Valid: true},
 					LastNotifiedAt:   sql.NullTime{Time: at, Valid: true},
 					EscalationBaseAt: sql.NullTime{Time: notifiedAt, Valid: true},
@@ -187,14 +192,14 @@ func (api *Api) RecordPagedFrom(ctx context.Context, alarmToken, alarmKey, sever
 		if !found.FirstNotifiedAt.Valid {
 			found.FirstNotifiedAt = sql.NullTime{Time: at, Valid: true}
 		}
-		// Advance the last-notified stamp and the tracked severity only when this event
-		// is newer than what we have, so an out-of-order redelivery (the pool is
-		// unordered) cannot regress LastNotifiedAt — which would shorten the throttle
-		// window — or overwrite the severity with a stale value. NotifyCount still
-		// counts every delivery. Mirrors the device-state merge's monotonic guard.
+		// A delayed page still counts for throttle, but its event may predate
+		// a severity change that did not send a page.
 		if !found.LastNotifiedAt.Valid || at.After(found.LastNotifiedAt.Time) {
 			found.LastNotifiedAt = sql.NullTime{Time: at, Valid: true}
+		}
+		if (!found.SeverityAt.Valid || severityAt.After(found.SeverityAt.Time)) && (sourceAt.IsZero() || !fillOnly) {
 			found.Severity = severity
+			found.SeverityAt = sql.NullTime{Time: severityAt, Valid: true}
 		}
 		return tx.Save(found).Error
 	})
@@ -485,6 +490,7 @@ func startCycle(s *NotificationState, raised sql.NullTime) {
 	s.EscalationLevel = 0
 	s.LastEscalatedAt = sql.NullTime{}
 	s.EscalationBaseAt = sql.NullTime{}
+	s.SeverityAt = sql.NullTime{}
 	s.FirstNotifiedAt = sql.NullTime{}
 	s.NotifyCount = 0
 	s.ClearNotifiedAt = sql.NullTime{}
@@ -514,12 +520,17 @@ func terminalStampIsNull(s *NotificationState, column string) bool {
 // TouchSeverity records an alarm's new severity on its state row after a
 // de-escalation. Match SameCycleAs in the UPDATE itself so a concurrent re-raise
 // cannot inherit an earlier cycle's severity. A missing row stays missing.
-func (api *Api) TouchSeverity(ctx context.Context, alarmToken, severity string, raisedTime time.Time) error {
+func (api *Api) TouchSeverity(ctx context.Context, alarmToken, severity string, raisedTime, occurredTime time.Time) error {
 	q := api.RDB.DB(ctx).Model(&NotificationState{}).Where("alarm_token = ?", alarmToken)
 	if raised := cycleKey(raisedTime); raised.Valid {
 		q = q.Where("(cycle_raised_at IS NULL OR cycle_raised_at = ?)", raised.Time)
 	}
-	return q.Update("severity", severity).Error
+	// Old writers only persisted the event time for source facts. Use it
+	// when available without advancing the independent source clock.
+	at := occurredTime.UTC().Truncate(time.Microsecond)
+	return q.Where("(severity_at IS NULL OR severity_at < ?)", at).
+		Where("(source_at IS NULL OR source_at < ?)", at).
+		Updates(map[string]any{"severity": severity, "severity_at": at}).Error
 }
 
 // OpenNotificationStates loads the caller tenant's escalation candidates: rows for
