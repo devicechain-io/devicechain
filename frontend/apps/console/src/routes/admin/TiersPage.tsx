@@ -93,7 +93,7 @@ export default function TiersPage() {
     setOrder(next); // optimistic
     setSaving(true);
     try {
-      await reorderTenantTiers(next.map((tr) => tr.token));
+      await reorderTenantTiers(next.map((tr) => tr.token), prev.map((tr) => tr.token));
       toast(t('orderSaved'));
       // No reload on success: `next` already IS the order the server committed (the
       // mutation validated and persisted exactly this token order), so refetching would

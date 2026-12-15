@@ -11,10 +11,49 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/stretchr/testify/require"
 )
 
-// A provider built for the next release plans adoption of an Instance that records the
-// previous release, resolving its declaration against that release's frozen catalog.
+func TestStockCatalogRollingUpgradePreservesPreviousRelease(t *testing.T) {
+	for _, pair := range []struct{ previous, current string }{
+		{"v1.15.0", "v1.16.0"},
+		{"v1.16.0", "v1.17.0"},
+	} {
+		t.Run(pair.current, func(t *testing.T) {
+			record := observedInstance(time.Now())
+			record.Spec.ImageVersion = pair.previous
+			record.Spec.Profile = "telemetry"
+			record.Spec.ExtraFunctionalAreas = []string{" lwm2m-ingest ", "user-management"}
+			store := oneInstanceStore{record}
+			plan := func(build string) adoptionPlan {
+				t.Helper()
+				h, err := NewHandler(store, previewActor, mustStock(t, build), time.Minute)
+				require.NoError(t, err)
+				raw := previewRequest(t, h, http.MethodPost, "/instance-plans",
+					planRequest{Action: "adopt", Binding: record.Binding}, http.StatusOK)
+				var result adoptionPlan
+				require.NoError(t, json.Unmarshal(raw, &result))
+				return result
+			}
+			before := plan(pair.previous)
+			require.Equal(t, pair.previous, before.Release)
+			require.Contains(t, before.ResolvedAreas, "lwm2m-ingest")
+			after := plan(pair.current)
+			require.Equal(t, before.Release, after.Release)
+			require.Equal(t, before.ResolvedAreas, after.ResolvedAreas)
+			require.Equal(t, before.ExpectedGeneration, after.ExpectedGeneration)
+			require.Equal(t, before.Binding, after.Binding)
+		})
+	}
+}
+
+// A build cannot use a shared snapshot to plan a future release.
+func TestStockCatalogRefusesNewerReleaseWithSameAreas(t *testing.T) {
+	_, err := mustStock(t, "v1.15.0")("v1.16.0", "default", nil)
+	require.ErrorIs(t, err, ErrUnknownRelease)
+}
+
+// Plan against the earliest frozen catalog.
 func TestStockCatalogPlansThePreviousRelease(t *testing.T) {
 	want := map[string][]string{
 		"default": {"user-management", "device-management", "event-sources", "event-management", "device-state",

@@ -13,7 +13,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useQuery } from '@/lib/hooks/use-query';
-import { useEditFields } from '../useEditFields';
+import { isEditConflict, useEditFields } from '../useEditFields';
 import { optNum } from '@/lib/utils';
 import { createTenant, updateTenant, listTenantTiers, type AdminTenantRecord } from '@/lib/api/admin';
 import { errMessage } from '@/routes/common';
@@ -25,19 +25,19 @@ function tenantFields(tenant?: AdminTenantRecord) {
     tierToken: tenant?.tier.token ?? '',
     config: tenant?.config ?? '',
     aiExternalEnabled: tenant?.aiExternalEnabled === true,
-    ingestRate: tenant?.ingestReadingsPerSecond?.toString() ?? '',
+    ingestReadingsPerSecond: tenant?.ingestReadingsPerSecond?.toString() ?? '',
     ingestBurst: tenant?.ingestBurst?.toString() ?? '',
-    outboundRate: tenant?.outboundCallsPerSecond?.toString() ?? '',
+    outboundCallsPerSecond: tenant?.outboundCallsPerSecond?.toString() ?? '',
     outboundBurst: tenant?.outboundBurst?.toString() ?? '',
-    aiRate: tenant?.aiInferenceRequestsPerMinute?.toString() ?? '',
-    aiBurst: tenant?.aiInferenceBurst?.toString() ?? '',
-    provisioningRate: tenant?.provisioningRegistrationsPerSecond?.toString() ?? '',
+    aiInferenceRequestsPerMinute: tenant?.aiInferenceRequestsPerMinute?.toString() ?? '',
+    aiInferenceBurst: tenant?.aiInferenceBurst?.toString() ?? '',
+    provisioningRegistrationsPerSecond: tenant?.provisioningRegistrationsPerSecond?.toString() ?? '',
     provisioningBurst: tenant?.provisioningBurst?.toString() ?? '',
-    heldCeiling: tenant?.heldCommandCeiling?.toString() ?? '',
+    heldCommandCeiling: tenant?.heldCommandCeiling?.toString() ?? '',
     shedPriority: tenant?.shedPriority?.toString() ?? '',
-    fencePositionCeiling: tenant?.geoFencePositionCeiling?.toString() ?? '',
-    fenceCeiling: tenant?.geoFenceCeiling?.toString() ?? '',
-    fencePositionBudget: tenant?.geoFencePositionBudget?.toString() ?? '',
+    geoFencePositionCeiling: tenant?.geoFencePositionCeiling?.toString() ?? '',
+    geoFenceCeiling: tenant?.geoFenceCeiling?.toString() ?? '',
+    geoFencePositionBudget: tenant?.geoFencePositionBudget?.toString() ?? '',
   };
 }
 
@@ -49,19 +49,19 @@ function tenantValues(fields: ReturnType<typeof tenantFields>) {
     tierToken: fields.tierToken,
     config: fields.config.trim() || null,
     aiExternalEnabled: fields.aiExternalEnabled,
-    ingestReadingsPerSecond: optNum(fields.ingestRate),
+    ingestReadingsPerSecond: optNum(fields.ingestReadingsPerSecond),
     ingestBurst: optNum(fields.ingestBurst),
-    outboundCallsPerSecond: optNum(fields.outboundRate),
+    outboundCallsPerSecond: optNum(fields.outboundCallsPerSecond),
     outboundBurst: optNum(fields.outboundBurst),
-    aiInferenceRequestsPerMinute: optNum(fields.aiRate),
-    aiInferenceBurst: optNum(fields.aiBurst),
-    provisioningRegistrationsPerSecond: optNum(fields.provisioningRate),
+    aiInferenceRequestsPerMinute: optNum(fields.aiInferenceRequestsPerMinute),
+    aiInferenceBurst: optNum(fields.aiInferenceBurst),
+    provisioningRegistrationsPerSecond: optNum(fields.provisioningRegistrationsPerSecond),
     provisioningBurst: optNum(fields.provisioningBurst),
-    heldCommandCeiling: optNum(fields.heldCeiling),
+    heldCommandCeiling: optNum(fields.heldCommandCeiling),
     shedPriority: optNum(fields.shedPriority),
-    geoFencePositionCeiling: optNum(fields.fencePositionCeiling),
-    geoFenceCeiling: optNum(fields.fenceCeiling),
-    geoFencePositionBudget: optNum(fields.fencePositionBudget),
+    geoFencePositionCeiling: optNum(fields.geoFencePositionCeiling),
+    geoFenceCeiling: optNum(fields.geoFenceCeiling),
+    geoFencePositionBudget: optNum(fields.geoFencePositionBudget),
   };
 }
 
@@ -70,12 +70,14 @@ function tenantValues(fields: ReturnType<typeof tenantFields>) {
 export function TenantForm({
   tenant,
   onDone,
+  onConflict,
   effectiveSettingsPanel,
   aiModelsPanel,
   deletionPanel,
 }: {
   tenant?: AdminTenantRecord;
   onDone: (message: string) => void;
+  onConflict?: () => void;
   // When provided (edit only), the form renders tabbed and this is the read-only
   // Effective-settings tab.
   effectiveSettingsPanel?: ReactNode;
@@ -89,11 +91,11 @@ export function TenantForm({
   const { t } = useTranslation('tenants');
   const editing = tenant != null;
   const [token, setToken] = useState(tenant?.token ?? '');
-  const { fields, baseline, edit, accept } = useEditFields(tenant, tenantFields);
+  const { fields, baseline, saved: record, edit, accept } = useEditFields(tenant, tenantFields, tenantValues);
   const {
-    name, tierToken, config, aiExternalEnabled, ingestRate, ingestBurst, outboundRate, outboundBurst,
-    aiRate, aiBurst, provisioningRate, provisioningBurst, heldCeiling, shedPriority,
-    fencePositionCeiling, fenceCeiling, fencePositionBudget,
+    name, tierToken, config, aiExternalEnabled, ingestReadingsPerSecond, ingestBurst, outboundCallsPerSecond, outboundBurst,
+    aiInferenceRequestsPerMinute, aiInferenceBurst, provisioningRegistrationsPerSecond, provisioningBurst, heldCommandCeiling, shedPriority,
+    geoFencePositionCeiling, geoFenceCeiling, geoFencePositionBudget,
   } = fields;
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -109,14 +111,19 @@ export function TenantForm({
         const changes = Object.fromEntries(
           Object.entries(values).filter(([key, value]) => value !== saved[key as keyof typeof saved]),
         );
-        accept(await updateTenant(tenant.token, changes));
+        accept(await updateTenant(tenant.token, { expectedRevision: record!.revision, ...changes }));
         onDone(t('tenantUpdatedToast', { token: tenant.token }));
       } else {
         await createTenant({ token: token.trim(), ...values });
         onDone(t('tenantCreatedToast', { token: token.trim() }));
       }
     } catch (err) {
-      setFormError(errMessage(err));
+      if (editing && isEditConflict(err)) {
+        setFormError(t('editConflict'));
+        onConflict?.();
+      } else {
+        setFormError(errMessage(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -197,9 +204,9 @@ export function TenantForm({
             id="t-ingest-rate"
             type="number"
             min="0"
-            value={ingestRate}
+            value={ingestReadingsPerSecond}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ ingestRate: e.target.value })}
+            onChange={(e) => edit({ ingestReadingsPerSecond: e.target.value })}
           />
         </FormField>
         <FormField label={t('ingestBurstLabel')} htmlFor="t-ingest-burst" description={t('inheritDefaultHint')}>
@@ -222,9 +229,9 @@ export function TenantForm({
             id="t-outbound-rate"
             type="number"
             min="0"
-            value={outboundRate}
+            value={outboundCallsPerSecond}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ outboundRate: e.target.value })}
+            onChange={(e) => edit({ outboundCallsPerSecond: e.target.value })}
           />
         </FormField>
         <FormField label={t('outboundBurstLabel')} htmlFor="t-outbound-burst" description={t('inheritDefaultHint')}>
@@ -249,9 +256,9 @@ export function TenantForm({
             id="t-provisioning-rate"
             type="number"
             min="0"
-            value={provisioningRate}
+            value={provisioningRegistrationsPerSecond}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ provisioningRate: e.target.value })}
+            onChange={(e) => edit({ provisioningRegistrationsPerSecond: e.target.value })}
           />
         </FormField>
         <FormField
@@ -283,9 +290,9 @@ export function TenantForm({
             id="t-ai-rate"
             type="number"
             min="0"
-            value={aiRate}
+            value={aiInferenceRequestsPerMinute}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ aiRate: e.target.value })}
+            onChange={(e) => edit({ aiInferenceRequestsPerMinute: e.target.value })}
           />
         </FormField>
         <FormField label={t('aiBurstLabel')} htmlFor="t-ai-burst" description={t('inheritDefaultHint')}>
@@ -294,9 +301,9 @@ export function TenantForm({
             type="number"
             min="0"
             step="1"
-            value={aiBurst}
+            value={aiInferenceBurst}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ aiBurst: e.target.value })}
+            onChange={(e) => edit({ aiInferenceBurst: e.target.value })}
           />
         </FormField>
       </div>
@@ -310,9 +317,9 @@ export function TenantForm({
           type="number"
           min="0"
           step="1"
-          value={heldCeiling}
+          value={heldCommandCeiling}
           placeholder={t('defaultPlaceholder')}
-          onChange={(e) => edit({ heldCeiling: e.target.value })}
+          onChange={(e) => edit({ heldCommandCeiling: e.target.value })}
         />
       </FormField>
       <FormField
@@ -346,9 +353,9 @@ export function TenantForm({
             type="number"
             min="1"
             step="1"
-            value={fencePositionCeiling}
+            value={geoFencePositionCeiling}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ fencePositionCeiling: e.target.value })}
+            onChange={(e) => edit({ geoFencePositionCeiling: e.target.value })}
           />
         </FormField>
         <FormField
@@ -361,9 +368,9 @@ export function TenantForm({
             type="number"
             min="1"
             step="1"
-            value={fenceCeiling}
+            value={geoFenceCeiling}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ fenceCeiling: e.target.value })}
+            onChange={(e) => edit({ geoFenceCeiling: e.target.value })}
           />
         </FormField>
       </div>
@@ -377,9 +384,9 @@ export function TenantForm({
           type="number"
           min="1"
           step="1"
-          value={fencePositionBudget}
+          value={geoFencePositionBudget}
           placeholder={t('defaultPlaceholder')}
-          onChange={(e) => edit({ fencePositionBudget: e.target.value })}
+          onChange={(e) => edit({ geoFencePositionBudget: e.target.value })}
         />
       </FormField>
     </>

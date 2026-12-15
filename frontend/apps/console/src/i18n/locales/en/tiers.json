@@ -1,4 +1,5 @@
 {
+  "editConflict": "This tier changed while you were editing. Review the latest settings and retry.",
   "aiModelsLoadError": "Could not load this tier’s AI models.",
   "ceilingsDescription": "The defaults every tenant at this tier is held to. Leave a field blank for the platform default — which is a real limit, never unlimited. An individual tenant can still be given an override, which is recorded as an exception to this tier.",
   "ceilingsHeading": "Ceilings",

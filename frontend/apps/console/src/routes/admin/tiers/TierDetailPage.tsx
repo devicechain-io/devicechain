@@ -135,6 +135,7 @@ function TierDetail() {
             SectionPanels, so it is not wrapped here. */}
         <TierForm
           tier={tier}
+          onConflict={reload}
           onDone={(m) => {
             toast(m);
             reload();

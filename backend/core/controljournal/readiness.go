@@ -25,6 +25,7 @@ const (
 	SharedAttribute  = "shared_attribute"
 	BulkAttribute    = "bulk_attribute"
 
+	GuardArmed     = "ARMED"
 	GuardDormant   = "DORMANT"
 	GuardMissing   = "MISSING"
 	GuardIncorrect = "INCORRECT"
@@ -88,7 +89,7 @@ type ReadinessBlocker struct {
 }
 
 // AssessReadiness combines independent evidence. Missing evidence cannot be
-// interpreted as an empty store, and a dormant guard proves installation only.
+// interpreted as an empty store, and a dormant or armed guard proves installation only.
 func AssessReadiness(tenant, revision string, evidence map[string]ReadinessEvidence, blockers []ReadinessBlocker) []ReadinessBlocker {
 	return assessReadiness(tenant, revision, evidence, blockers, ledger.ControlClaimsSupported && ledger.Drivable(2))
 }
@@ -110,7 +111,7 @@ func assessReadiness(tenant, revision string, evidence map[string]ReadinessEvide
 			continue
 		}
 		switch owner.Guard {
-		case GuardDormant:
+		case GuardDormant, GuardArmed:
 		case GuardMissing:
 			add(area, "DATABASE_GUARD_MISSING", "")
 		default:
@@ -246,7 +247,7 @@ func (j *Journal) ReadReadiness(ctx context.Context, tenant string, guard GuardC
 			return err
 		}
 		var err error
-		out.Guard, err = readGuard(tx, guard)
+		out.Guard, err = guard.Inspect(tx)
 		if err != nil {
 			return err
 		}

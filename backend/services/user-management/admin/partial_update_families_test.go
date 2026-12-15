@@ -181,6 +181,9 @@ func tenantFamily() putest.Family[*Service] {
 				"provisioningBurst":                  nullIntStr(tn.ProvisioningBurst),
 			}
 		},
+		FieldLimitations: map[string]string{
+			"expectedRevision": "Precondition, not a mutable field. See TestCatalogEditors.",
+		},
 		NewRequest: func() any { return new(TenantUpdateRequest) },
 		Update: func(s *Service, ctx context.Context, token string, req any) error {
 			_, err := s.UpdateTenant(ctx, token, req.(*TenantUpdateRequest))
@@ -261,6 +264,9 @@ func tenantTierFamily() putest.Family[*Service] {
 				"config":      configJSON(tier.Config),
 				"color":       nullStr(tier.Color),
 			}
+		},
+		FieldLimitations: map[string]string{
+			"expectedRevision": "Precondition, not a mutable field. See TestCatalogEditors.",
 		},
 		NewRequest: func() any { return new(TierUpdateRequest) },
 		Update: func(s *Service, ctx context.Context, token string, req any) error {
