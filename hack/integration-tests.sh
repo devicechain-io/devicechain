@@ -106,7 +106,16 @@ TAG_RE='^(//go:build (.* )?integration( .*)?|// \+build .*integration.*)$'
 
 # tagged_files lists (relative to the current directory, ./-prefixed) the integration-tagged
 # *_test.go files. Run it from a module root.
-tagged_files() { grep -rlE "$TAG_RE" . --include='*_test.go' 2>/dev/null | sort; }
+#
+# A file whose constraint also names `perf` (`integration && perf`) is the perf lane's, run by
+# .github/workflows/perf.yml; it does not compile under `-tags integration`, so it is not one of
+# this script's tests.
+tagged_files() {
+  local f
+  grep -rlE "$TAG_RE" . --include='*_test.go' 2>/dev/null | sort | while IFS= read -r f; do
+    grep -qE '^//go:build .*\bperf\b' "$f" || printf '%s\n' "$f"
+  done
+}
 
 # gated_files prints the *_test.go files (./-relative, like tagged_files) that exist ONLY with the
 # integration tag, as the compiler's package loader sees it: the test files `go list` reports with
