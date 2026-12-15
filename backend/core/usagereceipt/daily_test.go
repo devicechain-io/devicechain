@@ -10,6 +10,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 type dailyReceipt struct {
@@ -78,4 +80,24 @@ func TestDailyRangeAndTenant(t *testing.T) {
 	for i, day := range days {
 		require.Equal(t, UsageDay{"acme", start.AddDate(0, 0, i), 0, "LOWER_BOUND"}, day)
 	}
+}
+
+// Exercise the PostgreSQL query builder even when integration tests are off.
+func TestDailyPostgresQuery(t *testing.T) {
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: struct{ gorm.ConnPool }{}}), &gorm.Config{DryRun: true})
+	require.NoError(t, err)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	var query string
+	var args []any
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:daily", func(tx *gorm.DB) {
+		query = tx.Statement.SQL.String()
+		args = tx.Statement.Vars
+	}))
+	start := time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)
+	_, err = ReadDaily(core.WithSystemContext(t.Context()), &rdb.RdbManager{Database: db}, &dailyReceipt{}, "acme", start, start)
+	require.NoError(t, err)
+	require.Contains(t, query, "admitted_at AT TIME ZONE 'UTC'")
+	require.Contains(t, query, "tenant_id")
+	require.Contains(t, query, "admitted_at < $2")
+	require.Equal(t, []any{start, start.AddDate(0, 0, 1), "acme"}, args)
 }

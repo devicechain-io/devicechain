@@ -83,13 +83,21 @@ const (
 // milliseconds. See "What it keeps".
 func captureFirstSeq() uint64 { return uint64(time.Now().UnixMilli()) }
 
+type pendingRetention struct {
+	name string
+	// Once we attempt the recreate, retries must verify the same replacement.
+	expected *nats.StreamConfig
+}
+
 func (nmgr *NatsManager) notePendingRetention(suffix, name string) {
 	nmgr.streamMu.Lock()
 	defer nmgr.streamMu.Unlock()
 	if nmgr.retentionPending == nil {
-		nmgr.retentionPending = map[string]string{}
+		nmgr.retentionPending = map[string]pendingRetention{}
 	}
-	nmgr.retentionPending[suffix] = name
+	if nmgr.retentionPending[suffix].name != name {
+		nmgr.retentionPending[suffix] = pendingRetention{name: name}
+	}
 }
 
 // PendingRetentionMigrations returns the suffixes whose existing stream holds an older
@@ -147,7 +155,7 @@ func (nmgr *NatsManager) beforeRecreate(ctx context.Context, name string) error 
 func (nmgr *NatsManager) MigratePendingRetention(ctx context.Context) error {
 	for _, suffix := range nmgr.PendingRetentionMigrations() {
 		nmgr.streamMu.Lock()
-		name := nmgr.retentionPending[suffix]
+		name := nmgr.retentionPending[suffix].name
 		nmgr.streamMu.Unlock()
 		if err := nmgr.migrateRetention(ctx, suffix, name); err != nil {
 			return err
@@ -195,7 +203,7 @@ func (nmgr *NatsManager) migrateRetention(ctx context.Context, suffix, name stri
 				return fmt.Errorf("messaging: checking whether stream %s has drained: %w", name, err)
 			}
 			if info != nil && info.Config.Retention == want {
-				return nil // another replica has already moved it
+				return nmgr.checkPendingReplacement(suffix, info)
 			}
 			if ok {
 				drained = info
@@ -238,7 +246,7 @@ func (nmgr *NatsManager) migrateRetention(ctx context.Context, suffix, name stri
 			}
 			if cur != nil && cur.Config.Retention == want {
 				moved = true
-				return nil
+				return nmgr.checkPendingReplacement(suffix, cur)
 			}
 			if !ok || cur == nil || !cur.Created.Equal(drained.Created) {
 				return nil // not the stream that was drained, or no longer drained: wait again
@@ -249,6 +257,9 @@ func (nmgr *NatsManager) migrateRetention(ctx context.Context, suffix, name stri
 			if err := nmgr.js.DeleteStream(name); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 				return fmt.Errorf("messaging: deleting drained stream %s: %w", name, err)
 			}
+			nmgr.streamMu.Lock()
+			nmgr.retentionPending[suffix] = pendingRetention{name: name, expected: &cfg}
+			nmgr.streamMu.Unlock()
 			if err := nmgr.addStreamWithRetry(ctx, &cfg); err != nil {
 				return err
 			}
@@ -271,6 +282,26 @@ func (nmgr *NatsManager) migrateRetention(ctx context.Context, suffix, name stri
 	}
 }
 
+func (nmgr *NatsManager) checkPendingReplacement(suffix string, info *nats.StreamInfo) error {
+	nmgr.streamMu.Lock()
+	defer nmgr.streamMu.Unlock()
+	return checkReplacement(nmgr.retentionPending[suffix].expected, info)
+}
+
+func checkReplacement(cfg *nats.StreamConfig, info *nats.StreamInfo) error {
+	if cfg == nil {
+		return nil // another replica migrated the stream before our create
+	}
+	// The first retained message can move as readers ack. Compare the
+	// configured start, which must still protect forwarded dedup IDs.
+	if info.Config.FirstSeq != cfg.FirstSeq || !sameStrings(info.Config.Subjects, cfg.Subjects) {
+		return fmt.Errorf("messaging: conflicting replacement for stream %s: "+
+			"first sequence %d, subjects %q; want %d, %q", cfg.Name,
+			info.Config.FirstSeq, info.Config.Subjects, cfg.FirstSeq, cfg.Subjects)
+	}
+	return nil
+}
+
 // addStreamWithRetry creates a stream the caller has just deleted. Until it succeeds there is
 // no stream, so a broker timeout or a leader change is retried rather than returned. A create
 // that fails but finds the stream there with the config asked for is a success: the earlier
@@ -283,12 +314,8 @@ func (nmgr *NatsManager) addStreamWithRetry(ctx context.Context, cfg *nats.Strea
 			return nil
 		}
 		if info, ierr := nmgr.js.StreamInfo(cfg.Name, nats.Context(ctx)); ierr == nil && info.Config.Retention == cfg.Retention {
-			// The first retained message can move as readers ack. Compare the
-			// configured start, which must still protect forwarded dedup IDs.
-			if info.Config.FirstSeq != cfg.FirstSeq || !sameStrings(info.Config.Subjects, cfg.Subjects) {
-				return fmt.Errorf("messaging: conflicting replacement for stream %s after %w: "+
-					"first sequence %d, subjects %q; want %d, %q", cfg.Name, err,
-					info.Config.FirstSeq, info.Config.Subjects, cfg.FirstSeq, cfg.Subjects)
+			if conflict := checkReplacement(cfg, info); conflict != nil {
+				return fmt.Errorf("%v after %w", conflict, err)
 			}
 			return nil
 		}

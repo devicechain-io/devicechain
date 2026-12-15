@@ -182,3 +182,36 @@ func TestAShareIsCheckedAgainstItsEarliestAdmission(t *testing.T) {
 	require.Len(t, batch["acme"].keys, 2)
 	require.Equal(t, first, batch["acme"].admitted)
 }
+
+func TestReceiptErasureLookupIsTenantLocal(t *testing.T) {
+	now := time.Now().UTC()
+	old, recent := now.Add(-time.Hour), now.Add(-ErasureSkew/2)
+	for _, tc := range []struct {
+		eligible, blocked string
+		completed         *time.Time
+	}{
+		{"acme", "beta", nil},
+		{"acme", "beta", &recent},
+		{"beta", "acme", nil},
+		{"beta", "acme", &recent},
+	} {
+		state := "unfinished"
+		if tc.completed != nil {
+			state = "recent"
+		}
+		t.Run(tc.blocked+"/"+state, func(t *testing.T) {
+			db := erasureArea(t)
+			erase(t, db, tc.eligible, old.Add(-time.Minute), &old)
+			erase(t, db, tc.blocked, recent.Add(-time.Minute), tc.completed)
+			store := erasureStore(db)
+			write := func(tenant string) error {
+				ctx := WithAdmittedAt(core.WithTenant(t.Context(), tenant), now)
+				return store.WriteReceipts(ctx, []string{"same-key"})
+			}
+			require.NoError(t, write(tc.eligible))
+			require.ErrorIs(t, write(tc.blocked), rdb.ErrTenantPurged)
+			require.EqualValues(t, 1, written(t, db, tc.eligible))
+			require.Zero(t, written(t, db, tc.blocked))
+		})
+	}
+}

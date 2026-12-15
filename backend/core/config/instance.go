@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -1188,19 +1189,23 @@ func (c ShutdownConfiguration) validate() error {
 		return fmt.Errorf("infrastructure.shutdown.drainSeconds is %d; a drain window cannot be "+
 			"negative. Use 0 to skip the drain entirely, or a positive number of seconds", drain)
 	}
+	// DrainWindow converts whole seconds to nanoseconds.
+	if int64(drain) > math.MaxInt64/int64(time.Second) {
+		return fmt.Errorf("infrastructure.shutdown.drainSeconds is %d, which exceeds the maximum timer duration", drain)
+	}
 	grace := c.TerminationGracePeriodSeconds
 	if grace == 0 {
 		// Same reasoning as above: not defaulted yet, so there is nothing to compare against.
 		return nil
 	}
-	if drain*2 > grace {
+	if drain > grace/2 {
 		return fmt.Errorf("infrastructure.shutdown.drainSeconds is %d, which does not fit inside "+
 			"terminationGracePeriodSeconds (%d). The drain only WAITS for endpoint removal to "+
 			"propagate; closing in-flight connections, the broker consumers and the database pool "+
 			"happens AFTER it, and the kubelet SIGKILLs the pod when the grace period expires "+
 			"whether or not that has finished. Leave the drain at most half the budget: lower "+
 			"drainSeconds to %d or less, or raise terminationGracePeriodSeconds to %d or more",
-			drain, grace, grace/2, drain*2)
+			drain, grace, grace/2, int64(drain)*2)
 	}
 	return nil
 }

@@ -57,6 +57,14 @@ func TestRetentionRecreateRejectsConflictingStreamAfterAmbiguousAdd(t *testing.T
 			if tc.conflict {
 				require.ErrorContains(t, err, "conflicting replacement")
 				require.Equal(t, []string{captureSuffix}, nmgr.PendingRetentionMigrations())
+
+				// A retry sees the desired retention, but the same conflicting stream.
+				require.ErrorContains(t, nmgr.MigratePendingRetention(ctx), "conflicting replacement")
+				require.Equal(t, []string{captureSuffix}, nmgr.PendingRetentionMigrations())
+				after, err := nmgr.js.StreamInfo(info.Config.Name)
+				require.NoError(t, err)
+				require.Equal(t, info.Created, after.Created)
+				require.Equal(t, info.Config, after.Config)
 				return
 			}
 			require.NoError(t, err)

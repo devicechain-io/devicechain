@@ -259,7 +259,7 @@ func (c *Client) Census(ctx context.Context, tenant string, routes []Route) (int
 		}
 		wire = append(wire, wireRoute(route))
 	}
-	release, err := c.hold(ctx, tenant)
+	release, err := c.hold(ctx, tenant, false)
 	if err != nil {
 		return 0, err
 	}
@@ -304,23 +304,17 @@ func (c *Client) Lapsed(tenant string, now time.Time) bool {
 // Once Depart has been called for a tenant, Census for it returns ErrDeparted, whether or not the
 // departure was confirmed: the replica has stopped serving, so no later census can be true.
 func (c *Client) Depart(ctx context.Context, tenant string) (int64, error) {
-	release, err := c.hold(ctx, tenant)
+	release, err := c.hold(ctx, tenant, true)
 	if err != nil {
 		return 0, err
 	}
 	defer release()
-	c.mu.Lock()
-	if c.departed == nil {
-		c.departed = map[string]bool{}
-	}
-	c.departed[tenant] = true
-	c.mu.Unlock()
 	return c.call(ctx, PathDepart, tenant, DepartRequest{Tenant: tenant, Replica: c.replica.Name,
 		Incarnation: c.replica.Incarnation})
 }
 
 // hold waits for the tenant's census/depart turn, until ctx ends.
-func (c *Client) hold(ctx context.Context, tenant string) (func(), error) {
+func (c *Client) hold(ctx context.Context, tenant string, departing bool) (func(), error) {
 	if err := core.ValidateToken(tenant); err != nil {
 		return nil, fmt.Errorf("%w: tenant: %w", ErrInvalidRoute, err)
 	}
@@ -328,6 +322,13 @@ func (c *Client) hold(ctx context.Context, tenant string) (func(), error) {
 		return nil, ErrNoDeadline
 	}
 	c.mu.Lock()
+	// Stop future renewals even if the wait for an in-flight census times out.
+	if departing {
+		if c.departed == nil {
+			c.departed = map[string]bool{}
+		}
+		c.departed[tenant] = true
+	}
 	if c.gates == nil {
 		c.gates = map[string]chan struct{}{}
 	}
