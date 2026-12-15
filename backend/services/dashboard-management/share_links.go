@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +57,9 @@ func parseShareLinkTenants(raw string) (map[string]bool, error) {
 	return tenants, nil
 }
 
+// The reader adds its own port. Accept a bare IP or DNS name, including a final root dot.
+var sharePeerDNS = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$`)
+
 // wireShareLinks enables share links for the configured tenants and serves the public endpoint.
 // With no tenant configured it registers nothing: the path then answers 404 like any other.
 func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
@@ -91,8 +95,9 @@ func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
 	if err := peers.Ready(); err != nil {
 		return fmt.Errorf("dashboard share links are enabled but cannot reach their peers: %w", err)
 	}
-	if infra.DeviceManagement.Hostname == "" {
-		return fmt.Errorf("dashboard share links are enabled but infrastructure.deviceManagement has no hostname")
+	host := infra.DeviceManagement.Hostname
+	if net.ParseIP(host) == nil && (len(strings.TrimSuffix(host, ".")) > 253 || !sharePeerDNS.MatchString(host)) {
+		return fmt.Errorf("dashboard share links require infrastructure.deviceManagement.hostname to be a DNS name or IP address")
 	}
 	reader := func(host string) string {
 		return "http://" + net.JoinHostPort(host, strconv.Itoa(sharelink.InternalPort))
@@ -101,7 +106,7 @@ func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
 		Issuer:         peers.Client(auth.MemberVerify),
 		Readers:        peers.Client(auth.ShareLinkRead),
 		IssuerURL:      "http://" + infra.UserManagement.InternalAddr() + sharelink.MemberVerifyPath,
-		EligibilityURL: reader(infra.DeviceManagement.Hostname) + sharelink.EligibilityPath,
+		EligibilityURL: reader(host) + sharelink.EligibilityPath,
 		ReadingsURL:    reader(eventManagementHost) + sharelink.ReadingsPath,
 	}
 	Api.ShareLinks = &model.ShareLinkPolicy{

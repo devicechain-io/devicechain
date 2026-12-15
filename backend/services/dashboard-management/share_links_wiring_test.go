@@ -5,12 +5,14 @@ package main
 
 import (
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-dashboard-management/model"
+	"github.com/devicechain-io/dc-dashboard-management/sharecheck"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/sharelink"
@@ -59,6 +61,44 @@ func TestEnabledShareLinksRequireTrustedProxies(t *testing.T) {
 	infra.Http.TrustedProxies = nil
 	require.ErrorContains(t, wireShareLinks(infra), "infrastructure.http.trustedProxies")
 	require.Nil(t, Api.ShareLinks)
+}
+
+func TestEnabledShareLinksRejectMalformedPeerHostname(t *testing.T) {
+	prevMS, prevAPI := Microservice, Api
+	t.Cleanup(func() { Microservice, Api = prevMS, prevAPI })
+	t.Setenv(envShareLinkTenants, "acme")
+	t.Setenv(envShareLinkEpoch, "")
+	for _, tc := range []struct {
+		host, wantHost string
+	}{
+		{"   ", ""},
+		{"device management", ""},
+		{"device..svc", ""},
+		{"-device", ""},
+		{"device:8080", ""},
+		{"device/path", ""},
+		{"device-management.ns.svc", "device-management.ns.svc"},
+		{"2001:db8::1", "[2001:db8::1]"},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			Microservice = &core.Microservice{FunctionalArea: "dashboard-management", Readiness: core.NewReadinessGate()}
+			Api = model.NewApi(nil)
+			infra := shareInfra()
+			infra.DeviceManagement.Hostname = tc.host
+			err := wireShareLinks(infra)
+			_, pattern := Microservice.Mux().Handler(httptest.NewRequest(http.MethodPost, sharelink.PublicPath, nil))
+			if tc.wantHost == "" {
+				require.ErrorContains(t, err, "infrastructure.deviceManagement.hostname")
+				require.Nil(t, Api.ShareLinks)
+				require.Empty(t, pattern)
+				return
+			}
+			require.NoError(t, err)
+			require.NotEmpty(t, pattern)
+			peer := Api.ShareLinks.Owners.(*sharecheck.SharePeers)
+			require.Equal(t, fmt.Sprintf("http://%s:%d%s", tc.wantHost, sharelink.InternalPort, sharelink.EligibilityPath), peer.EligibilityURL)
+		})
+	}
 }
 
 func TestShareLinkSettingsFailClosed(t *testing.T) {

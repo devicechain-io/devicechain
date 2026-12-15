@@ -63,7 +63,7 @@ func (b *shareOpenBudget) allow(digest string, cost int, now time.Time) bool {
 		return true
 	}
 	window := entry.Value.(*shareOpenWindow)
-	return window.minute != now.Unix()/60 || window.spent+cost <= shareLinkBudget
+	return window.minute < now.Unix()/60 || window.spent+cost <= shareLinkBudget
 }
 
 // spend charges an opened link's window, tracking the digest if it is not yet tracked.

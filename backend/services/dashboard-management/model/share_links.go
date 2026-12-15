@@ -339,7 +339,8 @@ func (api *Api) RevokeDashboardShareLink(ctx context.Context, id string) (*Dashb
 		if link.RevokedAt != nil {
 			return nil
 		}
-		return revokeShareLinks(tx, issuer.principal, ShareRevokedByAdmin, api.ShareLinks.now(), "id = ?", id)
+		_, err := revokeShareLinks(tx, issuer.principal, ShareRevokedByAdmin, api.ShareLinks.now(), "id = ?", id)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -371,45 +372,31 @@ func (api *Api) RevokeDashboardShareLinks(ctx context.Context, dashboard string)
 			return err
 		}
 		var err error
-		revoked, err = countLive(tx, "dashboard_id = ?", found[0].ID)
-		if err != nil {
-			return err
-		}
-		return revokeShareLinks(tx, issuer.principal, ShareRevokedByAdmin, api.ShareLinks.now(), "dashboard_id = ?", found[0].ID)
+		revoked, err = revokeShareLinks(tx, issuer.principal, ShareRevokedByAdmin, api.ShareLinks.now(), "dashboard_id = ?", found[0].ID)
+		return err
 	})
-	return revoked, err
+	if err != nil {
+		return 0, err
+	}
+	return revoked, nil
 }
 
-func countLive(tx *gorm.DB, where string, args ...any) (int64, error) {
-	var n int64
-	err := tx.Model(&DashboardShareLink{}).Where(where, args...).Where("revoked_at IS NULL").Count(&n).Error
-	return n, err
-}
-
-// revokeShareLinks revokes the live links matching where, auditing each, inside tx.
-func revokeShareLinks(tx *gorm.DB, actor, reason string, now time.Time, where string, args ...any) error {
+// A single-link revocation can race a dashboard-wide one. Only rows changed by
+// this statement contribute to its count and audit, even if another writer won.
+func revokeShareLinks(tx *gorm.DB, actor, reason string, now time.Time, where string, args ...any) (int64, error) {
 	var links []DashboardShareLink
-	if err := tx.Select("tenant_id", "id", "dashboard_id", "customer_token", "version").
-		Where(where, args...).Where("revoked_at IS NULL").Find(&links).Error; err != nil {
-		return err
-	}
-	if len(links) == 0 {
-		return nil
-	}
-	ids := make([]string, len(links))
-	for i := range links {
-		ids[i] = links[i].ID
-	}
-	if err := tx.Model(&DashboardShareLink{}).Where("id IN ? AND revoked_at IS NULL", ids).
+	if err := tx.Model(&links).Clauses(clause.Returning{Columns: []clause.Column{
+		{Name: "id"}, {Name: "dashboard_id"}, {Name: "customer_token"}, {Name: "version"},
+	}}).Where(where, args...).Where("revoked_at IS NULL").
 		Updates(map[string]any{"revoked_at": now, "revoked_reason": reason}).Error; err != nil {
-		return err
+		return 0, err
 	}
 	for i := range links {
 		if err := auditShareLink(tx, &links[i], actor, "revoked", reason); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return int64(len(links)), nil
 }
 
 func auditShareLink(tx *gorm.DB, link *DashboardShareLink, actor, action, reason string) error {

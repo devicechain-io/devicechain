@@ -58,10 +58,14 @@ type fakeOwners struct {
 	tenants   []string
 	// ignorePin answers for the customer token whatever incarnation was pinned, as a peer that
 	// did not honour the pin would.
-	ignorePin bool
+	ignorePin        bool
+	afterEligibility func()
 }
 
 func (f *fakeOwners) Eligibility(_ context.Context, tenant string, in sharelink.EligibilityInput) (sharelink.EligibilityResult, error) {
+	if f.afterEligibility != nil {
+		defer f.afterEligibility()
+	}
 	f.asked = append(f.asked, in)
 	f.tenants = append(f.tenants, tenant)
 	out := sharelink.EligibilityResult{Devices: []sharelink.DeviceEligibility{}}
@@ -132,6 +136,11 @@ func newShareEnv(t *testing.T) *shareEnv {
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(&Dashboard{}, &DashboardVersion{}, &DashboardShare{},
 		&DashboardShareLink{}, &DashboardShareLinkAudit{}, &DashboardShareBudget{}))
+	return shareEnvOn(t, db)
+}
+
+func shareEnvOn(t *testing.T, db *gorm.DB) *shareEnv {
+	t.Helper()
 	key, err := credential.DeriveShareLinkKey(bytes.Repeat([]byte{3}, 32), "1")
 	require.NoError(t, err)
 	e := &shareEnv{
@@ -597,6 +606,110 @@ func TestShareLinkTTLIsOneDayByDefaultAndAtMostOneWeek(t *testing.T) {
 	require.ErrorContains(t, err, "at most 7 days")
 }
 
+// The ownership answer describes the snapshot read before the peer call.
+func TestCreateShareLinkRechecksStateAfterEligibility(t *testing.T) {
+	for _, change := range []string{"replace", "publish", "unshare"} {
+		t.Run(change, func(t *testing.T) {
+			e := newShareEnv(t)
+			ctx := e.admin("tenant-a")
+			original, _, err := e.api.PublishedDashboard(ctx, "plant")
+			require.NoError(t, err)
+			changed := false
+			e.owners.afterEligibility = func() {
+				changed = true
+				switch change {
+				case "replace":
+					ok, err := e.api.DeleteDashboard(ctx, "plant")
+					require.NoError(t, err)
+					require.True(t, ok)
+					e.publish(t, "tenant-a", "plant", defB, "acme")
+				case "publish":
+					_, _, err := e.api.PublishDashboard(ctx, "plant", nil, nil, "author", nil)
+					require.NoError(t, err)
+				case "unshare":
+					_, err := e.api.ShareDashboard(ctx, "plant", nil)
+					require.NoError(t, err)
+				}
+			}
+
+			link, credential, err := e.api.CreateDashboardShareLink(ctx, "plant", "acme", 1, nil)
+			require.True(t, changed)
+			require.Error(t, err)
+			require.Nil(t, link)
+			require.Empty(t, credential)
+			for _, row := range []any{&DashboardShareLink{}, &DashboardShareLinkAudit{}} {
+				var n int64
+				require.NoError(t, e.api.RDB.DB(ctx).Model(row).Count(&n).Error)
+				require.Zero(t, n)
+			}
+			current, snapshot, err := e.api.PublishedDashboard(ctx, "plant")
+			require.NoError(t, err)
+			if change == "replace" {
+				require.NotEqual(t, original.ID, current.ID)
+				require.JSONEq(t, defB, string(snapshot.Definition))
+			} else {
+				require.Equal(t, original.ID, current.ID)
+			}
+			if change == "publish" {
+				require.EqualValues(t, 2, snapshot.Version)
+			} else {
+				require.EqualValues(t, 1, snapshot.Version)
+			}
+			shares, err := e.api.SharesOf(ctx, current.ID)
+			require.NoError(t, err)
+			if change == "unshare" {
+				require.Empty(t, shares[current.ID])
+			} else {
+				require.Equal(t, []string{"customer:acme"}, shares[current.ID])
+			}
+		})
+	}
+}
+
+func TestSingleRevokeWinsBeforeBulkUpdate(t *testing.T) {
+	checkSingleAndBulkRevoke(t, newShareEnv(t))
+}
+
+func checkSingleAndBulkRevoke(t *testing.T, e *shareEnv) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(e.admin("tenant-a"), 10*time.Second)
+	defer cancel()
+	first, one := e.issue(t, "tenant-a")
+	second, two := e.issue(t, "tenant-a")
+	// Interleave immediately before the bulk UPDATE, after any candidate
+	// selection. PostgreSQL uses another session. SQLite models the same
+	// visible change with a savepoint on its single in-memory connection.
+	fired := false
+	require.NoError(t, e.db.Callback().Update().Before("gorm:update").Register("test:single_revoke", func(tx *gorm.DB) {
+		if fired || tx.Statement.Schema == nil || tx.Statement.Schema.Name != "DashboardShareLink" {
+			return
+		}
+		fired = true
+		single := e.api
+		if tx.Dialector.Name() == "sqlite" {
+			single = NewApi(&rdb.RdbManager{Database: tx.Session(&gorm.Session{NewDB: true, Initialized: true})})
+			single.ShareLinks = e.api.ShareLinks
+		}
+		_, err := single.RevokeDashboardShareLink(ctx, first.ID)
+		require.NoError(t, err)
+	}))
+	n, err := e.api.RevokeDashboardShareLinks(ctx, "plant")
+	require.NoError(t, err)
+	require.True(t, fired)
+	assert.EqualValues(t, 1, n)
+	var audits []DashboardShareLinkAudit
+	require.NoError(t, e.api.RDB.DB(ctx).Where("action = ?", "revoked").Find(&audits).Error)
+	var ids []string
+	for _, audit := range audits {
+		ids = append(ids, audit.LinkID)
+	}
+	assert.ElementsMatch(t, []string{first.ID, second.ID}, ids)
+	for _, credential := range []string{one, two} {
+		_, err := e.api.OpenShareLink(t.Context(), credential)
+		require.ErrorIs(t, err, ErrShareLinkUnavailable)
+	}
+}
+
 func TestShareRemovalRollsBackWithLinkRevocation(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -797,6 +910,18 @@ func TestPublicShareSpentLocalBudgetSkipsGrantLookup(t *testing.T) {
 	e.now = e.now.Add(time.Minute)
 	e.unavailable(t, cred, "revoked behind the limiter")
 	require.Equal(t, 1, lookups, "the new window must check the live row")
+}
+
+func TestShareOpenBudgetOlderClockCannotReopenSpentWindow(t *testing.T) {
+	budget := newShareOpenBudget(1)
+	now := time.Unix(1_800_000_000, 0)
+	budget.spend("live", shareLinkBudget, now)
+
+	require.False(t, budget.allow("live", 1, now.Add(-time.Minute)))
+	require.Equal(t, shareOpenWindow{digest: "live", minute: now.Unix() / 60, spent: shareLinkBudget},
+		*budget.byDigest["live"].Value.(*shareOpenWindow))
+	require.False(t, budget.allow("live", 1, now))
+	require.True(t, budget.allow("live", 1, now.Add(time.Minute)))
 }
 
 func TestShareOpenBudgetEvictsLeastRecentlyUsedDigest(t *testing.T) {
