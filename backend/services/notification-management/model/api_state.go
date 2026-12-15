@@ -112,11 +112,21 @@ func (api *Api) RecordPaged(ctx context.Context, alarmToken, alarmKey, severity 
 // time the page was sent, advanced independently and only forward within the cycle.
 func (api *Api) RecordPagedFrom(ctx context.Context, alarmToken, alarmKey, severity string,
 	raisedTime, at time.Time, targets []PagedTarget, src AlarmSource, sourceAt, notifiedAt time.Time) (*NotificationState, error) {
-	return api.recordPaged(ctx, alarmToken, alarmKey, severity, raisedTime, at, targets, src, sourceAt, notifiedAt)
+	return api.recordPaged(ctx, alarmToken, alarmKey, severity, raisedTime, at, targets, src, sourceAt, notifiedAt, false)
+}
+
+// RecordUnverifiedPage is RecordPagedFrom for a page whose severity nobody could order: a held
+// page released with no state row to compare it with. An older pod may have consumed a severity
+// change while it was held, and with no row its update left no trace. The row is recorded as
+// unverified, so the scheduler asks the alarm's owner before it routes a reminder from it.
+func (api *Api) RecordUnverifiedPage(ctx context.Context, alarmToken, alarmKey, severity string,
+	raisedTime, at time.Time, targets []PagedTarget, src AlarmSource, sourceAt, notifiedAt time.Time) (*NotificationState, error) {
+	return api.recordPaged(ctx, alarmToken, alarmKey, severity, raisedTime, at, targets, src, sourceAt, notifiedAt, true)
 }
 
 func (api *Api) recordPaged(ctx context.Context, alarmToken, alarmKey, severity string,
-	raisedTime, at time.Time, targets []PagedTarget, src AlarmSource, sourceAt, notifiedAt time.Time) (*NotificationState, error) {
+	raisedTime, at time.Time, targets []PagedTarget, src AlarmSource, sourceAt, notifiedAt time.Time,
+	unverified bool) (*NotificationState, error) {
 	raised := cycleKey(raisedTime)
 	// The database keeps microseconds; an event time compared raw against what it stored would
 	// let an older event inside the same microsecond pass as newer.
@@ -135,17 +145,18 @@ func (api *Api) recordPaged(ctx context.Context, alarmToken, alarmKey, severity 
 		if result.Error != nil {
 			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 				created := &NotificationState{
-					AlarmToken:       alarmToken,
-					AlarmKey:         alarmKey,
-					Severity:         severity,
-					SeverityAt:       sql.NullTime{Time: severityAt, Valid: true},
-					OrderedSeverity:  severity,
-					SeverityCycle:    raised,
-					FirstNotifiedAt:  sql.NullTime{Time: at, Valid: true},
-					LastNotifiedAt:   sql.NullTime{Time: at, Valid: true},
-					EscalationBaseAt: sql.NullTime{Time: notifiedAt, Valid: true},
-					NotifyCount:      1,
-					CycleRaisedAt:    raised,
+					AlarmToken:         alarmToken,
+					AlarmKey:           alarmKey,
+					Severity:           severity,
+					SeverityAt:         sql.NullTime{Time: severityAt, Valid: true},
+					OrderedSeverity:    severity,
+					SeverityCycle:      raised,
+					SeverityUnverified: unverified,
+					FirstNotifiedAt:    sql.NullTime{Time: at, Valid: true},
+					LastNotifiedAt:     sql.NullTime{Time: at, Valid: true},
+					EscalationBaseAt:   sql.NullTime{Time: notifiedAt, Valid: true},
+					NotifyCount:        1,
+					CycleRaisedAt:      raised,
 				}
 				created.applySource(src, false)
 				if !src.IsZero() && !sourceAt.IsZero() {
@@ -182,6 +193,12 @@ func (api *Api) recordPaged(ctx context.Context, alarmToken, alarmKey, severity 
 				return tx.Model(found).Update("position_derived", found.PositionDerived).Error
 			}
 			return nil
+		}
+		// Before this page changes the row: what an older pod left on it is evidence only
+		// until an ordered write makes the columns agree again.
+		found.noteUnverified()
+		if unverified {
+			found.SeverityUnverified = true
 		}
 		fillOnly := found.SourceAt.Valid && !sourceAt.After(found.SourceAt.Time)
 		found.applySource(src, fillOnly)
@@ -502,6 +519,9 @@ func startCycle(s *NotificationState, raised sql.NullTime) {
 		s.SeverityCycle = sql.NullTime{}
 		s.OrderedSeverity = ""
 	}
+	// What was unverified or checked described the previous cycle's routing.
+	s.SeverityUnverified = false
+	s.SeverityCheckedAt = sql.NullTime{}
 	s.FirstNotifiedAt = sql.NullTime{}
 	s.NotifyCount = 0
 	s.ClearNotifiedAt = sql.NullTime{}
@@ -531,8 +551,13 @@ func terminalStampIsNull(s *NotificationState, column string) bool {
 // mergeSeverity keeps the ordered event separate from the legacy, writable
 // severity column. When the two disagree, a legacy pod wrote severity alone
 // and its write may be a genuine newer de-escalation, so no replay may undo
-// it: the disagreement stays visible (NeedsSeverityCheck) until the scheduler
-// reconciles it against the alarm owner.
+// it: the disagreement is kept as SeverityUnverified (see noteUnverified, which
+// callers run first) until the scheduler reconciles it against the alarm owner.
+//
+// An event that occurred no later than the owner's last answer for this cycle cannot be
+// ordered against it: the owner may have read it already, or the event may have happened
+// while the answer was in flight. It is applied, and the row is marked unverified so the
+// owner is asked again, rather than being dropped as older than a clock nobody's event set.
 func (s *NotificationState) mergeSeverity(severity string, cycle sql.NullTime, at time.Time, newerSource bool) bool {
 	if s.SeverityCycle.Valid && (!cycle.Valid || cycle.Time.Before(s.SeverityCycle.Time)) {
 		return false
@@ -542,6 +567,14 @@ func (s *NotificationState) mergeSeverity(severity string, cycle sql.NullTime, a
 	}
 	if !newerSource {
 		return false
+	}
+	sameCycle := sameNullTime(s.SeverityCycle, cycle)
+	if s.SeverityCheckedAt.Valid && sameCycle && !at.After(s.SeverityCheckedAt.Time) && !s.pendingFor(cycle) {
+		s.SeverityUnverified = true
+	}
+	if !sameCycle {
+		// The owner's answer was about another cycle.
+		s.SeverityCheckedAt = sql.NullTime{}
 	}
 	s.SeverityCycle = cycle
 	s.SeverityAt = sql.NullTime{Time: at, Valid: true}
@@ -556,6 +589,15 @@ func (s *NotificationState) mergeSeverity(severity string, cycle sql.NullTime, a
 
 func (s *NotificationState) pendingSeverity() bool {
 	return s.SeverityCycle.Valid && s.CycleRaisedAt.Valid && s.SeverityCycle.Time.After(s.CycleRaisedAt.Time)
+}
+
+// pendingFor reports whether cycle is later than the cycle the row routes.
+func (s *NotificationState) pendingFor(cycle sql.NullTime) bool {
+	return cycle.Valid && s.CycleRaisedAt.Valid && cycle.Time.After(s.CycleRaisedAt.Time)
+}
+
+func sameNullTime(a, b sql.NullTime) bool {
+	return a.Valid == b.Valid && (!a.Valid || a.Time.Equal(b.Time))
 }
 
 // TouchSeverity can precede the page that normally creates the row. Serialize
@@ -578,35 +620,82 @@ func (api *Api) TouchSeverity(ctx context.Context, alarmToken, alarmKey, severit
 		if !raised.Valid {
 			raised = s.CycleRaisedAt
 		}
-		if !s.mergeSeverity(severity, raised, at, !s.SourceAt.Valid || at.After(s.SourceAt.Time)) {
+		noted := s.noteUnverified()
+		if !s.mergeSeverity(severity, raised, at, !s.SourceAt.Valid || at.After(s.SourceAt.Time)) && !noted {
 			return nil
 		}
 		return tx.Save(s).Error
 	})
 }
 
-// NeedsSeverityCheck reports a clock whose matching value was never
-// recorded or has been overwritten by a writer that predates ordering.
+// NeedsSeverityCheck reports a row whose routed severity no ordered write or owner
+// lookup vouches for: it is marked unverified, or it carries the trace an older pod's
+// unordered write leaves (see severityEvidence). A severity pending for a later cycle
+// is not routed yet and is not checked.
 func (s *NotificationState) NeedsSeverityCheck() bool {
-	return s.SeverityAt.Valid && (s.OrderedSeverity == "" || s.OrderedSeverity != s.Severity ||
-		s.SeverityCycle.Valid && !s.SameCycleAs(s.SeverityCycle.Time))
+	if s.pendingSeverity() {
+		return false
+	}
+	return s.SeverityUnverified || s.severityEvidence()
 }
 
-// ReconcileSeverity repairs a mixed-writer snapshot only if it is still
-// current.
+// severityEvidence reads the trace an older pod's write leaves on the row as it stands:
+//   - no clock and no owner check at all: the row was created, or last cycled, by a pod
+//     that predates ordering (including every row from before the upgrade);
+//   - the routed severity differs from the ordered one: it was overwritten alone;
+//   - the ordered severity belongs to another cycle: an older pod started this one.
+func (s *NotificationState) severityEvidence() bool {
+	if !s.SeverityAt.Valid && !s.SeverityCheckedAt.Valid {
+		return true
+	}
+	return s.OrderedSeverity == "" || s.OrderedSeverity != s.Severity ||
+		s.SeverityCycle.Valid && !s.SameCycleAs(s.SeverityCycle.Time)
+}
+
+// noteUnverified makes the evidence of an unordered write durable before an ordered write
+// can erase it, and reports whether it changed the row. A row with no page in its current
+// cycle has routed nothing (a tombstone, or a cycle a new pod just entered), so its missing
+// clock is not evidence.
+func (s *NotificationState) noteUnverified() bool {
+	if s.SeverityUnverified || s.pendingSeverity() || !s.FirstNotifiedAt.Valid || !s.severityEvidence() {
+		return false
+	}
+	s.SeverityUnverified = true
+	return true
+}
+
+// ReconcileSeverity repairs an unverified snapshot with the owner's answer, only if the
+// row has not changed since it was read. observedAt is when the answer arrived. It is kept
+// as SeverityCheckedAt, NOT as the event clock: the owner says nothing about when its
+// severity changed, so a later event that occurred before observedAt is neither accepted
+// as newer nor dropped as older but sends the row back for another check (mergeSeverity).
 func (api *Api) ReconcileSeverity(ctx context.Context, expected *NotificationState, severity string, observedAt time.Time) error {
 	if !expected.NeedsSeverityCheck() || expected.pendingSeverity() || !SeverityAtOrAbove(severity, "INDETERMINATE") {
 		return errors.New("cannot reconcile alarm severity")
 	}
-	// The owner's answer reflects every event that occurred before the lookup, so the
-	// ordering clock moves to the lookup: a delayed older event must not look newer than
-	// the live value it was just reconciled to.
-	at := observedAt.UTC().Truncate(time.Microsecond)
-	if expected.SeverityAt.Valid && expected.SeverityAt.Time.After(at) {
-		at = expected.SeverityAt.Time
+	// updated_at catches any write since the read; the verification columns are pinned as
+	// well, so a write that leaves updated_at unchanged at the clock's resolution still
+	// refuses a stale answer.
+	q := api.escalationSnapshot(ctx, expected).Where("updated_at = ?", expected.UpdatedAt).
+		Where("severity_unverified = ?", expected.SeverityUnverified)
+	if expected.OrderedSeverity == "" {
+		// NULL on a row no ordered writer has touched since the column was added.
+		q = q.Where("(ordered_severity IS NULL OR ordered_severity = '')")
+	} else {
+		q = q.Where("ordered_severity = ?", expected.OrderedSeverity)
 	}
-	return api.escalationSnapshot(ctx, expected).Where("updated_at = ?", expected.UpdatedAt).
-		Updates(map[string]any{"severity": severity, "ordered_severity": severity, "severity_cycle": expected.CycleRaisedAt, "severity_at": at}).Error
+	if expected.SeverityCheckedAt.Valid {
+		q = q.Where("severity_checked_at = ?", expected.SeverityCheckedAt.Time)
+	} else {
+		q = q.Where("severity_checked_at IS NULL")
+	}
+	return q.Updates(map[string]any{
+		"severity":            severity,
+		"ordered_severity":    severity,
+		"severity_cycle":      expected.CycleRaisedAt,
+		"severity_checked_at": observedAt.UTC().Truncate(time.Microsecond),
+		"severity_unverified": false,
+	}).Error
 }
 
 // OpenNotificationStates loads the caller tenant's escalation candidates: rows for
@@ -647,8 +736,12 @@ func (api *Api) OpenNotificationStates(ctx context.Context) ([]*NotificationStat
 // alarm could clear and re-raise and land back on the very level the scheduler expects;
 // without the cycle in the predicate that claim would win and escalate the new cycle on
 // the old cycle's clock, moments after its first page.
+//
+// An unverified row can be claimed: the scheduler reconciles it first when the owner
+// answers, and pages at the stored severity when it cannot (an unavailable owner must not
+// silence reminders). The row stays unverified until the owner answers.
 func (api *Api) ClaimEscalation(ctx context.Context, expected *NotificationState, at time.Time) (bool, error) {
-	if expected.NeedsSeverityCheck() || expected.pendingSeverity() {
+	if expected.pendingSeverity() {
 		return false, nil
 	}
 	result := api.escalationSnapshot(ctx, expected).Updates(map[string]any{
@@ -673,10 +766,22 @@ func (api *Api) escalationSnapshot(ctx context.Context, expected *NotificationSt
 	} else {
 		q = q.Where("severity_at IS NULL")
 	}
-	if expected.CycleRaisedAt.Valid {
-		q = q.Where("cycle_raised_at = ?", expected.CycleRaisedAt.Time)
-	} else {
-		q = q.Where("cycle_raised_at IS NULL")
+	// A page recorded between the read and the claim restarts the escalation window, even
+	// when it left the tier and severity alone (a held page of an older event).
+	for _, c := range []struct {
+		column string
+		value  sql.NullTime
+	}{
+		{"cycle_raised_at", expected.CycleRaisedAt},
+		{"escalation_base_at", expected.EscalationBaseAt},
+		{"last_escalated_at", expected.LastEscalatedAt},
+		{"last_notified_at", expected.LastNotifiedAt},
+	} {
+		if c.value.Valid {
+			q = q.Where(c.column+" = ?", c.value.Time)
+		} else {
+			q = q.Where(c.column + " IS NULL")
+		}
 	}
 	return q
 }

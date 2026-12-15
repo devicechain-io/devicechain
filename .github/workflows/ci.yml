@@ -2979,6 +2979,15 @@ jobs:
       - name: helm lint
         run: helm lint deploy/helm/devicechain
 
+      # The Preview fleet manager chart. Its tag is required (no floating default), so lint
+      # and render with one; the refusals it states are asserted in deploy/charttest/fleet_test.go,
+      # which renders through the same schema validation helm install applies.
+      - name: helm lint (fleet manager chart)
+        run: |
+          set -euo pipefail
+          helm lint deploy/helm/devicechain-fleet --set-string image.tag=v0.0.0
+          helm template devicechain-fleet deploy/helm/devicechain-fleet --namespace dc-fleet --include-crds --set-string image.tag=v0.0.0 >/dev/null
+
       - name: chart refusals actually refuse
         # 🔴 `helm lint` CANNOT FAIL ON A `fail`. It renders in LintMode, where a
         # template calling `fail` is reported as `[INFO] Fail: <message>` and the

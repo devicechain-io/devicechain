@@ -1,0 +1,21 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+
+The fleet manager's whole permission set: it may read the FleetManager resource,
+and nothing else. It is observation-only, so there is no write verb here and no
+other resource; the operator's fleet-manager mode registers a single controller
+that reads this one kind. Leader election is off (see deployment.yaml), so it needs
+no Lease permission either. A later release that gives the fleet manager work to do
+adds its permissions then, beside the code that uses them.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "dcfleet.name" . }}
+  labels:
+    {{- include "dcfleet.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["core.devicechain.io"]
+    resources: ["fleetmanagers"]
+    verbs: ["get", "list", "watch"]

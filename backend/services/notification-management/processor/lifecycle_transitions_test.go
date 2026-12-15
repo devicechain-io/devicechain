@@ -207,6 +207,8 @@ func escalationFixture() (*model.NotificationState, []*model.NotificationPolicy,
 	state.OrderedSeverity = state.Severity
 	state.SeverityAt = state.LastNotifiedAt
 	state.SeverityAt.Time = state.SeverityAt.Time.Truncate(time.Microsecond)
+	// The claim is also pinned to the escalation clocks the row was read with.
+	state.EscalationBaseAt = state.LastNotifiedAt
 	return state, []*model.NotificationPolicy{p}, now
 }
 

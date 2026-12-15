@@ -512,6 +512,9 @@ run_helm() {
   helm lint deploy/helm/devicechain
   helm template deploy/helm/devicechain --set "instance.config.infrastructure.secrets.rootKey=$key" >/dev/null
   echo "helm template rendered with a throwaway root key"
+  helm lint deploy/helm/devicechain-fleet --set-string image.tag=v0.0.0
+  helm template devicechain-fleet deploy/helm/devicechain-fleet --namespace dc-fleet --include-crds --set-string image.tag=v0.0.0 >/dev/null
+  echo "fleet manager chart linted and rendered"
 }
 
 run_shellcheck() {
