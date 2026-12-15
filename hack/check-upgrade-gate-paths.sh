@@ -431,12 +431,23 @@ else:
     # The classifier itself failed: "we do not know", which must not read as "nothing to drill".
     echo "::warning::the path classifier failed; running the drill rather than guessing" >&2
     verdict="run=true"
+    drain_stdin
   }
   case "$verdict" in
     run=true|run=false) echo "$verdict" ;;
     *) echo "::warning::the path classifier produced '$verdict'; running the drill rather than guessing" >&2
+       drain_stdin
        echo "run=true" ;;
   esac
+}
+
+# A classifier that failed may have stopped before reading the file list. Returning with the
+# list unread closes the pipe under whatever is still writing it, and under pipefail that
+# writer's SIGPIPE ("printf: write error: Broken pipe") fails the caller's pipeline even though
+# this function answered run=true. So the fail-safe paths read the rest of the list first.
+# A terminal is never read: run by hand with no list piped in, there is nothing to drain.
+drain_stdin() {
+  [ -t 0 ] || cat >/dev/null 2>&1 || true
 }
 
 check() {

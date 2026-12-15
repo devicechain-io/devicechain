@@ -72,8 +72,7 @@ func (api *Api) AgentProposals(ctx context.Context, criteria AgentProposalSearch
 	if criteria.Kind != nil && !commandProposalKind(*criteria.Kind) {
 		return nil, fmt.Errorf("unknown proposal kind %q", *criteria.Kind)
 	}
-	results := make([]AgentProposal, 0)
-	db, pag := api.RDB.ListOf(ctx, &AgentProposal{}, func(q *gorm.DB) *gorm.DB {
+	filters := func(q *gorm.DB) *gorm.DB {
 		if viewer != nil {
 			q = q.Where("agent_proposals.proposer_client = ? AND agent_proposals.proposer_sub = ?", viewer.Client, viewer.Principal)
 		}
@@ -84,10 +83,11 @@ func (api *Api) AgentProposals(ctx context.Context, criteria AgentProposalSearch
 			q = q.Where("agent_proposals.kind = ?", *criteria.Kind)
 		}
 		return q
-	}, criteria.Pagination)
-	db.Find(&results)
-	if db.Error != nil {
-		return nil, db.Error
+	}
+	results := make([]AgentProposal, 0)
+	pag, err := api.RDB.FindPage(ctx, &AgentProposal{}, filters, criteria.Pagination, &results)
+	if err != nil {
+		return nil, err
 	}
 	return &AgentProposalSearchResults{Results: results, Pagination: pag}, nil
 }

@@ -103,11 +103,13 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/api_configuration_report_maintenance.go": {"Api.configurationReportTenants"},
 	// Expiry discovers at most ten tenant IDs (no row is read); every operation read and transition then uses that tenant's own context.
 	"backend/services/device-management/model/api_fleet_expiry_sweep.go": {"Api.fleetExpiryTenants"},
-	// The journal's timer runs an age-only delete on each evidence shard. The three discovery
-	// queries return only tenant IDs, command locators and a floor page count. Command details,
-	// verdict expiry and append capacity use the owning tenant's context and tenant predicates.
+	// Discovery returns tenant IDs, command locators and counts. The timer prunes by age.
+	// Floor refresh batches only the shard's enforcing tenants, checks each DM answer against
+	// its tenant and placement, and upserts by tenant, placement and incarnation under the
+	// purge fence. Command details and verdict writes use the owning tenant's context.
 	"backend/core/controljournal/journal.go": {
 		"Journal.pruneStores", "Journal.ControlFloorTenants", "Journal.DispatchCommandLocators", "Journal.StaleDispatchVerdictTenants",
+		"Journal.WithFloorRefresh", "Journal.EnforcingDispatchLocators",
 	},
 	// The claim-floor relay lists at most 64 tenant IDs per shard whose committed head is ahead of
 	// its published floor (no row content is read), then reads and publishes each floor under that

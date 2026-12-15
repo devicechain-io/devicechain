@@ -14,18 +14,14 @@ import (
 )
 
 func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljournal.ReadinessEvidence, error) {
-	guard := controljournal.GuardContract{
-		Schema: controljournal.CommandDelivery, Table: "commands",
-		Trigger: "dc_enforce_dispatch_control", Function: "dc_require_dispatch_control",
-		Source: dispatchGuardFunctionSource, TriggerType: 23, DispatchStamps: true,
-	}
+	guard := dispatchGuardV118()
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
-			// Keep checking the disabled v1.16 guard during the roll, and
-			// require both new triggers to be installed and dormant too.
-			if out.Guard == controljournal.GuardDormant {
-				ok, err := dispatchGuardsMatch(tx, "D")
+			// The v1.16 guard must stay installed and disabled beside the
+			// writer triggers, because overlapping v1.16 probes compare it.
+			if out.Guard == controljournal.GuardDormant || out.Guard == controljournal.GuardArmed {
+				ok, err := legacyDispatchGuardDormant(tx)
 				if err != nil {
 					return err
 				}

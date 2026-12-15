@@ -3,7 +3,10 @@
 
 package config
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ServiceEndpoint is a derived coordinate, never a decoded instance field.
 type ServiceEndpoint struct {
@@ -12,7 +15,11 @@ type ServiceEndpoint struct {
 	Key      string
 }
 
-func (e ServiceEndpoint) Configured() bool { return e.Hostname != "" && e.Port != 0 }
+// Configured is false for a blank or whitespace-only hostname: such a value would be
+// interpolated into a URL no peer can answer, so it must read as missing at startup.
+func (e ServiceEndpoint) Configured() bool {
+	return strings.TrimSpace(e.Hostname) != "" && e.Port != 0
+}
 
 // GraphQLURL preserves the peer metric label bytes, including bare IPv6 hosts.
 func (e ServiceEndpoint) GraphQLURL() string {

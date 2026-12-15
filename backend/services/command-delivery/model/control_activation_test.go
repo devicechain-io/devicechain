@@ -459,7 +459,8 @@ func TestPullPastHeldPage(t *testing.T) {
 	require.EqualValues(t, 1, spent)
 }
 
-func TestPullKeepsCommittedPrefixOnDatabaseError(t *testing.T) {
+func admittedPullPair(t *testing.T) (*Api, context.Context, []Command) {
+	t.Helper()
 	api, ctx := commandActivationFixture(t)
 	api.PullChannels = pullResolver{pull: map[string]bool{"d": true}}
 	for _, token := range []string{"first", "second"} {
@@ -469,9 +470,131 @@ func TestPullKeepsCommittedPrefixOnDatabaseError(t *testing.T) {
 	var commands []Command
 	require.NoError(t, db.Order("id").Find(&commands).Error)
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
-	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
 	api.syncDispatchGroup(ctx, "acme", "reboot", dispatchControlEffect(commands[0]), commands,
 		dispatchScanCapture{placement: api.RDB.EvidencePlacementOf(ctx), incarnation: rdb.TenantIncarnation{Known: true}, at: time.Now()})
+	require.NoError(t, api.ControlJournal.Close(ctx))
+	api.ControlJournal = nil
+	return api, ctx, commands
+}
+
+func TestPullBoundsBackgroundScan(t *testing.T) {
+	api, ctx, _ := admittedPullPair(t)
+	// An HTTP client's deadline need not reach the server's request context.
+	var deadline time.Time
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:deadline", func(tx *gorm.DB) {
+		if tx.Statement.Table == "control_admission_policies" {
+			deadline, _ = tx.Statement.Context.Deadline()
+		}
+	}))
+	start := time.Now()
+	got, err := api.PullCommands(ctx, "d", 1)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.True(t, deadline.After(start) && deadline.Before(start.Add(10*time.Second)))
+}
+
+func TestPullReservesResponseTime(t *testing.T) {
+	api, ctx, commands := admittedPullPair(t)
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	// Block the second candidate's policy read until its database deadline.
+	reads := 0
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:slow", func(tx *gorm.DB) {
+		if tx.Statement.Table == "control_admission_policies" {
+			reads++
+			if reads == 2 {
+				<-tx.Statement.Context.Done()
+				tx.AddError(tx.Statement.Context.Err())
+			}
+		}
+	}))
+	got, err := api.PullCommands(ctx, "d", 2)
+	require.NoError(t, ctx.Err(), "the caller already timed out")
+	require.NoError(t, err)
+	require.Equal(t, 2, reads)
+	require.Len(t, got, 1)
+	require.Equal(t, "first", got[0].Command.Token)
+	require.Equal(t, 1, got[0].Attempt)
+	require.False(t, loadOrFail(t, api, ctx, commands[1].ID).DeliveryAttempts.Valid)
+}
+
+func TestPullAdmissionFailure(t *testing.T) {
+	for _, failure := range []string{"policy", "stage", "floor", "verdict", "peers", "lock", "nonce"} {
+		t.Run(failure, func(t *testing.T) {
+			api, ctx, commands := admittedPullPair(t)
+			db := api.RDB.Database
+			db.Dialector = admissionDialect{db.Dialector}
+			hits := 0
+			inject := func(tx *gorm.DB, step string) {
+				if step == failure {
+					hits++
+					if hits >= 2 {
+						tx.AddError(context.DeadlineExceeded)
+					}
+				}
+			}
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:read", func(tx *gorm.DB) {
+				switch tx.Statement.Table {
+				case "control_admission_policies":
+					inject(tx, "policy")
+				case "control_activation_stages":
+					inject(tx, "stage")
+				case "command_control_floors":
+					inject(tx, "floor")
+				case "command_control_verdicts":
+					if _, peers := tx.Statement.Dest.(*[]commandControlVerdict); peers {
+						inject(tx, "peers")
+					} else {
+						inject(tx, "verdict")
+					}
+				}
+			}))
+			require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
+				switch tx.Statement.SQL.String() {
+				case "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))":
+					inject(tx, "lock")
+				case "SELECT set_config('dc.dispatch_nonce', ?, true)":
+					inject(tx, "nonce")
+				default:
+					t.Fatalf("unexpected statement %s", tx.Statement.SQL.String())
+				}
+			}))
+			got, err := api.PullCommands(ctx, "d", 2)
+			require.NoError(t, err)
+			require.Equal(t, 2, hits)
+			require.Len(t, got, 1)
+			require.Equal(t, "first", got[0].Command.Token)
+			_, err = api.PullCommands(ctx, "d", 2)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.False(t, loadOrFail(t, api, ctx, commands[1].ID).DeliveryAttempts.Valid)
+		})
+	}
+}
+
+func TestPullNeedsNoPostCommitReload(t *testing.T) {
+	api, ctx, commands := admittedPullPair(t)
+	db := api.RDB.Database
+	reloads := 0
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:reload", func(tx *gorm.DB) {
+		if _, single := tx.Statement.Dest.(*Command); single && tx.Statement.ConnPool == db.ConnPool {
+			reloads++
+			tx.AddError(context.DeadlineExceeded)
+		}
+	}))
+	got, err := api.PullCommands(ctx, "d", 1)
+	require.NoError(t, err)
+	require.Zero(t, reloads)
+	require.Len(t, got, 1)
+	require.Equal(t, "first", got[0].Command.Token)
+	require.Equal(t, 1, got[0].Attempt)
+	require.NotEmpty(t, got[0].Command.DispatchNonce.String)
+	_, err = api.loadCommand(ctx, commands[0].ID)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "control: reloading the winner must fail")
+}
+
+func TestPullKeepsCommittedPrefixOnDatabaseError(t *testing.T) {
+	api, ctx, commands := admittedPullPair(t)
+	db := api.RDB.DB(ctx)
 	require.NoError(t, db.Exec(`CREATE TRIGGER fail_second BEFORE UPDATE ON commands
 WHEN NEW.status = 'SENT' AND OLD.token = 'second' BEGIN SELECT RAISE(ABORT, 'claim failed'); END`).Error)
 	got, err := api.PullCommands(ctx, "d", 2)

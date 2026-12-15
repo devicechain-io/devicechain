@@ -641,3 +641,43 @@ func TestEvidenceIsStampedAndChangesNothingOnPostgres(t *testing.T) {
 		require.Truef(t, won, "%s (%s) was not dispatched", c.Token, c.ControlWouldRefuse.String)
 	}
 }
+
+func TestPostgresFloorSyncSkipsBusyTenant(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchfloorscale")
+	ctx := context.Background()
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, command_control_floors;
+ALTER TABLE control_admission_policies DROP CONSTRAINT IF EXISTS control_guard_shadow_only,
+DROP CONSTRAINT IF EXISTS control_admission_policies_effective_check`).Error)
+	t.Cleanup(func() {
+		require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, command_control_floors;
+ALTER TABLE control_admission_policies ADD CONSTRAINT control_guard_shadow_only CHECK (activation_epoch IS NULL),
+ADD CONSTRAINT control_admission_policies_effective_check CHECK (effective = 'SHADOW')`).Error)
+	})
+	require.NoError(t, db.Exec(`INSERT INTO control_admission_policies
+(tenant_id, requested, effective, revision, activation_epoch)
+VALUES ('busy', 'SHADOW', 'ENFORCE', 3, 17), ('other', 'SHADOW', 'ENFORCE', 3, 17)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO command_control_floors
+(tenant_id, placement_epoch, incarnation, presence, generation, coverage_epoch, source_epoch, observed_at)
+SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() - interval '1 minute' FROM control_admission_policies`).Error)
+	scaleJournal(t, api)
+	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+		return control.ActionDefer
+	}
+	now := time.Now().UTC()
+	api.ControlEvidence = heldClockReader{clock: &now}
+	lock := db.Begin()
+	require.NoError(t, lock.Error)
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec("SELECT 1 FROM command_control_floors WHERE tenant_id = 'busy' FOR SHARE").Error)
+	var cursor string
+	api.syncControlFloors(ctx, 0, &cursor)
+	var synced []string
+	require.NoError(t, db.Model(&commandControlFloor{}).Where("synced_at IS NOT NULL").Pluck("tenant_id", &synced).Error)
+	require.Equal(t, []string{"other"}, synced)
+	require.NoError(t, lock.Rollback().Error)
+	api.syncControlFloors(ctx, 0, &cursor)
+	var busy commandControlFloor
+	require.NoError(t, db.Where("tenant_id = 'busy'").Take(&busy).Error)
+	require.True(t, readinessFloorCurrent(busy, now))
+}

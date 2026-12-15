@@ -39,9 +39,8 @@ import (
 // goes further and skips the lock read altogether: its device rows are ONE such upsert whose
 // update arm is the data-event rule in SQL (mergeHeartbeats).
 //
-// Soft delete: the upsert would update a soft-deleted row and leave it deleted. Nothing
-// soft-deletes these rows (the tenant purge hard-deletes with raw SQL), so that state is not
-// reachable today.
+// A pending ownership stamp is inferred and inactive, so heartbeatGuard
+// sends it through the locked fold, just like a first presence claim.
 
 // upsertChunk is the most rows one dropped_measurements insert carries (the column-array
 // upserts bind arrays and need no chunking). 500 rows of the widest row
@@ -110,7 +109,7 @@ func foldColumns(db *gorm.DB) ([]string, error) {
 }
 
 // foldSelect is the lock read's column list: foldColumns, the key the rows are matched on, and
-// the primary key, plus incarnation to decide whether to drop or reset under lock.
+// the primary key, incarnation and pending marker to check under lock.
 // The column-array write-back omits id, so each row it writes draws a value
 // from device_states' bigint sequence even though it always conflicts; that costs a gap in the
 // sequence and nothing else.
@@ -119,7 +118,7 @@ func foldSelect(db *gorm.DB) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]string{"id", "device_token", "incarnation"}, cols...), nil
+	return append([]string{"id", "device_token", "incarnation", "deleted_at"}, cols...), nil
 }
 
 // zeroUnderDefault names the first written column in which a row holds its type's zero while
@@ -552,7 +551,7 @@ func mergeWithLocks(tdb *gorm.DB, tokens []string, devices map[string][]int, upd
 		return err
 	}
 	var rows []DeviceState
-	if err := tdb.Clauses(clause.Locking{Strength: "UPDATE"}).Select(sel).
+	if err := writableStates(tdb).Clauses(clause.Locking{Strength: "UPDATE"}).Select(sel).
 		Where("device_token IN ?", tokens).Order("device_token").Find(&rows).Error; err != nil {
 		return err
 	}
@@ -635,6 +634,15 @@ func foldIncarnations(tdb *gorm.DB, row *DeviceState, devices map[string][]int, 
 		if staleIncarnation(row.Incarnation, u.Incarnation) {
 			continue
 		}
+		// A stale event must never make a pending stamp visible. Clear the
+		// marker only under the parent lock, in the first report's transaction.
+		if row.DeletedAt.Valid {
+			if err := tdb.Unscoped().Model(&DeviceState{}).Where("id = ? AND deleted_at = ?", row.ID, pendingOwnership).
+				UpdateColumn("deleted_at", nil).Error; err != nil {
+				return false, err
+			}
+			row.DeletedAt = gorm.DeletedAt{}
+		}
 		if row.Incarnation.Valid && u.Incarnation > uint64(row.Incarnation.Int64) {
 			// A late event after deletion can create a row stamped 17. An
 			// event stamped 23 resets it even if its clock is older. IDs are
@@ -708,9 +716,6 @@ func foldNew(tok string, idx []int, updates []ProjectionUpdate) *DeviceState {
 // by this transaction. The fallback reads all of them, filters stale updates and resets
 // older incarnations before folding. Re-folding rows SQL already handled is idempotent.
 //
-// A soft-deleted row would be updated and left deleted, as the latest-value upserts would;
-// nothing soft-deletes these rows.
-//
 // Every VALUES row evaluates the id default, so a row that takes the conflict arm still consumes
 // a value of device_states' own sequence (one per device per batch; the latest-value upserts
 // already do the same). Nothing reads the ids as dense — they are row identities and a keyset
@@ -742,7 +747,7 @@ func foldSkipped(tdb *gorm.DB, tokens []string, devices map[string][]int, update
 		return err
 	}
 	var skipped []DeviceState
-	if err := tdb.Clauses(clause.Locking{Strength: "UPDATE"}).Select(sel).
+	if err := writableStates(tdb).Clauses(clause.Locking{Strength: "UPDATE"}).Select(sel).
 		Where("device_token IN ?", tokens).
 		Order("device_token").Find(&skipped).Error; err != nil {
 		return err

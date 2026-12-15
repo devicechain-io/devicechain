@@ -28,15 +28,21 @@ func TestTierRenameWritesOnlyName(t *testing.T) {
 	stale := seedTier(t, s, TierGoldToken)
 	current, err := s.TenantTierByToken(ctx, stale.Token)
 	require.NoError(t, err)
+	other := seedTier(t, s, TierBronzeToken)
+	wrong := other.EditRevision()
+	require.ErrorIs(t, s.UpdateTenantTier(ctx, current, nil, &wrong), ErrCatalogConflict)
 	current.Config = map[string]any{"ingestReadingsPerSecond": float64(5)}
-	require.NoError(t, s.UpdateTenantTier(ctx, current, []string{"config"}))
+	require.NoError(t, s.UpdateTenantTier(ctx, current, []string{"config"}, nil))
 
 	stale.Name.String, stale.Name.Valid = "Renamed", true
-	require.NoError(t, s.UpdateTenantTier(ctx, stale, []string{"name"}))
+	require.NoError(t, s.UpdateTenantTier(ctx, stale, []string{"name"}, nil))
 	got, err := s.TenantTierByToken(ctx, stale.Token)
 	require.NoError(t, err)
 	require.Equal(t, "Renamed", got.Name.String)
 	require.Equal(t, current.Config, got.Config)
+	require.Equal(t, int64(3), got.Revision)
+	expected := current.EditRevision()
+	require.ErrorIs(t, s.UpdateTenantTier(ctx, current, []string{"config"}, &expected), ErrCatalogConflict)
 }
 
 // TestUpdateTenantRoundTripsTier pins the write-side of a live tier change (ADR-065
@@ -72,14 +78,14 @@ func TestUpdateTenantRoundTripsTier(t *testing.T) {
 	// silently no-op.
 	up := reload()
 	up.TierID = gold.ID
-	require.NoError(t, s.UpdateTenant(ctx, up, []string{"TierID"}))
+	require.NoError(t, s.UpdateTenant(ctx, up, []string{"TierID"}, nil))
 	require.Equal(t, gold.ID, reload().TierID, "re-tiering must persist through UpdateTenant's Select allowlist")
 	require.Equal(t, TierGoldToken, reload().Tier.Token)
 
 	// And back down again: the change is not one-way.
 	down := reload()
 	down.TierID = bronze.ID
-	require.NoError(t, s.UpdateTenant(ctx, down, []string{"TierID"}))
+	require.NoError(t, s.UpdateTenant(ctx, down, []string{"TierID"}, nil))
 	require.Equal(t, bronze.ID, reload().TierID)
 }
 
@@ -101,14 +107,17 @@ func TestUpdateTenantPreservesTierWhenOtherFieldsChange(t *testing.T) {
 	require.NoError(t, err)
 	current.TierID = bronze.ID
 	current.Name.String, current.Name.Valid = "Renamed", true
-	require.NoError(t, s.UpdateTenant(ctx, current, []string{"TierID", "Name"}))
+	require.NoError(t, s.UpdateTenant(ctx, current, []string{"TierID", "Name"}, nil))
 	got.IngestReadingsPerSecond = &rate
-	require.NoError(t, s.UpdateTenant(ctx, got, []string{"IngestReadingsPerSecond"}))
+	require.NoError(t, s.UpdateTenant(ctx, got, []string{"IngestReadingsPerSecond"}, nil))
 
 	after, err := s.TenantByToken(ctx, "acme")
 	require.NoError(t, err)
 	require.Equal(t, bronze.ID, after.TierID)
 	require.Equal(t, "Renamed", after.Name.String)
+	require.Equal(t, int64(3), after.Revision)
+	expected := current.EditRevision()
+	require.ErrorIs(t, s.UpdateTenant(ctx, current, []string{"Name"}, &expected), ErrCatalogConflict)
 	require.NotNil(t, after.IngestReadingsPerSecond)
 }
 
@@ -119,13 +128,13 @@ func TestUpdateTenantEmptyAndMissing(t *testing.T) {
 	row := &Tenant{Token: "acme", TierID: tier.ID}
 	require.NoError(t, s.CreateTenant(ctx, row))
 	row.Name.String, row.Name.Valid = "Unrequested", true
-	require.NoError(t, s.UpdateTenant(ctx, row, nil))
+	require.NoError(t, s.UpdateTenant(ctx, row, nil, nil))
 	got, err := s.TenantByToken(ctx, row.Token)
 	require.NoError(t, err)
 	require.False(t, got.Name.Valid)
 
 	require.NoError(t, s.sys(ctx).Unscoped().Delete(row).Error)
-	require.ErrorIs(t, s.UpdateTenant(ctx, row, []string{"Name"}), gorm.ErrRecordNotFound)
+	require.ErrorIs(t, s.UpdateTenant(ctx, row, []string{"Name"}, nil), gorm.ErrRecordNotFound)
 }
 
 // TestCountTenantsAtTier backs the deletion guard (ADR-065 decision 9): the count
@@ -243,7 +252,7 @@ func TestTenantFleetBudgetUsesOneSnapshot(t *testing.T) {
 						}
 						moved = true
 						tenant.TierID = b.ID
-						require.NoError(t, s.UpdateTenant(ctx, tenant, []string{"TierID"}))
+						require.NoError(t, s.UpdateTenant(ctx, tenant, []string{"TierID"}, nil))
 						if action == "delete" {
 							require.NoError(t, s.DeleteTenantTier(ctx, a))
 						} else {
@@ -291,11 +300,16 @@ func TestListTenantTiersOrdersByDisplayOrder(t *testing.T) {
 	require.Equal(t, []string{"bronze", "gold", "silver"},
 		tokensOf(tiers), "unarranged tiers (all display_order 0) sort alphabetically")
 
-	require.NoError(t, s.ReorderTenantTiers(ctx, []string{"gold", "silver", "bronze"}))
+	before := tokensOf(tiers)
+	require.NoError(t, s.ReorderTenantTiers(ctx, []string{"gold", "silver", "bronze"}, before))
+	require.ErrorIs(t, s.ReorderTenantTiers(ctx, before, before), ErrCatalogConflict)
 	tiers, err = s.ListTenantTiers(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []string{"gold", "silver", "bronze"},
 		tokensOf(tiers), "after reorder the list follows the arranged order")
+	for _, tier := range tiers {
+		require.Equal(t, int64(2), tier.Revision)
+	}
 }
 
 // TestReorderTenantTiersRejectsAStaleSet is the optimistic-concurrency guard: a token
@@ -314,20 +328,20 @@ func TestReorderTenantTiersRejectsAStaleSet(t *testing.T) {
 	// same (display_order, token) sort as a clean rollback — and this test would pass
 	// while pinning nothing. With gold/silver/bronze at 0/1/2, a partial write of a
 	// rejected reorder moves a row to a slot that visibly changes the sort.
-	require.NoError(t, s.ReorderTenantTiers(ctx, []string{"gold", "silver", "bronze"}))
+	require.NoError(t, s.ReorderTenantTiers(ctx, []string{"gold", "silver", "bronze"}, nil))
 	require.Equal(t, []string{"gold", "silver", "bronze"}, tokensOf(mustList(t, s, ctx)))
 
 	// Missing one (the stale-client case): a set of 2 against a catalog of 3.
-	err := s.ReorderTenantTiers(ctx, []string{"silver", "gold"})
+	err := s.ReorderTenantTiers(ctx, []string{"silver", "gold"}, nil)
 	require.ErrorIs(t, err, ErrTierReorderMismatch)
 
 	// An unknown token — AND the surviving tokens are arranged so a partial commit would
 	// reorder them: bronze→0, silver→1 would flip bronze above gold before the error.
-	err = s.ReorderTenantTiers(ctx, []string{"bronze", "silver", "platinum"})
+	err = s.ReorderTenantTiers(ctx, []string{"bronze", "silver", "platinum"}, nil)
 	require.ErrorIs(t, err, ErrTierReorderMismatch)
 
 	// A duplicate (count matches, but it is not a permutation) — likewise bronze first.
-	err = s.ReorderTenantTiers(ctx, []string{"bronze", "bronze", "silver"})
+	err = s.ReorderTenantTiers(ctx, []string{"bronze", "bronze", "silver"}, nil)
 	require.ErrorIs(t, err, ErrTierReorderMismatch)
 
 	// Every rejected reorder must have changed NOTHING: still the arranged order, not the
