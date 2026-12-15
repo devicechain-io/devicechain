@@ -109,7 +109,8 @@ export function TierForm({
       if (editing) {
         const values = identityValues(identity.fields);
         const updated = await updateTenantTier(tier.token, {
-          expectedRevision: identity.saved!.revision,
+          // A revision read from a v1.16 pod mid-upgrade is unknown (''): send none.
+          ...(identity.saved?.revision && { expectedRevision: identity.saved.revision }),
           ...(values.name !== saved.name && { name: values.name || null }),
           ...(values.description !== saved.description && { description: values.description || null }),
           ...(color !== saved.color && { color }),

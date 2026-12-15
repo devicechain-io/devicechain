@@ -111,7 +111,8 @@ export function TenantForm({
         const changes = Object.fromEntries(
           Object.entries(values).filter(([key, value]) => value !== saved[key as keyof typeof saved]),
         );
-        accept(await updateTenant(tenant.token, { expectedRevision: record!.revision, ...changes }));
+        // A revision read from a v1.16 pod mid-upgrade is unknown (''): send none.
+        accept(await updateTenant(tenant.token, { ...(record?.revision && { expectedRevision: record.revision }), ...changes }));
         onDone(t('tenantUpdatedToast', { token: tenant.token }));
       } else {
         await createTenant({ token: token.trim(), ...values });

@@ -349,9 +349,16 @@ describe('the query that feeds the form', () => {
     //
     // Top-level fields are indented exactly four spaces by the printer; `tier`'s children
     // get six. Anchoring on that is what makes this measure the selection it names.
-    const selected = new Set(
-      [...document.matchAll(/^ {4}(\w+)/gm)].map((m) => m[1]),
-    );
+    //
+    // The tenant fields live in the AdminTenantListFields fragment (shared with the document
+    // a v1.16 pod accepts), which the printer appends with its top level at TWO spaces. Each
+    // part is read at its own top level, so `tier`'s children stay out of both.
+    const [query, fragment = ''] = document.split(/^\s*fragment AdminTenantListFields on AdminTenant \{$/m);
+    const selected = new Set([
+      ...[...query.matchAll(/^ {4}(\w+)/gm)].map((m) => m[1]),
+      ...[...fragment.matchAll(/^ {2}(\w+)/gm)].map((m) => m[1]),
+    ]);
+    expect(document).toContain('...AdminTenantListFields');
     // tierToken is written as `tier { token }` — an object selection rather than a scalar
     // named for the request field, and the one field whose read-back shape differs from
     // its write-back shape.

@@ -54,7 +54,51 @@ type previousReleaseExemption struct {
 
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
-var previousReleaseExemptions = map[string]previousReleaseExemption{}
+var previousReleaseExemptions = map[string]previousReleaseExemption{
+	// v1.17 tenant and tier revisions: a v1.16 user-management serves no revision, expectedRevision
+	// or expectedOrder. lib/api/admin.ts retries each on exactly that refusal (REVISION_REFUSAL)
+	// with an older-shape twin, which a v1.16 pod accepts.
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#Tenants": {
+		Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "REVISION_REFUSAL",
+		Why: "selects AdminTenant.revision; on that refusal listTenants reads TenantsBeforeRevision and marks the revision unknown",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#TenantTierCatalog": {
+		Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "REVISION_REFUSAL",
+		Why: "selects AdminTenantTier.revision; on that refusal listTenantTierCatalog reads TenantTierCatalogBeforeRevision",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#CreateTenantTier": {
+		Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "REVISION_REFUSAL",
+		Why: "selects AdminTenantTier.revision; on that refusal createTenantTier sends CreateTenantTierBeforeRevision",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#UpdateTenantTier": {
+		Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "REVISION_REFUSAL",
+		Why: "selects AdminTenantTier.revision and may carry expectedRevision; on that refusal updateTenantTier sends UpdateTenantTierBeforeRevision",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#UpdateTenantTierBeforeRevision": {
+		Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "withoutExpectedRevision",
+		Why: "the fallback itself: its input type grew expectedRevision, which updateTenantTier strips (withoutExpectedRevision) before sending it",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#ReorderTenantTiers": {
+		Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "REVISION_REFUSAL",
+		Why: "passes expectedOrder; on that refusal reorderTenantTiers sends ReorderTenantTiersBeforeExpectedOrder",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#CreateTenant": {
+		Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "REVISION_REFUSAL",
+		Why: "selects AdminTenant.revision; on that refusal createTenant sends CreateTenantBeforeRevision",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#UpdateTenant": {
+		Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "REVISION_REFUSAL",
+		Why: "selects AdminTenant.revision and may carry expectedRevision; on that refusal updateTenant sends UpdateTenantBeforeRevision",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#UpdateTenantBeforeRevision": {
+		Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "withoutExpectedRevision",
+		Why: "the fallback itself: its input type grew expectedRevision, which updateTenant strips (withoutExpectedRevision) before sending it",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SetTenantEnabled": {
+		Probe: "frontend/apps/console/src/lib/api/admin.ts", Symbol: "REVISION_REFUSAL",
+		Why: "selects AdminTenant.revision; on that refusal setTenantEnabled sends SetTenantEnabledBeforeRevision",
+	},
+}
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).
