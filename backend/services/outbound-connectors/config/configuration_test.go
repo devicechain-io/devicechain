@@ -65,6 +65,8 @@ func TestValidate(t *testing.T) {
 	bad := map[string]func(*OutboundConnectorsConfiguration){
 		"negative sendTimeout":          func(c *OutboundConnectorsConfiguration) { c.SendTimeoutMs = -1 },
 		"sendTimeout above the ceiling": func(c *OutboundConnectorsConfiguration) { c.SendTimeoutMs = connectorwire.MaxTimeoutMs + 1 },
+		"negative concurrency":          func(c *OutboundConnectorsConfiguration) { c.MaxConcurrentSends = -1 },
+		"negative outbound burst":       func(c *OutboundConnectorsConfiguration) { c.OutboundBurst = -1 },
 		"zero concurrency":              func(c *OutboundConnectorsConfiguration) { c.MaxConcurrentSends = 0 },
 		"zero outbound rate":            func(c *OutboundConnectorsConfiguration) { c.OutboundCallsPerSecond = 0 },
 		"negative outbound rate":        func(c *OutboundConnectorsConfiguration) { c.OutboundCallsPerSecond = -1 },
@@ -79,6 +81,25 @@ func TestValidate(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Fatalf("case %q (%+v): expected a validation error", name, c)
 		}
+	}
+}
+
+func TestLoadSendLimits(t *testing.T) {
+	for _, field := range []string{"maxConcurrentSends", "outboundBurst"} {
+		t.Run(field, func(t *testing.T) {
+			var cfg OutboundConnectorsConfiguration
+			err := core.LoadConfiguration([]byte(`{"`+field+`":-1}`), &cfg)
+			if err == nil || !strings.Contains(err.Error(), field) {
+				t.Fatalf("expected a startup error naming %s, got %v", field, err)
+			}
+		})
+	}
+	var cfg OutboundConnectorsConfiguration
+	if err := core.LoadConfiguration([]byte(`{}`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxConcurrentSends != DefaultMaxConcurrentSends || cfg.OutboundBurst != DefaultOutboundBurst {
+		t.Fatalf("omitted limits did not default: %+v", cfg)
 	}
 }
 
