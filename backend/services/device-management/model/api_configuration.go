@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"slices"
@@ -104,6 +105,16 @@ type configurationDeclaration struct {
 	version *uint
 }
 
+// errConfigurationDeclarationMoved: the active profile version changed between the
+// caller's unlocked declaration read and the configuration lock. Minting under the
+// earlier declaration would stamp a newer revision with an older profile version, so
+// the whole attempt rolls back and is tried again against the current declaration.
+var errConfigurationDeclarationMoved = errors.New("the device's active configuration declaration changed")
+
+func sameDeclarationVersion(a, b *uint) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
 func computeDeclaredConfiguration(db *gorm.DB, deviceId uint, declared []ConfigurationKey, versionId *uint) (*ConfigurationDocument, *uint, error) {
 	attrs := make([]*EntityAttribute, 0)
 	if err := db.Where("entity_type = ? AND entity_id = ? AND scope = ?",
@@ -194,6 +205,15 @@ func reconcileDeclaredConfiguration(ctx context.Context, tx *gorm.DB, deviceId u
 	if declared == nil {
 		doc, versionId, err = computeDeviceConfiguration(tx, deviceId)
 	} else {
+		// The caller validated against a declaration it read before this lock. A publish
+		// that committed since must not be overtaken by a revision built on the old one.
+		_, current, err := activeConfigurationDeclaration(tx, deviceId)
+		if err != nil {
+			return nil, err
+		}
+		if !sameDeclarationVersion(current, declared.version) {
+			return nil, errConfigurationDeclarationMoved
+		}
 		doc, versionId, err = computeDeclaredConfiguration(tx, deviceId, declared.keys, declared.version)
 	}
 	if err != nil {

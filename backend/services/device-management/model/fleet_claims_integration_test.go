@@ -4,6 +4,7 @@
 package model
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -117,6 +118,13 @@ func TestClaimsRequirementByOperation(t *testing.T) {
 		op := &FleetOperation{Kind: kind, TargetKind: fleetTargetKindDeviceList, DriverProtocol: 2}
 		require.False(t, fleetRequiresControlClaims(op), kind)
 	}
+	// An older writer's NULL keeps the explicit-list protocol rule; a recorded value wins over it.
+	require.True(t, fleetRequiresControlClaims(&FleetOperation{Kind: FleetKindConfigSet, TargetKind: fleetTargetKindDeviceList, DriverProtocol: 2}))
+	require.True(t, fleetRequiresControlClaims(&FleetOperation{Kind: FleetKindFacetsSet, TargetKind: fleetTargetKindDeviceList, DriverProtocol: 3}))
+	require.False(t, fleetRequiresControlClaims(&FleetOperation{Kind: FleetKindConfigSet, TargetKind: fleetTargetKindDeviceList, DriverProtocol: 2,
+		ClaimsRequired: sql.NullBool{Valid: true}}))
+	require.True(t, fleetRequiresControlClaims(&FleetOperation{Kind: FleetKindConfigSet, TargetKind: fleetTargetKindSnapshot, DriverProtocol: 7,
+		ClaimsRequired: sql.NullBool{Bool: true, Valid: true}}))
 }
 
 func TestClaimsDeferredDependencyClock(t *testing.T) {
@@ -160,6 +168,44 @@ func TestClaimsFacetReservationSurvivesProjectionLoss(t *testing.T) {
 	require.NoError(t, db.Model(&FleetOperation{}).Where("kind = ?", FleetKindFacetsSet).Scopes(fleetDrivableScope).Pluck("id", &ids).Error)
 	require.ElementsMatch(t, []uint{legacy.op.ID, e.op.ID}, ids)
 	require.Equal(t, FleetPosted, legacy.post(t).Outcome)
+}
+
+// A reservation an older release wrote carries no claims_required column.
+// Its explicit-list claims protocol is the only record that it needed claims,
+// so losing the projection must hold it exactly as it held on that release.
+func TestClaimsOldWriterReservationSurvivesProjectionLoss(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) *postEnv
+	}{
+		{"config.set", claimsPost},
+		{"facets.set", func(t *testing.T) *postEnv {
+			e := facetFleetFixture(t)
+			_, err := e.api.AbortFleetOperation(e.ctx, e.op.Token, alice.Name)
+			require.NoError(t, err)
+			declareFleetFacet(t, e, "score", "LONG")
+			claimsWriter(t, e)
+			e = startFacetFleet(t, e, facetFleetRequest("claims", "score", "LONG", "2", e.dev.Token))
+			require.EqualValues(t, 3, e.op.DriverProtocol)
+			return e
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := tc.setup(t)
+			db := e.api.RDB.DB(e.ctx)
+			require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", e.op.ID).Update("claims_required", nil).Error)
+			var op FleetOperation
+			require.NoError(t, db.Where("id = ?", e.op.ID).First(&op).Error)
+			require.False(t, op.ClaimsRequired.Valid, "fixture must look like an older writer's reservation")
+			require.True(t, fleetRequiresControlClaims(&op))
+			require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&controljournal.Policy{}).Error)
+			require.Equal(t, FleetPostResult{Outcome: FleetPostRetry, Code: "CONTROL_DEFERRED"}, e.post(t))
+			line := e.reload(t)
+			require.Equal(t, FleetPostingPlanned, line.Posting)
+			require.Equal(t, "CONTROL_DEFERRED", line.LastErrorCode)
+			require.False(t, line.PostedRevision.Valid)
+		})
+	}
 }
 
 func TestClaimsMissingActivationRetries(t *testing.T) {

@@ -674,6 +674,14 @@ CREATE FUNCTION "device-management".dc_entity_attr_try_lock(p_type text, p_id bi
  AS $$
  SELECT pg_try_advisory_xact_lock(hashtextextended('dc.attr|' || p_type || '|' || p_id::text, 0))
 $$;
+CREATE FUNCTION "device-management".dc_fleet_line_redaction_scrub() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ NEW.claim_verdict := NULL;
+ RETURN NEW;
+END
+$$;
 CREATE FUNCTION "device-management".dc_fleet_plan_generation() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -3033,6 +3041,7 @@ CREATE TRIGGER dc_fleet_counts_delete AFTER DELETE ON "device-management".fleet_
 CREATE TRIGGER dc_fleet_counts_drop_header AFTER DELETE ON "device-management".fleet_operations FOR EACH ROW WHEN ((old.driver_protocol = 2)) EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
 CREATE TRIGGER dc_fleet_counts_insert AFTER INSERT ON "device-management".fleet_operation_lines REFERENCING NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
 CREATE TRIGGER dc_fleet_counts_update AFTER UPDATE ON "device-management".fleet_operation_lines REFERENCING OLD TABLE AS old_lines NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
+CREATE TRIGGER dc_fleet_line_redaction_scrub BEFORE UPDATE ON "device-management".fleet_operation_lines FOR EACH ROW WHEN (((new.redacted_at IS NOT NULL) AND (new.claim_verdict IS NOT NULL))) EXECUTE FUNCTION "device-management".dc_fleet_line_redaction_scrub();
 CREATE TRIGGER dc_fleet_plan_generation BEFORE UPDATE ON "device-management".fleet_operation_counters FOR EACH ROW WHEN ((old.plan_generation > 0)) EXECUTE FUNCTION "device-management".dc_fleet_plan_generation();
 CREATE TRIGGER dc_fleet_source_changed AFTER UPDATE ON "device-management".fleet_target_snapshot_members REFERENCING OLD TABLE AS old_members FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_fleet_source_changed();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();

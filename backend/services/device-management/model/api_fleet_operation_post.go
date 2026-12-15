@@ -539,15 +539,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 	case errors.Is(err, errFleetLeaseExpired):
 		return FleetPostResult{Outcome: FleetPostLeaseExpired}, nil
 	case errors.Is(err, errPostAbandoned):
-		if result.Outcome == FleetPostBusy {
-			// A try-lock miss is a retryable posting attempt too. Without backoff a busy
-			// head can spend every pass's permits before later due lines are selected.
-			if rerr := api.RecordFleetLineRetry(ctx, lineID, "DEVICE_BUSY", time.Time{}); rerr != nil {
-				return FleetPostResult{}, rerr
-			}
-			result.Code = "DEVICE_BUSY"
-		}
-		return result, nil
+		return api.fleetAbandoned(ctx, lineID, result)
 	case errors.Is(err, errPostDecided):
 		return api.recordFleetRefusal(ctx, tenant, opID, lineID, lease, *decided, expected)
 	}
@@ -676,6 +668,8 @@ func fleetRetryableCode(err error) (string, bool) {
 		return fleetControlDeferred, true
 	case errors.As(err, &busy):
 		return "ATTRIBUTE_ROW_BUSY", true
+	case errors.Is(err, errConfigurationDeclarationMoved):
+		return "DECLARATION_MOVED", true
 	case errors.Is(err, context.DeadlineExceeded):
 		return "POST_DEADLINE", true
 	case actiongate.ConnectionLost(err), strings.HasPrefix(rdb.SQLState(err), "08"), rdb.IsServerUnavailable(err):
@@ -758,7 +752,7 @@ func (api *Api) recordFleetRefusal(ctx context.Context, tenant string, opID, lin
 		return FleetPostResult{Outcome: FleetPostFenceRefused}, nil
 	}
 	if errors.Is(err, errPostAbandoned) {
-		return result, nil
+		return api.fleetAbandoned(ctx, lineID, result)
 	}
 	if err != nil {
 		if rdb.IsLockNotAvailable(err) {
@@ -766,6 +760,21 @@ func (api *Api) recordFleetRefusal(ctx context.Context, tenant string, opID, lin
 		}
 		return FleetPostResult{}, err
 	}
+	return result, nil
+}
+
+// fleetAbandoned books an abandoned attempt. A try-lock miss is a retryable
+// posting attempt whichever transaction met it, the effect's or the refusal's.
+// Without backoff a busy head can spend every pass's permits before later due
+// lines are selected.
+func (api *Api) fleetAbandoned(ctx context.Context, lineID uint, result FleetPostResult) (FleetPostResult, error) {
+	if result.Outcome != FleetPostBusy {
+		return result, nil
+	}
+	if err := api.RecordFleetLineRetry(ctx, lineID, "DEVICE_BUSY", time.Time{}); err != nil {
+		return FleetPostResult{}, err
+	}
+	result.Code = "DEVICE_BUSY"
 	return result, nil
 }
 
