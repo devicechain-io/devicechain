@@ -200,7 +200,7 @@ func updateLoaded(db *gorm.DB, record any, readAt time.Time, assignments map[str
 			return fmt.Errorf("%s: %s is the version this write sets; do not assign it", op, key)
 		}
 	}
-	write := make(map[string]any, len(assignments)+1)
+	write := make(map[string]any, len(assignments)) // the caller's map is theirs; it is never written to
 	maps.Copy(write, assignments)
 	write[version.DBName] = nextVersion(db, readAt)
 	q := db.Model(record).Omit(clause.Associations)
