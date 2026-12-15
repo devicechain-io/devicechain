@@ -208,7 +208,7 @@ PODS
     die "a non-stale blocker was retried"
   # The retry must wait out the readiness interval (the journal's is one second).
   (( readiness_gap > 1 )) || die "readiness retries are not spaced"
-  declare -f probe | grep -q 'sleep "\$readiness_gap"' || die "probe retries without waiting"
+  [[ "$(declare -f probe)" == *'sleep "$readiness_gap"'* ]] || die "probe retries without waiting"
   echo "Claim rig judges passed (fixtures only)"
 }
 
