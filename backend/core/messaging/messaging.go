@@ -466,6 +466,14 @@ type progressAcknowledger interface {
 	InProgress() error
 }
 
+// CanProgress reports whether InProgress reaches the broker for this message: only then can a
+// consumer hold it past its ack-wait. A produced or synthetic message, or one from a reader without
+// a progress acknowledger, cannot be held, and InProgress on it is a no-op.
+func (m Message) CanProgress() bool {
+	_, ok := m.ack.(progressAcknowledger)
+	return ok
+}
+
 // InProgress tells the broker the message is still being processed, which restarts its ack-wait
 // so a slow handler is not redelivered the message it is still holding. It settles nothing: the
 // message must still be acked (or left to redeliver). It is a no-op, reporting nil, on a message
