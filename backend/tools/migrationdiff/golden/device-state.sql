@@ -62,16 +62,6 @@ BEGIN
  RETURN NEW;
 END;
 $$;
-CREATE FUNCTION "device-state".take_pending_ownership() RETURNS trigger
- LANGUAGE plpgsql
- AS $$
-BEGIN
- UPDATE "device-state".device_states SET deleted_at = NULL
- WHERE tenant_id = NEW.tenant_id AND device_token = NEW.device_token
- AND deleted_at = TIMESTAMPTZ '1970-01-01 00:00:00+00';
- RETURN NEW;
-END;
-$$;
 CREATE INDEX "idx_device-state_device_states_deleted_at" ON "device-state".device_states USING btree (deleted_at);
 CREATE INDEX "idx_device-state_latest_locations_deleted_at" ON "device-state".latest_locations USING btree (deleted_at);
 CREATE INDEX "idx_device-state_latest_locations_tenant_id" ON "device-state".latest_locations USING btree (tenant_id);
@@ -298,7 +288,6 @@ CREATE TABLE "device-state".purged_tenants (
 );
 CREATE TRIGGER sync_inactivity_alarm_time BEFORE UPDATE OF inactivity_alarm_time, inactivity_alarm_time_v2 ON "device-state".device_states FOR EACH ROW WHEN (((new.inactivity_alarm_time IS DISTINCT FROM old.inactivity_alarm_time) OR (new.inactivity_alarm_time_v2 IS DISTINCT FROM old.inactivity_alarm_time_v2))) EXECUTE FUNCTION "device-state".sync_inactivity_alarm_time();
 CREATE TRIGGER sync_inactivity_alarm_time_insert BEFORE INSERT ON "device-state".device_states FOR EACH ROW WHEN ((new.inactivity_alarm_time IS DISTINCT FROM new.inactivity_alarm_time_v2)) EXECUTE FUNCTION "device-state".sync_inactivity_alarm_time();
-CREATE TRIGGER take_pending_ownership BEFORE INSERT ON "device-state".device_states FOR EACH ROW WHEN ((new.deleted_at IS NULL)) EXECUTE FUNCTION "device-state".take_pending_ownership();
 CREATE UNIQUE INDEX idx_device_state_tenant_token ON "device-state".device_states USING btree (tenant_id, device_token);
 CREATE UNIQUE INDEX idx_dropped_measurement_tenant_device_name_reason ON "device-state".dropped_measurements USING btree (tenant_id, device_token, name, reason);
 CREATE UNIQUE INDEX idx_latest_location_tenant_device ON "device-state".latest_locations USING btree (tenant_id, device_token);

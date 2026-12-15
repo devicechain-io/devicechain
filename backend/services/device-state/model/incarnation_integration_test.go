@@ -14,40 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/presence"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
-
-// The v1.16 lock path inserts a blank, then reads it with the ordinary
-// soft-delete scope. It has no Go code for promoting pending ownership.
-func TestPreviousWriterInheritsPendingOwnershipOnPostgres(t *testing.T) {
-	api := newPostgresProjectionApi(t, "pendingowners")
-	require.NoError(t, newPendingOwnershipBridge().Migrate(api.RDB.Database))
-	ctx := core.WithTenant(t.Context(), "a")
-	other := core.WithTenant(t.Context(), "b")
-	at := time.Now().UTC().Truncate(time.Microsecond)
-	for tenant, c := range map[string]context.Context{"a": ctx, "b": other} {
-		applied, err := api.ApplyDeviceOwnership(c, "d", []string{"customer:" + tenant}, at, 23)
-		require.NoError(t, err)
-		require.True(t, applied)
-	}
-	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		blank := blankDeviceState("d")
-		blank.Incarnation = eventIncarnation(23)
-		_, err := upsertDeviceStates(tx, deviceStateLock, []DeviceState{*blank})
-		require.NoError(t, err)
-		var row DeviceState
-		require.NoError(t, deviceStateQuery(tx).Where("device_token = ?", "d").First(&row).Error)
-		require.Equal(t, ownerSet([]string{"customer:a"}), row.ScopeAnchors)
-		require.True(t, at.Add(ownershipSettle).Equal(row.ScopeAnchorsAt.Time))
-		applyEvent(&row, at, nil, DeviceIdentity{Owners: Owners{Anchors: []string{"customer:old"}, At: at}})
-		return writeFoldedStates(tx, []DeviceState{row})
-	}))
-	require.Equal(t, ownerSet([]string{"customer:a"}), stateOf(t, api, ctx, "d").ScopeAnchors)
-	var pending DeviceState
-	require.NoError(t, api.RDB.DB(other).Unscoped().First(&pending).Error)
-	require.True(t, pending.DeletedAt.Valid)
-	require.Equal(t, ownerSet([]string{"customer:b"}), pending.ScopeAnchors)
-}
 
 func TestReplacementOwnerCannotReadLegacyIncarnationChildrenOnPostgres(t *testing.T) {
 	assertLegacyOwnershipIsolated(t, newPostgresProjectionApi(t, "legacyownership"), true)
