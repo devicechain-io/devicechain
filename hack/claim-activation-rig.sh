@@ -4,6 +4,7 @@
 #
 # Run "shadow" through upgrade-rig.sh claims on its disposable kind instance.
 # "selftest" needs only bash and jq. "activation" is the separate PR8 drill.
+# shellcheck disable=SC2030,SC2031,SC2329 # self-test fixtures set globals in subshells on purpose and override cleanup()
 set -euo pipefail
 umask 077
 dm="device-management"

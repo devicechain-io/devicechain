@@ -221,6 +221,7 @@
 # itself). Two full image builds and a bring-up — budget an hour, and run `down`
 # afterwards.
 
+# shellcheck disable=SC2030,SC2031 # the self-tests set globals inside their own subshell on purpose
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
