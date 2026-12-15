@@ -23,11 +23,8 @@ import (
 // across the window in which an upgraded device-management talks to a previous-release
 // user-management.
 //
-// From v1.15 an approval is bound to the approver's identity INCARNATION, which only a v1.15
-// user-management can name. So while the roll still has a previous-release user-management
-// answering, approving and publishing on a bound approval must be refused REVIEW_UNAVAILABLE
-// (fail closed, never a success and never a 500), and an approval recorded by the previous
-// release, which carries no incarnation, must still be honoured by email afterwards.
+// A source that already serves incarnation standing can approve and publish during the roll.
+// Earlier sources can only supply email-based approvals and must refuse the bound operations.
 //
 // This tool only DRIVES the API and prints what it answered. It judges nothing: the verdicts are
 // the rig's (hack/upgrade-rig.sh, rr_j_*), because they also read the review ledger in SQL, and
@@ -38,6 +35,7 @@ import (
 //	         the "legacy" profile. That approval is recorded by the previous release.
 //	bind     after the upgrade, with every pod upgraded: two reviews of the "bound" profile's
 //	         draft, the first approved (so it records an incarnation), the second left pending.
+//	fresh    edit the protected "bound" draft and run one review for both approve and publish.
 //	approve  approve the pending review as the approver; prints the answer.
 //	publish  publish the "legacy" or "bound" profile with its approved review; prints the answer.
 //
@@ -98,7 +96,7 @@ func runReviewRoll(ctx context.Context, argv []string) error {
 
 func reviewRollTo(ctx context.Context, argv []string, stdout io.Writer) error {
 	if len(argv) < 1 {
-		return failWith(exitSetup, "reviewroll needs a step: seed | bind | approve | publish")
+		return failWith(exitSetup, "reviewroll needs a step: seed | bind | fresh | approve | publish")
 	}
 	step := argv[0]
 	fs := flagSetFor("reviewroll " + step)
@@ -123,14 +121,16 @@ func reviewRollTo(ctx context.Context, argv []string, stdout io.Writer) error {
 	switch step {
 	case "seed":
 		return r.seed(ctx)
-	case "bind", "approve", "publish":
+	case "bind", "fresh", "approve", "publish":
 		if err := r.load(); err != nil {
 			return err
 		}
 	default:
-		return failWith(exitSetup, "unknown reviewroll step %q (want seed | bind | approve | publish)", step)
+		return failWith(exitSetup, "unknown reviewroll step %q (want seed | bind | fresh | approve | publish)", step)
 	}
 	switch step {
+	case "fresh":
+		return r.freshStep(ctx)
 	case "bind":
 		return r.bindStep(ctx)
 	case "approve":
@@ -422,6 +422,22 @@ func (r *reviewRoll) bindStep(ctx context.Context) error {
 	}
 	fmt.Fprintf(r.out, "reviewroll bind: review %s approved on the upgraded instance; review %s left pending\n", b, p)
 	return nil
+}
+
+// A successful publish consumes the review. Start each positive round and the rotation
+// control on a distinct draft, keeping the same person, membership and protected profile.
+func (r *reviewRoll) freshStep(ctx context.Context) error {
+	id := fmt.Sprintf("rvroll-%x-fresh", rrNow().UnixNano())
+	p := r.st.Bound.Profile
+	if err := r.query(ctx, r.docs(p, "", "", id)[3], nil); err != nil {
+		return err
+	}
+	token, digest, err := r.runReview(ctx, p, id)
+	if err != nil {
+		return err
+	}
+	r.st.Bound = reviewRollProfile{Profile: p, Review: token, Digest: digest, Pending: token, PendingDigest: digest}
+	return r.save()
 }
 
 func (r *reviewRoll) approveStep(ctx context.Context) error {

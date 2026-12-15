@@ -156,7 +156,22 @@ func TestReviewRollDrivesTheFlowAndPrintsWhatThePlatformAnswered(t *testing.T) {
 	if out := run("publish", "--profile", "legacy"); !strings.Contains(out, `"version":2`) {
 		t.Fatalf("publish legacy printed %q", out)
 	}
-	if p.mfaLogins < 3 {
+	// A capable baseline, convergence and the rotation control each need a new
+	// draft. Publish under the exact approval made in that round.
+	for i := 0; i < 3; i++ {
+		run("fresh")
+		if len(p.drafts) != 3+i || p.drafts[2+i] != p.protected[1] || len(p.reviews) != 4+i {
+			t.Fatalf("round %d: drafts %v, reviews %v", i, p.drafts, p.reviews)
+		}
+		token := "acr_" + strings.Repeat("r", len(p.reviews))
+		if out := run("approve"); !strings.Contains(out, `"state":"APPROVED"`) || p.approved[len(p.approved)-1] != token {
+			t.Fatalf("round %d: wanted approval of %s, got %s", i, token, out)
+		}
+		if out := run("publish", "--profile", "bound"); !strings.Contains(out, `"version":2`) || p.published != token {
+			t.Fatalf("round %d: wanted publish under %s, got %s (%s)", i, token, p.published, out)
+		}
+	}
+	if p.mfaLogins < 6 {
 		t.Fatalf("the approver signed in with a second factor %d times; every approval needs a fresh one", p.mfaLogins)
 	}
 }
@@ -186,6 +201,7 @@ type fakeReviewPlatform struct {
 	drafts      []string
 	reviews     map[string]string // token -> digest
 	approved    []string
+	published   string
 	unavailable bool
 }
 
@@ -271,6 +287,7 @@ func (p *fakeReviewPlatform) ServeHTTP(w http.ResponseWriter, req *http.Request)
 		}
 		version := 1
 		if _, reviewed := v["r"]; reviewed {
+			p.published = str("r")
 			version = 2
 		}
 		data(map[string]any{"publishDeviceProfile": map[string]any{"version": version}})
