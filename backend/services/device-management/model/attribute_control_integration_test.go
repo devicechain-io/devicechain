@@ -266,8 +266,10 @@ func TestAttributeJournalReaderPanicOnPostgres(t *testing.T) {
 	require.NoError(t, err)
 	enablePGAttributeJournal(t, api)
 	requireReadyAttributePrefetch(t)
-	controlCoverageReadHook = func(*gorm.DB) { panic("evidence reader panic") }
-	t.Cleanup(func() { controlCoverageReadHook = nil })
+	group := api.RDB.EvidencePlacementOf(ctx).Group
+	reader, err := api.commandEvidence.store(group, api.RDB.EvidenceStores()[group])
+	require.NoError(t, err)
+	panicOnAttributeRead(t, reader)
 	setSharedClimate(t, api, ctx, "d-humid", "arid")
 	rows := finishAttributeJournal(t, api, ctx)
 	require.Len(t, rows, 1)
