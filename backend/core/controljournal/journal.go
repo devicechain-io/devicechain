@@ -159,6 +159,7 @@ type Journal struct {
 	live         *rdb.RdbManager
 	storesMu     sync.Mutex
 	stores       map[int]*gorm.DB
+	floorStores  map[int]*gorm.DB
 	storesClosed bool
 	pools        []*sql.DB
 	source       PolicySource
@@ -187,7 +188,7 @@ type Journal struct {
 
 func New(ms *core.Microservice, db *rdb.RdbManager, stage Stage, source PolicySource) *Journal {
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &Journal{live: db, stores: make(map[int]*gorm.DB), source: source, metrics: newMetrics(ms, stage), queue: make(chan Row, queueSize),
+	j := &Journal{live: db, stores: make(map[int]*gorm.DB), floorStores: make(map[int]*gorm.DB), source: source, metrics: newMetrics(ms, stage), queue: make(chan Row, queueSize),
 		done: make(chan struct{}), cancel: cancel, maxRows: durableLimit, jobs: make(chan func(context.Context, func(Row)), 16),
 		dispatch: make(chan func(context.Context, func(Row)), queueSize), expanded: make(chan []Row, 1), dispatchRows: make(chan Row, queueSize),
 		policySlots: make(chan struct{}, 4), policyNext: make(map[policyCapture]time.Time)}
@@ -476,6 +477,20 @@ func (j *Journal) EvidenceDB(ctx context.Context, captured ...rdb.EvidencePlacem
 }
 
 func (j *Journal) evidenceStore(ctx context.Context, group int) *gorm.DB {
+	return j.auxiliaryStore(ctx, group, false)
+}
+
+// WithFloorRefresh isolates short-lived replica claims from the journal connection.
+// A policy upsert stalled on a dispatcher's SHARE lock cannot consume the floor tick.
+func (j *Journal) WithFloorRefresh(ctx context.Context, group int, run func(*gorm.DB) error) error {
+	db := j.auxiliaryStore(core.WithSystemContext(ctx), group, true)
+	if db == nil {
+		return ErrStoreUnavailable
+	}
+	return db.Transaction(run)
+}
+
+func (j *Journal) auxiliaryStore(ctx context.Context, group int, floors bool) *gorm.DB {
 	if j == nil || j.live == nil {
 		return nil
 	}
@@ -484,7 +499,11 @@ func (j *Journal) evidenceStore(ctx context.Context, group int) *gorm.DB {
 	if j.storesClosed {
 		return nil
 	}
-	if db := j.stores[group]; db != nil {
+	stores := j.stores
+	if floors {
+		stores = j.floorStores
+	}
+	if db := stores[group]; db != nil {
 		return db.WithContext(ctx)
 	}
 	base := j.live.EvidenceStores()[group]
@@ -492,14 +511,14 @@ func (j *Journal) evidenceStore(ctx context.Context, group int) *gorm.DB {
 		return nil
 	}
 	if base.Dialector.Name() == "sqlite" {
-		j.stores[group] = base
+		stores[group] = base
 		return base.WithContext(ctx)
 	}
 	db, pool, err := rdb.OpenAuxiliaryPostgres(base, 1)
 	if err != nil {
 		return nil
 	}
-	j.stores[group] = db
+	stores[group] = db
 	j.pools = append(j.pools, pool)
 	return db.WithContext(ctx)
 }
@@ -556,6 +575,28 @@ func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after 
 		Where("deleted_at IS NULL AND id > ?", after).
 		Where("status IN ? OR (control_kind IS NULL AND NOT EXISTS (?))", active, legacy).
 		Order("id").Limit(limit).Find(&page).Error
+	return page, err
+}
+
+// EnforcingDispatchLocators takes one bounded snapshot per tick. Rank before
+// limiting so one campaign cannot fill the page ahead of another tenant's
+// first command. Missing verdicts come first, then the earliest expiry.
+// These are scheduling hints only. The tenant worker rechecks the full key,
+// effect, activation and floor before reusing any stored decision.
+func (j *Journal) EnforcingDispatchLocators(ctx context.Context, group, limit int, active []string) ([]DispatchCommandLocator, error) {
+	db := j.evidenceStore(core.WithSystemContext(ctx), group)
+	if db == nil {
+		return nil, ErrStoreUnavailable
+	}
+	var page []DispatchCommandLocator
+	err := db.Raw(`SELECT c.tenant_id, c.id FROM control_admission_policies p
+		JOIN commands c ON c.tenant_id = p.tenant_id
+		LEFT JOIN command_control_verdicts v ON v.tenant_id = c.tenant_id AND v.command_id = c.id
+			AND v.activation_epoch = p.activation_epoch AND v.policy_revision = p.revision
+		WHERE p.effective = ? AND c.deleted_at IS NULL AND c.status IN ?
+		GROUP BY c.tenant_id, c.id
+		ORDER BY row_number() OVER (PARTITION BY c.tenant_id ORDER BY min(v.refresh_after) NULLS FIRST, c.id),
+			min(v.refresh_after) NULLS FIRST, c.id LIMIT ?`, control.ModeEnforce, active, limit).Scan(&page).Error
 	return page, err
 }
 

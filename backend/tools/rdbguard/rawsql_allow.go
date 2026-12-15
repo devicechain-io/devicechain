@@ -89,6 +89,13 @@ var rawSQLAllowList = []siteEntry{
 			"alone; touches no row",
 	},
 	{
+		Path: "backend/services/ai-inference/internal/testpg/postgres.go", Func: "Open", Count: 2,
+		Why: "integration-test helper only (build tag integration): CREATE SCHEMA and its cleanup's DROP SCHEMA " +
+			"... CASCADE for a throwaway schema whose name is ai_resolution_ plus a nanosecond timestamp, formatted " +
+			"in because a schema name cannot be bound and must be unique per run. DDL on that test schema " +
+			"alone; touches no row",
+	},
+	{
 		Path: "backend/core/rdb/storage_growth.go", Func: "measureFromCatalog", Count: 1,
 		Why: "reads relation sizes from the pg_class catalog for one table name; returns no tenant rows",
 	},
@@ -219,6 +226,22 @@ var rawSQLAllowList = []siteEntry{
 			"the DISTINCT tenant_id values of commands and command_control_floors after a bound cursor. It " +
 			"selects tenant IDs only and writes nothing; each tenant's floor is then read and recorded under " +
 			"that tenant's own context",
+	},
+
+	{
+		Path: "backend/core/controljournal/journal.go", Func: "Journal.EnforcingDispatchLocators", Count: 1,
+		Why: "system discovery on one evidence shard returns only tenant and command IDs. Both joins " +
+			"equate tenant IDs and the worker reloads each command under its own tenant context",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 1,
+		Why: "claims a bound page of enforcing tenant IDs on one shard. The freshness subquery joins " +
+			"on tenant_id and the optional PostgreSQL expression only takes a transaction advisory lock",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.writeFloorBatch", Count: 1,
+		Why: "finds busy floor keys for the claimed tenants. Both reads bind the same tenant list and " +
+			"the comparison includes tenant_id, placement_epoch and incarnation. Returns tenant IDs only",
 	},
 
 	// --- tenant-write ---

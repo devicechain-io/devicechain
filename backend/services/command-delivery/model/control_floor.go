@@ -107,16 +107,7 @@ func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor,
 		return err
 	}
 	key := dispatchEpoch(tenant, placement, incarnation)
-	row := commandControlFloor{TenantId: tenant, PlacementEpoch: placement.Generation, Incarnation: key.epoch,
-		Presence: fact.Presence, Generation: fact.Generation, CoverageEpoch: fact.CoverageEpoch,
-		SourceEpoch: fact.Incarnation, ObservedAt: fact.ObservedAt}
-	if corrective {
-		at := fact.ObservedAt
-		if now := time.Now(); at.After(now) {
-			at = now
-		}
-		row.SyncedAt = &at
-	}
+	row := observedFloor(fact, key.epoch, corrective)
 	// Upsert and its ordering predicate execute in the database. A delayed
 	// writer cannot undo a higher version another replica has already seen.
 	var res commandControlFloor
@@ -141,8 +132,32 @@ func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor,
 	return nil
 }
 
+func observedFloor(fact control.ClaimFloor, epoch int64, corrective bool) commandControlFloor {
+	row := commandControlFloor{TenantId: fact.Tenant, PlacementEpoch: fact.Placement, Incarnation: epoch,
+		Presence: fact.Presence, Generation: fact.Generation, CoverageEpoch: fact.CoverageEpoch,
+		SourceEpoch: fact.Incarnation, ObservedAt: fact.ObservedAt}
+	if corrective {
+		at := fact.ObservedAt
+		if now := time.Now(); at.After(now) {
+			at = now
+		}
+		row.SyncedAt = &at
+	}
+	return row
+}
+
 func persistControlFloor(db *gorm.DB, row commandControlFloor, corrective bool) (commandControlFloor, error) {
-	table := row.TableName()
+	if err := db.Clauses(floorConflict(corrective)).Create(&row).Error; err != nil {
+		return commandControlFloor{}, err
+	}
+	var stored commandControlFloor
+	err := db.Where("tenant_id = ? AND placement_epoch = ? AND incarnation = ?", row.TenantId, row.PlacementEpoch, row.Incarnation).
+		Take(&stored).Error
+	return stored, err
+}
+
+func floorConflict(corrective bool) clause.OnConflict {
+	table := commandControlFloor{}.TableName()
 	assignments := clause.AssignmentColumns([]string{"presence", "generation", "coverage_epoch", "source_epoch", "observed_at"})
 	withSync := clause.Assignment{Column: clause.Column{Name: "synced_at"}, Value: gorm.Expr("excluded.synced_at")}
 	if corrective {
@@ -156,16 +171,9 @@ func persistControlFloor(db *gorm.DB, row commandControlFloor, corrective bool) 
 	order = "(" + order + ") AND " + table + ".observed_at <= excluded.observed_at"
 	// A fact may invalidate evidence before the first corrective pass. An
 	// observation from a different source incarnation needs a primary read.
-	err := db.Clauses(clause.OnConflict{
+	return clause.OnConflict{
 		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "placement_epoch"}, {Name: "incarnation"}},
 		DoUpdates: assignments,
 		Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: order}}},
-	}).Create(&row).Error
-	if err != nil {
-		return commandControlFloor{}, err
 	}
-	var stored commandControlFloor
-	err = db.Where("tenant_id = ? AND placement_epoch = ? AND incarnation = ?", row.TenantId, row.PlacementEpoch, row.Incarnation).
-		Take(&stored).Error
-	return stored, err
 }

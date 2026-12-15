@@ -45,10 +45,19 @@ func countAs(t *testing.T, p pgTick, q string, args ...any) int64 {
 }
 
 func TestConfigurationCountCompletionRejectsLeaseExpiredDuringLockWait(t *testing.T) {
+	checkCountCompletionWait(t, false)
+}
+
+func TestConfigurationCountCompletionRechecksTenantAfterCountRowWait(t *testing.T) {
+	checkCountCompletionWait(t, true)
+}
+
+func checkCountCompletionWait(t *testing.T, countLock bool) {
+	t.Helper()
 	for _, tc := range []struct {
 		name   string
-		expire bool
-	}{{"expired", true}, {"live", false}} {
+		reject bool
+	}{{"reject", true}, {"live", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newPGTick(t)
 			ctx := tenantCtx(tenantA)
@@ -63,16 +72,21 @@ func TestConfigurationCountCompletionRejectsLeaseExpiredDuringLockWait(t *testin
 			blocker := p.f.asOwner().Begin()
 			require.NoError(t, blocker.Error)
 			defer blocker.Rollback()
-			require.NoError(t, blocker.Exec("SELECT id FROM intents WHERE tenant_id = ? AND id = ? FOR UPDATE", tenantA, in.ID).Error)
+			lock := "SELECT id FROM intents WHERE tenant_id = ? AND id = ? FOR UPDATE"
+			if countLock {
+				lock = "SELECT intent_id FROM intent_configuration_counts WHERE tenant_id = ? AND intent_id = ? FOR UPDATE"
+			}
+			require.NoError(t, blocker.Exec(lock, tenantA, in.ID).Error)
 			p.api.LockTimeout = 5 * time.Second
-			if tc.expire {
+			if tc.reject && !countLock {
 				require.NoError(t, p.st.raw(`UPDATE intent_configuration_counts SET lease_until = clock_timestamp() + interval '1 second'
 					WHERE tenant_id = ? AND intent_id = ?`, tenantA, in.ID))
 			}
+			var inactive atomic.Bool
 			done := make(chan error, 1)
 			go func() {
 				observation := &ConfigurationCountObservation{ObservedAt: time.Now().UTC(), Profiles: map[string]ConfigurationCohort{}}
-				done <- p.api.completeConfigurationCounts(ctx, lease, observation, nil, func(context.Context, string) bool { return true })
+				done <- p.api.completeConfigurationCounts(ctx, lease, observation, nil, func(context.Context, string) bool { return !inactive.Load() })
 			}()
 			// Prove the worker is queued behind this transaction while its lease is still live.
 			require.Eventually(t, func() bool {
@@ -86,7 +100,9 @@ func TestConfigurationCountCompletionRejectsLeaseExpiredDuringLockWait(t *testin
 			now, err := p.api.dbNow(blocker)
 			require.NoError(t, err)
 			require.True(t, before.LeaseUntil.Time.After(now))
-			if tc.expire {
+			if tc.reject && countLock {
+				inactive.Store(true)
+			} else if tc.reject {
 				require.Eventually(t, func() bool {
 					now, err := p.api.dbNow(blocker)
 					return err == nil && !now.Before(before.LeaseUntil.Time)
@@ -95,8 +111,8 @@ func TestConfigurationCountCompletionRejectsLeaseExpiredDuringLockWait(t *testin
 			require.NoError(t, blocker.Rollback().Error)
 			require.NoError(t, <-done)
 			require.NoError(t, p.api.RDB.DB(ctx).Take(&key).Error)
-			if tc.expire {
-				require.Equal(t, before, key, "expired completion must leave the entire row untouched")
+			if tc.reject {
+				require.Equal(t, before, key, "rejected completion must leave the entire row untouched")
 			} else {
 				require.True(t, key.Snapshot.Valid)
 				require.False(t, key.LeaseUntil.Valid)

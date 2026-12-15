@@ -6,6 +6,9 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
 )
 
 // TestApplyDefaultsFillsUnset checks that unset (0) tunables take the platform
@@ -65,4 +68,16 @@ func TestValidateRejectsOutOfRange(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConfigurationRejectsRateUnderflowAfterConversion(t *testing.T) {
+	var cfg AiInferenceConfiguration
+	err := core.LoadConfiguration([]byte(`{"inferenceRequestsPerMinute":1e-323}`), &cfg)
+	require.ErrorContains(t, err, "inferenceRequestsPerMinute")
+
+	var fractional, omitted AiInferenceConfiguration
+	require.NoError(t, core.LoadConfiguration([]byte(`{"inferenceRequestsPerMinute":0.25}`), &fractional))
+	require.Equal(t, 0.25, fractional.InferenceRequestsPerMinute)
+	require.NoError(t, core.LoadConfiguration([]byte(`{}`), &omitted))
+	require.Equal(t, float64(DefaultInferenceRequestsPerMinute), omitted.InferenceRequestsPerMinute)
 }

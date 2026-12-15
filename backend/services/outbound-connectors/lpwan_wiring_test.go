@@ -28,11 +28,14 @@ func TestTheLpwanAdapterFailsClosedWithoutWhatItNeeds(t *testing.T) {
 		return i
 	}
 	for name, mut := range map[string]func(*mscfg.InfrastructureConfiguration){
-		"no service secret":     func(i *mscfg.InfrastructureConfiguration) { i.ServiceAuth.Secret = "" },
-		"no user-management":    func(i *mscfg.InfrastructureConfiguration) { i.UserManagement = mscfg.UserManagementConfiguration{} },
-		"no command-delivery":   func(i *mscfg.InfrastructureConfiguration) { i.CommandDelivery = mscfg.CommandDeliveryConfiguration{} },
-		"no device-management":  func(i *mscfg.InfrastructureConfiguration) { i.DeviceManagement = mscfg.DeviceManagementConfiguration{} },
-		"command-delivery port": func(i *mscfg.InfrastructureConfiguration) { i.CommandDelivery.Port = 0 },
+		"no service secret":            func(i *mscfg.InfrastructureConfiguration) { i.ServiceAuth.Secret = "" },
+		"no user-management":           func(i *mscfg.InfrastructureConfiguration) { i.UserManagement = mscfg.UserManagementConfiguration{} },
+		"no command-delivery":          func(i *mscfg.InfrastructureConfiguration) { i.CommandDelivery = mscfg.CommandDeliveryConfiguration{} },
+		"no device-management":         func(i *mscfg.InfrastructureConfiguration) { i.DeviceManagement = mscfg.DeviceManagementConfiguration{} },
+		"command-delivery port":        func(i *mscfg.InfrastructureConfiguration) { i.CommandDelivery.Port = 0 },
+		"blank user-management host":   func(i *mscfg.InfrastructureConfiguration) { i.UserManagement.Hostname = "   " },
+		"blank command-delivery host":  func(i *mscfg.InfrastructureConfiguration) { i.CommandDelivery.Hostname = "	" },
+		"blank device-management host": func(i *mscfg.InfrastructureConfiguration) { i.DeviceManagement.Hostname = " " },
 	} {
 		t.Run(name, func(t *testing.T) {
 			i := complete()

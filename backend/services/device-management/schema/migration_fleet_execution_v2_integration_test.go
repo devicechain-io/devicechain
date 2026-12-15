@@ -13,9 +13,11 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/attrprotocol"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
@@ -221,6 +223,142 @@ VALUES ('acme', 1, 8, 99, 'PLANNED')`).Error)
 		}
 		require.Equal(t, want, n, table)
 	}
+}
+
+func TestFleetExecutionV2PostgresBackfillsMixedHistoricalLines(t *testing.T) {
+	db := fleetExecutionV2Postgres(t)
+	want := seedFleetExecutionV2History(t, db)
+	require.NoError(t, NewFleetExecutionV2Schema().Migrate(db))
+	require.Equal(t, want, readFleetExecutionV2Counter(t, db, "acme", 1).Buckets)
+}
+
+func TestFleetExecutionV2PostgresReplayPreservesProtocolTwoCounter(t *testing.T) {
+	db := fleetExecutionV2Postgres(t)
+	want := seedFleetExecutionV2History(t, db)
+	migration := NewFleetExecutionV2Schema()
+	require.NoError(t, migration.Migrate(db))
+	require.Equal(t, want, readFleetExecutionV2Counter(t, db, "acme", 1).Buckets)
+	require.NoError(t, db.Exec(`UPDATE fleet_operation_counters SET plan_generation = 3 WHERE tenant_id = 'acme' AND operation_id = 1`).Error)
+	updated := db.Exec(`UPDATE fleet_operation_lines SET posting = 'POSTED' WHERE tenant_id = 'acme' AND operation_id = 1 AND ordinal = 1`)
+	require.NoError(t, updated.Error)
+	require.EqualValues(t, 1, updated.RowsAffected)
+	want.Planned--
+	want.Posted++
+	want.AwaitingEvidence++
+	require.NoError(t, migration.Migrate(db))
+	counter := readFleetExecutionV2Counter(t, db, "acme", 1)
+	require.EqualValues(t, 3, counter.PlanGeneration)
+	require.Equal(t, want, counter.Buckets)
+}
+
+func TestFleetExecutionV2PostgresRejectsMoveToMissingWave(t *testing.T) {
+	db := fleetExecutionV2PostgresWithWaveLine(t)
+	want := fleetExecutionV2Buckets{Planned: 1}
+	requireFleetExecutionV2WaveZeroCounts(t, db, "acme", 1, want)
+
+	result := db.Exec(`UPDATE fleet_operation_lines SET wave_no = 99 WHERE tenant_id = 'acme' AND operation_id = 1 AND ordinal = 1`)
+	require.ErrorContains(t, result.Error, "missing fleet operation wave for line counter delta")
+	var waveNo int32
+	line := db.Raw(`SELECT wave_no FROM fleet_operation_lines WHERE tenant_id = 'acme' AND operation_id = 1 AND ordinal = 1`).Scan(&waveNo)
+	require.NoError(t, line.Error)
+	require.EqualValues(t, 1, line.RowsAffected)
+	require.Zero(t, waveNo)
+	requireFleetExecutionV2WaveZeroCounts(t, db, "acme", 1, want)
+}
+
+func TestFleetExecutionV2PostgresPurgeMarkerOnlySkipsMarkedTenant(t *testing.T) {
+	db := fleetExecutionV2PostgresWithWaveLine(t)
+	betaOperation := strings.Replace(fmt.Sprintf(protocolInsert, "beta-wave", "2"), "'acme'", "'beta'", 1)
+	require.NoError(t, db.Exec(betaOperation).Error)
+	seedFleetExecutionV2WaveLine(t, db, "beta", 2)
+	planned := fleetExecutionV2Buckets{Planned: 1}
+	requireFleetExecutionV2WaveZeroCounts(t, db, "acme", 1, planned)
+	requireFleetExecutionV2WaveZeroCounts(t, db, "beta", 2, planned)
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, tx.Exec(`SELECT set_config(?, 'acme', true)`, attrprotocol.PurgeTenantSetting).Error)
+		deleted := tx.Exec(`DELETE FROM fleet_operation_lines WHERE tenant_id IN ('acme', 'beta')`)
+		require.NoError(t, deleted.Error)
+		require.EqualValues(t, 2, deleted.RowsAffected)
+		requireFleetExecutionV2WaveZeroCounts(t, tx, "acme", 1, planned)
+		requireFleetExecutionV2WaveZeroCounts(t, tx, "beta", 2, fleetExecutionV2Buckets{})
+		return nil
+	}))
+}
+
+func TestFleetExecutionV2PostgresHeaderDeleteCleansEmptyWave(t *testing.T) {
+	db := fleetExecutionV2PostgresWithWaveLine(t)
+	deleted := db.Exec(`DELETE FROM fleet_operation_lines WHERE tenant_id = 'acme' AND operation_id = 1`)
+	require.NoError(t, deleted.Error)
+	require.EqualValues(t, 1, deleted.RowsAffected)
+	requireFleetExecutionV2WaveZeroCounts(t, db, "acme", 1, fleetExecutionV2Buckets{})
+	deleted = db.Exec(`DELETE FROM fleet_operations WHERE tenant_id = 'acme' AND id = 1`)
+	require.NoError(t, deleted.Error)
+	require.EqualValues(t, 1, deleted.RowsAffected)
+	for _, table := range []string{"fleet_operation_counters", "fleet_operation_waves"} {
+		var count int64
+		require.NoError(t, db.Table(table).Where("tenant_id = 'acme' AND operation_id = 1").Count(&count).Error)
+		require.Zero(t, count, table)
+	}
+}
+
+func TestFleetExecutionV2PostgresWaveTracksDispatchAndPostingUnknown(t *testing.T) {
+	db := fleetExecutionV2PostgresWithWaveLine(t)
+	requireFleetExecutionV2WaveZeroCounts(t, db, "acme", 1, fleetExecutionV2Buckets{Planned: 1})
+	for _, step := range []struct {
+		posting string
+		want    fleetExecutionV2Buckets
+	}{
+		{"DISPATCHING", fleetExecutionV2Buckets{Dispatching: 1}},
+		{"POSTING_UNKNOWN", fleetExecutionV2Buckets{PostingUnknown: 1}},
+	} {
+		updated := db.Exec(`UPDATE fleet_operation_lines SET posting = ? WHERE tenant_id = 'acme' AND operation_id = 1 AND ordinal = 1`, step.posting)
+		require.NoError(t, updated.Error)
+		require.EqualValues(t, 1, updated.RowsAffected)
+		requireFleetExecutionV2WaveZeroCounts(t, db, "acme", 1, step.want)
+	}
+}
+
+func seedFleetExecutionV2History(t *testing.T, db *gorm.DB) fleetExecutionV2Buckets {
+	t.Helper()
+	require.NoError(t, db.Exec(fmt.Sprintf(protocolInsert, "historical", "2")).Error)
+	require.NoError(t, db.Exec(`INSERT INTO fleet_operation_lines (tenant_id, operation_id, ordinal, posting, settlement, refused_at_plan)
+VALUES ('acme', 1, 1, 'PLANNED', NULL, false),
+       ('acme', 1, 2, 'POSTED', NULL, false),
+       ('acme', 1, 3, 'POSTED', 'FAILED', false),
+       ('acme', 1, 4, 'REFUSED', NULL, false)`).Error)
+	return fleetExecutionV2Buckets{Planned: 1, Posted: 2, Refused: 1, PostTimeRefusals: 1, AwaitingEvidence: 1, Failures: 2}
+}
+
+func fleetExecutionV2PostgresWithWaveLine(t *testing.T) *gorm.DB {
+	t.Helper()
+	db := fleetExecutionV2Postgres(t)
+	require.NoError(t, NewFleetExecutionV2Schema().Migrate(db))
+	require.NoError(t, db.Exec(fmt.Sprintf(protocolInsert, "wave", "2")).Error)
+	seedFleetExecutionV2WaveLine(t, db, "acme", 1)
+	return db
+}
+
+func seedFleetExecutionV2WaveLine(t *testing.T, db *gorm.DB, tenant string, operation int64) {
+	t.Helper()
+	require.NoError(t, db.Create(&fleetExecutionV2Wave{TenantId: tenant, OperationId: operation, WaveNo: 0, FrozenSize: 1}).Error)
+	require.NoError(t, db.Exec(`INSERT INTO fleet_operation_lines (tenant_id, operation_id, ordinal, wave_no, posting)
+VALUES (?, ?, 1, 0, 'PLANNED')`, tenant, operation).Error)
+}
+
+func readFleetExecutionV2Counter(t *testing.T, db *gorm.DB, tenant string, operation int64) fleetExecutionV2Counter {
+	t.Helper()
+	var counter fleetExecutionV2Counter
+	require.NoError(t, db.Where("tenant_id = ? AND operation_id = ?", tenant, operation).Take(&counter).Error)
+	return counter
+}
+
+func requireFleetExecutionV2WaveZeroCounts(t *testing.T, db *gorm.DB, tenant string, operation int64, want fleetExecutionV2Buckets) {
+	t.Helper()
+	require.Equal(t, want, readFleetExecutionV2Counter(t, db, tenant, operation).Buckets, "operation totals for %s/%d", tenant, operation)
+	var wave fleetExecutionV2Wave
+	require.NoError(t, db.Where("tenant_id = ? AND operation_id = ? AND wave_no = 0", tenant, operation).Take(&wave).Error)
+	require.Equal(t, want, wave.Buckets, "wave zero for %s/%d", tenant, operation)
 }
 
 func checkFleetExecutionV2Recount(t *testing.T, db *gorm.DB, operation int64) {
