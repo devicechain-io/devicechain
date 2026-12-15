@@ -6,6 +6,7 @@ package schema
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,6 +87,40 @@ func TestFleetExecutionV2InterruptedMigrationReplays(t *testing.T) {
 	require.NoError(t, db.Callback().Raw().Remove("test:interrupt_wave_ddl"))
 	require.NoError(t, NewFleetExecutionV2Schema().Migrate(db))
 	require.True(t, db.Migrator().HasTable(&fleetExecutionV2Wave{}))
+}
+
+// Exercise the migration's transaction boundaries in the untagged suite. SQLite
+// records each PostgreSQL statement as a row in the transaction that issued it.
+type fleetExecutionV2RecordingDialect struct{ gorm.Dialector }
+
+func (fleetExecutionV2RecordingDialect) Name() string { return "postgres" }
+
+func TestFleetExecutionV2BackfillErrorRollsBackLineStep(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, NewFleetOperationsSchema().Migrate(db))
+	require.NoError(t, db.Exec("CREATE TABLE applied (statement text)").Error)
+	db.Dialector = fleetExecutionV2RecordingDialect{db.Dialector}
+	interrupted := errors.New("interrupted backfill")
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:record_fleet_step", func(tx *gorm.DB) {
+		statement := tx.Statement.SQL.String()
+		if statement == fleetExecutionV2Backfill {
+			_ = tx.AddError(interrupted)
+			return
+		}
+		for _, step := range fleetExecutionV2Steps {
+			if slices.Contains(step, statement) {
+				tx.Statement.SQL.Reset()
+				tx.Statement.SQL.WriteString("INSERT INTO applied VALUES (?)")
+				tx.Statement.Vars = []any{statement}
+				return
+			}
+		}
+	}))
+
+	require.ErrorIs(t, NewFleetExecutionV2Schema().Migrate(db), interrupted)
+	var applied []string
+	require.NoError(t, db.Raw("SELECT statement FROM applied ORDER BY rowid").Scan(&applied).Error)
+	require.Equal(t, fleetExecutionV2Steps[0], applied, "only the header step should have committed")
 }
 
 func TestFleetExecutionV2TenantKeysUseVarchar(t *testing.T) {

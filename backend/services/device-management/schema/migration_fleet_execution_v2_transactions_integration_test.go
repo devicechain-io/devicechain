@@ -95,14 +95,18 @@ func TestFleetExecutionV2PostgresBackfillFailureRollsBackPhaseTwo(t *testing.T) 
 	want := seedFleetExecutionV2History(t, db)
 	interrupted := errors.New("injected backfill failure")
 	const callback = "test:interrupt_fleet_execution_backfill"
-	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register(callback, func(tx *gorm.DB) {
-		if isFleetExecutionV2Backfill(tx.Statement.SQL.String()) {
+	// Interrupt after the INSERT so the rollback must undo both data and DDL.
+	var inserted int64
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register(callback, func(tx *gorm.DB) {
+		if tx.Error == nil && isFleetExecutionV2Backfill(tx.Statement.SQL.String()) {
+			inserted = tx.RowsAffected
 			_ = tx.AddError(interrupted)
 		}
 	}))
 	migration := NewFleetExecutionV2Schema()
 	require.ErrorIs(t, migration.Migrate(db), interrupted)
 	require.NoError(t, db.Callback().Raw().Remove(callback))
+	require.EqualValues(t, 1, inserted, "one historical operation backfilled before interruption")
 
 	require.True(t, db.Migrator().HasColumn(&fleetExecutionV2Header{}, "active_wave"))
 	require.True(t, db.Migrator().HasColumn(&fleetExecutionV2Line{}, "image_version"))
@@ -110,16 +114,25 @@ func TestFleetExecutionV2PostgresBackfillFailureRollsBackPhaseTwo(t *testing.T) 
 	require.True(t, db.Migrator().HasTable(&fleetExecutionV2Counter{}))
 	require.True(t, db.Migrator().HasTable(&fleetExecutionV2Wave{}))
 	require.False(t, db.Migrator().HasIndex(&fleetExecutionV2Line{}, "ix_fleet_lines_wave_due"))
-	const countTriggers = `SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal
-AND tgrelid IN ('fleet_operations'::regclass, 'fleet_operation_lines'::regclass)`
-	var triggers int
-	require.NoError(t, db.Raw(countTriggers).Scan(&triggers).Error)
-	require.Zero(t, triggers)
+	var counters int64
+	require.NoError(t, db.Model(&fleetExecutionV2Counter{}).Count(&counters).Error)
+	require.Zero(t, counters)
+
+	// The header trigger commits separately, before the line triggers and backfill.
+	triggers := func(table string) []string {
+		t.Helper()
+		var names []string
+		require.NoError(t, db.Raw(`SELECT tgname::text FROM pg_trigger
+WHERE NOT tgisinternal AND tgrelid = ?::regclass ORDER BY tgname`, table).Scan(&names).Error)
+		return names
+	}
+	require.Equal(t, []string{"dc_fleet_counts_drop_header"}, triggers("fleet_operations"))
+	require.Empty(t, triggers("fleet_operation_lines"))
 
 	require.NoError(t, migration.Migrate(db))
 	require.True(t, db.Migrator().HasIndex(&fleetExecutionV2Line{}, "ix_fleet_lines_wave_due"))
-	require.NoError(t, db.Raw(countTriggers).Scan(&triggers).Error)
-	require.Equal(t, 4, triggers)
+	require.Equal(t, []string{"dc_fleet_counts_drop_header"}, triggers("fleet_operations"))
+	require.Equal(t, []string{"dc_fleet_counts_delete", "dc_fleet_counts_insert", "dc_fleet_counts_update"}, triggers("fleet_operation_lines"))
 	require.Equal(t, want, readFleetExecutionV2Counter(t, db, "acme", 1).Buckets)
 }
 
