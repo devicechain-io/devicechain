@@ -18,23 +18,27 @@ import (
 	"github.com/muesli/cancelreader"
 )
 
-// Bubble Tea v2.1.1, killed or recovering a panic, closes the cancelable reader it built
-// over its input while its input loop may still be waiting in it. So the program's input
-// over a terminal file must still be a file to Bubble Tea (a descriptor, for raw mode) but
-// never one cancelreader will build its reader over.
-func TestTheProgramIsNotGivenAReaderBubbleTeaCanClose(t *testing.T) {
+// Bubble Tea needs a cancelable file for both its input loop and its shutdown drain.
+// Wrapping stdin must preserve the descriptor without transferring ownership.
+func TestProgramInputIsACancelableFile(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
 	defer w.Close()
-	in := programInputOf(t, newStdinGate(r))
-	if _, ok := in.(interface{ Fd() uintptr }); !ok {
-		t.Fatalf("the program's input %T has no descriptor: Bubble Tea could not put the terminal in raw mode", in)
+	g := newStdinGate(r)
+	defer g.stopProgram()
+	in := programInputOf(t, g)
+	f, ok := in.(cancelreader.File)
+	if !ok || f.Fd() != r.Fd() || f.Name() != r.Name() {
+		t.Fatalf("program input %T must preserve stdin as a cancelreader.File", in)
 	}
-	if _, ok := in.(cancelreader.File); ok {
-		t.Fatalf("the program's input %T is a cancelreader.File: Bubble Tea would build, and close, its own reader over it", in)
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Stat(); err != nil {
+		t.Fatalf("closing program input closed stdin: %v", err)
 	}
 }
 

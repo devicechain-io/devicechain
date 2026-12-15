@@ -351,7 +351,7 @@ func TestServiceAccountsAreUntouchedByTheRequirement(t *testing.T) {
 	require.NoError(t, cc.store.SetTenantMfaRequired(ctx, tn, true))
 	tier := tn.Tier
 	tier.Config = map[string]any{iam.MfaRequiredConfigKey: true}
-	require.NoError(t, cc.store.UpdateTenantTier(ctx, tier, []string{"config"}))
+	require.NoError(t, cc.store.UpdateTenantTier(ctx, tier, []string{"config"}, nil))
 	tn, err = cc.store.TenantByToken(ctx, "acme")
 	require.NoError(t, err)
 	require.True(t, tn.MfaRequiredByTier() && tn.MfaRequired, "precondition: the tenant AND its tier require the factor")
