@@ -20,19 +20,58 @@ import (
 
 var stateLiteral = regexp.MustCompile(`^[0-9A-Z]{5}$`)
 
-func stateOperand(expr ast.Expr) bool {
+// stateOperand is an expression that yields a SQLSTATE: a .Code field, a call to
+// SQLState, or a call to an extraction helper whose name ends in Code
+// (pgErrorCode). states names the variables in this file assigned from one.
+func stateOperand(expr ast.Expr, states map[string]bool) bool {
 	switch x := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return states[x.Name]
 	case *ast.SelectorExpr:
 		return x.Sel.Name == "Code"
 	case *ast.CallExpr:
+		var name string
 		switch fn := x.Fun.(type) {
 		case *ast.Ident:
-			return fn.Name == "SQLState"
+			name = fn.Name
 		case *ast.SelectorExpr:
-			return fn.Sel.Name == "SQLState"
+			name = fn.Sel.Name
 		}
+		return name == "SQLState" || strings.HasSuffix(name, "Code")
 	}
 	return false
+}
+
+// stateVariables names every variable assigned or declared from a state operand
+// (state := rdb.SQLState(err)), so a comparison through it is still seen. Names are
+// collected per file, not per scope: a name reused for something else only matters
+// when that is also compared with a five-character SQLSTATE literal.
+func stateVariables(file *ast.File) map[string]bool {
+	states := map[string]bool{}
+	bind := func(names []ast.Expr, values []ast.Expr) {
+		if len(names) != len(values) {
+			return
+		}
+		for i, value := range values {
+			if id, ok := names[i].(*ast.Ident); ok && stateOperand(value, nil) {
+				states[id.Name] = true
+			}
+		}
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch x := node.(type) {
+		case *ast.AssignStmt:
+			bind(x.Lhs, x.Rhs)
+		case *ast.ValueSpec:
+			names := make([]ast.Expr, len(x.Names))
+			for i, name := range x.Names {
+				names[i] = name
+			}
+			bind(names, x.Values)
+		}
+		return true
+	})
+	return states
 }
 
 func stateString(expr ast.Expr) string {
@@ -44,6 +83,7 @@ func stateString(expr ast.Expr) string {
 }
 
 func rawStates(file *ast.File, report func(token.Pos, string)) {
+	states := stateVariables(file)
 	check := func(value ast.Expr) {
 		if code := stateString(value); stateLiteral.MatchString(code) {
 			report(value.Pos(), code)
@@ -53,15 +93,15 @@ func rawStates(file *ast.File, report func(token.Pos, string)) {
 		switch x := node.(type) {
 		case *ast.BinaryExpr:
 			if x.Op == token.EQL || x.Op == token.NEQ {
-				if stateOperand(x.X) {
+				if stateOperand(x.X, states) {
 					check(x.Y)
 				}
-				if stateOperand(x.Y) {
+				if stateOperand(x.Y, states) {
 					check(x.X)
 				}
 			}
 		case *ast.SwitchStmt:
-			if x.Tag != nil && stateOperand(x.Tag) {
+			if x.Tag != nil && stateOperand(x.Tag, states) {
 				for _, stmt := range x.Body.List {
 					for _, value := range stmt.(*ast.CaseClause).List {
 						check(value)
@@ -94,11 +134,21 @@ func rawStates(file *ast.File, report func(token.Pos, string)) {
 // awaiting migration fails too. Remove each entry when its callers move.
 func TestSQLStateVocabulary(t *testing.T) {
 	remaining := map[string]string{
-		"core/rolloutfence/epoch.go":               "P0F03 P0F04",
-		"core/rolloutfence/epoch_postgres_test.go": "42501 P0F01 P0F01 P0F03 P0F03 P0F04 P0F04 P0F04 P0F05",
-		"core/rolloutfence/owner_postgres_test.go": "40001 40001 42501 42501 42501 42501 42501 42501 P0F01 P0F02",
-		"core/rolloutfence/postgres.go":            "25001 55P03 P0F01 P0F02 P0F05",
-		"services/automation/model/api_intents.go": "55P03",
+		// dcctl reads pgconn's code directly and does not link core/rdb; 55006 (object_in_use)
+		// has no predicate there either.
+		"cli/bootstrap/areadbrole_test.go": "42501",
+		"cli/bootstrap/instancedb.go":      "42501 42501 55006",
+		"cli/bootstrap/instancedb_test.go": "42501",
+		// A migration is a frozen snapshot and is never edited, so these keep the literals they
+		// shipped with: the v1.18 guard arm both services' migrations call, and the v1.16
+		// device-state backfill retry.
+		"core/controljournal/migration_guard_arm_v118.go":                "40P01 55P03",
+		"services/device-state/model/migration_inactivity_alarm_sync.go": "40P01 55P03",
+		"core/rolloutfence/epoch.go":                                     "P0F03 P0F04",
+		"core/rolloutfence/epoch_postgres_test.go":                       "42501 P0F01 P0F01 P0F03 P0F03 P0F04 P0F04 P0F04 P0F05",
+		"core/rolloutfence/owner_postgres_test.go":                       "40001 40001 42501 42501 42501 42501 42501 42501 P0F01 P0F02",
+		"core/rolloutfence/postgres.go":                                  "25001 55P03 P0F01 P0F02 P0F05",
+		"services/automation/model/api_intents.go":                       "55P03",
 		// A shipped migration is a frozen snapshot and is never edited; its lock-timeout retry keeps its literal.
 		"services/command-delivery/model/migration_usage_stripes.go":                 "55P03",
 		"services/event-management/model/calculated_backfill.go":                     "23505",
@@ -184,6 +234,17 @@ func check() {
 	_ = result.Code == "NOT_FOUND"
 	_ = strings.Contains(err.Error(), "other")
 	// pg.Code == "57014"
+	state := rdb.SQLState(err)
+	if state != "55P03" {
+	}
+	_ = pgErrorCode(err) == "42501"
+	var code = pgErrorCode(err)
+	_ = code == "55006"
+	switch state { case "25P03": }
+	name := x.Name()
+	_ = name == "ABCDE"
+	_ = x.Kind() == "53400"
+	_ = other == "57P01"
 }`
 	f, err := parser.ParseFile(token.NewFileSet(), "sample.go", src, 0)
 	if err != nil {
@@ -191,7 +252,7 @@ func check() {
 	}
 	var got []string
 	rawStates(f, func(_ token.Pos, code string) { got = append(got, code) })
-	if strings.Join(got, " ") != "55P03 40P01 40001 23505 53200 UNIQUE constraint" {
+	if strings.Join(got, " ") != "55P03 40P01 40001 23505 53200 UNIQUE constraint 55P03 42501 55006 25P03" {
 		t.Fatalf("unexpected raw comparisons: %q", got)
 	}
 }
