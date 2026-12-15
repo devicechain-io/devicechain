@@ -187,12 +187,20 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		}
 	}
 
-	// 3-4. Permits, then the due lines.
+	// 3-4. Bound the due read before charging attempts, including retries.
+	caps, err = api.fleetPacingCaps(ctx, op, caps)
+	if err != nil {
+		return nil, err
+	}
 	allowed, err := api.fleetAllowed(ctx, op, caps)
 	if err != nil {
 		return nil, err
 	}
-	due, err := fleetDueLines(db, op, allowed)
+	limit := allowed
+	if api.FleetScalePacing() {
+		limit = min(limit, fleetScaleBatch)
+	}
+	due, err := fleetDueLines(db, op, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +211,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		}
 		return res, nil
 	}
-	granted, err := api.AcquireFleetPermits(ctx, op.ID, len(due), allowed, time.Time{})
+	granted, err := api.acquireFleetPermits(ctx, op.ID, len(due), allowed, time.Time{}, caps)
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +231,9 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	workers := FleetDriverWorkers
+	if api.FleetScalePacing() {
+		workers = fleetScaleWorkers
+	}
 	if db.Dialector.Name() != "postgres" {
 		workers = 1 // the SQLite fixtures take one writer at a time
 	}
@@ -449,10 +460,20 @@ func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps Fleet
 	if err := api.RDB.DB(ctx).Model(&FleetOperation{}).Where("dispatch = ?", FleetDispatchRunning).Count(&tenantRunning).Error; err != nil {
 		return 0, err
 	}
-	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&FleetOperation{}).Where("dispatch = ?", FleetDispatchRunning).Count(&instanceRunning).Error; err != nil {
+	running := api.RDB.DB(core.WithSystemContext(ctx)).Model(&FleetOperation{}).Where("dispatch = ?", FleetDispatchRunning)
+	if api.FleetScalePacing() {
+		// Split the instance by tenant first. Opening another operation
+		// must not buy another tenant's share of the instance.
+		running = running.Distinct("tenant_id")
+	}
+	if err := running.Count(&instanceRunning).Error; err != nil {
 		return 0, err
 	}
 	allowed := int(op.EffPostsPerSecond)
+	if api.FleetScalePacing() {
+		share := min(caps.TenantPostsPerSecond, caps.InstancePostsPerSecond/int(max(instanceRunning, 1)))
+		return min(allowed, max(1, share/int(max(tenantRunning, 1)))), nil
+	}
 	if t := caps.TenantPostsPerSecond / int(max(tenantRunning, 1)); t < allowed {
 		allowed = t
 	}
@@ -467,6 +488,13 @@ func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps Fleet
 // so the pacing bounds lock traffic and not only successful posts. It returns how many it granted.
 // now is a SQLite fixture input only; PostgreSQL ignores the caller's clock.
 func (api *Api) AcquireFleetPermits(ctx context.Context, opID uint, want, allowed int, now time.Time) (int, error) {
+	return api.acquireFleetPermits(ctx, opID, want, allowed, now, DefaultFleetCaps)
+}
+
+func (api *Api) acquireFleetPermits(ctx context.Context, opID uint, want, allowed int, now time.Time, caps FleetCaps) (int, error) {
+	if api.FleetScalePacing() {
+		return api.acquireFleetScalePermits(ctx, opID, want, allowed, caps)
+	}
 	db := api.RDB.DB(ctx)
 	if db.Dialector.Name() == "postgres" {
 		tenant, ok := core.TenantFromContext(ctx)

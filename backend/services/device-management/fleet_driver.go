@@ -28,7 +28,12 @@ func initFleetDriver() error {
 		return nil
 	}
 	// Every replica runs this task; posting claims, device try-locks and the DB pacer arbitrate overlap.
-	FleetDriver = newFleetDriver(Microservice, fleetDriverInterval, Api.RunFleetDriver)
+	interval := fleetDriverInterval
+	if Api != nil && Api.FleetScalePacing() {
+		// PeriodicTask waits this gap after a pass finishes.
+		interval = 25 * time.Millisecond
+	}
+	FleetDriver = newFleetDriver(Microservice, interval, Api.RunFleetDriver)
 	return FleetDriver.Initialize(context.Background())
 }
 

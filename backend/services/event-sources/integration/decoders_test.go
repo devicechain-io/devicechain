@@ -181,7 +181,7 @@ func TestDecoderFlightCrossingForgetCannotRefillCache(t *testing.T) {
 				done <- err
 			}()
 			require.Eventually(t, func() bool { return f.calls.Load() == 2 }, time.Second, time.Millisecond)
-			d.Forget("acme")
+			d.Forget("acme", "cs")
 			close(f.gate)
 			require.NoError(t, <-done)
 
@@ -213,7 +213,7 @@ func TestDecoderForgetSeparatesWaitersAndInvalidatesStaleFallback(t *testing.T) 
 		done := make(chan error, 2)
 		go func() { done <- lookup() }()
 		synctest.Wait()
-		d.Forget("acme")
+		d.Forget("acme", "cs")
 		go func() { done <- lookup() }()
 		synctest.Wait()
 		close(f.gate)
@@ -223,14 +223,45 @@ func TestDecoderForgetSeparatesWaitersAndInvalidatesStaleFallback(t *testing.T) 
 	})
 }
 
-func TestForgetDropsOnlyThatTenantsPlans(t *testing.T) {
+func TestDecoderForgetPreservesOtherIntegrationDuringRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &decoderFake{plan: &DecoderPlan{Present: true, ProfileVersionToken: "meter@1"}}
+		d := NewDecoders(f, DecoderConfig{})
+		lookup := func() (DecoderLookup, error) {
+			return d.Lookup(t.Context(), "acme", "cs-backup", "tok", "meter")
+		}
+		_, err := lookup()
+		require.NoError(t, err)
+		time.Sleep(DefaultDecoderTTL)
+
+		f.gate, f.err = make(chan struct{}), errors.New("unavailable")
+		var got DecoderLookup
+		go func() { got, err = lookup() }()
+		synctest.Wait()
+		require.EqualValues(t, 2, f.calls.Load())
+		d.Forget("acme", "cs")
+		close(f.gate)
+		synctest.Wait()
+		require.NoError(t, err, "another integration's rotation detached the refresh")
+		require.True(t, got.Stale)
+		require.Equal(t, *f.plan, got.Plan)
+
+		// The next lookup still needs the cached plan during the outage.
+		got, err = lookup()
+		require.NoError(t, err, "another integration's rotation evicted the plan")
+		require.True(t, got.Stale)
+		require.Equal(t, *f.plan, got.Plan)
+	})
+}
+
+func TestForgetDropsOnlyThatIntegrationsPlans(t *testing.T) {
 	f := &decoderFake{plan: &DecoderPlan{Present: true}}
 	d := NewDecoders(f, DecoderConfig{})
 	for _, tenant := range []string{"acme", "globex"} {
 		_, err := d.Lookup(context.Background(), tenant, "cs", "tok", "meter")
 		require.NoError(t, err)
 	}
-	d.Forget("acme")
+	d.Forget("acme", "cs")
 	got, _ := d.Lookup(context.Background(), "globex", "cs", "tok", "meter")
 	require.True(t, got.Cached)
 	got, _ = d.Lookup(context.Background(), "acme", "cs", "tok", "meter")
