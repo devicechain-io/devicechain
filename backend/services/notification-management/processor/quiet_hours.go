@@ -253,7 +253,8 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		state = states[0]
 	}
 
-	seen := make(map[string]bool)
+	seen := make(map[string]int)
+	targets := make(map[uint][]int)
 	var deliveries []delivery
 	var claimed []*model.NotificationDeferral
 	var latest *model.NotificationDeferral
@@ -303,7 +304,9 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		}
 		d.LeaseUntil = sql.NullTime{Time: until, Valid: true}
 		claimed = append(claimed, d)
-		deliveries = n.appendRuleDeliveries(p.Token, d.Severity, p.Rules, seen, deliveries)
+		var indices []int
+		deliveries = n.appendRuleDeliveries(p.Token, d.Severity, p.Rules, seen, deliveries, &indices)
+		targets[d.PolicyId] = indices
 		if latest == nil || d.OccurredTime.After(latest.OccurredTime) {
 			latest = d
 		}
@@ -400,9 +403,23 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 	failure := fmt.Errorf("all %d deliveries failed releasing held notifications for alarm %q",
 		len(deliveries), alarm)
 	for _, d := range claimed {
-		// A timeout memo or an exhausted dispatch budget can skip every
-		// retryable destination. Give the next pass the same attempt.
-		if tally.failed == 0 && tally.unattempted > 0 {
+		// A failed destination spends an attempt only for policies that
+		// routed to it, including those sharing a deduplicated delivery.
+		failed, skipped := false, false
+		for _, i := range targets[d.PolicyId] {
+			switch deliveries[i].result {
+			case deliveryFailed:
+				failed = true
+			case deliveryUnattempted:
+				skipped = true
+			}
+		}
+		if !failed && !skipped {
+			n.finish(ctx, alarm, []*model.NotificationDeferral{d})
+			n.countHeld(d, quietDroppedExhausted, 1)
+			continue
+		}
+		if !failed {
 			if err := n.api.ReturnUnattemptedDeferral(ctx, d, now); err != nil {
 				return fmt.Errorf("returning unattempted notification: %w", err)
 			}

@@ -35,7 +35,7 @@ func TestRecordPagedEscalationClock(t *testing.T) {
 	row = record(eventAt, eventAt, at)
 	require.True(t, row.EscalationBaseAt.Time.Equal(at.Add(time.Minute)), "late completion cannot regress base")
 	claimedAt := at.Add(31 * time.Minute)
-	claimed, err := api.ClaimEscalation(ctx, "a", 0, row.CycleRaisedAt, claimedAt)
+	claimed, err := api.ClaimEscalation(ctx, row, claimedAt)
 	require.NoError(t, err)
 	require.True(t, claimed)
 	rows, err := api.NotificationStatesByAlarmToken(ctx, []string{"a"})

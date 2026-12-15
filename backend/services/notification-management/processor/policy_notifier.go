@@ -331,7 +331,7 @@ func (n *PolicyNotifier) Notify(ctx context.Context, event *dmcontract.AlarmStat
 		return n.announceClear(ctx, event, false, false)
 	case dmcontract.AlarmEventDeescalated:
 		return n.applyLifecycle(ctx, event.AlarmToken, "de-escalation", func(c context.Context) error {
-			return n.api.TouchSeverity(c, event.AlarmToken, event.Severity, event.RaisedTime, event.OccurredTime)
+			return n.api.TouchSeverity(c, event.AlarmToken, event.AlarmKey, event.Severity, event.RaisedTime, event.OccurredTime)
 		})
 	case dmcontract.AlarmEventRaised, dmcontract.AlarmEventEscalated:
 		return n.dispatch(ctx, event)
@@ -687,6 +687,7 @@ func (n *PolicyNotifier) deliverAll(ctx context.Context, deliveries []delivery,
 			log.Error().Err(err).Str("tenant", tenant).Str("channel", d.channel.Token).
 				Msg("Skipping channel: failed to resolve delivery secret")
 			tally.failed++
+			deliveries[i].result = deliveryFailed
 			if tally.storeErr == nil {
 				tally.storeErr = err
 			}
@@ -696,7 +697,8 @@ func (n *PolicyNotifier) deliverAll(ctx context.Context, deliveries []delivery,
 		}
 		d.secret = secret
 		d.attempt = ac
-		switch n.deliverWithRetry(ctx, d, rendered) {
+		deliveries[i].result = n.deliverWithRetry(ctx, d, rendered)
+		switch deliveries[i].result {
 		case deliveryOK:
 			tally.delivered++
 			tally.targets = append(tally.targets, d)
@@ -722,6 +724,8 @@ type delivery struct {
 	policy string
 	// attempt is what the delivery ledger records alongside each try; deliverAll sets it.
 	attempt attemptContext
+	// A held page can share this result across multiple policies.
+	result deliveryResult
 }
 
 // plan resolves the enabled policies to the deduplicated set of channel deliveries for
@@ -730,7 +734,7 @@ type delivery struct {
 // so two policies routing to the same place send once.
 func (n *PolicyNotifier) plan(event *dmcontract.AlarmStateChangeEvent,
 	policies []*model.NotificationPolicy, state *model.NotificationState) []delivery {
-	seen := make(map[string]bool)
+	seen := make(map[string]int)
 	out := make([]delivery, 0)
 	for _, p := range policies {
 		// Device-type scoping is deferred within N.C: evaluating it needs a
@@ -748,7 +752,7 @@ func (n *PolicyNotifier) plan(event *dmcontract.AlarmStateChangeEvent,
 				Msg("Skipping policy: within throttle window")
 			continue
 		}
-		out = n.appendRuleDeliveries(p.Token, event.Severity, p.Rules, seen, out)
+		out = n.appendRuleDeliveries(p.Token, event.Severity, p.Rules, seen, out, nil)
 	}
 	return out
 }
@@ -830,6 +834,16 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 		// not suppress an escalation page; lookupAlarms counts every errored call.
 	}
 
+	// A legacy pod could change the severity alone. Check even when
+	// that value matches no rule. Replan from the repaired row next pass.
+	if state.NeedsSeverityCheck() {
+		status := n.lookupSuppressionStatuses(ctx, []string{state.AlarmToken}, 5*time.Second)[state.AlarmToken]
+		if status.State != "ACTIVE" {
+			return fmt.Errorf("cannot verify severity for alarm %q", state.AlarmToken)
+		}
+		return n.api.ReconcileSeverity(ctx, state, status.Severity)
+	}
+
 	deliveries := n.planEscalation(state, policies, now, defaultMax)
 	if len(deliveries) == 0 {
 		return nil
@@ -856,7 +870,7 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 	ectx, cancel := context.WithTimeout(ctx, n.wholeDispatchBudget())
 	defer cancel()
 
-	claimed, err := n.api.ClaimEscalation(ectx, state.AlarmToken, state.EscalationLevel, state.CycleRaisedAt, n.clock())
+	claimed, err := n.api.ClaimEscalation(ectx, state, n.clock())
 	if err != nil {
 		// 🔴 A PURGED TENANT IS TERMINAL HERE TOO. ClaimEscalation is an UPDATE, so the
 		// ADR-077 erasure fence refuses it — and this is the path the gate above is least
@@ -941,7 +955,7 @@ func (n *PolicyNotifier) escalationCandidate(state *model.NotificationState,
 // (scoping deferred, ADR-044), as in dispatch.
 func (n *PolicyNotifier) planEscalation(state *model.NotificationState,
 	policies []*model.NotificationPolicy, now time.Time, defaultMax int) []delivery {
-	seen := make(map[string]bool)
+	seen := make(map[string]int)
 	out := make([]delivery, 0)
 	for _, p := range policies {
 		if p.DeviceTypeToken.Valid && p.DeviceTypeToken.String != "" {
@@ -956,7 +970,7 @@ func (n *PolicyNotifier) planEscalation(state *model.NotificationState,
 		if held, _ := quietHold(p, state.Severity, now); held {
 			continue
 		}
-		out = n.appendRuleDeliveries(p.Token, state.Severity, p.Rules, seen, out)
+		out = n.appendRuleDeliveries(p.Token, state.Severity, p.Rules, seen, out, nil)
 	}
 	return out
 }
@@ -967,7 +981,7 @@ func (n *PolicyNotifier) planEscalation(state *model.NotificationState,
 // two policies routing to the same place send once. Shared by the event-driven plan and
 // the escalation plan so a misconfigured channel is logged on both paths.
 func (n *PolicyNotifier) appendRuleDeliveries(policyToken, severity string,
-	rules []model.NotificationRule, seen map[string]bool, out []delivery) []delivery {
+	rules []model.NotificationRule, seen map[string]int, out []delivery, indices *[]int) []delivery {
 	for i := range rules {
 		rule := rules[i]
 		if !severityMatches(rule.Severity, severity) {
@@ -988,11 +1002,15 @@ func (n *PolicyNotifier) appendRuleDeliveries(policyToken, severity string,
 		}
 		recipients := parseRecipients(rule.Recipients)
 		key := rule.Channel.Token + "|" + strings.Join(recipients, ",")
-		if seen[key] {
-			continue
+		index, exists := seen[key]
+		if !exists {
+			index = len(out)
+			seen[key] = index
+			out = append(out, delivery{channel: rule.Channel, recipients: recipients, policy: policyToken})
 		}
-		seen[key] = true
-		out = append(out, delivery{channel: rule.Channel, recipients: recipients, policy: policyToken})
+		if indices != nil {
+			*indices = append(*indices, index)
+		}
 	}
 	return out
 }
@@ -1059,8 +1077,10 @@ var errChannelTimedOutThisPass = errors.New("channel exhausted its timeout attem
 type deliveryResult int
 
 const (
+	// Untouched entries include the entire tail after budget expiry.
+	deliveryUnattempted deliveryResult = iota
 	// deliveryOK — the adapter accepted it.
-	deliveryOK deliveryResult = iota
+	deliveryOK
 	// deliveryFailed — a transient failure worth redelivering.
 	deliveryFailed
 	// deliveryRefused — the destination is one this platform will not connect to, or the

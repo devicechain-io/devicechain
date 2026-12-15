@@ -134,6 +134,8 @@ func (api *Api) RecordPagedFrom(ctx context.Context, alarmToken, alarmKey, sever
 					AlarmKey:         alarmKey,
 					Severity:         severity,
 					SeverityAt:       sql.NullTime{Time: severityAt, Valid: true},
+					OrderedSeverity:  severity,
+					SeverityCycle:    raised,
 					FirstNotifiedAt:  sql.NullTime{Time: at, Valid: true},
 					LastNotifiedAt:   sql.NullTime{Time: at, Valid: true},
 					EscalationBaseAt: sql.NullTime{Time: notifiedAt, Valid: true},
@@ -197,10 +199,7 @@ func (api *Api) RecordPagedFrom(ctx context.Context, alarmToken, alarmKey, sever
 		if !found.LastNotifiedAt.Valid || at.After(found.LastNotifiedAt.Time) {
 			found.LastNotifiedAt = sql.NullTime{Time: at, Valid: true}
 		}
-		if (!found.SeverityAt.Valid || severityAt.After(found.SeverityAt.Time)) && (sourceAt.IsZero() || !fillOnly) {
-			found.Severity = severity
-			found.SeverityAt = sql.NullTime{Time: severityAt, Valid: true}
-		}
+		found.mergeSeverity(severity, found.CycleRaisedAt, severityAt, sourceAt.IsZero() || !fillOnly)
 		return tx.Save(found).Error
 	})
 	return out, err
@@ -490,7 +489,14 @@ func startCycle(s *NotificationState, raised sql.NullTime) {
 	s.EscalationLevel = 0
 	s.LastEscalatedAt = sql.NullTime{}
 	s.EscalationBaseAt = sql.NullTime{}
-	s.SeverityAt = sql.NullTime{}
+	// A de-escalation can arrive before the first page of this cycle.
+	if s.SeverityCycle.Valid && s.SeverityCycle.Time.Equal(raised.Time) {
+		s.Severity = s.OrderedSeverity
+	} else if !s.SeverityCycle.Valid || s.SeverityCycle.Time.Before(raised.Time) {
+		s.SeverityAt = sql.NullTime{}
+		s.SeverityCycle = sql.NullTime{}
+		s.OrderedSeverity = ""
+	}
 	s.FirstNotifiedAt = sql.NullTime{}
 	s.NotifyCount = 0
 	s.ClearNotifiedAt = sql.NullTime{}
@@ -517,20 +523,78 @@ func terminalStampIsNull(s *NotificationState, column string) bool {
 	return !s.AcknowledgedAt.Valid
 }
 
-// TouchSeverity records an alarm's new severity on its state row after a
-// de-escalation. Match SameCycleAs in the UPDATE itself so a concurrent re-raise
-// cannot inherit an earlier cycle's severity. A missing row stays missing.
-func (api *Api) TouchSeverity(ctx context.Context, alarmToken, severity string, raisedTime, occurredTime time.Time) error {
-	q := api.RDB.DB(ctx).Model(&NotificationState{}).Where("alarm_token = ?", alarmToken)
-	if raised := cycleKey(raisedTime); raised.Valid {
-		q = q.Where("(cycle_raised_at IS NULL OR cycle_raised_at = ?)", raised.Time)
+// mergeSeverity keeps the ordered event separate from the legacy, writable
+// severity column. A replay can restore a clobbered value only when it agrees
+// with both the ordered value and its time, even at database precision.
+func (s *NotificationState) mergeSeverity(severity string, cycle sql.NullTime, at time.Time, newerSource bool) bool {
+	if s.SeverityCycle.Valid && (!cycle.Valid || cycle.Time.Before(s.SeverityCycle.Time)) {
+		return false
 	}
-	// Old writers only persisted the event time for source facts. Use it
-	// when available without advancing the independent source clock.
+	if s.SeverityAt.Valid && !at.After(s.SeverityAt.Time) {
+		if !at.Equal(s.SeverityAt.Time) || severity != s.OrderedSeverity || s.Severity == severity {
+			return false
+		}
+	} else if !newerSource {
+		return false
+	}
+	s.SeverityCycle = cycle
+	s.SeverityAt = sql.NullTime{Time: at, Valid: true}
+	s.OrderedSeverity = severity
+	// Leave the previous cycle's lifecycle and throttle stamps intact
+	// until the first page or terminal transition enters the new cycle.
+	if !s.pendingSeverity() {
+		s.Severity = severity
+	}
+	return true
+}
+
+func (s *NotificationState) pendingSeverity() bool {
+	return s.SeverityCycle.Valid && s.CycleRaisedAt.Valid && s.SeverityCycle.Time.After(s.CycleRaisedAt.Time)
+}
+
+// TouchSeverity can precede the page that normally creates the row. Serialize
+// with RecordPagedFrom and terminal stamps. As for a concurrent first terminal
+// insert, a unique conflict returns an error for idempotent redelivery.
+func (api *Api) TouchSeverity(ctx context.Context, alarmToken, alarmKey, severity string, raisedTime, occurredTime time.Time) error {
+	raised := cycleKey(raisedTime)
 	at := occurredTime.UTC().Truncate(time.Microsecond)
-	return q.Where("(severity_at IS NULL OR severity_at < ?)", at).
-		Where("(source_at IS NULL OR source_at < ?)", at).
-		Updates(map[string]any{"severity": severity, "severity_at": at}).Error
+	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		s := &NotificationState{}
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("alarm_token = ?", alarmToken).First(s).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			s.AlarmToken, s.AlarmKey, s.CycleRaisedAt = alarmToken, alarmKey, raised
+			s.mergeSeverity(severity, raised, at, true)
+			return tx.Create(s).Error
+		}
+		if err != nil || s.OnLaterCycleThan(raisedTime) {
+			return err
+		}
+		if !raised.Valid {
+			raised = s.CycleRaisedAt
+		}
+		if !s.mergeSeverity(severity, raised, at, !s.SourceAt.Valid || at.After(s.SourceAt.Time)) {
+			return nil
+		}
+		return tx.Save(s).Error
+	})
+}
+
+// NeedsSeverityCheck reports a clock whose matching value was never
+// recorded or has been overwritten by a writer that predates ordering.
+func (s *NotificationState) NeedsSeverityCheck() bool {
+	return s.SeverityAt.Valid && (s.OrderedSeverity == "" || s.OrderedSeverity != s.Severity ||
+		s.SeverityCycle.Valid && !s.SameCycleAs(s.SeverityCycle.Time))
+}
+
+// ReconcileSeverity repairs a mixed-writer snapshot only if it is still
+// current. Live status has no event time, so never advance the watermark
+// to the scheduler's wall clock.
+func (api *Api) ReconcileSeverity(ctx context.Context, expected *NotificationState, severity string) error {
+	if !expected.NeedsSeverityCheck() || expected.pendingSeverity() || !SeverityAtOrAbove(severity, "INDETERMINATE") {
+		return errors.New("cannot reconcile alarm severity")
+	}
+	return api.escalationSnapshot(ctx, expected).Where("updated_at = ?", expected.UpdatedAt).
+		Updates(map[string]any{"severity": severity, "ordered_severity": severity, "severity_cycle": expected.CycleRaisedAt}).Error
 }
 
 // OpenNotificationStates loads the caller tenant's escalation candidates: rows for
@@ -544,6 +608,7 @@ func (api *Api) OpenNotificationStates(ctx context.Context) ([]*NotificationStat
 	found := make([]*NotificationState, 0)
 	result := api.RDB.DB(ctx).
 		Where("cleared_at IS NULL AND acknowledged_at IS NULL AND last_notified_at IS NOT NULL").
+		Where("(severity_cycle IS NULL OR cycle_raised_at IS NULL OR severity_cycle <= cycle_raised_at)").
 		Order("last_notified_at ASC").Order("id ASC").
 		Find(&found)
 	return found, result.Error
@@ -565,30 +630,43 @@ func (api *Api) OpenNotificationStates(ctx context.Context) ([]*NotificationStat
 // preferred over paging every operator twice on every deploy. A CAS loss also covers the
 // alarm resolving between the scheduler's read and the claim.
 //
-// The claim is also pinned to the CYCLE the scheduler read (expectedCycle, the row's
+// The claim is also pinned to the CYCLE the scheduler read (the row's
 // CycleRaisedAt). A new cycle resets the tier to 0, so between the read and the claim the
 // alarm could clear and re-raise and land back on the very level the scheduler expects;
 // without the cycle in the predicate that claim would win and escalate the new cycle on
 // the old cycle's clock, moments after its first page.
-func (api *Api) ClaimEscalation(ctx context.Context, alarmToken string, expectedLevel int,
-	expectedCycle sql.NullTime, at time.Time) (bool, error) {
+func (api *Api) ClaimEscalation(ctx context.Context, expected *NotificationState, at time.Time) (bool, error) {
+	if expected.NeedsSeverityCheck() || expected.pendingSeverity() {
+		return false, nil
+	}
+	result := api.escalationSnapshot(ctx, expected).Updates(map[string]any{
+		"escalation_level":   gorm.Expr("escalation_level + 1"),
+		"last_escalated_at":  at,
+		"escalation_base_at": at,
+		"last_notified_at":   at,
+		"notify_count":       gorm.Expr("notify_count + 1"),
+	})
+	return result.RowsAffected == 1, result.Error
+}
+
+func (api *Api) escalationSnapshot(ctx context.Context, expected *NotificationState) *gorm.DB {
 	q := api.RDB.DB(ctx).Model(&NotificationState{}).
 		Where("alarm_token = ? AND escalation_level = ? AND acknowledged_at IS NULL AND cleared_at IS NULL",
-			alarmToken, expectedLevel)
-	if expectedCycle.Valid {
-		q = q.Where("cycle_raised_at = ?", expectedCycle.Time)
+			expected.AlarmToken, expected.EscalationLevel).
+		Where("severity = ?", expected.Severity)
+	// Replan if a writer changed the route, even if severity has since
+	// returned to its old value. Legacy rows have no severity clock.
+	if expected.SeverityAt.Valid {
+		q = q.Where("severity_at = ?", expected.SeverityAt.Time)
+	} else {
+		q = q.Where("severity_at IS NULL")
+	}
+	if expected.CycleRaisedAt.Valid {
+		q = q.Where("cycle_raised_at = ?", expected.CycleRaisedAt.Time)
 	} else {
 		q = q.Where("cycle_raised_at IS NULL")
 	}
-	result := q.
-		Updates(map[string]any{
-			"escalation_level":   gorm.Expr("escalation_level + 1"),
-			"last_escalated_at":  at,
-			"escalation_base_at": at,
-			"last_notified_at":   at,
-			"notify_count":       gorm.Expr("notify_count + 1"),
-		})
-	return result.RowsAffected == 1, result.Error
+	return q
 }
 
 // DistinctStateTenants lists the tenants that currently have any notification-state

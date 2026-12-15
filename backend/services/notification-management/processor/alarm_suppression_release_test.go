@@ -40,7 +40,6 @@ func TestSuppressionReleaseRereadsCurrentSeverity(t *testing.T) {
 				rec := &msgRecorder{}
 				n.adapters[model.ChannelTypeSMTP] = rec
 				// An existing state from this cycle, with database-normalized RaisedTime.
-				// TouchSeverity deliberately does not create a state for an unpaged alarm.
 				require.NoError(t, api.RecordNotification(ctx, "a1", "k", "MAJOR", clock, clock))
 				p := enabledPolicies(t, api, ctx)[0]
 				require.NoError(t, api.RDB.DB(ctx).Model(&model.NotificationRule{}).
@@ -112,10 +111,10 @@ func TestSuppressionReleaseSeverityFallback(t *testing.T) {
 						Where("alarm_token = ?", "a1").Update("cycle_raised_at", nil).Error)
 				}
 				if mode == "unknown-tier" {
-					require.NoError(t, api.TouchSeverity(ctx, "a1", "UNKNOWN", raised, raised.Add(time.Second)))
+					require.NoError(t, api.TouchSeverity(ctx, "a1", "k", "UNKNOWN", raised, raised.Add(time.Second)))
 				}
 				if mode == "wildcard-tier" {
-					require.NoError(t, api.TouchSeverity(ctx, "a1", model.SeverityAny, raised, raised.Add(time.Second)))
+					require.NoError(t, api.TouchSeverity(ctx, "a1", "k", model.SeverityAny, raised, raised.Add(time.Second)))
 				}
 			}
 			clock = clock.Add(time.Hour)
@@ -260,7 +259,7 @@ func TestReRaiseInsideWindowHoldsNewCycleDropsOld(t *testing.T) {
 	}
 }
 
-func TestSuppressionReleaseRendersLiveSeverityWithoutStateRow(t *testing.T) {
+func TestSuppressionReleaseKeepsDeescalationBeforeFirstPage(t *testing.T) {
 	clock := outsideQuiet
 	n, api, _, ctx := suppressionReleaseFixture(t, "", "", "", &clock)
 	rec := &msgRecorder{}
@@ -274,7 +273,12 @@ func TestSuppressionReleaseRendersLiveSeverityWithoutStateRow(t *testing.T) {
 	require.NoError(t, n.Notify(ctx, down))
 	states, err := api.NotificationStatesByAlarmToken(ctx, []string{"a1"})
 	require.NoError(t, err)
-	require.Empty(t, states)
+	require.Len(t, states, 1)
+	require.False(t, states[0].LastNotifiedAt.Valid)
+	require.Zero(t, states[0].NotifyCount)
+	open, err := api.OpenNotificationStates(ctx)
+	require.NoError(t, err)
+	require.Empty(t, open)
 	client, url := suppressionWire(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"data":{"alarmSuppressionStatus":[{"alarmToken":"a1","severity":"MINOR","state":"ACTIVE","suppression":null}]}}`))
 	})
@@ -286,4 +290,17 @@ func TestSuppressionReleaseRendersLiveSeverityWithoutStateRow(t *testing.T) {
 	require.Contains(t, rec.sent[0].Subject, "[MINOR]")
 	require.Equal(t, "MINOR", rec.sent[0].Payload["severity"])
 	require.Empty(t, heldRows(t, api, ctx))
+
+	open, err = api.OpenNotificationStates(ctx)
+	require.NoError(t, err)
+	require.Len(t, open, 1)
+	require.Equal(t, "MINOR", open[0].Severity)
+	require.True(t, open[0].SeverityAt.Time.Equal(down.OccurredTime))
+	require.Equal(t, 1, open[0].NotifyCount)
+	clock = clock.Add(time.Minute)
+	p.EscalateAfterSeconds.Valid, p.EscalateAfterSeconds.Int64 = true, 10
+	p.Rules[0].Severity = "MINOR"
+	require.NoError(t, n.Escalate(ctx, open[0], []*model.NotificationPolicy{p}, clock, 5))
+	require.Len(t, rec.sent, 2)
+	require.Equal(t, "MINOR", rec.sent[1].Alarm.Severity)
 }

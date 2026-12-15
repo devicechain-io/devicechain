@@ -17,19 +17,145 @@ func TestSeverityOrderWithoutDeviceFacts(t *testing.T) {
 	raised := time.Now().UTC().Truncate(time.Microsecond)
 	later := raised.Add(time.Minute)
 	require.NoError(t, api.RecordNotification(ctx, "a1", "k", "CRITICAL", raised, later))
-	require.NoError(t, api.TouchSeverity(ctx, "a1", "MINOR", raised, raised.Add(time.Second)))
+	require.NoError(t, api.TouchSeverity(ctx, "a1", "k", "MINOR", raised, raised.Add(time.Second)))
 	rows, err := api.OpenNotificationStates(ctx)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "CRITICAL", rows[0].Severity)
 
 	// A held page can finish after a de-escalation and still describe an older event.
-	require.NoError(t, api.TouchSeverity(ctx, "a1", "MINOR", raised, later.Add(time.Second)))
+	require.NoError(t, api.TouchSeverity(ctx, "a1", "k", "MINOR", raised, later.Add(time.Second)))
 	row, err := api.RecordPagedFrom(ctx, "a1", "k", "CRITICAL", raised, later.Add(time.Hour),
 		nil, AlarmSource{}, later, later.Add(time.Hour))
 	require.NoError(t, err)
 	require.Equal(t, "MINOR", row.Severity)
 	require.Equal(t, 2, row.NotifyCount)
+}
+
+func TestSeverityArrivesBeforePageAndSurvivesLegacyOverwrite(t *testing.T) {
+	api, ctx := newTestApi(t), tenantCtx("A")
+	at := testCycle.Add(3 * time.Second)
+	touch := func(severity string, when time.Time) {
+		t.Helper()
+		require.NoError(t, api.TouchSeverity(ctx, "a", "k", severity, testCycle, when))
+	}
+	touch("MINOR", at)
+	require.Empty(t, openTokens(t, api, ctx))
+	require.NoError(t, api.RecordNotification(ctx, "a", "k", "MAJOR", testCycle, testCycle))
+	row := mustState(t, api, ctx, "a")
+	require.Equal(t, "MINOR", row.Severity)
+	require.True(t, row.SeverityAt.Time.Equal(at))
+	require.False(t, row.NeedsSeverityCheck())
+
+	// A legacy writer doesn't advance the clock. An unrelated event in
+	// the same database microsecond must not become the ordered value.
+	require.NoError(t, api.RDB.DB(ctx).Model(&NotificationState{}).Where("alarm_token = ?", "a").
+		Where("(cycle_raised_at IS NULL OR cycle_raised_at = ?)", testCycle).Update("severity", "WARNING").Error)
+	dirty := mustState(t, api, ctx, "a")
+	require.True(t, dirty.NeedsSeverityCheck())
+	won, err := api.ClaimEscalation(ctx, dirty, at.Add(time.Minute))
+	require.NoError(t, err)
+	require.False(t, won)
+	touch("MAJOR", at.Add(123*time.Nanosecond))
+	require.Equal(t, "WARNING", mustState(t, api, ctx, "a").Severity)
+	touch("MINOR", at)
+	require.Equal(t, "MINOR", mustState(t, api, ctx, "a").Severity)
+	// An owner lookup started before the replay must not undo it.
+	require.NoError(t, api.ReconcileSeverity(ctx, dirty, "WARNING"))
+	require.Equal(t, "MINOR", mustState(t, api, ctx, "a").Severity)
+}
+
+func TestClaimChecksSeveritySnapshot(t *testing.T) {
+	for _, change := range []string{"value", "time", "null-to-time", "unchanged-null"} {
+		t.Run(change, func(t *testing.T) {
+			api, ctx := newTestApi(t), tenantCtx("A")
+			require.NoError(t, api.RecordNotification(ctx, "a", "k", "MAJOR", testCycle, testCycle))
+			update := func(column string, value any) {
+				t.Helper()
+				require.NoError(t, api.RDB.DB(ctx).Model(&NotificationState{}).
+					Where("alarm_token = ?", "a").Update(column, value).Error)
+			}
+			if change == "null-to-time" || change == "unchanged-null" {
+				update("severity_at", nil)
+			}
+			read := mustState(t, api, ctx, "a")
+			switch change {
+			case "value":
+				update("severity", "MINOR")
+			case "time", "null-to-time":
+				update("severity_at", testCycle.Add(time.Second))
+			}
+			won, err := api.ClaimEscalation(ctx, read, testCycle.Add(time.Minute))
+			require.NoError(t, err)
+			require.Equal(t, change == "unchanged-null", won)
+		})
+	}
+}
+
+func TestDeescalationBeforeReraisePageKeepsThrottleAndDoesNotEscalate(t *testing.T) {
+	api, ctx := newTestApi(t), tenantCtx("A")
+	require.NoError(t, api.RecordNotification(ctx, "a", "k", "MAJOR", testCycle, testCycle))
+	require.NoError(t, api.MarkCleared(ctx, "a", "k", "MAJOR", testCycle, testCycle.Add(time.Second)))
+	raised := testCycle.Add(time.Minute)
+	require.NoError(t, api.TouchSeverity(ctx, "a", "k", "MINOR", raised, raised.Add(time.Second)))
+	before := mustState(t, api, ctx, "a")
+	require.True(t, before.ClearedAt.Valid)
+	require.True(t, before.LastNotifiedAt.Time.Equal(testCycle))
+	require.Empty(t, openTokens(t, api, ctx))
+	require.NoError(t, api.RecordNotification(ctx, "a", "k", "MAJOR", raised, raised))
+	after := mustState(t, api, ctx, "a")
+	require.Equal(t, "MINOR", after.Severity)
+	require.True(t, after.SeverityAt.Time.Equal(raised.Add(time.Second)))
+	require.False(t, after.NeedsSeverityCheck())
+	require.Equal(t, 1, after.NotifyCount)
+}
+
+func TestReturnUnattemptedDeferralRequiresEventAndLease(t *testing.T) {
+	for _, replace := range []bool{true, false} {
+		name := "later lease"
+		if replace {
+			name = "replacement event"
+		}
+		t.Run(name, func(t *testing.T) {
+			api, ctx := newTestApi(t), tenantCtx("A")
+			now := testCycle
+			hold := func(at time.Time) {
+				t.Helper()
+				require.NoError(t, api.DeferNotifications(ctx, []*NotificationDeferral{{
+					AlarmToken: "alarm", PolicyId: 1, AlarmKey: "k", OccurredTime: at,
+					ReleaseAt: at, Event: datatypes.JSON(`{}`),
+				}}))
+			}
+			read := func() *NotificationDeferral {
+				t.Helper()
+				rows, err := api.NotificationDeferralsByAlarmToken(ctx, []string{"alarm"})
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				return rows[0]
+			}
+			lease := func(until time.Time) {
+				t.Helper()
+				won, err := api.LeaseNotificationDeferral(ctx, read(), until)
+				require.NoError(t, err)
+				require.True(t, won)
+			}
+			hold(now)
+			until := now.Add(time.Minute)
+			lease(until)
+			stale := read()
+			if replace {
+				// Same deadline isolates the event guard from the lease guard.
+				hold(now.Add(time.Second))
+				lease(until)
+			} else {
+				lease(until.Add(time.Minute))
+			}
+			current := read()
+			require.Equal(t, stale.ID, current.ID)
+			require.NoError(t, api.ReturnUnattemptedDeferral(ctx, stale, now))
+			require.Equal(t, current, read())
+		})
+	}
 }
 
 func TestPolicyEditShortensOnlyKnownHolds(t *testing.T) {
