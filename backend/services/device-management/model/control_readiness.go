@@ -16,11 +16,7 @@ import (
 
 func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljournal.ReadinessEvidence, error) {
 	placement := api.RDB.EvidencePlacementOf(ctx)
-	guard := controljournal.GuardContract{
-		Schema: controljournal.DeviceManagement, Table: "entity_attributes",
-		Trigger: "dc_enforce_control_write", Function: "dc_require_control_write",
-		Source: schema.DeviceControlGuardFunctionSource, TriggerType: 31,
-	}
+	guard := schema.DeviceGuardV118()
 	var incarnation rdb.TenantIncarnation
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {

@@ -4,6 +4,7 @@
 package config
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -89,6 +90,19 @@ func TestLoadRejectsNegativeEventSkew(t *testing.T) {
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "maxEventFutureSkewSeconds")
+}
+
+func TestLoadRejectsEventSkewDurationOverflow(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("the configuration integer cannot overflow a duration on this platform")
+	}
+	cfg := &DeviceManagementConfiguration{}
+	assert.NoError(t, core.LoadConfiguration([]byte(`{"maxEventFutureSkewSeconds":9223372036}`), cfg))
+	assert.Equal(t, int64(9223372036), int64(cfg.MaxEventFutureSkewSeconds))
+	for _, seconds := range []string{"9223372037", "9223372036854775807"} {
+		err := core.LoadConfiguration([]byte(`{"maxEventFutureSkewSeconds":`+seconds+`}`), &DeviceManagementConfiguration{})
+		assert.ErrorContains(t, err, "maxEventFutureSkewSeconds", seconds)
+	}
 }
 
 // NEGATIVE CONTROL for the check above, in both directions. The unset value must still DEFAULT
