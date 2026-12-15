@@ -204,6 +204,43 @@ func TestFleetTwoDeletionsOrderSharedEventLocksOnPostgres(t *testing.T) {
 	}
 }
 
+func TestFleetAbortWaitsForLastPageBeforeUpdatingOnPostgres(t *testing.T) {
+	p := newPostPG(t, "v1")
+	db := p.api.RDB.DB(p.ctx)
+	more := make([]FleetOperationLine, 2*fleetAbortChunk+1-len(p.lines))
+	for i := range more {
+		more[i] = FleetOperationLine{OperationId: int64(p.op.ID), Ordinal: int32(len(p.lines) + i + 1), Posting: FleetPostingPlanned}
+	}
+	require.NoError(t, db.CreateInBatches(&more, 200).Error)
+	held := db.Begin()
+	require.NoError(t, held.Error)
+	defer held.Rollback()
+	var last FleetOperationLine
+	require.NoError(t, held.Clauses(clause.Locking{Strength: "UPDATE"}).Where("operation_id = ?", p.op.ID).Last(&last).Error)
+
+	// A rollback would hide earlier updates. Observe them on the writer
+	// connection while its last lock request runs into the blocker.
+	writer := db.Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	require.NoError(t, writer.Exec("SET LOCAL lock_timeout = '250ms'").Error)
+	updated := false
+	const hook = "test:abort-last-page"
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.ConnPool == writer.Statement.ConnPool && tx.Statement.Table == "fleet_operation_lines" {
+			updated = true
+		}
+	}))
+	defer func() { _ = db.Callback().Update().Remove(hook) }()
+	_, _, err := fleetAbortChanges(writer, p.op, time.Now(), "test", "", fleetEventAbort)
+	require.Equal(t, "55P03", attributeSQLState(err))
+	require.False(t, updated, "abort must wait on the final page before updating the first")
+	require.NoError(t, writer.Rollback().Error)
+	require.NoError(t, held.Rollback().Error)
+	_, err = p.api.AbortFleetOperation(p.ctx, p.op.Token, "test")
+	require.NoError(t, err)
+}
+
 // Hold the lowest ID, then prove a bulk writer waits without owning the next
 // line. Reverse heap order and disable index scans so an unordered bulk UPDATE
 // or DELETE cannot accidentally pass by choosing the primary-key index.
