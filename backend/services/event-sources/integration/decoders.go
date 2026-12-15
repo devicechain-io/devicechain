@@ -255,7 +255,8 @@ func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, devi
 	})
 	current := d.end(tenant, flights)
 	if err != nil {
-		if have && current && !errors.Is(err, ErrDecoderUnauthenticated) {
+		// The plan can cross StaleMax while the backend is answering.
+		if have && current && !errors.Is(err, ErrDecoderUnauthenticated) && d.cfg.Now().Sub(stale.at) < d.cfg.StaleMax {
 			return DecoderLookup{Plan: stale.plan, Cached: true, Stale: true, Unsupported: stale.unsupported}, nil
 		}
 		return DecoderLookup{}, err

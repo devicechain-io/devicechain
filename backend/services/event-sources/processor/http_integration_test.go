@@ -271,6 +271,67 @@ func TestAnIntegrationUplinkIsPublishedAsAnOrdinaryMeasurementMarkedAsTheIntegra
 	require.Equal(t, 1, h.count("uplink/published"))
 }
 
+type rotatingDecoder struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (d rotatingDecoder) Decoder(_ context.Context, _, _, bearer, _ string) (*integration.DecoderPlan, error) {
+	if bearer == goodBearer {
+		close(d.entered)
+		<-d.release
+		return framePlan(), nil
+	}
+	return &integration.DecoderPlan{}, nil
+}
+
+func TestDeviceRejectionInvalidatesPendingDecoderLookup(t *testing.T) {
+	for _, tc := range []struct{ name, query, fixture string }{
+		{"uplink", upQuery, "chirpstack/up_decoded.json"},
+		{"downlink", "?event=ack", "chirpstack/ack.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRouteHarness(t)
+			sink := withReportSink(h)
+			d := rotatingDecoder{entered: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(d.release) })
+			defer release()
+			h.route.Decoders = integration.NewDecoders(d, integration.DecoderConfig{})
+			done := make(chan error, 1)
+			go func() {
+				_, err := h.route.Decoders.Lookup(t.Context(), "acme", "cs", goodBearer, "meter")
+				done <- err
+			}()
+			<-d.entered
+
+			h.backend.resolve = func(string, string) (integration.Resolution, error) {
+				return integration.Resolution{Outcome: integration.Unauthenticated}, nil
+			}
+			rec := h.post(csPath+tc.query, goodBearer, fixtureBody(t, tc.fixture))
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+			require.Equal(t, "Bearer", rec.Header().Get("WWW-Authenticate"))
+			require.True(t, h.route.Auth.WouldAsk("acme", "cs", goodBearer))
+			require.Empty(t, sink.reports)
+			h.nothingPublished()
+			release()
+			require.NoError(t, <-done)
+
+			// The replacement credential sees no decoder. Reusing the pending
+			// plan would send a raw uplink and charge its maximum instead.
+			h.backend.good = "replacement-" + goodBearer
+			h.backend.resolve = func(string, string) (integration.Resolution, error) {
+				return integration.Resolution{Outcome: integration.Resolved, DeviceToken: "dev", DeviceTypeToken: "meter"}, nil
+			}
+			rec = h.post(csPath+upQuery, h.backend.good, fixtureBody(t, "chirpstack/up_decoded.json"))
+			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+			p := h.published1()
+			require.Equal(t, eventtype.Measurement, p.event.EventType)
+			readings := p.payload.(*model.UnresolvedMeasurementsPayload).Entries[0].Measurements
+			require.Equal(t, []int{len(readings)}, h.chargedCounts())
+		})
+	}
+}
+
 func TestLinkMetricsAreStoredWhenTheIntegrationAsksForThem(t *testing.T) {
 	h := newRouteHarness(t)
 	h.backend.desc = func() integrationcodec.Descriptor {

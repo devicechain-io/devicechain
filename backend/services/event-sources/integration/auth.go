@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/integrationcodec"
-	"golang.org/x/sync/singleflight"
 )
 
 // The refusals Check can return. The route maps them to 401, 429 and 503.
@@ -108,10 +107,9 @@ type Authenticator struct {
 	cfg     AuthConfig
 	backend Backend
 
-	sf singleflight.Group
-
 	mu       sync.Mutex
 	entries  map[string]authEntry
+	flights  map[string]*authFlight
 	buckets  map[string]*bucket
 	overflow *bucket
 	// budget is the replica-wide allowance for questions about unvouched names, kept as a bucket
@@ -129,12 +127,21 @@ type authEntry struct {
 	at   time.Time
 }
 
+// Each token has at most one current refresh. Forget detaches it even if all
+// its waiters have cancelled and the backend is still answering.
+type authFlight struct {
+	done    chan struct{}
+	checked Checked
+	err     error
+}
+
 // NewAuthenticator builds the pre-check over a backend.
 func NewAuthenticator(backend Backend, cfg AuthConfig) *Authenticator {
 	cfg = cfg.withDefaults()
 	a := &Authenticator{
 		cfg: cfg, backend: backend,
 		entries:   make(map[string]authEntry),
+		flights:   make(map[string]*authFlight),
 		buckets:   make(map[string]*bucket),
 		overflow:  newBucket(cfg.BadBurst, cfg.Now()),
 		budget:    newBucket(cfg.UnvouchedBurst, cfg.Now()),
@@ -163,34 +170,61 @@ func cacheKey(tenant, integration, bearer string) string {
 // Check authenticates a bearer token for an integration.
 func (a *Authenticator) Check(ctx context.Context, tenant, integration, bearer string) (Checked, error) {
 	key := cacheKey(tenant, integration, bearer)
+	a.mu.Lock()
 	now := a.cfg.Now()
-	if e, ok := a.lookup(key, now); ok && now.Sub(e.at) < a.cfg.Fresh {
+	e, have := a.lookupLocked(key, now)
+	if have && now.Sub(e.at) < a.cfg.Fresh {
+		a.mu.Unlock()
 		return Checked{Descriptor: e.desc}, nil
 	}
-	resCh := a.sf.DoChan(key, func() (any, error) {
-		// The flight outlives a caller that stopped waiting, so it carries its own deadline.
-		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flightTimeout)
-		defer cancel()
-		return a.refresh(fctx, key, tenant, integration, bearer)
-	})
-	var v any
-	var err error
+	f := a.flights[key]
+	if f == nil {
+		f = &authFlight{done: make(chan struct{})}
+		a.flights[key] = f
+		go a.refresh(context.WithoutCancel(ctx), f, key, tenant, integration, bearer, have)
+	}
+	a.mu.Unlock()
 	// A waiter whose request is gone stops waiting while the flight carries on.
 	select {
-	case r := <-resCh:
-		v, err = r.Val, r.Err
+	case <-f.done:
+		return f.checked, f.err
 	case <-ctx.Done():
-		err = ctx.Err()
+		return Checked{}, ctx.Err()
 	}
-	if err != nil {
-		return Checked{}, err
-	}
-	return v.(Checked), nil
 }
 
-func (a *Authenticator) refresh(ctx context.Context, key, tenant, integration, bearer string) (Checked, error) {
+func (a *Authenticator) refresh(ctx context.Context, f *authFlight, key, tenant, integration, bearer string, haveStale bool) {
+	ctx, cancel := context.WithTimeout(ctx, flightTimeout)
+	defer cancel()
+	desc, err := a.ask(ctx, tenant, integration, bearer, haveStale)
+
+	// Publish the result under the same lock as Forget. A detached flight
+	// must neither serve its waiters nor change a later flight's entry.
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	defer close(f.done)
+	if a.flights[key] != f {
+		f.err = ErrUnauthorized
+		return
+	}
+	delete(a.flights, key)
+	f.err = err
+	switch {
+	case err == nil:
+		a.storeLocked(tenant, integration, key, authEntry{desc: desc, at: a.cfg.Now()})
+		f.checked = Checked{Descriptor: desc}
+	case errors.Is(err, ErrUnauthorized):
+		delete(a.entries, key)
+	case errors.Is(err, ErrUnavailable):
+		if stale, ok := a.lookupLocked(key, a.cfg.Now()); ok {
+			f.checked = Checked{Descriptor: stale.desc, Stale: true}
+			f.err = nil
+		}
+	}
+}
+
+func (a *Authenticator) ask(ctx context.Context, tenant, integration, bearer string, haveStale bool) (*integrationcodec.Descriptor, error) {
 	now := a.cfg.Now()
-	stale, haveStale := a.lookup(key, now)
 
 	// 🔴 A TOKEN DEVICE-MANAGEMENT HAS ALREADY ACCEPTED IS NOT CHARGED. Only device-management can
 	// create a positive entry, so holding one proves this exact bearer was right, and re-asking is
@@ -209,7 +243,7 @@ func (a *Authenticator) refresh(ctx context.Context, key, tenant, integration, b
 	if !haveStale {
 		if !a.Vouched(tenant, integration, now) {
 			if !a.budget.take(now, a.budgetCfg) {
-				return Checked{}, ErrBudget
+				return nil, ErrBudget
 			}
 			budgeted = true
 		}
@@ -218,7 +252,7 @@ func (a *Authenticator) refresh(ctx context.Context, key, tenant, integration, b
 			if budgeted {
 				a.budget.give(a.budgetCfg)
 			}
-			return Checked{}, ErrLimited
+			return nil, ErrLimited
 		}
 		took = true
 	}
@@ -231,14 +265,10 @@ func (a *Authenticator) refresh(ctx context.Context, key, tenant, integration, b
 		if budgeted {
 			a.budget.give(a.budgetCfg)
 		}
-		if haveStale {
-			return Checked{Descriptor: stale.desc, Stale: true}, nil
-		}
-		return Checked{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	case desc == nil:
-		a.forget(key)
 		a.noteFailure(tenant, integration, now)
-		return Checked{}, ErrUnauthorized
+		return nil, ErrUnauthorized
 	}
 	if took {
 		b.give(a.cfg)
@@ -246,8 +276,7 @@ func (a *Authenticator) refresh(ctx context.Context, key, tenant, integration, b
 	if budgeted {
 		a.budget.give(a.budgetCfg)
 	}
-	a.store(tenant, integration, key, authEntry{desc: desc, at: a.cfg.Now()})
-	return Checked{Descriptor: desc}, nil
+	return desc, nil
 }
 
 // Vouched reports whether device-management has accepted a token for this integration name
@@ -271,12 +300,20 @@ func (a *Authenticator) WouldAsk(tenant, integration, bearer string) bool {
 // Forget drops a token's positive answer, for a caller that has learned from device-management
 // that it no longer holds (a rotation, a disable).
 func (a *Authenticator) Forget(tenant, integration, bearer string) {
-	a.forget(cacheKey(tenant, integration, bearer))
+	key := cacheKey(tenant, integration, bearer)
+	a.mu.Lock()
+	delete(a.entries, key)
+	delete(a.flights, key)
+	a.mu.Unlock()
 }
 
 func (a *Authenticator) lookup(key string, now time.Time) (authEntry, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.lookupLocked(key, now)
+}
+
+func (a *Authenticator) lookupLocked(key string, now time.Time) (authEntry, bool) {
 	e, ok := a.entries[key]
 	if !ok {
 		return authEntry{}, false
@@ -288,9 +325,7 @@ func (a *Authenticator) lookup(key string, now time.Time) (authEntry, bool) {
 	return e, true
 }
 
-func (a *Authenticator) store(tenant, integration, key string, e authEntry) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+func (a *Authenticator) storeLocked(tenant, integration, key string, e authEntry) {
 	if _, ok := a.entries[key]; !ok && len(a.entries) >= a.cfg.Entries {
 		evictSome(a.entries, a.cfg.Entries/16+1, func(old authEntry) bool { return e.at.Sub(old.at) > a.cfg.StaleMax })
 	}
@@ -324,12 +359,6 @@ func evictSome[V any](m map[string]V, n int, expired func(V) bool) {
 		delete(m, k)
 		removed++
 	}
-}
-
-func (a *Authenticator) forget(key string) {
-	a.mu.Lock()
-	delete(a.entries, key)
-	a.mu.Unlock()
 }
 
 // bucketFor returns the bad-credential bucket for an integration name. A name past the bound shares

@@ -510,11 +510,7 @@ func (es *HttpEventSource) handleIntegration(w http.ResponseWriter, r *http.Requ
 			return
 		case integration.Unauthenticated:
 			// The token stopped matching between the pre-check and now (a rotation).
-			rt.Auth.Forget(tenant, slug, bearer)
-			rt.Devices.Forget(tenant, slug)
-			m.request(typ, ResultUnauthorized)
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "integration authentication failed", http.StatusUnauthorized)
+			rt.rejectCredential(w, typ, tenant, slug, bearer)
 			return
 		default:
 			m.request(typ, ResultResolveUnavailable)
@@ -531,12 +527,7 @@ func (es *HttpEventSource) handleIntegration(w http.ResponseWriter, r *http.Requ
 			case err == nil:
 			case errors.Is(err, integration.ErrDecoderUnauthenticated):
 				m.decoderLookup(LookupError)
-				rt.Auth.Forget(tenant, slug, bearer)
-				rt.Devices.Forget(tenant, slug)
-				rt.Decoders.Forget(tenant)
-				m.request(typ, ResultUnauthorized)
-				w.Header().Set("WWW-Authenticate", "Bearer")
-				http.Error(w, "integration authentication failed", http.StatusUnauthorized)
+				rt.rejectCredential(w, typ, tenant, slug, bearer)
 				return
 			default:
 				// Anything but a device-management that predates the query: not knowing whether
@@ -691,6 +682,19 @@ func (es *HttpEventSource) handleIntegration(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// A rejection after the pre-check invalidates all lookups that relied on it,
+// including pending decoder lookups whose cached plans span bearer rotations.
+func (rt *IntegrationRoute) rejectCredential(w http.ResponseWriter, typ, tenant, slug, bearer string) {
+	rt.Auth.Forget(tenant, slug, bearer)
+	rt.Devices.Forget(tenant, slug)
+	if rt.Decoders != nil {
+		rt.Decoders.Forget(tenant)
+	}
+	rt.Metrics.request(typ, ResultUnauthorized)
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	http.Error(w, "integration authentication failed", http.StatusUnauthorized)
+}
+
 // isDownlinkEvent reports whether the request names a downlink report: ChirpStack by its event query
 // value, The Things Stack by a webhook path that starts with "downlink" (downlink-ack, downlink/nack,
 // downlink_failed, ...). A The Things Stack webhook posted to its bare base URL names nothing, so its
@@ -757,11 +761,7 @@ func (es *HttpEventSource) handleDownlinkReports(w http.ResponseWriter, r *http.
 			http.Error(w, "this integration is disabled", http.StatusForbidden)
 			return
 		case integration.Unauthenticated:
-			rt.Auth.Forget(tenant, slug, bearer)
-			rt.Devices.Forget(tenant, slug)
-			m.request(typ, ResultUnauthorized)
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "integration authentication failed", http.StatusUnauthorized)
+			rt.rejectCredential(w, typ, tenant, slug, bearer)
 			return
 		default:
 			m.request(typ, ResultResolveUnavailable)
