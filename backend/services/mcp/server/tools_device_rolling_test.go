@@ -6,15 +6,19 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/graphql/schemaplane"
 	graphql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/require"
 )
 
 // textValueField is the textValue definition, with its description, on LatestMeasurement.
@@ -63,6 +67,83 @@ func deviceStateServer(t *testing.T, sdl string, calls *atomic.Int32) *httptest.
 		}
 		_, _ = w.Write([]byte(`{"data":{"latestMeasurements":[` + rows + `]}}`))
 	}))
+}
+
+func TestLatestMeasurementsMixedPodsPreserveConcurrentTenants(t *testing.T) {
+	current, _, err := schemaplane.SDLAt("../../device-state/graphql", schemaplane.MountTenant)
+	require.NoError(t, err)
+	modern, err := graphql.ParseSchema(current, nil, graphql.UseFieldResolvers())
+	require.NoError(t, err)
+	old, err := graphql.ParseSchema(deviceStateBeforeText(t), nil, graphql.UseFieldResolvers())
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var acme, beta atomic.Int32
+	overlap := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query     string
+			Variables map[string]any
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(body.Variables) != 1 || body.Variables["deviceToken"] != "shared" {
+			t.Errorf("unexpected variables: %v", body.Variables)
+		}
+		schema, value, query := modern, 21, latestMeasurementsQuery.text
+		switch r.Header.Get("Authorization") {
+		case "Bearer token-acme":
+			if acme.Add(1) == 1 {
+				schema = old
+			} else {
+				query = latestMeasurementsWithoutTextQuery.text
+			}
+		case "Bearer token-beta":
+			beta.Add(1)
+			value = 32
+		default:
+			t.Error("unexpected bearer")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if body.Query != query {
+			t.Error("wrong document for caller or attempt")
+		}
+		if query == latestMeasurementsQuery.text {
+			select {
+			case overlap <- struct{}{}:
+			case <-overlap:
+			case <-ctx.Done():
+				t.Error("initial requests did not overlap")
+				return
+			}
+		}
+		if errs := schema.ValidateWithVariables(body.Query, body.Variables); len(errs) > 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": errs})
+			return
+		}
+		fmt.Fprintf(w, `{"data":{"latestMeasurements":[{"name":"temp","value":%d,"dataType":"DOUBLE"}]}}`, value)
+	}))
+	defer up.Close()
+	tools := NewTools(testClient(up.URL))
+	var wg sync.WaitGroup
+	for tenant, want := range map[string]float64{"acme": 21, "beta": 32} {
+		wg.Go(func() {
+			req := authedReq("token-" + tenant)
+			req.Extra.TokenInfo.Extra[extraTenantKey] = tenant
+			_, out, err := tools.GetLatestMeasurements(ctx, req, GetLatestMeasurementsInput{DeviceToken: "shared"})
+			if err != nil || out.TextUnavailable != (tenant == "acme") || len(out.Measurements) != 1 ||
+				out.Measurements[0].Value == nil || *out.Measurements[0].Value != want {
+				t.Errorf("%s: want reading %v, got %+v, err=%v", tenant, want, out, err)
+			}
+		})
+	}
+	wg.Wait()
+	require.Equal(t, int32(2), acme.Load())
+	require.Equal(t, int32(1), beta.Load())
 }
 
 func TestGetLatestMeasurementsAgainstBothDeviceStateReleases(t *testing.T) {

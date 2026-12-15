@@ -5,6 +5,8 @@ package config
 
 import (
 	"fmt"
+	"net/url"
+	"strconv"
 
 	"github.com/devicechain-io/dc-mcp/server"
 	coreconfig "github.com/devicechain-io/dc-microservice/config"
@@ -106,5 +108,16 @@ func (c *McpConfiguration) Validate() error {
 // The lowercase scheme/host rule is NOT applied: it is for the new tokenAudience fields only,
 // and adding it here would refuse, in a minor release, a resourceUrl that starts today.
 func validateHTTPSUrl(field, raw string) error {
-	return coreconfig.ValidateResourceURL(field, raw, false)
+	if err := coreconfig.ValidateResourceURL(field, raw, false); err != nil {
+		return err
+	}
+	// The shared identifier check validates URL syntax, but net/url accepts
+	// numeric ports outside the range clients can use to reach MCP or its issuer.
+	u, _ := url.Parse(raw)
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return fmt.Errorf("%s: port must be between 1 and 65535", field)
+		}
+	}
+	return nil
 }

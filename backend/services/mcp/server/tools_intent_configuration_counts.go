@@ -118,9 +118,12 @@ func (t *Tools) GetIntentConfigurationCounts(ctx context.Context, req *mcp.CallT
 	}
 	if err := t.queryIntent(ctx, req, getIntentConfigurationCountsQuery, vars, &resp); err != nil {
 		var upstream *graphqlResponseError
-		if errors.As(err, &upstream) && len(upstream.errors) > 0 &&
-			strings.HasPrefix(upstream.errors[0].Message, `Cannot query field "intentConfigurationCounts"`) {
-			err = errors.New("intent configuration counts are unavailable on this automation version")
+		if errors.As(err, &upstream) && upstream.validation {
+			for _, e := range upstream.errors {
+				if strings.HasPrefix(e.Message, `Cannot query field "intentConfigurationCounts"`) {
+					return nil, zero, errors.New("intent configuration counts are unavailable on this automation version")
+				}
+			}
 		}
 		return nil, zero, err
 	}

@@ -3,7 +3,38 @@
 
 package config
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
+)
+
+func TestLoadConfigurationRejectsOutOfRangeURLPorts(t *testing.T) {
+	for _, tc := range []struct {
+		resource, issuer int
+		field            string
+	}{
+		{65536, 443, "resourceUrl"},
+		{443, 65536, "issuerUrl"},
+		{0, 443, "resourceUrl"},
+		{8443, 0, "issuerUrl"},
+		{443, 8443, ""},
+		{8443, 443, ""},
+		{1, 65535, ""},
+	} {
+		t.Run(fmt.Sprintf("%d/%d", tc.resource, tc.issuer), func(t *testing.T) {
+			raw := fmt.Sprintf(`{"resourceUrl":"https://mcp.example.com:%d/mcp","issuerUrl":"https://as.example.com:%d"}`, tc.resource, tc.issuer)
+			err := core.LoadConfiguration([]byte(raw), &McpConfiguration{})
+			if tc.field == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.field)
+			}
+		})
+	}
+}
 
 func TestValidate(t *testing.T) {
 	cases := []struct {
