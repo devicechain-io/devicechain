@@ -85,6 +85,7 @@ egress-ranges|helm: egress deny-list drift check|helm go|^deploy/helm/|^backend/
 helm|helm: helm lint + a render with a throwaway root key|helm openssl|^deploy/helm/
 shellcheck|actions: shellcheck every tracked script, refuse early-closing pipes|shellcheck git|\.sh$|^hack/shellcheck\.sh$
 credential-compare|http-routing: no secret compare outside core/credential (credguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/credguard/|^hack/check-credential-compare\.sh$
+shared-patterns|http-routing: shared-helper catalog (PATTERNS.md + skill) current|go|^backend/.*\.go$|^backend/tools/patterns/|^\.claude/skills/devicechain-shared-patterns/|^hack/(check-shared-patterns\.sh|shared-patterns-baseline\.txt)$
 default-servemux|http-routing: no registration on http.DefaultServeMux (muxguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/muxguard/|^hack/check-default-servemux\.sh$
 redlines|http-routing: declarative-only and remediation red lines|go|^(backend|deploy)/.*\.go$|(^|/)go\.(mod|sum|work)$|^hack/check-redlines\.sh$
 mojibake|http-routing: no cp1252 mojibake in tracked text|git|\.(go|md|mdx|ts|tsx|js|mjs|json|ya?ml|sh|py|graphql|graphqls|cs|txt)$|^hack/check-mojibake\.sh$
@@ -378,6 +379,10 @@ run_egress_ranges() { hack/check-egress-ranges.sh --self-test; }
 run_credential_compare() {
   selftest_if_changed '^hack/check-credential-compare\.sh$' hack/check-credential-compare.sh --self-test
   hack/check-credential-compare.sh
+}
+run_shared_patterns() {
+  selftest_if_changed '^(backend/tools/patterns/|hack/check-shared-patterns\.sh$)' hack/check-shared-patterns.sh --self-test
+  hack/check-shared-patterns.sh
 }
 run_default_servemux() {
   selftest_if_changed '^hack/check-default-servemux\.sh$' hack/check-default-servemux.sh --self-test
