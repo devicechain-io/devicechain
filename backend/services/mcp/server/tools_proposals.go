@@ -191,9 +191,8 @@ func (t *Tools) ProposeAlarmAction(ctx context.Context, req *mcp.CallToolRequest
 	if resp.Outcome == nil || resp.Outcome.Status == "" || resp.Outcome.Verdict == "" {
 		return nil, out, invalidProposalInput("alarm proposal response is unavailable or incomplete")
 	}
-	// A stored outcome must carry its stored proposal: PENDING_APPROVAL or EXISTING with no
-	// proposal is an incomplete answer, never a success the agent can act on.
-	if (resp.Outcome.Status == "PENDING_APPROVAL" || resp.Outcome.Status == "EXISTING") && resp.Outcome.Stored == nil {
+	if (resp.Outcome.Status == "PENDING_APPROVAL" || resp.Outcome.Status == "EXISTING") &&
+		(resp.Outcome.Stored == nil || resp.Outcome.Stored.Token == "") {
 		return nil, out, invalidProposalInput("alarm proposal response is unavailable or incomplete")
 	}
 	recordProposalDecision(ctx, resp.Outcome.Stored, resp.Outcome.Verdict, resp.Outcome.Reasons)
@@ -230,7 +229,7 @@ func (t *Tools) GetProposal(ctx context.Context, req *mcp.CallToolRequest, in Ge
 	if err = t.gql.Query(ctx, doc, token, map[string]any{"token": in.Token}, &resp); err != nil {
 		return nil, out, err
 	}
-	if resp.Proposal.Token == "" {
+	if resp.Proposal.Token == "" || resp.Proposal.Token != in.Token {
 		return nil, out, invalidProposalInput("proposal response is unavailable or incomplete")
 	}
 	out = resp.Proposal.output()
@@ -281,7 +280,7 @@ func (t *Tools) ListMyProposals(ctx context.Context, req *mcp.CallToolRequest, i
 		Proposals struct {
 			Results    []proposalResponse `json:"results"`
 			Pagination struct {
-				TotalRecords int `json:"totalRecords"`
+				TotalRecords *int `json:"totalRecords"`
 			} `json:"pagination"`
 		} `json:"agentProposals"`
 	}
@@ -292,7 +291,11 @@ func (t *Tools) ListMyProposals(ctx context.Context, req *mcp.CallToolRequest, i
 	if err = t.gql.Query(ctx, doc, token, map[string]any{"criteria": criteria}, &resp); err != nil {
 		return nil, out, err
 	}
-	out.TotalRecords = resp.Proposals.Pagination.TotalRecords
+	// Only an explicit array and count distinguish an empty page from a missing answer.
+	if resp.Proposals.Results == nil || resp.Proposals.Pagination.TotalRecords == nil {
+		return nil, out, invalidProposalInput("proposal page is unavailable or incomplete")
+	}
+	out.TotalRecords = *resp.Proposals.Pagination.TotalRecords
 	for _, p := range resp.Proposals.Results {
 		if command {
 			out.Proposals = append(out.Proposals, p.commandOutput())

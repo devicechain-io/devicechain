@@ -161,9 +161,8 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 	if resp.Outcome == nil || resp.Outcome.Status == "" || resp.Outcome.Verdict == "" {
 		return nil, out, invalidProposalInput("command proposal response is unavailable or incomplete")
 	}
-	// A stored outcome must carry its stored proposal: PENDING_APPROVAL or EXISTING with no
-	// proposal is an incomplete answer, never a success the agent can act on.
-	if (resp.Outcome.Status == "PENDING_APPROVAL" || resp.Outcome.Status == "EXISTING") && resp.Outcome.Stored == nil {
+	if (resp.Outcome.Status == "PENDING_APPROVAL" || resp.Outcome.Status == "EXISTING") &&
+		(resp.Outcome.Stored == nil || resp.Outcome.Stored.Token == "") {
 		return nil, out, invalidProposalInput("command proposal response is unavailable or incomplete")
 	}
 	out = resp.Outcome.CommandProposalOutcome
