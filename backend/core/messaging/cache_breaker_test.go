@@ -157,14 +157,11 @@ func TestAFailedReadBypassesTheCacheWithoutARoundTrip(t *testing.T) {
 	_, _ = getOnce(c)
 	calls := store.gets.Load()
 
-	start := time.Now()
+	// No timing here: "without a round trip" is the call count below, which fails on every run
+	// whatever the runner's speed.
 	found, err := getOnce(c)
-	took := time.Since(start)
 	if !errors.Is(err, ErrCacheUnavailable) || found {
 		t.Fatalf("Get inside the bypass = (%v, %v), want (false, ErrCacheUnavailable)", found, err)
-	}
-	if took > 5*time.Millisecond {
-		t.Errorf("a bypassed Get took %s; it must not wait at all", took)
 	}
 	if store.gets.Load() != calls {
 		t.Errorf("a bypassed Get reached the store (%d calls, want %d)", store.gets.Load(), calls)

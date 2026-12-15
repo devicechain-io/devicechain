@@ -479,6 +479,15 @@ jobs:
       - name: fleet real-Postgres count check self-test
         run: bash hack/check-fleetpg-count.sh --self-test
 
+      # Wall-clock and rate assertions live behind the `perf` build tag (nightly and pre-tag lane,
+      # perf.yml). The guard fails on a NEW untagged one; the count check keeps the lane from passing
+      # over zero tests. Prove both can fail.
+      - name: perf lane guards
+        run: |
+          python3 hack/check-no-untagged-wallclock.py --self-test
+          python3 hack/check-no-untagged-wallclock.py
+          bash hack/check-perf-count.sh --self-test
+
       # The release-candidate run script's exit-code, stop and liveness handling, against
       # stub rungs. Nothing else runs it, and it is what a 60-minute run's verdict is
       # reported through.
@@ -1055,18 +1064,18 @@ jobs:
         shell: bash
         run: bash "$GITHUB_WORKSPACE/hack/go-ci-test.sh" "${{ matrix.entry.module }}" "$RUNNER_TEMP/leg-args" "$RUNNER_TEMP"
 
-      # The payload decoder's timing gates, alone: the perf gate (decode against Cut A's
-      # flatten, paired in one process) and the ns-per-declared-cost checks. They are timing
-      # comparisons, so it is skipped in the shared run
-      # above, where 40 other packages compete for the CPU, and run here with nothing else
-      # going (-p 1, after the suite). DECODE_PERF_GATE=1 is what turns it on; without it the
-      # tests skip, and this step is the only place they run.
+      # The payload decoder's two remaining wall-clock checks, alone: the fixed-cost natives
+      # must not scale with the frame, and its planted-defect control. They are timing
+      # comparisons, so they skip in the shared run above, where 40 other packages compete
+      # for the CPU, and run here with nothing else going (-p 1, after the suite).
+      # DECODE_PERF_GATE=1 turns them on. The perf gate, the ns-per-declared-cost check and
+      # the tracker overhead moved to the nightly and pre-tag perf workflow (perf.yml).
       - name: payload decoder perf gate
         if: matrix.entry.module == 'backend/core' && matrix.entry.static
         working-directory: ${{ matrix.entry.module }}
         env:
           DECODE_PERF_GATE: "1"
-        run: go test -count=1 -p 1 -run '^(TestPerfGate|TestPerfGateGoesRed|TestNativeCostsMatchMeasuredTime|TestFixedCostNativesDoNotScaleWithTheFrame|TestNativeCostChecksFlagUnderDeclaration|TestCostTrackerOverhead)' -v ./payloaddecode/
+        run: go test -count=1 -p 1 -run '^(TestFixedCostNativesDoNotScaleWithTheFrame|TestNativeCostChecksFlagUnderDeclaration)' -v ./payloaddecode/
 
       # The docs-command gate (backend/cli/cmd/docs_commands_test.go) already ran in the
       # step above: every `dcctl` invocation in a shell block of the published docs, in
