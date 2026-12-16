@@ -18,7 +18,8 @@ setup (needs agent actions on for the instance: user-management agentActuation.e
   - the tenant's agent policy: actuation on, that account's client id allowed, goto-area proposable, tenant-admin the approver role,
     one approval. Publishing it is a loosening, so the supervisor's fresh second factor is what publishes it.
 
-operator, when the player's log says it is time: the agent asks for goto-area sp-zone-yard on SP-HL-0003 (proposeCommand), the proposal
+operator, when the player's log says it is time, and (unless --no-hold) once Truck 3 has dumped its load at the crusher, so it never drives
+to the yard loaded: the agent asks for goto-area sp-zone-yard on SP-HL-0003 (proposeCommand), the proposal
 waits, the supervisor signs in with password and authenticator code and approves the digest the platform shows (approveAgentProposal),
 the platform queues the command, and the truck drives to the yard. Every state change of the proposal is read back from the platform's own
 agentProposal record and appended to <out>/proposals.raw.ndjson with the time it was seen; finalize puts those lines on the recording's
@@ -26,6 +27,9 @@ clock (the offset is read from observed.ndjson) so a shot file can tie a caption
 
 Secrets: the supervisor's password and authenticator secret and the agent's client secret live in --secrets (a file outside the repository)
 and in this process; they are never printed (redact() and the explicit scrub below).
+
+--console-approve: the supervisor approves in the console instead (console_approve.py, run with the recorder's venv python given by
+--console-python), and the click is recorded for the film; if the console fails before the click, the API approval below is the fallback.
 """
 
 import argparse
@@ -58,6 +62,22 @@ RATIONALE = "Truck 3 has a rear tyre below 600 kPa. Moving it to the equipment y
 
 
 # ---------------------------------------------------------------------------------------------- pure helpers
+
+LOADED_T = 5.0  # a hauler carrying more than this many tonnes is loaded
+JUST_DUMPED_S = 45.0  # a dump this recent still counts: the truck is on its way back from the crusher
+
+
+def dumped(samples, now_ms):
+    """True when the newest payload_t sample is empty AND the truck emptied (a loaded sample, then an empty one) within JUST_DUMPED_S of
+    now_ms: it has just dumped at the crusher. samples: (occurred ms, tonnes), any order."""
+    rows = sorted(samples)
+    if not rows or rows[-1][1] > LOADED_T:
+        return False
+    for i in range(len(rows) - 1, 0, -1):
+        if rows[i - 1][1] > LOADED_T >= rows[i][1]:
+            return now_ms - rows[i][0] <= JUST_DUMPED_S * 1000
+    return False
+
 
 def totp(secret_b32, at=None, step=30, digits=6):
     """RFC 6238 TOTP (SHA-1), the code an authenticator app shows for <secret_b32> at time <at>."""
@@ -277,6 +297,21 @@ def operator(args):
             c.say("the player never said it was time: nothing was proposed")
             return 1
     dev = platform.device_tokens([v.DEVICE])[v.DEVICE]
+    if not args.no_hold:
+        c.say("waiting for Truck 3 to dump its load at the crusher")
+        end = time.time() + args.hold_timeout
+        while True:
+            now = datetime.datetime.now(datetime.timezone.utc)
+            since = (now - datetime.timedelta(minutes=6)).isoformat().replace("+00:00", "Z")
+            rows = [(c.to_ms(c.parse_time(e["occurredTime"])), float(e["value"])) for e in platform.events("measurement", dev, since)
+                    if e["name"] == "payload_t"]
+            if dumped(rows, c.to_ms(now)):
+                c.say("Truck 3 has dumped: proposing the move")
+                break
+            if time.time() > end:
+                c.say("Truck 3 did not dump in time: proposing anyway")
+                break
+            time.sleep(3)
     seen = {}
 
     def record(p):
@@ -312,22 +347,28 @@ def operator(args):
     # the supervisor signs in (password + authenticator code) and approves the digest the platform shows
     sess = sign_in(api, SUPERVISOR, s["supervisorPassword"], s["totpSecret"])
     state["tok"] = sess["accessToken"]
+    if args.console_approve:
+        rc = subprocess.run([args.console_python, os.path.join(os.path.dirname(os.path.abspath(__file__)), "console_approve.py"),
+                             "--secrets", args.secrets, "--token", p["token"], "--out", args.out], capture_output=True, text=True)
+        c.say("console: " + api.clean((rc.stdout + rc.stderr).strip().splitlines()[-1] if (rc.stdout + rc.stderr).strip() else f"exit {rc.returncode}"))
+        if rc.returncode == 4:
+            print("FAIL the console clicked Approve but did not show it approved")
     cur = read()
-    r = api.gql(CD, "mutation($t:String!,$d:String!){approveAgentProposal(token:$t,digest:$d){%s}}" % PROPOSAL_FIELDS,
-                {"t": cur["token"], "d": cur["digest"]}, bearer=state["tok"], allow_errors=True)
-    if r.get("errors"):
-        if "STEP_UP_REQUIRED" not in json.dumps(r["errors"]):
-            print("FAIL approve: " + api.clean(json.dumps(r["errors"])[:400]))
-            return 1
-        time.sleep(31)
-        sess = api.gql(UM, "mutation($r:String!,$k:String!){stepUp(refreshToken:$r,code:$k){accessToken refreshToken}}",
-                       {"r": sess["refreshToken"], "k": totp(s["totpSecret"])}, bearer=state["tok"])["stepUp"]
-        state["tok"] = sess["accessToken"]
-        r = api.gql(CD, "mutation($t:String!,$d:String!){approveAgentProposal(token:$t,digest:$d){%s}}" % PROPOSAL_FIELDS,
-                    {"t": cur["token"], "d": cur["digest"]}, bearer=state["tok"])
+    if cur["state"] != "PROPOSED":
+        record(cur)  # the console approved it
     else:
-        r = r["data"]
-    record(r["approveAgentProposal"])
+        approve = "mutation($t:String!,$d:String!){approveAgentProposal(token:$t,digest:$d){%s}}" % PROPOSAL_FIELDS
+        r = api.gql(CD, approve, {"t": cur["token"], "d": cur["digest"]}, bearer=state["tok"], allow_errors=True)
+        if r.get("errors"):
+            if "STEP_UP_REQUIRED" not in json.dumps(r["errors"]):
+                print("FAIL approve: " + api.clean(json.dumps(r["errors"])[:400]))
+                return 1
+            time.sleep(31)
+            sess = api.gql(UM, "mutation($r:String!,$k:String!){stepUp(refreshToken:$r,code:$k){accessToken refreshToken}}",
+                           {"r": sess["refreshToken"], "k": totp(s["totpSecret"])}, bearer=state["tok"])["stepUp"]
+            state["tok"] = sess["accessToken"]
+            r = {"data": api.gql(CD, approve, {"t": cur["token"], "d": cur["digest"]}, bearer=state["tok"])}
+        record(r["data"]["approveAgentProposal"])
     # follow it to the end: the queued command and the device's answer
     end = time.time() + args.finish_timeout
     cmd_status = None
@@ -378,6 +419,10 @@ def main(argv=None):
     p.add_argument("--wait-timeout", type=float, default=2700)
     p.add_argument("--approve-after", type=float, default=25, help="seconds the proposal waits before the supervisor approves it")
     p.add_argument("--finish-timeout", type=float, default=600)
+    p.add_argument("--no-hold", action="store_true", help="propose at once, loaded or not")
+    p.add_argument("--hold-timeout", type=float, default=330, help="the longest the proposal waits for Truck 3 to dump")
+    p.add_argument("--console-approve", action="store_true", help="approve in the console and record the click")
+    p.add_argument("--console-python", default=sys.executable, help="the python that has Playwright (the recorder's venv)")
     a = p.parse_args(argv)
     try:
         return {"setup": setup, "operator": operator, "finalize": finalize}[a.mode](a)
