@@ -1114,3 +1114,70 @@ func TestACancelledPassStillLeavesTheInFlightPictureItRead(t *testing.T) {
 	require.InDelta(t, (72 * time.Hour).Seconds(), gaugeValue(t, h.reg, oldestAgeMetric),
 		float64(time.Hour/time.Second), "and the age it read, too")
 }
+
+// peerAfter records the relational line incomplete, as an overlapping peer pass
+// would, the first time the coordinator reaches the wrapped store after `after`
+// has run. Name() is read between the per-store transactions, never inside one.
+type peerAfter struct {
+	Store
+	after *fakeStore
+	fire  func()
+}
+
+func (p *peerAfter) Name() string {
+	if p.after.calls > 0 && p.fire != nil {
+		p.fire()
+		p.fire = nil
+	}
+	return p.Store.Name()
+}
+
+// The pass lock is a session lease, so a peer pass can record the relational
+// sweep incomplete after this pass recorded it clean. The dependent stores
+// re-check the committed relational line under the open-purge lock rather
+// than trusting this pass's own result.
+func TestAPeerIncompleteRelationalLineHoldsLaterStores(t *testing.T) {
+	rel := &fakeStore{name: StoreRelational}
+	telemetry := &fakeStore{name: StoreTelemetry}
+	broker := &fakeStore{name: StoreBroker}
+	kv := &fakeStore{name: StoreKeyValue}
+	wrapped := &peerAfter{Store: broker, after: telemetry}
+	h := newHarness(t, rel, telemetry, wrapped, kv)
+	tenant := h.deleteTenant("acme")
+	wrapped.fire = func() {
+		ctx := context.Background()
+		rec, err := h.iam.PurgeRecordFor(ctx, "acme", *tenant.PurgeEpoch)
+		require.NoError(t, err)
+		now := h.clock.UTC()
+		require.NoError(t, h.iam.RecordPurgeStore(ctx, &iam.TenantPurgeStore{
+			TenantPurgeID: rec.ID, Store: StoreRelational, Failure: "peer: connection refused",
+			AttemptedAt: now, UpdatedAt: now.Add(time.Second),
+		}))
+	}
+
+	require.NoError(t, h.passResult())
+	require.Equal(t, 1, rel.calls)
+	require.Equal(t, 1, telemetry.calls)
+	assert.Zero(t, broker.calls, "broker erased over a peer's incomplete relational line")
+	assert.Zero(t, kv.calls, "pending agent kill erased over a peer's incomplete relational line")
+	require.True(t, h.exists("acme"))
+}
+
+// A store that failed on an earlier pass and is not asked on this one, because the
+// relational sweep is not clean, has not recovered: the gauge keeps it blocked.
+func TestAHeldStoreStaysBlockedInTheGauge(t *testing.T) {
+	rel := &fakeStore{name: StoreRelational}
+	kv := &fakeStore{name: StoreKeyValue, err: errors.New("kv down")}
+	h := newHarness(t, rel, kv)
+	h.deleteTenant("acme")
+
+	h.pass()
+	require.Equal(t, 1.0, blockedGauge(t, h, StoreKeyValue, ReasonError))
+
+	rel.err = errors.New("connection refused")
+	h.pass()
+	require.Equal(t, 1, kv.calls, "the KV store must not be asked while the relational sweep is failing")
+	require.Equal(t, 1.0, blockedGauge(t, h, StoreRelational, ReasonError))
+	require.Equal(t, 1.0, blockedGauge(t, h, StoreKeyValue, ReasonError),
+		"a held store read as recovered would clear its alert")
+}
