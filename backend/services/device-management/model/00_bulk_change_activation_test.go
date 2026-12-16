@@ -5,10 +5,13 @@ package model
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	"github.com/stretchr/testify/require"
@@ -55,6 +58,76 @@ level INTEGER, last_seen INTEGER, PRIMARY KEY(instance,area,pod_uid,incarnation)
 	require.NoError(t, a.reader.Refresh(ctx))
 	require.True(t, api.snapshotActivated())
 	return in, p
+}
+
+func TestSnapshotLongExactnessAndSealedReplay(t *testing.T) {
+	for _, field := range []string{"configSet", "snapshotKeys"} {
+		t.Run(field, func(t *testing.T) {
+			armed(t)
+			f := newSnapshotCopyFixture(t, 1)
+			activateSnapshotFixture(t, f.api)
+			create := func(value string) (*FleetOperation, error) {
+				req := *f.req
+				key := FleetConfigSetIntent{Key: "count", ValueType: "LONG", Value: &value}
+				var keys []FleetConfigSetIntent
+				if field == "snapshotKeys" {
+					keys = []FleetConfigSetIntent{*req.ConfigSet, key}
+					req.ConfigSet = nil
+				} else {
+					req.ConfigSet = &key
+				}
+				return f.api.CreateFleetSnapshotOperation(f.ctx, &f.snap.Token, &req, keys, nil, "creator")
+			}
+			for raw := range inexactLongs {
+				_, err := create(raw)
+				requireFleetCode(t, err, FleetCodeInvalidRequest)
+				require.ErrorContains(t, err, "exact signed 64-bit integer")
+				require.Nil(t, f.op(), "rejection must leave the token free")
+			}
+			// Seal the canonical bytes an older writer stored for this spelling.
+			const raw = "9007199254740993.0"
+			op, err := create(inexactLongs[raw])
+			require.NoError(t, err)
+			replay, err := create(raw)
+			require.NoError(t, err)
+			require.Equal(t, op.ID, replay.ID)
+			require.Equal(t, op.ContractDigest, replay.ContractDigest)
+			_, err = create("9007199254740993")
+			requireFleetCode(t, err, FleetCodeConflict)
+		})
+	}
+}
+
+func TestExplicitCreateAfterSnapshotOptOut(t *testing.T) {
+	armed(t)
+	for _, state := range []string{FleetDispatchPlanning, FleetDispatchReady} {
+		t.Run(state, func(t *testing.T) {
+			api, ctx := admissionFixture(t)
+			db := api.RDB.DB(ctx)
+			// Leave one ordinary slot. A snapshot reservation or a sealed
+			// PLANNED line would consume it under shared accounting.
+			for i, n := range []int32{ledger.MaxLinesPerOperation, ledger.TenantUnpostedLines - ledger.MaxLinesPerOperation - 1} {
+				op := FleetOperation{Token: fmt.Sprint(i), Dispatch: FleetDispatchPlanning,
+					DriverProtocol: 1, TargetKind: fleetTargetKindDeviceList, TargetCount: n}
+				require.NoError(t, db.Create(&op).Error)
+			}
+			snap := FleetOperation{Token: "snapshot", Kind: FleetKindConfigSet, Dispatch: state,
+				DriverProtocol: 2, TargetKind: fleetTargetKindSnapshot, TargetCount: 1,
+				SnapshotId: sql.NullInt64{Int64: 1, Valid: true}}
+			require.NoError(t, db.Create(&snap).Error)
+			if state == FleetDispatchReady {
+				require.NoError(t, db.Create(&FleetOperationLine{OperationId: int64(snap.ID), Ordinal: 1, Posting: FleetPostingPlanned}).Error)
+			}
+
+			api.EnableSnapshotScalePreview("self", nil)
+			_, err := api.CreateFleetOperation(ctx, setReq("list", "d1"), "creator")
+			requireAdmissionQuota(t, err, "tenant.unpostedLines") // Even while waiting for the census.
+			off := NewApi(api.RDB)
+			readyOp(t, off, ctx, "list", FleetSafetyRequest{}, "d1")
+			_, err = off.CreateFleetOperation(ctx, setReq("overflow", "d1"), "creator")
+			requireAdmissionQuota(t, err, "tenant.unpostedLines")
+		})
+	}
 }
 
 func TestSnapshotWriterConvergence(t *testing.T) {
