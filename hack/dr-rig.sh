@@ -297,6 +297,20 @@ DR_LOGINPLANT_EXPECT="r2f r3 r4a"
 DR_LOGINPLANT_GREEN="r2a r2b r2c r2d r2e r4b"
 DR_NOUPGRADE_EXPECT="r2a r2b r2c r2d r2e r2f r3 r4a r4b"
 
+# dr_fn_body <name>: the source text of one top-level function of this file (the selftest runs before the
+# later functions are defined, so it reads them rather than declare -f).
+dr_fn_body() { sed -n "/^$1() {/,/^}/p" "${BASH_SOURCE[0]}"; }
+
+# dr_variant_line <area>: the closing message says which drill this was, so an evidence collector cannot take
+# the plain drill for the area-enabled one.
+dr_variant_line() {
+  if [[ -n "${1:-}" ]]; then
+    echo "AREA-ENABLED VARIANT RAN: $1 (mint and login controls, repair upgrade and no-upgrade control judged)."
+  else
+    echo "AREA-ENABLED VARIANT DID NOT RUN (DC_DRRIG_AREAS is unset): this was the plain drill; it is NOT area evidence."
+  fi
+}
+
 # dr_parse_areas <DC_DRRIG_AREAS> prints the one area the variant runs, or nothing for the plain drill.
 # Comma or space separated; an unknown area, or more than one, is refused (status 1, the reason printed).
 dr_parse_areas() {
@@ -400,20 +414,38 @@ dr_password_rejected() {
   grep -qF -- "password authentication failed for user \"$1\"" <<<"${2:-}"
 }
 
-# dr_login_attempt_stderr: the same real connection r2f makes (hack/lib/area-rig.sh role_login_as: the
-# rdb Secret's password on stdin, over TCP from the CNPG primary), with psql's stderr KEPT, so the control
-# can tell a refused password from a probe that never reached the database. A failure to read the Secret
-# or to exec is INCONCLUSIVE.
-dr_login_attempt_stderr() {
-  local pw
+# dr_login_cause <role> <exit status> <stdout> <stderr>: the verdict on ONE login attempt. The r2f red is only
+# this control's if THAT attempt failed (a nonzero status, nothing on stdout) AND its stderr is PostgreSQL's
+# own refusal of the password; a success, or a failure that never reached the database, is neither.
+dr_login_cause() {
+  [[ "${2:-}" =~ ^[0-9]+$ && "$2" != 0 && -z "${3:-}" ]] && dr_password_rejected "$1" "${4:-}"
+}
+
+# dr_login_attempt: the same real connection r2f makes (hack/lib/area-rig.sh role_login_as: the rdb Secret's
+# password on stdin, over TCP from the CNPG primary), made ONCE, with its exit status, stdout and stderr kept
+# in DR_LOGIN_RC, DR_LOGIN_OUT and DR_LOGIN_ERR. The judged evidence (r2f) and the cause both come from this
+# one attempt. A failure to read the Secret or to start the exec is INCONCLUSIVE.
+DR_LOGIN_RC="" DR_LOGIN_OUT="" DR_LOGIN_ERR=""
+dr_login_attempt() {
+  local pw errf
   find_pg
   pw="$(k -n "$namespace" get secret "$rdb_secret" -o json | jq -r --arg key "$rdb_key" '(.data // {})[$key] // empty' | base64 -d)" ||
     fail "AREA CONTROL INCONCLUSIVE: could not read the password in $rdb_secret"
   [[ -n "$pw" ]] || fail "AREA CONTROL INCONCLUSIVE: $rdb_secret holds no password"
+  errf="$(mktemp "$rig_tmp/login-err.XXXXXX")"
   # pg_ns and pg_primary are set by find_pg (hack/lib/area-rig.sh); the psql script is single-quoted on purpose.
   # shellcheck disable=SC2154,SC2016
-  printf '%s\n' "$pw" | k -n "$pg_ns" exec -i "$pg_primary" -c postgres -- sh -c 'read -r PGPASSWORD; export PGPASSWORD; psql -h 127.0.0.1 -U "$1" -d "$2" -Atqc "SELECT current_user" 2>&1 >/dev/null; exit 0' sh "$role" "$(rdb_db)" ||
-    fail "AREA CONTROL INCONCLUSIVE: could not exec psql in $pg_ns/$pg_primary"
+  DR_LOGIN_OUT="$(printf '%s\n' "$pw" | k -n "$pg_ns" exec -i "$pg_primary" -c postgres -- sh -c 'read -r PGPASSWORD; export PGPASSWORD; psql -h 127.0.0.1 -U "$1" -d "$2" -Atqc "SELECT current_user"' sh "$role" "$(rdb_db)" 2>"$errf")" && DR_LOGIN_RC=0 || DR_LOGIN_RC=$?
+  DR_LOGIN_OUT="$(tr -d '\r' <<<"$DR_LOGIN_OUT")"
+  DR_LOGIN_ERR="$(cat "$errf")"
+  rm -f "$errf"
+}
+
+# dr_mint_absence_red <instance> <area> <mint Secret> <secret_ev line>: loads what was OBSERVED about the mint
+# Secret into the shared judge's evidence and succeeds only if r2a (hack/lib/area-rig.sh) is RED on it.
+dr_mint_absence_red() {
+  AREA_EV=([instance]="$1" [area]="$2" [secret0]="$3" [ev0]="$4")
+  ! area_repair_judgement r2a >/dev/null
 }
 
 # k_absent <kind> <name>: --ignore-not-found makes only a successful empty read evidence of absence.
@@ -500,6 +532,24 @@ Error: step "Install instance (Helm)": instance chart: reading the mint credenti
   dr_login_rollout_stalled automation drdrill "$stalled" || fail "selftest: the automation readiness failure was refused"
   local restart="this run minted a new password for area automation's database login before the release failed, so dcctl patched its Deployment's pod template (devicechain.io/rdb-login-generation=0123456789abcdef) to restart its pods onto it, and did not wait for them; follow it with kubectl -n dci-drdrill rollout status deployment/automation"
   dr_login_rollout_stalled automation drdrill "$stalled"$'\n\n'"$restart" || fail "selftest: readiness failure with restart note was refused"
+  # The mint control feeds its OBSERVATION into the shared judge: absence is red on r2a, a present stamped Secret is not.
+  dr_mint_absence_red drdrill automation dci-drdrill-mint-automation "0|||||||" || fail "selftest: an observed absent mint Secret did not turn r2a red"
+  if dr_mint_absence_red drdrill automation dci-drdrill-mint-automation "1|automation|dcctl|instance|drdrill|uid-1|41|"; then fail "selftest: a present, stamped mint Secret turned r2a red"; fi
+  if dr_mint_absence_red drdrill automation dci-drdrill-mint-automation ""; then :; else fail "selftest: an empty observation was not red on r2a"; fi
+  [[ "$(dr_fn_body area_plant_control)" == *dr_mint_absence_red* && "$(dr_fn_body area_plant_control)" == *"area_red"*"area_repair_judgement r2a"* ]] ||
+    fail "selftest: the live mint control no longer runs the shared judge r2a"
+  # One login attempt is the evidence for both r2f and the cause.
+  local pwerr='psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed for user "automation_login"'
+  dr_login_cause automation_login 2 "" "$pwerr" || fail "selftest: a failed attempt with PostgreSQL's refusal was not accepted"
+  if dr_login_cause automation_login 0 "" "$pwerr"; then fail "selftest: a SUCCEEDED attempt was accepted as the password refusal"; fi
+  if dr_login_cause automation_login 0 "automation_login" "$pwerr"; then fail "selftest: a login that returned a user was accepted as refused"; fi
+  if dr_login_cause automation_login "" "" "$pwerr"; then fail "selftest: an attempt with no exit status was accepted"; fi
+  if dr_login_cause automation_login 1 "" 'error: unable to upgrade connection: container not found ("postgres")'; then fail "selftest: a transport failure was accepted as the password refusal"; fi
+  [[ "$(dr_fn_body dr_login_attempt)" != *"exit 0"* ]] || fail "selftest: the login attempt discards psql's exit status"
+  [[ "$(dr_fn_body area_login_plant_control)" == *dr_login_attempt* && "$(dr_fn_body area_login_plant_control)" != *dr_login_attempt_stderr* ]] ||
+    fail "selftest: the login control does not use its single judged attempt"
+  [[ "$(dr_variant_line automation)" == *"VARIANT RAN: automation"* && "$(dr_variant_line "")" == *"DID NOT RUN"* ]] || fail "selftest: the final message does not say whether the area variant ran"
+  grep -qxF '$(dr_variant_line "$area")"' "${BASH_SOURCE[0]}" || fail "selftest: the completion message does not call dr_variant_line"
   dr_password_rejected automation_login 'psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed for user "automation_login"' ||
     fail "selftest: PostgreSQL's own password refusal was not accepted"
   for out in "" 'error: unable to upgrade connection: container not found ("postgres")' \
@@ -1006,6 +1056,10 @@ area_plant_control() {
     fail "AREA CONTROL INCONCLUSIVE: the mint Secret of $area exists despite the missing-Secret refusal"
   k_absent deploy "$area" ||
     fail "AREA CONTROL INCONCLUSIVE: a $area Deployment exists although the chart was refused"
+  AREA_EV=()
+  dr_mint_absence_red "$instance" "$area" "$mint_secret" "$(secret_ev "$mint_secret")" ||
+    fail "AREA CONTROL INCONCLUSIVE: the shared judge r2a did not go red on the observed state of $mint_secret"
+  area_red "MINT NOT REPAIRED: $(area_repair_label r2a)" area_repair_judgement r2a
   note "the chart refused the missing mint Secret ($DR_PLANT_EXPECT), and nothing of $area was applied"
 }
 
@@ -1022,6 +1076,10 @@ area_login_plant_control() {
   dcctl="$clean"
   area_forget_db
   area_repair_gather "$area_tenant" "$area_draft" "$(area_saved_draft)"
+  # r2f is judged from ONE login attempt, the same one the cause is read from.
+  dr_login_attempt
+  AREA_EV[login_as]=""
+  [[ "$DR_LOGIN_RC" != 0 ]] || AREA_EV[login_as]="$DR_LOGIN_OUT"
   area_premise "$area pods" "${AREA_EV[pods_total]}" 1
   area_premise "$area Ready pods" "${AREA_EV[pods_ready]}" 0
   [[ -n "${AREA_EV[draft_saved]}" && -z "${AREA_EV[draft_now]}" ]] ||
@@ -1034,12 +1092,11 @@ area_login_plant_control() {
   for id in $DR_LOGINPLANT_EXPECT; do
     area_red "LOGIN NOT REPAIRED: $(area_repair_label "$id")" area_repair_judgement "$id"
   done
-  # r2f red is only this control's if PostgreSQL itself refused the new password for the restored role.
-  local rejected
-  rejected="$(dr_login_attempt_stderr)"
-  dr_password_rejected "$role" "$rejected" ||
-    fail "AREA CONTROL INCONCLUSIVE: r2f is red, but the connection was not refused for its password: ${rejected:-<no output>}"
-  note "PostgreSQL refused the new password for the restored $role: $(head -c 200 <<<"$rejected")"
+  # r2f red is only this control's if PostgreSQL itself refused the new password for the restored role, on the
+  # very attempt that was judged.
+  dr_login_cause "$role" "$DR_LOGIN_RC" "$DR_LOGIN_OUT" "$DR_LOGIN_ERR" ||
+    fail "AREA CONTROL INCONCLUSIVE: r2f is red, but the judged attempt (exit $DR_LOGIN_RC) was not refused for its password: ${DR_LOGIN_ERR:-<no output>}"
+  note "PostgreSQL refused the new password for the restored $role: $(head -c 200 <<<"$DR_LOGIN_ERR")"
   area_upgrade_and_judge --reset-values
 }
 
@@ -2999,7 +3056,8 @@ case "${1:-all}" in
     say "A5 RESTORE DRILL COMPLETE: an instance recovered from an off-cluster archive
 under the escrowed root key read the old cluster's secret, and the same archive
 recovered under a different key demonstrably could not.
-This is the evidence the ADR-028 recovery procedure rests on."
+This is the evidence the ADR-028 recovery procedure rests on.
+$(dr_variant_line "$area")"
     ;;
   *) fail "unknown command ${1}; try up | archive | disaster | restore | control | all | down | selftest" ;;
 esac
