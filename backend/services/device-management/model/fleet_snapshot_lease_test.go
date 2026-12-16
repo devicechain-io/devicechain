@@ -291,8 +291,8 @@ func TestSnapshotScalePermitChargeRechecksBeforeCommit(t *testing.T) {
 	require.Zero(t, rt.PaceIssued, "nothing charged")
 }
 
-// A withdrawn pass keeps an undecided dependency's POST_ERROR hold, so the auto-pause
-// clock is not restarted by a census that comes and goes.
+// A withdrawn pass keeps an undecided dependency's POST_ERROR hold and stores it, so the
+// auto-pause clock starts and is not restarted by a census that comes and goes.
 func TestSnapshotScaleWithdrawalKeepsTheDependencyHold(t *testing.T) {
 	e := driveFixture(t, 3, FleetSafetyRequest{})
 	scaleDriver(t, e)
@@ -306,6 +306,10 @@ func TestSnapshotScaleWithdrawalKeepsTheDependencyHold(t *testing.T) {
 	res := e.drive(t)
 	require.Zero(t, res.Posted)
 	require.Equal(t, FleetHoldPostError, res.Hold)
+	var rt FleetOperationRuntime
+	require.NoError(t, db.Where("operation_id = ?", e.op.ID).First(&rt).Error)
+	require.Equal(t, FleetHoldPostError, rt.HoldCode, "a hold read from the lines is stored, withdrawn or not")
+	require.True(t, rt.HoldSince.Valid, "the dependency clock starts on the withdrawn pass")
 }
 
 // A worker that waited for a replica posting slot checks the pinned rule again before it

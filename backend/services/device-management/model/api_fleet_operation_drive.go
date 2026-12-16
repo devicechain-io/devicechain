@@ -74,8 +74,9 @@ type FleetDriveResult struct {
 	Paused string
 	// Dispatched is true when the pass finished the operation's posting.
 	Dispatched bool
-	// withdrawn: this replica's census closed during the pass. Its hold is this replica's
-	// own view, returned but not stored, so it never masks a converged peer's progress.
+	// withdrawn: this replica's census closed during the pass and its lines showed no hold.
+	// NOT_ACTIVATED is this replica's own view, returned but not stored, so it never masks
+	// a converged peer's progress.
 	withdrawn bool
 }
 
@@ -373,16 +374,17 @@ posting:
 	return res, nil
 }
 
-// holdWithdrawnPass ends a pass whose pacing rule the census withdrew. Undecided
-// dependency lines keep POST_ERROR (and the age of that hold); otherwise the pass holds
-// NOT_ACTIVATED, a blocking hold, until the census converges again.
+// holdWithdrawnPass ends a pass whose pacing rule the census withdrew. A hold read from
+// the operation's own lines (undecided dependency lines keep POST_ERROR) is stored like
+// any pass's, so the dependency clock starts; otherwise the pass returns NOT_ACTIVATED,
+// a blocking hold that is this replica's view only and is not stored over a peer's.
 func (api *Api) holdWithdrawnPass(db *gorm.DB, op *FleetOperation, res *FleetDriveResult) (*FleetDriveResult, error) {
-	res.withdrawn = true
 	if err := api.holdForUndecidedLines(db, op, res); err != nil {
 		return res, err
 	}
 	if res.Hold == "" {
 		res.Hold = FleetHoldNotActivated
+		res.withdrawn = true
 	}
 	return res, nil
 }
