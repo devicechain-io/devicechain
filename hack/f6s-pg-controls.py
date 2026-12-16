@@ -93,6 +93,8 @@ PLANTS = {
                                "UpdateColumns"),
     "settlement-unsettled-blocker": ("EvidenceClose", SETTLE, "(l.settlement IS NULL OR (l.settlement='AMBIGUOUS'",
                                      "(l.settlement IS NOT NULL AND (l.settlement='AMBIGUOUS'"),
+    "hold-fence": ("HoldAfterATransition", DRIVE, 'fleetFence(tx, fleetOpKey(op.TenantId, op.ID), true, "HOLD")',
+                   'fleetFence(tx, fleetOpKey(op.TenantId, op.ID+1), true, "HOLD")'),
 }
 
 

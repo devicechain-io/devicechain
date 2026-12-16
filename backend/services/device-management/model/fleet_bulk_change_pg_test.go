@@ -299,6 +299,48 @@ func TestFleetPGBulkChangePostingFence(t *testing.T) {
 	f6sResult(t, "exclusive operation fence excludes posts", "FENCE_BUSY/PLANNED", fmt.Sprintf("%s/%s", post.Outcome, line.Posting))
 }
 
+// A peer's control transition that commits while a pass waits to store its hold wins: the
+// pass reads the operation under the fence after the transition, never from a snapshot
+// taken before it, and the operation keeps the peer's cleared hold.
+func TestFleetPGBulkChangeHoldAfterATransition(t *testing.T) {
+	api, ctx, op, lines, _ := f6sPostingFixture(t)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Model(&lines[0]).Updates(map[string]any{"attempts": 1, "last_error_code": FleetHoldPostError,
+		"next_attempt_at": time.Now().Add(time.Hour)}).Error)
+	peer := db.Begin()
+	require.NoError(t, peer.Error)
+	defer peer.Rollback()
+	committed := make(chan error, 1)
+	fleetHoldHook = func() {
+		// The peer pauses the operation under the exclusive fence and clears the hold, holding
+		// the runtime row, then commits once the pass is waiting on a lock.
+		require.NoError(t, peer.Exec("SELECT pg_advisory_xact_lock(?)", fleetOpKey(op.TenantId, op.ID)).Error)
+		require.NoError(t, peer.Model(&FleetOperation{}).Where("id = ?", op.ID).
+			Updates(map[string]any{"dispatch": FleetDispatchPaused, "execution_epoch": op.ExecutionEpoch + 1}).Error)
+		require.NoError(t, peer.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).
+			Updates(map[string]any{"hold_code": "", "hold_since": nil, "hold_seen_at": nil}).Error)
+		go func() {
+			deadline := time.Now().Add(30 * time.Second)
+			for time.Now().Before(deadline) {
+				var waiting int64
+				if err := api.RDB.DB(context.WithoutCancel(ctx)).Raw("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()").Scan(&waiting).Error; err == nil && waiting > 0 {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			committed <- peer.Commit().Error
+		}()
+	}
+	t.Cleanup(func() { fleetHoldHook = nil })
+	hold := FleetHoldPostError
+	api.touchFleetRuntime(ctx, op, nil, &hold)
+	fleetHoldHook = nil
+	require.NoError(t, <-committed)
+	var rt FleetOperationRuntime
+	require.NoError(t, db.Where("operation_id = ?", op.ID).First(&rt).Error)
+	f6sResult(t, "a hold decided before a committed transition is not stored", "", rt.HoldCode)
+}
+
 func TestFleetPGBulkChangePlannedLineLock(t *testing.T) {
 	api, ctx, op, lines, _ := f6sPostingFixture(t)
 	db := api.RDB.DB(ctx)

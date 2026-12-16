@@ -25,6 +25,15 @@ import (
 // PostgreSQL locking. Real concurrency and SQL execution live in the tagged suite.
 type fleetPGDialect struct{ gorm.Dialector }
 
+// The recorder already looks like an open transaction, so a nested one is a savepoint.
+func (fleetPGDialect) SavePoint(tx *gorm.DB, name string) error {
+	return tx.Exec("SAVEPOINT " + name).Error
+}
+
+func (fleetPGDialect) RollbackTo(tx *gorm.DB, name string) error {
+	return tx.Exec("ROLLBACK TO SAVEPOINT " + name).Error
+}
+
 func (fleetPGDialect) Name() string { return "postgres" }
 
 type fleetSQLCall struct {
@@ -44,6 +53,9 @@ func (r *fleetSQLRecorder) QueryContext(ctx context.Context, q string, args ...a
 	r.calls = append(r.calls, fleetSQLCall{q, args})
 	if r.returning != "" && strings.Contains(strings.ToLower(q), "returning clock_timestamp()") {
 		return r.ConnPool.QueryContext(ctx, r.returning)
+	}
+	if strings.Contains(q, "FROM `fleet_operations`") {
+		return r.ConnPool.QueryContext(ctx, "SELECT 42 AS id")
 	}
 	return r.ConnPool.QueryContext(ctx, "SELECT 0 AS attempts")
 }
@@ -181,16 +193,25 @@ func TestFleetPostgresHeartbeatAndHoldsUseDatabaseTime(t *testing.T) {
 	t.Cleanup(func() { fleetClock = old })
 	hold, progressed := FleetHoldRateLimit, true
 	api.touchFleetRuntime(context.Background(), &FleetOperation{ID: 42}, &progressed, &hold)
-	// The heartbeat, then the hold: one statement compares and updates hold_since atomically,
-	// and stores the hold only while the operation is still running in the pass's epoch.
-	require.Len(t, recorder.calls, 2)
-	beat := strings.ToLower(recorder.calls[0].query)
-	for _, column := range []string{"driver_seen_at", "last_progress_at", "clock_timestamp()"} {
-		require.Contains(t, beat, column)
+	// The heartbeat; then, under the operation's fence taken shared, a fresh read of its state
+	// and the hold, whose one statement compares and updates hold_since atomically.
+	queries := make([]string, len(recorder.calls))
+	for i, call := range recorder.calls {
+		queries[i] = strings.ToLower(call.query)
 	}
-	held := strings.ToLower(recorder.calls[1].query)
-	for _, part := range []string{"hold_code", "hold_seen_at", "hold_since", "clock_timestamp()", "case when", "exists", "dispatch", "execution_epoch"} {
-		require.Contains(t, held, part)
+	require.Len(t, queries, 6, strings.Join(queries, " | "))
+	for _, column := range []string{"driver_seen_at", "last_progress_at", "clock_timestamp()"} {
+		require.Contains(t, queries[0], column)
+	}
+	require.NotContains(t, queries[0], "hold_code")
+	require.Contains(t, queries[1], "savepoint")
+	require.Contains(t, queries[2], "lock_timeout")
+	require.Contains(t, queries[3], "pg_advisory_xact_lock_shared")
+	for _, part := range []string{"from `fleet_operations`", "dispatch", "execution_epoch"} {
+		require.Contains(t, queries[4], part)
+	}
+	for _, part := range []string{"update `fleet_operation_runtime`", "hold_code", "hold_seen_at", "hold_since", "clock_timestamp()", "case when"} {
+		require.Contains(t, queries[5], part)
 	}
 	for _, call := range recorder.calls {
 		for _, arg := range call.args {

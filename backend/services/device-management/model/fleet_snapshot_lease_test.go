@@ -313,11 +313,12 @@ func TestSnapshotScaleWithdrawalKeepsTheDependencyHold(t *testing.T) {
 }
 
 // A hold decided before a peer finished the operation, or moved it to a new epoch, is not
-// stored over the peer's later decision; the heartbeat is still recorded.
+// stored over the peer's later decision; the heartbeat is still recorded. POST_ERROR is
+// stored only while a dependency line still qualifies, and a clear is never refused.
 func TestFleetRuntimeHoldNeedsTheRunningEpoch(t *testing.T) {
-	e := driveFixture(t, 1, FleetSafetyRequest{})
+	e := driveFixture(t, 2, FleetSafetyRequest{})
 	db := e.api.RDB.DB(e.ctx)
-	hold := FleetHoldPostError
+	postErr, rateLimit, clear := FleetHoldPostError, FleetHoldRateLimit, ""
 	read := func() FleetOperationRuntime {
 		var rt FleetOperationRuntime
 		require.NoError(t, db.Where("operation_id = ?", e.op.ID).First(&rt).Error)
@@ -326,29 +327,44 @@ func TestFleetRuntimeHoldNeedsTheRunningEpoch(t *testing.T) {
 	var op FleetOperation
 	require.NoError(t, db.First(&op, e.op.ID).Error)
 	require.Equal(t, FleetDispatchRunning, op.Dispatch)
+	var line FleetOperationLine
+	require.NoError(t, db.Where("operation_id = ?", op.ID).Order("ordinal").First(&line).Error)
+	failing := func(code string) {
+		require.NoError(t, db.Model(&line).Updates(map[string]any{"attempts": 1, "last_error_code": code,
+			"next_attempt_at": sql.NullTime{Time: time.Now().Add(time.Hour), Valid: true}}).Error)
+	}
 
+	failing(FleetHoldPostError)
 	stale := op
 	stale.ExecutionEpoch = op.ExecutionEpoch - 1
-	e.api.touchFleetRuntime(e.ctx, &stale, nil, &hold)
+	e.api.touchFleetRuntime(e.ctx, &stale, nil, &postErr)
 	require.Empty(t, read().HoldCode, "an earlier epoch's hold is not stored")
+
+	e.api.touchFleetRuntime(e.ctx, &op, nil, &postErr)
+	rt := read()
+	require.Equal(t, FleetHoldPostError, rt.HoldCode, "the running epoch stores its hold")
+	require.True(t, rt.HoldSince.Valid)
+	e.api.touchFleetRuntime(e.ctx, &op, nil, &clear)
+	require.Empty(t, read().HoldCode)
+
+	failing("DEVICE_BUSY")
+	e.api.touchFleetRuntime(e.ctx, &op, nil, &postErr)
+	require.Empty(t, read().HoldCode, "a recovered dependency's POST_ERROR is not stored")
+	e.api.touchFleetRuntime(e.ctx, &op, nil, &rateLimit)
+	require.Equal(t, FleetHoldRateLimit, read().HoldCode, "a hold that is not a dependency's needs no line")
 
 	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", op.ID).Update("dispatch", FleetDispatchDispatched).Error)
 	require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).Update("driver_seen_at", nil).Error)
-	e.api.touchFleetRuntime(e.ctx, &op, nil, &hold)
-	rt := read()
-	require.Empty(t, rt.HoldCode, "a finished operation shows no hold")
+	failing(FleetHoldPostError)
+	e.api.touchFleetRuntime(e.ctx, &op, nil, &postErr)
+	rt = read()
+	require.Equal(t, FleetHoldRateLimit, rt.HoldCode, "a finished operation takes no new hold")
 	require.True(t, rt.DriverSeenAt.Valid, "the heartbeat is still recorded")
-
-	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", op.ID).Update("dispatch", FleetDispatchRunning).Error)
-	e.api.touchFleetRuntime(e.ctx, &op, nil, &hold)
+	e.api.touchFleetRuntime(e.ctx, &op, nil, &clear)
 	rt = read()
-	require.Equal(t, FleetHoldPostError, rt.HoldCode, "the running epoch stores its hold")
-	require.True(t, rt.HoldSince.Valid)
-	empty := ""
-	e.api.touchFleetRuntime(e.ctx, &op, nil, &empty)
-	rt = read()
-	require.Empty(t, rt.HoldCode, "clearing is unconditional")
+	require.Empty(t, rt.HoldCode, "a clear is stored after the operation finished")
 	require.False(t, rt.HoldSince.Valid)
+	require.False(t, rt.HoldSeenAt.Valid)
 }
 
 // A worker that waited for a replica posting slot checks the pinned rule again before it

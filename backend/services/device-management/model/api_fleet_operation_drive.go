@@ -610,8 +610,8 @@ func (api *Api) acquireFleetPermits(ctx context.Context, opID uint, target strin
 	return granted, err
 }
 
-// touchFleetRuntime records the driver's heartbeat, progress and hold with single autocommit statements:
-// it never runs inside a transaction that holds another lock, so it sits outside the lock order.
+// touchFleetRuntime records the driver's heartbeat and progress (and a cleared hold) in one autocommit
+// statement, outside every lock order. A hold it stores goes through storeFleetHold.
 func (api *Api) touchFleetRuntime(ctx context.Context, op *FleetOperation, progressed *bool, hold *string) {
 	db := api.RDB.DB(ctx)
 	now := fleetTimestamp(db)
@@ -631,16 +631,51 @@ func (api *Api) touchFleetRuntime(ctx context.Context, op *FleetOperation, progr
 	}
 	// Best effort by design: a missed heartbeat is visible as STALLED, and must never fail the pass.
 	_ = db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).Updates(changes).Error
-	if held == nil {
-		return
+	if held != nil {
+		if fleetHoldHook != nil {
+			fleetHoldHook()
+		}
+		_ = api.storeFleetHold(db, op, *hold, held)
 	}
-	// A hold is stored only while the operation is still RUNNING in the epoch this pass read. A pass
-	// that decided its hold before a peer finished, paused or resumed the operation must not write that
-	// stale hold over the peer's later decision: the operation would show a hold it no longer has.
-	_ = db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).
-		Where("EXISTS (?)", db.Model(&FleetOperation{}).Select("1").
-			Where("id = ? AND dispatch = ? AND execution_epoch = ?", op.ID, FleetDispatchRunning, op.ExecutionEpoch)).
-		Updates(held).Error
+}
+
+// fleetHoldHook, when set by a test, runs between the heartbeat and the hold write.
+var fleetHoldHook func()
+
+// fleetHoldFenceWait bounds how long a pass waits for the operation's fence to store its hold. The write
+// is best effort: one skipped is decided again by the next pass.
+const fleetHoldFenceWait = "2s"
+
+// storeFleetHold stores a pass's hold only while the operation is still RUNNING in the epoch the pass
+// read, so a pass that decided its hold before a peer finished, paused or resumed the operation never
+// writes that stale hold over the peer's later decision. It reads that state under the operation's
+// fence taken SHARED, as the posting path does: a control transition holds the fence exclusively until
+// it commits, so the state read here is the committed one (a statement that merely waited for the
+// runtime row would still judge the operation from its snapshot taken before the wait). Lock order:
+// the fence, then the runtime row; nothing that holds the runtime row waits for the fence.
+// POST_ERROR is stored only while a dependency line still qualifies, so a hold decided before a peer
+// recovered the line cannot lend its hold_since to a later, unrelated failure.
+func (api *Api) storeFleetHold(db *gorm.DB, op *FleetOperation, code string, held map[string]any) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := fleetSetLockTimeout(tx, fleetHoldFenceWait); err != nil {
+			return err
+		}
+		if err := fleetFence(tx, fleetOpKey(op.TenantId, op.ID), true, "HOLD"); err != nil {
+			return err
+		}
+		var cur FleetOperation
+		n := tx.Select("id", "dispatch", "execution_epoch", "target_kind", "active_wave").
+			Where("id = ? AND dispatch = ? AND execution_epoch = ?", op.ID, FleetDispatchRunning, op.ExecutionEpoch).
+			Limit(1).Find(&cur)
+		if n.Error != nil || n.RowsAffected == 0 {
+			return n.Error
+		}
+		q := tx.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID)
+		if code == FleetHoldPostError {
+			q = q.Where("EXISTS (?)", fleetDependencyLines(tx, &cur).Select("1"))
+		}
+		return q.Updates(held).Error
+	})
 }
 
 // fleetAutoPause moves a RUNNING operation to PAUSED with a reason, through the same fence as any control
