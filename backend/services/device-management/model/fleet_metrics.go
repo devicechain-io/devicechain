@@ -516,7 +516,7 @@ func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample)
 	}
 
 	var running []FleetOperation
-	if err := db.Scopes(fleetMonitoredScope).Select("id", "state_changed_at").
+	if err := db.Scopes(fleetMonitoredScope).Select("id", "state_changed_at", "target_kind", "active_wave").
 		Where("dispatch = ?", FleetDispatchRunning).Find(&running).Error; err != nil {
 		return err
 	}
@@ -532,7 +532,7 @@ func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample)
 				continue
 			}
 		}
-		planned, err := fleetPlannedRemains(db, op.ID)
+		planned, err := fleetRunnableRemains(db, &op)
 		if err != nil {
 			return err
 		}

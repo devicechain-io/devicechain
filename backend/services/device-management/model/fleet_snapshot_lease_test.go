@@ -4,9 +4,11 @@
 package model
 
 import (
+	"database/sql"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -143,6 +145,217 @@ func TestSnapshotScalePassPinsItsPacingRule(t *testing.T) {
 	t.Cleanup(func() { fleetPermitHook = nil })
 	res := e.drive(t)
 	require.Zero(t, res.Posted)
-	require.Equal(t, FleetHoldRateLimit, res.Hold)
+	require.Equal(t, FleetHoldNotActivated, res.Hold)
 	require.EqualValues(t, 3, e.count(t, FleetPostingPlanned))
+}
+
+// A close and reopen BEFORE the first lease's deadline still fails the first check: the
+// generation, not only the deadline, binds it.
+func TestSnapshotLeaseReopeningBeforeTheDeadlineIsANewGeneration(t *testing.T) {
+	var cell snapshotLeaseCell
+	t0 := time.Unix(1_800_000_000, 0)
+	held := *cell.publish(cell.current(t0), t0, t0.Add(10*time.Second))
+	cell.close()
+	at := t0.Add(2 * time.Second)
+	reopened := cell.publish(cell.current(at), at, at.Add(10*time.Second))
+	require.NotNil(t, reopened)
+	require.False(t, cell.holds(held, t0.Add(3*time.Second)), "inside the old deadline, a newer generation")
+	require.True(t, cell.holds(*reopened, t0.Add(3*time.Second)))
+}
+
+// A census whose goroutine stalls between judging the lease live and publishing the
+// renewal reads the clock again, and does not renew a lease that lapsed meanwhile.
+func TestSnapshotScaleCensusRereadsTheClockBeforeRenewing(t *testing.T) {
+	c, clock := newScaleCensus()
+	clean := []SnapshotScalePod{scalePod("self")}
+	settle(t, c, clock, clean)
+	opened := clock.now // the lease runs to opened+10s
+	reads := 0
+	c.now = func() time.Time {
+		reads++
+		if reads == 1 {
+			return opened.Add(9500 * time.Millisecond)
+		}
+		return opened.Add(10500 * time.Millisecond)
+	}
+	c.observe(opened.Add(9*time.Second), clean, nil)
+	c.now = func() time.Time { return opened.Add(10500 * time.Millisecond) }
+	require.False(t, c.activated(), "renewed from a stale clock reading")
+}
+
+func onFirst(t *testing.T, db *gorm.DB, kind, name string, match func(*gorm.DB) bool, do func()) {
+	t.Helper()
+	fired := false
+	cb := func(tx *gorm.DB) {
+		if !fired && match(tx) {
+			fired = true
+			do()
+		}
+	}
+	var err error
+	switch kind {
+	case "create":
+		err = db.Callback().Create().Before("gorm:create").Register(name, cb)
+	case "update":
+		err = db.Callback().Update().Before("gorm:update").Register(name, cb)
+	case "query":
+		err = db.Callback().Query().Before("gorm:query").Register(name, cb)
+	}
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		switch kind {
+		case "create":
+			_ = db.Callback().Create().Remove(name)
+		case "update":
+			_ = db.Callback().Update().Remove(name)
+		case "query":
+			_ = db.Callback().Query().Remove(name)
+		}
+	})
+	t.Cleanup(func() { require.True(t, fired, "%s never fired", name) })
+}
+
+func tableIs(table string) func(*gorm.DB) bool {
+	return func(tx *gorm.DB) bool { return tx.Statement.Table == table }
+}
+
+// The census route guards the reservation: a census withdrawn and reopened at the
+// header INSERT leaves no header and no runtime row.
+func TestSnapshotScaleRouteGuardsTheReservation(t *testing.T) {
+	armed(t)
+	f := newSnapshotCopyFixture(t, 2)
+	c, clock := censusRoute(t, f.api)
+	onFirst(t, f.db, "create", "test:withdraw-reservation", tableIs("fleet_operations"), func() {
+		c.withdraw()
+		settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
+	})
+	_, err := f.api.CreateFleetSnapshotOperation(f.ctx, &f.snap.Token, f.req, nil, nil, "creator")
+	require.ErrorIs(t, err, errSnapshotInactive)
+	require.Nil(t, f.op())
+	var runtime int64
+	require.NoError(t, f.db.Model(&FleetOperationRuntime{}).Count(&runtime).Error)
+	require.Zero(t, runtime)
+	_, err = f.api.CreateFleetSnapshotOperation(f.ctx, &f.snap.Token, f.req, nil, nil, "creator")
+	require.NoError(t, err, "the control: an undisturbed census reserves")
+}
+
+// Resume's commit is bound to the lease it began under: withdrawn and reopened while
+// its transaction writes, it rolls back even though activation is open again.
+func TestSnapshotScaleRouteBindsTheResumeCommit(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	c, clock := censusRoute(t, e.api)
+	_, err := e.api.PauseFleetOperation(e.ctx, e.op.Token, alice.Name)
+	require.NoError(t, err)
+	onFirst(t, e.api.RDB.DB(e.ctx), "update", "test:withdraw-resume", tableIs("fleet_operations"), func() {
+		c.withdraw()
+		settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
+	})
+	_, err = e.api.ResumeFleetOperation(e.ctx, e.op.Token, e.op.ContractDigest, nil, alice)
+	require.ErrorIs(t, err, errSnapshotInactive)
+	got, err := e.api.fleetOperationByToken(e.ctx, e.op.Token)
+	require.NoError(t, err)
+	require.Equal(t, FleetDispatchPaused, got.Dispatch)
+}
+
+// The driver passes the mode it sampled at the start of the pass: a census withdrawn and
+// reopened after that sample charges and posts nothing, where a resample would post.
+func TestSnapshotScaleDriverDoesNotResampleMidPass(t *testing.T) {
+	e := driveFixture(t, 3, FleetSafetyRequest{})
+	scaleDriver(t, e)
+	c, clock := censusRoute(t, e.api)
+	onFirst(t, e.api.RDB.DB(e.ctx), "query", "test:withdraw-mid-pass", tableIs("fleet_operation_lines"), func() {
+		c.withdraw()
+		settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
+	})
+	res := e.drive(t)
+	require.Zero(t, res.Posted)
+	require.Equal(t, FleetHoldNotActivated, res.Hold)
+	require.EqualValues(t, 3, e.count(t, FleetPostingPlanned))
+	var rt FleetOperationRuntime
+	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", e.op.ID).First(&rt).Error)
+	require.Zero(t, rt.PaceIssued, "the permits are charged under the pass's own rule, never a resample")
+}
+
+// The permit transaction checks the rule again before it commits, so a withdrawal while
+// it writes charges nothing.
+func TestSnapshotScalePermitChargeRechecksBeforeCommit(t *testing.T) {
+	e := driveFixture(t, 3, FleetSafetyRequest{})
+	scaleDriver(t, e)
+	c, _ := censusRoute(t, e.api)
+	mode := e.api.fleetScaleMode()
+	onFirst(t, e.api.RDB.DB(e.ctx), "update", "test:withdraw-permit", tableIs("fleet_operation_runtime"), c.withdraw)
+	_, err := e.api.acquireFleetPermits(e.ctx, e.op.ID, fleetTargetKindDeviceList, 3, 50, time.Time{}, FleetCaps{50, 500}, mode)
+	require.ErrorIs(t, err, errFleetScaleModeChanged)
+	var rt FleetOperationRuntime
+	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", e.op.ID).First(&rt).Error)
+	require.Zero(t, rt.PaceIssued, "nothing charged")
+}
+
+// A withdrawn pass keeps an undecided dependency's POST_ERROR hold, so the auto-pause
+// clock is not restarted by a census that comes and goes.
+func TestSnapshotScaleWithdrawalKeepsTheDependencyHold(t *testing.T) {
+	e := driveFixture(t, 3, FleetSafetyRequest{})
+	scaleDriver(t, e)
+	c, _ := censusRoute(t, e.api)
+	db := e.api.RDB.DB(e.ctx)
+	var line FleetOperationLine
+	require.NoError(t, db.Where("operation_id = ?", e.op.ID).Order("ordinal").First(&line).Error)
+	require.NoError(t, db.Model(&line).Updates(map[string]any{"attempts": 1, "last_error_code": FleetHoldPostError,
+		"next_attempt_at": sql.NullTime{Time: time.Now().Add(time.Hour), Valid: true}}).Error)
+	onFirst(t, db, "update", "test:withdraw-dependency", tableIs("fleet_operation_runtime"), c.withdraw)
+	res := e.drive(t)
+	require.Zero(t, res.Posted)
+	require.Equal(t, FleetHoldPostError, res.Hold)
+}
+
+// A worker that waited for a replica posting slot checks the pinned rule again before it
+// posts: withdrawn during that wait, it posts nothing.
+func TestSnapshotScaleWorkerRechecksAfterTheSlotWait(t *testing.T) {
+	e := driveFixture(t, 1, FleetSafetyRequest{})
+	scaleDriver(t, e)
+	c, _ := censusRoute(t, e.api)
+	slots := make(chan struct{}, 1)
+	slots <- struct{}{} // every replica slot taken
+	e.api.fleetDriver.posts = slots
+	charged := make(chan struct{})
+	fleetPermitHook = func(time.Time, int) { close(charged) }
+	t.Cleanup(func() { fleetPermitHook = nil })
+	done := make(chan *FleetDriveResult)
+	go func() {
+		r, err := e.api.DriveFleetOperation(e.ctx, "drv", DefaultFleetCaps)
+		if err != nil {
+			r = &FleetDriveResult{Hold: err.Error()}
+		}
+		done <- r
+	}()
+	<-charged
+	time.Sleep(200 * time.Millisecond) // the worker is now waiting for the slot
+	c.withdraw()
+	<-slots
+	res := <-done
+	require.Zero(t, res.Posted)
+	require.Equal(t, FleetHoldNotActivated, res.Hold)
+	require.EqualValues(t, 1, e.count(t, FleetPostingPlanned))
+}
+
+// The second gauge read (holds and the not-advancing age) covers snapshot operations too,
+// and counts only the active wave as runnable.
+func TestSnapshotGaugesReadHoldsAndTheActiveWave(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	db := e.api.RDB.DB(e.ctx)
+	e.api.fleetSnapshots = nil
+	past := sql.NullTime{Time: time.Now().Add(-5 * time.Minute), Valid: true}
+	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", e.op.ID).Update("state_changed_at", past).Error)
+	require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", e.op.ID).
+		Updates(map[string]any{"last_progress_at": past}).Error)
+	refresh := func() { require.NoError(t, e.api.refreshFleetMetrics(e.ctx)) }
+	refresh()
+	require.Positive(t, testutil.ToFloat64(bulkMetrics.oldestRunnable), "an active-wave line is runnable")
+	require.NoError(t, db.Model(&FleetOperationLine{}).Where("operation_id = ?", e.op.ID).Update("wave_no", 7).Error)
+	refresh()
+	require.Zero(t, testutil.ToFloat64(bulkMetrics.oldestRunnable), "a later wave's line waits its turn")
+	require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", e.op.ID).
+		Updates(map[string]any{"hold_code": FleetHoldNotActivated, "hold_seen_at": sql.NullTime{Time: time.Now(), Valid: true}}).Error)
+	refresh()
+	require.Equal(t, 1.0, testutil.ToFloat64(bulkMetrics.holds.WithLabelValues(FleetHoldNotActivated)))
 }

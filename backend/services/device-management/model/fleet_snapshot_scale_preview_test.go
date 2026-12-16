@@ -39,8 +39,10 @@ type scaleClock struct{ now time.Time }
 
 func (c *scaleClock) advance(d time.Duration) { c.now = c.now.Add(d) }
 
+// The clock starts at the real present: census leases bound real transaction contexts in
+// the route tests, so a fixed date would turn them into already-expired deadlines one day.
 func newScaleCensus() (*snapshotScaleCensus, *scaleClock) {
-	clock := &scaleClock{now: time.Unix(1_800_000_000, 0)}
+	clock := &scaleClock{now: time.Now().Truncate(time.Second)}
 	return &snapshotScaleCensus{self: "self", now: func() time.Time { return clock.now }}, clock
 }
 
@@ -217,7 +219,7 @@ func TestSnapshotScalePreviewOnlyLiftsTheCapForAnOptedInConvergedInstall(t *test
 	opted.EnableSnapshotScalePreview("self", func(context.Context) ([]SnapshotScalePod, error) { return pods, nil })
 	require.True(t, opted.SnapshotScalePreview())
 	require.False(t, opted.FleetScalePacing(), "scale pacing waits for convergence, beside replicas that count permits the earlier way")
-	clock := &scaleClock{now: time.Unix(1_800_000_000, 0)}
+	clock := &scaleClock{now: time.Now().Truncate(time.Second)}
 	opted.snapshotScale.now = func() time.Time { return clock.now }
 	require.False(t, opted.snapshotActivated(), "opting in alone must not activate")
 	pods = []SnapshotScalePod{scalePod("self")}

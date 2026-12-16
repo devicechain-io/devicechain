@@ -117,8 +117,14 @@ func (c *snapshotScaleCensus) observe(started time.Time, pods []SnapshotScalePod
 	if started.Sub(c.cleanSince) < snapshotScaleSettle {
 		return
 	}
-	// Renew only from the very lease judged live above, or open from a closed one.
-	if c.published = c.lease.publish(cur, now, started.Add(snapshotScaleLease)); c.published == nil {
+	// Renew only from the very lease judged live above, or open from a closed one, judged
+	// again on a fresh clock reading: this goroutine may have stalled since the first.
+	at := c.now()
+	if at.Sub(started) > snapshotScaleReadBound {
+		c.closeLocked()
+		return
+	}
+	if c.published = c.lease.publish(cur, at, started.Add(snapshotScaleLease)); c.published == nil {
 		c.closeLocked()
 	}
 }

@@ -223,9 +223,9 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	granted, err := api.acquireFleetPermits(ctx, op.ID, op.TargetKind, len(due), allowed, time.Time{}, caps, mode)
 	if errors.Is(err, errFleetScaleModeChanged) {
 		// The census withdrew the scale rule while this pass waited for the permit
-		// locks. Nothing was charged; the next pass decides the rule afresh.
-		res.Hold = FleetHoldRateLimit
-		return res, nil
+		// locks. Nothing was charged; the next pass decides the rule afresh. An
+		// undecided dependency keeps POST_ERROR, so its auto-pause clock runs on.
+		return api.holdWithdrawnPass(db, op, res)
 	}
 	if err != nil {
 		return nil, err
@@ -253,15 +253,20 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		workers = 1 // the SQLite fixtures take one writer at a time
 	}
 	sem := make(chan struct{}, workers)
-	var stop bool
+	var stop, withdrawn bool
 	var firstErr error
+	// stillPacing reports, under mu, whether the pass's pinned rule still holds, and
+	// stops the pass once it does not: nothing more posts under the permits it charged.
+	stillPacing := func() bool {
+		if !withdrawn && !mode.holds() {
+			withdrawn, stop = true, true
+		}
+		return !withdrawn
+	}
 posting:
 	for _, line := range due {
 		mu.Lock()
-		if !stop && !mode.holds() {
-			// Withdrawn after the permits were charged: post nothing more under them.
-			res.Hold, stop = FleetHoldRateLimit, true
-		}
+		stillPacing()
 		halted := stop
 		mu.Unlock()
 		if halted {
@@ -287,6 +292,13 @@ posting:
 				return
 			}
 			defer release()
+			// Both waits above may outlast the census: check the pinned rule again last.
+			mu.Lock()
+			pacing := stillPacing()
+			mu.Unlock()
+			if !pacing {
+				return
+			}
 			started := time.Now() // a duration on this process's monotonic clock, never compared with stored time
 			r, perr := api.PostFleetLine(ctx, op.ID, lineID, *lease)
 			bulkMetrics.post(op.Kind, r, perr, time.Since(started))
@@ -342,12 +354,39 @@ posting:
 			return api.finishDriven(ctx, res, op)
 		}
 	}
+	if withdrawn {
+		return api.holdWithdrawnPass(db, op, res)
+	}
 	// A pass cut short (an expired lease, a busy fence) has not shown the undecided lines recovered:
 	// clearing POST_ERROR here would restart the dependency auto-pause clock on every slow pass.
 	if err := api.holdForUndecidedLines(db, op, res); err != nil {
 		return res, err
 	}
 	return res, nil
+}
+
+// holdWithdrawnPass ends a pass whose pacing rule the census withdrew. Undecided
+// dependency lines keep POST_ERROR (and the age of that hold); otherwise the pass holds
+// NOT_ACTIVATED, a blocking hold, until the census converges again.
+func (api *Api) holdWithdrawnPass(db *gorm.DB, op *FleetOperation, res *FleetDriveResult) (*FleetDriveResult, error) {
+	if err := api.holdForUndecidedLines(db, op, res); err != nil {
+		return res, err
+	}
+	if res.Hold == "" {
+		res.Hold = FleetHoldNotActivated
+	}
+	return res, nil
+}
+
+// fleetRunnableRemains is fleetPlannedRemains for the gauges: a snapshot operation's
+// runnable lines are its active wave's, never a later wave's waiting for its turn.
+func fleetRunnableRemains(db *gorm.DB, op *FleetOperation) (bool, error) {
+	if op.TargetKind != fleetTargetKindSnapshot {
+		return fleetPlannedRemains(db, op.ID)
+	}
+	var ids []int64
+	err := fleetDriverPlans(db, op).Limit(1).Pluck("operation_id", &ids).Error
+	return len(ids) > 0, err
 }
 
 // fleetDueLineUnion supplies the FROM clause of a typed FleetOperationLine read.

@@ -132,6 +132,11 @@ func (api *Api) acquireFleetScalePermits(ctx context.Context, opID uint, target 
 		if res.RowsAffected != 1 {
 			return gorm.ErrRecordNotFound
 		}
+		// And once more before commit: a stalled clock read or update must not
+		// commit a charge the census withdrew in the meantime.
+		if !mode.holds() {
+			return errFleetScaleModeChanged
+		}
 		return nil
 	})
 	if err != nil {
