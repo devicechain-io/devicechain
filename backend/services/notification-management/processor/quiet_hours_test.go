@@ -200,7 +200,8 @@ func TestReleaseSendsAtTheEndOfQuietHours(t *testing.T) {
 		t.Fatalf("before the end: calls=%d held=%d", fa.calls, len(heldRows(t, api, ctx)))
 	}
 
-	if err := n.ReleaseHeld(ctx, enabledPolicies(t, api, ctx), quietEnds); err != nil {
+	clock = quietEnds
+	if err := n.ReleaseHeld(ctx, enabledPolicies(t, api, ctx), clock); err != nil {
 		t.Fatal(err)
 	}
 	if fa.calls != 1 {

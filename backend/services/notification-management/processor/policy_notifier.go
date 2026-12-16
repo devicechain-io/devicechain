@@ -116,6 +116,7 @@ func perChannelWorstCase(attempts int, timeout time.Duration) time.Duration {
 type PolicyNotifier struct {
 	SuppressionLookup SuppressionLookup
 	suppression       *prometheus.CounterVec
+	unverified        *prometheus.CounterVec
 	oldestDue         prometheus.Gauge
 	AlarmLookup       AlarmLookup
 	lookupErrors      prometheus.Counter
@@ -245,6 +246,7 @@ func NewPolicyNotifier(api *model.Api, store secrets.SecretStore, attempts int, 
 		lookupErrors:   metrics.escalationLookupErrors,
 		quiet:          metrics.quietHours,
 		suppression:    metrics.suppression,
+		unverified:     metrics.unverified,
 		oldestDue:      metrics.deferralOldestDue,
 		sliceExhausted: metrics.tenantSliceExhausted,
 	}
@@ -834,25 +836,36 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 		// not suppress an escalation page; lookupAlarms counts every errored call.
 	}
 
-	// An older pod could change the severity alone, or create the row with no ordering at
-	// all. Before a reminder is due, ask the owner, even when the stored value matches no
-	// rule, and replan from the repaired row next pass. An owner that cannot answer must not
-	// silence reminders (D4): the row is routed at its stored severity and stays unverified,
-	// so it is asked again on the next pass.
-	if state.NeedsSeverityCheck() && anyEscalationDue(state, policies, now, defaultMax) {
-		status, asked := n.ownerStatus(ctx, state.AlarmToken)
-		if asked && status.State == "ACTIVE" && model.SeverityAtOrAbove(status.Severity, "INDETERMINATE") {
-			return n.api.ReconcileSeverity(ctx, state, status.Severity, n.clock())
-		}
-		log.Debug().Str("alarm", state.AlarmToken).
-			Msg("Could not verify the alarm's severity with its owner; routing at the stored severity")
+	// A v1.16 severity-only write can restore the ordered value, leaving no
+	// evidence when an older event arrives late. Check even apparently clean
+	// rows against the same batch used for suppression. Replan after a repair.
+	var statuses map[string]SuppressionStatus
+	if pass := passFromContext(ctx); pass != nil {
+		statuses = pass.statuses
+	} else if n.escalationCandidate(state, policies, now, defaultMax) {
+		statuses = n.lookupSuppressionStatuses(ctx, []string{state.AlarmToken}, 5*time.Second)
+	}
+	status, present := statuses[state.AlarmToken]
+	var fallback string
+	switch {
+	case status.State == "CLEARED":
+		return n.endOrphan(ctx, state, now)
+	case statuses == nil:
+		fallback = "unavailable"
+	case !present:
+		fallback = "missing"
+	case status.State != "ACTIVE" || !model.SeverityAtOrAbove(status.Severity, "INDETERMINATE"):
+		fallback = "invalid"
+	case state.NeedsSeverityCheck() || status.Severity != state.Severity:
+		return n.api.ReconcileSeverity(ctx, state, status.Severity, n.clock())
 	}
 
 	deliveries := n.planEscalation(state, policies, now, defaultMax)
 	if len(deliveries) == 0 {
 		return nil
 	}
-	if n.escalationSuppressed(ctx, state.AlarmToken, now) {
+	if status.suppressedAt(now) {
+		n.countSuppression("escalation_skipped", 1)
 		return nil
 	}
 	// Do not burn a tier when every destination already exhausted its timeout
@@ -874,6 +887,11 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 	ectx, cancel := context.WithTimeout(ctx, n.wholeDispatchBudget())
 	defer cancel()
 
+	// D4: an inconclusive answer never silences a reminder. Count the
+	// decision separately from the winner of the bounded tier claim.
+	if fallback != "" && n.unverified != nil {
+		n.unverified.WithLabelValues(fallback, "decision").Inc()
+	}
 	claimed, err := n.api.ClaimEscalation(ectx, state, n.clock())
 	if err != nil {
 		// 🔴 A PURGED TENANT IS TERMINAL HERE TOO. ClaimEscalation is an UPDATE, so the
@@ -895,6 +913,9 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 		// Another replica escalated this tier first, or the alarm resolved between the
 		// scheduler's read and here. Either way we must not deliver.
 		return nil
+	}
+	if fallback != "" && n.unverified != nil {
+		n.unverified.WithLabelValues(fallback, "claim").Inc()
 	}
 	tally := n.deliverAll(ectx, deliveries, renderEscalation(state, state.EscalationLevel+1), state.AlarmToken,
 		model.AttemptTriggerEscalation)
@@ -925,35 +946,8 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 	return nil
 }
 
-// ownerStatus is the owner's current answer for one alarm: from the scheduler pass's batch
-// when the pass asked about it, else from a lookup of its own. asked is false when no answer
-// was had (no lookup configured, a failed lookup, or an alarm the owner did not return).
-func (n *PolicyNotifier) ownerStatus(ctx context.Context, token string) (SuppressionStatus, bool) {
-	if pass := passFromContext(ctx); pass != nil && pass.asked[token] {
-		status, ok := pass.statuses[token]
-		return status, ok
-	}
-	status, ok := n.lookupSuppressionStatuses(ctx, []string{token}, 5*time.Second)[token]
-	return status, ok
-}
-
-// anyEscalationDue reports whether any policy's escalation window has elapsed for the row,
-// whatever its severity routes to: the severity is exactly what may be wrong.
-func anyEscalationDue(state *model.NotificationState, policies []*model.NotificationPolicy,
-	now time.Time, defaultMax int) bool {
-	for _, p := range policies {
-		if p.DeviceTypeToken.Valid && p.DeviceTypeToken.String != "" {
-			continue
-		}
-		if escalationDue(state, p, now, defaultMax) {
-			return true
-		}
-	}
-	return false
-}
-
-// escalationCandidate checks whether a state merits a suppression lookup without
-// planning deliveries: planning logs and counts refusals, even for unvisited alarms.
+// Check for a possible route without logging or counting refusals. The stored
+// severity may be wrong, including whether it bypasses quiet hours.
 func (n *PolicyNotifier) escalationCandidate(state *model.NotificationState,
 	policies []*model.NotificationPolicy, now time.Time, defaultMax int) bool {
 	for _, p := range policies {
@@ -961,12 +955,12 @@ func (n *PolicyNotifier) escalationCandidate(state *model.NotificationState,
 			continue
 		}
 		if q, err := p.QuietHours(); err == nil {
-			if held, _ := q.Holds(state.Severity, now); held {
+			if held, _ := q.Holds("CRITICAL", now); held {
 				continue
 			}
 		}
 		for _, rule := range p.Rules {
-			if !severityMatches(rule.Severity, state.Severity) || rule.Channel == nil || !rule.Channel.Enabled {
+			if rule.Channel == nil || !rule.Channel.Enabled {
 				continue
 			}
 			if _, ok := n.adapters[rule.Channel.ChannelType]; ok {

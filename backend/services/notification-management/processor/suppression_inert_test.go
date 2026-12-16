@@ -70,7 +70,7 @@ func TestSuppressionPrePassHasNoSideEffects(t *testing.T) {
 	require.Equal(t, 1, states[0].EscalationLevel)
 }
 
-func TestEscalationCandidateAgreesWithPlan(t *testing.T) {
+func TestEscalationCandidateIncludesPossibleOwnerRoutes(t *testing.T) {
 	for _, mode := range []string{"due", "not-due", "scoped", "quiet-held", "invalid-quiet", "no-rule", "disabled", "missing-channel", "no-adapter", "exhausted"} {
 		t.Run(mode, func(t *testing.T) {
 			n := testNotifier(map[string]ChannelAdapter{model.ChannelTypeSMTP: &fakeAdapter{}})
@@ -101,7 +101,7 @@ func TestEscalationCandidateAgreesWithPlan(t *testing.T) {
 				state.EscalationLevel = 5
 			}
 			logs := captureLogs(t)
-			require.Equal(t, want, n.escalationCandidate(state, []*model.NotificationPolicy{p}, insideQuiet, 5))
+			require.Equal(t, want || mode == "no-rule", n.escalationCandidate(state, []*model.NotificationPolicy{p}, insideQuiet, 5))
 			require.Empty(t, logs.String(), "candidate checks never log, including invalid stored quiet hours")
 			require.Equal(t, want, len(n.planEscalation(state, []*model.NotificationPolicy{p}, insideQuiet, 5)) > 0)
 		})
