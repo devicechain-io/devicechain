@@ -164,6 +164,29 @@ ALTER TABLE ONLY "user-management".system_settings
  ADD CONSTRAINT system_settings_pkey PRIMARY KEY (key);
 ALTER TABLE ONLY "user-management".user_management_migrations
  ADD CONSTRAINT user_management_migrations_pkey PRIMARY KEY (id);
+CREATE FUNCTION "user-management".preserve_tier_fleet_limits() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ fleet CONSTANT text[] := ARRAY[
+ 'fleetTargetsPerOperation', 'fleetUnpostedLines', 'fleetEvidenceOpenLines',
+ 'fleetRetainedLines', 'fleetAttemptsPerSecond'
+ ];
+ incoming jsonb := COALESCE(NULLIF(NEW.config::jsonb, 'null'), '{}');
+ retained jsonb;
+BEGIN
+ IF jsonb_typeof(incoming) <> 'object' THEN
+ RAISE EXCEPTION 'expected a tier config object';
+ END IF;
+ SELECT jsonb_object_agg(key, value) INTO retained
+ FROM jsonb_each(NULLIF(OLD.config::jsonb, 'null'))
+ WHERE key = ANY(fleet);
+ IF retained IS NOT NULL OR jsonb_exists_any(incoming, fleet) THEN
+ NEW.config := NULLIF((incoming - fleet) || COALESCE(retained, '{}'), '{}')::text;
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE INDEX "idx_user-management_secrets_deleted_at" ON "user-management".secrets USING btree (deleted_at);
 CREATE INDEX "idx_user-management_secrets_name" ON "user-management".secrets USING btree (name);
 CREATE INDEX "idx_user-management_secrets_scope" ON "user-management".secrets USING btree (scope);
@@ -750,6 +773,7 @@ CREATE TABLE "user-management".system_settings (
 CREATE TABLE "user-management".user_management_migrations (
  id character varying(255) NOT NULL
 );
+CREATE TRIGGER preserve_tier_fleet_limits BEFORE UPDATE OF config ON "user-management".iam_tenant_tiers FOR EACH ROW WHEN (((new.revision = old.revision) AND (new.config IS DISTINCT FROM old.config))) EXECUTE FUNCTION "user-management".preserve_tier_fleet_limits();
 CREATE UNIQUE INDEX idx_dead_letters_stream_seq ON "user-management".dead_letters USING btree (stream_seq, append_time);
 CREATE UNIQUE INDEX idx_iam_agent_policies_tenant ON "user-management".iam_agent_policies USING btree (tenant_id);
 CREATE UNIQUE INDEX idx_iam_agent_policy_versions_tenant_version ON "user-management".iam_agent_policy_versions USING btree (tenant_id, version);
