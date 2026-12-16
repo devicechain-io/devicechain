@@ -339,3 +339,38 @@ func TestChartValidatesUnscopedClientCredentials(t *testing.T) {
 		}
 	}
 }
+
+// ROLLING UPGRADE. A v1.17 pod refuses unscopedClientCredentials=enforce at startup, and old
+// and new pods overlap during an upgrade, so the chart must never write the key unless the
+// operator did. The default document omits it; an explicit observe or enforce survives the
+// render and the services' typed load unchanged.
+func TestRenderedDocumentCarriesUnscopedClientCredentialsOnlyWhenSet(t *testing.T) {
+	t.Parallel()
+	ch := chartForTest(t)
+	for _, tc := range []struct {
+		name string
+		ta   map[string]interface{}
+		want string
+	}{
+		{"default omits the key", nil, ""},
+		{"explicit observe", map[string]interface{}{"unscopedClientCredentials": "observe"}, "observe"},
+		{"explicit enforce", map[string]interface{}{"unscopedClientCredentials": "enforce"}, "enforce"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := renderInstanceConfigDocument(t.Context(), ch, tokenAudienceValues(tlsIngress("iot.example.com"), "full", "", tc.ta))
+			if err != nil || raw == nil {
+				t.Fatalf("render: %v", err)
+			}
+			if has := strings.Contains(string(raw), `"unscopedClientCredentials"`); has != (tc.want != "") {
+				t.Errorf("document carries unscopedClientCredentials = %v, want %v:\n%s", has, tc.want != "", raw)
+			}
+			cfg, err := loadInstanceConfigDocument(raw)
+			if err != nil {
+				t.Fatalf("the services would refuse to start on this document: %v\n%s", err, raw)
+			}
+			if got := cfg.Infrastructure.TokenAudience.UnscopedClientCredentials; got != tc.want {
+				t.Errorf("unscopedClientCredentials = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
