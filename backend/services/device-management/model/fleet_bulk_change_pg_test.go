@@ -373,8 +373,9 @@ func TestFleetPGBulkChangeHoldAfterATransition(t *testing.T) {
 	require.NoError(t, peer.Model(&FleetOperation{}).Where("id = ?", op.ID).
 		Updates(map[string]any{"dispatch": FleetDispatchPaused, "execution_epoch": op.ExecutionEpoch + 1}).Error)
 	committed := releaseWhenBlocked(t, api, ctx, peer, nil)
-	require.NoError(t, api.storeFleetHold(api.RDB.DB(ctx), op, FleetHoldPostError), "the hold transaction completes")
-	released := <-committed
+	stored := api.storeFleetHold(api.RDB.DB(ctx), op, FleetHoldPostError)
+	released := <-committed // joined before any assertion, so teardown never races the peer
+	require.NoError(t, stored, "the hold transaction completes")
 	require.NoError(t, released.err)
 	f6sResult(t, "a hold decided before a committed transition is not stored", "", readHoldCode(t, api, ctx, op))
 	if t.Failed() {
@@ -398,8 +399,9 @@ func TestFleetPGBulkChangeHoldAfterARecovery(t *testing.T) {
 		return api.RDB.DB(context.WithoutCancel(ctx)).Model(&FleetOperationLine{}).Where("id = ?", lines[0].ID).
 			Updates(map[string]any{"attempts": 0, "last_error_code": ""}).Error
 	})
-	require.NoError(t, api.storeFleetHold(db, op, FleetHoldPostError), "the hold transaction completes")
-	released := <-committed
+	stored := api.storeFleetHold(db, op, FleetHoldPostError)
+	released := <-committed // joined before any assertion, so teardown never races the peer
+	require.NoError(t, stored, "the hold transaction completes")
 	require.NoError(t, released.err)
 	f6sResult(t, "a recovered dependency's hold is not stored", "", readHoldCode(t, api, ctx, op))
 	if t.Failed() {
