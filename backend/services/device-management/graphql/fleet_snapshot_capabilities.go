@@ -8,6 +8,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/ledger"
 )
 
@@ -47,5 +48,6 @@ func (r *SchemaResolver) BulkChangeSnapshotCapabilities(ctx context.Context) (*B
 	if err := auth.Authorize(ctx, auth.FleetOperate); err != nil {
 		return nil, err
 	}
-	return &BulkChangeSnapshotCapabilitiesResolver{capabilities: model.FleetSnapshotCapabilities()}, nil
+	api, _ := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	return &BulkChangeSnapshotCapabilitiesResolver{capabilities: api.SnapshotCapabilities()}, nil
 }

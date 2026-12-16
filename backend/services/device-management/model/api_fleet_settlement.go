@@ -53,7 +53,8 @@ const (
 // Cursor state is process-local; correctness comes from the line CAS, never this cursor.
 type fleetSettlementCursor struct {
 	sync.Mutex
-	after string
+	after     string
+	lineAfter map[string]uint // deadline scans, by tenant
 }
 
 func fleetSettlementTable(db *gorm.DB, model string) string {
@@ -381,6 +382,12 @@ func (api *Api) settleFleetLines(ctx context.Context, fast, due bool) (int64, er
 	db := api.RDB.DB(ctx)
 	var total int64
 	var after uint
+	cursor := &api.fleetSettlementDeadlineCursor
+	if due {
+		cursor.Lock()
+		after = cursor.lineAfter[tenant]
+		cursor.Unlock()
+	}
 	undecided := 0
 	var lastUndecided error
 	touched := map[int64]bool{}
@@ -399,11 +406,20 @@ func (api *Api) settleFleetLines(ctx context.Context, fast, due bool) (int64, er
 			return total, err
 		}
 		if len(rows) == 0 {
+			// The last pass may have hit its bound exactly at the end.
+			if scanned == 0 && after != 0 {
+				after = 0
+				continue
+			}
+			after = 0
 			break
 		}
 		after = rows[len(rows)-1].ID
 		scanned += len(rows)
 		last := fleetSettlementPageDone(rows, limit)
+		if last {
+			after = 0
+		}
 		documents := make(map[fleetSettlementDocumentKey]map[string]ledger.Raw)
 		seals := make(fleetSettlementSeals)
 		type decision struct {
@@ -476,6 +492,20 @@ func (api *Api) settleFleetLines(ctx context.Context, fast, due bool) (int64, er
 		if last {
 			break
 		}
+	}
+	// Resume after the last candidate, even if none could be decided.
+	// At the end, wrap so earlier lines can be retried on the next pass.
+	if due {
+		cursor.Lock()
+		if after == 0 {
+			delete(cursor.lineAfter, tenant)
+		} else {
+			if cursor.lineAfter == nil {
+				cursor.lineAfter = make(map[string]uint)
+			}
+			cursor.lineAfter[tenant] = after
+		}
+		cursor.Unlock()
 	}
 	// Retry a prior pass's failed close after its last line left the awaiting
 	// index. Filter ready headers before LIMIT so unresolved ones cannot starve it.

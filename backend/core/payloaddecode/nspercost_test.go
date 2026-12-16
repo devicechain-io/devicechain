@@ -163,41 +163,6 @@ func nsCases() []nsCase {
 	return cs
 }
 
-// A6: the declared cost of every native is checked against MEASURED time on an adversarial
-// corpus, not against the native's own declaration: a native that under-declares (statically
-// AND at run time, so the two agree) stands out as an outlier in ns per declared unit. The
-// runtime limit cannot catch it; this test does. JSON parsing is charged too (ParseCost), so
-// the same ratio validates its calibration.
-func TestNativeCostsMatchMeasuredTime(t *testing.T) {
-	skipUnlessPerfGate(t)
-	var worst float64
-	var rows []string
-	for _, c := range nsCases() {
-		p := mustCompile(t, c.doc, nil)
-		if _, err := p.Decode(c.in); err != nil {
-			t.Fatalf("%s: the adversarial input must decode: %v", c.name, err)
-		}
-		declared := float64(p.CostFor(c.in))
-		ns := nsPerOp(p, c.in, 9)
-		// A noisy sample on a shared machine can only inflate a time, never shorten it, so a
-		// case over the bound is measured again (twice) and judged on its best: an
-		// under-declaring native stays over the bound on every attempt.
-		for retry := 0; retry < 2 && ns/declared > maxNSPerCost; retry++ {
-			ns = min(ns, nsPerOp(p, c.in, 9))
-		}
-		ratio := ns / declared
-		worst = max(worst, ratio)
-		rows = append(rows, fmt.Sprintf("%-24s declared %7.0f  measured %9.0f ns  = %7.2f ns/unit", c.name, declared, ns, ratio))
-		if ratio > maxNSPerCost {
-			t.Errorf("%s: %.0f ns/unit is over the bound of %d: the cost model under-declares", c.name, ratio, maxNSPerCost)
-		}
-	}
-	for _, r := range rows {
-		t.Log(r)
-	}
-	t.Logf("worst ns per declared unit: %.2f (bound %d)", worst, maxNSPerCost)
-}
-
 // scalingNS is the extra time per call a native spends on a maximal frame compared with a tiny
 // one: the same call, at an offset valid in both, repeated n times in one expression. A native
 // whose declared cost is a constant must spend about the same on both; one that walks the

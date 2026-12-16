@@ -1,0 +1,151 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The PERF LANE: wall-clock speed and throughput measurement, nightly and on every release tag.
+#
+# WHY NOT ON PULL REQUESTS
+#
+# A speed or throughput assertion is red or green by the runner's mood, and CI minutes are the
+# scarce resource. Tests that assert time or a rate live behind the build tag `perf` (alone, or as
+# `integration && perf` for database suites) in *_perf_test.go files, and run only here. Every
+# one keeps a DETERMINISTIC per-PR guard that fails on every run whatever the runner's speed
+# (statement and row-write counts, a controlled clock, exact outputs). hack/check-no-untagged-wallclock.sh
+# keeps new wall-clock assertions out of the per-PR suites.
+#
+# WHAT RUNS
+#
+#   decoder   backend/core/payloaddecode: the paired timing gate against Cut A's flatten, its planted-slow-native
+#             control, the tracker overhead and the ns-per-declared-cost check.
+#   settlement  device-management: the reconciler's settlement throughput backstops (scalar 450/s,
+#             keyed 380/s) on real PostgreSQL.
+#
+# ZERO TESTS CANNOT PASS. Each group pipes `go test -json` through hack/check-perf-count.sh, which names the
+# tests it expects and fails when one did not run and pass (a mistyped tag compiles nothing and prints
+# `ok [no tests to run]`). Both guards have self-tests that run in ci.yml (step "perf lane guards").
+#
+# WHEN, AND WHAT A RED RUN MEANS
+#
+# Nightly at an off-peak minute, on every release tag push (the same tag filter as release.yml), and
+# on demand. It runs ALONGSIDE the release workflow, it does not gate it: before cutting a tag,
+# dispatch it against the candidate commit and read the result. Like the other nightlies, a red
+# run is the alert: GitHub emails the maintainer when a scheduled workflow fails on the default branch,
+# the `perf lane verdict` job below turns any red group into one named error, and the raw `go test -json` stream is
+# kept as an artifact. A red night with no code change is first a question about the host (a hosted 4-vCPU
+# runner): rerun before chasing it.
+name: perf
+
+on:
+  schedule:
+    # 05:53 UTC daily. Not on the hour (the scheduler queues heavily at :00), and clear of the other nightlies.
+    - cron: '53 5 * * *'
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  decoder:
+    if: github.repository == 'devicechain-io/devicechain'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+      - name: go mod download
+        run: hack/go-mod-download.sh --workspace
+      - name: Decoder timing gates
+        working-directory: backend/core
+        env:
+          # The two untagged scaling checks in the same package skip without this; the nightly runs them too.
+          DECODE_PERF_GATE: "1"
+        run: |
+          set -o pipefail
+          go test -tags perf -count=1 -p 1 -timeout 20m -json ./payloaddecode/ | tee "$RUNNER_TEMP/decoder.json" |
+            "$GITHUB_WORKSPACE/hack/check-perf-count.sh" \
+              TestPerfGate TestPerfGateGoesRedWithSlowNative TestCostTrackerOverhead TestNativeCostsMatchMeasuredTime \
+              TestFixedCostNativesDoNotScaleWithTheFrame TestNativeCostChecksFlagUnderDeclaration
+      - name: Upload the raw test events
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: perf-decoder
+          path: ${{ runner.temp }}/decoder.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  settlement:
+    if: github.repository == 'devicechain-io/devicechain'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        # The same pinned image hack/integration-tests.sh starts.
+        image: timescale/timescaledb:latest-pg16@sha256:61f891691050da6032023c01ea885730eeeba06b7c17b403e7d0b9c49c37dfe9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DC_IT_PGHOST: 127.0.0.1
+      DC_IT_PGPORT: '5432'
+      DC_IT_PGUSER: postgres
+      DC_IT_PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+      - name: go mod download
+        run: hack/go-mod-download.sh --workspace
+      - name: Settlement throughput backstops
+        working-directory: backend/services/device-management
+        run: |
+          set -o pipefail
+          go test -tags 'integration perf' -count=1 -p 1 -timeout 30m -json \
+            -run '^TestSettlementSustainsFiveHundredPerSecondOnPostgres$' ./model/ | tee "$RUNNER_TEMP/settlement.json" |
+            "$GITHUB_WORKSPACE/hack/check-perf-count.sh" \
+              TestSettlementSustainsFiveHundredPerSecondOnPostgres \
+              TestSettlementSustainsFiveHundredPerSecondOnPostgres/scalar \
+              TestSettlementSustainsFiveHundredPerSecondOnPostgres/keyed
+      - name: Upload the raw test events
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: perf-settlement
+          path: ${{ runner.temp }}/settlement.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  verdict:
+    name: perf lane verdict
+    if: always() && github.repository == 'devicechain-io/devicechain'
+    needs: [decoder, settlement]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Name what went red
+        run: |
+          echo "decoder=${{ needs.decoder.result }} settlement=${{ needs.settlement.result }}"
+          if [ "${{ needs.decoder.result }}" != success ] || [ "${{ needs.settlement.result }}" != success ]; then
+            echo "::error::PERF LANE RED at ${GITHUB_SHA}: a wall-clock gate failed, or a perf test did not run (see the failing group's log and its perf-* artifact). It gates no merge; read it before tagging."
+            exit 1
+          fi

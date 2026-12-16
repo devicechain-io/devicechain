@@ -1,0 +1,33 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Values for the Preview devicechain-fleet chart. The surface is deliberately
+# small: the workload's mode, arguments, replica count and permissions are FIXED
+# in the templates, because the fleet manager this chart runs is observation-only
+# and none of those is a setting an operator should be able to widen.
+# `dcctl fleet-manager install` supplies image.tag and image.digest from the
+# release it was built for; a direct `helm install` must supply image.tag.
+
+image:
+  # Registry (and optional path) the operator image is pulled from. The image
+  # is always <registry>/operator, the image the release publishes.
+  registry: ghcr.io/devicechain-io
+  # Release tag of the operator image, e.g. v1.17.0. Required: there is no
+  # floating default, so a render can never pull a tag nobody chose.
+  tag: ""
+  # Optional sha256 digest. When set the image is pinned by digest as well as tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Names of Secrets in the release namespace used to pull the image.
+imagePullSecrets: []
+
+# The operator running its instance controllers measured about 12m CPU and 36Mi
+# working set at idle; this mode watches one cluster-scoped resource and sits below that.
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi

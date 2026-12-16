@@ -37,11 +37,31 @@ shadow_failures() {
   ]'
 }
 
-# A DM write whose prefetch lost the race is judged as an evidence gap. Every
-# committed generation gets this judgment, not only the last one tried.
+# A DM write whose evidence read did not finish is judged as an evidence gap.
+# Every committed generation gets this judgment, not only the last one tried.
+# The gap's reason is the receipt's own, one of dm_gap_reasons.
 gap_sample() {
   jq -nc --argjson rows "$1" '{success:true,attempts:0,controlAttempts:0,revisionDelta:1,controlDelta:1,
-    rows:$rows,result:"UNKNOWN",reason:"WRITE_BOUNDARY_UNVERIFIED",claim:""}'
+    rows:$rows,result:"UNKNOWN",reason:($rows[0].reason // "WRITE_BOUNDARY_UNVERIFIED"),claim:""}'
+}
+
+# Writes tolerated while the evidence reader has no free slot (about a minute).
+unavailable_budget=30
+
+unavailable_gap() {
+  jq -e 'length==1 and .[0].result=="UNKNOWN" and .[0].reason=="CLAIM_STORE_UNAVAILABLE"' <<<"$1" >/dev/null
+}
+
+# The UNKNOWN reasons a DM direct write records when its evidence read is
+# missing rather than wrong: a busy evidence reader (CLAIM_STORE_UNAVAILABLE),
+# a read still running at the deadline (TIMEOUT), a cancelled caller
+# (BUDGET_EXHAUSTED), and the previous release's capture that did not wait
+# (WRITE_BOUNDARY_UNVERIFIED). Any other UNKNOWN is a defect, never a gap. All
+# are retried; CLAIM_STORE_UNAVAILABLE is never the final, judged answer.
+dm_gap_reasons='["WRITE_BOUNDARY_UNVERIFIED","TIMEOUT","CLAIM_STORE_UNAVAILABLE","BUDGET_EXHAUSTED"]'
+dm_gap_reason() {
+  jq -er --argjson gaps "$dm_gap_reasons" 'if length==1 and .[0].result=="UNKNOWN" and (.[0].reason as $r | $gaps | index($r)) != null
+    then .[0].reason else empty end' <<<"$1"
 }
 
 # The journal refuses a second readiness read inside its interval, so a retry
@@ -58,6 +78,21 @@ vacuous_control() {
 stale_extra() {
   jq -e --argjson e "$1" '[.data.tenantControlAdmissionReadiness.blockers[]?
     | select(.code|endswith("_STALE")) | select(. as $b | $e | index([$b]) == null)] | length > 0' <<<"$2" >/dev/null
+}
+
+# A retry is allowed only when removing the unexpected *_STALE blockers leaves
+# EXACTLY the expected multiset: stale stamps may be the only discrepancy.
+stale_retry() {
+  stale_extra "$1" "$2" || return 1
+  jq -e --argjson e "$1" '.data.tenantControlAdmissionReadiness |=
+    (.blockers |= [.[] | select((.code|endswith("_STALE")|not) or (. as $b | $e | index([$b]) != null))]
+     | .prepared=($e==[]) | .ready=.prepared)' <<<"$2" |
+    judge_readiness "$1"
+}
+
+# True when the reply lists this exact blocker: the planted defect was seen.
+has_blocker() {
+  jq -e --argjson b "$1" '.data.tenantControlAdmissionReadiness.blockers | index([$b]) != null' <<<"$2" >/dev/null
 }
 
 require_clean() {
@@ -189,12 +224,34 @@ PODS
   # A stale path list is replaced, not merged: writers stay, paths come from the journals.
   [[ "$(with_paths '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"old"}]'       '[{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]')" ==     '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]' ]] ||
     die "with_paths kept a stale path or dropped a writer"
+  # A briefly unavailable claim store is a retried gap too; an unrelated reason is not.
+  dm_gap_reason '[{"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE"}]' >/dev/null || die "an unavailable claim store was not retried"
+  dm_gap_reason '[{"result":"UNKNOWN","reason":"WRITE_BOUNDARY_UNVERIFIED"}]' >/dev/null || die "a lost prefetch race was not retried"
+  unavailable_gap '[{"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE"}]' || die "a busy evidence reader was not recognised"
+  ! unavailable_gap '[{"result":"UNKNOWN","reason":"WRITE_BOUNDARY_UNVERIFIED"}]' || die "a lost prefetch race was called a busy reader"
+  (( unavailable_budget >= 20 )) || die "the evidence-reader wait is shorter than the reads it waits for"
+  [[ "$(declare -f write_effect)" == *'unavailable_gap "$rows"'* && "$(declare -f write_effect)" == *'try=$((try-1))'* ]] ||
+    die "write_effect does not wait for a busy evidence reader"
+  ! dm_gap_reason '[{"result":"ADMITTED","reason":"NONE"}]' >/dev/null || die "a decided receipt was retried"
+  ! dm_gap_reason '[{"result":"UNKNOWN","reason":"POLICY_UNAVAILABLE"}]' >/dev/null || die "an unrelated gap was retried"
+  [[ "$(shadow_failures <<<"$(gap_sample '[{"mode":"SHADOW","action":"CONTINUE","baseline":"COMMITTED","result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE","claim_token":""}]')")" == '[]' ]] ||
+    die "a clean store-unavailable gap was refused"
   # A retried DM write is judged as a gap before it is forgotten.
   sample="$(gap_sample '[{"mode":"SHADOW","action":"CONTINUE","baseline":"COMMITTED","result":"UNKNOWN","reason":"WRITE_BOUNDARY_UNVERIFIED","claim_token":""}]')"
   [[ "$(shadow_failures <<<"$sample")" == '[]' ]] || die "a clean gap receipt was refused"
   for change in '.baseline="CHECKED"' '.mode="ENFORCE"' '.action="REFUSE"' '.claim_token="hold"'; do
     [[ "$(gap_sample "$(jq -c "[.rows[0] | $change]" <<<"$sample")" | shadow_failures)" != '[]' ]] ||
       die "a gap receipt with $change was accepted"
+  done
+  # Only a missing evidence read is a gap; a wrong one is a defect.
+  for reason in WRITE_BOUNDARY_UNVERIFIED TIMEOUT CLAIM_STORE_UNAVAILABLE BUDGET_EXHAUSTED; do
+    [[ "$(dm_gap_reason "[{\"result\":\"UNKNOWN\",\"reason\":\"$reason\"}]")" == "$reason" ]] ||
+      die "a $reason gap was not recognised"
+    [[ "$(gap_sample "$(jq -c ".rows[0].reason=\"$reason\" | .rows" <<<"$sample")" | shadow_failures)" == '[]' ]] ||
+      die "a clean $reason gap receipt was refused"
+  done
+  for row in '{"result":"UNKNOWN","reason":"INVALID_EVIDENCE"}' '{"result":"UNKNOWN","reason":"READER_PANIC"}' '{"result":"ADMITTED","reason":"NONE"}'; do
+    [[ -z "$(dm_gap_reason "[$row]" || true)" ]] || die "$row was taken for an evidence gap"
   done
   # A deletion control over an unobserved path is vacuous and must not pass.
   extra='{"area":"device-management","code":"PATH_OBSERVATION_MISSING","subject":"shared_attribute"}'
@@ -206,6 +263,26 @@ PODS
   ! stale_extra '[{"area":"a","code":"COMMAND_VERDICT_STALE","subject":""}]' "$clean" || die "an expected stale blocker was retried"
   ! stale_extra '[]' '{"data":{"tenantControlAdmissionReadiness":{"blockers":[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"}]}}}' ||
     die "a non-stale blocker was retried"
+  # A stale blocker never excuses another discrepancy: a missing writer plus a stale stamp is not retried.
+  clean='{"data":{"tenantControlAdmissionReadiness":{"tenant":"east","effectiveMode":"SHADOW","active":false,"prepared":false,"ready":false,
+    "blockers":[{"area":"a","code":"COMMAND_VERDICT_STALE","subject":""}]}}}'
+  tenant=east
+  stale_retry '[]' "$clean" || die "a lone stale blocker was not retried"
+  ! stale_retry '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"}]' "$clean" || die "a missing writer was hidden by a stale blocker"
+  ! stale_retry '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"}]'     "$(jq '.data.tenantControlAdmissionReadiness.blockers+=[{"area":"a","code":"LIVE_OLD_WRITER","subject":"q"}]' <<<"$clean")" ||
+    die "a wrong writer subject was hidden by a stale blocker"
+  # The planted blocker must be in the accepted reply, whatever the path list says by then.
+  extra='{"area":"device-management","code":"PATH_OBSERVATION_MISSING","subject":"shared_attribute"}'
+  has_blocker "$extra" "$(jq --argjson b "$extra" '.data.tenantControlAdmissionReadiness.blockers=[$b]' <<<"$clean")" || die "a planted blocker was not found"
+  ! has_blocker "$extra" "$(jq '.data.tenantControlAdmissionReadiness.blockers=[]' <<<"$clean")" || die "a repaired path passed as the planted blocker"
+  [[ "$(declare -f defect)" == *'probe "$expected" "$reply" "$blocker"'* ]] || die "a planted defect is not required in the accepted reply"
+  # A terminating writer is refreshed BEFORE its deletion, and nothing slow runs between the delete and the census.
+  local body
+  body="$(declare -f mixed)"
+  body="${body#*terminating\)}"
+  body="${body%%;;*}"
+  [[ "$body" == *'write_effect'*'terminate_copy'* && "$body" != *'terminate_copy'*'write_effect'* ]] ||
+    die "the terminating writer is not refreshed before its deletion"
   # The retry must wait out the readiness interval (the journal's is one second).
   (( readiness_gap > 1 )) || die "readiness retries are not spaced"
   [[ "$(declare -f probe)" == *'sleep "$readiness_gap"'* ]] || die "probe retries without waiting"
@@ -368,7 +445,7 @@ with_paths() {
 }
 
 probe() {
-  local want="$1" preset="${2:-}" expected reply revision before after i n
+  local want="$1" preset="${2:-}" must="${3:-}" expected reply revision before after i n
   for ((n=0;n<6;n++)); do
     for ((i=0;i<5;i++)); do
       before="$(current_paths)"
@@ -380,11 +457,15 @@ probe() {
     done
     [[ "$before" == "$after" ]] || die "observed paths kept moving: $before then $after"
     expected="$(with_paths "$want" "$after")"
-    if judge_readiness "$expected" <<<"$reply"; then break; fi
+    if judge_readiness "$expected" <<<"$reply"; then
+      # The path list is derived afresh, so a planted path defect must still be IN the answer.
+      [[ -z "$must" ]] || has_blocker "$must" "$reply" || die "inconclusive: the planted blocker $must was repaired before it was read"
+      break
+    fi
     # A policy floor or verdict stamp is repaired by its refresher a moment
     # after the write that expired it. Retry only when the reply differs by
     # such a blocker; the answer finally accepted is still exact.
-    [[ "$n" -lt 5 ]] && stale_extra "$expected" "$reply" || die "wanted $expected, got $reply"
+    [[ "$n" -lt 5 ]] && stale_retry "$expected" "$reply" || die "wanted $expected, got $reply"
     preset=""
     sleep "$readiness_gap"
   done
@@ -422,17 +503,17 @@ head_revision() {
     WHERE tenant_id='$tenant' AND device_id=$device"
 }
 
-# The DM prefetch reads claims beside the write and never delays it, so a
-# write that commits first records an evidence gap (UNKNOWN /
-# WRITE_BOUNDARY_UNVERIFIED) by design. That is routine while the evidence
-# reader (two connections) is still busy with the preceding bulk-change
-# stage, or with the coverage reads a queued command keeps asking for. Retry
-# the EFFECT, never the judgment: each attempt is its own write and
-# generation, judged in full. A write still gapped after five is judged as a
-# gap. The direct-write capture never waits for its prefetch, and on an idle
-# PostgreSQL it loses nearly every time, so a decided DM verdict cannot be
-# required here; the counts are printed. The CD leg carries the raw
-# would-refuse evidence, and Harborpulse the DM bulk path's.
+# The DM prefetch reads claims beside the write. The write joins it before
+# its transaction, within one 100 ms deadline from its launch, and a read that
+# is refused or still running records an evidence gap (UNKNOWN, see
+# dm_gap_reasons) by design. That is routine while the evidence reader (two
+# connections) is still busy with the preceding bulk-change stage, or with the
+# coverage reads a queued command keeps asking for. Retry the EFFECT, never the
+# judgment: each attempt is its own write and generation, judged in full. A
+# write still gapped after five is judged as a gap with its own reason. One
+# write may gap every try on a slow runner, but a run in which NO direct write
+# was decided is a capture that never judges, and the run fails on it. The CD
+# leg carries the raw would-refuse evidence, and Harborpulse the DM bulk path's.
 receipt_rows() {
   local db="$1" query="$2" i rows=""
   for ((i=0;i<30;i++)); do
@@ -444,7 +525,7 @@ receipt_rows() {
 }
 
 write_effect() {
-  local area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation
+  local unavailable=0 area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation gap
   # The hold refuses the command. An operator's direct SHARED write is
   # admitted under it, so the DM leg expects ADMITTED either way.
   if [[ -n "$hold" && "$area" == "$cd_area" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
@@ -466,22 +547,36 @@ write_effect() {
         AND j.stage='attribute_observation' AND j.kind='DIRECT'"
       rows="$(receipt_rows "$db" "$query")"
       [[ -n "$rows" ]] || die "no winning receipt for $id"
-      if ! jq -e 'length==1 and .[0].result=="UNKNOWN" and .[0].reason=="WRITE_BOUNDARY_UNVERIFIED"' <<<"$rows" >/dev/null; then
+      gap="$(dm_gap_reason "$rows" || true)"
+      if [[ -z "$gap" ]]; then
         dm_decided=$((dm_decided+1))
         break
+      fi
+      if unavailable_gap "$rows"; then
+        # The evidence reader has two slots and refuses a third read instead of
+        # queueing it. Slots stay held while the preceding stages' reads finish,
+        # which can outlast five quick writes. Wait for them, judging every
+        # receipt in full; a store that never frees a slot fails loudly.
+        unavailable=$((unavailable+1))
+        (( unavailable <= unavailable_budget )) || die "the claim store stayed unavailable for $id ($unavailable writes)"
+        require_clean "$(gap_sample "$rows")"
+        echo "$id: the evidence reader is busy (claim store unavailable); writing again"
+        sleep 2
+        try=$((try-1))
+        continue
       fi
       if [[ "$try" -eq 5 ]]; then
         # Still a gap: judge it AS a gap. The effect, SHADOW / CONTINUE and the
         # receipt's identity are still required; only the raw verdict is absent.
         dm_gaps=$((dm_gaps+1))
-        result=UNKNOWN; reason=WRITE_BOUNDARY_UNVERIFIED; claim=""
+        result=UNKNOWN; reason="$gap"; claim=""
         echo "$id: evidence gap after $try writes; judged as a gap"
         break
       fi
       # A retry must not launder a bad receipt: judge this gap in full, as the
       # final one is, before its generation is forgotten.
       require_clean "$(gap_sample "$rows")"
-      echo "$id: the prefetch lost the race to its write (evidence gap); writing again"
+      echo "$id: no evidence read for its write ($gap, an evidence gap); writing again"
       sleep 2
     done
   else
@@ -588,12 +683,19 @@ mixed() {
           code=LIVE_OLD_WRITER
           forward "$pod"
           write_effect "$area" "$url" ;;
-        terminating) terminate_copy ;;
+        terminating)
+          # Refresh both owners first: nothing slow may run between the
+          # deletion request and the census, or the pod could be gone.
+          write_effect "$dm" "$dm_url"
+          write_effect "$cd_area" "$cd_url"
+          terminate_copy ;;
       esac
-      # Journal traffic drives both policy refreshers. A long image pull
-      # must not leave the untouched owner with a stale projection.
-      write_effect "$dm" "$dm_url"
-      write_effect "$cd_area" "$cd_url"
+      if [[ "$kind" != terminating ]]; then
+        # Journal traffic drives both policy refreshers. A long image pull
+        # must not leave the untouched owner with a stale projection.
+        write_effect "$dm" "$dm_url"
+        write_effect "$cd_area" "$cd_url"
+      fi
       additions="$(inventory | jq -ce --arg p "$pod" --arg a "$area" --arg c "$code" '
         [.[] | select(.subject==$p) | if .area==$a then .code=$c else . end] |
         select(any(.[]; .area==$a and .code==$c))')"
@@ -651,7 +753,7 @@ defect() {
     sql "$restore_db" "$restore"
     restore=""
   done
-  probe "$expected" "$reply"
+  probe "$expected" "$reply" "$blocker"
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
   sql "$restore_db" "$restore"
@@ -749,6 +851,7 @@ shadow() {
   unchanged
   [[ "$planted" == true ]] || die "live controls did not run"
   echo "DM direct writes: $dm_decided decided, $dm_gaps judged as evidence gaps"
+  (( dm_decided > 0 )) || die "no DM direct write was decided: every one of $dm_gaps was an evidence gap"
   echo "SHADOW mixed writers and independent controls passed"
 }
 

@@ -5,12 +5,12 @@ package model
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/stretchr/testify/require"
@@ -22,14 +22,22 @@ const settlementPatchImage = `{"alpha":{"present":false,"generation":4},"zone":{
 
 func settlementStampJSON(t *testing.T, tenant string, enforced bool) string {
 	t.Helper()
-	stamp := fleetSettlementStamp{Tenant: tenant, Mode: control.ModeShadow, Action: control.ActionContinue,
-		Generations: map[string]int64{"alpha": 4, "zone": 2}}
+	op := &FleetOperation{TargetKind: fleetTargetKindSnapshot}
+	op.TenantId = tenant
+	op.ClaimsRequired.Bool, op.ClaimsRequired.Valid = enforced, true
+	receipt := &AttributeReceipt{Changes: []AttributeChange{
+		{Scope: "SHARED", Key: "alpha", Generation: 4},
+		{Scope: "SHARED", Key: "zone", Generation: 2},
+	}}
 	if enforced {
-		stamp.Mode, stamp.Epoch, stamp.Revision = control.ModeEnforce, 13, 5
+		receipt.activation = control.Activation{Mode: control.ModeEnforce, Verified: true}
+		receipt.activation.Tenant, receipt.activation.Epoch, receipt.activation.Revision = tenant, 13, 5
+		receipt.controlRows = []controljournal.Row{{Point: "alpha"}, {Point: "zone"}}
 	}
-	b, err := json.Marshal(stamp)
+	_, stamp, err := fleetPostingImages(op, receipt, map[string]fleetValueImage{"alpha": {}, "zone": {}})
 	require.NoError(t, err)
-	return string(b)
+	require.True(t, stamp.Valid)
+	return stamp.String
 }
 
 func keyedSettlementFixture(t *testing.T, enforced bool) (snapshotPlannerFixture, *FleetOperationLine) {
@@ -54,6 +62,17 @@ func keyedSettlementFixture(t *testing.T, enforced bool) (snapshotPlannerFixture
 		"claim_verdict": settlementStampJSON(t, op.TenantId, enforced), "settle_by": time.Now().UTC().Add(-time.Minute),
 	}).Error)
 	return f, line
+}
+
+func TestKeyedSettlementReadsPostedClaim(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	require.Equal(t, FleetPosted, e.post(t).Outcome)
+	line := e.reload(t)
+	settlementReport(t, e.api.RDB.DB(e.ctx), &line, line.PostedRevision.Int64, "APPLIED", "REPORT")
+	n, err := e.api.ReconcileFleetLines(e.ctx, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	require.Equal(t, "CONFIRMED", e.reload(t).Settlement.String)
 }
 
 func TestKeyedSettlementPasses(t *testing.T) {
@@ -96,10 +115,10 @@ func TestKeyedSettlementPasses(t *testing.T) {
 
 func TestKeyedSettlementRejectsInvalidEvidenceBeforeDeadline(t *testing.T) {
 	f, line := keyedSettlementFixture(t, true)
-	require.NoError(t, f.db.Model(line).Update("posted_revision", nil).Error)
 	require.NoError(t, f.db.First(line, line.ID).Error)
 	stamp := line.ClaimVerdict.String
 	for name, updates := range map[string]map[string]any{
+		"revision":    {"posted_revision": nil},
 		"version":     {"image_version": 3},
 		"scalar":      {"image_version": 1},
 		"missing":     {"claim_verdict": nil},
@@ -115,7 +134,7 @@ func TestKeyedSettlementRejectsInvalidEvidenceBeforeDeadline(t *testing.T) {
 		"seal unset":  {"posted_value": strings.Replace(settlementPatchImage, `"alpha":{"present":false`, `"alpha":{"present":true`, 1)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			original := map[string]any{"image_version": 2, "claim_verdict": stamp, "posted_value": settlementPatchImage, "target_incarnation": line.TargetId.Int64}
+			original := map[string]any{"image_version": 2, "posted_revision": 5, "claim_verdict": stamp, "posted_value": settlementPatchImage, "target_incarnation": line.TargetId.Int64}
 			require.NoError(t, f.db.Model(line).Updates(original).Error)
 			require.NoError(t, f.db.Model(line).Updates(updates).Error)
 			n, err := f.api.DeadlineFleetLines(f.ctx)
@@ -179,28 +198,45 @@ func TestSettlementPageLocksAndByteBudget(t *testing.T) {
 	require.NoError(t, db.CreateInBatches(lines, 50).Error)
 	require.NoError(t, db.CreateInBatches(docs, 50).Error)
 	require.NoError(t, db.CreateInBatches(reports, 50).Error)
-	rows, err := fleetSettlementRead(db, line.TenantId, line.ID, fleetSettlementBatch, false, false)
+	// The original line consumes page bytes but has no report to write.
+	rows, err := fleetSettlementRead(db, line.TenantId, 0, fleetSettlementBatch, false, false)
 	require.NoError(t, err)
-	require.NotEmpty(t, rows)
-	require.Less(t, len(rows), count)
+	require.Greater(t, len(rows), 1)
+	require.Equal(t, line.ID, rows[0].ID)
+	split := len(rows) - 1
+	require.Less(t, split, count)
+	var ids []uint
+	for _, l := range lines {
+		ids = append(ids, l.ID)
+	}
+	pages := [][]uint{ids[:split], ids[split:]}
 
-	var locked int64
+	var locked []uint
+	remaining := 0
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:settle-lock", func(tx *gorm.DB) {
 		if lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking); ok && lock.Strength == "UPDATE" {
 			order := tx.Statement.Clauses["ORDER BY"].Expression.(clause.OrderBy)
 			require.Equal(t, "id", order.Columns[0].Column.Name)
 			require.False(t, order.Columns[0].Desc)
-			locked += tx.RowsAffected
+			locked = append(locked, *tx.Statement.Dest.(*[]uint)...)
 		}
 	}))
 	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:settle-write", func(tx *gorm.DB) {
 		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "FleetOperationLine" {
-			require.Positive(t, locked, "must lock the page before a counter update")
-			locked--
+			if remaining == 0 {
+				require.NotEmpty(t, pages)
+				require.Equal(t, pages[0], locked, "lock the entire page before its first counter update")
+				remaining = len(pages[0])
+				pages = pages[1:]
+				locked = nil
+			}
+			remaining--
 		}
 	}))
 	n, err := api.ReconcileFleetLines(ctx, false)
 	require.NoError(t, err)
 	require.EqualValues(t, count, n)
-	require.Zero(t, locked)
+	require.Empty(t, pages)
+	require.Empty(t, locked)
+	require.Zero(t, remaining)
 }

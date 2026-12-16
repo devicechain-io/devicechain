@@ -194,6 +194,13 @@ func TestFenceReleaseRequiresEpochAndGuardAcknowledgementsBeforeFloorConsumers(t
 		// cmd/replaymanifest/main_test.go.
 		"cli/replaymanifest/generate.go":                true,
 		"cli/replaymanifest/cmd/replaymanifest/main.go": true,
+		// The snapshot bulk-change writer gate. It is NOT an enabled floor consumer: nothing
+		// outside tests constructs it, so no participant registers, no coordinator raises its
+		// floor and every snapshot gate reads closed. TestSnapshotActivationHasNoProductionCaller
+		// in device-management/model fails the moment a production caller appears, and wiring
+		// one must bring the feature guard coverage this test asks for. Its refusal controls
+		// are TestSnapshotWriterConvergence and TestSnapshotInterruptedUpgrade.
+		"services/device-management/model/fleet_snapshot_activation.go": true,
 	}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {

@@ -187,8 +187,8 @@ type HeldCommandCeilingResolver interface {
 }
 
 type Api struct {
-	// dispatchScanTurn counts general evidence-scan ticks; see syncDispatchEvidence.
-	dispatchScanTurn        uint64
+	// dispatchScanRotation orders each tenant's questions in the general evidence scan.
+	dispatchScanRotation    *scanRotation
 	AgentDecider            actiongate.Decider
 	CommandProposalsEnabled bool
 	ProposalTargets         ProposalTargetReader
@@ -344,7 +344,7 @@ type Api struct {
 
 // NewApi creates a new API instance.
 func NewApi(rdb *rdb.RdbManager) *Api {
-	api := &Api{neverHeld: &neverHeldTenants{}, dispatchFloor: &dispatchFloor{}}
+	api := &Api{neverHeld: &neverHeldTenants{}, dispatchFloor: &dispatchFloor{}, dispatchScanRotation: &scanRotation{}}
 	api.RDB = rdb
 	return api
 }

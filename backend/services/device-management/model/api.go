@@ -103,6 +103,8 @@ type Api struct {
 	fleetMaintenanceCursor        fleetMaintenanceCursor
 	// fleetSnapshotLimits overrides the target snapshot walk's sizes (tests only); zero is production.
 	fleetSnapshotLimits fleetSnapshotLimits
+	// No participant is installed by default, even on a fully upgraded instance.
+	fleetSnapshots *fleetSnapshotActivation
 	// fleetErasureCursor is where each tenant's next erasure repair pass resumes.
 	fleetErasureCursor fleetErasureCursor
 	// controlClaimSweepCursor is where the next lapsed-claim pass resumes its tenant discovery.

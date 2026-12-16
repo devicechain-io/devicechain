@@ -180,7 +180,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err := tx.First(&op, opID).Error; err != nil {
 			return err
 		}
-		if !fleetPostDrivable(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
+		if !api.fleetCanPost(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
 			return abandon(FleetPostFenceRefused)
 		}
 		facetPost := op.Kind == FleetKindFacetsSet
@@ -706,7 +706,7 @@ func (api *Api) recordFleetRefusal(ctx context.Context, tenant string, opID, lin
 		if err := tx.First(&op, opID).Error; err != nil {
 			return err
 		}
-		if !fleetPostDrivable(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
+		if !api.fleetCanPost(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
 			result = FleetPostResult{Outcome: FleetPostFenceRefused}
 			return errPostAbandoned
 		}
@@ -818,7 +818,7 @@ func (api *Api) RecordFleetLineRetry(ctx context.Context, lineID uint, code stri
 	delay += time.Duration(rand.Int64N(int64(delay)/4 + 1))
 	postgres := db.Dialector.Name() == "postgres"
 	var stamp fleetLineRetryStamp
-	drivable := db.Model(&FleetOperation{}).Scopes(fleetDrivableScope).Select("id")
+	drivable := db.Model(&FleetOperation{}).Scopes(api.fleetExecutableScope).Select("id")
 	record := db.Model(&stamp).Where("id = ? AND posting = ?", lineID, FleetPostingPlanned).
 		Where("operation_id IN (?)", drivable)
 	if postgres {

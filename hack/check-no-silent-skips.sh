@@ -8,7 +8,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 check() {
-  "${PYTHON:-python3}" -c "$(cat <<'PY'
+  "${PYTHON:-python3}" -I -c "$(cat <<'PY'
+from collections import Counter
 import json
 import re
 import sys
@@ -23,6 +24,16 @@ def refuse(message):
     sys.exit(2)
 
 try:
+    expected = None
+    strict = sys.argv[3] == '--determinism'
+    if strict:
+        expected = ['TestDeterminismGolden', 'TestDeterminismThousandRuns']
+        target = 'github.com/devicechain-io/dc-microservice/payloaddecode'
+    elif sys.argv[3] == '--expected':
+        manifest = Path(sys.argv[4]).read_text(encoding='utf-8').splitlines()
+        if len(manifest) < 2 or not all(manifest) or len(set(manifest[1:])) != len(manifest[1:]):
+            refuse('invalid shard manifest')
+        target, *expected = manifest
     allowed = set()
     for number, line in enumerate(Path(sys.argv[1]).read_text(encoding='utf-8').splitlines(), 1):
         if not line.strip() or line.lstrip().startswith('#'):
@@ -42,6 +53,7 @@ if not lines:
     refuse('empty test output; examined nothing')
 
 skips, messages, completed = [], {}, 0
+started, finished, packages = Counter(), Counter(), []
 if lines[0].lstrip().startswith('{'):
     for line in lines:
         try:
@@ -53,6 +65,18 @@ if lines[0].lstrip().startswith('{'):
         action, package, test = event.get('Action'), event['Package'], event.get('Test')
         if action not in {'start', 'run', 'pause', 'cont', 'output', 'pass', 'fail', 'skip', 'bench'}:
             refuse('unknown go test action: ' + str(action))
+        if expected is not None:
+            if package != target or action == 'fail' or (strict and action == 'skip'):
+                refuse(f'unexpected {action} for {package} {test}')
+            if not test and action in {'pass', 'skip'}:
+                packages.append(action)
+            if test and '/' not in test:
+                if action == 'run':
+                    started[test] += 1
+                # Shards may include reviewed opt-in tests. The allowlist below
+                # still judges every skip. Determinism requires actual passes.
+                if action in {'pass', 'skip'}:
+                    finished[test] += 1
         if action == 'output':
             if not isinstance(event.get('Output'), str):
                 refuse('output event without text')
@@ -82,6 +106,18 @@ else:
         refuse('SKIP without a package summary')
 if not completed:
     refuse('no completed package results; output is unparseable or truncated')
+if expected is not None:
+    if packages != ['pass']:
+        refuse(f'expected one passing JSON package result for {target}')
+    want = Counter(expected)
+    for kind, actual in [('run', started), ('completed', finished)]:
+        if actual != want:
+            refuse(f'{target} {kind}: missing {dict(want - actual)}, unexpected {dict(actual - want)}')
+    if strict:
+        for name in expected:
+            print(f'{name}: {finished[name]} pass')
+    else:
+        print(f'{target}: exactly {len(expected)} expected top-level tests accounted for')
 
 bad = [key for key in skips if key not in allowed]
 for package, test in bad:
@@ -92,7 +128,7 @@ if bad:
     sys.exit(1)
 print(f'silent-skip gate: {completed} package results, {len(skips)} allowed skips')
 PY
-)" "$2" "$1"
+)" "$2" "$1" "${3:-}" "${4:-}"
 }
 
 self_test() (
@@ -122,14 +158,41 @@ EOF
   printf 'example/pkg TestAllowed\n' > "$tmp/invalid-allowlist"
   rc=0; check "$tmp/allowed" "$tmp/invalid-allowlist" > "$tmp/result" 2>&1 || rc=$?
   [[ "$rc" == 2 ]]
+  printf '%s\n' example/pkg Test世界 TestAllowed > "$tmp/expected"
+  cat > "$tmp/shard" <<'EOF'
+{"Action":"run","Package":"example/pkg","Test":"Test世界"}
+{"Action":"pass","Package":"example/pkg","Test":"Test世界"}
+{"Action":"run","Package":"example/pkg","Test":"TestAllowed"}
+{"Action":"skip","Package":"example/pkg","Test":"TestAllowed"}
+{"Action":"pass","Package":"example/pkg"}
+EOF
+  check "$tmp/shard" "$tmp/allowlist" --expected "$tmp/expected"
+  for edit in 's|example/pkg|other/pkg|g' '1d' '2d' '1,2d' 's/Test世界/TestOther/g' 's/Test世界/TestAllowed/g' 's/Test世界/Test世界\/sub/g'; do
+    sed "$edit" "$tmp/shard" > "$tmp/bad"
+    rc=0; check "$tmp/bad" "$tmp/allowlist" --expected "$tmp/expected" > "$tmp/result" 2>&1 || rc=$?
+    [[ $rc == 2 ]] || { echo "FAIL: shard mutation $edit"; return 1; }
+  done
+  echo 'shard evidence: missing, substituted, duplicate and subtest-only identities refused'
+  sed -e 's|example/pkg|github.com/devicechain-io/dc-microservice/payloaddecode|g' \
+      -e 's/Test世界/TestDeterminismGolden/g;s/TestAllowed/TestDeterminismThousandRuns/g;s/"skip"/"pass"/' \
+      "$tmp/shard" > "$tmp/arm"
+  check "$tmp/arm" "$tmp/allowlist" --determinism
+  for edit in '1,4d' '1,2d' '3,4d' 's/Golden/Else/g' 's/Golden/ThousandRuns/g' '4s/pass/skip/' '4s/pass/fail/' '5d'; do
+    sed "$edit" "$tmp/arm" > "$tmp/bad"
+    rc=0; check "$tmp/bad" "$tmp/allowlist" --determinism > "$tmp/result" 2>&1 || rc=$?
+    [[ $rc == 2 ]] || { echo "FAIL: ARM mutation $edit"; return 1; }
+  done
+  echo 'ARM evidence: empty, missing, renamed, duplicate, skipped, failed and truncated runs refused'
   echo 'silent-skip self-test: PASS (unallowed skips red, allowed green, empty/malformed exit 2)'
 )
 
 if [[ "${1:-}" == --self-test && $# == 1 ]]; then
   self_test
+elif [[ $# == 3 && $2 == --expected || $# == 2 && $2 == --determinism ]]; then
+  check "$1" "$ROOT/hack/silent-skip-allowlist.txt" "$2" "${3:-}"
 elif [[ $# -le 1 && "${1:-}" != --* ]]; then
   check "${1:--}" "$ROOT/hack/silent-skip-allowlist.txt"
 else
-  echo "usage: $0 [--self-test | FILE | -]" >&2
+  echo "usage: $0 [--self-test | FILE|- [--expected MANIFEST | --determinism]]" >&2
   exit 2
 fi

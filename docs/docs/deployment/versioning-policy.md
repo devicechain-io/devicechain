@@ -215,6 +215,12 @@ review contract version, driver protocol, supported kinds and limits separately 
 start is activated. It requires `fleet:operate`; scoped members are refused. Promotion: **two minors
 after it joined (default)**.
 
+In **v1.17** the fleet manager joins the preview tier: the `FleetManager` kind
+(`core.devicechain.io/v1alpha1`), the `devicechain-fleet` chart and its values, and the
+`dcctl fleet-manager install` and `dcctl fleet-manager uninstall` commands with their flags and output.
+In this release the fleet manager is observation-only. Promotion: **two minors after they joined
+(default)**. See [Fleet manager](./fleet-manager.md).
+
 ## Supported upgrade paths {#upgrade-paths}
 
 - **Within a minor** (`1.4.0` to `1.4.3`) and **to the next minor** (`1.4.x` to `1.5.0`) are the supported paths.
