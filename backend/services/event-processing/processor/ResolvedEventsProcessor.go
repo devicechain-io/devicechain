@@ -1286,20 +1286,8 @@ func (rp *ResolvedEventsProcessor) startDeadmanGate(ctx context.Context) error {
 		return nil
 	}
 	rp.armer = runtime.NewDeadmanArmer(rp.registry, rp.engine)
-	rosters, err := rp.RosterStore.LoadAll(ctx)
-	if err != nil {
-		return fmt.Errorf("load roster projection for dead-man gate: %w", err)
-	}
-	actives, err := rp.ProfileActiveStore.LoadAll(ctx)
-	if err != nil {
-		return fmt.Errorf("load active-version projection for dead-man gate: %w", err)
-	}
-	rosters, actives, err = rp.ownedMembership(rosters, actives)
-	if err != nil {
-		return err
-	}
-	rp.armer.LoadMembership(toRosterEntries(rosters), toActiveEntries(actives))
-	return nil
+	_, _, err := rp.loadMembership(ctx)
+	return err
 }
 
 // reconcileDeadmanArming arms the dead-man over the FINAL (post-replay) engine and reconciles it from
@@ -1323,25 +1311,18 @@ func (rp *ResolvedEventsProcessor) startDeadmanGate(ctx context.Context) error {
 func (rp *ResolvedEventsProcessor) reconcileDeadmanArming(ctx context.Context) error {
 	// The armer is built (and non-nil) only when both stores are wired, so armer!=nil is the normal
 	// gate; the store checks are a defensive backstop so this never derefs a nil store even if a future
-	// wiring/test leaves the armer set without them (it LoadAlls both below).
+	// wiring/test leaves the armer set without them.
 	if rp.armer == nil || rp.RosterStore == nil || rp.ProfileActiveStore == nil {
 		return nil
 	}
-	rp.armer.BindEngine(rp.engine)
-	rosters, err := rp.RosterStore.LoadAll(ctx)
-	if err != nil {
-		return fmt.Errorf("load roster projection for dead-man reconcile: %w", err)
-	}
-	actives, err := rp.ProfileActiveStore.LoadAll(ctx)
-	if err != nil {
-		return fmt.Errorf("load active-version projection for dead-man reconcile: %w", err)
-	}
-	rosters, actives, err = rp.ownedMembership(rosters, actives)
+	rp.armer.ResetMembership()
+	rostered, profiles, err := rp.loadMembership(ctx)
 	if err != nil {
 		return err
 	}
-	rp.armer.Reconcile(toRosterEntries(rosters), toActiveEntries(actives))
-	log.Info().Int("rostered", len(rosters)).Int("profiles", len(actives)).
+	rp.armer.BindEngine(rp.engine)
+	rp.armer.ReconcileLoaded()
+	log.Info().Int("rostered", rostered).Int("profiles", profiles).
 		Msg("Reconciled DETECT dead-man arming from the roster + active-version projections.")
 	return nil
 }
@@ -1422,23 +1403,6 @@ func (rp *ResolvedEventsProcessor) reconcileRegistry(ctx context.Context) error 
 	log.Info().Int("upserted", upserted).Int("changed", changed).Int("removed", removed).Int("active", rp.registry.Count()).
 		Msg("Reconciled DETECT rule registry from the durable rule projection (post-replay).")
 	return nil
-}
-
-// toRosterEntries / toActiveEntries map the persistence rows to the armer's model-free input shapes.
-func toRosterEntries(rows []model.DeviceRoster) []runtime.RosterEntry {
-	out := make([]runtime.RosterEntry, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, runtime.RosterEntry{Tenant: r.Tenant, DeviceToken: r.DeviceToken, ProfileToken: r.ProfileToken, ExpectedSince: r.ExpectedSince})
-	}
-	return out
-}
-
-func toActiveEntries(rows []model.ProfileActive) []runtime.ActiveEntry {
-	out := make([]runtime.ActiveEntry, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, runtime.ActiveEntry{Tenant: r.Tenant, ProfileToken: r.ProfileToken, ActiveVersionToken: r.ActiveVersionToken, PublishedAt: r.PublishedAt})
-	}
-	return out
 }
 
 // startAttributeView builds the loop-owned dynamic-threshold view and reconciles it from the durable
@@ -2817,36 +2781,29 @@ func (rp *ResolvedEventsProcessor) reconcileDetectionState(ctx context.Context) 
 	if rp.RosterStore == nil {
 		return nil
 	}
-	rows, err := rp.RosterStore.LoadAllLifecycle(ctx)
-	if err != nil {
-		return fmt.Errorf("load roster lifecycle for detection-state reconcile: %w", err)
-	}
-	rows, _, err = rp.ownedMembership(rows, nil)
-	if err != nil {
-		return err
-	}
-	type devKey struct{ tenant, token string }
-	byDev := make(map[devKey]model.DeviceRoster, len(rows))
-	for _, r := range rows {
-		byDev[devKey{r.Tenant, r.DeviceToken}] = r
-	}
-	visited := make(map[devKey]struct{})
-	dropped := 0
+	// ForEachKeyBatch sorts and deduplicates the tokens shared by multiple
+	// rules. No keys means no database work, even for a very large fleet.
+	byTenant := make(map[string][]string)
 	for _, k := range rp.engine.SeriesKeys() {
-		tenant, ok := runtime.RuleTenant(k.Rule)
-		if !ok {
+		if tenant, ok := runtime.RuleTenant(k.Rule); ok {
+			byTenant[tenant] = append(byTenant[tenant], k.Series)
+		}
+	}
+	dropped := 0
+	for tenant, tokens := range byTenant {
+		owner, err := rp.ruleWorker(tenant)
+		if err != nil {
+			return err
+		}
+		if owner != rp {
 			continue
 		}
-		dk := devKey{tenant, k.Series}
-		if _, done := visited[dk]; done {
-			continue
+		err = rp.RosterStore.WalkLifecycle(ctx, tenant, tokens, func(row model.DeviceRoster) {
+			dropped += rp.engine.DropSeries(row.DeviceToken, staleForRow(tenant, row, true))
+		})
+		if err != nil {
+			return fmt.Errorf("load roster lifecycle for detection-state reconcile: %w", err)
 		}
-		visited[dk] = struct{}{}
-		row, found := byDev[dk]
-		if !found {
-			continue
-		}
-		dropped += rp.engine.DropSeries(k.Series, staleForRow(tenant, row, true))
 	}
 	if dropped > 0 {
 		// Serialized state changed and a restart would restore it: force the next checkpoint.

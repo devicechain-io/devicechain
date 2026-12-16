@@ -158,18 +158,20 @@ func TestGroupMembershipFacts(t *testing.T) {
 		require.Empty(t, other.ruleUpdates)
 		require.Equal(t, []detectcore.SeriesKey{{Rule: tenant + "/p@2/dead", Series: "late"}}, p.engine.ExpectedKeys())
 	}
-	// Both startup loads and post-replay reconciliation must keep foreign versions out.
-	rosters, err := p0.RosterStore.LoadAll(context.Background())
-	require.NoError(t, err)
-	actives, err := p0.ProfileActiveStore.LoadAll(context.Background())
-	require.NoError(t, err)
+	// Both workers see the same projections. Each must retain just its own
+	// two live rows and active version after the overlap.
 	for g, p := range []*ResolvedEventsProcessor{p0, p1} {
-		rr, aa, err := p.ownedMembership(rosters, actives)
+		p.armer.ResetMembership()
+		n, versions, err := p.loadMembership(context.Background())
 		require.NoError(t, err)
-		require.Len(t, rr, 2)
-		require.Len(t, aa, 1)
-		require.Equal(t, []string{"acme", "other"}[g], rr[0].Tenant)
-		require.Equal(t, rr[0].Tenant, aa[0].Tenant)
+		require.Equal(t, 2, n)
+		require.Equal(t, 1, versions)
+		for i, tenant := range []string{"acme", "other"} {
+			probe := absScopedProc(tenant, "p@2", tenant+"/p@2/probe")
+			p.registry.Upsert(probe)
+			require.Equal(t, i == g, p.armer.AbsenceLive(detectcore.SeriesKey{Rule: probe.Compiled.ID, Series: "late"}))
+			p.registry.Remove(probe.Compiled.ID)
+		}
 	}
 }
 

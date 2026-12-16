@@ -59,14 +59,13 @@ func armedProcessor(t *testing.T, id string) (*ResolvedEventsProcessor, *detectc
 // TestStartDeadmanArmerReconcilesFromStores: the startup pair — startDeadmanGate builds the armer +
 // loads membership, reconcileDeadmanArming arms every rostered device from the projections AND sweeps
 // a stale engine key whose device is not rostered (deleted while down). The whole reconcile wiring —
-// LoadAll, the model→runtime mappers, Reconcile.
+// streaming both projections, loading the gate and reconciling the final engine.
 func TestStartDeadmanArmerReconcilesFromStores(t *testing.T) {
 	id := runtime.ComposeRuleID("acme", "p1@v1/r1")
 	rp, eng := armedProcessor(t, id)
 	rp.armer = nil // startDeadmanGate builds it
 	ctx := context.Background()
-	rp.RosterStore = newProcRosterStore(t)
-	rp.ProfileActiveStore = newProcActiveStore(t)
+	wireMembershipStores(t, rp)
 
 	// A stale dead-man in the engine snapshot for a device that is NOT rostered (deleted while down).
 	eng.SetExpected(detectcore.SeriesKey{Rule: id, Series: "goneDev"}, testBase)
