@@ -347,6 +347,12 @@ variable "ttl" {
   type    = string
   default = ""
 }
+# Point 5 ("after the last pool") needs a writer still alive once p2 is complete: without this the
+# apply exits the moment p2 lands and the kill can only race it (the first sandbox run lost that race).
+variable "hold" {
+  type    = bool
+  default = false
+}
 resource "google_container_cluster" "c" {
   for_each                 = var.names
   name                     = each.value
@@ -372,6 +378,13 @@ resource "google_container_node_pool" "p1" {
   node_config {
     machine_type = var.machine_type
     disk_size_gb = var.disk_gb
+  }
+}
+resource "terraform_data" "hold" {
+  count      = var.hold ? 1 : 0
+  depends_on = [google_container_node_pool.p2]
+  provisioner "local-exec" {
+    command = "while :; do sleep 5; done"
   }
 }
 resource "google_container_node_pool" "p2" {
@@ -443,7 +456,9 @@ h_point() { # N -> writes $S0_OUT/h/pN/record.json
   h_tofu "$d" init -no-color >/dev/null
   h_vars
   h_token
-  tofu -chdir="$d" apply -auto-approve -input=false -lock=false -json -var="names=[\"$name\"]" "${H_VARS[@]}" >"$d/apply.jsonl" 2>"$d/apply.err" &
+  local hold=()
+  (( n != 5 )) || hold=(-var=hold=true)
+  tofu -chdir="$d" apply -auto-approve -input=false -lock=false -json -var="names=[\"$name\"]" "${hold[@]}" "${H_VARS[@]}" >"$d/apply.jsonl" 2>"$d/apply.err" &
   pid=$!
   h_await "$n" "$name" "$d/apply.jsonl" "$pid"
   # Kill the writer where it stands. The cloud operation it started is NOT killed: that is the case.
