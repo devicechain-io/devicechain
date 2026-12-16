@@ -61,6 +61,18 @@ func TestPurgedTenantRuleFactIsAckedWithoutReinstallingRule(t *testing.T) {
 	assert.Equal(t, 1, rig.derived.writes)
 }
 
+func failNextActiveReload(t *testing.T, rig *reconcileRig) {
+	t.Helper()
+	// Load uses a single row destination. Leave the initial LoadTenant slice read alone.
+	failOnce := true
+	require.NoError(t, rig.db.Callback().Query().Before("gorm:query").Register("test:fail_reload", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*model.ProfileActive); ok && failOnce {
+			failOnce = false
+			tx.AddError(errors.New("active reload unavailable"))
+		}
+	}))
+}
+
 func failedRuleReload(t *testing.T) *reconcileRig {
 	t.Helper()
 	dm := newDmWorld(t)
@@ -73,16 +85,8 @@ func failedRuleReload(t *testing.T) *reconcileRig {
 	rig.deliverRules(0)
 	rig.deliverRoster(0)
 
-	// Load uses a single row destination. Leave the initial LoadTenant slice read alone.
-	failOnce := true
-	require.NoError(t, rig.db.Callback().Query().Before("gorm:query").Register("test:fail_reload", func(tx *gorm.DB) {
-		if _, ok := tx.Statement.Dest.(*model.ProfileActive); ok && failOnce {
-			failOnce = false
-			tx.AddError(errors.New("active reload unavailable"))
-		}
-	}))
+	failNextActiveReload(t, rig)
 	rig.sweep()
-	require.False(t, failOnce)
 	require.Equal(t, 1.0, rig.failures(projectionRules))
 	dump := rig.dump()
 	require.Len(t, dump.Actives, 1)
@@ -108,8 +112,10 @@ func TestRuleRepairRetriesLiveInstallationAfterActiveReloadFailure(t *testing.T)
 
 func TestRuleRepairRetryRespectsInterveningPurge(t *testing.T) {
 	rig := failedRuleReload(t)
+	require.Contains(t, rig.rp.factAbsent.ruleRetries, "acme")
 	plantRuleFence(t, rig.db)
 	require.True(t, rig.rp.reconcileFacts(context.Background()))
+	require.NotContains(t, rig.rp.factAbsent.ruleRetries, "acme")
 	require.Empty(t, rig.rp.ruleUpdates, "the retry cannot reinstall a fenced tenant's rules")
 }
 
@@ -171,4 +177,67 @@ func TestRuleRepairInstallationRechecksThePurgeFence(t *testing.T) {
 		[]dmcontract.PublishedDetectionRule{{Token: "hot", Definition: hotRule}}, nil)
 	require.ErrorIs(t, err, rdb.ErrTenantPurged)
 	require.Empty(t, rig.rp.ruleUpdates)
+}
+
+func TestRuleRepairRetriesCommittedDeletion(t *testing.T) {
+	dm := newDmWorld(t)
+	dm.profile("p", map[string]string{"dead": deadRule})
+	dm.publish("p")
+	rig := newReconcileRig(t, dm)
+	rig.deliverRules(0)
+	// Seed a divergent rule through the consumer so it has both a row and a raised latch.
+	const id = "acme/p@1/obsolete"
+	msg := factMsg(t, 1, "acme", "p@1", &fakeAck{}, dmcontract.PublishedDetectionRule{Token: "obsolete", Definition: hotRule})
+	require.True(t, rig.rp.handleRuleFact(msg, true))
+	rig.pump()
+	require.Equal(t, 1, rig.measure("d1", "p@1", "90"))
+	require.NotZero(t, rig.rp.engine.LiveKeyCounts()[id])
+
+	failNextActiveReload(t, rig)
+	rig.sweep()
+	require.Equal(t, 1.0, rig.failures(projectionRules))
+	rows := rig.dump().Rules
+	require.Len(t, rows, 1)
+	require.Equal(t, "dead", rows[0].RuleToken)
+	_, live := rig.rp.registry.Lookup(id)
+	require.True(t, live, "the failed reload left the deleted rule installed")
+
+	writes := rig.writes.Load()
+	rig.sweep()
+	assert.Equal(t, writes, rig.writes.Load())
+	_, live = rig.rp.registry.Lookup(id)
+	assert.False(t, live, "retry left the deleted rule installed")
+	assert.Zero(t, rig.rp.engine.LiveKeyCounts()[id])
+	assert.Zero(t, rig.measure("d2", "p@1", "90"), "obsolete rule fired on a fresh series")
+	require.True(t, rig.rp.reconcileFacts(context.Background()))
+	assert.Empty(t, rig.rp.ruleUpdates)
+	assert.Equal(t, writes, rig.writes.Load())
+}
+
+func TestRuleRepairRetriesFollowTenantListing(t *testing.T) {
+	rig := newReconcileRig(t, newDmWorld(t))
+	retries := rig.rp.factAbsent.ruleRetries
+	pending := pendingRuleRepair{profile: "p", version: "p@1", tokens: []string{"hot"}}
+	retries["gone"], retries["acme"] = pending, pending
+
+	rig.src.failOn = func(string, int) error { return errors.New("listing unavailable") }
+	ctx := context.Background()
+	require.False(t, rig.rp.reconcileFacts(ctx))
+	assert.Equal(t, map[string]pendingRuleRepair{"gone": pending, "acme": pending}, retries)
+
+	// Listing recovers. Keep acme's retry pending by failing the profile read.
+	rig.src.failOn = func(door string, _ int) error {
+		if door == "activeProfileRules" {
+			return errors.New("profiles unavailable")
+		}
+		return nil
+	}
+	require.False(t, rig.rp.reconcileFacts(ctx))
+	assert.Equal(t, map[string]pendingRuleRepair{"acme": pending}, retries)
+
+	rig.src.failOn = nil
+	rig.src.tenants = []string{"gone"}
+	require.True(t, rig.rp.reconcileFacts(ctx))
+	assert.Empty(t, rig.rp.ruleUpdates, "reused tenant token inherited a retry")
+	assert.Empty(t, retries)
 }
