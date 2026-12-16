@@ -34,6 +34,11 @@ def exists(name):
 def lines(name):
     return (directory / name).read_text().split() if exists(name) else []
 
+def now_iso():
+    import datetime
+    # One second ahead: the harness takes its bound in whole seconds, and the fake runs inside one.
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
 def add_line(name, value):
     with (directory / name).open("a") as f:
         f.write(value + "\n")
@@ -68,9 +73,15 @@ if tool == "gcloud":
         if "status!=DONE" in joined or not exists("ops"):
             emit("")
         import re as _re
-        m = _re.search(r"operationType=(\S+) AND targetLink~(\S+)", joined)
-        have = (directory / "ops").read_text().splitlines()
-        emit("op-1" if m and (m.group(1) + "|" + m.group(2)) in have else "")
+        m = _re.search(r"operationType=(\S+) AND targetLink~(\S+) AND startTime>(\S+)", joined)
+        if not m:
+            print("fake: an operations query with no startTime bound would match earlier runs", file=sys.stderr)
+            sys.exit(3)
+        have = [l.split("|") for l in (directory / "ops").read_text().splitlines()]
+        if case == "stale-ops":
+            # A previous run's operations on the same names: present, but older than this step.
+            have += [[t, m.group(2), "2000-01-01T00:00:00Z"] for t in ("CREATE_CLUSTER", "DELETE_NODE_POOL", "DELETE_CLUSTER")]
+        emit("op-1" if any(t == m.group(1) and n == m.group(2) and at > m.group(3) for t, n, at in have) else "")
     if args[:2] == ["container", "clusters"] and any(a.startswith("--filter=name=") for a in args):
         want = [a for a in args if a.startswith("--filter=name=")][0].split("=", 2)[2]
         emit("\n".join(x for x in lines("clusters") if x == want))
@@ -321,7 +332,7 @@ if tool == "tofu" and args and args[0].startswith("-chdir=") and portable(args[0
         if d.name == "pfc":
             create_cloud_cluster(name)
             if case == "provider-deletes":
-                add_line("ops", "DELETE_CLUSTER|" + name)
+                add_line("ops", "DELETE_CLUSTER|%s|%s" % (name, now_iso()))
                 drop_line("clusters", name)
             print("Error: timeout while waiting for state to become DONE", file=sys.stderr)
             sys.exit(1)
@@ -334,9 +345,11 @@ if tool == "tofu" and args and args[0].startswith("-chdir=") and portable(args[0
         if first:
             point = int(d.name[1:])
             create_cloud_cluster(name)
-            add_line("ops", "CREATE_CLUSTER|" + name)
+            print(json.dumps({"type": "apply_start", "hook": {"resource": {"addr": 'google_container_cluster.c["%s"]' % name}}}))
+            sys.stdout.flush()
+            add_line("ops", "CREATE_CLUSTER|%s|%s" % (name, now_iso()))
             if point == 2:
-                add_line("ops", "DELETE_NODE_POOL|" + name)
+                add_line("ops", "DELETE_NODE_POOL|%s|%s" % (name, now_iso()))
             events = {3: ["google_container_cluster.c"], 4: ["google_container_cluster.c", "google_container_node_pool.p1"],
                       5: ["google_container_cluster.c", "google_container_node_pool.p1", "google_container_node_pool.p2"]}.get(point, [])
             write_state(events)

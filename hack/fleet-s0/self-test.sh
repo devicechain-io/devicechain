@@ -161,6 +161,14 @@ PY
       newest=""
       for r in "$d"/run.*; do if [[ -z $newest || $r -nt $newest ]]; then newest=$r; fi; done
       python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().splitlines()[0]); assert all(p["import_succeeded"] for p in r["measured"]["points"]), "import never succeeded"' "$newest/results.jsonl" || fail "E-h import into a copy of the state did not run"
+      # Earlier runs' operations on the same cluster names must not trip a kill point or read as the
+      # provider's delete: with them present the run still HOLDS and records no provider delete.
+      run E-h S0_FAKE_CASE=stale-ops >"$d/out" 2>&1 || fail "E-h with earlier runs' operations present"
+      grep -q 'E-h HOLDS' "$d/out" || fail "E-h with earlier runs' operations recorded no HOLDS"
+      newest=""
+      for r in "$d"/run.*; do if [[ -z $newest || $r -nt $newest ]]; then newest=$r; fi; done
+      python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().splitlines()[0]); assert not r["measured"]["failed_create"]["provider_issued_delete_after_failed_create"]' "$newest/results.jsonl" ||
+        fail "an earlier run's DELETE_CLUSTER read as the provider deleting a failed create"
     fi
     # Each scripted defect must turn THIS probe red with a FAILS verdict.
     case "$1" in

@@ -422,16 +422,19 @@ h_tofu() { # dir action args...  (local state, no lock: the writer is killed, so
 log_has() { awk -v a="$2" -v b="$3" 'index($0,a) && index($0,b) {f=1} END {exit !f}' "$1"; }
 state_has_cluster() { local s; s="$(tofu -chdir="$1" state list 2>/dev/null || true)"; [[ $s == *google_container_cluster.c* ]]; }
 h_count() { gcloud container clusters list --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --filter="name=$1" --format='value(name)' | grep -c . || true; }
-h_op_seen() { # cluster operationType
+h_op_seen() { # cluster operationType since
+  # Only operations started after THIS step began: the project keeps every earlier run's operations on
+  # the same cluster names, and an old one matched at once (the third sandbox E-h run killed points 1
+  # and 2 before they had sent a create, on a previous run's CREATE_CLUSTER and DELETE_NODE_POOL).
   [[ -n $(gcloud container operations list --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" \
-    --filter="operationType=$2 AND targetLink~$1" --format='value(name)') ]]
+    --filter="operationType=$2 AND targetLink~$1 AND startTime>$3" --format='value(name)') ]]
 }
-h_await() { # point cluster logfile pid
+h_await() { # point cluster logfile pid since
   local deadline=$((SECONDS + 1800))
   until
     case "$1" in
-      1) h_op_seen "$2" CREATE_CLUSTER ;;
-      2) h_op_seen "$2" DELETE_NODE_POOL ;;
+      1) h_op_seen "$2" CREATE_CLUSTER "$5" ;;
+      2) h_op_seen "$2" DELETE_NODE_POOL "$5" ;;
       3) log_has "$3" apply_complete google_container_cluster.c ;;
       4) log_has "$3" apply_complete google_container_node_pool.p1 ;;
       5) log_has "$3" apply_complete google_container_node_pool.p2 ;;
@@ -456,17 +459,21 @@ h_point() { # N -> writes $S0_OUT/h/pN/record.json
   h_tofu "$d" init -no-color >/dev/null
   h_vars
   h_token
-  local hold=()
+  local hold=() since
   (( n != 5 )) || hold=(-var=hold=true)
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   tofu -chdir="$d" apply -auto-approve -input=false -lock=false -json -var="names=[\"$name\"]" "${hold[@]}" "${H_VARS[@]}" >"$d/apply.jsonl" 2>"$d/apply.err" &
   pid=$!
-  h_await "$n" "$name" "$d/apply.jsonl" "$pid"
+  h_await "$n" "$name" "$d/apply.jsonl" "$pid" "$since"
   # Kill the writer where it stands. The cloud operation it started is NOT killed: that is the case.
   if kill -0 "$pid" 2>/dev/null; then killed=true; fi
   pkill -KILL -P "$pid" 2>/dev/null || true
   kill -KILL "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   [[ $killed == true ]] || die "point $n: the writer finished before it was killed"
+  # Every point is a crash DURING the cluster create: a writer that never started it is no crash point.
+  log_has "$d/apply.jsonl" apply_start "google_container_cluster.c" ||
+    die "point $n: the writer was killed before it began the cluster create"
   ! state_has_cluster "$d" || in_state=true
   local prc=0
   h_tofu "$d" plan -json -detailed-exitcode -var="names=[\"$name\"]" >"$d/plan.jsonl" 2>"$d/plan.err" || prc=$?
@@ -498,11 +505,13 @@ h_failed_create() {
   local name=s0-e-h-fc d="$S0_OUT/h/pfc" rc=0 deleted=false present=false
   h_root "$d"
   h_tofu "$d" init -no-color >/dev/null
+  local since
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # A create timeout the cloud has not finished: the provider stops waiting. Does IT then delete the cluster?
   h_tofu "$d" apply -auto-approve -json -var="names=[\"$name\"]" -var=create_timeout=30s >"$d/apply.jsonl" 2>"$d/apply.err" || rc=$?
   (( rc != 0 )) || die "the 30 second create timeout did not fail the apply: no failed create to observe"
   sleep "${FLEET_S0_FAILED_CREATE_SETTLE_SECONDS:-120}"
-  h_op_seen "$name" DELETE_CLUSTER && deleted=true
+  h_op_seen "$name" DELETE_CLUSTER "$since" && deleted=true
   (( $(h_count "$name") > 0 )) && present=true
   local tainted=false
   local shown
