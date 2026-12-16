@@ -135,6 +135,24 @@ if tool == "gcloud":
         cluster = "fleetS0ClusterDelete" in args
         emit({"includedPermissions": ["owner"] if case == "wrong-role" else
               ["container.clusters.delete"] if cluster else ["resourcemanager.projects.delete"]})
+    if args[:3] in (["scheduler", "jobs", "describe"], ["run", "jobs", "describe"]) or args[:4] == ["run", "jobs", "executions", "list"]:
+        # The sandbox reaper (FLEET_S0_REAPER=sandbox), healthy unless a case plants one defect.
+        import datetime
+        project, region = os.environ["FLEET_S0_PROJECT"], os.environ["FLEET_S0_SCHEDULER_LOCATION"]
+        reaper = "gke-reaper@%s.iam.gserviceaccount.com" % project
+        ago = lambda s: (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        if args[0] == "scheduler":
+            emit(dict(state="PAUSED" if case == "reaper-paused" else "ENABLED", schedule="*/30 * * * *",
+                      lastAttemptTime=ago(9000 if case == "reaper-stale" else 600),
+                      status={"code": 7} if case == "reaper-failed" else {},
+                      httpTarget=dict(uri="https://run.googleapis.com/v2/projects/%s/locations/%s/jobs/gke-reaper:run" % (project, region),
+                                      oauthToken=dict(serviceAccountEmail="other@x.iam.gserviceaccount.com" if case == "reaper-wrong-identity" else reaper))))
+        if args[2] == "describe":
+            env = [dict(name="REAPER_PROJECT", value="elsewhere" if case == "reaper-other-project" else project),
+                   dict(name="REAPER_MAX_AGE_SECONDS", value="14400")]
+            emit({"spec": {"template": {"spec": {"template": {"spec": {"serviceAccountName": reaper,
+                  "containers": [{"env": env}]}}}}}})
+        emit([] if case == "reaper-never-ran" else [{"status": {"succeededCount": 1, "completionTime": ago(600)}}])
     if args[:3] == ["scheduler", "jobs", "create"]:
         if case == "scheduler-error":
             sys.exit(1)
@@ -163,7 +181,7 @@ if tool == "gcloud":
         if args[2] == "get-credentials":
             emit("")
         if args[2] == "list":
-            emit("s0-e-b" if case == "cluster-exists" else "")
+            emit("s0-e-b" if case == "cluster-exists" else "s0-e-f2" if case == "cluster-exists-own" else "")
         if args[2] == "describe":
             emit("RUNNING")
         if args[2] == "delete":
@@ -178,6 +196,14 @@ if tool == "gcloud":
             denied()
         emit("")
     if args[:3] == ["storage", "buckets", "create"]:
+        emit("")
+    if args[:3] == ["storage", "objects", "describe"]:
+        # The gcs backend's lock id is the object's generation (a number), never the JSON "ID".
+        if exists("lock") and case != "lock-missing":
+            emit("1765000000000001")
+        print("404 not found", file=sys.stderr)
+        sys.exit(1)
+    if args[:2] == ["storage", "rm"]:
         emit("")
     if args[:2] == ["storage", "cat"]:
         if exists("lock") and case != "lock-missing":
@@ -324,6 +350,9 @@ if tool == "tofu":
             for arg in args:
                 if arg.startswith("-out="): (d/arg.split("=",1)[1]).write_text("fake saved plan")
         if action == "force-unlock":
+            if not args[-1].isdigit():
+                print("Failed to unlock state: Lock ID should be numerical value", file=sys.stderr)
+                sys.exit(1)
             (directory/"lock").unlink(missing_ok=True)
         emit("")
     if action == "apply":

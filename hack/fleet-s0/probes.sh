@@ -51,10 +51,10 @@ assert "container.clusters.update" in p
 assert p <= {"container.clusters.update","container.clusters.get","container.operations.get"}
 PY
   create_cluster s0-e-c
-  gcloud container node-pools create probe --cluster=s0-e-c --num-nodes=1 --machine-type=e2-standard-2     --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION"
+  gcloud container node-pools create probe --cluster=s0-e-c --num-nodes=1 --machine-type="$S0_MACHINE_TYPE" --disk-size="$S0_DISK_GB"     --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION"
   gcloud container node-pools delete probe --cluster=s0-e-c --project="$FLEET_S0_PROJECT"     --location="$FLEET_S0_LOCATION" --impersonate-service-account="$FLEET_S0_UPDATE_ONLY_IDENTITY" --quiet
   # Remove ONLY the measured role, then repeat on a second node pool.
-  gcloud container node-pools create control --cluster=s0-e-c --num-nodes=1 --machine-type=e2-standard-2     --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION"
+  gcloud container node-pools create control --cluster=s0-e-c --num-nodes=1 --machine-type="$S0_MACHINE_TYPE" --disk-size="$S0_DISK_GB"     --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION"
   export S0_RESTORE_UPDATE_ROLE=true
   gcloud projects remove-iam-policy-binding "$FLEET_S0_PROJECT"     --member="serviceAccount:$FLEET_S0_UPDATE_ONLY_IDENTITY"     --role="projects/$FLEET_S0_PROJECT/roles/$FLEET_S0_UPDATE_ONLY_ROLE" --condition=None --quiet
   sleep "${FLEET_S0_DENY_SETTLE_SECONDS:-120}"
@@ -190,15 +190,19 @@ p=json.load(open(sys.argv[1]))
 assert p["ID"] and p["Who"] and p["Operation"] and p["Created"]
 PY
   # Negative control: after holder verification, unlock only the killed writer, run to completion.
+  # The gcs backend's lock id is the lock OBJECT's generation, not the "ID" inside it (the first real
+  # run found force-unlock refusing the latter: "Lock ID should be numerical value").
   local lock
-  lock="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ID"])' "$S0_OUT/gcs-lock.json")"
+  lock="$(gcloud storage objects describe "gs://$bucket/probe/default.tflock" --format='value(generation)')"
+  [[ $lock =~ ^[0-9]+$ ]] || die "no generation for the lock object"
   tofu -chdir="$S0_OUT/gcs" force-unlock -force "$lock"
   touch "$S0_OUT/gcs/release"
   tofu -chdir="$S0_OUT/gcs" apply -auto-approve -input=false
   if gcloud storage cat "gs://$bucket/probe/default.tflock" >"$S0_OUT/lock-control" 2>&1; then
     die "completed writer still has a lock"
   fi
-  grep -Eq '404|not found|No URLs matched' "$S0_OUT/lock-control" || die "cannot prove lock absent"
+  grep -Eq '404|not found|No URLs matched|matched no objects' "$S0_OUT/lock-control" || die "cannot prove lock absent"
+  gcloud storage rm --recursive "gs://$bucket" --quiet
   result E-g-gcs HOLDS '["tofu","cloud"]' "$(python3 - "$S0_OUT/gcs-lock.json" <<'PY'
 import json,sys
 print(json.dumps(dict(sigkill_lock=json.load(open(sys.argv[1])),completed_apply_lock_absent=True)))
@@ -298,6 +302,14 @@ snapshots=[x["name"] for x in after_s if x["name"] in snapshots],
 disk_handles=sorted(disks),snapshot_handles=sorted(snapshots))))
 PY
 )"
+  # The survivors are the measurement, and they bill: remove them once recorded.
+  local survivor
+  for survivor in $(python3 -c 'import json,sys; print(" ".join(x["spec"]["csi"]["volumeHandle"].split("/")[-1] for x in json.load(open(sys.argv[1]))["items"]))' "$S0_OUT/pv-before.json"); do
+    gcloud compute disks delete "$survivor" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet || true
+  done
+  for survivor in $(python3 -c 'import json,sys; print(" ".join(x["status"]["snapshotHandle"].split("/")[-1] for x in json.load(open(sys.argv[1]))["items"]))' "$S0_OUT/snapshot-before.json"); do
+    gcloud compute snapshots delete "$survivor" --project="$FLEET_S0_PROJECT" --quiet || true
+  done
 }
 experiment() {
   case "$1" in

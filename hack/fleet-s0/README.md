@@ -35,6 +35,20 @@ again immediately before attaching a deny. The jobs use UTC cron deadlines
 rounded up to the next minute and retries; remove the annual Scheduler jobs
 after independently verifying that their target projects have been deleted.
 
+**Sandbox mode** (`FLEET_S0_REAPER=sandbox`) replaces the admin project, the canary and the per-name
+deletes with ONE dedicated project swept by the scheduled reaper of `hack/gke-sandbox-reaper`, which
+deletes every cluster older than four hours or without a valid `ttl` label, whoever created it. It
+needs only `FLEET_S0_PROJECT`, `FLEET_S0_LOCATION`, `FLEET_S0_SCHEDULER_LOCATION` (the reaper's region)
+and `FLEET_S0_TEST_IDENTITY`. The preflight refuses to create anything unless that project carries
+`fleet-s0=throwaway` and no lien, the Scheduler job is ENABLED, aimed at this project's reaper job and
+acting as the reaper identity, and both its last scheduled attempt and the job's last execution
+succeeded within `FLEET_S0_REAPER_FRESH_SECONDS` (default 2700). Every cluster the run creates is
+labelled `ttl=<run start + FLEET_S0_RUN_TTL_SECONDS>` (default six hours; the reaper's four-hour age
+ceiling applies regardless). `FLEET_S0_MACHINE_TYPE` and `FLEET_S0_DISK_GB` size every cluster and
+pool (default `e2-standard-2`, 20 GB; `e2-small`, 16 GB is the smallest GKE accepts). Inside a
+container, a short-lived user token handed in through `CLOUDSDK_AUTH_ACCESS_TOKEN_FILE` is accepted
+once `tokeninfo` names a user, never a service account.
+
 All measured runs require `FLEET_S0_PROVIDER_VERSION` (the exact candidate
 google pin). E-c also needs a pre-granted, exclusively update/get/operation-get
 role via `FLEET_S0_UPDATE_ONLY_ROLE` and `FLEET_S0_UPDATE_ONLY_IDENTITY`.

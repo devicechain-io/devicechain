@@ -335,6 +335,18 @@ variable "create_timeout" {
   type    = string
   default = "40m"
 }
+variable "machine_type" {
+  type    = string
+  default = "e2-standard-2"
+}
+variable "disk_gb" {
+  type    = number
+  default = 20
+}
+variable "ttl" {
+  type    = string
+  default = ""
+}
 resource "google_container_cluster" "c" {
   for_each                 = var.names
   name                     = each.value
@@ -342,10 +354,10 @@ resource "google_container_cluster" "c" {
   remove_default_node_pool = true
   initial_node_count       = 1
   deletion_protection      = var.protect
-  resource_labels          = { fleet-s0 = "e-h" }
+  resource_labels          = merge({ fleet-s0 = "e-h" }, var.ttl == "" ? {} : { ttl = var.ttl })
   node_config {
-    machine_type = "e2-standard-2"
-    disk_size_gb = 20
+    machine_type = var.machine_type
+    disk_size_gb = var.disk_gb
   }
   timeouts {
     create = var.create_timeout
@@ -358,8 +370,8 @@ resource "google_container_node_pool" "p1" {
   location   = var.location
   node_count = 1
   node_config {
-    machine_type = "e2-standard-2"
-    disk_size_gb = 20
+    machine_type = var.machine_type
+    disk_size_gb = var.disk_gb
   }
 }
 resource "google_container_node_pool" "p2" {
@@ -370,13 +382,14 @@ resource "google_container_node_pool" "p2" {
   node_count = 1
   depends_on = [google_container_node_pool.p1]
   node_config {
-    machine_type = "e2-standard-2"
-    disk_size_gb = 20
+    machine_type = var.machine_type
+    disk_size_gb = var.disk_gb
   }
 }
 HCL
 }
-h_vars() { H_VARS=(-var="project=$FLEET_S0_PROJECT" -var="location=$FLEET_S0_LOCATION"); }
+# The run's ttl is fixed at preflight, so it never shows up as a label change between a plan and its retry.
+h_vars() { H_VARS=(-var="project=$FLEET_S0_PROJECT" -var="location=$FLEET_S0_LOCATION" -var="machine_type=$S0_MACHINE_TYPE" -var="disk_gb=$S0_DISK_GB" -var="ttl=${S0_TTL:-}"); }
 # The provider takes a STATIC user access token, and the probe outlives one (a token gcloud hands back
 # may already be half spent): mint it for every tofu invocation, or a later point dies on a 401.
 h_token() { export GOOGLE_OAUTH_ACCESS_TOKEN; GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)"; }
@@ -573,9 +586,9 @@ i_run() { # who(subject|control) attempt -> prints "<exit>" on line 1 then the o
     node_ssh_keys)
       out="$(gcloud compute instances add-metadata "$S0_I_NODE" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --metadata=ssh-keys="s0probe:ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ s0probe" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
     actas_designated_node_identity)
-      out="$(gcloud container node-pools create "s0-i-ok-$who" --cluster=s0-e-i --num-nodes=1 --machine-type=e2-standard-2 --service-account="$FLEET_S0_NODE_IDENTITY" --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
+      out="$(gcloud container node-pools create "s0-i-ok-$who" --cluster=s0-e-i --num-nodes=1 --machine-type="$S0_MACHINE_TYPE" --disk-size="$S0_DISK_GB" --service-account="$FLEET_S0_NODE_IDENTITY" --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
     actas_other_identity)
-      out="$(gcloud container node-pools create "s0-i-no-$who" --cluster=s0-e-i --num-nodes=1 --machine-type=e2-standard-2 --service-account="$FLEET_S0_OTHER_IDENTITY" --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
+      out="$(gcloud container node-pools create "s0-i-no-$who" --cluster=s0-e-i --num-nodes=1 --machine-type="$S0_MACHINE_TYPE" --disk-size="$S0_DISK_GB" --service-account="$FLEET_S0_OTHER_IDENTITY" --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
     legacy_abac)
       out="$(gcloud container clusters update s0-e-i --enable-legacy-authorization --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
     disable_workload_identity)

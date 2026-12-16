@@ -62,6 +62,20 @@ grep -q -- '--oauth-service-account-email=s0-reaper@s0-admin.iam.gserviceaccount
 grep -q 'E-a HOLDS' "$d/out" || fail 'E-a result missing'
 expect_fail run E-a S0_FAKE_CASE=field-present
 grep -q 'E-a FAILS' "$d/out" || fail 'deletion protection field did not stop experiment'
+# Sandbox mode: one project swept by the scheduled reaper. Each planted reaper defect must stop the run
+# before any creation, and a healthy one must stamp a ttl on every cluster and create no canary project.
+for bad in reaper-paused reaper-stale reaper-failed reaper-wrong-identity reaper-other-project reaper-never-ran wrong-project lien cluster-exists-own; do
+  : >"$d/calls"
+  expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE="$bad"
+  if grep -q 'container clusters create' "$d/calls"; then fail "sandbox $bad reached experiment creation"; fi
+done
+: >"$d/calls"
+run E-f2 FLEET_S0_REAPER=sandbox >"$d/out" 2>&1 || fail 'sandbox preflight / E-f2'
+grep -q 'sandbox reaper: armed' "$d/out" || fail 'sandbox reaper check did not run'
+grep -Eq 'container clusters create s0-e-f2 .*--labels=fleet-s0=throwaway,ttl=[0-9]+' "$d/calls" || fail 'sandbox cluster created without a ttl'
+if grep -Eq 'projects create|scheduler jobs create' "$d/calls"; then fail 'sandbox mode armed the per-name reaper or a canary'; fi
+# A cluster another experiment owns (here s0-e-b) does not stop an E-f2 run in sandbox mode.
+run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=cluster-exists >"$d/out" 2>&1 || fail 'sandbox refused over a foreign experiment cluster'
 case "${1:-all}" in
   all|run|reaper|lib|E-a) ;;
   E-d|E-f|E-h|E-i)
