@@ -31,7 +31,9 @@ func init() {
 	}
 }
 
-const fleetSettlementBatch = 1000
+// A variable so a test can split a few lines across several page transactions.
+var fleetSettlementBatch = 1000
+
 const fleetSettlementPageBytes = 8 << 20
 
 // fleetSettlementFastDispatch is every dispatch state that can hold a POSTED line. A PAUSED
