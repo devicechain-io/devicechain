@@ -34,9 +34,9 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
-if ! docker info 2>/dev/null | grep -qF "${mirror}"; then
+info="$(docker info 2>&1 || true)"
+if ! grep -qF "${mirror}" <<<"$info"; then
   echo "::error::docker info does not list the registry mirror ${mirror}" >&2
-  docker info 2>&1 | sed -n '/Registry Mirrors/,+3p' >&2 || true
   exit 1
 fi
-docker info 2>/dev/null | sed -n '/Registry Mirrors/,+2p'
+sed -n '/Registry Mirrors/,+2p' <<<"$info"
