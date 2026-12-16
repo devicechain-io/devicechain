@@ -275,6 +275,30 @@ func TestOwnershipBeforeFirstReportRejectsInvalidIncarnation(t *testing.T) {
 	requireLiveCounts(t, api, "a", "d", 0)
 }
 
+// A failed lookup or restamp must reach the consumer so it can retry the fact.
+func TestOwnershipPropagatesStoreErrors(t *testing.T) {
+	for _, op := range []string{"query", "update"} {
+		t.Run(op, func(t *testing.T) {
+			api := newSQLiteProjectionApi(t, "ownership-error")
+			ctx := core.WithTenant(t.Context(), "a")
+			row := blankDeviceState("d")
+			row.Incarnation = eventIncarnation(23)
+			require.NoError(t, api.RDB.DB(ctx).Create(row).Error)
+
+			callback := api.RDB.Database.Callback().Query()
+			if op == "update" {
+				callback = api.RDB.Database.Callback().Update()
+			}
+			require.NoError(t, callback.Before("gorm:"+op).Register("test:ownership_error", func(tx *gorm.DB) {
+				tx.AddError(gorm.ErrInvalidDB)
+			}))
+			applied, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, time.Now(), 23)
+			require.ErrorIs(t, err, gorm.ErrInvalidDB)
+			require.False(t, applied)
+		})
+	}
+}
+
 func TestOwnershipSweepConfirmationRejectsIntermediateReplay(t *testing.T) {
 	api := newSQLiteProjectionApi(t, "ownership-confirmation")
 	ctx := core.WithTenant(t.Context(), "a")
@@ -368,6 +392,7 @@ func TestOwnershipConflictLocksIncarnation(t *testing.T) {
 	var strength string
 	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:ownership_lock", func(tx *gorm.DB) {
 		if _, ok := tx.Statement.Dest.(*DeviceState); ok {
+			require.False(t, tx.Statement.Unscoped, "ownership must lock only live views")
 			lock, _ := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
 			strength = lock.Strength
 		}
@@ -527,6 +552,10 @@ func TestAnInertStampedViewStaysVisible(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, byToken, 1)
 	require.True(t, byToken[0].ScopeAnchorsAt.Valid)
+	byExternalID, err := api.DeviceStatesByExternalId(ctx, []string{""})
+	require.NoError(t, err)
+	require.Len(t, byExternalID, 1)
+	require.Equal(t, row.ID, byExternalID[0].ID)
 	page, err := api.DeviceStates(ctx, DeviceStateSearchCriteria{})
 	require.NoError(t, err)
 	require.Len(t, page.Results, 1)
