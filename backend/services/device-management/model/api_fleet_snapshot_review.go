@@ -132,6 +132,22 @@ func (api *Api) reviewFleetSnapshotPage(ctx context.Context, tenant string, opID
 	return &body, copiedDigest, err
 }
 
+// Recheck the sealed contract under the exclusive operation fence, after
+// admission and before commit. Erasure between review and start invalidates
+// the copy generation. After start only the signed limits are immutable.
+func checkSnapshotApproval(tx *gorm.DB, op *FleetOperation, tenant string, start bool) error {
+	if !op.ClaimsRequired.Valid || op.ReversalOf.Valid || op.SnapshotId.Int64 <= 0 {
+		return errFleetSnapshotReviewChanged
+	}
+	if _, err := fleetPostingPatch(tx, op, tenant); err != nil {
+		return err
+	}
+	if start {
+		return fleetSnapshotGeneration(tx, op.ID, false)
+	}
+	return nil
+}
+
 func (b *fleetSnapshotReview) matchesOperation(op *FleetOperation, contract *FleetOperationContract, tenant string) bool {
 	requestDigest, err := ledger.Digest(b.fleetSnapshotPlanRequest)
 	return err == nil && requestDigest == op.RequestDigest && b.Tenant == tenant &&

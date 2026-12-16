@@ -231,6 +231,31 @@ func TestReadUsageCommandsDrainsWritersOnlyToAdvanceTheSeal(t *testing.T) {
 	})
 }
 
+func TestReadUsageCommandsExcludesPreviousIncarnation(t *testing.T) {
+	db, mock := commandUsageDB(t)
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	epoch := start.Add(time.Hour)
+	completed := start.Add(36 * time.Hour)
+	last := start.AddDate(0, 0, 2)
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT sealed_through IS NULL`).WillReturnRows(sqlmock.NewRows([]string{"due"}).AddRow(false))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FROM "purged_tenants"`).WithArgs("acme", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"token", "epoch", "completed_at"}).AddRow("acme", epoch, completed))
+	mock.ExpectQuery(`FROM "usage_command_coverage"`).
+		WillReturnRows(sqlmock.NewRows([]string{"first_day", "sealed_through"}).AddRow(start, last))
+	mock.ExpectQuery(`FROM "tenant_usage_commands"`).WithArgs("2026-11-03", "2026-11-03", "acme").
+		WillReturnRows(sqlmock.NewRows([]string{"tenant_id", "day", "count"}).AddRow("acme", last, 7))
+	mock.ExpectCommit()
+	report, err := ReadUsageCommands(t.Context(), &rdb.RdbManager{Database: db}, "acme", start, last)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Equal(t, &epoch, report.Epoch)
+	seven := int64(7)
+	require.Equal(t, []usagefeed.Day{{Day: "2026-11-03", Count: &seven}}, report.Days)
+}
+
 // A flow shares the day its predecessor's purge completed, so that day is never served.
 func TestUsageCommandBoundsStartAfterTheCompletionDay(t *testing.T) {
 	coverage := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)

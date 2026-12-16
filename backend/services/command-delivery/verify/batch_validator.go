@@ -58,7 +58,7 @@ func (v *BatchValidator) ValidateEnqueueBatch(ctx context.Context, deviceTokens 
 	if !ok {
 		return nil, nil, fmt.Errorf("verify: no tenant in context")
 	}
-	incarnations, err := readEnqueueIdentities(deviceTokens, func(document string, vars map[string]any, out any) error {
+	incarnations, err := readEnqueueIdentities(ctx, deviceTokens, func(ctx context.Context, document string, vars map[string]any, out any) error {
 		return v.client.Query(ctx, v.url, tenant, document, vars, out)
 	})
 	if err != nil {

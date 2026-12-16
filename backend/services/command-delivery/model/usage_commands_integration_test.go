@@ -152,6 +152,30 @@ func TestUsageMigrationFrozenAfterTriggerPostgres(t *testing.T) {
 	require.Error(t, <-done, "the server must have rolled back the frozen migration")
 }
 
+func TestPostgresReadUsageAfterTenantReuse(t *testing.T) {
+	api := newPostgresApiOn(t, "dcusagereuse")
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	last := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
+	first := last.AddDate(0, 0, -2)
+	epoch := first.Add(time.Hour)
+	completed := epoch.AddDate(0, 0, 1)
+	require.NoError(t, db.Exec(`TRUNCATE "command-delivery".tenant_usage_commands,
+"command-delivery".tenant_usage_command_stripes, "command-delivery".purged_tenants`).Error)
+	require.NoError(t, db.Exec(`UPDATE "command-delivery".usage_command_coverage
+SET first_day = ?, sealed_through = ?, drained_through = ?`, first, last, last).Error)
+	require.NoError(t, db.Exec(`INSERT INTO "command-delivery".purged_tenants (token, epoch, planted_at, completed_at)
+VALUES ('reused', ?, ?, ?)`, epoch, epoch, completed).Error)
+	require.NoError(t, db.Exec(`INSERT INTO "command-delivery".tenant_usage_commands (tenant_id, day, count)
+VALUES ('reused', ?, 101), ('reused', ?, 52), ('reused', ?, 7)`, first, completed, last).Error)
+	report, err := ReadUsageCommands(t.Context(), api.RDB, "reused", first, last)
+	require.NoError(t, err)
+	require.NotNil(t, report.Epoch)
+	require.True(t, report.Epoch.Equal(epoch))
+	require.Len(t, report.Days, 1)
+	require.Equal(t, last.Format(time.DateOnly), report.Days[0].Day)
+	require.EqualValues(t, 7, *report.Days[0].Count)
+}
+
 func TestUsageBatchResumePostgres(t *testing.T) {
 	base := newPostgresApiOn(t, "dcusagebatch")
 	sys := base.RDB.DB(core.WithSystemContext(t.Context()))
@@ -182,4 +206,41 @@ func TestUsageBatchResumePostgres(t *testing.T) {
 	var open int64
 	require.NoError(t, sys.Raw(`SELECT count FROM "command-delivery".tenant_usage_command_stripes WHERE tenant_id = 'batch' AND day = CURRENT_DATE`).Scan(&open).Error)
 	require.EqualValues(t, 5, open)
+}
+
+// The production sealer resumes a committed drain in batches without asking for SHARE
+// again: with a writer holding the commands table, a resume must still finish, while a
+// sealer that re-took the lock on every pass would block until the deadline.
+func TestUsageSealerResumesInBatchesWithoutShareLockPostgres(t *testing.T) {
+	base := newPostgresApiOn(t, "dcusageresume")
+	sys := base.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, sys.Exec(`SET TIME ZONE 'UTC'`).Error)
+	require.NoError(t, sys.Exec(`TRUNCATE "command-delivery".tenant_usage_commands, "command-delivery".tenant_usage_command_stripes`).Error)
+	require.NoError(t, sys.Exec(`UPDATE "command-delivery".usage_command_coverage
+		SET first_day = CURRENT_DATE - 3, drained_through = CURRENT_DATE - 1, sealed_through = CURRENT_DATE - 3`).Error)
+	// Three batches' worth (512 per pass) so the loop must run more than once.
+	require.NoError(t, sys.Exec(`INSERT INTO "command-delivery".tenant_usage_command_stripes
+		SELECT 'resume', CURRENT_DATE - 1, i, 2 FROM generate_series(1, 1100) i`).Error)
+	require.NoError(t, sys.Exec(`INSERT INTO "command-delivery".tenant_usage_command_stripes VALUES ('resume', CURRENT_DATE, 1, 5)`).Error)
+
+	writer := base.RDB.DB(core.WithSystemContext(t.Context())).Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	require.NoError(t, writer.Exec(`LOCK TABLE "command-delivery".commands IN ROW EXCLUSIVE MODE`).Error)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	require.NoError(t, sealUsageCommands(ctx, base.RDB))
+
+	var sealed, drained string
+	require.NoError(t, sys.Raw(`SELECT sealed_through::text FROM "command-delivery".usage_command_coverage`).Scan(&sealed).Error)
+	require.NoError(t, sys.Raw(`SELECT drained_through::text FROM "command-delivery".usage_command_coverage`).Scan(&drained).Error)
+	require.Equal(t, drained, sealed, "the resumed drain must be published")
+	var total, left, open int64
+	require.NoError(t, sys.Raw(`SELECT COALESCE(sum(count), 0) FROM "command-delivery".tenant_usage_commands WHERE tenant_id = 'resume'`).Scan(&total).Error)
+	require.NoError(t, sys.Raw(`SELECT count(*) FROM "command-delivery".tenant_usage_command_stripes WHERE tenant_id = 'resume' AND day < CURRENT_DATE`).Scan(&left).Error)
+	require.NoError(t, sys.Raw(`SELECT count FROM "command-delivery".tenant_usage_command_stripes WHERE tenant_id = 'resume' AND day = CURRENT_DATE`).Scan(&open).Error)
+	require.EqualValues(t, 2200, total)
+	require.Zero(t, left)
+	require.EqualValues(t, 5, open, "the open day's stripe is never folded")
 }

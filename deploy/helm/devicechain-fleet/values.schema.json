@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "DeviceChain fleet manager Helm values",
+  "description": "Values for the Preview devicechain-fleet chart. Every object is closed: an unknown or misspelled key is refused at install rather than ignored.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {
+      "type": "object",
+      "description": "Reserved by Helm for values shared with subcharts. This chart has none and reads nothing from it."
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["registry", "tag", "digest", "pullPolicy"],
+      "properties": {
+        "registry": {
+          "type": "string",
+          "description": "Registry host (optional port) and optional path the operator image is pulled from, without a scheme.",
+          "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*$",
+          "maxLength": 255
+        },
+        "tag": {
+          "type": "string",
+          "description": "Release tag of the operator image, v<major>.<minor>.<patch> with an optional pre-release. Required; empty is refused at render.",
+          "pattern": "^$|^v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$",
+          "maxLength": 128
+        },
+        "digest": {
+          "type": "string",
+          "description": "Optional image digest; when set the image is pinned by it.",
+          "pattern": "^$|^sha256:[a-f0-9]{64}$"
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"]
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+            "maxLength": 253
+          }
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": { "$ref": "#/definitions/resourceList" },
+        "limits": { "$ref": "#/definitions/resourceList" }
+      }
+    }
+  },
+  "definitions": {
+    "quantity": {
+      "type": "string",
+      "pattern": "^[0-9]+([.][0-9]+)?(m|k|M|G|T|Ki|Mi|Gi|Ti)?$"
+    },
+    "resourceList": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu": { "$ref": "#/definitions/quantity" },
+        "memory": { "$ref": "#/definitions/quantity" }
+      }
+    }
+  }
+}

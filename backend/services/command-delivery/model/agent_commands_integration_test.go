@@ -185,6 +185,15 @@ func (n *pgVisibleNudger) NudgeDevice(string, string) {
 	n.calls++
 	n.visible, n.err = pgVisibleCommandCount(n.db, n.token)
 }
+func TestPostgresDirectNudgeSeesCommittedCommand(t *testing.T) {
+	api := newPostgresApi(t)
+	n := &pgVisibleNudger{db: secondCommandConnection(t, api), token: "direct"}
+	api.Nudger = n
+	checkDirectNudge(t, api, &n.calls)
+	require.NoError(t, n.err)
+	require.Equal(t, 1, n.visible)
+}
+
 func TestPostgresAgentNudgeSeesOuterCommitAndRollbackDoesNotNudge(t *testing.T) {
 	for _, refuse := range []bool{false, true} {
 		t.Run(map[bool]string{false: "commit", true: "rollback"}[refuse], func(t *testing.T) {

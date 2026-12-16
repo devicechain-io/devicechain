@@ -12,6 +12,8 @@ import (
 
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // fakeResolver returns a canned rule / not-found / error.
@@ -129,9 +131,6 @@ func TestIdempotencyTokenDeterministic(t *testing.T) {
 	ev := evt()
 	a := rules.Action{Type: rules.ActionSendCommand, SendCommand: &rules.SendCommandAction{Command: "setMode", Payload: `{"m":1}`}}
 	b := rules.Action{Type: rules.ActionSendCommand, SendCommand: &rules.SendCommandAction{Command: "reboot"}}
-	if idempotencyToken(ev, a) != idempotencyToken(ev, a) {
-		t.Fatal("token must be stable for the same (detection, action content)")
-	}
 	if idempotencyToken(ev, a) == idempotencyToken(ev, b) {
 		t.Fatal("token must differ per action content")
 	}
@@ -143,16 +142,51 @@ func TestIdempotencyTokenDeterministic(t *testing.T) {
 	}
 }
 
-// TestIdempotencyTokenStableUnderReorder proves the SAME action produces the SAME token regardless
-// of its list position — the property that makes an action-chain reorder a dispatch no-op rather
-// than a swallow-one/duplicate-another bug.
-func TestIdempotencyTokenStableUnderReorder(t *testing.T) {
-	ev := evt()
-	a := rules.Action{Type: rules.ActionSendCommand, SendCommand: &rules.SendCommandAction{Command: "setMode"}}
-	// Whether a is authored at index 0 or index 5, the token is the content's, so it is identical.
-	if idempotencyToken(ev, a) != idempotencyToken(ev, a) {
-		t.Fatal("a content-addressed token cannot depend on position")
+type dedupCommandSink struct {
+	tokens map[string]bool
+	last   string
+}
+
+func (s *dedupCommandSink) Send(_ context.Context, req CommandRequest) error {
+	s.last = req.Token
+	s.tokens[req.Token] = true
+	return nil
+}
+
+// A delivery retried across an upgrade must reuse the identity already stored by
+// v1.16.0. These literals were computed independently from its NUL-separated inputs.
+func TestDispatchPreservesV116Tokens(t *testing.T) {
+	for _, tc := range []struct{ name, guard, token string }{
+		{"unguarded", "", "b213c685ba8f784a5ced5cf52ddd592d9ececbe47d717f4309b47bfdcab5dcca"},
+		{"guarded", "true", "c90eb58319d2c4527658926a9c746a946f4b7c54a6a124b8dd6b43f7507de9b2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule := sendCmdRule("setMode", `{"m":1}`)
+			rule.Actions[0].Guard = tc.guard
+			sink := &dedupCommandSink{tokens: map[string]bool{tc.token: true}}
+			d := NewDispatcher(fakeResolver{rule: rule, found: true}, sink, nil, nil, nil, newFakeMetrics())
+			require.Equal(t, Done, d.Dispatch(context.Background(), evt()).Outcome)
+			assert.Equal(t, tc.token, sink.last)
+			assert.Len(t, sink.tokens, 1, "retry created a second logical command")
+		})
 	}
+
+	rule := raiseAlarmRule("hot")
+	rule.Actions = append(rule.Actions,
+		publishRule(rules.PublishAction{ConnectorRef: "mqtt-out"}).Actions[0],
+		httpCallRule(rules.HTTPCallAction{URL: "https://example.com"}).Actions[0])
+	alarms, connectors := &fakeAlarmSink{}, &fakeConnectorSink{}
+	d := NewDispatcher(fakeResolver{rule: rule, found: true}, nil, alarms, connectors, nil, newFakeMetrics())
+	ev := evt()
+	require.Equal(t, Done, d.Dispatch(context.Background(), ev).Outcome)
+	ev.Edge = runtime.EdgeResolved
+	require.Equal(t, Done, d.Dispatch(context.Background(), ev).Outcome)
+	require.Len(t, alarms.raised, 2)
+	assert.Equal(t, "237265774253907ce08d5546f3a0b6992994eb1f383e6478bc485eed1b1d3206", alarms.raised[0].Token)
+	assert.Equal(t, "8e8c2ca5acb2b2171fc1a1ef1dfcbcca71d00961e7ef50e8905d11c104e9c681", alarms.raised[1].Token)
+	require.Len(t, connectors.got, 2)
+	assert.Equal(t, "4486d16eb2d940719d16aeae6c1800a5a855cab0d03e5df9c13d0d038f383f21", connectors.got[0].Token)
+	assert.Equal(t, "baadfccd7989ad0c85f9f3cac846d91ab512a29f01220e027f7d406b84ec8282", connectors.got[1].Token)
 }
 
 // TestDispatchOrphanRule proves a missing rule drops the event (no dispatch) and counts an orphan.

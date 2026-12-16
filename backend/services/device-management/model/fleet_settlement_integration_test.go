@@ -318,81 +318,6 @@ func TestSettlementConcurrentTenThousandOnPostgres(t *testing.T) {
 	require.EqualValues(t, 10000, n)
 }
 
-func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
-	t.Run("scalar", func(t *testing.T) { checkSettlementRatePG(t, false) })
-	t.Run("keyed", func(t *testing.T) { checkSettlementRatePG(t, true) })
-}
-
-func checkSettlementRatePG(t *testing.T, keyed bool) {
-	// Its own instance database: the run ends on the reconciler lag, an instance-wide reading.
-	api := NewApi(driverPGManager(t))
-	base, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	contexts := make([]context.Context, 10)
-	reports := make([][]DeviceConfigurationReport, 10)
-	stamp := time.Now().UnixNano()
-	for tenant := range contexts {
-		ctx := core.WithTenant(base, fmt.Sprintf("settlerate%d-%02d", stamp, tenant))
-		contexts[tenant] = ctx
-		reports[tenant] = seedSettlementRatePG(t, api, ctx, tenant, keyed)
-	}
-	// The 500/s claim is the reconciler's throughput while it works: every decided line over
-	// the time its passes take, background ticks and the final drain alike. It used to be read
-	// off the final drain alone, which holds only what arrived since the last 5 s tick (a few
-	// hundred lines, sometimes none) and pays ten tenants' fixed per-pass cost, so on a
-	// contended runner a handful of slow round trips decided the verdict (351/s once, with
-	// the reconciler keeping up throughout). The idle waits between ticks are not its work.
-	rate := newSettlementRate(t, api, base)
-	ingest := func(start time.Time) error {
-		for batch := 0; batch < 40; batch++ {
-			for tenant, ctx := range contexts {
-				rows := reports[tenant][batch*25 : (batch+1)*25]
-				for i := range rows {
-					rows[i].CreatedAt = time.Now()
-				}
-				if err := api.RDB.DB(ctx).Create(&rows).Error; err != nil {
-					return err
-				}
-			}
-			time.Sleep(time.Until(start.Add(time.Duration(batch+1) * 500 * time.Millisecond)))
-		}
-		return nil
-	}
-	runSettlementRounds(t, ingest, func() error {
-		decided, busy := rate.decided, rate.busy
-		for _, ctx := range contexts {
-			if err := rate.reconcile(ctx); err != nil {
-				return err
-			}
-		}
-		t.Logf("round decided %d lines in %v of passes", rate.decided-decided, rate.busy-busy)
-		return nil
-	})
-	require.EqualValues(t, 10000, rate.decided)
-	t.Logf("reconciler decided 10000 lines in %v of passes (%.2f/s)", rate.busy, rate.perSecond())
-	floor := scalarSettlementWallFloor
-	if keyed {
-		floor = keyedSettlementRateFloor
-	}
-	require.GreaterOrEqual(t, rate.perSecond(), floor, "reconciler fell below its gross-regression backstop")
-	assertReconcilerLagBound(t, api)
-	if keyed {
-		for _, ctx := range contexts {
-			db := api.RDB.DB(ctx)
-			var op FleetOperationCounter
-			var wave FleetOperationWave
-			require.NoError(t, db.First(&op).Error)
-			require.NoError(t, db.First(&wave).Error)
-			var confirmed int64
-			require.NoError(t, db.Model(&FleetOperationLine{}).Where("posting = 'POSTED' AND settlement = 'CONFIRMED'").Count(&confirmed).Error)
-			require.EqualValues(t, 1000, confirmed)
-			want := FleetOperationCountBuckets{Posted: confirmed}
-			require.Equal(t, want, op.FleetOperationCountBuckets)
-			require.Equal(t, want, wave.FleetOperationCountBuckets)
-		}
-	}
-}
-
 // TestSettlementWritesPerLineOnPostgres is the deterministic half of the
 // settlement rate gate: what each settled line costs the database, counted
 // rather than timed. A pass that adds a statement or a row write per line
@@ -435,6 +360,21 @@ func TestSettlementWritesPerLineOnPostgres(t *testing.T) {
 			}
 			require.Equal(t, rowWrites*len(reports), total, "row writes per settled line: %v", writes)
 			require.Equal(t, len(reports), writes["fleet_operation_lines"])
+			if keyed {
+				// The counter and wave rows the trigger rewrites carry the same buckets as the
+				// lines (kept per PR when the throughput run moved to the perf lane).
+				db := api.RDB.DB(ctx)
+				var op FleetOperationCounter
+				var wave FleetOperationWave
+				require.NoError(t, db.First(&op).Error)
+				require.NoError(t, db.First(&wave).Error)
+				var confirmed int64
+				require.NoError(t, db.Model(&FleetOperationLine{}).Where("posting = 'POSTED' AND settlement = 'CONFIRMED'").Count(&confirmed).Error)
+				require.EqualValues(t, len(reports), confirmed)
+				want := FleetOperationCountBuckets{Posted: confirmed}
+				require.Equal(t, want, op.FleetOperationCountBuckets)
+				require.Equal(t, want, wave.FleetOperationCountBuckets)
+			}
 			// One UPDATE per line, plus page reads and page locks amortized over
 			// the page. A second statement per line doubles this.
 			require.LessOrEqual(t, statements, len(reports)+len(reports)/10, "statements per settled line")
@@ -632,4 +572,63 @@ func TestKeyedSettlementWritersOnPostgres(t *testing.T) {
 	for _, wave := range waves[1:] {
 		require.Equal(t, FleetOperationCountBuckets{Planned: int64(wave.FrozenSize)}, wave.FleetOperationCountBuckets)
 	}
+}
+
+// Each settlement page locks its lines in the page's own transaction, before its first
+// UPDATE, and releases them when that page commits. A second session probes at every
+// page's first UPDATE: the page's last line must already be locked (a pre-lock run on
+// another handle would have committed and released it), and the previous page's lines
+// must be free (a transaction spanning pages would still hold them while it waits for
+// lines erasure may hold, with counters already locked).
+func TestSettlementPageLocksBelongToThePageTransactionOnPostgres(t *testing.T) {
+	prev := fleetSettlementBatch
+	fleetSettlementBatch = 400
+	t.Cleanup(func() { fleetSettlementBatch = prev })
+
+	api := NewApi(driverPGManager(t))
+	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), "pagelocks"), 2*time.Minute)
+	defer cancel()
+	reports := seedSettlementRatePG(t, api, ctx, 0, false)
+	require.NoError(t, api.RDB.DB(ctx).Create(&reports).Error)
+
+	probe := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
+	lockable := func(id uint) bool {
+		err := probe.Transaction(func(tx *gorm.DB) error {
+			return tx.Exec("SELECT id FROM fleet_operation_lines WHERE id = ? FOR UPDATE NOWAIT", id).Error
+		})
+		if err == nil {
+			return true
+		}
+		require.True(t, rdb.IsLockNotAvailable(err), "probe failed for another reason: %v", err)
+		return false
+	}
+	var updates, pages int
+	var failures []string
+	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register("test:page_locks", func(tx *gorm.DB) {
+		if tx.Statement.Table != "fleet_operation_lines" || tx.DryRun {
+			return
+		}
+		updates++
+		if (updates-1)%fleetSettlementBatch != 0 {
+			return
+		}
+		pages++
+		var open []uint
+		require.NoError(t, probe.Raw("SELECT id FROM fleet_operation_lines WHERE tenant_id = 'pagelocks' AND settlement IS NULL ORDER BY id LIMIT ?", fleetSettlementBatch).Scan(&open).Error)
+		if len(open) == 0 || lockable(open[len(open)-1]) {
+			failures = append(failures, fmt.Sprintf("page %d: its last line was not locked before the first update", pages))
+		}
+		var done []uint
+		require.NoError(t, probe.Raw("SELECT id FROM fleet_operation_lines WHERE tenant_id = 'pagelocks' AND settlement IS NOT NULL ORDER BY id DESC LIMIT 1").Scan(&done).Error)
+		if len(done) != 0 && !lockable(done[0]) {
+			failures = append(failures, fmt.Sprintf("page %d: the previous page's line %d was still locked", pages, done[0]))
+		}
+	}))
+	t.Cleanup(func() { _ = api.RDB.Database.Callback().Update().Remove("test:page_locks") })
+
+	n, err := api.ReconcileFleetLines(ctx, false)
+	require.NoError(t, err)
+	require.EqualValues(t, len(reports), n)
+	require.Equal(t, 3, pages, "1000 lines in pages of 400")
+	require.Empty(t, failures)
 }

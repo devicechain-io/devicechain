@@ -9,6 +9,13 @@
 // fixture that depends on core lives in a subpackage (msgtest) instead. The messaging
 // mocks were moved out for exactly this reason: they made helpers such as MQTTPort unreachable from
 // core/messaging's tests, which is one of the places that most needs it.
+//
+// Pattern: stop a shared test resource after m.Run without a silent hang
+// Use: BoundedTeardown, GuardTeardown
+// Replaces: a hand-rolled time.AfterFunc(30*time.Second, func() { debug.SetTraceback("all"); panic(...) }) around a TestMain's shutdown, which go test's own -timeout cannot cover because it is disarmed once m.Run returns
+// Example: backend/services/event-processing/processor/logsink_test.go dctest.BoundedTeardown("shared JetStream broker shutdown", 30*time.Second, stopSharedBroker)
+// Not for: work inside a test (go test's -timeout covers it), a teardown that may legitimately take minutes (raise the limit instead), or abandoning a hung call: expiry only panics with every goroutine stack
+// Tags: TestMain, teardown, shutdown, watchdog, goroutine dump, hang, embedded server
 package test
 
 import (

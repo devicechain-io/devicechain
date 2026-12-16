@@ -225,6 +225,12 @@ controlador, los tipos admitidos y los límites por separado de si el inicio por
 activado. Requiere `fleet:operate`; los miembros con ámbito se rechazan. Promoción: **dos versiones
 menores después de entrar (predeterminada)**.
 
+En **v1.17** el gestor de flota entra en vista previa: el tipo `FleetManager`
+(`core.devicechain.io/v1alpha1`), el chart `devicechain-fleet` y sus valores, y los comandos
+`dcctl fleet-manager install` y `dcctl fleet-manager uninstall` con sus opciones y su salida.
+En esta versión el gestor de flota es solo de observación. Promoción: **dos versiones menores después
+de entrar (predeterminada)**. Consulta [Gestor de flota](./fleet-manager.md).
+
 ## Rutas de actualización admitidas {#upgrade-paths}
 
 - **Dentro de una versión menor** (`1.4.0` a `1.4.3`) y **a la siguiente versión menor** (`1.4.x` a `1.5.0`) son las rutas admitidas.

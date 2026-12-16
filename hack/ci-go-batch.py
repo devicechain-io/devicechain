@@ -3,15 +3,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Deterministic Go batches, applied AFTER ci-select's unchanged module/leg selection.
 
-  python3 hack/ci-go-batch.py regenerate /path/to/jobs.json > hack/ci-go-durations.json
-  python3 hack/ci-go-batch.py discover  # DISCOVERED_MODULES + WORKSPACE_MODULES -> partition
-  python3 hack/ci-go-batch.py select    # GO_BATCHES + DISCOVERED_MODULES; selection JSON on stdin
-  python3 hack/ci-go-batch.py estimate  # current full-run slot estimate
-  python3 hack/ci-go-batch.py --self-test
+  python3 -I hack/ci-go-batch.py regenerate /path/to/timings.jsonl > durations.new
+  python3 -I hack/ci-go-batch.py discover  # DISCOVERED_MODULES + WORKSPACE_MODULES -> partition
+  python3 -I hack/ci-go-batch.py select    # GO_BATCHES + DISCOVERED_MODULES; selection JSON on stdin
+  python3 -I hack/ci-go-batch.py estimate  # current full-run slot estimate
+  python3 -I hack/ci-go-batch.py --self-test
 
-Timings are successful CI PUSH and MERGE_GROUP jobs (full race coverage), never reader-only or
-narrowed PR jobs. A push to main now runs only the cache-saving legs (hack/ci-select.py, CACHE
-WARM-UP), so most modules are measured from merge_group runs, which run everything. Pack by p90 into <=600s bins, within existing cache groups. Unknown timings, envtest,
+Concatenate go-timings-*/go-timings.jsonl from complete runs of the current workspace,
+one attempt per run. Review durations.new before replacing hack/ci-go-durations.json.
+Main pushes measure only cache savers and never contribute to full-run weights.
+Pack by p90 into <=600s bins, within existing cache groups. Unknown timings, envtest,
 split modules and p90 >300s stay alone. New modules therefore keep their own job until measured.
 The duration table and sorted longest-first packing fix batch membership across runs;
 selection only removes members, never repacks them. Single-member cache groups stay alone.
@@ -24,6 +25,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import statistics
 import subprocess
 import sys
@@ -137,31 +139,65 @@ def batch_selection(legs, modules, batches):
 
 
 def regenerate(path):
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    times, counts, starts = collections.defaultdict(list), collections.Counter(), []
-    for j in data["jobs"]:
-        if j["wf"] != "ci" or j["event"] not in ("push", "merge_group") or not j["name"].startswith("go ("):
-            continue
-        if j["concl"] != "skipped":
-            counts[j["run"]] += 1
-        if j["concl"] != "success" or not j["started"] or not j["completed"]:
-            continue
-        start = datetime.datetime.fromisoformat(j["started"].replace("Z", "+00:00"))
-        end = datetime.datetime.fromisoformat(j["completed"].replace("Z", "+00:00"))
-        seconds = (end - start).total_seconds()
-        if seconds > 0:
-            times[j["name"]].append(seconds)
-            starts.append(j["started"])
-    if not times:
-        raise ValueError("no successful full-coverage push or merge_group Go jobs in historical data")
-    rows = {name: dict(samples=len(ts), median_seconds=math.ceil(statistics.median(ts)),
-                       p90_seconds=math.ceil(sorted(ts)[min(len(ts)-1, int(.9 * len(ts)))]))
-            for name, ts in sorted(times.items())}
-    return dict(source="ci push and merge_group jobs with success; started-to-completed seconds, including setup",
-                regenerate="python3 hack/ci-go-batch.py regenerate /path/to/jobs.json > hack/ci-go-durations.json",
-                first_started=min(starts), last_started=max(starts), push_runs=len(counts),
-                observed_push_go_slots=sorted(set(counts.values())),
-                modules={name[4:-1]: row for name, row in rows.items() if " / " not in name}, legs=rows)
+    # The independent workspace reader also rules out both "batch-01" and
+    # "go (batch-01)" as modules. Never infer a module or leg from a job label.
+    ci = selector()
+    bash = os.environ.get("BASH_EXE") or shutil.which("bash")
+    workspace = subprocess.check_output([bash, "hack/list-workspace-modules.sh"], cwd=ROOT, text=True)
+    expected = {}
+    for module in workspace.splitlines():
+        for g in ci.legs_for(module.removeprefix("./")):
+            expected[g["module"], g["leg"]] = {"build", "vet", "test", "race"} if g["static"] else {"test", "race"}
+
+    runs, metadata, slots, starts = {}, {}, collections.defaultdict(set), []
+    with Path(path).open(encoding="utf-8") as records:
+        for number, line in enumerate(records, 1):
+            r = json.loads(line)
+            if not isinstance(r, dict) or "module" not in r:
+                raise ValueError("line %d: expected a module phase record, not Actions jobs" % number)
+            key = r["module"], r["leg"]
+            if key not in expected:
+                raise ValueError("line %d: unknown workspace module or leg %r" % (number, key))
+            if r["event"] in ("push", "pull_request"):
+                continue
+            if r["event"] not in ("merge_group", "schedule", "workflow_dispatch"):
+                raise ValueError("line %d: unknown event" % number)
+            run, phase, seconds = r["run_id"], r["phase"], r["seconds"]
+            if (not all(isinstance(r[k], str) and r[k] for k in ("run_id", "attempt", "layout"))
+                    or r["cache"] not in ("hit", "partial", "miss")):
+                raise ValueError("line %d: invalid timing metadata" % number)
+            if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
+                raise ValueError("line %d: invalid seconds" % number)
+            identity = r["event"], r["attempt"]
+            if metadata.setdefault(run, identity) != identity:
+                raise ValueError("mixed events or attempts for run " + run)
+            phases = runs.setdefault(run, {}).setdefault(key, {})
+            if phase not in expected[key] or phase in phases:
+                raise ValueError("line %d: unexpected or duplicate phase" % number)
+            phases[phase] = seconds
+            slots[run].add((r["layout"], r["leg"]))
+            datetime.datetime.strptime(r["started"], "%Y-%m-%dT%H:%M:%SZ")
+            starts.append(r["started"])
+
+    if not runs:
+        raise ValueError("no full-run Go phase records")
+    times = collections.defaultdict(list)
+    for run, legs in runs.items():
+        for key, required in expected.items():
+            phases = legs.get(key, {})
+            if phases.keys() != required:
+                raise ValueError("run %s missing %s for %s" % (run, sorted(required - phases.keys()), key))
+            times[key].append(math.fsum(phases.values()))
+    rows = {key: dict(samples=len(ts), median_seconds=math.ceil(statistics.median(ts)),
+                      p90_seconds=math.ceil(sorted(ts)[int(.9 * len(ts))]))
+            for key, ts in sorted(times.items())}
+    # Preserve the historical push_* field names for consumers of the checked-in schema.
+    return dict(source="ci full runs only, successful build + vet + test + race seconds (excluding setup)",
+                regenerate="python3 -I hack/ci-go-batch.py regenerate /path/to/timings.jsonl > durations.new",
+                first_started=min(starts), last_started=max(starts), push_runs=len(runs),
+                observed_push_go_slots=sorted({len(s) for s in slots.values()}),
+                modules={m: row for (m, leg), row in rows.items() if not leg},
+                legs={"go (%s)" % (m + " / " + leg if leg else m): row for (m, leg), row in rows.items()})
 
 
 def self_test():
@@ -200,7 +236,7 @@ def self_test():
     dropped = broken[0].pop()
     broken = [b for b in broken if b]
     refuses("NEGATIVE CONTROL planted module drop (%s)" % dropped, modules, broken)
-    control = subprocess.run([sys.executable, str(Path(__file__)), "select"],
+    control = subprocess.run([sys.executable, "-I", str(Path(__file__)), "select"],
                              input='{"go":[]}', text=True, capture_output=True,
                              env=dict(os.environ, DISCOVERED_MODULES=json.dumps(modules), GO_BATCHES=json.dumps(broken)))
     assert control.returncode == 1 and "batch union != modules" in control.stderr, control.stderr
@@ -250,7 +286,7 @@ def main(argv):
         batches = pack(modules, durations, ci.SPLITS, ci.cache_group)
         legs = [g for m in modules for g in ci.legs_for(m)]
         jobs = batch_selection(legs, modules, batches)
-        print("Historical push runs: %d; observed Go slots/run: %s" % (table["push_runs"], table["observed_push_go_slots"]))
+        print("Historical runs: %d; observed Go slots/run: %s" % (table["push_runs"], table["observed_push_go_slots"]))
         print("Current full run: %d modules; %d -> %d Go job slots (%.1f%% fewer)" % (len(modules), len(legs), len(jobs), 100*(1-len(jobs)/len(legs))))
         for b in batches:
             if len(b) > 1:

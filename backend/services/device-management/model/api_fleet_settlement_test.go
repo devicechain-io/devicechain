@@ -318,6 +318,106 @@ func TestSettlementFastTickReachesEveryActiveTenant(t *testing.T) {
 	}
 }
 
+func TestSettlementDeadlineAdvancesPastUndecidableLinesAndWraps(t *testing.T) {
+	prev := fleetSettlementDeadlineBound
+	fleetSettlementDeadlineBound = 2
+	t.Cleanup(func() { fleetSettlementDeadlineBound = prev })
+
+	api, other, _ := settlementFixture(t)
+	ctx := core.WithTenant(context.Background(), "blocked")
+	db := api.RDB.DB(ctx)
+	first := settlementRawOp(t, api, ctx, 900001, "DISPATCHED", "{")
+	second := settlementRawOp(t, api, ctx, 900002, "DISPATCHED", "{")
+	// The third line has no report. Only the deadline pass can settle it.
+	third := *second
+	third.ID, third.Ordinal, third.TargetId.Int64 = 0, 2, 900003
+	third.PostedValue.String = settlementGoodValue
+	require.NoError(t, db.Create(&third).Error)
+
+	n, err := api.DeadlineFleetLines(ctx)
+	require.ErrorContains(t, err, "2 bulk change lines could not be decided")
+	require.Zero(t, n)
+	require.NoError(t, db.First(&third, third.ID).Error)
+	require.False(t, third.Settlement.Valid)
+
+	// This tenant has lines on both sides of the first tenant's cursor.
+	settlementRawOp(t, api, other, 900004, "DISPATCHED", settlementGoodValue)
+	n, err = api.DeadlineFleetLines(other)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n)
+
+	n, err = api.DeadlineFleetLines(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	require.NoError(t, db.First(&third, third.ID).Error)
+	require.Equal(t, "AMBIGUOUS", third.Settlement.String)
+	require.Equal(t, "NO_EVIDENCE", third.Code)
+
+	// A short page wraps even if another higher ID arrives before the next pass.
+	later := settlementRawOp(t, api, ctx, 900005, "DISPATCHED", settlementGoodValue)
+	require.NoError(t, db.Model(&FleetOperationLine{}).Where("id IN ?", []uint{first.ID, second.ID}).
+		Update("posted_value", settlementGoodValue).Error)
+	n, err = api.DeadlineFleetLines(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n)
+	require.NoError(t, db.First(later, later.ID).Error)
+	require.False(t, later.Settlement.Valid)
+}
+
+// A line that falls due after the cursor has passed it is reached within one scan cycle,
+// even when a full bound of newer due lines arrives before every pass.
+func TestSettlementDeadlineReachesEarlierLinesWhileTheTailRefills(t *testing.T) {
+	prev := fleetSettlementDeadlineBound
+	fleetSettlementDeadlineBound = 2
+	t.Cleanup(func() { fleetSettlementDeadlineBound = prev })
+
+	api, _, _ := settlementFixture(t)
+	ctx := core.WithTenant(context.Background(), "refill")
+	db := api.RDB.DB(ctx)
+	early := settlementRawOp(t, api, ctx, 910000, "DISPATCHED", settlementGoodValue)
+	require.NoError(t, db.Model(early).Update("settle_by", time.Now().UTC().Add(time.Hour)).Error)
+	target := int64(910001)
+	refill := func() {
+		for range 2 {
+			settlementRawOp(t, api, ctx, target, "DISPATCHED", settlementGoodValue)
+			target++
+		}
+	}
+	refill()
+	n, err := api.DeadlineFleetLines(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n, "the first pass fills its bound with the newer lines")
+
+	require.NoError(t, db.Model(early).Update("settle_by", time.Now().UTC().Add(-time.Minute)).Error)
+	for pass := range 3 {
+		refill()
+		_, err := api.DeadlineFleetLines(ctx)
+		require.NoError(t, err)
+		require.NoError(t, db.First(early, early.ID).Error)
+		if early.Settlement.Valid {
+			require.Equal(t, "CONFIRMED", early.Settlement.String)
+			return
+		}
+		t.Logf("pass %d left the earlier line undecided", pass+1)
+	}
+	t.Fatal("a refilling tail held an earlier due line back for three passes")
+}
+
+// A tenant whose last pass ended exactly at its bound keeps a cursor entry. With nothing
+// due since, it is never visited again, so the next pass for any tenant drops it.
+func TestSettlementDeadlineDropsIdleCursorEntries(t *testing.T) {
+	api, other, _ := settlementFixture(t)
+	cursor := &api.fleetSettlementDeadlineCursor
+	cursor.lineAfter = map[string]fleetDeadlineScan{
+		"idle":  {after: 7, upTo: 9, seen: time.Now().Add(-fleetDeadlineScanIdle - time.Minute)},
+		"fresh": {after: 7, upTo: 9, seen: time.Now()},
+	}
+	_, err := api.DeadlineFleetLines(other)
+	require.NoError(t, err)
+	require.NotContains(t, cursor.lineAfter, "idle")
+	require.Contains(t, cursor.lineAfter, "fresh")
+}
+
 // The deadline pass bounds one transaction to 10,000 lines per tenant (exercised here at a
 // smaller bound); the rest wait for the next pass.
 func TestSettlementDeadlineBoundsOneTransaction(t *testing.T) {

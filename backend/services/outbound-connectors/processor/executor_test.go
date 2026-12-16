@@ -155,11 +155,16 @@ func TestExecuteHTTPCallBadMethodTerminal(t *testing.T) {
 func TestExecuteHTTPCallClampsForgedTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }))
 	defer srv.Close()
-	// A value that would overflow time.Duration(ms)*time.Millisecond into a negative deadline if used
-	// verbatim; the executor clamps it to connectorwire.MaxTimeoutMs first.
-	res := newTestExecutor(&fakeSecretStore{}).Execute(context.Background(),
+	e := newTestExecutor(&fakeSecretStore{})
+	const overflow = math.MaxInt64/int64(time.Millisecond) + 1
+	for _, ms := range []int{connectorwire.MaxTimeoutMs + 1, int(overflow)} {
+		if got := e.effectiveSendTimeout(ms); got != connectorwire.MaxTimeoutMs*time.Millisecond {
+			t.Errorf("effectiveSendTimeout(%d) = %v, want the shared 20s ceiling", ms, got)
+		}
+	}
+	res := e.Execute(context.Background(),
 		&connectorwire.ConnectorDispatchRequest{Kind: connectorwire.ConnectorKindHTTPCall, Tenant: "acme",
-			HTTPCall: &connectorwire.HTTPCallDispatch{URL: srv.URL, TimeoutMs: math.MaxInt64 / 1_000_000}})
+			HTTPCall: &connectorwire.HTTPCallDispatch{URL: srv.URL, TimeoutMs: int(overflow)}})
 	if res.err != nil || res.outcome != outcomeSent {
 		t.Fatalf("a clamped forged timeout should still send, got %s/%v", res.outcome, res.err)
 	}

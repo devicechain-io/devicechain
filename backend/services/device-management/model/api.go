@@ -103,6 +103,8 @@ type Api struct {
 	fleetMaintenanceCursor        fleetMaintenanceCursor
 	// fleetSnapshotLimits overrides the target snapshot walk's sizes (tests only); zero is production.
 	fleetSnapshotLimits fleetSnapshotLimits
+	// No participant is installed by default, even on a fully upgraded instance.
+	fleetSnapshots *fleetSnapshotActivation
 	// fleetErasureCursor is where each tenant's next erasure repair pass resumes.
 	fleetErasureCursor fleetErasureCursor
 	// controlClaimSweepCursor is where the next lapsed-claim pass resumes its tenant discovery.
@@ -536,12 +538,14 @@ func (api *Api) evictDeviceCredentials(ctx context.Context, tenant string, devic
 	}
 	ids := make([]uint, 0, len(deviceIds))
 	for _, id := range deviceIds {
-		if id != 0 && !slices.Contains(ids, id) {
+		if id != 0 {
 			ids = append(ids, id)
 		}
 	}
 	if len(ids) > 0 {
-		api.CacheEvictor.EvictDeviceCredentials(ctx, tenant, ids)
+		// An anchor withdrawal can name the whole fleet. Sort once to fold duplicates.
+		slices.Sort(ids)
+		api.CacheEvictor.EvictDeviceCredentials(ctx, tenant, slices.Compact(ids))
 	}
 }
 

@@ -834,14 +834,18 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 		// not suppress an escalation page; lookupAlarms counts every errored call.
 	}
 
-	// A legacy pod could change the severity alone. Check even when
-	// that value matches no rule. Replan from the repaired row next pass.
-	if state.NeedsSeverityCheck() {
-		status := n.lookupSuppressionStatuses(ctx, []string{state.AlarmToken}, 5*time.Second)[state.AlarmToken]
-		if status.State != "ACTIVE" {
-			return fmt.Errorf("cannot verify severity for alarm %q", state.AlarmToken)
+	// An older pod could change the severity alone, or create the row with no ordering at
+	// all. Before a reminder is due, ask the owner, even when the stored value matches no
+	// rule, and replan from the repaired row next pass. An owner that cannot answer must not
+	// silence reminders (D4): the row is routed at its stored severity and stays unverified,
+	// so it is asked again on the next pass.
+	if state.NeedsSeverityCheck() && anyEscalationDue(state, policies, now, defaultMax) {
+		status, asked := n.ownerStatus(ctx, state.AlarmToken)
+		if asked && status.State == "ACTIVE" && model.SeverityAtOrAbove(status.Severity, "INDETERMINATE") {
+			return n.api.ReconcileSeverity(ctx, state, status.Severity, n.clock())
 		}
-		return n.api.ReconcileSeverity(ctx, state, status.Severity, n.clock())
+		log.Debug().Str("alarm", state.AlarmToken).
+			Msg("Could not verify the alarm's severity with its owner; routing at the stored severity")
 	}
 
 	deliveries := n.planEscalation(state, policies, now, defaultMax)
@@ -919,6 +923,33 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 			len(deliveries), state.AlarmToken)
 	}
 	return nil
+}
+
+// ownerStatus is the owner's current answer for one alarm: from the scheduler pass's batch
+// when the pass asked about it, else from a lookup of its own. asked is false when no answer
+// was had (no lookup configured, a failed lookup, or an alarm the owner did not return).
+func (n *PolicyNotifier) ownerStatus(ctx context.Context, token string) (SuppressionStatus, bool) {
+	if pass := passFromContext(ctx); pass != nil && pass.asked[token] {
+		status, ok := pass.statuses[token]
+		return status, ok
+	}
+	status, ok := n.lookupSuppressionStatuses(ctx, []string{token}, 5*time.Second)[token]
+	return status, ok
+}
+
+// anyEscalationDue reports whether any policy's escalation window has elapsed for the row,
+// whatever its severity routes to: the severity is exactly what may be wrong.
+func anyEscalationDue(state *model.NotificationState, policies []*model.NotificationPolicy,
+	now time.Time, defaultMax int) bool {
+	for _, p := range policies {
+		if p.DeviceTypeToken.Valid && p.DeviceTypeToken.String != "" {
+			continue
+		}
+		if escalationDue(state, p, now, defaultMax) {
+			return true
+		}
+	}
+	return false
 }
 
 // escalationCandidate checks whether a state merits a suppression lookup without

@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/devicechain-io/dc-event-processing/internal/react"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/streams"
@@ -96,4 +98,64 @@ func TestResetRetriesFailedDurableRecreationAcrossTerms(t *testing.T) {
 	b.waitForAck(t, 3)
 	require.EqualValues(t, 3, b.resolvedInfo(t).AckFloor.Stream)
 	require.Equal(t, map[string]int{"dev-11": 1, "dev-12": 1, "dev-13": 1}, w.counts())
+
+	w.mu.Lock()
+	firstEvent := w.events[0]
+	w.mu.Unlock()
+	require.Equal(t, "dev-11", firstEvent.Series)
+	assert.False(t, firstEvent.Replayed, "the recreated durable never delivered this event")
+
+	sink := &reactFakeSink{}
+	gate := &meterGate{admit: false}
+	rd, _ := reactWithConnectors(t, governedCommandRule(), sink, nil, nil, &deadRecorder{}, testShedBudget, react.WithCommandRateGate(gate))
+	rd.handle(derivedMsg(t, "acme", firstEvent, 1, &fakeAck{}))
+	assert.Len(t, gate.at, 1)
+	assert.Empty(t, sink.sent)
+}
+
+type aheadDurable struct {
+	*fakeReader
+	onProbe   func()
+	recreated int
+}
+
+func (r *aheadDurable) DeliveredThrough(context.Context) (uint64, error) {
+	r.onProbe()
+	return 100, nil
+}
+
+func (r *aheadDurable) RecreateAtFloor() error {
+	r.recreated++
+	return nil
+}
+
+func TestLostOwnerCannotRecreateAheadDurable(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	rp := newTestProcessor(store, nil, 100)
+	rp.cfg.Suffix = streams.ResolvedEvents
+	rp.Lease = &messaging.DistributedLease{}
+	rp.Gate = NewTermGate()
+	rp.Gate.Enter(func() bool { return true })
+	ack := &fakeAck{}
+	rp.Replay = &fakeReplayOpener{head: 1, msgs: []messaging.Message{msgAt(t, 1, ack)}}
+	reader := &aheadDurable{fakeReader: &fakeReader{}, onProbe: rp.Gate.Exit}
+	rp.ResolvedEventsReader = reader
+	require.NoError(t, rp.restore(ctx))
+
+	err := rp.replayToHead()
+	assert.ErrorContains(t, err, "ownership lost")
+	require.False(t, rp.Gate.Held())
+	assert.Zero(t, reader.recreated, "former owner recreated the durable")
+	_, found, err := store.Load(ctx, rp.partitionID())
+	require.NoError(t, err)
+	assert.False(t, found)
+	assert.Zero(t, ack.acks)
+	assert.Zero(t, ack.floorAcks)
+
+	reader.onProbe = func() {}
+	rp.Gate.Enter(func() bool { return true })
+	require.NoError(t, rp.replayToHead())
+	require.Equal(t, 1, reader.recreated)
+	require.EqualValues(t, 1, rp.engine.LastSeq())
 }

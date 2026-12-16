@@ -121,6 +121,36 @@ type fleetDecision struct {
 	posting, code, detail string
 }
 
+// The target kind is immutable. Read it before BEGIN only on participating
+// replicas so list traffic never borrows (or depends on) a snapshot lease.
+// Both transactions still check the operation and activation under the fence.
+func (api *Api) runFleetPostTx(ctx context.Context, opID uint, write func(*gorm.DB) error) error {
+	if api.fleetSnapshots == nil {
+		return api.runDeviceAttributeTx(ctx, "fleet", write)
+	}
+	var head FleetOperation
+	if err := api.RDB.DB(ctx).Select("target_kind").First(&head, opID).Error; err != nil {
+		return err
+	}
+	if head.TargetKind != fleetTargetKindSnapshot {
+		return api.runDeviceAttributeTx(ctx, "fleet", write)
+	}
+	ctx, cancel, err := api.snapshotDeadline(ctx)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	return api.runDeviceAttributeTx(ctx, "fleet", func(tx *gorm.DB) error {
+		if err := write(tx); err != nil {
+			return err
+		}
+		if !api.snapshotActivated() {
+			return errSnapshotInactive
+		}
+		return ctx.Err()
+	})
+}
+
 // PostFleetLine tries to apply one PLANNED line of a RUNNING operation under a lease.
 func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease FleetLease) (FleetPostResult, error) {
 	tenant, ok := core.TenantFromContext(ctx)
@@ -161,7 +191,8 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		result = FleetPostResult{Outcome: o}
 		return errPostAbandoned
 	}
-	err := api.runDeviceAttributeTx(postCtx, "fleet", func(tx *gorm.DB) (postErr error) {
+	err := api.runFleetPostTx(postCtx, opID, func(tx *gorm.DB) (postErr error) {
+		postCtx := tx.Statement.Context
 		result, decided, minted, change, devID = FleetPostResult{}, nil, nil, membershipChange{}, 0
 		expected, patch, deviceToken, effectKeys = nil, nil, "", nil
 		serverApplied, membershipPost, toggled = false, false, nil
@@ -180,7 +211,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err := tx.First(&op, opID).Error; err != nil {
 			return err
 		}
-		if !fleetPostDrivable(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
+		if !api.fleetCanPost(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
 			return abandon(FleetPostFenceRefused)
 		}
 		facetPost := op.Kind == FleetKindFacetsSet
@@ -534,6 +565,8 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			}
 		}
 		return result, nil
+	case errors.Is(err, errSnapshotInactive):
+		return FleetPostResult{Outcome: FleetPostFenceRefused}, nil
 	case errors.Is(err, errFleetClaimLost):
 		return FleetPostResult{Outcome: FleetPostLostRace}, nil
 	case errors.Is(err, errFleetLeaseExpired):
@@ -541,6 +574,8 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 	case errors.Is(err, errPostAbandoned):
 		return api.fleetAbandoned(ctx, lineID, result)
 	case errors.Is(err, errPostDecided):
+		// Not postCtx: the refusal is bounded by the lease on its own, and must
+		// not inherit what the failed attempt already spent of its post budget.
 		return api.recordFleetRefusal(ctx, tenant, opID, lineID, lease, *decided, expected)
 	}
 	if code, retryable := fleetRetryableCode(err); retryable {
@@ -690,7 +725,12 @@ func fleetRetryableCode(err error) (string, bool) {
 // state check as a post: a refusal can never overwrite a CANCELLED line or land after a pause.
 func (api *Api) recordFleetRefusal(ctx context.Context, tenant string, opID, lineID uint, lease FleetLease, d fleetDecision, original ...*FleetOperationLine) (FleetPostResult, error) {
 	var result FleetPostResult
-	err := api.runDeviceAttributeTx(ctx, "fleet", func(tx *gorm.DB) error {
+	if !time.Now().Before(lease.Deadline) {
+		return FleetPostResult{Outcome: FleetPostLeaseExpired}, nil
+	}
+	ctx, cancel := context.WithDeadline(ctx, lease.Deadline)
+	defer cancel()
+	err := api.runFleetPostTx(ctx, opID, func(tx *gorm.DB) error {
 		result = FleetPostResult{}
 		if err := fleetTxTimeouts(tx); err != nil {
 			return err
@@ -706,7 +746,7 @@ func (api *Api) recordFleetRefusal(ctx context.Context, tenant string, opID, lin
 		if err := tx.First(&op, opID).Error; err != nil {
 			return err
 		}
-		if !fleetPostDrivable(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
+		if !api.fleetCanPost(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
 			result = FleetPostResult{Outcome: FleetPostFenceRefused}
 			return errPostAbandoned
 		}
@@ -745,10 +785,12 @@ func (api *Api) recordFleetRefusal(ctx context.Context, tenant string, opID, lin
 	if errors.Is(err, errFleetClaimLost) {
 		return FleetPostResult{Outcome: FleetPostLostRace}, nil
 	}
-	if errors.Is(err, errFleetLeaseExpired) {
+	if errors.Is(err, errFleetLeaseExpired) ||
+		(errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(lease.Deadline)) {
+		// A refusal the lease deadline cut short is an expired lease, not an error.
 		return FleetPostResult{Outcome: FleetPostLeaseExpired}, nil
 	}
-	if errors.Is(err, errFleetSnapshotReviewChanged) {
+	if errors.Is(err, errFleetSnapshotReviewChanged) || errors.Is(err, errSnapshotInactive) {
 		return FleetPostResult{Outcome: FleetPostFenceRefused}, nil
 	}
 	if errors.Is(err, errPostAbandoned) {
@@ -818,7 +860,7 @@ func (api *Api) RecordFleetLineRetry(ctx context.Context, lineID uint, code stri
 	delay += time.Duration(rand.Int64N(int64(delay)/4 + 1))
 	postgres := db.Dialector.Name() == "postgres"
 	var stamp fleetLineRetryStamp
-	drivable := db.Model(&FleetOperation{}).Scopes(fleetDrivableScope).Select("id")
+	drivable := db.Model(&FleetOperation{}).Scopes(api.fleetExecutableScope).Select("id")
 	record := db.Model(&stamp).Where("id = ? AND posting = ?", lineID, FleetPostingPlanned).
 		Where("operation_id IN (?)", drivable)
 	if postgres {

@@ -138,13 +138,76 @@ func (s *Store) OwnedRoleTokenTaken(ctx context.Context, token string) (bool, er
 }
 
 // MembershipsHoldingRole returns every membership that holds a role, with its tenant roles
-// preloaded.
+// preloaded, in id order.
 func (s *Store) MembershipsHoldingRole(ctx context.Context, roleID uint) ([]Membership, error) {
-	var ms []Membership
-	err := s.sys(ctx).Preload("TenantRoles").
-		Where("id IN (SELECT membership_id FROM iam_membership_tenant_roles WHERE role_id = ?)", roleID).
-		Find(&ms).Error
-	return ms, err
+	var ids []uint
+	if err := s.holdersOf(ctx, roleID).Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return s.membershipsWithRoles(ctx, ids)
+}
+
+// IdentitiesHoldingRole returns the identity of every membership that holds a role.
+func (s *Store) IdentitiesHoldingRole(ctx context.Context, roleID uint) ([]uint, error) {
+	var ids []uint
+	err := s.holdersOf(ctx, roleID).Pluck("identity_id", &ids).Error
+	return ids, err
+}
+
+func (s *Store) holdersOf(ctx context.Context, roleID uint) *gorm.DB {
+	return s.sys(ctx).Model(&Membership{}).
+		Where("id IN (SELECT membership_id FROM iam_membership_tenant_roles WHERE role_id = ?)", roleID)
+}
+
+// membershipRoleLink is one row of the many-to-many table behind Membership.TenantRoles. It
+// carries no tenant column: the memberships it joins were already read tenant-aware.
+type membershipRoleLink struct{ MembershipID, RoleID uint }
+
+func (membershipRoleLink) TableName() string { return "iam_membership_tenant_roles" }
+
+// membershipsWithRoles loads memberships and their tenant roles in ascending id order.
+// Bound both sides of the join: even one batch of memberships can reference more
+// distinct roles than the driver can bind in a single many-to-many preload.
+func (s *Store) membershipsWithRoles(ctx context.Context, ids []uint) ([]Membership, error) {
+	return rdb.LoadByKeyBatches(ids, func(batch []uint) ([]Membership, error) {
+		var ms []Membership
+		if err := s.sys(ctx).Where("id IN ?", batch).Order("id").Find(&ms).Error; err != nil {
+			return nil, err
+		}
+		var links []membershipRoleLink
+		if err := s.sys(ctx).Where("membership_id IN ?", batch).Find(&links).Error; err != nil {
+			return nil, err
+		}
+		members := make(map[uint]*Membership, len(ms))
+		for i := range ms {
+			ms[i].TenantRoles = []Role{}
+			members[ms[i].ID] = &ms[i]
+		}
+		var roleIDs []uint
+		byRole := make(map[uint][]*Membership)
+		for _, link := range links {
+			if m := members[link.MembershipID]; m != nil {
+				if _, seen := byRole[link.RoleID]; !seen {
+					roleIDs = append(roleIDs, link.RoleID)
+				}
+				byRole[link.RoleID] = append(byRole[link.RoleID], m)
+			}
+		}
+		roles, err := rdb.LoadByKeyBatches(roleIDs, func(ids []uint) ([]Role, error) {
+			var roles []Role
+			err := s.sys(ctx).Where("id IN ?", ids).Order("id").Find(&roles).Error
+			return roles, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, role := range roles {
+			for _, m := range byRole[role.ID] {
+				m.TenantRoles = append(m.TenantRoles, role)
+			}
+		}
+		return ms, nil
+	})
 }
 
 // ---- memberships ------------------------------------------------------------------------
@@ -290,9 +353,17 @@ func escapeLike(s string) string {
 // TenantMemberships returns every membership of a tenant with its roles preloaded — the
 // set the last-administrator rule is decided over.
 func (s *Store) TenantMemberships(ctx context.Context, tenant string) ([]Membership, error) {
-	var ms []Membership
-	err := s.sys(ctx).Preload("TenantRoles").Where("tenant_id = ?", tenant).Find(&ms).Error
-	return ms, err
+	// The tenant's memberships are read first, ids only, as one statement on the tenant (the
+	// read a concurrent writer is ordered against), then with their roles in key batches.
+	var found []Membership
+	if err := s.sys(ctx).Select("id").Where("tenant_id = ?", tenant).Find(&found).Error; err != nil {
+		return nil, err
+	}
+	ids := make([]uint, len(found))
+	for i := range found {
+		ids[i] = found[i].ID
+	}
+	return s.membershipsWithRoles(ctx, ids)
 }
 
 // ---- invitations ------------------------------------------------------------------------

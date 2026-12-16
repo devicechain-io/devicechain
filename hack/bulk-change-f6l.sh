@@ -7,6 +7,8 @@
 # supplies the candidate instance, an idle entitled tenant (apiprobe receipt),
 # and a group of 100k devices declaring the same STRING key. Use a separate
 # fixture per round. Never pass a shared cluster or an ambient kubeconfig.
+# `apiprobe bulkchange f6l-fixture --tenant <fresh> --instance I --receipt R --env E`
+# provisions that tenant, tier, key and group and writes F6L_RECEIPT/GROUP/KEY to E.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 probe="${F6L_PROBE:-apiprobe}"

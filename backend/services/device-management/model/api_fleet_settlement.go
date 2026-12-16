@@ -31,7 +31,9 @@ func init() {
 	}
 }
 
-const fleetSettlementBatch = 1000
+// A variable so a test can split a few lines across several page transactions.
+var fleetSettlementBatch = 1000
+
 const fleetSettlementPageBytes = 8 << 20
 
 // fleetSettlementFastDispatch is every dispatch state that can hold a POSTED line. A PAUSED
@@ -53,8 +55,20 @@ const (
 // Cursor state is process-local; correctness comes from the line CAS, never this cursor.
 type fleetSettlementCursor struct {
 	sync.Mutex
-	after string
+	after     string
+	lineAfter map[string]fleetDeadlineScan // deadline scans, by tenant
 }
+
+// A deadline scan cycle reads ids up to the high-water mark fixed when it began,
+// then wraps. Lines that arrive later wait for the next cycle, so a tail that
+// keeps refilling cannot hold earlier due lines back pass after pass.
+type fleetDeadlineScan struct {
+	after, upTo uint
+	seen        time.Time
+}
+
+// An entry unvisited this long is dropped: its tenant has had nothing due since.
+const fleetDeadlineScanIdle = time.Hour
 
 func fleetSettlementTable(db *gorm.DB, model string) string {
 	return db.Statement.Quote(db.NamingStrategy.TableName(model))
@@ -83,6 +97,11 @@ func fleetSettlementCutoff(db *gorm.DB, ago time.Duration) any {
 // tail, the gap marker and the deciding revision's document in ONE snapshot.
 // Explicit tenant predicates cover every join, including historical device ids.
 func fleetSettlementRead(db *gorm.DB, tenant string, after uint, limit int, fast, due bool) ([]fleetSettlementRow, error) {
+	return fleetSettlementReadUpTo(db, tenant, after, 0, limit, fast, due)
+}
+
+// upTo, when non-zero, bounds the candidate ids from above.
+func fleetSettlementReadUpTo(db *gorm.DB, tenant string, after, upTo uint, limit int, fast, due bool) ([]fleetSettlementRow, error) {
 	l, o := fleetSettlementTable(db, "FleetOperationLine"), fleetSettlementTable(db, "FleetOperation")
 	r, s := fleetSettlementTable(db, "DeviceConfigurationReport"), fleetSettlementTable(db, "DeviceConfigurationState")
 	v, d := fleetSettlementTable(db, "DeviceConfigurationRevision"), fleetSettlementTable(db, "Device")
@@ -92,6 +111,10 @@ func fleetSettlementRead(db *gorm.DB, tenant string, after uint, limit int, fast
 	if due {
 		where += " AND l.settlement IS NULL AND l.settle_by <= ?"
 		args = append(args, fleetSettlementCutoff(db, 0))
+	}
+	if upTo != 0 {
+		where += " AND l.id <= ?"
+		args = append(args, upTo)
 	}
 	if fast {
 		// Materialize the small indexed receive-time window before joining
@@ -380,7 +403,21 @@ func (api *Api) settleFleetLines(ctx context.Context, fast, due bool) (int64, er
 	}
 	db := api.RDB.DB(ctx)
 	var total int64
-	var after uint
+	var after, upTo uint
+	cursor := &api.fleetSettlementDeadlineCursor
+	if due {
+		cursor.Lock()
+		scan := cursor.lineAfter[tenant]
+		cursor.Unlock()
+		after, upTo = scan.after, scan.upTo
+		if upTo == 0 {
+			var err error
+			if upTo, err = fleetDeadlineHighWater(db); err != nil {
+				return 0, err
+			}
+			after = 0
+		}
+	}
 	undecided := 0
 	var lastUndecided error
 	touched := map[int64]bool{}
@@ -394,16 +431,29 @@ func (api *Api) settleFleetLines(ctx context.Context, fast, due bool) (int64, er
 		if limit <= 0 {
 			break
 		}
-		rows, err := fleetSettlementRead(db, tenant, after, limit, fast, due)
+		rows, err := fleetSettlementReadUpTo(db, tenant, after, upTo, limit, fast, due)
 		if err != nil {
 			return total, err
 		}
 		if len(rows) == 0 {
+			// The last pass may have hit its bound exactly at the end of its
+			// cycle. Start the next cycle here, with a fresh high-water mark.
+			if scanned == 0 && after != 0 {
+				if upTo, err = fleetDeadlineHighWater(db); err != nil {
+					return total, err
+				}
+				after = 0
+				continue
+			}
+			after = 0
 			break
 		}
 		after = rows[len(rows)-1].ID
 		scanned += len(rows)
 		last := fleetSettlementPageDone(rows, limit)
+		if last {
+			after = 0
+		}
 		documents := make(map[fleetSettlementDocumentKey]map[string]ledger.Raw)
 		seals := make(fleetSettlementSeals)
 		type decision struct {
@@ -476,6 +526,26 @@ func (api *Api) settleFleetLines(ctx context.Context, fast, due bool) (int64, er
 		if last {
 			break
 		}
+	}
+	// Resume after the last candidate, even if none could be decided.
+	// At the end, wrap so earlier lines can be retried on the next pass.
+	if due {
+		now := time.Now()
+		cursor.Lock()
+		for t, scan := range cursor.lineAfter {
+			if now.Sub(scan.seen) > fleetDeadlineScanIdle {
+				delete(cursor.lineAfter, t)
+			}
+		}
+		if after == 0 {
+			delete(cursor.lineAfter, tenant)
+		} else {
+			if cursor.lineAfter == nil {
+				cursor.lineAfter = make(map[string]fleetDeadlineScan)
+			}
+			cursor.lineAfter[tenant] = fleetDeadlineScan{after: after, upTo: upTo, seen: now}
+		}
+		cursor.Unlock()
 	}
 	// Retry a prior pass's failed close after its last line left the awaiting
 	// index. Filter ready headers before LIMIT so unresolved ones cannot starve it.
@@ -669,3 +739,16 @@ func (api *Api) SweepFleetSettlement(ctx context.Context) error {
 
 // fleetSettled is one settlement written by a pass, counted once its transaction commits.
 type fleetSettled struct{ settlement, basis string }
+
+// The newest line id when a deadline cycle begins. Ids are global, so the
+// primary key answers this without reading the tenant's lines.
+func fleetDeadlineHighWater(db *gorm.DB) (uint, error) {
+	var high sql.NullInt64
+	if err := db.Raw("SELECT max(id) FROM " + fleetSettlementTable(db, "FleetOperationLine")).Scan(&high).Error; err != nil {
+		return 0, err
+	}
+	if !high.Valid || high.Int64 <= 0 {
+		return 0, nil // no lines yet: nothing to bound
+	}
+	return uint(high.Int64), nil
+}

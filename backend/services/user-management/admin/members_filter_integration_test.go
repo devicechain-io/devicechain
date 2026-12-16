@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +23,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
+	"github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -154,9 +154,10 @@ func TestPostgresTwoAdminsRemovingEachOtherLeaveOne(t *testing.T) {
 					_, err := e.s.SetSystemRoles(context.Background(), email, []string{iam.SuperuserRoleToken})
 					require.NoError(t, err)
 				}
-				release := concurrencytest.Park(t, e.db, false, func(tx *gorm.DB) bool {
-					_, ok := tx.Statement.Dest.(*[]iam.Membership)
-					return ok && strings.Contains(tx.Statement.SQL.String(), "WHERE tenant_id =")
+				// Association.Replace updates the membership before saving the role
+				// links. Park here, after all batches of the decision read have loaded.
+				release := concurrencytest.Park(t, e.db, true, func(tx *gorm.DB) bool {
+					return tx.Statement.Table == "iam_memberships"
 				})
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
@@ -201,6 +202,52 @@ func TestPostgresTwoAdminsRemovingEachOtherLeaveOne(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A role edit has to wait even when the identity held by the other writer
+// is the first (and only) row of the second lock batch.
+func TestPostgresRoleEditWaitsForSecondBatchHolder(t *testing.T) {
+	e := newPostgresPlaneEnv(t)
+	e.member(t, "boss@acme.example", "acme", []string{iam.TenantAdminRoleToken})
+	boss, cancel := context.WithTimeout(as("boss@acme.example", "acme", "*"), 30*time.Second)
+	defer cancel()
+	_, err := e.s.CreateTenantRole(boss, TenantRoleInput{Token: "crew", Authorities: []string{"alarm:read"}})
+	require.NoError(t, err)
+	e.manyRoleHolders(t, "acme", "crew", rdb.KeyBatchSize+1)
+	last, err := e.s.iam.IdentityByEmail(boss, fmt.Sprintf("holder-%d@acme.example", rdb.KeyBatchSize))
+	require.NoError(t, err)
+
+	db, err := e.db.DB()
+	require.NoError(t, err)
+	holder, err := db.BeginTx(boss, nil)
+	require.NoError(t, err)
+	defer holder.Rollback()
+	var held uint
+	require.NoError(t, holder.QueryRowContext(boss,
+		"SELECT id FROM iam_identities WHERE id = $1 FOR NO KEY UPDATE", last.ID).Scan(&held))
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.s.UpdateTenantRole(boss, "crew", &RoleUpdateRequest{
+			Authorities: graphql.OptionalStringListOf([]string{"alarm:read", "alarm:write"}),
+		})
+		done <- err
+	}()
+
+	// Observe a real dependency on this transaction before releasing its lock.
+	var blocked bool
+	for !blocked {
+		select {
+		case err := <-done:
+			t.Fatalf("role edit returned before the second batch was unlocked: %v", err)
+		default:
+		}
+		require.NoError(t, holder.QueryRowContext(boss, `SELECT EXISTS (
+			SELECT 1 FROM pg_locks WHERE NOT granted
+			AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+		)`).Scan(&blocked))
+	}
+	require.NoError(t, holder.Rollback())
+	require.NoError(t, <-done)
 }
 
 func TestPostgresConcurrentRotationsLeaveAtMostTwoLiveSecrets(t *testing.T) {

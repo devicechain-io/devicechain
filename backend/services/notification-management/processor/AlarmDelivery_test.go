@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-notification-management/model"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestLateDeescalationCannotRegressSameCycleSeverity(t *testing.T) {
@@ -198,22 +200,37 @@ func TestLegacySeverityWriteRequiresRepairBeforeRouting(t *testing.T) {
 	clock = raised.Add(time.Minute)
 	policies := enabledPolicies(t, api, ctx)
 	policies[0].EscalateAfterSeconds.Valid, policies[0].EscalateAfterSeconds.Int64 = true, 10
-	require.Error(t, n.Escalate(ctx, dirty, policies, clock, 5))
-	require.Zero(t, adapter.calls)
+	open := func() *model.NotificationState {
+		t.Helper()
+		rows, err := api.OpenNotificationStates(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		return rows[0]
+	}
+	// The owner cannot be asked: the reminder still goes out, routed at the stored severity
+	// (an unavailable owner must not silence reminders), and the row stays unverified.
+	policies[0].Rules[0].Severity = "MINOR"
+	require.NoError(t, n.Escalate(ctx, dirty, policies, clock, 5))
+	require.Equal(t, 1, adapter.calls)
+	unverified := open()
+	require.True(t, unverified.NeedsSeverityCheck(), "a failed lookup must not certify the stored severity")
+	require.Equal(t, 1, unverified.EscalationLevel)
+
+	// The owner answers: the row is reconciled and nothing is sent from the unverified plan.
 	n.SuppressionLookup = suppressionFunc(func(context.Context, []string) (map[string]SuppressionStatus, error) {
 		return map[string]SuppressionStatus{"a1": {State: "ACTIVE", Severity: "CRITICAL"}}, nil
 	})
 	policies[0].Rules[0].Severity = "CRITICAL"
-	require.NoError(t, n.Escalate(ctx, dirty, policies, clock, 5))
-	rows, err := api.OpenNotificationStates(ctx)
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.False(t, rows[0].NeedsSeverityCheck())
-	require.Equal(t, "CRITICAL", rows[0].Severity)
-	require.True(t, rows[0].SeverityAt.Time.Equal(clock.UTC().Truncate(time.Microsecond)), "reconciled at the lookup")
-	require.Zero(t, rows[0].EscalationLevel)
-	require.NoError(t, n.Escalate(ctx, rows[0], policies, clock, 5))
+	clock = clock.Add(time.Minute)
+	require.NoError(t, n.Escalate(ctx, unverified, policies, clock, 5))
 	require.Equal(t, 1, adapter.calls)
+	settled := open()
+	require.False(t, settled.NeedsSeverityCheck())
+	require.Equal(t, "CRITICAL", settled.Severity)
+	require.True(t, settled.SeverityCheckedAt.Time.Equal(clock.UTC().Truncate(time.Microsecond)), "checked at the lookup")
+	require.True(t, settled.SeverityAt.Time.Equal(latest.UTC().Truncate(time.Microsecond)), "the event clock is not invented")
+	require.NoError(t, n.Escalate(ctx, settled, policies, clock, 5))
+	require.Equal(t, 2, adapter.calls)
 }
 
 func TestLegacyReleaseLeaseSurvivesCurrentPolicyEdit(t *testing.T) {
@@ -284,4 +301,80 @@ func TestMemoizedTimeoutDoesNotExhaustUnattemptedHeldPage(t *testing.T) {
 	require.Equal(t, 1, recovered.calls)
 	require.Empty(t, heldRows(t, api, ctx))
 	require.Empty(t, dead.msgs)
+}
+
+// Policy A delivers, policy B was skipped, and handing B's deferral back fails. A's page is
+// out: its deferral must still be removed and the page recorded, or A is sent again when
+// its lease ends, with no throttle or escalation basis kept for the first send.
+func TestFailedRetryWriteStillSettlesTheDeliveredPolicy(t *testing.T) {
+	clock := insideQuiet
+	n, api, _, ctx := quietFixture(t, "Europe/Berlin", quietSlots, "", &clock)
+	n.attempts = 1
+	other, err := api.CreateNotificationChannel(ctx, &model.NotificationChannelCreateRequest{
+		Token: "smtp-2", ChannelType: model.ChannelTypeSMTP, Enabled: true,
+		Config: strPointer(`{"host":"smtp2.example.com","from":"alarms@example.com"}`),
+	})
+	require.NoError(t, err)
+	skipped, err := api.CreateNotificationPolicy(ctx, &model.NotificationPolicyCreateRequest{
+		Token: "skipped", Enabled: true, QuietHoursTimezone: strPointer("Europe/Berlin"), QuietHoursSlots: &quietSlots,
+		Rules: []*model.NotificationRuleCreateRequest{{
+			Severity: model.SeverityAny, ChannelToken: "smtp-2", Recipients: strPointer(`["ops@x.com"]`),
+		}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, n.Notify(ctx, eventAt(dmcontract.AlarmEventRaised, "MAJOR", clock)))
+	require.Len(t, heldRows(t, api, ctx), 2)
+
+	// Every deferral write after the send fails, once.
+	armed := false
+	sent := &funcAdapter{fn: func(int) error { armed = true; return nil }}
+	n.adapters[model.ChannelTypeSMTP] = sent
+	require.NoError(t, api.RDB.DB(ctx).Callback().Update().Before("gorm:update").
+		Register("test:fail-deferral-return", func(tx *gorm.DB) {
+			if armed && tx.Statement.Table == "notification_deferrals" {
+				armed = false
+				_ = tx.AddError(errors.New("store unavailable"))
+			}
+		}))
+
+	policies := enabledPolicies(t, api, ctx)
+	clock = quietEnds
+	pass := &tenantPass{deadline: time.Now().Add(time.Minute), timedOut: map[uint]bool{other.ID: true}}
+	require.Error(t, n.ReleaseHeld(context.WithValue(ctx, tenantPassKey{}, pass), policies, clock))
+	require.Equal(t, 1, sent.calls)
+	rows := heldRows(t, api, ctx)
+	require.Len(t, rows, 1, "the delivered policy's deferral is removed despite the other's failed write")
+	require.Equal(t, skipped.ID, rows[0].PolicyId)
+	states, err := api.OpenNotificationStates(ctx)
+	require.NoError(t, err)
+	require.Len(t, states, 1, "the page that went out is recorded")
+	require.Equal(t, 1, states[0].NotifyCount)
+}
+
+// Every open row from before the upgrade is unverified, so a scheduler pass must check
+// them from its batched owner lookup, not with one lookup per alarm.
+func TestUnverifiedRowIsCheckedFromThePassBatch(t *testing.T) {
+	clock := outsideQuiet
+	n, api, adapter, ctx := quietFixture(t, "", "", "", &clock)
+	require.NoError(t, api.RecordNotification(ctx, "a1", "k", "MAJOR", clock, clock))
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.NotificationState{}).Where("alarm_token = ?", "a1").
+		Update("severity", "MINOR").Error) // v1.16 TouchSeverity
+	row := mustOpen(t, api, ctx)
+	require.True(t, row.NeedsSeverityCheck())
+	n.SuppressionLookup = suppressionFunc(func(context.Context, []string) (map[string]SuppressionStatus, error) {
+		t.Fatal("the pass already asked the owner")
+		return nil, nil
+	})
+	p := enabledPolicies(t, api, ctx)[0]
+	p.EscalateAfterSeconds.Valid, p.EscalateAfterSeconds.Int64 = true, 10
+	clock = clock.Add(time.Minute)
+	pass := &tenantPass{deadline: time.Now().Add(time.Minute),
+		statuses: map[string]SuppressionStatus{"a1": {State: "ACTIVE", Severity: "WARNING"}},
+		asked:    map[string]bool{"a1": true}}
+	require.NoError(t, n.Escalate(context.WithValue(ctx, tenantPassKey{}, pass), row,
+		[]*model.NotificationPolicy{p}, clock, 5))
+	require.Zero(t, adapter.calls)
+	settled := mustOpen(t, api, ctx)
+	require.False(t, settled.NeedsSeverityCheck())
+	require.Equal(t, "WARNING", settled.Severity)
 }

@@ -221,6 +221,7 @@
 # itself). Two full image builds and a bring-up — budget an hour, and run `down`
 # afterwards.
 
+# shellcheck disable=SC2030,SC2031 # the self-tests set globals inside their own subshell on purpose
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -1451,7 +1452,10 @@ cmd_up() {
     chmod 700 "$work"
     # The marker from a previous session must not certify this one. See ran_file. The
     # infrastructure readings taken before the upgrade, likewise: see infra_before_file.
-    rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran"
+    rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran" \
+      "$work/claims-ran" "$work/claims-session" "$work/claims.jsonl"
+    # Fresh even for two local drills of the same baseline in the same work directory.
+    openssl rand -hex 16 >"$work/claims-session"
     rm -rf "${work:?}/reviewroll"
     build_apiprobe
     extract_baseline
@@ -2107,16 +2111,35 @@ record_drill_ran() {
   printf '%s %s\n' "$1" "$baseline_tag" >"$ran_file"
 }
 
-# cmd_ranwhat refuses a run in which NEITHER drill happened.
+claims_binding() {
+  local session
+  session="$(cat "$work/claims-session")" && [[ "$session" =~ ^[a-f0-9]{32}$ ]] ||
+    fail "missing claims session from up"
+  printf 'claims %s %s.%s %s' "$baseline_tag" "${GITHUB_RUN_ID:-local}" "${GITHUB_RUN_ATTEMPT:-0}" "$session"
+}
+
+# The local all command checks the main drill before the later phases run.
+cmd_ranwhat() {
+  local want expected
+  resolve_baseline_tag
+  want="$(upgrade_mode)"
+  check_drill_ran "$want"
+  if [[ "$want" == data ]]; then
+    expected="$(claims_binding)" || fail "cannot identify this claims session"
+    [[ -s "$work/claims-ran" && "$(<"$work/claims-ran")" == "$expected" ]] ||
+      fail "CLAIMS DID NOT PASS for this data drill, baseline and run"
+    say "DRILLED: claims passed for this session"
+  fi
+}
+
+# check_drill_ran refuses a run in which NEITHER drill happened.
 #
 # 🔴 THE FAILURE IT EXISTS FOR IS A GREEN THAT DRILLED NOTHING. Two conditional paths
 # in the workflow means two conditions, and both being false skips every expensive
 # step and reports success — the same shape as `scope` producing no usable answer,
 # which the gate job already refuses to pass on. This is that refusal for the drill.
-cmd_ranwhat() {
-  resolve_baseline_tag
-  local want ran
-  want="$(upgrade_mode)"
+check_drill_ran() {
+  local want="$1" ran
   [[ -s "$ran_file" ]] || fail "NEITHER DRILL RAN. This run's baseline is $baseline_tag and
 hack/upgrade-baseline-policy selects the '$want' drill for it, but no phase recorded
 having performed one. A gate that reports success without drilling is the failure this
@@ -4373,14 +4396,19 @@ $APIPROBE_EXIT_MISMATCH (MISMATCH) was required; a failure for another reason do
 
 # Run after the coverage seed. Only the disposable second tenant is written.
 cmd_claims() {
-  local pod dm_db cd_db um_db admin_pw
+  local pod dm_db cd_db um_db admin_pw binding
+  resolve_baseline_tag
+  rm -f "${work:?}/claims-ran"
+  binding="$(claims_binding)" || fail "cannot identify this claims session"
   [[ -s "$sweep_receipt" && -s "$receipt" ]] || fail "claims needs the baseline and tablesweep receipts"
   pod="$(pg_pod)"
   dm_db="$(rdb_database "$pod" entity_attributes)"
   cd_db="$(rdb_database "$pod" command_control_verdicts)"
   um_db="$(rdb_database "$pod" iam_control_activation_events)"
   admin_pw="$(superuser_password)" || fail "could not read the bootstrap password"
-  bash "$repo_root/hack/claim-activation-rig.sh" shadow "$kube_context" "$(instance_namespace)" \
+  DC_CLAIMS_MARKER="$work/claims-ran" DC_CLAIMS_BINDING="$binding" \
+    DC_CLAIMS_EVIDENCE="${DC_CLAIMS_EVIDENCE:-$work/claims.jsonl}" \
+    bash "$repo_root/hack/claim-activation-rig.sh" shadow "$kube_context" "$(instance_namespace)" \
     "$pod" "$dm_db" "$cd_db" "$um_db" "$sweep_receipt" "$receipt" "$published_registry" <<<"$admin_pw"
 }
 
@@ -7909,6 +7937,7 @@ rr_before="$rr_dir/before.row"
 rr_copy="rr-um-baseline"
 rr_fixtures="$repo_root/hack/testdata/upgrade-rig-reviewroll"
 rr_reds=""
+rr_done=""
 
 # rr_expected <source tree> prints `run` when that tree binds approvals to an incarnation and `skip`
 # when it does not. Exit 2 when the tree cannot be read. Read from the served schema, not a test file.
@@ -8057,6 +8086,9 @@ rr_j_published() {
   rr_is_num "${3:-}" && rr_is_num "${4:-}" || { echo "$1: a version count is not a number (before '${3:-}', after '${4:-}')"; return 1; }
   (($3 >= 1)) || { echo "$1: the profile had no protected version"; return 1; }
   ((${4} == ${3} + 1)) || { echo "$1: the profile went from $3 to $4 version(s), wanted exactly one more"; return 1; }
+  # Versions are allocated MAX+1 from 1, so the new one is the persisted count: a publish that
+  # reports a version the database did not write is not the publish that was measured.
+  ((version == ${4})) || { echo "$1: the publish reported version $version but the profile now holds $4 version(s)"; return 1; }
   state="$(rr_row_parts "${5:-}" | sed -n 1p)"
   [[ "$state" == CONSUMED ]] || { echo "$1: the review reads '${state:-unread}', wanted CONSUMED"; return 1; }
   echo "$1: published version $version ($3 -> $4 versions), and the review is CONSUMED"
@@ -8123,6 +8155,27 @@ rr_j_controls() {
   esac
   [[ "$2" == "$want" ]] || { echo "$1: controls [$2], wanted [$want]"; return 1; }
   echo "$1 controls went red as expected [$want]"
+}
+
+# rr_j_rounds <capability> <rounds that completed>: the controls prove the judges can fail, not that
+# the positive rounds ran, so the verdict also names every round that did.
+rr_j_rounds() {
+  case "$1" in
+  legacy) echo "legacy: its roll is judged by its own N1-N8 controls"; return 0 ;;
+  bound) ;;
+  *) echo "unknown review capability '$1'"; return 1 ;;
+  esac
+  [[ "$2" == mixed,after,rotated ]] || { echo "bound: rounds [$2], wanted [mixed,after,rotated]"; return 1; }
+  echo "bound rounds ran [mixed,after,rotated]"
+}
+
+# rr_bound_roll <tenant> <approver> <profile>: the mixed-window round, the window's close, and the
+# round after convergence. Its own function so the self-test can prove neither is omitted.
+rr_bound_roll() {
+  rr_open_window
+  rr_round mixed "$1" "$2" "$3"
+  rr_close_window
+  rr_round after "$1" "$2" "$3"
 }
 
 # ---- the SQL the phase reads its verdicts from. Pure. ----
@@ -8203,8 +8256,10 @@ rr_routes() {
   local svc ips eps deadline=$((SECONDS + 120))
   svc="$(au_k get services -l "devicechain.io/functional-area=user-management" -o jsonpath='{.items[0].metadata.name}')"
   [[ -n "$svc" ]] || fail "this instance has no user-management Service"
-  ips="$(au_pod_ips "$1")"
   while :; do
+    # The pod set is read again every pass: a pod replaced during convergence must be
+    # compared by its replacement's address, not waited for until the deadline.
+    ips="$(au_pod_ips "$1")"
     eps="$(au_endpoint_ips "$svc")"
     au_j_routes_only "$svc" "$eps" "$ips" >/dev/null && break
     ((SECONDS < deadline)) || break
@@ -8376,6 +8431,7 @@ rr_round() {
   else
     rr_green "$publish" rr_j_published "$phase protected publish" "$ev" "$before" "$after" "$row"
   fi
+  rr_done+="${rr_done:+,}$phase"
 }
 
 cmd_reviewroll() {
@@ -8406,6 +8462,7 @@ cmd_reviewroll() {
   au_pg="$(pg_pod)"
   rdb_db="$(rdb_database "$au_pg" automation_reviews)"
   rr_reds=""
+  rr_done=""
   trap au_cleanup EXIT
 
   source_kind="$(rr_source "$baseline_src")" || fail "cannot establish $baseline_tag review capabilities"
@@ -8421,10 +8478,7 @@ cmd_reviewroll() {
   bound)
     rr_green E4 rr_j_carried "$baseline_tag approval" "$before" "$row_a" "$approver"
     rr_preservation_controls "$before" "$row_a" "$approver"
-    rr_open_window
-    rr_round mixed "$tenant" "$approver" "$bound_p"
-    rr_close_window
-    rr_round after "$tenant" "$approver" "$bound_p"
+    rr_bound_roll "$tenant" "$approver" "$bound_p"
     ;;
   *) fail "unknown review capability '$source_kind'" ;;
   esac
@@ -8441,6 +8495,7 @@ cmd_reviewroll() {
   au_cleanup
   trap - EXIT
   rr_green controls rr_j_controls "$source_kind" "$rr_reds"
+  rr_green rounds rr_j_rounds "$source_kind" "$rr_done"
   if [[ "$source_kind" == bound ]]; then
     say "REVIEW ROLL — approved and published with $baseline_tag and again after convergence.
 The carried binding survived and published. Removal, replacement and rotation controls passed."
@@ -8594,6 +8649,17 @@ selftest_reviewroll() {
     rr_j_controls bound "$e" >/dev/null && fail "SELF-TEST FAILED: incomplete bound controls accepted"
   done
   rr_j_controls legacy N7,N8,N2,N4,N1,N5,N3 >/dev/null && fail "SELF-TEST FAILED: incomplete legacy controls accepted"
+  rr_j_rounds bound mixed,after,rotated >/dev/null || fail "SELF-TEST FAILED: complete bound rounds rejected"
+  for e in after,rotated mixed,rotated mixed,after rotated,mixed,after ''; do
+    rr_j_rounds bound "$e" >/dev/null && fail "SELF-TEST FAILED: bound rounds [$e] accepted"
+  done
+  # The orchestration, with the cluster steps stubbed: dropping either round must turn it red.
+  (rr_done=""; rr_open_window() { :; }; rr_close_window() { :; }
+    rr_round() { rr_done+="${rr_done:+,}$1"; }
+    rr_bound_roll t a p
+    [[ "$rr_done" == mixed,after ]] || exit 1) || fail "SELF-TEST FAILED: the bound roll does not run both positive rounds"
+  rr_j_published t "$(sed 's/"version":2/"version":3/' "$f/publish-published.json")" 1 2 "$row_consumed" >/dev/null &&
+    fail "SELF-TEST FAILED: a publish reporting a version the database did not write was accepted"
   note "the carried binding must match and rotation must refuse without publishing or consuming ✓"
 
   # The planted SQL names the review and tenant it is given, and rolls back.
@@ -8875,6 +8941,30 @@ selftest_drill_clis() (
   in_fixture build_target_dcctl
   [[ "$(< "$tmp/made")" == "$tmp/from/backend/cli"$'\n'"$tmp/target/backend/cli" ]] ||
     fail "ordinary drill did not build both CLIs"
+)
+
+selftest_claims() (
+  local work ran_file out
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  ran_file="$work/drill-ran"
+  baseline_tag=v1.16.0
+  record_drill_ran data
+  printf '%032d\n' 1 >"$work/claims-session"
+  if out="$(cmd_ranwhat 2>&1)" || [[ "$out" != *"CLAIMS DID NOT PASS"* ]]; then
+    fail "SELF-TEST FAILED: skipped claims did not turn the data drill red: $out"
+  fi
+  claims_binding >"$work/claims-ran"
+  cmd_ranwhat
+  printf '%032d\n' 2 >"$work/claims-session"
+  if out="$(cmd_ranwhat 2>&1)" || [[ "$out" != *"CLAIMS DID NOT PASS"* ]]; then
+    fail "SELF-TEST FAILED: claims from a previous session accepted: $out"
+  fi
+  note "skipped claims and stale claims both refused"
+  baseline_tag=v0.16.0
+  record_drill_ran recreate
+  cmd_ranwhat
+  bash "$repo_root/hack/claim-activation-rig.sh" selftest
 )
 
 selftest() {
@@ -9383,7 +9473,7 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_baseline_writable
   selftest_v19
   selftest_bulkchange
-  bash "$repo_root/hack/claim-activation-rig.sh" selftest
+  selftest_claims
   selftest_automation
   selftest_reviewroll
   selftest_drill_reads
@@ -9874,6 +9964,7 @@ selftest)
   case "${2:-}" in
   "") selftest ;;
   clis) selftest_drill_clis ;;
+  claims) selftest_claims ;;
   automation)
     selftest_automation
     say "SELF-TEST PASSED (the automation stage only)"
@@ -9930,7 +10021,7 @@ written down."
   cmd_readsweep
   cmd_tablesweep
   cmd_control
-  cmd_ranwhat
+  check_drill_ran "$dispatch_drill"
   say "DATA SURVIVED: rows written through the API on $baseline_tag were read back
 unchanged after the documented upgrade, every door the served schemas expose still
 answered, and each check was then shown to FAIL — with the right code — against
@@ -9960,6 +10051,7 @@ and event history belongs to the DR drill, not this one."
   cmd_stringmetric
   cmd_bulkchange
   cmd_claims
+  cmd_ranwhat
   cmd_reviewroll
   # LAST of all: it changes what the instance runs (a new area, a new Helm revision), which every phase
   # above measured without. Its record is then judged, so a run told to expect it cannot end green

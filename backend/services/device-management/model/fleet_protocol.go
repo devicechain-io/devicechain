@@ -101,7 +101,24 @@ func fleetRequiresControlClaims(op *FleetOperation) bool {
 		ledger.DriverProtocol(op.DriverProtocol) == fleetProtocolFor(op.Kind, op.TargetKind, true)
 }
 
-// The dormant snapshot planner can expire and remove its own config.set plans.
+// Snapshot execution is separate from explicit-list discovery. In particular,
+// fleetMaintenanceSQL also feeds ordinary expiry, which must never consume
+// a planner reservation, partial copy or READY seal.
+const fleetSnapshotV2SQL = "kind = 'config.set' AND driver_protocol = 2 AND target_kind = 'SNAPSHOT' AND snapshot_id IS NOT NULL AND contract_version = 2 AND planning_spec IS NOT NULL"
+
+func fleetSnapshotV2(op *FleetOperation) bool {
+	return fleetIsSnapshotPlan(op) && op.TargetKind == fleetTargetKindSnapshot &&
+		op.ContractVersion == ledger.SnapshotPlanContractVersion && op.PlanningSpec.Valid
+}
+
+func (api *Api) fleetExecutableScope(db *gorm.DB) *gorm.DB {
+	if api.snapshotActivated() {
+		return db.Where("(" + fleetDrivableSQL + ") OR (" + fleetSnapshotV2SQL + " AND active_wave IS NOT NULL)")
+	}
+	return fleetDrivableScope(db)
+}
+
+// The snapshot planner can expire and remove its own config.set plans.
 // v1.16 checks the exact target kind both at discovery and after taking
 // the fence. Keep the PLANNING charge but exclude that worker mid-drop.
 const fleetTargetKindSnapshotCleanup = "SNAPSHOT_CLEANUP"

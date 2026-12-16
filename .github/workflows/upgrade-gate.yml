@@ -220,26 +220,15 @@ jobs:
           # The same set GitHub's own path filter would have used. A failure here is
           # NOT "nothing changed": it is "we do not know what changed", and the two
           # must not produce the same answer.
-          if ! gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" \
-                 --jq '.[].filename' > changed.txt; then
+          # Keep both identities of renames. The classifier counts API entries
+          # before expanding them, and runs the drill at the 3000-file cap.
+          if ! gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" > "$RUNNER_TEMP/changed.json"; then
             echo "::warning::could not list this pull request's files; running the drill rather than guessing"
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # 🔴 THE API CAPS THIS LIST AT 3000 FILES, and truncation is silent: a
-          # short list reads exactly like a complete one, and a dropped migration
-          # would produce `run=false` on the pull request that most needed drilling.
-          # No pull request here is anywhere near that, which is why the guard is
-          # three lines rather than a pagination strategy -- but "surely not" is the
-          # reasoning that produces the failures this gate exists for.
-          if [ "$(wc -l < changed.txt)" -ge 3000 ]; then
-            echo "::warning::this pull request touches 3000+ files, which is where the API truncates its file list; running the drill rather than deciding from a list that may be incomplete"
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          hack/check-upgrade-gate-paths.sh --match-changed < changed.txt >> "$GITHUB_OUTPUT"
+          hack/check-upgrade-gate-paths.sh --match-pr-files < "$RUNNER_TEMP/changed.json" >> "$GITHUB_OUTPUT"
 
   drill:
     needs: scope
@@ -627,6 +616,14 @@ jobs:
       # -------------------------------------------------------------------
       # DRILL A -- the data drill. The baseline is upgradeable onto this release.
       # -------------------------------------------------------------------
+      # The approval the review-roll phase carries across the upgrade must be recorded by the
+      # BASELINE. A failure here must not stand between the drill and its primary result, so it
+      # does not stop the job; the review-roll step below then fails for want of its state.
+      - name: Record a review approval on the baseline for the review-roll phase to carry across
+        if: env.DC_UPGRADE_MODE == 'data'
+        continue-on-error: true
+        run: hack/upgrade-rig.sh reviewroll-seed
+
       - name: Upgrade, the way the documentation says to
         if: env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh upgrade
@@ -777,8 +774,17 @@ jobs:
         if: env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh bulkchange
 
+      # Review approval and protected publish while a baseline user-management serves an upgraded
+      # device-management, and again after convergence. Without this step the workflow would pass
+      # a release whose mixed-version approval or publish no longer works.
+      - name: Review approval and protected publish across the user-management roll
+        if: env.DC_UPGRADE_MODE == 'data'
+        run: hack/upgrade-rig.sh reviewroll
+
       - name: Pin old claim writers and verify exact readiness blockers under SHADOW
         if: env.DC_UPGRADE_MODE == 'data'
+        env:
+          DC_CLAIMS_EVIDENCE: ${{ runner.temp }}/claims.jsonl
         run: hack/upgrade-rig.sh claims
 
       # -------------------------------------------------------------------
@@ -822,8 +828,17 @@ jobs:
       # shape, reached here by the same route the `upgrade-gate` job refuses when
       # `scope` gives no usable answer. The rig records which drill it performed, and
       # this asks: was one performed, and was it the one this baseline selected?
-      - name: EXACTLY ONE DRILL RAN, and it was the one this baseline selected
+      - name: Verify the selected drill and its required phases, including claims for data
         run: hack/upgrade-rig.sh ranwhat
+
+      # Only the sanitized phase records. The work directory contains credentials.
+      - name: Preserve claims phase evidence
+        if: failure() && env.DC_UPGRADE_MODE == 'data'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: claims-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/claims.jsonl
+          if-no-files-found: warn
 
       # -------------------------------------------------------------------
       # Reporting.

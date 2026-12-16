@@ -625,7 +625,7 @@ main() {
 # both ways and one whose address the guard admits must pass (it passes only when each is REPORTED),
 # so a checker that reported nothing could not get this far.
 providers() {
-  ( cd "$CORE_MODULE" && go test ./egress -run 'TestProviderGapsReportsEachKindOfGap' -count=1 )     || { echo "the provider checker could not detect a planted gap; its verdict means nothing" >&2; return 1; }
+  ( cd "$CORE_MODULE" && go test ./egress -run 'TestProviderGapsReportsEachKindOfGap' -count=1 -timeout 5m )     || { echo "the provider checker could not detect a planted gap; its verdict means nothing" >&2; return 1; }
   ( cd "$CORE_MODULE" && go run ./egress/internal/rangedump -providers )     || { echo "FAIL: a metadata provider is uncovered (see above)" >&2; return 1; }
   echo "==> every listed metadata provider is covered or explained"
 }

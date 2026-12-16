@@ -121,6 +121,7 @@ func TestAFailedReportThatCannotShowTheFrameNeverLeftIsTimeoutNotNotDelivered(t 
 		"application_downlink_too_long (after a data-rate drop, likewise)":                   {ttsFailed(0, "pkg/networkserver", "application_downlink_too_long"), false},
 		"any retry at all":                                        {ttsFailed(2, "pkg/networkserver", "unknown_session"), false},
 		"failed after a downlink_sent":                            {ttsFailed(0, "pkg/networkserver", "confirmed_multicast_downlink"), true},
+		"pre-transmission drop on retry":                          {ttsFailed(1, "pkg/networkserver", "confirmed_multicast_downlink"), false},
 		"an expiry (a drop that can follow a scheduling attempt)": {ttsFailed(0, "pkg/networkserver", "downlink_expired"), false},
 		"an invalid absolute time (a gateway scheduling outcome)": {ttsFailed(0, "pkg/networkserver", "absolute_time"), false},
 		"invalid fixed paths (a gateway scheduling outcome)":      {ttsFailed(0, "pkg/networkserver", "fixed_paths"), false},
@@ -137,6 +138,7 @@ func TestAFailedReportThatCannotShowTheFrameNeverLeftIsTimeoutNotNotDelivered(t 
 				r.deliver(t, ttsReport("txack", false), 1)
 				require.Empty(t, r.resp.envs)
 			}
+			r.pend.beforeUnsent = func() { t.Error("ambiguous failure attempted to persist UNSENT") }
 			a := r.deliver(t, c.rep, 1)
 			require.True(t, a.acked)
 			require.Len(t, r.resp.envs, 1)

@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"math"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -61,6 +62,10 @@ func (api *Api) deletedCovers(ctx context.Context) *gorm.DB {
 			clause.And(
 				clause.Neq{Column: clause.Column{Table: commands, Name: "device_incarnation"}, Value: nil},
 				clause.Neq{Column: clause.Column{Table: gate, Name: "deleted_incarnation"}, Value: nil},
+				// `<=` is safe only because device-management takes the tenant/token advisory lock before it
+				// allocates a device ID (sequence INCREMENT 1, CACHE 1), so a replacement always has a higher
+				// ID than the incarnation it replaced. Pinned by TestDeviceTokenLockBeforeIDAllocation
+				// (device-management/model/device_token_quarantine_integration_test.go).
 				clause.Lte{Column: clause.Column{Table: commands, Name: "device_incarnation"}, Value: clause.Column{Table: gate, Name: "deleted_incarnation"}},
 			),
 			clause.And(
@@ -320,6 +325,10 @@ func (api *Api) CancelDeletedDeviceCommands(ctx context.Context, deviceToken str
 		}
 		query := tx.Model(&Command{}).Where("device_token = ? AND status IN ?", deviceToken, cancellableStatusStrings())
 		if incarnation > 0 {
+			// `<=` is safe only because device-management takes the tenant/token advisory lock before it
+			// allocates a device ID (sequence INCREMENT 1, CACHE 1), so a replacement always has a higher
+			// ID than the incarnation it replaced. Pinned by TestDeviceTokenLockBeforeIDAllocation
+			// (device-management/model/device_token_quarantine_integration_test.go).
 			query = query.Where("(device_incarnation IS NOT NULL AND device_incarnation <= ?) OR (device_incarnation IS NULL AND created_at <= ?)", incarnation, deletedTime)
 		} else {
 			query = query.Where("created_at <= ?", deletedTime)
@@ -335,9 +344,14 @@ func (api *Api) CancelDeletedDeviceCommands(ctx context.Context, deviceToken str
 	return count, nil
 }
 
-// nullableIncarnation leaves unknown identities NULL, including on old-pod writes.
+// nullableIncarnation leaves unknown identities NULL, including on old-pod writes. An id past
+// the signed bigint range is not an identity (deviceidentity.ValidateID refuses it upstream)
+// and is stored as NULL rather than wrapped negative.
 func nullableIncarnation(id uint64) sql.NullInt64 {
-	return sql.NullInt64{Int64: int64(id), Valid: id > 0}
+	if id == 0 || id > math.MaxInt64 {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: int64(id), Valid: true}
 }
 
 // RetireCoveredCommands cancels a bounded page of this tenant's covered unsent rows.

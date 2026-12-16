@@ -26,6 +26,13 @@ import (
 // every tenantGovernance read with a 503, and the infrastructure config pointing at it.
 func failingUserManagement(t *testing.T) mscfg.InfrastructureConfiguration {
 	t.Helper()
+	return testUserManagement(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	})
+}
+
+func testUserManagement(t *testing.T, query http.HandlerFunc) mscfg.InfrastructureConfiguration {
+	t.Helper()
 	um := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == auth.ServiceTokenPath {
 			var mint auth.ServiceTokenRequest
@@ -39,7 +46,7 @@ func failingUserManagement(t *testing.T) mscfg.InfrastructureConfiguration {
 			_ = json.NewEncoder(w).Encode(auth.ServiceTokenResponse{Token: "svc", ExpiresAt: 1 << 40})
 			return
 		}
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		query(w, r)
 	}))
 	t.Cleanup(um.Close)
 	host, portStr, err := net.SplitHostPort(um.Listener.Addr().String())

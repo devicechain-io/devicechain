@@ -183,7 +183,7 @@ func f6lMeasure(ctx context.Context, s *bcSession, token, snapshot, key string) 
 	// The snapshot input belongs to the activation slice. Never fall back to
 	// deviceTokens or split the operation to accommodate a legacy responder.
 	req := map[string]any{
-		"token": token, "name": token, "kind": "config.set", "snapshotToken": snapshot,
+		"token": token, "name": token, "kind": "config.set", "snapshotToken": snapshot, "deviceTokens": []string{},
 		"configSet": map[string]any{"key": key, "value": token, "valueType": bcValueType},
 		"safety":    map[string]any{"maxPostsPerSecond": 400, "settleDeadlineSeconds": 3600},
 	}

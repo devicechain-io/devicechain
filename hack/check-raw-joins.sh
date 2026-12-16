@@ -199,7 +199,7 @@ func f(db *gorm.DB) {
 
   # --- the allow-list mechanics (an allow-listed site absorbed, a stale entry reported, an
   #     entry whose join gained the equality reported) are asserted against injected lists ---
-  if ! (cd backend/tools/rdbguard && go test -count=1 -run 'TestRawJoinAllowList|TestRawJoinShapes' ./ >/dev/null); then
+  if ! (cd backend/tools/rdbguard && go test -count=1 -timeout 5m -run 'TestRawJoinAllowList|TestRawJoinShapes' ./ >/dev/null); then
     echo "self-test: the allow-list unit tests failed (run: cd backend/tools/rdbguard && go test -run TestRawJoin ./)" >&2
     rc=1
   fi

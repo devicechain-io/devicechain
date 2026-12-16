@@ -69,45 +69,8 @@ jobs:
       - name: govulncheck wrapper self-test
         run: hack/govulncheck.sh --self-test
 
-      # The SAME module glob ci.yml's discover job uses. Duplicated rather than
-      # shared, and that is a deliberate trade: a workflow_call would couple the
-      # nightly to the gate's job graph, while a nightly that scanned a DIFFERENT
-      # set than the gate would produce failures with no corresponding PR check
-      # and silences with no corresponding coverage. Same glob, same wrapper,
-      # same answer.
-      #
-      # COVERAGE GAP, carried over verbatim from ci.yml so the two agree: this
-      # globs backend/{cli,core,k8s,edge/*,services/*,sims/*,tools/*}. `deploy` is
-      # a workspace module (deploy/assets.go) that no Go CI job touches, so it is
-      # not scanned here either. The codeql workflow does cover it, because that
-      # one builds from `go list -m` and follows go.work rather than a glob.
+      - name: Prove nightly discovery and scan coverage
+        run: bash hack/govulncheck-nightly.sh --self-test
+
       - name: govulncheck every module
-        run: |
-          # rc is recorded rather than the loop short-circuiting, so ONE bad
-          # module does not hide the state of the twenty after it — the whole
-          # point of a nightly is the full picture, not the first failure.
-          #
-          # And it is recorded rather than `|| echo "FAILED: $m"`, which would
-          # make the loop's status that of the echo — always 0 — so every module
-          # could fail and this step would still pass. That trap is documented in
-          # CLAUDE.md's full-sweep recipe and has shipped in this repo before.
-          rc=0
-          failed=""
-          for d in backend/cli backend/core backend/k8s backend/edge/*/ backend/services/*/ backend/sims/*/ backend/tools/*/; do
-            m="${d%/}"
-            [ -f "$m/go.mod" ] || continue
-            echo "::group::$m"
-            if ! hack/govulncheck.sh "$m"; then
-              rc=1
-              failed="$failed $m"
-            fi
-            echo "::endgroup::"
-          done
-          if [ "$rc" -ne 0 ]; then
-            echo "::error::main has reachable vulnerabilities with no reviewed exception in:$failed"
-            echo "This is a property of main, not of any pull request. Advisories are"
-            echo "published continuously, so this can go red with no code change."
-            echo "Fix the dependency if a fixed version exists; if it genuinely cannot"
-            echo "be fixed, add a justified line to hack/govulncheck-allow.txt."
-          fi
-          exit "$rc"
+        run: bash hack/govulncheck-nightly.sh

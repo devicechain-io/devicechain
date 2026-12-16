@@ -64,9 +64,9 @@ type fleetSnapshotPlanRequest struct {
 	Safety     ledger.Safety         `json:"safety"`
 }
 
-// planFleetSnapshot is a test-invoked planner. Its input names the frozen row
+// The planner names the frozen row
 // by ID, so reusing a snapshot token can never retarget an existing request.
-func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *FleetOperationCreateRequest, actor string, patch *fleetSnapshotPatch, hooks fleetSnapshotPlanHooks) (*FleetOperation, error) {
+func (api *Api) planSnapshot(ctx context.Context, allowed func() bool, snapshotID uint, req *FleetOperationCreateRequest, actor string, patch *fleetSnapshotPatch, hooks fleetSnapshotPlanHooks) (*FleetOperation, error) {
 	tenant, err := fleetSnapshotPlanTenant(ctx)
 	if err != nil {
 		return nil, err
@@ -116,7 +116,7 @@ func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *Fle
 			}
 		}
 	}
-	op, err := api.reserveFleetSnapshotPlan(ctx, req.Token, input, intentJSON, digest, limits)
+	op, err := api.reserveFleetSnapshotPlan(ctx, req.Token, input, intentJSON, digest, limits, allowed)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +126,9 @@ func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *Fle
 		}
 	}
 	for op.Dispatch == FleetDispatchPlanning {
+		if !allowed() {
+			return nil, errSnapshotInactive
+		}
 		next, copied, err := api.fleetSnapshotPlanStep(ctx, tenant, op.ID, &plan, hooks.beforeCommit)
 		if errors.Is(err, errFleetSnapshotPlanExpired) {
 			// If the clock crossed expiry after writes, that transaction rolled
@@ -161,18 +164,21 @@ func fleetSnapshotPlanTenant(ctx context.Context) (string, error) {
 	return tenant, nil
 }
 
-func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, input fleetSnapshotPlanRequest, intent, digest string, limits governance.FleetCeilings) (*FleetOperation, error) {
+func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, input fleetSnapshotPlanRequest, intent, digest string, limits governance.FleetCeilings, allowed func() bool) (*FleetOperation, error) {
 	spec, err := ledger.Canonical(input)
 	if err != nil {
 		return nil, err
 	}
 	var op FleetOperation
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err = api.snapshotWriteTx(api.RDB.DB(ctx), api.fleetSnapshots != nil, func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 			return err
 		}
 		if err := fleetLockAdmission(tx, input.Tenant); err != nil {
 			return err
+		}
+		if allowed == nil || !allowed() {
+			return errSnapshotInactive
 		}
 		// This recheck and the reservation write use the connection that holds
 		// both locks. A racing request may have spent the capacity already.
@@ -351,12 +357,16 @@ func fleetSnapshotPlanStillLive(tx *gorm.DB, deadline time.Time) error {
 func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID uint, input *fleetSnapshotCopy, beforeCommit func(*gorm.DB) error) (*FleetOperation, bool, error) {
 	var op FleetOperation
 	copied := false
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	guarded := input != nil && api.fleetSnapshots != nil
+	err := api.snapshotWriteTx(api.RDB.DB(ctx), guarded, func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 			return err
 		}
 		if err := fleetFence(tx, fleetOpKey(tenant, opID), false, "CREATE"); err != nil {
 			return err
+		}
+		if guarded && !api.snapshotActivated() {
+			return errSnapshotInactive
 		}
 		if err := tx.First(&op, opID).Error; err != nil {
 			return err

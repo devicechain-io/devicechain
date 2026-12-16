@@ -85,11 +85,14 @@ egress-ranges|helm: egress deny-list drift check|helm go|^deploy/helm/|^backend/
 helm|helm: helm lint + a render with a throwaway root key|helm openssl|^deploy/helm/
 shellcheck|actions: shellcheck every tracked script, refuse early-closing pipes|shellcheck git|\.sh$|^hack/shellcheck\.sh$
 credential-compare|http-routing: no secret compare outside core/credential (credguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/credguard/|^hack/check-credential-compare\.sh$
+shared-patterns|http-routing: shared-helper catalog (PATTERNS.md + skill) current|go|^backend/.*\.go$|^backend/tools/patterns/|^\.claude/skills/devicechain-shared-patterns/|^hack/(check-shared-patterns\.sh|shared-patterns-baseline\.txt)$
+reuse-helpers|http-routing: no re-invented duration / sleep-sync / IN-list helper in new code|go|^backend/.*\.go$|^backend/tools/patterns/|^hack/(check-reuse-helpers\.sh|reuse-lint-allowlist\.txt)$
 default-servemux|http-routing: no registration on http.DefaultServeMux (muxguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/muxguard/|^hack/check-default-servemux\.sh$
 redlines|http-routing: declarative-only and remediation red lines|go|^(backend|deploy)/.*\.go$|(^|/)go\.(mod|sum|work)$|^hack/check-redlines\.sh$
 mojibake|http-routing: no cp1252 mojibake in tracked text|git|\.(go|md|mdx|ts|tsx|js|mjs|json|ya?ml|sh|py|graphql|graphqls|cs|txt)$|^hack/check-mojibake\.sh$
 duplicate-indexes|migrations: no duplicate index in a golden schema|git|^backend/.*(golden|schema|migrat|baseline).*|^hack/check-duplicate-indexes\.sh$
 action-pins|actions: every action reference pinned to a SHA|git|^\.github/|^hack/check-action-pins\.sh$
+go-test-timeouts|actions: every go test has an explicit -timeout below its job's timeout-minutes|git|^\.github/workflows/|^hack/
 image-pins|actions: every image a script pulls pinned by digest|git|\.sh$|^\.github/|^hack/check-image-pins\.sh$
 loadtest-l3-tenants|actions: load-test gate tenant count|git|^\.github/workflows/|^hack/check-loadtest-l3-tenants\.sh$
 osm-tile-policy|actions: the console keeps sending a Referer for map tiles|git|^frontend/|^hack/check-osm-tile-policy\.sh$
@@ -117,6 +120,7 @@ csharp-api|api-compat: C# SDK public surface against the release baseline|dotnet
 unity-shared-sources|sim-traffic: Unity package source rules shared with the dotnet sidecar|git|^demos/shared/io\.devicechain\.sim-traffic/|^hack/check-unity-shared-sources\.sh$
 gke-extraction-plans|opentofu: GKE extraction no-op plan gate|tofu|^deploy/(gke|opentofu)/|^hack/check-gke-extraction-plans\.sh$
 fleet-release-plans|opentofu: fleet prior-release no-op plans|linux tofu python3 go git|^deploy/(fleet/|opentofu/modules/gke-cluster/|internal/fleetrelease/)|^hack/(fixtures/fleet-release-state/|(check-fleet-release-plans|capture-fleet-release-state|api-baseline|changelog-base|tofu-roots)\.sh$)|^\.github/workflows/ci\.yml$
+perf-wallclock|perf lane: no untagged wall-clock assertion, plus its self-test|python3 git|^backend/.*_test\.go$|^hack/(check-no-untagged-wallclock\.(py|sh)|wallclock-allowlist\.txt)$
 pre-pr-coverage|self-tests: every CI guard runs here or is excluded with a reason|python3|^\.github/workflows/|^hack/(pre-pr\.sh|check-pre-pr-coverage\.py)$
 actionlint|actions: actionlint (with shellcheck)|actionlint shellcheck|^\.github/workflows/
 EOF
@@ -143,6 +147,7 @@ check-detected-license.sh|asks the GitHub API what license it detects on the def
 check-image-pulls.sh|pulls images from registries; needs network and a container runtime
 check-ko-base-pin.sh|its liveness half needs a gh token and the bump workflow's state; offline it only reports SKIPPED
 check-fleetpg-count.sh|a stdin filter over a real-Postgres `go test -tags fleetpg -json` stream (needs DC_FLEET_PG_DSN); CI runs it inside hack/migration-diff.sh verify
+check-perf-count.sh|a stdin filter over a perf-tagged `go test -json` stream, which only the nightly and pre-tag perf workflow produces (the decoder group's can be run by hand with -tags perf); there is no stream to filter here
 check-no-silent-skips.sh|a stdin filter over a go test -json stream, run after every go leg; there is no stream to filter here
 check-go-work-sum.sh|per-module and resolves modules over the network; the full sweep in CLAUDE.md runs it
 check-go-mod-tidy.sh|per-module GOWORK=off resolve over the network; the full sweep in CLAUDE.md runs it
@@ -296,20 +301,20 @@ run_core_repo_scanners() {
   local names
   names="$(sed -n -E 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' backend/core/test/*_repo_test.go | sort -u | paste -sd'|' -)"
   [ -n "$names" ] || { echo "found no Test functions in backend/core/test/*_repo_test.go"; return 1; }
-  (cd backend/core && go test -count=1 -run "^($names)\$" ./test/)
+  (cd backend/core && go test -count=1 -timeout 15m -run "^($names)\$" ./test/)
 }
 
 # The exact self-tests step: GOWORK=off, the four files, against the previous release tag.
 run_mint_skew() {
-  (cd backend/core/test && GOWORK=off DC_MINT_SKEW_CHECK=1 go test -count=1 -v -run '^TestServiceMintSkew' \
+  (cd backend/core/test && GOWORK=off DC_MINT_SKEW_CHECK=1 go test -count=1 -timeout 15m -v -run '^TestServiceMintSkew' \
     servicemint.go systemcontext.go logsink.go servicemint_skew_repo_test.go)
 }
 
-run_apiprobe() { (cd backend/tools/apiprobe && go test -count=1 ./...); }
+run_apiprobe() { (cd backend/tools/apiprobe && go test -count=1 -timeout 15m ./...); }
 
 run_tenant_purge() {
-  (cd backend/core && go test -count=1 ./tenantpurge/...)
-  (cd backend/tools/migrationdiff && go test -count=1 ./...)
+  (cd backend/core && go test -count=1 -timeout 15m ./tenantpurge/...)
+  (cd backend/tools/migrationdiff && go test -count=1 -timeout 15m ./...)
 }
 
 run_f6s_build() {
@@ -325,7 +330,7 @@ run_f6s_build() {
 }
 
 run_docsgql() {
-  (cd backend/tools/docsgql && go test -count=1 ./...)
+  (cd backend/tools/docsgql && go test -count=1 -timeout 15m ./...)
   (cd backend/tools/docsgql && go run . ../../..)
   (cd backend/tools/docsgql && go run ./cmd/sdldesc -coverage ../../..)
 }
@@ -374,10 +379,23 @@ run_dashboards() {
 # CI's step runs only --self-test, which includes the real comparison.
 run_egress_ranges() { hack/check-egress-ranges.sh --self-test; }
 
+run_perf_wallclock() {
+  python3 hack/check-no-untagged-wallclock.py --self-test
+  python3 hack/check-no-untagged-wallclock.py
+}
+
 # --- guards added so that pre-pr.sh runs what CI runs (see hack/check-pre-pr-coverage.py) ---
 run_credential_compare() {
   selftest_if_changed '^hack/check-credential-compare\.sh$' hack/check-credential-compare.sh --self-test
   hack/check-credential-compare.sh
+}
+run_shared_patterns() {
+  selftest_if_changed '^(backend/tools/patterns/|hack/check-shared-patterns\.sh$)' hack/check-shared-patterns.sh --self-test
+  hack/check-shared-patterns.sh
+}
+run_reuse_helpers() {
+  selftest_if_changed '^(backend/tools/patterns/|hack/check-reuse-helpers\.sh$)' hack/check-reuse-helpers.sh --self-test
+  hack/check-reuse-helpers.sh
 }
 run_default_servemux() {
   selftest_if_changed '^hack/check-default-servemux\.sh$' hack/check-default-servemux.sh --self-test
@@ -398,6 +416,10 @@ run_duplicate_indexes() {
 run_action_pins() {
   selftest_if_changed '^hack/check-action-pins\.sh$' hack/check-action-pins.sh --self-test
   hack/check-action-pins.sh
+}
+run_go_test_timeouts() {
+  selftest_if_changed '^hack/(check-go-test-timeouts\.sh|go_test_timeouts\.py)$' hack/check-go-test-timeouts.sh --self-test
+  hack/check-go-test-timeouts.sh
 }
 run_image_pins() {
   selftest_if_changed '^hack/check-image-pins\.sh$' hack/check-image-pins.sh --self-test
@@ -512,6 +534,9 @@ run_helm() {
   helm lint deploy/helm/devicechain
   helm template deploy/helm/devicechain --set "instance.config.infrastructure.secrets.rootKey=$key" >/dev/null
   echo "helm template rendered with a throwaway root key"
+  helm lint deploy/helm/devicechain-fleet --set-string image.tag=v0.0.0
+  helm template devicechain-fleet deploy/helm/devicechain-fleet --namespace dc-fleet --include-crds --set-string image.tag=v0.0.0 >/dev/null
+  echo "fleet manager chart linted and rendered"
 }
 
 run_shellcheck() {

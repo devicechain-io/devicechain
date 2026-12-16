@@ -157,6 +157,11 @@ func (api *Api) ResolveAmbiguousFleetLines(ctx context.Context, req FleetAmbigui
 		if err := q.Scopes(fleetLineLockOrder).Find(&lines).Error; err != nil {
 			return err
 		}
+		if len(lines) == 0 {
+			// Nothing left to resolve, as on a retry whose first attempt committed.
+			// A note with no line referring to it would escape erasure's redaction.
+			return nil
+		}
 		resolution := FleetOperationEvent{OperationId: int64(op.ID), Kind: "RESOLUTION", At: now,
 			Actor: sql.NullString{String: claims.Username, Valid: true}, Note: sql.NullString{String: req.Note, Valid: true}}
 		if err := tx.Create(&resolution).Error; err != nil {

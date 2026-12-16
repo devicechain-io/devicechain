@@ -46,20 +46,63 @@ func startPostingPatch(t *testing.T, f snapshotPlannerFixture, enforce bool, sec
 	if f.db.Dialector.Name() == "sqlite" {
 		installWaveRecount(t, f)
 	}
-	old, caps := fleetControlDrivable, fleetPostingCapabilities
-	t.Cleanup(func() { fleetControlDrivable, fleetPostingCapabilities = old, caps })
-	fleetControlDrivable = fleetIsSnapshotPlan
+	activateSnapshotFixture(t, f.api)
 	e.op, err = f.api.StartFleetOperation(f.ctx, op.Token, op.ContractDigest, alice)
 	require.NoError(t, err)
 	e.lease = FleetLease{Epoch: e.op.ExecutionEpoch, Grantee: alice.Name, Deadline: time.Now().Add(time.Minute)}
 	e.line = f.lines(op)[0]
+	active := f.api.fleetSnapshots
+	f.api.fleetSnapshots = nil
 	require.Equal(t, FleetPostFenceRefused, e.post(t).Outcome)
-	fleetPostingCapabilities = func() ledger.SnapshotPlanCapabilities {
-		c := FleetSnapshotCapabilities()
-		c.StartActivated = true
-		return c
-	}
+	f.api.fleetSnapshots = active
 	return e
+}
+
+func TestSnapshotWithdrawalAtClaim(t *testing.T) {
+	for _, refusal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refusal=%t", refusal), func(t *testing.T) {
+			e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+			until := time.Now().Add(3 * time.Second)
+			e.api.fleetSnapshots.until.Store(&until)
+			claimed := false
+			fleetPostHook = func(stage string, tx *gorm.DB) {
+				if stage == "claimed" {
+					claimed = true
+					deadline, ok := tx.Statement.Context.Deadline()
+					require.True(t, ok)
+					require.False(t, deadline.After(until))
+					e.api.fleetSnapshots.until.Store(nil)
+				}
+			}
+			t.Cleanup(func() { fleetPostHook = nil })
+			var got FleetPostResult
+			if refusal {
+				var err error
+				got, err = e.api.recordFleetRefusal(e.ctx, e.op.TenantId, e.op.ID, e.line.ID, e.lease,
+					fleetDecision{FleetPostingRefused, "X", "refused"}, &e.line)
+				require.NoError(t, err)
+			} else {
+				got = e.post(t)
+			}
+			require.True(t, claimed)
+			require.Equal(t, FleetPostFenceRefused, got.Outcome)
+			require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+			assertNoSnapshotEffect(t, e)
+		})
+	}
+}
+
+func TestSnapshotPostAfterTighterResume(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	_, err := e.api.PauseFleetOperation(e.ctx, e.op.Token, alice.Name)
+	require.NoError(t, err)
+	limit := int32(1)
+	safety := &FleetResumeSafety{FailureThreshold: &limit}
+	resumed, err := e.api.ResumeFleetOperation(e.ctx, e.op.Token, e.op.ContractDigest, safety, alice)
+	require.NoError(t, err)
+	require.NotEqual(t, resumed.FailureThreshold, resumed.EffFailureThreshold)
+	e.op, e.lease.Epoch = resumed, resumed.ExecutionEpoch
+	require.Equal(t, FleetPosted, e.post(t).Outcome)
 }
 
 func TestSnapshotPostKeyedImagesAndPublication(t *testing.T) {
@@ -356,10 +399,9 @@ func TestSnapshotPostRefusal(t *testing.T) {
 // missing it the first time, with the same backoff.
 func TestSnapshotRefusalBusyDeviceBacksOff(t *testing.T) {
 	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "unknown", Unset: true})
-	original, discovery := fleetTryDeviceLock, fleetDrivableSQL
-	t.Cleanup(func() { fleetTryDeviceLock, fleetPostHook, fleetDrivableSQL = original, nil, discovery })
-	// Retry bookkeeping is confined to discoverable operations, as an activated build's snapshot plans are.
-	fleetDrivableSQL = fleetSnapshotPlanSQL
+	original := fleetTryDeviceLock
+	t.Cleanup(func() { fleetTryDeviceLock, fleetPostHook = original, nil })
+	// Retry bookkeeping uses the real executable scope: the fixture's build is activated.
 	fleetPostHook = func(stage string, _ *gorm.DB) {
 		if stage == "done" {
 			fleetTryDeviceLock = func(context.Context, *gorm.DB, uint) (bool, error) { return false, nil }

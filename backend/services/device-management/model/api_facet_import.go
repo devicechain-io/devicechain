@@ -168,8 +168,15 @@ func writableFacetOn(tx *gorm.DB, memberType, key string) (*FacetKey, error) {
 	return &facet, nil
 }
 
+// normalizeFacetValue is the stored text of a facet value written now (normalizeNewAttributeValue):
+// an import row's value and a new bulk change's facet value.
 func normalizeFacetValue(valueType, raw string) (string, error) {
-	value, err := normalizeAttributeValue(valueType, &raw)
+	return normalizeFacetValueAs(valueType, raw, normalizeNewAttributeValue)
+}
+
+// normalizeFacetValueAs is normalizeFacetValue under the given attribute normalizer.
+func normalizeFacetValueAs(valueType, raw string, normalize func(string, *string) (*string, error)) (string, error) {
+	value, err := normalize(valueType, &raw)
 	if err != nil || (valueType == string(AttributeValueJson) && !json.Valid([]byte(raw))) {
 		return "", errors.New("value cannot be stored under the facet's declared type")
 	}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"testing"
@@ -15,8 +16,10 @@ import (
 	"github.com/devicechain-io/dc-event-processing/connectorwire"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/egress"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/usagereceipt"
+	"github.com/devicechain-io/dc-microservice/webhooksig"
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
 	"github.com/devicechain-io/dc-outbound-connectors/model"
 	"github.com/devicechain-io/dc-outbound-connectors/schema"
@@ -129,6 +132,65 @@ func TestEachSendPathAdmitsOneReceiptPerLogicalDispatch(t *testing.T) {
 				WHERE tenant_id = ? AND dispatch_key = ?`, "acme", req.IdempotencyKey).Scan(&day).Error)
 			require.Equal(t, "2001-01-01", day, "the redelivery kept the first admission")
 			require.Zero(t, lost.get(usagereceipt.LostWriteFailed))
+		})
+	}
+}
+
+func TestRedeliveryPreservesDestinationIdentity(t *testing.T) {
+	for _, kind := range []string{connectorwire.ConnectorKindHTTPCall, connectorwire.ConnectorKindPublish} {
+		t.Run(kind, func(t *testing.T) {
+			e, api, receipts, _, db := receiptExecutor(t)
+			req := requestFor(kind)
+			attempts := 0
+			send := func(body []byte, key string) error {
+				attempts++
+				require.Equal(t, req.IdempotencyKey, key, "attempt %d", attempts)
+				require.Equal(t, []byte(req.Payload), body)
+				if attempts == 1 {
+					return errors.New("temporary destination failure")
+				}
+				return nil
+			}
+			if req.HTTPCall != nil {
+				req.HTTPCall.SigningSecretRef = "hooks/prod"
+				e.secrets = NewSecretResolver(signingStore(keyNew, ""))
+				e.client.Transport = receiptTransport(func(r *http.Request) (*http.Response, error) {
+					defer r.Body.Close()
+					body, err := io.ReadAll(r.Body)
+					require.NoError(t, err)
+					require.Equal(t, req.IdempotencyKey, r.Header.Get(webhooksig.HeaderID))
+					require.NoError(t, webhooksig.Verify(r.Header, body, time.Now(), 0, keyNew))
+					if err := send(body, r.Header.Get("X-DC-Idempotency-Key")); err != nil {
+						return nil, err
+					}
+					return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+				})
+			} else {
+				seedMQTT(t, api, core.WithTenant(context.Background(), "acme"), "pager", "")
+				e.send = func(_ context.Context, _ connectorspec.Target, body []byte, key string) error {
+					return send(body, key)
+				}
+			}
+			dead, index := &fakeWriter{}, &fakeWriter{}
+			c := NewDispatchConsumer(&fakeReader{}, dead, index, testProducer(), e, nil, time.Second, nil, 1,
+				nil, core.NewReadPacer(nil, "test"))
+			firstAck, retryAck := &countingAcker{}, &countingAcker{}
+			first := withDispatchOrigin(wireMsg(t, dispatchSubject, 1, req, firstAck), 5)
+			c.handle(context.Background(), first)
+			require.Equal(t, 1, attempts)
+			require.Zero(t, firstAck.n)
+			receipts.Flush(context.Background())
+			require.Equal(t, 1, receiptRows(t, db, req.Tenant, req.IdempotencyKey))
+
+			c.handle(context.Background(), withDispatchOrigin(messaging.NewConsumedMessage(first.Subject, first.Value, 2, nil, retryAck), 5))
+			require.Equal(t, 2, attempts)
+			require.Equal(t, 1, retryAck.n)
+			require.Empty(t, dead.written())
+			require.Empty(t, index.written())
+			receipts.Flush(context.Background())
+			var count int
+			require.NoError(t, db.Raw("SELECT count(*) FROM tenant_usage_connector_receipts").Scan(&count).Error)
+			require.Equal(t, 1, count)
 		})
 	}
 }
