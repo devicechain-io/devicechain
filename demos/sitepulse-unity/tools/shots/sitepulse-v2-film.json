@@ -62,8 +62,8 @@
         "below": 15,
         "device": "SP-HL-0006"
       },
-      "offset": -17,
-      "duration": 9,
+      "offset": -19,
+      "duration": 11,
       "camera": {
         "rig": "fixed",
         "ease": "zoom",
@@ -144,12 +144,12 @@
         {
           "text": "Six haul trucks, six loaders, six dozers and a crusher on one shift.",
           "at": 0.5,
-          "duration": 4.2
+          "duration": 5.0
         },
         {
           "text": "This is Truck 6.",
-          "at": 5.0,
-          "duration": 3.6
+          "at": 6.2,
+          "duration": 4.4
         }
       ]
     },
@@ -965,16 +965,16 @@
       "camera": {
         "rig": "follow",
         "target": "SP-HL-0003",
-        "back": 8,
-        "up": 3,
-        "side": 9,
+        "back": 10,
+        "up": 7,
+        "side": -9,
         "fov": 40,
         "lookHeight": 2.0
       },
       "focus": "SP-HL-0003",
       "cards": false,
       "route": false,
-      "kicker": "The pit · Truck 3",
+      "kicker": "Crusher · Truck 3",
       "tags": {
         "SP-HL-0003": "Truck 3"
       },
@@ -1068,7 +1068,7 @@
       "focus": "SP-HL-0003",
       "cards": false,
       "route": false,
-      "kicker": "The pit · Truck 3",
+      "kicker": "Crusher · Truck 3",
       "tags": {
         "SP-HL-0003": "Truck 3"
       },
