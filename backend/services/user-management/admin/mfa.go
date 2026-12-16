@@ -58,5 +58,7 @@ func (s *Service) setTenantMfaRequired(ctx context.Context, tenant, actor string
 	}
 	// Best-effort, like every auth audit row: the setting has already changed.
 	_ = s.iam.RecordAuth(ctx, rdb.AuditOpTenantMfaRequiredChanged, actor, tenant, label)
-	return t, nil
+	// The write bumped the revision in SQL; return the row as stored so the
+	// revision handed back is the one the next guarded edit must present.
+	return s.iam.TenantByToken(ctx, tenant)
 }

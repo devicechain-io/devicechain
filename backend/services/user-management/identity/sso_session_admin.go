@@ -166,7 +166,8 @@ func (m *Manager) SetTenantSsoEnforced(ctx context.Context, tenant string, enfor
 	if err := m.iam.SetTenantSsoEnforced(ctx, t, enforced); err != nil {
 		return nil, err
 	}
-	return t, nil
+	// Return the row as stored: the write bumped the revision in SQL.
+	return m.iam.TenantByToken(ctx, tenant)
 }
 
 // MaxSessionMaxAge is the longest session ceiling the API accepts: seven days, or the

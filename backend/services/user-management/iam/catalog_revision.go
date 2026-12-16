@@ -4,6 +4,9 @@
 package iam
 
 import (
+	"reflect"
+	"time"
+
 	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"gorm.io/gorm"
@@ -26,10 +29,48 @@ var ErrCatalogConflict error = catalogConflict{}
 // The joined tier has its own revision. Only TierID belongs to the tenant.
 func (t Tenant) EditRevision() (string, error) {
 	t.Tier = nil
+	canonicalTimes(reflect.ValueOf(&t).Elem())
 	return ledger.Digest(t)
 }
 
-func (t TenantTier) EditRevision() (string, error) { return ledger.Digest(t) }
+func (t TenantTier) EditRevision() (string, error) {
+	canonicalTimes(reflect.ValueOf(&t).Elem())
+	return ledger.Digest(t)
+}
+
+// canonicalTimes rewrites every time in v (a settable struct) to UTC at the
+// microsecond precision PostgreSQL stores. A pod's local zone, or the nanoseconds
+// of a value that has not yet been read back, must not change the token.
+func canonicalTimes(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			if v.Type().Elem() == reflect.TypeOf(time.Time{}) {
+				// Never mutate through a pointer shared with the caller.
+				c := reflect.New(v.Type().Elem())
+				c.Elem().Set(v.Elem())
+				canonicalTimes(c.Elem())
+				v.Set(c)
+				return
+			}
+		}
+	case reflect.Struct:
+		if v.Type() == reflect.TypeOf(time.Time{}) {
+			if v.CanSet() {
+				t := v.Interface().(time.Time)
+				if !t.IsZero() {
+					v.Set(reflect.ValueOf(t.UTC().Truncate(time.Microsecond)))
+				}
+			}
+			return
+		}
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				canonicalTimes(v.Field(i))
+			}
+		}
+	}
+}
 
 type catalogRow interface {
 	EditRevision() (string, error)

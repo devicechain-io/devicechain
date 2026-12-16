@@ -412,3 +412,34 @@ func tokensOf(tiers []TenantTier) []string {
 	}
 	return out
 }
+
+// A pod's local zone and the sub-microsecond part of an unread value must not
+// change the token of an unchanged row.
+func TestEditRevisionIgnoresZoneAndSubMicrosecond(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 123456789, time.UTC)
+	purge := at
+	a := Tenant{Token: "acme", PurgeEpoch: &purge}
+	a.CreatedAt, a.UpdatedAt = at, at
+	other := at.In(time.FixedZone("x", -5*3600)).Truncate(time.Microsecond)
+	purge2 := other
+	b := a
+	b.PurgeEpoch = &purge2
+	b.CreatedAt, b.UpdatedAt = other, other
+	ra, err := a.EditRevision()
+	require.NoError(t, err)
+	rb, err := b.EditRevision()
+	require.NoError(t, err)
+	require.Equal(t, ra, rb)
+	require.Equal(t, at, a.CreatedAt, "the caller's row is not rewritten")
+	b.UpdatedAt = b.UpdatedAt.Add(time.Microsecond)
+	rc, err := b.EditRevision()
+	require.NoError(t, err)
+	require.NotEqual(t, ra, rc)
+	ta := TenantTier{Token: "gold"}
+	ta.UpdatedAt = at
+	tb := ta
+	tb.UpdatedAt = other
+	r1, _ := ta.EditRevision()
+	r2, _ := tb.EditRevision()
+	require.Equal(t, r1, r2)
+}
