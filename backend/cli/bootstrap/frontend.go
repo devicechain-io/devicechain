@@ -423,6 +423,10 @@ func gatewayListenerSecret(obj map[string]interface{}) string {
 // Called after the values overlay is settled, because retiring the nginx-only overlay
 // keys depends on the answer.
 func settleFrontEnd(ctx context.Context, st *State) error {
+	return settleFrontEndForRun(ctx, st, false)
+}
+
+func settleFrontEndForRun(ctx context.Context, st *State, deferNotice bool) error {
 	facts, err := readFrontEndFacts(ctx, st.KubeContext, st.Instance)
 	if err != nil {
 		if !st.DryRun {
@@ -451,8 +455,11 @@ func settleFrontEnd(ctx context.Context, st *State) error {
 		why += "; recorded on the instance, so a later upgrade keeps it until --ingress-controller auto"
 	}
 	out(ctx).printf("  front end        %s%s (%s)\n", choice.Controller, map[bool]string{true: " + legacy Ingress"}[choice.Legacy], why)
-	if w := ingressNginxDeprecation(choice, facts.GatewayClass); w != "" {
-		out(ctx).println(color.YellowString("  warning: %s", w))
+	st.gatewayClassAvailable = facts.GatewayClass
+	if !deferNotice {
+		if w := ingressNginxDeprecation(choice, facts.GatewayClass); w != "" {
+			out(ctx).println(color.YellowString("  warning: %s", w))
+		}
 	}
 	return checkNginxOnlyOverlay(out(ctx), st)
 }
@@ -462,17 +469,33 @@ func settleFrontEnd(ctx context.Context, st *State) error {
 // It is a notice and not a refusal: the instance keeps serving exactly as it does, and the move
 // is the operator's, on the operator's schedule (docs: Moving an existing install to Traefik).
 func ingressNginxDeprecation(choice frontEndChoice, gatewayClass bool) string {
+	return nginxNotice(choice, gatewayClass, false)
+}
+
+func nginxNotice(choice frontEndChoice, gatewayClass, readiness bool) string {
 	switch {
 	case choice.Controller == frontEndNginx && gatewayClass:
+		if readiness {
+			return "ingress-nginx is DEPRECATED and this instance still depends on it. Before upgrading to v2.0, run " +
+				"`dcctl upgrade --ingress-controller auto` (or `gateway`), move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress`."
+		}
 		// Traefik is already here: the instance is on nginx by a recorded or given choice.
 		return "ingress-nginx is DEPRECATED: the Kubernetes project has retired it, and this instance stays on it until you move it. " +
 			"Traefik is already on this cluster: run `dcctl upgrade --ingress-controller auto` (or `gateway`) to start the move " +
 			"(see \"Moving an existing install to Traefik\" in the documentation)"
 	case choice.Controller == frontEndNginx:
+		if readiness {
+			return "ingress-nginx is DEPRECATED and this instance still depends on it. Run the v1.18 `dcctl install` to add Traefik, " +
+				"then `dcctl upgrade` to start the cutover. Move DNS to Traefik and run `dcctl upgrade --drop-legacy-ingress` before v2.0."
+		}
 		return "ingress-nginx is DEPRECATED: the Kubernetes project has retired it, and this instance stays on it until you move it. " +
 			"Run `dcctl install` with this release to add Traefik beside it, then `dcctl upgrade` to start the move " +
 			"(see \"Moving an existing install to Traefik\" in the documentation)"
 	case choice.Legacy:
+		if readiness {
+			return "ingress-nginx is DEPRECATED and still serves this instance alongside the Gateway. " +
+				"Move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress` before v2.0."
+		}
 		return "this instance is in the cutover window: ingress-nginx is DEPRECATED and still serves its Ingress objects. " +
 			"Move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress`"
 	}
