@@ -103,8 +103,10 @@ func TestGeneratePrintsTheStampAndItsDigest(t *testing.T) {
 	}
 }
 
-// check-bridge accepts exactly what dcctl's own decoder accepts for the approved bridge, so a
-// stamp the release workflow's pattern lets through but dcctl would reject fails the release.
+// check-bridge refuses every stamp dcctl's own decoder would refuse, so a stamp the release
+// workflow's pattern lets through but dcctl would reject fails the release. It is stricter than
+// the decoder in one way: it takes only a schema 2 manifest. It checks shape, not provenance:
+// it does not authenticate the stamp against the signed v1.18 release.
 func TestCheckBridgeDecodesAsDcctlDoes(t *testing.T) {
 	dir := t.TempDir()
 	for name, ref := range map[string]string{
