@@ -231,6 +231,12 @@ In **v1.17** the fleet manager joins the preview tier: the `FleetManager` kind
 In this release the fleet manager is observation-only. Promotion: **two minors after they joined
 (default)**. See [Fleet manager](./fleet-manager.md).
 
+In **v1.17** further bulk-change surfaces join the preview tier: the `devices.setEnabled` and
+`groups.membership` kinds with their `devicesSetEnabled` and `groupsMembership` inputs, and
+snapshot-based bulk changes: `createBulkChange`'s `snapshotToken`, `snapshotKeys` and
+`snapshotWaves` fields and the five snapshot tier limits in `tenantGovernance`. The rest of bulk
+changes stays covered. Promotion: **two minors after they joined (default)**.
+
 ## Supported upgrade paths {#upgrade-paths}
 
 - **Within a minor** (`1.4.0` to `1.4.3`) and **to the next minor** (`1.4.x` to `1.5.0`) are the supported paths.
