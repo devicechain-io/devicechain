@@ -3,30 +3,12 @@
 
 // Package deviceidentity validates identity answers from device-management.
 //
-// # Pattern
-//
-// Need: a service asks device-management for the ids (and optionally the
-// incarnation creation times) of a set of device tokens, and must not act on an
-// answer it did not ask for or cannot read.
-//
-// Helper: [Lookup] with an injected [FetchChunk] that runs the caller's own
-// scoped query for one bounded chunk; [ParseID] and [ValidateID] for an id read
-// on its own. Lookup refuses a missing list, an empty, duplicate or unrequested
-// token, an id that is not a positive signed bigint, and (when asked) a
-// malformed createdAt, and returns no partial map on any error.
-//
-// Replaces: decoding devicesByToken into a pointer-to-slice, a nil check, a
-// per-row json.Unmarshal of the id string, strconv.ParseUint with the 0 and
-// MaxInt64 range check, and a map keyed by whatever token came back.
-//
-// Example: command-delivery's verify.DisabledSource.DeviceIncarnations, which
-// pages with slices.Chunk and calls Lookup once per chunk.
-//
-// Not for: deciding that a device was deleted. Lookup only reports what the
-// owner answered; a deletion decision keeps its own local predicate (device-state's
-// orphan repair requires exact equality and must not become a shared rule). Set
-// [Answer.OmittedAreAbsent] only for a source that omits nonexistent devices
-// authoritatively; left false, an omission fails the lookup.
+// Pattern: read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read
+// Use: Lookup, ParseID, ValidateID
+// Replaces: decoding devicesByToken into a pointer-to-slice, a nil check, a per-row json.Unmarshal of the id string, strconv.ParseUint with the 0 and MaxInt64 range check, and a map keyed by whatever token came back
+// Example: backend/services/command-delivery/verify/device_incarnation.go deviceidentity.Lookup(ctx, tokens, fetch, false), which pages with slices.Chunk and calls Lookup once per chunk
+// Not for: deciding that a device was deleted; Lookup only reports what the owner answered, and a deletion decision keeps its own local predicate (device-state's orphan repair requires exact equality). Set Answer.OmittedAreAbsent only for a source that omits nonexistent devices authoritatively; left false, an omission fails the lookup
+// Tags: device identity, devicesByToken, incarnation, createdAt, token to id
 package deviceidentity
 
 import (
