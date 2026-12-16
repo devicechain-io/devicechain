@@ -407,6 +407,10 @@ func TestTheCatalogLifetimesMatchTheirUsers(t *testing.T) {
 	// creates the sign-in buckets in the shared one (user-management's own lifetimes are pinned
 	// against these in user-management, which this package cannot import).
 	for _, b := range kv.All {
+		if b.Name == kv.BucketPendingAgentKills {
+			require.Zero(t, b.TTL, "unapplied kills must survive stream retention")
+			continue
+		}
 		require.Positive(t, b.TTL, "bucket %s has no lifetime for the administrator to create it with", b.Name)
 	}
 }

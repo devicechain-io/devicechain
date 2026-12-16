@@ -261,9 +261,9 @@ func (c *Coordinator) pass(ctx context.Context) error {
 	return core.PassResult(visited, failed, lastErr)
 }
 
-// PurgeTenant runs one pass of one tenant's purge: every store erases, the ledger
-// records what each reported, and the purge completes if everything has been clean for
-// the settle window.
+// PurgeTenant runs one pass of one tenant's purge. An incomplete relational
+// sweep stops this tenant's pass. Other store failures are recorded without
+// interrupting independent stores.
 //
 // 🔴 THE FIRST THING IT DOES IS THE INTERLOCK, AND THAT IS THIS FUNCTION'S MOST IMPORTANT
 // LINE. core/tenantpurge.Sweep documents a precondition it deliberately cannot enforce —
@@ -364,19 +364,61 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 		})
 	}
 
-	for _, store := range c.stores {
+	// 🔴 EVERY STORE AFTER THE RELATIONAL ONE DEPENDS ON IT. The broker and KV stores hold
+	// records (a pending agent kill among them) that the relational rows still rely on, so
+	// none of them may erase until the relational sweep's clean line has committed. It is
+	// checked under the open-purge lock that also covers each erase, not from this pass's
+	// own result: the pass lock is a session lease, so a peer pass can record the
+	// relational sweep incomplete after this one recorded it clean.
+	relationalAt := -1
+	for i, store := range c.stores {
+		if store.Name() == StoreRelational {
+			relationalAt = i
+			break
+		}
+	}
+	relationalClean := func(tx *iam.Store) (bool, error) {
+		line, err := tx.PurgeStore(sys, rec.ID, StoreRelational)
+		if err != nil {
+			return false, err
+		}
+		return line.ID != 0 && line.Complete, nil
+	}
+
+	held := -1 // index of the first store not erased because the relational sweep is not clean
+	// This pass's own results feed the gauge when it returns, unless a held pass replaced
+	// them with the committed ledger, which a peer may have moved since.
+	var own []iam.TenantPurgeStore
+	ownSuperseded := false
+	defer func() {
+		if !ownSuperseded {
+			for i := range own {
+				tally.addLine(&own[i])
+			}
+		}
+	}()
+	for i, store := range c.stores {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
 		}
 		name := store.Name()
+		dependent := relationalAt >= 0 && i > relationalAt
 		// A peer may already have restarted this store's window. Read the
 		// current line under lock and commit its invalidation before erasing
 		// anything externally, even if the eventual result cannot be saved.
 		var prior iam.TenantPurgeStore
 		var invalidated time.Time
+		blocked := false
 		if err := withOpenPurge(func(tx *iam.Store) error {
+			if dependent {
+				clean, err := relationalClean(tx)
+				if err != nil || !clean {
+					blocked = !clean
+					return err
+				}
+			}
 			var err error
 			prior, err = tx.PurgeStore(sys, rec.ID, name)
 			if err != nil || prior.ID == 0 {
@@ -388,11 +430,18 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 			if !invalidated.After(prior.UpdatedAt) {
 				invalidated = prior.UpdatedAt.Add(time.Microsecond)
 			}
+			// The previous failure or deferral stays on the line until an erase
+			// replaces it: a pass held before erasing has not shown it recovered.
 			return tx.RecordPurgeStore(sys, &iam.TenantPurgeStore{
 				TenantPurgeID: rec.ID, Store: name, Rows: prior.Rows, AttemptedAt: c.now(), UpdatedAt: invalidated,
+				Failure: prior.Failure, Deferred: prior.Deferred,
 			})
 		}); err != nil {
 			return fmt.Errorf("invalidating %q's clean result for %q: %w", name, t.Token, err)
+		}
+		if blocked {
+			held = i
+			break
 		}
 
 		// 🔴 ROWS ACCUMULATE ACROSS PASSES; THEY ARE NOT THIS PASS'S FIGURE. An erasure is
@@ -402,6 +451,15 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 		// the row count the deletion record cites as evidence would read 0 for every real
 		// purge while every test using a fake that re-reports its rows looked healthy.
 		if err := withOpenPurge(func(tx *iam.Store) error {
+			if dependent {
+				// A peer may have recorded the relational sweep incomplete since the
+				// invalidation above; this store's line stays invalidated, unerased.
+				clean, err := relationalClean(tx)
+				if err != nil || !clean {
+					blocked = !clean
+					return err
+				}
+			}
 			current, err := tx.PurgeStore(sys, rec.ID, name)
 			if err != nil {
 				return err
@@ -416,12 +474,22 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 			line := c.eraseOne(ctx, store, t.Token, epoch, rec.ID, prior.CleanSince)
 			// Only this pass's progress counts towards the metric.
 			c.metrics.recordErase(name, line.Rows, time.Since(started))
-			tally.addLine(line)
+			own = append(own, *line)
 			line.Rows += prior.Rows
 			return tx.RecordPurgeStore(sys, line)
 		}); err != nil {
 			return fmt.Errorf("sweeping and recording %q for %q: %w", name, t.Token, err)
 		}
+		if blocked {
+			held = i
+			break
+		}
+	}
+	if held >= 0 {
+		err := c.holdForRelational(sys, withOpenPurge, rec, c.stores[held:], tally)
+		claimDecided = err == nil
+		ownSuperseded = err == nil
+		return err
 	}
 
 	// Re-read all evidence and keep the deletion record locked through
@@ -477,6 +545,46 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 	c.recordCompletion(epoch, lines)
 	log.Info().Str("tenant", t.Token).Time("epoch", epoch).Int64("rows", total).
 		Msg("Tenant purge complete; token released")
+	return nil
+}
+
+// holdForRelational ends a pass that stopped before the stores depending on the relational
+// sweep. It withdraws any erasure claim in the same locked transaction, and fails the pass if
+// it cannot, so a pass that confirmed nothing never reports success over a standing claim. The
+// gauge reads every registered store's committed line in that transaction, in place of this
+// pass's own results: a skipped store that failed on an earlier pass has not recovered, and a
+// relational line a peer recorded incomplete is what holds the pass.
+func (c *Coordinator) holdForRelational(sys context.Context, withOpenPurge func(func(*iam.Store) error) error,
+	rec *iam.TenantPurge, skipped []Store, tally *passTally) error {
+	names := make(map[string]bool, len(c.stores))
+	for _, s := range c.stores {
+		names[s.Name()] = true
+	}
+	var lines []iam.TenantPurgeStore
+	if err := withOpenPurge(func(tx *iam.Store) error {
+		var err error
+		lines, err = tx.PurgeStores(sys, rec.ID)
+		if err != nil {
+			return err
+		}
+		withdrew, err := tx.WithdrawPurgeErased(sys, rec)
+		if err != nil {
+			return fmt.Errorf("withdrawing the erasure claim: %w", err)
+		}
+		if withdrew {
+			c.logClaim(rec, "withdrawn", "the relational sweep is not clean", []string{StoreRelational})
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("holding the purge of %q for its relational sweep: %w", rec.Token, err)
+	}
+	for i := range lines {
+		if names[lines[i].Store] {
+			tally.addLine(&lines[i])
+		}
+	}
+	log.Warn().Str("tenant", rec.Token).Str("next_store", skipped[0].Name()).
+		Msg("Tenant purge holds its dependent stores until the relational sweep is clean")
 	return nil
 }
 

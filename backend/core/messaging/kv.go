@@ -29,6 +29,9 @@ func kvKey(key string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(key))
 }
 
+// TenantKVKey encodes a bare tenant for a bucket scanned by PurgeTenantKv.
+func TenantKVKey(tenant string) string { return kvKey(tenant) }
+
 // KeyValueStore returns a JetStream KV bucket, creating it with the given
 // per-entry TTL, the manager's configured replica count, and the byte ceiling its
 // declared tier calls for (kv.All, resolved via NatsConfiguration.KvMaxBytesFor)

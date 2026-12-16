@@ -34,3 +34,17 @@ func TestInProgressDelegatesToAnAcknowledgerThatSupportsItAndSettlesNothing(t *t
 		t.Fatalf("a message with no acknowledger: %v", err)
 	}
 }
+
+// CanProgress says whether InProgress would reach the broker, so a consumer never holds a message
+// whose ack-wait it cannot extend.
+func TestCanProgressFollowsTheAcknowledger(t *testing.T) {
+	if !NewConsumedMessage("s", nil, 1, nil, &progressAck{}).CanProgress() {
+		t.Fatal("an acknowledger with InProgress must be holdable")
+	}
+	if NewConsumedMessage("s", nil, 1, nil, &plainAck{}).CanProgress() {
+		t.Fatal("an acknowledger without InProgress must not be holdable")
+	}
+	if (Message{}).CanProgress() {
+		t.Fatal("a message with no acknowledger must not be holdable")
+	}
+}

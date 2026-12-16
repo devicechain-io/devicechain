@@ -62,6 +62,8 @@ func KvBucketNames(instanceId string, b kv.Bucket, area string) []string {
 		return []string{DeviceCredentialAttemptsBucketName(instanceId)}
 	case kv.BucketPartitionPlacement:
 		return []string{PartitionPlacementBucketName(instanceId)}
+	case kv.BucketPendingAgentKills:
+		return []string{CacheBucketName(instanceId, area, b.Name)}
 	case kv.BucketSparkplugCommandsAwaiting:
 		return []string{SparkplugCommandsAwaitingBucketName(instanceId)}
 	case kv.BucketMqttSessionDiscriminators:

@@ -39,6 +39,13 @@ func (f *KillFeed) Now() time.Time {
 }
 func (f *KillFeed) Beat(now time.Time) { f.mu.Lock(); defer f.mu.Unlock(); f.last = now }
 
+// Invalidate clears the last idle poll until the next Beat. It never changes the latch.
+func (f *KillFeed) Invalidate() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.last = time.Time{}
+}
+
 // Latch makes the feed stale for the rest of this process, whatever later polls see. It is
 // called when a kill was not applied by its final delivery: JetStream then advances the ack
 // floor past it (MaxDeliver), so an idle durable would otherwise read "caught up" and vouch
