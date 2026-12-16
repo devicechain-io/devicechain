@@ -39,6 +39,20 @@ def utc(ts):
     return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).isoformat()
 
 
+def next_step(after_step, step=30, margin=8.0, clock=time.time, sleep=time.sleep):
+    """Waits for an authenticator step later than <after_step> with at least <margin> seconds of it left, and returns it.
+
+    The platform takes each code once: a second sign-in or step-up inside the step whose code was just used is refused as a replay.
+    """
+    while True:
+        now = clock()
+        cur = int(now // step)
+        left = (cur + 1) * step - now
+        if cur > after_step and left >= margin:
+            return cur
+        sleep(left + 0.2)
+
+
 class Supervisor(cc.Console):
     def __init__(self, secrets, out_dir):
         self.totp_secret = secrets["totpSecret"]
@@ -57,6 +71,8 @@ class Supervisor(cc.Console):
             p.fill("#password", self.password)
             p.click("button[type=submit]")
             p.wait_for_selector("#mfa-code", state="visible", timeout=20000)
+            # the take may have used this step's code a moment ago (its own API sign-in): wait for the next one
+            self.used_step = next_step(int(time.time() // 30))
             p.fill("#mfa-code", totp(self.totp_secret))
             p.click("button[type=submit]")
             p.wait_for_url(lambda u: "/login" not in u, timeout=30000)
@@ -74,6 +90,8 @@ def approve(con, token, lead, hold, clock=time.time):
     button = p.get_by_role("button", name=re.compile(r"^Approve$"))
     button.wait_for(timeout=20000)
     p.wait_for_timeout(800)
+    # a step-up inside the clip needs a code the sign-in did not use: start the clip in a later step, with time left in it
+    next_step(getattr(con, "used_step", int(clock() // 30)), margin=lead + 12.0)
     info = {"token": token, "clip": CLIP + ".mp4"}
     clicked = False
     with con.record_named(CLIP) as clip:

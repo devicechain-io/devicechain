@@ -345,9 +345,8 @@ def operator(args):
         time.sleep(2)
         record(read())
     # the supervisor signs in (password + authenticator code) and approves the digest the platform shows
-    sess = sign_in(api, SUPERVISOR, s["supervisorPassword"], s["totpSecret"])
-    state["tok"] = sess["accessToken"]
     if args.console_approve:
+        # the console signs the supervisor in itself; an API sign-in first would spend this step's code and the console's would be refused
         rc = subprocess.run([args.console_python, os.path.join(os.path.dirname(os.path.abspath(__file__)), "console_approve.py"),
                              "--secrets", args.secrets, "--token", p["token"], "--out", args.out], capture_output=True, text=True)
         c.say("console: " + api.clean((rc.stdout + rc.stderr).strip().splitlines()[-1] if (rc.stdout + rc.stderr).strip() else f"exit {rc.returncode}"))
@@ -357,6 +356,11 @@ def operator(args):
     if cur["state"] != "PROPOSED":
         record(cur)  # the console approved it
     else:
+        if args.console_approve:
+            # the console may have just spent this step's code: sign in on the next one
+            time.sleep(30 - time.time() % 30 + 0.5)
+        sess = sign_in(api, SUPERVISOR, s["supervisorPassword"], s["totpSecret"])
+        state["tok"] = sess["accessToken"]
         approve = "mutation($t:String!,$d:String!){approveAgentProposal(token:$t,digest:$d){%s}}" % PROPOSAL_FIELDS
         r = api.gql(CD, approve, {"t": cur["token"], "d": cur["digest"]}, bearer=state["tok"], allow_errors=True)
         if r.get("errors"):
