@@ -1161,6 +1161,8 @@ func TestAPeerIncompleteRelationalLineHoldsLaterStores(t *testing.T) {
 	assert.Zero(t, broker.calls, "broker erased over a peer's incomplete relational line")
 	assert.Zero(t, kv.calls, "pending agent kill erased over a peer's incomplete relational line")
 	require.True(t, h.exists("acme"))
+	require.Equal(t, 1.0, blockedGauge(t, h, StoreRelational, ReasonError),
+		"the held pass must publish the relational line that holds it, not its own clean result")
 }
 
 // A store that failed on an earlier pass and is not asked on this one, because the
