@@ -327,7 +327,6 @@ func TestSnapshotScaleWorkerRechecksAfterTheSlotWait(t *testing.T) {
 func TestSnapshotGaugesReadHoldsAndTheActiveWave(t *testing.T) {
 	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
 	db := e.api.RDB.DB(e.ctx)
-	e.api.fleetSnapshots = nil
 	past := sql.NullTime{Time: time.Now().Add(-5 * time.Minute), Valid: true}
 	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", e.op.ID).Update("state_changed_at", past).Error)
 	require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", e.op.ID).
@@ -335,9 +334,17 @@ func TestSnapshotGaugesReadHoldsAndTheActiveWave(t *testing.T) {
 	refresh := func() { require.NoError(t, e.api.refreshFleetMetrics(e.ctx)) }
 	refresh()
 	require.Positive(t, testutil.ToFloat64(bulkMetrics.oldestRunnable), "an active-wave line is runnable")
+	var first FleetOperationLine
+	require.NoError(t, db.Where("operation_id = ?", e.op.ID).First(&first).Error)
 	require.NoError(t, db.Model(&FleetOperationLine{}).Where("operation_id = ?", e.op.ID).Update("wave_no", 7).Error)
 	refresh()
 	require.Zero(t, testutil.ToFloat64(bulkMetrics.oldestRunnable), "a later wave's line waits its turn")
+	require.NoError(t, db.Model(&FleetOperationLine{}).Where("operation_id = ?", e.op.ID).Update("wave_no", first.WaveNo).Error)
+	refresh()
+	require.Positive(t, testutil.ToFloat64(bulkMetrics.oldestRunnable), "back in the active wave")
+	e.api.fleetSnapshots = nil
+	refresh()
+	require.Zero(t, testutil.ToFloat64(bulkMetrics.oldestRunnable), "not runnable while activation is closed, hold or no hold")
 	require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", e.op.ID).
 		Updates(map[string]any{"hold_code": FleetHoldNotActivated, "hold_seen_at": sql.NullTime{Time: time.Now(), Valid: true}}).Error)
 	refresh()
@@ -364,12 +371,17 @@ func TestSnapshotScaleCensusRereadsTheReadBoundBeforeRenewing(t *testing.T) {
 	require.False(t, c.activated(), "an answer past the read bound must close, not renew")
 }
 
-// A withdrawal while the pass's last post runs still holds the operation NOT_ACTIVATED,
-// returned and stored, instead of leaving it looking unheld.
+// A withdrawal while the pass's last post runs still holds the pass NOT_ACTIVATED, and
+// the pass leaves the stored hold alone: this replica's closed census must not mask a
+// converged peer that is making progress on the same operation.
 func TestSnapshotScaleWithdrawalDuringTheLastPostHolds(t *testing.T) {
 	e := driveFixture(t, 1, FleetSafetyRequest{})
 	scaleDriver(t, e)
 	c, _ := censusRoute(t, e.api)
+	db := e.api.RDB.DB(e.ctx)
+	peer := sql.NullTime{Time: time.Now(), Valid: true}
+	require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", e.op.ID).
+		Updates(map[string]any{"hold_code": "", "last_progress_at": peer}).Error)
 	fleetPostHook = func(stage string, _ *gorm.DB) {
 		if stage == "claimed" {
 			c.withdraw()
@@ -379,6 +391,6 @@ func TestSnapshotScaleWithdrawalDuringTheLastPostHolds(t *testing.T) {
 	res := e.drive(t)
 	require.Equal(t, FleetHoldNotActivated, res.Hold)
 	var rt FleetOperationRuntime
-	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", e.op.ID).First(&rt).Error)
-	require.Equal(t, FleetHoldNotActivated, rt.HoldCode)
+	require.NoError(t, db.Where("operation_id = ?", e.op.ID).First(&rt).Error)
+	require.Empty(t, rt.HoldCode, "the withdrawn replica's view is not stored over the shared row")
 }

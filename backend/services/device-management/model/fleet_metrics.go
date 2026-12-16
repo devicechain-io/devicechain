@@ -532,6 +532,11 @@ func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample)
 				continue
 			}
 		}
+		// A snapshot operation is not runnable while activation is closed: it waits for
+		// the writers to converge, which the stall alerts do not describe.
+		if op.TargetKind == fleetTargetKindSnapshot && !api.snapshotActivated() {
+			continue
+		}
 		planned, err := fleetRunnableRemains(db, &op)
 		if err != nil {
 			return err

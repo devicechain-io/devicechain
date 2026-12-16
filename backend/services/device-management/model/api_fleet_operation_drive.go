@@ -74,6 +74,9 @@ type FleetDriveResult struct {
 	Paused string
 	// Dispatched is true when the pass finished the operation's posting.
 	Dispatched bool
+	// withdrawn: this replica's census closed during the pass. Its hold is this replica's
+	// own view, returned but not stored, so it never masks a converged peer's progress.
+	withdrawn bool
 }
 
 var fleetStandingAuthorities = []string{string("device:write"), string("fleet:operate")}
@@ -107,7 +110,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		// pass that failed before deciding one has not shown the operation is unheld, and leaves the hold (and
 		// how long it has lasted) alone: a hold is not cleared by failing to look either.
 		posted := res.Posted > 0
-		if passErr != nil && res.Hold == "" {
+		if (passErr != nil && res.Hold == "") || res.withdrawn {
 			api.touchFleetRuntime(ctx, op, &posted, nil)
 			return
 		}
@@ -374,6 +377,7 @@ posting:
 // dependency lines keep POST_ERROR (and the age of that hold); otherwise the pass holds
 // NOT_ACTIVATED, a blocking hold, until the census converges again.
 func (api *Api) holdWithdrawnPass(db *gorm.DB, op *FleetOperation, res *FleetDriveResult) (*FleetDriveResult, error) {
+	res.withdrawn = true
 	if err := api.holdForUndecidedLines(db, op, res); err != nil {
 		return res, err
 	}
