@@ -228,9 +228,16 @@ func (n *fleetNormalized) validateNewIntent(req *FleetOperationCreateRequest) er
 	if facet, ok := n.intent.(FleetFacetsSetIntent); ok {
 		return validateFleetFacetInput(req.FacetsSet, facet)
 	}
+	return validateNewConfigSet(req.ConfigSet)
+}
+
+func validateNewConfigSet(cfg *FleetConfigSetIntent) error {
 	// normalizeConfigSet reads a LONG the rounding way, so that a request admitted under it
 	// still replays as itself; a new one must be exact.
-	if cfg := req.ConfigSet; cfg != nil && !cfg.Unset && cfg.Value != nil && AttributeValueType(cfg.ValueType) == AttributeValueLong {
+	if cfg != nil && !cfg.Unset && cfg.Value != nil && AttributeValueType(cfg.ValueType) == AttributeValueLong {
+		if err := checkBytes("attribute value", *cfg.Value, MaxAttributeValueBytes); err != nil {
+			return fleetErr(FleetCodeInvalidRequest, "%s", err)
+		}
 		if _, err := typedvalue.CanonicalLong(*cfg.Value); errors.Is(err, typedvalue.ErrInexact) {
 			return fleetErr(FleetCodeInvalidRequest, "configSet LONG value cannot be normalized without changing its value; use an exact signed 64-bit integer")
 		}
