@@ -9,7 +9,7 @@ source "$here/probes.sh"
 source "$here/local.sh"
 source "$here/kind.sh"
 source "$here/instrument.sh"
-unset S0_PREFLIGHT S0_KIND_NAME S0_PG_DB S0_PG_OWNER S0_PG_RUNNER S0_PG_ROLES_OWNED S0_WRITER_PID
+unset S0_PREFLIGHT S0_TTL S0_B2_CONDITION S0_KIND_NAME S0_PG_DB S0_PG_OWNER S0_PG_RUNNER S0_PG_ROLES_OWNED S0_WRITER_PID
 S0_BACKEND=pg
 S0_REAPER_ONLY=false
 ids=()
@@ -18,7 +18,7 @@ for arg in "$@"; do
     --backend=pg) S0_BACKEND=pg ;;
     --backend=gcs) S0_BACKEND=gcs ;;
     --reaper-only) S0_REAPER_ONLY=true ;;
-    E-a|E-b|E-c|E-d|E-e|E-f|E-f2|E-g|E-h|E-i|E-j|E-k|E-l) ids+=("$arg") ;;
+    E-a|E-b|E-b2|E-c|E-d|E-e|E-f|E-f2|E-g|E-h|E-i|E-j|E-k|E-l) ids+=("$arg") ;;
     *) die "usage: run.sh [--backend=pg|gcs] E-a ... E-l" ;;
   esac
 done
@@ -40,13 +40,41 @@ finish() {
   [[ ! -d $S0_OUT/gcs ]] || touch "$S0_OUT/gcs/release"
   if [[ -n ${S0_WRITER_PID:-} ]]; then kill "$S0_WRITER_PID" 2>/dev/null; wait "$S0_WRITER_PID"; fi
   if [[ -n ${S0_DISABLED_IDENTITY:-} ]]; then
-    gcloud iam service-accounts enable "$S0_DISABLED_IDENTITY" --project="$FLEET_S0_PROJECT" --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
+    timeout 300 gcloud iam service-accounts enable "$S0_DISABLED_IDENTITY" --project="$FLEET_S0_PROJECT" --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
+  fi
+  if [[ -n ${S0_B2_CONDITION:-} ]]; then
+    timeout 300 gcloud projects remove-iam-policy-binding "$FLEET_S0_PROJECT" --member="$S0_B2_MEMBER"       --role="projects/$FLEET_S0_PROJECT/roles/fleetS0ClusterDelete" --condition="$S0_B2_CONDITION" --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   fi
   if [[ ${S0_RESTORE_UPDATE_ROLE:-} == true ]]; then
-    gcloud projects add-iam-policy-binding "$FLEET_S0_PROJECT" --member="serviceAccount:$FLEET_S0_UPDATE_ONLY_IDENTITY"       --role="projects/$FLEET_S0_PROJECT/roles/$FLEET_S0_UPDATE_ONLY_ROLE" --condition=None --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
+    timeout 300 gcloud projects add-iam-policy-binding "$FLEET_S0_PROJECT" --member="serviceAccount:$FLEET_S0_UPDATE_ONLY_IDENTITY"       --role="projects/$FLEET_S0_PROJECT/roles/$FLEET_S0_UPDATE_ONLY_ROLE" --condition=None --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
+  fi
+  # A step that died between its create and its own delete leaves its cluster behind. In sandbox mode
+  # delete every cluster this run's experiments name, and count any that will not go as leaked; the
+  # reaper's ttl stays the backstop, not the plan (the first E-h run left a protected cluster this way).
+  if [[ ${FLEET_S0_REAPER:-} == sandbox && -n ${FLEET_S0_PROJECT:-} ]]; then
+    local existing name id prefix
+    existing="$(timeout 300 gcloud container clusters list --project="$FLEET_S0_PROJECT" --format='value(name)' 2>>"$S0_OUT/transcript.log")" || cleanup_rc=1
+    for name in "${S0_CLUSTER_NAMES[@]}"; do
+      [[ $'
+'$existing$'
+' == *$'
+'$name$'
+'* ]] || continue
+      for id in "${ids[@]:-}"; do
+        prefix="s0-$(tr '[:upper:]' '[:lower:]' <<<"$id")"
+        [[ $name == "$prefix" || $name == "$prefix"-* ]] || continue
+        echo "fleet-s0: deleting $name, left behind by a step that did not finish" >>"$S0_OUT/transcript.log"
+        timeout 1800 gcloud container clusters delete "$name" --project="$FLEET_S0_PROJECT"           --location="$FLEET_S0_LOCATION" --quiet >>"$S0_OUT/transcript.log" 2>&1 || s0_leaked "cluster $name"
+      done
+    done
   fi
   pg_cleanup >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   kind_cleanup >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
+  if [[ -s $S0_OUT/leaked ]]; then
+    echo "fleet-s0 ERROR: billable resources were left behind and must be removed by hand:" >>"$S0_OUT/transcript.log"
+    cat "$S0_OUT/leaked" >>"$S0_OUT/transcript.log"
+    cleanup_rc=1
+  fi
   (( cleanup_rc == 0 || rc != 0 )) || rc=$cleanup_rc
   if [[ -s $S0_OUT/results.jsonl ]]; then
     python3 - "$S0_OUT" "$S0_TOFU_VERSION" "$FLEET_S0_PROVIDER_VERSION" <<'PY'

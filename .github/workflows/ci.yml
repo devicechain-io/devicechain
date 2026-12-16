@@ -3766,6 +3766,7 @@ jobs:
           for e in hack/fleet-s0/E-*.sh hack/fleet-s0/reaper.sh hack/fleet-s0/run.sh; do
             bash "$e" --self-test
           done
+          python3 hack/gke-sandbox-reaper/reaper.py --self-test
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
