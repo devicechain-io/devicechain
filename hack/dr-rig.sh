@@ -1232,6 +1232,8 @@ not $minio_image — the image a default install runs. Run 'hack/dr-rig.sh down'
     docker start "$minio_container" >/dev/null 2>&1 || true
   else
     say "starting the off-cluster object store"
+    # MinIO starts before kind creates the first cluster on a clean host.
+    docker network inspect "$minio_network" >/dev/null 2>&1 || docker network create "$minio_network" >/dev/null
     docker run -d --name "$minio_container" --network "$minio_network" \
       --env-file "$minio_env_file" \
       --mount "type=volume,src=$minio_volume,dst=/data" \
