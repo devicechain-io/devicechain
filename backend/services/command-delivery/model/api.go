@@ -188,7 +188,10 @@ type HeldCommandCeilingResolver interface {
 
 type Api struct {
 	// dispatchScanRotation orders each tenant's questions in the general evidence scan.
-	dispatchScanRotation    *scanRotation
+	dispatchScanRotation *scanRotation
+	// beforeBatchCancelCommit, when set by a test, runs inside CancelCommandBatch's
+	// transaction after its last pass, while every row it locked is still held.
+	beforeBatchCancelCommit func()
 	AgentDecider            actiongate.Decider
 	CommandProposalsEnabled bool
 	ProposalTargets         ProposalTargetReader
@@ -2022,6 +2025,11 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 		return "", false, err
 	}
 	if err := api.parkOutsideWindow(ctx, where, args); err != nil {
+		return "", false, err
+	}
+	// The park waits on a cancel still committing and then refuses the row.
+	// Settle it now rather than leave it SENT for the stranded pass.
+	if _, err := api.stopCancelledBatchCommand(ctx, where, args); err != nil {
 		return "", false, err
 	}
 	return "", false, nil

@@ -177,6 +177,42 @@ func TestSweepRepairsLegacyDispatchAfterBatchCancel(t *testing.T) {
 	}
 }
 
+// The repair covers recent cancellations of undelivered rows only. A row the
+// device was seen to have keeps its delivery, and a batch cancelled before the
+// horizon is no longer walked. The undelivered recent row is the control.
+func TestSweepRepairSkipsDeliveredAndOldCancellations(t *testing.T) {
+	api := newBatchTestApi(t)
+	api.BatchMetrics = observableBatchMetrics()
+	ctx := core.WithTenant(t.Context(), "A")
+	sys := core.WithSystemContext(t.Context())
+	recent := seedBatchWithCommands(t, api, ctx, "recent", map[string]string{
+		"plain": CommandSent.String(), "seen": CommandSent.String(),
+	})
+	old := seedBatchWithCommands(t, api, ctx, "old", map[string]string{"stale": CommandSent.String()})
+	for _, batch := range []*CommandBatch{recent, old} {
+		_, err := api.CancelCommandBatch(ctx, batch)
+		require.NoError(t, err)
+	}
+	require.NoError(t, api.RDB.DB(ctx).Model(&CommandBatch{}).Where("id = ?", old.ID).
+		Update("cancelled_at", time.Now().Add(-reconcileHorizon-time.Minute)).Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Where("token IN ?", []string{"cmd-plain", "cmd-seen", "cmd-stale"}).
+		Updates(map[string]any{"status": CommandParked.String(), "sent_time": sql.NullTime{}}).Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Where("token = ?", "cmd-seen").
+		Update("delivered_time", time.Now()).Error)
+
+	_, _, err := api.ExpireStale(sys, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, CommandCancelled.String(), statusByToken(t, api, ctx, "cmd-plain"))
+	assert.Equal(t, CommandParked.String(), statusByToken(t, api, ctx, "cmd-seen"))
+	assert.Equal(t, CommandParked.String(), statusByToken(t, api, ctx, "cmd-stale"))
+	assert.Equal(t, 1.0, counterValue(t, api.BatchMetrics.cancels, "reconciled"))
+	for _, token := range []string{"cmd-seen", "cmd-stale"} {
+		_, won, err := api.MarkSentByToken(ctx, token)
+		require.NoError(t, err)
+		require.False(t, won, "an upgraded claim still refuses %s", token)
+	}
+}
+
 // seedBatchWithCommands creates a batch and one command per (deviceToken, status) pair.
 func seedBatchWithCommands(t *testing.T, api *Api, ctx context.Context, token string,
 	statuses map[string]string) *CommandBatch {

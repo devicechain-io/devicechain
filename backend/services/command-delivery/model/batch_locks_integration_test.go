@@ -172,6 +172,73 @@ WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&wai
 	}
 }
 
+// A v1.16 dispatcher checks the stamp, misses it while uncommitted, and then
+// parks or requeues in a separate write after the cancel's last pass. The
+// cancel holds that row until it commits, so no upgraded claim can take the
+// row back with a snapshot that still sees the batch live, and the sweep
+// repairs what the late write leaves. The negative control is the wait itself:
+// without the cancel's row lock the legacy write lands before the commit.
+func TestPostgresCancelHoldsInPlayRowsAgainstLegacyWrites(t *testing.T) {
+	a := newPostgresApiOn(t, "dccancelhold")
+	b := batchLockReplica(t, a)
+	for _, target := range []CommandStatus{CommandParked, CommandQueued} {
+		t.Run(target.String(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), "hold-"+strings.ToLower(target.String())), 15*time.Second)
+			defer cancel()
+			sys := core.WithSystemContext(ctx)
+			batch := seedBatchWithCommands(t, a, ctx, "fleet", map[string]string{"pump": CommandQueued.String()})
+			cmd := commandRow(t, a, ctx, "cmd-pump")
+			nonce, won, err := a.MarkSent(ctx, cmd.ID)
+			require.NoError(t, err)
+			require.True(t, won)
+
+			legacy := make(chan error, 1)
+			a.beforeBatchCancelCommit = func() {
+				go func() {
+					res := b.RDB.DB(ctx).Model(&Command{}).
+						Where("token = ? AND dispatch_nonce = ? AND status = ?", cmd.Token, nonce, CommandSent.String()).
+						Updates(map[string]any{"status": target.String(), "sent_time": nil})
+					if res.Error == nil && res.RowsAffected != 1 {
+						res.Error = fmt.Errorf("legacy write moved %d rows", res.RowsAffected)
+					}
+					legacy <- res.Error
+				}()
+				require.Eventually(t, func() bool {
+					select {
+					case err := <-legacy:
+						legacy <- err
+						return false
+					default:
+					}
+					var waiting bool
+					err := b.RDB.DB(sys).Raw(`SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity
+WHERE wait_event_type = 'Lock' AND datname = current_database() AND query LIKE 'UPDATE%commands%')`).Scan(&waiting).Error
+					return err == nil && waiting
+				}, 5*time.Second, 10*time.Millisecond, "the legacy write did not wait for the cancellation")
+				// An upgraded claim now sees SENT, and must not take the row.
+				_, won, err := b.MarkSentByToken(ctx, cmd.Token)
+				require.NoError(t, err)
+				require.False(t, won)
+			}
+			result, err := a.CancelCommandBatch(ctx, batch)
+			a.beforeBatchCancelCommit = nil
+			require.NoError(t, err)
+			require.Equal(t, 1, result.AlreadySent)
+			require.NoError(t, <-legacy)
+			require.Equal(t, target.String(), commandRow(t, a, ctx, cmd.Token).Status)
+
+			_, won, err = b.MarkSentByToken(ctx, cmd.Token)
+			require.NoError(t, err)
+			require.False(t, won, "an upgraded claim refuses a cancelled batch's command")
+			_, _, err = b.ExpireStale(sys, time.Now())
+			require.NoError(t, err)
+			row := commandRow(t, a, ctx, cmd.Token)
+			require.Equal(t, CommandCancelled.String(), row.Status)
+			require.Equal(t, OutcomeNotDelivered.String(), row.Outcome.String)
+		})
+	}
+}
+
 func TestPostgresCancelCommitBetweenParkCheckAndUpdate(t *testing.T) {
 	testCancelDuringRetirement(t, func(t *testing.T) (*Api, *Api) {
 		a := newPostgresApi(t)
