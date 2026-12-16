@@ -28,7 +28,7 @@ cat > "$tmp/bin/go" <<'EOF'
 #!/usr/bin/env bash
 [ "$1 $2 $3 $4" = 'test -count=1 -json -list' ] || { echo "unexpected go $*" >&2; exit 1; }
 for p in "${@:8}"; do
-  printf '{"Action":"output","Package":"%s","Output":"TestOne\n"}\n{"Action":"pass","Package":"%s"}\n' "$p" "$p"
+  printf '{"Action":"output","Package":"%s","Output":"TestOne\\n"}\n{"Action":"pass","Package":"%s"}\n' "$p" "$p"
 done
 EOF
 chmod +x "$tmp/bin/go"
