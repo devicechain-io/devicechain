@@ -14,24 +14,12 @@
 // reading, kept only to recognise what was admitted under it (a replayed request whose stored
 // intent was canonicalized that way must still read as the same request).
 //
-// Pattern: canonical typed-value text.
-//
-// Need: turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management
-// stores and digests, and refuse a value the type cannot hold exactly.
-//
-// Use: CanonicalLong, CanonicalDouble and CanonicalBool for a value being written now.
-// RoundedLong only where a value admitted before exactness was required must read the same way
-// again (a replayed request, a stored intent).
-//
-// Replaces: hand-rolled strconv.ParseInt / ParseFloat / ParseBool chains with their own float
-// fallback, which round a LONG such as "9007199254740993.0" to a neighbouring integer.
-//
-// Example: normalizeNewAttributeValue in
-// services/device-management/model/api_attributes.go.
-//
-// Not for: checking that text is ALREADY canonical (an intent's authored value must be the
-// stored spelling verbatim, so compare against the canonical result rather than accept the
-// raw text), and not for STRING or JSON values, which are stored as written.
+// Pattern: turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly
+// Use: CanonicalLong, CanonicalDouble, CanonicalBool, RoundedLong
+// Replaces: hand-rolled strconv.ParseInt, ParseFloat and ParseBool chains with their own float fallback, which round a LONG such as "9007199254740993.0" to a neighbouring integer. CanonicalLong et al. are for a value being written now; RoundedLong only where a value admitted before exactness was required must read the same way again (a replayed request, a stored intent)
+// Example: backend/services/device-management/model/api_attributes.go normalizeNewAttributeValue
+// Not for: checking that text is ALREADY canonical (an intent's authored value must be the stored spelling verbatim, so compare against the canonical result rather than accept the raw text), and not for STRING or JSON values, which are stored as written
+// Tags: typed value, canonical, long, float64 rounding, attribute, digest
 package typedvalue
 
 import (
