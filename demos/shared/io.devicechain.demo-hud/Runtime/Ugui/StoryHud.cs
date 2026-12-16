@@ -71,7 +71,8 @@ namespace DeviceChain.Demos.Hud
             oneLine = Mathf.Max(oneLine, Glyphs(probe, text.pixelsPerUnit).width);
             var fits = oneLine <= maxWidth;
             text.horizontalOverflow = fits ? HorizontalWrapMode.Overflow : HorizontalWrapMode.Wrap;
-            var width = fits ? Mathf.Ceil(oneLine) : maxWidth;
+            // two pixels of slack: a centred line snaps to whole pixels, so ink exactly as wide as its rect can land a pixel past one edge
+            var width = fits ? Mathf.Ceil(oneLine) + 2 : maxWidth;
             var gen = text.cachedTextGeneratorForLayout;
             var settings = text.GetGenerationSettings(new Vector2(width, 0)); settings.generateOutOfBounds = true;
             gen.Populate(text.text, settings);
