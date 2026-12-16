@@ -9,7 +9,7 @@ source "$here/probes.sh"
 source "$here/local.sh"
 source "$here/kind.sh"
 source "$here/instrument.sh"
-unset S0_PREFLIGHT S0_TTL S0_KIND_NAME S0_PG_DB S0_PG_OWNER S0_PG_RUNNER S0_PG_ROLES_OWNED S0_WRITER_PID
+unset S0_PREFLIGHT S0_TTL S0_B2_CONDITION S0_KIND_NAME S0_PG_DB S0_PG_OWNER S0_PG_RUNNER S0_PG_ROLES_OWNED S0_WRITER_PID
 S0_BACKEND=pg
 S0_REAPER_ONLY=false
 ids=()
@@ -18,7 +18,7 @@ for arg in "$@"; do
     --backend=pg) S0_BACKEND=pg ;;
     --backend=gcs) S0_BACKEND=gcs ;;
     --reaper-only) S0_REAPER_ONLY=true ;;
-    E-a|E-b|E-c|E-d|E-e|E-f|E-f2|E-g|E-h|E-i|E-j|E-k|E-l) ids+=("$arg") ;;
+    E-a|E-b|E-b2|E-c|E-d|E-e|E-f|E-f2|E-g|E-h|E-i|E-j|E-k|E-l) ids+=("$arg") ;;
     *) die "usage: run.sh [--backend=pg|gcs] E-a ... E-l" ;;
   esac
 done
@@ -41,6 +41,9 @@ finish() {
   if [[ -n ${S0_WRITER_PID:-} ]]; then kill "$S0_WRITER_PID" 2>/dev/null; wait "$S0_WRITER_PID"; fi
   if [[ -n ${S0_DISABLED_IDENTITY:-} ]]; then
     gcloud iam service-accounts enable "$S0_DISABLED_IDENTITY" --project="$FLEET_S0_PROJECT" --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
+  fi
+  if [[ -n ${S0_B2_CONDITION:-} ]]; then
+    gcloud projects remove-iam-policy-binding "$FLEET_S0_PROJECT" --member="$S0_B2_MEMBER"       --role="projects/$FLEET_S0_PROJECT/roles/fleetS0ClusterDelete" --condition="$S0_B2_CONDITION" --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   fi
   if [[ ${S0_RESTORE_UPDATE_ROLE:-} == true ]]; then
     gcloud projects add-iam-policy-binding "$FLEET_S0_PROJECT" --member="serviceAccount:$FLEET_S0_UPDATE_ONLY_IDENTITY"       --role="projects/$FLEET_S0_PROJECT/roles/$FLEET_S0_UPDATE_ONLY_ROLE" --condition=None --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?

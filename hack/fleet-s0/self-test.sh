@@ -33,6 +33,7 @@ export FLEET_S0_PG_ADMIN_URL=postgres://admin@localhost/s0
 export FLEET_S0_APPLY_IDENTITY=apply@s0-spike.iam.gserviceaccount.com FLEET_S0_NODE_IDENTITY=node@s0-spike.iam.gserviceaccount.com
 export FLEET_S0_OTHER_IDENTITY=other@s0-spike.iam.gserviceaccount.com FLEET_S0_PARTITION_SETTLE_SECONDS=0 FLEET_S0_FAILED_CREATE_SETTLE_SECONDS=0
 export FLEET_S0_UPDATE_ONLY_IDENTITY=update@s0-spike.iam.gserviceaccount.com FLEET_S0_UPDATE_ONLY_ROLE=updateOnly
+export FLEET_S0_CONSOLE_IDENTITY=apply@s0-spike.iam.gserviceaccount.com
 run() {
   rm -f "$d/deny" "$d/disabled" "$d/role-removed" "$d/revoked" "$d/lock" "$d/node-deleted" "$d/heartbeat" "$d/pg-state" "$d/canary-role" "$d/sessions-dropped" "$d/noinherit" "$d/cutat" "$d/clusters" "$d/ops" "$d/idseq" "$d/protect" "$d"/id-*
   local id="$1"; shift
@@ -183,6 +184,15 @@ PY
     run "$1" >"$d/out" 2>&1 || fail "$1 positive control"
     case "$1" in
       E-b) bad=deny-ineffective ;;
+      E-b2)
+        bad=delete-open
+        grep -q 'E-b2 HOLDS' "$d/out" || fail 'E-b2 positive control recorded no HOLDS'
+        # A grant that never takes effect, an identity that already deletes, or a grant that reads as
+        # project-wide: each leaves NO verdict, never a pass.
+        for void in grant-ineffective console-has-delete grant-project-wide; do
+          expect_fail run E-b2 S0_FAKE_CASE="$void"
+          if grep -Eq 'E-b2 (HOLDS|FAILS)' "$d/out"; then fail "E-b2 under $void recorded a verdict"; fi
+        done ;;
       E-c) bad=role-ineffective ;;
       E-e) bad=deny-ineffective ;;
       E-f2) bad=token-server-error ;;

@@ -38,6 +38,72 @@ probe_b() {
   cluster_gc delete s0-e-b --impersonate-service-account="$FLEET_S0_TEST_IDENTITY"
   result E-b HOLDS '["cloud"]' '{"baseline_delete":true,"deny":"PERMISSION_DENIED","status":"RUNNING","remove_only_deny_delete":true}'
 }
+# E-b2 (replaces E-b and E-e, dropped by the 2026-12-16 ruling: IAM deny policies need an
+# organization-level grant nobody will make). The ALLOW side instead: an identity holding only the
+# console's intended roles (no container.clusters.delete) is refused a cluster delete with a
+# missing-permission error; the control grants delete on THAT cluster only (an IAM condition on the
+# resource name) and the same delete must then succeed, or the refusal proves nothing.
+b2_permissions() { # identity -> prints the project-level permissions it holds among those asked
+  local token code
+  token="$(gcloud auth print-access-token --impersonate-service-account="$1")" || die "could not issue a token for $1"
+  code="$(curl --silent --show-error --output "$S0_OUT/b2-perms.json" --write-out '%{http_code}'     --header "Authorization: Bearer $token" --header 'Content-Type: application/json'     --data '{"permissions":["container.clusters.delete","container.clusters.create","container.clusters.update"]}'     "https://cloudresourcemanager.googleapis.com/v1/projects/$FLEET_S0_PROJECT:testIamPermissions")" || die "permission-probe transport failure"
+  [[ $code == 200 ]] || die "testIamPermissions HTTP $code"
+  python3 -c 'import json,sys; print(" ".join(sorted(json.load(open(sys.argv[1])).get("permissions",[]))))' "$S0_OUT/b2-perms.json"
+}
+probe_b2() {
+  require_preflight
+  required FLEET_S0_CONSOLE_IDENTITY
+  local who="$FLEET_S0_CONSOLE_IDENTITY" held out rc=0 deadline refused_text granted_after=-1 start
+  [[ $who =~ ^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.iam\.gserviceaccount\.com$ && $who != "$S0_REAPER" ]] ||
+    die "the console identity must be one service account, never the reaper"
+  held="$(b2_permissions "$who")"
+  local before="$held"
+  echo "console identity holds (project level): $held"
+  [[ " $held " != *" container.clusters.delete "* ]] || die "the console identity already holds container.clusters.delete: nothing to refuse"
+  [[ " $held " == *" container.clusters.create "* ]] || die "the console identity cannot create clusters: not the console's intended roles"
+  create_cluster s0-e-b2
+  out="$(cluster_gc delete s0-e-b2 --impersonate-service-account="$who" 2>&1)" || rc=$?
+  printf '%s
+' "$out"
+  if (( rc == 0 )); then
+    result E-b2 FAILS '["cloud"]' '{"refused_without_grant":false}'
+    return 1
+  fi
+  grep -Eq 'Required "container\.clusters\.delete" permission|PERMISSION_DENIED' <<<"$out" ||
+    die "the console identity's delete failed, but not with a missing-permission error"
+  refused_text="$(grep -Eo 'Required "container\.clusters\.delete" permission\(s\)|PERMISSION_DENIED' <<<"$out" | head -1)"
+  [[ $(cluster_gc describe s0-e-b2 --format='value(status)') == RUNNING ]] || die "s0-e-b2 is not RUNNING after the refusal"
+  # Control: delete on THIS cluster only, through a condition on the resource name.
+  check_delete_role fleetS0ClusterDelete container.clusters.delete "$FLEET_S0_PROJECT"
+  S0_B2_CONDITION="expression=resource.name.endsWith('/clusters/s0-e-b2'),title=s0-e-b2-only-$S0_RUN"
+  export S0_B2_CONDITION S0_B2_MEMBER="serviceAccount:$who"
+  gcloud projects add-iam-policy-binding "$FLEET_S0_PROJECT" --member="$S0_B2_MEMBER"     --role="projects/$FLEET_S0_PROJECT/roles/fleetS0ClusterDelete" --condition="$S0_B2_CONDITION" --quiet >/dev/null
+  held="$(b2_permissions "$who")"
+  [[ " $held " != *" container.clusters.delete "* ]] || die "the conditional grant reads as project-wide delete"
+  start="$(date +%s)"
+  deadline=$((SECONDS + ${FLEET_S0_IAM_PROPAGATION_SECONDS:-420}))
+  while :; do
+    rc=0; out="$(cluster_gc delete s0-e-b2 --impersonate-service-account="$who" 2>&1)" || rc=$?
+    if (( rc == 0 )); then granted_after=$(( $(date +%s) - start )); break; fi
+    grep -Eq 'Required "container\.clusters\.delete" permission|PERMISSION_DENIED' <<<"$out" ||
+      { printf '%s
+' "$out"; die "the granted delete failed for a reason other than permission"; }
+    (( SECONDS < deadline )) || { printf '%s
+' "$out"; die "the per-cluster grant never let the delete through: the refusal proves nothing"; }
+    sleep "${FLEET_S0_POLL_SECONDS:-30}"
+  done
+  gcloud projects remove-iam-policy-binding "$FLEET_S0_PROJECT" --member="$S0_B2_MEMBER"     --role="projects/$FLEET_S0_PROJECT/roles/fleetS0ClusterDelete" --condition="$S0_B2_CONDITION" --quiet >/dev/null
+  export S0_B2_CONDITION=
+  result E-b2 HOLDS '["cloud"]' "$(python3 - "$before" "$refused_text" "$granted_after" <<'PY'
+import json,sys
+print(json.dumps(dict(identity_roles="the console's candidate apply role only",
+  project_permissions_without_grant=sys.argv[1].split(),
+  refused_without_grant=True, refusal=sys.argv[2], cluster_running_after_refusal=True,
+  control="container.clusters.delete granted on this cluster only (IAM condition on resource.name)",
+  control_delete_succeeded=True, control_effective_after_s=int(sys.argv[3]))))
+PY
+)"
+}
 probe_c() {
   require_preflight
   required FLEET_S0_UPDATE_ONLY_IDENTITY
@@ -315,6 +381,7 @@ experiment() {
   case "$1" in
     E-a) probe_a ;;
     E-b) probe_b ;;
+    E-b2) probe_b2 ;;
     E-c) probe_c ;;
     E-d) probe_d ;;
     E-e) probe_e ;;

@@ -4,11 +4,14 @@
 """Fold the candidate gke.json files of Tier K runs into the reviewed premise record.
 
 usage: assemble.py OUT.json RUN_DIR... [--blocked-date YYYY-MM-DD] [--base RECORD.json]
-                   [--attempted ID RUN_DIR REASON]...
+                   [--attempted ID RUN_DIR REASON]... [--dropped ID DATE RULING]...
 
 --attempted records a Tier C experiment that RAN but produced no verdict (its control or its harness
 failed) as INCONCLUSIVE with measured.blocked = "ATTEMPTED" and the cause in measured.reason. Its digest
 is that run's transcript. It is never a pass, and it is no longer U2: the cause is the attempt's own.
+
+--dropped records a premise a ruling removed from the set as DROPPED, with measured.ruling naming it. It is
+no longer measured and no gate may require it; it is never a pass. Its digest covers the ruling's text.
 
 --base carries forward the MEASURED entries of an existing record (typically the checked-in one),
 whose run directories are private and not at hand; a run directory's entry for the same ID replaces
@@ -24,6 +27,7 @@ import datetime, hashlib, json, pathlib, sys
 BLOCKED = {  # id -> (binds, why)
     "E-a": (["cloud"], "GKE v1 Cluster deletion-protection field: needs the cloud API discovery document under the rehearsed reaper"),
     "E-b": (["cloud"], "IAM deny on clusters.delete: needs a throwaway project"),
+    "E-b2": (["cloud"], "allow-side refusal of clusters.delete to the console's roles: needs a throwaway project"),
     "E-c": (["cloud"], "node-pool deletion authorization: needs a throwaway project"),
     "E-d": (["cloud"], "WIF from a kind pod with uploaded JWKS: needs a throwaway project (and the JWKS fixture is not built)"),
     "E-e": (["cloud"], "deny propagation latency: needs a throwaway project"),
@@ -37,7 +41,7 @@ BLOCKED = {  # id -> (binds, why)
 }
 
 def main(argv):
-    attempted = []
+    attempted, dropped = [], []
     out, runs, base, blocked_date = argv[1], [], None, datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     args = iter(argv[2:])
     for a in args:
@@ -45,6 +49,8 @@ def main(argv):
             blocked_date = next(args)
         elif a == "--base":
             base = next(args)
+        elif a == "--dropped":
+            dropped.append((next(args), next(args), next(args)))
         elif a == "--attempted":
             attempted.append((next(args), next(args), next(args)))
         else:
@@ -70,6 +76,13 @@ def main(argv):
         exps[id_] = dict(id=id_, verdict="INCONCLUSIVE", binds=BLOCKED[id_][0],
                          measured=dict(blocked="ATTEMPTED", reason=why), tofu_version=tofu, provider_version=provider,
                          date=when.date().isoformat(), transcript_sha256=hashlib.sha256(transcript).hexdigest())
+    for id_, when, ruling in dropped:
+        assert id_ in BLOCKED and id_ not in exps, id_ + ": dropped must be a Tier C id with no verdict"
+        notice = "DROPPED %s: %s" % (id_, ruling)
+        exps[id_] = dict(id=id_, verdict="DROPPED", binds=BLOCKED[id_][0], measured=dict(ruling=ruling,
+                         digest_covers="the ruling text, not a transcript"), tofu_version=tofu, provider_version=provider,
+                         date=when, transcript_sha256=hashlib.sha256(notice.encode()).hexdigest())
+        carried.pop(id_, None)
     for id_, p in carried.items():
         exps.setdefault(id_, p)
     for id_, (binds, why) in BLOCKED.items():

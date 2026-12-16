@@ -157,6 +157,10 @@ if tool == "gcloud":
         if case == "scheduler-error":
             sys.exit(1)
         emit("")
+    if args[:2] in (["projects", "add-iam-policy-binding"], ["projects", "remove-iam-policy-binding"]) and "s0-e-b2" in joined:
+        # E-b2's control: delete granted on that one cluster through an IAM condition.
+        (mark("b2-grant") if args[1].startswith("add") else (directory / "b2-grant").unlink(missing_ok=True))
+        emit("")
     if args[:2] in (["projects", "create"], ["projects", "add-iam-policy-binding"]):
         emit("")
     if args[:2] == ["projects", "remove-iam-policy-binding"]:
@@ -184,6 +188,12 @@ if tool == "gcloud":
             emit("s0-e-b" if case == "cluster-exists" else "s0-e-f2" if case == "cluster-exists-own" else "")
         if args[2] == "describe":
             emit("RUNNING")
+        if args[2] == "delete" and args[3] == "s0-e-b2" and impersonated(args):
+            if case != "delete-open" and not (exists("b2-grant") and case != "grant-ineffective"):
+                print('ERROR: ResponseError: code=403, message=Required "container.clusters.delete" permission(s) for "projects/p/zones/z/clusters/s0-e-b2".', file=sys.stderr)
+                sys.exit(1)
+            drop_line("clusters", args[3])
+            emit("")
         if args[2] == "delete":
             if exists("deny") and case != "deny-ineffective":
                 denied()
@@ -236,6 +246,12 @@ if tool == "curl":
         perm = "container.clusters.getCredentials" if any("getCredentials" in a for a in args) else "compute.instances.osAdminLogin"
         subject = any("fake-token-subject" in a for a in args)
         output.write_text(json.dumps({"permissions": [perm] if (not subject or case == "apply-open") else []}))
+        emit("200")
+    if any("testIamPermissions" in arg for arg in args) and any("container.clusters.create" in a for a in args):
+        held = ["container.clusters.create", "container.clusters.update"]
+        if case == "console-has-delete" or (case == "grant-project-wide" and exists("b2-grant")):
+            held.append("container.clusters.delete")
+        output.write_text(json.dumps({"permissions": held}))
         emit("200")
     if any("testIamPermissions" in arg for arg in args):
         output.write_text(json.dumps({"permissions":[] if exists("deny") and case != "deny-ineffective" else ["container.clusters.delete"]}))

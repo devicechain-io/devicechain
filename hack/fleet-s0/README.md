@@ -67,6 +67,7 @@ fail (exit non-zero, nothing written to `results.jsonl`: INCONCLUSIVE is an abse
 
 | Probe | Measures | Negative control (a scripted run must turn it FAILS or void) |
 | --- | --- | --- |
+| E-b2 | Replaces E-b and E-e, DROPPED on 2026-12-16 (an IAM deny policy needs an organization-level role that will not be granted). The allow side instead: `FLEET_S0_CONSOLE_IDENTITY`, holding only the console's intended roles (cluster create/update, no delete), deletes a cluster it does not own and must be refused with a missing-permission error while the cluster stays RUNNING. | The same identity is granted `container.clusters.delete` on THAT cluster only (an IAM condition on `resource.name`), which must not read as project-wide; the same delete must then succeed within `FLEET_S0_IAM_PROPAGATION_SECONDS`, or there is no verdict. An identity that already holds delete gives no verdict; a delete that succeeds without the grant gives FAILS. |
 | E-d | A kind pod (apiserver pinned to a known issuer, its public JWKS read from `/openid/v1/jwks`, checked to hold no private member, and uploaded with the provider) exchanges its projected token through STS and impersonation. Another KSA subject, a wrong audience and a token forged under a wrong issuer must each be refused. A deleted and recreated same-name KSA is RECORDED, never judged. | Any refused-control accepted gives FAILS. A baseline exchange that is itself refused gives no verdict. |
 | E-f | A runner on a 3-node kind cluster refreshes the full chain (KSA token, STS, access token) and calls the cloud every 5 s. Its node is partitioned both ways, the node deleted, the pod force-deleted (E-l shows the process survives). The three lifetimes are recorded separately with the first 401/403 after the cut. Mode `kind_jwks` only. | The bound `ksa + sts + access + skew` is COMPUTED. A refusal after it, or none, gives FAILS. An uncut runner must still be authorized at or after the bound or there is no verdict. |
 | E-h | Five kill points of a first create (cluster accepted, default pool removal, between cluster and first pool, between pools, after the last pool), each followed by the next plain plan, the next plain apply (must fail ALREADY_EXISTS, no duplicate), and a verified import into a copy of the state. Also: whether the provider deletes after a failed create (30 s create timeout), whether the API id is stable across delete and recreate, and whether `deletion_protection = true` in state makes an orphan cluster delete fail. | A second cluster, a retry that did not fail ALREADY_EXISTS, or an orphan delete not refused gives FAILS. The same orphan delete with protection off must really delete the cluster, or there is no verdict. |
@@ -102,8 +103,8 @@ array. An experiment that is absent has not been measured. One that is present w
 
 | Field | Type and constraint |
 | --- | --- |
-| `id` | Unique E-a through E-l, E-f2; split measurements E-g-pg/E-g-gcs and E-j-1 through E-j-5 |
-| `verdict` | HOLDS, FAILS or INCONCLUSIVE |
+| `id` | Unique E-a through E-l, E-b2, E-f2; split measurements E-g-pg/E-g-gcs and E-j-1 through E-j-5 |
+| `verdict` | HOLDS, FAILS, INCONCLUSIVE, or DROPPED (a ruling removed the premise; `measured.ruling` names it) |
 | `measured` | Object containing the actual measurements and negative controls |
 | `tofu_version`, `provider_version` | Exact three-part versions, optional prerelease/build suffix |
 | `kubernetes_version` | Exact version, required when binds includes kubernetes |
