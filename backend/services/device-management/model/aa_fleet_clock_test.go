@@ -181,18 +181,24 @@ func TestFleetPostgresHeartbeatAndHoldsUseDatabaseTime(t *testing.T) {
 	t.Cleanup(func() { fleetClock = old })
 	hold, progressed := FleetHoldRateLimit, true
 	api.touchFleetRuntime(context.Background(), &FleetOperation{ID: 42}, &progressed, &hold)
-	require.Len(t, recorder.calls, 1, "hold_since must be compared and updated atomically")
-	q := strings.ToLower(recorder.calls[0].query)
-	for _, column := range []string{"driver_seen_at", "last_progress_at", "hold_seen_at", "hold_since"} {
-		require.Contains(t, q, column)
+	// The heartbeat, then the hold: one statement compares and updates hold_since atomically,
+	// and stores the hold only while the operation is still running in the pass's epoch.
+	require.Len(t, recorder.calls, 2)
+	beat := strings.ToLower(recorder.calls[0].query)
+	for _, column := range []string{"driver_seen_at", "last_progress_at", "clock_timestamp()"} {
+		require.Contains(t, beat, column)
 	}
-	require.Contains(t, q, "clock_timestamp()")
-	require.Contains(t, q, "case when")
-	for _, arg := range recorder.calls[0].args {
-		_, isTime := arg.(time.Time)
-		require.False(t, isTime)
-		_, isNullTime := arg.(sql.NullTime)
-		require.False(t, isNullTime)
+	held := strings.ToLower(recorder.calls[1].query)
+	for _, part := range []string{"hold_code", "hold_seen_at", "hold_since", "clock_timestamp()", "case when", "exists", "dispatch", "execution_epoch"} {
+		require.Contains(t, held, part)
+	}
+	for _, call := range recorder.calls {
+		for _, arg := range call.args {
+			_, isTime := arg.(time.Time)
+			require.False(t, isTime)
+			_, isNullTime := arg.(sql.NullTime)
+			require.False(t, isNullTime)
+		}
 	}
 }
 

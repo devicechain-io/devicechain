@@ -312,6 +312,45 @@ func TestSnapshotScaleWithdrawalKeepsTheDependencyHold(t *testing.T) {
 	require.True(t, rt.HoldSince.Valid, "the dependency clock starts on the withdrawn pass")
 }
 
+// A hold decided before a peer finished the operation, or moved it to a new epoch, is not
+// stored over the peer's later decision; the heartbeat is still recorded.
+func TestFleetRuntimeHoldNeedsTheRunningEpoch(t *testing.T) {
+	e := driveFixture(t, 1, FleetSafetyRequest{})
+	db := e.api.RDB.DB(e.ctx)
+	hold := FleetHoldPostError
+	read := func() FleetOperationRuntime {
+		var rt FleetOperationRuntime
+		require.NoError(t, db.Where("operation_id = ?", e.op.ID).First(&rt).Error)
+		return rt
+	}
+	var op FleetOperation
+	require.NoError(t, db.First(&op, e.op.ID).Error)
+	require.Equal(t, FleetDispatchRunning, op.Dispatch)
+
+	stale := op
+	stale.ExecutionEpoch = op.ExecutionEpoch - 1
+	e.api.touchFleetRuntime(e.ctx, &stale, nil, &hold)
+	require.Empty(t, read().HoldCode, "an earlier epoch's hold is not stored")
+
+	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", op.ID).Update("dispatch", FleetDispatchDispatched).Error)
+	require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).Update("driver_seen_at", nil).Error)
+	e.api.touchFleetRuntime(e.ctx, &op, nil, &hold)
+	rt := read()
+	require.Empty(t, rt.HoldCode, "a finished operation shows no hold")
+	require.True(t, rt.DriverSeenAt.Valid, "the heartbeat is still recorded")
+
+	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", op.ID).Update("dispatch", FleetDispatchRunning).Error)
+	e.api.touchFleetRuntime(e.ctx, &op, nil, &hold)
+	rt = read()
+	require.Equal(t, FleetHoldPostError, rt.HoldCode, "the running epoch stores its hold")
+	require.True(t, rt.HoldSince.Valid)
+	empty := ""
+	e.api.touchFleetRuntime(e.ctx, &op, nil, &empty)
+	rt = read()
+	require.Empty(t, rt.HoldCode, "clearing is unconditional")
+	require.False(t, rt.HoldSince.Valid)
+}
+
 // A worker that waited for a replica posting slot checks the pinned rule again before it
 // posts: withdrawn during that wait, it posts nothing.
 func TestSnapshotScaleWorkerRechecksAfterTheSlotWait(t *testing.T) {

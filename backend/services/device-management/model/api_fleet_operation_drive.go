@@ -616,14 +616,14 @@ func (api *Api) touchFleetRuntime(ctx context.Context, op *FleetOperation, progr
 	db := api.RDB.DB(ctx)
 	now := fleetTimestamp(db)
 	changes := map[string]any{"driver_seen_at": now}
+	var held map[string]any
 	if hold != nil {
-		changes["hold_code"] = *hold
 		if *hold != "" {
 			// hold_since is when THIS hold began: it moves only when the code changes.
-			changes["hold_seen_at"] = now
-			changes["hold_since"] = gorm.Expr("CASE WHEN hold_code <> ? THEN ? ELSE hold_since END", *hold, now)
+			held = map[string]any{"hold_code": *hold, "hold_seen_at": now,
+				"hold_since": gorm.Expr("CASE WHEN hold_code <> ? THEN ? ELSE hold_since END", *hold, now)}
 		} else {
-			changes["hold_seen_at"], changes["hold_since"] = nil, nil
+			changes["hold_code"], changes["hold_seen_at"], changes["hold_since"] = "", nil, nil
 		}
 	}
 	if progressed != nil && *progressed {
@@ -631,6 +631,16 @@ func (api *Api) touchFleetRuntime(ctx context.Context, op *FleetOperation, progr
 	}
 	// Best effort by design: a missed heartbeat is visible as STALLED, and must never fail the pass.
 	_ = db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).Updates(changes).Error
+	if held == nil {
+		return
+	}
+	// A hold is stored only while the operation is still RUNNING in the epoch this pass read. A pass
+	// that decided its hold before a peer finished, paused or resumed the operation must not write that
+	// stale hold over the peer's later decision: the operation would show a hold it no longer has.
+	_ = db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).
+		Where("EXISTS (?)", db.Model(&FleetOperation{}).Select("1").
+			Where("id = ? AND dispatch = ? AND execution_epoch = ?", op.ID, FleetDispatchRunning, op.ExecutionEpoch)).
+		Updates(held).Error
 }
 
 // fleetAutoPause moves a RUNNING operation to PAUSED with a reason, through the same fence as any control
