@@ -5,6 +5,7 @@ package rdb
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"gorm.io/gorm"
@@ -77,6 +78,30 @@ var affinityPurgeRoutines = []affinityPurgeRoutine{
 	{name: AffinitySweep, result: "jsonb", language: "plpgsql", body: affinitySweepBody()},
 }
 
+// affinityPurgeApprovedAhead are bodies check 11 approves that this release does NOT install:
+// the next release's. A body change is approved one release before it is installed, so a pod
+// of this release that restarts while the next one rolls out still starts over it.
+//
+// The next release keeps a device-state ownership fact that precedes the device's first
+// report in a table of its own, pending_ownerships; the tenant purge must then delete it
+// with the rest of the tenant's device-state rows, which changes the sweep body. This
+// release neither creates that table nor installs that body.
+var affinityPurgeApprovedAhead = []affinityPurgeRoutine{
+	{name: AffinitySweep, result: "jsonb", language: "plpgsql", body: affinitySweepBodyFor(affinityPurgeTablesAhead)},
+}
+
+// affinityPurgeTablesAhead is affinityPurgeTables as the next release deletes them.
+var affinityPurgeTablesAhead = []string{
+	"latest_measurement_texts",
+	"latest_measurements",
+	"latest_locations",
+	"dropped_measurements",
+	"pending_ownerships",
+	"device_states",
+	"projection_affinity_source_dedup",
+	"projection_affinity_source_dispositions",
+}
+
 // These are the tenant-bearing device-state tables in delete order. The core purge
 // checks the returned counts against its live catalog plan before committing.
 var affinityPurgeTables = []string{
@@ -89,7 +114,9 @@ var affinityPurgeTables = []string{
 	"projection_affinity_source_dispositions",
 }
 
-func affinitySweepBody() string {
+func affinitySweepBody() string { return affinitySweepBodyFor(affinityPurgeTables) }
+
+func affinitySweepBodyFor(tables []string) string {
 	var body strings.Builder
 	body.WriteString(`
 		DECLARE
@@ -101,7 +128,7 @@ func affinitySweepBody() string {
 				RAISE EXCEPTION 'invalid tenant token for affinity sweep';
 			END IF;
 	`)
-	for _, table := range affinityPurgeTables {
+	for _, table := range tables {
 		fmt.Fprintf(&body, `
 			DELETE FROM %s%s WHERE tenant_id = $1;
 			GET DIAGNOSTICS affected = ROW_COUNT;
@@ -187,7 +214,7 @@ func (r affinityPurgeDefiner) approved() bool {
 		!r.OneTextArg || !r.Pinned || r.ForeignExecute {
 		return false
 	}
-	for _, routine := range affinityPurgeRoutines {
+	for _, routine := range slices.Concat(affinityPurgeRoutines, affinityPurgeApprovedAhead) {
 		if r.Name == routine.name && r.Body == routine.body && r.Language == routine.language && r.Result == routine.result {
 			return true
 		}

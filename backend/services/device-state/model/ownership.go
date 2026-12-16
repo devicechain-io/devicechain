@@ -92,7 +92,7 @@ func reconcileOwners(tx *gorm.DB, scanned, row DeviceState, owners Owners) error
 	if row.ScopeAnchorsAt.Valid && !row.ScopeAnchorsAt.Time.Before(at) {
 		return nil
 	}
-	return tx.Unscoped().Model(&DeviceState{}).Where("id = ?", row.ID).
+	return tx.Model(&DeviceState{}).Where("id = ?", row.ID).
 		UpdateColumns(map[string]any{"scope_anchors": current, "scope_anchors_at": at}).Error
 }
 
@@ -132,19 +132,16 @@ func applyOwners(row *DeviceState, o Owners) {
 	row.ScopeAnchorsAt = sql.NullTime{Time: at, Valid: true}
 }
 
-// The preceding release reads every non-deleted row as a report. Reserve
-// the Unix epoch as the soft-delete marker for a pending ownership stamp.
-// Only projection writers and reconciliation may see it.
-var pendingOwnership = time.Unix(0, 0).UTC()
-
-func writableStates(tx *gorm.DB) *gorm.DB {
-	return tx.Unscoped().Where("deleted_at IS NULL OR deleted_at = ?", pendingOwnership)
-}
-
 // ApplyDeviceOwnership restamps a device's live view with its complete current owners from a
-// device ownership-changed fact, and reports whether it did. Before the first report,
-// keep the stamp on a hidden parent. The insert trigger lets a v1.16 writer
-// inherit it, and the locked fold handles a concurrent first report.
+// device ownership-changed fact, and reports whether it did.
+//
+// A fact for a device with no live view yet is not kept: nothing is written, as in the
+// previous release, and the device's first report stamps the owners its event carries. The
+// orphan sweep then stamps the owners the authority holds. Keeping the fact in device_states
+// itself is not possible while a previous release's writers share the table: any row there is
+// a report to them, and a row hidden from them still holds the device's key. A table of its
+// own needs the tenant purge's device-state routine to cover it, which a release can install
+// only after the one before it approves the new routine.
 //
 // ONE row is written, and every latest reading and position of the device moves with it:
 // they hold no stamp of their own (deviceOwners). The transaction locks the parent before
@@ -154,34 +151,26 @@ func (api *Api) ApplyDeviceOwnership(ctx context.Context, deviceToken string, an
 	if incarnation > math.MaxInt64 {
 		return false, errors.New("device ownership incarnation exceeds bigint")
 	}
-	stamp := blankDeviceState(deviceToken)
-	stamp.DeletedAt = gorm.DeletedAt{Time: pendingOwnership, Valid: true}
-	stamp.Incarnation = eventIncarnation(incarnation)
-	stamp.ScopeAnchors = ownerSet(anchors)
-	stamp.ScopeAnchorsAt = sql.NullTime{Time: storedTime(changedAt).Add(ownershipSettle), Valid: true}
+	inc := eventIncarnation(incarnation)
+	owners := ownerSet(anchors)
+	at := sql.NullTime{Time: storedTime(changedAt).Add(ownershipSettle), Valid: true}
 	var applied bool
 	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
-		// Insert the marker atomically. On conflict, lock the winning row
-		// before checking identity, just as a concurrent first report does.
-		insert := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "device_token"}},
-			DoNothing: true,
-		}).Create(stamp)
-		if insert.Error != nil || insert.RowsAffected != 0 {
-			applied = insert.RowsAffected != 0
-			return insert.Error
-		}
 		var row DeviceState
-		if err := deviceStateQuery(writableStates(tx)).Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("device_token = ?", deviceToken).First(&row).Error; err != nil {
-			return err
-		}
-		if row.Incarnation != stamp.Incarnation {
+		err := deviceStateQuery(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("device_token = ?", deviceToken).First(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
-		res := tx.Unscoped().Model(&DeviceState{}).Where("id = ?", row.ID).
-			Where("scope_anchors_at IS NULL OR scope_anchors_at < ?", stamp.ScopeAnchorsAt.Time).
-			Updates(map[string]any{"scope_anchors": stamp.ScopeAnchors, "scope_anchors_at": stamp.ScopeAnchorsAt})
+		if err != nil {
+			return err
+		}
+		if row.Incarnation != inc {
+			return nil
+		}
+		res := tx.Model(&DeviceState{}).Where("id = ?", row.ID).
+			Where("scope_anchors_at IS NULL OR scope_anchors_at < ?", at.Time).
+			Updates(map[string]any{"scope_anchors": owners, "scope_anchors_at": at})
 		applied = res.RowsAffected > 0
 		return res.Error
 	})

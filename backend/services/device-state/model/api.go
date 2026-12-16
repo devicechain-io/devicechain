@@ -226,7 +226,7 @@ func (api *Api) MergeDeviceState(ctx context.Context, deviceToken string, occurr
 	// write can't regress LastActivityTime or clobber a reconnect.
 	found := &DeviceState{}
 	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
-		result := deviceStateQuery(writableStates(tx)).Clauses(clause.Locking{Strength: "UPDATE"}).
+		result := deviceStateQuery(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("device_token = ?", deviceToken).First(found)
 		if result.Error != nil {
 			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
