@@ -143,14 +143,14 @@ The policy is instance configuration under `infrastructure.tokenAudience`, in th
 | Key | Written by | Value |
 | --- | --- | --- |
 | `enforcement` | You | Unset or `enforce`; both enforce token audiences. `v1.4` refuses `observe`. |
-| `unscopedClientCredentials` | You | Unset or `observe`. `enforce` is refused at startup in this release, because the rule it would switch on does not refuse anything yet. See [Service accounts](../user-guide/service-accounts.md#binding-a-token-to-a-resource). |
+| `unscopedClientCredentials` | You | Unset or `observe` (the default) counts and logs a `client_credentials` request that names a resource without a scope. From `v1.18`, `enforce` refuses it with `invalid_scope`. Set `enforce` only after every pod runs `v1.18`: a `v1.17` pod refuses the value at startup. See [Service accounts](../user-guide/service-accounts.md#binding-a-token-to-a-resource). |
 | `externalResources` | You | A list of at most 8 resource identifiers outside the platform. |
 | `areaBaseUrl` | The chart | `<origin>/api`, from the ingress host. Set only when the origin is https, or a plain-http loopback host such as `localhost`. An ingress without TLS on any other host has no area resources, just as it has no authorization server. |
 | `mcpResources` | The chart | The MCP server's resolved `resourceUrl`, when the `mcp` area is deployed. |
 
 A service stops at startup, naming the key, when the block breaks any of these rules:
 
-- `enforcement` must be unset or `enforce`; `v1.4` refuses `observe`. `unscopedClientCredentials` must be unset or `observe`; `enforce` is refused for that separate setting.
+- `enforcement` must be unset or `enforce`; `v1.4` refuses `observe`. `unscopedClientCredentials` must be unset, `observe` or `enforce`; `enforce` needs every pod on `v1.18` or later.
 - `areaBaseUrl` and each list entry must be an absolute URL with an `https` scheme (`http` only for `localhost`, `127.0.0.1` or `::1`), with a lowercase scheme and host, no query, fragment or user information, and no trailing slash.
 - Each list holds at most 8 entries. No entry may appear twice, in either list, and none may equal an area's own identifier.
 - An `externalResources` entry may not sit under `areaBaseUrl`: with an `areaBaseUrl` of `https://iot.example.com/api`, both `https://iot.example.com/api` and `https://iot.example.com/api/x` are refused, and `https://iot.example.com/apiary` is not. This stops a platform area being re-labelled as external.

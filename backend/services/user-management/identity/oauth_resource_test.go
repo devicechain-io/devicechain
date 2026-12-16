@@ -17,6 +17,8 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -967,7 +969,9 @@ func TestClientCredentialsKeepsItsExistingRefusalsInEveryMode(t *testing.T) {
 func TestClientCredentialsPreAuthCountsNothing(t *testing.T) {
 	for _, mode := range []string{"observe", "enforce"} {
 		t.Run(mode, func(t *testing.T) {
-			e := newCCAS(t, rCfg(mode))
+			cfg := rCfg(mode)
+			cfg.UnscopedClientCredentials = mode
+			e := newCCAS(t, cfg)
 			id, secret := e.account(t, "acme", "ci", nil, "device:read")
 			logs := logSink.Capture(t)
 
@@ -996,9 +1000,63 @@ func TestClientCredentialsPreAuthCountsNothing(t *testing.T) {
 	}
 }
 
-// Rule 3 is DEPRECATED, not enforced, in this release: a resource with no scope is counted and
-// warned about, and served exactly as before in EVERY mode, with the account's full authorities.
-func TestRule3IsCountedAndNeverRefused(t *testing.T) {
+func TestClientCredentialsUnscopedPolicy(t *testing.T) {
+	for _, mode := range []string{"observe", "enforce", ""} {
+		for _, tc := range []struct {
+			name     string
+			params   []string
+			unscoped bool
+		}{
+			{"resource and scope", []string{"resource", rMCP, "scope", auth.ScopeReadOnly}, false},
+			{"resource only", []string{"resource", rMCP}, true},
+			{"resource and blank scope", []string{"resource", rMCP, "scope", "   "}, true},
+			{"no resource", nil, false},
+		} {
+			t.Run("mode="+mode+"/"+tc.name, func(t *testing.T) {
+				cfg := rCfg("enforce")
+				cfg.UnscopedClientCredentials = mode
+				e := newCCAS(t, cfg)
+				id, secret := e.account(t, "acme", "ci", nil, "device:read")
+				refuse := mode == "enforce" && tc.unscoped
+				if refuse {
+					// A late refusal could hide a signed token. Any call to the issuer must fail this test.
+					e.m.issuer = nil
+				}
+				rec := e.grant(t, id, secret, tc.params...)
+				ctx := t.Context()
+				acct, err := e.store.ServiceAccountByClientId(ctx, id)
+				require.NoError(t, err)
+				var audits int64
+				require.NoError(t, e.m.db.Database.WithContext(core.WithSystemContext(ctx)).
+					Model(&rdb.AuditEvent{}).Where("operation = ?", rdb.AuditOpServiceAccountToken).Count(&audits).Error)
+				if refuse {
+					errorOf(t, rec, http.StatusBadRequest, "invalid_scope")
+					var body tokenErrorResponse
+					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+					require.Contains(t, body.ErrorDescription, "scope")
+					require.Contains(t, body.ErrorDescription, "resource")
+					require.Empty(t, decode(t, rec).AccessToken)
+					require.Nil(t, acct.Secrets[0].LastUsedAt)
+					require.Zero(t, audits)
+					require.Equal(t, map[string]float64{"rejected": 1}, e.unscoped(t))
+					return
+				}
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.NotEmpty(t, decode(t, rec).AccessToken)
+				require.NotNil(t, acct.Secrets[0].LastUsedAt)
+				require.EqualValues(t, 1, audits)
+				if tc.unscoped {
+					require.Equal(t, map[string]float64{"would_reject": 1}, e.unscoped(t))
+				} else {
+					require.Empty(t, e.unscoped(t))
+				}
+			})
+		}
+	}
+}
+
+// Observing the scope rule preserves the account's full authorities in either allowlist mode.
+func TestClientCredentialsObserveUnscoped(t *testing.T) {
 	for _, mode := range []string{"observe", "enforce"} {
 		for _, rule3 := range []string{"", "observe"} {
 			t.Run(mode+"/unscopedClientCredentials="+rule3, func(t *testing.T) {
@@ -1013,10 +1071,10 @@ func TestRule3IsCountedAndNeverRefused(t *testing.T) {
 					require.Equal(t, http.StatusOK, rec.Code, "scope %q: %s", scope, rec.Body.String())
 					c := mustClaims(t, e.ccEnv, rec)
 					require.ElementsMatch(t, []string{"device:read", "command:write"}, c.Authorities,
-						"an unscoped, resource-bound token still carries the account's full authorities in this release")
+						"an observed request still carries the account's full authorities")
 				}
 				require.Equal(t, map[string]float64{"would_reject": 2}, e.unscoped(t))
-				require.Contains(t, logs.String(), warnUnscoped)
+				require.Equal(t, 1, lineCount(logs.String(), warnUnscoped))
 
 				// Counterweights: a scope, or no resource, is not counted.
 				before := e.unscoped(t)
@@ -1205,6 +1263,9 @@ func TestSetTokenAudienceRefusesAnInvalidBlock(t *testing.T) {
 	m := &Manager{}
 	bad := rCfg("enforce")
 	bad.Enforcement = "sometimes"
+	require.Error(t, m.SetTokenAudience(bad, nil))
+	bad = rCfg("enforce")
+	bad.UnscopedClientCredentials = "sometimes"
 	require.Error(t, m.SetTokenAudience(bad, nil))
 	require.Nil(t, m.resources, "a refused block must not install a policy")
 	require.NoError(t, m.SetTokenAudience(rCfg("enforce"), nil))
