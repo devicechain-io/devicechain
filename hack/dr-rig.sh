@@ -410,6 +410,8 @@ dr_login_attempt_stderr() {
   pw="$(k -n "$namespace" get secret "$rdb_secret" -o json | jq -r --arg key "$rdb_key" '(.data // {})[$key] // empty' | base64 -d)" ||
     fail "AREA CONTROL INCONCLUSIVE: could not read the password in $rdb_secret"
   [[ -n "$pw" ]] || fail "AREA CONTROL INCONCLUSIVE: $rdb_secret holds no password"
+  # pg_ns and pg_primary are set by find_pg (hack/lib/area-rig.sh); the psql script is single-quoted on purpose.
+  # shellcheck disable=SC2154,SC2016
   printf '%s\n' "$pw" | k -n "$pg_ns" exec -i "$pg_primary" -c postgres -- sh -c 'read -r PGPASSWORD; export PGPASSWORD; psql -h 127.0.0.1 -U "$1" -d "$2" -Atqc "SELECT current_user" 2>&1 >/dev/null; exit 0' sh "$role" "$(rdb_db)" ||
     fail "AREA CONTROL INCONCLUSIVE: could not exec psql in $pg_ns/$pg_primary"
 }
