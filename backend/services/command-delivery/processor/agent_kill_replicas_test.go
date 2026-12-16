@@ -526,7 +526,8 @@ func TestAKillHeldByANewReplicaFencesAnOldReplica(t *testing.T) {
 	require.True(t, poll(), "v1.16 retains its previous heartbeat for 30 seconds")
 	now = now.Add(time.Nanosecond)
 	require.False(t, poll(), "backlog prevented a new heartbeat")
-	time.Sleep(killExhausted)
+	// Across the whole redelivery window and past it, the legacy reader never votes fresh.
+	require.Never(t, poll, killExhausted, 50*time.Millisecond, "the old reader saw the durable idle while the kill was held")
 	require.False(t, poll(), "the old reader must still see outstanding work after exhaustion")
 	_, won, err = legacy.MarkSent(ctx, agentCmd.ID)
 	require.NoError(t, err)
