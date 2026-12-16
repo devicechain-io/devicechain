@@ -6,6 +6,9 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
 using DeviceChain.Demos.Platform;
 using DeviceChain.Towerpulse.Story;
 using UnityEngine;
@@ -22,6 +25,10 @@ namespace DeviceChain.Towerpulse.Visuals
     ///
     /// Time is stepped by hand (the frame count, not the wall clock), so the same recording and plan give the same frames on any machine. Writes
     /// FRAMES/render.json beside the shot directories, and exits 0 only when every frame was written.
+    ///
+    /// A plan with <c>"look": "story"</c> is drawn with the shared demo HUD (<see cref="StoryLook"/>) instead of the classic cards, which are hidden. Each
+    /// shot's directory then also holds hud.ndjson: for every frame, the strip, every string the HUD drew and the panels' rectangles, which
+    /// frame_check.py reads; and the render log ends with every string drawn on any frame.
     /// </summary>
     public sealed class TakeRenderer : MonoBehaviour
     {
@@ -75,6 +82,13 @@ namespace DeviceChain.Towerpulse.Visuals
             var app = story.App;
             var director = story.Director;
             var ui = story.Ui;
+            StoryLook look = null;
+            if (plan.Story)
+            {
+                ui.Hidden = true;
+                ui.JumpLabel = null;
+                look = new StoryLook(director.Camera, story, plan);
+            }
             Time.captureFramerate = fps;
             app.Frozen = true;
             app.Rewind(app.ReplaySource.Info.StartHour);   // the model at exactly the hour the run began, whatever frames went by before this one
@@ -91,7 +105,8 @@ namespace DeviceChain.Towerpulse.Visuals
                 var dir = Path.Combine(outDir, shot.Id);
                 Directory.CreateDirectory(dir);
                 int frames = Mathf.Max(1, Mathf.RoundToInt((float)(shot.DurationS * fps)));
-                var jump = StoryText.Jump(shot.Rate);
+                var jump = look == null ? StoryText.Jump(shot.Rate) : null;
+                var hudLines = look != null ? new StringBuilder() : null;
                 for (int i = 0; i < frames; i++)
                 {
                     double showS = shot.StartS + (double)i / fps;
@@ -104,7 +119,13 @@ namespace DeviceChain.Towerpulse.Visuals
                     }
                     StepModelTo(story, target);
                     director.Seek(showS);
-                    ui.JumpLabel = jump;
+                    if (look != null)
+                    {
+                        // the camera and the boards are where this frame needs them: the HUD is laid out now, and drawn over the finished frame
+                        look.Draw(showS, target);
+                        hudLines.Append(HudLine(i + 1, showS, look)).Append('\n');
+                    }
+                    else ui.JumpLabel = jump;
                     yield return null;            // every Update and LateUpdate of the frame runs with this model time and camera
                     yield return new WaitForEndOfFrame();
                     var tex = ScreenCapture.CaptureScreenshotAsTexture();
@@ -113,17 +134,60 @@ namespace DeviceChain.Towerpulse.Visuals
                     File.WriteAllBytes(Path.Combine(dir, "frame_" + (i + 1).ToString("000000", CultureInfo.InvariantCulture) + ".jpg"), bytes);
                     written++;
                 }
+                if (hudLines != null) File.WriteAllText(Path.Combine(dir, "hud.ndjson"), hudLines.ToString(), new UTF8Encoding(false));
                 shotsDone.Add(shot.Id);
                 Debug.Log("[towerpulse] render: shot " + shot.Id + ": " + frames + " frames" + (jump != null ? " (" + jump + ")" : ""));
             }
             if (shotsDone.Count == 0) { Debug.LogError("[towerpulse] render: the plan has no shot for run \"" + run + "\""); Application.Quit(2); yield break; }
             File.WriteAllText(Path.Combine(outDir, "render.json"), "{\"fps\":" + fps + ",\"run\":\"" + run + "\",\"runId\":\"" + app.ReplaySource.Header.RunId + "\",\"frames\":" + written + ",\"width\":" + Screen.width + ",\"height\":" + Screen.height + ",\"shots\":[\"" + string.Join("\",\"", shotsDone) + "\"]}\n");
+            if (look != null)
+            {
+                var all = look.AllDrawn().ToList();
+                Debug.Log("[towerpulse] render: story text drawn: " + string.Join(" | ", all));
+                foreach (var text in all)
+                {
+                    var word = StoryBinding.EngineerWord(text);
+                    if (word != null) Debug.LogWarning("[towerpulse] render: the story look drew the engineer's word \"" + word + "\" in \"" + text + "\"; frame_check.py will refuse it");
+                }
+                look.Dispose();
+            }
             exitCode = 0;
             Debug.Log("[towerpulse] render: done, " + written + " frames in " + outDir);
             Application.Quit(exitCode);
         }
 
         static string TimeClockText(double s) { return Model.TimeClock.Format(s); }
+
+        /// <summary>One hud.ndjson line: the frame (1-based, as frame_%06d.jpg), its show time, the strip, every string drawn, and the panels in screen pixels.</summary>
+        static string HudLine(int frame, double showS, StoryLook look)
+        {
+            using var ms = new MemoryStream();
+            using (var w = new Utf8JsonWriter(ms))
+            {
+                w.WriteStartObject();
+                w.WriteNumber("frame", frame);
+                w.WriteNumber("showS", Math.Round(showS, 4));
+                w.WriteString("strip", look.Strip);
+                w.WriteStartArray("text");
+                foreach (var t in look.DrawnText()) w.WriteStringValue(t);
+                w.WriteEndArray();
+                w.WriteStartArray("panels");
+                foreach (var p in look.Panels())
+                {
+                    w.WriteStartObject();
+                    w.WriteString("name", p.Name);
+                    w.WriteNumber("x0", Math.Round(p.Pixels.xMin, 1));
+                    w.WriteNumber("y0", Math.Round(p.Pixels.yMin, 1));
+                    w.WriteNumber("x1", Math.Round(p.Pixels.xMax, 1));
+                    w.WriteNumber("y1", Math.Round(p.Pixels.yMax, 1));
+                    w.WriteNumber("alpha", Math.Round(p.Alpha, 3));
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteEndObject();
+            }
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
 
         // The plane's clock is start + wall x speed, so the wall time that makes it read the target is known. The model moves in whole 5-second steps and never
         // past the time it is asked for, and the replay is stepped after each one: a command the recording says the device received reaches the model at the

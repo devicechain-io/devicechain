@@ -73,6 +73,18 @@ namespace DeviceChain.Towerpulse.Visuals
 
         public RectTransform CanvasRect => canvasRect;
 
+        /// <summary>
+        /// True while a take renders with the story look (the shared demo HUD): the classic canvas (cards, leader lines, legend, the REPLAY strip) is not
+        /// drawn at all. Off by default; the live app, the stills and a classic take are unchanged.
+        /// </summary>
+        public bool Hidden
+        {
+            get { return hidden; }
+            set { hidden = value; if (canvas != null) canvas.gameObject.SetActive(!value); }
+        }
+
+        bool hidden;
+
         /// <summary>Set while a take plays a shot whose clock jumps (see <see cref="StoryText.Jump"/>): shown in the status strip's orange chip, as the model's own speed label is.</summary>
         public string JumpLabel { get; set; }
 
@@ -292,7 +304,7 @@ namespace DeviceChain.Towerpulse.Visuals
 
         void LateUpdate()
         {
-            if (story == null || story.Problem != null || story.App == null || story.App.Plane == null) return;
+            if (hidden || story == null || story.Problem != null || story.App == null || story.App.Plane == null) return;
             Refresh(Time.unscaledDeltaTime, false);
         }
 
