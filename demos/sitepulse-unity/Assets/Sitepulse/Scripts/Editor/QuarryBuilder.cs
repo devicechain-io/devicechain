@@ -191,11 +191,11 @@ namespace DeviceChain.Sitepulse.EditorTools
             m.SetTexture("_ColorMapCore", core);
             var info = JsonUtility.FromJson<FeatureTerrain>(File.ReadAllText(Terrain + "quarry_features.json")).terrain;
             m.SetVector("_CoreRect", new Vector4(info.core.x0, info.core.z0, info.core.size, 0f));
-            // the ground cut into flat facets like the rocks, all of about the same size (a metre)
-            // so piles and ground read as one material at one scale: gentle on worked ground,
-            // steeper on the crushed products, as the loose rock
-            m.SetVector("_GroundFacet", new Vector4(1.0f, 0.045f, 0.02f, 0f));
-            m.SetVector("_PileFacet", new Vector4(1.0f, 0.28f, 0.045f, 0f));
+            // the worked ground and roads are packed dirt: no facets, a soft fine grain, so the
+            // trucks sit on earth (machine-height cameras read any facet as a polygon); the crushed
+            // products keep gentler facets and the loose rock and rock faces keep theirs
+            m.SetVector("_GroundFacet", new Vector4(1.0f, 0f, 0f, 0.07f));
+            m.SetVector("_PileFacet", new Vector4(1.0f, 0.16f, 0.03f, 0f));
             m.SetFloat("_FacetFar", 190f);
             // the rock: strata of warm light, warm dark and cool grey bands about a bench face's
             // tenth high, broken into flat facets a few metres across; loose rock in smaller ones
