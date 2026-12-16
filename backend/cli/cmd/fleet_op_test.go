@@ -74,8 +74,9 @@ func TestFleetOperationReadinessCommandRegistration(t *testing.T) {
 		t.Fatalf("readiness command missing: %v %v", args, err)
 	}
 	for _, c := range []*cobra.Command{fleetOpCmd, cmd} {
-		if !strings.HasPrefix(c.Short, "Preview.") || !strings.HasPrefix(c.Long, "Preview.") {
-			t.Fatal("fleet operation command does not identify Preview")
+		// Readiness is covered by the versioning policy from v1.11.
+		if strings.HasPrefix(c.Short, "Preview.") || strings.HasPrefix(c.Long, "Preview.") {
+			t.Fatal("fleet operation command still says Preview")
 		}
 	}
 	for _, name := range []string{"tenant", "server", "tls", "email", "password", "otp"} {
