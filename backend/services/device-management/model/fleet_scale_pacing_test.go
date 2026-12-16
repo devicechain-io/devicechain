@@ -27,16 +27,16 @@ func TestFleetPacingTierAndTenantShares(t *testing.T) {
 	op := e.current(t)
 	op.TargetKind, op.EffPostsPerSecond = fleetTargetKindSnapshot, 400
 	e.api.FleetCeiling = snapshotTier(t, `{"fleetAttemptsPerSecond":400}`)
-	caps, err := e.api.fleetPacingCaps(e.ctx, op, DefaultFleetCaps)
+	caps, err := e.api.fleetPacingCaps(e.ctx, op, DefaultFleetCaps, e.api.FleetScalePacing())
 	require.NoError(t, err)
 	require.Equal(t, FleetCaps{50, 500}, caps, "tier cannot change overlap pacing")
 	scaleDriver(t, e)
-	caps, err = e.api.fleetPacingCaps(e.ctx, op, DefaultFleetCaps)
+	caps, err = e.api.fleetPacingCaps(e.ctx, op, DefaultFleetCaps, e.api.FleetScalePacing())
 	require.NoError(t, err)
 	require.Equal(t, FleetCaps{400, 500}, caps)
 	check := func(want int) {
 		t.Helper()
-		got, err := e.api.fleetAllowed(e.ctx, op, caps)
+		got, err := e.api.fleetAllowed(e.ctx, op, caps, e.api.FleetScalePacing())
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	}
@@ -50,9 +50,9 @@ func TestFleetPacingTierAndTenantShares(t *testing.T) {
 	op.EffPostsPerSecond = 17
 	check(17)
 	e.api.FleetCeiling = nil
-	_, err = e.api.fleetPacingCaps(e.ctx, op, DefaultFleetCaps)
+	_, err = e.api.fleetPacingCaps(e.ctx, op, DefaultFleetCaps, e.api.FleetScalePacing())
 	require.Error(t, err)
-	list, err := e.api.fleetPacingCaps(e.ctx, e.op, FleetCaps{400, 900})
+	list, err := e.api.fleetPacingCaps(e.ctx, e.op, FleetCaps{400, 900}, e.api.FleetScalePacing())
 	require.NoError(t, err)
 	require.Equal(t, FleetCaps{50, 500}, list)
 }
@@ -70,7 +70,7 @@ func TestFleetSharedPermitsSurviveRestartAndSkew(t *testing.T) {
 		t.Helper()
 		replica := NewApi(e.api.RDB)
 		replica.fleetDriver.scale = true
-		got, err := replica.acquireFleetPermits(ctx, id, want, 5, e.now.Add(skew), caps)
+		got, err := replica.acquireFleetPermits(ctx, id, want, 5, e.now.Add(skew), caps, replica.FleetScalePacing())
 		require.NoError(t, err)
 		require.Equal(t, expect, got)
 	}
@@ -181,7 +181,7 @@ func TestFleetScaleReplicaSlots(t *testing.T) {
 func TestFleetScalePermitsGrantOneBatch(t *testing.T) {
 	e := driveFixture(t, 1, FleetSafetyRequest{})
 	scaleDriver(t, e)
-	got, err := e.api.acquireFleetPermits(e.ctx, e.op.ID, 100, 400, time.Time{}, FleetCaps{400, 500})
+	got, err := e.api.acquireFleetPermits(e.ctx, e.op.ID, 100, 400, time.Time{}, FleetCaps{400, 500}, e.api.FleetScalePacing())
 	require.NoError(t, err)
 	require.Equal(t, fleetScaleBatch, got)
 }

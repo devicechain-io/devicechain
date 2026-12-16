@@ -234,18 +234,18 @@ func TestPermitsNeverExceedWhatTheWindowAllows(t *testing.T) {
 
 func TestTheCapsAreSharedAmongRunningOperations(t *testing.T) {
 	e := driveFixture(t, 2, FleetSafetyRequest{})
-	got, err := e.api.fleetAllowed(e.ctx, e.current(t), FleetCaps{TenantPostsPerSecond: 50, InstancePostsPerSecond: 500})
+	got, err := e.api.fleetAllowed(e.ctx, e.current(t), FleetCaps{TenantPostsPerSecond: 50, InstancePostsPerSecond: 500}, e.api.FleetScalePacing())
 	require.NoError(t, err)
 	require.Equal(t, 10, got, "the operation's own rate is the smallest")
-	got, err = e.api.fleetAllowed(e.ctx, e.current(t), FleetCaps{TenantPostsPerSecond: 4, InstancePostsPerSecond: 500})
+	got, err = e.api.fleetAllowed(e.ctx, e.current(t), FleetCaps{TenantPostsPerSecond: 4, InstancePostsPerSecond: 500}, e.api.FleetScalePacing())
 	require.NoError(t, err)
 	require.Equal(t, 4, got, "one running operation takes the tenant cap")
 	// A second running operation in the tenant halves it.
 	e.second(t)
-	got, err = e.api.fleetAllowed(e.ctx, e.current(t), FleetCaps{TenantPostsPerSecond: 4, InstancePostsPerSecond: 500})
+	got, err = e.api.fleetAllowed(e.ctx, e.current(t), FleetCaps{TenantPostsPerSecond: 4, InstancePostsPerSecond: 500}, e.api.FleetScalePacing())
 	require.NoError(t, err)
 	require.Equal(t, 2, got)
-	got, err = e.api.fleetAllowed(e.ctx, e.current(t), FleetCaps{TenantPostsPerSecond: 50, InstancePostsPerSecond: 2})
+	got, err = e.api.fleetAllowed(e.ctx, e.current(t), FleetCaps{TenantPostsPerSecond: 50, InstancePostsPerSecond: 2}, e.api.FleetScalePacing())
 	require.NoError(t, err)
 	require.Equal(t, 1, got, "the instance cap is shared too, and an operation always gets at least one")
 }

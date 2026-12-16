@@ -39,8 +39,9 @@ type fleetDriverState struct {
 // FleetScalePacing keeps the service cadence and permit path on the same
 // side of the rolling-upgrade boundary. A tier grant cannot enable it. On an
 // opted-in install it follows the writer census, so the scale accounting only
-// runs while every device-management pod is this build and never beside a
-// replica that still counts permits the earlier way.
+// runs while every device-management pod is this build with the opt-in, and
+// DriveFleetOperation holds an opted-in replica whose census is not open, so it
+// never counts permits the earlier way beside peers that count them the scale way.
 func (api *Api) FleetScalePacing() bool {
 	return api.fleetDriver.scale && (api.snapshotScale == nil || api.snapshotScale.activated())
 }

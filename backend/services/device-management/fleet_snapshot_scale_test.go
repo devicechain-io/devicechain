@@ -49,6 +49,16 @@ func TestSnapshotScalePreviewWiring(t *testing.T) {
 	require.False(t, typo.SnapshotScalePreview())
 }
 
+// withEnv gives a rawPod's container an environment.
+func withEnv(pod map[string]any, env ...string) map[string]any {
+	var vars []any
+	for i := 0; i+1 < len(env); i += 2 {
+		vars = append(vars, map[string]any{"name": env[i], "value": env[i+1]})
+	}
+	pod["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["env"] = vars
+	return pod
+}
+
 func rawPod(uid, area, container, image, imageID, phase string) map[string]any {
 	labels := map[string]any{}
 	if area != "" {
@@ -68,7 +78,10 @@ func TestSnapshotScaleInventoryCountsEveryDeviceManagementPod(t *testing.T) {
 	const cand, candID = "reg/device-management:new", "reg/device-management@sha256:aa"
 	pages := [][]any{
 		{
-			rawPod("self", "device-management", "device-management", cand, candID, "Running"),
+			withEnv(rawPod("self", "device-management", "device-management", cand, candID, "Running"),
+				"DC_OTHER", "true", model.EnvSnapshotScalePreview, "true"),
+			withEnv(rawPod("off", "device-management", "device-management", cand, candID, "Running"),
+				model.EnvSnapshotScalePreview, "false"),
 			rawPod("es", "event-sources", "event-sources", "reg/event-sources:new", "x", "Running"),
 		},
 		{
@@ -111,9 +124,11 @@ func TestSnapshotScaleInventoryCountsEveryDeviceManagementPod(t *testing.T) {
 	for _, p := range pods {
 		byUID[p.UID] = p
 	}
-	require.Len(t, byUID, 5, "every device-management pod and nothing else: %+v", pods)
+	require.Len(t, byUID, 6, "every device-management pod and nothing else: %+v", pods)
 	require.NotContains(t, byUID, "es")
-	require.Equal(t, model.SnapshotScalePod{UID: "self", Image: cand, ImageID: candID}, byUID["self"])
+	require.Equal(t, model.SnapshotScalePod{UID: "self", Image: cand, ImageID: candID, OptedIn: true}, byUID["self"])
+	require.False(t, byUID["off"].OptedIn, "the same build without the opt-in")
+	require.False(t, byUID["by-label"].OptedIn, "no environment at all")
 	require.True(t, byUID["done"].Finished)
 	require.Equal(t, "ghcr.io/devicechain-io/device-management:v1.16.0", byUID["by-image"].Image)
 

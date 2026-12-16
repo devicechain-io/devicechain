@@ -19,7 +19,7 @@ const (
 )
 
 func scalePod(uid string) SnapshotScalePod {
-	return SnapshotScalePod{UID: uid, Image: scaleImage, ImageID: scaleDigest}
+	return SnapshotScalePod{UID: uid, Image: scaleImage, ImageID: scaleDigest, OptedIn: true}
 }
 
 func TestSnapshotScalePreviewOptInFailsClosed(t *testing.T) {
@@ -102,6 +102,27 @@ func TestSnapshotScaleCensusRefusesAStaleRead(t *testing.T) {
 	require.False(t, c.activated(), "the lease runs from the read's start, not its answer")
 }
 
+// A read that started inside the lease but answers after it ran out must not renew it:
+// the lapse closes the generation, so a guard taken before it stays dead even after the
+// census converges again.
+func TestSnapshotScaleCensusDoesNotBridgeALapsedLease(t *testing.T) {
+	c, clock := newScaleCensus()
+	clean := []SnapshotScalePod{scalePod("self")}
+	settle(t, c, clock, clean)
+	last := clock.now
+	guard := c.guard()
+	started := last.Add(9 * time.Second) // within the lease, and within the gap rule
+	clock.now = last.Add(snapshotScaleLease + 500*time.Millisecond)
+	require.False(t, c.activated(), "the lease has run out")
+	c.observe(started, clean, nil) // answered inside the read bound
+	require.False(t, c.activated(), "an answer after the lapse must not renew it")
+	require.False(t, guard(), "nor bring back a guard taken before the lapse")
+	clock.advance(snapshotScaleLease + time.Second) // start the next run afresh
+	settle(t, c, clock, clean)
+	require.False(t, guard(), "a later convergence opens a new generation")
+	require.True(t, c.guard()())
+}
+
 // The read itself is bounded, so a hung inventory cannot hold the census open.
 func TestSnapshotScaleCensusBoundsTheRead(t *testing.T) {
 	var opted Api
@@ -157,8 +178,10 @@ func TestSnapshotScaleCensusRefusesAnyOtherWriter(t *testing.T) {
 		}), nil},
 		{"not started yet", other(func(p *SnapshotScalePod) { p.ImageID = "" }), nil},
 		{"self missing", []SnapshotScalePod{scalePod("peer")}, nil},
-		{"self without a digest", []SnapshotScalePod{{UID: "self", Image: scaleImage}}, nil},
-		{"self finished", []SnapshotScalePod{{UID: "self", Image: scaleImage, ImageID: scaleDigest, Finished: true}}, nil},
+		{"same build, not opted in", other(func(p *SnapshotScalePod) { p.OptedIn = false }), nil},
+		{"self not opted in", []SnapshotScalePod{{UID: "self", Image: scaleImage, ImageID: scaleDigest}}, nil},
+		{"self without a digest", []SnapshotScalePod{{UID: "self", Image: scaleImage, OptedIn: true}}, nil},
+		{"self finished", []SnapshotScalePod{{UID: "self", Image: scaleImage, ImageID: scaleDigest, OptedIn: true, Finished: true}}, nil},
 		{"empty inventory", nil, nil},
 		{"read failed", []SnapshotScalePod{scalePod("self")}, errors.New("boom")},
 	} {
@@ -240,4 +263,50 @@ func TestSnapshotScaleWithdrawalUnderAPostRollsItBack(t *testing.T) {
 
 	fleetPostHook = nil
 	require.Equal(t, FleetPosted, e.post(t).Outcome, "the control: an undisturbed census posts")
+}
+
+// The same for a refusal: withdrawn and reopened inside its transaction, with the
+// post's own deadline still good, it rolls back and leaves the line PLANNED.
+func TestSnapshotScaleWithdrawalUnderARefusalRollsItBack(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	c, clock := newScaleCensus()
+	e.api.fleetSnapshots, e.api.snapshotScale = nil, c
+	settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
+	fleetPostHook = func(stage string, _ *gorm.DB) {
+		if stage == "claimed" {
+			c.withdraw()
+			settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
+		}
+	}
+	t.Cleanup(func() { fleetPostHook = nil })
+	refuse := func() FleetPostResult {
+		line := e.reload(t)
+		got, err := e.api.recordFleetRefusal(e.ctx, "acme", e.op.ID, e.line.ID, e.lease,
+			fleetDecision{FleetPostingRefused, "X", "refused"}, &line)
+		require.NoError(t, err)
+		return got
+	}
+	require.True(t, time.Now().Before(e.lease.Deadline))
+	require.Equal(t, FleetPostLeaseExpired, refuse().Outcome)
+	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+	assertNoSnapshotEffect(t, e)
+
+	fleetPostHook = nil
+	require.Equal(t, FleetPostRefused, refuse().Outcome, "the control: an undisturbed refusal commits")
+	require.Equal(t, FleetPostingRefused, e.reload(t).Posting)
+}
+
+// An opted-in replica whose census is not open drives nothing, an explicit device list
+// included, so it never counts permits the earlier way beside peers that count them the
+// scale way. Once open, the same pass posts.
+func TestSnapshotScaleUnconvergedReplicaDrivesNothing(t *testing.T) {
+	e := driveFixture(t, 3, FleetSafetyRequest{})
+	scaleDriver(t, e)
+	c, clock := newScaleCensus()
+	e.api.snapshotScale = c
+	require.Equal(t, FleetDriveResult{}, *e.drive(t), "an unconverged opted-in replica must not drive")
+	require.EqualValues(t, 3, e.count(t, FleetPostingPlanned))
+
+	settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
+	require.Positive(t, e.drive(t).Posted, "the control: a converged replica drives")
 }

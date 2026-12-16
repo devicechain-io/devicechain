@@ -17,8 +17,8 @@ import (
 
 // Only snapshot work can use the tier rate. Resolve before taking any
 // permit locks. A failed refresh must not reuse a previous grant.
-func (api *Api) fleetPacingCaps(ctx context.Context, op *FleetOperation, caps FleetCaps) (FleetCaps, error) {
-	if !api.FleetScalePacing() {
+func (api *Api) fleetPacingCaps(ctx context.Context, op *FleetOperation, caps FleetCaps, scale bool) (FleetCaps, error) {
+	if !scale {
 		return caps, nil
 	}
 	caps.InstancePostsPerSecond = min(caps.InstancePostsPerSecond, ledger.InstancePostsPerSecond)

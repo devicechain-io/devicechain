@@ -81,6 +81,14 @@ var fleetStandingAuthorities = []string{string("device:write"), string("fleet:op
 // DriveFleetOperation runs one pass for one operation. A token that names no drivable RUNNING operation is a no-op.
 func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps FleetCaps) (_ *FleetDriveResult, passErr error) {
 	res := &FleetDriveResult{}
+	// The accounting rule is decided once per pass and held to its end, so a census
+	// that closes mid-pass cannot mix the two rules inside one calculation. An opted-in
+	// replica whose census is not open drives nothing: it never counts permits the
+	// earlier way beside peers that count them the scale way.
+	scale := api.FleetScalePacing()
+	if api.SnapshotScalePreview() && !scale {
+		return res, nil
+	}
 	op := &FleetOperation{}
 	err := api.RDB.DB(ctx).Scopes(api.fleetExecutableScope).
 		Where("token = ? AND dispatch = ?", token, FleetDispatchRunning).First(op).Error
@@ -188,16 +196,16 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	}
 
 	// 3-4. Bound the due read before charging attempts, including retries.
-	caps, err = api.fleetPacingCaps(ctx, op, caps)
+	caps, err = api.fleetPacingCaps(ctx, op, caps, scale)
 	if err != nil {
 		return nil, err
 	}
-	allowed, err := api.fleetAllowed(ctx, op, caps)
+	allowed, err := api.fleetAllowed(ctx, op, caps, scale)
 	if err != nil {
 		return nil, err
 	}
 	limit := allowed
-	if api.FleetScalePacing() {
+	if scale {
 		limit = min(limit, fleetScaleBatch)
 	}
 	due, err := fleetDueLines(db, op, limit)
@@ -211,7 +219,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		}
 		return res, nil
 	}
-	granted, err := api.acquireFleetPermits(ctx, op.ID, len(due), allowed, time.Time{}, caps)
+	granted, err := api.acquireFleetPermits(ctx, op.ID, len(due), allowed, time.Time{}, caps, scale)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +239,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	workers := FleetDriverWorkers
-	if api.FleetScalePacing() {
+	if scale {
 		workers = fleetScaleWorkers
 	}
 	if db.Dialector.Name() != "postgres" {
@@ -455,13 +463,13 @@ func (api *Api) fleetLease(ctx context.Context, op *FleetOperation) (*FleetLease
 
 // fleetAllowed is the most posting attempts this operation may start in a second: its own effective rate,
 // the tenant's cap shared among the tenant's running operations, and the instance's shared among the instance's.
-func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps FleetCaps) (int, error) {
+func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps FleetCaps, scale bool) (int, error) {
 	var tenantRunning, instanceRunning int64
 	if err := api.RDB.DB(ctx).Model(&FleetOperation{}).Where("dispatch = ?", FleetDispatchRunning).Count(&tenantRunning).Error; err != nil {
 		return 0, err
 	}
 	running := api.RDB.DB(core.WithSystemContext(ctx)).Model(&FleetOperation{}).Where("dispatch = ?", FleetDispatchRunning)
-	if api.FleetScalePacing() {
+	if scale {
 		// Split the instance by tenant first. Opening another operation
 		// must not buy another tenant's share of the instance.
 		running = running.Distinct("tenant_id")
@@ -470,7 +478,7 @@ func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps Fleet
 		return 0, err
 	}
 	allowed := int(op.EffPostsPerSecond)
-	if api.FleetScalePacing() {
+	if scale {
 		share := min(caps.TenantPostsPerSecond, caps.InstancePostsPerSecond/int(max(instanceRunning, 1)))
 		return min(allowed, max(1, share/int(max(tenantRunning, 1)))), nil
 	}
@@ -488,11 +496,11 @@ func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps Fleet
 // so the pacing bounds lock traffic and not only successful posts. It returns how many it granted.
 // now is a SQLite fixture input only; PostgreSQL ignores the caller's clock.
 func (api *Api) AcquireFleetPermits(ctx context.Context, opID uint, want, allowed int, now time.Time) (int, error) {
-	return api.acquireFleetPermits(ctx, opID, want, allowed, now, DefaultFleetCaps)
+	return api.acquireFleetPermits(ctx, opID, want, allowed, now, DefaultFleetCaps, api.FleetScalePacing())
 }
 
-func (api *Api) acquireFleetPermits(ctx context.Context, opID uint, want, allowed int, now time.Time, caps FleetCaps) (int, error) {
-	if api.FleetScalePacing() {
+func (api *Api) acquireFleetPermits(ctx context.Context, opID uint, want, allowed int, now time.Time, caps FleetCaps, scale bool) (int, error) {
+	if scale {
 		return api.acquireFleetScalePermits(ctx, opID, want, allowed, caps)
 	}
 	db := api.RDB.DB(ctx)

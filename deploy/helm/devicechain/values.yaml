@@ -1275,7 +1275,8 @@ claimReadinessCensus:
 # device-management replica keeps the 256-target planner cap and snapshot activation stays
 # closed. On, device-management runs under a dedicated ServiceAccount that may only list the
 # instance namespace's pods, and opens activation only while every device-management pod it
-# sees runs its own image digest; a pod of any other release closes it at once.
+# sees runs its own image digest with this value on; a pod of any other release, or one
+# without the value, closes it at once. Until it opens, the replica drives no bulk change.
 fleetSnapshotScalePreview:
   enabled: false
 

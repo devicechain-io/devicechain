@@ -59,7 +59,10 @@ type scalePod struct {
 		Labels map[string]string
 	}
 	Spec struct {
-		Containers []struct{ Name, Image string }
+		Containers []struct {
+			Name, Image string
+			Env         []struct{ Name, Value string }
+		}
 	}
 	Status struct {
 		Phase             string
@@ -77,20 +80,33 @@ func scalePods(pods []scalePod) []model.SnapshotScalePod {
 	var out []model.SnapshotScalePod
 	for _, p := range pods {
 		area := p.Metadata.Labels["devicechain.io/functional-area"] == "device-management"
-		var image, name string
-		for _, c := range p.Spec.Containers {
+		at := -1
+		for i, c := range p.Spec.Containers {
 			if c.Name == "device-management" || dmImage.MatchString(c.Image) {
-				image, name = c.Image, c.Name
+				at = i
 				break
 			}
 		}
-		if !area && name == "" {
+		if !area && at < 0 {
 			continue
 		}
-		if name == "" && len(p.Spec.Containers) > 0 {
-			image, name = p.Spec.Containers[0].Image, p.Spec.Containers[0].Name
+		if at < 0 && len(p.Spec.Containers) > 0 {
+			at = 0
 		}
-		pod := model.SnapshotScalePod{UID: p.Metadata.UID, Image: image,
+		var image, name string
+		var optedIn bool
+		if at >= 0 {
+			c := p.Spec.Containers[at]
+			image, name = c.Image, c.Name
+			// The chart sets the opt-in as a literal value. Anything else (absent,
+			// "false", a reference the census cannot read) counts as not opted in.
+			for _, e := range c.Env {
+				if e.Name == model.EnvSnapshotScalePreview {
+					optedIn = e.Value == "true"
+				}
+			}
+		}
+		pod := model.SnapshotScalePod{UID: p.Metadata.UID, Image: image, OptedIn: optedIn,
 			Finished: p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed"}
 		for _, s := range p.Status.ContainerStatuses {
 			if s.Name == name {

@@ -48,7 +48,7 @@ func TestFleetPostgresScalePacingReplicas(t *testing.T) {
 			id := []uint{first.ID, second.ID}[i%2]
 			<-start
 			grants[i], errs[i] = replica.acquireFleetPermits(ctx, id, 3, 50,
-				before.Add(time.Duration(i-8)*time.Hour), FleetCaps{50, 11})
+				before.Add(time.Duration(i-8)*time.Hour), FleetCaps{50, 11}, replica.FleetScalePacing())
 		}()
 	}
 	close(start)

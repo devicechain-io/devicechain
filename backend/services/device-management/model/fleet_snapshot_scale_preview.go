@@ -53,11 +53,13 @@ const (
 
 // SnapshotScalePod is one device-management pod as the census sees it: the pod's UID, the
 // image its device-management container was given, the image digest it is actually running
-// (empty until the container has started) and whether the pod has finished for good.
+// (empty until the container has started), whether that container was given the opt-in
+// and whether the pod has finished for good.
 type SnapshotScalePod struct {
 	UID      string
 	Image    string
 	ImageID  string
+	OptedIn  bool
 	Finished bool
 }
 
@@ -84,12 +86,18 @@ type snapshotScaleCensus struct {
 }
 
 // observe judges one census whose read started at started. A failed or slow read, a
-// missing self, a pod of another image or digest, or a pod whose digest is not known yet
-// withdraws activation and restarts the settle period. So does a gap: a clean read that
-// started more than a lease after the previous one.
+// missing self, a pod of another image or digest, a pod without the opt-in, or a pod whose
+// digest is not known yet withdraws activation and restarts the settle period. So does a
+// gap: a clean read that started more than a lease after the previous one, or one that
+// answers after the lease it would renew has already run out.
 func (c *snapshotScaleCensus) observe(started time.Time, pods []SnapshotScalePod, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if until := c.until.Load(); until != nil && !c.now().Before(*until) {
+		// Activation lapsed before this answer arrived. Whatever the answer, a guard
+		// taken before the lapse must not come back to life.
+		c.closeLocked()
+	}
 	if err != nil || c.now().Sub(started) > snapshotScaleReadBound || !snapshotScaleClean(c.self, pods) {
 		c.closeLocked()
 		return
@@ -126,11 +134,12 @@ func snapshotScaleClean(self string, pods []SnapshotScalePod) bool {
 	}
 	for _, p := range pods {
 		// A finished pod runs nothing. Every other one, starting, running or terminating,
-		// may still write, so it must be this very build.
+		// may still write, so it must be this very build, opted in the same way: a pod of
+		// the same build without the opt-in counts permits the earlier way.
 		if p.Finished {
 			continue
 		}
-		if p.Image != own.Image || p.ImageID != own.ImageID {
+		if !p.OptedIn || p.Image != own.Image || p.ImageID != own.ImageID {
 			return false
 		}
 	}
