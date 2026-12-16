@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base32"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -167,7 +168,7 @@ func TestReviewRollDrivesTheFlowAndPrintsWhatThePlatformAnswered(t *testing.T) {
 		if out := run("approve"); !strings.Contains(out, `"state":"APPROVED"`) || p.approved[len(p.approved)-1] != token {
 			t.Fatalf("round %d: wanted approval of %s, got %s", i, token, out)
 		}
-		if out := run("publish", "--profile", "bound"); !strings.Contains(out, `"version":2`) || p.published != token {
+		if out := run("publish", "--profile", "bound"); !strings.Contains(out, fmt.Sprintf(`"version":%d`, i+2)) || p.published != token {
 			t.Fatalf("round %d: wanted publish under %s, got %s (%s)", i, token, p.published, out)
 		}
 	}
@@ -202,6 +203,7 @@ type fakeReviewPlatform struct {
 	reviews     map[string]string // token -> digest
 	approved    []string
 	published   string
+	versions    map[string]int
 	unavailable bool
 }
 
@@ -285,11 +287,16 @@ func (p *fakeReviewPlatform) ServeHTTP(w http.ResponseWriter, req *http.Request)
 			refuse("publishDeviceProfile", "REVIEW_UNAVAILABLE")
 			return
 		}
-		version := 1
+		// Like production, a reviewed publish allocates MAX(version)+1 for THAT profile.
+		if p.versions == nil {
+			p.versions = map[string]int{}
+		}
+		version := max(p.versions[str("t")], 1)
 		if _, reviewed := v["r"]; reviewed {
 			p.published = str("r")
-			version = 2
+			version++
 		}
+		p.versions[str("t")] = version
 		data(map[string]any{"publishDeviceProfile": map[string]any{"version": version}})
 	default:
 		p.t.Errorf("the fake platform got a document it does not know: %s", q)

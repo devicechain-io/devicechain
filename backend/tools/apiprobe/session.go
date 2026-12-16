@@ -26,6 +26,8 @@ type connection struct {
 	tenant     string
 	adminEmail string
 	adminPass  string
+	// tier is the tier provision creates the tenant at; empty means probeTenantTier.
+	tier string
 }
 
 func (c *connection) bind(fs *flag.FlagSet) {
@@ -93,6 +95,13 @@ const (
 // must never be shed, or a governance decision would read as a missing entity.
 const probeTenantTier = "gold"
 
+func (c *connection) tierOrDefault() string {
+	if c.tier != "" {
+		return c.tier
+	}
+	return probeTenantTier
+}
+
 // provision creates the probe tenant and a tenant-scoped identity for it, and
 // returns a session authenticated as that identity.
 //
@@ -124,7 +133,7 @@ func (c *connection) provision(ctx context.Context) (*userclient.TenantSession, 
 	cred = Credential{Email: fmt.Sprintf("%s@apiprobe.invalid", c.tenant), Password: password}
 
 	if err := admin.Query(ctx, c.adminURL(), createTenantMutation, map[string]any{
-		"token": c.tenant, "name": "API probe", "tier": probeTenantTier,
+		"token": c.tenant, "name": "API probe", "tier": c.tierOrDefault(),
 	}, nil); err != nil {
 		return nil, cred, failWith(exitSetup, "create tenant %q: %w", c.tenant, err)
 	}

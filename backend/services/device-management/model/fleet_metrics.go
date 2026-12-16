@@ -507,7 +507,7 @@ func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample)
 		Dispatch string
 		N        int64
 	}
-	if err := db.Model(&FleetOperation{}).Scopes(fleetDrivableScope).Select("dispatch, count(*) AS n").
+	if err := db.Model(&FleetOperation{}).Scopes(fleetMonitoredScope).Select("dispatch, count(*) AS n").
 		Group("dispatch").Scan(&counts).Error; err != nil {
 		return err
 	}
@@ -516,7 +516,7 @@ func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample)
 	}
 
 	var running []FleetOperation
-	if err := db.Scopes(fleetDrivableScope).Select("id", "state_changed_at").
+	if err := db.Scopes(fleetMonitoredScope).Select("id", "state_changed_at").
 		Where("dispatch = ?", FleetDispatchRunning).Find(&running).Error; err != nil {
 		return err
 	}

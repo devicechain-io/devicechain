@@ -4,12 +4,103 @@
 #
 # Run "shadow" through upgrade-rig.sh claims on its disposable kind instance.
 # "selftest" needs only bash and jq. "activation" is the separate PR8 drill.
+# shellcheck disable=SC2030,SC2031,SC2329 # self-test fixtures set globals in subshells on purpose and override cleanup()
 set -euo pipefail
 umask 077
 dm="device-management"
 cd_area="command-delivery"
 um="user-management"
 die() { echo "claim rig: $*" >&2; exit 1; }
+
+# Only script constants and numbers leave the rig. Compare complete blockers
+# (including subjects and multiplicity) in memory, then emit only counts and known codes.
+blocker_diff() {
+  jq -nc --argjson expected "$1" --argjson actual "$2" '
+    def public_code:
+      (try .code catch null) as $c |
+      ["WRITER_UNVERIFIED","WRITER_ENFORCEMENT_UNAVAILABLE","LIVE_OLD_WRITER",
+       "DATABASE_GUARD_INCORRECT","DATABASE_GUARD_MISSING","PATH_OBSERVATION_MISSING",
+       "CLAIM_FLOOR_STALE","COMMAND_VERDICT_STALE","POLICY_FLOOR_STALE","POLICY_UNAVAILABLE"]
+      | map(select(.==$c)) | first // "OTHER";
+    if ($actual|type) != "array" then null else
+      ([$expected[] | [.,1]] + [$actual[] | [.,-1]]
+        | group_by(.[0]) | map({code:(.[0][0]|public_code), n:(map(.[1])|add)})) as $delta |
+      {expected:($expected|length), actual:($actual|length),
+       missing:[$delta[] | select(.n>0) | {code,count:.n}],
+       unexpected:[$delta[] | select(.n<0) | {code,count:(-.n)}]}
+    end'
+}
+
+record_phase() {
+  jq -nc --arg phase "$phase" --arg scenario "$scenario" --arg service "$service" \
+    --argjson seconds "$((SECONDS-phase_start))" --argjson attempts "$phase_attempts" \
+    --arg gap "$gap_reason" --argjson diff "$phase_diff" --argjson observed "$observed" \
+    --argjson status "$1" '{phase:$phase,wall_seconds:$seconds,writer_scenario:$scenario,
+      service:$service,attempts:$attempts,evidence_gap_reason:$gap,blocker_diff:$diff,
+      control_observed:$observed,exit_code:$status}' >>"$DC_CLAIMS_EVIDENCE"
+}
+
+begin_phase() {
+  if [[ -n "$phase" ]]; then record_phase 0; fi
+  phase="$1"; scenario="$2"; service="$3"; phase_start=$SECONDS
+  phase_attempts=0; gap_reason=""; phase_diff=null; observed=false
+}
+
+finish_shadow() {
+  local rc=$?
+  trap - EXIT
+  # Record the verdict before any restore, hold release or pod deletion.
+  record_phase "$rc" || rc=1
+  if [[ "$cleanup_ready" == true ]]; then cleanup || rc=1; fi
+  if (( rc == 0 )); then
+    [[ "$shadow_passed" == true ]] || die "shadow ended without a verdict"
+    printf '%s\n' "${DC_CLAIMS_BINDING:?}" >"${DC_CLAIMS_MARKER:?}" || rc=1
+  fi
+  exit "$rc"
+}
+
+start_shadow() {
+  phase=""; shadow_passed=false; cleanup_ready=false
+  : >"${DC_CLAIMS_EVIDENCE:?}"
+  begin_phase setup current all
+  trap finish_shadow EXIT
+}
+
+selftest_evidence() (
+  local dir
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  DC_CLAIMS_EVIDENCE="$dir/phases"; DC_CLAIMS_MARKER="$dir/marker"; DC_CLAIMS_BINDING=test-run
+  # Cleanup must already see the failing phase. A subject swap with equal
+  # counts must be visible without either subject or any raw code leaking.
+  cleanup() {
+    jq -se 'last | .phase=="mixed" and .exit_code==1' "$DC_CLAIMS_EVIDENCE" >/dev/null && touch "$dir/recorded-first"
+  }
+  if ( start_shadow
+       cleanup_ready=true
+       begin_phase mixed wrong-uid "$dm"
+       phase_attempts=3; gap_reason=CLAIM_STORE_UNAVAILABLE
+       phase_diff="$(blocker_diff '[{"subject":"private-a","code":"private-code"}]' \
+         '[{"subject":"private-b","code":"private-code"}]')"
+       exit 1 ); then die "failed shadow passed"; fi
+  [[ ! -e "$DC_CLAIMS_MARKER" && -e "$dir/recorded-first" ]] || die "failure marker or late evidence"
+  jq -se 'length==2 and (tostring|contains("private")|not) and (.[1] |
+    .phase=="mixed" and .writer_scenario=="wrong-uid" and .service=="device-management" and
+    .attempts==3 and .wall_seconds>=0 and .evidence_gap_reason=="CLAIM_STORE_UNAVAILABLE" and
+    .blocker_diff=={expected:1,actual:1,missing:[{code:"OTHER",count:1}],unexpected:[{code:"OTHER",count:1}]} and
+    .control_observed==false and .exit_code==1)' "$DC_CLAIMS_EVIDENCE" >/dev/null || die "unsafe or incomplete evidence"
+  if ( start_shadow; exit 0 ) 2>/dev/null || [[ -e "$DC_CLAIMS_MARKER" ]]; then
+    die "shadow without a verdict certified success"
+  fi
+  if ( start_shadow; cleanup_ready=true; cleanup() { return 1; }; shadow_passed=true; exit 0 ); then
+    die "failed cleanup passed"
+  fi
+  [[ ! -e "$DC_CLAIMS_MARKER" ]] || die "failed cleanup certified success"
+  ( start_shadow; observed=true; shadow_passed=true; exit 0 )
+  [[ "$(<"$DC_CLAIMS_MARKER")" == test-run ]] || die "wrong success marker"
+  jq -e '.control_observed and .exit_code==0' "$DC_CLAIMS_EVIDENCE" >/dev/null || die "lost control"
+  echo "Claim evidence passed: failed phase, redaction, cleanup order and success marker"
+)
 
 # Compare multisets, including subjects. A missing field, unavailable store,
 # or one writer disappearing while a second appears must never count as a pass.
@@ -37,8 +128,9 @@ shadow_failures() {
   ]'
 }
 
-# A DM write whose prefetch lost the race is judged as an evidence gap. Every
-# committed generation gets this judgment, not only the last one tried.
+# A DM write whose evidence read did not finish is judged as an evidence gap.
+# Every committed generation gets this judgment, not only the last one tried.
+# The gap's reason is the receipt's own, one of dm_gap_reasons.
 gap_sample() {
   jq -nc --argjson rows "$1" '{success:true,attempts:0,controlAttempts:0,revisionDelta:1,controlDelta:1,
     rows:$rows,result:"UNKNOWN",reason:($rows[0].reason // "WRITE_BOUNDARY_UNVERIFIED"),claim:""}'
@@ -51,11 +143,16 @@ unavailable_gap() {
   jq -e 'length==1 and .[0].result=="UNKNOWN" and .[0].reason=="CLAIM_STORE_UNAVAILABLE"' <<<"$1" >/dev/null
 }
 
-# The two evidence gaps a DM write can record before its claim read lands: the
-# prefetch lost the race, or the claim store was briefly unavailable. Both are
-# retried; only the first may be the final, judged answer.
-transient_gap() {
-  jq -e 'length==1 and .[0].result=="UNKNOWN" and (.[0].reason=="WRITE_BOUNDARY_UNVERIFIED" or .[0].reason=="CLAIM_STORE_UNAVAILABLE")' <<<"$1" >/dev/null
+# The UNKNOWN reasons a DM direct write records when its evidence read is
+# missing rather than wrong: a busy evidence reader (CLAIM_STORE_UNAVAILABLE),
+# a read still running at the deadline (TIMEOUT), a cancelled caller
+# (BUDGET_EXHAUSTED), and the previous release's capture that did not wait
+# (WRITE_BOUNDARY_UNVERIFIED). Any other UNKNOWN is a defect, never a gap. All
+# are retried; CLAIM_STORE_UNAVAILABLE is never the final, judged answer.
+dm_gap_reasons='["WRITE_BOUNDARY_UNVERIFIED","TIMEOUT","CLAIM_STORE_UNAVAILABLE","BUDGET_EXHAUSTED"]'
+dm_gap_reason() {
+  jq -er --argjson gaps "$dm_gap_reasons" 'if length==1 and .[0].result=="UNKNOWN" and (.[0].reason as $r | $gaps | index($r)) != null
+    then .[0].reason else empty end' <<<"$1"
 }
 
 # The journal refuses a second readiness read inside its interval, so a retry
@@ -167,6 +264,7 @@ CASES
 }
 
 selftest() {
+  selftest_evidence
   local tenant=east clean blocked extra sample change
   local actual
   actual="$(expected_writers dci-test-config <<'PODS'
@@ -219,15 +317,15 @@ PODS
   [[ "$(with_paths '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"old"}]'       '[{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]')" ==     '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]' ]] ||
     die "with_paths kept a stale path or dropped a writer"
   # A briefly unavailable claim store is a retried gap too; an unrelated reason is not.
-  transient_gap '[{"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE"}]' || die "an unavailable claim store was not retried"
-  transient_gap '[{"result":"UNKNOWN","reason":"WRITE_BOUNDARY_UNVERIFIED"}]' || die "a lost prefetch race was not retried"
+  dm_gap_reason '[{"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE"}]' >/dev/null || die "an unavailable claim store was not retried"
+  dm_gap_reason '[{"result":"UNKNOWN","reason":"WRITE_BOUNDARY_UNVERIFIED"}]' >/dev/null || die "a lost prefetch race was not retried"
   unavailable_gap '[{"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE"}]' || die "a busy evidence reader was not recognised"
   ! unavailable_gap '[{"result":"UNKNOWN","reason":"WRITE_BOUNDARY_UNVERIFIED"}]' || die "a lost prefetch race was called a busy reader"
   (( unavailable_budget >= 20 )) || die "the evidence-reader wait is shorter than the reads it waits for"
   [[ "$(declare -f write_effect)" == *'unavailable_gap "$rows"'* && "$(declare -f write_effect)" == *'try=$((try-1))'* ]] ||
     die "write_effect does not wait for a busy evidence reader"
-  ! transient_gap '[{"result":"ADMITTED","reason":"NONE"}]' || die "a decided receipt was retried"
-  ! transient_gap '[{"result":"UNKNOWN","reason":"POLICY_UNAVAILABLE"}]' || die "an unrelated gap was retried"
+  ! dm_gap_reason '[{"result":"ADMITTED","reason":"NONE"}]' >/dev/null || die "a decided receipt was retried"
+  ! dm_gap_reason '[{"result":"UNKNOWN","reason":"POLICY_UNAVAILABLE"}]' >/dev/null || die "an unrelated gap was retried"
   [[ "$(shadow_failures <<<"$(gap_sample '[{"mode":"SHADOW","action":"CONTINUE","baseline":"COMMITTED","result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE","claim_token":""}]')")" == '[]' ]] ||
     die "a clean store-unavailable gap was refused"
   # A retried DM write is judged as a gap before it is forgotten.
@@ -236,6 +334,16 @@ PODS
   for change in '.baseline="CHECKED"' '.mode="ENFORCE"' '.action="REFUSE"' '.claim_token="hold"'; do
     [[ "$(gap_sample "$(jq -c "[.rows[0] | $change]" <<<"$sample")" | shadow_failures)" != '[]' ]] ||
       die "a gap receipt with $change was accepted"
+  done
+  # Only a missing evidence read is a gap; a wrong one is a defect.
+  for reason in WRITE_BOUNDARY_UNVERIFIED TIMEOUT CLAIM_STORE_UNAVAILABLE BUDGET_EXHAUSTED; do
+    [[ "$(dm_gap_reason "[{\"result\":\"UNKNOWN\",\"reason\":\"$reason\"}]")" == "$reason" ]] ||
+      die "a $reason gap was not recognised"
+    [[ "$(gap_sample "$(jq -c ".rows[0].reason=\"$reason\" | .rows" <<<"$sample")" | shadow_failures)" == '[]' ]] ||
+      die "a clean $reason gap receipt was refused"
+  done
+  for row in '{"result":"UNKNOWN","reason":"INVALID_EVIDENCE"}' '{"result":"UNKNOWN","reason":"READER_PANIC"}' '{"result":"ADMITTED","reason":"NONE"}'; do
+    [[ -z "$(dm_gap_reason "[$row]" || true)" ]] || die "$row was taken for an evidence gap"
   done
   # A deletion control over an unobserved path is vacuous and must not pass.
   extra='{"area":"device-management","code":"PATH_OBSERVATION_MISSING","subject":"shared_attribute"}'
@@ -280,16 +388,16 @@ sql() {
 }
 
 cleanup() {
-  local rc=$? pid
+  local rc=0 pid
   if [[ -n "$restore" ]]; then sql "$restore_db" "$restore" || rc=1; fi
   if [[ -n "$hold" ]]; then
     jq -nc --arg t "$hold" '{query:"mutation($t:String!){releaseControlHold(token:$t){token}}",variables:{t:$t}}' |
       request "$dm_url" access | jq -e --arg h "$hold" '.releaseControlHold.token==$h' >/dev/null || rc=1
   fi
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
-  k delete deployment,role,rolebinding,serviceaccount -l "claim-rig=$run" --wait=true --timeout=120s >/dev/null
-  rm -f "$tmp"/{identity,access,forward}
-  rmdir "$tmp"
+  k delete deployment,role,rolebinding,serviceaccount -l "claim-rig=$run" --wait=true --timeout=120s >/dev/null || rc=1
+  rm -f "$tmp"/{identity,access,forward} || rc=1
+  rmdir "$tmp" || rc=1
   return "$rc"
 }
 
@@ -433,7 +541,12 @@ probe() {
   for ((n=0;n<6;n++)); do
     for ((i=0;i<5;i++)); do
       before="$(current_paths)"
-      if [[ -n "$preset" ]]; then reply="$preset"; else reply="$(readiness)"; fi
+      if [[ -n "$preset" ]]; then
+        reply="$preset"
+      else
+        phase_attempts=$((phase_attempts+1))
+        reply="$(readiness)"
+      fi
       after="$(current_paths)"
       [[ "$before" != "$after" ]] || break
       preset=""
@@ -441,9 +554,11 @@ probe() {
     done
     [[ "$before" == "$after" ]] || die "observed paths kept moving: $before then $after"
     expected="$(with_paths "$want" "$after")"
+    phase_diff="$(blocker_diff "$expected" "$(jq -c '.data.tenantControlAdmissionReadiness.blockers' <<<"$reply")")"
     if judge_readiness "$expected" <<<"$reply"; then
       # The path list is derived afresh, so a planted path defect must still be IN the answer.
       [[ -z "$must" ]] || has_blocker "$must" "$reply" || die "inconclusive: the planted blocker $must was repaired before it was read"
+      if [[ -n "$must" || "$phase" == mixed ]]; then observed=true; fi
       break
     fi
     # A policy floor or verdict stamp is repaired by its refresher a moment
@@ -487,17 +602,17 @@ head_revision() {
     WHERE tenant_id='$tenant' AND device_id=$device"
 }
 
-# The DM prefetch reads claims beside the write and never delays it, so a
-# write that commits first records an evidence gap (UNKNOWN /
-# WRITE_BOUNDARY_UNVERIFIED) by design. That is routine while the evidence
-# reader (two connections) is still busy with the preceding bulk-change
-# stage, or with the coverage reads a queued command keeps asking for. Retry
-# the EFFECT, never the judgment: each attempt is its own write and
-# generation, judged in full. A write still gapped after five is judged as a
-# gap. The direct-write capture never waits for its prefetch, and on an idle
-# PostgreSQL it loses nearly every time, so a decided DM verdict cannot be
-# required here; the counts are printed. The CD leg carries the raw
-# would-refuse evidence, and Harborpulse the DM bulk path's.
+# The DM prefetch reads claims beside the write. The write joins it before
+# its transaction, within one 100 ms deadline from its launch, and a read that
+# is refused or still running records an evidence gap (UNKNOWN, see
+# dm_gap_reasons) by design. That is routine while the evidence reader (two
+# connections) is still busy with the preceding bulk-change stage, or with the
+# coverage reads a queued command keeps asking for. Retry the EFFECT, never the
+# judgment: each attempt is its own write and generation, judged in full. A
+# write still gapped after five is judged as a gap with its own reason. One
+# write may gap every try on a slow runner, but a run in which NO direct write
+# was decided is a capture that never judges, and the run fails on it. The CD
+# leg carries the raw would-refuse evidence, and Harborpulse the DM bulk path's.
 receipt_rows() {
   local db="$1" query="$2" i rows=""
   for ((i=0;i<30;i++)); do
@@ -509,13 +624,14 @@ receipt_rows() {
 }
 
 write_effect() {
-  local unavailable=0 area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation
+  local unavailable=0 area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation gap
   # The hold refuses the command. An operator's direct SHARED write is
   # admitted under it, so the DM leg expects ADMITTED either way.
   if [[ -n "$hold" && "$area" == "$cd_area" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
   if [[ "$area" == "$dm" ]]; then
     db="$dm_db"
     for ((try=1;try<=5;try++)); do
+      phase_attempts=$((phase_attempts+1))
       sequence=$((sequence+1)); id="$run-$sequence"
       prior="$(head_revision)"
       jq -nc --arg id "$id" '{query:"mutation($r:EntityAttributeSetRequest!){setEntityAttribute(request:$r){attrKey}}",
@@ -531,11 +647,14 @@ write_effect() {
         AND j.stage='attribute_observation' AND j.kind='DIRECT'"
       rows="$(receipt_rows "$db" "$query")"
       [[ -n "$rows" ]] || die "no winning receipt for $id"
-      if ! transient_gap "$rows"; then
+      gap="$(dm_gap_reason "$rows" || true)"
+      if [[ -z "$gap" ]]; then
         dm_decided=$((dm_decided+1))
         break
       fi
+      gap_reason=WRITE_BOUNDARY_UNVERIFIED
       if unavailable_gap "$rows"; then
+        gap_reason=CLAIM_STORE_UNAVAILABLE
         # The evidence reader has two slots and refuses a third read instead of
         # queueing it. Slots stay held while the preceding stages' reads finish,
         # which can outlast five quick writes. Wait for them, judging every
@@ -552,17 +671,18 @@ write_effect() {
         # Still a gap: judge it AS a gap. The effect, SHADOW / CONTINUE and the
         # receipt's identity are still required; only the raw verdict is absent.
         dm_gaps=$((dm_gaps+1))
-        result=UNKNOWN; reason=WRITE_BOUNDARY_UNVERIFIED; claim=""
+        result=UNKNOWN; reason="$gap"; claim=""
         echo "$id: evidence gap after $try writes; judged as a gap"
         break
       fi
       # A retry must not launder a bad receipt: judge this gap in full, as the
       # final one is, before its generation is forgotten.
       require_clean "$(gap_sample "$rows")"
-      echo "$id: the prefetch lost the race to its write (evidence gap); writing again"
+      echo "$id: no evidence read for its write ($gap, an evidence gap); writing again"
       sleep 2
     done
   else
+    phase_attempts=$((phase_attempts+1))
     sequence=$((sequence+1)); id="$run-$sequence"
     jq -nc --arg id "$id" '{query:"mutation($r:CommandBatchCreateRequest!){createCommandBatch(request:$r){batch{accepted} rejection{code}}}",
       variables:{r:{token:$id,name:"reboot",payload:"{\"delaySeconds\":5}",deviceTokens:["apiprobe-device"],allowPartial:false}}}' |
@@ -587,6 +707,7 @@ write_effect() {
   if [[ "$area" == "$cd_area" && -n "$hold" && "$endpoint" == "$cd_url" && "$planted" == false ]]; then
     live_controls "$sample" "$query" "$id"
     planted=true
+    observed=true
   fi
 }
 
@@ -659,6 +780,7 @@ mixed() {
   local area kind expected code additions
   for area in "$dm" "$cd_area"; do
     for kind in v1.15.0 v1.16.0 relabeled wrong-uid unreachable terminating; do
+      begin_phase mixed "$kind" "$area"
       clone "$area" "$kind"
       code=WRITER_UNVERIFIED
       case "$kind" in
@@ -685,6 +807,7 @@ mixed() {
       expected="$(jq -c --argjson x "$additions" '.+$x' <<<"$base")"
       sleep 2
       probe "$expected"
+      begin_phase recovery "$kind" "$area"
       remove_copy
       # A terminating copy can hold remove_copy for its whole grace period,
       # long enough for an owner's policy floor to age past its window.
@@ -698,6 +821,7 @@ mixed() {
 
 defect() {
   local area="$1" code="$2" subject="$3" plant="$4" undo="$5" expected
+  begin_phase defect "$code" "$area"
   restore_db="$dm_db"
   if [[ "$area" == "$cd_area" ]]; then restore_db="$cd_db"; fi
   expected="$(jq -c --arg a "$area" --arg c "$code" --arg s "$subject" \
@@ -722,6 +846,7 @@ defect() {
     fi
   fi
   for attempt in 1 2 3 4 5; do
+    phase_attempts=$((phase_attempts+1))
     sleep 2
     sql "$restore_db" "$plant"
     restore="$undo"
@@ -737,6 +862,7 @@ defect() {
     restore=""
   done
   probe "$expected" "$reply" "$blocker"
+  begin_phase recovery "$code" "$area"
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
   sql "$restore_db" "$restore"
@@ -797,6 +923,7 @@ stale() {
 }
 
 shadow() {
+  start_shadow
   context="$1"; ns="$2"; pg="$3"; dm_db="$4"; cd_db="$5"; um_db="$6"; seed="$7"; registry="$9"
   [[ "$context" == kind-* && "$ns" == dci-* ]] || die "expected the upgrade rig kind instance"
   tenant="$(jq -er .tenant "$seed")"
@@ -807,7 +934,7 @@ shadow() {
   run="claims-$$-$RANDOM"
   tmp="$(mktemp -d)"
   pids=(); restore=""; hold=""
-  trap cleanup EXIT
+  cleanup_ready=true
   device="$(sql "$dm_db" "SELECT id FROM \"$dm\".devices WHERE tenant_id='$tenant' AND token='apiprobe-device' AND deleted_at IS NULL")"
   [[ "$device" =~ ^[0-9]+$ ]] || die "no seeded device"
   census
@@ -815,9 +942,11 @@ shadow() {
   forward "$(candidate "$dm")"; dm_url="$url"
   forward "$(candidate "$cd_area")"; cd_url="$url"
   control_delta=0; control_attempts=0; planted=false; sequence=0; dm_decided=0; dm_gaps=0
+  begin_phase baseline current all
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
   policy_before="$(snapshot)"
+  begin_phase hold current all
   hold="$(jq -nc '{query:"mutation($r:ControlHoldPlaceRequest!){placeControlHold(request:$r){token}}",
     variables:{r:{scope:{kind:"DEVICE",token:"apiprobe-device"},points:[{kind:"ALL"}],
       expiresAt:(now+7200|todate),reason:"mixed writer SHADOW rehearsal"}}}' |
@@ -831,9 +960,13 @@ shadow() {
   probe "$base"
   mixed
   store_controls
+  begin_phase final current all
   unchanged
   [[ "$planted" == true ]] || die "live controls did not run"
+  observed=true
+  shadow_passed=true
   echo "DM direct writes: $dm_decided decided, $dm_gaps judged as evidence gaps"
+  (( dm_decided > 0 )) || die "no DM direct write was decided: every one of $dm_gaps was an evidence gap"
   echo "SHADOW mixed writers and independent controls passed"
 }
 

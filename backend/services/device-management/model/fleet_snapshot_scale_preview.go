@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -79,10 +78,12 @@ type snapshotScaleCensus struct {
 	mu         sync.Mutex
 	cleanSince time.Time // start of the first read of the current clean run
 	lastClean  time.Time // start of the latest clean read
-	until      atomic.Pointer[time.Time]
-	// generation changes every time activation closes. A transaction that checked
-	// activation under one generation cannot be validated by a later reopening.
-	generation atomic.Uint64
+	// lease holds the deadline and generation together (fleet_snapshot_lease.go).
+	// Readers close it once it expires; only observe, under mu, renews or opens it.
+	lease snapshotLeaseCell
+	// published is the lease this census last stored. When the cell no longer holds
+	// it (a reader closed it at expiry), the clean run it extended is over.
+	published *snapshotLease
 }
 
 // observe judges one census whose read started at started. A failed or slow read, a
@@ -93,17 +94,21 @@ type snapshotScaleCensus struct {
 func (c *snapshotScaleCensus) observe(started time.Time, pods []SnapshotScalePod, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if until := c.until.Load(); until != nil && !c.now().Before(*until) {
-		// Activation lapsed before this answer arrived. Whatever the answer, a guard
-		// taken before the lapse must not come back to life.
+	now := c.now()
+	cur := c.lease.current(now)
+	if c.published != nil && cur != c.published {
+		// Activation lapsed (or was closed) before this answer arrived. Whatever the
+		// answer, a guard taken before the lapse must not come back to life.
 		c.closeLocked()
+		cur = c.lease.current(now)
 	}
-	if err != nil || c.now().Sub(started) > snapshotScaleReadBound || !snapshotScaleClean(c.self, pods) {
+	if err != nil || now.Sub(started) > snapshotScaleReadBound || !snapshotScaleClean(c.self, pods) {
 		c.closeLocked()
 		return
 	}
 	if !c.lastClean.IsZero() && started.Sub(c.lastClean) > snapshotScaleLease {
 		c.closeLocked()
+		cur = c.lease.current(now)
 	}
 	if c.cleanSince.IsZero() {
 		c.cleanSince = started
@@ -112,14 +117,16 @@ func (c *snapshotScaleCensus) observe(started time.Time, pods []SnapshotScalePod
 	if started.Sub(c.cleanSince) < snapshotScaleSettle {
 		return
 	}
-	until := started.Add(snapshotScaleLease)
-	c.until.Store(&until)
+	// Renew only from the very lease judged live above, or open from a closed one.
+	if c.published = c.lease.publish(cur, now, started.Add(snapshotScaleLease)); c.published == nil {
+		c.closeLocked()
+	}
 }
 
 func (c *snapshotScaleCensus) closeLocked() {
 	c.cleanSince, c.lastClean = time.Time{}, time.Time{}
-	c.until.Store(nil)
-	c.generation.Add(1)
+	c.published = nil
+	c.lease.close()
 }
 
 func snapshotScaleClean(self string, pods []SnapshotScalePod) bool {
@@ -147,19 +154,28 @@ func snapshotScaleClean(self string, pods []SnapshotScalePod) bool {
 }
 
 func (c *snapshotScaleCensus) activated() bool {
+	_, ok := c.snapshotLease()
+	return ok
+}
+
+func (c *snapshotScaleCensus) snapshotLease() (snapshotLease, bool) {
 	if c == nil {
-		return false
+		return snapshotLease{}, false
 	}
-	until := c.until.Load()
-	return until != nil && c.now().Before(*until)
+	cur := c.lease.current(c.now())
+	return *cur, cur.open
+}
+
+func (c *snapshotScaleCensus) holdsSnapshotLease(l snapshotLease) bool {
+	return c != nil && c.lease.holds(l, c.now())
 }
 
 // guard returns a check that stays true only while activation is open in the
 // generation it was taken in. A census that closed in between, even one that has
 // since reopened, fails it.
 func (c *snapshotScaleCensus) guard() func() bool {
-	gen := c.generation.Load()
-	return func() bool { return c.activated() && c.generation.Load() == gen }
+	l, ok := c.snapshotLease()
+	return func() bool { return ok && c.holdsSnapshotLease(l) }
 }
 
 func (c *snapshotScaleCensus) withdraw() {
@@ -169,16 +185,6 @@ func (c *snapshotScaleCensus) withdraw() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closeLocked()
-}
-
-// snapshotPostGuard is checked again at a snapshot post's final transactional step, so
-// a census that closed while the post ran rolls it back. Nil (no recheck) for any
-// install that did not opt in, and for explicit-list operations.
-func (api *Api) snapshotPostGuard(op *FleetOperation) func() bool {
-	if api == nil || api.snapshotScale == nil || op.TargetKind != fleetTargetKindSnapshot {
-		return nil
-	}
-	return api.snapshotScale.guard()
 }
 
 // EnableSnapshotScalePreview installs the census and the scale pacer on an opted-in

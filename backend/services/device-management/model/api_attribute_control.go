@@ -169,7 +169,11 @@ type attributeControlRead struct {
 	placement rdb.EvidencePlacement
 	livePool  gorm.ConnPool
 	ready     chan struct{}
+	deadline  time.Time
 	snapshot  attributeControlSnapshot
+	// waited is the writer's own record of a wait that ended without a
+	// snapshot. Only the writer goroutine reads or writes it.
+	waited control.Reason
 }
 
 type attributeControlSnapshot struct {
@@ -177,6 +181,10 @@ type attributeControlSnapshot struct {
 	coverage         *ControlCoverage
 	unverifiedGroups bool
 	failure          control.Reason
+	// observed is the local clock when the snapshot was published. The
+	// verdict's age is measured from here, never from a capture that began
+	// before the read finished.
+	observed time.Time
 }
 
 type attributeControlCapture struct {
@@ -193,6 +201,9 @@ type attributeControlProof struct {
 
 // Tests may park the business writer before the boundary to make the prefetch order explicit.
 var attributeControlPrefetchHook func(<-chan struct{})
+
+// Tests may delay the evidence reader itself, inside its budget.
+var attributeControlReadHook func()
 
 func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope string, id uint) *attributeControlRead {
 	if api.ControlJournal == nil || !attributeOriginStamped(entityType, scope) ||
@@ -220,16 +231,24 @@ func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope 
 		close(read.ready)
 		return read
 	}
+	// One 100 ms budget from launch, including scheduling and the writer's
+	// join before its transaction (awaitAttributeControl). A retry of the
+	// write reuses this read, so it cannot start a second budget.
+	read.deadline = time.Now().Add(attributeControlReadBudget)
 	go func() {
-		defer close(read.ready)
 		defer api.commandEvidence.releaseSlot()
-		readCtx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), attributeControlReadBudget)
+		readCtx, cancel := context.WithDeadline(core.WithTenant(context.Background(), tenant), read.deadline)
 		defer cancel()
-		read.snapshot.failure = attributeReadFailure(func() error {
+		if attributeControlReadHook != nil {
+			attributeControlReadHook()
+		}
+		var snapshot attributeControlSnapshot
+		snapshot.failure = attributeReadFailure(func() error {
 			return api.controlReadOnPlacement(readCtx, read.placement, func(tx *gorm.DB) error {
-				return api.readAttributeControlSnapshot(tx, tenant, id, &read.snapshot)
+				return api.readAttributeControlSnapshot(tx, tenant, id, &snapshot)
 			})
 		})
+		read.publish(snapshot)
 	}()
 	if attributeControlPrefetchHook != nil {
 		attributeControlPrefetchHook(read.ready)
@@ -290,6 +309,46 @@ func (api *Api) readAttributeControlSnapshot(tx *gorm.DB, tenant string, id uint
 	snapshot.coverage, snapshot.version = coverage, version
 	return nil
 }
+
+// publish hands the snapshot to the writer. A snapshot that arrives after the
+// budget is a TIMEOUT, whatever it says: the budget is a promise to the writer,
+// and a result that is late but published before the writer looks must not
+// quietly extend it.
+func (read *attributeControlRead) publish(snapshot attributeControlSnapshot) {
+	defer close(read.ready)
+	if now := time.Now(); now.After(read.deadline) {
+		read.snapshot = attributeControlSnapshot{failure: control.ReasonTimeout}
+	} else {
+		snapshot.observed = now
+		read.snapshot = snapshot
+	}
+}
+
+// awaitAttributeControl joins a SHADOW prefetch before the caller opens its write
+// transaction, so the wait never holds the device lock or a before-image row lock.
+// It waits only for what is left of the budget set at launch, so a retry of the
+// write cannot start a second one. Paths that read inside their own transaction
+// (bulk posting, facet import) do not call it and keep a non-blocking capture.
+func (api *Api) awaitAttributeControl(ctx context.Context, read *attributeControlRead) {
+	if read == nil {
+		return
+	}
+	select {
+	case <-read.ready:
+		return
+	default:
+	}
+	timer := time.NewTimer(time.Until(read.deadline))
+	defer timer.Stop()
+	select {
+	case <-read.ready:
+	case <-ctx.Done():
+		read.waited = control.ReasonBudgetExhausted
+	case <-timer.C:
+		read.waited = control.ReasonTimeout
+	}
+}
+
 func (api *Api) captureAttributeControl(ctx context.Context, tx *gorm.DB, read *attributeControlRead) attributeControlCapture {
 	capture := attributeControlCapture{at: time.Now(), placement: api.RDB.EvidencePlacementOf(ctx)}
 	if read != nil {
@@ -303,6 +362,10 @@ func (api *Api) captureAttributeControl(ctx context.Context, tx *gorm.DB, read *
 				capture.snapshot = read.snapshot
 				return capture
 			default:
+			}
+			if read.waited != "" {
+				capture.snapshot.failure = read.waited
+				return capture
 			}
 		} else {
 			capture.placement = read.placement
@@ -321,6 +384,12 @@ func (c attributeControlCapture) decision(device uint, key string, effect contro
 		return control.UnknownDecision(control.ReasonInvalidEvidence)
 	}
 	admission, err := coverage.Devices[device].Admit(effect, key, coverage.At)
+	// The locked path reads synchronously after capture began; a prefetch is
+	// aged from its publication.
+	observed := c.at
+	if !c.snapshot.observed.IsZero() {
+		observed = c.snapshot.observed
+	}
 	var decision control.Decision
 	switch {
 	case err != nil:
@@ -329,7 +398,7 @@ func (c attributeControlCapture) decision(device uint, key string, effect contro
 		decision = control.UnknownDecision(control.ReasonWriteBoundaryUnverified)
 	case admission.Undecided:
 		decision = control.UnknownDecision(control.ReasonUnresolvedScope)
-	case !coverage.At.Add(time.Since(c.at)).Before(admission.ValidUntil):
+	case !coverage.At.Add(time.Since(observed)).Before(admission.ValidUntil):
 		decision = control.UnknownDecision(control.ReasonVerdictExpired)
 	default:
 		decision = control.DecisionFromVerdict(admission.Verdict)

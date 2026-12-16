@@ -444,10 +444,15 @@ func (d *DeviceDecoders) Lookup(ctx context.Context, tenant, device string, cred
 		if !cred.AssertedByBroker && (errors.Is(err, ErrDeviceDecoderHeld) || d.failureHeld(who, d.cfg.Now())) {
 			return DeviceLookup{}, ErrDeviceDecoderHeld
 		}
-		// A refusal stored since this request read the entry (by a flight that finished first) is newer
-		// than what it holds, and a stale authentication must never stand in over it.
-		if cur, ok := d.get(key); stale && !errors.Is(err, ErrDeviceDecoderUnsupported) && !(ok && !cur.authed) {
-			return lookupOf(e, true, true), nil
+		// The entry is read again and judged at the time of the answer, not at the time the lookup
+		// began. A refusal stored since this request read the entry (by a flight that finished first)
+		// is newer than what it holds, and a stale authentication must never stand in over it; an
+		// authentication that crossed StaleMax while device-management was being asked is past its
+		// bound however young it was when this request read it.
+		if cur, ok := d.get(key); stale && !errors.Is(err, ErrDeviceDecoderUnsupported) && ok && cur.authed {
+			if at := d.cfg.Now(); at.Sub(cur.at) < d.cfg.StaleMax {
+				return lookupOf(cur, true, !cur.fresh(at, d.cfg)), nil
+			}
 		}
 		return DeviceLookup{}, err
 	}

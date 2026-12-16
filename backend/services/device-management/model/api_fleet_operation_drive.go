@@ -85,7 +85,8 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	// that closes mid-pass cannot mix the two rules inside one calculation. An opted-in
 	// replica whose census is not open drives nothing: it never counts permits the
 	// earlier way beside peers that count them the scale way.
-	scale := api.FleetScalePacing()
+	mode := api.fleetScaleMode()
+	scale := mode.on
 	if api.SnapshotScalePreview() && !scale {
 		return res, nil
 	}
@@ -219,7 +220,13 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		}
 		return res, nil
 	}
-	granted, err := api.acquireFleetPermits(ctx, op.ID, len(due), allowed, time.Time{}, caps, scale)
+	granted, err := api.acquireFleetPermits(ctx, op.ID, op.TargetKind, len(due), allowed, time.Time{}, caps, mode)
+	if errors.Is(err, errFleetScaleModeChanged) {
+		// The census withdrew the scale rule while this pass waited for the permit
+		// locks. Nothing was charged; the next pass decides the rule afresh.
+		res.Hold = FleetHoldRateLimit
+		return res, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -251,6 +258,10 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 posting:
 	for _, line := range due {
 		mu.Lock()
+		if !stop && !mode.holds() {
+			// Withdrawn after the permits were charged: post nothing more under them.
+			res.Hold, stop = FleetHoldRateLimit, true
+		}
 		halted := stop
 		mu.Unlock()
 		if halted {
@@ -496,12 +507,12 @@ func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps Fleet
 // so the pacing bounds lock traffic and not only successful posts. It returns how many it granted.
 // now is a SQLite fixture input only; PostgreSQL ignores the caller's clock.
 func (api *Api) AcquireFleetPermits(ctx context.Context, opID uint, want, allowed int, now time.Time) (int, error) {
-	return api.acquireFleetPermits(ctx, opID, want, allowed, now, DefaultFleetCaps, api.FleetScalePacing())
+	return api.acquireFleetPermits(ctx, opID, fleetTargetKindDeviceList, want, allowed, now, DefaultFleetCaps, api.fleetScaleMode())
 }
 
-func (api *Api) acquireFleetPermits(ctx context.Context, opID uint, want, allowed int, now time.Time, caps FleetCaps, scale bool) (int, error) {
-	if scale {
-		return api.acquireFleetScalePermits(ctx, opID, want, allowed, caps)
+func (api *Api) acquireFleetPermits(ctx context.Context, opID uint, target string, want, allowed int, now time.Time, caps FleetCaps, mode fleetScaleMode) (int, error) {
+	if mode.on {
+		return api.acquireFleetScalePermits(ctx, opID, target, want, allowed, caps, mode)
 	}
 	db := api.RDB.DB(ctx)
 	if db.Dialector.Name() == "postgres" {

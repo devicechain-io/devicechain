@@ -27,7 +27,7 @@ import (
 // BenchmarkFleetPostControlLockedTail requires the integration fixture's PostgreSQL server.
 // Use -benchtime=1x for one verdict per scenario, based on three independent repeats.
 func BenchmarkFleetPostControlLockedTail(b *testing.B) {
-	for _, coverage := range []string{"never-held", "device-hold", "group-hold", "saturated"} {
+	for _, coverage := range []string{"never-held", "device-hold", "group-hold", "saturated", "slow-reader"} {
 		for _, reversal := range []bool{false, true} {
 			b.Run(fmt.Sprintf("%s/reversal=%t", coverage, reversal), func(b *testing.B) {
 				benchmarkAttributeLockedTail(b, coverage, reversal)
@@ -47,6 +47,12 @@ func benchmarkAttributeLockedTail(b *testing.B, coverage string, reversal bool) 
 	fleetAdmissionBudgets.instanceEvidenceOpen = 1 << 20
 	b.Cleanup(func() { fleetAdmissionBudgets = budgets })
 
+	if coverage == "slow-reader" {
+		// Every evidence read takes half its budget. Posting does not join the read, so the
+		// delay must not reach the locked tail.
+		attributeControlReadHook = func() { time.Sleep(attributeControlReadBudget / 2) }
+		b.Cleanup(func() { attributeControlReadHook = nil })
+	}
 	delay := os.Getenv("DC_S5_PLANT_LOCKED_TAIL_DELAY") == "1"
 	version := measurePostgresVersion(b, NewApi(manager))
 	for b.Loop() {

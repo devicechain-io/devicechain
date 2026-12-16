@@ -166,7 +166,7 @@ func (api *Api) fleetCanControl(op *FleetOperation, transition string) bool {
 // now is the database's clock, read in this transaction once the row lock is held, and it is the
 // only time a transition may stamp or compare with: every replica, the driver and the executor's
 // STALLED rule read these stamps against clock_timestamp(), so this process's clock never enters.
-func (api *Api) fleetControl(ctx context.Context, token, transition string, fn func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error)) (*FleetOperation, error) {
+func (api *Api) fleetControl(ctx context.Context, token, transition string, fn func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error), startDigest ...string) (*FleetOperation, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" {
 		return nil, errors.New("a bulk change needs a tenant in the context")
@@ -182,6 +182,9 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		return nil, fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 	}
 	if transition == fleetEventStart && fleetSnapshotV2(head) && head.Dispatch == FleetDispatchReady {
+		if len(startDigest) != 1 || startDigest[0] != head.ContractDigest {
+			return nil, fleetErr(FleetCodeContractDigestMismatch, "the contract digest presented is not the operation's current one")
+		}
 		if _, err := api.reviewFleetSnapshotPlan(ctx, head.ID, head.ContractDigest); err != nil {
 			return nil, err
 		}
@@ -201,7 +204,8 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	}
 	var enteredRunning bool
 	var enteredDispatch, reason string
-	err = db.Transaction(func(tx *gorm.DB) error {
+	guarded := fleetSnapshotV2(head) && transition != fleetEventPause && transition != fleetEventAbort
+	err = api.snapshotWriteTx(db, guarded, func(tx *gorm.DB) error {
 		enteredRunning, enteredDispatch, reason = false, "", ""
 		if err := fleetSetLockTimeout(tx, fleetFenceWait); err != nil {
 			return err
@@ -355,7 +359,7 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 		}
 		return changes, &FleetOperationEvent{Kind: fleetEventStart, Actor: sql.NullString{String: by.Name, Valid: true},
 			ContractVersion: sql.NullInt32{Int32: op.ContractVersion, Valid: true}}, nil
-	})
+	}, contractDigest)
 }
 
 func (api *Api) fleetApproveContract(tx *gorm.DB, op *FleetOperation, by FleetApprover, now time.Time) error {

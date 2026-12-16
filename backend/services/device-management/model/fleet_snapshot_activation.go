@@ -5,8 +5,8 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/ledger"
@@ -27,7 +27,8 @@ type fleetSnapshotActivation struct {
 	reader   *rolloutfence.Reader
 	lifetime time.Duration
 	observe  rolloutfence.Observe
-	until    atomic.Pointer[time.Time]
+	inspect  func(context.Context, []string, rolloutfence.Observe) (rolloutfence.Inspection, error)
+	until    snapshotLeaseCell
 }
 
 // Kept private until the release gate admits production participation. The
@@ -41,7 +42,7 @@ func newFleetSnapshotActivation(db *gorm.DB, instance string, lifetime time.Dura
 	if err != nil {
 		return nil, err
 	}
-	return &fleetSnapshotActivation{ledger: l, reader: l.NewReader(), lifetime: lifetime, observe: snapshotInventory(observe)}, nil
+	return &fleetSnapshotActivation{ledger: l, reader: l.NewReader(), inspect: l.Inspect, lifetime: lifetime, observe: snapshotInventory(observe)}, nil
 }
 
 // The capability is a ledger namespace, not a deployment selector. Always
@@ -90,7 +91,7 @@ func (a *fleetSnapshotActivation) run(ctx context.Context, registrar *rolloutfen
 		}
 		start := time.Now()
 		var writers []rolloutfence.Process
-		inspection, err := a.ledger.Inspect(ctx, []string{snapshotWriter}, func(ctx context.Context, instance string, _ []string, recorded []rolloutfence.Evidence) ([]rolloutfence.Process, error) {
+		inspection, err := a.inspect(ctx, []string{snapshotWriter}, func(ctx context.Context, instance string, _ []string, recorded []rolloutfence.Evidence) ([]rolloutfence.Process, error) {
 			var err error
 			writers, err = a.observe(ctx, instance, []string{snapshotWriter}, recorded)
 			return writers, err
@@ -158,21 +159,53 @@ func (a *fleetSnapshotActivation) verifiedUntil(start time.Time, in rolloutfence
 	return until
 }
 
+func (a *fleetSnapshotActivation) snapshotLease() (snapshotLease, bool) {
+	if !a.reader.Allows(snapshotRequirements()) {
+		return snapshotLease{}, false
+	}
+	cur := a.until.current(time.Now())
+	return *cur, cur.open
+}
+
+func (a *fleetSnapshotActivation) holdsSnapshotLease(l snapshotLease) bool {
+	return a.reader.Allows(snapshotRequirements()) && a.until.holds(l, time.Now())
+}
+
 func (api *Api) snapshotActivated() bool {
-	if api == nil {
-		return false
+	_, _, ok := api.snapshotLease()
+	return ok
+}
+
+// Pin the transaction to the lease observed before BEGIN. A renewal must
+// never extend a write already waiting on a lock, and the returned check
+// fails once that lease closes, even if a later one has opened since.
+func (api *Api) snapshotDeadline(ctx context.Context) (context.Context, context.CancelFunc, func() bool, error) {
+	src, l, ok := api.snapshotLease()
+	if !ok {
+		return nil, nil, nil, errSnapshotInactive
 	}
-	// An install that opted in (fleet_snapshot_scale_preview.go) proves convergence by
-	// its own census. Every other install has no census and falls through.
-	if api.snapshotScale.activated() {
-		return true
+	bounded, cancel := context.WithDeadline(ctx, l.until)
+	return bounded, cancel, func() bool { return src.holdsSnapshotLease(l) }, nil
+}
+
+func (api *Api) snapshotWriteTx(db *gorm.DB, guarded bool, write func(*gorm.DB) error) error {
+	if !guarded {
+		return db.Transaction(write)
 	}
-	if api.fleetSnapshots == nil {
-		return false
+	ctx, cancel, holds, err := api.snapshotDeadline(db.Statement.Context)
+	if err != nil {
+		return err
 	}
-	a := api.fleetSnapshots
-	until := a.until.Load()
-	return until != nil && time.Now().Before(*until) && a.reader.Allows(snapshotRequirements())
+	defer cancel()
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := write(tx); err != nil {
+			return err
+		}
+		if !holds() {
+			return errSnapshotInactive
+		}
+		return ctx.Err()
+	})
 }
 
 var errSnapshotInactive = fleetErr(FleetCodeNotActivated, "snapshot writers have not converged")
@@ -182,7 +215,8 @@ type FleetSnapshotWave = fleetSnapshotWave
 // CreateFleetSnapshotOperation always reserves a v2 patch, even for a
 // single configSet. Resolve the tenant's token once to bind the frozen ID.
 func (api *Api) CreateFleetSnapshotOperation(ctx context.Context, token *string, req *FleetOperationCreateRequest, keys []FleetConfigSetIntent, waves []FleetSnapshotWave, actor string) (*FleetOperation, error) {
-	if _, err := fleetSnapshotPlanTenant(ctx); err != nil {
+	tenant, err := fleetSnapshotPlanTenant(ctx)
+	if err != nil {
 		return nil, err
 	}
 	if token == nil || *token == "" || req == nil || req.Kind != FleetKindConfigSet || len(req.DeviceTokens) != 0 ||
@@ -192,20 +226,73 @@ func (api *Api) CreateFleetSnapshotOperation(ctx context.Context, token *string,
 	if !api.snapshotActivated() {
 		return nil, errSnapshotInactive
 	}
-	snap, err := api.fleetSnapshotRow(ctx, *token)
-	if err != nil {
-		return nil, err
-	}
-	if snap == nil {
-		return nil, fleetErr(FleetCodeSnapshotNotFound, "snapshot not found")
-	}
 	input := *req
 	if input.ConfigSet != nil {
 		keys = []FleetConfigSetIntent{*input.ConfigSet}
 		input.ConfigSet = nil
 	}
 	patch := &fleetSnapshotPatch{V: ledger.SnapshotPlanContractVersion, Keys: keys, Waves: waves}
+	existing, err := api.fleetOperationByToken(ctx, input.Token)
+	if err != nil {
+		return nil, err
+	}
+	var snap *FleetTargetSnapshot
+	if existing != nil {
+		if !fleetSnapshotV2(existing) || existing.SnapshotId.Int64 <= 0 {
+			return nil, fleetErr(FleetCodeConflict, "operation token is already used")
+		}
+		if existing.Dispatch != FleetDispatchPlanning {
+			return api.replaySnapshot(ctx, existing, tenant, *token, &input, actor, patch)
+		}
+		// An interrupted copy still needs its original source, never a
+		// replacement that happens to have the submitted token.
+		snap, err = fleetSnapshotForPlan(api.RDB.DB(ctx), uint(existing.SnapshotId.Int64))
+	} else {
+		snap, err = api.fleetSnapshotRow(ctx, *token)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if snap == nil {
+		return nil, fleetErr(FleetCodeSnapshotNotFound, "snapshot not found")
+	}
+	if snap.Token != *token {
+		return nil, fleetErr(FleetCodeConflict, "snapshot token differs from the reservation")
+	}
 	return api.planSnapshot(ctx, api.snapshotActivated, snap.ID, &input, actor, patch, fleetSnapshotPlanHooks{})
+}
+
+// A sealed replay spends no quota. Normalize against the original approved
+// rate, independent of today's tier, and compare both digests. The source
+// token is part of the contract, while the request binds the numeric ID.
+func (api *Api) replaySnapshot(ctx context.Context, op *FleetOperation, tenant, token string, req *FleetOperationCreateRequest, actor string, patch *fleetSnapshotPatch) (*FleetOperation, error) {
+	var contract FleetOperationContract
+	if err := api.RDB.DB(ctx).Where("operation_id = ? AND version = ?", op.ID, op.ContractVersion).First(&contract).Error; err != nil {
+		return nil, err
+	}
+	var body fleetSnapshotReview
+	if json.Unmarshal([]byte(contract.Body), &body) != nil {
+		return nil, errFleetSnapshotReviewChanged
+	}
+	digest, err := ledger.Digest(body)
+	if err != nil || digest != op.ContractDigest || contract.Digest != digest || body.OperationID != op.ID || body.Token != req.Token {
+		return nil, errFleetSnapshotReviewChanged
+	}
+	safety, err := normalizeFleetSafetyWithLimit(req.Safety, int(op.MaxPostsPerSecond))
+	if err != nil {
+		return nil, err
+	}
+	input := fleetSnapshotPlanRequest{V: 2, Tenant: tenant, SnapshotID: uint(op.SnapshotId.Int64),
+		Name: req.Name, Actor: actor, Kind: req.Kind, Patch: patch, Safety: safety}
+	if _, err := input.normalizeIntent(); err != nil {
+		return nil, err
+	}
+	request, err := ledger.Digest(input)
+	sealed, sealErr := ledger.Digest(body.fleetSnapshotPlanRequest)
+	if err != nil || sealErr != nil || request != sealed || request != op.RequestDigest || token != body.SnapshotToken {
+		return nil, fleetErr(FleetCodeConflict, "operation token is already used by a different request")
+	}
+	return op, nil
 }
 
 func (api *Api) SnapshotCapabilities() ledger.SnapshotPlanCapabilities {

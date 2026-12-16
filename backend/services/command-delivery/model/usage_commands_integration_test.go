@@ -152,6 +152,30 @@ func TestUsageMigrationFrozenAfterTriggerPostgres(t *testing.T) {
 	require.Error(t, <-done, "the server must have rolled back the frozen migration")
 }
 
+func TestPostgresReadUsageAfterTenantReuse(t *testing.T) {
+	api := newPostgresApiOn(t, "dcusagereuse")
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	last := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
+	first := last.AddDate(0, 0, -2)
+	epoch := first.Add(time.Hour)
+	completed := epoch.AddDate(0, 0, 1)
+	require.NoError(t, db.Exec(`TRUNCATE "command-delivery".tenant_usage_commands,
+"command-delivery".tenant_usage_command_stripes, "command-delivery".purged_tenants`).Error)
+	require.NoError(t, db.Exec(`UPDATE "command-delivery".usage_command_coverage
+SET first_day = ?, sealed_through = ?, drained_through = ?`, first, last, last).Error)
+	require.NoError(t, db.Exec(`INSERT INTO "command-delivery".purged_tenants (token, epoch, planted_at, completed_at)
+VALUES ('reused', ?, ?, ?)`, epoch, epoch, completed).Error)
+	require.NoError(t, db.Exec(`INSERT INTO "command-delivery".tenant_usage_commands (tenant_id, day, count)
+VALUES ('reused', ?, 101), ('reused', ?, 52), ('reused', ?, 7)`, first, completed, last).Error)
+	report, err := ReadUsageCommands(t.Context(), api.RDB, "reused", first, last)
+	require.NoError(t, err)
+	require.NotNil(t, report.Epoch)
+	require.True(t, report.Epoch.Equal(epoch))
+	require.Len(t, report.Days, 1)
+	require.Equal(t, last.Format(time.DateOnly), report.Days[0].Day)
+	require.EqualValues(t, 7, *report.Days[0].Count)
+}
+
 func TestUsageBatchResumePostgres(t *testing.T) {
 	base := newPostgresApiOn(t, "dcusagebatch")
 	sys := base.RDB.DB(core.WithSystemContext(t.Context()))

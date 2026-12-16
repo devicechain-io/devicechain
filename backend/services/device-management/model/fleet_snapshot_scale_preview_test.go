@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -149,12 +150,9 @@ func TestSnapshotScaleGuardIsBoundToItsGeneration(t *testing.T) {
 	require.True(t, c.activated())
 	require.False(t, guard(), "a reopening must not validate a post checked before the close")
 	require.True(t, c.guard()())
-
-	lease := FleetLease{Deadline: time.Now().Add(time.Minute), active: c.guard()}
-	require.NoError(t, fleetCheckPostLease(lease, nil))
+	fresh := c.guard()
 	c.withdraw()
-	require.ErrorIs(t, fleetCheckPostLease(lease, nil), errFleetLeaseExpired)
-	require.NoError(t, fleetCheckPostLease(FleetLease{Deadline: time.Now().Add(time.Minute)}, nil), "no guard: unchanged")
+	require.False(t, fresh(), "withdrawn")
 }
 
 // Every dirty census closes at once and restarts the settle period.
@@ -255,7 +253,7 @@ func TestSnapshotScaleWithdrawalUnderAPostRollsItBack(t *testing.T) {
 	t.Cleanup(func() { fleetPostHook = nil })
 	facts, desired := &captureAttr{}, &recordingDesired{}
 	e.api.DeviceAttributePublisher, e.api.DeviceDesiredPublisher = facts, desired
-	require.Equal(t, FleetPostLeaseExpired, e.post(t).Outcome)
+	require.Equal(t, FleetPostFenceRefused, e.post(t).Outcome)
 	require.Empty(t, facts.events)
 	require.Empty(t, desired.snapshot())
 	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
@@ -287,7 +285,7 @@ func TestSnapshotScaleWithdrawalUnderARefusalRollsItBack(t *testing.T) {
 		return got
 	}
 	require.True(t, time.Now().Before(e.lease.Deadline))
-	require.Equal(t, FleetPostLeaseExpired, refuse().Outcome)
+	require.Equal(t, FleetPostFenceRefused, refuse().Outcome)
 	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
 	assertNoSnapshotEffect(t, e)
 
@@ -309,4 +307,18 @@ func TestSnapshotScaleUnconvergedReplicaDrivesNothing(t *testing.T) {
 
 	settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
 	require.Positive(t, e.drive(t).Posted, "the control: a converged replica drives")
+}
+
+// The gauges count a running snapshot operation whether or not activation is open, so a
+// withdrawn census does not make running work vanish from them.
+func TestSnapshotOperationsStayInTheGaugesWhenActivationCloses(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	running := func() float64 {
+		require.NoError(t, e.api.refreshFleetMetrics(e.ctx))
+		return testutil.ToFloat64(bulkMetrics.operations.WithLabelValues(FleetDispatchRunning))
+	}
+	require.Equal(t, 1.0, running())
+	e.api.fleetSnapshots = nil
+	require.False(t, e.api.snapshotActivated())
+	require.Equal(t, 1.0, running(), "activation closed, the operation still runs")
 }

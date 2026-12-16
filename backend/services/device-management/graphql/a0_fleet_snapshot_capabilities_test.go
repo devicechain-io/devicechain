@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
@@ -39,6 +40,30 @@ func TestSnapshotCreateClosed(t *testing.T) {
 	_, errs = execFleet(t, auth.WithClaims(ctx, claims), doc, vars)
 	require.Len(t, errs, 1)
 	require.Contains(t, errs[0], auth.ErrScopeUnsupported.Error())
+}
+
+func TestSnapshotFieldsCannotFallBackToList(t *testing.T) {
+	withEngine(t)
+	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite, auth.FleetOperate, auth.DeviceRead))
+	for field, value := range map[string]any{"snapshotToken": "frozen", "snapshotKeys": []any{}, "snapshotWaves": []any{}} {
+		t.Run(field, func(t *testing.T) {
+			vars := fleetWireRequest("list", "d1")
+			vars["request"].(map[string]any)[field] = value
+			_, errs := execFleet(t, ctx, fleetWirePlan, vars)
+			require.Len(t, errs, 1)
+			require.Contains(t, errs[0], "snapshot review requires a sealed bulk change")
+			_, errs = execFleet(t, ctx, fleetWireCreate, vars)
+			require.Len(t, errs, 1)
+			require.Contains(t, errs[0], "provide one snapshot")
+		})
+	}
+	var count int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.FleetOperation{}).Count(&count).Error)
+	require.Zero(t, count)
+	for _, doc := range []string{fleetWirePlan, fleetWireCreate} {
+		_, errs := execFleet(t, ctx, doc, fleetWireRequest("list", "d1"))
+		require.Empty(t, errs)
+	}
 }
 
 func TestBulkChangeSnapshotCapabilities(t *testing.T) {

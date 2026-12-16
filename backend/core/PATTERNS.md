@@ -17,9 +17,10 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
 | page an in-memory result or apply a request's page to a query | `rdb.Paginate`, `rdb.PageSlice`, `rdb.RdbManager.FindPage` | `backend/core/rdb` |
-| read an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.MaxLookupKeys` | `backend/core/rdb` |
+| read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions` | `backend/core/rdb` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
+| turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly | `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` | `backend/core/typedvalue` |
 | update a loaded row without clobbering a concurrent edit | `rdb.UpdateIfUnmoved`, `rdb.UpdateLoaded`, `rdb.AdvancingFrom`, `rdb.RefuseIfMoved`, `rdb.NewStaleWriteError` | `backend/core/rdb` |
 | write to the Instance object from dcctl with a compare-and-set that survives the operator's own status writes | `bootstrap.retryInstanceCAS`, `bootstrap.instanceCAS`, `bootstrap.updateInstanceMetadata` | `backend/cli/bootstrap` |
 
@@ -49,13 +50,13 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Not for:** a set the service generates itself (a device fleet, every holder of a role), which can pass the ceiling and needs the chunked read below; both helpers refuse a list over MaxLookupKeys with LIMIT_EXCEEDED rather than splitting it
 - **Tags:** sql in list, batch lookup, 65535 parameters, empty slice
 
-### read an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit
+### read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit
 
-- **Use:** `rdb.MaxLookupKeys` (`backend/core/rdb`)
-- **Replaces:** one `WHERE id IN ?` over a slice built from a table scan or a join, which fails as a whole once the set passes 65,535 values and rolls back the transaction around it
-- **Example:** backend/services/device-management/model/api_x509_revocation_kicks.go for chunk := range slices.Chunk(sortedUniqueTokens(...), rdb.MaxLookupKeys)
-- **Not for:** a list the caller supplies (use FindByKeys, which refuses oversize input instead of chunking it); chunking also reads more than one statement, so wrap the loop in ReadSnapshot when the pieces must agree
-- **Tags:** sql in list, chunk, slices.Chunk, batch, sorted ids, lock order
+- **Use:** `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` (`backend/core/rdb`)
+- **Replaces:** one `WHERE id IN ?` over a slice built from a table scan or a join, which fails as a whole once the set passes 65,535 values and rolls back the transaction around it, and the hand-rolled slices.Sort plus slices.Chunk(ids, rdb.MaxLookupKeys) loop
+- **Example:** backend/services/device-management/model/session_kick_pending.go deviceTokensOf
+- **Not for:** a list the caller supplies (use FindByKeys, which refuses oversize input instead of batching it); not for inserts (use CreateChunked); the batches run in the caller's transaction on the handle the callback closes over, so wrap the loop in ReadSnapshot when the pieces must agree
+- **Tags:** sql in list, chunk, batch, sorted ids, lock order, 65535 parameters
 
 ### insert many rows in one transaction
 
@@ -112,3 +113,11 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 - **Not for:** a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 - **Tags:** deadlock, 40P01, 40001, 55P03, unique violation, retry
+
+### turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly
+
+- **Use:** `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` (`backend/core/typedvalue`)
+- **Replaces:** hand-rolled strconv.ParseInt, ParseFloat and ParseBool chains with their own float fallback, which round a LONG such as "9007199254740993.0" to a neighbouring integer. CanonicalLong et al. are for a value being written now; RoundedLong only where a value admitted before exactness was required must read the same way again (a replayed request, a stored intent)
+- **Example:** backend/services/device-management/model/api_attributes.go normalizeNewAttributeValue
+- **Not for:** checking that text is ALREADY canonical (an intent's authored value must be the stored spelling verbatim, so compare against the canonical result rather than accept the raw text), and not for STRING or JSON values, which are stored as written
+- **Tags:** typed value, canonical, long, float64 rounding, attribute, digest

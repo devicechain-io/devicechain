@@ -106,7 +106,16 @@ TAG_RE='^(//go:build (.* )?integration( .*)?|// \+build .*integration.*)$'
 
 # tagged_files lists (relative to the current directory, ./-prefixed) the integration-tagged
 # *_test.go files. Run it from a module root.
-tagged_files() { grep -rlE "$TAG_RE" . --include='*_test.go' 2>/dev/null | sort; }
+#
+# A file whose constraint also names `perf` (`integration && perf`) is the perf lane's, run by
+# .github/workflows/perf.yml; it does not compile under `-tags integration`, so it is not one of
+# this script's tests.
+tagged_files() {
+  local f
+  grep -rlE "$TAG_RE" . --include='*_test.go' 2>/dev/null | sort | while IFS= read -r f; do
+    grep -qE '^//go:build .*\bperf\b' "$f" || printf '%s\n' "$f"
+  done
+}
 
 # gated_files prints the *_test.go files (./-relative, like tagged_files) that exist ONLY with the
 # integration tag, as the compiler's package loader sees it: the test files `go list` reports with
@@ -122,6 +131,28 @@ gated_files() {
 
 # names_in prints the top-level Test functions declared in the files given as arguments.
 names_in() { [ $# -eq 0 ] || sed -n 's/^func \(Test[A-Za-z0-9_]*\)(.*\*testing\.T).*/\1/p' "$@" | sort -u; }
+
+# env_gated_files lists (./-relative, run from a module root) the UNTAGGED *_test.go files that read
+# the DC_IT_PG* connection variables this script exports. Their tests skip without a database in the
+# go job and run only here, so the integration run keeps them even though no build tag names them.
+env_gated_files() {
+  local f
+  grep -rlE 'DC_IT_PG' . --include='*_test.go' 2>/dev/null | sort | while IFS= read -r f; do
+    grep -qE "$TAG_RE" "$f" || printf '%s
+' "$f"
+  done
+}
+
+# run_regexp turns test names (one per line, on stdin) into the anchored -run alternation that selects
+# exactly them: ^(A|B|C)$. It fails on an empty list, because `-run '^()$'` would match nothing and
+# a run that selects nothing is how a gate stays green over coverage it lost.
+run_regexp() {
+  local joined
+  joined=$(sed '/^$/d' | sort -u | paste -sd'|' -)
+  [ -n "$joined" ] || return 1
+  printf '^(%s)$
+' "$joined"
+}
 
 # pairs_in prints `package TestName` for every top-level Test function declared in the files given
 # as arguments (./-relative, run from a module root): a file's package is the module path joined
@@ -701,6 +732,29 @@ if [ "$MODE" = "self-test" ]; then
   [[ "$out" == *"big: HEAD-SENTINEL"* && "$out" == *"big: TAIL-SENTINEL"* ]] || { echo "self-test FAILED: failing_test_output lost its head or tail sentinel: [$out]"; exit 1; }
   [[ "$out" != *"big: MIDDLE-SENTINEL"* ]] || { echo "self-test FAILED: failing_test_output kept the omitted middle: [$out]"; exit 1; }
   [[ "$out" == *"(36 line(s) of TestBig left out between its first 3 and its last 4)"* ]] || { echo "self-test FAILED: failing_test_output omission count is not exact (43-3-4=36): [$out]"; exit 1; }
+  # The -run filter: anchored alternation, de-duplicated, and an empty list is refused.
+  [ "$(printf 'TestB
+TestA
+TestB
+' | run_regexp)" = '^(TestA|TestB)$' ] || { echo "self-test FAILED: run_regexp built [$(printf 'TestB
+TestA
+' | run_regexp)]"; exit 1; }
+  if printf '
+' | run_regexp >/dev/null 2>&1; then echo "self-test FAILED: run_regexp accepted an empty test list"; exit 1; fi
+  # env_gated_files: an untagged file reading DC_IT_PG* is kept, a tagged one is not double-listed, a plain one is not.
+  eg=$(mktemp -d)
+  ( cd "$eg" && printf '// x
+
+package a
+// DC_IT_PGHOST
+' > env_test.go && printf '//go:build integration
+
+package a
+// DC_IT_PGHOST
+' > tagged_test.go && printf 'package a
+' > plain_test.go &&
+    [ "$(env_gated_files)" = './env_test.go' ] ) || { rm -rf "$eg"; echo "self-test FAILED: env_gated_files selected the wrong files"; exit 1; }
+  rm -rf "$eg"
   echo "self-test passed: no-tests-ran, per-test, plan and package-selection checks and the failure evidence reject bad inputs and accept real coverage"
   exit 0
 fi
@@ -844,7 +898,28 @@ for m in "${modules[@]}"; do
   # package builds tables of hundreds of chunks to test the chunk ceiling of its startup
   # migrations, which takes several minutes on its own. A package that hits the default dies
   # with a panic naming whichever test happened to be running, which reads as that test's fault.
-  out=$(cd "$m" && go test -tags integration -count=1 -p 2 -timeout 30m -v "${pkgs[@]}" 2>&1)
+  # 🔴 ONLY THE INTEGRATION TESTS RUN HERE, NOT THE WHOLE PACKAGE. A package that carries a tagged file
+  # used to run EVERY test in it under the tag, so its untagged unit tests (which the go job already
+  # runs, without a database) ran a second time in this slower leg. The -run filter is the top-level tests
+  # declared in the tagged files plus those in untagged files that read DC_IT_PG* (they skip in the go
+  # job and run only here). Nothing is lost silently: the per-test guard below still requires every
+  # tagged test to have started, and dropped_covered proves every test the filter leaves out is
+  # declared in an untagged file, i.e. is one the go job runs. DC_IT_RUN_ALL=1 runs whole packages again.
+  runre=""
+  if [ "${DC_IT_RUN_ALL:-}" != 1 ]; then
+    sel_files=()
+    while IFS= read -r f; do [ -n "$f" ] && sel_files+=("$f"); done < <(cd "$m" && { tagged_files; env_gated_files; })
+    if ! runre=$(cd "$m" && names_in "${sel_files[@]}" | run_regexp); then
+      echo "  FAILED: $name carries integration-tagged files but no Test function was found in them"
+      rc=1
+      continue
+    fi
+  fi
+  if [ -n "$runre" ]; then
+    out=$(cd "$m" && go test -tags integration -count=1 -p 2 -timeout 30m -v -run "$runre" "${pkgs[@]}" 2>&1)
+  else
+    out=$(cd "$m" && go test -tags integration -count=1 -p 2 -timeout 30m -v "${pkgs[@]}" 2>&1)
+  fi
   status=$?
   ran=$(printf '%s\n' "$out" | ran_count)
   # Summaries always; PASS lines are not summaries — core alone emits 1131 of them and they
@@ -903,6 +978,35 @@ for m in "${modules[@]}"; do
     if [ -n "$gone" ]; then
       echo "  FAILED: $name carries integration-tagged tests that did not execute:"
       printf '%s\n' "$gone" | sed 's/^/            /'
+      rc=1
+    fi
+  fi
+  if [ -n "$runre" ]; then
+    # Every test the tag compiles into these packages is either selected above or declared in an
+    # untagged file (which the go job runs). A test that is neither was lost by the filter.
+    if listed=$(cd "$m" && go test -tags integration -list '.*' "${pkgs[@]}" 2>/dev/null | tr -d '' | grep -E '^Test' | sort -u); then
+      selected=$(cd "$m" && names_in "${sel_files[@]}")
+      untagged=()
+      while IFS= read -r f; do [ -n "$f" ] && untagged+=("$f"); done < <(cd "$m" && comm -23 <(find . -name '*_test.go' | sort) <(printf '%s
+' "${sel_files[@]}" "${files[@]}" | sort -u))
+      declared=$(cd "$m" && names_in "${untagged[@]}")
+      lost=$(comm -23 <(comm -23 <(printf '%s
+' "$listed") <(printf '%s
+' "$selected" | sort -u)) <(printf '%s
+' "$declared" | sort -u))
+      echo "  integration set: $(printf '%s
+' "$selected" | grep -c .) selected, $(comm -23 <(printf '%s
+' "$listed") <(printf '%s
+' "$selected" | sort -u) | grep -c .) unit tests left to the go jobs (listed $(printf '%s
+' "$listed" | grep -c .) under the tag)"
+      if [ -n "$lost" ]; then
+        echo "  FAILED: $name: tests the integration tag compiles in that the -run filter dropped and no untagged file declares:"
+        printf '%s
+' "$lost" | sed 's/^/            /'
+        rc=1
+      fi
+    else
+      echo "  FAILED: $name: could not list the tests under the tag to prove the filter dropped none"
       rc=1
     fi
   fi

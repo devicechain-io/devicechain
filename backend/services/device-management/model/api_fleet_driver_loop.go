@@ -42,8 +42,32 @@ type fleetDriverState struct {
 // runs while every device-management pod is this build with the opt-in, and
 // DriveFleetOperation holds an opted-in replica whose census is not open, so it
 // never counts permits the earlier way beside peers that count them the scale way.
-func (api *Api) FleetScalePacing() bool {
-	return api.fleetDriver.scale && (api.snapshotScale == nil || api.snapshotScale.activated())
+func (api *Api) FleetScalePacing() bool { return api.fleetScaleMode().on }
+
+// fleetScaleMode is one pass's accounting rule, decided once and pinned to the census
+// lease it was decided under, so a pass that sampled the scale rule cannot go on
+// charging scale permits, or posting under them, after the census withdrew it.
+type fleetScaleMode struct {
+	on bool
+	// held is nil where no census can change the rule mid-pass.
+	held func() bool
+}
+
+func (m fleetScaleMode) holds() bool { return m.held == nil || m.held() }
+
+func (api *Api) fleetScaleMode() fleetScaleMode {
+	if !api.fleetDriver.scale {
+		return fleetScaleMode{}
+	}
+	c := api.snapshotScale
+	if c == nil {
+		return fleetScaleMode{on: true}
+	}
+	l, ok := c.snapshotLease()
+	if !ok {
+		return fleetScaleMode{held: func() bool { return false }}
+	}
+	return fleetScaleMode{on: true, held: func() bool { return c.holdsSnapshotLease(l) }}
 }
 
 type fleetDriverCandidate struct {

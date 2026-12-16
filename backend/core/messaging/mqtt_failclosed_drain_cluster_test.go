@@ -247,6 +247,55 @@ func (dc *drainCluster) awaitSettled() {
 	}, 2*time.Minute, 250*time.Millisecond, "the cluster never settled")
 }
 
+// drainWatchPass waits for one actual watch pass. Even after awaitSettled, the
+// replicated locks bucket can still report the previous pass's key as taken.
+// Like the watch, don't count a skipped pass: it neither writes nor samples
+// the gauges. Allow the same lock lifetime as startup, and surface every error
+// and the first non-skipped result, even if it made no progress.
+func drainWatchPass(t *testing.T, mgr *NatsManager, m *MqttFailClosedMetrics) mqttFailClosedReport {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), mqttFailClosedLockWait)
+	defer cancel()
+	for {
+		rep, err := mgr.checkMqttFailClosed(ctx, m)
+		require.NoError(t, err)
+		if rep.standing != mqttStandingSkipped {
+			return rep
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("the drain watch never acquired the lock")
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// Hold the lock for the first attempt, then free it as the next one starts.
+// A single check returns nil error but has not made the requested pass.
+func TestDrainWatchPassDoesNotCountASkippedCheck(t *testing.T) {
+	f := newFcFleet(t)
+	f.start("on", true, 0)
+	off := f.start("off", false, 0).nmgr
+	f.clock.advance(mqttFailClosedLeaseTTL)
+	kv, err := off.mqttFailClosedLockBucket()
+	require.NoError(t, err)
+	key := kvKey(mqttFailClosedLockName)
+	rev, err := kv.Create(key, []byte("another pod"))
+	require.NoError(t, err)
+	attempts := 0
+	off.mqttPassHook = func(point string) {
+		if point == "decided" {
+			attempts++
+			if attempts == 2 {
+				require.NoError(t, kv.Delete(key, nats.LastRevision(rev)))
+			}
+		}
+	}
+	rep := drainWatchPass(t, off, nil)
+	require.True(t, rep.released, "a skipped check did not release the store")
+	require.Equal(t, 2, attempts)
+}
+
 // falseZeroJS answers ConsumerInfo for one durable with what a consumer leader whose copy of
 // the store is behind answers (nats-server 2.15, consumer.checkNumPending): nothing pending and
 // nothing awaiting an ack, with its real ack floor and delivered position. That answer is read
@@ -544,8 +593,7 @@ func TestAFinishNeverTrustsAZeroPendingCountOverABacklog(t *testing.T) {
 			fz := &falseZeroJS{JetStreamContext: dc.js, durable: ev.Name}
 			off := dc.manager(false, fz, clock)
 			clock.advance(mqttFailClosedLeaseTTL)
-			rep, err := off.checkMqttFailClosed(context.Background(), nil)
-			require.NoError(t, err)
+			rep := drainWatchPass(t, off, nil)
 			require.True(t, rep.released, "premise: the store was released")
 			clock.advance(mqttFailClosedReleaseGrace)
 
@@ -559,12 +607,11 @@ func TestAFinishNeverTrustsAZeroPendingCountOverABacklog(t *testing.T) {
 
 			// The first pass after the grace records the cut, which the control needs.
 			m := fcMetrics(guardInstance)
-			rep, err = off.checkMqttFailClosed(context.Background(), m)
-			require.NoError(t, err)
+			rep = drainWatchPass(t, off, m)
 			si, err := dc.js.StreamInfo(MqttMessageStore)
 			require.NoError(t, err)
 			cut, ok := si.Config.Metadata[mqttFailClosedDrainToKey]
-			require.True(t, ok, "premise: the pass recorded the drain cut")
+			require.Truef(t, ok, "premise: the pass recorded the drain cut (report: %+v)", rep)
 			drainTo, err := strconv.ParseUint(cut, 10, 64)
 			require.NoError(t, err)
 
@@ -595,8 +642,7 @@ func TestAFinishNeverTrustsAZeroPendingCountOverABacklog(t *testing.T) {
 					_, err := dc.js.ConsumerInfo(MqttMessageStore, d.Name)
 					require.NoErrorf(t, err, "pass %d: the durable %s stays", i, d.Name)
 				}
-				rep, err = off.checkMqttFailClosed(context.Background(), m)
-				require.NoError(t, err)
+				rep = drainWatchPass(t, off, m)
 			}
 			require.False(t, rep.finished)
 			// The gauge: the events durable's backlog is withdrawn, not exported as the 0 its
