@@ -65,7 +65,7 @@ expect_fail run E-a S0_FAKE_CASE=field-present
 grep -q 'E-a FAILS' "$d/out" || fail 'deletion protection field did not stop experiment'
 # Sandbox mode: one project swept by the scheduled reaper. Each planted reaper defect must stop the run
 # before any creation, and a healthy one must stamp a ttl on every cluster and create no canary project.
-for bad in reaper-paused reaper-stale reaper-failed reaper-wrong-identity reaper-other-project reaper-never-ran wrong-project lien cluster-exists-own; do
+for bad in reaper-paused reaper-stale reaper-failed reaper-wrong-identity reaper-other-project reaper-never-ran reaper-exec-failed wrong-project lien cluster-exists-own; do
   : >"$d/calls"
   expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE="$bad"
   if grep -q 'container clusters create' "$d/calls"; then fail "sandbox $bad reached experiment creation"; fi

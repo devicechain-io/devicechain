@@ -15,9 +15,11 @@ Every doubt resolves toward deletion: a reaper that keeps what it cannot underst
 gets forgotten. A cluster already STOPPING is left to finish.
 
 The run exits non-zero when it could not see every location or a delete was refused, so a failed
-sweep is a failed job execution, not a quiet log line; the next tick retries. GKE refuses to delete a
-cluster with an operation in flight (CLUSTER_ALREADY_HAS_OPERATION, e.g. one still being created), so
-an expired cluster caught mid-create is deleted one tick later, and that tick's execution fails.
+sweep is a failed job execution, not a quiet log line; the next tick retries. The one refusal that is
+not a failure is GKE's CLUSTER_ALREADY_HAS_OPERATION: the cluster is busy (most often still being
+created), and the delete is logged as `deferred` and sent again next tick. Counting it as a failure
+would fail every tick that meets a cluster mid-create, and a reaper that fails routinely is one whose
+failures stop being read.
 
   python3 reaper.py               sweep REAPER_PROJECT (inside the job)
   REAPER_DRY_RUN=1 python3 reaper.py
@@ -26,6 +28,7 @@ an expired cluster caught mid-create is deleted one tick later, and that tick's 
   python3 reaper.py --self-test   the decision table and the dry run, offline
 """
 import datetime
+import io
 import json
 import os
 import sys
@@ -80,6 +83,9 @@ def call(method, url, token=None, metadata=False):
         return json.loads(response.read() or b"{}")
 
 
+BUSY = "CLUSTER_ALREADY_HAS_OPERATION"
+
+
 def sweep(call=call):
     project = os.environ["REAPER_PROJECT"]
     dry_run = os.environ.get("REAPER_DRY_RUN", "") not in ("", "0")
@@ -92,7 +98,7 @@ def sweep(call=call):
         log(severity="ERROR", event="missing-zones", zones=listing["missingZones"])
         failed = True
     clusters = listing.get("clusters", [])
-    deleted = kept = 0
+    deleted = kept = deferred = 0
     for cluster in clusters:
         name, location = cluster.get("name"), cluster.get("location")
         delete, reason = decide(cluster, now, max_age)
@@ -111,11 +117,17 @@ def sweep(call=call):
             log(severity="NOTICE", event="delete", cluster=name, location=location, reason=reason,
                 operation=operation.get("name"))
         except urllib.error.HTTPError as error:
+            body = error.read().decode("utf-8", "replace")[:500]
+            if error.code == 400 and BUSY in body:
+                deferred += 1
+                log(severity="WARNING", event="deferred", cluster=name, location=location, reason=reason,
+                    detail="an operation is in flight; the next tick deletes it")
+                continue
             failed = True
             log(severity="ERROR", event="delete-refused", cluster=name, location=location,
-                reason=reason, http=error.code, body=error.read().decode("utf-8", "replace")[:500])
+                reason=reason, http=error.code, body=body)
     log(severity="ERROR" if failed else "INFO", event="sweep", project=project, dry_run=dry_run,
-        clusters=len(clusters), deleted=deleted, kept=kept, failed=failed)
+        clusters=len(clusters), deleted=deleted, kept=kept, deferred=deferred, failed=failed)
     return 1 if failed else 0
 
 
@@ -166,6 +178,19 @@ def self_test():
         sweep(call=fake)
         if [m for m in sent if m == "DELETE"] != want:
             print("WRONG dry_run=%r sent %s" % (dry, sent))
+            bad += 1
+    # A busy cluster defers and the sweep still succeeds; any other refusal fails it.
+    for code, body, want in ((400, '{"error":{"status":"FAILED_PRECONDITION","details":[{"reason":"%s"}]}}' % BUSY, 0),
+                             (403, '{"error":{"status":"PERMISSION_DENIED"}}', 1),
+                             (400, '{"error":{"status":"FAILED_PRECONDITION"}}', 1)):
+        def refusing(method, url, token=None, metadata=False):
+            if method == "DELETE":
+                raise urllib.error.HTTPError(url, code, "refused", None, io.BytesIO(body.encode()))
+            return {"access_token": "t"} if metadata else listing
+        os.environ.update(REAPER_PROJECT="p", REAPER_DRY_RUN="")
+        got = sweep(call=refusing)
+        if got != want:
+            print("WRONG refusal http=%d body=%s exited %d, want %d" % (code, body, got, want))
             bad += 1
     print("self-test:", "PASS" if bad == 0 else "FAIL (%d)" % bad)
     return 1 if bad else 0

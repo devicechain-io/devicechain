@@ -155,7 +155,11 @@ if tool == "gcloud":
                    dict(name="REAPER_MAX_AGE_SECONDS", value="14400")]
             emit({"spec": {"template": {"spec": {"template": {"spec": {"serviceAccountName": reaper,
                   "containers": [{"env": env}]}}}}}})
-        emit([] if case == "reaper-never-ran" else [{"status": {"succeededCount": 1, "completionTime": ago(600)}}])
+        # Newest first, as the list returns it: a tick still running, then the last finished one.
+        finished = {"succeededCount": 1} if case != "reaper-exec-failed" else {"failedCount": 1}
+        emit([] if case == "reaper-never-ran" else [
+            {"metadata": {"creationTimestamp": ago(30)}, "status": {}},
+            {"metadata": {"creationTimestamp": ago(1800)}, "status": dict(finished, completionTime=ago(1700))}])
     if args[:3] == ["scheduler", "jobs", "create"]:
         if case == "scheduler-error":
             sys.exit(1)

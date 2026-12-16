@@ -103,7 +103,7 @@ sandbox_reaper_preflight() {
   local where=(--project="$FLEET_S0_PROJECT")
   timeout 300 gcloud scheduler jobs describe gke-reaper "${where[@]}" --location="$FLEET_S0_SCHEDULER_LOCATION" --format=json >"$S0_OUT/reaper-schedule.json"
   timeout 300 gcloud run jobs describe gke-reaper "${where[@]}" --region="$FLEET_S0_SCHEDULER_LOCATION" --format=json >"$S0_OUT/reaper-job.json"
-  timeout 300 gcloud run jobs executions list --job=gke-reaper "${where[@]}" --region="$FLEET_S0_SCHEDULER_LOCATION" --limit=1     --sort-by=~metadata.creationTimestamp --format=json >"$S0_OUT/reaper-executions.json"
+  timeout 300 gcloud run jobs executions list --job=gke-reaper "${where[@]}" --region="$FLEET_S0_SCHEDULER_LOCATION" --limit=5     --sort-by=~metadata.creationTimestamp --format=json >"$S0_OUT/reaper-executions.json"
   python3 - "$S0_OUT" "$FLEET_S0_PROJECT" "$FLEET_S0_SCHEDULER_LOCATION" "$S0_REAPER" "${FLEET_S0_REAPER_FRESH_SECONDS:-2700}" <<'PY' || die "the sandbox reaper is not armed, not ticking, or not this project's"
 import datetime,json,pathlib,sys
 d,project,region,reaper,fresh=pathlib.Path(sys.argv[1]),sys.argv[2],sys.argv[3],sys.argv[4],int(sys.argv[5])
@@ -124,7 +124,10 @@ assert env.get("REAPER_PROJECT")==project, "reaper job sweeps another project"
 assert int(env.get("REAPER_MAX_AGE_SECONDS","0"))<=14400, "reaper age ceiling above 4 hours"
 e=json.loads((d/"reaper-executions.json").read_text())
 assert e, "reaper job has never run"
-st=e[0]["status"]
+# Judge the newest FINISHED execution: the newest one may still be running (a tick that just fired).
+done=sorted((x for x in e if x.get("status",{}).get("completionTime")), key=lambda x: x["metadata"]["creationTimestamp"])
+assert done, "reaper job has never finished a run"
+st=done[-1]["status"]
 assert st.get("succeededCount",0)>=1 and (now-t(st["completionTime"])).total_seconds()<=fresh, "latest reaper execution did not succeed recently"
 print("sandbox reaper: armed, last fired", s["lastAttemptTime"], "last succeeded", st["completionTime"])
 PY

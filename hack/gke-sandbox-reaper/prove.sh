@@ -76,9 +76,9 @@ for spec in "reaper-nc-expired:1" "reaper-nc-keep:$keep_ttl"; do
     --disk-type=pd-standard --disk-size=16 --labels="ttl=${spec##*:},purpose=reaper-negative-control" --async >/dev/null
 done
 # Both controls must be RUNNING before the execution that judges them starts: GKE refuses to delete a
-# cluster whose create is still in flight (CLUSTER_ALREADY_HAS_OPERATION), and the reaper reports that
-# as a failed sweep and retries on the next tick, so judging a tick that met a PROVISIONING control
-# would measure GKE's create latency, not the reaper (the first hardened run found exactly that).
+# cluster whose create is still in flight (CLUSTER_ALREADY_HAS_OPERATION), and the reaper defers that
+# delete to the next tick, so judging a tick that met a PROVISIONING control would measure GKE's create
+# latency, not the reaper (the first hardened run found exactly that).
 deadline=$((SECONDS + 1200))
 for c in "${controls[@]}"; do
   until [[ $(state "$c") == RUNNING ]]; do
