@@ -109,7 +109,7 @@ jobs:
     services:
       postgres:
         # The same pinned image hack/integration-tests.sh starts.
-        image: timescale/timescaledb:latest-pg16@sha256:61f891691050da6032023c01ea885730eeeba06b7c17b403e7d0b9c49c37dfe9
+        image: mirror.gcr.io/timescale/timescaledb@sha256:61f891691050da6032023c01ea885730eeeba06b7c17b403e7d0b9c49c37dfe9
         env:
           POSTGRES_PASSWORD: postgres
         ports:
