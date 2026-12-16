@@ -87,6 +87,9 @@ if tool == "gcloud":
         emit("")
     if args[:3] == ["compute", "instances", "list"]:
         emit("gke-s0-e-i-node-1")
+    if args[:3] == ["compute", "disks", "delete"] and case == "leak":
+        print("ERROR: transient backend error", file=sys.stderr)
+        sys.exit(1)
     if args[:3] == ["compute", "disks", "create"] or args[:3] == ["compute", "disks", "delete"]:
         emit("")
     if args[:3] == ["compute", "disks", "snapshot"]:

@@ -40,16 +40,21 @@ finish() {
   [[ ! -d $S0_OUT/gcs ]] || touch "$S0_OUT/gcs/release"
   if [[ -n ${S0_WRITER_PID:-} ]]; then kill "$S0_WRITER_PID" 2>/dev/null; wait "$S0_WRITER_PID"; fi
   if [[ -n ${S0_DISABLED_IDENTITY:-} ]]; then
-    gcloud iam service-accounts enable "$S0_DISABLED_IDENTITY" --project="$FLEET_S0_PROJECT" --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
+    timeout 300 gcloud iam service-accounts enable "$S0_DISABLED_IDENTITY" --project="$FLEET_S0_PROJECT" --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   fi
   if [[ -n ${S0_B2_CONDITION:-} ]]; then
-    gcloud projects remove-iam-policy-binding "$FLEET_S0_PROJECT" --member="$S0_B2_MEMBER"       --role="projects/$FLEET_S0_PROJECT/roles/fleetS0ClusterDelete" --condition="$S0_B2_CONDITION" --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
+    timeout 300 gcloud projects remove-iam-policy-binding "$FLEET_S0_PROJECT" --member="$S0_B2_MEMBER"       --role="projects/$FLEET_S0_PROJECT/roles/fleetS0ClusterDelete" --condition="$S0_B2_CONDITION" --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   fi
   if [[ ${S0_RESTORE_UPDATE_ROLE:-} == true ]]; then
-    gcloud projects add-iam-policy-binding "$FLEET_S0_PROJECT" --member="serviceAccount:$FLEET_S0_UPDATE_ONLY_IDENTITY"       --role="projects/$FLEET_S0_PROJECT/roles/$FLEET_S0_UPDATE_ONLY_ROLE" --condition=None --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
+    timeout 300 gcloud projects add-iam-policy-binding "$FLEET_S0_PROJECT" --member="serviceAccount:$FLEET_S0_UPDATE_ONLY_IDENTITY"       --role="projects/$FLEET_S0_PROJECT/roles/$FLEET_S0_UPDATE_ONLY_ROLE" --condition=None --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   fi
   pg_cleanup >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   kind_cleanup >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
+  if [[ -s $S0_OUT/leaked ]]; then
+    echo "fleet-s0 ERROR: billable resources were left behind and must be removed by hand:" >>"$S0_OUT/transcript.log"
+    cat "$S0_OUT/leaked" >>"$S0_OUT/transcript.log"
+    cleanup_rc=1
+  fi
   (( cleanup_rc == 0 || rc != 0 )) || rc=$cleanup_rc
   if [[ -s $S0_OUT/results.jsonl ]]; then
     python3 - "$S0_OUT" "$S0_TOFU_VERSION" "$FLEET_S0_PROVIDER_VERSION" <<'PY'

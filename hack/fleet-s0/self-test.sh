@@ -198,7 +198,11 @@ PY
       E-f2) bad=token-server-error ;;
       E-g) bad=cross-schema-open ;; # pg observations have no mandatory behavioural verdict.
       E-j) bad=cross-schema-open ;;
-      E-k) bad=no-disk ;;
+      E-k)
+        bad=no-disk
+        # A survivor the probe cannot remove after recording it fails the run, by name.
+        expect_fail run E-k S0_FAKE_CASE=leak
+        grep -q 'LEAKED' "$d/out" || fail 'E-k left a billable disk behind without failing the run' ;;
       E-l) bad=forged-termination ;;
       *) fail "unknown self-test id" ;;
     esac

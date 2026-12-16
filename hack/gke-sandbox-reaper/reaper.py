@@ -18,7 +18,10 @@ The run exits non-zero when it could not see every location or a delete was refu
 sweep is a failed job execution, not a quiet log line; the next tick retries.
 
   python3 reaper.py               sweep REAPER_PROJECT (inside the job)
-  python3 reaper.py --self-test   the decision table, offline
+  REAPER_DRY_RUN=1 python3 reaper.py
+                                  the same sweep, read-only: logs `would-delete`, deletes nothing
+                                  (e.g. `gcloud run jobs execute gke-reaper --update-env-vars REAPER_DRY_RUN=1`)
+  python3 reaper.py --self-test   the decision table and the dry run, offline
 """
 import datetime
 import json
@@ -75,8 +78,9 @@ def call(method, url, token=None, metadata=False):
         return json.loads(response.read() or b"{}")
 
 
-def sweep():
+def sweep(call=call):
     project = os.environ["REAPER_PROJECT"]
+    dry_run = os.environ.get("REAPER_DRY_RUN", "") not in ("", "0")
     max_age = int(os.environ.get("REAPER_MAX_AGE_SECONDS", DEFAULT_MAX_AGE_SECONDS))
     token = call("GET", METADATA_TOKEN, metadata=True)["access_token"]
     listing = call("GET", "%s/projects/%s/locations/-/clusters" % (CONTAINER, project), token)
@@ -95,6 +99,10 @@ def sweep():
             log(severity="INFO", event="keep", cluster=name, location=location, reason=reason)
             continue
         url = "%s/projects/%s/locations/%s/clusters/%s" % (CONTAINER, project, location, name)
+        if dry_run:
+            deleted += 1
+            log(severity="NOTICE", event="would-delete", cluster=name, location=location, reason=reason)
+            continue
         try:
             operation = call("DELETE", url, token)
             deleted += 1
@@ -104,7 +112,7 @@ def sweep():
             failed = True
             log(severity="ERROR", event="delete-refused", cluster=name, location=location,
                 reason=reason, http=error.code, body=error.read().decode("utf-8", "replace")[:500])
-    log(severity="ERROR" if failed else "INFO", event="sweep", project=project,
+    log(severity="ERROR" if failed else "INFO", event="sweep", project=project, dry_run=dry_run,
         clusters=len(clusters), deleted=deleted, kept=kept, failed=failed)
     return 1 if failed else 0
 
@@ -144,6 +152,18 @@ def self_test():
     for defect in (lambda c, n, m: (False, "planted keep-all"), lambda c, n, m: (True, "planted delete-all")):
         if all(defect(c, now, DEFAULT_MAX_AGE_SECONDS)[0] == w for _, c, w in cases):
             print("WRONG negative control: a planted defect passed the table")
+            bad += 1
+    # The dry run lists and decides, and never sends a DELETE; the live sweep does send one.
+    listing = {"clusters": [dict(name="old", location="z", createTime=at(5 * hour), resourceLabels={"ttl": "1"})]}
+    for dry, want in (("1", []), ("", ["DELETE"])):
+        sent = []
+        def fake(method, url, token=None, metadata=False):
+            sent.append(method)
+            return {"access_token": "t"} if metadata else listing if method == "GET" else {"name": "op"}
+        os.environ.update(REAPER_PROJECT="p", REAPER_DRY_RUN=dry)
+        sweep(call=fake)
+        if [m for m in sent if m == "DELETE"] != want:
+            print("WRONG dry_run=%r sent %s" % (dry, sent))
             bad += 1
     print("self-test:", "PASS" if bad == 0 else "FAIL (%d)" % bad)
     return 1 if bad else 0

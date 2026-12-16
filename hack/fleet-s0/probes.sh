@@ -45,8 +45,8 @@ probe_b() {
 # resource name) and the same delete must then succeed, or the refusal proves nothing.
 b2_permissions() { # identity -> prints the project-level permissions it holds among those asked
   local token code
-  token="$(gcloud auth print-access-token --impersonate-service-account="$1")" || die "could not issue a token for $1"
-  code="$(curl --silent --show-error --output "$S0_OUT/b2-perms.json" --write-out '%{http_code}'     --header "Authorization: Bearer $token" --header 'Content-Type: application/json'     --data '{"permissions":["container.clusters.delete","container.clusters.create","container.clusters.update"]}'     "https://cloudresourcemanager.googleapis.com/v1/projects/$FLEET_S0_PROJECT:testIamPermissions")" || die "permission-probe transport failure"
+  token="$(timeout 120 gcloud auth print-access-token --impersonate-service-account="$1")" || die "could not issue a token for $1"
+  code="$(curl --silent --show-error --max-time 60 --output "$S0_OUT/b2-perms.json" --write-out '%{http_code}'     --header "Authorization: Bearer $token" --header 'Content-Type: application/json'     --data '{"permissions":["container.clusters.delete","container.clusters.create","container.clusters.update"]}'     "https://cloudresourcemanager.googleapis.com/v1/projects/$FLEET_S0_PROJECT:testIamPermissions")" || die "permission-probe transport failure"
   [[ $code == 200 ]] || die "testIamPermissions HTTP $code"
   python3 -c 'import json,sys; print(" ".join(sorted(json.load(open(sys.argv[1])).get("permissions",[]))))' "$S0_OUT/b2-perms.json"
 }
@@ -62,7 +62,7 @@ probe_b2() {
   [[ " $held " != *" container.clusters.delete "* ]] || die "the console identity already holds container.clusters.delete: nothing to refuse"
   [[ " $held " == *" container.clusters.create "* ]] || die "the console identity cannot create clusters: not the console's intended roles"
   create_cluster s0-e-b2
-  out="$(cluster_gc delete s0-e-b2 --impersonate-service-account="$who" 2>&1)" || rc=$?
+  out="$(timeout 1800 gcloud container clusters delete s0-e-b2 --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --quiet --impersonate-service-account="$who" 2>&1)" || rc=$?
   printf '%s
 ' "$out"
   if (( rc == 0 )); then
@@ -72,18 +72,18 @@ probe_b2() {
   grep -Eq 'Required "container\.clusters\.delete" permission|PERMISSION_DENIED' <<<"$out" ||
     die "the console identity's delete failed, but not with a missing-permission error"
   refused_text="$(grep -Eo 'Required "container\.clusters\.delete" permission\(s\)|PERMISSION_DENIED' <<<"$out" | sed -n '1p')"
-  [[ $(cluster_gc describe s0-e-b2 --format='value(status)') == RUNNING ]] || die "s0-e-b2 is not RUNNING after the refusal"
+  [[ $(timeout 300 gcloud container clusters describe s0-e-b2 --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --format='value(status)') == RUNNING ]] || die "s0-e-b2 is not RUNNING after the refusal"
   # Control: delete on THIS cluster only, through a condition on the resource name.
   check_delete_role fleetS0ClusterDelete container.clusters.delete "$FLEET_S0_PROJECT"
   S0_B2_CONDITION="expression=resource.name.endsWith('/clusters/s0-e-b2'),title=s0-e-b2-only-$S0_RUN"
   export S0_B2_CONDITION S0_B2_MEMBER="serviceAccount:$who"
-  gcloud projects add-iam-policy-binding "$FLEET_S0_PROJECT" --member="$S0_B2_MEMBER"     --role="projects/$FLEET_S0_PROJECT/roles/fleetS0ClusterDelete" --condition="$S0_B2_CONDITION" --quiet >/dev/null
+  timeout 300 gcloud projects add-iam-policy-binding "$FLEET_S0_PROJECT" --member="$S0_B2_MEMBER"     --role="projects/$FLEET_S0_PROJECT/roles/fleetS0ClusterDelete" --condition="$S0_B2_CONDITION" --quiet >/dev/null
   held="$(b2_permissions "$who")"
   [[ " $held " != *" container.clusters.delete "* ]] || die "the conditional grant reads as project-wide delete"
   start="$(date +%s)"
   deadline=$((SECONDS + ${FLEET_S0_IAM_PROPAGATION_SECONDS:-420}))
   while :; do
-    rc=0; out="$(cluster_gc delete s0-e-b2 --impersonate-service-account="$who" 2>&1)" || rc=$?
+    rc=0; out="$(timeout 1800 gcloud container clusters delete s0-e-b2 --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --quiet --impersonate-service-account="$who" 2>&1)" || rc=$?
     if (( rc == 0 )); then granted_after=$(( $(date +%s) - start )); break; fi
     grep -Eq 'Required "container\.clusters\.delete" permission|PERMISSION_DENIED' <<<"$out" ||
       { printf '%s
@@ -92,7 +92,7 @@ probe_b2() {
 ' "$out"; die "the per-cluster grant never let the delete through: the refusal proves nothing"; }
     sleep "${FLEET_S0_POLL_SECONDS:-30}"
   done
-  gcloud projects remove-iam-policy-binding "$FLEET_S0_PROJECT" --member="$S0_B2_MEMBER"     --role="projects/$FLEET_S0_PROJECT/roles/fleetS0ClusterDelete" --condition="$S0_B2_CONDITION" --quiet >/dev/null
+  timeout 300 gcloud projects remove-iam-policy-binding "$FLEET_S0_PROJECT" --member="$S0_B2_MEMBER"     --role="projects/$FLEET_S0_PROJECT/roles/fleetS0ClusterDelete" --condition="$S0_B2_CONDITION" --quiet >/dev/null
   export S0_B2_CONDITION=
   result E-b2 HOLDS '["cloud"]' "$(python3 - "$before" "$refused_text" "$granted_after" <<'PY'
 import json,sys
@@ -371,10 +371,12 @@ PY
   # The survivors are the measurement, and they bill: remove them once recorded.
   local survivor
   for survivor in $(python3 -c 'import json,sys; print(" ".join(x["spec"]["csi"]["volumeHandle"].split("/")[-1] for x in json.load(open(sys.argv[1]))["items"]))' "$S0_OUT/pv-before.json"); do
-    gcloud compute disks delete "$survivor" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet || true
+    timeout 600 gcloud compute disks delete "$survivor" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet ||
+      s0_leaked "disk $survivor"
   done
   for survivor in $(python3 -c 'import json,sys; print(" ".join(x["status"]["snapshotHandle"].split("/")[-1] for x in json.load(open(sys.argv[1]))["items"]))' "$S0_OUT/snapshot-before.json"); do
-    gcloud compute snapshots delete "$survivor" --project="$FLEET_S0_PROJECT" --quiet || true
+    timeout 600 gcloud compute snapshots delete "$survivor" --project="$FLEET_S0_PROJECT" --quiet ||
+      s0_leaked "snapshot $survivor"
   done
 }
 experiment() {

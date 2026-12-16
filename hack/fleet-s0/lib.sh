@@ -87,23 +87,23 @@ sandbox_reaper_preflight() {
   assert_deny
   [[ -z ${GOOGLE_APPLICATION_CREDENTIALS:-} && -z ${CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE:-} ]] ||
     die "Tier C requires short-lived user credentials, no credential key file"
-  account="$(gcloud auth list --filter=status:ACTIVE --format='value(account)')"
+  account="$(timeout 300 gcloud auth list --filter=status:ACTIVE --format='value(account)')"
   if [[ -z $account && -n ${CLOUDSDK_AUTH_ACCESS_TOKEN_FILE:-} ]]; then
     # A short-lived user token handed in by file (a container has no login): ask Google whose it is.
-    curl --silent --show-error --output "$S0_OUT/tokeninfo.json" --data-urlencode "access_token@$CLOUDSDK_AUTH_ACCESS_TOKEN_FILE"       https://oauth2.googleapis.com/tokeninfo >/dev/null || die "cannot identify the access token"
+    curl --silent --show-error --max-time 60 --output "$S0_OUT/tokeninfo.json" --data-urlencode "access_token@$CLOUDSDK_AUTH_ACCESS_TOKEN_FILE"       https://oauth2.googleapis.com/tokeninfo >/dev/null || die "cannot identify the access token"
     account="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("email",""))' "$S0_OUT/tokeninfo.json")"
     rm -f "$S0_OUT/tokeninfo.json"
   fi
   [[ -n $account && $account != *gserviceaccount.com* && $account != *$'
 '* ]] ||
     die "Tier C requires exactly one active user identity"
-  label="$(gcloud projects describe "$FLEET_S0_PROJECT" --format='value(labels.fleet-s0)')"
+  label="$(timeout 300 gcloud projects describe "$FLEET_S0_PROJECT" --format='value(labels.fleet-s0)')"
   [[ $label == throwaway ]] || die "spike project must carry fleet-s0=throwaway"
   assert_no_lien "$FLEET_S0_PROJECT"
   local where=(--project="$FLEET_S0_PROJECT")
-  gcloud scheduler jobs describe gke-reaper "${where[@]}" --location="$FLEET_S0_SCHEDULER_LOCATION" --format=json >"$S0_OUT/reaper-schedule.json"
-  gcloud run jobs describe gke-reaper "${where[@]}" --region="$FLEET_S0_SCHEDULER_LOCATION" --format=json >"$S0_OUT/reaper-job.json"
-  gcloud run jobs executions list --job=gke-reaper "${where[@]}" --region="$FLEET_S0_SCHEDULER_LOCATION" --limit=1     --sort-by=~metadata.creationTimestamp --format=json >"$S0_OUT/reaper-executions.json"
+  timeout 300 gcloud scheduler jobs describe gke-reaper "${where[@]}" --location="$FLEET_S0_SCHEDULER_LOCATION" --format=json >"$S0_OUT/reaper-schedule.json"
+  timeout 300 gcloud run jobs describe gke-reaper "${where[@]}" --region="$FLEET_S0_SCHEDULER_LOCATION" --format=json >"$S0_OUT/reaper-job.json"
+  timeout 300 gcloud run jobs executions list --job=gke-reaper "${where[@]}" --region="$FLEET_S0_SCHEDULER_LOCATION" --limit=1     --sort-by=~metadata.creationTimestamp --format=json >"$S0_OUT/reaper-executions.json"
   python3 - "$S0_OUT" "$FLEET_S0_PROJECT" "$FLEET_S0_SCHEDULER_LOCATION" "$S0_REAPER" "${FLEET_S0_REAPER_FRESH_SECONDS:-2700}" <<'PY' || die "the sandbox reaper is not armed, not ticking, or not this project's"
 import datetime,json,pathlib,sys
 d,project,region,reaper,fresh=pathlib.Path(sys.argv[1]),sys.argv[2],sys.argv[3],sys.argv[4],int(sys.argv[5])
@@ -130,7 +130,7 @@ print("sandbox reaper: armed, last fired", s["lastAttemptTime"], "last succeeded
 PY
   # Only the names THIS run's experiments create must be absent (the reaper here is not name-based, so a
   # concurrent run's clusters are no hazard): a probe must never measure a cluster it did not create.
-  existing="$(gcloud container clusters list --project="$FLEET_S0_PROJECT" --format='value(name)')"
+  existing="$(timeout 300 gcloud container clusters list --project="$FLEET_S0_PROJECT" --format='value(name)')"
   local id prefix
   for name in "${S0_CLUSTER_NAMES[@]}"; do
     for id in "${ids[@]:-}"; do
@@ -231,6 +231,8 @@ expect_denied() {
   [[ $code != 0 ]] && grep -Eq 'PERMISSION_DENIED|code=403|Required "[a-z.]+" permission' <<<"$output" ||
     die "expected PERMISSION_DENIED (exit $code)"
 }
+# A billable resource a probe could not remove after recording it: the run still fails, by name.
+s0_leaked() { echo "fleet-s0 LEAKED: $*" >&2; echo "$*" >>"$S0_OUT/leaked"; }
 result() { # ID verdict binds-json measurements-json
   printf '%s %s\n' "$1" "$2"
   python3 - "$S0_OUT/results.jsonl" "$@" "${S0_KUBERNETES_VERSION:-}" <<'PY'

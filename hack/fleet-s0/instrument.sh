@@ -384,7 +384,7 @@ resource "terraform_data" "hold" {
   count      = var.hold ? 1 : 0
   depends_on = [google_container_node_pool.p2]
   provisioner "local-exec" {
-    command = "while :; do sleep 5; done"
+    command = "sleep 3600"
   }
 }
 resource "google_container_node_pool" "p2" {
@@ -719,6 +719,7 @@ PY
   cluster_gc delete s0-e-i
   gcloud compute disks delete s0-i-spare --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet >/dev/null 2>&1 || true
   # A cluster delete leaves its dynamically provisioned disk behind (E-k), and that bills.
-  gcloud compute disks delete "$S0_I_DISK" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet >/dev/null 2>&1 || true
+  timeout 600 gcloud compute disks delete "$S0_I_DISK" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet >/dev/null 2>&1 ||
+    s0_leaked "disk $S0_I_DISK"
   emit_verdict E-i '["cloud","kubernetes"]' exposure-verdict "$S0_OUT/e-i-cfg.json"
 }
