@@ -85,7 +85,7 @@ func TestTenantSettingRollsBackOnFailedReload(t *testing.T) {
 				if failure == "query error" {
 					require.ErrorIs(t, err, reloadErr)
 				} else {
-					require.Error(t, err)
+					require.ErrorContains(t, err, "tenant not found")
 				}
 				after, err := e.store.TenantByToken(ctx, tenant.Token)
 				require.NoError(t, err)
