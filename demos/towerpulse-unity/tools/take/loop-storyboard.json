@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "note": "Camera poses for the website loop (take_plan.py --loop). Kept apart from Assets/Towerpulse/Data/shots.json, which the live app plays shot by shot. dusk-establishing and f4-east-push-in are the storyboard's own moves; f4-east-table is the close pose on the F4-East meeting table for beats 4 and 5 (frame it with Editor/Stills.cs before a render).",
+  "shots": [
+    {"id": "dusk-establishing", "from": {"pos": [54, 28, -54], "look": [6, 8, -4], "fov": 34}, "to": {"pos": [40, 20, -36], "look": [9, 9, -4], "fov": 31}},
+    {"id": "f4-east-push-in", "from": {"pos": [46, 22, -26], "look": [30.5, 12, 9.3], "fov": 38}, "to": {"pos": [36, 15.5, -14], "look": [31.2, 12.8, 9.4], "fov": 30}},
+    {"id": "f4-east-table", "from": {"pos": [34, 14.2, -9], "look": [31.2, 12.6, 9.4], "fov": 30}, "to": {"pos": [33.4, 14.0, -7.8], "look": [31.2, 12.6, 9.4], "fov": 29}}
+  ]
+}

@@ -282,5 +282,49 @@ class RestartFromConsole(unittest.TestCase):
         self.assertEqual(captured["restart"], "api")
 
 
+class PlatformTimesTests(unittest.TestCase):
+    """annotate's platformTimes: the platform's own times for the hot room's alarm and boost in ONE run's window, which the website loop's cues use."""
+
+    START = a.parse_time("2026-10-29T13:54:00Z")
+    END = a.parse_time("2026-10-29T14:30:00Z")
+
+    def alarm(self, raised, cleared=None, key="zone-hot"):
+        row = {"alarmKey": key, "severity": "MAJOR", "state": "CLEARED" if cleared else "ACTIVE", "raisedTime": raised}
+        if cleared:
+            row["clearedTime"] = cleared
+        return row
+
+    def test_the_runs_own_alarm_and_boost(self):
+        alarms = [self.alarm("2026-10-29T13:20:00Z", "2026-10-29T13:25:00Z"),  # an earlier run's
+                  self.alarm("2026-10-29T14:12:25Z", "2026-10-29T14:15:00Z"),
+                  self.alarm("2026-10-29T14:13:00Z", key="other")]
+        cmds = [dict(BOOST, queuedTime="2026-10-29T13:21:00Z"), dict(BOOST, queuedTime="2026-10-29T14:12:25Z", sentTime="2026-10-29T14:12:25.6Z", respondedTime="2026-10-29T14:21:50Z"),
+                {"name": "set-setpoint", "queuedTime": "2026-10-29T14:13:00Z"}]
+        t = a.platform_times(alarms, cmds, self.START, self.END)
+        self.assertEqual(t["zoneHot"]["raisedTime"], "2026-10-29T14:12:25Z")
+        self.assertEqual(t["zoneHot"]["clearedTime"], "2026-10-29T14:15:00Z")
+        self.assertEqual(t["zoneHot"]["severity"], "MAJOR")
+        self.assertEqual(t["boostCooling"]["sentTime"], "2026-10-29T14:12:25.6Z")
+        self.assertEqual(t["boostCooling"]["respondedTime"], "2026-10-29T14:21:50Z")
+
+    def test_a_time_the_platform_has_not_set_is_left_out(self):
+        t = a.platform_times([self.alarm("2026-10-29T14:12:25Z")], [{"name": "boost-cooling", "queuedTime": "2026-10-29T14:12:25Z", "sentTime": None}], self.START, self.END)
+        self.assertNotIn("clearedTime", t["zoneHot"])
+        self.assertNotIn("sentTime", t["boostCooling"])
+
+    def test_nothing_in_the_window_is_nothing(self):
+        self.assertEqual(a.platform_times([self.alarm("2026-10-29T15:00:00Z")], [dict(BOOST, queuedTime="2026-10-29T15:01:00Z")], self.START, self.END), {})
+
+    def test_the_window_is_read_from_run_json(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "run.json"), "w", encoding="utf-8") as f:
+            json.dump({"startedAtUtc": "2026-10-29T13:54:00.0000000Z", "end": {"endedAtUtc": "2026-10-29T14:30:00.0000000Z"}}, f)
+        self.assertEqual(a.run_window(d), (self.START, self.END))
+        with open(os.path.join(d, "run.json"), "w", encoding="utf-8") as f:
+            json.dump({"startedAtUtc": "2026-10-29T13:54:00.0000000Z"}, f)
+        self.assertEqual(a.run_window(d), (self.START, None))
+
+
 if __name__ == "__main__":
     unittest.main()
