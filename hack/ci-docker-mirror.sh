@@ -13,7 +13,8 @@
 #
 # The merge is built in a temp file, validated, and swapped in atomically; the original is put back
 # if the daemon will not restart on the result. Existing mirrors keep their order and ours is
-# appended. Must run before the first step that pulls. No-op (with a notice) off Linux.
+# appended. The daemon is restarted, which kills running containers: never use this in a job
+# with a `services:` container. Must run before the first step that pulls. No-op (with a notice) off Linux.
 set -euo pipefail
 
 mirror="${DC_DOCKER_MIRROR:-https://mirror.gcr.io}"
