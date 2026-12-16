@@ -39,8 +39,8 @@ type AgentKillConsumer struct {
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 
-	// holdBeat, holdRetryMin and holdRetryMax pace a held kill (see hold). Zero means the
-	// production values; tests shorten them to match a shortened AckWait.
+	// Tests can shorten these intervals to match a shortened AckWait.
+	attemptTimeout                       time.Duration
 	holdBeat, holdRetryMin, holdRetryMax time.Duration
 	holdOnce                             sync.Once
 	holds                                chan struct{}
@@ -143,7 +143,7 @@ func (c *AgentKillConsumer) pollLoop() {
 }
 
 // Backlog is a broker round trip, safe alongside ReadMessage. Only a caught-up
-// durable proves an idle stream healthy: an unhandled or failed kill stops the beat while
+// durable proves an idle stream healthy: an unhandled or failed kill invalidates the beat while
 // it is redelivered or held (handle). A kill nobody holds does NOT stop it forever: after the
 // final delivery the broker moves the ack floor past it, which is why handle latches the feed
 // then (KillFeed.Latch).
@@ -157,9 +157,24 @@ func (c *AgentKillConsumer) poll(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	pending, unacked, err := r.Backlog(ctx)
-	if err == nil && pending == 0 && unacked == 0 {
-		c.Feed.Beat(c.Feed.Now())
+	if err != nil {
+		return
 	}
+	if pending > 0 || unacked > 0 {
+		c.Feed.Invalidate()
+		return
+	}
+	c.Feed.Beat(c.Feed.Now())
+}
+
+func (c *AgentKillConsumer) apply(ctx context.Context, ev actiongate.KillEvent) error {
+	timeout := c.attemptTimeout
+	if timeout <= 0 {
+		timeout = messaging.AckWait / 2
+	}
+	attempt, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return c.Api.ApplyKillEvent(attempt, ev)
 }
 
 func (c *AgentKillConsumer) handle(ctx context.Context, msg messaging.Message) {
@@ -181,7 +196,7 @@ func (c *AgentKillConsumer) handle(ctx context.Context, msg messaging.Message) {
 		_ = msg.Ack()
 		return
 	}
-	if err := c.Api.ApplyKillEvent(msgctx, ev); err != nil {
+	if err := c.apply(msgctx, ev); err != nil {
 		if errors.Is(err, rdb.ErrTenantPurged) {
 			// Erasure already reclaimed this tenant, so there is no fence to close.
 			// Keeping its kill unacked would stop the caught-up beat and fail every
@@ -202,33 +217,24 @@ func (c *AgentKillConsumer) handle(ctx context.Context, msg messaging.Message) {
 		//
 		// The hold runs beside the read loop, not in it: the reader fetches kills in batches, and
 		// a loop stopped on one held kill would leave the rest of its batch spending deliveries
-		// on ack-waits nobody answers. Past maxKillHolds the hold runs in the loop instead.
+		// on ack-waits nobody answers. At capacity, use the normal unheld delivery path.
 		if msg.CanProgress() {
-			settle := func() bool {
-				switch c.hold(msgctx, msg, ev, tenant, err) {
-				case holdApplied:
-					_ = msg.Ack()
-					return true
-				case holdStopped:
-					return true
-				}
-				return false
-			}
 			select {
 			case c.holdSlots() <- struct{}{}:
 				c.wg.Add(1)
 				go func() {
 					defer c.wg.Done()
 					defer func() { <-c.holdSlots() }()
-					if !settle() {
+					switch c.hold(msgctx, msg, ev, tenant, err) {
+					case holdApplied:
+						_ = msg.Ack()
+					case holdLost:
 						c.unheld(msgctx, msg, tenant, err)
 					}
 				}()
 				return
 			default:
-				if settle() {
-					return
-				}
+				log.Warn().Str("tenant", tenant).Msg("Agent kill hold capacity is full")
 			}
 		}
 		c.unheld(msgctx, msg, tenant, err)
@@ -296,21 +302,44 @@ func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev 
 	}
 	log.Error().Err(first).Str("tenant", tenant).Int("delivery", msg.NumDelivered).
 		Msg("Agent kill was not applied; holding it unacknowledged and retrying. Agent-command dispatch stays fenced on every replica until it applies")
-	beats := time.NewTicker(beat)
-	defer beats.Stop()
+	// A database lock can outlast an ack-wait. Renew independently until the outcome
+	// is known, and join the renewer before the caller can acknowledge the message.
+	retryCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		beats := time.NewTicker(beat)
+		defer beats.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-beats.C:
+				if err := msg.InProgress(); err != nil {
+					log.Error().Err(err).Str("tenant", tenant).Msg("Lost the hold on an unapplied agent kill")
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
 	retry := time.NewTimer(backoff)
 	defer retry.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			return holdStopped
-		case <-beats.C:
-			if err := msg.InProgress(); err != nil {
-				log.Error().Err(err).Str("tenant", tenant).Msg("Lost the hold on an unapplied agent kill")
-				return holdLost
+		case <-retryCtx.Done():
+			if ctx.Err() != nil {
+				return holdStopped
 			}
+			return holdLost
 		case <-retry.C:
-			err := c.Api.ApplyKillEvent(ctx, ev)
+			err := c.apply(retryCtx, ev)
 			if err == nil {
 				log.Info().Str("tenant", tenant).Msg("Held agent kill applied")
 				return holdApplied
@@ -319,8 +348,8 @@ func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev 
 				log.Info().Err(err).Str("tenant", tenant).Msg("Acknowledging held agent kill for a purged tenant")
 				return holdApplied
 			}
-			if ctx.Err() != nil {
-				return holdStopped
+			if retryCtx.Err() != nil {
+				continue
 			}
 			log.Warn().Err(err).Str("tenant", tenant).Msg("Held agent kill still not applied; retrying")
 			backoff = min(2*backoff, ceiling)

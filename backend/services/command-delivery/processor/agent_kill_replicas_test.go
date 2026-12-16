@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
@@ -83,7 +84,7 @@ func startKillReplica(t *testing.T, name, instance, host string, port uint32, st
 
 // oldBuildReader hands out messages that cannot be held, so a consumer over it judges failed kills
 // exactly as the build before holds did: unacknowledged until the final delivery, then latched,
-// dead-lettered and settled. Its poll is unchanged, as the older build's is.
+// dead-lettered and settled.
 type oldBuildReader struct{ messaging.MessageReader }
 
 type ackOnly struct{ m messaging.Message }
@@ -117,7 +118,8 @@ func startKillReplicaBuild(t *testing.T, name, instance, host string, port uint3
 	api := model.NewApi(store)
 	api.KillFeed = feed
 	c := NewAgentKillConsumer(ms, nil, kills, feed, nil)
-	c.holdBeat, c.holdRetryMin, c.holdRetryMax = killReplicaAckWait/3, 50*time.Millisecond, 200*time.Millisecond
+	c.holdBeat, c.holdRetryMin, c.holdRetryMax = killReplicaAckWait/3, 50*time.Millisecond, time.Second
+	c.attemptTimeout = killReplicaAckWait / 2
 	c.BindReader = func() (messaging.MessageReader, error) {
 		r, err := nmgr.NewReader(streams.AgentActuationKills)
 		if err != nil || !oldBuild {
@@ -161,11 +163,13 @@ func TestAnUnappliedKillOnOneReplicaKeepsTheOtherReplicaFenced(t *testing.T) {
 	}
 	agentCmd, ordinary := mk("agent-cmd", true), mk("ordinary-cmd", false)
 
-	kills := &switchedKills{api: store}
-	kills.failing.Store(true)
+	kills := []*switchedKills{{api: store}, {api: store}}
+	for _, k := range kills {
+		k.failing.Store(true)
+	}
 	replicas := []*killReplica{
-		startKillReplica(t, "a", instance, host, port, store.RDB, kills),
-		startKillReplica(t, "b", instance, host, port, store.RDB, kills),
+		startKillReplica(t, "a", instance, host, port, store.RDB, kills[0]),
+		startKillReplica(t, "b", instance, host, port, store.RDB, kills[1]),
 	}
 	require.Eventually(t, func() bool {
 		return replicas[0].feed.Fresh(time.Now()) && replicas[1].feed.Fresh(time.Now())
@@ -198,20 +202,32 @@ func TestAnUnappliedKillOnOneReplicaKeepsTheOtherReplicaFenced(t *testing.T) {
 	}
 	fencedFor(replicas, "held")
 
-	// The replica holding the kill stops (a rolling restart): the broker hands the kill to the
-	// other, which holds it in turn. Stopping replica a covers both cases: if b held it, nothing moves.
-	require.NoError(t, replicas[0].consumer.Stop(context.Background()))
-	replicas[0].nmgr.Conn().Close()
-	fencedFor(replicas[1:], "after the holder stopped")
+	// Stop the actual holder and prove redelivery while storage is still unavailable.
+	holder, survivor := 0, 1
+	if kills[1].calls.Load() > 0 {
+		holder, survivor = 1, 0
+	}
+	require.GreaterOrEqual(t, kills[holder].calls.Load(), int64(2), "the holder retried the kill")
+	require.Zero(t, kills[survivor].calls.Load(), "the held kill stayed on one replica")
+	require.NoError(t, replicas[holder].consumer.Stop(context.Background()))
+	replicas[holder].nmgr.Conn().Close()
+	require.Eventually(t, func() bool { return kills[survivor].calls.Load() > 0 }, 15*time.Second, 50*time.Millisecond,
+		"the survivor must take the kill before storage recovers")
+	live := replicas[survivor]
+	fencedFor([]*killReplica{live}, "after the holder stopped")
 
 	// Storage recovers: the held kill applies, closes the fence and cancels the agent command.
-	kills.failing.Store(false)
-	require.Eventually(t, func() bool { return replicas[1].feed.Fresh(time.Now()) }, 15*time.Second, 50*time.Millisecond,
+	kills[survivor].failing.Store(false)
+	require.Eventually(t, func() bool { return live.feed.Fresh(time.Now()) }, 15*time.Second, 50*time.Millisecond,
 		"once the held kill applies the durable is caught up and the feed vouches again")
-	_, won, err := replicas[1].api.MarkSent(ctx, agentCmd.ID)
+	var recovered model.Command
+	require.NoError(t, store.RDB.DB(ctx).First(&recovered, agentCmd.ID).Error)
+	require.Equal(t, model.CommandCancelled.String(), recovered.Status)
+	require.Equal(t, sql.NullString{String: model.OutcomeNotDelivered.String(), Valid: true}, recovered.Outcome)
+	_, won, err := live.api.MarkSent(ctx, agentCmd.ID)
 	require.NoError(t, err)
 	require.False(t, won, "the applied kill cancelled the agent command")
-	_, won, err = replicas[1].api.MarkSent(ctx, ordinary.ID)
+	_, won, err = live.api.MarkSent(ctx, ordinary.ID)
 	require.NoError(t, err)
 	require.True(t, won, "ordinary commands are untouched")
 }
@@ -221,6 +237,96 @@ type progressKillAck struct{ acks, beats atomic.Int64 }
 
 func (a *progressKillAck) Ack() error        { a.acks.Add(1); return nil }
 func (a *progressKillAck) InProgress() error { a.beats.Add(1); return nil }
+
+type blockedKill struct {
+	release chan struct{}
+	calls   int
+	initial time.Duration
+	retry   context.Context
+}
+
+func (k *blockedKill) ApplyKillEvent(ctx context.Context, _ actiongate.KillEvent) error {
+	k.calls++
+	if k.calls == 1 {
+		deadline, _ := ctx.Deadline()
+		k.initial = time.Until(deadline)
+		return errors.New("database locked")
+	}
+	k.retry = ctx
+	<-k.release // Simulate a lock that does not return even when the attempt times out.
+	return nil
+}
+
+func TestHeldKillRenewsDuringBlockedApply(t *testing.T) {
+	for _, timeout := range []time.Duration{0, 2 * time.Second} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				kills := &blockedKill{release: make(chan struct{}, 1)}
+				defer close(kills.release)
+				c := &AgentKillConsumer{Api: kills, holdBeat: time.Second, holdRetryMin: time.Second, attemptTimeout: timeout}
+				body, err := actiongate.EncodeKillEvent(actiongate.KillEvent{EventID: "k", Tenant: "acme", ActuationGeneration: 4, Cause: actiongate.KillCauseTenantDisabled, At: time.Now()})
+				require.NoError(t, err)
+				ack := &progressKillAck{}
+				c.handle(t.Context(), messaging.NewConsumedMessage(messaging.ScopedSubject("test", "acme", streams.AgentActuationKills), body, 1, nil, ack))
+				synctest.Wait()
+				want := timeout
+				if want == 0 {
+					want = messaging.AckWait / 2
+				}
+				require.Equal(t, want, kills.initial)
+				require.EqualValues(t, 1, ack.beats.Load(), "renew immediately")
+				time.Sleep(time.Second)
+				synctest.Wait()
+				require.Equal(t, 2, kills.calls)
+				deadline, ok := kills.retry.Deadline()
+				require.True(t, ok)
+				require.Equal(t, want, time.Until(deadline))
+				before := ack.beats.Load()
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				beats := ack.beats.Load()
+				kills.release <- struct{}{}
+				c.wg.Wait()
+				require.GreaterOrEqual(t, beats-before, int64(4), "renew while the retry is blocked")
+				require.EqualValues(t, 1, ack.acks.Load())
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				require.Equal(t, beats, ack.beats.Load(), "renewal stopped before acknowledgement")
+			})
+		})
+	}
+}
+
+func TestFullKillHoldsLeaveNonFinalKillUnacknowledged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kills := &flakyKills{}
+		kills.failures.Store(-1)
+		c := &AgentKillConsumer{Api: kills, Feed: model.NewKillFeed(0, nil)}
+		for range maxKillHolds {
+			c.holdSlots() <- struct{}{}
+		}
+		body, err := actiongate.EncodeKillEvent(actiongate.KillEvent{EventID: "k", Tenant: "acme", ActuationGeneration: 4, Cause: actiongate.KillCauseTenantDisabled, At: time.Now()})
+		require.NoError(t, err)
+		ack := &progressKillAck{}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			c.handle(ctx, messaging.NewConsumedMessage(messaging.ScopedSubject("test", "acme", streams.AgentActuationKills), body, 1, nil, ack))
+		}()
+		synctest.Wait()
+		select {
+		case <-returned:
+		default:
+			t.Fatal("full hold capacity stalled the consumer")
+		}
+		require.EqualValues(t, 1, kills.calls.Load())
+		require.Zero(t, ack.beats.Load())
+		require.Zero(t, ack.acks.Load())
+		require.False(t, c.Feed.Latched())
+	})
+}
 
 type flakyKills struct {
 	failures atomic.Int64 // calls that fail before one succeeds; -1 fails forever
@@ -296,10 +402,14 @@ func TestAHeldKillIsRetriedUntilAppliedPurgedOrStopped(t *testing.T) {
 	}
 }
 
-type tenantKills struct{ failing string }
+type tenantKills struct {
+	failing string
+	calls   atomic.Int64
+}
 
-func (k tenantKills) ApplyKillEvent(ctx context.Context, ev actiongate.KillEvent) error {
+func (k *tenantKills) ApplyKillEvent(ctx context.Context, ev actiongate.KillEvent) error {
 	if ev.Tenant == k.failing {
+		k.calls.Add(1)
 		return errors.New("kill cannot be applied")
 	}
 	return nil
@@ -308,19 +418,21 @@ func (k tenantKills) ApplyKillEvent(ctx context.Context, ev actiongate.KillEvent
 // A held kill does not stop the read loop: the next kill, for another tenant, is applied and
 // acknowledged at once by the same replica while the first is still held.
 func TestAHeldKillDoesNotStallTheNextKill(t *testing.T) {
-	c := NewAgentKillConsumer(&core.Microservice{FunctionalArea: "command-delivery"}, nil, tenantKills{failing: "acme"}, model.NewKillFeed(0, nil), nil)
+	kills := &tenantKills{failing: "acme"}
+	c := NewAgentKillConsumer(&core.Microservice{FunctionalArea: "command-delivery"}, nil, kills, model.NewKillFeed(0, nil), nil)
 	c.holdBeat, c.holdRetryMin, c.holdRetryMax = 10*time.Millisecond, 5*time.Millisecond, 20*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	msgFor := func(tenant string, ack *progressKillAck) messaging.Message {
 		body, err := actiongate.EncodeKillEvent(actiongate.KillEvent{EventID: "k-" + tenant, Tenant: tenant, ActuationGeneration: 4, Cause: actiongate.KillCauseTenantDisabled, At: time.Now().UTC()})
 		require.NoError(t, err)
 		return messaging.NewConsumedMessage(messaging.ScopedSubject("test", tenant, streams.AgentActuationKills), body, 1, nil, ack)
 	}
 	held, next := &progressKillAck{}, &progressKillAck{}
+	first := msgFor("acme", held)
 	returned := make(chan struct{})
 	go func() {
-		c.handle(ctx, msgFor("acme", held))
-		c.handle(ctx, msgFor("other", next))
+		c.handle(ctx, first)
 		close(returned)
 	}()
 	select {
@@ -328,6 +440,9 @@ func TestAHeldKillDoesNotStallTheNextKill(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the read loop stopped on a held kill")
 	}
+	require.Eventually(t, func() bool { return held.beats.Load() >= 2 && kills.calls.Load() >= 2 },
+		2*time.Second, 5*time.Millisecond, "the first kill must be renewed and retried after handle returns")
+	c.handle(ctx, msgFor("other", next))
 	require.EqualValues(t, 1, next.acks.Load(), "the next kill applied while the first was held")
 	require.Zero(t, held.acks.Load())
 	cancel()
