@@ -221,6 +221,7 @@
 # itself). Two full image builds and a bring-up — budget an hour, and run `down`
 # afterwards.
 
+# shellcheck disable=SC2030,SC2031 # the self-tests set globals inside their own subshell on purpose
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -1451,7 +1452,10 @@ cmd_up() {
     chmod 700 "$work"
     # The marker from a previous session must not certify this one. See ran_file. The
     # infrastructure readings taken before the upgrade, likewise: see infra_before_file.
-    rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran"
+    rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran" \
+      "$work/claims-ran" "$work/claims-session" "$work/claims.jsonl"
+    # Fresh even for two local drills of the same baseline in the same work directory.
+    openssl rand -hex 16 >"$work/claims-session"
     rm -rf "${work:?}/reviewroll"
     build_apiprobe
     extract_baseline
@@ -2107,16 +2111,35 @@ record_drill_ran() {
   printf '%s %s\n' "$1" "$baseline_tag" >"$ran_file"
 }
 
-# cmd_ranwhat refuses a run in which NEITHER drill happened.
+claims_binding() {
+  local session
+  session="$(cat "$work/claims-session")" && [[ "$session" =~ ^[a-f0-9]{32}$ ]] ||
+    fail "missing claims session from up"
+  printf 'claims %s %s.%s %s' "$baseline_tag" "${GITHUB_RUN_ID:-local}" "${GITHUB_RUN_ATTEMPT:-0}" "$session"
+}
+
+# The local all command checks the main drill before the later phases run.
+cmd_ranwhat() {
+  local want expected
+  resolve_baseline_tag
+  want="$(upgrade_mode)"
+  check_drill_ran "$want"
+  if [[ "$want" == data ]]; then
+    expected="$(claims_binding)" || fail "cannot identify this claims session"
+    [[ -s "$work/claims-ran" && "$(<"$work/claims-ran")" == "$expected" ]] ||
+      fail "CLAIMS DID NOT PASS for this data drill, baseline and run"
+    say "DRILLED: claims passed for this session"
+  fi
+}
+
+# check_drill_ran refuses a run in which NEITHER drill happened.
 #
 # 🔴 THE FAILURE IT EXISTS FOR IS A GREEN THAT DRILLED NOTHING. Two conditional paths
 # in the workflow means two conditions, and both being false skips every expensive
 # step and reports success — the same shape as `scope` producing no usable answer,
 # which the gate job already refuses to pass on. This is that refusal for the drill.
-cmd_ranwhat() {
-  resolve_baseline_tag
-  local want ran
-  want="$(upgrade_mode)"
+check_drill_ran() {
+  local want="$1" ran
   [[ -s "$ran_file" ]] || fail "NEITHER DRILL RAN. This run's baseline is $baseline_tag and
 hack/upgrade-baseline-policy selects the '$want' drill for it, but no phase recorded
 having performed one. A gate that reports success without drilling is the failure this
@@ -4373,14 +4396,19 @@ $APIPROBE_EXIT_MISMATCH (MISMATCH) was required; a failure for another reason do
 
 # Run after the coverage seed. Only the disposable second tenant is written.
 cmd_claims() {
-  local pod dm_db cd_db um_db admin_pw
+  local pod dm_db cd_db um_db admin_pw binding
+  resolve_baseline_tag
+  rm -f "${work:?}/claims-ran"
+  binding="$(claims_binding)" || fail "cannot identify this claims session"
   [[ -s "$sweep_receipt" && -s "$receipt" ]] || fail "claims needs the baseline and tablesweep receipts"
   pod="$(pg_pod)"
   dm_db="$(rdb_database "$pod" entity_attributes)"
   cd_db="$(rdb_database "$pod" command_control_verdicts)"
   um_db="$(rdb_database "$pod" iam_control_activation_events)"
   admin_pw="$(superuser_password)" || fail "could not read the bootstrap password"
-  bash "$repo_root/hack/claim-activation-rig.sh" shadow "$kube_context" "$(instance_namespace)" \
+  DC_CLAIMS_MARKER="$work/claims-ran" DC_CLAIMS_BINDING="$binding" \
+    DC_CLAIMS_EVIDENCE="${DC_CLAIMS_EVIDENCE:-$work/claims.jsonl}" \
+    bash "$repo_root/hack/claim-activation-rig.sh" shadow "$kube_context" "$(instance_namespace)" \
     "$pod" "$dm_db" "$cd_db" "$um_db" "$sweep_receipt" "$receipt" "$published_registry" <<<"$admin_pw"
 }
 
@@ -8915,6 +8943,30 @@ selftest_drill_clis() (
     fail "ordinary drill did not build both CLIs"
 )
 
+selftest_claims() (
+  local work ran_file out
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  ran_file="$work/drill-ran"
+  baseline_tag=v1.16.0
+  record_drill_ran data
+  printf '%032d\n' 1 >"$work/claims-session"
+  if out="$(cmd_ranwhat 2>&1)" || [[ "$out" != *"CLAIMS DID NOT PASS"* ]]; then
+    fail "SELF-TEST FAILED: skipped claims did not turn the data drill red: $out"
+  fi
+  claims_binding >"$work/claims-ran"
+  cmd_ranwhat
+  printf '%032d\n' 2 >"$work/claims-session"
+  if out="$(cmd_ranwhat 2>&1)" || [[ "$out" != *"CLAIMS DID NOT PASS"* ]]; then
+    fail "SELF-TEST FAILED: claims from a previous session accepted: $out"
+  fi
+  note "skipped claims and stale claims both refused"
+  baseline_tag=v0.16.0
+  record_drill_ran recreate
+  cmd_ranwhat
+  bash "$repo_root/hack/claim-activation-rig.sh" selftest
+)
+
 selftest() {
   selftest_drill_clis
   # Exercise the Helm on PATH, including Helm 4's refusal of Helm 3's --all.
@@ -9421,7 +9473,7 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_baseline_writable
   selftest_v19
   selftest_bulkchange
-  bash "$repo_root/hack/claim-activation-rig.sh" selftest
+  selftest_claims
   selftest_automation
   selftest_reviewroll
   selftest_drill_reads
@@ -9912,6 +9964,7 @@ selftest)
   case "${2:-}" in
   "") selftest ;;
   clis) selftest_drill_clis ;;
+  claims) selftest_claims ;;
   automation)
     selftest_automation
     say "SELF-TEST PASSED (the automation stage only)"
@@ -9968,7 +10021,7 @@ written down."
   cmd_readsweep
   cmd_tablesweep
   cmd_control
-  cmd_ranwhat
+  check_drill_ran "$dispatch_drill"
   say "DATA SURVIVED: rows written through the API on $baseline_tag were read back
 unchanged after the documented upgrade, every door the served schemas expose still
 answered, and each check was then shown to FAIL — with the right code — against
@@ -9998,6 +10051,7 @@ and event history belongs to the DR drill, not this one."
   cmd_stringmetric
   cmd_bulkchange
   cmd_claims
+  cmd_ranwhat
   cmd_reviewroll
   # LAST of all: it changes what the instance runs (a new area, a new Helm revision), which every phase
   # above measured without. Its record is then judged, so a run told to expect it cannot end green
