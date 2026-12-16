@@ -138,6 +138,8 @@ func TestValidateChartInventory(t *testing.T) {
 	}{
 		{"fleet alone", []Artifact{fleet, image}, "fleet-chart"},
 		{"instance alone at fleet repository", []Artifact{wrongInstance, image}, "chart"},
+		{"custom name alone at fleet repository", []Artifact{
+			{Name: "custom", Kind: KindChart, Repository: "charts/devicechain-fleet", Digest: dg('f')}, image}, "custom"},
 		{"unknown instance", []Artifact{fleet, image, other}, "other"},
 		{"unknown fleet", []Artifact{instance, image, other}, "other"},
 		{"instance at fleet repository", []Artifact{wrongInstance, fleet, image}, "chart"},

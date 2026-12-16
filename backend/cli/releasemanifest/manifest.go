@@ -159,8 +159,10 @@ func validateCharts(charts []Artifact) error {
 		if a.Name == fleetChartName {
 			return fmt.Errorf("artifact %q: fleet chart requires the instance chart", a.Name)
 		}
-		if a.Name == instanceChartName && a.Repository == fleetChartRepo {
-			return fmt.Errorf("artifact %q: instance chart cannot use repository %q", a.Name, a.Repository)
+		// The fleet repository is reserved whatever the name: a lone chart is returned by
+		// Chart() as the instance chart, and its digest goes into the executor approval.
+		if a.Repository == fleetChartRepo {
+			return fmt.Errorf("artifact %q: a lone chart cannot use the fleet chart repository %q", a.Name, a.Repository)
 		}
 		return nil
 	}
