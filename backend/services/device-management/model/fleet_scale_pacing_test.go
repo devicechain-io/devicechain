@@ -57,6 +57,30 @@ func TestFleetPacingTierAndTenantShares(t *testing.T) {
 	require.Equal(t, FleetCaps{50, 500}, list)
 }
 
+func TestSnapshotDriverRefreshesTierBeforeGrant(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	require.NoError(t, schema.NewFleetScalePacingSchema().Migrate(e.api.RDB.Database))
+	e.api.fleetDriver.scale = true
+	e.api.PrincipalStanding = &fakeStanding{answer: map[string]bool{alice.Name: true}}
+	e.api.FleetCeiling = nil
+	grants, attempts := 0, 0
+	fleetPermitHook = func(_ time.Time, n int) { grants += n }
+	fleetEffectHook = func() { attempts++ }
+	t.Cleanup(func() { fleetPermitHook, fleetEffectHook = nil, nil })
+	_, err := e.api.DriveFleetOperation(e.ctx, e.op.Token, DefaultFleetCaps)
+	require.Error(t, err)
+	require.Zero(t, grants)
+	require.Zero(t, attempts)
+	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+	assertNoSnapshotEffect(t, e)
+	e.api.FleetCeiling = snapshotTier(t, "{}")
+	result, err := e.api.DriveFleetOperation(e.ctx, e.op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	require.Equal(t, 1, grants)
+	require.Equal(t, 1, attempts)
+	require.Equal(t, 1, result.Posted)
+}
+
 func TestFleetSharedPermitsSurviveRestartAndSkew(t *testing.T) {
 	e := driveFixture(t, 1, FleetSafetyRequest{})
 	scaleDriver(t, e)
@@ -70,7 +94,7 @@ func TestFleetSharedPermitsSurviveRestartAndSkew(t *testing.T) {
 		t.Helper()
 		replica := NewApi(e.api.RDB)
 		replica.fleetDriver.scale = true
-		got, err := replica.acquireFleetPermits(ctx, id, want, 5, e.now.Add(skew), caps)
+		got, err := replica.acquireFleetPermits(ctx, id, fleetTargetKindDeviceList, want, 5, e.now.Add(skew), caps)
 		require.NoError(t, err)
 		require.Equal(t, expect, got)
 	}
@@ -86,6 +110,64 @@ func TestFleetSharedPermitsSurviveRestartAndSkew(t *testing.T) {
 	grant(other, 99, 5, time.Hour, 0)
 	e.now = e.now.Add(time.Millisecond)
 	grant(other, 99, 5, -time.Hour, 5)
+}
+
+func TestFleetScaleDriverBothTenantsProgress(t *testing.T) {
+	e := driveFixture(t, 5, FleetSafetyRequest{})
+	scaleDriver(t, e)
+	other := core.WithTenant(context.Background(), "other")
+	dev := seedConfiguredDevice(t, e.api, other, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
+	req := setReq("other", dev.Token)
+	req.ConfigSet.Key = "k"
+	op, err := e.api.CreateFleetOperation(other, req, "creator")
+	require.NoError(t, err)
+	_, err = e.api.StartFleetOperation(other, op.Token, op.ContractDigest, alice)
+	require.NoError(t, err)
+	original := DefaultFleetCaps
+	t.Cleanup(func() { DefaultFleetCaps = original })
+	DefaultFleetCaps.InstancePostsPerSecond = 2
+	require.NoError(t, e.api.RunFleetDriver(context.Background()))
+	require.EqualValues(t, 1, e.count(t, FleetPostingPosted))
+	var posted int64
+	require.NoError(t, e.api.RDB.DB(other).Model(&FleetOperationLine{}).
+		Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPosted).Count(&posted).Error)
+	require.EqualValues(t, 1, posted)
+	var spent int
+	require.NoError(t, e.api.RDB.DB(e.ctx).Raw("SELECT issued FROM fleet_scale_pace_windows WHERE scope = 'instance'").Row().Scan(&spent))
+	require.Equal(t, 2, spent)
+}
+
+func TestFleetMixedAllowances(t *testing.T) {
+	e := driveFixture(t, 1, FleetSafetyRequest{})
+	scaleDriver(t, e)
+	e.second(t)
+	snap, err := e.api.fleetOperationByToken(e.ctx, "drv2")
+	require.NoError(t, err)
+	for _, snapshotFirst := range []bool{true, false, true, false} {
+		grant := func(id uint, kind string, rate, want, expected int) {
+			t.Helper()
+			n, err := e.api.acquireFleetPermits(e.ctx, id, kind, want, rate, e.now, FleetCaps{rate, 120})
+			require.NoError(t, err)
+			require.Equal(t, expected, n)
+		}
+		list := func() {
+			grant(e.op.ID, fleetTargetKindDeviceList, 50, 32, 32)
+			grant(e.op.ID, fleetTargetKindDeviceList, 50, 32, 18)
+		}
+		if !snapshotFirst {
+			list()
+		}
+		for range 2 {
+			grant(snap.ID, fleetTargetKindSnapshot, 400, 32, 32)
+		}
+		if snapshotFirst {
+			list()
+		}
+		// Both classes spent 114 in total. Only six instance slots remain.
+		grant(snap.ID, fleetTargetKindSnapshot, 400, 32, 6)
+		grant(snap.ID, fleetTargetKindSnapshot, 400, 32, 0)
+		e.now = e.now.Add(time.Second)
+	}
 }
 
 func TestFleetScalePermitRollback(t *testing.T) {
@@ -139,6 +221,12 @@ func TestFleetScaleRetryStormSpendsOneBatchAtATime(t *testing.T) {
 	rate := int32(50)
 	e := driveFixture(t, 51, FleetSafetyRequest{MaxPostsPerSecond: &rate})
 	scaleDriver(t, e)
+	var fetched int64
+	require.NoError(t, e.api.RDB.Database.Callback().Query().After("gorm:query").Register("test:due_rows", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]FleetOperationLine); ok {
+			fetched = max(fetched, tx.RowsAffected)
+		}
+	}))
 	original := fleetTryDeviceLock
 	t.Cleanup(func() { fleetTryDeviceLock = original })
 	fleetTryDeviceLock = func(context.Context, *gorm.DB, uint) (bool, error) {
@@ -148,7 +236,9 @@ func TestFleetScaleRetryStormSpendsOneBatchAtATime(t *testing.T) {
 		// Force every retry due again within this same permit window.
 		require.NoError(t, e.api.RDB.DB(e.ctx).Model(&FleetOperationLine{}).
 			Where("operation_id = ?", e.op.ID).Update("next_attempt_at", e.now.Add(-time.Second)).Error)
+		fetched = 0
 		r := e.drive(t)
+		require.EqualValues(t, 32, fetched, "bound the due query independently of grants")
 		require.Equal(t, want, r.Retried)
 		require.Zero(t, r.Posted)
 	}
@@ -181,7 +271,7 @@ func TestFleetScaleReplicaSlots(t *testing.T) {
 func TestFleetScalePermitsGrantOneBatch(t *testing.T) {
 	e := driveFixture(t, 1, FleetSafetyRequest{})
 	scaleDriver(t, e)
-	got, err := e.api.acquireFleetPermits(e.ctx, e.op.ID, 100, 400, time.Time{}, FleetCaps{400, 500})
+	got, err := e.api.acquireFleetPermits(e.ctx, e.op.ID, fleetTargetKindSnapshot, 100, 400, time.Time{}, FleetCaps{400, 500})
 	require.NoError(t, err)
 	require.Equal(t, fleetScaleBatch, got)
 }

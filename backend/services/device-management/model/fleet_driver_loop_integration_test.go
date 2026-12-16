@@ -219,20 +219,40 @@ func TestFleetDriverPostgresThreeReplicasExactlyOnce2000(t *testing.T) {
 
 // Fairness is judged by post ORDER, never by wall-clock ratios on a shared runner. Both
 // operations run at 50 posts/s, so a fair driver interleaves them window by window and B's
-// 50 lines are all posted while A has posted about as many. A starved B would post only
-// after A's 2,000 lines. The bound allows A two extra pacing windows (lost turns under
+// 100 lines are all posted while A has posted about as many. A starved B would post only
+// after A's 400 lines. The bound allows A two extra pacing windows (lost turns under
 // replica contention), far below what starvation produces.
 func TestFleetDriverPostgresTenantBInterleavesWithTenantA(t *testing.T) {
+	for _, scale := range []bool{false, true} {
+		for _, reverse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("scale=%t/reverse=%t", scale, reverse), func(t *testing.T) {
+				checkFleetDriverFairness(t, scale, reverse)
+			})
+		}
+	}
+}
+
+func checkFleetDriverFairness(t *testing.T, scale, reverse bool) {
 	openTheEngine(t)
+	original := DefaultFleetCaps
+	t.Cleanup(func() { DefaultFleetCaps = original })
+	DefaultFleetCaps.InstancePostsPerSecond = 50
 	mgr := driverPGManager(t)
 	apis := []*Api{NewApi(mgr), NewApi(mgr)}
 	for _, api := range apis {
 		api.PrincipalStanding = driverStanding{}
 	}
-	const perWindow, bLines = 50, 50
+	for _, api := range apis {
+		api.fleetDriver.scale = scale
+	}
+	const perWindow, bLines = 50, 100
+	first, second := "a", "b"
+	if reverse {
+		first, second = second, first
+	}
 	suffix := time.Now().UnixNano()
-	actx, a := driverPGOperation(t, apis[0], fmt.Sprintf("a%d", suffix), 2000)
-	bctx, b := driverPGOperation(t, apis[0], fmt.Sprintf("b%d", suffix), bLines)
+	actx, a := driverPGOperation(t, apis[0], fmt.Sprintf("%s%d", first, suffix), 400)
+	bctx, b := driverPGOperation(t, apis[0], fmt.Sprintf("%s%d", second, suffix), bLines)
 	runDriverReplicas(t, apis, context.Background(), func() bool {
 		var cur FleetOperation
 		return mgr.DB(bctx).First(&cur, b.ID).Error == nil && cur.Dispatch == FleetDispatchDispatched
@@ -245,6 +265,10 @@ func TestFleetDriverPostgresTenantBInterleavesWithTenantA(t *testing.T) {
 	require.EqualValues(t, bLines, bPosted)
 	require.NoError(t, mgr.DB(actx).Model(&FleetOperationLine{}).
 		Where("operation_id = ? AND posting = ? AND posted_at <= ?", a.ID, FleetPostingPosted, bLast).Count(&aBefore).Error)
+	require.Positive(t, aBefore, "tenant A must make progress before B finishes")
+	var windows int64
+	require.NoError(t, mgr.DB(actx).Raw("SELECT count(*) FROM fleet_scale_pace_windows WHERE scope = 'instance' AND issued > 0").Row().Scan(&windows))
+	require.Equal(t, scale, windows == 1)
 	require.LessOrEqual(t, aBefore, int64(bLines+2*perWindow), "tenant A posted %d lines before tenant B's last", aBefore)
 }
 

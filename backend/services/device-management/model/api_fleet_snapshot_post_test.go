@@ -58,6 +58,40 @@ func startPostingPatch(t *testing.T, f snapshotPlannerFixture, enforce bool, sec
 	return e
 }
 
+func TestSnapshotWithdrawalAtClaim(t *testing.T) {
+	for _, refusal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refusal=%t", refusal), func(t *testing.T) {
+			e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+			until := time.Now().Add(3 * time.Second)
+			e.api.fleetSnapshots.until.Store(&until)
+			claimed := false
+			fleetPostHook = func(stage string, tx *gorm.DB) {
+				if stage == "claimed" {
+					claimed = true
+					deadline, ok := tx.Statement.Context.Deadline()
+					require.True(t, ok)
+					require.False(t, deadline.After(until))
+					e.api.fleetSnapshots.until.Store(nil)
+				}
+			}
+			t.Cleanup(func() { fleetPostHook = nil })
+			var got FleetPostResult
+			if refusal {
+				var err error
+				got, err = e.api.recordFleetRefusal(e.ctx, e.op.TenantId, e.op.ID, e.line.ID, e.lease,
+					fleetDecision{FleetPostingRefused, "X", "refused"}, &e.line)
+				require.NoError(t, err)
+			} else {
+				got = e.post(t)
+			}
+			require.True(t, claimed)
+			require.Equal(t, FleetPostFenceRefused, got.Outcome)
+			require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+			assertNoSnapshotEffect(t, e)
+		})
+	}
+}
+
 func TestSnapshotPostAfterTighterResume(t *testing.T) {
 	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
 	_, err := e.api.PauseFleetOperation(e.ctx, e.op.Token, alice.Name)

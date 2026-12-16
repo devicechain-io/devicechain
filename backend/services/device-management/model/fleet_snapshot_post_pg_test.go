@@ -8,6 +8,7 @@ package model
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -105,7 +106,9 @@ func TestFleetPGSnapshotPlanPostDeclarationKeepsMoving(t *testing.T) {
 	}
 	t.Cleanup(func() { fleetEffectHook = nil })
 
-	before := fleetClock()
+	// The backoff is stamped on the database's clock, so compare with that clock.
+	before, err := fleetDBNow(f.db)
+	require.NoError(t, err)
 	result, err := f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
 	require.NoError(t, err)
 	require.Equal(t, FleetPostResult{Outcome: FleetPostRetry, Code: "DECLARATION_MOVED"}, result)
@@ -114,8 +117,10 @@ func TestFleetPGSnapshotPlanPostDeclarationKeepsMoving(t *testing.T) {
 	line := e.reload(t)
 	require.Equal(t, FleetPostingPlanned, line.Posting)
 	require.Equal(t, "DECLARATION_MOVED", line.LastErrorCode)
+	require.EqualValues(t, 1, line.Attempts)
 	require.True(t, line.NextAttemptAt.Valid)
-	require.False(t, line.NextAttemptAt.Time.Before(before), "the backoff must be persisted on the line")
+	require.False(t, line.NextAttemptAt.Time.Before(before.Add(time.Second)),
+		"the first retry must back off at least a second, not retry at once")
 
 	var generations int64
 	require.NoError(t, f.db.Model(&AttributeGeneration{}).Count(&generations).Error)
@@ -144,14 +149,19 @@ func startBlockedPoster(t *testing.T, f snapshotPlannerFixture, e *postEnv) *blo
 	b := &blockedPoster{done: make(chan error, 1)}
 	var released, first sync.Once
 	b.release = func() { released.Do(func() { close(gate) }) }
+	// Once only picks the first caller; the wait is outside it, so a second
+	// caller (an exclusion regression) proceeds at once and the test reports it
+	// instead of stalling behind the first.
 	fleetEffectHook = func() {
-		first.Do(func() {
-			close(entered)
-			select {
-			case <-gate:
-			case <-f.ctx.Done():
-			}
-		})
+		mine := false
+		first.Do(func() { mine = true; close(entered) })
+		if !mine {
+			return
+		}
+		select {
+		case <-gate:
+		case <-f.ctx.Done():
+		}
 	}
 	t.Cleanup(func() { fleetEffectHook = nil })
 	t.Cleanup(func() { b.release(); <-finished })
