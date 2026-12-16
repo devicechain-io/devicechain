@@ -573,3 +573,62 @@ func TestKeyedSettlementWritersOnPostgres(t *testing.T) {
 		require.Equal(t, FleetOperationCountBuckets{Planned: int64(wave.FrozenSize)}, wave.FleetOperationCountBuckets)
 	}
 }
+
+// Each settlement page locks its lines in the page's own transaction, before its first
+// UPDATE, and releases them when that page commits. A second session probes at every
+// page's first UPDATE: the page's last line must already be locked (a pre-lock run on
+// another handle would have committed and released it), and the previous page's lines
+// must be free (a transaction spanning pages would still hold them while it waits for
+// lines erasure may hold, with counters already locked).
+func TestSettlementPageLocksBelongToThePageTransactionOnPostgres(t *testing.T) {
+	prev := fleetSettlementBatch
+	fleetSettlementBatch = 400
+	t.Cleanup(func() { fleetSettlementBatch = prev })
+
+	api := NewApi(driverPGManager(t))
+	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), "pagelocks"), 2*time.Minute)
+	defer cancel()
+	reports := seedSettlementRatePG(t, api, ctx, 0, false)
+	require.NoError(t, api.RDB.DB(ctx).Create(&reports).Error)
+
+	probe := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
+	lockable := func(id uint) bool {
+		err := probe.Transaction(func(tx *gorm.DB) error {
+			return tx.Exec("SELECT id FROM fleet_operation_lines WHERE id = ? FOR UPDATE NOWAIT", id).Error
+		})
+		if err == nil {
+			return true
+		}
+		require.True(t, rdb.IsLockNotAvailable(err), "probe failed for another reason: %v", err)
+		return false
+	}
+	var updates, pages int
+	var failures []string
+	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register("test:page_locks", func(tx *gorm.DB) {
+		if tx.Statement.Table != "fleet_operation_lines" || tx.DryRun {
+			return
+		}
+		updates++
+		if (updates-1)%fleetSettlementBatch != 0 {
+			return
+		}
+		pages++
+		var open []uint
+		require.NoError(t, probe.Raw("SELECT id FROM fleet_operation_lines WHERE tenant_id = 'pagelocks' AND settlement IS NULL ORDER BY id LIMIT ?", fleetSettlementBatch).Scan(&open).Error)
+		if len(open) == 0 || lockable(open[len(open)-1]) {
+			failures = append(failures, fmt.Sprintf("page %d: its last line was not locked before the first update", pages))
+		}
+		var done []uint
+		require.NoError(t, probe.Raw("SELECT id FROM fleet_operation_lines WHERE tenant_id = 'pagelocks' AND settlement IS NOT NULL ORDER BY id DESC LIMIT 1").Scan(&done).Error)
+		if len(done) != 0 && !lockable(done[0]) {
+			failures = append(failures, fmt.Sprintf("page %d: the previous page's line %d was still locked", pages, done[0]))
+		}
+	}))
+	t.Cleanup(func() { _ = api.RDB.Database.Callback().Update().Remove("test:page_locks") })
+
+	n, err := api.ReconcileFleetLines(ctx, false)
+	require.NoError(t, err)
+	require.EqualValues(t, len(reports), n)
+	require.Equal(t, 3, pages, "1000 lines in pages of 400")
+	require.Empty(t, failures)
+}

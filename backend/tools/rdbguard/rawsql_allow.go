@@ -450,12 +450,19 @@ var rawSQLAllowList = []siteEntry{
 			"tenant data. The lock query is a constant with FOR UPDATE appended on PostgreSQL only.",
 	},
 	{
-		Path: "backend/services/device-management/model/api_fleet_settlement.go", Func: "fleetSettlementRead", Count: 1,
+		Path: "backend/services/device-management/model/api_fleet_settlement.go", Func: "fleetSettlementReadUpTo", Count: 1,
 		Why: "the bulk-change settlement candidate read: one statement so the report log, the state row's gap " +
 			"marker and the deciding revision's document are read in one snapshot. It binds l.tenant_id (and, on the " +
 			"fast path, the report window's tenant_id) from the caller, and every other table is joined on " +
 			"tenant_id = the candidate line's tenant_id, including the correlated deciding-report subquery. The only " +
-			"formatted-in text is the models' quoted table names and package constants.",
+			"formatted-in text is the models' quoted table names and package constants; the optional upper id " +
+			"bound is a bound parameter.",
+	},
+	{
+		Path: "backend/services/device-management/model/api_fleet_settlement.go", Func: "fleetDeadlineHighWater", Count: 1,
+		Why: "the deadline scan cycle's high-water mark: SELECT max(id) over the line table, answered from the " +
+			"primary key. It returns one id and no row content, so it reads no tenant's data; a per-tenant max " +
+			"would scan a large tenant's lines once per cycle. Only the model's quoted table name is formatted in.",
 	},
 	{
 		Path: "backend/services/device-management/model/api_fleet_settlement.go", Func: "fleetDueTenants", Count: 1,

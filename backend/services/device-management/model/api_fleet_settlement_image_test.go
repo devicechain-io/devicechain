@@ -119,6 +119,8 @@ func TestKeyedSettlementRejectsInvalidEvidenceBeforeDeadline(t *testing.T) {
 	stamp := line.ClaimVerdict.String
 	for name, updates := range map[string]map[string]any{
 		"revision":    {"posted_revision": nil},
+		"zero":        {"posted_revision": 0},
+		"negative":    {"posted_revision": -1},
 		"version":     {"image_version": 3},
 		"scalar":      {"image_version": 1},
 		"missing":     {"claim_verdict": nil},
@@ -239,4 +241,40 @@ func TestSettlementPageLocksAndByteBudget(t *testing.T) {
 	require.Empty(t, pages)
 	require.Empty(t, locked)
 	require.Zero(t, remaining)
+}
+
+// Retention removes an expired snapshot's lines a chunk at a time. The sealed body must
+// outlive every line, or settlement could not validate a surviving keyed line.
+func TestKeyedRetentionKeepsTheSealUntilTheLastLine(t *testing.T) {
+	prev := fleetRetentionChunk
+	fleetRetentionChunk = 1
+	t.Cleanup(func() { fleetRetentionChunk = prev })
+
+	f, line := keyedSettlementFixture(t, true)
+	survivor := *line
+	survivor.ID, survivor.Ordinal = 0, line.Ordinal+1
+	require.NoError(t, f.db.Create(&survivor).Error)
+	op := f.op()
+	body := func() string {
+		var c FleetOperationContract
+		require.NoError(t, f.db.Where("operation_id = ?", op.ID).Order("version DESC").First(&c).Error)
+		return c.Body
+	}
+	require.NotEmpty(t, body())
+	later := time.Now().Add(fleetOpenRetention + time.Hour)
+	require.NoError(t, f.api.RetainFleetOperations(f.ctx, later))
+	require.Len(t, f.lines(op), 1, "one chunk removed one line")
+	require.NotEmpty(t, body(), "a surviving line keeps the seal it is settled against")
+	rows, err := fleetSettlementRead(f.db, op.TenantId, 0, 10, false, true)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	_, err = rows[0].expectedValues()
+	require.NoError(t, err, "the surviving keyed line still validates against its seal")
+
+	for range 5 {
+		require.NoError(t, f.api.RetainFleetOperations(f.ctx, later))
+	}
+	require.Empty(t, f.lines(op))
+	require.Empty(t, body())
+	require.True(t, f.op().LinesPurgedAt.Valid)
 }
