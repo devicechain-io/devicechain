@@ -509,3 +509,26 @@ func TestOwnershipSweepKeepsALaterFactStamp(t *testing.T) {
 	require.NoError(t, api.RDB.DB(ctx).Unscoped().First(&row).Error)
 	require.Equal(t, ownerSet([]string{"customer:new"}), row.ScopeAnchors)
 }
+
+// A live view with an ownership stamp and no activity, presence, source or external ID (a first
+// demotion or invalid transition creates one) is a real projection, served as v1.16 serves it:
+// nothing ownership-only reaches device_states, so no reader filters such rows out.
+func TestAnInertStampedViewStaysVisible(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "inert-visible")
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	row := blankDeviceState("d")
+	row.Incarnation = eventIncarnation(23)
+	require.NoError(t, api.RDB.DB(ctx).Create(row).Error)
+	applied, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:a"}, at, 23)
+	require.NoError(t, err)
+	require.True(t, applied)
+	byToken, err := api.DeviceStatesByDeviceToken(ctx, []string{"d"})
+	require.NoError(t, err)
+	require.Len(t, byToken, 1)
+	require.True(t, byToken[0].ScopeAnchorsAt.Valid)
+	page, err := api.DeviceStates(ctx, DeviceStateSearchCriteria{})
+	require.NoError(t, err)
+	require.Len(t, page.Results, 1)
+	require.EqualValues(t, 1, page.Pagination.TotalRecords)
+}

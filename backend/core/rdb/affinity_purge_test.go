@@ -6,6 +6,7 @@ package rdb
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -30,8 +31,8 @@ func TestAffinityPurgeACLRejectsAnyUnexpectedGrantee(t *testing.T) {
 
 func TestAffinityPurgeRoutinesArePinnedAndNarrow(t *testing.T) {
 	require.Len(t, affinityPurgeRoutines, 3)
-	for _, routine := range affinityPurgeRoutines {
-		t.Run(routine.name, func(t *testing.T) {
+	for i, routine := range slices.Concat(affinityPurgeRoutines, affinityPurgeApprovedAhead) {
+		t.Run(fmt.Sprintf("%d-%s", i, routine.name), func(t *testing.T) {
 			require.Contains(t, routine.createSQL(), `SECURITY DEFINER SET search_path = pg_catalog AS $purge$`)
 			catalog := affinityPurgeDefiner{
 				Schema: "device-state", Name: routine.name, OwnerMatches: true,

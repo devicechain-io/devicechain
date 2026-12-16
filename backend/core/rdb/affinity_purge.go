@@ -59,8 +59,9 @@ const affinityPurgeForeignExecute = `a.privilege_type = 'EXECUTE' AND a.grantee 
 // The other direction is the hazard: a previous release's pod that restarts mid-roll meets
 // THIS body and refuses unless its own list names it. The plant's state-change predicate
 // was added before any tagged release shipped these routines, so no previous release holds
-// an older body to approve; a later change must keep the old body approved for a release
-// before it installs the new one.
+// an older body to approve. A body change is therefore approved by one release
+// (affinityPurgeApprovedAhead) and installed by the next, which may stop approving the old
+// one only once no release it can run beside installs it.
 var affinityPurgeRoutines = []affinityPurgeRoutine{
 	{name: AffinityPlantFence, result: "void", language: "sql", body: `
 		INSERT INTO "device-state".purged_tenants (token, epoch, planted_at, completed_at)

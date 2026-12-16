@@ -49,13 +49,16 @@ import (
 //     change — later by however long the fact waited in the queue.
 //
 // An event received before a change therefore never overrides the change's fact, whichever
-// arrives first. One received inside the settle window does not either; it carries the new
+// arrives first — once the device has a live view. A fact that arrives before the device's
+// first report is not kept (ApplyDeviceOwnership), so until the orphan sweep restamps the
+// device from the authority, that first report's owners stand, even a former owner's. One
+// received inside the settle window does not either; it carries the new
 // owners anyway once device-management's caches have caught up, so nothing is lost. One
 // received after the window does: it was resolved after the change, so it carries the new
 // owners too, and it is what restamps a device whose fact has not arrived yet — or was
 // dropped HERE, after its last delivery failed to write (handle). Two facts order by the
 // moments their anchors were read.
-// The rule is a max over a total order, so it commutes, which is what lets the batch path
+// Between stamps on a live view, the rule is a max over a total order, so it commutes, which is what lets the batch path
 // fold a device's events in Go or in SQL and land where merging them one at a time would.
 //
 // Device-management checks the live graph version before using cached event
