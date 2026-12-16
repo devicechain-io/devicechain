@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -189,7 +191,20 @@ func newAlarmEventsReader(nmgr *messaging.NatsManager) (messaging.MessageReader,
 // (<area>_safety_gate_enabled). Built once in afterMicroserviceInitialized.
 var safetyGates *governance.SafetyGates
 
+// The first new pod runs these migrations. Recreate keeps it behind the
+// termination of every old consumer and scheduler, including the v1.16
+// SELECT * FOR UPDATE after delivery. A stale chart must fail before DDL.
+func requireDrainedRollout() error {
+	if os.Getenv("DC_NOTIFICATION_ROLLOUT") != "Recreate" {
+		return errors.New("notification-management requires DC_NOTIFICATION_ROLLOUT=Recreate before migration. Upgrade with the v1.17 chart to drain the previous workers")
+	}
+	return nil
+}
+
 func afterMicroserviceInitialized(ctx context.Context) error {
+	if err := requireDrainedRollout(); err != nil {
+		return err
+	}
 	// Parse configuration.
 	if err := parseConfiguration(); err != nil {
 		return err

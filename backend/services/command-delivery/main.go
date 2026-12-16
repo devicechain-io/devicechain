@@ -286,7 +286,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	Api.KillFeed = model.NewKillFeed(0, nil)
 	AgentKillConsumer = processor.NewAgentKillConsumer(Microservice, nil, Api, Api.KillFeed, deadLetters)
 	AgentKillConsumer.BindReader = func() (messaging.MessageReader, error) {
-		return nmgr.NewReader(streams.AgentActuationKills)
+		return AgentKillConsumer.NewKillReader(nmgr)
 	}
 	return AgentKillConsumer.Initialize(context.Background())
 }

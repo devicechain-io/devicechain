@@ -645,6 +645,7 @@ objetos. Todo lo demás se recupera por sí solo.
 | `dc_device_credential_attempts` | bucket | transient | device connect backoff counters that expire after ten minutes |
 | `dc_mqtt_session_discriminators` | bucket | transient | the MQTT client ids each device has used; a lost entry stops counting the sessions those ids left, which the broker's own session store still holds |
 | `dc_locks` | bucket | transient | held locks that expire after thirty seconds |
+| `dc_pending_agent_kills` | bucket | rebuildable | the policy head retains the kill state and operators can repeat a kill |
 | `dc_sparkplug_commands_awaiting` | bucket | transient | commands in flight inside a confirm window of at most two hours |
 | `dc_partition_placement` | bucket | rebuildable | a mirror of the placement table in the user-management database, rewritten every few minutes |
 | `dc_leases` | bucket | transient | partition leases that expire after thirty seconds; a restore must also be treated as a fence invalidation, because the epoch is the bucket revision and a rebuilt bucket restarts it |

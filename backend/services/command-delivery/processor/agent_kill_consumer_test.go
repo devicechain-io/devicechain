@@ -98,6 +98,27 @@ func (r *killPollReader) Backlog(context.Context) (uint64, uint64, error) {
 	return r.pending, r.unacked, r.err
 }
 
+func TestAgentKillPollInvalidatesOutstandingWorkImmediately(t *testing.T) {
+	now := time.Now()
+	feed := model.NewKillFeed(0, func() time.Time { return now })
+	r := &killPollReader{}
+	c := &AgentKillConsumer{Reader: r, Feed: feed}
+	c.poll(t.Context())
+	require.True(t, feed.Fresh(now))
+	r.err = errors.New("broker away")
+	c.poll(t.Context())
+	require.True(t, feed.Fresh(now), "a failed poll leaves the previous beat alone")
+	r.err = nil
+	for _, backlog := range []killPollReader{{unacked: 1}, {pending: 1}} {
+		*r = backlog
+		c.poll(t.Context())
+		require.False(t, feed.Fresh(now), "outstanding work invalidates the beat before TTL expiry")
+		*r = killPollReader{}
+		c.poll(t.Context())
+		require.True(t, feed.Fresh(now), "an idle poll restores freshness")
+	}
+}
+
 func TestAgentKillConsumerIdlePollFreshness(t *testing.T) {
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	feed := model.NewKillFeed(time.Second, func() time.Time { return now })

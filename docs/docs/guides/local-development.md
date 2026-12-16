@@ -195,6 +195,10 @@ fixed paths. The Helm chart mounts the same two documents on every pod.
   does not change how much is logged. The level comes from `infrastructure.logging.level` in the
   instance document, and is `info` when the document does not set it (see
   [Logs](../deployment/observability.md#logs)).
+- `notification-management` also requires `DC_NOTIFICATION_ROLLOUT=Recreate`, which the chart sets
+  because it always replaces that service's pods all at once. Set it only when no other copy of the
+  service is running against the same database: the service migrates its tables at startup, and an
+  older copy still delivering notifications can lose their bookkeeping.
 - `/etc/dci-config/instance` is the instance-wide document: NATS hostname and port, the database
   and persistence settings, and the rest of the shared infrastructure. Its shape is the
   `InstanceConfiguration` type in the core library's `config` package. This is where you point the

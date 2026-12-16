@@ -908,6 +908,23 @@ offline_controls() {
   out="$(check_pin_state 1 3 3 0 0)" || fail "check_pin_state rejects a healthy pin: $out"
   note "healthy pin: accepted by check_pin_state"
   ocsp_offline_controls
+  # Completeness and release identity: a run that skipped a control, or tested another tag than the
+  # release it names, never closes green.
+  [[ "$(x5_completeness 1 ran)" == FULL ]] || fail "x5_completeness refused a run where step 7 and N16 ran"
+  out="$(x5_completeness 1 skipped)"
+  [[ "$out" == "INCOMPLETE not run: N16" ]] || fail "x5_completeness took a skipped N16 for '$out'"
+  out="$(x5_completeness 0 "")"
+  [[ "$out" == "INCOMPLETE not run: step7-OCSP(N11-N17)" ]] || fail "x5_completeness took a run without step 7 for '$out'"
+  local frc=0
+  (x5_finish "$(x5_completeness 1 skipped)" GREEN) >/dev/null 2>&1 || frc=$?
+  [[ "$frc" == 3 ]] || fail "a run that skipped N16 closed with status $frc, not 3 (INCOMPLETE)"
+  (x5_finish "$(x5_completeness 1 ran)" GREEN) >/dev/null 2>&1 || fail "a complete run did not close green"
+  note "completeness: a skipped N16 or step 7 exits 3; a complete run closes green"
+  x5_release_matches "" "x509rig-abc" >/dev/null || fail "x5_release_matches refused a source-built run that names no release"
+  x5_release_matches v1.17.0-rc.1 v1.17.0-rc.1 >/dev/null || fail "x5_release_matches refused the release it runs"
+  if out="$(x5_release_matches v1.17.0-rc.1 v1.16.0)"; then fail "x5_release_matches accepted v1.16.0 running for v1.17.0-rc.1"; fi
+  if out="$(x5_release_matches v1.17.0-rc.1 x509rig-abc)"; then fail "x5_release_matches accepted a source build for v1.17.0-rc.1"; fi
+  note "release identity: a run naming v1.17.0-rc.1 refuses an instance on any other tag"
 }
 
 # ---------------------------------------------------------------------------
@@ -1850,7 +1867,7 @@ cmd_run() {
   else
     warn "STEP 7 (OCSP) NOT RUN: DC_X509_RIG_OCSP=$ocsp_on"
   fi
-  say "X509 RIG GREEN: on a default instance ${release:+of the published $release images}${release:-built from this tree}, the DeviceChain broker requested client
+  x5_finish "$(x5_completeness "$ocsp_on" "$ocsp_n16")" "X509 RIG GREEN: on a default instance ${release:+of the published $release images}${release:-built from this tree}, the DeviceChain broker requested client
 certificates; $n_pinned pinned devices and $m_jit JIT-registered devices connected and had their telemetry
 stored through their certificates while the token device kept working. Nine planted defects (N1-N9)
 each turned the platform's own counter, the device's CONNACK and the store red for the reason they were
@@ -1873,6 +1890,37 @@ run_evidence() {
   running_tag="${running_tag##*:}"
   [[ "$running_tag" == "$want_tag" ]] ||
     fail "device-management runs tag '$running_tag', but 'up' installed '$want_tag': this is not the build under test"
+  local out
+  out="$(x5_release_matches "$release" "$running_tag")" || fail "$out"
+}
+
+# x5_release_matches <requested release> <running tag>: a run that names a release (DC_X509_RIG_RELEASE) is
+# evidence for THAT release only if the instance runs it; the banner names the requested one, so a run
+# against an instance 'up' brought up on another tag (or from this tree) must stop here. No release named:
+# nothing to match. Pure, so offline_controls can feed it.
+x5_release_matches() {
+  [[ -z "${1:-}" || "${2:-}" == "$1" ]] ||
+    { echo "DC_X509_RIG_RELEASE=$1, but device-management runs tag '${2:-}': the banner would name a release this run did not test"; return 1; }
+}
+
+# A RUN THAT SKIPPED A CONTROL IS NOT GREEN. x5_completeness <ocsp_on> <n16 state> prints FULL, or
+# INCOMPLETE and what did not run: step 7 switched off (DC_X509_RIG_OCSP=0), or N16 skipped because the
+# instance switch was already on (an instance an earlier run touched). Pure.
+x5_completeness() {
+  local missing=""
+  [[ "${1:-}" == 1 ]] || missing+=" step7-OCSP(N11-N17)"
+  [[ "${1:-}" != 1 || "${2:-}" == ran ]] || missing+=" N16"
+  if [[ -z "$missing" ]]; then echo FULL; else echo "INCOMPLETE not run:$missing"; fi
+}
+
+# x5_finish <completeness> <banner>: FULL prints the banner; anything else says what did not run and
+# exits 3, so neither a reader nor a caller can take the run for release evidence.
+x5_finish() {
+  if [[ "${1:-}" != FULL ]]; then
+    printf '\n\033[1;33mX509 RIG INCOMPLETE - NOT RELEASE EVIDENCE: %s. Run on a FRESH instance (hack/x509-rig.sh down; up) with DC_X509_RIG_OCSP=1.\033[0m\n' "${1:-}" >&2
+    exit 3
+  fi
+  say "$2"
 }
 
 # cmd_run_ocsp: the checkers offline, the broker and the first tenant, then step 7 alone.
@@ -1891,7 +1939,7 @@ cmd_run_ocsp() {
   step1_broker
   step2_setup
   step7_ocsp
-  say "X509 RIG (OCSP) GREEN: $ocsp_summary"
+  x5_finish "$(x5_completeness 1 "$ocsp_n16")" "X509 RIG (OCSP) GREEN: $ocsp_summary"
 }
 
 rig_cmd="${1:-}"

@@ -326,6 +326,19 @@ var All = []Bucket{
 			"DistributedLock.WithLock is fail-closed, so guarded reconcilers stop.",
 	},
 	{
+		Name:          BucketPendingAgentKills,
+		Tier:          State,
+		MaxBytes:      4 << 20,
+		TTL:           0, // Never expire pending kills. Application or erasure clears them.
+		Writers:       []string{"command-delivery"},
+		Readers:       []string{"command-delivery"},
+		BackupClass:   durability.BackupRebuildable,
+		Durability:    durability.Rebuildable,
+		DurabilityWhy: "the policy head retains the kill state and operators can repeat a kill",
+		Why: "One unresolved agent kill per tenant. The delivery stream can evict an unacknowledged " +
+			"kill. Refused writes leave the delivery held and retrying.",
+	},
+	{
 		Name:    BucketSparkplugCommandsAwaiting,
 		Tier:    State,
 		TTL:     2 * time.Hour, // longer than the largest per-source reboot window (3600 s), the longest an entry is awaited or a reboot mark is needed
@@ -530,6 +543,7 @@ const (
 	// BucketSparkplugCommandsAwaiting holds the Sparkplug commands sparkplug-ingest has published
 	// and is still waiting to hear an outcome for. See its entry in All.
 	BucketSparkplugCommandsAwaiting = "dc_sparkplug_commands_awaiting"
+	BucketPendingAgentKills         = "dc_pending_agent_kills"
 	BucketLeases                    = "dc_leases"
 	BucketMqttCaptureGap            = "mqtt_capture_gap"
 	// BucketSubscriptionOccupancy counts each tenant's open GraphQL subscriptions across

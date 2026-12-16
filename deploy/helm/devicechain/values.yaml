@@ -1275,8 +1275,11 @@ claimReadinessCensus:
 # device-management replica keeps the 256-target planner cap and snapshot activation stays
 # closed. On, device-management runs under a dedicated ServiceAccount that may only list the
 # instance namespace's pods, and opens activation only while every device-management pod it
-# sees runs its own image digest with this value on; a pod of any other release, or one
-# without the value, closes it at once. Until it opens, the replica drives no bulk change.
+# sees runs its own image digest with this value on. A pod of any other release, or one
+# without the value, closes it at the next census (every few seconds), or when the last
+# clean census's short lease runs out; a post already in progress can still commit. Until
+# it opens, the replica drives no bulk change. Drain or abort snapshot bulk changes before
+# turning this off.
 fleetSnapshotScalePreview:
   enabled: false
 
@@ -2244,6 +2247,9 @@ functionalAreas:
   command-delivery:
     config: {}
   notification-management:
+    # Always rolled out with Recreate, whatever strategy says: the service migrates its
+    # tables at startup, and an old pod still delivering must have stopped first. Every
+    # rollout of this area pauses notifications; replicas above 1 are still honoured.
     config: {}
   event-processing:
     config: {}

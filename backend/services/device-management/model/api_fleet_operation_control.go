@@ -440,10 +440,10 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 		return e
 	}
 	if op.TargetKind == fleetTargetKindSnapshot {
-		if err := fleetCheckLineBudgets(tx, "tenant", 0, limits.UnpostedLines, limits.RetainedLines); err != nil {
+		if err := fleetCheckLineBudgets(tx, "tenant", 0, limits.UnpostedLines, limits.RetainedLines, false); err != nil {
 			return err
 		}
-		if err := fleetCheckLineBudgets(systemTx, "instance", 0, ledger.InstanceUnpostedLines, ledger.InstanceRetainedLines); err != nil {
+		if err := fleetCheckLineBudgets(systemTx, "instance", 0, ledger.InstanceUnpostedLines, ledger.InstanceRetainedLines, false); err != nil {
 			return err
 		}
 	}
