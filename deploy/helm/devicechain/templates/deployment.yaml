@@ -167,6 +167,14 @@ spec:
   */}}
   {{- $replayArea := and $root.Values.failedEventReplayEnabled (has $area (list "event-management" "device-management")) }}
   {{- $strategy := get $areaCfg "strategy" | default "RollingUpdate" }}
+  {{- /* v1.17: notification-management migrates at pod startup. Recreate scales
+  every old ReplicaSet to zero and waits for its pods to terminate before the
+  first new worker can change the result of a cached v1.16 SELECT * FOR UPDATE.
+  Keep the requested steady-state replicas, even with old RollingUpdate values. */}}
+  {{- $drainNotifications := eq $area "notification-management" }}
+  {{- if $drainNotifications }}
+  {{- $strategy = "Recreate" }}
+  {{- end }}
   {{- $replicas := int (get $areaCfg "replicas" | default $root.Values.replicas) }}
   {{/*
   Areas that can only ever have ONE SERVING pod, whatever the rollout strategy. This is a
@@ -200,7 +208,7 @@ spec:
   {{- if and (hasKey $singleServingAreas $area) (eq $strategy "RollingUpdate") (not (has (toString $maxSurge) (list "0" "0%"))) }}
   {{- fail (printf "functionalAreas.%s: strategy RollingUpdate with rollingUpdate.maxSurge %v starts the new pod before the old one stops, so every rollout briefly runs two serving pods of an area that can only run ONE. Use strategy Recreate (what this area ships with), or set rollingUpdate.maxSurge to 0 and rollingUpdate.maxUnavailable to 1 (chart-wide settings) so the old pod stops first. %s" $area $maxSurge (get $singleServingAreas $area)) }}
   {{- end }}
-  {{- if and (eq $strategy "Recreate") (gt $replicas 1) (not $replayArea) }}
+  {{- if and (eq $strategy "Recreate") (gt $replicas 1) (not $replayArea) (not $drainNotifications) }}
   {{- fail (printf "functionalAreas.%s: strategy Recreate stops every pod before starting any, so replicas above 1 buys nothing during a rollout and leaves the area down for the whole gap — and outside a rollout it is simply N permanent pods. Use replicas:1 with Recreate, or RollingUpdate if this area supports warm standbys (got replicas:%v)." $area $replicas) }}
   {{- end }}
   {{- if and (eq $strategy "Recreate") (eq $area "event-sources") }}
@@ -332,6 +340,10 @@ spec:
             {{- if $claimReadinessCensus }}
             - name: DC_CLAIM_READINESS_CONFIG_SECRET
               value: {{ include "devicechain.instanceConfigSecret" $root | quote }}
+            {{- end }}
+            {{- if $drainNotifications }}
+            - name: DC_NOTIFICATION_ROLLOUT
+              value: {{ $strategy | quote }}
             {{- end }}
             {{/* The pod's UID names this replica to failed-event replay's coverage ledger: it is
             unique per pod, unlike a hostname, and a restarted container keeps it. */}}
@@ -522,6 +534,9 @@ spec:
             {{- end }}
             {{- if and $claimReadinessCensus (eq (toString (get $e "name")) "DC_CLAIM_READINESS_CONFIG_SECRET") }}
             {{- fail "user-management extraEnv cannot replace the claim readiness census's instance Secret name" }}
+            {{- end }}
+            {{- if and $drainNotifications (eq (toString (get $e "name")) "DC_NOTIFICATION_ROLLOUT") }}
+            {{- fail "functionalAreas.notification-management.extraEnv sets DC_NOTIFICATION_ROLLOUT. Remove the entry so the service reads its Deployment strategy." }}
             {{- end }}
             {{- if eq (toString (get $e "name")) "DC_POD_UID" }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets DC_POD_UID. The chart sets it from the pod's own UID, which names the replica to the replay coverage ledger, and an extraEnv entry of the same name would replace it. Remove the entry." $area) }}
