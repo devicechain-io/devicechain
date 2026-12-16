@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- **Bulk change preview.** The GraphQL input for `createBulkChange` now accepts `snapshotToken`, `snapshotKeys` and `snapshotWaves`. Snapshot execution remains disabled. Continue using explicit device tokens while `bulkChangeSnapshotCapabilities.startActivated` is false or unavailable.
+- **Bulk changes using snapshots.** The GraphQL schema adds `snapshotToken`, `snapshotKeys` and `snapshotWaves` to the input for `createBulkChange`. In this release you cannot create or run a bulk change from a snapshot. Continue to list device tokens explicitly while `bulkChangeSnapshotCapabilities.startActivated` is false or unavailable.
 
 ## es
 
-- **Vista previa de cambios masivos.** La entrada de GraphQL para `createBulkChange` ahora admite `snapshotToken`, `snapshotKeys` y `snapshotWaves`. La ejecución con instantáneas sigue desactivada. Siga indicando los tokens de los dispositivos mientras `bulkChangeSnapshotCapabilities.startActivated` sea falso o no esté disponible.
+- **Cambios masivos a partir de instantáneas.** El esquema GraphQL incorpora `snapshotToken`, `snapshotKeys` y `snapshotWaves` a la entrada de `createBulkChange`. En esta versión aún no se pueden crear ni ejecutar cambios masivos a partir de una instantánea. Mientras `bulkChangeSnapshotCapabilities.startActivated` sea falso o no esté disponible, sigue indicando los tokens de los dispositivos de forma explícita.
 
 ## zh-CN
 
-- **批量更改预览。** GraphQL 的 `createBulkChange` 输入现已支持 `snapshotToken`、`snapshotKeys` 和 `snapshotWaves`。基于快照的执行仍处于禁用状态。当 `bulkChangeSnapshotCapabilities.startActivated` 为假或不可用时，请继续明确指定设备令牌。
+- **基于快照的批量变更。** GraphQL 架构为 `createBulkChange` 的输入新增了 `snapshotToken`、`snapshotKeys` 和 `snapshotWaves` 字段。本版本仍无法基于快照创建或执行批量变更。只要 `bulkChangeSnapshotCapabilities.startActivated` 为假或不可用，请继续逐一指定设备令牌。

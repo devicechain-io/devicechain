@@ -58,5 +58,15 @@ func (s *Service) setTenantMfaRequired(ctx context.Context, tenant, actor string
 	}
 	// Best-effort, like every auth audit row: the setting has already changed.
 	_ = s.iam.RecordAuth(ctx, rdb.AuditOpTenantMfaRequiredChanged, actor, tenant, label)
-	return t, nil
+	// The write bumped the revision in SQL; return the row as stored so the
+	// revision handed back is the one the next guarded edit must present.
+	// A token can be reused once a purge finishes: refuse a replacement tenant.
+	fresh, err := s.iam.TenantByToken(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	if fresh.ID != t.ID {
+		return nil, ErrTenantNotFound
+	}
+	return fresh, nil
 }

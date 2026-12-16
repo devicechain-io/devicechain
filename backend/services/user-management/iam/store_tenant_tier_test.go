@@ -6,6 +6,7 @@ package iam
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -29,7 +30,8 @@ func TestTierRenameWritesOnlyName(t *testing.T) {
 	current, err := s.TenantTierByToken(ctx, stale.Token)
 	require.NoError(t, err)
 	other := seedTier(t, s, TierBronzeToken)
-	wrong := other.EditRevision()
+	wrong, err := other.EditRevision()
+	require.NoError(t, err)
 	require.ErrorIs(t, s.UpdateTenantTier(ctx, current, nil, &wrong), ErrCatalogConflict)
 	current.Config = map[string]any{"ingestReadingsPerSecond": float64(5)}
 	require.NoError(t, s.UpdateTenantTier(ctx, current, []string{"config"}, nil))
@@ -41,7 +43,8 @@ func TestTierRenameWritesOnlyName(t *testing.T) {
 	require.Equal(t, "Renamed", got.Name.String)
 	require.Equal(t, current.Config, got.Config)
 	require.Equal(t, int64(3), got.Revision)
-	expected := current.EditRevision()
+	expected, err := current.EditRevision()
+	require.NoError(t, err)
 	require.ErrorIs(t, s.UpdateTenantTier(ctx, current, []string{"config"}, &expected), ErrCatalogConflict)
 }
 
@@ -116,9 +119,54 @@ func TestUpdateTenantPreservesTierWhenOtherFieldsChange(t *testing.T) {
 	require.Equal(t, bronze.ID, after.TierID)
 	require.Equal(t, "Renamed", after.Name.String)
 	require.Equal(t, int64(3), after.Revision)
-	expected := current.EditRevision()
+	expected, err := current.EditRevision()
+	require.NoError(t, err)
 	require.ErrorIs(t, s.UpdateTenant(ctx, current, []string{"Name"}, &expected), ErrCatalogConflict)
 	require.NotNil(t, after.IngestReadingsPerSecond)
+}
+
+// Simulate v1.16's selected tenant update and full tier Save. Force a repeated
+// timestamp so a check based on the clock and counter alone cannot pass.
+func TestCatalogRevisionAcrossLegacyWrites(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	tier := seedTier(t, s, TierGoldToken)
+	require.NoError(t, s.CreateTenant(ctx, &Tenant{Token: "acme", TierID: tier.ID}))
+	tenant, err := s.TenantByToken(ctx, "acme")
+	require.NoError(t, err)
+	tenantRev, err := tenant.EditRevision()
+	require.NoError(t, err)
+	require.NotNil(t, tenant.Tier)
+	tierRev, err := tier.EditRevision()
+	require.NoError(t, err)
+
+	legacyTier := *tier
+	legacyTier.Config = map[string]any{"mfaRequired": true}
+	db := s.sys(ctx).Session(&gorm.Session{NowFunc: func() time.Time { return tier.UpdatedAt }})
+	require.NoError(t, db.Omit("Revision").Save(&legacyTier).Error)
+	require.ErrorIs(t, s.UpdateTenantTier(ctx, tier, []string{"Config"}, &tierRev), ErrCatalogConflict)
+	gotTier, err := s.TenantTierByToken(ctx, tier.Token)
+	require.NoError(t, err)
+	require.Equal(t, legacyTier.Config, gotTier.Config)
+	require.Equal(t, tier.Revision, gotTier.Revision)
+	require.True(t, tier.UpdatedAt.Equal(gotTier.UpdatedAt))
+
+	// A tier-only edit does not invalidate a tenant edit.
+	require.NoError(t, s.UpdateTenant(ctx, tenant, nil, &tenantRev))
+	legacyTenant := *tenant
+	legacyTenant.Name.String, legacyTenant.Name.Valid = "Legacy", true
+	db = s.sys(ctx).Session(&gorm.Session{NowFunc: func() time.Time { return tenant.UpdatedAt }})
+	require.NoError(t, db.Model(&legacyTenant).Select("Name").Updates(&legacyTenant).Error)
+	tenant.Name.String, tenant.Name.Valid = "New", true
+	require.ErrorIs(t, s.UpdateTenant(ctx, tenant, []string{"Name"}, &tenantRev), ErrCatalogConflict)
+	got, err := s.TenantByToken(ctx, tenant.Token)
+	require.NoError(t, err)
+	require.Equal(t, legacyTenant.Name, got.Name)
+	require.Equal(t, tenant.Revision, got.Revision)
+	require.True(t, tenant.UpdatedAt.Equal(got.UpdatedAt))
+	fresh, err := got.EditRevision()
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateTenant(ctx, tenant, []string{"Name"}, &fresh))
 }
 
 func TestUpdateTenantEmptyAndMissing(t *testing.T) {
@@ -363,4 +411,35 @@ func tokensOf(tiers []TenantTier) []string {
 		out[i] = t.Token
 	}
 	return out
+}
+
+// A pod's local zone and the sub-microsecond part of an unread value must not
+// change the token of an unchanged row.
+func TestEditRevisionIgnoresZoneAndSubMicrosecond(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 123456789, time.UTC)
+	purge := at
+	a := Tenant{Token: "acme", PurgeEpoch: &purge}
+	a.CreatedAt, a.UpdatedAt = at, at
+	other := at.In(time.FixedZone("x", -5*3600)).Truncate(time.Microsecond)
+	purge2 := other
+	b := a
+	b.PurgeEpoch = &purge2
+	b.CreatedAt, b.UpdatedAt = other, other
+	ra, err := a.EditRevision()
+	require.NoError(t, err)
+	rb, err := b.EditRevision()
+	require.NoError(t, err)
+	require.Equal(t, ra, rb)
+	require.Equal(t, at, a.CreatedAt, "the caller's row is not rewritten")
+	b.UpdatedAt = b.UpdatedAt.Add(time.Microsecond)
+	rc, err := b.EditRevision()
+	require.NoError(t, err)
+	require.NotEqual(t, ra, rc)
+	ta := TenantTier{Token: "gold"}
+	ta.UpdatedAt = at
+	tb := ta
+	tb.UpdatedAt = other
+	r1, _ := ta.EditRevision()
+	r2, _ := tb.EditRevision()
+	require.Equal(t, r1, r2)
 }

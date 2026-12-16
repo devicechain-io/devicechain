@@ -14,7 +14,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/presence"
-	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -237,118 +236,35 @@ func TestProjectionIncarnationRules(t *testing.T) {
 	}
 }
 
-func TestOwnershipFactBeforeFirstProjectionCannotRestoreFormerOwner(t *testing.T) {
+// A fact for a device that has not reported is not kept (as in the previous release): it writes
+// nothing, the first report stamps the owners its event carries, and the orphan sweep's answer
+// from the authority restamps them. Nothing ownership-only ever reaches device_states, so a
+// writer or reader of the previous release never meets such a row.
+func TestOwnershipFactBeforeFirstReportIsLeftToTheSweep(t *testing.T) {
 	api := newSQLiteProjectionApi(t, "ownership-first")
 	ctx := core.WithTenant(t.Context(), "a")
 	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	moved := at.Add(time.Minute)
-	_, err := api.ApplyDeviceOwnership(ctx, "pump-1", []string{"customer:globex"}, moved, 23)
+	applied, err := api.ApplyDeviceOwnership(ctx, "pump-1", []string{"customer:globex"}, moved, 23)
 	require.NoError(t, err)
-	states, err := api.DeviceStatesByDeviceToken(ctx, []string{"pump-1"})
-	require.NoError(t, err)
-	require.Empty(t, states, "an ownership change alone is not a device report")
-	page, err := api.DeviceStates(ctx, DeviceStateSearchCriteria{})
-	require.NoError(t, err)
-	require.Empty(t, page.Results)
-	require.Zero(t, page.Pagination.TotalRecords)
+	require.False(t, applied)
+	var n int64
+	require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(&DeviceState{}).Count(&n).Error)
+	require.Zero(t, n, "an ownership change alone writes no row, hidden or not")
 
 	late := withIncarnation(deletionUpdate("a", "pump-1", at), 23)
 	late.Identity.Owners.Anchors = []string{"customer:acme"}
 	require.NoError(t, api.MergeProjectionEvent(ctx, late))
 	requireLiveCounts(t, api, "a", "pump-1", 1)
-	states, err = api.DeviceStatesByDeviceToken(ctx, []string{"pump-1"})
+	row := stateOf(t, api, ctx, "pump-1")
+	require.Equal(t, ownerSet([]string{"customer:acme"}), row.ScopeAnchors)
+	require.True(t, row.Active)
+
+	_, _, err = api.ReconcileDeviceStateAndOwners(ctx, row, 23, at,
+		Owners{Anchors: []string{"customer:globex"}, At: moved.Add(time.Minute)})
 	require.NoError(t, err)
-	require.Len(t, states, 1)
-	require.Equal(t, ownerSet([]string{"customer:globex"}), states[0].ScopeAnchors)
-	require.Equal(t, moved.Add(ownershipSettle), states[0].ScopeAnchorsAt.Time)
-	require.True(t, states[0].Active)
-
-	// The same token in another tenant has its own first event.
-	late.Tenant = "b"
-	require.NoError(t, api.MergeProjectionEvent(ctx, late))
-	other, err := api.DeviceStatesByDeviceToken(core.WithTenant(ctx, "b"), []string{"pump-1"})
-	require.NoError(t, err)
-	require.Len(t, other, 1)
-	require.Equal(t, ownerSet([]string{"customer:acme"}), other[0].ScopeAnchors)
-}
-
-func TestPreviousReleaseReaderDoesNotExposeOwnershipOnlyParent(t *testing.T) {
-	checkPendingOwnership(t, "locked", false)
-}
-
-func TestStaleReportCannotRevealPendingOwnership(t *testing.T) {
-	for _, path := range []string{"heartbeat", "locked"} {
-		t.Run(path, func(t *testing.T) { checkPendingOwnership(t, path, true) })
-	}
-}
-
-func checkPendingOwnership(t *testing.T, path string, stale bool) {
-	t.Helper()
-	api := newSQLiteProjectionApi(t, "ownership-reader")
-	ctx := core.WithTenant(t.Context(), "a")
-	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	applied, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, at, 23)
-	require.NoError(t, err)
-	require.True(t, applied)
-
-	check := func(want int) {
-		t.Helper()
-		// v1.16 lookups and unfiltered pagination used only QueryFields
-		// and GORM's default scope. Freeze that shape independently.
-		legacy := func() *gorm.DB { return api.RDB.DB(ctx).Session(&gorm.Session{QueryFields: true}) }
-		var byToken []*DeviceState
-		require.NoError(t, rdb.FindByKeys(legacy(), &byToken, "device_token", []string{"d"}))
-		require.Len(t, byToken, want)
-		criteria := DeviceStateSearchCriteria{}
-		db, pag := api.RDB.ListOfDB(legacy(), &DeviceState{}, func(q *gorm.DB) *gorm.DB { return q }, criteria.Pagination)
-		var rows []DeviceState
-		require.NoError(t, db.Find(&rows).Error)
-		require.Len(t, rows, want)
-		require.EqualValues(t, want, pag.TotalRecords)
-
-		current, err := api.DeviceStatesByDeviceToken(ctx, []string{"d"})
-		require.NoError(t, err)
-		require.Len(t, current, want)
-		page, err := api.DeviceStates(ctx, criteria)
-		require.NoError(t, err)
-		require.Len(t, page.Results, want)
-		require.Equal(t, pag.TotalRecords, page.Pagination.TotalRecords)
-		if want != 0 {
-			require.Equal(t, rows, page.Results)
-			require.Equal(t, byToken, current)
-			require.Equal(t, path == "heartbeat", current[0].Active)
-			require.Equal(t, path == "locked", current[0].PresenceTime.Valid)
-			require.Equal(t, ownerSet([]string{"customer:new"}), current[0].ScopeAnchors)
-		}
-	}
-	check(0)
-	report := at.Add(-time.Minute)
-	u := withIncarnation(withLongText(deletionUpdate("a", "d", report)), 23)
-	if path == "locked" {
-		u.Presence = &PresenceTransition{Claim: presence.ClaimDisconnected, SessionId: 1, OccurredAt: report}
-	}
-	if stale {
-		var pending DeviceState
-		require.NoError(t, api.RDB.DB(ctx).Unscoped().First(&pending).Error)
-		require.True(t, pending.DeletedAt.Valid)
-		require.True(t, pending.DeletedAt.Time.Equal(time.Unix(0, 0)))
-		for _, id := range []uint64{17, 0} {
-			require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(u, id)}))
-			var after DeviceState
-			require.NoError(t, api.RDB.DB(ctx).Unscoped().First(&after).Error)
-			require.Equal(t, pending, after, "incarnation %d", id)
-			check(0)
-			for _, child := range []any{&LatestMeasurement{}, &LatestMeasurementText{}, &LatestLocation{}, &DroppedMeasurement{}} {
-				var n int64
-				require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(child).Count(&n).Error)
-				require.Zero(t, n, "%T", child)
-			}
-		}
-	}
-	require.NoError(t, api.MergeProjectionEvent(ctx, u))
-	check(1)
-	requireLiveCounts(t, api, "a", "d", 1)
-	requireSiblings(t, api, ctx, "d", 1)
+	row = stateOf(t, api, ctx, "pump-1")
+	require.Equal(t, ownerSet([]string{"customer:globex"}), row.ScopeAnchors)
 }
 
 func TestOwnershipBeforeFirstReportRejectsInvalidIncarnation(t *testing.T) {
@@ -384,6 +300,7 @@ func TestOwnershipSweepCannotUndoConcurrentTransfer(t *testing.T) {
 	api := newSQLiteProjectionApi(t, "ownership-sweep")
 	ctx := core.WithTenant(t.Context(), "a")
 	at := time.Now().UTC().Truncate(time.Second)
+	require.NoError(t, api.MergeProjectionEvent(ctx, withIncarnation(deletionUpdate("a", "d", at.Add(-time.Hour)), 23)))
 	_, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:old"}, at, 23)
 	require.NoError(t, err)
 	var scanned DeviceState
@@ -413,14 +330,12 @@ func TestOwnershipSweepCannotUndoConcurrentTransfer(t *testing.T) {
 }
 
 func TestOwnershipReplayAtEqualPrecedenceIsANoOp(t *testing.T) {
-	for _, state := range []string{"pending", "reported"} {
+	for _, state := range []string{"reported"} {
 		t.Run(state, func(t *testing.T) {
 			api := newSQLiteProjectionApi(t, "equal-ownership")
 			ctx := core.WithTenant(t.Context(), "a")
 			at := time.Now().UTC().Truncate(time.Second)
-			if state == "reported" {
-				require.NoError(t, api.MergeProjectionEvent(ctx, withIncarnation(withLongText(deletionUpdate("a", "d", at)), 23)))
-			}
+			require.NoError(t, api.MergeProjectionEvent(ctx, withIncarnation(withLongText(deletionUpdate("a", "d", at)), 23)))
 			applied, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, at, 23)
 			require.NoError(t, err)
 			require.True(t, applied)
@@ -582,6 +497,7 @@ func TestOwnershipSweepKeepsALaterFactStamp(t *testing.T) {
 	api := newSQLiteProjectionApi(t, "ownership-sweep-later")
 	ctx := core.WithTenant(t.Context(), "a")
 	at := time.Now().UTC()
+	require.NoError(t, api.MergeProjectionEvent(ctx, withIncarnation(deletionUpdate("a", "d", at.Add(-time.Hour)), 23)))
 	// A fact read after the sweep's own read (another pod's clock ahead of this one).
 	_, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, at.Add(time.Second), 23)
 	require.NoError(t, err)
@@ -592,4 +508,27 @@ func TestOwnershipSweepKeepsALaterFactStamp(t *testing.T) {
 	var row DeviceState
 	require.NoError(t, api.RDB.DB(ctx).Unscoped().First(&row).Error)
 	require.Equal(t, ownerSet([]string{"customer:new"}), row.ScopeAnchors)
+}
+
+// A live view with an ownership stamp and no activity, presence, source or external ID (a first
+// demotion or invalid transition creates one) is a real projection, served as v1.16 serves it:
+// nothing ownership-only reaches device_states, so no reader filters such rows out.
+func TestAnInertStampedViewStaysVisible(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "inert-visible")
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	row := blankDeviceState("d")
+	row.Incarnation = eventIncarnation(23)
+	require.NoError(t, api.RDB.DB(ctx).Create(row).Error)
+	applied, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:a"}, at, 23)
+	require.NoError(t, err)
+	require.True(t, applied)
+	byToken, err := api.DeviceStatesByDeviceToken(ctx, []string{"d"})
+	require.NoError(t, err)
+	require.Len(t, byToken, 1)
+	require.True(t, byToken[0].ScopeAnchorsAt.Valid)
+	page, err := api.DeviceStates(ctx, DeviceStateSearchCriteria{})
+	require.NoError(t, err)
+	require.Len(t, page.Results, 1)
+	require.EqualValues(t, 1, page.Pagination.TotalRecords)
 }

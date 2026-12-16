@@ -423,4 +423,4 @@ func wrapTenant(tenant *iam.Tenant, err error) (*AdminTenantResolver, error) {
 // other, for the same tenant.
 func parseConfig(s *string) (map[string]any, error) { return admin.ParseConfigJSON(s) }
 
-func (r *AdminTenantResolver) Revision() string { return r.M.EditRevision() }
+func (r *AdminTenantResolver) Revision() (string, error) { return r.M.EditRevision() }
