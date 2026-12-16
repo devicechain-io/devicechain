@@ -24,7 +24,8 @@
 #                           positive update, N1-N7, the four-device rollout and the failure
 #                           matrix M1-M7
 #   hack/ota-rig.sh matrix  the failure matrix alone, on a fresh tenant with four devices on
-#                           1.0.0 (DC_OTA_RIG_CASES="m3 m7" narrows it while a case is worked on)
+#                           1.0.0 (DC_OTA_RIG_CASES="m3 m7" narrows it while a case is worked on;
+#                           a narrowed run ends PARTIAL with status 3, never green)
 #   hack/ota-rig.sh all     up + run
 #   hack/ota-rig.sh down    remove the device container, destroy the instance, delete the cluster
 #                           and dcctl's local state for it
@@ -1243,6 +1244,26 @@ offline_controls() {
   [[ "$p" == *"expected 4 targets, got 3"* && "$p" == *"d1 has no dispatchedAt or lastReportAt"* ]] ||
     fail "the overlap check accepted a missing timestamp or a short list (got: '${p:-nothing}')"
   red "overlap check: three targets, one with no lastReportAt -> rejected on both counts"
+  # The matrix's completeness: only all seven cases is FULL, and a narrowing names what did not run.
+  [[ "$(mx_verdict "${MX_CASES[@]}")" == FULL ]] || fail "the matrix verdict refused a run of all seven cases"
+  [[ "$(mx_verdict m7_partial_rollout m6_timeout m5_cancellation m4_offline_before_assign m3_offline_midflight m2_hash_mismatch_at_upload m1_bad_signature)" == FULL ]] ||
+    fail "the matrix verdict depends on the order the cases ran in"
+  p="$(mx_verdict m3_offline_midflight m7_partial_rollout)"
+  [[ "$p" == "PARTIAL not run: m1 m2 m4 m5 m6" ]] || fail "the matrix verdict took a run of m3 and m7 for '$p'"
+  red "matrix verdict: m3 and m7 alone -> $p"
+  p="$(mx_verdict)"
+  [[ "$p" == "PARTIAL not run: m1 m2 m3 m4 m5 m6 m7" ]] || fail "the matrix verdict took an empty run for '$p'"
+  red "matrix verdict: no case ran -> PARTIAL"
+  mx_check_cases "m3 m7" >/dev/null || fail "the case check refused m3 m7"
+  mx_check_cases "" >/dev/null || fail "the case check refused an unset narrowing"
+  if p="$(mx_check_cases "m3 m8")"; then fail "the case check accepted m8, which is no case"; fi
+  [[ "$p" == *" m8 "* ]] || fail "the case check did not name m8: '$p'"
+  red "case check: m8 -> refused"
+  local frc=0
+  (mx_ran=(m3_offline_midflight m7_partial_rollout); mx_finish "GREEN") >/dev/null 2>&1 || frc=$?
+  [[ "$frc" == 3 ]] || fail "a run of m3 and m7 alone closed with status $frc, not 3 (PARTIAL)"
+  (mx_ran=("${MX_CASES[@]}"); mx_finish "GREEN") >/dev/null 2>&1 || fail "a run of all seven cases did not close green"
+  red "closing banner: a narrowed matrix exits 3, never green"
 }
 
 # last_report_at <assignment> prints the attempt's lastReportAt, or nothing.
@@ -1873,12 +1894,56 @@ m7_partial_rollout() {
 # worked on; unset, every case runs, and the evidence for a release is always a full run.
 mx_want() { [[ -z "${DC_OTA_RIG_CASES:-}" || " $DC_OTA_RIG_CASES " == *" $1 "* ]]; }
 
+# 🔴 A NARROWED MATRIX IS NEVER A GREEN RUN. The cases, every one of which a full run executes, and the
+# record of which ran: the closing banner names all seven as held, so it is printed only when all seven
+# ran, and a run narrowed by DC_OTA_RIG_CASES ends PARTIAL with a non-zero status instead.
+MX_CASES=(m1_bad_signature m2_hash_mismatch_at_upload m3_offline_midflight m4_offline_before_assign m5_cancellation m6_timeout m7_partial_rollout)
+mx_ran=()
+
+# mx_check_cases <DC_OTA_RIG_CASES>: every named case exists (a typo would run nothing and say so only by
+# omission). Status 1, the unknown names printed, otherwise.
+mx_check_cases() {
+  local want c known bad=""
+  for want in $1; do
+    known=0
+    for c in "${MX_CASES[@]}"; do [[ "${c%%_*}" == "$want" ]] && known=1; done
+    ((known)) || bad+=" $want"
+  done
+  [[ -z "$bad" ]] || { echo "DC_OTA_RIG_CASES names unknown case(s):$bad (known: m1-m7)"; return 1; }
+}
+
+# mx_verdict <ran cases...>: prints FULL when every case in MX_CASES ran (in any order), otherwise
+# PARTIAL and the cases that did not run. Pure, so the self-test can feed it.
+mx_verdict() {
+  local c missing=""
+  for c in "${MX_CASES[@]}"; do
+    [[ " $* " == *" $c "* ]] || missing+=" ${c%%_*}"
+  done
+  if [[ -z "$missing" ]]; then echo FULL; else echo "PARTIAL not run:$missing"; fi
+}
+
+# mx_finish <banner>: the closing line of a run that reached the matrix. FULL prints the banner; anything
+# else says what did not run and exits 3, so neither a reader nor a caller can take it for green.
+mx_finish() {
+  local v
+  v="$(mx_verdict "${mx_ran[@]+"${mx_ran[@]}"}")"
+  if [[ "$v" != FULL ]]; then
+    printf '\n\033[1;33mOTA RIG PARTIAL — NOT RELEASE EVIDENCE: the failure matrix was narrowed (DC_OTA_RIG_CASES=%s); %s\033[0m\n' "${DC_OTA_RIG_CASES:-}" "$v" >&2
+    exit 3
+  fi
+  say "$1"
+}
+
 step8_matrix() {
-  local c
+  local c out
+  out="$(mx_check_cases "${DC_OTA_RIG_CASES:-}")" || fail "$out"
   offline_controls_resume
   build_matrix_images
-  for c in m1_bad_signature m2_hash_mismatch_at_upload m3_offline_midflight m4_offline_before_assign m5_cancellation m6_timeout m7_partial_rollout; do
-    if mx_want "${c%%_*}"; then "$c"; fi
+  for c in "${MX_CASES[@]}"; do
+    if mx_want "${c%%_*}"; then
+      "$c"
+      mx_ran+=("$c")
+    fi
   done
 }
 
@@ -1906,7 +1971,7 @@ cmd_matrix() {
   for n in 1 2 3 4; do wait_payload "$n" >/dev/null; done
   wait_heard "$r0" 4
   step8_matrix
-  say "MATRIX GREEN: M1-M7 each showed the platform's state and the device's, and each checker was shown red against a state it must refuse."
+  mx_finish "MATRIX GREEN: M1-M7 each showed the platform's state and the device's, and each checker was shown red against a state it must refuse."
 }
 
 # cmd_noobject checks what an operator who evaluates the product on an instance built with
@@ -1977,7 +2042,7 @@ cmd_run() {
   n7_downloads_disabled
   step7_fleet
   step8_matrix
-  say "OTA RIG GREEN: a separately built device took 1.0.1 over the instance's broker and ingress,
+  mx_finish "OTA RIG GREEN: a separately built device took 1.0.1 over the instance's broker and ingress,
 proved by three discriminating sources (the platform's UPDATED, the confirmed slot's hash, the
 running binary's describe) and three liveness signals (PID, bootId, applied reports). Every
 planted defect (N1-N7) turned its verdict red for the reason it was planted, while the device

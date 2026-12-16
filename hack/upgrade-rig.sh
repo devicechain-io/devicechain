@@ -712,6 +712,35 @@ fail() { fail_code 1 "$@"; }
 # where stopping would strand more than carrying on does.
 warn() { printf '\n\033[1;33mWARN: %s\033[0m\n' "$*" >&2; }
 
+# CONTROLS NOT RUN ARE RECORDED, NOT JUST NOTED. Some controls need a baseline older than the one this
+# run uses (a release with no save doors, one from before the writer protocol). Skipping them is correct;
+# a closing line that still reads "each check was shown to fail" over them is not. Each skip is recorded
+# here by name and reason, and the closing line of `all` names every one, so a green run says exactly
+# which controls it did NOT demonstrate on this baseline.
+controls_not_run_file() { printf '%s/controls-not-run' "$work"; }
+# control_not_run <id> <reason>: record (and say) that the control <id> was not run on this baseline.
+control_not_run() {
+  # `|| fail`, not errexit: callers use this inside conditions (attr_phase_skips is the left of `&&`),
+  # where a failed write would otherwise pass silently and the closing line would omit the skip.
+  mkdir -p "$work" || fail "cannot record that control $1 did not run: $work"
+  printf '%s|%s\n' "$1" "$2" >>"$(controls_not_run_file)" || fail "cannot record that control $1 did not run"
+  warn "CONTROL NOT RUN ON THIS BASELINE: $1 ($2)"
+}
+# controls_not_run_summary <file>: the recorded skips, one '  - id: reason' line each (first record of an
+# id wins), or nothing. Pure on its input, so the self-test can feed it.
+controls_not_run_summary() {
+  [[ -s "${1:-}" ]] || return 0
+  awk -F'|' 'NF >= 2 && !seen[$1]++ { printf "  - %s: %s\n", $1, $2 }' "$1"
+}
+# drill_complete_banner <baseline> <controls-not-run file>: the closing line of `all`, naming every control
+# this run did not demonstrate. Pure on its inputs.
+drill_complete_banner() {
+  local s
+  s="$(controls_not_run_summary "${2:-}")"
+  printf '%s' "UPGRADE DRILL COMPLETE — data survived, the operator is in step, and the broker and event store carry this release's settings."
+  [[ -z "$s" ]] || printf '\n\nCONTROLS NOT RUN ON THIS BASELINE (%s), so NOT demonstrated by this run:\n%s' "${1:-}" "$s"
+}
+
 # remove_instance_state deletes an instance's local state from BOTH layouts.
 #
 # 🔴 BOTH, AND THAT IS NOT BELT-AND-BRACES. Instances now live under
@@ -2798,7 +2827,7 @@ cmd_control() {
     say "CONTROL 0 — verify asked for save door DESCRIBE, which no $baseline_tag version can carry"
     expect_verify_to_fail "$APIPROBE_EXIT_MISMATCH" "SAVE-DOOR" --authored-via DESCRIBE
   else
-    note "no save-door control: verify does not read authoredVia for a $baseline_tag baseline (authored_via_expected)"
+    control_not_run save-door-UNKNOWN "verify does not read authoredVia for a $baseline_tag baseline (authored_via_expected); a baseline that predates save doors runs it"
   fi
 
   say "CONTROL 1 — un-addressing a stored fence-set snapshot, so the SWEEP has something to fail on"
@@ -3863,6 +3892,7 @@ attr_phase_skips() {
   proto="$(bc_protocol_of "$baseline_src")" || fail "cannot tell whether $baseline_tag follows the writer protocol"
   gate="$(attr_phase_gate "$proto")" || fail "unknown writer protocol '$proto' for $baseline_tag"
   [[ "$gate" == skip ]] || return 1
+  control_not_run "$1" "$baseline_tag predates the attribute writer protocol"
   say "$1 — SKIPPED BY NAME: $baseline_tag predates the attribute writer protocol, so the guard refuses its pod's
 attribute writes by design. The bulkchange phase's baseline control requires exactly those refusals."
   return 0
@@ -5104,8 +5134,7 @@ which is the record a reversal would restore from."
   if [[ "$protocol" == pre-protocol ]]; then
     bc_trigger_control "$count" "$mode_key"
   else
-    note "the trigger control needs a baseline from before the writer protocol; this run's is $baseline_tag (the workflow's
-baseline input set to such a release runs it)"
+    control_not_run bulkchange-writer-trigger "the trigger control needs a baseline from before the writer protocol; this run's is $baseline_tag (the workflow's baseline input set to such a release runs it)"
   fi
 
   # The roll finishes: no baseline pod remains.
@@ -5115,7 +5144,7 @@ baseline input set to such a release runs it)"
     fail "the $baseline_tag device-management copy did not terminate"
   say "BULK CHANGE HOLDS ACROSS THE ROLL — $count devices changed through the upgraded pods while a $baseline_tag pod wrote,
 deleted and restarted; every line settled on evidence, every prior matched the revisions, deleted devices were
-redacted ($([[ "$erasure" == redacts ]] && echo "by the $baseline_tag delete itself, an orphan by the repair pass" || echo 'by the repair pass')), and each check was shown to fail"
+redacted ($([[ "$erasure" == redacts ]] && echo "by the $baseline_tag delete itself, an orphan by the repair pass" || echo 'by the repair pass')), and each check was shown to fail$([[ "$protocol" == pre-protocol ]] || echo " EXCEPT the writer-trigger control, which this baseline cannot run (recorded above)")"
 }
 
 # Signed evidence qualification on the throwaway v1.13.0 upgrade rig.
@@ -9635,6 +9664,20 @@ selftest_drill_reads() {
   ! oldpod_counter $'dc_em_analytics_reconcile_platform_collisions_total 0' analytics_reconcile_newer_surface_skips_total >/dev/null ||
     fail "SELF-TEST FAILED: oldpod_counter read a value for a counter that is not exported"
   note "the save-door gate, the view verdict and the counter read each refuse what they must ✓"
+
+  # The closing line names every control this run did not demonstrate, and names none when all ran.
+  local f banner
+  f="$(mktemp)"
+  banner="$(drill_complete_banner v1.16.0 "$f")"
+  [[ "$banner" != *"NOT RUN"* ]] || fail "SELF-TEST FAILED: the closing line names a control not run when none was recorded"
+  printf 'save-door-UNKNOWN|no save doors\nbulkchange-writer-trigger|protocol baseline\nsave-door-UNKNOWN|again\n' >"$f"
+  banner="$(drill_complete_banner v1.16.0 "$f")"
+  [[ "$banner" == *"CONTROLS NOT RUN ON THIS BASELINE (v1.16.0)"* && "$banner" == *"  - save-door-UNKNOWN: no save doors"* &&
+    "$banner" == *"  - bulkchange-writer-trigger: protocol baseline"* ]] ||
+    fail "SELF-TEST FAILED: the closing line does not name both recorded skips: $banner"
+  [[ "$(grep -c 'save-door-UNKNOWN' <<<"$banner")" == 1 ]] || fail "SELF-TEST FAILED: a control recorded twice is named twice"
+  rm -f "$f"
+  note "the closing line names every control this baseline could not run, and none when all ran ✓"
 }
 
 # selftest_baseline_writable covers the two things a baseline that ships update-management
@@ -10103,6 +10146,7 @@ selftest)
 down) cmd_down ;;
 all)
   cmd_up
+  rm -f "$(controls_not_run_file)"
   # 🔴 THE BRANCH IS ON THE DECLARED POLICY, AND THE PHASES BELOW REFUSE THE WRONG
   # SIDE OF IT RATHER THAN TRUSTING THIS LINE. `cmd_upgrade` fails if the policy says
   # recreate and `cmd_recreate` fails if it says data, so a dispatch that picked the
@@ -10182,7 +10226,7 @@ and event history belongs to the DR drill, not this one."
   # having skipped it.
   cmd_automation
   cmd_automation_ranwhat
-  say "UPGRADE DRILL COMPLETE — data survived, the operator is in step, and the broker and event store carry this release's settings."
+  say "$(drill_complete_banner "$baseline_tag" "$(controls_not_run_file)")"
   ;;
 *) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | claims | reviewroll-seed | reviewroll | evidence-qualification | automation | all | selftest | down" ;;
 esac
