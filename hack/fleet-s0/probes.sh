@@ -71,7 +71,7 @@ probe_b2() {
   fi
   grep -Eq 'Required "container\.clusters\.delete" permission|PERMISSION_DENIED' <<<"$out" ||
     die "the console identity's delete failed, but not with a missing-permission error"
-  refused_text="$(grep -Eo 'Required "container\.clusters\.delete" permission\(s\)|PERMISSION_DENIED' <<<"$out" | head -1)"
+  refused_text="$(grep -Eo 'Required "container\.clusters\.delete" permission\(s\)|PERMISSION_DENIED' <<<"$out" | sed -n '1p')"
   [[ $(cluster_gc describe s0-e-b2 --format='value(status)') == RUNNING ]] || die "s0-e-b2 is not RUNNING after the refusal"
   # Control: delete on THIS cluster only, through a condition on the resource name.
   check_delete_role fleetS0ClusterDelete container.clusters.delete "$FLEET_S0_PROJECT"
