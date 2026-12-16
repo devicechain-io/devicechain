@@ -569,8 +569,23 @@ selftest_m5_drain() (
   if (drain_round 0 17) >/dev/null 2>&1; then fail "selftest: clean M5 accepted missing ordinary events after the hang"; fi
 )
 
+# selftest_mqtt_completeness: the mqtt phase closes green only with M5's planted control run, and M6's
+# planted red counts only when the broker accepted the publish.
+selftest_mqtt_completeness() {
+  local frc=0
+  (mqtt_finish 0) >/dev/null 2>&1 || frc=$?
+  [[ "$frc" == 3 ]] || fail "selftest: the mqtt phase closed with status $frc, not 3, with M5's control off"
+  (mqtt_finish 1) >/dev/null 2>&1 || fail "selftest: the mqtt phase did not close green with M5's control run"
+  m6_red_for_grant "    VIOLATION: the broker logged no Publish Violation for mq-off-1 on i.t.devices.mq-off-1.uplink" ||
+    fail "selftest: M6 refused the grant's own red"
+  ! m6_red_for_grant "    VIOLATION: event-sources carried an uplink" || fail "selftest: M6 accepted a red for a carried uplink"
+  ! m6_red_for_grant "" || fail "selftest: M6 accepted an empty check"
+  note "selftest: the mqtt phase is PARTIAL (exit 3) without M5's control; M6's red must be the grant's"
+}
+
 cmd_selftest() {
   selftest_m5_drain
+  selftest_mqtt_completeness
   local good name rows
   good="$(good_body)"
   (check_body "good body" "$good") >/dev/null || fail "selftest: the good body was refused"
@@ -1445,6 +1460,13 @@ cmd_mqtt() {
     note "and green again on the image under test"
   fi
 
+  say "M6 planted (the setting still ON): the reconnect check, same device, same topic, must go red"; tenant_login
+  put_frame h0 224 48 33 0
+  if out="$(check_refused "$mqoff" "$mqoff" h0)"; then printf '%s\n' "$out"; fail "CONTROL FAILED: M6's check passed with the grant still in place"; fi
+  printf '%s\n' "$out"
+  m6_red_for_grant "$out" || fail "M6 planted: the check went red, but not because the broker accepted the publish: $out"
+  red "M6's check fails while the device still holds the grant"
+
   say "M6: the setting OFF again, in an upgrade of its own"; tenant_login
   hold_open "$mqoff"
   held_send "pre-off"
@@ -1466,6 +1488,22 @@ cmd_mqtt() {
   note "PASS M6: on reconnect the device is refused on its uplink topic again"
 
   kn delete pod "$device_pod" --ignore-not-found --wait=false >/dev/null
+  mqtt_finish "${DC_DEC_RIG_F1_CONTROL:-1}"
+}
+
+# m6_red_for_grant <check_refused output>: M6's planted red is the grant's, i.e. the broker logged no
+# Publish Violation. A red for any other reason (an uplink carried with a violation logged, a store read
+# failing) is not this control's evidence. Pure.
+m6_red_for_grant() { grep -qF -- "VIOLATION: the broker logged no Publish Violation" <<<"${1:-}"; }
+
+# mqtt_finish <DC_DEC_RIG_F1_CONTROL>: the mqtt phase's closing line claims every case was shown red on its
+# planted defect, so it is printed only when M5's planted control ran. DC_DEC_RIG_F1_CONTROL=0 ends the
+# phase PARTIAL with status 3 instead: never green, never release evidence.
+mqtt_finish() {
+  if [[ "${1:-}" != 1 ]]; then
+    printf '\n\033[1;33mPARTIAL (mqtt) - NOT RELEASE EVIDENCE: M1-M6 green, but M5 planted control NOT run (DC_DEC_RIG_F1_CONTROL=%s)\033[0m\n' "${1:-}" >&2
+    exit 3
+  fi
   say "PASS (mqtt): M1-M6 green, and each shown red on its planted defect"
 }
 

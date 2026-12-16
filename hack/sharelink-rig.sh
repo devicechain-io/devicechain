@@ -537,6 +537,24 @@ expect_red() {
 need_http() { [[ "${2:-}" =~ ^[1-9][0-9]{2}$ && ( -z "${3:-}" || "$2" == "${3:-}" ) ]] || fail "control premise '$1': HTTP '${2:-}'${3:+, wanted $3}: the probe did not answer as the defect needs, so a red judge would prove nothing"; }
 need_eq() { [[ -n "${3:-}" && "${2:-}" == "${3:-}" ]] || fail "control premise '$1' is '${2:-}', wanted '${3:-}'"; }
 
+# N5's premises. j_pod_ready goes red for ANY unready pod: missing, pulling, pending, or crash-looping
+# for an unrelated reason. N5 plants an instance-document key the baseline does not know, so its red
+# counts only when the pod exists, has restarted at least once, and its log carries the baseline
+# config loader's own refusal of THAT key (backend/core/core/config_load.go at v1.13.0:
+# `config: decode failed: json: unknown field "dashboardShareLinks"`).
+N5_REFUSAL='unknown field "dashboardShareLinks"'
+n5_crash_ok() { [[ "${1:-}" =~ ^ready=false\ restarts=([0-9]+)\ phase=Running ]] && ((BASH_REMATCH[1] >= 1)); }
+n5_refusal_ok() { grep -qF -- "$N5_REFUSAL" <<<"${1:-}"; }
+need_n5_crash() { n5_crash_ok "${1:-}" || fail "control premise 'N5: the old pod started and exited' is '${1:-}': a missing, pending or never-started pod is unready for some other reason, so the red above proves nothing"; }
+need_n5_refusal() { n5_refusal_ok "${1:-}" || fail "control premise 'N5: the old pod refused the planted key' not met: its log does not carry '$N5_REFUSAL', so it failed for some other reason"; }
+
+# N6's premise: with ShareSince unchecked the link must SURVIVE, i.e. answer 200 with the board. Any other
+# non-404 (a timeout read as 000, a 500, a 401) also turns j_http red and says nothing about N6.
+need_n6_survived() {
+  need_http "N6: the planted link still opens after the re-save" "${1:-}" 200
+  need_eq "N6: the planted link still serves the board" "${2:-}" "${3:-}"
+}
+
 reds_from_marks() {
   local c k out=""
   for c in "${!CONTROL_EXPECT[@]}"; do
@@ -822,6 +840,28 @@ selftest_file() {
   [[ "$(head -c 19 "$self")" == '#!/usr/bin/env bash' ]] || fail "selftest: $self has no working shebang"
 }
 
+# selftest_premises: N5 and N6 count only on their own evidence. Each premise accepts the planted state
+# and refuses every unrelated way the same judge goes red.
+selftest_premises() {
+  n5_crash_ok "ready=false restarts=2 phase=Running" || fail "selftest: N5 refused a pod that started and exited twice"
+  ! n5_crash_ok "" || fail "selftest: N5 accepted a pod whose state was never read (missing)"
+  ! n5_crash_ok "missing" || fail "selftest: N5 accepted a missing pod"
+  ! n5_crash_ok "ready=false restarts=0 phase=Pending (no container yet)" || fail "selftest: N5 accepted a pod that never started"
+  ! n5_crash_ok "ready=false restarts=0 phase=Running" || fail "selftest: N5 accepted a pod that never restarted"
+  ! n5_crash_ok "ready=true restarts=1 phase=Running" || fail "selftest: N5 accepted a Ready pod"
+  n5_refusal_ok 'config: decode failed: json: unknown field "dashboardShareLinks"' || fail "selftest: N5 refused the baseline loader's own refusal"
+  ! n5_refusal_ok 'dial tcp 10.0.0.1:5432: connect: connection refused' || fail "selftest: N5 accepted an unrelated startup failure"
+  ! n5_refusal_ok 'config: decode failed: json: unknown field "somethingElse"' || fail "selftest: N5 accepted the refusal of another key"
+  ! n5_refusal_ok "" || fail "selftest: N5 accepted an empty log"
+  (need_n6_survived 200 "Board" "Board") >/dev/null 2>&1 || fail "selftest: N6 refused a link that survived with its board"
+  local code
+  for code in 000 500 401 404; do
+    if (need_n6_survived "$code" "Board" "Board") >/dev/null 2>&1; then fail "selftest: N6 accepted HTTP $code as a surviving link"; fi
+  done
+  if (need_n6_survived 200 "" "Board") >/dev/null 2>&1; then fail "selftest: N6 accepted a 200 that served no board"; fi
+  if (need_n6_survived 200 "Other" "Board") >/dev/null 2>&1; then fail "selftest: N6 accepted a 200 that served another board"; fi
+}
+
 cmd_selftest() {
   say "selftest: every judge is fed recorded good and bad evidence; no cluster is touched"
   selftest_judges
@@ -829,6 +869,7 @@ cmd_selftest() {
   selftest_plants
   selftest_tables
   selftest_file
+  selftest_premises
   local j total_p=0 total_f=0
   for j in "${JUDGES[@]}"; do
     total_p=$((total_p + ${SELFTEST_PASS[$j]:-0}))
@@ -1819,8 +1860,15 @@ s_roll() {
   # A mounted Secret reaches the pod's files within the kubelet's sync period; a new pod reads it at start.
   sleep 5
   old_pod_start
-  expect_red N5 ready "the old pod restarted with the opt-in in the shared document" j_pod_ready "old pod (N5)" "$(old_pod_settle 90)"
-  note "old pod's last words: $(k -n "$namespace" logs "$old_pod" --tail=3 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+  local n5_state n5_logs
+  n5_state="$(old_pod_settle 90)"
+  expect_red N5 ready "the old pod restarted with the opt-in in the shared document" j_pod_ready "old pod (N5)" "$n5_state"
+  # The red above is only N5's if the pod EXISTS, really STARTED and EXITED, and said why: a pod that is
+  # missing, still pulling its image or unready for any other reason turns j_pod_ready red too.
+  need_n5_crash "$n5_state"
+  n5_logs="$( { k -n "$namespace" logs "$old_pod" --previous --tail=50 2>/dev/null || true; k -n "$namespace" logs "$old_pod" --tail=50 2>/dev/null || true; } )"
+  note "old pod's last words: $(tail -n 3 <<<"$n5_logs" | tr '\n' ' ' | cut -c1-300)"
+  need_n5_refusal "$n5_logs"
   restore_instance_secret || fail "N5: could not put the instance document back"
   k -n "$namespace" delete pod "$old_pod" --ignore-not-found --wait=false >/dev/null
 
@@ -1875,6 +1923,7 @@ s_roll() {
   refresh_token
   hazard n6
   expect_red N6 survives "the link after the old pod re-saved the audience, ShareSince unchecked" j_http "the link after the old pod re-saved the audience" "$HZ" 404
+  need_n6_survived "$HZ" "$(jq -r '.data.sharedDashboard.payload.title // empty' "$ev/hz-n6-after.b" 2>/dev/null)" "$board_title"
   set_image dashboard-management "$dm_restore_to"
   dm_restore_to=""
   k -n "$namespace" delete pod "$old_pod" --ignore-not-found --wait=false >/dev/null
