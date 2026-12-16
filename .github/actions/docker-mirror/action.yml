@@ -9,4 +9,4 @@ runs:
   steps:
     - name: Configure the Docker registry mirror
       shell: bash
-      run: ${{ github.action_path }}/../../../hack/ci-docker-mirror.sh
+      run: bash ${{ github.action_path }}/../../../hack/ci-docker-mirror.sh
