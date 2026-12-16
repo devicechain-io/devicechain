@@ -1465,6 +1465,11 @@ cmd_mqtt() {
   if out="$(check_refused "$mqoff" "$mqoff" h0)"; then printf '%s\n' "$out"; fail "CONTROL FAILED: M6's check passed with the grant still in place"; fi
   printf '%s\n' "$out"
   m6_red_for_grant "$out" || fail "M6 planted: the check went red, but not because the broker accepted the publish: $out"
+  # No violation alone could also be a publish that never reached the broker. The grant's red needs POSITIVE
+  # evidence the uplink was accepted: the frame decoded and stored, exactly (which also settles any late write
+  # before M6's own deltas are taken).
+  check_stored_exactly "$mqoff" "$(expect_frame 224 48 33 0)" 60 >/dev/null ||
+    fail "M6 planted: the check went red, but $mqoff's frame was not stored, so the publish was not shown accepted"
   red "M6's check fails while the device still holds the grant"
 
   say "M6: the setting OFF again, in an upgrade of its own"; tenant_login

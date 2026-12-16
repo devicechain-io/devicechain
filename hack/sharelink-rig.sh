@@ -541,10 +541,13 @@ need_eq() { [[ -n "${3:-}" && "${2:-}" == "${3:-}" ]] || fail "control premise '
 # for an unrelated reason. N5 plants an instance-document key the baseline does not know, so its red
 # counts only when the pod exists, has restarted at least once, and its log carries the baseline
 # config loader's own refusal of THAT key (backend/core/core/config_load.go at v1.13.0:
-# `config: decode failed: json: unknown field "dashboardShareLinks"`).
+# `config: decode failed: json: unknown field "dashboardShareLinks"`). The service logs through zerolog's
+# JSON writer, so in the container log the quotes arrive escaped (\"dashboardShareLinks\"): both spellings
+# are the refusal; any other key is not.
 N5_REFUSAL='unknown field "dashboardShareLinks"'
+N5_REFUSAL_RE='unknown field \\?"dashboardShareLinks\\?"'
 n5_crash_ok() { [[ "${1:-}" =~ ^ready=false\ restarts=([0-9]+)\ phase=Running ]] && ((BASH_REMATCH[1] >= 1)); }
-n5_refusal_ok() { grep -qF -- "$N5_REFUSAL" <<<"${1:-}"; }
+n5_refusal_ok() { grep -qE -- "$N5_REFUSAL_RE" <<<"${1:-}"; }
 need_n5_crash() { n5_crash_ok "${1:-}" || fail "control premise 'N5: the old pod started and exited' is '${1:-}': a missing, pending or never-started pod is unready for some other reason, so the red above proves nothing"; }
 need_n5_refusal() { n5_refusal_ok "${1:-}" || fail "control premise 'N5: the old pod refused the planted key' not met: its log does not carry '$N5_REFUSAL', so it failed for some other reason"; }
 
@@ -850,6 +853,10 @@ selftest_premises() {
   ! n5_crash_ok "ready=false restarts=0 phase=Running" || fail "selftest: N5 accepted a pod that never restarted"
   ! n5_crash_ok "ready=true restarts=1 phase=Running" || fail "selftest: N5 accepted a Ready pod"
   n5_refusal_ok 'config: decode failed: json: unknown field "dashboardShareLinks"' || fail "selftest: N5 refused the baseline loader's own refusal"
+  n5_refusal_ok '{"level":"fatal","error":"config: decode failed: json: unknown field \"dashboardShareLinks\"","message":"startup"}' ||
+    fail "selftest: N5 refused the refusal as zerolog writes it (JSON, escaped quotes)"
+  ! n5_refusal_ok '{"level":"fatal","error":"config: decode failed: json: unknown field \"somethingElse\""}' ||
+    fail "selftest: N5 accepted the JSON refusal of another key"
   ! n5_refusal_ok 'dial tcp 10.0.0.1:5432: connect: connection refused' || fail "selftest: N5 accepted an unrelated startup failure"
   ! n5_refusal_ok 'config: decode failed: json: unknown field "somethingElse"' || fail "selftest: N5 accepted the refusal of another key"
   ! n5_refusal_ok "" || fail "selftest: N5 accepted an empty log"

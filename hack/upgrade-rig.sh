@@ -720,8 +720,10 @@ warn() { printf '\n\033[1;33mWARN: %s\033[0m\n' "$*" >&2; }
 controls_not_run_file() { printf '%s/controls-not-run' "$work"; }
 # control_not_run <id> <reason>: record (and say) that the control <id> was not run on this baseline.
 control_not_run() {
-  mkdir -p "$work"
-  printf '%s|%s\n' "$1" "$2" >>"$(controls_not_run_file)"
+  # `|| fail`, not errexit: callers use this inside conditions (attr_phase_skips is the left of `&&`),
+  # where a failed write would otherwise pass silently and the closing line would omit the skip.
+  mkdir -p "$work" || fail "cannot record that control $1 did not run: $work"
+  printf '%s|%s\n' "$1" "$2" >>"$(controls_not_run_file)" || fail "cannot record that control $1 did not run"
   warn "CONTROL NOT RUN ON THIS BASELINE: $1 ($2)"
 }
 # controls_not_run_summary <file>: the recorded skips, one '  - id: reason' line each (first record of an
