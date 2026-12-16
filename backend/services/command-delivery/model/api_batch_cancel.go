@@ -38,8 +38,7 @@ const batchCancelPasses = 3
 // on purpose: folding it into AlreadyFinished would report a live, dispatchable command
 // as finished, which is the single lie this whole status vocabulary exists to prevent.
 // Matched is therefore >= the sum, and a difference means "some rows are back in play" —
-// which a second cancel resolves, and which the release path (see ReleaseClaim) stops
-// happening once this cancel is committed.
+// which a second cancel or the next upgraded sweep resolves.
 type BatchCancellation struct {
 	// Cancelled is how many commands this call moved to CANCELLED.
 	Cancelled int
@@ -171,6 +170,22 @@ func cancelBatchPass(tx *gorm.DB, batchId uint) (int, map[string]int, error) {
 		counts[row.Status] = row.Total
 	}
 	return int(res.RowsAffected), counts, nil
+}
+
+// A v1.16 dispatcher can check cancellation before the stamp commits and
+// requeue or park after the final pass. Reapply the same conditional update
+// on every sweep, leaving SENT rows and the original cancel receipt alone.
+func (api *Api) reconcileBatchCancellations(ctx context.Context) error {
+	cancelled := api.cancelledBatchIds(ctx).Select("tenant_id, id")
+	res := api.RDB.DB(ctx).Model(&Command{}).
+		Where("status IN ?", cancellableStatusStrings()).
+		Where("(tenant_id, batch_id) IN (?)", cancelled).
+		Updates(terminalUpdate(CommandCancelled, OutcomeNotDelivered, nil))
+	if res.Error != nil {
+		return res.Error
+	}
+	api.BatchMetrics.recordCancel(cancelDispositionReconciled, int(res.RowsAffected))
+	return nil
 }
 
 // stillCancellable counts, in a pass's snapshot, the rows a FURTHER pass could still take.

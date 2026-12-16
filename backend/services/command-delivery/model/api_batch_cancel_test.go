@@ -92,6 +92,91 @@ func testCancelDuringRetirement(t *testing.T, replicas func(*testing.T) (*Api, *
 	}
 }
 
+// Reproduce v1.16's two separate writes. Its cancellation check misses,
+// cancellation commits while the command is SENT, then the old dispatcher
+// puts it back. The successful stale UPDATE is the negative control.
+func TestSweepRepairsLegacyDispatchAfterBatchCancel(t *testing.T) {
+	for _, target := range []CommandStatus{CommandQueued, CommandParked, CommandHeld} {
+		t.Run(target.String(), func(t *testing.T) {
+			api := newBatchTestApi(t)
+			api.BatchMetrics = observableBatchMetrics()
+			ctx := core.WithTenant(t.Context(), "A")
+			sys := core.WithSystemContext(t.Context())
+			batch := seedBatchWithCommands(t, api, ctx, "fleet", map[string]string{
+				"pump": CommandSent.String(), "inflight": CommandSent.String(), "done": CommandSuccessful.String(),
+			})
+			cmd := commandRow(t, api, ctx, "cmd-pump")
+			legacy := target
+			if target == CommandHeld {
+				legacy = CommandQueued
+			}
+			where, args := "id = ?", []any{cmd.ID}
+			if target == CommandParked {
+				where, args = "token = ? AND dispatch_nonce = ?", []any{cmd.Token, cmd.DispatchNonce.String}
+			}
+			stopped, err := api.stopCancelledBatchCommand(ctx, where, args)
+			require.NoError(t, err)
+			require.False(t, stopped)
+			result, err := api.CancelCommandBatch(ctx, batch)
+			require.NoError(t, err)
+			require.Equal(t, 2, result.AlreadySent)
+			require.Zero(t, result.Cancelled)
+
+			stale := api.RDB.DB(ctx).Model(&Command{}).Where(where, args...).
+				Where("status = ?", CommandSent.String()).
+				Updates(map[string]any{"status": legacy.String(), "sent_time": sql.NullTime{}})
+			require.NoError(t, stale.Error)
+			require.EqualValues(t, 1, stale.RowsAffected)
+			require.Equal(t, legacy.String(), statusByToken(t, api, ctx, cmd.Token))
+
+			// A legacy queue entry can also have been held by the presence gate.
+			if target == CommandHeld {
+				held, err := api.HoldCommand(ctx, cmd.ID)
+				require.NoError(t, err)
+				require.True(t, held)
+			}
+
+			pending, err := api.PendingCommands(sys)
+			require.NoError(t, err)
+			assert.Empty(t, pending)
+			queued, err := api.QueuedCommandsForDevice(ctx, cmd.DeviceToken, 1)
+			require.NoError(t, err)
+			assert.Empty(t, queued)
+			drain, err := api.DrainableCommands(ctx, cmd.DeviceToken, 1)
+			require.NoError(t, err)
+			assert.Empty(t, drain)
+
+			// Even a dispatcher holding a stale candidate must lose before repair.
+			_, won, err := api.MarkSent(ctx, cmd.ID)
+			require.NoError(t, err)
+			require.False(t, won)
+			_, won, err = api.MarkSentByToken(ctx, cmd.Token)
+			require.NoError(t, err)
+			require.False(t, won)
+
+			seedBatchWithCommands(t, api, ctx, "live", map[string]string{"other": target.String()})
+			for range 2 {
+				expired, _, err := api.ExpireStale(sys, time.Now())
+				require.NoError(t, err)
+				require.Zero(t, expired)
+				row := commandRow(t, api, ctx, cmd.Token)
+				require.Equal(t, CommandCancelled.String(), row.Status)
+				assert.Equal(t, OutcomeNotDelivered.String(), row.Outcome.String)
+				assert.Equal(t, 1.0, counterValue(t, api.BatchMetrics.cancels, "reconciled"))
+			}
+			assert.Equal(t, target.String(), statusByToken(t, api, ctx, "cmd-other"))
+			assert.Equal(t, CommandSent.String(), statusByToken(t, api, ctx, "cmd-inflight"))
+			assert.Equal(t, CommandSuccessful.String(), statusByToken(t, api, ctx, "cmd-done"))
+			var receipt CommandBatch
+			require.NoError(t, api.RDB.DB(ctx).First(&receipt, batch.ID).Error)
+			assert.Equal(t, sql.NullInt32{Valid: true}, receipt.CancelledCount)
+			_, won, err = api.MarkSentByToken(ctx, "cmd-other")
+			require.NoError(t, err)
+			require.True(t, won)
+		})
+	}
+}
+
 // seedBatchWithCommands creates a batch and one command per (deviceToken, status) pair.
 func seedBatchWithCommands(t *testing.T, api *Api, ctx context.Context, token string,
 	statuses map[string]string) *CommandBatch {
