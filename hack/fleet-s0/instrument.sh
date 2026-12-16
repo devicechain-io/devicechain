@@ -703,5 +703,7 @@ json.dump(dict(identity=ident,attempts=[json.loads(l) for l in open(a)]),open(o,
 PY
   cluster_gc delete s0-e-i
   gcloud compute disks delete s0-i-spare --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet >/dev/null 2>&1 || true
+  # A cluster delete leaves its dynamically provisioned disk behind (E-k), and that bills.
+  gcloud compute disks delete "$S0_I_DISK" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet >/dev/null 2>&1 || true
   emit_verdict E-i '["cloud","kubernetes"]' exposure-verdict "$S0_OUT/e-i-cfg.json"
 }
