@@ -955,7 +955,7 @@ for m in "${modules[@]}"; do
     rc=1
     continue
   fi
-  missed=$(comm -23 <(printf '%s\n' "$gated") <(printf '%s\n' "$tagged")) || exit 1
+  missed=$(comm -23 <(sort -u <<<"$gated") <(sort -u <<<"$tagged")) || exit 1
   if [ -n "$missed" ]; then
     printf '  FAILED: unrecognised integration constraints in %s:\n%s\n' "$name" "$missed"
     rc=1

@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{hack,a,b,c,.github/workflows}
-cp hack/{list-workspace-modules,check-ci-gate-complete}.sh "$tmp/hack/"
+cp hack/{list-workspace-modules,check-ci-gate-complete}.sh hack/ci-test-inventory.py "$tmp/hack/"
 printf 'use ./a\nuse ./b\nuse ./c\n' > "$tmp/go.work"
 for m in a b; do
   echo "module $m" > "$tmp/$m/go.mod"
@@ -21,6 +21,18 @@ echo "download $*" >> "$fixture/log"
 EOF
 chmod +x "$tmp/hack/go-mod-download.sh"
 export fixture="$tmp"
+# The inventory helper runs `go test -json -list` as a child process, which sees
+# a program on PATH, not the shell function below.
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/go" <<'EOF'
+#!/usr/bin/env bash
+[ "$1 $2 $3 $4" = 'test -count=1 -json -list' ] || { echo "unexpected go $*" >&2; exit 1; }
+for p in "${@:8}"; do
+  printf '{"Action":"output","Package":"%s","Output":"TestOne\n"}\n{"Action":"pass","Package":"%s"}\n' "$p" "$p"
+done
+EOF
+chmod +x "$tmp/bin/go"
+export PATH="$tmp/bin:$PATH"
 git() { echo "$fixture"; }
 go() {
   local m=${PWD##*/}
@@ -39,11 +51,11 @@ go() {
           stderr) echo "loader warning" >&2 ;;
         esac
       fi ;;
-    'list -e -deps -test -tags '*) echo "$m.test|[it_test.go]" ;;
-    'list -e -deps '*) echo "$m|[]" ;;
-    'list -e -test '*) echo "$m.test|" ;;
+    'list -deps -test -tags '*) echo "$m.test|[it_test.go]" ;;
+    'list -deps '*) echo "$m|[]" ;;
+    'list -test '*) echo "$m.test|" ;;
     'list ./...') echo "$m" ;;
-    'test '*) printf '=== RUN   TestOne\nok  %s\n' "$m" ;;
+    'test '*) printf '=== RUN   TestOne\n--- PASS: TestOne (0.00s)\nok  %s\n' "$m" ;;
     *) echo "unexpected go $*" >&2; return 1 ;;
   esac
 }
