@@ -64,6 +64,10 @@ def inspect(jobs):
             if name not in advisory:
                 raise ValueError(f"unreviewed continue-on-error: {name}")
             print(f"::warning::{name} is advisory. A tolerated failure may appear successful.")
+    # A tolerated PG16 step could hide a failed integration test or workspace audit.
+    for step in jobs["integration"].get("steps", []):
+        if step.get("continue-on-error", False) is not False:
+            raise ValueError("integration steps must block ci-complete")
     for job in ("sim-traffic", "demo-platform", "demo-hud", "towerpulse-model", "harborpulse-model", "video-capture"):
         if jobs[job].get("needs") != "discover" or jobs[job].get("if") != "needs.discover.outputs.demo_checks != 'false'":
             raise ValueError(f"{job} must run unless explicitly excluded by discover")
@@ -118,6 +122,9 @@ def self_test():
         ("deleted gate", lambda j, g: j.pop("ci-complete")),
         ("tolerated upstream failure", lambda j, g: j["go"].update({"continue-on-error": True})),
         ("conditional tolerance", lambda j, g: j["go"].update({"continue-on-error": "${{ matrix.experimental }}"})),
+        ("tolerated integration step", lambda j, g: next(
+            s for s in j["integration"]["steps"] if "hack/integration-tests.sh" in s.get("run", "")
+        ).update({"continue-on-error": True})),
         ("tolerated verdict", lambda j, g: g["steps"][0].update({"continue-on-error": True})),
         ("no-op verdict", lambda j, g: g["steps"][0].update(run="true")),
     ]:
