@@ -71,8 +71,9 @@ class Supervisor(cc.Console):
             p.fill("#password", self.password)
             p.click("button[type=submit]")
             p.wait_for_selector("#mfa-code", state="visible", timeout=20000)
-            # the take may have used this step's code a moment ago (its own API sign-in): wait for the next one
-            self.used_step = next_step(int(time.time() // 30))
+            # a code is taken once: the take's own API sign-in is long past (it signs in again only on the fallback, after this), so the
+            # current step will do, given a few seconds of it left to type and send the code
+            self.used_step = next_step(int(time.time() // 30) - 1, margin=6.0)
             p.fill("#mfa-code", totp(self.totp_secret))
             p.click("button[type=submit]")
             p.wait_for_url(lambda u: "/login" not in u, timeout=30000)
@@ -90,8 +91,6 @@ def approve(con, token, lead, hold, clock=time.time):
     button = p.get_by_role("button", name=re.compile(r"^Approve$"))
     button.wait_for(timeout=20000)
     p.wait_for_timeout(800)
-    # a step-up inside the clip needs a code the sign-in did not use: start the clip in a later step, with time left in it
-    next_step(getattr(con, "used_step", int(clock() // 30)), margin=lead + 12.0)
     info = {"token": token, "clip": CLIP + ".mp4"}
     clicked = False
     with con.record_named(CLIP) as clip:
@@ -120,6 +119,8 @@ def approve(con, token, lead, hold, clock=time.time):
                     info["stepUp"] = True
                     con.point_click(p.get_by_role("button", name=re.compile(r"^Verify code$")).first, clip, "Verify code")
                     p.wait_for_selector("#step-up-code", state="visible", timeout=8000)
+                    # not the code the sign-in used (a fresh session is not asked for one, so this wait is rare)
+                    next_step(getattr(con, "used_step", int(clock() // 30)), margin=6.0)
                     p.type("#step-up-code", totp(con.totp_secret), delay=90)
                     p.keyboard.press("Enter")
                     p.wait_for_selector("#step-up-code", state="hidden", timeout=15000)

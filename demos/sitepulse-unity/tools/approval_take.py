@@ -8,7 +8,7 @@ the low-fuel cycle on SP-HL-0006 and the puncture on SP-HL-0003, and then waits 
 that command is not the player's business; here it is the platform, once a supervisor has approved the agent's proposal.
 
     approval_take.py setup    --runner http://127.0.0.1:8090 --secrets <file>     once per instance, after `dcctl sim create`
-    approval_take.py operator --runner http://127.0.0.1:8090 --secrets <file> --log <player log> --out <take out> [--approve-after 25]
+    approval_take.py operator --runner http://127.0.0.1:8090 --secrets <file> --log <player log> --out <take out> [--approve-after 8]
     approval_take.py finalize --out <take out> --recording <run dir>             writes <run dir>/proposals.ndjson
 
 setup (needs agent actions on for the instance: user-management agentActuation.enabled) creates, in the sim's tenant:
@@ -297,14 +297,17 @@ def operator(args):
             c.say("the player never said it was time: nothing was proposed")
             return 1
     dev = platform.device_tokens([v.DEVICE])[v.DEVICE]
+    def payload_rows():
+        now = datetime.datetime.now(datetime.timezone.utc)
+        since = (now - datetime.timedelta(minutes=6)).isoformat().replace("+00:00", "Z")
+        return now, sorted((c.to_ms(c.parse_time(e["occurredTime"])), float(e["value"])) for e in platform.events("measurement", dev, since)
+                           if e["name"] == "payload_t")
+
     if not args.no_hold:
         c.say("waiting for Truck 3 to dump its load at the crusher")
         end = time.time() + args.hold_timeout
         while True:
-            now = datetime.datetime.now(datetime.timezone.utc)
-            since = (now - datetime.timedelta(minutes=6)).isoformat().replace("+00:00", "Z")
-            rows = [(c.to_ms(c.parse_time(e["occurredTime"])), float(e["value"])) for e in platform.events("measurement", dev, since)
-                    if e["name"] == "payload_t"]
+            now, rows = payload_rows()
             if dumped(rows, c.to_ms(now)):
                 c.say("Truck 3 has dumped: proposing the move")
                 break
@@ -373,6 +376,12 @@ def operator(args):
             state["tok"] = sess["accessToken"]
             r = {"data": api.gql(CD, approve, {"t": cur["token"], "d": cur["digest"]}, bearer=state["tok"])}
         record(r["data"]["approveAgentProposal"])
+    # the point of the hold: Truck 3 is still empty when the move is approved, so it never drives to the yard loaded
+    _, rows = payload_rows()
+    empty_at_approval = bool(rows) and rows[-1][1] <= LOADED_T
+    c.say(f"Truck 3 carries {rows[-1][1]:.1f} t as the move is approved" if rows else "no payload reading for Truck 3 at the approval")
+    if not args.no_hold and not empty_at_approval:
+        print("FAIL Truck 3 was loaded again before the move was approved")
     # follow it to the end: the queued command and the device's answer
     end = time.time() + args.finish_timeout
     cmd_status = None
@@ -389,7 +398,7 @@ def operator(args):
         time.sleep(2)
     verdict = "PASS" if cmd_status == "SUCCESSFUL" else "FAIL"
     print(f"{verdict} the approved command ended {cmd_status}")
-    return 0 if verdict == "PASS" else 1
+    return 0 if verdict == "PASS" and (args.no_hold or empty_at_approval) else 1
 
 
 # ---------------------------------------------------------------------------------------------- finalize
@@ -421,7 +430,7 @@ def main(argv=None):
     p.add_argument("--out", help="the take's out directory")
     p.add_argument("--recording", help="finalize: the run directory")
     p.add_argument("--wait-timeout", type=float, default=2700)
-    p.add_argument("--approve-after", type=float, default=25, help="seconds the proposal waits before the supervisor approves it")
+    p.add_argument("--approve-after", type=float, default=8, help="seconds the proposal waits before the supervisor approves it")
     p.add_argument("--finish-timeout", type=float, default=600)
     p.add_argument("--no-hold", action="store_true", help="propose at once, loaded or not")
     p.add_argument("--hold-timeout", type=float, default=330, help="the longest the proposal waits for Truck 3 to dump")

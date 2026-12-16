@@ -124,11 +124,13 @@ def film(plan, out):
             f"[{n}:a]aresample=48000,aformat=channel_layouts=stereo[st];"
             f"[{n + 1}:a]aresample=48000,aformat=channel_layouts=stereo,adelay={int(whoosh_at * 1000)}|{int(whoosh_at * 1000)},volume=0.7[wh];"
             f"[{n + 2}:a]aresample=48000,aformat=channel_layouts=stereo,adelay={int((total - ed + 0.3) * 1000)}|{int((total - ed + 0.3) * 1000)}[os];"
-            f"[bed][st][wh][os]amix=inputs=4:normalize=0:duration=longest,atrim=0:{total:.3f},"
-            f"loudnorm=I=-14:TP=-1.5:LRA=11[a]")
+            # padded past the end before loudnorm, which holds back its last few seconds (its look-ahead) and would otherwise drop
+            # them, then cut to the film's length after it
+            f"[bed][st][wh][os]amix=inputs=4:normalize=0:duration=longest,apad=whole_dur={total + 5.0:.3f},"
+            f"loudnorm=I=-14:TP=-1.5:LRA=11,atrim=0:{total:.3f}[a]")
         mix = os.path.join(work, "mix.wav")
         ff(ins + ["-filter_complex", fc, "-map", "[a]", "-ar", "48000", mix])
-        ff(["-i", silent, "-i", mix, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest",
+        ff(["-i", silent, "-i", mix, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}",
             "-movflags", "+faststart", master])
     else:
         os.replace(silent, master)
