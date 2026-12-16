@@ -89,7 +89,7 @@ jobs:
             --arg dst "$PWD/messaging/cache_bypass_perf_test.go" '{Replace:{($dst):$src}}' > "$RUNNER_TEMP/cache-overlay.json"
           export GOFLAGS="-overlay=$RUNNER_TEMP/cache-overlay.json"
           python3 "$GITHUB_WORKSPACE/hack/ci-test-inventory.py" perf github.com/devicechain-io/dc-microservice/messaging '' TestCacheBypassLatency
-          go test -tags perf -count=1 -p 1 -json -run '^TestCacheBypassLatency$' ./messaging/ | tee "$RUNNER_TEMP/cache.json" |
+          go test -tags perf -count=1 -p 1 -timeout 10m -json -run '^TestCacheBypassLatency$' ./messaging/ | tee "$RUNNER_TEMP/cache.json" |
             "$GITHUB_WORKSPACE/hack/check-perf-count.sh" TestCacheBypassLatency
       - name: Upload the raw test events
         if: always()
