@@ -387,7 +387,31 @@ dr_login_rollout_stalled() {
   $area: 0 of 1 updated replicas ready (kubectl -n dci-$instance rollout status deployment/$area)"
   # dcctl can append its restart note after a blank line.
   local restart="this run minted a new password for area $area's database login before the release failed, so dcctl patched its Deployment's pod template"
-  [[ "$out" == *"$expected" || "$out" == *"$expected"$'\n\n'"$restart"*"; follow it with kubectl -n dci-$instance rollout status deployment/$area" ]]
+  local tail="${out#*"$expected"}"
+  [[ "$out" == *"$expected" ]] && return 0
+  [[ "$out" == *"$expected"$'\n\n'"$restart"* ]] || return 1
+  [[ "$tail" =~ ^$'\n\n'"$restart"\ \(devicechain\.io/rdb-login-generation=[0-9a-f]+\)\ to\ restart\ its\ pods\ onto\ it,\ and\ did\ not\ wait\ for\ them\;\ follow\ it\ with\ kubectl\ -n\ dci-"$instance"\ rollout\ status\ deployment/"$area"$ ]]
+}
+
+# dr_password_rejected <role> <psql stderr>: the r2f red is the restored verifier refusing the NEW password,
+# i.e. PostgreSQL's own password-authentication failure for THAT role. A transport failure (exec refused,
+# no route, a pod that is not the primary, an empty read) also leaves r2f red, and is not this evidence.
+dr_password_rejected() {
+  grep -qF -- "password authentication failed for user \"$1\"" <<<"${2:-}"
+}
+
+# dr_login_attempt_stderr: the same real connection r2f makes (hack/lib/area-rig.sh role_login_as: the
+# rdb Secret's password on stdin, over TCP from the CNPG primary), with psql's stderr KEPT, so the control
+# can tell a refused password from a probe that never reached the database. A failure to read the Secret
+# or to exec is INCONCLUSIVE.
+dr_login_attempt_stderr() {
+  local pw
+  find_pg
+  pw="$(k -n "$namespace" get secret "$rdb_secret" -o json | jq -r --arg key "$rdb_key" '(.data // {})[$key] // empty' | base64 -d)" ||
+    fail "AREA CONTROL INCONCLUSIVE: could not read the password in $rdb_secret"
+  [[ -n "$pw" ]] || fail "AREA CONTROL INCONCLUSIVE: $rdb_secret holds no password"
+  printf '%s\n' "$pw" | k -n "$pg_ns" exec -i "$pg_primary" -c postgres -- sh -c 'read -r PGPASSWORD; export PGPASSWORD; psql -h 127.0.0.1 -U "$1" -d "$2" -Atqc "SELECT current_user" 2>&1 >/dev/null; exit 0' sh "$role" "$(rdb_db)" ||
+    fail "AREA CONTROL INCONCLUSIVE: could not exec psql in $pg_ns/$pg_primary"
 }
 
 # k_absent <kind> <name>: --ignore-not-found makes only a successful empty read evidence of absence.
@@ -474,7 +498,15 @@ Error: step "Install instance (Helm)": instance chart: reading the mint credenti
   dr_login_rollout_stalled automation drdrill "$stalled" || fail "selftest: the automation readiness failure was refused"
   local restart="this run minted a new password for area automation's database login before the release failed, so dcctl patched its Deployment's pod template (devicechain.io/rdb-login-generation=0123456789abcdef) to restart its pods onto it, and did not wait for them; follow it with kubectl -n dci-drdrill rollout status deployment/automation"
   dr_login_rollout_stalled automation drdrill "$stalled"$'\n\n'"$restart" || fail "selftest: readiness failure with restart note was refused"
-  for out in "$restart" "$stalled"$'\n\n'"$restart"$'\nother failure' "" "$refusal" 'Error: step "Install instance (Helm)": instance chart: context deadline exceeded' \
+  dr_password_rejected automation_login 'psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed for user "automation_login"' ||
+    fail "selftest: PostgreSQL's own password refusal was not accepted"
+  for out in "" 'error: unable to upgrade connection: container not found ("postgres")' \
+    'psql: error: connection to server at "127.0.0.1", port 5432 failed: Connection refused' \
+    'psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed for user "other"' \
+    'psql: error: FATAL:  role "automation_login" does not exist'; do
+    if dr_password_rejected automation_login "$out"; then fail "selftest: accepted a non-password failure as the restored verifier's refusal: $out"; fi
+  done
+  for out in "$restart" "$stalled"$'\n\n'"$restart"$'\nother failure' "$stalled"$'\n\n'"${restart/(devicechain.io\/rdb-login-generation=0123456789abcdef)/(anything at all)}" "" "$refusal" 'Error: step "Install instance (Helm)": instance chart: context deadline exceeded' \
     "${stalled//automation/mcp}" "${stalled//drdrill/other}" "${stalled/0 of 1/1 of 1}" \
     "${stalled/Install instance (Helm)/Other}" "$stalled"$'\n  user-management: 0 of 1 updated replicas ready'; do
     if dr_login_rollout_stalled automation drdrill "$out"; then fail "selftest: accepted an unrelated readiness failure: $out"; fi
@@ -1000,6 +1032,12 @@ area_login_plant_control() {
   for id in $DR_LOGINPLANT_EXPECT; do
     area_red "LOGIN NOT REPAIRED: $(area_repair_label "$id")" area_repair_judgement "$id"
   done
+  # r2f red is only this control's if PostgreSQL itself refused the new password for the restored role.
+  local rejected
+  rejected="$(dr_login_attempt_stderr)"
+  dr_password_rejected "$role" "$rejected" ||
+    fail "AREA CONTROL INCONCLUSIVE: r2f is red, but the connection was not refused for its password: ${rejected:-<no output>}"
+  note "PostgreSQL refused the new password for the restored $role: $(head -c 200 <<<"$rejected")"
   area_upgrade_and_judge --reset-values
 }
 
