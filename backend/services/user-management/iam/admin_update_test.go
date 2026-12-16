@@ -74,7 +74,10 @@ func TestUpdateRoleFromLoadedCopy(t *testing.T) {
 
 func TestUpdateOAuthClientCannotUndoDisable(t *testing.T) {
 	ctx := context.Background()
-	s := NewStore(&rdb.RdbManager{Database: putest.NewSQLiteDB(t, &OAuthClient{})})
+	db := putest.NewSQLiteDB(t, &OAuthClient{})
+	frozen := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	db.NowFunc = func() time.Time { return frozen }
+	s := NewStore(&rdb.RdbManager{Database: db})
 	c := &OAuthClient{ClientId: "client", Enabled: true}
 	require.NoError(t, s.CreateOAuthClient(ctx, c))
 	stale, err := s.OAuthClientByClientId(ctx, c.ClientId)
