@@ -256,11 +256,9 @@ func (api *Api) UpdateDeviceTrustAnchor(ctx context.Context, token string, reque
 			Distinct().Pluck("device_id", &deviceIds).Error; err != nil {
 			return err
 		}
-		var tokens []string
-		if len(deviceIds) > 0 {
-			if err := tx.Unscoped().Model(&Device{}).Where("id IN ?", deviceIds).Pluck("token", &tokens).Error; err != nil {
-				return err
-			}
+		tokens, err := deviceTokensOf(tx, deviceIds)
+		if err != nil {
+			return err
 		}
 		return api.queueSessionKicksOnTx(tx, locked.TenantId, anchorKickOrigin(locked.ID), tokens)
 	})

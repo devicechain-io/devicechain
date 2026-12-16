@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -96,15 +97,30 @@ func (s *Store) LockIdentityForMembership(ctx context.Context, identityID uint) 
 // LockIdentitiesForMembership takes several identities' rows FOR NO KEY UPDATE, as
 // LockIdentityForMembership does one, in ascending id order. Every other writer takes one
 // identity at a time, so a set taken in a fixed order cannot wait in a cycle with them, nor
-// with another set taken the same way. Ids that name no identity are skipped.
-func (s *Store) LockIdentitiesForMembership(ctx context.Context, identityIDs []uint) error {
-	if len(identityIDs) == 0 {
+// with another set taken the same way. Only identities actually locked are returned.
+//
+// The set is every holder of a role, which has no ceiling, so it is locked in key batches
+// (rdb.ForEachKeyBatch): one IN over it would bind a parameter per identity and be refused past
+// the driver's limit. The batches are in ascending id order and each locks its rows as its sort
+// returns them, so the whole set is still locked in one ascending order, in the caller's
+// transaction.
+func (s *Store) LockIdentitiesForMembership(ctx context.Context, identityIDs []uint) (map[uint]bool, error) {
+	locked := make(map[uint]bool, len(identityIDs))
+	err := rdb.ForEachKeyBatch(identityIDs, func(batch []uint) error {
+		var held []Identity
+		if err := s.sys(ctx).Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Select("id").
+			Where("id IN ?", batch).Order("id").Find(&held).Error; err != nil {
+			return err
+		}
+		for i := range held {
+			locked[held[i].ID] = true
+		}
 		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	// One statement: its rows are locked as the sort returns them, so in id order.
-	var held []Identity
-	return s.sys(ctx).Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Select("id").
-		Where("id IN ?", identityIDs).Order("id").Find(&held).Error
+	return locked, nil
 }
 
 // ResetMfa is the operator's removal of an identity's second factor, in ONE transaction: the

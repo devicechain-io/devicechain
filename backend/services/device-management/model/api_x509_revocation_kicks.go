@@ -204,28 +204,29 @@ func kickTokensFor(tx *gorm.DB, tenant string, anchorId uint, credentials map[ui
 	if anchorWide {
 		return anchorDeviceTokens(tx, tenant, anchorId)
 	}
-	var tokens []string
 	ids := make([]uint, 0, len(credentials))
 	for id := range credentials {
 		ids = append(ids, id)
 	}
-	slices.Sort(ids)
-	for chunk := range slices.Chunk(ids, rdb.MaxLookupKeys) {
-		var deviceIds []uint
-		if err := tx.Session(&gorm.Session{NewDB: true}).Model(&DeviceCredential{}).
+	deviceIds, err := rdb.LoadByKeyBatches(ids, func(batch []uint) ([]uint, error) {
+		var got []uint
+		err := tx.Session(&gorm.Session{NewDB: true}).Model(&DeviceCredential{}).
 			Where("tenant_id = ? AND trust_anchor_id = ? AND credential_type = ? AND id IN ?",
-				tenant, anchorId, string(CredentialX509Certificate), chunk).
-			Distinct().Pluck("device_id", &deviceIds).Error; err != nil {
-			return nil, err
-		}
-		for dchunk := range slices.Chunk(deviceIds, rdb.MaxLookupKeys) {
-			var got []string
-			if err := tx.Session(&gorm.Session{NewDB: true}).Unscoped().Model(&Device{}).
-				Where("tenant_id = ? AND id IN ?", tenant, dchunk).Pluck("token", &got).Error; err != nil {
-				return nil, err
-			}
-			tokens = append(tokens, got...)
-		}
+				tenant, anchorId, string(CredentialX509Certificate), batch).
+			Distinct().Pluck("device_id", &got).Error
+		return got, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	tokens, err := rdb.LoadByKeyBatches(deviceIds, func(batch []uint) ([]string, error) {
+		var got []string
+		err := tx.Session(&gorm.Session{NewDB: true}).Unscoped().Model(&Device{}).
+			Where("tenant_id = ? AND id IN ?", tenant, batch).Pluck("token", &got).Error
+		return got, err
+	})
+	if err != nil {
+		return nil, err
 	}
 	return sortedUniqueTokens(tokens), nil
 }

@@ -11,12 +11,12 @@
 // Not for: a set the service generates itself (a device fleet, every holder of a role), which can pass the ceiling and needs the chunked read below; both helpers refuse a list over MaxLookupKeys with LIMIT_EXCEEDED rather than splitting it
 // Tags: sql in list, batch lookup, 65535 parameters, empty slice
 //
-// Pattern: read an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit
-// Use: MaxLookupKeys
-// Replaces: one `WHERE id IN ?` over a slice built from a table scan or a join, which fails as a whole once the set passes 65,535 values and rolls back the transaction around it
-// Example: backend/services/device-management/model/api_x509_revocation_kicks.go for chunk := range slices.Chunk(sortedUniqueTokens(...), rdb.MaxLookupKeys)
-// Not for: a list the caller supplies (use FindByKeys, which refuses oversize input instead of chunking it); chunking also reads more than one statement, so wrap the loop in ReadSnapshot when the pieces must agree
-// Tags: sql in list, chunk, slices.Chunk, batch, sorted ids, lock order
+// Pattern: read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit
+// Use: ForEachKeyBatch, LoadByKeyBatches, KeyBatchSize, MaxLookupKeys
+// Replaces: one `WHERE id IN ?` over a slice built from a table scan or a join, which fails as a whole once the set passes 65,535 values and rolls back the transaction around it, and the hand-rolled slices.Sort plus slices.Chunk(ids, rdb.MaxLookupKeys) loop
+// Example: backend/services/device-management/model/session_kick_pending.go deviceTokensOf
+// Not for: a list the caller supplies (use FindByKeys, which refuses oversize input instead of batching it); not for inserts (use CreateChunked); the batches run in the caller's transaction on the handle the callback closes over, so wrap the loop in ReadSnapshot when the pieces must agree
+// Tags: sql in list, chunk, batch, sorted ids, lock order, 65535 parameters
 //
 // Pattern: insert many rows in one transaction
 // Use: CreateChunked, RowsPerInsert, IsStatementTooLarge
