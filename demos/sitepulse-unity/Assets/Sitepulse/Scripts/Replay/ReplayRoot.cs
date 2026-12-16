@@ -81,6 +81,12 @@ namespace DeviceChain.Sitepulse.Replay
         Texture2D readback;
         readonly Dictionary<string, int> written = new Dictionary<string, int>(StringComparer.Ordinal);
 
+        // the story look: the shared HUD over the finished frame, read back from the screen rather than the camera's own target
+        StoryFrame story;
+        double presentationS;
+        int resizeFrames;
+        bool Story => shotFile != null && shotFile.Story;
+
         public ReplaySession Session => session;
         public ReplayComposition Composition => composition;
         public bool Ready => ready;
@@ -144,6 +150,14 @@ namespace DeviceChain.Sitepulse.Replay
                 Time.captureDeltaTime = step;
                 QualitySettings.vSyncCount = 0;
                 Application.targetFrameRate = -1;
+                if (shotFile.Story)
+                {
+                    // the HUD is a screen-space overlay, so the frame is the screen: it must be the shot's size and keep drawing unfocused
+                    Application.runInBackground = true;
+                    overlay.show = false;
+                    Screen.SetResolution(plan[0].Shot.Width, plan[0].Shot.Height, FullScreenMode.Windowed);
+                }
+
                 Debug.Log($"[sitepulse] render: {plan.Count} shot(s) from run {data.Header.RunId} at {shotFile.Fps} fps into {given.Options.OutDir}");
             }
             else
@@ -397,7 +411,26 @@ namespace DeviceChain.Sitepulse.Replay
                 return;
             }
 
-            if (target == null || target.width != p.Shot.Width || target.height != p.Shot.Height)
+            if (Story && (Screen.width != p.Shot.Width || Screen.height != p.Shot.Height))
+            {
+                // the window is resized between frames; wait for it, and say so if it never comes
+                if (resizeFrames++ == 0) Screen.SetResolution(p.Shot.Width, p.Shot.Height, FullScreenMode.Windowed);
+                if (resizeFrames > 240) Fail("The render cannot start", $"the story look draws its HUD on the screen, and the window stays {Screen.width}x{Screen.height} instead of {p.Shot.Width}x{p.Shot.Height} (start the player with -screen-width {p.Shot.Width} -screen-height {p.Shot.Height} -screen-fullscreen 0 on a display at least that large)", plan);
+                return;
+            }
+
+            resizeFrames = 0;
+            if (Story)
+            {
+                story ??= new StoryFrame(cam, session, rigs, shotFile.Place ?? "simulated quarry");
+                story.Cut();
+                if (readback == null || readback.width != p.Shot.Width || readback.height != p.Shot.Height)
+                {
+                    if (readback != null) Destroy(readback);
+                    readback = new Texture2D(p.Shot.Width, p.Shot.Height, TextureFormat.RGB24, false);
+                }
+            }
+            else if (target == null || target.width != p.Shot.Width || target.height != p.Shot.Height)
             {
                 if (target != null) { cam.targetTexture = null; target.Release(); Destroy(target); }
                 if (readback != null) Destroy(readback);
@@ -406,7 +439,7 @@ namespace DeviceChain.Sitepulse.Replay
                 readback = new Texture2D(p.Shot.Width, p.Shot.Height, TextureFormat.RGB24, false);
             }
 
-            cam.targetTexture = target;
+            if (!Story) cam.targetTexture = target;
             // the follow camera's target (or the shot's own focus) is the selected machine: its card shows, whatever its state
             overlay.Selected = p.Shot.Selected;
             overlay.Pinned = null;
@@ -437,7 +470,7 @@ namespace DeviceChain.Sitepulse.Replay
             var count = ShotDressing.PinnedCount(shot, t);
             for (var i = 0; i < count; i++) pinnedNow.Add(shot.PinnedCards[i]);
             overlay.Pinned = pinnedNow;
-            overlay.Chips = p.Chips.Count == 0 ? null : p.Chips;
+            overlay.Chips = p.Chips.Count == 0 || Story ? null : p.Chips;
             overlay.ShotTime = t;
             overlay.Featured = shot.Featured;
             overlay.cardScale = shot.CardScale;
@@ -461,6 +494,8 @@ namespace DeviceChain.Sitepulse.Replay
             cam.fieldOfView = pose.Fov;
             cam.transform.position = pose.Position;
             cam.transform.rotation = Quaternion.LookRotation(pose.LookAt - pose.Position, Vector3.up);
+            // drawn through the pre-roll too, so the first saved frame shows the card as it already stands, not its first layout pass
+            if (Story && (phase == Phase.Capture || phase == Phase.Preroll) && story != null) story.Draw(p, t, presentationS, cam);
         }
 
         // one capture per rendered frame, after the camera has drawn into the target
@@ -475,9 +510,19 @@ namespace DeviceChain.Sitepulse.Replay
                 wantCapture = false;
                 if (phase != Phase.Capture) continue;
                 var p = plan[shotIndex];
-                RenderTexture.active = target;
-                readback.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0, false);
-                RenderTexture.active = null;
+                if (Story)
+                {
+                    // the back buffer, with the HUD composited over the post-processed scene
+                    RenderTexture.active = null;
+                    readback.ReadPixels(new Rect(0, 0, p.Shot.Width, p.Shot.Height), 0, 0, false);
+                    presentationS += step;
+                }
+                else
+                {
+                    RenderTexture.active = target;
+                    readback.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0, false);
+                    RenderTexture.active = null;
+                }
                 var path = Path.Combine(shotDir, "frame_" + (captured + 1).ToString("D6", CultureInfo.InvariantCulture) + ".png");
                 try
                 {
@@ -498,6 +543,7 @@ namespace DeviceChain.Sitepulse.Replay
                 {
                     phase = Phase.Finished;
                     cam.targetTexture = null;
+                    if (story != null) Debug.Log("[sitepulse] render: story text drawn: " + string.Join(" | ", story.DrawnText()));
                     TryWriteReport(plan, null);
                     Debug.Log($"[sitepulse] render: complete · {RenderReport.FileName} in {inputs.Options.OutDir}");
                     Application.Quit(0);
@@ -522,6 +568,7 @@ namespace DeviceChain.Sitepulse.Replay
             if (cam != null) cam.targetTexture = null;
             if (target != null) { target.Release(); Destroy(target); }
             if (readback != null) Destroy(readback);
+            story?.Dispose();
         }
     }
 }

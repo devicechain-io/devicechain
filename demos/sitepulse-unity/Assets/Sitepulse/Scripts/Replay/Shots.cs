@@ -354,14 +354,24 @@ namespace DeviceChain.Sitepulse.Replay
         public EventSelector Event { get; set; }
         public double Offset { get; set; }
 
+        /// <summary>A story file's caption tone: true when the platform's record supports the words (blue rule), false when the scenario speaks (grey).</summary>
+        public bool Platform { get; set; }
+
+        /// <summary>A story file's caption may run to two lines.</summary>
+        public const int MaxStoryText = 90;
+
         public static ChipSpec Read(JsonElement e, string where)
         {
             if (e.ValueKind != JsonValueKind.Object) throw new ShotException(where + ": a chip must be an object");
             foreach (var p in e.EnumerateObject())
-                if (p.Name != "text" && p.Name != "at" && p.Name != "event" && p.Name != "offset" && p.Name != "duration")
+                if (p.Name != "text" && p.Name != "at" && p.Name != "event" && p.Name != "offset" && p.Name != "duration" && p.Name != "tone")
                     throw new ShotException($"{where}: a chip has an unknown field \"{p.Name}\"");
             var c = new ChipSpec { Text = JsonIo.Str(e, "text"), At = JsonIo.Num(e, "at"), Offset = JsonIo.Num(e, "offset"), Duration = JsonIo.Num(e, "duration", -1) };
-            if (string.IsNullOrWhiteSpace(c.Text) || c.Text.Length > MaxText) throw new ShotException($"{where}: a chip needs \"text\" of 1 to {MaxText} characters");
+            var tone = JsonIo.Str(e, "tone", "scenario");
+            if (tone != "scenario" && tone != "platform") throw new ShotException($"{where}: chip \"{c.Text}\" has \"tone\" \"{tone}\": it is \"scenario\" or \"platform\"");
+            c.Platform = tone == "platform";
+            if (c.Platform && !e.TryGetProperty("event", out _)) throw new ShotException($"{where}: chip \"{c.Text}\" speaks for the platform, so it must be tied to the recorded \"event\" that bears it out");
+            if (string.IsNullOrWhiteSpace(c.Text) || c.Text.Length > MaxStoryText) throw new ShotException($"{where}: a chip needs \"text\" of 1 to {MaxText} characters");
             if (!(c.Duration > 0)) throw new ShotException($"{where}: chip \"{c.Text}\" needs a \"duration\" in seconds");
             var hasEvent = e.TryGetProperty("event", out var ev);
             var hasAt = e.TryGetProperty("at", out _);
@@ -373,6 +383,37 @@ namespace DeviceChain.Sitepulse.Replay
                 c.Event = EventSelector.Read(ev, where + ", chip \"" + c.Text + "\"");
             }
             else if (c.At < 0) throw new ShotException($"{where}: chip \"{c.Text}\" starts before the shot does");
+            return c;
+        }
+    }
+
+    /// <summary>
+    /// One row of a story file's chain card: what started it (a scenario trigger) or a step the platform recorded. A row is drawn from the
+    /// moment its recorded event happened, never before, and a platform row carries the recorded seconds since the row above it.
+    /// </summary>
+    public sealed class ChainSpec
+    {
+        public const int MaxText = 40;
+
+        public string Text { get; set; }
+        public bool Scenario { get; set; }
+        public EventSelector Event { get; set; }
+        public double Offset { get; set; }
+
+        public static ChainSpec Read(JsonElement e, string where)
+        {
+            if (e.ValueKind != JsonValueKind.Object) throw new ShotException(where + ": a chain row must be an object");
+            foreach (var p in e.EnumerateObject())
+                if (p.Name != "text" && p.Name != "kind" && p.Name != "event" && p.Name != "offset")
+                    throw new ShotException($"{where}: a chain row has an unknown field \"{p.Name}\"");
+            var c = new ChainSpec { Text = JsonIo.Str(e, "text"), Offset = JsonIo.Num(e, "offset") };
+            if (string.IsNullOrWhiteSpace(c.Text) || c.Text.Length > MaxText) throw new ShotException($"{where}: a chain row needs \"text\" of 1 to {MaxText} characters");
+            var kind = JsonIo.Str(e, "kind", "platform");
+            if (kind != "scenario" && kind != "platform") throw new ShotException($"{where}: chain row \"{c.Text}\" has \"kind\" \"{kind}\": it is \"scenario\" or \"platform\"");
+            c.Scenario = kind == "scenario";
+            if (c.Offset < 0) throw new ShotException($"{where}: chain row \"{c.Text}\" starts before its event (\"offset\" cannot be negative)");
+            if (!e.TryGetProperty("event", out var ev)) throw new ShotException($"{where}: chain row \"{c.Text}\" needs the recorded \"event\" that makes it true");
+            c.Event = EventSelector.Read(ev, where + ", chain row \"" + c.Text + "\"");
             return c;
         }
     }
@@ -406,6 +447,18 @@ namespace DeviceChain.Sitepulse.Replay
 
         public List<ChipSpec> Chips { get; } = new List<ChipSpec>();
 
+        /// <summary>A story file's caption kicker: the place and the subject, in small capitals over the caption.</summary>
+        public string Kicker { get; set; }
+
+        /// <summary>A story file's chain card rows, in order.</summary>
+        public List<ChainSpec> Chain { get; } = new List<ChainSpec>();
+
+        /// <summary>A story file's alarm pins: drawn on every recorded machine with an active alarm.</summary>
+        public bool Pins { get; set; } = true;
+
+        /// <summary>A story file's name tags: machine id to the name a viewer reads ("Truck 6"); at most four, the shot's subjects only.</summary>
+        public Dictionary<string, string> Tags { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
         public string Name { get; set; }
         public EventSelector StartEvent { get; set; }
         public double Offset { get; set; }
@@ -435,6 +488,15 @@ namespace DeviceChain.Sitepulse.Replay
         /// </summary>
         public bool Continuous { get; set; }
 
+        /// <summary>
+        /// <c>"look": "story"</c>: the frames carry the shared demo story HUD (top strip, top-centre caption, chain card, alarm pins), drawn
+        /// last over the finished frame, in place of the data layer's chips; the default <c>"classic"</c> keeps the data layer's own drawing.
+        /// </summary>
+        public bool Story { get; set; }
+
+        /// <summary>A story file's top strip: the place, after RECORDED.</summary>
+        public string Place { get; set; }
+
         public List<Shot> Shots { get; } = new List<Shot>();
 
         public static ShotFile Parse(string json)
@@ -447,9 +509,13 @@ namespace DeviceChain.Sitepulse.Replay
                 var root = doc.RootElement;
                 if (root.ValueKind != JsonValueKind.Object) throw new ShotException("the shots file must be an object with a \"shots\" array");
                 foreach (var p in root.EnumerateObject())
-                    if (p.Name != "fps" && p.Name != "shots" && p.Name != "description" && p.Name != "continuous") throw new ShotException($"the shots file has an unknown field \"{p.Name}\"");
+                    if (p.Name != "fps" && p.Name != "shots" && p.Name != "description" && p.Name != "continuous" && p.Name != "look" && p.Name != "place") throw new ShotException($"the shots file has an unknown field \"{p.Name}\"");
                 var file = new ShotFile { Fps = (int)JsonIo.Long(root, "fps", 60) };
                 if (file.Fps != 30 && file.Fps != 60) throw new ShotException($"fps {file.Fps} is not 30 or 60");
+                var look = JsonIo.Str(root, "look", "classic");
+                if (look != "classic" && look != "story") throw new ShotException($"\"look\" \"{look}\" is not \"classic\" or \"story\"");
+                file.Story = look == "story";
+                file.Place = JsonIo.Str(root, "place");
                 if (root.TryGetProperty("continuous", out var cont))
                 {
                     if (cont.ValueKind != JsonValueKind.True && cont.ValueKind != JsonValueKind.False) throw new ShotException("\"continuous\" must be true or false");
@@ -485,6 +551,7 @@ namespace DeviceChain.Sitepulse.Replay
                     };
                     if (!(shot.Duration > 0 && shot.Duration <= 600)) throw new ShotException(where + ": \"duration\" is required, in seconds, up to 600");
                     ReadLayers(s, shot, where);
+                    ReadStory(s, shot, file.Story, where);
                     if (shot.Preroll < 0 || shot.Preroll > 60) throw new ShotException(where + ": \"preroll\" is 0 to 60 seconds");
                     var w = (int)JsonIo.Long(s, "width");
                     var h = (int)JsonIo.Long(s, "height");
@@ -512,7 +579,48 @@ namespace DeviceChain.Sitepulse.Replay
         {
             "name", "startEvent", "offset", "duration", "preroll", "aspect", "width", "height", "camera", "focus",
             "cards", "cardStagger", "cardScale", "maxCards", "drawer", "panel", "route", "zoneLabels", "chips", "featured",
+            "kicker", "chain", "pins", "tags",
         };
+
+        static readonly string[] StoryFields = { "kicker", "chain", "pins", "tags" };
+
+        static void ReadStory(JsonElement s, Shot shot, bool story, string where)
+        {
+            if (!story)
+            {
+                foreach (var f in StoryFields)
+                    if (s.TryGetProperty(f, out _)) throw new ShotException($"{where}: \"{f}\" belongs to a story file (\"look\": \"story\")");
+                foreach (var c in shot.Chips)
+                {
+                    if (c.Text.Length > ChipSpec.MaxText) throw new ShotException($"{where}: a chip needs \"text\" of 1 to {ChipSpec.MaxText} characters (a story file's caption may have {ChipSpec.MaxStoryText})");
+                    if (c.Platform) throw new ShotException($"{where}: chip \"{c.Text}\" has a \"tone\", which belongs to a story file (\"look\": \"story\")");
+                }
+                return;
+            }
+
+            shot.Kicker = JsonIo.Str(s, "kicker");
+            if (shot.Kicker != null && shot.Kicker.Length > 48) throw new ShotException(where + ": \"kicker\" is at most 48 characters");
+            shot.Pins = FlagOf(s, "pins", where) ?? true;
+            if (s.TryGetProperty("chain", out var chain))
+            {
+                if (chain.ValueKind != JsonValueKind.Array) throw new ShotException(where + ": \"chain\" must be a list");
+                foreach (var r in chain.EnumerateArray()) shot.Chain.Add(ChainSpec.Read(r, where));
+                if (shot.Chain.Count > 6) throw new ShotException(where + ": a chain card holds at most six rows");
+            }
+
+            if (s.TryGetProperty("tags", out var tags))
+            {
+                if (tags.ValueKind != JsonValueKind.Object) throw new ShotException(where + ": \"tags\" maps machine ids to the names a viewer reads");
+                foreach (var t in tags.EnumerateObject())
+                {
+                    if (t.Value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(t.Value.GetString()) || t.Value.GetString().Length > 24)
+                        throw new ShotException($"{where}: tag for {t.Name} must be a name of 1 to 24 characters");
+                    shot.Tags[t.Name] = t.Value.GetString();
+                }
+
+                if (shot.Tags.Count > 4) throw new ShotException(where + ": at most four name tags, the shot's subjects only");
+            }
+        }
 
         // a shot file that asks for one of these is told why it cannot have it
         static readonly HashSet<string> BannedFrameFields = new HashSet<string>
@@ -648,6 +756,12 @@ namespace DeviceChain.Sitepulse.Replay
         /// <summary>The shot's chips, with the moment each starts and ends in seconds into the shot (an event's chip starts when the event did).</summary>
         public List<ChipView> Chips { get; } = new List<ChipView>();
 
+        /// <summary>Story captions: whether each chip of <see cref="Chips"/> speaks for the platform, in the same order.</summary>
+        public List<bool> ChipPlatform { get; } = new List<bool>();
+
+        /// <summary>Story chain rows with the recording second each becomes true.</summary>
+        public List<(ChainSpec Row, double T)> Chain { get; } = new List<(ChainSpec, double)>();
+
         /// <summary>The event plus the offset fell before the recording began, so the shot starts at 0 instead; <see cref="ClampedBySeconds"/> is how much earlier it asked to start.</summary>
         public bool StartClamped { get; set; }
 
@@ -715,7 +829,12 @@ namespace DeviceChain.Sitepulse.Replay
                     if (until <= 0 || from >= shot.Duration)
                         throw new ShotException($"shot {shot.Name}: chip \"{chip.Text}\" falls outside the shot ({from:0.0} to {until:0.0} s into a {shot.Duration:0.0} s shot): its event is not where the shot is");
                     planned.Chips.Add(new ChipView(chip.Text, Math.Max(0.0, from), Math.Min(shot.Duration, until)));
+                    planned.ChipPlatform.Add(chip.Platform);
                 }
+
+                foreach (var row in shot.Chain) planned.Chain.Add((row, row.Event.Resolve(data).T + row.Offset));
+                foreach (var id in shot.Tags.Keys)
+                    if (!data.Sim.TryIndexOf(id, out _)) throw new ShotException($"shot {shot.Name}: tags name machine \"{id}\", which the recording does not hold");
 
                 plan.Add(planned);
             }

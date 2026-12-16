@@ -472,6 +472,7 @@ namespace DeviceChain.Sitepulse.EditorTools
             fleet.loaderLod1 = Model("loader_LOD1");
             fleet.hauler = Model("hauler");
             fleet.haulerLod1 = Model("hauler_LOD1");
+            fleet.fleetDigits = Model("Props/fleet_digits");
             fleet.effects = AssetDatabase.LoadAssetAtPath<QuarryEffects>(EffectsPath);
             fleet.machineMaterial = MachineMaterial();
             fleet.time = 30f;
@@ -691,7 +692,7 @@ namespace DeviceChain.Sitepulse.EditorTools
 
         /// <summary>The sun's elevation above the horizon (degrees). Low enough that the bench faces
         /// carry shadow lines, high enough that the pit floor is still in the sun.</summary>
-        public static float SunElevation = 30f;
+        public static float SunElevation = 24f;
 
         /// <summary>The compass bearing the sun shines from (degrees clockwise from north): the
         /// south-east, so its light rakes across the pit's north wall from the side.</summary>
@@ -856,11 +857,11 @@ namespace DeviceChain.Sitepulse.EditorTools
             tm.mode.Override(Tonemap);
             var bloom = Get<Bloom>(p);
             bloom.threshold.Override(1.1f);
-            bloom.intensity.Override(0.25f);
+            bloom.intensity.Override(0.12f);
             bloom.scatter.Override(0.6f);
             var ca = Get<ColorAdjustments>(p);
             ca.postExposure.Override(Tonemap == TonemappingMode.Neutral ? 0.05f : 0.25f);
-            ca.contrast.Override(14f);
+            ca.contrast.Override(8f);
             ca.saturation.Override(Tonemap == TonemappingMode.Neutral ? -4f : 0f);
             // a light grade: cooler shadows, warmer highlights
             var smh = Get<ShadowsMidtonesHighlights>(p);
@@ -868,7 +869,7 @@ namespace DeviceChain.Sitepulse.EditorTools
             smh.midtones.Override(new Vector4(1f, 1f, 1f, 0f));
             smh.highlights.Override(new Vector4(1.04f, 1.01f, 0.95f, 0f));
             var vig = Get<Vignette>(p);
-            vig.intensity.Override(0.18f);
+            vig.intensity.Override(0.06f);
             vig.smoothness.Override(0.5f);
             EditorUtility.SetDirty(p);
             AssetDatabase.SaveAssets();
