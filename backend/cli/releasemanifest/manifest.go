@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package releasemanifest is the record of what one DeviceChain release published to the
-// registry: every image and the Helm chart, each by the digest its push reported. The release
+// registry: every image and Helm chart, each by the digest its push reported. The release
 // workflow generates it from the pushes' own records and goreleaser stamps it into dcctl, so a
 // released dcctl can name its release's artifacts by digest, never by a tag that can be pushed
 // again. A build outside the release carries none, and asking it for one is an error
@@ -52,6 +52,13 @@ const (
 	KindChart = "chart"
 )
 
+const (
+	instanceChartName = "chart"
+	fleetChartName    = "fleet-chart"
+	instanceChartRepo = "charts/devicechain"
+	fleetChartRepo    = "charts/devicechain-fleet"
+)
+
 // Artifact is one thing the release pushed. Name is what the release's signing matrix calls
 // it (the digest record's artifact name); Repository is its path under the registry.
 type Artifact struct {
@@ -76,6 +83,9 @@ type Manifest struct {
 // for its manifest.
 var ErrNotStamped = errors.New("this dcctl carries no release manifest (not a release build)")
 
+// ErrNoFleetChart means the release manifest has no fleet chart.
+var ErrNoFleetChart = errors.New("release manifest has no fleet chart")
+
 var (
 	digestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	// releaseRE is the release workflow's own tag rule (release.yml, the guard job's "Validate tag
@@ -99,7 +109,8 @@ func (m Manifest) Validate() error {
 	if !hostRE.MatchString(m.Registry) {
 		return fmt.Errorf("manifest registry %q is not a registry path", m.Registry)
 	}
-	images, charts := 0, 0
+	images := 0
+	var charts []Artifact
 	for i, a := range m.Artifacts {
 		if !nameRE.MatchString(a.Name) || len(a.Name) > MaxNameLength {
 			return fmt.Errorf("artifact %d: name %q is not a lowercase artifact name", i, a.Name)
@@ -111,7 +122,7 @@ func (m Manifest) Validate() error {
 		case KindImage:
 			images++
 		case KindChart:
-			charts++
+			charts = append(charts, a)
 		default:
 			return fmt.Errorf("artifact %q: kind %q is neither %q nor %q", a.Name, a.Kind, KindImage, KindChart)
 		}
@@ -135,20 +146,68 @@ func (m Manifest) Validate() error {
 	if images > MaxImages {
 		return fmt.Errorf("manifest names %d images, more than the %d an approval holds", images, MaxImages)
 	}
-	if charts != 1 {
-		return fmt.Errorf("manifest names %d charts, want exactly 1", charts)
+	return validateCharts(charts)
+}
+
+func validateCharts(charts []Artifact) error {
+	switch len(charts) {
+	case 0:
+		return errors.New("manifest names 0 charts, want an instance chart")
+	case 1:
+		// Legacy releases did not prescribe a chart name or repository.
+		a := charts[0]
+		if a.Name == fleetChartName {
+			return fmt.Errorf("artifact %q: fleet chart requires the instance chart", a.Name)
+		}
+		if a.Name == instanceChartName && a.Repository == fleetChartRepo {
+			return fmt.Errorf("artifact %q: instance chart cannot use repository %q", a.Name, a.Repository)
+		}
+		return nil
+	}
+	// Names are already unique, so only this exact pair can pass.
+	for _, a := range charts {
+		switch a.Name {
+		case instanceChartName:
+			if a.Repository != instanceChartRepo {
+				return fmt.Errorf("artifact %q: repository %q, want %q", a.Name, a.Repository, instanceChartRepo)
+			}
+		case fleetChartName:
+			if a.Repository != fleetChartRepo {
+				return fmt.Errorf("artifact %q: repository %q, want %q", a.Name, a.Repository, fleetChartRepo)
+			}
+		default:
+			return fmt.Errorf("artifact %q: unexpected chart alongside another chart", a.Name)
+		}
 	}
 	return nil
 }
 
-// Chart is the manifest's one chart. Only meaningful on a validated manifest.
+// Chart returns the instance chart of a validated manifest, including legacy
+// releases whose sole chart had a different name.
 func (m Manifest) Chart() Artifact {
+	var legacy Artifact
 	for _, a := range m.Artifacts {
-		if a.Kind == KindChart {
+		if a.Kind != KindChart {
+			continue
+		}
+		if a.Name == instanceChartName {
 			return a
 		}
+		if a.Name != fleetChartName {
+			legacy = a
+		}
 	}
-	return Artifact{}
+	return legacy
+}
+
+// FleetChart returns the fleet chart or ErrNoFleetChart for a release without one.
+func (m Manifest) FleetChart() (Artifact, error) {
+	for _, a := range m.Artifacts {
+		if a.Kind == KindChart && a.Name == fleetChartName {
+			return a, nil
+		}
+	}
+	return Artifact{}, ErrNoFleetChart
 }
 
 // Images are the manifest's images, in name order.
@@ -177,12 +236,16 @@ func (a Artifact) IndexChild(platform string) (string, error) {
 	return "", fmt.Errorf("index %s has no child for node platform %q", a.Digest, platform)
 }
 
+func (m Manifest) sortAndValidate() error {
+	slices.SortFunc(m.Artifacts, func(a, b Artifact) int { return strings.Compare(a.Name, b.Name) })
+	return m.Validate()
+}
+
 // canonical sorts, validates and encodes. The sort is on a copy: the caller's slice is not
 // reordered behind its back.
 func canonical(m Manifest) ([]byte, error) {
 	m.Artifacts = slices.Clone(m.Artifacts)
-	slices.SortFunc(m.Artifacts, func(a, b Artifact) int { return strings.Compare(a.Name, b.Name) })
-	if err := m.Validate(); err != nil {
+	if err := m.sortAndValidate(); err != nil {
 		return nil, err
 	}
 	return json.Marshal(m)

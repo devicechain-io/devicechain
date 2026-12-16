@@ -96,7 +96,7 @@ func generate(release, registry string, sign []SignItem, refsDir string, schema 
 			return Manifest{}, fmt.Errorf("digest record %s names an artifact the sign matrix does not", e.Name())
 		}
 	}
-	if _, err := canonical(m); err != nil {
+	if err := m.sortAndValidate(); err != nil {
 		return Manifest{}, err
 	}
 	return m, nil

@@ -108,8 +108,9 @@ func TestGeneratePrintsTheStampAndItsDigest(t *testing.T) {
 func TestCheckBridgeDecodesAsDcctlDoes(t *testing.T) {
 	dir := t.TempDir()
 	for name, ref := range map[string]string{
-		"operator": "ghcr.io/devicechain-io/operator@sha256:" + strings.Repeat("a", 64),
-		"chart":    "ghcr.io/devicechain-io/charts/devicechain@sha256:" + strings.Repeat("b", 64),
+		"operator":    "ghcr.io/devicechain-io/operator@sha256:" + strings.Repeat("a", 64),
+		"chart":       "ghcr.io/devicechain-io/charts/devicechain@sha256:" + strings.Repeat("b", 64),
+		"fleet-chart": "ghcr.io/devicechain-io/charts/devicechain-fleet@sha256:" + strings.Repeat("f", 64),
 	} {
 		if err := os.MkdirAll(filepath.Join(dir, "ref-"+name), 0o755); err != nil {
 			t.Fatal(err)
@@ -120,7 +121,9 @@ func TestCheckBridgeDecodesAsDcctlDoes(t *testing.T) {
 	}
 	var out, errOut bytes.Buffer
 	if err := run([]string{"generate", "--release", "v1.18.2", "--registry", "ghcr.io/devicechain-io",
-		"--sign", `[{"artifact":"operator","path":"operator","kind":"image"},{"artifact":"chart","path":"charts/devicechain","kind":"chart"}]`, "--refs", dir}, &out, &errOut); err != nil {
+		"--sign", `[{"artifact":"operator","path":"operator","kind":"image"},
+			{"artifact":"fleet-chart","path":"charts/devicechain-fleet","kind":"chart"},
+			{"artifact":"chart","path":"charts/devicechain","kind":"chart"}]`, "--refs", dir}, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	stamp, _, _ := strings.Cut(strings.TrimPrefix(out.String(), "DC_RELEASE_MANIFEST="), "\n")
