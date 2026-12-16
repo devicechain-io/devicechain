@@ -25,6 +25,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-outbound-connectors/config"
+	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
 )
 
 // capacityMessage reads one message through a REAL capacity reader over an embedded JetStream
@@ -185,6 +186,34 @@ func TestSendIsCappedByAckDeadline(t *testing.T) {
 	got := rec.deadline.Sub(start)
 	require.InDelta(t, float64(maxSend), float64(got), float64(time.Second),
 		"without an AckDeadline the send must keep its own %v timeout, got %v", maxSend, got)
+}
+
+func TestPublishSendIsCappedByAckDeadline(t *testing.T) {
+	e, api, _ := newPublishTestExecutor(t)
+	seedMQTT(t, api, core.WithTenant(context.Background(), "acme"), "pager", "password")
+	req := publishReq("pager")
+	req.Publish.TimeoutMs = connectorwire.MaxTimeoutMs
+	body, err := connectorwire.MarshalConnectorDispatchRequest(req)
+	require.NoError(t, err)
+	msg, broker := capacityMessageOn(t, sendMargin+time.Second, body)
+	called := false
+	e.send = func(ctx context.Context, _ connectorspec.Target, _ []byte, _ string) error {
+		called = true
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.Equal(t, msg.AckDeadline().Add(-sendMargin), deadline)
+		<-ctx.Done()
+		require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+		require.True(t, time.Now().Before(msg.AckDeadline()))
+		return ctx.Err()
+	}
+	dead := &fakeWriter{}
+	c := NewDispatchConsumer(&fakeReader{}, dead, nil, testProducer(), e, nil, time.Second, nil, 1,
+		nil, core.NewReadPacer(nil, "test"))
+	c.handle(context.Background(), msg)
+	require.True(t, called)
+	require.Equal(t, 1, unackedOn(t, broker), "leave the first failed send for redelivery")
+	require.Empty(t, dead.written())
 }
 
 func TestThrottledDispatchUsesRenewedAckDeadline(t *testing.T) {

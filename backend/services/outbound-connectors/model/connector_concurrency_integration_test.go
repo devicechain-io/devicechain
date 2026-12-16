@@ -107,6 +107,48 @@ func TestRollbackWaitsForAConcurrentDraftWriteAndThenConflictsOnPostgres(t *test
 	require.Equal(t, string(ConnectorTypeKafka), got[0].Type, "the lost rollback left the draft as the other writer made it")
 }
 
+func TestUnconditionalPartialUpdateFoldsOntoConcurrentDestinationChangeOnPostgres(t *testing.T) {
+	api, ctx := pgConnectorApi(t)
+	_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{
+		Token: "c", Type: "mqtt", Config: mqttConfig, Secret: strp("original"),
+	})
+	require.NoError(t, err)
+
+	const destination = `{"urls":["tcp://other:1883"],"topic":"alerts"}`
+	tx := api.RDB.DB(ctx).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	var current Connector
+	require.NoError(t, tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", "c").First(&current).Error)
+	require.NoError(t, api.updateDraft(ctx, tx, &current, &ConnectorUpdateRequest{
+		Config: dcgraphql.OptionalStringOf(destination),
+		Secret: dcgraphql.OptionalStringOf("replacement"),
+	}))
+
+	type result struct {
+		row *Connector
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		row, err := api.UpdateConnector(ctx, "c", &ConnectorUpdateRequest{Description: dcgraphql.OptionalStringOf("edited")}, nil)
+		done <- result{row, err}
+	}()
+	// Wait for real contention, so scheduling the second writer late cannot
+	// turn this into two sequential updates.
+	require.Eventually(t, func() bool {
+		var waiting bool
+		return tx.Raw(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waiting).Error == nil && waiting
+	}, 5*time.Second, 20*time.Millisecond)
+	require.NoError(t, tx.Commit().Error)
+	got := <-done
+	require.NoError(t, got.err)
+	require.Equal(t, "edited", got.row.Description.String)
+	require.JSONEq(t, destination, string(got.row.Config))
+	require.Equal(t, "replacement", secretValue(t, api, ctx, "c"))
+}
+
 func TestCredentialReadWaitsForADestinationWriteOnPostgres(t *testing.T) {
 	api, ctx := pgConnectorApi(t)
 	secret := "s3cret"

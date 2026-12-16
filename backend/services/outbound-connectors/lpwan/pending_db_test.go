@@ -6,6 +6,7 @@ package lpwan
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,8 +24,16 @@ import (
 // AutoMigrate of the live model: the migration's own snapshot must be a table the live model works on.
 func newDBPending(t *testing.T) *DBPending {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	return newDBPendingAt(t, ":memory:")
+}
+
+func newDBPendingAt(t *testing.T, dsn string) *DBPending {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, schema.NewLpwanPendingAcksSchema().Migrate(db))
 	require.NoError(t, schema.NewLpwanPendingAcksDeviceRefSchema().Migrate(db))
@@ -97,6 +106,15 @@ func TestSweepRecoversAcknowledgementWithoutReportRedelivery(t *testing.T) {
 }
 
 func TestRecordedAckFencesPreviouslyListedV116Sweeper(t *testing.T) {
+	checkV116Claim(t, false)
+}
+
+func TestV116ClaimRemainsFencedAcrossRepeatedAckPublicationFailures(t *testing.T) {
+	checkV116Claim(t, true)
+}
+
+func checkV116Claim(t *testing.T, failSweep bool) {
+	t.Helper()
 	r := newAckRig(t)
 	ctx := context.Background()
 	s := newDBPending(t)
@@ -115,6 +133,13 @@ func TestRecordedAckFencesPreviouslyListedV116Sweeper(t *testing.T) {
 	rep.FCntDown = 37
 	require.False(t, r.deliver(t, rep, 1).acked)
 	r.now = r.now.Add(SettleLease + time.Second)
+	if failSweep {
+		// Reclaim without a fresh counter, fail to publish again, then let
+		// even that second lease expire before the old pod tries its claim.
+		r.f.Sweep(ctx)
+		require.Equal(t, 2, r.m.get(AckResponseFail))
+		r.now = r.now.Add(SettleLease + time.Second)
+	}
 	id := listed[0].ID
 	res := s.db(ctx, p.Tenant).Model(&LpwanPendingAck{ID: id}).
 		Where("id = ? AND (settling_until IS NULL OR settling_until <= ?)", id, r.now.UTC()).
@@ -129,9 +154,68 @@ func TestRecordedAckFencesPreviouslyListedV116Sweeper(t *testing.T) {
 	require.Len(t, other.resp.envs, 1)
 	got := other.resp.envs[0]
 	require.True(t, got.Success)
+	require.Equal(t, p.DispatchNonce, got.DispatchNonce)
 	require.JSONEq(t, `{"stage":"acknowledged","queueItemId":"`+itemID+`","fCntDown":37}`, *got.Payload)
 	_, err := s.Lookup(ctx, p.Tenant, itemID)
 	require.ErrorIs(t, err, ErrNoPending)
+}
+
+// Interpose only between the feed's last read and the real conditional write.
+type racingPending struct {
+	*DBPending
+	beforeSave func(*Pending, time.Time)
+	saved      bool
+}
+
+func (s *racingPending) RecordUnsent(ctx context.Context, p *Pending, token time.Time) (bool, error) {
+	s.beforeSave(p, token)
+	saved, err := s.DBPending.RecordUnsent(ctx, p, token)
+	s.saved = saved
+	return saved, err
+}
+
+func TestDBRecordUnsentLosesToConcurrentTransmission(t *testing.T) {
+	for _, race := range []string{"transmitted", "superseded"} {
+		t.Run(race, func(t *testing.T) {
+			ctx := context.Background()
+			r := newAckRig(t)
+			dsn := filepath.Join(t.TempDir(), "pending.db")
+			store := newDBPendingAt(t, dsn)
+			otherDB, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+			require.NoError(t, err)
+			pool, err := otherDB.DB()
+			require.NoError(t, err)
+			defer pool.Close()
+			require.NoError(t, rdb.RegisterTenantScoping(otherDB))
+			other := NewDBPending(&rdb.RdbManager{Database: otherDB})
+			p := r.seedTTS(t)
+			require.NoError(t, store.Add(ctx, p))
+			s := &racingPending{DBPending: store}
+			r.f.pending = s
+			s.beforeSave = func(row *Pending, token time.Time) {
+				if race == "transmitted" {
+					require.NoError(t, other.MarkTransmitted(ctx, row.Tenant, row.ID, r.now))
+					return
+				}
+				next, won, err := other.Claim(ctx, row, token, SettleLease, nil)
+				require.NoError(t, err)
+				require.True(t, won)
+				require.True(t, next.After(token))
+			}
+			a := r.deliver(t, ttsFailed(0, "pkg/networkserver", "confirmed_multicast_downlink"), 1)
+			require.False(t, s.saved, "stale settler persisted UNSENT")
+			require.Equal(t, 1, r.m.get(AckContended))
+			require.False(t, a.acked)
+			require.Empty(t, r.resp.envs)
+			got, err := store.Lookup(ctx, p.Tenant, p.QueueItemID)
+			require.NoError(t, err)
+			require.False(t, got.Unsent)
+			if race == "transmitted" {
+				require.NotNil(t, got.TransmittedAt)
+				require.True(t, got.TransmittedAt.Equal(r.now))
+			}
+		})
+	}
 }
 
 func TestUnsentRetryFencesOldClaimsAndChecksTransmission(t *testing.T) {

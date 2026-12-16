@@ -142,22 +142,34 @@ func TestStoreLinksResolvesSameIntegrationInTwoTenants(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, db.AutoMigrate(&model.Connector{}, &model.ConnectorVersion{}))
-	api := model.NewApi(&rdb.RdbManager{Database: db}, nil)
-	sec := &fakeSecrets{byHandle: map[string]string{}}
-	keys := map[string]string{"acme": "first-key", "other": "second-key"}
-	for tenant, key := range keys {
+	require.NoError(t, secrets.NewSecretStoreSchema().Migrate(db))
+	kek, err := secrets.NewInstanceKeyProvider([]byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+	api := model.NewApi(&rdb.RdbManager{Database: db}, secrets.NewStore(db, kek))
+	tenants := []string{"acme", "other"}
+	for _, tenant := range tenants {
 		ctx := core.WithTenant(context.Background(), tenant)
-		c, err := api.CreateConnector(ctx, &model.ConnectorCreateRequest{Token: "link", Type: lw, Config: cfg("cs1")})
+		key := tenant + "-key"
+		config := fmt.Sprintf(`{"networkServer":"chirpstack_v4","baseUrl":"https://%s.example.com","integration":"cs1"}`, tenant)
+		_, err := api.CreateConnector(ctx, &model.ConnectorCreateRequest{Token: "link", Type: lw, Config: config, Secret: &key})
 		require.NoError(t, err)
 		_, err = api.PublishConnector(ctx, "link", nil, nil, "author", nil)
 		require.NoError(t, err)
-		sec.byHandle[model.ConnectorSecretName(c.ID)] = key
 	}
-	links := NewStoreLinks(api, sec)
-	for tenant, key := range keys {
-		target, err := links.Resolve(context.Background(), tenant, "cs1")
-		require.NoError(t, err)
-		require.Equal(t, key, target.APIKey)
+	for _, conflictingParent := range []bool{false, true} {
+		links := NewStoreLinks(api, api)
+		for range 2 { // cold, then warm, alternating tenants on the same cache
+			for i, tenant := range tenants {
+				parent := context.Background()
+				if conflictingParent {
+					parent = core.WithTenant(parent, tenants[1-i])
+				}
+				target, err := links.Resolve(parent, tenant, "cs1")
+				require.NoError(t, err)
+				require.Equal(t, "https://"+tenant+".example.com", target.BaseURL.String())
+				require.Equal(t, tenant+"-key", target.APIKey)
+			}
+		}
 	}
 }
 
