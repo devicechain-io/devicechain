@@ -64,6 +64,9 @@ def inspect(jobs):
             if name not in advisory:
                 raise ValueError(f"unreviewed continue-on-error: {name}")
             print(f"::warning::{name} is advisory. A tolerated failure may appear successful.")
+    for job in ("sim-traffic", "demo-platform", "demo-hud", "towerpulse-model", "harborpulse-model", "video-capture"):
+        if jobs[job].get("needs") != "discover" or jobs[job].get("if") != "needs.discover.outputs.demo_checks != 'false'":
+            raise ValueError(f"{job} must run unless explicitly excluded by discover")
     steps = gate.get("steps") or []
     if len(steps) != 1 or not steps[0].get("run"):
         raise ValueError("expected the ci-complete verdict step")
@@ -85,6 +88,11 @@ def exercise(script):
         ("cancellation", "go", "cancelled", {"draft": "false"}, False),
         ("unexpected skip", "go", "skipped", {"draft": "false", "go_legs": "[{}]"}, False),
         ("missing plan", "go", "skipped", {"draft": "false"}, False),
+        ("demo planned", "towerpulse-model", "skipped", {"draft": "false", "demo_checks": "false"}, True),
+        ("demo required", "towerpulse-model", "skipped", {"draft": "false", "demo_checks": "true"}, False),
+        ("demo missing plan", "harborpulse-model", "skipped", {"draft": "false"}, False),
+        ("demo failed", "demo-hud", "failure", {"draft": "false", "demo_checks": "false"}, False),
+        ("SDK required", "csharp", "skipped", {"draft": "false", "demo_checks": "false"}, False),
         ("missing draft verdict", "go", "success", {}, False),
         ("draft", "go", "success", {"draft": "true"}, False),
         ("reported PG17 failure", "integration-pg17", "failure", {"draft": "false"}, False),

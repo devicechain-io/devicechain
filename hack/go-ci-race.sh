@@ -31,8 +31,28 @@ case "$DC_RACE_SCOPE" in
   none) args=() ;;
   *) echo "::error::race_scope is '$DC_RACE_SCOPE', not all, changed or none"; exit 1 ;;
 esac
+# Collect weights only from complete merge-queue bootstrap shards. Leave
+# narrowed PR race arguments and all other packages alone.
+timed=false
+if [[ "$GITHUB_EVENT_NAME" == merge_group && "$MODULE" == backend/cli && "$DC_RACE_SCOPE" == all &&
+      "${args[0]:-}" == -run && "${args[2]:-}" == ./bootstrap/ ]]; then
+  args=(-json "${args[@]}")
+  timed=true
+fi
 started=$EPOCHREALTIME
 hack/go-race.sh "$MODULE" "${args[@]}" 2>&1 | tee "$output_dir/go-race.log"
+if [[ "$timed" == true ]]; then
+  # The wrapper prints its verdict alongside the JSON stream.
+  sed -n '/^{/p' "$output_dir/go-race.log" > "$output_dir/go-race.json"
+  bash hack/check-no-silent-skips.sh "$output_dir/go-race.json" --expected "$args_file.expected"
+  # Both streams have passed exact-name checks. Omit reviewed skips. Keep
+  # only terminal test records in memory, however verbose the bootstrap log.
+  test_ms="$(jq -c 'select(.Action == "pass" and .Test != null and (.Test | contains("/") | not)) |
+      [.Test, .Elapsed]' "$output_dir/go-test.json" "$output_dir/go-race.json" |
+    jq -sc 'group_by(.[0]) | map(select(length == 2) |
+      {(.[0][0]): ([1, ((map(.[1]) | add) * 1000 | ceil)] | max)}) | add')"
+  export test_ms
+fi
 # Fixed strings, not a pattern: the module path is data, and a regex
 # here would only be one metacharacter away from matching the wrong
 # module or nothing at all.

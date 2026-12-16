@@ -4,6 +4,8 @@
 """Deterministic Go batches, applied AFTER ci-select's unchanged module/leg selection.
 
   python3 -I hack/ci-go-batch.py regenerate /path/to/timings.jsonl > durations.new
+  python3 -I hack/ci-go-batch.py bootstrap /path/to/timings.jsonl > bootstrap.new
+  # Review complete merge-group samples, then install bootstrap.new as hack/ci-bootstrap-ms.json.
   python3 -I hack/ci-go-batch.py discover  # DISCOVERED_MODULES + WORKSPACE_MODULES -> partition
   python3 -I hack/ci-go-batch.py select    # GO_BATCHES + DISCOVERED_MODULES; selection JSON on stdin
   python3 -I hack/ci-go-batch.py estimate  # current full-run slot estimate
@@ -138,7 +140,25 @@ def batch_selection(legs, modules, batches):
     return out
 
 
-def regenerate(path):
+def bootstrap_shards(names, count, weights):
+    """Deal the current non-isolated inventory, never the historical test list."""
+    if not isinstance(weights, dict) or not weights or any(type(ms) is not int or ms <= 0 for ms in weights.values()):
+        raise ValueError("invalid bootstrap timing weights")
+    if not 1 <= count <= len(names) or len(set(names)) != len(names):
+        raise ValueError("invalid bootstrap inventory")
+    fallback = statistics.median_high(weights.values())
+    loads = [0] * count
+    shards = [[] for _ in loads]
+    for name in sorted(names, key=lambda t: (-weights.get(t, fallback), t)):
+        i = min(range(count), key=loads.__getitem__)
+        shards[i].append(name)
+        loads[i] += weights.get(name, fallback)
+    if not all(shards) or sorted(t for shard in shards for t in shard) != sorted(names):
+        raise ValueError("invalid bootstrap partition")
+    return shards
+
+
+def regenerate(path, bootstrap=False):
     # The independent workspace reader also rules out both "batch-01" and
     # "go (batch-01)" as modules. Never infer a module or leg from a job label.
     ci = selector()
@@ -150,6 +170,7 @@ def regenerate(path):
             expected[g["module"], g["leg"]] = {"build", "vet", "test", "race"} if g["static"] else {"test", "race"}
 
     runs, metadata, slots, starts = {}, {}, collections.defaultdict(set), []
+    observations = collections.defaultdict(dict)
     with Path(path).open(encoding="utf-8") as records:
         for number, line in enumerate(records, 1):
             r = json.loads(line)
@@ -175,6 +196,14 @@ def regenerate(path):
             if phase not in expected[key] or phase in phases:
                 raise ValueError("line %d: unexpected or duplicate phase" % number)
             phases[phase] = seconds
+            if (bootstrap and r["event"] == "merge_group" and phase == "race"
+                    and key[0] == "backend/cli" and key[1].startswith("bootstrap ")):
+                sample = r.get("bootstrap_ms")
+                if not isinstance(sample, dict) or not sample or observations[run].keys() & sample.keys():
+                    raise ValueError("missing or duplicate bootstrap timings")
+                if any(type(ms) is not int or ms <= 0 for ms in sample.values()):
+                    raise ValueError("invalid bootstrap timing")
+                observations[run].update(sample)
             slots[run].add((r["layout"], r["leg"]))
             datetime.datetime.strptime(r["started"], "%Y-%m-%dT%H:%M:%SZ")
             starts.append(r["started"])
@@ -188,6 +217,14 @@ def regenerate(path):
             if phases.keys() != required:
                 raise ValueError("run %s missing %s for %s" % (run, sorted(required - phases.keys()), key))
             times[key].append(math.fsum(phases.values()))
+    if bootstrap:
+        if not observations:
+            raise ValueError("no merge-group bootstrap timings")
+        by_test = collections.defaultdict(list)
+        for sample in observations.values():
+            for test, ms in sample.items():
+                by_test[test].append(ms)
+        return {test: math.ceil(statistics.median(by_test[test])) for test in sorted(by_test)}
     rows = {key: dict(samples=len(ts), median_seconds=math.ceil(statistics.median(ts)),
                       p90_seconds=math.ceil(sorted(ts)[int(.9 * len(ts))]))
             for key, ts in sorted(times.items())}
@@ -258,8 +295,15 @@ def main(argv):
     if argv == ["--self-test"]:
         self_test()
         return
-    if len(argv) == 2 and argv[0] == "regenerate":
-        print(json.dumps(regenerate(argv[1]), indent=2) + "\n", end="")
+    if len(argv) == 4 and argv[0] == "shard":
+        i, n = map(int, argv[1:3])
+        if not 1 <= i <= n:
+            raise ValueError("invalid bootstrap shard")
+        shards = bootstrap_shards(sys.stdin.read().splitlines(), n, json.loads(Path(argv[3]).read_text()))
+        print("\n".join(sorted(shards[i - 1])))
+        return
+    if len(argv) == 2 and argv[0] in ("regenerate", "bootstrap"):
+        print(json.dumps(regenerate(argv[1], argv[0] == "bootstrap"), indent=2) + "\n", end="")
         return
     ci = selector()
     table = json.loads(TABLE.read_text())
