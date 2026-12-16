@@ -49,53 +49,53 @@ func newBulkChangeAdminSession(cmd *cobra.Command) (bulkchange.AdminQuerier, err
 func newBulkChangeEvidenceCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "evidence",
-		Short: "Preview. Export, verify and publish trust for signed bulk-change evidence",
-		Long: "Preview. A bulk change's evidence is one signed file: what the instance recorded about the change, captured from one consistent view and signed with the instance's evidence key.\n\n" +
+		Short: "Export, verify and publish trust for signed bulk-change evidence",
+		Long: "A bulk change's evidence is one signed file: what the instance recorded about the change, captured from one consistent view and signed with the instance's evidence key.\n\n" +
 			"An auditor verifies it offline with verify, against the instance's public trust document and issuer ID, which the instance operator hands over through a channel of their own (trust).",
 	}
 	export := &cobra.Command{
 		Use:   "export TOKEN",
-		Short: "Preview. Download one bulk change's signed evidence file",
-		Long: "Preview. Download one bulk change's signed evidence file to --out.\n\n" +
+		Short: "Download one bulk change's signed evidence file",
+		Long: "Download one bulk change's signed evidence file to --out.\n\n" +
 			"Requires --tenant, --email and --password for a whole-tenant member with device:read and fleet:export-evidence, and an instance reached over HTTPS (--tls). " +
 			"The file is written to --out only once it has arrived complete and names this tenant and change; a failed download leaves --out as it was. " +
 			"Verify it with dcctl bulk-change evidence verify.",
 		Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: runBulkChangeEvidenceExport,
 	}
-	export.Flags().String("out", "", "Preview. File to write the evidence to (required)")
+	export.Flags().String("out", "", "File to write the evidence to (required)")
 	_ = export.MarkFlagRequired("out")
 
 	verify := &cobra.Command{
 		Use:   "verify FILE",
-		Short: "Preview. Verify an evidence file offline against trusted public keys",
-		Long: "Preview. Verify an evidence file offline. Reads only local files and never contacts an instance.\n\n" +
+		Short: "Verify an evidence file offline against trusted public keys",
+		Long: "Verify an evidence file offline. Reads only local files and never contacts an instance.\n\n" +
 			"Requires --trust (the instance's public trust document), --issuer (its evidence issuer ID) and --tenant (the tenant the file must belong to): " +
 			"take all three from the instance operator, not from the file. " +
 			"--change, when given, must be the file's bulk change token.\n\n" +
 			"Exits non-zero on any failure, and prints the verified issuer, tenant, change, capture time, evidence state and trust document ID only after every check passed.",
 		Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: runBulkChangeEvidenceVerify,
 	}
-	verify.Flags().String("trust", "", "Preview. Trusted public key document from the instance operator (required)")
-	verify.Flags().String("issuer", "", "Preview. Expected evidence issuer ID, from the instance operator (required)")
-	verify.Flags().String("change", "", "Preview. Expected bulk change token, if known")
+	verify.Flags().String("trust", "", "Trusted public key document from the instance operator (required)")
+	verify.Flags().String("issuer", "", "Expected evidence issuer ID, from the instance operator (required)")
+	verify.Flags().String("change", "", "Expected bulk change token, if known")
 	_ = verify.MarkFlagRequired("trust")
 	_ = verify.MarkFlagRequired("issuer")
 
 	trust := &cobra.Command{
 		Use:   "trust",
-		Short: "Preview. Instance operator: write the instance's public evidence trust document",
-		Long: "Preview. Write the instance's public evidence trust document to --out and print its issuer ID. " +
+		Short: "Instance operator: write the instance's public evidence trust document",
+		Long: "Write the instance's public evidence trust document to --out and print its issuer ID. " +
 			"Requires --email and --password for an instance operator identity holding settings:read, and HTTPS (--tls). It selects no tenant.\n\n" +
 			"Hand the document and the issuer ID to auditors through a channel of your own. Write it again, and hand it over again, after any evidence key is activated, retired or revoked, and after a restore.",
 		Args: cobra.NoArgs, SilenceUsage: true, RunE: runBulkChangeEvidenceTrust,
 	}
-	trust.Flags().String("out", "", "Preview. File to write the trust document to (required)")
+	trust.Flags().String("out", "", "File to write the trust document to (required)")
 	_ = trust.MarkFlagRequired("out")
 
 	initialize := &cobra.Command{
 		Use:   "initialize",
-		Short: "Preview. Instance operator: create the instance's evidence issuer",
-		Long: "Preview. Create the instance's evidence issuer and its first signing key, and print the issuer ID. " +
+		Short: "Instance operator: create the instance's evidence issuer",
+		Long: "Create the instance's evidence issuer and its first signing key, and print the issuer ID. " +
 			"Until this has run, every evidence download is refused. Running it again changes nothing and prints the same ID. " +
 			"Requires --email and --password for an instance operator identity holding settings:write, and HTTPS (--tls). It selects no tenant.",
 		Args: cobra.NoArgs, SilenceUsage: true, RunE: runBulkChangeEvidenceInitialize,
