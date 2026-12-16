@@ -284,16 +284,24 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int, snapshot
 		scopes[0].retained = snapshot.RetainedLines
 		scopes[0].evidence = int64(snapshot.EvidenceOpenLines)
 	}
+	// A replica without a snapshot writer cannot drain snapshot work. Keep
+	// the tenant's ordinary budgets independent there, even for a partially
+	// copied plan. An opted-in replica waiting for its census still shares
+	// them. The instance ceilings are physical (database size), so they always
+	// count every operation, snapshot work included.
+	tenantListsOnly := snapshot == nil && api.snapshotSource() == nil
 	for _, s := range scopes {
 		db := s.db
+		listsOnly := tenantListsOnly && s.name == "tenant"
+		headers := fleetAdmissionHeaders(db, listsOnly)
 		var unstarted int64
-		if err := db.Model(&FleetOperation{}).Where("dispatch IN ?", []string{FleetDispatchPlanning, FleetDispatchReady}).Count(&unstarted).Error; err != nil {
+		if err := headers.Where("dispatch IN ?", []string{FleetDispatchPlanning, FleetDispatchReady}).Count(&unstarted).Error; err != nil {
 			return err
 		}
 		if int(unstarted)+1 > s.unstarted {
 			return fleetQuotaExceeded(s.name+".unstartedOperations", "the %s already has %d operations waiting to start (limit %d)", s.name, unstarted, s.unstarted)
 		}
-		if err := fleetCheckLineBudgets(db, s.name, lines, s.unposted, s.retained); err != nil {
+		if err := fleetCheckLineBudgets(db, s.name, lines, s.unposted, s.retained, listsOnly); err != nil {
 			return err
 		}
 		if snapshot != nil {
@@ -313,7 +321,7 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int, snapshot
 				name  string
 			}{{time.Hour, s.hour, "createsPerHour"}, {24 * time.Hour, s.day, "createsPerDay"}} {
 				var created int64
-				if err := db.Model(&FleetOperation{}).Where("created_at > ?", now.Add(-w.since)).Count(&created).Error; err != nil {
+				if err := headers.Where("created_at > ?", now.Add(-w.since)).Count(&created).Error; err != nil {
 					return err
 				}
 				if int(created) >= w.limit {
@@ -335,20 +343,29 @@ func fleetQuotaExceeded(quota string, format string, args ...any) error {
 	return e
 }
 
+func fleetAdmissionHeaders(db *gorm.DB, listsOnly bool) *gorm.DB {
+	headers := db.Model(&FleetOperation{})
+	if listsOnly {
+		headers = headers.Where("NOT (" + fleetSnapshotPlanSQL + ")")
+	}
+	return headers.Session(&gorm.Session{})
+}
+
 // A new reservation adds its entire target count. Start and resume add zero:
 // the sealed candidate is already in both counts.
-func fleetCheckLineBudgets(db *gorm.DB, scope string, added, unposted, retained int) error {
+func fleetCheckLineBudgets(db *gorm.DB, scope string, added, unposted, retained int, listsOnly bool) error {
 	var usage struct{ Reserved, Unposted int64 }
-	reservations := db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count), 0)").Where("dispatch = ?", FleetDispatchPlanning)
+	headers := fleetAdmissionHeaders(db, listsOnly)
+	reservations := headers.Select("COALESCE(SUM(target_count), 0)").Where("dispatch = ?", FleetDispatchPlanning)
 	// One MVCC snapshot sees either the full reservation or the sealed lines,
 	// even when another transaction seals between admission's other queries.
-	if err := db.Raw("SELECT (?) AS reserved, (?) AS unposted", reservations, fleetUnpostedQuery(db)).Scan(&usage).Error; err != nil {
+	if err := db.Raw("SELECT (?) AS reserved, (?) AS unposted", reservations, fleetUnpostedQuery(db, listsOnly)).Scan(&usage).Error; err != nil {
 		return err
 	}
 	if held := usage.Unposted + usage.Reserved; held+int64(added) > int64(unposted) {
 		return fleetQuotaExceeded(scope+".unpostedLines", "the %s already has %d lines waiting to post (limit %d)", scope, held, unposted)
 	}
-	held, err := fleetRetainedLines(db)
+	held, err := fleetRetainedLines(headers)
 	if err != nil {
 		return err
 	}
@@ -675,15 +692,20 @@ func OpenFleetKindsForTest(executable func(kind string) bool) (restore func()) {
 // statement, so they are counted in one snapshot.
 func fleetUnpostedLines(db *gorm.DB) (int64, error) {
 	var n int64
-	err := fleetUnpostedQuery(db).Scan(&n).Error
+	err := fleetUnpostedQuery(db, false).Scan(&n).Error
 	return n, err
 }
 
-func fleetUnpostedQuery(db *gorm.DB) *gorm.DB {
+func fleetUnpostedQuery(db *gorm.DB, listsOnly bool) *gorm.DB {
 	// Staged lines use the same uniqueness and posting state as sealed lines.
 	// Their PLANNING header already charges the whole target count.
-	staged := db.Model(&FleetOperation{}).Select("id").Where("dispatch = 'PLANNING' AND snapshot_id IS NOT NULL")
-	lines := db.Model(&FleetOperationLine{}).Select("COUNT(*)").Where("operation_id NOT IN (?)", staged)
+	excluded := db.Model(&FleetOperation{}).Select("id")
+	if listsOnly {
+		excluded = excluded.Where("(" + fleetSnapshotPlanSQL + ")")
+	} else {
+		excluded = excluded.Where("dispatch = 'PLANNING' AND snapshot_id IS NOT NULL")
+	}
+	lines := db.Model(&FleetOperationLine{}).Select("COUNT(*)").Where("operation_id NOT IN (?)", excluded)
 	if db.Dialector.Name() == "postgres" {
 		planned := db.Session(&gorm.Session{}).Model(&FleetOperationLine{}).Select("tenant_id", "operation_id")
 		first := planned.Session(&gorm.Session{}).Where(fleetPlannedPredicate + " AND next_attempt_at IS NULL")
