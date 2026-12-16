@@ -517,23 +517,37 @@ PY
   if [[ $present == true ]]; then h_wait_settled "$name"; cluster_gc delete "$name"; fi
 }
 h_protection() {
-  local name=s0-e-h-dp d="$S0_OUT/h/pdp" refused=false control=false rc=0
+  local name=s0-e-h-dp d="$S0_OUT/h/pdp" refused=false control=false api_deleted=false rc=0 pools=-1
+  local cname=s0-e-h-dq cd="$S0_OUT/h/pdq"
   h_root "$d"
   h_tofu "$d" init -no-color >/dev/null
-  h_tofu "$d" apply -auto-approve -var="names=[\"$name\"]" -var=protect=true >"$d/create.log" 2>&1
+  h_tofu "$d" apply -auto-approve -var="names=[\"$name\"]" -var=protect=true >"$d/create.log" 2>&1 ||
+    die "could not create the protected cluster $name"
   # An ORPHAN: the address leaves the configuration, so the plan is a delete of a protected cluster.
   h_tofu "$d" apply -auto-approve -var='names=[]' -var=protect=true >"$d/orphan.log" 2>&1 || rc=$?
   if (( rc != 0 )) && grep -qi 'deletion_protection' "$d/orphan.log" && (( $(h_count "$name") == 1 )); then refused=true; fi
-  # Control: the same orphan destroy with protection OFF in state must actually delete the cluster.
-  h_tofu "$d" apply -auto-approve -var="names=[\"$name\"]" -var=protect=false >"$d/unprotect.log" 2>&1
-  h_tofu "$d" apply -auto-approve -var='names=[]' -var=protect=false >"$d/control.log" 2>&1 || true
-  (( $(h_count "$name") == 0 )) && control=true
-  python3 - "$d/record.json" "$refused" "$control" <<'PY'
+  # The flag guards the cluster resource only: the node pools are separate resources, destroyed first.
+  pools="$(gcloud container node-pools list --cluster="$name" --project="$FLEET_S0_PROJECT"     --location="$FLEET_S0_LOCATION" --format='value(name)' | grep -c . || true)"
+  # The flag lives in provider state, not in the API: a direct API delete of the same cluster succeeds.
+  cluster_gc delete "$name" >"$d/api-delete.log" 2>&1 || true
+  (( $(h_count "$name") == 0 )) && api_deleted=true
+  # Control: the same orphan destroy of a cluster created with protection OFF must actually delete it.
+  # A fresh cluster, not an unprotect of the first: after the refusal its pools are gone, and the
+  # provider then plans a REPLACE that the still-protected state refuses (the first run found that).
+  h_root "$cd"
+  h_tofu "$cd" init -no-color >/dev/null
+  h_tofu "$cd" apply -auto-approve -var="names=[\"$cname\"]" -var=protect=false >"$cd/create.log" 2>&1 ||
+    die "could not create the unprotected control cluster $cname"
+  h_tofu "$cd" apply -auto-approve -var='names=[]' -var=protect=false >"$cd/control.log" 2>&1 || true
+  (( $(h_count "$cname") == 0 )) && control=true
+  python3 - "$d/record.json" "$refused" "$control" "$api_deleted" "$pools" <<'PY'
 import json,sys
-o,r,c=sys.argv[1:]
-json.dump(dict(refused_with_protection=r=="true",control_deleted=c=="true"),open(o,"w"))
+o,r,c,a,p=sys.argv[1:]
+json.dump(dict(refused_with_protection=r=="true",control_deleted=c=="true",api_delete_ignores_protection=a=="true",
+  node_pools_left_after_refusal=int(p)),open(o,"w"))
 PY
-  if [[ $control != true ]]; then cluster_gc update "$name" --no-deletion-protection 2>/dev/null || true; cluster_gc delete "$name" || true; fi
+  (( $(h_count "$name") == 0 )) || cluster_gc delete "$name" || s0_leaked "cluster $name"
+  (( $(h_count "$cname") == 0 )) || cluster_gc delete "$cname" || s0_leaked "cluster $cname"
 }
 probe_h() {
   require_preflight

@@ -59,6 +59,16 @@ trap teardown EXIT
 [[ $(g scheduler jobs describe gke-reaper --location="$region" --format='value(state)') == ENABLED ]] ||
   die "the reaper schedule is not ENABLED"
 for c in "${controls[@]}"; do [[ $(state "$c") == ABSENT ]] || die "$c already exists"; done
+# Start the controls just after a tick (the schedule fires at :00 and :30 UTC), so they are created
+# and RUNNING well before the next one. A control created minutes before a tick is met by that tick
+# mid-create, and the job's own retry can then delete the expired control before this proof starts
+# watching (the second hardened run found exactly that).
+offset=$(( $(date +%s) % 1800 ))
+if (( offset < 240 || offset > 600 )); then
+  wait_s=$(( (1800 + 240 - offset) % 1800 ))
+  echo "waiting ${wait_s}s so the controls are created just after a tick"
+  sleep "$wait_s"
+fi
 keep_ttl=$(( $(date +%s) + 3 * 3600 ))
 for spec in "reaper-nc-expired:1" "reaper-nc-keep:$keep_ttl"; do
   created+=("${spec%%:*}")
@@ -77,6 +87,7 @@ for c in "${controls[@]}"; do
   done
 done
 since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+(( $(date +%s) % 1800 < 1620 )) || die "the controls became RUNNING too close to the next tick to judge it"
 echo "both controls exist at $since; waiting for a scheduled execution created after it to complete"
 deadline=$((SECONDS + 3600))
 execution=""

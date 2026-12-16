@@ -48,6 +48,26 @@ finish() {
   if [[ ${S0_RESTORE_UPDATE_ROLE:-} == true ]]; then
     timeout 300 gcloud projects add-iam-policy-binding "$FLEET_S0_PROJECT" --member="serviceAccount:$FLEET_S0_UPDATE_ONLY_IDENTITY"       --role="projects/$FLEET_S0_PROJECT/roles/$FLEET_S0_UPDATE_ONLY_ROLE" --condition=None --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   fi
+  # A step that died between its create and its own delete leaves its cluster behind. In sandbox mode
+  # delete every cluster this run's experiments name, and count any that will not go as leaked; the
+  # reaper's ttl stays the backstop, not the plan (the first E-h run left a protected cluster this way).
+  if [[ ${FLEET_S0_REAPER:-} == sandbox && -n ${FLEET_S0_PROJECT:-} ]]; then
+    local existing name id prefix
+    existing="$(timeout 300 gcloud container clusters list --project="$FLEET_S0_PROJECT" --format='value(name)' 2>>"$S0_OUT/transcript.log")" || cleanup_rc=1
+    for name in "${S0_CLUSTER_NAMES[@]}"; do
+      [[ $'
+'$existing$'
+' == *$'
+'$name$'
+'* ]] || continue
+      for id in "${ids[@]:-}"; do
+        prefix="s0-$(tr '[:upper:]' '[:lower:]' <<<"$id")"
+        [[ $name == "$prefix" || $name == "$prefix"-* ]] || continue
+        echo "fleet-s0: deleting $name, left behind by a step that did not finish" >>"$S0_OUT/transcript.log"
+        timeout 1800 gcloud container clusters delete "$name" --project="$FLEET_S0_PROJECT"           --location="$FLEET_S0_LOCATION" --quiet >>"$S0_OUT/transcript.log" 2>&1 || s0_leaked "cluster $name"
+      done
+    done
+  fi
   pg_cleanup >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   kind_cleanup >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   if [[ -s $S0_OUT/leaked ]]; then

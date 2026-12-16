@@ -299,17 +299,20 @@ if tool == "tofu" and args and args[0].startswith("-chdir=") and portable(args[0
         sys.exit(2 if "-detailed-exitcode" in args else 0)
     if action == "apply":
         protect = "-var=protect=true" in args
-        if d.name == "pdp":
+        if d.name in ("pdp", "pdq"):
+            # pdp holds the protected cluster, pdq the unprotected control: each its own root and name.
+            owned = "s0-e-h-dp" if d.name == "pdp" else "s0-e-h-dq"
+            flag = "protect-" + d.name
             if name and name not in lines("clusters"):
                 create_cloud_cluster(name)
             if name:
-                mark("protect", "true" if protect else "false")
+                mark(flag, "true" if protect else "false")
                 emit("")
-            held = exists("protect") and (directory / "protect").read_text() == "true"
+            held = exists(flag) and (directory / flag).read_text() == "true"
             if (held and case != "protect-ineffective") or (not held and case == "dp-control-ineffective"):
                 print("Error: Instance cannot be destroyed: deletion_protection is set to true", file=sys.stderr)
                 sys.exit(1)
-            drop_line("clusters", "s0-e-h-dp")
+            drop_line("clusters", owned)
             emit("")
         if d.name == "pfc":
             create_cloud_cluster(name)
