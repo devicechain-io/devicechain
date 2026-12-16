@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func strp(s string) *string { return &s }
@@ -423,7 +425,46 @@ func checkV116DeleteOverlappingRenameAndTokenReuse(t *testing.T, api *Api, ctx c
 	require.NoError(t, oldDelete("renamed"))
 }
 
+// After the first real rollback, let a different writer take the token
+// before DeleteConnector can start its retry (including any fresh lookup).
+type rollbackHookPool struct {
+	*sql.DB
+	after func()
+}
+
+func (p *rollbackHookPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+	tx, err := p.DB.BeginTx(ctx, opts)
+	if err != nil || p.after == nil {
+		return tx, err
+	}
+	after := p.after
+	p.after = nil
+	return &rollbackHookTx{Tx: tx, after: after}, nil
+}
+
+type rollbackHookTx struct {
+	*sql.Tx
+	after func()
+}
+
+func (tx *rollbackHookTx) Rollback() error {
+	if err := tx.Tx.Rollback(); err != nil {
+		return err
+	}
+	tx.after()
+	return nil
+}
+
+func TestDeleteRetryRemainsBoundToOriginalID(t *testing.T) {
+	checkDeleteIdentity(t, true)
+}
+
 func TestDeleteConnectorCannotSplitIdentityAcrossRenameAndReuse(t *testing.T) {
+	checkDeleteIdentity(t, false)
+}
+
+func checkDeleteIdentity(t *testing.T, retry bool) {
+	t.Helper()
 	api := newTestApi(t)
 	ctx := core.WithTenant(context.Background(), "acme")
 	create := func(secret string) *ConnectorVersion {
@@ -438,17 +479,31 @@ func TestDeleteConnectorCannotSplitIdentityAcrossRenameAndReuse(t *testing.T) {
 	}
 	a := create("first")
 	var b *ConnectorVersion
-	// Commit both changes after delete has read A, before its first write.
-	fired := false
-	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:reuse", func(tx *gorm.DB) {
-		if fired || tx.Statement.Table != "connectors" {
-			return
-		}
-		fired = true
+	reuse := func() {
 		_, err := api.RenameConnector(ctx, "shared", "renamed")
 		require.NoError(t, err)
 		b = create("second")
-	}))
+	}
+	if retry {
+		db := api.RDB.Database
+		pool, err := db.DB()
+		require.NoError(t, err)
+		db.Statement.ConnPool = &rollbackHookPool{DB: pool, after: reuse}
+		require.NoError(t, db.Callback().Delete().Before("gorm:delete").Register("test:abort_first", func(tx *gorm.DB) {
+			if b == nil && tx.Statement.Table == "connector_versions" {
+				tx.AddError(&pgconn.PgError{Code: "40P01"})
+			}
+		}))
+	} else {
+		// Commit both changes after delete has read A, before its first write.
+		fired := false
+		require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:reuse", func(tx *gorm.DB) {
+			if !fired && tx.Statement.Table == "connectors" {
+				fired = true
+				reuse()
+			}
+		}))
+	}
 
 	deleted, err := api.DeleteConnector(ctx, "shared")
 	require.NotNil(t, b)
@@ -463,6 +518,46 @@ func TestDeleteConnectorCannotSplitIdentityAcrossRenameAndReuse(t *testing.T) {
 	}
 	assert.Equal(t, "first", secretValue(t, api, ctx, "renamed"))
 	assert.Equal(t, "second", secretValue(t, api, ctx, "shared"))
+}
+
+func TestDeleteStopsAfterTwoConflicts(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{Token: "pager", Type: "mqtt", Config: mqttConfig})
+	require.NoError(t, err)
+	attempts := 0
+	require.NoError(t, api.RDB.Database.Callback().Delete().Before("gorm:delete").Register("test:abort_twice", func(tx *gorm.DB) {
+		if tx.Statement.Table == "connectors" {
+			attempts++
+			if attempts <= 2 {
+				tx.AddError(&pgconn.PgError{Code: "40P01"})
+			}
+		}
+	}))
+	deleted, err := api.DeleteConnector(ctx, "pager")
+	require.Equal(t, 2, attempts)
+	require.False(t, deleted)
+	require.ErrorIs(t, err, ErrConflict)
+}
+
+// SQLite omits row locks when rendering SQL. Check the actual draft read
+// before rendering here, and exercise the contention under the integration tag.
+func TestUnconditionalPartialUpdateLocksDraft(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{Token: "pager", Type: "mqtt", Config: mqttConfig})
+	require.NoError(t, err)
+	checked := false
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:draft_lock", func(tx *gorm.DB) {
+		if !checked && tx.Statement.Table == "connectors" {
+			checked = true
+			lock, _ := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
+			assert.Equal(t, "UPDATE", lock.Strength, "unconditional draft read must lock before folding the edit")
+		}
+	}))
+	_, err = api.UpdateConnector(ctx, "pager", &ConnectorUpdateRequest{Description: dcgraphql.OptionalStringOf("edited")}, nil)
+	require.NoError(t, err)
+	require.True(t, checked)
 }
 
 func TestDeleteConnectorRemovesVersionPublishedJustBeforeParentDelete(t *testing.T) {

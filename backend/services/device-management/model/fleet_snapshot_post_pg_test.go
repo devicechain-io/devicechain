@@ -85,10 +85,7 @@ func TestFleetPGSnapshotPlanPostDeclarationKeepsMoving(t *testing.T) {
 	t.Cleanup(func() {
 		require.NoError(t, f.db.Model(e.op).Update("dispatch", FleetDispatchAborted).Error)
 	})
-	// Retry bookkeeping is confined to discoverable operations, as an activated build's snapshot plans are.
-	discovery := fleetDrivableSQL
-	t.Cleanup(func() { fleetDrivableSQL = discovery })
-	fleetDrivableSQL = fleetSnapshotPlanSQL
+	// Retry bookkeeping uses the real executable scope: the fixture's build is activated.
 	revisions := countRevisions(t, e.api, e.ctx)
 	declarations := [][]ConfigurationKey{
 		{{Key: "z", ValueType: "LONG"}, {Key: "k", ValueType: "STRING"}, {Key: "x", ValueType: "STRING"}},

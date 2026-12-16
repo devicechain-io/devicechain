@@ -36,6 +36,10 @@ func (api *Api) DeviceDeleted(ctx context.Context, token string, incarnation uin
 	pending := api.RDB.DB(ctx).Model(&UpdateRolloutTarget{}).
 		Where("device_token = ? AND status = ?", token, TargetPending)
 	if incarnation > 0 {
+		// `<=` is safe only because device-management takes the tenant/token advisory lock before it
+		// allocates a device ID (sequence INCREMENT 1, CACHE 1), so a replacement always has a higher
+		// ID than the incarnation it replaced. Pinned by TestDeviceTokenLockBeforeIDAllocation
+		// (device-management/model/device_token_quarantine_integration_test.go).
 		pending = pending.Where("(device_incarnation <= ? OR (device_incarnation IS NULL AND rollout_id IN (?)))", incarnation, started)
 	} else {
 		pending = pending.Where("device_incarnation IS NULL AND rollout_id IN (?)", started)
@@ -48,6 +52,10 @@ func (api *Api) DeviceDeleted(ctx context.Context, token string, incarnation uin
 	}
 	q := api.RDB.DB(ctx).Where("device_token = ?", token)
 	if incarnation > 0 {
+		// `<=` is safe only because device-management takes the tenant/token advisory lock before it
+		// allocates a device ID (sequence INCREMENT 1, CACHE 1), so a replacement always has a higher
+		// ID than the incarnation it replaced. Pinned by TestDeviceTokenLockBeforeIDAllocation
+		// (device-management/model/device_token_quarantine_integration_test.go).
 		q = q.Where("(device_incarnation <= ? OR (device_incarnation IS NULL AND created_at <= ?))", incarnation, deletedTime)
 	} else {
 		q = q.Where("device_incarnation IS NULL AND created_at <= ?", deletedTime)

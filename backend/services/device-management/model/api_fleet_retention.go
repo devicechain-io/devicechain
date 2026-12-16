@@ -181,11 +181,14 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 	return errors.Join(failures...)
 }
 
+// A variable so a test can make retention take several passes over a few lines.
+var fleetRetentionChunk = fleetMaintenanceChunk
+
 func fleetPurgeEvidenceChunk(tx *gorm.DB, op *FleetOperation, counts fleetRowCounts) error {
 	id := op.ID
 	var lines []uint
 	if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ?", id).Scopes(fleetLineLockOrder).
-		Limit(fleetMaintenanceChunk).Pluck("id", &lines).Error; err != nil {
+		Limit(fleetRetentionChunk).Pluck("id", &lines).Error; err != nil {
 		return err
 	}
 	// The chunk's lines are locked, in id order; the REVERSED journal rows for its contras are new rows,
@@ -216,6 +219,15 @@ func fleetPurgeEvidenceChunk(tx *gorm.DB, op *FleetOperation, counts fleetRowCou
 		return res.Error
 	}
 	counts.add("events", res.RowsAffected)
+	// Keep the sealed body while any line survives: settlement validates a keyed
+	// line's image against it, and a later chunk removes those lines.
+	var left []uint
+	if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ?", id).Limit(1).Pluck("id", &left).Error; err != nil {
+		return err
+	}
+	if len(left) != 0 {
+		return nil
+	}
 	contracts := tx.Model(&FleetOperationContract{}).Select("id").Where("operation_id = ? AND body <> ''", id).Order("id").Limit(fleetMaintenanceChunk)
 	return tx.Model(&FleetOperationContract{}).Where("id IN (?)", contracts).Update("body", "").Error
 }

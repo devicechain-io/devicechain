@@ -5,8 +5,10 @@ package processor
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,9 +17,12 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
+	"github.com/devicechain-io/dc-outbound-connectors/model"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // newTestConsumer builds a consumer whose executor sends to an httptest server (or nil for cases
@@ -132,16 +137,110 @@ func TestHandleStructurallyInvalidDropped(t *testing.T) {
 
 // TestHandleTenantMismatchDropped drops a message whose payload tenant disagrees with its subject.
 func TestHandleTenantMismatchDropped(t *testing.T) {
-	dead := &fakeWriter{}
-	c := newTestConsumer(dead, &fakeSecretStore{})
-	ack := &fakeAck{}
-	msg := wireMsg(t, dispatchSubject, 1, &connectorwire.ConnectorDispatchRequest{
-		Kind: connectorwire.ConnectorKindHTTPCall, Tenant: "globex",
-		HTTPCall: &connectorwire.HTTPCallDispatch{URL: "https://x/y"}}, ack)
-	c.handle(context.Background(), msg)
-	if !ack.acked || len(dead.written()) != 0 {
-		t.Fatalf("tenant-mismatch forgery should be dropped (acked), got acked=%v dead=%d", ack.acked, len(dead.written()))
+	for _, kind := range []string{connectorwire.ConnectorKindHTTPCall, connectorwire.ConnectorKindPublish} {
+		t.Run(kind, func(t *testing.T) {
+			checkRejectedTenant(t, kind, "acme", "globex")
+		})
 	}
+}
+
+// TestAMalformedTenantIsDroppedWithoutConsultingTheGate pins the gate's UPPER bound, which the
+// before-the-rate-wait test does not: that one proves the gate is not too late, this one proves it
+// is not too early.
+//
+// The subject tenant is grammar-validated (ADR-042) before anything is allowed to key state by it,
+// and the gate keys a resolver cache — one entry and one user-management query per distinct value.
+// Hoisted above that validation, a malformed multi-KB subject segment (reachable with broker write
+// access, the same threat the validation itself defends) would seed unbounded cache cardinality and
+// a query storm. Nothing else in this file would notice the hoist.
+func TestAMalformedTenantIsDroppedWithoutConsultingTheGate(t *testing.T) {
+	for name, tenant := range map[string]string{"malformed": "bad tenant!", "oversized": strings.Repeat("a", 4096)} {
+		t.Run(name, func(t *testing.T) {
+			require.Error(t, core.ValidateToken(tenant))
+			checkRejectedTenant(t, connectorwire.ConnectorKindHTTPCall, tenant, tenant)
+		})
+	}
+}
+
+func checkRejectedTenant(t *testing.T, kind, subjectTenant, payloadTenant string) {
+	t.Helper()
+	e, api, receipts, _, db := receiptExecutor(t)
+	tenants := []string{"acme", "globex"}
+	for _, tenant := range tenants {
+		ctx := core.WithTenant(context.Background(), tenant)
+		password := tenant + "-password"
+		cfg := fmt.Sprintf(`{"urls":["tcp://%s:1883"],"topic":%q,"username":"u"}`, tenant, tenant)
+		_, err := api.CreateConnector(ctx, &model.ConnectorCreateRequest{Token: "pager", Type: "mqtt", Config: cfg, Secret: &password})
+		require.NoError(t, err)
+		_, err = api.PublishConnector(ctx, "pager", nil, nil, "author", nil)
+		require.NoError(t, err)
+	}
+	var queries, gates, sends int
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:lookup", func(tx *gorm.DB) {
+		if tx.Statement.Table == "connectors" || tx.Statement.Table == "connector_versions" {
+			queries++
+		}
+	}))
+	store := &fakeSecretStore{values: map[string][]byte{connectorwire.HTTPCredentialSecretName("hooks/auth"): []byte("token")}}
+	e.secrets = NewSecretResolver(store)
+	e.client.Transport = receiptTransport(func(r *http.Request) (*http.Response, error) {
+		sends++
+		require.Equal(t, "Bearer token", r.Header.Get("Authorization"))
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})
+	e.send = func(ctx context.Context, target connectorspec.Target, _ []byte, _ string) error {
+		sends++
+		tenant, _ := core.TenantFromContext(ctx)
+		mqtt := target.(connectorspec.MQTTTarget)
+		require.Equal(t, tenant, mqtt.Topic)
+		require.Equal(t, tenant+"-password", mqtt.Password)
+		return nil
+	}
+	dead, index := &fakeWriter{}, &fakeWriter{}
+	var rateLookups int
+	rate := core.NewTenantRateLimiter(func(tenant string) core.TenantCeiling {
+		rateLookups++
+		return core.StaticCeiling(1000, 10)(tenant)
+	})
+	outcomes := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_dispatch_total"}, []string{"action", "outcome"})
+	c := NewDispatchConsumer(&fakeReader{}, dead, index, testProducer(), e, rate, time.Second,
+		func(string) bool { gates++; return false }, 1, &DispatchMetrics{dispatched: outcomes}, core.NewReadPacer(nil, "test"))
+	deliver := func(subject, payload string) {
+		req := requestFor(kind)
+		req.Tenant = payload
+		if req.HTTPCall != nil {
+			req.HTTPCall.SecretRef = "hooks/auth"
+		}
+		require.NoError(t, req.Validate())
+		ack := &countingAcker{}
+		c.handle(context.Background(), wireMsg(t, "inst."+subject+".connector-dispatch", 1, req, ack))
+		require.Equal(t, 1, ack.n)
+		require.Empty(t, dead.written())
+		require.Empty(t, index.written())
+		receipts.Flush(context.Background())
+	}
+
+	deliver(subjectTenant, payloadTenant)
+	require.Zero(t, gates, "poison reached lifecycle admission")
+	require.Zero(t, queries)
+	require.Zero(t, store.resolveCalls())
+	require.Zero(t, sends)
+	var count int
+	require.NoError(t, db.Raw("SELECT count(*) FROM tenant_usage_connector_receipts").Scan(&count).Error)
+	require.Zero(t, count)
+	action := kind
+	if subjectTenant == payloadTenant {
+		action = actionUnknown
+	}
+	require.Equal(t, 1.0, testutil.ToFloat64(outcomes.WithLabelValues(action, outcomeInvalid)))
+	require.Zero(t, rateLookups)
+
+	for i, tenant := range tenants {
+		deliver(tenant, tenant)
+		require.Equal(t, i+1, sends)
+		require.Equal(t, 1, receiptRows(t, db, tenant, "idem-1"))
+	}
+	require.Equal(t, 2, gates)
 }
 
 // TestHandleTransientLeftUnackedBelowCap leaves a transient failure below the redelivery cap UNACKED
@@ -582,34 +681,5 @@ func TestTheRefusalIsRecordedAsTenantDeleted(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(vec.WithLabelValues(connectorwire.ConnectorKindHTTPCall, outcomeSent)); got != 0 {
 		t.Fatalf("a refusal must never be counted as %q — that reads as delivered; got %v", outcomeSent, got)
-	}
-}
-
-// TestAMalformedTenantIsDroppedWithoutConsultingTheGate pins the gate's UPPER bound, which the
-// before-the-rate-wait test does not: that one proves the gate is not too late, this one proves it
-// is not too early.
-//
-// The subject tenant is grammar-validated (ADR-042) before anything is allowed to key state by it,
-// and the gate keys a resolver cache — one entry and one user-management query per distinct value.
-// Hoisted above that validation, a malformed multi-KB subject segment (reachable with broker write
-// access, the same threat the validation itself defends) would seed unbounded cache cardinality and
-// a query storm. Nothing else in this file would notice the hoist.
-func TestAMalformedTenantIsDroppedWithoutConsultingTheGate(t *testing.T) {
-	var asked []string
-	dead := &fakeWriter{}
-	c := newTestConsumerWithGate(dead, &fakeSecretStore{}, func(tenant string) bool {
-		asked = append(asked, tenant)
-		return false
-	})
-	ack := &fakeAck{}
-
-	c.handle(context.Background(),
-		messaging.NewConsumedMessage("inst.bad tenant!.connector-dispatch", []byte("{}"), 1, nil, ack))
-
-	if len(asked) != 0 {
-		t.Fatalf("the gate must not be consulted for a tenant that failed token validation; it was asked about %v", asked)
-	}
-	if !ack.acked {
-		t.Fatalf("a malformed-tenant dispatch must still be dropped as poison, got acked=%v", ack.acked)
 	}
 }

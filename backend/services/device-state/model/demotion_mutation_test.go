@@ -623,16 +623,31 @@ func TestTwoIdenticalCallsCollapseOntoOneDedupId(t *testing.T) {
 			w.msgs[0].DedupID, w.msgs[1].DedupID)
 	}
 
-	// A DIFFERENT session is a different release and must stay distinct, or a device that
-	// reconnected and was demoted again would be suppressed by the earlier entry.
-	moved := demotionDedupID("acme", "mqtt1-dev-000", 2)
-	if moved == w.msgs[0].DedupID {
-		t.Fatal("a demotion of a different session produced the same dedup id")
-	}
-	// And so is a different TENANT: the dedup window is stream-scoped, so an id that is
-	// not tenant-scoped makes one tenant's demotion suppress another's.
-	if demotionDedupID("other", "mqtt1-dev-000", 1) == w.msgs[0].DedupID {
-		t.Fatal("two tenants' demotions of the same device token produced the same dedup id")
+	// JetStream deduplicates across the entire stream. Vary one coordinate
+	// at a time and compare the IDs that actually reach the writer.
+	seen := map[string]bool{w.msgs[0].DedupID: true}
+	for _, tc := range []struct {
+		tenant, device string
+		session        uint64
+	}{
+		{"other", "mqtt1-dev-000", 1},
+		{"acme", "mqtt1-dev-001", 1},
+		{"acme", "mqtt1-dev-000", 2},
+	} {
+		start := len(w.msgs)
+		for range 2 {
+			if err := api.demotions.EmitDemotion(core.WithTenant(ctx, tc.tenant), "mqtt1", tc.device, tc.session, time.Now(), "retry"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(w.msgs) != start+2 {
+			t.Fatalf("%+v: expected two publications", tc)
+		}
+		id := w.msgs[start].DedupID
+		if id == "" || seen[id] || w.msgs[start+1].DedupID != id {
+			t.Fatalf("%+v: colliding or unstable published IDs %q, %q", tc, id, w.msgs[start+1].DedupID)
+		}
+		seen[id] = true
 	}
 }
 

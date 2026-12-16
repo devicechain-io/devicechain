@@ -399,10 +399,9 @@ func TestSnapshotPostRefusal(t *testing.T) {
 // missing it the first time, with the same backoff.
 func TestSnapshotRefusalBusyDeviceBacksOff(t *testing.T) {
 	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "unknown", Unset: true})
-	original, discovery := fleetTryDeviceLock, fleetDrivableSQL
-	t.Cleanup(func() { fleetTryDeviceLock, fleetPostHook, fleetDrivableSQL = original, nil, discovery })
-	// Retry bookkeeping is confined to discoverable operations, as an activated build's snapshot plans are.
-	fleetDrivableSQL = fleetSnapshotPlanSQL
+	original := fleetTryDeviceLock
+	t.Cleanup(func() { fleetTryDeviceLock, fleetPostHook = original, nil })
+	// Retry bookkeeping uses the real executable scope: the fixture's build is activated.
 	fleetPostHook = func(stage string, _ *gorm.DB) {
 		if stage == "done" {
 			fleetTryDeviceLock = func(context.Context, *gorm.DB, uint) (bool, error) { return false, nil }

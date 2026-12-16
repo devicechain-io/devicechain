@@ -61,6 +61,10 @@ func (api *Api) deletedCovers(ctx context.Context) *gorm.DB {
 			clause.And(
 				clause.Neq{Column: clause.Column{Table: commands, Name: "device_incarnation"}, Value: nil},
 				clause.Neq{Column: clause.Column{Table: gate, Name: "deleted_incarnation"}, Value: nil},
+				// `<=` is safe only because device-management takes the tenant/token advisory lock before it
+				// allocates a device ID (sequence INCREMENT 1, CACHE 1), so a replacement always has a higher
+				// ID than the incarnation it replaced. Pinned by TestDeviceTokenLockBeforeIDAllocation
+				// (device-management/model/device_token_quarantine_integration_test.go).
 				clause.Lte{Column: clause.Column{Table: commands, Name: "device_incarnation"}, Value: clause.Column{Table: gate, Name: "deleted_incarnation"}},
 			),
 			clause.And(
@@ -320,6 +324,10 @@ func (api *Api) CancelDeletedDeviceCommands(ctx context.Context, deviceToken str
 		}
 		query := tx.Model(&Command{}).Where("device_token = ? AND status IN ?", deviceToken, cancellableStatusStrings())
 		if incarnation > 0 {
+			// `<=` is safe only because device-management takes the tenant/token advisory lock before it
+			// allocates a device ID (sequence INCREMENT 1, CACHE 1), so a replacement always has a higher
+			// ID than the incarnation it replaced. Pinned by TestDeviceTokenLockBeforeIDAllocation
+			// (device-management/model/device_token_quarantine_integration_test.go).
 			query = query.Where("(device_incarnation IS NOT NULL AND device_incarnation <= ?) OR (device_incarnation IS NULL AND created_at <= ?)", incarnation, deletedTime)
 		} else {
 			query = query.Where("created_at <= ?", deletedTime)

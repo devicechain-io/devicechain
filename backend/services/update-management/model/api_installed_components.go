@@ -101,5 +101,9 @@ func (api *Api) forgetInstalled(ctx context.Context, token string, incarnation u
 		// here; comparing observation times with another service's clock would delete rows of any incarnation.
 		return nil
 	}
+	// `<=` is safe only because device-management takes the tenant/token advisory lock before it
+	// allocates a device ID (sequence INCREMENT 1, CACHE 1), so a replacement always has a higher
+	// ID than the incarnation it replaced. Pinned by TestDeviceTokenLockBeforeIDAllocation
+	// (device-management/model/device_token_quarantine_integration_test.go).
 	return api.RDB.DB(ctx).Where("device_token = ? AND device_incarnation <= ?", token, incarnation).Delete(&DeviceInstalledComponent{}).Error
 }

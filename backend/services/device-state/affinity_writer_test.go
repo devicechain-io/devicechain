@@ -42,6 +42,15 @@ func (f *bucketTestFence) MutateTenant(ctx context.Context, db *gorm.DB, lease a
 }
 
 func TestAffinityBucketWriterCommitsBeforeAckAndRejectsStaleRetries(t *testing.T) {
+	exerciseAffinityWriter(t, false)
+}
+
+func TestAffinityWriterDeduplicatesIndividualEnvelopeMembers(t *testing.T) {
+	exerciseAffinityWriter(t, true)
+}
+
+func exerciseAffinityWriter(t *testing.T, members bool) {
+	t.Helper()
 	const instance, tenant, device = "buckettest", "tenant", "device"
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -86,17 +95,18 @@ func TestAffinityBucketWriterCommitsBeforeAckAndRejectsStaleRetries(t *testing.T
 	}
 	body, err := resolvedevent.MarshalResolvedEvent(event)
 	require.NoError(t, err)
-	publish := func(coordinate string) uint64 {
+	publishMember := func(coordinate, index string) uint64 {
 		t.Helper()
 		msg := nats.NewMsg(strings.Replace(feed.Filter, ".*.", "."+tenant+".", 1))
 		msg.Data = body
 		msg.Header.Set("Dc-Relay-Source", source.Stream)
 		msg.Header.Set("Dc-Relay-Sequence", coordinate)
-		msg.Header.Set("Dc-Relay-Index", "0")
+		msg.Header.Set("Dc-Relay-Index", index)
 		ack, err := js.PublishMsg(msg)
 		require.NoError(t, err)
 		return ack.Sequence
 	}
+	publish := func(coordinate string) uint64 { return publishMember(coordinate, "0") }
 	fetch := func() *nats.Msg {
 		t.Helper()
 		msgs, err := sub.Fetch(1, nats.MaxWait(3*time.Second))
@@ -128,6 +138,38 @@ func TestAffinityBucketWriterCommitsBeforeAckAndRejectsStaleRetries(t *testing.T
 	fence := &bucketTestFence{owner: "first"}
 	writer := affinityBucketWriter{api: api, fence: fence, js: js, feed: feed, created: info.Created}
 	first := affinity.Lease{Owner: "first", RoutingVersion: affinity.RoutingVersion, Bucket: bucket}
+	if members {
+		// Each distinct member contributes its own drop. A replay is a new
+		// bucket delivery and advances only the checkpoint.
+		original := body
+		event.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries[0].Dropped[0].Name = "pressure"
+		seventh, err := resolvedevent.MarshalResolvedEvent(event)
+		require.NoError(t, err)
+		for i, index := range []string{"0", "7", "0", "7"} {
+			body = original
+			if index == "7" {
+				body = seventh
+			}
+			seq := publishMember("42", index)
+			require.NoError(t, writer.apply(ctx, first, fetch(), ackAffinityDelivery))
+			checkpoint(seq)
+			rows, err := api.DroppedMeasurementsByDeviceToken(tctx, device)
+			require.NoError(t, err)
+			want := min(i+1, 2)
+			require.Len(t, rows, want)
+			var names []string
+			for _, row := range rows {
+				require.EqualValues(t, 1, row.Count)
+				names = append(names, row.Name)
+			}
+			require.ElementsMatch(t, []string{"temperature", "pressure"}[:want], names)
+			var indices []int
+			require.NoError(t, api.RDB.DB(tctx).Model(&affinity.SourceDedupRow{}).
+				Where("source_stream = ? AND source_seq = ?", source.Stream, 42).Order("member_index").Pluck("member_index", &indices).Error)
+			require.Equal(t, []int{0, 7}[:want], indices)
+		}
+		return
+	}
 	second := affinity.Lease{Owner: "second", RoutingVersion: affinity.RoutingVersion, Bucket: bucket}
 	publish("1")
 	stopped := errors.New("writer stopped before ack")

@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestNewProjectionRowsCarryEventIncarnation(t *testing.T) {
@@ -272,6 +273,17 @@ func TestOwnershipFactBeforeFirstProjectionCannotRestoreFormerOwner(t *testing.T
 }
 
 func TestPreviousReleaseReaderDoesNotExposeOwnershipOnlyParent(t *testing.T) {
+	checkPendingOwnership(t, "locked", false)
+}
+
+func TestStaleReportCannotRevealPendingOwnership(t *testing.T) {
+	for _, path := range []string{"heartbeat", "locked"} {
+		t.Run(path, func(t *testing.T) { checkPendingOwnership(t, path, true) })
+	}
+}
+
+func checkPendingOwnership(t *testing.T, path string, stale bool) {
+	t.Helper()
 	api := newSQLiteProjectionApi(t, "ownership-reader")
 	ctx := core.WithTenant(t.Context(), "a")
 	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -304,19 +316,39 @@ func TestPreviousReleaseReaderDoesNotExposeOwnershipOnlyParent(t *testing.T) {
 		if want != 0 {
 			require.Equal(t, rows, page.Results)
 			require.Equal(t, byToken, current)
-			require.False(t, current[0].Active)
-			require.True(t, current[0].PresenceTime.Valid)
+			require.Equal(t, path == "heartbeat", current[0].Active)
+			require.Equal(t, path == "locked", current[0].PresenceTime.Valid)
 			require.Equal(t, ownerSet([]string{"customer:new"}), current[0].ScopeAnchors)
 		}
 	}
 	check(0)
 	report := at.Add(-time.Minute)
-	require.NoError(t, api.MergeProjectionEvent(ctx, ProjectionUpdate{
-		Tenant: "a", DeviceToken: "d", Incarnation: 23, OccurredAt: report,
-		Presence: &PresenceTransition{Claim: presence.ClaimDisconnected, SessionId: 1, OccurredAt: report},
-		Identity: DeviceIdentity{Owners: Owners{Anchors: []string{"customer:old"}, At: report}},
-	}))
+	u := withIncarnation(withLongText(deletionUpdate("a", "d", report)), 23)
+	if path == "locked" {
+		u.Presence = &PresenceTransition{Claim: presence.ClaimDisconnected, SessionId: 1, OccurredAt: report}
+	}
+	if stale {
+		var pending DeviceState
+		require.NoError(t, api.RDB.DB(ctx).Unscoped().First(&pending).Error)
+		require.True(t, pending.DeletedAt.Valid)
+		require.True(t, pending.DeletedAt.Time.Equal(time.Unix(0, 0)))
+		for _, id := range []uint64{17, 0} {
+			require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(u, id)}))
+			var after DeviceState
+			require.NoError(t, api.RDB.DB(ctx).Unscoped().First(&after).Error)
+			require.Equal(t, pending, after, "incarnation %d", id)
+			check(0)
+			for _, child := range []any{&LatestMeasurement{}, &LatestMeasurementText{}, &LatestLocation{}, &DroppedMeasurement{}} {
+				var n int64
+				require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(child).Count(&n).Error)
+				require.Zero(t, n, "%T", child)
+			}
+		}
+	}
+	require.NoError(t, api.MergeProjectionEvent(ctx, u))
 	check(1)
+	requireLiveCounts(t, api, "a", "d", 1)
+	requireSiblings(t, api, ctx, "d", 1)
 }
 
 func TestOwnershipBeforeFirstReportRejectsInvalidIncarnation(t *testing.T) {
@@ -351,18 +383,84 @@ func TestOwnershipSweepConfirmationRejectsIntermediateReplay(t *testing.T) {
 func TestOwnershipSweepCannotUndoConcurrentTransfer(t *testing.T) {
 	api := newSQLiteProjectionApi(t, "ownership-sweep")
 	ctx := core.WithTenant(t.Context(), "a")
-	at := time.Now().UTC()
+	at := time.Now().UTC().Truncate(time.Second)
 	_, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:old"}, at, 23)
 	require.NoError(t, err)
 	var scanned DeviceState
 	require.NoError(t, api.RDB.DB(ctx).Unscoped().First(&scanned).Error)
-	_, err = api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, at.Add(time.Second), 23)
+	// The answer outranks both stamps. Only the comparison with the
+	// original scan can prevent a write. Change each field independently.
+	check := func(want string, stamp time.Time) {
+		t.Helper()
+		_, _, err := api.ReconcileDeviceStateAndOwners(ctx, scanned, 23, at,
+			Owners{Anchors: []string{"customer:middle"}, At: at.Add(time.Minute)})
+		require.NoError(t, err)
+		var row DeviceState
+		require.NoError(t, api.RDB.DB(ctx).Unscoped().First(&row).Error)
+		require.Equal(t, ownerSet([]string{want}), row.ScopeAnchors)
+		require.True(t, row.ScopeAnchorsAt.Valid)
+		require.Equal(t, stamp.Add(ownershipSettle), row.ScopeAnchorsAt.Time)
+	}
+	next := at.Add(time.Second)
+	_, err = api.ApplyDeviceOwnership(ctx, "d", []string{"customer:old"}, next, 23)
 	require.NoError(t, err)
-	_, _, err = api.ReconcileDeviceStateAndOwners(ctx, scanned, 23, at, Owners{Anchors: []string{"customer:middle"}, At: at})
+	check("customer:old", next)
+	_, err = api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, next.Add(time.Second), 23)
 	require.NoError(t, err)
-	var row DeviceState
-	require.NoError(t, api.RDB.DB(ctx).Unscoped().First(&row).Error)
-	require.Equal(t, ownerSet([]string{"customer:new"}), row.ScopeAnchors)
+	check("customer:new", next.Add(time.Second))
+	scanned.ScopeAnchorsAt.Time = next.Add(time.Second).Add(ownershipSettle)
+	check("customer:new", next.Add(time.Second))
+}
+
+func TestOwnershipReplayAtEqualPrecedenceIsANoOp(t *testing.T) {
+	for _, state := range []string{"pending", "reported"} {
+		t.Run(state, func(t *testing.T) {
+			api := newSQLiteProjectionApi(t, "equal-ownership")
+			ctx := core.WithTenant(t.Context(), "a")
+			at := time.Now().UTC().Truncate(time.Second)
+			if state == "reported" {
+				require.NoError(t, api.MergeProjectionEvent(ctx, withIncarnation(withLongText(deletionUpdate("a", "d", at)), 23)))
+			}
+			applied, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, at, 23)
+			require.NoError(t, err)
+			require.True(t, applied)
+			snapshot := func() []any {
+				t.Helper()
+				rows := []any{&DeviceState{}, &[]LatestMeasurement{}, &[]LatestMeasurementText{}, &[]LatestLocation{}, &[]DroppedMeasurement{}}
+				for _, row := range rows {
+					require.NoError(t, api.RDB.DB(ctx).Unscoped().Where("device_token = ?", "d").Find(row).Error)
+				}
+				return rows
+			}
+			before := snapshot()
+			for _, owner := range []string{"customer:new", "customer:conflict"} {
+				applied, err := api.ApplyDeviceOwnership(ctx, "d", []string{owner}, at, 23)
+				require.NoError(t, err)
+				require.False(t, applied, "equal-time replay of %s", owner)
+				require.Equal(t, before, snapshot())
+			}
+		})
+	}
+}
+
+// SQLite does not enforce row locks. Check the conflict read's requested
+// lock here and its effect on a competing reset in the PostgreSQL suite.
+func TestOwnershipConflictLocksIncarnation(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "ownership-lock")
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Now().UTC()
+	require.NoError(t, api.MergeProjectionEvent(ctx, withIncarnation(deletionUpdate("a", "d", at), 17)))
+	var strength string
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:ownership_lock", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*DeviceState); ok {
+			lock, _ := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
+			strength = lock.Strength
+		}
+	}))
+	applied, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, at.Add(time.Minute), 17)
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.Equal(t, "UPDATE", strength)
 }
 
 func TestOwnershipIncarnationRules(t *testing.T) {

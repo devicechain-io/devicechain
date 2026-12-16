@@ -73,7 +73,8 @@ func (row *fleetSettlementRow) expectedValues() (map[string]*ledger.Raw, error) 
 		}
 		images = map[string]fleetValueImage{intent.Key: image}
 	case 2:
-		if !row.PostedRevision.Valid {
+		// Configuration revisions start at one: zero or less is not a revision.
+		if !row.PostedRevision.Valid || row.PostedRevision.Int64 <= 0 {
 			return nil, errors.New("keyed image missing posted revision")
 		}
 		if row.TargetKind != fleetTargetKindSnapshot || !row.ClaimsRequired.Valid || !row.TargetId.Valid ||
