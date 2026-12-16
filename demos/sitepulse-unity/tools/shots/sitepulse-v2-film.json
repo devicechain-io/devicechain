@@ -523,7 +523,12 @@
         "up": 2.5,
         "side": 8,
         "fov": 40,
-        "lookHeight": 2.0
+        "lookHeight": 2.0,
+        "to": {
+          "back": -14,
+          "up": 2.9,
+          "side": 9.5
+        }
       },
       "focus": "SP-HL-0006",
       "cards": false,
@@ -771,6 +776,553 @@
           "text": "Same shift. Truck 3 is hauling to the crusher.",
           "at": 0.5,
           "duration": 7.0
+        }
+      ]
+    },
+    {
+      "name": "sp2-7-tyre",
+      "startEvent": {
+        "kind": "measurement",
+        "name": "tyre_pressure_kpa",
+        "below": 600,
+        "device": "SP-HL-0003"
+      },
+      "offset": -8,
+      "duration": 6,
+      "camera": {
+        "rig": "follow",
+        "target": "SP-HL-0003",
+        "back": 4,
+        "up": 1.3,
+        "side": -8,
+        "fov": 38,
+        "lookHeight": 1.2
+      },
+      "focus": "SP-HL-0003",
+      "cards": false,
+      "route": false,
+      "kicker": "Haul road · Truck 3",
+      "tags": {
+        "SP-HL-0003": "Truck 3"
+      },
+      "pins": true,
+      "chain": [
+        {
+          "text": "Tyre falls below 600 kPa",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "tyre_pressure_kpa",
+            "below": 600,
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Low-tyre alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "tyre-pressure-low",
+            "state": "ACTIVE",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Move to the yard proposed",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "PROPOSED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Supervisor approves the move",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "EXECUTED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Truck confirms it is in the yard",
+          "event": {
+            "kind": "command",
+            "name": "goto-area",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0003"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "Truck 3's rear tyre is losing pressure.",
+          "at": 0.4,
+          "duration": 5.2
+        }
+      ]
+    },
+    {
+      "name": "sp2-8-alarm",
+      "startEvent": {
+        "kind": "alarm",
+        "key": "tyre-pressure-low",
+        "state": "ACTIVE",
+        "device": "SP-HL-0003"
+      },
+      "offset": -1.5,
+      "duration": 6,
+      "camera": {
+        "rig": "follow",
+        "target": "SP-HL-0003",
+        "back": -12,
+        "up": 2.6,
+        "side": -7,
+        "fov": 40,
+        "lookHeight": 2.0
+      },
+      "focus": "SP-HL-0003",
+      "cards": false,
+      "route": false,
+      "kicker": "Haul road · Truck 3",
+      "tags": {
+        "SP-HL-0003": "Truck 3"
+      },
+      "pins": true,
+      "chain": [
+        {
+          "text": "Tyre falls below 600 kPa",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "tyre_pressure_kpa",
+            "below": 600,
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Low-tyre alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "tyre-pressure-low",
+            "state": "ACTIVE",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Move to the yard proposed",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "PROPOSED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Supervisor approves the move",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "EXECUTED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Truck confirms it is in the yard",
+          "event": {
+            "kind": "command",
+            "name": "goto-area",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0003"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "Below the safe limit, so DeviceChain raises an alarm.",
+          "tone": "platform",
+          "event": {
+            "kind": "alarm",
+            "key": "tyre-pressure-low",
+            "state": "ACTIVE",
+            "device": "SP-HL-0003"
+          },
+          "offset": 0.3,
+          "duration": 5.2
+        }
+      ]
+    },
+    {
+      "name": "sp2-9-proposed",
+      "startEvent": {
+        "kind": "proposal",
+        "name": "goto-area",
+        "state": "PROPOSED",
+        "device": "SP-HL-0003"
+      },
+      "offset": -1,
+      "duration": 7,
+      "camera": {
+        "rig": "follow",
+        "target": "SP-HL-0003",
+        "back": 8,
+        "up": 3,
+        "side": 9,
+        "fov": 40,
+        "lookHeight": 2.0
+      },
+      "focus": "SP-HL-0003",
+      "cards": false,
+      "route": false,
+      "kicker": "The pit · Truck 3",
+      "tags": {
+        "SP-HL-0003": "Truck 3"
+      },
+      "pins": true,
+      "chain": [
+        {
+          "text": "Tyre falls below 600 kPa",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "tyre_pressure_kpa",
+            "below": 600,
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Low-tyre alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "tyre-pressure-low",
+            "state": "ACTIVE",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Move to the yard proposed",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "PROPOSED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Supervisor approves the move",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "EXECUTED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Truck confirms it is in the yard",
+          "event": {
+            "kind": "command",
+            "name": "goto-area",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0003"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "DeviceChain proposes a move to the yard, then waits for a person to say yes.",
+          "tone": "platform",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "PROPOSED",
+            "device": "SP-HL-0003"
+          },
+          "offset": 0.3,
+          "duration": 6.2
+        }
+      ]
+    },
+    {
+      "name": "sp2-9b-approved",
+      "startEvent": {
+        "kind": "proposal",
+        "name": "goto-area",
+        "state": "EXECUTED",
+        "device": "SP-HL-0003"
+      },
+      "offset": -1.5,
+      "duration": 7,
+      "camera": {
+        "rig": "follow",
+        "target": "SP-HL-0003",
+        "back": 12,
+        "up": 5,
+        "side": -8,
+        "fov": 42,
+        "lookHeight": 2.0,
+        "to": {
+          "back": 16,
+          "up": 12
+        }
+      },
+      "focus": "SP-HL-0003",
+      "cards": false,
+      "route": false,
+      "kicker": "The pit · Truck 3",
+      "tags": {
+        "SP-HL-0003": "Truck 3"
+      },
+      "pins": true,
+      "chain": [
+        {
+          "text": "Tyre falls below 600 kPa",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "tyre_pressure_kpa",
+            "below": 600,
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Low-tyre alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "tyre-pressure-low",
+            "state": "ACTIVE",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Move to the yard proposed",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "PROPOSED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Supervisor approves the move",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "EXECUTED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Truck confirms it is in the yard",
+          "event": {
+            "kind": "command",
+            "name": "goto-area",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0003"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "The shift supervisor approves. Truck 3 heads for the yard.",
+          "tone": "platform",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "EXECUTED",
+            "device": "SP-HL-0003"
+          },
+          "offset": 0.3,
+          "duration": 6.2
+        }
+      ]
+    },
+    {
+      "name": "sp2-10-yard",
+      "startEvent": {
+        "kind": "command",
+        "name": "goto-area",
+        "status": "SUCCESSFUL",
+        "device": "SP-HL-0003"
+      },
+      "offset": -6,
+      "duration": 8,
+      "camera": {
+        "rig": "fixed",
+        "pos": [
+          -66,
+          7,
+          -6
+        ],
+        "lookAtTarget": "SP-HL-0003",
+        "lookHeight": 2.0,
+        "fov": 42
+      },
+      "focus": "SP-HL-0003",
+      "cards": false,
+      "route": false,
+      "kicker": "Equipment yard · Truck 3",
+      "tags": {
+        "SP-HL-0003": "Truck 3"
+      },
+      "pins": true,
+      "chain": [
+        {
+          "text": "Tyre falls below 600 kPa",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "tyre_pressure_kpa",
+            "below": 600,
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Low-tyre alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "tyre-pressure-low",
+            "state": "ACTIVE",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Move to the yard proposed",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "PROPOSED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Supervisor approves the move",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "EXECUTED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Truck confirms it is in the yard",
+          "event": {
+            "kind": "command",
+            "name": "goto-area",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0003"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "Truck 3 is in the yard and reports that it has arrived.",
+          "tone": "platform",
+          "event": {
+            "kind": "command",
+            "name": "goto-area",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0003"
+          },
+          "offset": 0.2,
+          "duration": 7.0
+        }
+      ]
+    },
+    {
+      "name": "sp2-11-close",
+      "startEvent": {
+        "kind": "command",
+        "name": "goto-area",
+        "status": "SUCCESSFUL",
+        "device": "SP-HL-0003"
+      },
+      "offset": 3,
+      "duration": 10,
+      "camera": {
+        "rig": "fixed",
+        "pos": [
+          8,
+          7,
+          -122
+        ],
+        "lookAt": [
+          -30,
+          8,
+          -60
+        ],
+        "fov": 46,
+        "to": {
+          "pos": [
+            60,
+            70,
+            -200
+          ],
+          "lookAt": [
+            -20,
+            0,
+            -40
+          ],
+          "fov": 46
+        }
+      },
+      "cards": false,
+      "route": false,
+      "kicker": "The site",
+      "tags": {},
+      "pins": true,
+      "chain": [
+        {
+          "text": "Tyre falls below 600 kPa",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "tyre_pressure_kpa",
+            "below": 600,
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Low-tyre alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "tyre-pressure-low",
+            "state": "ACTIVE",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Move to the yard proposed",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "PROPOSED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Supervisor approves the move",
+          "event": {
+            "kind": "proposal",
+            "name": "goto-area",
+            "state": "EXECUTED",
+            "device": "SP-HL-0003"
+          }
+        },
+        {
+          "text": "Truck confirms it is in the yard",
+          "event": {
+            "kind": "command",
+            "name": "goto-area",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0003"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "Two trucks, one shift. Every step is on the record.",
+          "at": 1.0,
+          "duration": 8.0
         }
       ]
     }
