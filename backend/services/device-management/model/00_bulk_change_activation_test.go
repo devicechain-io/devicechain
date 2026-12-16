@@ -130,6 +130,69 @@ func TestExplicitCreateAfterSnapshotOptOut(t *testing.T) {
 	}
 }
 
+// Snapshot headers also leave the tenant's unstarted and create-rate counts on an
+// opted-out replica: a full set of parked snapshot reservations, all created in the
+// last hour, refuses a list create where snapshots share budgets and admits it here.
+func TestExplicitCreateAfterSnapshotOptOutIgnoresSnapshotHeaders(t *testing.T) {
+	armed(t)
+	api, ctx := admissionFixture(t)
+	db := api.RDB.DB(ctx)
+	for i := range ledger.TenantUnstartedOperations {
+		require.NoError(t, db.Create(&FleetOperation{Token: fmt.Sprint("snapshot", i), Kind: FleetKindConfigSet,
+			Dispatch: FleetDispatchPlanning, DriverProtocol: 2, TargetKind: fleetTargetKindSnapshot, TargetCount: 1,
+			SnapshotId: sql.NullInt64{Int64: 1, Valid: true}}).Error)
+	}
+	api.EnableSnapshotScalePreview("self", nil)
+	_, err := api.CreateFleetOperation(ctx, setReq("list", "d1"), "creator")
+	requireAdmissionQuota(t, err, "tenant.unstartedOperations")
+	readyOp(t, NewApi(api.RDB), ctx, "list", FleetSafetyRequest{}, "d1")
+}
+
+// The instance ceilings are physical, so an opted-out replica still counts
+// snapshot work against them even though the tenant's ordinary budget does not.
+func TestExplicitCreateAfterSnapshotOptOutKeepsInstanceCeilings(t *testing.T) {
+	armed(t)
+	api, ctx := admissionFixture(t)
+	db := api.RDB.DB(ctx)
+	snap := FleetOperation{Token: "snapshot", Kind: FleetKindConfigSet, Dispatch: FleetDispatchPlanning,
+		DriverProtocol: 2, TargetKind: fleetTargetKindSnapshot, TargetCount: ledger.InstanceUnpostedLines,
+		SnapshotId: sql.NullInt64{Int64: 1, Valid: true}}
+	require.NoError(t, db.Create(&snap).Error)
+	_, err := api.CreateFleetOperation(ctx, setReq("list", "d1"), "creator")
+	requireAdmissionQuota(t, err, "instance.unpostedLines")
+	// The control: without the snapshot reservation the same create is admitted.
+	require.NoError(t, db.Delete(&snap).Error)
+	readyOp(t, api, ctx, "list", FleetSafetyRequest{}, "d1")
+}
+
+// An interrupted copy reserved by an earlier writer resumes under the request it
+// was admitted with, even a LONG spelling a new reservation would now refuse.
+func TestSnapshotInterruptedCopyResumesItsOwnRequest(t *testing.T) {
+	armed(t)
+	f := newSnapshotCopyFixture(t, 1)
+	activateSnapshotFixture(t, f.api)
+	const raw = "9007199254740993.0"
+	value := raw
+	keys := []FleetConfigSetIntent{{Key: "count", ValueType: "LONG", Value: &value}}
+	input := *f.req
+	input.ConfigSet = nil
+	patch := &fleetSnapshotPatch{V: ledger.SnapshotPlanContractVersion, Keys: keys}
+	// What a pre-fix writer did: plan without the exactness check, and stop mid-copy.
+	_, err := f.api.planSnapshot(f.ctx, f.api.snapshotActivated, f.snap.ID, &input, "creator", patch,
+		fleetSnapshotPlanHooks{beforeCommit: func(*gorm.DB) error { return errSnapshotTestInterrupted }})
+	require.ErrorIs(t, err, errSnapshotTestInterrupted)
+	reserved := f.op()
+	require.NotNil(t, reserved)
+	require.Equal(t, FleetDispatchPlanning, reserved.Dispatch)
+
+	req := *f.req
+	req.ConfigSet = &FleetConfigSetIntent{Key: "count", ValueType: "LONG", Value: &value}
+	op, err := f.api.CreateFleetSnapshotOperation(f.ctx, &f.snap.Token, &req, nil, nil, "creator")
+	require.NoError(t, err)
+	require.Equal(t, reserved.ID, op.ID)
+	require.Equal(t, FleetDispatchReady, op.Dispatch)
+}
+
 func TestSnapshotWriterConvergence(t *testing.T) {
 	api := new(Api)
 	require.False(t, api.SnapshotCapabilities().StartActivated)

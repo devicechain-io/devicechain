@@ -285,11 +285,14 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int, snapshot
 		scopes[0].evidence = int64(snapshot.EvidenceOpenLines)
 	}
 	// A replica without a snapshot writer cannot drain snapshot work. Keep
-	// the ordinary budgets independent there, even for a partially copied
-	// plan. An opted-in replica waiting for its census still shares budgets.
-	listsOnly := snapshot == nil && api.snapshotSource() == nil
+	// the tenant's ordinary budgets independent there, even for a partially
+	// copied plan. An opted-in replica waiting for its census still shares
+	// them. The instance ceilings are physical (database size), so they always
+	// count every operation, snapshot work included.
+	tenantListsOnly := snapshot == nil && api.snapshotSource() == nil
 	for _, s := range scopes {
 		db := s.db
+		listsOnly := tenantListsOnly && s.name == "tenant"
 		headers := fleetAdmissionHeaders(db, listsOnly)
 		var unstarted int64
 		if err := headers.Where("dispatch IN ?", []string{FleetDispatchPlanning, FleetDispatchReady}).Count(&unstarted).Error; err != nil {

@@ -259,12 +259,16 @@ func (api *Api) CreateFleetSnapshotOperation(ctx context.Context, token *string,
 	if snap.Token != *token {
 		return nil, fleetErr(FleetCodeConflict, "snapshot token differs from the reservation")
 	}
-	// Both input forms are now a patch. Check the original spellings before
-	// normalization can round them into a different value. Sealed replays
-	// above still compare digests using the original normalization.
-	for i := range keys {
-		if err := validateNewConfigSet(&keys[i]); err != nil {
-			return nil, fleetErr(FleetCodeInvalidRequest, "snapshot key %d: %s", i+1, err)
+	// Both input forms are now a patch. A new reservation checks the original
+	// spellings before normalization can round them into a different value. An
+	// existing one (a sealed replay above, or an interrupted copy resuming here)
+	// is held to the request it was admitted under: the planner compares its
+	// digest and planning spec, exactly as explicit lists treat a reservation.
+	if existing == nil {
+		for i := range keys {
+			if err := validateNewConfigSet(&keys[i]); err != nil {
+				return nil, fleetErr(FleetCodeInvalidRequest, "snapshot key %d: %s", i+1, err)
+			}
 		}
 	}
 	return api.planSnapshot(ctx, api.snapshotActivated, snap.ID, &input, actor, patch, fleetSnapshotPlanHooks{})
