@@ -83,7 +83,7 @@ are authorized for the superuser or operator:
 | `/api/ai-inference/admin/graphql` | operator-registered inference providers and daily inference admissions (`tenantInferenceUsage`, Preview) |
 | `/api/outbound-connectors/admin/graphql` | daily connector dispatch attempts (`tenantConnectorUsage`, Preview) |
 | `/api/event-management/admin/graphql` | per-tenant event usage (`tenantEventUsage`), read-only, for operators |
-| `/api/device-management/admin/graphql` | the bulk-change evidence issuer: initialize it and publish its public trust document (Preview) |
+| `/api/device-management/admin/graphql` | Initialize the bulk-change evidence issuer and publish its public trust document. |
 
 Both Preview usage queries require `usage:read`. Pass `tenant`, `from` and `to` for up to 366 UTC days, including both dates (`YYYY-MM-DD`). Each `count` is a lower bound by receipt date (`quality` is `LOWER_BOUND`). A zero can mean that receipts are missing.
 
@@ -1280,14 +1280,14 @@ When the alert fires, someone is most likely trying many addresses:
 
 `SECRET_RESUPPLY_REQUIRED` means an update would send a stored credential to a different destination or present it differently. On `updateConnector`, `updateNotificationChannel` or `updateAiProvider`, supply `secret` again in the same request, or clear it with `secret: null`. For a connector rollback with a different binding, use `updateConnector` with the target configuration and its credential instead.
 
-## Bulk change readiness (Preview) {#fleet-operation-readiness}
+## Bulk change readiness {#fleet-operation-readiness}
 
 In v1.10, device fleet operations are called **bulk changes**. Use `bulkChangeReadiness: BulkChangeReadiness!` and
 `BulkChangeEnforcement`. The deprecated `fleetOperationReadiness` field and its
 `FleetOperationReadiness` / `FleetOperationEnforcement` types keep working for v1.9 clients.
 `dcctl fleet-op readiness` also keeps working and prints a one-line deprecation notice to stderr.
 
-Preview. The device-management tenant data plane exposes `bulkChangeReadiness` to callers
+The device-management tenant data plane exposes `bulkChangeReadiness` to callers
 with `fleet:operate`; scoped members are refused. It reports the build's writer protocol version,
 fresh database enforcement state, executable operation kinds and a fresh count of orphaned
 device attribute and generation rows in the caller's tenant (including soft-deleted attributes).
@@ -1296,15 +1296,15 @@ release that installs enforcement, which is v1.10: once an instance has finished
 enforcement reads `ENFORCED`. A failed catalog read reports `UNREADABLE` while preserving
 the other facts. Only a trigger enabled `ALWAYS` counts as `ENFORCED`; ordinary, replica-only
 and disabled triggers report `DISABLED`. Missing or mismatched enforcement reports `NOT_INSTALLED`.
-The query counts rows, so treat it as a diagnostic to run when you need the answer, not something to poll. The preview clock starts at v1.9.
+The query counts rows, so treat it as a diagnostic to run when you need the answer, not something to poll. Readiness entered Preview in v1.9 and has been covered since v1.11.
 
 From v1.10, `executableKinds` lists `config.set` when enforcement is `ENFORCED` and the orphan
 count is zero, the same two facts `startBulkChange` and `resumeBulkChange` check; otherwise it is
-empty. The bulk-change queries and mutations themselves (`planBulkChange`, `createBulkChange`,
-`startBulkChange` and the rest) are Preview from v1.10; see
-[Device bulk changes](../guides/bulk-changes.md).
+empty. The original bulk-change queries and mutations, including `planBulkChange`,
+`createBulkChange` and `startBulkChange`, have been covered since v1.12.
+See [Device bulk changes](../guides/bulk-changes.md).
 
-The Preview command prints the same four facts and exits successfully only when enforcement is
+The readiness command reports these facts and exits successfully only when enforcement is
 `ENFORCED` and the orphan count is zero. The v1.9 non-zero exit is expected. Use the same login
 and instance flags as `dcctl attr`:
 
@@ -1312,9 +1312,9 @@ and instance flags as `dcctl attr`:
 dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
 ```
 
-## Fleet target snapshots (Preview) {#fleet-target-snapshots}
+## Fleet target snapshots {#fleet-target-snapshots}
 
-Preview from v1.11. A fleet target snapshot is a frozen list of the devices in one device group.
+Covered since v1.13. A fleet target snapshot is a frozen list of the devices in one device group.
 The snapshot preserves the device identities it captured even if the source group later changes. A
 whole-tenant reader sees the stored list. A scoped reader sees only devices in that list that still
 exist and are currently readable within their scope. The device-management tenant data plane serves three operations for it, each
@@ -1354,11 +1354,11 @@ devices it can read now, whatever it could read when the snapshot was made, and 
 those. A snapshot is created by a person under their own access token: an agent or a service
 identity can read one and cannot create one (`AGENT_NOT_PERMITTED`).
 
-A snapshot cannot yet be named as the target of a bulk change, a command batch or an update rollout.
+Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covered from v1.18. Running a `config.set` bulk change against a snapshot remains an opt-in Preview feature. Check `startActivated` before starting it. Command batches and update rollouts cannot target a snapshot.
 
-## Fleet state summaries (Preview) {#fleet-state-summaries}
+## Fleet state summaries {#fleet-state-summaries}
 
-Preview from v1.12. `fleetStateSummary` counts the devices of one target by one dimension, so you
+Covered since v1.14. `fleetStateSummary` counts the devices of one target by one dimension, so you
 can see what a set of devices looks like before you change it and after. It is served by the
 device-management tenant data plane, requires `device:read` and writes nothing.
 
