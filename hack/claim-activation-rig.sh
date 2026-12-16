@@ -405,9 +405,12 @@ selftest_stale() {
   local scenario got
   [[ "$(declare -f store_controls)" == *'stale "$cd_area" CLAIM_FLOOR_STALE command_control_floors synced_at tenant_id,placement_epoch,incarnation ""'* ]] ||
     die "the claim floor control does not name the floor's keys"
+  [[ "$(declare -f store_controls)" == *'"AND command_id IN ($active)" "AND bool_or(b.command_id IN ($active))"'* ]] ||
+    die "a pinned verdict is not required to belong to a command that is still active"
   # The pin is in place before the plant's UPDATE, in its transaction, and
-  # catches the refreshers' upserts and the verdict expiry's delete; the
-  # restore drops it before writing the saved stamps back.
+  # catches the refreshers' upserts and the verdict expiry's delete, recording
+  # the stamp each refresh offered; the restore drops it, then writes back the
+  # later of the saved stamp and the newest refresh the pin swallowed.
   local plant undo held args=() table='"command-delivery".command_control_floors'
   mapfile -d '' args < <(
     run=r tenant=east
@@ -416,9 +419,10 @@ selftest_stale() {
   )
   plant="${args[0]:-}"; undo="${args[1]:-}"; held="${args[2]:-}"
   [[ "$plant" =~ ^BEGIN\;.*"CREATE TRIGGER \"r-pin\" BEFORE UPDATE OR DELETE ON $table FOR EACH ROW".*"UPDATE $table t SET synced_at='2000-01-01 00:00:00+00'"[^\;]*"; COMMIT;"$ &&
-     "$plant" != *COMMIT\;*COMMIT\;* && "$plant" == *"NEW.synced_at := OLD.synced_at"* && "$plant" == *"THEN RETURN NULL"* ]] ||
+     "$plant" != *COMMIT\;*COMMIT\;* && "$plant" == *"NEW.synced_at := OLD.synced_at"* && "$plant" == *"THEN RETURN NULL"* &&
+     "$plant" == *"SET offered = greatest(b.offered, NEW.synced_at) WHERE b.tenant_id=OLD.tenant_id AND b.placement_epoch=OLD.placement_epoch AND b.incarnation=OLD.incarnation;"*"NEW.synced_at := OLD.synced_at"* ]] ||
     die "the planted stale floor is not pinned in the plant's own transaction: $plant"
-  [[ "$undo" == *"DROP TRIGGER \"r-pin\" ON $table"*"UPDATE $table t SET synced_at=b.stamp"* ]] ||
+  [[ "$undo" == *"DROP TRIGGER \"r-pin\" ON $table"*"UPDATE $table t SET synced_at=greatest(b.stamp, b.offered)"* ]] ||
     die "the restore does not drop the pin before restoring the stamp: $undo"
   [[ "$held" == "SELECT count(*) > 0 AND "* ]] || die "the pinned floor has no hold check: $held"
   for scenario in clean absent moved lost unpinned; do
@@ -450,7 +454,10 @@ stale_scenario() (
     "tenantControlAdmissionReadiness":{"tenant":"east","effectiveMode":"SHADOW","active":false,"prepared":true,"ready":true,"blockers":[]}}}'
   begin_phase() { :; }
   sleep() { :; }
-  write_effect() { :; }
+  # The recovery writes drive the refreshers, so they must not run under the pin.
+  write_effect() {
+    if [[ -f "$dir/planted" && ! -f "$dir/restored" ]]; then die "a recovery write ran under the pin"; fi
+  }
   unchanged() { :; }
   curl() { cat >/dev/null; echo '{"data":{"setTenantControlAdmissionPolicy":null},"errors":[{"message":"requestedMode must be INHERIT or SHADOW"}]}'; }
   # count <name> increments a counter kept on disk: readiness and the path
@@ -990,10 +997,19 @@ defect() {
     [[ "$(sql "$restore_db" "$held")" == t ]] || die "the planted $code did not hold through every readiness read"
   fi
   begin_phase recovery "$code" "$area"
+  # A pin swallows every refresh that lands while it is installed, so it comes
+  # off BEFORE the recovery writes that drive the refreshers, which then land
+  # on the restored row. Other defects keep their order.
+  if [[ -n "$held" ]]; then
+    sql "$restore_db" "$restore"
+    restore=""
+  fi
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
-  sql "$restore_db" "$restore"
-  restore=""
+  if [[ -n "$restore" ]]; then
+    sql "$restore_db" "$restore"
+    restore=""
+  fi
   sleep 3
   probe "$base"
   echo "$area $code $subject: detected and restored"
@@ -1033,44 +1049,57 @@ store_controls() {
   # The normal refreshers repair these stamps, so each is pinned while it is judged.
   stale "$dm" POLICY_FLOOR_STALE control_admission_policies synced_at tenant_id ""
   stale "$cd_area" CLAIM_FLOOR_STALE command_control_floors synced_at tenant_id,placement_epoch,incarnation ""
+  # Readiness judges the verdicts of the commands active when it reads, so a
+  # pinned verdict counts only while its command is still active.
+  local active="SELECT id FROM \"$cd_area\".commands WHERE tenant_id='$tenant' AND status IN ('QUEUED','HELD','PARKED','SENT')"
   stale "$cd_area" COMMAND_VERDICT_STALE command_control_verdicts refresh_after tenant_id,placement_epoch,incarnation,command_id \
-    "AND command_id IN (SELECT id FROM \"$cd_area\".commands WHERE tenant_id='$tenant' AND status IN ('QUEUED','HELD','PARKED','SENT'))"
+    "AND command_id IN ($active)" "AND bool_or(b.command_id IN ($active))"
 }
 
-# stale <area> <code> <table> <stamp column> <key columns> <predicate> plants
-# an expired stamp on the tenant's rows and PINS it until the restore. Every
-# refresher is an upsert (a policy refresh, the floor sync, a verdict refresh)
-# or the verdict expiry's delete, so a row trigger that keeps the planted stamp
-# on UPDATE and skips the DELETE of a pinned row holds the stale state for as
-# long as readiness is read, while every other column still moves. A row lock
-# would hold it too, but each area's evidence pool is ONE connection shared
-# with readiness, and a refresher queued on the lock would starve the read.
+# stale <area> <code> <table> <stamp column> <key columns> <predicate> [<still>]
+# plants an expired stamp on the tenant's rows and PINS it until the restore.
+# Every refresher is an upsert (a policy refresh, the floor sync, a verdict
+# refresh) or the verdict expiry's delete, so a row trigger that keeps the
+# planted stamp on UPDATE and skips the DELETE of a pinned row holds the stale
+# state for as long as readiness is read, while every other column still moves.
+# A row lock would hold it too, but each area's evidence pool is ONE connection
+# shared with readiness, and a refresher queued on the lock would starve the read.
 # The trigger is created first, in the plant's own transaction, so no refresh
-# can land between the plant and the pin; the restore drops it before putting
-# the saved stamps back. Rows are matched on their keys, since every pinned
-# update moves a row's ctid.
+# can land between the plant and the pin. A refresh the pin swallows is not
+# lost: the trigger records the newest stamp it was offered, and the restore
+# drops the pin and writes back the later of that and the saved stamp. (A policy
+# refresh is throttled for 30 s after it runs, so restoring only the saved stamp
+# could leave it to expire before the refresher may run again.) Rows are matched
+# on their keys, since every pinned update moves a row's ctid. <still> is an
+# extra condition the planted rows must keep meeting while they are judged.
 stale() {
-  local area="$1" code="$2" table="\"$1\".$3" col="$4" keys="$5" predicate="$6"
-  local expired="2000-01-01 00:00:00+00" backup="\"$1\".\"$run-stamps\"" pin="\"$1\".\"$run-pin\"" trigger="\"$run-pin\"" join="" key
-  for key in ${keys//,/ }; do join+="${join:+ AND }t.$key=b.$key"; done
+  local area="$1" code="$2" table="\"$1\".$3" col="$4" keys="$5" predicate="$6" still="${7:-}"
+  local expired="2000-01-01 00:00:00+00" backup="\"$1\".\"$run-stamps\"" pin="\"$1\".\"$run-pin\"" trigger="\"$run-pin\""
+  local join="" own="" key
+  for key in ${keys//,/ }; do
+    join+="${join:+ AND }t.$key=b.$key"
+    own+="${own:+ AND }b.$key=OLD.$key"
+  done
   defect "$area" "$code" "" \
     "BEGIN;
+     CREATE TABLE $backup AS SELECT $keys,$col AS stamp,NULL::timestamptz AS offered FROM $table WHERE tenant_id='$tenant' $predicate;
+     GRANT SELECT, UPDATE ON $backup TO PUBLIC;
      CREATE FUNCTION $pin() RETURNS trigger LANGUAGE plpgsql AS \$pin\$
      BEGIN
        IF OLD.tenant_id = '$tenant' AND OLD.$col = '$expired' THEN
          IF TG_OP = 'DELETE' THEN RETURN NULL; END IF;
+         UPDATE $backup b SET offered = greatest(b.offered, NEW.$col) WHERE $own;
          NEW.$col := OLD.$col;
        END IF;
        IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
        RETURN NEW;
      END \$pin\$;
      CREATE TRIGGER $trigger BEFORE UPDATE OR DELETE ON $table FOR EACH ROW EXECUTE FUNCTION $pin();
-     CREATE TABLE $backup AS SELECT $keys,$col AS stamp FROM $table WHERE tenant_id='$tenant' $predicate;
      UPDATE $table t SET $col='$expired' FROM $backup b WHERE $join; COMMIT;" \
     "BEGIN; DROP TRIGGER $trigger ON $table; DROP FUNCTION $pin();
-     UPDATE $table t SET $col=b.stamp FROM $backup b WHERE $join AND t.$col='$expired';
+     UPDATE $table t SET $col=greatest(b.stamp, b.offered) FROM $backup b WHERE $join AND t.$col='$expired';
      DROP TABLE $backup; COMMIT;" \
-    "SELECT count(*) > 0 AND bool_and(coalesce(t.$col = '$expired', false))
+    "SELECT count(*) > 0 AND bool_and(coalesce(t.$col = '$expired', false)) $still
      FROM $backup b LEFT JOIN $table t ON $join"
 }
 
