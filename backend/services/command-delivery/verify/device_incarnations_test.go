@@ -66,6 +66,10 @@ func TestDeviceIncarnationsLookupChunksAndKeepsIdentities(t *testing.T) {
 func TestDeviceIncarnationsLookupRejectsUnavailableOrInvalidIdentity(t *testing.T) {
 	for _, body := range []string{
 		`{"data":{}}`,
+		`{"data":{"devicesByToken":null}}`,
+		`{"data":{"devicesByToken":[{"token":"dev","id":"41","createdAt":"2026-01-02T03:04:05Z"},{"token":"dev","id":"42","createdAt":"2026-01-02T03:04:05Z"}]}}`,
+		`{"data":{"devicesByToken":[{"token":"other","id":"42","createdAt":"2026-01-02T03:04:05Z"}]}}`,
+		`{"data":{"devicesByToken":[{"id":"42","createdAt":"2026-01-02T03:04:05Z"}]}}`,
 		`{"data":{"devicesByToken":[{"token":"dev","id":"bad","createdAt":"2026-01-02T03:04:05Z"}]}}`,
 		`{"data":{"devicesByToken":[{"token":"dev","id":"42"}]}}`,
 		`{"data":{"devicesByToken":[{"token":"dev","id":"42","createdAt":"bad"}]}}`,
@@ -76,9 +80,26 @@ func TestDeviceIncarnationsLookupRejectsUnavailableOrInvalidIdentity(t *testing.
 			dm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
 			defer dm.Close()
 			source := NewDisabledSource(newSvcClient(t), dm.URL, "", "")
-			ids, err := source.DeviceIncarnations(context.Background(), "acme", []string{"dev"})
+			ids, err := source.DeviceIncarnations(context.Background(), "acme", []string{"valid", "dev"})
 			require.Error(t, err)
 			assert.Nil(t, ids)
 		})
+	}
+}
+
+func TestDeviceIncarnationsRejectsDuplicateAcrossPages(t *testing.T) {
+	dm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"devicesByToken":[{"token":"dev","id":"42","createdAt":"2026-01-02T03:04:05Z"}]}}`))
+	}))
+	defer dm.Close()
+	tokens := []string{"dev"}
+	for i := 1; i < disabledPageSize; i++ {
+		tokens = append(tokens, fmt.Sprintf("gone-%d", i))
+	}
+	source := NewDisabledSource(newSvcClient(t), dm.URL, "", "")
+	for _, last := range []string{"dev", "other"} {
+		ids, err := source.DeviceIncarnations(t.Context(), "acme", append(tokens, last))
+		require.Error(t, err)
+		require.Nil(t, ids, "discard earlier pages on any lookup failure")
 	}
 }

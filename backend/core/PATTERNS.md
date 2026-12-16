@@ -19,6 +19,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | page an in-memory result or apply a request's page to a query | `rdb.Paginate`, `rdb.PageSlice`, `rdb.RdbManager.FindPage` | `backend/core/rdb` |
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions` | `backend/core/rdb` |
+| read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
 | turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly | `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` | `backend/core/typedvalue` |
 | update a loaded row without clobbering a concurrent edit | `rdb.UpdateIfUnmoved`, `rdb.UpdateLoaded`, `rdb.AdvancingFrom`, `rdb.RefuseIfMoved`, `rdb.NewStaleWriteError` | `backend/core/rdb` |
@@ -41,6 +42,14 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/dashboard-management/processor/share_sweep.go core.ForEachTenant(ctx, tenants, ...) after RDB.TenantsWith
 - **Not for:** work that must stop at the first error or must run under one transaction across tenants; ForEachTenant refuses a system context and an empty tenant token rather than visiting them
 - **Tags:** tenant sweep, per-tenant pass, tenant context, outbox drain, reconciler
+
+### read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read
+
+- **Use:** `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` (`backend/core/deviceidentity`)
+- **Replaces:** decoding devicesByToken into a pointer-to-slice, a nil check, a per-row json.Unmarshal of the id string, strconv.ParseUint with the 0 and MaxInt64 range check, and a map keyed by whatever token came back
+- **Example:** backend/services/command-delivery/verify/device_incarnation.go deviceidentity.Lookup(ctx, tokens, fetch, false), which pages with slices.Chunk and calls Lookup once per chunk
+- **Not for:** deciding that a device was deleted; Lookup only reports what the owner answered, and a deletion decision keeps its own local predicate (device-state's orphan repair requires exact equality). Set Answer.OmittedAreAbsent only for a source that omits nonexistent devices authoritatively; left false, an omission fails the lookup
+- **Tags:** device identity, devicesByToken, incarnation, createdAt, token to id
 
 ### look up rows by a caller-supplied list of tokens or ids
 

@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"math"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -343,9 +344,14 @@ func (api *Api) CancelDeletedDeviceCommands(ctx context.Context, deviceToken str
 	return count, nil
 }
 
-// nullableIncarnation leaves unknown identities NULL, including on old-pod writes.
+// nullableIncarnation leaves unknown identities NULL, including on old-pod writes. An id past
+// the signed bigint range is not an identity (deviceidentity.ValidateID refuses it upstream)
+// and is stored as NULL rather than wrapped negative.
 func nullableIncarnation(id uint64) sql.NullInt64 {
-	return sql.NullInt64{Int64: int64(id), Valid: id > 0}
+	if id == 0 || id > math.MaxInt64 {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: int64(id), Valid: true}
 }
 
 // RetireCoveredCommands cancels a bounded page of this tenant's covered unsent rows.

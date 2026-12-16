@@ -78,7 +78,7 @@ func (v *EnqueueValidator) ValidateEnqueue(ctx context.Context, deviceToken stri
 	if !ok {
 		return nil, 0, fmt.Errorf("verify: no tenant in context")
 	}
-	ids, err := readEnqueueIdentities([]string{deviceToken}, func(document string, vars map[string]any, out any) error {
+	ids, err := readEnqueueIdentities(ctx, []string{deviceToken}, func(ctx context.Context, document string, vars map[string]any, out any) error {
 		return v.client.QueryOnBehalfOfScopedCaller(ctx, v.url, tenant, document, vars, out)
 	})
 	if err != nil {

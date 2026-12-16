@@ -81,7 +81,16 @@ func TestEnqueueIdentityPrecedesValidation(t *testing.T) {
 }
 
 func TestEnqueueIdentityFailureStopsBeforeValidation(t *testing.T) {
-	for _, body := range []string{`{"errors":[{"message":"unavailable"}]}`, `{"data":{}}`, `{"data":{"devicesByToken":[{"token":"dev","id":"bad"}]}}`} {
+	for _, body := range []string{
+		`{"errors":[{"message":"unavailable"}]}`,
+		`{"data":{}}`,
+		`{"data":{"devicesByToken":null}}`,
+		`{"data":{"devicesByToken":[{"token":"dev","id":"bad"}]}}`,
+		`{"data":{"devicesByToken":[{"token":"dev","id":17}]}}`,
+		`{"data":{"devicesByToken":[{"token":"dev","id":"17"},{"token":"dev","id":"23"}]}}`,
+		`{"data":{"devicesByToken":[{"token":"other","id":"17"}]}}`,
+		`{"data":{"devicesByToken":[{"id":"17"}]}}`,
+	} {
 		t.Run(body, func(t *testing.T) {
 			calls := 0
 			dm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,10 +101,14 @@ func TestEnqueueIdentityFailureStopsBeforeValidation(t *testing.T) {
 				_, _ = w.Write([]byte(body))
 			}))
 			defer dm.Close()
-			_, _, err := NewEnqueueValidator(newSvcClient(t), dm.URL).ValidateEnqueue(batchCtx(), "dev", "reboot", nil)
+			anchors, id, err := NewEnqueueValidator(newSvcClient(t), dm.URL).ValidateEnqueue(batchCtx(), "dev", "reboot", nil)
 			require.Error(t, err)
-			_, _, err = NewBatchValidator(newSvcClient(t), dm.URL).ValidateEnqueueBatch(batchCtx(), []string{"dev"}, "reboot", nil)
+			assert.Nil(t, anchors)
+			assert.Zero(t, id)
+			refusals, ids, err := NewBatchValidator(newSvcClient(t), dm.URL).ValidateEnqueueBatch(batchCtx(), []string{"dev"}, "reboot", nil)
 			require.Error(t, err)
+			assert.Nil(t, refusals)
+			assert.Nil(t, ids)
 			assert.Equal(t, 2, calls)
 		})
 	}
