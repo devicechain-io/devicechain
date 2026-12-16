@@ -294,6 +294,20 @@ PODS
       '.blockers[0].subject="other"' '.blockers[0].code="WRITER_UNVERIFIED"' '.blockers[0].area="command-delivery"'; do
     if jq ".data.tenantControlAdmissionReadiness |= ($change)" <<<"$blocked" | judge_readiness "$extra"; then die "$change"; fi
   done
+  # Losing the guard alone, or substituting unavailable evidence, must stay red.
+  local guard='{"area":"device-management","code":"DATABASE_GUARD_INCORRECT","subject":""}'
+  if judge_readiness "$(jq -c --argjson g "$guard" '.+[$g]' <<<"$extra")" <<<"$blocked"; then die "missing guard blocker accepted"; fi
+  (
+    local tmp=. admin_url=fixture diagnostics
+    blocked="$(jq -c '.data.tenantControlAdmissionReadiness.blockers=[{area:"device-management",code:"STORE_EVIDENCE_UNAVAILABLE",subject:""}]' <<<"$blocked")"
+    curl() { cat >/dev/null; echo "$blocked"; }
+    k() { echo '{"stage":"floor","readiness_error":"command_evidence_busy","detail":"private"}'; }
+    diagnostics="$(readiness 2>&1 >/dev/null)"
+    [[ "$diagnostics" == *command_evidence_busy* && "$diagnostics" != *private* ]] || die "missing or unsafe readiness diagnostic"
+    [[ "$(readiness 2>/dev/null)" == "$blocked" ]] || die "diagnostic changed readiness"
+    if judge_readiness "[$guard]" <<<"$blocked"; then die "unavailable evidence accepted"; fi
+    if stale_retry "[$guard]" "$blocked"; then die "unavailable evidence retried"; fi
+  )
   sample='{"success":true,"attempts":0,"controlAttempts":0,"revisionDelta":1,"controlDelta":1,
     "result":"WOULD_REFUSE","reason":"CONTROL_HOLD","claim":"hold",
     "rows":[{"mode":"SHADOW","action":"CONTINUE","baseline":"COMMITTED","result":"WOULD_REFUSE","reason":"CONTROL_HOLD","claim_token":"hold"}]}'
@@ -517,8 +531,16 @@ snapshot() {
 }
 
 readiness() {
-  jq -nc --arg t "$tenant" '{query:"query($t:String!){tenantControlAdmissionReadiness(tenant:$t){tenant effectiveMode prepared ready active blockers{area code subject}} tenantControlAdmissionPolicy(tenant:$t){activationRevision effectiveMode}}",variables:{t:$t}}' |
-    curl -fsS --max-time 10 -H "@$tmp/identity" -H 'Content-Type: application/json' --data-binary @- "$admin_url"
+  local reply
+  reply="$(jq -nc --arg t "$tenant" '{query:"query($t:String!){tenantControlAdmissionReadiness(tenant:$t){tenant effectiveMode prepared ready active blockers{area code subject}} tenantControlAdmissionPolicy(tenant:$t){activationRevision effectiveMode}}",variables:{t:$t}}' |
+    curl -fsS --max-time 10 -H "@$tmp/identity" -H 'Content-Type: application/json' --data-binary @- "$admin_url")" || return 1
+  # Diagnostics go only to stderr. Preserve the exact reply even if pod logs are unavailable.
+  if has_blocker '{"area":"device-management","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""}' "$reply"; then
+    k logs -l "devicechain.io/functional-area=$dm,!claim-rig" --since=10s --tail=-1 --request-timeout=5s |
+      jq -Rce 'fromjson? | select(.readiness_error) | {time,stage,readiness_error}' >&2 ||
+      echo "claim rig: no recent device-management readiness error available" >&2
+  fi
+  printf '%s\n' "$reply"
 }
 
 # Background dispatches keep committing receipts, so a path can become

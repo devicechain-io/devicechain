@@ -5,12 +5,14 @@ package model
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -40,22 +42,60 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 			return nil
 		})
 	if err != nil {
-		return out, err
+		return out, readinessFailure("journal", err)
 	}
-	// A floor that cannot be read fails the evidence here, so it is reported against
-	// device-management rather than surfacing as a mismatched floor on command-delivery.
+	return api.finishControlReadiness(ctx, out, placement, incarnation)
+}
+
+func (api *Api) finishControlReadiness(ctx context.Context, out controljournal.ReadinessEvidence,
+	placement rdb.EvidencePlacement, incarnation rdb.TenantIncarnation,
+) (controljournal.ReadinessEvidence, error) {
+	// The relay and command-delivery's corrective sync can occupy both slots.
+	// Retry only a refusal before SQL starts. Allow 100ms for contention within
+	// the 900ms probe (500ms journal budget and 250ms for the floor transaction).
 	floor, err := api.ReadControlFloor(ctx)
-	if err != nil {
-		return out, err
+	for retry := 0; errors.Is(err, errCommandEvidenceBusy) && retry < 10; retry++ {
+		select {
+		case <-ctx.Done():
+			return out, readinessFailure("floor", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+		floor, err = api.ReadControlFloor(ctx)
 	}
-	if !matchesReadinessFloor(floor, tenant, placement, incarnation) {
-		return out, controljournal.ErrStoreUnavailable
+	if err != nil {
+		return out, readinessFailure("floor", err)
+	}
+	if !matchesReadinessFloor(floor, out.Tenant, placement, incarnation) {
+		return out, readinessFailure("floor_mismatch", controljournal.ErrStoreUnavailable)
+	}
+	if api.RDB.EvidencePlacementOf(ctx) != placement {
+		return out, readinessFailure("placement_changed", controljournal.ErrStoreUnavailable)
 	}
 	out.Floor = controljournal.FloorVersion(floor)
-	if api.RDB.EvidencePlacementOf(ctx) != placement {
-		return out, controljournal.ErrStoreUnavailable
-	}
 	return out, nil
+}
+
+// Keep database details out of the drill output and preserve the resolver error.
+func readinessFailure(stage string, err error) error {
+	class := "other"
+	switch {
+	case errors.Is(err, errCommandEvidenceBusy):
+		class = "command_evidence_busy"
+	case errors.Is(err, controljournal.ErrReadinessBusy):
+		class = "journal_busy"
+	case errors.Is(err, context.DeadlineExceeded):
+		class = "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		class = "canceled"
+	case errors.Is(err, controljournal.ErrStoreUnavailable):
+		class = "store_unavailable"
+	default:
+		if state := rdb.SQLState(err); state != "" {
+			class = "postgres_" + state
+		}
+	}
+	log.Warn().Str("stage", stage).Str("readiness_error", class).Msg("Claim readiness evidence unavailable")
+	return err
 }
 
 // The primary floor and the journal use separate transactions. A purge or
