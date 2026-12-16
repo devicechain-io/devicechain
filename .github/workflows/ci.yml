@@ -99,7 +99,7 @@ jobs:
       services: ${{ steps.svc.outputs.services }}
       modules: ${{ steps.mod.outputs.modules }}
       go_batches: ${{ steps.mod.outputs.go_batches }}
-      # The FULL integration plan, which every leg re-checks against fresh discovery (DC_IT_PLAN).
+      # The full plan, audited by the first selected PG16 leg even on a narrowed run.
       integration_all: ${{ steps.integ.outputs.integration }}
       # What this run executes, from hack/ci-select.py: a subset on a pull request, none of it on a
       # push to main (a cache warm-up), all of it otherwise.
@@ -462,6 +462,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+
+      - name: Integration discovery and audit self-test
+        run: bash hack/test-integration-discovery.sh
 
       # The workspace-sum check runs in every go matrix job; prove once, here, that
       # it can fail.
@@ -1773,17 +1776,11 @@ jobs:
           key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.leg.cache_group }}]-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum') }}
           restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.leg.cache_group }}]-
 
-      # Prefetch the module graph with a bounded retry, then a different-infrastructure
-      # fallback, so one dropped stream from the module proxy does not fail this job
-      # before it builds anything. See hack/go-mod-download.sh for why the last attempt
-      # rewrites the proxy list with `|` (any error) rather than the default `,` (404/410
-      # only), and for the fact that checksum verification stays on. It resolves the module
-      # graph the way the build does and fails if it modifies go.mod, go.sum or go.work.sum.
-      - name: go mod download
-        run: hack/go-mod-download.sh --workspace
-
+      # The first selected PG16 leg prefetches and audits the whole workspace in parallel
+      # with its peers. Every other leg prefetches just its assigned modules.
       - name: integration tests against a real PostgreSQL
         env:
+          DC_IT_AUDIT: ${{ strategy.job-index == 0 }}
           DC_IT_PLAN: ${{ needs.discover.outputs.integration_all }}
           LEG_MODULES: ${{ matrix.leg.modules }}
         run: hack/integration-tests.sh --modules "$LEG_MODULES"
@@ -1818,9 +1815,6 @@ jobs:
           key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.leg.cache_group }}]-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum') }}
           restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.leg.cache_group }}]-
 
-      - name: go mod download
-        run: hack/go-mod-download.sh --workspace
-
       - name: Build the PostgreSQL 17 operand used by migration-diff verify
         run: |
           for attempt in 1 2 3; do
@@ -1834,6 +1828,7 @@ jobs:
 
       - name: Integration tests against PostgreSQL 17
         env:
+          DC_IT_AUDIT: 'false'
           DC_IT_PLAN: ${{ needs.discover.outputs.integration_all }}
           LEG_MODULES: ${{ matrix.leg.modules }}
         run: |

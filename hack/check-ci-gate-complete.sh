@@ -41,7 +41,7 @@ usage() {
 # read the file must not report on it — "clean" and "never looked" have to be
 # distinguishable, which is the whole reason this file exists.
 check() {
-  python3 - "$1" "$GATE" <<'PY'
+  python3 -I - "$1" "$GATE" <<'PY'
 import sys
 
 try:
@@ -74,6 +74,12 @@ if missing:
         f"`{gate_name}` does not depend on: {', '.join(missing)}\n"
         f"    Those jobs can fail while the gate reports success. Add them to its `needs`."
     )
+
+# The PG16 matrix includes the sole workspace integration audit.
+integration = jobs.get("integration", {})
+if any(item.get("continue-on-error", False) is not False
+       for item in [integration, *integration.get("steps", [])]):
+    problems.append("integration must block ci-complete; remove continue-on-error")
 
 # `if: always()` — the difference between a gate and a decoration.
 condition = str(gate.get("if", "")).strip()
@@ -151,7 +157,7 @@ EOF
   echo "    a gate without always() is reported"
 
   # 3. A gate that inspects nothing.
-  python3 - "$tmp/good.yml" "$tmp/bad.yml" <<'PY'
+  python3 -I - "$tmp/good.yml" "$tmp/bad.yml" <<'PY'
 import sys
 src, dst = sys.argv[1], sys.argv[2]
 lines = open(src).read().splitlines(keepends=True)
@@ -172,12 +178,12 @@ PY
   echo "    a gate with no steps is reported"
 
   # 4. The gate deleted outright.
-  python3 -c "
+  python3 -I - "$tmp/good.yml" "$tmp/bad.yml" <<'PY'
 import sys, yaml
-d = yaml.safe_load(open('$tmp/good.yml'))
+d = yaml.safe_load(open(sys.argv[1]))
 del d['jobs']['ci-complete']
-yaml.safe_dump(d, open('$tmp/bad.yml', 'w'))
-"
+yaml.safe_dump(d, open(sys.argv[2], 'w'))
+PY
   status=0
   check "$tmp/bad.yml" >/dev/null 2>&1 || status=$?
   [ "$status" -eq 1 ] || { echo "SELF-TEST FAILED: a deleted gate was not reported." >&2; return 1; }
