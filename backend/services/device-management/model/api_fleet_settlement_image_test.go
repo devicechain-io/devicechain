@@ -165,11 +165,21 @@ func TestKeyedSettlementLateEvidenceAndCAS(t *testing.T) {
 	v, err := row.verdict(make(map[fleetSettlementDocumentKey]map[string]ledger.Raw))
 	require.NoError(t, err)
 	require.True(t, v.Contradicts)
-	require.NoError(t, f.db.Model(line).Update("claim_verdict", nil).Error)
-	n, err = applyFleetSettlement(f.db, row, v, false)
-	require.NoError(t, err)
-	require.Zero(t, n)
-	require.NoError(t, f.db.Model(line).Update("claim_verdict", row.ClaimVerdict).Error)
+	// Each change independently invalidates the verdict read above.
+	for _, tc := range []struct {
+		column string
+		value  any
+	}{
+		{"claim_verdict", row.ClaimVerdict},
+		{"wave_no", row.WaveNo},
+		{"target_incarnation", row.TargetIncarnation},
+	} {
+		require.NoError(t, f.db.Model(line).Update(tc.column, nil).Error)
+		n, err = applyFleetSettlement(f.db, row, v, false)
+		require.NoError(t, err)
+		require.Zero(t, n, tc.column)
+		require.NoError(t, f.db.Model(line).Update(tc.column, tc.value).Error)
+	}
 	for range 2 {
 		require.NoError(t, f.api.SweepFleetSettlement(context.Background()))
 	}

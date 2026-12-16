@@ -45,6 +45,7 @@ func TestFleetReportCaptureHistoryBoundaries(t *testing.T) {
 		{name: "first capture after post", since: time.Minute, complete: true},
 		{name: "first capture before post", since: -time.Minute, complete: true},
 		{name: "missed earlier reports and late capture", gap: sql.NullInt64{Int64: 4, Valid: true}, since: time.Minute},
+		{name: "capture resumes exactly at post", gap: sql.NullInt64{Int64: 4, Valid: true}, complete: true},
 		{name: "gap before post then continuous capture", gap: sql.NullInt64{Int64: 4, Valid: true}, since: -time.Minute, complete: true},
 		{name: "gap at posted revision", gap: sql.NullInt64{Int64: 5, Valid: true}, since: -time.Minute},
 		{name: "gap beyond posted revision", gap: sql.NullInt64{Int64: 6, Valid: true}, since: -time.Minute},
