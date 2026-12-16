@@ -38,11 +38,13 @@ teardown() {
   local rc=$? c left=() deadline
   trap - EXIT
   set +e
-  for c in "${created[@]}"; do g container clusters delete "$c" --zone="$zone" --async >/dev/null 2>&1; done
-  deadline=$((SECONDS + 1200))
+  # GKE refuses a delete while the cluster's create is still in flight, so a one-shot delete fired from
+  # an early exit is silently lost; re-issue it on every poll until the cluster is going or gone.
+  deadline=$((SECONDS + 1800))
   for c in "${created[@]}"; do
     until [[ $(state "$c") == ABSENT ]]; do
       if (( SECONDS >= deadline )); then left+=("$c"); break; fi
+      [[ $(state "$c") == STOPPING ]] || g container clusters delete "$c" --zone="$zone" --async >/dev/null 2>&1
       sleep 20
     done
   done
