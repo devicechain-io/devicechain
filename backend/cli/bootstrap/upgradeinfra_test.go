@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -916,6 +917,157 @@ func TestPrepareUpgradePlanCarriesTheRestoreAndKeepsVolumes(t *testing.T) {
 	}
 	if len(p.kept) != 1 || !strings.Contains(p.kept[0], "8Gi") {
 		t.Errorf("the kept event store volume is not reported: %q", p.kept)
+	}
+}
+
+func TestPrepareUpgradePlanStatementStats(t *testing.T) {
+	const name = "timescale_statement_stats"
+	for _, tc := range []struct {
+		name string
+		libs interface{}
+		env  string
+		file string
+		want string
+	}{
+		{"keep enabled", []string{"timescaledb", "pg_stat_statements"}, "", "", "true"},
+		{"keep disabled", []string{"timescaledb"}, "", "", "false"},
+		{"disable", []string{"timescaledb", "pg_stat_statements"}, "false", "", ""},
+		{"enable", []string{"timescaledb"}, "true", "", ""},
+		{"disable in file", []string{"timescaledb", "pg_stat_statements"}, "", "false", ""},
+		{"older release", nil, "", "", ""},
+		{"malformed preload", "pg_stat_statements", "", "", "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("TF_VAR_"+name, tc.env)
+			if tc.env == "" {
+				if err := os.Unsetenv("TF_VAR_" + name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.file != "" {
+				if err := os.WriteFile(filepath.Join(dir, "terraform.tfvars"), []byte(name+" = "+tc.file+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := map[string]interface{}{}
+			if tc.libs != nil {
+				store["sharedPreloadLibraries"] = tc.libs
+			}
+			rec := aCompleteInstall()
+			st := &State{Instance: "prod", Install: &rec}
+			tf := &fakeUpgradeTofu{plans: []*tfjson.Plan{{}}, state: &tfjson.State{Values: &tfjson.StateValues{RootModule: &tfjson.StateModule{
+				Resources: []*tfjson.StateResource{{Address: tsdbReleaseAddress, AttributeValues: valuesAttr(t, store)}}}}}}
+			p, err := prepareUpgradePlan(t.Context(), st, tf, dir)
+			if tc.want == "error" {
+				if err == nil || !strings.Contains(err.Error(), "sharedPreloadLibraries") || tf.planCalls != 0 {
+					t.Fatalf("malformed preload reached planning or was not explained: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// No -var may shadow a current declaration, even an explicit false.
+			if tc.want == "" {
+				if passedIn(p.vars, name) {
+					t.Errorf("unexpected -var for %s", name)
+				}
+			} else if !slices.Contains(p.vars, name+"="+tc.want) {
+				t.Errorf("missing %s=%s", name, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrepareUpgradePlanCarriesInstanceSettings(t *testing.T) {
+	// These are the two helm_release values documents, after bootstrap's
+	// environment has gone away. The preset would otherwise replace the
+	// operator's broker requests, memory limit and WAL setting.
+	const store = `instances: 5
+storage: {size: 32Gi, storageClass: retained}
+parameters: {checkpoint_timeout: 10min, max_wal_size: 8192MB}
+backup:
+  enabled: true
+  schedule: "0 0 1 * * *"
+  objectStoreSchedule: "0 0 2 * * 0"
+  retentionPolicy: 14d
+`
+	const broker = `container:
+  resources:
+    requests: {cpu: 2500m, memory: 5Gi}
+    limits: {memory: 9Gi}
+promExporter: {enabled: false}
+config:
+  cluster: {enabled: true, merge: {compression: s2_best}}
+  jetstream: {fileStore: {maxSize: 12Gi, pvc: {size: 16Gi}}}
+  mqtt: {merge: {reject_qos2_publish: false}}
+  merge: {max_connections: 1234, max_payload: 2097152, prof_port: 6061, prof_block_rate: 100000}
+`
+	want := []string{
+		"timescale_instances=5", "timescale_storage_class=retained",
+		"timescale_checkpoint_timeout=10min", "timescale_max_wal_size_mib=8192",
+		"backup_schedule=0 0 1 * * *", "backup_object_store_schedule=0 0 2 * * 0", "backup_retention_tsdb=14d",
+		"nats_cpu_request=2500m", "nats_memory_request=5Gi", "nats_memory_limit=9Gi",
+		"nats_prom_exporter=false", "nats_mqtt_reject_qos2_publish=false",
+		"nats_jetstream_max_file_store=12Gi",
+		"nats_max_connections=1234", "nats_max_payload=2097152", "nats_route_compression=s2_best",
+		"nats_profiling_port=6061", "nats_profiling_block_rate=100000",
+	}
+	for _, v := range want {
+		name, _, _ := strings.Cut(v, "=")
+		t.Setenv("TF_VAR_"+name, "")
+	}
+	rec := aCompleteInstall()
+	st := &State{Instance: "prod", Install: &rec, HA: true, Size: SizePerf12k,
+		LiveVolumes: liveVolumes{JetStream: "16Gi", EventStore: "32Gi"}}
+	tf := &fakeUpgradeTofu{plans: []*tfjson.Plan{{}, {}}, state: &tfjson.State{Values: &tfjson.StateValues{RootModule: &tfjson.StateModule{
+		Resources: []*tfjson.StateResource{
+			{Address: tsdbReleaseAddress, AttributeValues: map[string]interface{}{"values": []interface{}{store}}},
+			{Address: natsReleaseAddress, AttributeValues: map[string]interface{}{"values": []interface{}{broker}}},
+		}}}}}
+	dir := t.TempDir()
+	p, err := prepareUpgradePlan(t.Context(), st, tf, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range want {
+		if !slices.Contains(p.vars, v) {
+			t.Errorf("missing %s", v)
+		}
+	}
+
+	t.Setenv("TF_VAR_nats_profiling_port", "0")
+	t.Setenv("TF_VAR_nats_memory_limit", "10Gi")
+	t.Setenv("TF_VAR_backup_schedule", "0 0 2 * * *")
+	st.LiveVolumes.JetStream = "64Gi"
+	st.EventStoreMaxWALMiB = new(4096)
+	p, err = prepareUpgradePlan(t.Context(), st, tf, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"nats_profiling_port", "nats_profiling_block_rate", "nats_memory_limit", "backup_schedule", "nats_jetstream_max_file_store"} {
+		if passedIn(p.vars, name) {
+			t.Errorf("overrode the operator's change to %s", name)
+		}
+	}
+	if !slices.Contains(p.vars, "timescale_max_wal_size_mib=4096") || slices.Contains(p.vars, "timescale_max_wal_size_mib=8192") {
+		t.Error("recorded WAL setting overrode the flag")
+	}
+
+	st.EventStoreMaxWALMiB = nil
+	st.Size = SizeBase
+	st.LiveVolumes.EventStore = "64Gi"
+	tf.state.Values.RootModule.Resources[1].AttributeValues = map[string]interface{}{"values": []interface{}{"config: {cluster: {enabled: true}}"}}
+	p, err = prepareUpgradePlan(t.Context(), st, tf, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.vars, "nats_route_compression=off") {
+		t.Error("a clustered broker with compression off would revert to s2_fast")
+	}
+	if passedIn(p.vars, varMaxWALMiB) {
+		t.Error("the previous volume's WAL setting survived a resize")
 	}
 }
 
