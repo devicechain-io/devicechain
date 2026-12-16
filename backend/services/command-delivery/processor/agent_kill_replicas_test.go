@@ -635,3 +635,70 @@ func TestEvictedKillSurvivesHolderShutdown(t *testing.T) {
 	require.False(t, fence.Enabled)
 	require.Equal(t, 5, fence.KilledAtGeneration)
 }
+
+// firstBlockedKill blocks its first application until released, then fails.
+type firstBlockedKill struct {
+	started chan struct{}
+	release chan struct{}
+	calls   atomic.Int64
+}
+
+func (k *firstBlockedKill) ApplyKillEvent(ctx context.Context, ev actiongate.KillEvent) error {
+	if k.calls.Add(1) == 1 {
+		close(k.started)
+		<-k.release
+	}
+	return errors.New("kill cannot be applied")
+}
+
+// The stream can evict a kill while its first application is still running.
+// The pending record must already exist then, or a crash leaves nothing for a
+// replacement to replay. The negative control is recording only after a failure.
+func TestAKillIsRecordedBeforeItsFirstApplication(t *testing.T) {
+	host, port := startKillBroker(t)
+	const instance = "killrecordfirst"
+	store := realApi(t)
+	kills := &firstBlockedKill{started: make(chan struct{}), release: make(chan struct{})}
+	r := startKillReplica(t, "holder", instance, host, port, store.RDB, kills)
+	defer close(kills.release)
+	require.Eventually(t, func() bool { return r.feed.Fresh(time.Now()) }, 10*time.Second, 20*time.Millisecond)
+
+	ev := actiongate.KillEvent{EventID: "first", Tenant: "acme", ActuationGeneration: 3, Cause: actiongate.KillCauseTenantDisabled, At: time.Now()}
+	body, err := actiongate.EncodeKillEvent(ev)
+	require.NoError(t, err)
+	js, err := r.nmgr.Conn().JetStream()
+	require.NoError(t, err)
+	_, err = js.Publish(messaging.ScopedSubject(instance, ev.Tenant, streams.AgentActuationKills), body)
+	require.NoError(t, err)
+	select {
+	case <-kills.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the kill was never applied")
+	}
+	entry, err := r.consumer.pending.LeaderGet(messaging.TenantKVKey(ev.Tenant))
+	require.NoError(t, err, "the kill is recorded while its first application runs")
+	recorded, err := actiongate.DecodeKillEvent(entry.Value())
+	require.NoError(t, err)
+	require.Equal(t, ev.ActuationGeneration, recorded.ActuationGeneration)
+}
+
+// A final delivery that fails is latched only when nothing recorded it. A
+// recorded kill keeps every upgraded feed stale until a replica applies it,
+// and a latch would fence this process past that recovery until restart.
+func TestARecordedKillIsNotLatchedOnItsFinalDelivery(t *testing.T) {
+	for _, recorded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recorded=%t", recorded), func(t *testing.T) {
+			feed := model.NewKillFeed(0, nil)
+			dead := &recordingDeadWriter{}
+			c := NewAgentKillConsumer(&core.Microservice{FunctionalArea: "command-delivery"}, nil, &killAPI{}, feed, testDeadSink(dead))
+			subject := messaging.ScopedSubject("test", "acme", streams.AgentActuationKills)
+			final := &killAck{}
+			msg := messaging.NewConsumedMessage(subject, []byte("{}"), messaging.MaxDeliver, nil, final).
+				WithOrigin(messaging.Origin{Suffix: streams.AgentActuationKills, Stream: "s", Consumer: "c", Seq: 7})
+			c.unheld(context.Background(), msg, "acme", errors.New("database away"), recorded)
+			require.Equal(t, !recorded, feed.Latched())
+			require.Len(t, dead.msgs, 1, "the final failure is dead-lettered either way")
+			require.Equal(t, 1, final.calls)
+		})
+	}
+}

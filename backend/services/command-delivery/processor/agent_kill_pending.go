@@ -80,38 +80,37 @@ func (c *AgentKillConsumer) forget(ev actiongate.KillEvent, revision uint64) {
 	}
 }
 
-// Once the durable is idle, a failed kill can still be pending after eviction
+// Once the durable is idle, a recorded kill can still be pending after eviction
 // or a lost acknowledgement. Replay one per poll through the same idempotent
-// application path. Only a complete, empty snapshot permits a fresh vote.
+// application path, rotating through the keys so one kill that keeps failing
+// cannot starve the rest. Only a complete, empty listing permits a fresh vote.
+// Keys reads the listing to its end, so no watcher is left blocked behind it.
 func (c *AgentKillConsumer) reconciled(ctx, probe context.Context) bool {
 	if c.pending == nil {
 		return true // injected readers without a broker
 	}
-	w, err := c.pending.WatchAll(nats.IgnoreDeletes(), nats.Context(probe))
+	keys, err := c.pending.Keys(nats.Context(probe))
+	if errors.Is(err, nats.ErrNoKeysFound) {
+		return true
+	}
+	if err != nil || len(keys) == 0 {
+		return false
+	}
+	c.Feed.Invalidate()
+	key := keys[c.replayCursor%uint64(len(keys))]
+	c.replayCursor++
+	entry, err := c.pending.LeaderGet(key)
 	if err != nil {
+		return false // gone or unreadable; the next poll lists again
+	}
+	ev, err := actiongate.DecodeKillEvent(entry.Value())
+	if err != nil || entry.Key() != messaging.TenantKVKey(ev.Tenant) {
+		log.Error().Err(err).Str("key", key).Msg("Invalid pending agent kill")
 		return false
 	}
-	defer w.Stop()
-	select {
-	case <-probe.Done():
-		return false
-	case entry, ok := <-w.Updates():
-		if !ok {
-			return false
-		}
-		if entry == nil {
-			return true
-		}
-		c.Feed.Invalidate()
-		ev, err := actiongate.DecodeKillEvent(entry.Value())
-		if err != nil || entry.Key() != messaging.TenantKVKey(ev.Tenant) {
-			log.Error().Err(err).Msg("Invalid pending agent kill")
-			return false
-		}
-		err = c.apply(core.WithTenant(ctx, ev.Tenant), ev)
-		if err == nil || errors.Is(err, rdb.ErrTenantPurged) {
-			c.forget(ev, entry.Revision())
-		}
-		return false
+	err = c.apply(core.WithTenant(ctx, ev.Tenant), ev)
+	if err == nil || errors.Is(err, rdb.ErrTenantPurged) {
+		c.forget(ev, entry.Revision())
 	}
+	return false
 }

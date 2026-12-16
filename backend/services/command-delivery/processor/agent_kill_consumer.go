@@ -48,6 +48,9 @@ type AgentKillConsumer struct {
 	mu     sync.Mutex
 	active int
 	epoch  uint64
+
+	// replayCursor rotates the idle poll's replay. Only the poll loop uses it.
+	replayCursor uint64
 }
 
 func NewAgentKillConsumer(ms *core.Microservice, reader messaging.MessageReader, api KillEventAPI, feed *model.KillFeed, dead *deadletter.Sink) *AgentKillConsumer {
@@ -222,17 +225,19 @@ func (c *AgentKillConsumer) process(ctx context.Context, msg messaging.Message) 
 		_ = msg.Ack()
 		return
 	}
-	err = c.hold(msgctx, msg, ev)
+	recorded, err := c.hold(msgctx, msg, ev)
 	if err == nil || errors.Is(err, rdb.ErrTenantPurged) {
 		_ = msg.Ack()
 	} else if ctx.Err() == nil {
-		c.unheld(msgctx, msg, tenant, err)
+		c.unheld(msgctx, msg, tenant, err, recorded)
 	}
 }
 
 // unheld judges a kill that failed and could not be held, as every kill was judged before holds:
 // left unacknowledged for redelivery, or on its final delivery latched, dead-lettered and settled.
-func (c *AgentKillConsumer) unheld(msgctx context.Context, msg messaging.Message, tenant string, err error) {
+// A kill recorded in the pending bucket is not latched: the record keeps every upgraded replica's
+// feed stale until the idle poll applies it, and a latch would outlive that recovery.
+func (c *AgentKillConsumer) unheld(msgctx context.Context, msg messaging.Message, tenant string, err error, recorded bool) {
 	if !messaging.FinalDelivery(msg) {
 		// Left unacknowledged, it is redelivered; until then the durable has an
 		// unacknowledged message, so the poll cannot vouch for the feed.
@@ -245,8 +250,12 @@ func (c *AgentKillConsumer) unheld(msgctx context.Context, msg messaging.Message
 	// with this tenant's fence never closed. Instead: latch the feed stale for the life of the
 	// process (execution and agent-command dispatch stay refused) and dead-letter the kill so
 	// an operator repeats it.
-	c.Feed.Latch()
-	log.Error().Err(err).Str("tenant", tenant).Msg("Agent kill was not applied by its final delivery; agent execution and agent-command dispatch are fenced in this process until restart; repeat the kill")
+	if recorded {
+		log.Error().Err(err).Str("tenant", tenant).Msg("Agent kill was not applied by its final delivery; it stays recorded and agent execution and agent-command dispatch stay fenced until a replica applies it")
+	} else {
+		c.Feed.Latch()
+		log.Error().Err(err).Str("tenant", tenant).Msg("Agent kill was not applied by its final delivery; agent execution and agent-command dispatch are fenced in this process until restart; repeat the kill")
+	}
 	if c.dead != nil {
 		payload := msg.Value[:min(len(msg.Value), 4096)]
 		if e := c.dead.WriteFor(msgctx, msg, deadletter.Envelope{Reason: deadletter.ReasonUnprocessable,
@@ -259,7 +268,8 @@ func (c *AgentKillConsumer) unheld(msgctx context.Context, msg messaging.Message
 
 // hold renews from admission through the initial attempt and every retry.
 // Join the renewer before acknowledging or releasing the reader's slot.
-func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev actiongate.KillEvent) error {
+// It reports whether the kill is still recorded in the pending bucket.
+func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev actiongate.KillEvent) (bool, error) {
 	beat, backoff, ceiling := c.holdBeat, c.holdRetryMin, c.holdRetryMax
 	if beat <= 0 {
 		beat = messaging.AckWait / 3
@@ -270,12 +280,23 @@ func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev 
 	if ceiling <= 0 {
 		ceiling = 30 * time.Second
 	}
-	if !msg.CanProgress() || msg.InProgress() != nil {
-		err := c.apply(ctx, ev)
-		if err != nil && !errors.Is(err, rdb.ErrTenantPurged) && c.pending != nil {
-			c.remember(ev, msg.Value)
+	// Record before the first attempt. The stream can evict the delivery while
+	// the attempt runs, and a crash then would leave nothing to replay.
+	var revision uint64
+	if c.pending != nil {
+		revision = c.remember(ev, msg.Value)
+	}
+	settle := func(err error) (bool, error) {
+		if err == nil || errors.Is(err, rdb.ErrTenantPurged) {
+			if revision != 0 {
+				c.forget(ev, revision)
+			}
+			return false, err
 		}
-		return err
+		return revision != 0, err
+	}
+	if !msg.CanProgress() || msg.InProgress() != nil {
+		return settle(c.apply(ctx, ev))
 	}
 	retryCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -301,14 +322,10 @@ func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev 
 		<-done
 	}()
 
-	var revision uint64
 	for {
 		err := c.apply(retryCtx, ev)
 		if err == nil || errors.Is(err, rdb.ErrTenantPurged) {
-			if revision != 0 {
-				c.forget(ev, revision)
-			}
-			return err
+			return settle(err)
 		}
 		if revision == 0 && c.pending != nil {
 			revision = c.remember(ev, msg.Value)
@@ -317,7 +334,7 @@ func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev 
 			Msg("Agent kill not applied, retrying while the delivery can be renewed")
 		select {
 		case <-retryCtx.Done():
-			return err
+			return settle(err)
 		case <-time.After(backoff):
 			backoff = min(2*backoff, ceiling)
 		}
