@@ -12,7 +12,7 @@ rm -rf "$out"; mkdir -p "$out"
   -sitepulse-render "$(cygpath -w "$shots")" -sitepulse-replay "$rec" -sitepulse-out "$(cygpath -w "$out")" \
   -logFile "$(cygpath -w "$out")\player.log"
 echo "player exit $?"
-grep -a "\[sitepulse\]" "$out/player.log" | grep -a -E "render: (complete|story text)|cannot|refus|FAIL" | head -20
+grep -a "\[sitepulse\]" "$out/player.log" | grep -a -E "render: (complete|story text)|cannot|refus|FAIL" | sed -n '1,20p'
 list="$out/concat.txt"; : > "$list"
 for d in $(python -c "import json,sys;print(' '.join(s['name'] for s in json.load(open(sys.argv[1],encoding='utf-8'))['shots']))" "$shots"); do
   ffmpeg -nostdin -loglevel error -y -framerate 30 -i "$out/$d/frame_%06d.png" -c:v libx264 -pix_fmt yuv420p -crf 18 "$out/$d.mp4"
