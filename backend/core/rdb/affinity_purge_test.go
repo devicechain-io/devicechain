@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -41,7 +42,11 @@ func TestAffinityPurgeRoutinesArePinnedAndNarrow(t *testing.T) {
 			}
 			require.True(t, catalog.approved())
 			for _, change := range []func(*affinityPurgeDefiner){
+				func(row *affinityPurgeDefiner) { row.Schema = "public" },
+				func(row *affinityPurgeDefiner) { row.Extension = "other" },
 				func(row *affinityPurgeDefiner) { row.Name = "extra_purge" },
+				func(row *affinityPurgeDefiner) { row.Language = "other" },
+				func(row *affinityPurgeDefiner) { row.Result = "text" },
 				func(row *affinityPurgeDefiner) { row.OwnerMatches = false },
 				func(row *affinityPurgeDefiner) { row.OneTextArg = false },
 				func(row *affinityPurgeDefiner) { row.Pinned = false },
@@ -118,4 +123,14 @@ func TestAffinityVerifierApprovesTheInstalledAndTheNextSweepBody(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, installed)
+}
+
+func TestAffinityBootstrapInstallsOnlyTheCurrentSweep(t *testing.T) {
+	ddl := rdbtest.NewStatementCounter(`CREATE OR REPLACE FUNCTION "device-state".sweep_tenant(`)
+	ddl.Record(true)
+	db := sqlitetest.OpenMemory(t, &gorm.Config{DryRun: true, Logger: ddl})
+	require.NoError(t, InstallAffinityPurge(db, "legacy"))
+	sweeps := ddl.MarkedSQL()
+	require.Len(t, sweeps, 1)
+	require.Contains(t, sweeps[0], "$purge$"+affinitySweepBody()+"$purge$")
 }
