@@ -63,8 +63,17 @@ for spec in "reaper-nc-expired:1" "reaper-nc-keep:$keep_ttl"; do
   g container clusters create "${spec%%:*}" --zone="$zone" --num-nodes=1 --machine-type=e2-small \
     --disk-type=pd-standard --disk-size=16 --labels="ttl=${spec##*:},purpose=reaper-negative-control" --async >/dev/null
 done
-# Both controls must be visible to the API before the execution that judges them starts.
-for c in "${controls[@]}"; do [[ $(state "$c") != ABSENT ]] || die "$c was not created"; done
+# Both controls must be RUNNING before the execution that judges them starts: GKE refuses to delete a
+# cluster whose create is still in flight (CLUSTER_ALREADY_HAS_OPERATION), and the reaper reports that
+# as a failed sweep and retries on the next tick, so judging a tick that met a PROVISIONING control
+# would measure GKE's create latency, not the reaper (the first hardened run found exactly that).
+deadline=$((SECONDS + 1200))
+for c in "${controls[@]}"; do
+  until [[ $(state "$c") == RUNNING ]]; do
+    (( SECONDS < deadline )) || die "$c never reached RUNNING"
+    sleep 20
+  done
+done
 since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "both controls exist at $since; waiting for a scheduled execution created after it to complete"
 deadline=$((SECONDS + 3600))

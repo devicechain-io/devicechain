@@ -15,7 +15,9 @@ Every doubt resolves toward deletion: a reaper that keeps what it cannot underst
 gets forgotten. A cluster already STOPPING is left to finish.
 
 The run exits non-zero when it could not see every location or a delete was refused, so a failed
-sweep is a failed job execution, not a quiet log line; the next tick retries.
+sweep is a failed job execution, not a quiet log line; the next tick retries. GKE refuses to delete a
+cluster with an operation in flight (CLUSTER_ALREADY_HAS_OPERATION, e.g. one still being created), so
+an expired cluster caught mid-create is deleted one tick later, and that tick's execution fails.
 
   python3 reaper.py               sweep REAPER_PROJECT (inside the job)
   REAPER_DRY_RUN=1 python3 reaper.py
