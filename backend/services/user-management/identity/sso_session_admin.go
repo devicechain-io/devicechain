@@ -166,7 +166,16 @@ func (m *Manager) SetTenantSsoEnforced(ctx context.Context, tenant string, enfor
 	if err := m.iam.SetTenantSsoEnforced(ctx, t, enforced); err != nil {
 		return nil, err
 	}
-	return t, nil
+	// Return the row as stored: the write bumped the revision in SQL.
+	// A token can be reused once a purge finishes: refuse a replacement tenant.
+	fresh, err := m.iam.TenantByToken(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	if fresh.ID != t.ID {
+		return nil, ErrTenantNotFound
+	}
+	return fresh, nil
 }
 
 // MaxSessionMaxAge is the longest session ceiling the API accepts: seven days, or the
