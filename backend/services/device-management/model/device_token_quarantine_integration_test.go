@@ -324,6 +324,96 @@ func TestTokenQuarantineRejectsAnOldPostgresSnapshot(t *testing.T) {
 	require.Equal(t, "40001", state.SQLState())
 }
 
+// TestDeviceTokenLockBeforeIDAllocation pins the ordering used by command and OTA deletion
+// floors. A unique-index wait alone is too late: INSERT has already called nextval by then.
+func TestDeviceTokenLockBeforeIDAllocation(t *testing.T) {
+	for _, path := range []string{"single", "bulk", "import", "provision"} {
+		t.Run(path, func(t *testing.T) {
+			f := newPgFixture(t)
+			f.api.TokenQuarantine = &quarantineTestBroker{}
+			ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
+			defer cancel()
+			f.ctx = ctx
+			const external = "SN-floor"
+			token := ProvisionedDeviceToken(external)
+			if path == "provision" {
+				f.profile("floor", ProvisionAllowNew)
+			}
+
+			// Keep the production create's transaction open past the insert.
+			tx := f.api.RDB.DB(ctx).Begin()
+			require.NoError(t, tx.Error)
+			defer tx.Rollback()
+			first := NewApi(&rdb.RdbManager{Database: tx})
+			first.TokenQuarantine = f.api.TokenQuarantine
+			req := &DeviceCreateRequest{Token: token, DeviceTypeToken: "dt-a"}
+			old, err := first.CreateDevice(ctx, req)
+			require.NoError(t, err)
+
+			var seq struct{ Increment, Cache int64 }
+			require.NoError(t, tx.Raw(`SELECT seqincrement AS increment, seqcache AS cache
+				FROM pg_sequence WHERE seqrelid = pg_get_serial_sequence('"device-management".devices', 'id')::regclass`).Scan(&seq).Error)
+			require.EqualValues(t, 1, seq.Increment)
+			require.EqualValues(t, 1, seq.Cache)
+
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				switch path {
+				case "single":
+					_, err = f.api.CreateDevice(ctx, req)
+				case "bulk":
+					_, err = f.api.CreateDevices(ctx, []*DeviceCreateRequest{req, {Token: "peer", DeviceTypeToken: "dt-a"}})
+				case "import":
+					_, err = f.api.ImportDevices(ctx, []*DeviceImportRow{{Token: token, DeviceTypeToken: "dt-a"}}, DeviceImportModeNone, false)
+				case "provision":
+					_, err = f.register("floor", external, material(1))
+				}
+				done <- err
+			}()
+
+			// nextval holds a relation lock on the sequence until transaction end.
+			// Inspect just this waiter so unrelated tenants can allocate IDs concurrently.
+			var wait struct{ TokenLock, UsedSequence bool }
+			for {
+				select {
+				case err := <-done:
+					t.Fatalf("create returned before the token lock was released: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				default:
+				}
+				result := tx.Raw(`SELECT w.locktype = 'advisory' AND w.objsubid = 1
+					AND w.classid::bigint = ((key >> 32) & 4294967295)
+					AND w.objid::bigint = (key & 4294967295) AS token_lock,
+					EXISTS (SELECT 1 FROM pg_locks s WHERE s.pid = w.pid AND s.granted
+						AND s.relation = pg_get_serial_sequence('"device-management".devices', 'id')::regclass) AS used_sequence
+					FROM pg_locks w CROSS JOIN (SELECT hashtextextended(?, 0) AS key) k
+					WHERE NOT w.granted AND pg_backend_pid() = ANY(pg_blocking_pids(w.pid))`,
+					"device-token:"+f.tenant+":"+token).Scan(&wait)
+				require.NoError(t, result.Error)
+				if result.RowsAffected > 0 {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			require.False(t, wait.UsedSequence, "second create allocated a device ID before waiting")
+			require.True(t, wait.TokenLock, "second create did not wait on the tenant/token advisory lock")
+
+			// Retire the first incarnation and simulate quarantine expiry in the same
+			// transaction so the blocked create can commit instead of losing a unique key race.
+			require.NoError(t, tx.Unscoped().Delete(old).Error)
+			require.NoError(t, tokenTombstone(tx, f.tenant, token).Delete(&DeviceTokenTombstone{}).Error)
+			require.NoError(t, tx.Commit().Error)
+			require.NoError(t, <-done)
+			live, err := f.api.DevicesByToken(ctx, []string{token})
+			require.NoError(t, err)
+			require.Len(t, live, 1)
+			require.Greater(t, live[0].ID, old.ID)
+		})
+	}
+}
+
 func TestBulkCreatePostgresSerializesReversedUniqueKeys(t *testing.T) {
 	for _, field := range []string{"external ID", "alias"} {
 		t.Run(field, func(t *testing.T) {
