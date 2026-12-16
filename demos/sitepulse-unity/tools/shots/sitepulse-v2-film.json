@@ -252,7 +252,12 @@
         "up": 3,
         "side": -9,
         "fov": 40,
-        "lookHeight": 2.2
+        "lookHeight": 2.2,
+        "to": {
+          "back": -15.5,
+          "up": 3.4,
+          "side": -10
+        }
       },
       "focus": "SP-HL-0006",
       "cards": false,
