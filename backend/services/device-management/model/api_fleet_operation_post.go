@@ -125,7 +125,7 @@ type fleetDecision struct {
 // replicas so list traffic never borrows (or depends on) a snapshot lease.
 // Both transactions still check the operation and activation under the fence.
 func (api *Api) runFleetPostTx(ctx context.Context, opID uint, write func(*gorm.DB) error) error {
-	if api.fleetSnapshots == nil {
+	if api.snapshotSource() == nil {
 		return api.runDeviceAttributeTx(ctx, "fleet", write)
 	}
 	var head FleetOperation
@@ -135,7 +135,7 @@ func (api *Api) runFleetPostTx(ctx context.Context, opID uint, write func(*gorm.
 	if head.TargetKind != fleetTargetKindSnapshot {
 		return api.runDeviceAttributeTx(ctx, "fleet", write)
 	}
-	ctx, cancel, err := api.snapshotDeadline(ctx)
+	ctx, cancel, holds, err := api.snapshotDeadline(ctx)
 	if err != nil {
 		return err
 	}
@@ -144,7 +144,7 @@ func (api *Api) runFleetPostTx(ctx context.Context, opID uint, write func(*gorm.
 		if err := write(tx); err != nil {
 			return err
 		}
-		if !api.snapshotActivated() {
+		if !holds() {
 			return errSnapshotInactive
 		}
 		return ctx.Err()

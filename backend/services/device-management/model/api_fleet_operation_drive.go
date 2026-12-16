@@ -74,6 +74,10 @@ type FleetDriveResult struct {
 	Paused string
 	// Dispatched is true when the pass finished the operation's posting.
 	Dispatched bool
+	// withdrawn: this replica's census closed during the pass and its lines showed no hold.
+	// NOT_ACTIVATED is this replica's own view, returned but not stored, so it never masks
+	// a converged peer's progress.
+	withdrawn bool
 }
 
 var fleetStandingAuthorities = []string{string("device:write"), string("fleet:operate")}
@@ -81,6 +85,17 @@ var fleetStandingAuthorities = []string{string("device:write"), string("fleet:op
 // DriveFleetOperation runs one pass for one operation. A token that names no drivable RUNNING operation is a no-op.
 func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps FleetCaps) (_ *FleetDriveResult, passErr error) {
 	res := &FleetDriveResult{}
+	// The accounting rule is decided once per pass and held to its end, so a census
+	// that closes mid-pass cannot mix the two rules inside one calculation. An opted-in
+	// replica whose census is not open drives nothing: it never counts permits the
+	// earlier way beside peers that count them the scale way. It writes nothing either:
+	// its census is its own, and the operation's shared runtime row belongs to the
+	// replicas that can drive it, so a closed census here never masks a peer's progress.
+	mode := api.fleetScaleMode()
+	scale := mode.on
+	if api.SnapshotScalePreview() && !scale {
+		return res, nil
+	}
 	op := &FleetOperation{}
 	err := api.RDB.DB(ctx).Scopes(api.fleetExecutableScope).
 		Where("token = ? AND dispatch = ?", token, FleetDispatchRunning).First(op).Error
@@ -96,7 +111,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		// pass that failed before deciding one has not shown the operation is unheld, and leaves the hold (and
 		// how long it has lasted) alone: a hold is not cleared by failing to look either.
 		posted := res.Posted > 0
-		if passErr != nil && res.Hold == "" {
+		if (passErr != nil && res.Hold == "") || res.withdrawn {
 			api.touchFleetRuntime(ctx, op, &posted, nil)
 			return
 		}
@@ -136,8 +151,15 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	// failed statement) must still give the resumed operation its own 24 hours.
 	var unavailable int64
 	dependencyCutoff := fleetTimestampAfter(db, -24*time.Hour, time.Time{})
-	if err := db.Model(&FleetOperationRuntime{}).
-		Where("operation_id = ? AND hold_code = ? AND hold_since <= ?", op.ID, FleetHoldPostError, dependencyCutoff).
+	held := db.Model(&FleetOperationRuntime{}).
+		Where("operation_id = ? AND hold_code = ? AND hold_since <= ?", op.ID, FleetHoldPostError, dependencyCutoff)
+	if op.TargetKind == fleetTargetKindSnapshot {
+		// The freshness storeFleetHold applies: a snapshot hold no pass has seen for the stall window
+		// went unobserved through a closed activation, so its age is not a continuous failure. This
+		// pass's own hold restarts the clock instead.
+		held = held.Where("(hold_seen_at IS NULL OR hold_seen_at >= ?)", fleetTimestampAfter(db, -fleetExecutorStall, time.Time{}))
+	}
+	if err := held.
 		Where("EXISTS (?)", db.Model(&FleetOperation{}).Select("1").
 			Where("id = ? AND execution_epoch = ? AND state_changed_at <= ?", op.ID, op.ExecutionEpoch, dependencyCutoff)).
 		Where("EXISTS (?)", fleetDependencyLines(db, op).Select("1")).Count(&unavailable).Error; err != nil {
@@ -188,16 +210,16 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	}
 
 	// 3-4. Bound the due read before charging attempts, including retries.
-	caps, err = api.fleetPacingCaps(ctx, op, caps)
+	caps, err = api.fleetPacingCaps(ctx, op, caps, scale)
 	if err != nil {
 		return nil, err
 	}
-	allowed, err := api.fleetAllowed(ctx, op, caps)
+	allowed, err := api.fleetAllowed(ctx, op, caps, scale)
 	if err != nil {
 		return nil, err
 	}
 	limit := allowed
-	if api.FleetScalePacing() {
+	if scale {
 		limit = min(limit, fleetScaleBatch)
 	}
 	due, err := fleetDueLines(db, op, limit)
@@ -211,7 +233,13 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		}
 		return res, nil
 	}
-	granted, err := api.acquireFleetPermits(ctx, op.ID, op.TargetKind, len(due), allowed, time.Time{}, caps)
+	granted, err := api.acquireFleetPermits(ctx, op.ID, op.TargetKind, len(due), allowed, time.Time{}, caps, mode)
+	if errors.Is(err, errFleetScaleModeChanged) {
+		// The census withdrew the scale rule while this pass waited for the permit
+		// locks. Nothing was charged; the next pass decides the rule afresh. An
+		// undecided dependency keeps POST_ERROR, so its auto-pause clock runs on.
+		return api.holdWithdrawnPass(db, op, res)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -231,18 +259,27 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	workers := FleetDriverWorkers
-	if api.FleetScalePacing() {
+	if scale {
 		workers = fleetScaleWorkers
 	}
 	if db.Dialector.Name() != "postgres" {
 		workers = 1 // the SQLite fixtures take one writer at a time
 	}
 	sem := make(chan struct{}, workers)
-	var stop bool
+	var stop, withdrawn bool
 	var firstErr error
+	// stillPacing reports, under mu, whether the pass's pinned rule still holds, and
+	// stops the pass once it does not: nothing more posts under the permits it charged.
+	stillPacing := func() bool {
+		if !withdrawn && !mode.holds() {
+			withdrawn, stop = true, true
+		}
+		return !withdrawn
+	}
 posting:
 	for _, line := range due {
 		mu.Lock()
+		stillPacing()
 		halted := stop
 		mu.Unlock()
 		if halted {
@@ -268,6 +305,13 @@ posting:
 				return
 			}
 			defer release()
+			// Both waits above may outlast the census: check the pinned rule again last.
+			mu.Lock()
+			pacing := stillPacing()
+			mu.Unlock()
+			if !pacing {
+				return
+			}
 			started := time.Now() // a duration on this process's monotonic clock, never compared with stored time
 			r, perr := api.PostFleetLine(ctx, op.ID, lineID, *lease)
 			bulkMetrics.post(op.Kind, r, perr, time.Since(started))
@@ -313,6 +357,9 @@ posting:
 	if firstErr != nil {
 		return res, firstErr
 	}
+	// A withdrawal while the last posts ran (a snapshot post rolls back as FENCE_REFUSED)
+	// is still a withdrawal: the pass holds for it rather than looking unheld.
+	stillPacing()
 	// 6. Completion.
 	if res.Hold == "" && !stop {
 		_, finish, err := fleetDriveWork(db, op)
@@ -323,12 +370,41 @@ posting:
 			return api.finishDriven(ctx, res, op)
 		}
 	}
+	if withdrawn {
+		return api.holdWithdrawnPass(db, op, res)
+	}
 	// A pass cut short (an expired lease, a busy fence) has not shown the undecided lines recovered:
 	// clearing POST_ERROR here would restart the dependency auto-pause clock on every slow pass.
 	if err := api.holdForUndecidedLines(db, op, res); err != nil {
 		return res, err
 	}
 	return res, nil
+}
+
+// holdWithdrawnPass ends a pass whose pacing rule the census withdrew. A hold read from
+// the operation's own lines (undecided dependency lines keep POST_ERROR) is stored like
+// any pass's, so the dependency clock starts; otherwise the pass returns NOT_ACTIVATED,
+// a blocking hold that is this replica's view only and is not stored over a peer's.
+func (api *Api) holdWithdrawnPass(db *gorm.DB, op *FleetOperation, res *FleetDriveResult) (*FleetDriveResult, error) {
+	if err := api.holdForUndecidedLines(db, op, res); err != nil {
+		return res, err
+	}
+	if res.Hold == "" {
+		res.Hold = FleetHoldNotActivated
+		res.withdrawn = true
+	}
+	return res, nil
+}
+
+// fleetRunnableRemains is fleetPlannedRemains for the gauges: a snapshot operation's
+// runnable lines are its active wave's, never a later wave's waiting for its turn.
+func fleetRunnableRemains(db *gorm.DB, op *FleetOperation) (bool, error) {
+	if op.TargetKind != fleetTargetKindSnapshot {
+		return fleetPlannedRemains(db, op.ID)
+	}
+	var ids []int64
+	err := fleetDriverPlans(db, op).Limit(1).Pluck("operation_id", &ids).Error
+	return len(ids) > 0, err
 }
 
 // fleetDueLineUnion supplies the FROM clause of a typed FleetOperationLine read.
@@ -455,13 +531,13 @@ func (api *Api) fleetLease(ctx context.Context, op *FleetOperation) (*FleetLease
 
 // fleetAllowed is the most posting attempts this operation may start in a second: its own effective rate,
 // the tenant's cap shared among the tenant's running operations, and the instance's shared among the instance's.
-func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps FleetCaps) (int, error) {
+func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps FleetCaps, scale bool) (int, error) {
 	var tenantRunning, instanceRunning int64
 	if err := api.RDB.DB(ctx).Model(&FleetOperation{}).Where("dispatch = ?", FleetDispatchRunning).Count(&tenantRunning).Error; err != nil {
 		return 0, err
 	}
 	running := api.RDB.DB(core.WithSystemContext(ctx)).Model(&FleetOperation{}).Where("dispatch = ?", FleetDispatchRunning)
-	if api.FleetScalePacing() {
+	if scale {
 		// Split the instance by tenant first. Opening another operation
 		// must not buy another tenant's share of the instance.
 		running = running.Distinct("tenant_id")
@@ -470,7 +546,7 @@ func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps Fleet
 		return 0, err
 	}
 	allowed := int(op.EffPostsPerSecond)
-	if api.FleetScalePacing() {
+	if scale {
 		share := min(caps.TenantPostsPerSecond, caps.InstancePostsPerSecond/int(max(instanceRunning, 1)))
 		return min(allowed, max(1, share/int(max(tenantRunning, 1)))), nil
 	}
@@ -488,12 +564,12 @@ func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps Fleet
 // so the pacing bounds lock traffic and not only successful posts. It returns how many it granted.
 // now is a SQLite fixture input only; PostgreSQL ignores the caller's clock.
 func (api *Api) AcquireFleetPermits(ctx context.Context, opID uint, want, allowed int, now time.Time) (int, error) {
-	return api.acquireFleetPermits(ctx, opID, fleetTargetKindDeviceList, want, allowed, now, DefaultFleetCaps)
+	return api.acquireFleetPermits(ctx, opID, fleetTargetKindDeviceList, want, allowed, now, DefaultFleetCaps, api.fleetScaleMode())
 }
 
-func (api *Api) acquireFleetPermits(ctx context.Context, opID uint, target string, want, allowed int, now time.Time, caps FleetCaps) (int, error) {
-	if api.FleetScalePacing() {
-		return api.acquireFleetScalePermits(ctx, opID, target, want, allowed, caps)
+func (api *Api) acquireFleetPermits(ctx context.Context, opID uint, target string, want, allowed int, now time.Time, caps FleetCaps, mode fleetScaleMode) (int, error) {
+	if mode.on {
+		return api.acquireFleetScalePermits(ctx, opID, target, want, allowed, caps, mode)
 	}
 	db := api.RDB.DB(ctx)
 	if db.Dialector.Name() == "postgres" {
@@ -541,27 +617,79 @@ func (api *Api) acquireFleetPermits(ctx context.Context, opID uint, target strin
 	return granted, err
 }
 
-// touchFleetRuntime records the driver's heartbeat, progress and hold with single autocommit statements:
-// it never runs inside a transaction that holds another lock, so it sits outside the lock order.
+// touchFleetRuntime records the driver's heartbeat and progress (and a cleared hold) in one autocommit
+// statement, outside every lock order. A hold it stores goes through storeFleetHold.
 func (api *Api) touchFleetRuntime(ctx context.Context, op *FleetOperation, progressed *bool, hold *string) {
 	db := api.RDB.DB(ctx)
 	now := fleetTimestamp(db)
 	changes := map[string]any{"driver_seen_at": now}
-	if hold != nil {
-		changes["hold_code"] = *hold
-		if *hold != "" {
-			// hold_since is when THIS hold began: it moves only when the code changes.
-			changes["hold_seen_at"] = now
-			changes["hold_since"] = gorm.Expr("CASE WHEN hold_code <> ? THEN ? ELSE hold_since END", *hold, now)
-		} else {
-			changes["hold_seen_at"], changes["hold_since"] = nil, nil
-		}
+	if hold != nil && *hold == "" {
+		changes["hold_code"], changes["hold_seen_at"], changes["hold_since"] = "", nil, nil
 	}
 	if progressed != nil && *progressed {
 		changes["last_progress_at"] = now
 	}
 	// Best effort by design: a missed heartbeat is visible as STALLED, and must never fail the pass.
 	_ = db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).Updates(changes).Error
+	if hold != nil && *hold != "" {
+		_ = api.storeFleetHold(db, op, *hold)
+	}
+}
+
+// fleetHoldFenceWait bounds how long a pass waits for the operation's fence and runtime row to store its
+// hold. The write is best effort: one skipped is decided again by the next pass. A variable for tests.
+var fleetHoldFenceWait = "2s"
+
+// storeFleetHold stores a pass's hold only while the operation is still RUNNING in the epoch the pass
+// read, so a pass that decided its hold before a peer finished, paused or resumed the operation never
+// writes that stale hold over the peer's later decision. It reads that state under the operation's
+// fence taken SHARED, as the posting path does: a control transition holds the fence exclusively until
+// it commits, so the state read here is the committed one (a statement that merely waited for the
+// runtime row would still judge the operation from its snapshot taken before the wait). The runtime row
+// is then locked before anything is judged, so the statements after it read what committed while it
+// waited: posting shares the fence, and scale pacing holds the runtime row in its own transaction.
+// Lock order: the fence, then the runtime row; nothing that holds the runtime row waits for the fence.
+// POST_ERROR is stored only while a dependency line still qualifies, so a hold decided before a peer
+// recovered the line cannot lend its hold_since to a later, unrelated failure.
+func (api *Api) storeFleetHold(db *gorm.DB, op *FleetOperation, code string) error {
+	now := fleetTimestamp(db)
+	// hold_since is when THIS hold began: it moves only when the code changes.
+	since := gorm.Expr("CASE WHEN hold_code <> ? THEN ? ELSE hold_since END", code, now)
+	if op.TargetKind == fleetTargetKindSnapshot {
+		// A snapshot operation is not driven at all while snapshot activation is closed, so a hold
+		// it carried through such a gap says nothing about the time in between: its lines may have
+		// recovered meanwhile. Its clock restarts when no pass has seen the hold for longer than the
+		// executor's stall window, so a stale age is never lent to whatever fails next.
+		since = gorm.Expr("CASE WHEN hold_code <> ? OR hold_seen_at < ? THEN ? ELSE hold_since END",
+			code, fleetTimestampAfter(db, -fleetExecutorStall, time.Time{}), now)
+	}
+	held := map[string]any{"hold_code": code, "hold_seen_at": now, "hold_since": since}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := fleetSetLockTimeout(tx, fleetHoldFenceWait); err != nil {
+			return err
+		}
+		if err := fleetFence(tx, fleetOpKey(op.TenantId, op.ID), true, "HOLD"); err != nil {
+			return err
+		}
+		var locked FleetOperationRuntime
+		row := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("operation_id").
+			Where("operation_id = ?", op.ID).Limit(1).Find(&locked)
+		if row.Error != nil || row.RowsAffected == 0 {
+			return row.Error
+		}
+		var cur FleetOperation
+		n := tx.Select("id", "dispatch", "execution_epoch", "target_kind", "active_wave").
+			Where("id = ? AND dispatch = ? AND execution_epoch = ?", op.ID, FleetDispatchRunning, op.ExecutionEpoch).
+			Limit(1).Find(&cur)
+		if n.Error != nil || n.RowsAffected == 0 {
+			return n.Error
+		}
+		q := tx.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID)
+		if code == FleetHoldPostError {
+			q = q.Where("EXISTS (?)", fleetDependencyLines(tx, &cur).Select("1"))
+		}
+		return q.Updates(held).Error
+	})
 }
 
 // fleetAutoPause moves a RUNNING operation to PAUSED with a reason, through the same fence as any control

@@ -37,8 +37,38 @@ type fleetDriverState struct {
 }
 
 // FleetScalePacing keeps the service cadence and permit path on the same
-// side of the rolling-upgrade boundary. A tier grant cannot enable it.
-func (api *Api) FleetScalePacing() bool { return api.fleetDriver.scale }
+// side of the rolling-upgrade boundary. A tier grant cannot enable it. On an
+// opted-in install it follows the writer census, so the scale accounting only
+// runs while every device-management pod is this build with the opt-in, and
+// DriveFleetOperation holds an opted-in replica whose census is not open, so it
+// never counts permits the earlier way beside peers that count them the scale way.
+func (api *Api) FleetScalePacing() bool { return api.fleetScaleMode().on }
+
+// fleetScaleMode is one pass's accounting rule, decided once and pinned to the census
+// lease it was decided under, so a pass that sampled the scale rule cannot go on
+// charging scale permits, or posting under them, after the census withdrew it.
+type fleetScaleMode struct {
+	on bool
+	// held is nil where no census can change the rule mid-pass.
+	held func() bool
+}
+
+func (m fleetScaleMode) holds() bool { return m.held == nil || m.held() }
+
+func (api *Api) fleetScaleMode() fleetScaleMode {
+	if !api.fleetDriver.scale {
+		return fleetScaleMode{}
+	}
+	c := api.snapshotScale
+	if c == nil {
+		return fleetScaleMode{on: true}
+	}
+	l, ok := c.snapshotLease()
+	if !ok {
+		return fleetScaleMode{held: func() bool { return false }}
+	}
+	return fleetScaleMode{on: true, held: func() bool { return c.holdsSnapshotLease(l) }}
+}
 
 type fleetDriverCandidate struct {
 	TenantID string `gorm:"column:tenant_id"`
@@ -68,6 +98,9 @@ func (api *Api) fleetDriverCandidates(ctx context.Context) ([]fleetDriverCandida
 	return candidates, err
 }
 
+// fleetDriverSlotHook, when set by a test, runs as a worker starts waiting for a slot.
+var fleetDriverSlotHook func()
+
 // acquireFleetDriverPost shares slots across every operation and overlapping pass on a replica.
 func (api *Api) acquireFleetDriverPost(ctx context.Context) (func(), error) {
 	state := &api.fleetDriver
@@ -81,6 +114,9 @@ func (api *Api) acquireFleetDriverPost(ctx context.Context) (func(), error) {
 	}
 	posts := state.posts
 	state.Unlock()
+	if fleetDriverSlotHook != nil {
+		fleetDriverSlotHook()
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()

@@ -61,7 +61,7 @@ var (
 		string(ledger.SettlementResolvedFailed), string(ledger.SettlementServerApplied)}
 	bulkChangeBases          = []string{"REPORT_LOG", "LATEST_STATE", bulkChangeNoBasis}
 	bulkChangeAuthority      = []string{"qualified", "revoked", "unavailable"}
-	bulkChangeFenceActions   = []string{"POST", "CREATE", fleetEventStart, fleetEventPause, fleetEventResume, fleetEventAbort, fleetEventExpire, fleetEventAutoPause, fleetEventDispatched, "RESOLVE", "RETENTION"}
+	bulkChangeFenceActions   = []string{"POST", "CREATE", fleetEventStart, fleetEventPause, fleetEventResume, fleetEventAbort, fleetEventExpire, fleetEventAutoPause, fleetEventDispatched, "RESOLVE", "RETENTION", "HOLD"}
 	bulkChangeAdmission      = []string{"quota", "busy"}
 	bulkChangeMaintainTables = []string{"lines", "events", "contracts", "runtime", "operations"}
 )
@@ -507,7 +507,7 @@ func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample)
 		Dispatch string
 		N        int64
 	}
-	if err := db.Model(&FleetOperation{}).Scopes(fleetDrivableScope).Select("dispatch, count(*) AS n").
+	if err := db.Model(&FleetOperation{}).Scopes(fleetMonitoredScope).Select("dispatch, count(*) AS n").
 		Group("dispatch").Scan(&counts).Error; err != nil {
 		return err
 	}
@@ -516,7 +516,7 @@ func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample)
 	}
 
 	var running []FleetOperation
-	if err := db.Scopes(fleetDrivableScope).Select("id", "state_changed_at").
+	if err := db.Scopes(fleetMonitoredScope).Select("id", "state_changed_at", "target_kind", "active_wave").
 		Where("dispatch = ?", FleetDispatchRunning).Find(&running).Error; err != nil {
 		return err
 	}
@@ -532,7 +532,12 @@ func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample)
 				continue
 			}
 		}
-		planned, err := fleetPlannedRemains(db, op.ID)
+		// A snapshot operation is not runnable while activation is closed: it waits for
+		// the writers to converge, which the stall alerts do not describe.
+		if op.TargetKind == fleetTargetKindSnapshot && !api.snapshotActivated() {
+			continue
+		}
+		planned, err := fleetRunnableRemains(db, &op)
 		if err != nil {
 			return err
 		}
