@@ -1022,6 +1022,7 @@ func TestClientCredentialsUnscopedPolicy(t *testing.T) {
 					// A late refusal could hide a signed token. Any call to the issuer must fail this test.
 					e.m.issuer = nil
 				}
+				logs := logSink.Capture(t)
 				rec := e.grant(t, id, secret, tc.params...)
 				ctx := t.Context()
 				acct, err := e.store.ServiceAccountByClientId(ctx, id)
@@ -1036,6 +1037,9 @@ func TestClientCredentialsUnscopedPolicy(t *testing.T) {
 					require.Contains(t, body.ErrorDescription, "scope")
 					require.Contains(t, body.ErrorDescription, "resource")
 					require.Empty(t, decode(t, rec).AccessToken)
+					// Neither the refusal nor anything logged for it echoes the client secret.
+					require.NotContains(t, rec.Body.String(), secret)
+					require.NotContains(t, logs.String(), secret)
 					require.Nil(t, acct.Secrets[0].LastUsedAt)
 					require.Zero(t, audits)
 					require.Equal(t, map[string]float64{"rejected": 1}, e.unscoped(t))
@@ -1066,15 +1070,23 @@ func TestClientCredentialsObserveUnscoped(t *testing.T) {
 				id, secret := e.account(t, "acme", "ci", nil, "device:read", "command:write")
 				logs := logSink.Capture(t)
 
+				var tokens []string
 				for _, scope := range []string{"", "   "} {
 					rec := e.grant(t, id, secret, "resource", rMCP, "scope", scope)
 					require.Equal(t, http.StatusOK, rec.Code, "scope %q: %s", scope, rec.Body.String())
 					c := mustClaims(t, e.ccEnv, rec)
 					require.ElementsMatch(t, []string{"device:read", "command:write"}, c.Authorities,
 						"an observed request still carries the account's full authorities")
+					tokens = append(tokens, decode(t, rec).AccessToken)
 				}
 				require.Equal(t, map[string]float64{"would_reject": 2}, e.unscoped(t))
 				require.Equal(t, 1, lineCount(logs.String(), warnUnscoped))
+				// The warning names the client, never its secret or the token it was issued.
+				require.NotContains(t, logs.String(), secret)
+				for _, tok := range tokens {
+					require.NotEmpty(t, tok)
+					require.NotContains(t, logs.String(), tok)
+				}
 
 				// Counterweights: a scope, or no resource, is not counted.
 				before := e.unscoped(t)
