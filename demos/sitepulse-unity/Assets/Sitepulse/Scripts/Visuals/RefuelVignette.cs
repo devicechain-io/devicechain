@@ -8,7 +8,9 @@ using UnityEngine.Rendering;
 namespace DeviceChain.Sitepulse.Visuals
 {
     /// <summary>
-    /// The refuel bay at work: while a haul truck stands in the bay, a fuel attendant holds the
+    /// The refuel bay at work: when a haul truck stops in the bay, the fuel attendant walks over from the dispenser with the nozzle,
+    /// reaches out and couples it, holds it while the tank fills, and when the truck leaves uncouples and walks back. While it stands
+    /// there the attendant holds the
     /// dispenser's hose to the truck's fast-fill coupling; otherwise the attendant waits by the
     /// dispenser. The hose hangs from the dispenser's outlet to the attendant's hand and runs on to
     /// the coupling (the truck's <c>FuelCoupling</c> node). While it does, the truck's dust cap
@@ -37,10 +39,15 @@ namespace DeviceChain.Sitepulse.Visuals
         const string CouplingNode = "FuelCoupling", CapNode = "FuelCouplingCap", DispenserHoseNode = "DispenserHose";
         // the attendant's hand holds the nozzle this far outboard of the coupling's mouth
         const float NozzleLength = 0.14f;
-        // the worker's right hand, in its frame (it faces +Z)
-        static readonly Vector3 Hand = new Vector3(0.3f, 1.36f, 0.6f);
 
-        GameObject attendant, hose;
+        FuelAttendant attendant;
+        GameObject hose;
+        // the walk between the dispenser and the truck's side, and the reach to the coupling (seconds)
+        const float WalkS = 2.2f, ReachS = 0.9f;
+        float walk, reach, stride;   // 0 at the dispenser .. 1 at the truck; 0 arm down .. 1 coupled; metres walked
+        Vector3 serviceAt, couplingAt;
+        Quaternion serviceFace;
+        bool haveService;
         Mesh hoseMesh;
         Vector3 lastA, lastB, lastC;
         MachineRig served;
@@ -63,10 +70,10 @@ namespace DeviceChain.Sitepulse.Visuals
             QuarryEffects.Active.Remove(this);
             Serve(null);
             ShowDispenserHose(true);
-            if (attendant != null) DestroyImmediate(attendant);
+            if (attendant != null) DestroyImmediate(attendant.gameObject);
             if (hose != null) DestroyImmediate(hose);
             if (hoseMesh != null) DestroyImmediate(hoseMesh);
-            attendant = hose = null;
+            attendant = null; hose = null;
         }
 
         void Update()
@@ -81,9 +88,7 @@ namespace DeviceChain.Sitepulse.Visuals
             if (fleet == null || fuelTank == null || worker == null || terrain == null || !terrain.Built) return;
             if (attendant == null)
             {
-                attendant = Instantiate(worker, transform);
-                attendant.name = "Fuel attendant";
-                foreach (var t in attendant.GetComponentsInChildren<Transform>(true)) t.gameObject.hideFlags = HideFlags.DontSave;
+                attendant = FuelAttendant.Build(transform, worker);
                 hose = new GameObject("Fuel hose") { hideFlags = HideFlags.DontSave };
                 hose.transform.SetParent(transform, false);
                 hoseMesh = new Mesh { name = "FuelHose", hideFlags = HideFlags.DontSave };
@@ -107,31 +112,69 @@ namespace DeviceChain.Sitepulse.Visuals
             }
             var outlet = fuelTank.TransformPoint(Outlet);
             Serve(truck);
+            // where the attendant waits: beside the dispenser, facing the bay
+            var home = fuelTank.TransformPoint(new Vector3(0.4f, 0f, 3.6f));
+            home.y = terrain.HeightAt(home.x, home.z);
+            var homeFace = Quaternion.LookRotation(Vector3.ProjectOnPlane(fuelTank.forward, Vector3.up), Vector3.up);
             if (truck != null)
             {
-                // at the truck's side, facing it, holding the nozzle on the coupling
+                // at the truck's side, facing it, the nozzle on the coupling
                 var tt = truck.transform;
-                var c = coupling != null ? coupling.position : tt.TransformPoint(Coupling);
-                var outward = tt.right * (Vector3.Dot(c - tt.position, tt.right) < 0f ? -1f : 1f);
-                var face = Quaternion.LookRotation(Vector3.ProjectOnPlane(-outward, Vector3.up), Vector3.up);
-                var at = c + outward * NozzleLength - face * new Vector3(Hand.x, 0f, Hand.z);
-                at.y = terrain.HeightAt(at.x, at.z);
-                attendant.transform.SetPositionAndRotation(at, face);
-                hose.SetActive(true);
-                ShowCap(false);
-                ShowDispenserHose(false);
-                Hang(outlet, attendant.transform.TransformPoint(Hand), c);
+                couplingAt = coupling != null ? coupling.position : tt.TransformPoint(Coupling);
+                var outward = tt.right * (Vector3.Dot(couplingAt - tt.position, tt.right) < 0f ? -1f : 1f);
+                serviceFace = Quaternion.LookRotation(Vector3.ProjectOnPlane(-outward, Vector3.up), Vector3.up);
+                serviceAt = couplingAt + outward * (NozzleLength + 0.55f);
+                serviceAt.y = terrain.HeightAt(serviceAt.x, serviceAt.z);
+                haveService = true;
+            }
+            // walk over, then reach; on the way back, let go first, then walk
+            var before = walk;
+            if (truck != null)
+            {
+                if (walk < 1f) walk = Mathf.Min(1f, walk + dt / WalkS);
+                else reach = Mathf.Min(1f, reach + dt / ReachS);
             }
             else
             {
-                // waiting beside the dispenser, facing the bay
-                var at = fuelTank.TransformPoint(new Vector3(0.4f, 0f, 3.6f));
-                at.y = terrain.HeightAt(at.x, at.z);
-                var face = Quaternion.LookRotation(Vector3.ProjectOnPlane(fuelTank.forward, Vector3.up), Vector3.up);
-                attendant.transform.SetPositionAndRotation(at, face);
-                hose.SetActive(false);
-                ShowDispenserHose(true);
+                if (reach > 0f) reach = Mathf.Max(0f, reach - dt / (ReachS * 0.7f));
+                else walk = Mathf.Max(0f, walk - dt / WalkS);
             }
+            if (!haveService) { serviceAt = home; serviceFace = homeFace; couplingAt = home; }
+            var e = walk * walk * (3f - 2f * walk);
+            var feet = Vector3.Lerp(home, serviceAt, e);
+            feet.y = terrain.HeightAt(feet.x, feet.z);
+            var moving = walk > 0f && walk < 1f;
+            stride += Mathf.Abs(walk - before) * Vector3.Distance(home, serviceAt);
+            // facing: toward where it walks while walking, then the truck (or the bay) when there
+            var heading = serviceAt - home; heading.y = 0f;
+            var walkFace = heading.sqrMagnitude > 1e-4f ? Quaternion.LookRotation(truck != null ? heading : -heading, Vector3.up) : homeFace;
+            // turning in the last stretch at either end: to the truck on arriving there, to the bay on arriving home
+            var face = walk >= 1f ? serviceFace : walk <= 0f ? homeFace
+                : walk > 0.85f ? Quaternion.Slerp(walkFace, serviceFace, Mathf.InverseLerp(0.85f, 1f, walk))
+                : walk < 0.15f ? Quaternion.Slerp(walkFace, homeFace, Mathf.InverseLerp(0.15f, 0f, walk))
+                : walkFace;
+            // the hand: carried at the hip with the nozzle, then out to the coupling's mouth
+            var r = reach * reach * (3f - 2f * reach);
+            Vector3? hand = null;
+            if (walk >= 1f && haveService)
+            {
+                var mouth = couplingAt + (serviceAt - couplingAt).normalized * NozzleLength;
+                mouth.y = couplingAt.y;
+                var rest = feet + face * new Vector3(0.32f, 0.95f, 0.25f);
+                hand = Vector3.Lerp(rest, mouth, r);
+            }
+            attendant.Pose(feet, face, stride, moving, hand);
+            var carrying = walk > 0f;
+            hose.SetActive(carrying);
+            ShowDispenserHose(!carrying);
+            ShowCap(!(reach > 0.95f && truck != null));
+            if (carrying)
+            {
+                // the nozzle goes into the coupling only once the hand is there
+                var nozzle = reach > 0.95f ? couplingAt : attendant.Hand + face * new Vector3(0f, -0.05f, 0.18f);
+                Hang(outlet, attendant.Hand, nozzle);
+            }
+            if (walk <= 0f && truck == null) haveService = false;
         }
 
         /// <summary>Switch to serving <paramref name="truck"/> (or none): the last truck's dust cap goes back on.</summary>
