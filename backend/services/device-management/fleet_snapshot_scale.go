@@ -75,47 +75,59 @@ var dmImage = regexp.MustCompile(`(^|/)device-management([:@]|$)`)
 
 // scalePods keeps every pod that runs device-management code, whatever its release: by its
 // area label, its container's name or its image. A pod matched by any one of the three is
-// counted, so a predecessor that names itself differently is still seen.
+// counted, so a predecessor that names itself differently is still seen. Every matching
+// container of a pod is its own entry (with the pod's UID), so a second device-management
+// container of another build, or without the opt-in, is judged like any other writer.
 func scalePods(pods []scalePod) []model.SnapshotScalePod {
 	var out []model.SnapshotScalePod
 	for _, p := range pods {
 		area := p.Metadata.Labels["devicechain.io/functional-area"] == "device-management"
-		at := -1
+		var matched []int
 		for i, c := range p.Spec.Containers {
 			if c.Name == "device-management" || dmImage.MatchString(c.Image) {
-				at = i
-				break
+				matched = append(matched, i)
 			}
 		}
-		if !area && at < 0 {
+		if !area && len(matched) == 0 {
 			continue
 		}
-		if at < 0 && len(p.Spec.Containers) > 0 {
-			at = 0
-		}
-		var image, name string
-		var optedIn bool
-		if at >= 0 {
-			c := p.Spec.Containers[at]
-			image, name = c.Image, c.Name
-			// The chart sets the opt-in as a literal value. Anything else (absent,
-			// "false", a reference the census cannot read) counts as not opted in.
-			for _, e := range c.Env {
-				if e.Name == model.EnvSnapshotScalePreview {
-					optedIn = e.Value == "true"
-				}
+		if len(matched) == 0 {
+			matched = []int{-1}
+			if len(p.Spec.Containers) > 0 {
+				matched[0] = 0
 			}
 		}
-		pod := model.SnapshotScalePod{UID: p.Metadata.UID, Image: image, OptedIn: optedIn,
-			Finished: p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed"}
-		for _, s := range p.Status.ContainerStatuses {
-			if s.Name == name {
-				pod.ImageID = s.ImageID
-			}
+		for _, at := range matched {
+			out = append(out, scaleContainer(p, at))
 		}
-		out = append(out, pod)
 	}
 	return out
+}
+
+// scaleContainer is the census entry for container at of pod p (at < 0: a labelled pod with
+// no containers, which can never be clean).
+func scaleContainer(p scalePod, at int) model.SnapshotScalePod {
+	var image, name string
+	var optedIn bool
+	if at >= 0 {
+		c := p.Spec.Containers[at]
+		image, name = c.Image, c.Name
+		// The chart sets the opt-in as a literal value. Anything else (absent,
+		// "false", a reference the census cannot read) counts as not opted in.
+		for _, e := range c.Env {
+			if e.Name == model.EnvSnapshotScalePreview {
+				optedIn = e.Value == "true"
+			}
+		}
+	}
+	pod := model.SnapshotScalePod{UID: p.Metadata.UID, Image: image, OptedIn: optedIn,
+		Finished: p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed"}
+	for _, s := range p.Status.ContainerStatuses {
+		if s.Name == name {
+			pod.ImageID = s.ImageID
+		}
+	}
+	return pod
 }
 
 func inClusterSnapshotScaleInventory(getenv func(string) string, mount string) model.SnapshotScaleInventory {

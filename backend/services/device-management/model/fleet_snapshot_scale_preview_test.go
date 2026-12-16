@@ -181,6 +181,7 @@ func TestSnapshotScaleCensusRefusesAnyOtherWriter(t *testing.T) {
 		{"same build, not opted in", other(func(p *SnapshotScalePod) { p.OptedIn = false }), nil},
 		{"self not opted in", []SnapshotScalePod{{UID: "self", Image: scaleImage, ImageID: scaleDigest}}, nil},
 		{"self without a digest", []SnapshotScalePod{{UID: "self", Image: scaleImage, OptedIn: true}}, nil},
+		{"self pod carries a second writer", []SnapshotScalePod{scalePod("self"), {UID: "self", Image: "old", OptedIn: true}}, nil},
 		{"self finished", []SnapshotScalePod{{UID: "self", Image: scaleImage, ImageID: scaleDigest, OptedIn: true, Finished: true}}, nil},
 		{"empty inventory", nil, nil},
 		{"read failed", []SnapshotScalePod{scalePod("self")}, errors.New("boom")},
@@ -304,7 +305,7 @@ func TestSnapshotScaleUnconvergedReplicaDrivesNothing(t *testing.T) {
 	scaleDriver(t, e)
 	c, clock := newScaleCensus()
 	e.api.snapshotScale = c
-	require.Equal(t, FleetDriveResult{}, *e.drive(t), "an unconverged opted-in replica must not drive")
+	require.Equal(t, FleetDriveResult{Hold: FleetHoldNotActivated}, *e.drive(t), "an unconverged opted-in replica must not drive")
 	require.EqualValues(t, 3, e.count(t, FleetPostingPlanned))
 
 	settle(t, c, clock, []SnapshotScalePod{scalePod("self")})

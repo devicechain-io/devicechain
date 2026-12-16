@@ -343,3 +343,59 @@ func TestSnapshotGaugesReadHoldsAndTheActiveWave(t *testing.T) {
 	refresh()
 	require.Equal(t, 1.0, testutil.ToFloat64(bulkMetrics.holds.WithLabelValues(FleetHoldNotActivated)))
 }
+
+// The second clock reading is judged against the read bound too: a stall that pushes the
+// answer past the bound closes the lease even while the old one is still live.
+func TestSnapshotScaleCensusRereadsTheReadBoundBeforeRenewing(t *testing.T) {
+	c, clock := newScaleCensus()
+	clean := []SnapshotScalePod{scalePod("self")}
+	settle(t, c, clock, clean)
+	opened := clock.now // the lease runs to opened+10s
+	reads := 0
+	c.now = func() time.Time {
+		reads++
+		if reads == 1 {
+			return opened.Add(5500 * time.Millisecond)
+		}
+		return opened.Add(7500 * time.Millisecond)
+	}
+	c.observe(opened.Add(5*time.Second), clean, nil)
+	c.now = func() time.Time { return opened.Add(7500 * time.Millisecond) }
+	require.False(t, c.activated(), "an answer past the read bound must close, not renew")
+}
+
+// A withdrawal while the pass's last post runs still holds the operation NOT_ACTIVATED,
+// returned and stored, instead of leaving it looking unheld.
+func TestSnapshotScaleWithdrawalDuringTheLastPostHolds(t *testing.T) {
+	e := driveFixture(t, 1, FleetSafetyRequest{})
+	scaleDriver(t, e)
+	c, _ := censusRoute(t, e.api)
+	fleetPostHook = func(stage string, _ *gorm.DB) {
+		if stage == "claimed" {
+			c.withdraw()
+		}
+	}
+	t.Cleanup(func() { fleetPostHook = nil })
+	res := e.drive(t)
+	require.Equal(t, FleetHoldNotActivated, res.Hold)
+	var rt FleetOperationRuntime
+	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", e.op.ID).First(&rt).Error)
+	require.Equal(t, FleetHoldNotActivated, rt.HoldCode)
+}
+
+// An unconverged opted-in replica records NOT_ACTIVATED on every pass, snapshot
+// operations included, so the hold stays fresh while the census stays closed.
+func TestSnapshotScaleUnconvergedReplicaKeepsTheHoldFresh(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	e.api.fleetSnapshots = nil
+	e.api.snapshotScale, _ = newScaleCensus()
+	e.api.fleetDriver.scale = true
+	res, err := e.api.DriveFleetOperation(e.ctx, e.op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	require.Equal(t, FleetHoldNotActivated, res.Hold)
+	require.Zero(t, res.Posted)
+	var rt FleetOperationRuntime
+	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", e.op.ID).First(&rt).Error)
+	require.Equal(t, FleetHoldNotActivated, rt.HoldCode)
+	require.True(t, rt.HoldSeenAt.Valid)
+}

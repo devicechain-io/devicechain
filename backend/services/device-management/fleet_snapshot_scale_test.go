@@ -144,3 +144,38 @@ func TestSnapshotScaleInventoryCountsEveryDeviceManagementPod(t *testing.T) {
 	_, err = inClusterSnapshotScaleInventory(func(string) string { return "" }, mount)(context.Background())
 	require.Error(t, err, "outside a cluster the census cannot pass")
 }
+
+// A pod with a second device-management container yields an entry per container, so the
+// census judges the second writer too, in either container order.
+func TestSnapshotScaleInventoryCountsEveryDeviceManagementContainer(t *testing.T) {
+	const cand, candID = "reg/device-management:new", "reg/device-management@sha256:aa"
+	for _, order := range []string{"candidate first", "candidate second"} {
+		t.Run(order, func(t *testing.T) {
+			good := map[string]any{"name": "device-management", "image": cand,
+				"env": []any{map[string]any{"name": model.EnvSnapshotScalePreview, "value": "true"}}}
+			old := map[string]any{"name": "dm-old", "image": "ghcr.io/devicechain-io/device-management:v1.16.0"}
+			containers := []any{good, old}
+			if order == "candidate second" {
+				containers = []any{old, good}
+			}
+			raw, err := json.Marshal(map[string]any{
+				"metadata": map[string]any{"uid": "self", "labels": map[string]any{"devicechain.io/functional-area": "device-management"}},
+				"spec":     map[string]any{"containers": containers},
+				"status": map[string]any{"phase": "Running", "containerStatuses": []any{
+					map[string]any{"name": "device-management", "imageID": candID},
+					map[string]any{"name": "dm-old", "imageID": "ghcr.io/devicechain-io/device-management@sha256:bb"}}},
+			})
+			require.NoError(t, err)
+			var pod scalePod
+			require.NoError(t, json.Unmarshal(raw, &pod))
+			got := scalePods([]scalePod{pod})
+			require.Len(t, got, 2)
+			images := map[string]bool{}
+			for _, p := range got {
+				require.Equal(t, "self", p.UID)
+				images[p.Image] = true
+			}
+			require.True(t, images[cand] && images["ghcr.io/devicechain-io/device-management:v1.16.0"], "%+v", got)
+		})
+	}
+}
