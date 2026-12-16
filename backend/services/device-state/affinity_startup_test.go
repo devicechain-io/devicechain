@@ -19,6 +19,11 @@ func TestDeviceAffinityRefusesStartup(t *testing.T) {
 	}{
 		{"on", `"on"`, []string{"projection.deviceAffinity=on refused", "names no relational store login", "legacy role"}},
 		{"unknown", `"auto"`, []string{"projection.deviceAffinity", "off or on"}},
+		{"uppercase off", `"OFF"`, []string{"projection.deviceAffinity", "off or on"}},
+		{"uppercase on", `"ON"`, []string{"projection.deviceAffinity", "off or on"}},
+		{"padded", `" off "`, []string{"projection.deviceAffinity", "off or on"}},
+		{"newline", `"on\n"`, []string{"projection.deviceAffinity", "off or on"}},
+		{"whitespace", `"   "`, []string{"projection.deviceAffinity", "off or on"}},
 		{"empty", `""`, []string{"projection.deviceAffinity", "off or on"}},
 		{"null", `null`, []string{"projection.deviceAffinity", "off or on"}},
 		{"boolean", `false`, []string{"projection.deviceAffinity", "off or on"}},
