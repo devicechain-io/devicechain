@@ -198,6 +198,36 @@ func TestSnapshotCopyWithdrawal(t *testing.T) {
 	require.Empty(t, f.lines(f.op()))
 }
 
+// Convergence lost while the reservation is inside its transaction, after the admission
+// locks and the activation check under them have passed (here: at the header INSERT),
+// still leaves no header and no runtime row. Only the check before commit can catch this.
+func TestSnapshotReservationWithdrawnInsideItsTransaction(t *testing.T) {
+	armed(t)
+	f := newSnapshotCopyFixture(t, 2)
+	in, p := activateSnapshotFixture(t, f.api)
+	a := f.api.fleetSnapshots
+	withdrawn := false
+	require.NoError(t, f.db.Callback().Create().Before("gorm:create").Register("test:withdraw", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*FleetOperation); ok && !withdrawn {
+			withdrawn = true
+			a.publish(time.Now(), in, nil)
+		}
+	}))
+	t.Cleanup(func() { _ = f.db.Callback().Create().Remove("test:withdraw") })
+	_, err := f.api.CreateFleetSnapshotOperation(f.ctx, &f.snap.Token, f.req, nil, nil, "creator")
+	require.True(t, withdrawn, "the reservation reached its header INSERT")
+	require.ErrorIs(t, err, errSnapshotInactive)
+	require.Nil(t, f.op())
+	var runtime int64
+	require.NoError(t, f.db.Model(&FleetOperationRuntime{}).Count(&runtime).Error)
+	require.Zero(t, runtime)
+	// The same request succeeds once convergence is back.
+	a.publish(time.Now(), in, []rolloutfence.Process{p})
+	op, err := f.api.CreateFleetSnapshotOperation(f.ctx, &f.snap.Token, f.req, nil, nil, "creator")
+	require.NoError(t, err)
+	require.NotNil(t, op)
+}
+
 func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	armed(t)
 	f := newSnapshotCopyFixture(t, 3)

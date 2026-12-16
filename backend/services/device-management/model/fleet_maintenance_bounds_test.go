@@ -102,22 +102,34 @@ func TestFleetRetentionChunksEvidenceBeforeStampingTombstone(t *testing.T) {
 	require.NoError(t, api.RDB.DB(ctx).CreateInBatches(&lines, 100).Error)
 	require.NoError(t, api.RDB.DB(ctx).CreateInBatches(&events, 100).Error)
 	require.NoError(t, api.RDB.DB(ctx).CreateInBatches(&contracts, 100).Error)
-	require.NoError(t, api.RetainFleetOperations(ctx, now))
-	for _, model := range []any{&FleetOperationLine{}, &FleetOperationEvent{}, &FleetOperationContract{}} {
-		var n int64
-		query := api.RDB.DB(ctx).Model(model).Where("operation_id = ?", op.ID)
-		if _, ok := model.(*FleetOperationContract); ok {
-			query = query.Where("body <> ''")
+	remaining := func() []int64 {
+		var out []int64
+		for _, model := range []any{&FleetOperationLine{}, &FleetOperationEvent{}, &FleetOperationContract{}} {
+			var n int64
+			query := api.RDB.DB(ctx).Model(model).Where("operation_id = ?", op.ID)
+			if _, ok := model.(*FleetOperationContract); ok {
+				query = query.Where("body <> ''")
+			}
+			require.NoError(t, query.Count(&n).Error)
+			out = append(out, n)
 		}
-		require.NoError(t, query.Count(&n).Error)
-		require.Equal(t, int64(1), n, "each table mutation is bounded to 10000 rows")
+		return out
 	}
 	var got FleetOperation
-	require.NoError(t, api.RDB.DB(ctx).First(&got, op.ID).Error)
-	require.False(t, got.LinesPurgedAt.Valid)
+	purged := func() bool {
+		require.NoError(t, api.RDB.DB(ctx).First(&got, op.ID).Error)
+		return got.LinesPurgedAt.Valid
+	}
+	// Each table mutation is bounded to 10000 rows. Contract bodies keep the seal
+	// until the last line is gone, so they are emptied only on the pass after.
 	require.NoError(t, api.RetainFleetOperations(ctx, now))
-	require.NoError(t, api.RDB.DB(ctx).First(&got, op.ID).Error)
-	require.True(t, got.LinesPurgedAt.Valid)
+	require.Equal(t, []int64{1, 1, 10001}, remaining(), "lines, events, sealed contracts")
+	require.False(t, purged())
+	require.NoError(t, api.RetainFleetOperations(ctx, now))
+	require.Equal(t, []int64{0, 0, 1}, remaining())
+	require.False(t, purged())
+	require.NoError(t, api.RetainFleetOperations(ctx, now))
+	require.True(t, purged())
 }
 
 func TestFleetOpenRetentionContinuesAfterEvidenceClosure(t *testing.T) {
