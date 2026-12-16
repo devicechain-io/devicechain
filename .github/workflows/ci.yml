@@ -122,6 +122,7 @@ jobs:
       # install terminal UI compiles, none of the install command's own files or its preflight, and
       # no Go file in backend/cli that only a Windows build compiles.
       tui_windows: ${{ steps.select.outputs.tui_windows }}
+      demo_checks: ${{ steps.select.outputs.demo_checks }}
       # The image-smoke legs this run executes: the images whose module runs whole (or one of
       # their image inputs changed), from hack/ci-select.py; every image off a pull request, except
       # none on a push to main (a cache warm-up).
@@ -143,6 +144,7 @@ jobs:
       - name: Discover services
         id: svc
         run: |
+          bash hack/list-services.sh --self-test
           services="$(hack/list-services.sh)"
           echo "services=$services" >> "$GITHUB_OUTPUT"
           echo "Services: $services"
@@ -393,6 +395,12 @@ jobs:
           case "$migrations" in true|false) ;; *) echo "::error::migrations verdict is '$migrations'"; exit 1 ;; esac
           fleet_runner="$(jq -r '.fleet_runner' <<<"$sel")"
           case "$fleet_runner" in true|false) ;; *) echo "::error::fleet_runner verdict is '$fleet_runner'"; exit 1 ;; esac
+          demo_checks="$(jq -r '.demo_checks | booleans' <<<"$sel")"
+          case "$demo_checks" in
+            true) ;;
+            false) [ "$GITHUB_EVENT_NAME" = pull_request ] || exit 1 ;;
+            *) echo "::error::missing or invalid demo_checks verdict"; exit 1 ;;
+          esac
           tui_windows="$(jq -r '.tui_windows' <<<"$sel")"
           case "$tui_windows" in true|false) ;; *) echo "::error::tui_windows verdict is '$tui_windows'"; exit 1 ;; esac
           smoke="$(jq -c '.smoke' <<<"$sel")"
@@ -431,6 +439,7 @@ jobs:
             echo "migrations=$migrations"
             echo "fleet_runner=$fleet_runner"
             echo "tui_windows=$tui_windows"
+            echo "demo_checks=$demo_checks"
             echo "smoke=$smoke"
             echo "draft=$draft"
           } >> "$GITHUB_OUTPUT"
@@ -505,6 +514,8 @@ jobs:
         run: |
           python3 hack/check-no-untagged-wallclock.py --self-test
           python3 hack/check-no-untagged-wallclock.py
+          python3 hack/ci-test-inventory-selftest.py
+          python3 hack/ci-test-inventory.py routes
           bash hack/check-perf-count.sh --self-test
 
       # The release-candidate run script's exit-code, stop and liveness handling, against
@@ -820,7 +831,7 @@ jobs:
 
       # Which packages (and, for a shard, which tests) this leg runs; the test and race steps both
       # read the result. hack/go-leg.sh derives a catch-all as `go list ./...` minus the split
-      # packages and proves the arithmetic, and deals a shard round-robin over `go test -list`,
+      # packages and proves the arithmetic, and partitions shards using `go test -list`,
       # less the package's ALONE tests (LEG_SKIP_TESTS), each of which runs by name in a leg of
       # its own (LEG_TESTS): a test too long for any shard to balance (hack/ci-select.py ALONE).
       - name: Resolve this leg's packages
@@ -1116,7 +1127,11 @@ jobs:
         working-directory: ${{ matrix.entry.module }}
         env:
           DECODE_PERF_GATE: "1"
-        run: go test -count=1 -p 1 -timeout 10m -run '^(TestFixedCostNativesDoNotScaleWithTheFrame|TestNativeCostChecksFlagUnderDeclaration)' -v ./payloaddecode/
+        run: |
+          set -o pipefail
+          go test -count=1 -p 1 -timeout 10m -run '^(TestFixedCostNativesDoNotScaleWithTheFrame|TestNativeCostChecksFlagUnderDeclaration)$' -json ./payloaddecode/ |
+            tee /dev/stderr | bash "$GITHUB_WORKSPACE/hack/check-perf-count.sh" \
+              TestFixedCostNativesDoNotScaleWithTheFrame TestNativeCostChecksFlagUnderDeclaration
 
       # The docs-command gate (backend/cli/cmd/docs_commands_test.go) already ran in the
       # step above: every `dcctl` invocation in a shell block of the published docs, in
@@ -2846,6 +2861,8 @@ jobs:
   #     package's Unity host project run in batch mode remains the final check.
   # ---------------------------------------------------------------------------
   sim-traffic:
+    needs: discover
+    if: needs.discover.outputs.demo_checks != 'false'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2901,6 +2918,8 @@ jobs:
   # job runs Unity; the demos' own EditMode suites run in the Editor.
   # ---------------------------------------------------------------------------
   demo-platform:
+    needs: discover
+    if: needs.discover.outputs.demo_checks != 'false'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2941,6 +2960,8 @@ jobs:
   # under NUnit. The uGUI views (Runtime/Ugui) need the ugui package and are compiled by Unity.
   # ---------------------------------------------------------------------------
   demo-hud:
+    needs: discover
+    if: needs.discover.outputs.demo_checks != 'false'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2977,6 +2998,8 @@ jobs:
   # and net8.0 with warnings as errors, and runs the tests under NUnit. No CI job runs Unity.
   # ---------------------------------------------------------------------------
   towerpulse-model:
+    needs: discover
+    if: needs.discover.outputs.demo_checks != 'false'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -3011,6 +3034,8 @@ jobs:
   # under NUnit. The engine-bound layers are compiled by unity-compile-check; no CI job runs Unity.
   # ---------------------------------------------------------------------------
   harborpulse-model:
+    needs: discover
+    if: needs.discover.outputs.demo_checks != 'false'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -4162,6 +4187,8 @@ jobs:
   # against a console.
   # ---------------------------------------------------------------------------
   video-capture:
+    needs: discover
+    if: needs.discover.outputs.demo_checks != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -4432,6 +4459,9 @@ jobs:
                 elif $job == "image-smoke" and $d.outputs.smoke == "[]" then "discover planned no image-smoke legs"
                 elif $job == "frontend" and $d.outputs.frontend == "false" then "the diff reaches nothing the frontend reads"
                 elif $job == "fleet-runner" and $d.outputs.fleet_runner == "false" then "the diff reaches nothing the fleet runner builds from or runs against"
+                elif $d.outputs.demo_checks == "false" and
+                     (["sim-traffic","demo-platform","demo-hud","towerpulse-model","harborpulse-model","video-capture"] | index($job)) != null
+                then "discover found only unrelated Markdown or Go files"
                 elif $job == "tui-windows" and $d.outputs.tui_windows == "false" then "the diff reaches nothing the install terminal UI compiles in backend/cli"
                 elif ($job == "migrations" or $job == "migrations-timescaledb-next") and $d.outputs.migrations == "false" then "the diff reaches nothing migration-diff.sh compiles"
                 else empty end' <<<"$NEEDS"

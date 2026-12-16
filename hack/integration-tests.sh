@@ -17,7 +17,8 @@
 #   hack/integration-tests.sh --self-test  # prove the test and plan guards (no docker or go)
 # --modules and --no-container can be combined in either order.
 #
-# 🔴 IT RUNS EACH MODULE'S WHOLE TAGGED SUITE, WITH NO -run FILTER, AND THAT IS DELIBERATE.
+# The -run expression comes from test identities, never a naming convention.
+# DC_IT_RUN_ALL=1 runs the same packages without the filter.
 # The first version of this filtered by name (`-run Integration`, `-run PurgeDrill`) and covered
 # 8 of the 13 tagged tests — core/rdb's two are named TestAGuestConnects... and
 # TestARealMissingDatabase..., neither of which contains "Integration", so BOTH were skipped while
@@ -27,13 +28,13 @@
 # CI passes the full DC_IT_PLAN and sets DC_IT_AUDIT=true on just the first selected PG16 leg.
 # Local runs keep the full discovery checks. The test filter below is independent of discovery.
 #
-# 🔴 "RAN SOMETHING" IS NOT "RAN EVERYTHING". Per module, after the run, the script derives every
-# top-level Test function declared in an integration-tagged file and requires each to have STARTED
-# (and not skipped) in the transcript, so a tagged test that never executes fails the job by name.
+# 🔴 "RAN SOMETHING" IS NOT "RAN EVERYTHING". Before the run, the script derives every
+# tagged test and required untagged PostgreSQL test and requires each to have PASSED
+# (except reviewed tagged skips). Tests left to the unit job must occur in its compiled inventory.
 # The file set is cross-checked against the package loader's own view (`go list` with and without
 # the tag), so a build-constraint spelling the text match does not know is a failure rather than
 # an untested file. Tagged Benchmarks are measurement rigs and are listed, not run.
-set -u
+set -uo pipefail
 
 # These modules each take minutes, so each gets its own CI leg; everything else shares one
 # "small" leg. This list decides GROUPING, never coverage: an unlisted module still runs there.
@@ -168,10 +169,21 @@ names_in() { [ $# -eq 0 ] || sed -n 's/^func \(Test[A-Za-z0-9_]*\)(.*\*testing\.
 # go job and run only here, so the integration run keeps them even though no build tag names them.
 env_gated_files() {
   local f
-  grep -rlE 'DC_IT_PG' . --include='*_test.go' 2>/dev/null | sort | while IFS= read -r f; do
-    grep -qE "$TAG_RE" "$f" || printf '%s
-' "$f"
+  { grep -rlE 'DC_IT_PG' . --include='*_test.go' || [ $? = 1 ]; } | sort | while IFS= read -r f; do
+    # The purge measurement is compiled only by hack/purge-measure.sh.
+    if grep -qE "$TAG_RE|^//go:build purgemeasure$" "$f"; then continue; else [ $? = 1 ] || return 1; fi
+    printf '%s\n' "$f"
   done
+}
+
+# This test may skip in the unit job. Pin its identity independently of where
+# the connection helper lives, and never apply the unit skip exception here.
+PG_REQUIRED='github.com/devicechain-io/dc-event-management/processor TestANewRelationshipRedeliveryIsStoredOnceOnPostgres'
+required_pairs() {
+  local module=$1
+  shift
+  pairs_in "$@" || return 1
+  if [ "$module" = backend/services/event-management ]; then echo "$PG_REQUIRED"; fi
 }
 
 # run_regexp turns test names (one per line, on stdin) into the anchored -run alternation that selects
@@ -189,14 +201,15 @@ run_regexp() {
 # as arguments (./-relative, run from a module root): a file's package is the module path joined
 # with the file's directory.
 pairs_in() {
-  local module f dir pkg n
-  module=$(sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' go.mod | tr -d '\r')
+  local module f dir pkg names
+  module=$(sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' go.mod | tr -d '\r') || return 1
   [ -n "$module" ] || return 1
   for f in "$@"; do
     dir=$(dirname "${f#./}")
     pkg=$module
     [ "$dir" = "." ] || pkg="$module/$dir"
-    for n in $(names_in "$f"); do echo "$pkg $n"; done
+    names=$(names_in "$f") || return 1
+    if [ -n "$names" ]; then printf '%s\n' "$names" | sed "s|^|$pkg |"; fi
   done | sort -u
 }
 
@@ -210,29 +223,29 @@ by_package() {
     END { for (i = 0; i < n; i++) print "?\t" buf[i] }'
 }
 
-# never_started reads a `go test -v` transcript on stdin and the expected tests as arguments, each
-# `package TestName`, and prints each one that has no `=== RUN` line IN ITS OWN PACKAGE (never
-# started) or that started there and was SKIPPED. A tagged test that skips itself is as unexecuted
-# as one that never started: every integration test here fails, rather than skips, when its server
-# is missing. Matching by package as well as name keeps a same-named test in another package from
-# standing in for this one.
-#
-# The one exception is a skip REVIEWED in hack/silent-skip-allowlist.txt (the list the go job's
-# silent-skip gate reads, `package TestName # reason`): an opt-in measurement that cannot run on a
-# CI runner skips with its reason rather than passing without measuring anything. SKIP_OK holds
-# the `package TestName` pairs, one per line, that allowed_skips_here resolved for the module
-# being checked; a skipped pair listed there is not reported. It never excuses a test that did not
-# start.
+# Require a start and a PASS in the same package. A passing parent cannot
+# hide a skipped assertion-bearing child. Only reviewed tagged top-level
+# skips are exempt, and they must still start.
 never_started() {
-  local transcript e pkg n
-  transcript=$(by_package)
+  local transcript e pkg n verdict
+  transcript=$(by_package) || return 1
   for e in "$@"; do
     pkg=${e%% *} n=${e#* }
-    if ! awk -F'\t' -v p="$pkg" -v n="$n" '$1 == p && $2 ~ ("^=== RUN +" n "$") { found = 1 } END { exit !found }' <<<"$transcript"; then
-      echo "$e (never started)"
-    elif awk -F'\t' -v p="$pkg" -v n="$n" '$1 == p && index($2, "--- SKIP: " n " ") == 1 { found = 1 } END { exit !found }' <<<"$transcript"; then
-      grep -qxF "$e" <<<"${SKIP_OK:-}" || echo "$e (skipped)"
-    fi
+    verdict=$(awk -F'\t' -v p="$pkg" -v n="$n" '
+      $1 == p {
+        if ($2 ~ ("^=== RUN +" n "$")) started = 1
+        if ($2 ~ ("^--- PASS: " n " ")) passed = 1
+        if ($2 ~ ("^--- SKIP: " n " ")) skipped = 1
+        if ($2 ~ ("^ *--- SKIP: " n "/")) child = 1
+      }
+      END {
+        if (!started) print "never started"
+        else if (child) print "skipped subtest"
+        else if (skipped) print "skipped"
+        else if (!passed) print "no pass"
+      }' <<<"$transcript") || return 1
+    if [ "$verdict" = skipped ] && [ "$e" != "$PG_REQUIRED" ] && grep -qxF "$e" <<<"${SKIP_OK:-}"; then continue; fi
+    if [ -n "$verdict" ]; then echo "$e ($verdict)"; fi
   done
 }
 
@@ -392,8 +405,8 @@ allowed_skips_here() {
 # it, and the `go` job already runs that binary for every package of every module, under -race as
 # well. Running it here again only bought time: integration (core) spent ~19 of its 21 minutes
 # re-running untagged packages (core/messaging alone ~17) and was the last job of the run to finish.
-# The environment is no difference either: the only thing this script adds is the DC_IT_PG*
-# server, and every reader of those variables is itself an integration-tagged file.
+# The only environment this script adds is the DC_IT_PG*
+# server. The run below also includes packages of required untagged PostgreSQL tests.
 #
 # tag_changed <on> <off> <roots> is pure, so --self-test can drive it: <on> and <off> are
 # `ImportPath|files` lines of `go list -deps -test` with and without the tag (GoFiles of a test
@@ -423,9 +436,10 @@ tag_changed() {
 tag_changed_here() {
   local t rc=0 fmt='{{.ImportPath}}|{{if .Error}}error {{end}}{{.GoFiles}}{{.CgoFiles}}'
   t=$(mktemp -d) || return 1
-  { go list -e -deps -test -tags integration -f "$fmt" ./... > "$t/on.raw" &&
-    go list -e -deps -test -f "$fmt" ./... > "$t/off.raw" &&
-    go list -e -test -tags integration -f '{{.ImportPath}}|{{join .Deps ","}}' ./... > "$t/roots.raw" &&
+  { go list -deps -test -tags integration -f "$fmt" ./... > "$t/on.raw" &&
+    go list -deps -test -f "$fmt" ./... > "$t/off.raw" &&
+    go list -test -tags integration -f '{{.ImportPath}}|{{join .Deps ","}}' ./... > "$t/roots.raw" &&
+    [ -s "$t/on.raw" ] && [ -s "$t/off.raw" ] && [ -s "$t/roots.raw" ] &&
     tr -d '\r' < "$t/on.raw" > "$t/on" && tr -d '\r' < "$t/off.raw" > "$t/off" && tr -d '\r' < "$t/roots.raw" > "$t/roots" &&
     tag_changed "$t/on" "$t/off" "$t/roots"; } || rc=1
   rm -rf "$t"
@@ -532,6 +546,17 @@ if [ "$MODE" = "self-test" ]; then
     echo "self-test FAILED: a test with no package summary after it was taken as started: [$gone]"
     exit 1
   fi
+  gone=$(printf "=== RUN   TestOne\n    --- SKIP: TestOne/only (0.00s)\n--- PASS: TestOne (0.00s)\n%b" "$ok_p" |
+    never_started 'example/p TestOne') || exit 1
+  [ "$gone" = 'example/p TestOne (skipped subtest)' ] || { echo "self-test FAILED: skipped child accepted"; exit 1; }
+  gone=$(printf "=== RUN   TestOne\n%b" "$ok_p" | never_started 'example/p TestOne') || exit 1
+  [ "$gone" = 'example/p TestOne (no pass)' ] || { echo "self-test FAILED: mere start accepted"; exit 1; }
+  # Simulate the connection check moving out of the test file. The PG
+  # expectation survives independently, and even the unit allowance cannot excuse it.
+  pg_pkg=${PG_REQUIRED%% *} pg_name=${PG_REQUIRED#* }
+  gone=$(printf '=== RUN   %s\n--- SKIP: %s (0.00s)\nok  \t%s\t0.01s\n' "$pg_name" "$pg_name" "$pg_pkg" |
+    SKIP_OK="$PG_REQUIRED" never_started "$PG_REQUIRED") || exit 1
+  [ "$gone" = "$PG_REQUIRED (skipped)" ] || { echo "self-test FAILED: required PG skip accepted"; exit 1; }
   # pairs_in and the allowlist resolve by exact package and name, and an entry without a reason
   # counts for nothing: only example.com/m/sub TestListed is excused.
   st=$(mktemp -d) || exit 1
@@ -540,6 +565,8 @@ if [ "$MODE" = "self-test" ]; then
   printf 'package sub\n\nfunc TestListed(t *testing.T) {}\nfunc TestNoReason(t *testing.T) {}\nfunc TestOtherPackage(t *testing.T) {}\n' > "$st/sub/a_test.go"
   printf 'package m\n\nfunc TestRoot(t *testing.T) {}\n' > "$st/b_test.go"
   printf '# header\nexample.com/m/sub TestListed # opt-in measurement\nexample.com/m/sub TestNoReason\nexample.com/m/sub TestNoReason #  \nexample.com/m TestOtherPackage # wrong package\n' > "$st/allow"
+  pinned=$(cd "$st" && required_pairs backend/services/event-management ./b_test.go) || exit 1
+  grep -qxF "$PG_REQUIRED" <<<"$pinned" || { echo "self-test FAILED: PG test lost after helper extraction"; exit 1; }
   pairs=$(cd "$st" && pairs_in ./sub/a_test.go ./b_test.go | tr '\n' ';')
   ok=$(cd "$st" && SKIP_ALLOWLIST="$st/allow" allowed_skips_here ./sub/a_test.go ./b_test.go | tr '\n' ';')
   rm -rf "${st:?}"
@@ -905,7 +932,7 @@ if [ "$CONTAINER" = "1" ]; then
 fi
 
 export DC_IT_PGPORT="${DC_IT_PGPORT:-5432}"
-export DC_IT_PGHOST="${DC_IT_PGHOST:-localhost}"
+export DC_IT_PGHOST="${DC_IT_PGHOST:-127.0.0.1}"
 export DC_IT_PGUSER="${DC_IT_PGUSER:-postgres}"
 export DC_IT_PGPASSWORD="${DC_IT_PGPASSWORD:-postgres}"
 echo "postgres on ${DC_IT_PGHOST}:${DC_IT_PGPORT}"
@@ -915,44 +942,51 @@ for m in "${modules[@]}"; do
   name=$m
   m="$root/$m"
   echo "=== $name ==="
-  # The packages whose test binary the tag changes (tag_changed, above). A module here carries a
-  # tagged test file by construction, so selecting nothing is this script failing, not a pass. If
-  # the package loader itself fails, the whole module runs, as it did before the selection existed.
-  pkgs=()
-  if sel=$(cd "$m" && tag_changed_here); then
-    while IFS= read -r p; do [ -n "$p" ] && pkgs+=("$p"); done <<<"$sel"
-    total=$(cd "$m" && go list ./... 2>/dev/null | grep -c . || true)
-    if [ ${#pkgs[@]} -eq 0 ]; then
-      echo "  FAILED: $name carries integration-tagged files, but no package's test binary changes under the tag"
-      rc=1
-      continue
-    fi
-    echo "  packages: ${#pkgs[@]} of $total change under the tag (the go job runs the other $((total - ${#pkgs[@]})), whose test binary is the same without it): ${pkgs[*]}"
-  else
-    echo "::warning::could not resolve which packages of $name the integration tag changes; running all of them"
-    pkgs=(./...)
+  # Failed selection cannot prove the filtered inventory complete.
+  if ! sel=$(cd "$m" && tag_changed_here) || [ -z "$sel" ]; then
+    echo "  FAILED: $name has no usable integration package inventory"
+    rc=1
+    continue
+  fi
+  if ! tagged=$(cd "$m" && tagged_files) || [ -z "$tagged" ] ||
+     ! gated=$(cd "$m" && gated_files) || [ -z "$gated" ] ||
+     ! env_files=$(cd "$m" && env_gated_files); then
+    echo "  FAILED: $name has no usable integration file inventory"
+    rc=1
+    continue
+  fi
+  missed=$(comm -23 <(sort -u <<<"$gated") <(sort -u <<<"$tagged")) || exit 1
+  if [ -n "$missed" ]; then
+    printf '  FAILED: unrecognised integration constraints in %s:\n%s\n' "$name" "$missed"
+    rc=1
+    continue
+  fi
+  mapfile -t files <<<"$tagged"
+  sel_files=("${files[@]}")
+  if [ -n "$env_files" ]; then mapfile -t -O "${#sel_files[@]}" sel_files <<<"$env_files"; fi
+  if ! expected=$(cd "$m" && required_pairs "$name" "${sel_files[@]}" | sort -u) || [ -z "$expected" ]; then
+    echo "  FAILED: $name has no expected integration tests"
+    rc=1
+    continue
+  fi
+  # Include the explicitly required packages even if the tag no longer
+  # changes them. The compiler must find each selected pair under the tag.
+  sel=$(printf '%s\n%s\n' "$sel" "$expected" | cut -d' ' -f1 | sort -u) || exit 1
+  mapfile -t pkgs <<<"$sel"
+  echo "  packages: ${pkgs[*]}"
+  if ! (cd "$m" && "${PYTHON:-python3}" "$root/hack/ci-test-inventory.py" integration "${pkgs[@]}" <<<"$expected"); then
+    echo "  FAILED: $name integration inventory disagrees with the test binaries"
+    rc=1
+    continue
+  fi
+  runre=""
+  if [ "${DC_IT_RUN_ALL:-}" != 1 ]; then
+    runre=$(cut -d' ' -f2 <<<"$expected" | run_regexp) || exit 1
   fi
   # -timeout: go test's default of 10 minutes is per PACKAGE, and event-management's model
   # package builds tables of hundreds of chunks to test the chunk ceiling of its startup
   # migrations, which takes several minutes on its own. A package that hits the default dies
   # with a panic naming whichever test happened to be running, which reads as that test's fault.
-  # 🔴 ONLY THE INTEGRATION TESTS RUN HERE, NOT THE WHOLE PACKAGE. A package that carries a tagged file
-  # used to run EVERY test in it under the tag, so its untagged unit tests (which the go job already
-  # runs, without a database) ran a second time in this slower leg. The -run filter is the top-level tests
-  # declared in the tagged files plus those in untagged files that read DC_IT_PG* (they skip in the go
-  # job and run only here). Nothing is lost silently: the per-test guard below still requires every
-  # tagged test to have started, and dropped_covered proves every test the filter leaves out is
-  # declared in an untagged file, i.e. is one the go job runs. DC_IT_RUN_ALL=1 runs whole packages again.
-  runre=""
-  if [ "${DC_IT_RUN_ALL:-}" != 1 ]; then
-    sel_files=()
-    while IFS= read -r f; do [ -n "$f" ] && sel_files+=("$f"); done < <(cd "$m" && { tagged_files; env_gated_files; })
-    if ! runre=$(cd "$m" && names_in "${sel_files[@]}" | run_regexp); then
-      echo "  FAILED: $name carries integration-tagged files but no Test function was found in them"
-      rc=1
-      continue
-    fi
-  fi
   if [ -n "$runre" ]; then
     out=$(cd "$m" && go test -tags integration -count=1 -p 2 -timeout 30m -v -run "$runre" "${pkgs[@]}" 2>&1)
   else
@@ -988,66 +1022,13 @@ for m in "${modules[@]}"; do
     rc=1
   fi
   [ $status -eq 0 ] || { echo "  FAILED: $name"; rc=1; }
-  # 🔴 THE PER-TEST GUARD. `tests_run > 0` says the module ran SOMETHING; it cannot say that THIS
-  # file's tests ran, and a suite that is only partly executed is how a gate stays green over a
-  # test that has never once run. So: derive the tagged Test functions from the files, require each
-  # to have started in the transcript, and fail a module where one did not, or where it skipped.
-  # Benchmarks do not run without -bench; they are listed, not run.
-  files=()
-  while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(cd "$m" && tagged_files)
-  gated=$(cd "$m" && gated_files) || exit 1
-  missed=$(comm -23 <(printf '%s' "$gated") <(printf '%s\n' "${files[@]}" | sort -u)) || exit 1
-  if [ -n "$missed" ]; then
-    echo "  FAILED: $name has test files that exist only under the integration tag but whose constraint"
-    echo "          this script does not recognise, so their tests would never be checked:"
-    printf '%s\n' "$missed" | sed 's/^/            /'
+  mapfile -t names <<<"$expected"
+  skip_ok=$(cd "$m" && allowed_skips_here "${files[@]}") || exit 1
+  gone=$(SKIP_OK="$skip_ok" never_started "${names[@]}" <<<"$out") || exit 1
+  echo "  integration tests expected=${#names[@]}"
+  if [ -n "$gone" ]; then
+    printf '  FAILED: %s integration tests without pass evidence:\n%s\n' "$name" "$gone"
     rc=1
-  fi
-  if ! expected=$(cd "$m" && pairs_in "${files[@]}"); then
-    echo "  FAILED: $name has no readable module path in go.mod, so its tagged tests cannot be checked"
-    rc=1
-  fi
-  if [ -n "$expected" ]; then
-    names=()
-    while IFS= read -r n; do names+=("$n"); done <<<"$expected"
-    skip_ok=$(cd "$m" && allowed_skips_here "${files[@]}")
-    [ -z "$skip_ok" ] || echo "  allowed skips (hack/silent-skip-allowlist.txt): $(tr '\n' ' ' <<<"$skip_ok")"
-    gone=$(printf '%s\n' "$out" | SKIP_OK="$skip_ok" never_started "${names[@]}")
-    echo "  tagged tests expected=${#names[@]} not_run=$(printf '%s' "$gone" | grep -c . || true)"
-    if [ -n "$gone" ]; then
-      echo "  FAILED: $name carries integration-tagged tests that did not execute:"
-      printf '%s\n' "$gone" | sed 's/^/            /'
-      rc=1
-    fi
-  fi
-  if [ -n "$runre" ]; then
-    # Every test the tag compiles into these packages is either selected above or declared in an
-    # untagged file (which the go job runs). A test that is neither was lost by the filter.
-    if listed=$(cd "$m" && go test -tags integration -list '.*' "${pkgs[@]}" 2>/dev/null | tr -d '' | grep -E '^Test' | sort -u); then
-      selected=$(cd "$m" && names_in "${sel_files[@]}")
-      untagged=()
-      while IFS= read -r f; do [ -n "$f" ] && untagged+=("$f"); done < <(cd "$m" && comm -23 <(find . -name '*_test.go' | sort) <(printf '%s
-' "${sel_files[@]}" "${files[@]}" | sort -u))
-      declared=$(cd "$m" && names_in "${untagged[@]}")
-      lost=$(comm -23 <(comm -23 <(printf '%s
-' "$listed") <(printf '%s
-' "$selected" | sort -u)) <(printf '%s
-' "$declared" | sort -u))
-      echo "  integration set: $(printf '%s
-' "$selected" | grep -c .) selected, $(comm -23 <(printf '%s
-' "$listed") <(printf '%s
-' "$selected" | sort -u) | grep -c .) unit tests left to the go jobs (listed $(printf '%s
-' "$listed" | grep -c .) under the tag)"
-      if [ -n "$lost" ]; then
-        echo "  FAILED: $name: tests the integration tag compiles in that the -run filter dropped and no untagged file declares:"
-        printf '%s
-' "$lost" | sed 's/^/            /'
-        rc=1
-      fi
-    else
-      echo "  FAILED: $name: could not list the tests under the tag to prove the filter dropped none"
-      rc=1
-    fi
   fi
   benches=$(cd "$m" && grep -hoE '^func Benchmark[A-Za-z0-9_]*' "${files[@]}" 2>/dev/null | sed 's/^func //' | sort -u | tr '\n' ' ')
   if [ -n "${benches// /}" ]; then echo "  note: tagged benchmarks, measurement rigs this script does not run: $benches"; fi

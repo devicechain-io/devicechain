@@ -136,6 +136,7 @@ type NotifyMetrics struct {
 	// PolicyNotifier.
 	quietHours        *prometheus.CounterVec
 	suppression       *prometheus.CounterVec
+	unverified        *prometheus.CounterVec
 	deferralOldestDue prometheus.Gauge
 
 	// tenantSliceExhausted counts jobs that left alarms due after their slice.
@@ -164,6 +165,9 @@ func NewNotifyMetrics(ms *core.Microservice) NotifyMetrics {
 		suppression.WithLabelValues(outcome).Add(0)
 	}
 	return NotifyMetrics{
+		unverified: ms.NewCounterVec("unverified_escalations_total",
+			"Escalations using stored severity by reason (unavailable, missing, invalid) and stage (decision, claim).",
+			[]string{"reason", "stage"}),
 		suppression:            suppression,
 		deferralOldestDue:      ms.NewGauge("deferral_oldest_due_seconds", "Age in seconds of the oldest due notification deferral across tenants visited in the scheduler pass."),
 		escalationLookupErrors: ms.NewCounter("escalation_lookup_errors_total", "Errored alarm backstop lookups; escalation deliberately fails open."),

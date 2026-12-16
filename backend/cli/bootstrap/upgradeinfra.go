@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -797,6 +798,123 @@ func carriedRestoreVars(state *tfjson.State) ([]string, error) {
 	return out, nil
 }
 
+// carryUpgradeSettings recovers instance-root inputs that may have been set only
+// in bootstrap's environment. Helm records their effects, not the TF_VARs. Keep
+// this list explicit: release images and charts must move, and credentials,
+// topology managed by dcctl and restore inputs have their own sources.
+func carryUpgradeSettings(st *State, state *tfjson.State, rootdir string, vars []string) ([]string, error) {
+	store, _, err := releaseValuesInState(state, tsdbReleaseAddress)
+	if err != nil {
+		return nil, err
+	}
+	broker, _, err := releaseValuesInState(state, natsReleaseAddress)
+	if err != nil {
+		return nil, err
+	}
+
+	// A -var beats even an explicit false in TF_VAR_* or a variables file.
+	// Leave those inputs to OpenTofu. A size preset, on the other hand, was
+	// already subordinate to the operator's settings at bootstrap.
+	presetVars := sizeFor(st).tofuVarNames()
+	carry := func(name, value string) {
+		if statedByOperator(rootdir, name) {
+			return
+		}
+		for i, v := range vars {
+			if strings.HasPrefix(v, name+"=") {
+				if slices.Contains(presetVars, name) {
+					vars[i] = name + "=" + value
+				}
+				return
+			}
+		}
+		vars = append(vars, name+"="+value)
+	}
+
+	// Changing the preload restarts PostgreSQL. A SQL extension or a tracking
+	// parameter alone does not mean the library was preloaded.
+	libs, found, err := unstructured.NestedStringSlice(store, "sharedPreloadLibraries")
+	if err != nil {
+		return nil, fmt.Errorf("reading the event store's recorded sharedPreloadLibraries: %w", err)
+	}
+	if found {
+		carry("timescale_statement_stats", strconv.FormatBool(slices.Contains(libs, "pg_stat_statements")))
+	}
+
+	// The reservation precheck already uses this ceiling and clears it on
+	// volume growth. Give the apply the same value when it survives.
+	if st.LiveMaxFileStore != "" {
+		carry("nats_jetstream_max_file_store", st.LiveMaxFileStore)
+	}
+	// A clustered broker renders no compression key for "off".
+	if enabled, _, err := unstructured.NestedBool(broker, "config", "cluster", "enabled"); err != nil {
+		return nil, fmt.Errorf("reading the broker's recorded cluster settings: %w", err)
+	} else if enabled {
+		mode, found, err := unstructured.NestedString(broker, "config", "cluster", "merge", "compression")
+		if err != nil {
+			return nil, fmt.Errorf("reading the broker's recorded route compression: %w", err)
+		}
+		if !found {
+			mode = "off"
+		}
+		carry("nats_route_compression", mode)
+	}
+
+	for _, setting := range []struct {
+		values map[string]interface{}
+		name   string
+		path   string
+	}{
+		{store, "timescale_instances", "instances"},
+		{store, "timescale_storage_class", "storage.storageClass"},
+		{store, varCheckpointTimeout, "parameters.checkpoint_timeout"},
+		{store, "backup_schedule", "backup.schedule"},
+		{store, "backup_object_store_schedule", "backup.objectStoreSchedule"},
+		{store, "backup_retention_tsdb", "backup.retentionPolicy"},
+		{broker, "nats_cpu_request", "container.resources.requests.cpu"},
+		{broker, "nats_memory_request", "container.resources.requests.memory"},
+		{broker, "nats_memory_limit", "container.resources.limits.memory"},
+		{broker, "nats_prom_exporter", "promExporter.enabled"},
+		{broker, "nats_mqtt_reject_qos2_publish", "config.mqtt.merge.reject_qos2_publish"},
+		{broker, "nats_max_connections", "config.merge.max_connections"},
+		{broker, "nats_max_payload", "config.merge.max_payload"},
+		{broker, "nats_profiling_port", "config.merge.prof_port"},
+		{broker, "nats_profiling_block_rate", "config.merge.prof_block_rate"},
+	} {
+		v, ok := lookupPath(setting.values, splitPath(setting.path))
+		if !ok {
+			continue
+		}
+		// Turning off the profiling port must also remove its dependent block rate.
+		if setting.name == "nats_profiling_block_rate" && statedByOperator(rootdir, "nats_profiling_port") {
+			continue
+		}
+		switch value := v.(type) {
+		case string:
+			carry(setting.name, value)
+		case bool:
+			carry(setting.name, strconv.FormatBool(value))
+		case float64:
+			carry(setting.name, strconv.FormatFloat(value, 'f', -1, 64))
+		default:
+			return nil, fmt.Errorf("cannot recover %s from the recorded %s", setting.name, setting.path)
+		}
+	}
+
+	// max_wal_size is rendered in MB even when derived from the volume. Let
+	// OpenTofu recalculate it after a resize instead of pinning the old result.
+	if size, ok := nestedString(store, "storage", "size"); ok && size == st.LiveVolumes.EventStore && st.EventStoreMaxWALMiB == nil {
+		if wal, ok := nestedString(store, "parameters", "max_wal_size"); ok {
+			mib, ok := parseMiB(wal)
+			if !ok {
+				return nil, fmt.Errorf("cannot recover the event store's recorded max_wal_size")
+			}
+			carry(varMaxWALMiB, strconv.Itoa(mib))
+		}
+	}
+	return vars, nil
+}
+
 // spellVolumesAsRecorded gives each live volume size the spelling the instance root's
 // state recorded for it, when the two are the same quantity.
 //
@@ -1580,8 +1698,8 @@ func planUpgradeInfra(ctx context.Context, st *State) (*upgradeInfraPlan, error)
 	return p, nil
 }
 
-// prepareUpgradePlan reads the recovery source out of the state, composes the inputs
-// bootstrap would (instanceRootVars) and plans through the gate.
+// prepareUpgradePlan combines bootstrap's inputs with the choices recorded in state
+// and plans through the gate.
 func prepareUpgradePlan(ctx context.Context, st *State, tf upgradeTofu, rootdir string) (*upgradeInfraPlan, error) {
 	state, err := tf.Show(ctx)
 	if err != nil {
@@ -1598,6 +1716,10 @@ func prepareUpgradePlan(ctx context.Context, st *State, tf upgradeTofu, rootdir 
 	}
 	st.LiveMaxFileStore = maxStoreAfterGrowth(state, rootdir, st.LiveVolumes.JetStream, liveMaxFileStore(state))
 	vars, err := instanceRootVarsIn(st, rootdir)
+	if err != nil {
+		return nil, err
+	}
+	vars, err = carryUpgradeSettings(st, state, rootdir, vars)
 	if err != nil {
 		return nil, err
 	}

@@ -87,6 +87,7 @@ func (api *Api) QueuedCommandsForDevice(ctx context.Context, deviceToken string,
 	result := api.RDB.DB(ctx).
 		Where("device_token = ?", deviceToken).
 		Where("status IN ?", sweepableStatusStrings()).
+		Where("(batch_id IS NULL OR EXISTS (?))", api.liveBatch(ctx)).
 		Where(heldSQL, heldArgs...).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		Scopes(api.agentDispatchScope(ctx)).

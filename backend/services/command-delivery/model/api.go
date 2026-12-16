@@ -188,7 +188,10 @@ type HeldCommandCeilingResolver interface {
 
 type Api struct {
 	// dispatchScanRotation orders each tenant's questions in the general evidence scan.
-	dispatchScanRotation    *scanRotation
+	dispatchScanRotation *scanRotation
+	// beforeBatchCancelCommit, when set by a test, runs inside CancelCommandBatch's
+	// transaction after its last pass, while every row it locked is still held.
+	beforeBatchCancelCommit func()
 	AgentDecider            actiongate.Decider
 	CommandProposalsEnabled bool
 	ProposalTargets         ProposalTargetReader
@@ -1497,21 +1500,30 @@ func (api *Api) maxDispatchFailures() int {
 	return config.DefaultMaxDispatchFailures
 }
 
-// releasableClaim checks the batch in the UPDATE that retires the dispatch.
+// liveBatch is correlated even on the system sweep. A missing batch or one
+// belonging to another tenant cannot authorize a dispatch.
+func (api *Api) liveBatch(ctx context.Context) *gorm.DB {
+	return api.RDB.DB(ctx).Model(&CommandBatch{}).Select("1").
+		Where("id = commands.batch_id AND tenant_id = commands.tenant_id AND cancelled_at IS NULL")
+}
+
+// lockedLiveBatch serializes retirement with cancellation.
 // On PostgreSQL, FOR SHARE conflicts with CancelCommandBatch's stamp. If the
 // stamp wins, the locking read waits and rechecks cancelled_at. If we win,
-// cancellation waits for this write and its first pass sees the retired row.
-// Lock only the owning batch, and refuse a missing or out-of-tenant parent.
-func (api *Api) releasableClaim(ctx context.Context, where string, args []any) *gorm.DB {
-	batch := api.RDB.DB(ctx).Model(&CommandBatch{}).Select("1").
-		Where("id = commands.batch_id AND cancelled_at IS NULL")
+// cancellation waits for this write and its first pass sees the new state.
+func (api *Api) lockedLiveBatch(ctx context.Context) *gorm.DB {
+	batch := api.liveBatch(ctx)
 	if batch.Dialector.Name() == "postgres" {
 		batch = batch.Clauses(clause.Locking{Strength: "SHARE"})
 	}
+	return batch
+}
+
+func (api *Api) releasableClaim(ctx context.Context, where string, args []any) *gorm.DB {
 	return api.RDB.DB(ctx).Model(&Command{}).
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
-		Where("(batch_id IS NULL OR EXISTS (?))", batch)
+		Where("(batch_id IS NULL OR EXISTS (?))", api.lockedLiveBatch(ctx))
 }
 
 // retireClaim reports the actual landing so the reconciler can distinguish a
@@ -1842,6 +1854,7 @@ func (api *Api) DrainableCommands(ctx context.Context, deviceToken string, limit
 	result := api.RDB.DB(ctx).
 		Where("device_token = ?", deviceToken).
 		Where("status IN ?", drainableStatusStrings()).
+		Where("(batch_id IS NULL OR EXISTS (?))", api.liveBatch(ctx)).
 		Where(liveSQL, liveArgs...).
 		Where(heldSQL, heldArgs...).
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
@@ -2014,6 +2027,11 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 	if err := api.parkOutsideWindow(ctx, where, args); err != nil {
 		return "", false, err
 	}
+	// The park waits on a cancel still committing and then refuses the row.
+	// Settle it now rather than leave it SENT for the stranded pass.
+	if _, err := api.stopCancelledBatchCommand(ctx, where, args); err != nil {
+		return "", false, err
+	}
 	return "", false, nil
 }
 
@@ -2031,11 +2049,8 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 // quoting it is refused by the confirm's status = 'SENT'.
 func (api *Api) parkOutsideWindow(ctx context.Context, where string, args []any) error {
 	heldSQL, heldArgs := dispatchableNowWhere(time.Now())
-	return api.RDB.DB(ctx).Model(&Command{}).
-		Where(where, args...).
-		Where("status = ?", CommandSent.String()).
+	return api.releasableClaim(ctx, where, args).
 		Where("NOT ("+heldSQL+")", heldArgs...).
-		Where("(batch_id IS NULL OR batch_id NOT IN (?))", api.cancelledBatchIds(ctx)).
 		Updates(map[string]any{
 			"status":    CommandParked.String(),
 			"sent_time": sql.NullTime{},
@@ -2063,7 +2078,6 @@ func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, re
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
 		Where(heldSQL, heldArgs...).
-		Where("(batch_id IS NULL OR batch_id NOT IN (?))", api.cancelledBatchIds(ctx)).
 		// A dispatch claimed before its device was deleted is still SENT, so the deletion's
 		// cancel does not reach it; the confirmation is the last point before the transport
 		// acts, and a device re-created at the token must not receive it.
@@ -2415,6 +2429,11 @@ const expirePageSize = 500
 // (the same walk HeldCommands uses); expiry is a conditional update per row, so a
 // row that moves on between pages is simply not expired by us, exactly as before.
 func (api *Api) ExpireStale(ctx context.Context, now time.Time) (int64, map[string]int64, error) {
+	// Repair legacy releases before expiry or redelivery, including rows
+	// without a TTL. These cancellations do not count as expirations.
+	if err := api.reconcileBatchCancellations(ctx); err != nil {
+		return 0, nil, err
+	}
 	terminal := terminalStatusStrings()
 	// The sweep is the writer that makes expiry fact, so it defines the horizon for
 	// every reader — via the shared predicate rather than by being copied. Its
@@ -2707,6 +2726,7 @@ func (api *Api) PendingCommands(ctx context.Context) ([]*Command, error) {
 	// A command a device deletion covers is never offered: its claim would be refused on every
 	// pass, and it would sit in this read until its time to live ran out.
 	result := api.RDB.DB(ctx).Where("status IN ?", sweepableStatusStrings()).
+		Where("(batch_id IS NULL OR EXISTS (?))", api.liveBatch(ctx)).
 		Where(heldSQL, heldArgs...).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		Scopes(api.agentDispatchScope(ctx)).

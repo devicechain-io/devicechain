@@ -115,10 +115,8 @@ func (api *Api) RecordPagedFrom(ctx context.Context, alarmToken, alarmKey, sever
 	return api.recordPaged(ctx, alarmToken, alarmKey, severity, raisedTime, at, targets, src, sourceAt, notifiedAt, false)
 }
 
-// RecordUnverifiedPage is RecordPagedFrom for a page whose severity nobody could order: a held
-// page released with no state row to compare it with. An older pod may have consumed a severity
-// change while it was held, and with no row its update left no trace. The row is recorded as
-// unverified, so the scheduler asks the alarm's owner before it routes a reminder from it.
+// RecordUnverifiedPage records a held page without reliable same-cycle evidence.
+// A legacy severity update could have missed the row or touched an earlier cycle.
 func (api *Api) RecordUnverifiedPage(ctx context.Context, alarmToken, alarmKey, severity string,
 	raisedTime, at time.Time, targets []PagedTarget, src AlarmSource, sourceAt, notifiedAt time.Time) (*NotificationState, error) {
 	return api.recordPaged(ctx, alarmToken, alarmKey, severity, raisedTime, at, targets, src, sourceAt, notifiedAt, true)
@@ -653,24 +651,24 @@ func (s *NotificationState) severityEvidence() bool {
 }
 
 // noteUnverified makes the evidence of an unordered write durable before an ordered write
-// can erase it, and reports whether it changed the row. A row with no page in its current
-// cycle has routed nothing (a tombstone, or a cycle a new pod just entered), so its missing
-// clock is not evidence.
+// can erase it. A tombstone or fresh cycle can lack a clock, but a severity-only
+// row already has one and can show a legacy overwrite before the first page.
 func (s *NotificationState) noteUnverified() bool {
-	if s.SeverityUnverified || s.pendingSeverity() || !s.FirstNotifiedAt.Valid || !s.severityEvidence() {
+	if s.SeverityUnverified || s.pendingSeverity() || !s.severityEvidence() ||
+		(!s.FirstNotifiedAt.Valid && !s.SeverityAt.Valid) {
 		return false
 	}
 	s.SeverityUnverified = true
 	return true
 }
 
-// ReconcileSeverity repairs an unverified snapshot with the owner's answer, only if the
+// ReconcileSeverity repairs an unverified or conflicting snapshot, only if the
 // row has not changed since it was read. observedAt is when the answer arrived. It is kept
 // as SeverityCheckedAt, NOT as the event clock: the owner says nothing about when its
 // severity changed, so a later event that occurred before observedAt is neither accepted
 // as newer nor dropped as older but sends the row back for another check (mergeSeverity).
 func (api *Api) ReconcileSeverity(ctx context.Context, expected *NotificationState, severity string, observedAt time.Time) error {
-	if !expected.NeedsSeverityCheck() || expected.pendingSeverity() || !SeverityAtOrAbove(severity, "INDETERMINATE") {
+	if expected.pendingSeverity() || (!expected.NeedsSeverityCheck() && expected.Severity == severity) || !SeverityAtOrAbove(severity, "INDETERMINATE") {
 		return errors.New("cannot reconcile alarm severity")
 	}
 	// updated_at catches any write since the read; the verification columns are pinned as

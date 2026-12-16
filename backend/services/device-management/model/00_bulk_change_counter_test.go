@@ -261,6 +261,17 @@ func TestFleetWaveCounterMismatchBeforePosting(t *testing.T) {
 	require.Equal(t, op.ExecutionEpoch, f.op().ExecutionEpoch)
 }
 
+func TestFleetWaveEvidenceCounts(t *testing.T) {
+	// One failure was a refusal at posting. Only the other consumes a posted line.
+	b := FleetOperationCountBuckets{
+		Posted: 3, Refused: 1, PostTimeRefusals: 1,
+		AwaitingEvidence: 1, Ambiguities: 1, Failures: 2,
+	}
+	require.True(t, b.covers(4))
+	b.Ambiguities++
+	require.False(t, b.covers(4), "evidence outcomes exceed the posted count")
+}
+
 func TestFleetWaveCounterIntegrity(t *testing.T) {
 	f := newSnapshotCopyFixture(t, 3)
 	op := startWaveFixture(t, f)

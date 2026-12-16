@@ -22,9 +22,9 @@ def test_regenerate(root, records):
     (root / "go.work").write_text(f"use ./{first}\nuse ./{second}\n", newline="\n")
     path = root / "timings.jsonl"
 
-    def regenerate(rows, error=None):
+    def regenerate(rows, error=None, command="regenerate"):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-        p = subprocess.run([sys.executable, "-I", str(root / "hack/ci-go-batch.py"), "regenerate", str(path)],
+        p = subprocess.run([sys.executable, "-I", str(root / "hack/ci-go-batch.py"), command, str(path)],
                            capture_output=True, text=True)
         if error:
             assert p.returncode == 1 and not p.stdout and error in p.stderr, (p.stdout, p.stderr)
@@ -64,6 +64,19 @@ def test_regenerate(root, records):
     assert table["push_runs"] == 10 and table["observed_push_go_slots"] == [1], table
     assert table["first_started"] == "2026-01-01T00:00:00Z" and table["last_started"] == "2026-01-10T00:00:00Z"
     print("ok: per-module run totals, median/p90, schema and full-run isolation")
+
+    # The same full-run validation applies when deriving bootstrap weights.
+    (root / "go.work").write_text("use ./backend/cli\n", newline="\n")
+    cli = [dict(row, module="backend/cli", leg="rest") for row in records if row["module"] == first]
+    for i in range(1, 4):
+        cli.extend(dict(row, leg=f"bootstrap {i}/3", bootstrap_ms={f"Test{i}": i}) for row in cli[:4]
+                   if row["phase"] in ("test", "race"))
+    other = [dict(row, run_id="456", bootstrap_ms={k: v + 10 for k, v in row.get("bootstrap_ms", {}).items()})
+             for row in cli]
+    assert regenerate(cli + other, command="bootstrap") == {"Test1": 6, "Test2": 7, "Test3": 8}
+    regenerate(cli[:-1], "missing", "bootstrap")
+    regenerate(cli[:-1] + [dict(cli[-1], bootstrap_ms={"Test1": 1})], "duplicate bootstrap", "bootstrap")
+    regenerate(cli[:-1] + [dict(cli[-1], bootstrap_ms={})], "missing", "bootstrap")
 
 
 def main():
@@ -193,6 +206,57 @@ fi
         assert proc.returncode != 0 and "processed 1 of 2" in proc.stdout, proc.stdout
         assert first in report and second not in report, report
         print("ok: truncated dispatch refused after one of two entries")
+        # Exercise the real bootstrap leg, with an isolated pair, a new test,
+        # stale historical input and a different listing order on each leg.
+        (root / "bin/jq").unlink()
+        (root / "backend/cli").mkdir()
+        shutil.copyfile(HACK / "go-leg.sh", root / "hack/go-leg.sh")
+        script("bin/go", '''[[ "$1 $2" == "test -list" ]]
+printf '%s\\n' $LISTING
+printf 'ok\\texample/bootstrap\\t0.1s\\n'
+''')
+        weights = root / "hack/ci-bootstrap-ms.json"
+        weights.write_text('{"TestA":90,"TestB":10,"TestC":20,"TestOld":1}')
+        inventory = ["TestA", "TestB", "TestC", "TestNew", "TestSolo", "TestOther"]
+        args = root / "temp/args"
+        env = dict(base, LEG_PKGS="./bootstrap/", LEG_SKIP_TESTS="TestSolo TestOther",
+                   GO_TIMING_LEG="bootstrap 1/3", DC_RACE_SCOPE="all", GITHUB_EVENT_NAME="merge_group")
+        shards = []
+        for i in range(3):
+            env.update(LEG_SHARD=f"{i+1}/3", LISTING=" ".join(inventory[i:] + inventory[:i]))
+            subprocess.run([bash, "hack/go-leg.sh", "backend/cli", args.as_posix()], cwd=root, env=env, check=True)
+            shards.append(args.with_suffix(".expected").read_text().splitlines()[1:])
+        assert shards == [["TestA"], ["TestB", "TestC"], ["TestNew"]], shards
+
+        def complete(parts):
+            return sorted(sum(parts, []) + env["LEG_SKIP_TESTS"].split()) == sorted(inventory)
+
+        assert complete(shards)
+        for broken in (shards[:-1], shards + [["TestNew"]], shards + [["TestSolo"]]):
+            assert not complete(broken)
+        print("ok: weighted shards retain every test exactly once")
+
+        # Same pass stream in both phases. Dropping the race events still
+        # leaves a passing package and COVERED verdict, but must fail.
+        stream = ('{"Action":"run","Package":"example/bootstrap","Test":"TestNew"}\n'
+                  '{"Action":"pass","Package":"example/bootstrap","Test":"TestNew","Elapsed":0.125}\n'
+                  '{"Action":"pass","Package":"example/bootstrap","Elapsed":0.2}\n')
+        (root / "temp/go-test.json").write_text(stream, newline="\n")
+        script("hack/go-race.sh", '''[[ "$2" == -json ]]
+echo "race: COVERED $1 -- fixture"
+tail -n "$LINES_TO_KEEP" "$RUNNER_TEMP/go-test.json"
+''')
+        for keep in ("3", "1"):
+            timings.write_text("")
+            proc = subprocess.run([bash, "hack/go-ci-race.sh", "backend/cli", args.as_posix(), base["RUNNER_TEMP"]],
+                                  cwd=root, env=dict(env, LINES_TO_KEEP=keep), text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if keep == "3":
+                assert proc.returncode == 0, proc.stdout
+                assert json.loads(timings.read_text())["bootstrap_ms"] == {"TestNew": 250}
+            else:
+                assert proc.returncode != 0 and "TestNew" in proc.stdout and not timings.read_text(), proc.stdout
+        print("ok: race evidence required before recording bootstrap timings")
     print("go-ci-batch executor self-test passed")
 
 

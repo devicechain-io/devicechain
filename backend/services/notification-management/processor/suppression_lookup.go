@@ -172,10 +172,12 @@ func (s SuppressionStatus) suppressedAt(now time.Time) bool {
 	return s.State != "CLEARED" && validWindowToken(s.WindowToken) && s.Until.After(now)
 }
 
+// A nil map denotes an unavailable lookup. A successful lookup always returns
+// a non-nil map, even if the owner omitted every requested alarm.
 func (n *PolicyNotifier) lookupSuppressionStatuses(ctx context.Context, tokens []string, timeout time.Duration) map[string]SuppressionStatus {
 	found := make(map[string]SuppressionStatus)
 	if n.SuppressionLookup == nil {
-		return found
+		return nil
 	}
 	tokens = distinctSuppressionTokens(tokens)
 	for start := 0; start < len(tokens); start += suppressionBatch {
@@ -185,12 +187,12 @@ func (n *PolicyNotifier) lookupSuppressionStatuses(ctx context.Context, tokens [
 		cancel()
 		if err != nil {
 			if errors.Is(err, ErrSuppressionUnsupported) {
-				return map[string]SuppressionStatus{}
+				return nil
 			}
 			n.countSuppression("lookup_failed", 1)
 			if unsupportedSuppression(err) {
 				log.Info().Err(err).Msg("Device-management does not serve suppression status yet; suppression is off until it does")
-				return map[string]SuppressionStatus{}
+				return nil
 			}
 			wall := time.Now().UnixNano()
 			last := suppressionLastWarning.Load()
@@ -198,7 +200,7 @@ func (n *PolicyNotifier) lookupSuppressionStatuses(ctx context.Context, tokens [
 				log.Warn().Err(err).Msg("Alarm suppression lookup failed; paging normally")
 			}
 			// A partial answer must never suppress anybody when a lookup failed.
-			return map[string]SuppressionStatus{}
+			return nil
 		}
 		for token, status := range rows {
 			found[token] = status
@@ -218,21 +220,6 @@ func suppressionReleaseAt(until, now time.Time) time.Time {
 		return next
 	}
 	return until
-}
-
-func (n *PolicyNotifier) escalationSuppressed(ctx context.Context, token string, now time.Time) bool {
-	var statuses map[string]SuppressionStatus
-	if pass := passFromContext(ctx); pass != nil {
-		statuses = pass.suppressions
-	} else {
-		statuses = n.lookupSuppressions(ctx, []string{token}, now, 5*time.Second)
-	}
-	status, ok := statuses[token]
-	if ok && validWindowToken(status.WindowToken) && status.Until.After(now) {
-		n.countSuppression("escalation_skipped", 1)
-		return true
-	}
-	return false
 }
 
 // maxWindowTokenLength is the width of notification_deferrals.held_by_window.
