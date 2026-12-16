@@ -52,9 +52,12 @@ type fleetStealCursor struct {
 }
 
 // fleetStealCursors bounds the cursor map. A pass only ever updates its own
-// operation's entry, and a full map makes room for a new operation by dropping
-// another one, never the entry being updated, so a busy operation keeps its
-// rotation and every foreign range is reached within ceil((n-1)/2) empty passes.
+// operation's entry, and updating an entry never evicts. A full map makes room
+// for a new operation by dropping an arbitrary other one, which then restarts
+// its rotation at offset zero. That costs only stealing, never liveness: every
+// range keeps its live owner, and a lost owner changes the census membership
+// and so the ranges themselves. With three replicas or fewer, both foreign
+// ranges fit in one pass and the cursor is not needed at all.
 const fleetStealCursors = 1024
 
 // Remember the next foreign offset across empty passes, independently for

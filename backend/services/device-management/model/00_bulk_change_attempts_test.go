@@ -161,13 +161,7 @@ func TestFleetSelectionFollowsTheCensus(t *testing.T) {
 	e.api.EnableSnapshotScalePreview("a", func(context.Context) ([]SnapshotScalePod, error) { return pods, nil })
 	clock := &scaleClock{now: time.Now().Truncate(time.Second)}
 	e.api.snapshotScale.now = func() time.Time { return clock.now }
-	for {
-		require.NoError(t, e.api.RunSnapshotScaleCensus(e.ctx))
-		if e.api.snapshotScale.activated() {
-			break
-		}
-		clock.advance(SnapshotScaleCensusPeriod)
-	}
+	activateByCensus(t, e.api, clock)
 	require.Nil(t, e.api.fleetDriver.inventory)
 	mode := e.api.fleetScaleMode()
 	require.True(t, mode.on)
@@ -191,6 +185,57 @@ func TestFleetSelectionFollowsTheCensus(t *testing.T) {
 	mode = e.api.fleetScaleMode()
 	require.False(t, mode.on)
 	require.Nil(t, mode.pods)
+}
+
+// activateByCensus runs the real census until it opens, bounded by the settle period.
+func activateByCensus(t *testing.T, api *Api, clock *scaleClock) {
+	t.Helper()
+	for range snapshotScaleSettle/SnapshotScaleCensusPeriod + 2 {
+		require.NoError(t, api.RunSnapshotScaleCensus(context.Background()))
+		if api.snapshotScale.activated() {
+			return
+		}
+		clock.advance(SnapshotScaleCensusPeriod)
+	}
+	t.Fatal("the census never opened")
+}
+
+// withdrawingPods withdraws the census while selection reads the membership.
+type withdrawingPods struct {
+	postingPods
+	census *snapshotScaleCensus
+}
+
+func (p withdrawingPods) ConvergedPods() (string, []string, bool) {
+	p.census.withdraw()
+	return p.postingPods.ConvergedPods()
+}
+
+// A census that withdraws while selection reads ends the pass as a withdrawal even
+// when the probe came back empty, so a peer's shared hold is left as it was.
+func TestFleetWithdrawalDuringAnEmptyProbeKeepsThePeerHold(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	require.NoError(t, schema.NewFleetScalePacingSchema().Migrate(e.api.RDB.Database))
+	e.api.PrincipalStanding = &fakeStanding{answer: map[string]bool{alice.Name: true}}
+	pods := []SnapshotScalePod{scalePod("a"), scalePod("b")}
+	e.api.EnableSnapshotScalePreview("a", func(context.Context) ([]SnapshotScalePod, error) { return pods, nil })
+	clock := &scaleClock{now: time.Now().Truncate(time.Second)}
+	e.api.snapshotScale.now = func() time.Time { return clock.now }
+	activateByCensus(t, e.api, clock)
+	// Rank 0 of five probes ranks 1 and 2 only; the one-target snapshot's line is
+	// in the last range, so this pass's probe is empty.
+	e.api.fleetDriver.inventory = withdrawingPods{postingPods{"a", []string{"a", "b", "c", "d", "e"}}, e.api.snapshotScale}
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", e.op.ID).
+		Updates(map[string]any{"hold_code": FleetHoldRateLimit, "hold_since": time.Now(), "hold_seen_at": time.Now()}).Error)
+
+	result, err := e.api.DriveFleetOperation(e.ctx, e.op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	require.Zero(t, result.Posted)
+	require.Equal(t, FleetHoldNotActivated, result.Hold)
+	var rt FleetOperationRuntime
+	require.NoError(t, db.Where("operation_id = ?", e.op.ID).First(&rt).Error)
+	require.Equal(t, FleetHoldRateLimit, rt.HoldCode, "a withdrawn pass cleared a peer's hold")
 }
 
 // Membership belongs to the generation of the lease it was read under.
@@ -223,14 +268,14 @@ func TestSnapshotScaleMembershipFollowsTheLease(t *testing.T) {
 	require.NotNil(t, c.postingMembers(reopened))
 }
 
-// A full cursor map makes room for a new operation, never by dropping the entry
-// being updated, so a busy operation keeps rotating through every foreign range.
+// Updating an operation's cursor in a full map never evicts anything, so a busy
+// operation keeps rotating through every foreign range.
 func TestFleetStealCursorSurvivesAFullMap(t *testing.T) {
 	var s fleetDriverState
 	view := fleetStealCursor{wave: 0, rank: 0, replicas: 5}
 	busy := fleetStealKey{"t", 1}
 	require.Zero(t, s.stealOffset(busy, view, 2))
-	for i := range fleetStealCursors {
+	for i := range fleetStealCursors - 1 {
 		s.stealOffset(fleetStealKey{"t", uint(100 + i)}, view, 1)
 	}
 	require.Len(t, s.steals, fleetStealCursors)
@@ -238,9 +283,26 @@ func TestFleetStealCursorSurvivesAFullMap(t *testing.T) {
 		require.Equal(t, want%4, s.stealOffset(busy, view, 0))
 		s.stealOffset(busy, view, 2)
 		require.Len(t, s.steals, fleetStealCursors)
+		require.Contains(t, s.steals, busy)
 	}
 	// A new view (another wave, rank or width) restarts the rotation.
 	require.Zero(t, s.stealOffset(busy, fleetStealCursor{wave: 1, rank: 0, replicas: 5}, 0))
+}
+
+// A new operation entering a full map drops exactly one other entry, and keeps its own.
+func TestFleetStealCursorMapStaysBounded(t *testing.T) {
+	var s fleetDriverState
+	view := fleetStealCursor{wave: 0, rank: 0, replicas: 5}
+	for i := range fleetStealCursors {
+		s.stealOffset(fleetStealKey{"t", uint(100 + i)}, view, 1)
+	}
+	fresh := fleetStealKey{"t", 1}
+	require.Zero(t, s.stealOffset(fresh, view, 2))
+	require.Len(t, s.steals, fleetStealCursors)
+	require.Equal(t, 2, s.stealOffset(fresh, view, 0))
+	// An empty pass records nothing, so it never evicts either.
+	require.Zero(t, s.stealOffset(fleetStealKey{"t", 2}, view, 0))
+	require.Len(t, s.steals, fleetStealCursors)
 }
 
 // Freeze both hints before any post. These inconsistent inventories each

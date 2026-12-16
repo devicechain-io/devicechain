@@ -157,6 +157,9 @@ func (c *snapshotScaleCensus) observe(started time.Time, pods []SnapshotScalePod
 	if started.Sub(c.cleanSince) < snapshotScaleSettle {
 		return
 	}
+	// The membership is built before the final clock reading, so the sort it costs never
+	// sits between that reading and the publish it judges.
+	uids := snapshotScaleMembership(c.self, pods)
 	// Renew only from the very lease judged live above, or open from a closed one, judged
 	// again on a fresh clock reading: this goroutine may have stalled since the first.
 	at := c.now()
@@ -167,7 +170,7 @@ func (c *snapshotScaleCensus) observe(started time.Time, pods []SnapshotScalePod
 	// The membership is stored before the lease it belongs to, in the generation
 	// publish keeps: a pass that sees the lease open finds its own read's members,
 	// and a publish that fails closes into a new generation that ignores them.
-	if uids := snapshotScaleMembership(c.self, pods); uids != nil {
+	if uids != nil {
 		c.members.Store(&snapshotScaleMembers{gen: cur.gen, self: c.self, uids: uids})
 	} else {
 		c.members.Store(nil)

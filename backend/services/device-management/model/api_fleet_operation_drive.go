@@ -231,6 +231,11 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	if err != nil {
 		return nil, err
 	}
+	// The census can withdraw the rule while selection reads; an empty probe must not
+	// then decide (and clear) the operation's shared hold under the withdrawn rule.
+	if !mode.holds() {
+		return api.holdWithdrawnPass(db, op, res)
+	}
 	if len(due) == 0 {
 		// Nothing this replica may take now: every line it probed is backing off, or a
 		// foreign range it has not probed yet still has work for its owner or a later pass.
