@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -128,6 +129,9 @@ func (c *AgentKillConsumer) reconciled(ctx, probe context.Context) bool {
 	return false
 }
 
+// pendingDrainBound is how long a stopped listing's watcher is drained.
+const pendingDrainBound = 5 * time.Second
+
 // pendingKeys lists the bucket's live keys, in order, and reports whether the
 // listing completed. The watcher is drained after it stops, so a live update
 // arriving after the snapshot never leaves its callback blocked on a send.
@@ -138,8 +142,21 @@ func (c *AgentKillConsumer) pendingKeys(probe context.Context) ([]string, bool) 
 	}
 	defer func() {
 		_ = w.Stop()
+		// Unblock a callback still sending a message queued before Stop. The
+		// drain is bounded: a Stop that races the watcher's setup may never
+		// close the channel.
 		go func() {
-			for range w.Updates() {
+			bound := time.NewTimer(pendingDrainBound)
+			defer bound.Stop()
+			for {
+				select {
+				case _, ok := <-w.Updates():
+					if !ok {
+						return
+					}
+				case <-bound.C:
+					return
+				}
 			}
 		}()
 	}()
