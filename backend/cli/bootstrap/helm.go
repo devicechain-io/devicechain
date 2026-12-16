@@ -376,8 +376,15 @@ func precheckCarriedRelease(ctx context.Context, typed kubernetes.Interface, st 
 // 🔴 HELM REFUSES THE UPGRADE ITSELF, BUT ONLY AT THE SUBMIT, minutes in, after this run has
 // rewritten the instance's credentials, configuration Secrets and infrastructure for a
 // release that cannot be applied. A refusal here comes while nothing has moved. Recovering
-// the release is left to the operator, who can tell an abandoned apply from a live one: a
-// rollback under another run's apply would fight it.
+// the release is left to the operator, who can tell an abandoned apply from a live one.
+//
+// 🔴 THE RECOVERY IS ALWAYS FORWARD, AT EVERY VERSION. A rollback across v1.17 restores the old
+// notification-management rollout settings while the database may already have moved, and the
+// release notes forbid `helm rollback` and `--atomic` for a stalled upgrade. Offering a rollback
+// only "when it is safe" needs the versions on both sides, and a revision does not reliably say
+// which release it runs (the embedded chart's appVersion is a placeholder, an area can run an
+// image of its own, a failed attempt can sit between the two). Forward recovery is correct for
+// any history, so there is no version to read and nothing to get wrong.
 func precheckPendingRelease(st *State) error {
 	cfg, err := helmActionConfigFor(st.KubeContext)
 	if err != nil {
@@ -400,26 +407,20 @@ func precheckPendingRelease(st *State) error {
 	if last.Info == nil || !last.Info.Status.IsPending() {
 		return nil
 	}
-	if rollbackTo := safeRollbackTarget(history, last); rollbackTo != nil {
-		return fmt.Errorf("release %s in namespace %s is %s at revision %d: an earlier run stopped while Helm was applying it, "+
-			"and Helm refuses another upgrade over it. Make sure no other dcctl run is applying it, roll it back "+
-			"(`helm rollback %s %d -n %s%s`), then rerun the upgrade. Nothing has been changed",
-			name, last.Namespace, last.Info.Status, last.Version, name, rollbackTo.Version, last.Namespace, kubeContextFlag(st, "--kube-context"))
-	}
 	return fmt.Errorf("release %s in namespace %s is %s at revision %d: an earlier run stopped while Helm was applying "+
-		"it, and Helm refuses another upgrade over it. Do NOT run `helm rollback` and do not use `--atomic`: from v1.17 "+
-		"a rollback would bring back the old notification-management rollout settings while the database may already "+
-		"have moved. Recover forward instead. Make sure no other dcctl run is applying it; if it was abandoned, delete "+
+		"it, and Helm refuses another upgrade over it. Do NOT run `helm rollback` and do not use `--atomic`: a "+
+		"rollback can bring back old rollout settings (from v1.17, notification-management's) while the database may "+
+		"already have moved. Recover forward instead. Make sure no other dcctl run is applying it; if it was abandoned, delete "+
 		"the stuck revision's record (`kubectl%s -n %s delete secret %s`), which leaves the last deployed revision in "+
 		"place, then resolve what stopped the earlier run and rerun `dcctl upgrade`. Nothing has been changed",
-		name, last.Namespace, last.Info.Status, last.Version, kubeContextFlag(st, "--context"), last.Namespace,
+		name, last.Namespace, last.Info.Status, last.Version, kubeContextFlag(st), last.Namespace,
 		helmReleaseSecretName(name, last.Version))
 }
 
-// kubeContextFlag is the kube context dcctl read the release through, as a flag for a printed
-// command, so a destructive recovery step cannot land on a same-named object in whichever cluster
+// kubeContextFlag is the kube context dcctl read the release through, as kubectl's --context
+// flag for a printed command, so a destructive recovery step cannot land on a same-named object in whichever cluster
 // the operator's current context happens to point at. Empty only when no context can be named at all.
-func kubeContextFlag(st *State, flag string) string {
+func kubeContextFlag(st *State) string {
 	kubeContext := st.KubeContext
 	if kubeContext == "" {
 		if _, current, err := kubeContextsFor(); err == nil {
@@ -429,7 +430,7 @@ func kubeContextFlag(st *State, flag string) string {
 	if kubeContext == "" {
 		return ""
 	}
-	return " " + flag + " " + kubeContext
+	return " --context " + kubeContext
 }
 
 // kubeContextsFor is KubeContexts, a seam so a test does not read the developer's kubeconfig.
@@ -438,68 +439,6 @@ var kubeContextsFor = KubeContexts
 // helmReleaseSecretName is the Secret the Helm Secrets storage driver keeps one revision in.
 func helmReleaseSecretName(name string, version int) string {
 	return fmt.Sprintf("sh.helm.release.v1.%s.v%d", name, version)
-}
-
-// safeRollbackTarget is the settled revision a pending one may be rolled back to, or nil when the
-// pending revision must be recovered FORWARD.
-//
-// 🔴 FORWARD IS THE DEFAULT, AND EVERYTHING UNCERTAIN LANDS ON IT. From v1.17 notification-management
-// rolls out with Recreate, and a rollback across that line restores the old rollout settings while the
-// database may already have moved; the release notes forbid both `helm rollback` and `--atomic` for a
-// stalled upgrade. Forward recovery is safe at any version, a rollback only when it provably stays
-// below v1.17. So a rollback is offered only when the pending revision AND the revision it would
-// restore both read as a release older than v1.17. The restore target is the newest DEPLOYED or
-// SUPERSEDED revision below the pending one; a failed attempt is never a target (a failed v1.17 try
-// between a v1.16 deployment and a pending v1.17 retry is the crossing in progress), and the printed
-// command names the target, so Helm's own "previous revision" default cannot pick a failed one.
-func safeRollbackTarget(history []*release.Release, pending *release.Release) *release.Release {
-	if v, ok := releaseImageVersion(pending); !ok || atOrAfterV117(v) {
-		return nil
-	}
-	var target *release.Release
-	for _, rel := range history {
-		if rel.Version >= pending.Version || rel.Info == nil {
-			continue
-		}
-		if rel.Info.Status != release.StatusDeployed && rel.Info.Status != release.StatusSuperseded {
-			continue
-		}
-		if target == nil || rel.Version > target.Version {
-			target = rel
-		}
-	}
-	if target == nil {
-		return nil
-	}
-	if v, ok := releaseImageVersion(target); !ok || atOrAfterV117(v) {
-		return nil
-	}
-	return target
-}
-
-func atOrAfterV117(v releaseVersion) bool {
-	return v.core[0] > 1 || (v.core[0] == 1 && v.core[1] >= 17)
-}
-
-// releaseImageVersion is the DeviceChain release a revision deploys, read the way the chart reads it
-// (templates/_helpers.tpl: `image.tag | default .Chart.AppVersion`). 🔴 NOT the chart's appVersion
-// alone: the chart dcctl embeds says "0.0.1", and dcctl states the real release in the image.tag
-// value it supplies, so appVersion is only the answer for a chart installed without a tag (the
-// packaged chart, stamped with --app-version). Anything that is not a release tag reports false.
-func releaseImageVersion(rel *release.Release) (releaseVersion, bool) {
-	tag, _ := valueAt2(rel.Config, "image", "tag").(string)
-	if tag == "" && rel.Chart != nil && rel.Chart.Metadata != nil {
-		tag = rel.Chart.Metadata.AppVersion
-	}
-	if at := strings.IndexByte(tag, '@'); at >= 0 {
-		tag = tag[:at]
-	}
-	v, ok := parseRelease(tag)
-	if !ok || (v.core[0] == 0 && v.core[1] == 0) {
-		// v0.0.x is the unstamped chart's placeholder appVersion, never a DeviceChain release.
-		return releaseVersion{}, false
-	}
-	return v, true
 }
 
 // precheckTokenAudienceRelease reads historical user-supplied values before the upgrade writes.

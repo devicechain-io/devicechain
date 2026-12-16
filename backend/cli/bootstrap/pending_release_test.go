@@ -124,23 +124,17 @@ func stubKubeContexts(t *testing.T, current string) {
 	kubeContextsFor = func() ([]string, string, error) { return []string{current}, current, nil }
 }
 
-// An interrupted upgrade is recovered FORWARD unless a rollback provably stays below v1.17: from v1.17 a
-// rollback brings back the old notification-management rollout settings while the database may already
-// have moved, and the release notes forbid both `helm rollback` and `--atomic` for a stalled upgrade.
+// Every pending release is recovered FORWARD, whatever its history says: a rollback across v1.17
+// brings back the old notification-management rollout settings while the database may already have
+// moved, and the release notes forbid both `helm rollback` and `--atomic` for a stalled upgrade.
+// No history, however old its endpoints look, earns rollback advice — a revision does not reliably
+// say which release it runs, so there is nothing to compare.
 //
-// The revisions are shaped as dcctl writes them: the EMBEDDED chart, whose appVersion is the "0.0.1"
-// placeholder, with the real release in the image.tag value (helmValues). A check reading appVersion
-// alone sees no v1.17 anywhere in such a history.
-func TestPendingUpgradeIsRecoveredForwardUnlessARollbackStaysBelowV117(t *testing.T) {
-	embedded, err := loadEmbeddedChart()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if embedded.Metadata.AppVersion != "0.0.1" {
-		t.Fatalf("the embedded chart's appVersion is %q; this test's premise is that dcctl's v1 releases do not stamp it", embedded.Metadata.AppVersion)
-	}
+// The revisions are shaped as dcctl writes them: the EMBEDDED chart (appVersion "0.0.1") with the
+// release in the image.tag value, plus a packaged chart stamped with --app-version and an area
+// running an image of its own.
+func TestPendingReleaseIsAlwaysRecoveredForward(t *testing.T) {
 	name := helmReleaseNameFor("i")
-	// dcctl: the embedded chart, the release in image.tag ("" = no tag supplied at all).
 	dcctl := func(version int, status release.Status, tag string) *release.Release {
 		ch, err := loadEmbeddedChart()
 		if err != nil {
@@ -153,10 +147,13 @@ func TestPendingUpgradeIsRecoveredForwardUnlessARollbackStaysBelowV117(t *testin
 		return &release.Release{Name: name, Version: version, Namespace: helmReleaseNamespace,
 			Info: &release.Info{Status: status}, Chart: ch, Config: cfg}
 	}
-	// packaged: the published chart, stamped with --app-version and installed with no image.tag.
 	packaged := func(version int, status release.Status, app string) *release.Release {
 		rel := dcctl(version, status, "")
 		rel.Chart.Metadata.AppVersion = app
+		return rel
+	}
+	ownImage := func(rel *release.Release, image string) *release.Release {
+		rel.Config["notificationManagement"] = map[string]interface{}{"image": image}
 		return rel
 	}
 	const (
@@ -166,25 +163,25 @@ func TestPendingUpgradeIsRecoveredForwardUnlessARollbackStaysBelowV117(t *testin
 		pending    = release.StatusPendingUpgrade
 	)
 	for _, tc := range []struct {
-		name     string
-		rels     []*release.Release
-		rollback int // the revision a rollback is offered to; 0 = recovered forward
+		name string
+		rels []*release.Release
 	}{
-		{"dcctl v1.16 to v1.17", []*release.Release{dcctl(1, deployed, "v1.16.3"), dcctl(2, pending, "v1.17.0")}, 0},
-		{"dcctl v1.16 to a v1.17 rc", []*release.Release{dcctl(1, deployed, "v1.16.3"), dcctl(2, pending, "v1.17.0-rc.1")}, 0},
-		{"a failed v1.17 try, then a pending retry", []*release.Release{dcctl(1, deployed, "v1.16.3"), dcctl(2, failed, "v1.17.0"), dcctl(3, pending, "v1.17.0")}, 0},
-		{"v1.17 to v1.17", []*release.Release{dcctl(1, superseded, "v1.16.3"), dcctl(2, deployed, "v1.17.0"), dcctl(3, pending, "v1.17.1")}, 0},
-		{"v1.17 to v2", []*release.Release{dcctl(1, deployed, "v1.17.0"), dcctl(2, pending, "v2.0.0")}, 0},
-		{"a predecessor recording no version", []*release.Release{dcctl(1, deployed, ""), dcctl(2, pending, "v1.16.0")}, 0},
-		{"a target recording no version", []*release.Release{dcctl(1, deployed, "v1.15.0"), dcctl(2, pending, "")}, 0},
-		{"a local build's tag", []*release.Release{dcctl(1, deployed, "v1.15.0"), dcctl(2, pending, "dev")}, 0},
-		{"no settled predecessor", []*release.Release{dcctl(1, failed, "v1.15.0"), dcctl(2, pending, "v1.16.0")}, 0},
-		{"a first install", []*release.Release{dcctl(1, release.StatusPendingInstall, "v1.16.0")}, 0},
-		{"packaged v1.16 to v1.17", []*release.Release{packaged(1, deployed, "v1.16.3"), packaged(2, pending, "v1.17.0")}, 0},
-		{"dcctl v1.15 to v1.16", []*release.Release{dcctl(1, deployed, "v1.15.0"), dcctl(2, pending, "v1.16.0")}, 1},
-		{"a digest-pinned tag", []*release.Release{dcctl(1, deployed, "v1.15.0@sha256:0123"), dcctl(2, pending, "v1.16.0@sha256:4567")}, 1},
-		{"a failed v1.16 try is skipped as the target", []*release.Release{dcctl(1, deployed, "v1.15.0"), dcctl(2, failed, "v1.16.0"), dcctl(3, pending, "v1.16.0")}, 1},
-		{"packaged v1.15 to v1.16", []*release.Release{packaged(1, superseded, "v1.14.0"), packaged(2, deployed, "v1.15.0"), packaged(3, pending, "v1.16.0")}, 2},
+		{"dcctl v1.16 to v1.17", []*release.Release{dcctl(1, deployed, "v1.16.3"), dcctl(2, pending, "v1.17.0")}},
+		{"dcctl v1.16 to a v1.17 rc", []*release.Release{dcctl(1, deployed, "v1.16.3"), dcctl(2, pending, "v1.17.0-rc.1")}},
+		{"a failed v1.17 try, then a pending retry", []*release.Release{dcctl(1, deployed, "v1.16.3"), dcctl(2, failed, "v1.17.0"), dcctl(3, pending, "v1.17.0")}},
+		{"pre-v1.17 endpoints around a failed v1.17 try", []*release.Release{dcctl(1, deployed, "v1.16.3"), dcctl(2, failed, "v1.17.0"), dcctl(3, pending, "v1.16.4")}},
+		{"an area on an image of its own", []*release.Release{ownImage(dcctl(1, deployed, "v1.15.0"), "example.com/nm:v1.17.0"), ownImage(dcctl(2, pending, "v1.16.0"), "example.com/nm:v1.17.0")}},
+		{"v1.17 to v1.17", []*release.Release{dcctl(1, superseded, "v1.16.3"), dcctl(2, deployed, "v1.17.0"), dcctl(3, pending, "v1.17.1")}},
+		{"v1.17 to v2", []*release.Release{dcctl(1, deployed, "v1.17.0"), dcctl(2, pending, "v2.0.0")}},
+		{"dcctl v1.15 to v1.16", []*release.Release{dcctl(1, deployed, "v1.15.0"), dcctl(2, pending, "v1.16.0")}},
+		{"a digest-pinned tag", []*release.Release{dcctl(1, deployed, "v1.15.0@sha256:0123"), dcctl(2, pending, "v1.16.0@sha256:4567")}},
+		{"versions not recorded", []*release.Release{dcctl(1, deployed, ""), dcctl(2, pending, "")}},
+		{"a local build's tag", []*release.Release{dcctl(1, deployed, "v1.15.0"), dcctl(2, pending, "dev")}},
+		{"no settled predecessor", []*release.Release{dcctl(1, failed, "v1.15.0"), dcctl(2, pending, "v1.16.0")}},
+		{"packaged v1.15 to v1.16", []*release.Release{packaged(1, superseded, "v1.14.0"), packaged(2, deployed, "v1.15.0"), packaged(3, pending, "v1.16.0")}},
+		{"packaged v1.16 to v1.17", []*release.Release{packaged(1, deployed, "v1.16.3"), packaged(2, pending, "v1.17.0")}},
+		{"a first install", []*release.Release{dcctl(1, release.StatusPendingInstall, "v1.16.0")}},
+		{"a pending rollback", []*release.Release{dcctl(1, superseded, "v1.15.0"), dcctl(2, deployed, "v1.16.0"), dcctl(3, release.StatusPendingRollback, "v1.15.0")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, _ := inMemoryHelm(t, tc.rels...)
@@ -198,66 +195,49 @@ func TestPendingUpgradeIsRecoveredForwardUnlessARollbackStaysBelowV117(t *testin
 			}
 			msg := err.Error()
 			stuck := tc.rels[len(tc.rels)-1].Version
-			if !strings.Contains(msg, fmt.Sprintf("at revision %d", stuck)) || !strings.Contains(msg, "Nothing has been changed") {
-				t.Errorf("refusal does not name the stuck revision %d: %s", stuck, msg)
-			}
-			if tc.rollback != 0 {
-				want := fmt.Sprintf("`helm rollback %s %d -n %s --kube-context kind-i`", name, tc.rollback, helmReleaseNamespace)
-				if !strings.Contains(msg, want) {
-					t.Errorf("refusal lacks %s: %s", want, msg)
-				}
-				return
-			}
 			for _, want := range []string{
+				fmt.Sprintf("at revision %d", stuck),
 				"Recover forward",
 				"Make sure no other dcctl run is applying it",
 				fmt.Sprintf("`kubectl --context kind-i -n %s delete secret sh.helm.release.v1.%s.v%d`", helmReleaseNamespace, name, stuck),
 				"rerun `dcctl upgrade`",
+				"Nothing has been changed",
 			} {
 				if !strings.Contains(msg, want) {
 					t.Errorf("refusal lacks %q: %s", want, msg)
 				}
 			}
 			// It may NAME the two commands only to forbid them: every mention is the prohibition itself.
-			if n := strings.Count(msg, "helm rollback"); n != 1 || strings.Count(msg, "Do NOT run `helm rollback`") != 1 {
+			if strings.Count(msg, "helm rollback") != 1 || strings.Count(msg, "Do NOT run `helm rollback`") != 1 {
 				t.Errorf("refusal mentions `helm rollback` other than to forbid it: %s", msg)
 			}
-			if n := strings.Count(msg, "--atomic"); n != 1 || strings.Count(msg, "do not use `--atomic`") != 1 {
+			if strings.Count(msg, "--atomic") != 1 || strings.Count(msg, "do not use `--atomic`") != 1 {
 				t.Errorf("refusal mentions `--atomic` other than to forbid it: %s", msg)
 			}
-			if strings.Contains(msg, "roll it back") {
+			if strings.Contains(msg, "roll it back") || strings.Contains(msg, "--kube-context") {
 				t.Errorf("refusal advises a rollback: %s", msg)
 			}
 		})
 	}
 }
 
-// With no --kube-context the printed commands still name the cluster dcctl read: the kubeconfig's
+// With no --kube-context the printed command still names the cluster dcctl read: the kubeconfig's
 // current context at the time, not whatever the operator's shell points at later.
 func TestPendingRecoveryNamesTheCurrentContextWhenNoneWasGiven(t *testing.T) {
 	name := helmReleaseNameFor("i")
-	revision := func(version int, status release.Status, tag string) *release.Release {
+	revision := func(version int, status release.Status) *release.Release {
 		rel := deviceChainRelease(name, "i")
 		rel.Version = version
 		rel.Info = &release.Info{Status: status}
-		rel.Config["image"] = map[string]interface{}{"tag": tag}
 		return rel
 	}
-	for _, tc := range []struct {
-		tags [2]string
-		want string
-	}{
-		{[2]string{"v1.16.3", "v1.17.0"}, "`kubectl --context ctx-a -n "},
-		{[2]string{"v1.15.0", "v1.16.0"}, " --kube-context ctx-a`"},
-	} {
-		cfg, _ := inMemoryHelm(t, revision(1, release.StatusDeployed, tc.tags[0]), revision(2, release.StatusPendingUpgrade, tc.tags[1]))
-		restore := helmActionConfigFor
-		t.Cleanup(func() { helmActionConfigFor = restore })
-		helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
-		stubKubeContexts(t, "ctx-a")
-		err := precheckPendingRelease(&State{Instance: "i"})
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%v: refusal lacks %q: %v", tc.tags, tc.want, err)
-		}
+	cfg, _ := inMemoryHelm(t, revision(1, release.StatusDeployed), revision(2, release.StatusPendingUpgrade))
+	restore := helmActionConfigFor
+	t.Cleanup(func() { helmActionConfigFor = restore })
+	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+	stubKubeContexts(t, "ctx-a")
+	err := precheckPendingRelease(&State{Instance: "i"})
+	if want := "`kubectl --context ctx-a -n "; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("refusal lacks %q: %v", want, err)
 	}
 }
