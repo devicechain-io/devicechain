@@ -24,6 +24,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -586,6 +587,12 @@ func TestControlFloorOutboxCoalescesAndRepairsHeldCoverageOnPostgres(t *testing.
 // "arid" is joined by attribute writes; "fresh" (no "retired" attribute) by creation.
 func TestControlClaimChangesDoNotDeadlockWithMembershipWritersOnPostgres(t *testing.T) {
 	api, ctx, _ := controlPG(t)
+	// Exercise lock ordering independently of the busy-refusal policy. PostgreSQL
+	// still detects deadlocks, but ordinary contention must let every change finish.
+	old := controlClaimLockTimeout
+	controlClaimLockTimeout = "0"
+	t.Cleanup(func() { controlClaimLockTimeout = old })
+
 	createDynamicGroup(t, api, ctx, "fresh", `!("retired" in attr)`)
 	_, err := api.PublishEntityGroup(ctx, "fresh", nil, nil, "tester")
 	require.NoError(t, err)
@@ -594,12 +601,24 @@ func TestControlClaimChangesDoNotDeadlockWithMembershipWritersOnPostgres(t *test
 	keepFresh, err := api.PlaceControlHold(ctx, pgGroupHold("fresh", 1))
 	require.NoError(t, err)
 
+	// Reserve a connection before the workers can tie up the pool. Take the
+	// snapshot before cancellation clears their waits.
+	db, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	observer, err := db.Conn(ctx)
+	require.NoError(t, err)
+	defer observer.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// runDeviceAttributeTx counts 40P01 before retrying a set, even if it succeeds.
+	deadlocks := deviceAttributeWriteDeadlocks.WithLabelValues("set")
+	before := testutil.ToFloat64(deadlocks)
+
 	const rounds = 40
 	var mu sync.Mutex
 	var failures []string
 	record := func(what string, err error) {
-		var busy *AttributeWriteBusyError
-		if err == nil || errors.Is(err, ErrControlClaimsBusy) || errors.As(err, &busy) {
+		if err == nil {
 			return
 		}
 		mu.Lock()
@@ -607,16 +626,24 @@ func TestControlClaimChangesDoNotDeadlockWithMembershipWritersOnPostgres(t *test
 		failures = append(failures, what+": "+err.Error())
 	}
 	set := func(device, key, value string) error {
-		_, err := api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: entity.TypeDevice.String(), Entity: device,
-			Scope: string(AttributeScopeShared), AttrKey: key, ValueType: string(AttributeValueString), Value: &value})
-		return err
+		// A row-busy refusal commits nothing. Retry this same transition under
+		// the watchdog instead of advancing to the next round without it.
+		for ctx.Err() == nil {
+			_, err := api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: entity.TypeDevice.String(), Entity: device,
+				Scope: string(AttributeScopeShared), AttrKey: key, ValueType: string(AttributeValueString), Value: &value})
+			var busy *AttributeWriteBusyError
+			if !errors.As(err, &busy) {
+				return err
+			}
+		}
+		return ctx.Err()
 	}
 	var wg sync.WaitGroup
 	worker := func(fn func(i int)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i := 0; i < rounds; i++ {
+			for i := 0; i < rounds && ctx.Err() == nil; i++ {
 				fn(i)
 			}
 		}()
@@ -669,7 +696,39 @@ func TestControlClaimChangesDoNotDeadlockWithMembershipWritersOnPostgres(t *test
 		_, err := api.SweepExpiredControlClaims(ctx)
 		record("sweep", err)
 	})
-	wg.Wait()
+	const watchdog = 90 * time.Second
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(watchdog):
+		dumpCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		var dump string
+		err := observer.QueryRowContext(dumpCtx, `
+			WITH activity AS (
+				SELECT pid, state, wait_event, xact_start, query, pg_blocking_pids(pid) AS blockers
+				FROM pg_stat_activity
+				WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle'
+			)
+			SELECT json_build_object(
+				'activity', (SELECT json_agg(a) FROM activity a),
+				'locks', (SELECT json_agg(json_strip_nulls(row_to_json(l)) ORDER BY granted, pid)
+				          FROM pg_locks l WHERE pid IN (SELECT pid FROM activity))
+			)::text`).Scan(&dump)
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("workers did not stop after cancellation")
+		}
+		t.Fatalf("claim workers hung for %s, pg_stat_activity and pg_locks (error %v): %s", watchdog, err, dump)
+	}
+	require.NoError(t, ctx.Err())
+	require.Equal(t, before, testutil.ToFloat64(deadlocks), "attribute transaction encountered a deadlock (40P01)")
 
 	// Captured before anything else runs: what the writers maintained, and nothing a reconcile built.
 	maintained := func(group string) []uint {
