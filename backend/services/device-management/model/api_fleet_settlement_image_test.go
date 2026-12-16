@@ -119,6 +119,8 @@ func TestKeyedSettlementRejectsInvalidEvidenceBeforeDeadline(t *testing.T) {
 	stamp := line.ClaimVerdict.String
 	for name, updates := range map[string]map[string]any{
 		"revision":    {"posted_revision": nil},
+		"zero":        {"posted_revision": 0},
+		"negative":    {"posted_revision": -1},
 		"version":     {"image_version": 3},
 		"scalar":      {"image_version": 1},
 		"missing":     {"claim_verdict": nil},

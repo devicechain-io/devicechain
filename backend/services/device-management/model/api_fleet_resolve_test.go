@@ -70,9 +70,15 @@ func TestResolveOnlyAmbiguousLines(t *testing.T) {
 			require.NoError(t, db.First(line, line.ID).Error)
 			var n int64
 			require.NoError(t, db.Model(&FleetOperationEvent{}).Where("operation_id = ? AND kind = 'VERDICT'", op.ID).Count(&n).Error)
+			notes := func() int64 {
+				var c int64
+				require.NoError(t, db.Model(&FleetOperationEvent{}).Where("operation_id = ? AND kind = 'RESOLUTION'", op.ID).Count(&c).Error)
+				return c
+			}
 			if state != "AMBIGUOUS" {
 				require.Equal(t, before, *line, "a non-ambiguous or erased line is byte-for-byte unchanged")
 				require.Zero(t, n)
+				require.Zero(t, notes(), "nothing resolved, so no note is journaled")
 				return
 			}
 			require.EqualValues(t, 1, n)
@@ -90,6 +96,7 @@ func TestResolveOnlyAmbiguousLines(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, db.First(line, line.ID).Error)
 			require.Equal(t, saved, *line)
+			require.EqualValues(t, 1, notes(), "a retry that resolves nothing journals no second note")
 		})
 	}
 }
