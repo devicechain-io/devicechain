@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using DeviceChain.Demos.Hud;
 using DeviceChain.Sitepulse.Domain;
@@ -129,6 +130,41 @@ namespace DeviceChain.Sitepulse.Replay
 
         /// <summary>Every string on screen, for the render's text audit.</summary>
         public IEnumerable<string> DrawnText() => hud.DrawnText();
+
+        /// <summary>The file, beside a shot's frames, that holds one <see cref="HudRecord"/> line per frame.</summary>
+        public const string HudRecordFile = "hud.ndjson";
+
+        /// <summary>
+        /// One frame's HUD as JSON: each text drawn on a background, with the box it sits in and where its glyphs are, in the box's own
+        /// reference pixels (rect = [xMin, yMin, xMax, yMax]). The frame check reads it: no text may be wider than its box less padding.
+        /// </summary>
+        public string HudRecord(int frame)
+        {
+            var b = new System.Text.StringBuilder("{\"frame\":").Append(frame.ToString(CultureInfo.InvariantCulture)).Append(",\"texts\":[");
+            var first = true;
+            foreach (var f in hud.TextFits())
+            {
+                if (!first) b.Append(','); first = false;
+                b.Append("{\"panel\":").Append(Json(f.Panel)).Append(",\"text\":").Append(Json(f.Text))
+                 .Append(",\"box\":").Append(Box4(f.PanelRect)).Append(",\"glyphs\":").Append(Box4(f.Glyphs))
+                 .Append(",\"padX\":").Append(f.PadX.ToString("0.##", CultureInfo.InvariantCulture)).Append('}');
+            }
+            return b.Append("]}").ToString();
+        }
+
+        static string Box4(UnityEngine.Rect r) => "[" + string.Join(",", new[] { r.xMin, r.yMin, r.xMax, r.yMax }.Select(v => v.ToString("0.##", CultureInfo.InvariantCulture))) + "]";
+
+        static string Json(string s)
+        {
+            var b = new System.Text.StringBuilder("\"");
+            foreach (var ch in s ?? "")
+            {
+                if (ch == '"' || ch == '\\') b.Append('\\').Append(ch);
+                else if (ch < ' ') b.Append("\\u").Append(((int)ch).ToString("x4", CultureInfo.InvariantCulture));
+                else b.Append(ch);
+            }
+            return b.Append('"').ToString();
+        }
 
         public void Dispose() => hud.Dispose();
     }

@@ -43,7 +43,68 @@ namespace DeviceChain.Demos.Hud
         {
             rect.anchorMin = Vector2.zero; rect.anchorMax = Vector2.one; rect.offsetMin = rect.offsetMax = Vector2.zero;
         }
-        public static float Width(Text text, string value) { text.text = value ?? ""; return string.IsNullOrEmpty(value) ? 0 : text.preferredWidth; }
+        /// <summary>The width <paramref name="value"/> takes on ONE line in this text's own font, size and style, in reference pixels: measured by the text generator, never estimated.</summary>
+        public static float Width(Text text, string value)
+        {
+            text.text = value ?? ""; if (string.IsNullOrEmpty(value)) return 0;
+            var wrap = text.horizontalOverflow; text.horizontalOverflow = HorizontalWrapMode.Overflow;
+            var width = text.preferredWidth; text.horizontalOverflow = wrap; return width;
+        }
+
+        /// <summary>What a text needs once laid out in at most a given width: the widest line, the height, and how many lines.</summary>
+        public struct Fitted { public float Width, Height; public int Lines; }
+
+        /// <summary>
+        /// Lays <paramref name="value"/> out in at most <paramref name="maxWidth"/> reference pixels, at the text's own size: on one line
+        /// when it fits, WRAPPED onto more lines when it does not. The type is never made smaller and the words are never drawn past
+        /// the width. Leaves the text set to the value and its wrap mode set to match; the caller sizes the text's rect to the result.
+        /// </summary>
+        public static Fitted Fit(Text text, string value, float maxWidth)
+        {
+            text.resizeTextForBestFit = false;
+            var oneLine = Width(text, value);
+            if (oneLine <= 0) return new Fitted();
+            // the layout width can be narrower than the ink (a glyph's bearings reach past its advance): take whichever is wider
+            text.horizontalOverflow = HorizontalWrapMode.Overflow;
+            var probe = new TextGenerator(); var unbounded = text.GetGenerationSettings(new Vector2(100000, 0)); unbounded.generateOutOfBounds = true;
+            probe.Populate(text.text, unbounded);
+            oneLine = Mathf.Max(oneLine, Glyphs(probe, text.pixelsPerUnit).width);
+            var fits = oneLine <= maxWidth;
+            text.horizontalOverflow = fits ? HorizontalWrapMode.Overflow : HorizontalWrapMode.Wrap;
+            var width = fits ? Mathf.Ceil(oneLine) : maxWidth;
+            var gen = text.cachedTextGeneratorForLayout;
+            var settings = text.GetGenerationSettings(new Vector2(width, 0)); settings.generateOutOfBounds = true;
+            gen.Populate(text.text, settings);
+            var lines = Mathf.Max(1, gen.lineCount);
+            // a wrapped text keeps the full width it was wrapped at: laid out again any narrower, its lines could break differently
+            var widest = width;
+            return new Fitted { Width = widest, Height = gen.GetPreferredHeight(text.text, settings) / text.pixelsPerUnit, Lines = lines };
+        }
+
+        static UnityEngine.Rect Glyphs(TextGenerator gen, float pixelsPerUnit)
+        {
+            var verts = gen.verts; if (verts.Count == 0) return UnityEngine.Rect.zero;
+            float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
+            // the generator's last quad is an end-of-text marker of zero size; every glyph quad is drawn
+            for (var i = 0; i < verts.Count; i++) { var p = verts[i].position; x0 = Mathf.Min(x0, p.x); x1 = Mathf.Max(x1, p.x); y0 = Mathf.Min(y0, p.y); y1 = Mathf.Max(y1, p.y); }
+            return UnityEngine.Rect.MinMaxRect(x0 / pixelsPerUnit, y0 / pixelsPerUnit, x1 / pixelsPerUnit, y1 / pixelsPerUnit);
+        }
+
+        /// <summary>
+        /// Where a text's glyphs are actually drawn, in the local space of <paramref name="space"/> (reference pixels): the same layout
+        /// the text renders with, overflow included, so a string wider than its rect shows as wider than its rect.
+        /// </summary>
+        public static UnityEngine.Rect Drawn(Text text, RectTransform space)
+        {
+            var gen = new TextGenerator();
+            var rect = text.rectTransform.rect;
+            gen.Populate(text.text, text.GetGenerationSettings(rect.size));
+            var g = Glyphs(gen, text.pixelsPerUnit); if (g.width <= 0 && g.height <= 0) return UnityEngine.Rect.zero;
+            // the generator lays out about the rect's pivot; the text draws it in the rect's own space
+            Vector2 a = space.InverseTransformPoint(text.rectTransform.TransformPoint(new Vector3(g.xMin, g.yMin)));
+            Vector2 b = space.InverseTransformPoint(text.rectTransform.TransformPoint(new Vector3(g.xMax, g.yMax)));
+            return UnityEngine.Rect.MinMaxRect(Mathf.Min(a.x, b.x), Mathf.Min(a.y, b.y), Mathf.Max(a.x, b.x), Mathf.Max(a.y, b.y));
+        }
     }
 
     /// <summary>
@@ -109,6 +170,38 @@ namespace DeviceChain.Demos.Hud
             return list;
         }
 
+        /// <summary>A text drawn on a panel with a background, and whether it stays inside that panel with the panel's padding.</summary>
+        public struct TextFit
+        {
+            public string Panel, Text; public Rect PanelRect, Glyphs; public float PadX;
+            /// <summary>The glyphs lie inside the panel, at least <see cref="PadX"/> from each side (half a pixel of rounding allowed).</summary>
+            public bool Inside => Glyphs.xMin >= PanelRect.xMin + PadX - 0.5f && Glyphs.xMax <= PanelRect.xMax - PadX + 0.5f
+                && Glyphs.yMin >= PanelRect.yMin - 0.5f && Glyphs.yMax <= PanelRect.yMax + 0.5f;
+        }
+
+        /// <summary>
+        /// Every text the HUD draws on a background now (the top strip, the caption box, the chain card, the end card and the device
+        /// tags under the pins), each with its panel, in that panel's local reference pixels. A render records these for every frame
+        /// and a test checks them: no text may be wider than the box it sits in.
+        /// </summary>
+        public List<TextFit> TextFits()
+        {
+            var list = new List<TextFit>();
+            void Add(string name, RectTransform box, float pad)
+            {
+                if (box == null || !box.gameObject.activeInHierarchy) return;
+                foreach (var text in box.GetComponentsInChildren<Text>(false))
+                {
+                    if (string.IsNullOrEmpty(text.text) || !text.enabled) continue;
+                    list.Add(new TextFit { Panel = name, Text = text.text, PanelRect = box.rect, Glyphs = HudUi.Drawn(text, box), PadX = pad });
+                }
+            }
+            Add("strip", Strip.Box, TopStripView.PadX); Add("caption", Caption.Box, CaptionBoxView.PadX); Add("card", Card.Box, ChainCardView.PadX);
+            Add("end card", End.Box, EndCardView.PadX);
+            foreach (var tag in Pins.Tags) Add("tag", tag, AlarmPinLayer.TagPadX);
+            return list;
+        }
+
         /// <summary>The frame's size in reference pixels: the height is always the reference height, the width follows the aspect.</summary>
         public Vector2 FrameSize
         {
@@ -137,10 +230,13 @@ namespace DeviceChain.Demos.Hud
     public sealed class TopStripView
     {
         public const int FontPx = 18;
-        readonly Image scrim; readonly Text text; readonly RectTransform box;
+        /// <summary>Space between the strip's words and each side of its box, in reference pixels.</summary>
+        public const float PadX = 14;
+        readonly StoryHud hud; readonly Image scrim; readonly Text text; readonly RectTransform box;
         public RectTransform Box => box;
         public TopStripView(StoryHud hud)
         {
+            this.hud = hud;
             box = HudUi.Rect("Top strip", hud.Root.transform);
             scrim = HudUi.Image("Scrim", box, hud.Sprites.Rounded(), HudSprites.C(HudTheme.Scrim), true); HudUi.Stretch(scrim.rectTransform);
             text = HudUi.Text("Text", box, hud.Font, FontPx, HudSprites.C(HudTheme.Ink), TextAnchor.MiddleCenter); HudUi.Stretch(text.rectTransform);
@@ -150,8 +246,11 @@ namespace DeviceChain.Demos.Hud
         {
             box.gameObject.SetActive(!string.IsNullOrEmpty(line));
             if (string.IsNullOrEmpty(line)) return;
-            var width = HudUi.Width(text, line) + 28;
-            HudUi.Pin(box, Vector2.one, Vector2.one, new Vector2(-HudTheme.SafeMarginPx, -28), new Vector2(width, 34));
+            var fit = HudUi.Fit(text, line, hud.FrameSize.x - 2 * HudTheme.SafeMarginPx - 2 * PadX);
+            // the words are laid out in the box less its padding: the width they were measured and wrapped at
+            text.rectTransform.offsetMin = new Vector2(PadX, 0); text.rectTransform.offsetMax = new Vector2(-PadX, 0);
+            var height = fit.Lines > 1 ? fit.Height + 12 : 34;
+            HudUi.Pin(box, Vector2.one, Vector2.one, new Vector2(-HudTheme.SafeMarginPx, -28), new Vector2(fit.Width + 2 * PadX, height));
         }
         /// <summary>The strip's lower edge, in reference pixels below the frame's top: the caption box stands under it.</summary>
         public const float BottomPx = 62;
@@ -159,11 +258,15 @@ namespace DeviceChain.Demos.Hud
 
     /// <summary>
     /// The caption box: top centre, under the strip, as wide as its words and no wider, fading between lines. It is never at the
-    /// bottom of the frame, where a video player writes its subtitles.
+    /// bottom of the frame, where a video player writes its subtitles. Its width is the MEASURED width of the words in the HUD's own
+    /// font and size, plus <see cref="PadX"/> each side, up to <see cref="MaxWidthShare"/> of the frame; words wider than that wrap
+    /// onto another line at the same size, so no word is ever drawn past the box.
     /// </summary>
     public sealed class CaptionBoxView
     {
-        public const float TopPx = TopStripView.BottomPx + 22, PadX = 30, PadTop = 13, PadBottom = 15, MaxWidthPx = 1080;
+        public const float TopPx = TopStripView.BottomPx + 22, PadX = 30, PadTop = 13, PadBottom = 15;
+        /// <summary>The widest the box may be, as a share of the frame's width.</summary>
+        public const float MaxWidthShare = 0.72f;
         readonly StoryHud hud; readonly RectTransform box; readonly CanvasGroup group; readonly Image scrim, rule; readonly Text kicker, caption, note;
         public CaptionBoxState State { get; } = new CaptionBoxState();
         public RectTransform Box => box;
@@ -189,17 +292,22 @@ namespace DeviceChain.Demos.Hud
             if (!visible) return;
             group.alpha = State.Alpha;
             var kick = c.Kicker.ToUpperInvariant();
-            var lines = c.Text.Length == 0 ? 0 : c.Text.Split('\n').Length; var noteLines = c.Note.Length == 0 ? 0 : c.Note.Split('\n').Length;
-            var width = Mathf.Min(Mathf.Min(MaxWidthPx, hud.FrameSize.x - 2 * HudTheme.SafeMarginPx), Mathf.Max(HudUi.Width(kicker, kick), Mathf.Max(HudUi.Width(caption, c.Text), HudUi.Width(note, c.Note))) + 2 * PadX);
-            float lineH = HudTheme.CaptionPx * 1.25f, kickH = kick.Length > 0 ? HudTheme.MarkPx + 9 : 0, noteH = noteLines * (HudTheme.MarkPx + 7f);
+            var maxWidth = Mathf.Min(MaxWidthShare * hud.FrameSize.x, hud.FrameSize.x - 2 * HudTheme.SafeMarginPx);
+            var k = HudUi.Fit(kicker, kick, maxWidth - 2 * PadX); var t = HudUi.Fit(caption, c.Text, maxWidth - 2 * PadX); var n = HudUi.Fit(note, c.Note, maxWidth - 2 * PadX);
+            var lines = t.Lines; var noteLines = n.Lines;
+            var width = Mathf.Max(k.Width, Mathf.Max(t.Width, n.Width)) + 2 * PadX;
+            float lineH = Mathf.Max(HudTheme.CaptionPx * 1.25f, lines > 0 ? t.Height / lines : 0), kickH = kick.Length > 0 ? Mathf.Max(HudTheme.MarkPx + 9, k.Height + 4) : 0;
+            var noteH = noteLines * Mathf.Max(HudTheme.MarkPx + 7f, noteLines > 0 ? n.Height / noteLines : 0);
             var height = PadTop + kickH + lines * lineH + (noteLines > 0 ? noteH + (lines > 0 ? 6 : 0) : 0) + PadBottom;
             HudUi.Pin(box, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -Top), new Vector2(width, height));
             HudUi.Pin(rule.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), Vector2.zero, new Vector2(width - 2 * HudTheme.CornerRadiusPx, 3));
             rule.color = HudSprites.C(c.Tone == CaptionTone.Platform ? HudTheme.Blue : HudTheme.Dim);
             kicker.gameObject.SetActive(kick.Length > 0); caption.gameObject.SetActive(lines > 0); note.gameObject.SetActive(noteLines > 0);
-            HudUi.Pin(kicker.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -PadTop), new Vector2(width, kickH));
-            HudUi.Pin(caption.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -PadTop - kickH), new Vector2(width, lines * lineH));
-            HudUi.Pin(note.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -PadTop - kickH - lines * lineH - (lines > 0 ? 6 : 0)), new Vector2(width, noteH));
+            // each text's rect is the box less its padding, so a wrapped line breaks inside the padding, never past it
+            var inner = width - 2 * PadX;
+            HudUi.Pin(kicker.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -PadTop), new Vector2(inner, kickH));
+            HudUi.Pin(caption.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -PadTop - kickH), new Vector2(inner, lines * lineH));
+            HudUi.Pin(note.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -PadTop - kickH - lines * lineH - (lines > 0 ? 6 : 0)), new Vector2(inner, noteH));
         }
     }
 
@@ -207,6 +315,8 @@ namespace DeviceChain.Demos.Hud
     public sealed class EndCardView
     {
         public const int BridgePx = 44;
+        /// <summary>Space between the card's words and each side of its box, in reference pixels.</summary>
+        public const float PadX = 48;
         readonly StoryHud hud; readonly RectTransform box; readonly Image dim; readonly Text bridge, tagline, subline, small; readonly CanvasGroup[] levels = new CanvasGroup[3];
         public EndCardState State { get; } = new EndCardState();
         public RectTransform Box => box;
@@ -231,11 +341,14 @@ namespace DeviceChain.Demos.Hud
             box.gameObject.SetActive(!c.IsEmpty); dim.gameObject.SetActive(!c.IsEmpty);
             if (c.IsEmpty) return;
             dim.color = new Color(0, 0, 0, HudTheme.FrameDim * State.Alpha[0]);
-            var width = Mathf.Max(Mathf.Max(HudUi.Width(bridge, c.Bridge), HudUi.Width(tagline, c.Tagline)), Mathf.Max(HudUi.Width(subline, c.Subline), HudUi.Width(small, c.SmallPrint))) + 96;
-            float bridgeH = Lines(c.Bridge) * BridgePx * 1.25f, tagH = Lines(c.Tagline) * HudTheme.CaptionPx * 1.25f, subH = Lines(c.Subline) * HudTheme.RowPx * 1.3f, smallH = Lines(c.SmallPrint) * (HudTheme.MarkPx + 8f);
+            var maxText = hud.FrameSize.x - 2 * HudTheme.SafeMarginPx - 2 * PadX;
+            var fb = HudUi.Fit(bridge, c.Bridge, maxText); var ft = HudUi.Fit(tagline, c.Tagline, maxText); var fs = HudUi.Fit(subline, c.Subline, maxText); var fm = HudUi.Fit(small, c.SmallPrint, maxText);
+            var textW = Mathf.Max(Mathf.Max(fb.Width, ft.Width), Mathf.Max(fs.Width, fm.Width)); var width = textW + 2 * PadX;
+            float bridgeH = fb.Lines * Mathf.Max(BridgePx * 1.25f, fb.Lines > 0 ? fb.Height / fb.Lines : 0), tagH = ft.Lines * Mathf.Max(HudTheme.CaptionPx * 1.25f, ft.Lines > 0 ? ft.Height / ft.Lines : 0),
+                subH = fs.Lines * Mathf.Max(HudTheme.RowPx * 1.3f, fs.Lines > 0 ? fs.Height / fs.Lines : 0), smallH = fm.Lines * Mathf.Max(HudTheme.MarkPx + 8f, fm.Lines > 0 ? fm.Height / fm.Lines : 0);
             const float pad = 36, gap = 26;
             var height = pad + bridgeH + gap + tagH + 8 + subH + gap + smallH + pad;
-            HudUi.Pin(box, new Vector2(0.5f, 0.54f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(Mathf.Min(width, hud.FrameSize.x - 2 * HudTheme.SafeMarginPx), height));
+            HudUi.Pin(box, new Vector2(0.5f, 0.54f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(width, height)); width = textW;
             var y = -pad; var top = new Vector2(0.5f, 1);
             HudUi.Pin(bridge.rectTransform, top, top, new Vector2(0, y), new Vector2(width, bridgeH)); y -= bridgeH + gap;
             HudUi.Pin(tagline.rectTransform, top, top, new Vector2(0, y), new Vector2(width, tagH)); y -= tagH + 8;

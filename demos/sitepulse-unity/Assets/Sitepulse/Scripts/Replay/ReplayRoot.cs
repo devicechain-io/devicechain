@@ -538,6 +538,12 @@ namespace DeviceChain.Sitepulse.Replay
 
                 captured++;
                 written[p.Shot.Name] = captured;
+                // the HUD as it stood on this frame: every text on a background beside the box it sits in, for the frame check
+                if (story != null)
+                {
+                    try { File.AppendAllText(Path.Combine(shotDir, StoryFrame.HudRecordFile), story.HudRecord(captured) + "\n"); }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { Fail("A HUD record cannot be written", e.Message, plan); yield break; }
+                }
                 if (captured < p.Frames) continue;
 
                 Debug.Log($"[sitepulse] render: shot {p.Shot.Name} done · {captured} frames");
