@@ -7,12 +7,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/typedvalue"
 	"gorm.io/gorm"
 )
 
@@ -42,34 +41,14 @@ func validateFleetFacetInput(in *FleetFacetsSetIntent, canonical FleetFacetsSetI
 	if strings.ContainsRune(in.Value, 0) {
 		return fleetErr(FleetCodeInvalidRequest, "facet value must not contain NUL")
 	}
-	// The shared normalizer has a float fallback for integral spellings such as 3.0.
-	if AttributeValueType(in.ValueType) == AttributeValueLong && !fleetLongMatches(in.Value, canonical.Value) {
-		return fleetErr(FleetCodeInvalidRequest, "facet LONG value cannot be normalized without changing its value; use an exact signed 64-bit integer")
+	// canonicalFleetFacetsSet reads a LONG the rounding way, so that a request admitted under
+	// it still replays as itself; a new one must be exact.
+	if AttributeValueType(in.ValueType) == AttributeValueLong {
+		if _, err := typedvalue.CanonicalLong(in.Value); errors.Is(err, typedvalue.ErrInexact) {
+			return fleetErr(FleetCodeInvalidRequest, "facet LONG value cannot be normalized without changing its value; use an exact signed 64-bit integer")
+		}
 	}
 	return nil
-}
-
-func fleetLongMatches(raw, canonical string) bool {
-	if _, err := strconv.ParseInt(raw, 10, 64); err == nil {
-		return true
-	}
-	if canonical == "0" {
-		// The shared normalizer has already checked the syntax. Inspect the
-		// significand so exact zero works even with an unrepresentable exponent,
-		// while underflow of a nonzero value still fails.
-		significand := strings.TrimLeft(raw, "+-")
-		exponents := "eE"
-		if strings.HasPrefix(significand, "0x") || strings.HasPrefix(significand, "0X") {
-			significand = significand[2:]
-			exponents = "pP"
-		}
-		if i := strings.IndexAny(significand, exponents); i >= 0 {
-			significand = significand[:i]
-		}
-		return strings.Trim(significand, "0._") == ""
-	}
-	exact, ok := new(big.Rat).SetString(raw)
-	return ok && exact.IsInt() && exact.Num().String() == canonical
 }
 
 // canonicalFleetFacetsSet keeps the original request digest and stored-intent semantics.
@@ -84,7 +63,7 @@ func canonicalFleetFacetsSet(in FleetFacetsSetIntent) (FleetFacetsSetIntent, err
 	if err := checkBytes("facet value", in.Value, MaxAttributeValueBytes); err != nil {
 		return in, fleetErr(FleetCodeInvalidRequest, "%s", err)
 	}
-	value, err := normalizeFacetValue(in.ValueType, in.Value)
+	value, err := normalizeFacetValueAs(in.ValueType, in.Value, normalizeAttributeValue)
 	if err != nil {
 		return in, fleetErr(FleetCodeInvalidRequest, "%s", err)
 	}

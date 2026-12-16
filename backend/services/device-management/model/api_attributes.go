@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/typedvalue"
 	"gorm.io/gorm"
 )
 
@@ -49,7 +50,7 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 	// Normalize the stored value so the value column is always well-formed for its
 	// value_type (ADR-061 G3 §3.4), and REFUSE a present value the declared type cannot
 	// hold. See normalizeAttributeValue for why refusing beats coercing here.
-	normalized, err := normalizeAttributeValue(request.ValueType, request.Value)
+	normalized, err := normalizeNewAttributeValue(request.ValueType, request.Value)
 	if err != nil {
 		return nil, err
 	}
@@ -162,66 +163,48 @@ var numericAttributeValueTypes = []string{string(AttributeValueDouble), string(A
 // digits and overflows int64. Both used to store something other than what was typed —
 // nothing, and a different number, respectively.
 func normalizeAttributeValue(valueType string, value *string) (*string, error) {
+	return normalizeAttributeValueAs(valueType, value, typedvalue.RoundedLong)
+}
+
+// normalizeNewAttributeValue is normalizeAttributeValue for a value being written now: a LONG
+// must be exactly a signed 64-bit integer (typedvalue.CanonicalLong), so "9007199254740993.0"
+// or "1e-400" is refused instead of being stored as a neighbouring integer.
+//
+// 🔴 ONLY A NEW WRITE TAKES IT. normalizeAttributeValue keeps the rounding reading
+// (typedvalue.RoundedLong) for what re-reads a value admitted under it: a bulk change's stored
+// intent and its replay, whose request digest must not move, and a reversal's before-image.
+// Every LONG the exact reading accepts, the rounding one gives the same text, so the two never
+// disagree about a value both accept.
+func normalizeNewAttributeValue(valueType string, value *string) (*string, error) {
+	return normalizeAttributeValueAs(valueType, value, typedvalue.CanonicalLong)
+}
+
+func normalizeAttributeValueAs(valueType string, value *string, long func(string) (string, error)) (*string, error) {
 	if value == nil {
 		return nil, nil
 	}
+	var canonical string
+	var err error
 	switch AttributeValueType(valueType) {
-	case AttributeValueLong, AttributeValueDouble:
+	case AttributeValueLong:
 		// Canonicalize, don't pass through: Go's ParseFloat accepts spellings Postgres
 		// numeric rejects (hex floats like "0x1p2", and any future Go-syntax drift), so a
 		// verbatim store would leave a LONG/DOUBLE row that faults ea.value::numeric at
-		// resolve. Re-serializing the parsed number to plain decimal removes the whole class
-		// and keeps LONG integer precision via a dedicated int path.
-		return canonicalNumericText(valueType, value)
+		// resolve. A LONG keeps integer precision through an int64 path, and one that
+		// overflows int64 is refused rather than falling through to the float path, where
+		// "12345678901234567890" re-serializes as 12345678901234567168, a DIFFERENT NUMBER.
+		canonical, err = long(*value)
+	case AttributeValueDouble:
+		canonical, err = typedvalue.CanonicalDouble(*value)
 	case AttributeValueBoolean:
-		b, err := strconv.ParseBool(*value)
-		if err != nil {
-			return nil, fmt.Errorf(
-				"attribute value %q is not a BOOLEAN (expected true or false)", *value)
-		}
-		canonical := strconv.FormatBool(b)
-		return &canonical, nil
+		canonical, err = typedvalue.CanonicalBool(*value)
 	default:
 		return value, nil
 	}
-}
-
-// canonicalNumericText re-serializes a numeric attribute value to a plain-decimal form that
-// Postgres numeric accepts, and refuses one that does not survive the round trip. A LONG
-// integer goes through int64 to keep full precision; everything else (a LONG written as
-// "3.0", a DOUBLE, a hex float) goes through the float path and emits a plain-decimal string
-// ('f' format — no exponent, no hex, no NaN/Inf, which numericAttributeValue rejects).
-//
-// 🔴 A LONG THAT OVERFLOWS int64 IS REFUSED RATHER THAN FALLING THROUGH TO THE FLOAT PATH,
-// which is what it used to do. "12345678901234567890" parses as a float perfectly well and
-// re-serializes as 12345678901234567168 — a DIFFERENT NUMBER, stored with no error and no
-// indication the value moved. Losing the low digits of an identifier-shaped LONG silently is
-// worse than refusing it. A LONG spelled with a fractional part ("3.0") is still accepted,
-// as it always was, because that loses nothing; the guard is on the range, not the spelling.
-func canonicalNumericText(valueType string, value *string) (*string, error) {
-	f, ok := numericAttributeValue(valueType, value)
-	if !ok {
-		return nil, fmt.Errorf(
-			"attribute value %q is not a %s (a finite number)", *value, valueType)
+	if err != nil {
+		return nil, fmt.Errorf("attribute value %w", err)
 	}
-	if AttributeValueType(valueType) != AttributeValueLong {
-		s := strconv.FormatFloat(f, 'f', -1, 64)
-		return &s, nil
-	}
-	// A LONG round-trips through int64 to keep full precision. Take the exact integer
-	// whenever the text IS one, so a 19-digit value inside the range keeps every digit that
-	// float64 could not hold; otherwise fall back to the float, which must be integral and
-	// in range for the conversion to be lossless.
-	if i, err := strconv.ParseInt(*value, 10, 64); err == nil {
-		s := strconv.FormatInt(i, 10)
-		return &s, nil
-	}
-	if f != math.Trunc(f) || f < math.MinInt64 || f >= math.MaxInt64 {
-		return nil, fmt.Errorf(
-			"attribute value %q is not a LONG (a whole number that fits in 64 bits)", *value)
-	}
-	s := strconv.FormatInt(int64(f), 10)
-	return &s, nil
+	return &canonical, nil
 }
 
 // numericAttributeValue parses an attribute value into a float64 when its declared type

@@ -45,24 +45,28 @@ set -euo pipefail
 # Anchoring at the start of the line is what defeats trap 1.
 USES_RE='^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*'
 
-# Scan a directory of workflow files and print "file:line:ref" for every action
-# reference found. Local references (./path) are emitted too; the caller skips
-# them, so that a change to what counts as "local" is visible in one place.
-scan() {
-  local root="$1"
-  # -h would drop the filename; we need file:line to point a human at the fix.
-  grep -rnE "$USES_RE" "$root" --include='*.yml' --include='*.yaml' 2>/dev/null |
-    sed -E "s|($USES_RE)| |; s|[[:space:]]+| |g" |
-    awk '{print $1, $2}' || true
-}
-
 check() {
   local root="${1:-.github/workflows}"
-  local bad=0 total=0 pinned=0
+  local bad=0 total=0 pinned=0 workflows lines rc=0
 
-  # Read the raw grep output rather than scan()'s trimmed form, because we need
-  # both the ref AND whatever follows it on the line (the `# v7` comment).
+  # Count files independently of matches. Capture both producer statuses:
+  # a read error after a valid pin must invalidate even a nonempty result.
+  if ! workflows="$(find "$root" -type f \( -name '*.yml' -o -name '*.yaml' \) -exec printf '%.0s.' {} +)"; then
+    echo "::error::could not enumerate workflows in $root"
+    return 1
+  fi
+  if [[ -z "$workflows" ]]; then
+    echo "::error::no workflow files in $root"
+    return 1
+  fi
+  lines="$(grep -raHnE "$USES_RE" "$root" --include='*.yml' --include='*.yaml')" || rc=$?
+  if (( rc > 1 )); then
+    echo "::error::could not read all workflows in $root (grep exit $rc)"
+    return 1
+  fi
+
   while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
     local loc rest ref
     loc="${line%%:*}"                       # file
     rest="${line#*:}"; loc="$loc:${rest%%:*}"  # file:line
@@ -105,7 +109,12 @@ check() {
 
     echo "  $loc: not pinned to a commit SHA: $ref"
     bad=$((bad + 1))
-  done < <(grep -rnE "$USES_RE" "$root" --include='*.yml' --include='*.yaml' 2>/dev/null || true)
+  done <<<"$lines"
+
+  if (( total == 0 )); then
+    echo "::error::no external action references in ${#workflows} workflow file(s)"
+    return 1
+  fi
 
   if [ "$bad" -gt 0 ]; then
     echo "::error::$bad action reference(s) are not pinned to a full commit SHA."
@@ -119,7 +128,7 @@ check() {
     return 1
   fi
 
-  echo "OK: $pinned/$total action reference(s) pinned to a commit SHA."
+  echo "OK: $pinned/$total action reference(s) pinned to a commit SHA in ${#workflows} workflow file(s)."
   return 0
 }
 
@@ -128,6 +137,20 @@ if [ "${1:-}" = "--self-test" ]; then
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   mkdir -p "$tmp/wf"
+
+  expect_error() {
+    if out="$(check "$1" 2>&1)" || [[ "$out" != *"$2"* ]]; then
+      echo "FAIL: expected '$2', got '$out'" >&2
+      exit 1
+    fi
+    echo "  ok: $2"
+  }
+  expect_error "$tmp/missing" "could not enumerate workflows"
+  expect_error "$tmp/wf" "no workflow files"
+  : >"$tmp/wf/empty.yaml"
+  expect_error "$tmp/wf" "no external action references"
+  echo 'uses: ./local' >"$tmp/wf/empty.yaml"
+  expect_error "$tmp/wf" "no external action references"
 
   # 1. A plain unpinned tag — the everyday regression.
   cat > "$tmp/wf/a.yml" <<'EOF'
@@ -201,6 +224,9 @@ EOF
       echo "  got: $out" >&2; exit 1 ;;
   esac
 
+  # Simulate an unreadable file after valid matches, even when running as root.
+  ( grep() { command grep "$@"; return 2; }
+    expect_error "$tmp/wf" "could not read all workflows" )
   echo "==> Self-test passed"
   exit 0
 fi

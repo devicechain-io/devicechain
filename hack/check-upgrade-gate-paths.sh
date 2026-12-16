@@ -34,7 +34,7 @@
 #      NO `paths:`/`paths-ignore:`. A filter reintroduced up there would AND with the
 #      decision below, invisibly, and the decision would never see the files it filtered
 #      out — the two-lists failure this file exists to avoid, wearing a disguise.
-#   3. THE DECISION ITSELF (`--match-changed`), which is what the workflow calls.
+#   3. THE DECISION ITSELF (`--match-pr-files`), which is what the workflow calls.
 #
 # The most likely way claim 1 fires: a NEW functional area lands, with its schema under
 # a directory shape the patterns do not reach. That area's migrations would then never
@@ -42,6 +42,7 @@
 #
 # Usage:
 #   hack/check-upgrade-gate-paths.sh                  # claims 1 and 2
+#   hack/check-upgrade-gate-paths.sh --match-pr-files # gh api --paginate --slurp on stdin
 #   hack/check-upgrade-gate-paths.sh --match-changed  # paths on stdin -> run=true|false
 #   hack/check-upgrade-gate-paths.sh --self-test      # prove all three can fail
 
@@ -245,7 +246,7 @@ NOT_UPGRADE=(
 )
 
 usage() {
-  echo "usage: $0 [--match-changed | --self-test]" >&2
+  echo "usage: $0 [--match-changed | --match-pr-files | --self-test]" >&2
   exit 2
 }
 
@@ -256,7 +257,7 @@ usage() {
 # does not. Translating to a regex is the only way to say that, and it is why this is
 # python rather than a `case` statement.
 matches() {
-  python3 - "$@" <<'PY'
+  python3 -I - "$@" <<'PY'
 import re, sys
 path, pats = sys.argv[1], sys.argv[2:]
 def to_re(p):
@@ -313,9 +314,9 @@ check_completeness() {
 # that also carries `branches:`, and a text scrape cannot tell those two lists apart.
 check_workflow_shape() {
   local workflow="$1" verdict
-  verdict="$(python3 - "$workflow" <<'PY'
+  verdict="$(python3 -I - "$workflow" <<'PY'
 import sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 # `on:` parses as the boolean True in YAML 1.1, which is a trap worth naming: the key
 # is not the string "on" and a doc["on"] lookup returns nothing at all.
 triggers = doc.get(True, doc.get("on", {})) or {}
@@ -365,8 +366,27 @@ match_changed() {
   verdict="$(GATE="$(printf '%s\n' "${GATE_PATHS[@]}")" \
              EXCL="$(printf '%s\n' "${GATE_EXCLUDE[@]}")" \
              INERT="$(printf '%s\n' "${NOT_UPGRADE[@]}")" \
-             python3 -c '
-import os, re, sys
+             python3 -I -c '
+import json, os, re, sys
+
+def paths():
+    if sys.argv[1] != "--match-pr-files":
+        yield from (line.strip() for line in sys.stdin)
+        return
+    pages = json.load(sys.stdin)
+    if not isinstance(pages, list) or not all(isinstance(p, list) and p for p in pages):
+        sys.exit("::warning::incomplete PR file pages")
+    if sum(map(len, pages)) >= 3000:
+        sys.exit("::warning::PR file list reached the 3000-file API cap")
+    for page in pages:
+        for item in page:
+            names = [item["filename"]]
+            if item["status"] == "renamed" or "previous_filename" in item:
+                names.append(item["previous_filename"])
+            for name in names:
+                if not isinstance(name, str) or not name.strip() or len(name.splitlines()) != 1:
+                    sys.exit("::warning::invalid PR filename")
+                yield name
 
 def to_re(p):
     out, i = "", 0
@@ -400,8 +420,7 @@ if not mods:
 inside = lambda f: any(f == m or f.startswith(m + "/") for m in mods)
 
 total, gated, unknown = 0, [], []
-for line in sys.stdin:
-    f = line.strip()
+for f in paths():
     if not f:
         continue
     total += 1
@@ -427,7 +446,7 @@ if gated or unknown:
 else:
     err("None of the %d changed file(s) can change what an existing instance holds or how it is read. Skipping the drill." % total)
     print("run=false")
-')" || {
+' "${1:-}")" || {
     # The classifier itself failed: "we do not know", which must not read as "nothing to drill".
     echo "::warning::the path classifier failed; running the drill rather than guessing" >&2
     verdict="run=true"
@@ -489,9 +508,9 @@ self_test() {
   echo "    the real pattern list is ACCEPTED"
 
   # --- claim 2: workflow shape ----------------------------------------------
-  python3 - "$WORKFLOW" "$tmp/notrigger.yml" <<'PY'
+  python3 -I - "$WORKFLOW" "$tmp/notrigger.yml" <<'PY'
 import sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 key = True if True in doc else "on"
 doc[key].pop("pull_request", None)
 yaml.safe_dump(doc, open(sys.argv[2], "w"))
@@ -502,9 +521,9 @@ PY
 
   # The regression this design introduces the possibility of, so it is planted here
   # before anyone can introduce it for real.
-  python3 - "$WORKFLOW" "$tmp/refiltered.yml" <<'PY'
+  python3 -I - "$WORKFLOW" "$tmp/refiltered.yml" <<'PY'
 import sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 key = True if True in doc else "on"
 doc[key]["pull_request"]["paths"] = ["backend/**/migration*.go"]
 yaml.safe_dump(doc, open(sys.argv[2], "w"))
@@ -518,6 +537,20 @@ PY
   echo "    the real workflow is ACCEPTED"
 
   # --- claim 3: the decision -------------------------------------------------
+  out="$(match_changed --match-pr-files 2>/dev/null <<'JSON'
+[[{"status":"modified","filename":"docs/help.md"}],
+ [{"status":"renamed","previous_filename":"backend/services/device-management/schema/baseline.go","filename":"docs/old.md"}]]
+JSON
+)"
+  [[ "$out" == run=true ]] || { echo "FAIL: rename out of a gated path skipped the drill"; exit 1; }
+  out="$(match_changed --match-pr-files 2>/dev/null <<<'[[{"status":"renamed","filename":"docs/new.md"}]]')"
+  [[ "$out" == run=true ]] || { echo "FAIL: rename missing its source was trusted"; exit 1; }
+  out="$(match_changed --match-pr-files 2>/dev/null <<<'[[{"status":"renamed","previous_filename":"docs/old.md","filename":"docs/new.md"}]]')"
+  [[ "$out" == run=false ]] || { echo "FAIL: inert rename forced the drill"; exit 1; }
+  out="$(python3 -I -c 'import json; print(json.dumps([[{"status":"added","filename":"docs/a"}]*3000]))' |
+    match_changed --match-pr-files 2>/dev/null)"
+  [[ "$out" == run=true ]] || { echo "FAIL: capped PR file list was trusted"; exit 1; }
+  echo "  ok: rename source, missing source, inert rename and API cap"
   out="$(printf 'backend/services/device-management/schema/baseline.go\ndocs/README.md\n' | match_changed 2>/dev/null)"
   [ "$out" = "run=true" ] || { echo "SELF-TEST FAILED: a baseline change did not run the drill (got '$out')" >&2; return 1; }
   echo "    a changed baseline RUNS the drill"
@@ -603,7 +636,7 @@ PY
 
 case "${1:-}" in
   "")               check ;;
-  --match-changed)  match_changed ;;
+  --match-changed|--match-pr-files) match_changed "$1" ;;
   --self-test)      self_test ;;
   *)                usage ;;
 esac

@@ -83,9 +83,9 @@ func TestFacetBulkPlanSealsTypedIntentAndReplaysBeforeResolution(t *testing.T) {
 	requireFleetCode(t, err, FleetCodeConflict)
 }
 
-// seedLegacyFacetFleet writes the canonical request and digests the pre-#3917
-// writer would have stored, without using this build's admission path.
-func seedLegacyFacetFleet(t *testing.T, e *postEnv, req *FleetOperationCreateRequest, intent FleetFacetsSetIntent, ready bool) *FleetOperation {
+// seedLegacyFleet writes the intent and digests an older writer would have stored,
+// without using this build's normalization or admission checks.
+func seedLegacyFleet(t *testing.T, e *postEnv, req *FleetOperationCreateRequest, intent any, ready bool) *FleetOperation {
 	t.Helper()
 	body, err := ledger.Canonical(intent)
 	require.NoError(t, err)
@@ -114,7 +114,7 @@ func TestFacetBulkReplaysLegacyReadyAndPlanning(t *testing.T) {
 			raw := facetFleetRequest("legacy", " score ", "LONG", "9007199254740993.0", e.dev.Token)
 			declareFleetFacet(t, e, "score", "LONG")
 			intent := FleetFacetsSetIntent{Key: "score", ValueType: "LONG", Value: "9007199254740992"}
-			op := seedLegacyFacetFleet(t, e, raw, intent, dispatch == FleetDispatchReady)
+			op := seedLegacyFleet(t, e, raw, intent, dispatch == FleetDispatchReady)
 			replayed, err := e.api.CreateFleetOperation(e.ctx, raw, "creator")
 			require.NoError(t, err)
 			require.Equal(t, op.ID, replayed.ID)
@@ -135,7 +135,7 @@ func TestFacetBulkCompletesLegacyPlanningWithoutNewConfigurationChecks(t *testin
 	e := facetFleetFixture(t)
 	declareFleetFacet(t, e, "k", "JSON")
 	req := facetFleetRequest("legacy-json", "k", "JSON", `{"limit":1e400}`, e.dev.Token)
-	op := seedLegacyFacetFleet(t, e, req, *req.FacetsSet, false)
+	op := seedLegacyFleet(t, e, req, *req.FacetsSet, false)
 	replayed, err := e.api.CreateFleetOperation(e.ctx, req, "creator")
 	require.NoError(t, err)
 	require.Equal(t, op.ID, replayed.ID)
@@ -210,7 +210,7 @@ func TestFacetBulkRefusesSealedNULLineAtPost(t *testing.T) {
 				p := facetFleetFixture(t)
 				declareFleetFacet(t, p, "region", "STRING")
 				req := facetFleetRequest("nul", intent[0], "STRING", intent[1], p.dev.Token)
-				seedLegacyFacetFleet(t, p, req, *req.FacetsSet, ready)
+				seedLegacyFleet(t, p, req, *req.FacetsSet, ready)
 				e := startFacetFleet(t, p, req)
 				capture := &captureAttr{}
 				e.api.DeviceAttributePublisher = capture
@@ -581,7 +581,7 @@ func TestFacetBulkConfigurationRefusalRollsBackAndMembershipRecomputes(t *testin
 	p := facetFleetFixture(t)
 	declareFleetFacet(t, p, "k", "LONG")
 	req := facetFleetRequest("conflict", "k", "LONG", "3", p.dev.Token)
-	seedLegacyFacetFleet(t, p, req, *req.FacetsSet, true)
+	seedLegacyFleet(t, p, req, *req.FacetsSet, true)
 	e := startFacetFleet(t, p, req)
 	require.Equal(t, FleetPostResult{Outcome: FleetPostRefused, Code: CodeConfigurationValueType}, e.post(t))
 	_, exists := attrOf(t, e)
