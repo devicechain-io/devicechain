@@ -15,7 +15,7 @@ repo_root="$(mktemp -d)"
 trap 'rm -rf "$repo_root"' EXIT
 mkdir -p "$repo_root/hack" "$repo_root/backend/sims/dc-simulator"
 printf '%s\n' '#!/usr/bin/env bash' 'echo "$1"' >"$repo_root/hack/docker-pull.sh"
-printf '%s\n' '#!/usr/bin/env bash' '[[ $registry_running == true && $connected == true ]]' >"$repo_root/hack/ko-build.sh"
+printf '%s\n' '#!/usr/bin/env bash' '[[ $registry_running == true && $connected == true ]]' >"$repo_root/hack/ko-"build.sh
 chmod +x "$repo_root"/hack/*.sh
 
 say() { :; }
