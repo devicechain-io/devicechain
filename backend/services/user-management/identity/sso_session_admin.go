@@ -163,17 +163,25 @@ func (m *Manager) SetTenantSsoEnforced(ctx context.Context, tenant string, enfor
 			return nil, ErrSsoEnforceNoConnection
 		}
 	}
-	if err := m.iam.SetTenantSsoEnforced(ctx, t, enforced); err != nil {
-		return nil, err
-	}
-	// Return the row as stored: the write bumped the revision in SQL.
-	// A token can be reused once a purge finishes: refuse a replacement tenant.
-	fresh, err := m.iam.TenantByToken(ctx, tenant)
+	// The write bumps the revision in SQL. Commit only if we can return it
+	// for the same tenant, since a purge can release the token for reuse.
+	var fresh *iam.Tenant
+	err = m.iam.InTransaction(ctx, func(tx *iam.Store) error {
+		if err := tx.SetTenantSsoEnforced(ctx, t, enforced); err != nil {
+			return err
+		}
+		row, err := tx.TenantByToken(ctx, tenant)
+		if err != nil {
+			return err
+		}
+		if row.ID != t.ID {
+			return ErrTenantNotFound
+		}
+		fresh = row
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	if fresh.ID != t.ID {
-		return nil, ErrTenantNotFound
 	}
 	return fresh, nil
 }
