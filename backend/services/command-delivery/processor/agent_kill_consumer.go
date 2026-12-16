@@ -42,23 +42,13 @@ type AgentKillConsumer struct {
 	// Tests can shorten these intervals to match a shortened AckWait.
 	attemptTimeout                       time.Duration
 	holdBeat, holdRetryMin, holdRetryMax time.Duration
-	holdOnce                             sync.Once
-	holds                                chan struct{}
+	pending                              *messaging.LeaderReadKV
+
+	// Serialize idle votes with local deliveries, never with broker or database I/O.
+	mu     sync.Mutex
+	active int
+	epoch  uint64
 }
-
-// holdOutcome is how a hold on an unapplied kill ended.
-type holdOutcome int
-
-const (
-	// holdApplied: the kill applied (or its tenant was purged); acknowledge it.
-	holdApplied holdOutcome = iota
-	// holdStopped: the consumer is stopping; the kill is left unacknowledged, and the broker
-	// redelivers it to another replica once its ack-wait lapses.
-	holdStopped
-	// holdLost: the broker could not be told the kill is still in progress, so it may already
-	// have let it go; the caller judges the delivery as it did before holds existed.
-	holdLost
-)
 
 func NewAgentKillConsumer(ms *core.Microservice, reader messaging.MessageReader, api KillEventAPI, feed *model.KillFeed, dead *deadletter.Sink) *AgentKillConsumer {
 	c := &AgentKillConsumer{Reader: reader, Api: api, Feed: feed, dead: dead, ms: ms}
@@ -142,11 +132,9 @@ func (c *AgentKillConsumer) pollLoop() {
 	}
 }
 
-// Backlog is a broker round trip, safe alongside ReadMessage. Only a caught-up
-// durable proves an idle stream healthy: an unhandled or failed kill invalidates the beat while
-// it is redelivered or held (handle). A kill nobody holds does NOT stop it forever: after the
-// final delivery the broker moves the ack floor past it, which is why handle latches the feed
-// then (KillFeed.Latch).
+// Only an idle probe begun after the last local delivery may restore freshness.
+// An outstanding delivery can disappear from the broker on eviction, even while
+// its handler is still retrying here.
 func (c *AgentKillConsumer) poll(ctx context.Context) {
 	r, ok := c.Reader.(interface {
 		Backlog(context.Context) (uint64, uint64, error)
@@ -154,17 +142,28 @@ func (c *AgentKillConsumer) poll(ctx context.Context) {
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	c.mu.Lock()
+	epoch := c.epoch
+	busy := c.active != 0
+	c.mu.Unlock()
+	if busy {
+		return
+	}
+	probe, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	pending, unacked, err := r.Backlog(ctx)
+	pending, unacked, err := r.Backlog(probe)
 	if err != nil {
 		return
 	}
-	if pending > 0 || unacked > 0 {
+	if pending > 0 || unacked > 0 || !c.reconciled(ctx, probe) {
 		c.Feed.Invalidate()
 		return
 	}
-	c.Feed.Beat(c.Feed.Now())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.epoch == epoch && c.active == 0 && probe.Err() == nil {
+		c.Feed.Beat(c.Feed.Now())
+	}
 }
 
 func (c *AgentKillConsumer) apply(ctx context.Context, ev actiongate.KillEvent) error {
@@ -178,6 +177,33 @@ func (c *AgentKillConsumer) apply(ctx context.Context, ev actiongate.KillEvent) 
 }
 
 func (c *AgentKillConsumer) handle(ctx context.Context, msg messaging.Message) {
+	// Invalidate at admission. A poll already in flight cannot vouch for
+	// this delivery, even if it returns after the worker finishes.
+	c.mu.Lock()
+	c.epoch++
+	c.active++
+	c.Feed.Invalidate()
+	c.mu.Unlock()
+	if !msg.CanProgress() {
+		c.process(ctx, msg)
+		return
+	}
+	// The capacity reader reserved a worker before fetching. Never queue a
+	// batch behind a slow application or a malformed message's dead letter.
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.process(ctx, msg)
+	}()
+}
+
+func (c *AgentKillConsumer) process(ctx context.Context, msg messaging.Message) {
+	defer func() {
+		c.mu.Lock()
+		c.active--
+		c.mu.Unlock()
+	}()
+	defer msg.Release()
 	msgctx, tenant, ok := messaging.TenantContextFromSubject(ctx, msg.Subject)
 	ev, err := actiongate.DecodeKillEvent(msg.Value)
 	parts := strings.Split(msg.Subject, ".")
@@ -196,61 +222,12 @@ func (c *AgentKillConsumer) handle(ctx context.Context, msg messaging.Message) {
 		_ = msg.Ack()
 		return
 	}
-	if err := c.apply(msgctx, ev); err != nil {
-		if errors.Is(err, rdb.ErrTenantPurged) {
-			// Erasure already reclaimed this tenant, so there is no fence to close.
-			// Keeping its kill unacked would stop the caught-up beat and fail every
-			// other tenant's executions closed.
-			log.Info().Err(err).Str("tenant", tenant).Msg("Acknowledging agent kill for a purged tenant")
-			_ = msg.Ack()
-			return
-		}
-		// 🔴 HOLD THE KILL, DO NOT LET IT EXHAUST. The durable is shared by every replica of this
-		// area, and each replica's feed is fresh only while the durable reads caught up. A kill
-		// left to the broker's redelivery is retired after its final delivery whether or not it
-		// was applied, and from then on EVERY OTHER replica (and this one, once restarted) reads
-		// the durable caught up and dispatches agent commands past a fence the kill never closed.
-		// Held unacknowledged, with its ack-wait renewed, the kill keeps the durable's
-		// unacknowledged count above zero for every replica, of this build or an older one, and
-		// spends no delivery while it is retried here. If this process stops, the broker
-		// redelivers it to another replica, which holds it in turn.
-		//
-		// The hold runs beside the read loop, not in it: the reader fetches kills in batches, and
-		// a loop stopped on one held kill would leave the rest of its batch spending deliveries
-		// on ack-waits nobody answers. At capacity, use the normal unheld delivery path.
-		if msg.CanProgress() {
-			select {
-			case c.holdSlots() <- struct{}{}:
-				c.wg.Add(1)
-				go func() {
-					defer c.wg.Done()
-					defer func() { <-c.holdSlots() }()
-					switch c.hold(msgctx, msg, ev, tenant, err) {
-					case holdApplied:
-						_ = msg.Ack()
-					case holdLost:
-						c.unheld(msgctx, msg, tenant, err)
-					}
-				}()
-				return
-			default:
-				log.Warn().Str("tenant", tenant).Msg("Agent kill hold capacity is full")
-			}
-		}
+	err = c.hold(msgctx, msg, ev)
+	if err == nil || errors.Is(err, rdb.ErrTenantPurged) {
+		_ = msg.Ack()
+	} else if ctx.Err() == nil {
 		c.unheld(msgctx, msg, tenant, err)
-		return
 	}
-	// No Beat here. Freshness means "the durable has nothing pending or unacknowledged" (poll), so a
-	// message that applied cleanly must not vouch for another tenant's kill that is still failing.
-	_ = msg.Ack()
-}
-
-// maxKillHolds bounds the kills one replica holds on goroutines of their own (see handle).
-const maxKillHolds = 256
-
-func (c *AgentKillConsumer) holdSlots() chan struct{} {
-	c.holdOnce.Do(func() { c.holds = make(chan struct{}, maxKillHolds) })
-	return c.holds
 }
 
 // unheld judges a kill that failed and could not be held, as every kill was judged before holds:
@@ -280,11 +257,9 @@ func (c *AgentKillConsumer) unheld(msgctx context.Context, msg messaging.Message
 	_ = msg.Ack()
 }
 
-// hold keeps msg, a kill whose application failed with first, unacknowledged and alive at the
-// broker while it retries the application. It renews the ack-wait at once and then every holdBeat
-// (a third of AckWait), and retries with a backoff from holdRetryMin up to holdRetryMax. It returns
-// when the kill applies, when ctx ends, or when the broker cannot be told the kill is in progress.
-func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev actiongate.KillEvent, tenant string, first error) holdOutcome {
+// hold renews from admission through the initial attempt and every retry.
+// Join the renewer before acknowledging or releasing the reader's slot.
+func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev actiongate.KillEvent) error {
 	beat, backoff, ceiling := c.holdBeat, c.holdRetryMin, c.holdRetryMax
 	if beat <= 0 {
 		beat = messaging.AckWait / 3
@@ -295,18 +270,14 @@ func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev 
 	if ceiling <= 0 {
 		ceiling = 30 * time.Second
 	}
-	// Renew at once: the failed application may have spent most of this delivery's ack-wait.
-	if err := msg.InProgress(); err != nil {
-		log.Error().Err(err).Str("tenant", tenant).Msg("Could not hold an unapplied agent kill at the broker")
-		return holdLost
+	if !msg.CanProgress() || msg.InProgress() != nil {
+		err := c.apply(ctx, ev)
+		if err != nil && !errors.Is(err, rdb.ErrTenantPurged) && c.pending != nil {
+			c.remember(ev, msg.Value)
+		}
+		return err
 	}
-	log.Error().Err(first).Str("tenant", tenant).Int("delivery", msg.NumDelivered).
-		Msg("Agent kill was not applied; holding it unacknowledged and retrying. Agent-command dispatch stays fenced on every replica until it applies")
-	// A database lock can outlast an ack-wait. Renew independently until the outcome
-	// is known, and join the renewer before the caller can acknowledge the message.
 	retryCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -314,11 +285,11 @@ func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev 
 		defer beats.Stop()
 		for {
 			select {
-			case <-stop:
+			case <-retryCtx.Done():
 				return
 			case <-beats.C:
 				if err := msg.InProgress(); err != nil {
-					log.Error().Err(err).Str("tenant", tenant).Msg("Lost the hold on an unapplied agent kill")
+					log.Error().Err(err).Str("tenant", ev.Tenant).Msg("Lost the hold on an agent kill")
 					cancel()
 					return
 				}
@@ -326,34 +297,29 @@ func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev 
 		}
 	}()
 	defer func() {
-		close(stop)
+		cancel()
 		<-done
 	}()
-	retry := time.NewTimer(backoff)
-	defer retry.Stop()
+
+	var revision uint64
 	for {
+		err := c.apply(retryCtx, ev)
+		if err == nil || errors.Is(err, rdb.ErrTenantPurged) {
+			if revision != 0 {
+				c.forget(ev, revision)
+			}
+			return err
+		}
+		if revision == 0 && c.pending != nil {
+			revision = c.remember(ev, msg.Value)
+		}
+		log.Warn().Err(err).Str("tenant", ev.Tenant).Int("delivery", msg.NumDelivered).
+			Msg("Agent kill not applied, retrying while the delivery can be renewed")
 		select {
 		case <-retryCtx.Done():
-			if ctx.Err() != nil {
-				return holdStopped
-			}
-			return holdLost
-		case <-retry.C:
-			err := c.apply(retryCtx, ev)
-			if err == nil {
-				log.Info().Str("tenant", tenant).Msg("Held agent kill applied")
-				return holdApplied
-			}
-			if errors.Is(err, rdb.ErrTenantPurged) {
-				log.Info().Err(err).Str("tenant", tenant).Msg("Acknowledging held agent kill for a purged tenant")
-				return holdApplied
-			}
-			if retryCtx.Err() != nil {
-				continue
-			}
-			log.Warn().Err(err).Str("tenant", tenant).Msg("Held agent kill still not applied; retrying")
+			return err
+		case <-time.After(backoff):
 			backoff = min(2*backoff, ceiling)
-			retry.Reset(backoff)
 		}
 	}
 }

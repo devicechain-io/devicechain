@@ -4,31 +4,35 @@ section: whats-new
 
 ## en
 
-- **A failed agent kill no longer lets other command-delivery replicas resume agent commands
-  while it is being retried.** When command-delivery cannot apply a tenant's agent kill, the
-  replica that received it now holds the kill and keeps retrying, instead of letting it run out of
-  deliveries. While it is held, every replica stops dispatching agent-proposed commands within
-  about a second; ordinary commands are unaffected. If the holding replica stops, another takes
-  the kill over. This narrows, but does not close, the case where a kill is lost: a kill can still
-  be given up if the replica holding its last delivery stops, or if a replica still on the
-  previous version receives its last delivery during an upgrade.
+- **Command-delivery retries failed agent kills across replicas.** The receiving replica stops
+  dispatching agent-proposed commands immediately. Other upgraded replicas stop on their next
+  successful backlog check, normally within a second. A failed check or a previous-version replica
+  can leave an earlier idle vote valid for up to 30 seconds. Ordinary commands are unaffected.
+  Upgraded replicas also check a shared record of failed kills before resuming. They can recover
+  a recorded kill even if the original message expires after seven days or is evicted at the
+  1 MiB limit. Until the broker provisions this store, upgraded replicas refuse agent dispatch.
+  If recording fails, takeover requires a retained message with deliveries left. Repeat the kill
+  if the message is lost, the last holder stops, or an old replica gives up on the final delivery.
 
 ## es
 
-- **Un kill de agente fallido ya no permite que otras réplicas de command-delivery reanuden los
-  comandos de agente mientras se reintenta.** Cuando command-delivery no puede aplicar el kill de
-  agente de un tenant, la réplica que lo recibió ahora lo retiene y sigue reintentando, en lugar
-  de dejar que se agoten sus entregas. Mientras está retenido, todas las réplicas dejan de
-  despachar comandos propuestos por agentes en aproximadamente un segundo; los comandos ordinarios
-  no se ven afectados. Si la réplica que lo retiene se detiene, otra se hace cargo del kill. Esto
-  reduce, pero no elimina, el caso en que se pierde un kill: un kill aún puede abandonarse si se
-  detiene la réplica que retiene su última entrega, o si una réplica que todavía ejecuta la versión
-  anterior recibe su última entrega durante una actualización.
+- **Command-delivery reintenta las órdenes de detención de agentes fallidas entre réplicas.**
+  La réplica receptora deja de enviar de inmediato los comandos propuestos por agentes. Las demás
+  réplicas actualizadas se detienen en la siguiente consulta correcta de entregas pendientes,
+  normalmente en un segundo. Si la consulta falla o la réplica usa la versión anterior, la última
+  confirmación puede seguir siendo válida hasta 30 segundos. Los comandos ordinarios no cambian.
+  Antes de reanudar los envíos, las réplicas actualizadas consultan un registro compartido de fallos.
+  Pueden recuperar una orden registrada aunque el mensaje caduque a los siete días o se descarte al
+  alcanzar 1 MiB. Hasta que el bróker cree el registro, rechazan los envíos de agentes. Si el registro
+  falla, otra réplica solo puede recuperar un mensaje conservado con entregas disponibles. Repita la
+  orden si se pierde el mensaje, se detiene la réplica que retiene la última entrega o una réplica
+  anterior abandona esa entrega.
 
 ## zh-CN
 
-- **失败的代理终止指令在重试期间不再允许其他 command-delivery 副本恢复代理命令。** 当
-  command-delivery 无法应用某个租户的代理终止指令时，收到该指令的副本现在会持有它并持续重试，而不是
-  任其耗尽投递次数。在其被持有期间，所有副本会在约一秒内停止派发由代理提议的命令；普通命令不受影响。
-  如果持有该指令的副本停止，另一个副本会接管。这缩小了但并未消除终止指令丢失的情形：如果持有其最后
-  一次投递的副本停止，或在升级期间仍运行旧版本的副本收到其最后一次投递，该终止指令仍可能被放弃。
+- **command-delivery 支持跨副本重试失败的代理终止指令。** 收到指令的副本会立即停止派发代理提议的命令。
+  其他已升级的副本会在下次成功检查待处理消息时停止派发，通常在一秒内。若检查失败或副本仍在运行旧版本，
+  上次确认无积压的结果最多可继续生效 30 秒。普通命令不受影响。已升级的副本在恢复派发前还会检查共享的
+  失败记录。即使原消息在七天后过期或因达到 1 MiB 上限而被移除，仍可恢复已记录的指令。
+  在消息代理创建该存储之前，已升级的副本会拒绝派发代理命令。若记录失败，只有消息仍保留且还有投递次数时，
+  其他副本才能接管。如果消息丢失、持有最后一次投递的副本停止运行，或旧版本副本放弃最后一次投递，请重新发出终止指令。

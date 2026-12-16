@@ -34,12 +34,12 @@ import (
 // Otherwise the boundary byte is smeared across a shared sextet and the prefix silently
 // stops matching. Decode, then compare.
 
-// tenantScopedBuckets are the cache buckets whose keys carry a tenant, with the functional
+// tenantScopedBuckets are the buckets whose keys carry a tenant, with the functional
 // area that creates them — the concrete bucket name folds the area in, so it cannot be
 // derived from the logical name alone.
 //
-// 🔴 THE LAYOUTS DIFFER AND ONE OF THEM HAS NO SEPARATOR. All but one of these key on
-// "{tenant}|something"; scoped-groups-exist keys on the BARE tenant. An implementation that
+// Group presence and pending kills key on the bare tenant. Other buckets use
+// "{tenant}|something". An implementation that
 // split on "|" and took the first field would miss that bucket entirely — silently, because
 // a bucket with no matching keys is indistinguishable from one that was already clean. That
 // is why the membership test below is equality OR prefix, and why it is one function rather
@@ -50,6 +50,7 @@ var tenantScopedBuckets = []struct{ area, logical string }{
 	{"device-management", kv.BucketMembershipsByEntity},
 	{"device-management", kv.BucketProfileResolutionByType},
 	{"device-management", kv.BucketScopedGroupsExist},
+	{"command-delivery", kv.BucketPendingAgentKills},
 	{"device-management", retiredBucketMetricDefsByType},
 	{"device-management", retiredBucketProfileScopeByType},
 }
@@ -223,7 +224,7 @@ func TenantCacheEvictionSubjects(instanceId string) string {
 //
 // The two real layouts are "{tenant}" and "{tenant}|...", so the test is equality OR the
 // tenant followed by the separator. Both halves are load-bearing: without the first,
-// scoped-groups-exist is missed entirely; without the second, every other bucket is.
+// bare-tenant keys are missed entirely. The second covers composite keys.
 //
 // DeviceClientIDMatches applies the same equality-or-prefix-plus-separator test to MQTT
 // client ids, guarding cross-device session takeover rather than cross-tenant data loss.

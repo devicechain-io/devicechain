@@ -76,36 +76,7 @@ type killReplica struct {
 	consumer *AgentKillConsumer
 }
 
-// startKillReplica builds one command-delivery replica's kill consumer exactly as main does: its own
-// broker connection and process-local feed, bound to the durable every replica of the area shares.
-func startKillReplica(t *testing.T, name, instance, host string, port uint32, store *rdb.RdbManager, kills KillEventAPI) *killReplica {
-	return startKillReplicaBuild(t, name, instance, host, port, store, kills, false)
-}
-
-// oldBuildReader hands out messages that cannot be held, so a consumer over it judges failed kills
-// exactly as the build before holds did: unacknowledged until the final delivery, then latched,
-// dead-lettered and settled.
-type oldBuildReader struct{ messaging.MessageReader }
-
-type ackOnly struct{ m messaging.Message }
-
-func (a ackOnly) Ack() error { return a.m.Ack() }
-
-func (r oldBuildReader) ReadMessage(ctx context.Context) (messaging.Message, error) {
-	m, err := r.MessageReader.ReadMessage(ctx)
-	if err != nil {
-		return m, err
-	}
-	return messaging.NewConsumedMessage(m.Subject, m.Value, m.NumDelivered, m.Headers, ackOnly{m}), nil
-}
-
-func (r oldBuildReader) Backlog(ctx context.Context) (uint64, uint64, error) {
-	return r.MessageReader.(interface {
-		Backlog(context.Context) (uint64, uint64, error)
-	}).Backlog(ctx)
-}
-
-func startKillReplicaBuild(t *testing.T, name, instance, host string, port uint32, store *rdb.RdbManager, kills KillEventAPI, oldBuild bool) *killReplica {
+func killManager(t *testing.T, instance, host string, port uint32) *messaging.NatsManager {
 	t.Helper()
 	ms := &core.Microservice{InstanceId: instance, FunctionalArea: "command-delivery"}
 	ms.UseMetricsRegistry(prometheus.NewRegistry())
@@ -114,26 +85,26 @@ func startKillReplicaBuild(t *testing.T, name, instance, host string, port uint3
 	nmgr.SetAckWaitForTesting(t, killReplicaAckWait)
 	require.NoError(t, nmgr.Initialize(context.Background()))
 	require.NoError(t, nmgr.Start(context.Background()))
+	t.Cleanup(func() { nmgr.Conn().Close() })
+	return nmgr
+}
+
+func startKillReplica(t *testing.T, name, instance, host string, port uint32, store *rdb.RdbManager, kills KillEventAPI) *killReplica {
+	t.Helper()
+	nmgr := killManager(t, instance, host, port)
 	feed := model.NewKillFeed(killReplicaFeedTTL, nil)
 	api := model.NewApi(store)
 	api.KillFeed = feed
-	c := NewAgentKillConsumer(ms, nil, kills, feed, nil)
+	c := NewAgentKillConsumer(nmgr.Microservice, nil, kills, feed, nil)
 	c.holdBeat, c.holdRetryMin, c.holdRetryMax = killReplicaAckWait/3, 50*time.Millisecond, time.Second
 	c.attemptTimeout = killReplicaAckWait / 2
 	c.BindReader = func() (messaging.MessageReader, error) {
-		r, err := nmgr.NewReader(streams.AgentActuationKills)
-		if err != nil || !oldBuild {
-			return r, err
-		}
-		return oldBuildReader{r}, nil
+		return c.NewKillReader(nmgr)
 	}
 	require.NoError(t, c.Initialize(context.Background()))
 	require.NoError(t, c.Start(context.Background()))
 	t.Cleanup(func() {
 		_ = c.Stop(context.Background())
-		if conn := nmgr.Conn(); conn != nil && !conn.IsClosed() {
-			conn.Close()
-		}
 	})
 	return &killReplica{name: name, nmgr: nmgr, feed: feed, api: api, consumer: c}
 }
@@ -263,7 +234,7 @@ func TestHeldKillRenewsDuringBlockedApply(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				kills := &blockedKill{release: make(chan struct{}, 1)}
 				defer close(kills.release)
-				c := &AgentKillConsumer{Api: kills, holdBeat: time.Second, holdRetryMin: time.Second, attemptTimeout: timeout}
+				c := &AgentKillConsumer{Api: kills, Feed: model.NewKillFeed(0, nil), holdBeat: time.Second, holdRetryMin: time.Second, attemptTimeout: timeout}
 				body, err := actiongate.EncodeKillEvent(actiongate.KillEvent{EventID: "k", Tenant: "acme", ActuationGeneration: 4, Cause: actiongate.KillCauseTenantDisabled, At: time.Now()})
 				require.NoError(t, err)
 				ack := &progressKillAck{}
@@ -297,35 +268,82 @@ func TestHeldKillRenewsDuringBlockedApply(t *testing.T) {
 	}
 }
 
-func TestFullKillHoldsLeaveNonFinalKillUnacknowledged(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		kills := &flakyKills{}
-		kills.failures.Store(-1)
-		c := &AgentKillConsumer{Api: kills, Feed: model.NewKillFeed(0, nil)}
-		for range maxKillHolds {
-			c.holdSlots() <- struct{}{}
+type slowKillBatch struct {
+	started atomic.Int64
+	final   atomic.Int64
+	release chan struct{}
+}
+
+func (b *slowKillBatch) ApplyKillEvent(ctx context.Context, ev actiongate.KillEvent) error {
+	if ev.EventID == "final" {
+		if b.final.Add(1) == 1 {
+			return errors.New("last delivery failed")
 		}
-		body, err := actiongate.EncodeKillEvent(actiongate.KillEvent{EventID: "k", Tenant: "acme", ActuationGeneration: 4, Cause: actiongate.KillCauseTenantDisabled, At: time.Now()})
+		return nil
+	}
+	b.started.Add(1)
+	<-b.release // Even a database ignoring its deadline must not cost another delivery.
+	return nil
+}
+
+func TestSlowFirstKillBatchReservesCapacityAndRenews(t *testing.T) {
+	host, port := startKillBroker(t)
+	const instance = "killbatch"
+	nmgr := killManager(t, instance, host, port)
+	batch := &slowKillBatch{release: make(chan struct{})}
+	c := NewAgentKillConsumer(nmgr.Microservice, nil, batch, model.NewKillFeed(0, nil), nil)
+	c.holdBeat = killReplicaAckWait / 4
+	r, err := c.NewKillReader(nmgr)
+	require.NoError(t, err)
+	js, err := nmgr.Conn().JetStream()
+	require.NoError(t, err)
+	publish := func(id string) string {
+		t.Helper()
+		body, err := actiongate.EncodeKillEvent(actiongate.KillEvent{EventID: id, Tenant: "acme", Cause: actiongate.KillCauseTenantDisabled, At: time.Now()})
 		require.NoError(t, err)
-		ack := &progressKillAck{}
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		returned := make(chan struct{})
-		go func() {
-			defer close(returned)
-			c.handle(ctx, messaging.NewConsumedMessage(messaging.ScopedSubject("test", "acme", streams.AgentActuationKills), body, 1, nil, ack))
-		}()
-		synctest.Wait()
-		select {
-		case <-returned:
-		default:
-			t.Fatal("full hold capacity stalled the consumer")
+		ack, err := js.Publish(messaging.ScopedSubject(instance, "acme", streams.AgentActuationKills), body)
+		require.NoError(t, err)
+		return ack.Stream
+	}
+	// Spend the first four deliveries before starting our reader. Delay the
+	// fifth until the entire first batch is inside slow initial applications.
+	stream := publish("final")
+	durable := messaging.ReaderDurableName(instance, "command-delivery", streams.AgentActuationKills)
+	info, err := js.ConsumerInfo(stream, durable)
+	require.NoError(t, err)
+	sub, err := js.PullSubscribe(info.Config.FilterSubject, durable, nats.Bind(stream, durable))
+	require.NoError(t, err)
+	for i := 1; i < messaging.MaxDeliver; i++ {
+		msgs, err := sub.Fetch(1, nats.MaxWait(3*time.Second))
+		require.NoError(t, err)
+		if i == messaging.MaxDeliver-1 {
+			require.NoError(t, msgs[0].NakWithDelay(2*killReplicaAckWait))
+		} else {
+			require.NoError(t, msgs[0].Nak())
 		}
-		require.EqualValues(t, 1, kills.calls.Load())
-		require.Zero(t, ack.beats.Load())
-		require.Zero(t, ack.acks.Load())
-		require.False(t, c.Feed.Latched())
-	})
+	}
+	require.NoError(t, sub.Unsubscribe())
+	for i := range maxKillHolds {
+		publish(strconv.Itoa(i))
+	}
+	c.holdRetryMin = 50 * time.Millisecond
+	c.Reader = r
+	require.NoError(t, c.Initialize(t.Context()))
+	require.NoError(t, c.Start(t.Context()))
+	defer c.Stop(context.Background())
+	defer close(batch.release)
+	require.Eventually(t, func() bool { return batch.started.Load() >= maxKillHolds }, 4*time.Second, 10*time.Millisecond)
+	require.Never(t, func() bool { return batch.final.Load() != 0 }, 4*killReplicaAckWait, 20*time.Millisecond,
+		"the broker must keep the final delivery until a worker is available")
+	info, err = js.ConsumerInfo(stream, durable)
+	require.NoError(t, err)
+	require.EqualValues(t, maxKillHolds+messaging.MaxDeliver-1, info.Delivered.Consumer)
+	batch.release <- struct{}{}
+	require.Eventually(t, func() bool { return batch.final.Load() >= 2 }, 3*time.Second, 10*time.Millisecond)
+	require.False(t, c.Feed.Latched(), "the final delivery was held and retried")
+	info, err = js.ConsumerInfo(stream, durable)
+	require.NoError(t, err)
+	require.EqualValues(t, maxKillHolds+messaging.MaxDeliver, info.Delivered.Consumer, "no blocked first delivery was redelivered")
 }
 
 type flakyKills struct {
@@ -443,18 +461,16 @@ func TestAHeldKillDoesNotStallTheNextKill(t *testing.T) {
 	require.Eventually(t, func() bool { return held.beats.Load() >= 2 && kills.calls.Load() >= 2 },
 		2*time.Second, 5*time.Millisecond, "the first kill must be renewed and retried after handle returns")
 	c.handle(ctx, msgFor("other", next))
-	require.EqualValues(t, 1, next.acks.Load(), "the next kill applied while the first was held")
+	require.Eventually(t, func() bool { return next.acks.Load() == 1 }, 2*time.Second, 5*time.Millisecond, "the next kill applied while the first was held")
 	require.Zero(t, held.acks.Load())
 	cancel()
 	c.wg.Wait()
 	require.Zero(t, held.acks.Load(), "a stopping consumer leaves the held kill unacknowledged")
 }
 
-// A rolling upgrade: a replica of this build holds the kill, and a replica of the older build (no
-// holds) joins the same durable. The older replica reads the held kill as unacknowledged, as it
-// reads any kill in redelivery, so it stays fenced too: a holder protects readers of either build.
-// The converse (an older replica takes the final delivery and settles it) behaves as before this
-// change; the guarantee covers only kills a replica of this build holds.
+// Bind a v1.16 reader before publishing. Only the new replica pulls, so we
+// deterministically exercise the case where it owns the delivery. The legacy
+// poller only beats on idle, leaving the previous vote intact until its TTL.
 func TestAKillHeldByANewReplicaFencesAnOldReplica(t *testing.T) {
 	host, port := startKillBroker(t)
 	instance := fmt.Sprintf("killmix%d", time.Now().UnixNano())
@@ -471,6 +487,33 @@ func TestAKillHeldByANewReplicaFencesAnOldReplica(t *testing.T) {
 	kills.failing.Store(true)
 	holder := startKillReplica(t, "new", instance, host, port, store.RDB, kills)
 	require.Eventually(t, func() bool { return holder.feed.Fresh(time.Now()) }, 15*time.Second, 50*time.Millisecond)
+	old := killManager(t, instance, host, port)
+	reader, err := old.NewReader(streams.AgentActuationKills)
+	require.NoError(t, err)
+	now := time.Now()
+	feed := model.NewKillFeed(0, func() time.Time { return now })
+	legacy := model.NewApi(store.RDB)
+	legacy.KillFeed = feed
+	poll := func() bool {
+		pending, unacked, err := reader.(interface {
+			Backlog(context.Context) (uint64, uint64, error)
+		}).Backlog(t.Context())
+		require.NoError(t, err)
+		if pending == 0 && unacked == 0 {
+			feed.Beat(now)
+		}
+		return feed.Fresh(now)
+	}
+	require.True(t, poll(), "the bound legacy reader starts caught up")
+	control := *agentCmd
+	control.ID = 0
+	control.Token = "positive-control"
+	control.ProposalToken.String = "proposal-control"
+	require.NoError(t, store.RDB.DB(ctx).Create(&control).Error)
+	_, won, err := legacy.MarkSent(ctx, control.ID)
+	require.NoError(t, err)
+	require.True(t, won, "the legacy replica can dispatch before the kill")
+
 	body, err := actiongate.EncodeKillEvent(actiongate.KillEvent{EventID: "k1", Tenant: "acme", ActuationGeneration: 4, Cause: actiongate.KillCauseTenantDisabled, At: time.Now().UTC()})
 	require.NoError(t, err)
 	js, err := holder.nmgr.Conn().JetStream()
@@ -479,17 +522,115 @@ func TestAKillHeldByANewReplicaFencesAnOldReplica(t *testing.T) {
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return kills.calls.Load() >= 1 }, 15*time.Second, 20*time.Millisecond, "the new replica took the kill")
 
-	old := startKillReplicaBuild(t, "old", instance, host, port, store.RDB, kills, true)
+	now = now.Add(30*time.Second - time.Nanosecond)
+	require.True(t, poll(), "v1.16 retains its previous heartbeat for 30 seconds")
+	now = now.Add(time.Nanosecond)
+	require.False(t, poll(), "backlog prevented a new heartbeat")
 	time.Sleep(killExhausted)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		for _, r := range []*killReplica{holder, old} {
-			require.False(t, r.feed.Fresh(time.Now()), "replica %s vouched for the kill feed while a kill stood unapplied", r.name)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	_, won, err := old.api.MarkSent(ctx, agentCmd.ID)
+	require.False(t, poll(), "the old reader must still see outstanding work after exhaustion")
+	_, won, err = legacy.MarkSent(ctx, agentCmd.ID)
 	require.NoError(t, err)
-	require.False(t, won, "the older replica dispatched an agent command past a held kill")
-	require.False(t, old.feed.Latched(), "the older replica never saw the kill: it was held, not redelivered")
+	require.False(t, won)
+	kills.failing.Store(false)
+	require.Eventually(t, func() bool { return holder.feed.Fresh(time.Now()) }, 10*time.Second, 50*time.Millisecond)
+	require.True(t, poll(), "legacy votes resume after application")
+	var after model.Command
+	require.NoError(t, store.RDB.DB(ctx).First(&after, agentCmd.ID).Error)
+	require.Equal(t, model.CommandCancelled.String(), after.Status)
+}
+
+type pausedIdlePoll struct {
+	messaging.MessageReader
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (r pausedIdlePoll) Backlog(context.Context) (uint64, uint64, error) {
+	close(r.started)
+	<-r.resume
+	return 0, 0, nil
+}
+
+func TestKnownKillInvalidatesEvenAnOverlappingIdlePoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader := pausedIdlePoll{started: make(chan struct{}), resume: make(chan struct{})}
+		kills := &flakyKills{}
+		kills.failures.Store(-1)
+		feed := model.NewKillFeed(0, nil)
+		feed.Beat(feed.Now())
+		c := &AgentKillConsumer{Reader: reader, Api: kills, Feed: feed, holdRetryMin: 10 * time.Millisecond}
+		go c.poll(t.Context())
+		<-reader.started
+		body, err := actiongate.EncodeKillEvent(actiongate.KillEvent{EventID: "k", Tenant: "acme", Cause: actiongate.KillCauseTenantDisabled, At: time.Now()})
+		require.NoError(t, err)
+		ack := &progressKillAck{}
+		c.handle(t.Context(), messaging.NewConsumedMessage(messaging.ScopedSubject("test", "acme", streams.AgentActuationKills), body, messaging.MaxDeliver, nil, ack))
+		synctest.Wait()
+		require.EqualValues(t, 1, kills.calls.Load())
+		require.False(t, feed.Fresh(feed.Now()), "no broker probe was needed")
+		c.Reader = &killPollReader{err: errors.New("broker down")}
+		c.poll(t.Context())
+		require.False(t, feed.Fresh(feed.Now()))
+		c.Reader = &killPollReader{}
+		c.poll(t.Context())
+		require.False(t, feed.Fresh(feed.Now()), "even an empty durable cannot clear a local failure")
+		kills.failures.Store(0)
+		time.Sleep(20 * time.Millisecond)
+		c.wg.Wait()
+		require.EqualValues(t, 1, ack.acks.Load())
+		close(reader.resume)
+		synctest.Wait()
+		require.False(t, feed.Fresh(feed.Now()), "an idle result from before the delivery cannot restore freshness")
+		c.poll(t.Context())
+		require.True(t, feed.Fresh(feed.Now()))
+	})
+}
+
+func TestEvictedKillSurvivesHolderShutdown(t *testing.T) {
+	host, port := startKillBroker(t)
+	const instance = "killevicted"
+	store := realApi(t)
+	require.NoError(t, store.RDB.Database.AutoMigrate(&model.AgentActuationFence{}, &model.AgentProposal{}))
+	ctx := core.WithTenant(t.Context(), "acme")
+	require.NoError(t, store.RDB.DB(ctx).Create(withOriginClass(&model.AgentActuationFence{Enabled: true, Epoch: 1, UpdatedAt: time.Now().UTC()})).Error)
+	kills := &switchedKills{api: store}
+	kills.failing.Store(true)
+	holder := startKillReplica(t, "holder", instance, host, port, store.RDB, kills)
+	require.Eventually(t, func() bool { return holder.feed.Fresh(time.Now()) }, 10*time.Second, 20*time.Millisecond)
+
+	ev := actiongate.KillEvent{EventID: "one", Tenant: "acme", ActuationGeneration: 4, Cause: actiongate.KillCauseTenantDisabled, At: time.Now()}
+	body, err := actiongate.EncodeKillEvent(ev)
+	require.NoError(t, err)
+	js, err := holder.nmgr.Conn().JetStream()
+	require.NoError(t, err)
+	ack, err := js.Publish(messaging.ScopedSubject(instance, ev.Tenant, streams.AgentActuationKills), body)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return kills.calls.Load() >= 2 }, 10*time.Second, 20*time.Millisecond)
+	// Remove the retained message as DiscardOld would, then lose the holder.
+	require.NoError(t, js.DeleteMsg(ack.Stream, ack.Sequence))
+	require.NoError(t, holder.consumer.Stop(t.Context()))
+	holder.nmgr.Conn().Close()
+	survivor := &switchedKills{api: store}
+	survivor.failing.Store(true)
+	r := startKillReplica(t, "survivor", instance, host, port, store.RDB, survivor)
+	require.Eventually(t, func() bool { return survivor.calls.Load() > 0 || r.feed.Fresh(time.Now()) }, 10*time.Second, 20*time.Millisecond)
+	require.Positive(t, survivor.calls.Load(), "the replacement found the kill outside the stream")
+	require.False(t, r.feed.Fresh(time.Now()))
+
+	// A late completion for an older generation cannot clear a replacement.
+	old, err := r.consumer.pending.LeaderGet(messaging.TenantKVKey(ev.Tenant))
+	require.NoError(t, err)
+	newer := ev
+	newer.EventID, newer.ActuationGeneration = "two", 5
+	next, err := actiongate.EncodeKillEvent(newer)
+	require.NoError(t, err)
+	require.Greater(t, r.consumer.remember(newer, next), old.Revision())
+	r.consumer.forget(ev, old.Revision())
+	require.Zero(t, r.consumer.remember(ev, body))
+	survivor.failing.Store(false)
+	require.Eventually(t, func() bool { return r.feed.Fresh(time.Now()) }, 10*time.Second, 20*time.Millisecond)
+	var fence model.AgentActuationFence
+	require.NoError(t, store.RDB.DB(ctx).First(&fence).Error)
+	require.False(t, fence.Enabled)
+	require.Equal(t, 5, fence.KilledAtGeneration)
 }

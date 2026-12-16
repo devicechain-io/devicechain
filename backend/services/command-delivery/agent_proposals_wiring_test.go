@@ -18,7 +18,7 @@ func TestAgentProposalLifecycleWiring(t *testing.T) {
 	raw, err := os.ReadFile("main.go")
 	require.NoError(t, err)
 	source := string(raw)
-	for _, required := range []string{"streams.AgentActuationKills", "processor.NewAgentKillConsumer", "AgentKillConsumer.Initialize", "AgentKillConsumer.Start", "AgentKillConsumer.Stop", "AgentKillConsumer.Terminate", "wireCommandProposals(infra)", "initAgentProposalReaper()", "AgentProposalReaper.Start", "AgentProposalReaper.Stop", "ExpireAgentProposals(ctx)", "PurgeAgentProposals(ctx)"} {
+	for _, required := range []string{"AgentKillConsumer.NewKillReader(nmgr)", "processor.NewAgentKillConsumer", "AgentKillConsumer.Initialize", "AgentKillConsumer.Start", "AgentKillConsumer.Stop", "AgentKillConsumer.Terminate", "wireCommandProposals(infra)", "initAgentProposalReaper()", "AgentProposalReaper.Start", "AgentProposalReaper.Stop", "ExpireAgentProposals(ctx)", "PurgeAgentProposals(ctx)"} {
 		require.True(t, strings.Contains(source, required), "missing lifecycle wiring: %s", required)
 	}
 }
