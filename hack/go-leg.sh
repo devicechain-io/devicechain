@@ -5,7 +5,7 @@
 # Resolves one leg of the `go` job into the arguments its `go test` and race steps pass.
 #
 #   hack/go-leg.sh <module> <out-file>   # reads LEG_PKGS, LEG_EXCLUDE, LEG_SHARD, LEG_TESTS, LEG_SKIP_TESTS;
-#                                        # writes one arg per line
+#                                        # writes one arg per line and <out-file>.expected for -run
 #   hack/go-leg.sh --self-test           # the shard partition and the catch-all, against cases that must fail
 #
 # The leg comes from hack/ci-select.py's plan, one of four shapes:
@@ -52,12 +52,57 @@ require_listed() {
   done
 }
 
-# test_names <pkg>: the top-level tests, examples and fuzz targets `go test -run` can select.
+# test_names <pkg>: set listed_package and all. Keep the producer status independent
+# of parsing. Even a zero exit needs a complete, single-package summary after the names.
 test_names() {
-  go test -list '.*' "$1" | tr -d '\r' | grep -E '^(Test|Example|Fuzz)[A-Za-z0-9_]*$' || true
+  local listing summary status=0
+  listing="$(go test -list '^(Test|Example|Fuzz)' -count=1 "$1")" || status=$?
+  if (( status != 0 )); then
+    echo "::error::go test -list failed for $1 (exit $status): $listing" >&2
+    return "$status"
+  fi
+  listing="${listing//$'\r'/}"
+  summary="${listing##*$'\n'}"
+  if [[ ! $summary =~ ^ok[[:space:]]+([^[:space:]]+)[[:space:]]+[0-9]+[.][0-9]+s$ ]]; then
+    echo "::error::missing or truncated go test -list summary for $1: $summary" >&2
+    return 1
+  fi
+  listed_package="${BASH_REMATCH[1]}"
+  # Reject malformed records instead of silently filtering out a name. Go identifiers
+  # can contain non-ASCII letters and digits, including in examples and fuzz targets.
+  all="$(sed '$d' <<<"$listing")" || return 1
+  if [[ -z $all ]] || ! LC_ALL=C awk '
+    !/^(Test|Example|Fuzz)/ || seen[$0]++ { exit 1 }
+    { gsub(/_/, ""); if (/[[:space:][:cntrl:][:punct:]]/) exit 1 }
+  ' <<<"$all"; then
+    echo "::error::empty, malformed or duplicate test listing for $1" >&2
+    return 1
+  fi
 }
 
+listing_test() (
+  local mode
+  go() {
+    printf 'TestOne\nTest世界\nExampleΔ\nFuzzÉ\n'
+    if [[ $mode == duplicate ]]; then echo TestOne; fi
+    if [[ $mode == malformed ]]; then echo 'TestBad.*'; fi
+    if [[ $mode != truncated ]]; then printf 'ok\texample/pkg\t0.012s\n'; fi
+    if [[ $mode == failed ]]; then return 7; fi
+  }
+  mode=good
+  test_names ./pkg
+  [[ $listed_package == example/pkg && $all == $'TestOne\nTest世界\nExampleΔ\nFuzzÉ' ]] || exit 1
+  for mode in failed truncated duplicate malformed; do
+    if test_names ./pkg 2>/dev/null; then
+      echo "FAIL: accepted $mode listing" >&2
+      exit 1
+    fi
+    echo "  ok: refused $mode listing with surviving test names"
+  done
+)
+
 self_test() {
+  listing_test
   local list n i got union fails=0
   list="$(printf 'Test%03d\n' $(seq 1 47))"
   for n in 1 2 3 4; do
@@ -131,7 +176,7 @@ if [ -n "$tests" ]; then
   fi
   read -r -a p <<<"$pkgs"
   [ "${#p[@]}" -eq 1 ] || { echo "::error::an alone leg names exactly one package, got: $pkgs" >&2; exit 1; }
-  all="$(test_names "${p[0]}")"
+  test_names "${p[0]}"
   require_listed "$all" "$tests" "alone test"
   mine="$(tr ' ' '\n' <<<"$tests" | sed '/^$/d' | LC_ALL=C sort -u)"
   echo "leg: $module ${p[0]} alone runs $(grep -c . <<<"$mine") of $(grep -c . <<<"$all") top-level tests: ${tests}"
@@ -141,8 +186,7 @@ elif [ -n "$shard" ]; then
   n="${shard#*/}"
   read -r -a p <<<"$pkgs"
   [ "${#p[@]}" -eq 1 ] || { echo "::error::a shard names exactly one package, got: $pkgs" >&2; exit 1; }
-  all="$(test_names "${p[0]}")"
-  [ -n "$all" ] || { echo "::error::${p[0]} lists no tests; a shard of it would run nothing" >&2; exit 1; }
+  test_names "${p[0]}"
   require_listed "$all" "$skip" "the shards skip"
   dealt="$(without "$skip" <<<"$all")"
   na="$(grep -c . <<<"$all")"; nd="$(grep -c . <<<"$dealt" || true)"; ns="$(wc -w <<<"$skip" | tr -d ' ')"
@@ -181,5 +225,8 @@ else
   else
     mapfile -t args <<<"$rest"
   fi
+fi
+if [[ ${args[0]} == -run ]]; then
+  printf '%s\n' "$listed_package" "$mine" > "$out.expected"
 fi
 printf '%s\n' "${args[@]}" > "$out"
