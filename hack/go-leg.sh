@@ -22,9 +22,9 @@
 # split (a package renamed or moved) fails here rather than silently running nowhere -- and
 # the leg prints the arithmetic: |all| = |run here| + |split out|.
 #
-# 🔴 A SHARD IS A ROUND-ROBIN OVER THE SORTED `go test -list` OUTPUT. Every shard of a package
-# runs in its own job on the same commit, so each derives the same list and takes its own
-# residue class: the shards are disjoint and their union is the list by construction (the
+# 🔴 Each shard computes the same partition from the current `go test -list` output.
+# CLI bootstrap uses longest-first when measured weights exist, otherwise sorted
+# round-robin like the other packages. The union is the entire list (the
 # self-test pins both). A shard that would run nothing fails, since `-run` matching nothing
 # exits 0 with "no tests to run", indistinguishable from a pass.
 #
@@ -191,7 +191,11 @@ elif [ -n "$shard" ]; then
   dealt="$(without "$skip" <<<"$all")"
   na="$(grep -c . <<<"$all")"; nd="$(grep -c . <<<"$dealt" || true)"; ns="$(wc -w <<<"$skip" | tr -d ' ')"
   [ "$na" -eq $((nd + ns)) ] || { echo "::error::${p[0]}: $na tests != $nd dealt + $ns alone" >&2; exit 1; }
-  mine="$(shard_names "$i" "$n" <<<"$dealt")"
+  if [[ "$module" == backend/cli && "${p[0]}" == ./bootstrap/ && -f ../../hack/ci-bootstrap-ms.json ]]; then
+    mine="$(python3 -I ../../hack/ci-go-batch.py shard "$i" "$n" ../../hack/ci-bootstrap-ms.json <<<"$dealt")"
+  else
+    mine="$(shard_names "$i" "$n" <<<"$dealt")"
+  fi
   [ -n "$mine" ] || { echo "::error::shard $shard of ${p[0]} is empty" >&2; exit 1; }
   echo "leg: $module ${p[0]} shard $shard runs $(grep -c . <<<"$mine") of the $nd top-level tests dealt ($na listed, $ns in legs of their own${skip:+: $skip})"
   args=(-run "^($(paste -sd'|' <<<"$mine"))\$" "${p[0]}")

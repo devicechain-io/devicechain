@@ -323,6 +323,10 @@ triggers = doc.get(True, doc.get("on", {})) or {}
 if "pull_request" not in triggers:
     print("no-trigger"); raise SystemExit
 pr = triggers.get("pull_request") or {}
+if not {"opened", "synchronize", "reopened", "ready_for_review"}.issubset(pr.get("types") or []):
+    print("missing-pr-types"); raise SystemExit
+if "checks_requested" not in (triggers.get("merge_group") or {}).get("types", []):
+    print("missing-merge-group"); raise SystemExit
 bad = [k for k in ("paths", "paths-ignore") if k in pr]
 print("filtered:" + ",".join(bad) if bad else "ok")
 PY
@@ -535,6 +539,55 @@ PY
   rc=0; check_workflow_shape "$WORKFLOW" >/dev/null 2>&1 || rc=$?
   [ "$rc" -eq 0 ] || { echo "SELF-TEST FAILED: the real workflow was refused (exit $rc)" >&2; return 1; }
   echo "    the real workflow is ACCEPTED"
+
+  sed 's/ready_for_review/edited/' "$WORKFLOW" > "$tmp/noready.yml"
+  if check_workflow_shape "$tmp/noready.yml" >/dev/null; then
+    echo "FAIL: accepted a workflow that never wakes up on ready_for_review"; exit 1
+  fi
+
+  # Exercise the real scope and reporter on the same migration, changing only
+  # draft state. No network calls, including on a rerun with stale event data.
+  python3 -I - "$WORKFLOW" "$tmp" "$BASH" <<'PY'
+import os, pathlib, subprocess, sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]
+decide = jobs["scope"]["steps"][-1]
+report = jobs["upgrade-gate"]["steps"][0]["run"]
+if jobs["drill"]["if"] != "needs.scope.outputs.run == 'true'" or jobs["upgrade-gate"]["if"] != "always()":
+    sys.exit("unexpected drill or reporter condition")
+if not any("DC_UPGRADE_PREBUILD=head-" in step.get("run", "") for step in jobs["drill"]["steps"]):
+    sys.exit("source builds must hand off the run-specific target")
+stub = """
+gh() {
+    if [[ "$*" == */files ]]; then
+        echo '[[{"status":"modified","filename":"backend/services/example/schema/migration.go"}]]'
+    else
+        echo "$LIVE"
+    fi
+}
+"""
+out = pathlib.Path(sys.argv[2]) / "scope"
+for event, payload, live, call, want in [
+    ("pull_request", "true", "true", "", "deferred"),
+    ("pull_request", "false", "false", "", "true"),
+    ("pull_request", "true", "false", "", "true"),
+    ("pull_request", "true", "unknown", "", "true"),
+    ("pull_request", "true", "true", "false", "true"),
+    ("merge_group", "true", "true", "", "true"),
+]:
+    env = dict(os.environ, EVENT=event, PR="1", GITHUB_REPOSITORY="test/repo", LIVE=live,
+               PAYLOAD_DRAFT=payload, CALL_BUILD=call, GITHUB_OUTPUT=str(out), RUNNER_TEMP=sys.argv[2])
+    out.write_text("")
+    subprocess.run([sys.argv[3], "-c", stub + decide["run"]], env=env, check=True,
+                   stdin=subprocess.DEVNULL, timeout=30)
+    if out.read_text().strip() != "run=" + want:
+        sys.exit(f"wrong drill plan for {event}/{payload}/{live}/{call}: {out.read_text()}")
+for wanted, result, code in [("deferred", "skipped", 1), ("true", "failure", 1),
+                             ("true", "skipped", 1), ("true", "success", 0), ("false", "skipped", 0)]:
+    env = dict(os.environ, SCOPE="success", WANTED=wanted, DRILL=result)
+    if subprocess.run([sys.argv[3], "-c", report], env=env, stdout=subprocess.PIPE,
+                      stdin=subprocess.DEVNULL, timeout=30).returncode != code:
+        sys.exit(f"wrong upgrade verdict for {wanted}/{result}")
+PY
 
   # --- claim 3: the decision -------------------------------------------------
   out="$(match_changed --match-pr-files 2>/dev/null <<'JSON'
