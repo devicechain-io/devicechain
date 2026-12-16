@@ -45,14 +45,18 @@ func (api *Api) GroupTargetsIntersect(ctx context.Context, a, b IntentSeamTarget
 }
 
 // PreviewIntentBulkChange plans the bulk change a set of drifted devices would get, with the
-// code create runs (normalizeFleetRequest + planNormalized), and writes nothing. It inherits
-// every refusal of the normalizer unchanged: an empty list is INVALID_REQUEST, a list over the
+// same validation as a new plan, and writes nothing. It inherits every refusal of the
+// normalizer unchanged: an empty list is INVALID_REQUEST, a list over the
 // planner's byte bound INPUT_TOO_LARGE, over its line bound OPERATION_TOO_LARGE. The caller is
 // expected never to earn one; they stay reachable so a later loosening of the planner shows.
 // It runs as a seam statement: inside the seam's limiter, read-only, under PreviewTimeout.
 func (api *Api) PreviewIntentBulkChange(ctx context.Context, kind string, configSet *FleetConfigSetIntent, deviceTokens []string) (*FleetPlan, error) {
-	n, err := normalizeFleetRequest(&FleetOperationCreateRequest{Kind: kind, ConfigSet: configSet, DeviceTokens: deviceTokens})
+	req := &FleetOperationCreateRequest{Kind: kind, ConfigSet: configSet, DeviceTokens: deviceTokens}
+	n, err := normalizeFleetRequest(req)
 	if err != nil {
+		return nil, err
+	}
+	if err := n.validateNewIntent(req); err != nil {
 		return nil, err
 	}
 	var plan *FleetPlan

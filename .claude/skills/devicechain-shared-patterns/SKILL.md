@@ -42,6 +42,7 @@ How to choose:
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions` | `backend/core/rdb` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
+| turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly | `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` | `backend/core/typedvalue` |
 | update a loaded row without clobbering a concurrent edit | `rdb.UpdateIfUnmoved`, `rdb.UpdateLoaded`, `rdb.AdvancingFrom`, `rdb.RefuseIfMoved`, `rdb.NewStaleWriteError` | `backend/core/rdb` |
 | write to the Instance object from dcctl with a compare-and-set that survives the operator's own status writes | `bootstrap.retryInstanceCAS`, `bootstrap.instanceCAS`, `bootstrap.updateInstanceMetadata` | `backend/cli/bootstrap` |
 
@@ -134,3 +135,11 @@ How to choose:
 - **Example:** backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 - **Not for:** a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 - **Tags:** deadlock, 40P01, 40001, 55P03, unique violation, retry
+
+### turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly
+
+- **Use:** `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` (`backend/core/typedvalue`)
+- **Replaces:** hand-rolled strconv.ParseInt, ParseFloat and ParseBool chains with their own float fallback, which round a LONG such as "9007199254740993.0" to a neighbouring integer. CanonicalLong et al. are for a value being written now; RoundedLong only where a value admitted before exactness was required must read the same way again (a replayed request, a stored intent)
+- **Example:** backend/services/device-management/model/api_attributes.go normalizeNewAttributeValue
+- **Not for:** checking that text is ALREADY canonical (an intent's authored value must be the stored spelling verbatim, so compare against the canonical result rather than accept the raw text), and not for STRING or JSON values, which are stored as written
+- **Tags:** typed value, canonical, long, float64 rounding, attribute, digest
