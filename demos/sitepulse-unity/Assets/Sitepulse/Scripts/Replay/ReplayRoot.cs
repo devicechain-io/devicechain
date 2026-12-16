@@ -155,6 +155,8 @@ namespace DeviceChain.Sitepulse.Replay
                     // the HUD is a screen-space overlay, so the frame is the screen: it must be the shot's size and keep drawing unfocused
                     Application.runInBackground = true;
                     overlay.show = false;
+                    // the overlay's fence line goes with it; the pit boundary is painted on the ground instead
+                    foreach (var fence in UnityEngine.Object.FindObjectsByType<GroundFence>(FindObjectsInactive.Include)) fence.show = true;
                     Screen.SetResolution(plan[0].Shot.Width, plan[0].Shot.Height, FullScreenMode.Windowed);
                 }
 

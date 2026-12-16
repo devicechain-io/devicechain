@@ -66,5 +66,52 @@ namespace DeviceChain.Sitepulse.Tests
 
         [Test]
         public void AnUnknownLookIsRefused() => Refused(File("cinema", ""), "is not \"classic\" or \"story\"");
+
+        [Test]
+        public void TheV2FilmFileKeepsTheStoryRulesAndOpensOnPushInsFromHighWides()
+        {
+            var file = ShotFile.Parse(System.IO.File.ReadAllText(Path.Combine(Tools, "sitepulse-v2-film.json")));
+            Assert.IsTrue(file.Story);
+            Assert.IsTrue(file.Continuous);
+            foreach (var shot in file.Shots)
+            {
+                Assert.GreaterOrEqual(shot.Duration, 6.0, shot.Name + ": every beat is at least six seconds");
+                Assert.IsTrue(shot.Chain.All(r => r.Event != null), shot.Name);
+                Assert.IsTrue(shot.Chips.Where(c => c.Platform).All(c => c.Event != null), shot.Name);
+            }
+
+            // at least two push-ins that start high (40 m up or more) and end at machine height (under 10 m)
+            var pushIns = file.Shots.Count(s => s.Camera.Rig == RigKind.Fixed && s.Camera.Ease == "zoom" && s.Camera.Pos[1] >= 40f && s.Camera.ToPos[1] < 10f);
+            Assert.GreaterOrEqual(pushIns, 2);
+            // Act 2's approval is tied to the platform's own proposal record
+            Assert.IsTrue(file.Shots.SelectMany(s => s.Chain).Any(r => r.Event.Kind == "proposal" && r.Event.State == "EXECUTED"));
+        }
+
+        [Test]
+        public void AProposalEventNeedsItsCommandAndState()
+        {
+            Refused("{\"fps\":30,\"look\":\"story\",\"shots\":[{\"name\":\"a\",\"startEvent\":{\"kind\":\"proposal\",\"device\":\"SP-HL-0003\"},\"duration\":6," + Camera + "}]}",
+                "a proposal event needs");
+        }
+
+        [Test]
+        public void AZoomEaseIsForAFixedCameraThatHasSomewhereToGo()
+        {
+            const string Head = "{\"fps\":30,\"look\":\"story\",\"shots\":[{\"name\":\"a\"," + Start + ",\"duration\":6,";
+            Refused(Head + "\"camera\":{\"rig\":\"fixed\",\"ease\":\"zoom\",\"pos\":[0,50,0],\"lookAt\":[0,0,0]}}]}", "needs \"to\"");
+            Refused(Head + "\"camera\":{\"rig\":\"follow\",\"target\":\"SP-HL-0006\",\"ease\":\"zoom\"}}]}", "is for a fixed camera");
+            Refused(Head + "\"camera\":{\"rig\":\"fixed\",\"ease\":\"swoop\",\"pos\":[0,50,0],\"lookAt\":[0,0,0]}}]}", "is not one of smooth, zoom");
+        }
+
+        [Test]
+        public void AZoomClosesTheSameShareOfTheDistanceInEveryEqualStep()
+        {
+            Assert.AreEqual(1f, CameraRigs.ZoomLeft(0f), 1e-5f);
+            Assert.AreEqual(0f, CameraRigs.ZoomLeft(1f), 1e-5f);
+            // geometric: the distance left (plus the small linear landing) shrinks by one factor per step
+            float a = CameraRigs.ZoomLeft(0.2f) + 0.03f / 0.97f, b = CameraRigs.ZoomLeft(0.4f) + 0.03f / 0.97f, c = CameraRigs.ZoomLeft(0.6f) + 0.03f / 0.97f;
+            Assert.AreEqual(b / a, c / b, 1e-4f);
+            Assert.Less(CameraRigs.ZoomLeft(0.5f), 0.25f, "half the move closes most of the distance, as a steady zoom does");
+        }
     }
 }

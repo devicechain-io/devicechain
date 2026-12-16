@@ -300,6 +300,24 @@ namespace DeviceChain.Sitepulse.EditorTools
             return (line, ringMat);
         }
 
+        /// <summary>The ground fence: boundary paint (a bright site blue that reads on dirt and rock, with a little emission so it holds
+        /// in shadow from a wide aerial) and the marker posts' dark stakes.</summary>
+        static (Material paint, Material post) FenceMaterials()
+        {
+            var paint = LoadOrCreateMaterial(Materials + "M_FencePaint.mat", "Universal Render Pipeline/Lit");
+            paint.SetColor("_BaseColor", new Color(0.16f, 0.58f, 0.86f));
+            paint.SetFloat("_Smoothness", 0.25f);
+            paint.EnableKeyword("_EMISSION");
+            paint.SetColor("_EmissionColor", new Color(0.04f, 0.16f, 0.26f));
+            paint.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+            var post = LoadOrCreateMaterial(Materials + "M_FencePost.mat", "Universal Render Pipeline/Lit");
+            post.SetColor("_BaseColor", new Color(0.13f, 0.13f, 0.14f));
+            post.SetFloat("_Smoothness", 0.2f);
+            EditorUtility.SetDirty(paint);
+            EditorUtility.SetDirty(post);
+            return (paint, post);
+        }
+
         static Material HoseMaterial()
         {
             var m = LoadOrCreateMaterial(Materials + "M_FuelHose.mat", "Universal Render Pipeline/Lit");
@@ -491,6 +509,15 @@ namespace DeviceChain.Sitepulse.EditorTools
                 pfx.effects = fleet.effects;
                 pfxGo.SetActive(true);
             }
+
+            // the pit geofence painted on the ground, for the story look (the data layer draws its own line)
+            var gfGo = new GameObject("Ground Fence");
+            gfGo.SetActive(false);
+            var gf = gfGo.AddComponent<GroundFence>();
+            gf.terrain = qt;
+            gf.features = qt.features;
+            (gf.paint, gf.post) = FenceMaterials();
+            gfGo.SetActive(true);
 
             // the refuel bay at work: the attendant and the hose while a truck is in the bay
             var tank = props.transform.Cast<Transform>().FirstOrDefault(t => t.name.StartsWith("fuel_tank", StringComparison.Ordinal));

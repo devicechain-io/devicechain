@@ -23,6 +23,9 @@ namespace DeviceChain.Sitepulse.Recording
         public IReadOnlyList<ObservedLine> Observed { get; private set; }
         public IReadOnlyList<DeviceLine> Device { get; private set; }
         public IReadOnlyList<PresenterLine> Presenter { get; private set; }
+
+        /// <summary>The command proposals the take's approval driver read from the platform (proposals.ndjson); empty when the take had none.</summary>
+        public IReadOnlyList<ProposalLine> Proposals { get; private set; } = Array.Empty<ProposalLine>();
         public string Directory { get; private set; }
         public List<string> Warnings { get; } = new List<string>();
 
@@ -55,6 +58,8 @@ namespace DeviceChain.Sitepulse.Recording
             data.Observed = ReadLines(Need(RecordingFiles.Observed), RecordingFiles.Observed, ObservedLine.Read, data.Warnings);
             data.Device = ReadLines(Need(RecordingFiles.Device), RecordingFiles.Device, DeviceLine.Read, data.Warnings);
             data.Presenter = ReadLines(Need(RecordingFiles.Presenter), RecordingFiles.Presenter, PresenterLine.Read, data.Warnings);
+            var proposals = Path.Combine(directory, ProposalLine.FileName);
+            if (File.Exists(proposals)) data.Proposals = ReadLines(proposals, ProposalLine.FileName, ProposalLine.Read, data.Warnings);
             if (!data.Header.EndedCleanly)
             {
                 data.Warnings.Add("run.json says the run did not end cleanly: the recording may stop short");

@@ -27,6 +27,7 @@ namespace DeviceChain.Sitepulse.Replay
     /// <item><c>{"kind":"command","name":"goto-refuel","status":"SENT","device":"SP-HL-0006"}</c> a command row the observer received;</item>
     /// <item><c>{"kind":"measurement","name":"fuel_pct","below":15,"device":"SP-HL-0006"}</c> the first sample on the far side of a line (<c>above</c> too);</item>
     /// <item><c>{"kind":"timeline","device":"SP-HL-0006","rowKind":"arrived","contains":"bay"}</c> a row of the machine's own timeline;</item>
+    /// <item><c>{"kind":"proposal","name":"goto-area","state":"PROPOSED","device":"SP-HL-0003"}</c> a command proposal's state as the platform recorded it (proposals.ndjson);</item>
     /// <item><c>{"kind":"runStart"}</c> the first moment of the recording.</item>
     /// </list>
     /// <c>occurrence</c> (default 0) picks the n-th match. <c>device</c> is the scene id (SP-HL-0006), as the recording's header maps it.
@@ -81,10 +82,13 @@ namespace DeviceChain.Sitepulse.Replay
                 case "timeline":
                     if (s.Device == null) throw new ShotException(where + ": a timeline event needs \"device\"");
                     break;
+                case "proposal":
+                    if (s.Name == null || s.State == null) throw new ShotException(where + ": a proposal event needs \"name\" and \"state\"");
+                    break;
                 case "runStart":
                     break;
                 default:
-                    throw new ShotException($"{where}: startEvent kind \"{s.Kind}\" is not one of alarm, command, measurement, timeline, runStart");
+                    throw new ShotException($"{where}: startEvent kind \"{s.Kind}\" is not one of alarm, command, measurement, timeline, proposal, runStart");
             }
 
             return s;
@@ -147,6 +151,14 @@ namespace DeviceChain.Sitepulse.Replay
                     }
 
                     break;
+                case "proposal":
+                    foreach (var l in data.Proposals)
+                    {
+                        if (l.Name != Name || l.State != State || (token != null && l.Device != token)) continue;
+                        if (seen++ == Occurrence) return new ResolvedEvent(l.T, l.Utc, $"proposal {l.Name} {l.State} on {h.IdOf(l.Device) ?? l.Device}");
+                    }
+
+                    break;
                 case "timeline":
                     foreach (var l in data.Device)
                     {
@@ -177,6 +189,9 @@ namespace DeviceChain.Sitepulse.Replay
                     foreach (var l in data.Observed)
                         if (l.K == ObservedKinds.Measurement) kinds.Add(l.Name);
                     return "the recording holds measurements: " + (kinds.Count == 0 ? "none" : string.Join(", ", kinds));
+                case "proposal":
+                    foreach (var l in data.Proposals) kinds.Add(l.Name + " " + l.State);
+                    return "the recording holds proposals: " + (kinds.Count == 0 ? "none (no proposals.ndjson)" : string.Join(", ", kinds));
                 default:
                     foreach (var l in data.Device)
                         if (l.K == DeviceKinds.Timeline && l.Device == Device) kinds.Add(l.RowKind);
@@ -225,6 +240,13 @@ namespace DeviceChain.Sitepulse.Replay
         public float[] ToLookAt { get; set; }
         public float? ToFov { get; set; }
 
+        /// <summary>
+        /// A fixed camera's ease from <c>pos</c> to <c>to.pos</c>: <c>"smooth"</c> (the default) eases in and out along the line; <c>"zoom"</c> closes the
+        /// distance to <c>to.pos</c> by the same FRACTION every second (a push-in from a wide to a close that reads as one steady move, not a dive
+        /// that is fastest in the middle), still easing in and out at its ends.
+        /// </summary>
+        public string Ease { get; set; } = "smooth";
+
         // a follow camera's own easing: where it ends up behind, above and beside the machine (a pull-back, a swing to the top)
         public float? ToBack { get; set; }
         public float? ToUp { get; set; }
@@ -257,9 +279,11 @@ namespace DeviceChain.Sitepulse.Replay
                 default: throw new ShotException($"{where}: camera rig \"{rig}\" is not one of fixed, orbit, follow");
             }
 
-            var known = new HashSet<string> { "rig", "fov", "pos", "lookAt", "lookAtTarget", "to", "target", "point", "radius", "height", "degreesPerSecond", "startDegrees", "back", "up", "side", "lookHeight", "lookSide" };
+            var known = new HashSet<string> { "rig", "fov", "pos", "lookAt", "lookAtTarget", "to", "target", "point", "radius", "height", "degreesPerSecond", "startDegrees", "back", "up", "side", "lookHeight", "lookSide", "ease" };
             foreach (var p in e.EnumerateObject())
                 if (!known.Contains(p.Name)) throw new ShotException($"{where}: camera has an unknown field \"{p.Name}\"");
+            c.Ease = JsonIo.Str(e, "ease") ?? "smooth";
+            if (c.Ease != "smooth" && c.Ease != "zoom") throw new ShotException($"{where}: camera ease \"{c.Ease}\" is not one of smooth, zoom");
             c.Fov = (float)JsonIo.Num(e, "fov", 50.0);
             c.Pos = Vec(e, "pos", where);
             c.LookAt = Vec(e, "lookAt", where);
@@ -297,7 +321,11 @@ namespace DeviceChain.Sitepulse.Replay
             {
                 case RigKind.Fixed:
                     if (c.Pos == null || (c.LookAt == null && c.LookAtTarget == null)) throw new ShotException(where + ": a fixed camera needs \"pos\" and \"lookAt\" (or \"lookAtTarget\")");
+                    if (c.Ease == "zoom" && c.ToPos == null) throw new ShotException(where + ": a zoom ease needs \"to\": {\"pos\": ...} to push in to");
                     break;
+                case RigKind.Orbit when c.Ease != "smooth":
+                case RigKind.Follow when c.Ease != "smooth":
+                    throw new ShotException(where + ": \"ease\" is for a fixed camera");
                 case RigKind.Orbit:
                     if (c.Target == null && c.Point == null) throw new ShotException(where + ": an orbit camera needs \"target\" or \"point\"");
                     break;
