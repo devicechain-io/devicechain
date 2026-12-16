@@ -400,10 +400,53 @@ func precheckPendingRelease(st *State) error {
 	if last.Info == nil || !last.Info.Status.IsPending() {
 		return nil
 	}
+	if forwardRecoveryRelease(history, last) {
+		return fmt.Errorf("release %s in namespace %s is %s at revision %d: an earlier run stopped while Helm was applying "+
+			"this v1.16 to v1.17 upgrade, and Helm refuses another upgrade over it. Do NOT run `helm rollback` "+
+			"(or use `--atomic`): it would bring back the old notification-management rollout settings while the "+
+			"database may already have moved. Recover forward instead. Make sure no other dcctl run is applying it; "+
+			"if it was abandoned, delete the stuck revision's record (`kubectl -n %s delete secret %s`), which leaves "+
+			"the last deployed revision in place, then rerun `dcctl upgrade`. Nothing has been changed",
+			name, last.Namespace, last.Info.Status, last.Version, last.Namespace, helmReleaseSecretName(name, last.Version))
+	}
 	return fmt.Errorf("release %s in namespace %s is %s at revision %d: an earlier run stopped while Helm was applying it, "+
 		"and Helm refuses another upgrade over it. Make sure no other dcctl run is applying it, roll it back "+
 		"(`helm rollback %s -n %s`), then rerun the upgrade. Nothing has been changed",
 		name, last.Namespace, last.Info.Status, last.Version, name, last.Namespace)
+}
+
+// helmReleaseSecretName is the Secret the Helm Secrets storage driver keeps one revision in.
+func helmReleaseSecretName(name string, version int) string {
+	return fmt.Sprintf("sh.helm.release.v1.%s.v%d", name, version)
+}
+
+// forwardRecoveryRelease reports whether the pending revision is an UPGRADE to v1.17 or later over a
+// settled revision older than v1.17. That crossing moves notification-management to a Recreate rollout,
+// and a rollback would restore the old rollout settings, so it is recovered forward, never rolled back.
+func forwardRecoveryRelease(history []*release.Release, pending *release.Release) bool {
+	if pending.Info == nil || pending.Info.Status != release.StatusPendingUpgrade || !appVersionAtLeast(pending, 1, 17) {
+		return false
+	}
+	var prev *release.Release
+	for _, rel := range history {
+		if rel.Version < pending.Version && rel.Info != nil && !rel.Info.Status.IsPending() && (prev == nil || rel.Version > prev.Version) {
+			prev = rel
+		}
+	}
+	return prev != nil && prev.Chart != nil && prev.Chart.Metadata != nil && prev.Chart.Metadata.AppVersion != "" && !appVersionAtLeast(prev, 1, 17)
+}
+
+// appVersionAtLeast reads a release's vMAJOR.MINOR[.PATCH][-pre] app version; anything it cannot read is
+// "not at least", which leaves the generic guidance in place.
+func appVersionAtLeast(rel *release.Release, major, minor int) bool {
+	if rel.Chart == nil || rel.Chart.Metadata == nil {
+		return false
+	}
+	var ma, mi int
+	if _, err := fmt.Sscanf(strings.TrimPrefix(rel.Chart.Metadata.AppVersion, "v"), "%d.%d", &ma, &mi); err != nil {
+		return false
+	}
+	return ma > major || (ma == major && mi >= minor)
 }
 
 // precheckTokenAudienceRelease reads historical user-supplied values before the upgrade writes.

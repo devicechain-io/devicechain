@@ -112,3 +112,48 @@ func TestApplyReleaseAsksTheLockBeforeSubmitting(t *testing.T) {
 		t.Fatalf("a run without the lock: submitted=%v, err=%v", submitted, err)
 	}
 }
+
+// An interrupted v1.16 to v1.17 upgrade is recovered FORWARD: the release note says a rollback would bring
+// back the old notification-management rollout settings, so the refusal must not advise one.
+func TestPendingNotificationUpgradeNeverRecommendsRollback(t *testing.T) {
+	name := helmReleaseNameFor("i")
+	revision := func(version int, status release.Status, app string) *release.Release {
+		rel := deviceChainRelease(name, "i")
+		rel.Version = version
+		rel.Info = &release.Info{Status: status}
+		rel.Chart.Metadata.AppVersion = app
+		return rel
+	}
+	cfg, _ := inMemoryHelm(t, revision(1, release.StatusDeployed, "v1.16.3"), revision(2, release.StatusPendingUpgrade, "v1.17.0"))
+	restore := helmActionConfigFor
+	t.Cleanup(func() { helmActionConfigFor = restore })
+	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+	err := precheckPendingRelease(&State{Instance: "i"})
+	if err == nil {
+		t.Fatal("a pending v1.16 to v1.17 upgrade was not refused")
+	}
+	msg := err.Error()
+	for _, want := range []string{"revision 2", "pending-upgrade", "Recover forward", "rerun `dcctl upgrade`", "sh.helm.release.v1." + name + ".v2", "Nothing has been changed"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("refusal lacks %q: %s", want, msg)
+		}
+	}
+	// It may NAME the commands to warn against them, but must never tell the operator to run one.
+	for _, bad := range []string{"roll it back", "helm rollback " + name, "--atomic)"} {
+		if strings.Contains(msg, bad) {
+			t.Errorf("refusal advises %q: %s", bad, msg)
+		}
+	}
+	if !strings.Contains(msg, "Do NOT run `helm rollback`") {
+		t.Errorf("refusal does not warn against a rollback: %s", msg)
+	}
+	// The counterweights keep the generic guidance: an upgrade between releases that both predate v1.17, and a
+	// v1.17 to v1.17 one.
+	for _, tc := range [][2]string{{"v1.15.0", "v1.16.0"}, {"v1.17.0", "v1.17.1"}, {"", ""}} {
+		cfg, _ = inMemoryHelm(t, revision(1, release.StatusDeployed, tc[0]), revision(2, release.StatusPendingUpgrade, tc[1]))
+		err = precheckPendingRelease(&State{Instance: "i"})
+		if err == nil || !strings.Contains(err.Error(), "helm rollback "+name) {
+			t.Errorf("upgrade %v lost the generic rollback guidance: %v", tc, err)
+		}
+	}
+}
