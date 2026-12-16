@@ -6,6 +6,7 @@ package identity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,7 +15,9 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // The tenant policy: "this tenant requires a second factor". It is applied in ONE place,
@@ -43,6 +46,56 @@ func (e *mfaEnv) requireMfa(t *testing.T, tenant string, required bool) {
 	tn, err := e.store.TenantByToken(ctx, tenant)
 	require.NoError(t, err)
 	require.NoError(t, e.store.SetTenantMfaRequired(ctx, tn, required))
+}
+
+func TestTenantSettingRollsBackOnFailedReload(t *testing.T) {
+	for _, setting := range []string{"MFA", "SSO"} {
+		for _, failure := range []string{"query error", "replacement tenant"} {
+			t.Run(setting+"/"+failure, func(t *testing.T) {
+				e := newSessionEnv(t)
+				ctx := t.Context()
+				tenant, err := e.store.TenantByToken(ctx, "acme")
+				require.NoError(t, err)
+				disable := e.admin.SetTenantMfaRequired
+				if setting == "MFA" {
+					require.NoError(t, e.store.SetTenantMfaRequired(ctx, tenant, true))
+				} else {
+					require.NoError(t, e.store.SetTenantSsoEnforced(ctx, tenant, true))
+					disable = e.m.SetTenantSsoEnforced
+				}
+				before, err := e.store.TenantByToken(ctx, tenant.Token)
+				require.NoError(t, err)
+
+				// Only intercept the read that sees the newly written revision.
+				reloadErr := errors.New("tenant reload failed")
+				const hook = "test:fail-setting-reload"
+				require.NoError(t, e.db().Callback().Query().After("gorm:after_query").Register(hook, func(q *gorm.DB) {
+					row, ok := q.Statement.Dest.(*iam.Tenant)
+					if ok && row.Revision == before.Revision+1 {
+						if failure == "query error" {
+							q.AddError(reloadErr)
+						} else {
+							row.ID++
+						}
+					}
+				}))
+				got, err := disable(ctx, tenant.Token, false)
+				require.NoError(t, e.db().Callback().Query().Remove(hook))
+				require.Nil(t, got)
+				if failure == "query error" {
+					require.ErrorIs(t, err, reloadErr)
+				} else {
+					require.Error(t, err)
+				}
+				after, err := e.store.TenantByToken(ctx, tenant.Token)
+				require.NoError(t, err)
+				assert.Equal(t, before.MfaRequired, after.MfaRequired)
+				assert.Equal(t, before.SsoEnforced, after.SsoEnforced)
+				assert.Equal(t, before.Revision, after.Revision)
+				assert.Zero(t, e.auditCount(t, rdb.AuditOpTenantMfaRequiredChanged))
+			})
+		}
+	}
 }
 
 func TestATenantThatRequiresASecondFactorAdmitsOnlyASessionThatUsedOne(t *testing.T) {

@@ -443,3 +443,17 @@ func TestEditRevisionIgnoresZoneAndSubMicrosecond(t *testing.T) {
 	r2, _ := tb.EditRevision()
 	require.Equal(t, r1, r2)
 }
+
+func TestEditRevisionIgnoresZoneOfZeroInstant(t *testing.T) {
+	zero := time.Time{}
+	east := zero.In(time.FixedZone("east", 3600))
+	require.True(t, east.IsZero())
+	a := Tenant{Token: "acme", PurgeEpoch: &zero}
+	b := Tenant{Token: "acme", PurgeEpoch: &east}
+	b.UpdatedAt = east
+	ra, err := a.EditRevision()
+	require.NoError(t, err)
+	rb, err := b.EditRevision()
+	require.NoError(t, err)
+	require.Equal(t, ra, rb)
+}

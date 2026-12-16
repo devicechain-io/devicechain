@@ -58,9 +58,7 @@ func canonicalTimes(v reflect.Value) {
 		if v.Type() == reflect.TypeOf(time.Time{}) {
 			if v.CanSet() {
 				t := v.Interface().(time.Time)
-				if !t.IsZero() {
-					v.Set(reflect.ValueOf(t.UTC().Truncate(time.Microsecond)))
-				}
+				v.Set(reflect.ValueOf(t.UTC().Truncate(time.Microsecond)))
 			}
 			return
 		}
