@@ -33,7 +33,7 @@ case "${1:-}" in
     # The negative controls are Go tests that build a throwaway tree, plant one defect each
     # (stale catalog, stale skill, an unlisted package, a bad symbol, a missing example, a
     # stale baseline line, ...) and require the finding that names it.
-    go test -count=1 ./...
+    go test -count=1 -timeout 10m ./...
     ;;
   "")
     if ! go run . -root "$ROOT" check; then

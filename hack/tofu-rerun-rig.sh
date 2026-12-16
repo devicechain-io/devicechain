@@ -224,7 +224,7 @@ dcctl_check() {
   set +e
   (cd "$repo/backend/cli" &&
     DCCTL_RIG_KUBECONFIG="$kubeconfig" DCCTL_RIG_KUBE_CONTEXT="$ctx" DCCTL_RIG_NAMESPACE="$rig_ns" DCCTL_RIG_DEPLOYMENT="$name" \
-      DCCTL_RIG_EXPECT="$expect" timeout 300 go test ./bootstrap/ -run '^TestLiveObjectStoreRolloutCheck$' -count=1 -v) >"$out" 2>&1
+      DCCTL_RIG_EXPECT="$expect" timeout 300 go test -timeout 4m ./bootstrap/ -run '^TestLiveObjectStoreRolloutCheck$' -count=1 -v) >"$out" 2>&1
   local grc=$?
   set -e
   if [[ $grc -eq 0 ]] && grep -q -- '--- PASS: TestLiveObjectStoreRolloutCheck' "$out"; then

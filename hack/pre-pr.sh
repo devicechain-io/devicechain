@@ -92,6 +92,7 @@ redlines|http-routing: declarative-only and remediation red lines|go|^(backend|d
 mojibake|http-routing: no cp1252 mojibake in tracked text|git|\.(go|md|mdx|ts|tsx|js|mjs|json|ya?ml|sh|py|graphql|graphqls|cs|txt)$|^hack/check-mojibake\.sh$
 duplicate-indexes|migrations: no duplicate index in a golden schema|git|^backend/.*(golden|schema|migrat|baseline).*|^hack/check-duplicate-indexes\.sh$
 action-pins|actions: every action reference pinned to a SHA|git|^\.github/|^hack/check-action-pins\.sh$
+go-test-timeouts|actions: every go test has an explicit -timeout below its job's timeout-minutes|git|^\.github/workflows/|^hack/
 image-pins|actions: every image a script pulls pinned by digest|git|\.sh$|^\.github/|^hack/check-image-pins\.sh$
 loadtest-l3-tenants|actions: load-test gate tenant count|git|^\.github/workflows/|^hack/check-loadtest-l3-tenants\.sh$
 osm-tile-policy|actions: the console keeps sending a Referer for map tiles|git|^frontend/|^hack/check-osm-tile-policy\.sh$
@@ -300,20 +301,20 @@ run_core_repo_scanners() {
   local names
   names="$(sed -n -E 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' backend/core/test/*_repo_test.go | sort -u | paste -sd'|' -)"
   [ -n "$names" ] || { echo "found no Test functions in backend/core/test/*_repo_test.go"; return 1; }
-  (cd backend/core && go test -count=1 -run "^($names)\$" ./test/)
+  (cd backend/core && go test -count=1 -timeout 15m -run "^($names)\$" ./test/)
 }
 
 # The exact self-tests step: GOWORK=off, the four files, against the previous release tag.
 run_mint_skew() {
-  (cd backend/core/test && GOWORK=off DC_MINT_SKEW_CHECK=1 go test -count=1 -v -run '^TestServiceMintSkew' \
+  (cd backend/core/test && GOWORK=off DC_MINT_SKEW_CHECK=1 go test -count=1 -timeout 15m -v -run '^TestServiceMintSkew' \
     servicemint.go systemcontext.go logsink.go servicemint_skew_repo_test.go)
 }
 
-run_apiprobe() { (cd backend/tools/apiprobe && go test -count=1 ./...); }
+run_apiprobe() { (cd backend/tools/apiprobe && go test -count=1 -timeout 15m ./...); }
 
 run_tenant_purge() {
-  (cd backend/core && go test -count=1 ./tenantpurge/...)
-  (cd backend/tools/migrationdiff && go test -count=1 ./...)
+  (cd backend/core && go test -count=1 -timeout 15m ./tenantpurge/...)
+  (cd backend/tools/migrationdiff && go test -count=1 -timeout 15m ./...)
 }
 
 run_f6s_build() {
@@ -329,7 +330,7 @@ run_f6s_build() {
 }
 
 run_docsgql() {
-  (cd backend/tools/docsgql && go test -count=1 ./...)
+  (cd backend/tools/docsgql && go test -count=1 -timeout 15m ./...)
   (cd backend/tools/docsgql && go run . ../../..)
   (cd backend/tools/docsgql && go run ./cmd/sdldesc -coverage ../../..)
 }
@@ -415,6 +416,10 @@ run_duplicate_indexes() {
 run_action_pins() {
   selftest_if_changed '^hack/check-action-pins\.sh$' hack/check-action-pins.sh --self-test
   hack/check-action-pins.sh
+}
+run_go_test_timeouts() {
+  selftest_if_changed '^hack/(check-go-test-timeouts\.sh|go_test_timeouts\.py)$' hack/check-go-test-timeouts.sh --self-test
+  hack/check-go-test-timeouts.sh
 }
 run_image_pins() {
   selftest_if_changed '^hack/check-image-pins\.sh$' hack/check-image-pins.sh --self-test

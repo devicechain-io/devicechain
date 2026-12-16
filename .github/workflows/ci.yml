@@ -89,6 +89,7 @@ jobs:
   # ---------------------------------------------------------------------------
   discover:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # A job-level block REPLACES the workflow-level one, so contents: read is restated.
     # pull-requests: read is for the one step that asks whether the pull request is a draft NOW
     # (see "Is the pull request a draft now?" below).
@@ -238,7 +239,8 @@ jobs:
       # run from a real one, and that the leg plan below refuses a stale or uncovering grouping,
       # BEFORE any integration leg's green result is used as evidence of anything.
       - name: integration runner self-test
-        run: hack/integration-tests.sh --self-test
+        run: |
+          hack/integration-tests.sh --self-test # timeout-ok: plans and self-tests only; no go test runs
 
       # 🔴 Derived from go.work + the tag grep: a module that gains an integration test
       # joins the small leg automatically. A stale HEAVY entry fails here, as do zero legs:
@@ -248,7 +250,7 @@ jobs:
         id: integ
         run: |
           set -euo pipefail
-          plan="$(hack/integration-tests.sh --matrix)"
+          plan="$(hack/integration-tests.sh --matrix)" # timeout-ok: prints the matrix; no go test runs
           if [ "$(jq 'length' <<<"$plan")" -le 0 ]; then
             echo "::error::integration discovery produced zero legs"
             exit 1
@@ -465,6 +467,7 @@ jobs:
   # dependency-review scope) stay in discover, before the plan they guard is used.
   self-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       # 🔴 fetch-depth: 0 — the upgrade-rig self-test below reads the TAG HISTORY.
       # It checks that the rig would refuse to deploy the working tree's chart around
@@ -692,7 +695,7 @@ jobs:
           DC_MINT_SKEW_CHECK: '1'
           DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG }}
         run: >-
-          go test -count=1 -v -run '^TestServiceMintSkew'
+          go test -count=1 -timeout 5m -v -run '^TestServiceMintSkew'
           servicemint.go systemcontext.go logsink.go servicemint_skew_repo_test.go
 
   # ---------------------------------------------------------------------------
@@ -715,6 +718,7 @@ jobs:
     needs: discover
     if: needs.discover.outputs.go_legs != '[]'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG || needs.discover.outputs.baseline_tag }}
       GO_TIMING_LAYOUT: ${{ matrix.entry.module }}
@@ -1112,7 +1116,7 @@ jobs:
         working-directory: ${{ matrix.entry.module }}
         env:
           DECODE_PERF_GATE: "1"
-        run: go test -count=1 -p 1 -run '^(TestFixedCostNativesDoNotScaleWithTheFrame|TestNativeCostChecksFlagUnderDeclaration)' -v ./payloaddecode/
+        run: go test -count=1 -p 1 -timeout 10m -run '^(TestFixedCostNativesDoNotScaleWithTheFrame|TestNativeCostChecksFlagUnderDeclaration)' -v ./payloaddecode/
 
       # The docs-command gate (backend/cli/cmd/docs_commands_test.go) already ran in the
       # step above: every `dcctl` invocation in a shell block of the published docs, in
@@ -1125,7 +1129,7 @@ jobs:
       - name: docs commands exist (coverage report)
         if: matrix.entry.module == 'backend/cli' && (matrix.entry.static || contains(matrix.entry.pkgs, './cmd/'))
         working-directory: ${{ matrix.entry.module }}
-        run: go test -count=1 -run '^TestPublishedDocsCommandsExist$' -v ./cmd/
+        run: go test -count=1 -timeout 10m -run '^TestPublishedDocsCommandsExist$' -v ./cmd/
 
       # event-processing's broker suites a second time, with fetch-ahead ON. A hand-built
       # test configuration fetches one batch at a time, so the step above runs them with
@@ -1327,6 +1331,7 @@ jobs:
   # ---------------------------------------------------------------------------
   http-routing:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1449,6 +1454,7 @@ jobs:
   # ---------------------------------------------------------------------------
   data-access:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1643,6 +1649,7 @@ jobs:
     needs: discover
     if: needs.discover.outputs.migrations == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1751,6 +1758,7 @@ jobs:
     needs: discover
     if: needs.discover.outputs.migrations == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1805,6 +1813,7 @@ jobs:
     # ci-complete accepts only alongside a successful discover that planned zero.
     if: needs.discover.outputs.integration != '[]'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG || needs.discover.outputs.baseline_tag }}
     strategy:
@@ -1849,6 +1858,7 @@ jobs:
     needs: discover
     if: needs.discover.outputs.integration_device_pg17 != '[]'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG || needs.discover.outputs.baseline_tag }}
     # Already in ci-complete.needs. Remove this override and the check-ci-gate-complete.sh
@@ -1980,6 +1990,7 @@ jobs:
   # ---------------------------------------------------------------------------
   actions:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1994,6 +2005,16 @@ jobs:
       # A mutable `@v4` ref is code an outsider can change without a diff here.
       - name: Every action is pinned to a commit SHA
         run: hack/check-action-pins.sh
+
+      # A hung test must fail fast with a goroutine dump, not sit until the job is killed:
+      # every `go test` carries an explicit -timeout at least 5 minutes below its job's
+      # timeout-minutes, and every job that runs tests has one. The self-test plants each
+      # violation and requires it red before the green run is used as evidence.
+      - name: go test timeout guard self-test
+        run: hack/check-go-test-timeouts.sh --self-test
+
+      - name: Every go test has a -timeout below its job limit
+        run: hack/check-go-test-timeouts.sh
 
       - name: LTS tooling self-tests
         run: |
@@ -2198,6 +2219,7 @@ jobs:
   # ---------------------------------------------------------------------------
   docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2395,7 +2417,7 @@ jobs:
       # docs job, and not only in the `go` job. -count=1: the pages live outside the module.
       - name: Decoder function reference is current
         working-directory: backend/tools/docsgql
-        run: go test -count=1 ./decoderfuncs
+        run: go test -count=1 -timeout 5m ./decoderfuncs
 
   # ---------------------------------------------------------------------------
   # Frontend: codegen drift check, typecheck, unit tests, build.
@@ -3019,6 +3041,7 @@ jobs:
   # ---------------------------------------------------------------------------
   helm:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -3560,6 +3583,7 @@ jobs:
   # ---------------------------------------------------------------------------
   opentofu:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: deploy/opentofu
@@ -4099,6 +4123,7 @@ jobs:
   # ---------------------------------------------------------------------------
   payloaddecode-arm64:
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -4126,7 +4151,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test ./payloaddecode -run 'Determinism' -count=1 -json |
+          go test ./payloaddecode -run 'Determinism' -count=1 -timeout 10m -json |
             tee "$RUNNER_TEMP/determinism.json" | jq -rj 'select(.Action == "output") | .Output'
           bash ../../hack/check-no-silent-skips.sh "$RUNNER_TEMP/determinism.json" --determinism
 

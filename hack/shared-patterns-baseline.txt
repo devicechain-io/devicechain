@@ -92,7 +92,6 @@ backend/core/storehold/holdtest
 backend/core/streams
 backend/core/svcclient
 backend/core/tenantpurge
-backend/core/test
 backend/core/test/isolationsweep
 backend/core/test/mqttack
 backend/core/test/msgtest
