@@ -98,6 +98,9 @@ func (api *Api) fleetDriverCandidates(ctx context.Context) ([]fleetDriverCandida
 	return candidates, err
 }
 
+// fleetDriverSlotHook, when set by a test, runs as a worker starts waiting for a slot.
+var fleetDriverSlotHook func()
+
 // acquireFleetDriverPost shares slots across every operation and overlapping pass on a replica.
 func (api *Api) acquireFleetDriverPost(ctx context.Context) (func(), error) {
 	state := &api.fleetDriver
@@ -111,6 +114,9 @@ func (api *Api) acquireFleetDriverPost(ctx context.Context) (func(), error) {
 	}
 	posts := state.posts
 	state.Unlock()
+	if fleetDriverSlotHook != nil {
+		fleetDriverSlotHook()
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()

@@ -314,25 +314,9 @@ func TestSnapshotScaleWorkerRechecksAfterTheSlotWait(t *testing.T) {
 	e := driveFixture(t, 1, FleetSafetyRequest{})
 	scaleDriver(t, e)
 	c, _ := censusRoute(t, e.api)
-	slots := make(chan struct{}, 1)
-	slots <- struct{}{} // every replica slot taken
-	e.api.fleetDriver.posts = slots
-	charged := make(chan struct{})
-	fleetPermitHook = func(time.Time, int) { close(charged) }
-	t.Cleanup(func() { fleetPermitHook = nil })
-	done := make(chan *FleetDriveResult)
-	go func() {
-		r, err := e.api.DriveFleetOperation(e.ctx, "drv", DefaultFleetCaps)
-		if err != nil {
-			r = &FleetDriveResult{Hold: err.Error()}
-		}
-		done <- r
-	}()
-	<-charged
-	time.Sleep(200 * time.Millisecond) // the worker is now waiting for the slot
-	c.withdraw()
-	<-slots
-	res := <-done
+	fleetDriverSlotHook = c.withdraw // after the loop's own check, while the worker waits
+	t.Cleanup(func() { fleetDriverSlotHook = nil })
+	res := e.drive(t)
 	require.Zero(t, res.Posted)
 	require.Equal(t, FleetHoldNotActivated, res.Hold)
 	require.EqualValues(t, 1, e.count(t, FleetPostingPlanned))
