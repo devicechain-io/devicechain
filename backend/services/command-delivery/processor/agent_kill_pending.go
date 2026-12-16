@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -42,35 +43,46 @@ func (c *AgentKillConsumer) NewKillReader(nmgr *messaging.NatsManager) (messagin
 	return nmgr.NewReader(streams.AgentActuationKills, messaging.ReaderWithCapacity(maxKillHolds))
 }
 
-// A progress notification extends AckWait, not stream retention. Save the
-// newest failed generation independently. A newer kill subsumes an older one
-// under the same generation check used by ApplyKillEvent. A conflicting write
-// is retried on the next failed attempt, while the delivery is still held.
-func (c *AgentKillConsumer) remember(ev actiongate.KillEvent, body []byte) uint64 {
+// rememberAttempts bounds how often remember re-reads the record after a
+// conditional write loses to another replica.
+const rememberAttempts = 3
+
+// A progress notification extends AckWait, not stream retention, so a kill is
+// recorded in the pending bucket independently. A newer kill subsumes an older
+// one under the same generation check ApplyKillEvent uses. remember returns the
+// revision this worker owns and may purge (zero when it owns none), and whether
+// the tenant's kill is covered by a record at all: a newer generation covers an
+// older one without giving its worker a revision to remove. A conditional
+// write that loses to another replica is retried against the current record.
+func (c *AgentKillConsumer) remember(ev actiongate.KillEvent, body []byte) (uint64, bool) {
 	key := messaging.TenantKVKey(ev.Tenant)
-	entry, err := c.pending.LeaderGet(key)
-	var rev uint64
-	switch {
-	case errors.Is(err, nats.ErrKeyNotFound):
-		rev, err = c.pending.Create(key, body)
-	case err == nil:
-		var current actiongate.KillEvent
-		current, err = actiongate.DecodeKillEvent(entry.Value())
+	var err error
+	for range rememberAttempts {
+		var entry nats.KeyValueEntry
+		entry, err = c.pending.LeaderGet(key)
+		var rev uint64
+		switch {
+		case errors.Is(err, nats.ErrKeyNotFound):
+			rev, err = c.pending.Create(key, body)
+		case err == nil:
+			var current actiongate.KillEvent
+			current, err = actiongate.DecodeKillEvent(entry.Value())
+			if err == nil {
+				if current.ActuationGeneration > ev.ActuationGeneration {
+					return 0, true
+				}
+				if current.ActuationGeneration == ev.ActuationGeneration {
+					return entry.Revision(), true
+				}
+				rev, err = c.pending.Update(key, body, entry.Revision())
+			}
+		}
 		if err == nil {
-			if current.ActuationGeneration > ev.ActuationGeneration {
-				return 0
-			}
-			if current.ActuationGeneration == ev.ActuationGeneration {
-				return entry.Revision()
-			}
-			rev, err = c.pending.Update(key, body, entry.Revision())
+			return rev, true
 		}
 	}
-	if err != nil {
-		log.Error().Err(err).Str("tenant", ev.Tenant).Msg("Could not persist failed agent kill beyond stream retention")
-		return 0
-	}
-	return rev
+	log.Error().Err(err).Str("tenant", ev.Tenant).Msg("Could not persist agent kill beyond stream retention")
+	return 0, false
 }
 
 func (c *AgentKillConsumer) forget(ev actiongate.KillEvent, revision uint64) {
@@ -83,18 +95,19 @@ func (c *AgentKillConsumer) forget(ev actiongate.KillEvent, revision uint64) {
 // Once the durable is idle, a recorded kill can still be pending after eviction
 // or a lost acknowledgement. Replay one per poll through the same idempotent
 // application path, rotating through the keys so one kill that keeps failing
-// cannot starve the rest. Only a complete, empty listing permits a fresh vote.
-// Keys reads the listing to its end, so no watcher is left blocked behind it.
+// cannot starve the rest. Only a listing that reached its end-of-snapshot
+// marker and found nothing permits a fresh vote: a watcher channel that closes
+// first (its subscription ended) proves nothing.
 func (c *AgentKillConsumer) reconciled(ctx, probe context.Context) bool {
 	if c.pending == nil {
 		return true // injected readers without a broker
 	}
-	keys, err := c.pending.Keys(nats.Context(probe))
-	if errors.Is(err, nats.ErrNoKeysFound) {
-		return true
-	}
-	if err != nil || len(keys) == 0 {
+	keys, complete := c.pendingKeys(probe)
+	if !complete {
 		return false
+	}
+	if len(keys) == 0 {
+		return true
 	}
 	c.Feed.Invalidate()
 	key := keys[c.replayCursor%uint64(len(keys))]
@@ -113,4 +126,41 @@ func (c *AgentKillConsumer) reconciled(ctx, probe context.Context) bool {
 		c.forget(ev, entry.Revision())
 	}
 	return false
+}
+
+// pendingKeys lists the bucket's live keys, in order, and reports whether the
+// listing completed. The watcher is drained after it stops, so a live update
+// arriving after the snapshot never leaves its callback blocked on a send.
+func (c *AgentKillConsumer) pendingKeys(probe context.Context) ([]string, bool) {
+	w, err := c.pending.WatchAll(nats.IgnoreDeletes(), nats.MetaOnly(), nats.Context(probe))
+	if err != nil {
+		return nil, false
+	}
+	defer func() {
+		_ = w.Stop()
+		go func() {
+			for range w.Updates() {
+			}
+		}()
+	}()
+	seen := map[string]struct{}{}
+	for {
+		select {
+		case <-probe.Done():
+			return nil, false
+		case entry, ok := <-w.Updates():
+			if !ok {
+				return nil, false
+			}
+			if entry == nil {
+				keys := make([]string, 0, len(seen))
+				for k := range seen {
+					keys = append(keys, k)
+				}
+				slices.Sort(keys)
+				return keys, true
+			}
+			seen[entry.Key()] = struct{}{}
+		}
+	}
 }

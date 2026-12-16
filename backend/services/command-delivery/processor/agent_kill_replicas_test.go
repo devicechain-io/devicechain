@@ -625,9 +625,13 @@ func TestEvictedKillSurvivesHolderShutdown(t *testing.T) {
 	newer.EventID, newer.ActuationGeneration = "two", 5
 	next, err := actiongate.EncodeKillEvent(newer)
 	require.NoError(t, err)
-	require.Greater(t, r.consumer.remember(newer, next), old.Revision())
+	rev, covered := r.consumer.remember(newer, next)
+	require.True(t, covered)
+	require.Greater(t, rev, old.Revision())
 	r.consumer.forget(ev, old.Revision())
-	require.Zero(t, r.consumer.remember(ev, body))
+	rev, covered = r.consumer.remember(ev, body)
+	require.Zero(t, rev, "a superseded generation owns no revision to remove")
+	require.True(t, covered, "but the newer record covers it")
 	survivor.failing.Store(false)
 	require.Eventually(t, func() bool { return r.feed.Fresh(time.Now()) }, 10*time.Second, 20*time.Millisecond)
 	var fence model.AgentActuationFence

@@ -268,7 +268,8 @@ func (c *AgentKillConsumer) unheld(msgctx context.Context, msg messaging.Message
 
 // hold renews from admission through the initial attempt and every retry.
 // Join the renewer before acknowledging or releasing the reader's slot.
-// It reports whether the kill is still recorded in the pending bucket.
+// It reports whether the kill is covered by a record in the pending bucket,
+// its own or a newer generation's.
 func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev actiongate.KillEvent) (bool, error) {
 	beat, backoff, ceiling := c.holdBeat, c.holdRetryMin, c.holdRetryMax
 	if beat <= 0 {
@@ -283,9 +284,13 @@ func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev 
 	// Record before the first attempt. The stream can evict the delivery while
 	// the attempt runs, and a crash then would leave nothing to replay.
 	var revision uint64
-	if c.pending != nil {
-		revision = c.remember(ev, msg.Value)
+	var covered bool
+	record := func() {
+		if c.pending != nil && !covered {
+			revision, covered = c.remember(ev, msg.Value)
+		}
 	}
+	record()
 	settle := func(err error) (bool, error) {
 		if err == nil || errors.Is(err, rdb.ErrTenantPurged) {
 			if revision != 0 {
@@ -293,10 +298,14 @@ func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev 
 			}
 			return false, err
 		}
-		return revision != 0, err
+		return covered, err
 	}
 	if !msg.CanProgress() || msg.InProgress() != nil {
-		return settle(c.apply(ctx, ev))
+		err := c.apply(ctx, ev)
+		if err != nil && !errors.Is(err, rdb.ErrTenantPurged) {
+			record()
+		}
+		return settle(err)
 	}
 	retryCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -327,9 +336,7 @@ func (c *AgentKillConsumer) hold(ctx context.Context, msg messaging.Message, ev 
 		if err == nil || errors.Is(err, rdb.ErrTenantPurged) {
 			return settle(err)
 		}
-		if revision == 0 && c.pending != nil {
-			revision = c.remember(ev, msg.Value)
-		}
+		record()
 		log.Warn().Err(err).Str("tenant", ev.Tenant).Int("delivery", msg.NumDelivered).
 			Msg("Agent kill not applied, retrying while the delivery can be renewed")
 		select {
