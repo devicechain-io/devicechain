@@ -189,12 +189,24 @@ func TestNothingIsExemptedThatDoesNotExist(t *testing.T) {
 // type, and "the pattern happens to be broad enough today" is not a property
 // anything currently enforces.
 func TestTheHelmChartShipsWholeToo(t *testing.T) {
+	for _, c := range []struct {
+		dir      string
+		embedded fs.FS
+	}{
+		{"devicechain", HelmChart()},
+		{"devicechain-fleet", FleetHelmChart()},
+	} {
+		t.Run(c.dir, func(t *testing.T) { requireShipsWhole(t, c.dir, c.embedded) })
+	}
+}
+
+func requireShipsWhole(t *testing.T, dir string, chart fs.FS) {
 	embedded := make(map[string]bool)
-	for _, p := range collect(t, HelmChart()) {
+	for _, p := range collect(t, chart) {
 		embedded[p] = true
 	}
 
-	root := filepath.Join("helm", "devicechain")
+	root := filepath.Join("helm", dir)
 	onDisk := 0
 	if err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -218,6 +230,9 @@ func TestTheHelmChartShipsWholeToo(t *testing.T) {
 	}
 	if onDisk == 0 {
 		t.Fatalf("walked %q and found no files at all — every assertion above was vacuous", root)
+	}
+	if len(embedded) != onDisk {
+		t.Errorf("%s: %d files embedded, %d on disk", root, len(embedded), onDisk)
 	}
 }
 

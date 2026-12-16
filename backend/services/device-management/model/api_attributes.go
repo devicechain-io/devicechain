@@ -69,6 +69,7 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 	// this writer, not whoever wrote the key next.
 	stamp := attributeStampFor(ctx)
 	read := api.prefetchAttributeControl(ctx, request.EntityType, request.Scope, entityId)
+	api.awaitAttributeControl(ctx, read)
 	if err := api.writeAttrThenRecompute(ctx, request.EntityType, entityId, request.AttrKey, request.Scope,
 		func(db *gorm.DB) error {
 			*created = EntityAttribute{}
@@ -294,6 +295,7 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 	var minted *DeviceConfigurationRevision
 	stamp := attributeStampFor(ctx)
 	read := api.prefetchAttributeControl(ctx, entityType, scope, entityId)
+	api.awaitAttributeControl(ctx, read)
 	// Same-txn membership recompute (ADR-062 S2): removing a SHARED-scope facet can drop
 	// this entity out of a rule-scoped group, so the delete + the read-model recompute
 	// commit together (a recompute failure rolls the delete back). A device delete always

@@ -163,7 +163,8 @@ and a one-device command batch, places a live hold and repeats both.
 Direct writes by the holder can be admitted. The equal-class bulk
 command must record `WOULD_REFUSE / CONTROL_HOLD` for that hold. Both
 effects must commit with `SHADOW / CONTINUE`, the same revision increment
-and the same delivery attempt count as their controls. The evidence joins
+and the same enqueue-time delivery attempt count as their controls (no pull
+handoff is exercised, so later delivery behaviour is not judged here). The evidence joins
 the actual attribute generation or command token and ID. The East Quay
 run above covers the later winning dispatch and held bulk post.
 

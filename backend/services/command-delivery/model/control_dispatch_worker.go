@@ -9,8 +9,8 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -193,16 +193,14 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 				ids = append(ids, due[0].ID)
 				due = due[1:]
 			}
-			api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, api.dispatchClock(), 0)
+			api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, api.dispatchClock(), false)
 			if ctx.Err() != nil || api.dispatchClock().Sub(started) >= dispatchFloorInterval/2 {
 				return
 			}
 		}
 	}
-	// The general scan asks a tenant's questions in command-ID order, and they share this tick's
-	// deadline. Start one question later each tick, so a question that keeps using up the
-	// deadline cannot leave the same later questions unasked every tick.
-	turn := int(atomic.AddUint64(&api.dispatchScanTurn, 1) % (1 << 30))
+	// Rotate each tenant's pages independently so a question that exhausts the
+	// tick cannot keep the same later questions waiting on every pass.
 	for {
 		candidates, err := api.ControlJournal.DispatchCommandLocators(ctx, group, *cursor, dispatchFloorPage, active)
 		if err != nil {
@@ -216,11 +214,12 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 				byTenant[candidate.TenantId] = append(byTenant[candidate.TenantId], candidate.ID)
 			}
 			for tenant, ids := range byTenant {
-				api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, at, turn)
+				api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, at, true)
 			}
 		}
 		if len(candidates) < dispatchFloorPage {
 			*cursor = 0
+			api.dispatchScanRotation.EndCycle(group)
 			api.expireDispatchVerdicts(ctx, group, api.dispatchClock())
 			return
 		}
@@ -230,9 +229,9 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 	}
 }
 
-// rotate shifts where the tenant's questions start; the ENFORCE lane passes 0 to keep its
-// nearest-expiry order.
-func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, at time.Time, rotate int) {
+// rotate asks the tenant's questions in a rotating order (see scanRotation); the ENFORCE lane
+// passes false to keep its nearest-expiry order.
+func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, at time.Time, rotate bool) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || core.IsSystemContext(ctx) {
 		return
@@ -278,8 +277,18 @@ func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, a
 		}
 		groups[q] = append(groups[q], cmd)
 	}
-	if n := len(order); n > 1 && rotate > 0 {
-		k := rotate % n
+	if n := len(order); rotate && n > 0 {
+		// Compare question names in canonical order regardless of command IDs.
+		names := make(map[question]string, n)
+		for _, q := range order {
+			names[q] = questionName(q.point, q.effect)
+		}
+		slices.SortFunc(order, func(a, b question) int { return strings.Compare(names[a], names[b]) })
+		sorted := make([]string, n)
+		for i, q := range order {
+			sorted[i] = names[q]
+		}
+		k := api.dispatchScanRotation.Next(group, tenant, sorted)
 		order = append(order[k:], order[:k]...)
 	}
 	for _, q := range order {

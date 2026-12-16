@@ -6,7 +6,9 @@ package processor
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 	"testing"
+	"time"
 
 	dctest "github.com/devicechain-io/dc-microservice/test"
 )
@@ -26,7 +28,15 @@ var logSink *dctest.LogSink
 func TestMain(m *testing.M) {
 	logSink = dctest.InstallLogSink()
 	code := m.Run()
-	if err := stopSharedBroker(); err != nil {
+	// The go test timeout is disarmed when m.Run returns. Keep a shutdown
+	// stuck inside the embedded server visible even after the last PASS.
+	watchdog := time.AfterFunc(30*time.Second, func() {
+		debug.SetTraceback("all")
+		panic("processor tests: shared JetStream broker shutdown exceeded 30s")
+	})
+	err := stopSharedBroker()
+	watchdog.Stop()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "processor tests: shared JetStream broker teardown: %v\n", err)
 		if code == 0 {
 			code = 1

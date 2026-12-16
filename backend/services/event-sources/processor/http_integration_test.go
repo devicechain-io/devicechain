@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/config"
@@ -285,7 +286,59 @@ func (d rotatingDecoder) Decoder(_ context.Context, _, _, bearer, _ string) (*in
 	return &integration.DecoderPlan{}, nil
 }
 
-func TestDeviceRejectionInvalidatesPendingDecoderLookup(t *testing.T) {
+func TestDeviceDisablementRefusesPendingAuthRefresh(t *testing.T) {
+	for _, tc := range []struct{ name, query, fixture string }{
+		{"uplink", upQuery, "chirpstack/up_decoded.json"},
+		{"downlink", "?event=ack", "chirpstack/ack.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newRouteHarness(t)
+				sink := withReportSink(h)
+				body := fixtureBody(t, tc.fixture)
+				post := func() *httptest.ResponseRecorder {
+					return h.post(csPath+tc.query, goodBearer, body)
+				}
+				// The first request passes the pre-check before the integration is disabled.
+				device := make(chan struct{})
+				h.backend.resolve = func(string, string) (integration.Resolution, error) {
+					<-device
+					return integration.Resolution{Outcome: integration.Disabled}, nil
+				}
+				first := make(chan *httptest.ResponseRecorder, 1)
+				go func() { first <- post() }()
+				synctest.Wait()
+
+				// Expire the pre-check and hold the second request's refresh until
+				// the first has learned about the disablement and detached it.
+				h.now = h.now.Add(2 * time.Minute)
+				refresh := make(chan struct{})
+				h.backend.enabled = false
+				h.backend.desc = func() integrationcodec.Descriptor {
+					<-refresh
+					return integrationcodec.Descriptor{Type: integrationcodec.ChirpStackV4, Identity: "DEV_EUI"}
+				}
+				second := make(chan *httptest.ResponseRecorder, 1)
+				go func() { second <- post() }()
+				synctest.Wait()
+				close(device)
+				got := <-first
+				close(refresh)
+				pending := <-second
+				require.EqualValues(t, 2, h.backend.authCalls.Load())
+				require.Equal(t, http.StatusForbidden, got.Code)
+				require.Equal(t, http.StatusForbidden, pending.Code)
+				require.Empty(t, pending.Header().Get("WWW-Authenticate"))
+				require.Equal(t, got.Body.String(), pending.Body.String())
+				require.True(t, h.route.Auth.WouldAsk("acme", "cs", goodBearer))
+				require.Empty(t, sink.reports)
+				h.nothingPublished()
+			})
+		})
+	}
+}
+
+func TestDeviceRejectionInvalidatesCachedDeviceAndPendingDecoderLookup(t *testing.T) {
 	for _, tc := range []struct{ name, query, fixture string }{
 		{"uplink", upQuery, "chirpstack/up_decoded.json"},
 		{"downlink", "?event=ack", "chirpstack/ack.json"},
@@ -293,6 +346,17 @@ func TestDeviceRejectionInvalidatesPendingDecoderLookup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newRouteHarness(t)
 			sink := withReportSink(h)
+			// Resolve a different identifier so rejection cannot drop it just by
+			// removing the rejected lookup's own entry.
+			const other = "0202020202020202"
+			resolveOther := func(bearer string) integration.Lookup {
+				got, err := h.route.Devices.Resolve(t.Context(), "acme", "cs", bearer, "DEV_EUI", other)
+				require.NoError(t, err)
+				require.Equal(t, integration.Resolved, got.Outcome)
+				return got
+			}
+			require.False(t, resolveOther(goodBearer).Cached)
+			require.True(t, resolveOther(goodBearer).Cached)
 			d := rotatingDecoder{entered: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(d.release) })
 			defer release()
@@ -322,6 +386,9 @@ func TestDeviceRejectionInvalidatesPendingDecoderLookup(t *testing.T) {
 			h.backend.resolve = func(string, string) (integration.Resolution, error) {
 				return integration.Resolution{Outcome: integration.Resolved, DeviceToken: "dev", DeviceTypeToken: "meter"}, nil
 			}
+			again := resolveOther(h.backend.good)
+			require.False(t, again.Cached)
+			require.Equal(t, "dev", again.DeviceToken, "the replacement credential must resolve the other device again")
 			rec = h.post(csPath+upQuery, h.backend.good, fixtureBody(t, "chirpstack/up_decoded.json"))
 			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 			p := h.published1()

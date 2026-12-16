@@ -183,3 +183,40 @@ func TestUsageBatchResumePostgres(t *testing.T) {
 	require.NoError(t, sys.Raw(`SELECT count FROM "command-delivery".tenant_usage_command_stripes WHERE tenant_id = 'batch' AND day = CURRENT_DATE`).Scan(&open).Error)
 	require.EqualValues(t, 5, open)
 }
+
+// The production sealer resumes a committed drain in batches without asking for SHARE
+// again: with a writer holding the commands table, a resume must still finish, while a
+// sealer that re-took the lock on every pass would block until the deadline.
+func TestUsageSealerResumesInBatchesWithoutShareLockPostgres(t *testing.T) {
+	base := newPostgresApiOn(t, "dcusageresume")
+	sys := base.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, sys.Exec(`SET TIME ZONE 'UTC'`).Error)
+	require.NoError(t, sys.Exec(`TRUNCATE "command-delivery".tenant_usage_commands, "command-delivery".tenant_usage_command_stripes`).Error)
+	require.NoError(t, sys.Exec(`UPDATE "command-delivery".usage_command_coverage
+		SET first_day = CURRENT_DATE - 3, drained_through = CURRENT_DATE - 1, sealed_through = CURRENT_DATE - 3`).Error)
+	// Three batches' worth (512 per pass) so the loop must run more than once.
+	require.NoError(t, sys.Exec(`INSERT INTO "command-delivery".tenant_usage_command_stripes
+		SELECT 'resume', CURRENT_DATE - 1, i, 2 FROM generate_series(1, 1100) i`).Error)
+	require.NoError(t, sys.Exec(`INSERT INTO "command-delivery".tenant_usage_command_stripes VALUES ('resume', CURRENT_DATE, 1, 5)`).Error)
+
+	writer := base.RDB.DB(core.WithSystemContext(t.Context())).Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	require.NoError(t, writer.Exec(`LOCK TABLE "command-delivery".commands IN ROW EXCLUSIVE MODE`).Error)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	require.NoError(t, sealUsageCommands(ctx, base.RDB))
+
+	var sealed, drained string
+	require.NoError(t, sys.Raw(`SELECT sealed_through::text FROM "command-delivery".usage_command_coverage`).Scan(&sealed).Error)
+	require.NoError(t, sys.Raw(`SELECT drained_through::text FROM "command-delivery".usage_command_coverage`).Scan(&drained).Error)
+	require.Equal(t, drained, sealed, "the resumed drain must be published")
+	var total, left, open int64
+	require.NoError(t, sys.Raw(`SELECT COALESCE(sum(count), 0) FROM "command-delivery".tenant_usage_commands WHERE tenant_id = 'resume'`).Scan(&total).Error)
+	require.NoError(t, sys.Raw(`SELECT count(*) FROM "command-delivery".tenant_usage_command_stripes WHERE tenant_id = 'resume' AND day < CURRENT_DATE`).Scan(&left).Error)
+	require.NoError(t, sys.Raw(`SELECT count FROM "command-delivery".tenant_usage_command_stripes WHERE tenant_id = 'resume' AND day = CURRENT_DATE`).Scan(&open).Error)
+	require.EqualValues(t, 2200, total)
+	require.Zero(t, left)
+	require.EqualValues(t, 5, open, "the open day's stripe is never folded")
+}

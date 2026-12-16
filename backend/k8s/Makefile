@@ -79,6 +79,8 @@ help: ## Display this help.
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
 	$(CONTROLLER_GEN) rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
 	$(CONTROLLER_GEN) crd:headerFile="hack/boilerplate.yaml.txt" paths="./api/v1alpha1" output:crd:artifacts:config=config/crd/bases
+	# The Preview fleet manager chart ships this CRD in its crds/; config/fleetmanager_chart_test.go holds the copy byte-identical.
+	cp config/crd/bases/core.devicechain.io_fleetmanagers.yaml ../../deploy/helm/devicechain-fleet/crds/
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.

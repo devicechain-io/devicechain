@@ -146,17 +146,16 @@ type FleetResumeSafety struct {
 	ClearAmbiguityThreshold bool
 }
 
-// Tests can exercise dormant control transactions without enabling posting.
-var fleetControlDrivable = fleetOperationDrivable
-
-func fleetCanControl(op *FleetOperation, transition string) bool {
+func (api *Api) fleetCanControl(op *FleetOperation, transition string) bool {
 	switch transition {
 	case fleetEventPause:
 		return true
-	case fleetEventAbort, fleetEventExpire:
+	case fleetEventAbort:
+		return fleetOperationMaintainable(op) || fleetSnapshotV2(op)
+	case fleetEventExpire:
 		return fleetOperationMaintainable(op)
 	default:
-		return fleetControlDrivable(op)
+		return fleetOperationDrivable(op) || fleetSnapshotV2(op) && api.snapshotActivated()
 	}
 }
 
@@ -179,8 +178,13 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	if head == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if !fleetCanControl(head, transition) {
+	if !api.fleetCanControl(head, transition) {
 		return nil, fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
+	}
+	if transition == fleetEventStart && fleetSnapshotV2(head) && head.Dispatch == FleetDispatchReady {
+		if _, err := api.reviewFleetSnapshotPlan(ctx, head.ID, head.ContractDigest); err != nil {
+			return nil, err
+		}
 	}
 	// The runtime row is outside the fence's lock order. Publish in autocommit and
 	// capture exactly the value written, so completion cannot clear a newer caller.
@@ -209,7 +213,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&op, head.ID).Error; err != nil {
 			return err
 		}
-		if !fleetCanControl(&op, transition) {
+		if !api.fleetCanControl(&op, transition) {
 			return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 		}
 		now, err := fleetDBNow(tx)
@@ -219,6 +223,14 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		changes, event, err := fn(tx, &op, now)
 		if err != nil {
 			return err
+		}
+		if fleetSnapshotV2(&op) && (transition == fleetEventStart || transition == fleetEventResume) {
+			if !api.snapshotActivated() {
+				return errSnapshotInactive
+			}
+			if err := checkSnapshotApproval(tx, &op, tenant, transition == fleetEventStart); err != nil {
+				return err
+			}
 		}
 		enteredRunning = changes["dispatch"] == FleetDispatchRunning
 		enteredDispatch, _ = changes["dispatch"].(string)
@@ -722,7 +734,7 @@ func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, i
 	if op == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if !fleetOperationDrivable(op) {
+	if !api.fleetCanControl(op, fleetEventResume) {
 		return nil, fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 	}
 	rate, failure, ambiguity, err := effectiveSafety(op, in)
@@ -861,7 +873,7 @@ func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
 		}
 		aborted++
 	}
-	// Protocol-2 snapshot plans are never selected above (no build drives them); their
+	// Snapshot plans are never selected by ordinary expiry. Their
 	// stranded charge is released by the planner's own fenced drop.
 	dropped, err := api.expireFleetSnapshotPlans(ctx, seen, 100)
 	aborted += dropped

@@ -587,6 +587,9 @@ func usageInventoryRowsExpected(ctx context.Context, db *gorm.DB, tenant string)
 // the following day can therefore explain a missing boundary-day total.
 // The partial installation day and batches committed during a drain can
 // have totals before the first published day. Neither proves coverage.
+// The trigger counts from the migration itself, which runs the day before
+// first_day, so admissions from that installation day on are in scope: a
+// broken trigger must not hide behind first_day being tomorrow.
 type commandUsageWindow struct {
 	SealedThrough, DrainedThrough *time.Time
 	FirstAdmission, LastAdmission *time.Time
@@ -602,9 +605,11 @@ func (w commandUsageWindow) expected() (totals, stripes bool) {
 	totals = w.FirstTotal != nil && closed != nil && !w.FirstTotal.After(*closed)
 	stripes = w.LastStripe != nil && (sealed == nil || w.LastStripe.After(*sealed))
 	if sealed != nil && w.FirstAdmission != nil {
-		// A later admission independently accounts for an open stripe.
-		later := w.LastAdmission != nil && w.LastAdmission.After(*sealed)
-		totals = totals || w.FirstAdmission.Before(*sealed) || (w.FirstAdmission.Equal(*sealed) && (!stripes || later))
+		// created_at is read before the INSERT executes and the trigger reads its own
+		// clock, so an admission stamped on the boundary day may have been counted on
+		// the next one. A later admission therefore proves nothing about the boundary
+		// day; it is expected only when no stripe is outstanding to explain its absence.
+		totals = totals || w.FirstAdmission.Before(*sealed) || (w.FirstAdmission.Equal(*sealed) && !stripes)
 	}
 	// Even during a drain a covered admission cannot disappear from both tables.
 	if w.LastAdmission != nil && (!totals || closed == nil || w.LastAdmission.After(*closed)) {
@@ -626,7 +631,7 @@ func commandUsage(ctx context.Context, db *gorm.DB, tenant string) (commandUsage
 			SELECT (min(created_at) AT TIME ZONE 'UTC')::date AS first_admission,
 				(max(created_at) AT TIME ZONE 'UTC')::date AS last_admission
 			FROM "command-delivery".commands
-			WHERE tenant_id = ? AND created_at >= (c.first_day::timestamp AT TIME ZONE 'UTC')
+			WHERE tenant_id = ? AND created_at >= ((c.first_day - 1)::timestamp AT TIME ZONE 'UTC')
 		) a`, tenant, tenant, tenant).Take(&w).Error
 	return w, err
 }
