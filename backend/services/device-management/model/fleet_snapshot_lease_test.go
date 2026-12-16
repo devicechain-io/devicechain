@@ -340,9 +340,17 @@ func TestFleetRuntimeHoldNeedsTheRunningEpoch(t *testing.T) {
 	e.api.touchFleetRuntime(e.ctx, &stale, nil, &postErr)
 	require.Empty(t, read().HoldCode, "an earlier epoch's hold is not stored")
 
+	fenceWaits := histogramCount(t, bulkMetrics.fenceWait.WithLabelValues("HOLD"))
 	e.api.touchFleetRuntime(e.ctx, &op, nil, &postErr)
 	rt := read()
 	require.Equal(t, FleetHoldPostError, rt.HoldCode, "the running epoch stores its hold")
+	require.Equal(t, fenceWaits+1, histogramCount(t, bulkMetrics.fenceWait.WithLabelValues("HOLD")), "the hold's fence wait is measured")
+	// An explicit-list operation's dependency clock keeps its start across a gap with no pass.
+	since := fleetClock().Add(-23 * time.Hour).Truncate(time.Second)
+	require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).Updates(map[string]any{
+		"hold_since": since, "hold_seen_at": fleetClock().Add(-time.Hour)}).Error)
+	e.api.touchFleetRuntime(e.ctx, &op, nil, &postErr)
+	require.True(t, read().HoldSince.Time.Equal(since), "an explicit list's dependency clock spans a gap")
 	require.True(t, rt.HoldSince.Valid)
 	e.api.touchFleetRuntime(e.ctx, &op, nil, &clear)
 	require.Empty(t, read().HoldCode)
@@ -365,6 +373,35 @@ func TestFleetRuntimeHoldNeedsTheRunningEpoch(t *testing.T) {
 	require.Empty(t, rt.HoldCode, "a clear is stored after the operation finished")
 	require.False(t, rt.HoldSince.Valid)
 	require.False(t, rt.HoldSeenAt.Valid)
+}
+
+// A snapshot operation is not driven while activation is closed, so its dependency clock runs
+// only while passes keep seeing the hold: after a gap longer than the stall window it restarts,
+// and a hold that went stale through the gap never lends its age to the next failure.
+func TestSnapshotDependencyClockRestartsAfterAGap(t *testing.T) {
+	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, db.Model(&e.line).Updates(map[string]any{"attempts": 1, "last_error_code": FleetHoldPostError,
+		"next_attempt_at": sql.NullTime{Time: time.Now().Add(time.Hour), Valid: true}}).Error)
+	since := fleetClock().Add(-23 * time.Hour).Truncate(time.Second)
+	seen := func(ago time.Duration) {
+		require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", e.op.ID).Updates(map[string]any{
+			"hold_code": FleetHoldPostError, "hold_since": since, "hold_seen_at": fleetClock().Add(-ago)}).Error)
+	}
+	read := func() FleetOperationRuntime {
+		var rt FleetOperationRuntime
+		require.NoError(t, db.Where("operation_id = ?", e.op.ID).First(&rt).Error)
+		return rt
+	}
+	hold := FleetHoldPostError
+	seen(time.Minute)
+	e.api.touchFleetRuntime(e.ctx, e.op, nil, &hold)
+	require.True(t, read().HoldSince.Time.Equal(since), "a hold a pass saw a minute ago keeps its start")
+	seen(fleetExecutorStall + time.Minute)
+	e.api.touchFleetRuntime(e.ctx, e.op, nil, &hold)
+	rt := read()
+	require.True(t, rt.HoldSince.Time.After(since.Add(22*time.Hour)), "a hold no pass saw for the stall window restarts")
+	require.True(t, rt.HoldSince.Time.Equal(rt.HoldSeenAt.Time))
 }
 
 // A worker that waited for a replica posting slot checks the pinned rule again before it

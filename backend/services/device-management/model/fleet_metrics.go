@@ -61,7 +61,7 @@ var (
 		string(ledger.SettlementResolvedFailed), string(ledger.SettlementServerApplied)}
 	bulkChangeBases          = []string{"REPORT_LOG", "LATEST_STATE", bulkChangeNoBasis}
 	bulkChangeAuthority      = []string{"qualified", "revoked", "unavailable"}
-	bulkChangeFenceActions   = []string{"POST", "CREATE", fleetEventStart, fleetEventPause, fleetEventResume, fleetEventAbort, fleetEventExpire, fleetEventAutoPause, fleetEventDispatched, "RESOLVE", "RETENTION"}
+	bulkChangeFenceActions   = []string{"POST", "CREATE", fleetEventStart, fleetEventPause, fleetEventResume, fleetEventAbort, fleetEventExpire, fleetEventAutoPause, fleetEventDispatched, "RESOLVE", "RETENTION", "HOLD"}
 	bulkChangeAdmission      = []string{"quota", "busy"}
 	bulkChangeMaintainTables = []string{"lines", "events", "contracts", "runtime", "operations"}
 )

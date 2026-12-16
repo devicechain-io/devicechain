@@ -95,6 +95,9 @@ PLANTS = {
                                      "(l.settlement IS NOT NULL AND (l.settlement='AMBIGUOUS'"),
     "hold-fence": ("HoldAfterATransition", DRIVE, 'fleetFence(tx, fleetOpKey(op.TenantId, op.ID), true, "HOLD")',
                    'fleetFence(tx, fleetOpKey(op.TenantId, op.ID+1), true, "HOLD")'),
+    "hold-runtime-lock": ("HoldAfterARecovery", DRIVE,
+                          'row := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("operation_id").',
+                          'row := tx.Select("operation_id").'),
 }
 
 

@@ -57,6 +57,9 @@ func (r *fleetSQLRecorder) QueryContext(ctx context.Context, q string, args ...a
 	if strings.Contains(q, "FROM `fleet_operations`") {
 		return r.ConnPool.QueryContext(ctx, "SELECT 42 AS id")
 	}
+	if strings.Contains(q, "FROM `fleet_operation_runtime`") {
+		return r.ConnPool.QueryContext(ctx, "SELECT 42 AS operation_id")
+	}
 	return r.ConnPool.QueryContext(ctx, "SELECT 0 AS attempts")
 }
 
@@ -199,7 +202,7 @@ func TestFleetPostgresHeartbeatAndHoldsUseDatabaseTime(t *testing.T) {
 	for i, call := range recorder.calls {
 		queries[i] = strings.ToLower(call.query)
 	}
-	require.Len(t, queries, 6, strings.Join(queries, " | "))
+	require.Len(t, queries, 7, strings.Join(queries, " | "))
 	for _, column := range []string{"driver_seen_at", "last_progress_at", "clock_timestamp()"} {
 		require.Contains(t, queries[0], column)
 	}
@@ -207,11 +210,14 @@ func TestFleetPostgresHeartbeatAndHoldsUseDatabaseTime(t *testing.T) {
 	require.Contains(t, queries[1], "savepoint")
 	require.Contains(t, queries[2], "lock_timeout")
 	require.Contains(t, queries[3], "pg_advisory_xact_lock_shared")
+	// The runtime row's lock (FOR UPDATE on PostgreSQL; this recorder renders through SQLite,
+	// which drops it, so the real-Postgres hold tests prove the lock itself).
+	require.Contains(t, queries[4], "from `fleet_operation_runtime`")
 	for _, part := range []string{"from `fleet_operations`", "dispatch", "execution_epoch"} {
-		require.Contains(t, queries[4], part)
+		require.Contains(t, queries[5], part)
 	}
 	for _, part := range []string{"update `fleet_operation_runtime`", "hold_code", "hold_seen_at", "hold_since", "clock_timestamp()", "case when"} {
-		require.Contains(t, queries[5], part)
+		require.Contains(t, queries[6], part)
 	}
 	for _, call := range recorder.calls {
 		for _, arg := range call.args {

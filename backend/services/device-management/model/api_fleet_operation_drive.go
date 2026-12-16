@@ -620,8 +620,16 @@ func (api *Api) touchFleetRuntime(ctx context.Context, op *FleetOperation, progr
 	if hold != nil {
 		if *hold != "" {
 			// hold_since is when THIS hold began: it moves only when the code changes.
-			held = map[string]any{"hold_code": *hold, "hold_seen_at": now,
-				"hold_since": gorm.Expr("CASE WHEN hold_code <> ? THEN ? ELSE hold_since END", *hold, now)}
+			since := gorm.Expr("CASE WHEN hold_code <> ? THEN ? ELSE hold_since END", *hold, now)
+			if op.TargetKind == fleetTargetKindSnapshot {
+				// A snapshot operation is not driven at all while snapshot activation is closed, so a hold
+				// it carried through such a gap says nothing about the time in between: its lines may have
+				// recovered meanwhile. Its clock restarts when no pass has seen the hold for longer than the
+				// executor's stall window, so a stale age is never lent to whatever fails next.
+				since = gorm.Expr("CASE WHEN hold_code <> ? OR hold_seen_at < ? THEN ? ELSE hold_since END",
+					*hold, fleetTimestampAfter(db, -fleetExecutorStall, time.Time{}), now)
+			}
+			held = map[string]any{"hold_code": *hold, "hold_seen_at": now, "hold_since": since}
 		} else {
 			changes["hold_code"], changes["hold_seen_at"], changes["hold_since"] = "", nil, nil
 		}
@@ -642,17 +650,19 @@ func (api *Api) touchFleetRuntime(ctx context.Context, op *FleetOperation, progr
 // fleetHoldHook, when set by a test, runs between the heartbeat and the hold write.
 var fleetHoldHook func()
 
-// fleetHoldFenceWait bounds how long a pass waits for the operation's fence to store its hold. The write
-// is best effort: one skipped is decided again by the next pass.
-const fleetHoldFenceWait = "2s"
+// fleetHoldFenceWait bounds how long a pass waits for the operation's fence and runtime row to store its
+// hold. The write is best effort: one skipped is decided again by the next pass. A variable for tests.
+var fleetHoldFenceWait = "2s"
 
 // storeFleetHold stores a pass's hold only while the operation is still RUNNING in the epoch the pass
 // read, so a pass that decided its hold before a peer finished, paused or resumed the operation never
 // writes that stale hold over the peer's later decision. It reads that state under the operation's
 // fence taken SHARED, as the posting path does: a control transition holds the fence exclusively until
 // it commits, so the state read here is the committed one (a statement that merely waited for the
-// runtime row would still judge the operation from its snapshot taken before the wait). Lock order:
-// the fence, then the runtime row; nothing that holds the runtime row waits for the fence.
+// runtime row would still judge the operation from its snapshot taken before the wait). The runtime row
+// is then locked before anything is judged, so the statements after it read what committed while it
+// waited: posting shares the fence, and scale pacing holds the runtime row in its own transaction.
+// Lock order: the fence, then the runtime row; nothing that holds the runtime row waits for the fence.
 // POST_ERROR is stored only while a dependency line still qualifies, so a hold decided before a peer
 // recovered the line cannot lend its hold_since to a later, unrelated failure.
 func (api *Api) storeFleetHold(db *gorm.DB, op *FleetOperation, code string, held map[string]any) error {
@@ -662,6 +672,12 @@ func (api *Api) storeFleetHold(db *gorm.DB, op *FleetOperation, code string, hel
 		}
 		if err := fleetFence(tx, fleetOpKey(op.TenantId, op.ID), true, "HOLD"); err != nil {
 			return err
+		}
+		var locked FleetOperationRuntime
+		row := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("operation_id").
+			Where("operation_id = ?", op.ID).Limit(1).Find(&locked)
+		if row.Error != nil || row.RowsAffected == 0 {
+			return row.Error
 		}
 		var cur FleetOperation
 		n := tx.Select("id", "dispatch", "execution_epoch", "target_kind", "active_wave").
