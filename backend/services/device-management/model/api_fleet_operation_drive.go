@@ -151,8 +151,15 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	// failed statement) must still give the resumed operation its own 24 hours.
 	var unavailable int64
 	dependencyCutoff := fleetTimestampAfter(db, -24*time.Hour, time.Time{})
-	if err := db.Model(&FleetOperationRuntime{}).
-		Where("operation_id = ? AND hold_code = ? AND hold_since <= ?", op.ID, FleetHoldPostError, dependencyCutoff).
+	held := db.Model(&FleetOperationRuntime{}).
+		Where("operation_id = ? AND hold_code = ? AND hold_since <= ?", op.ID, FleetHoldPostError, dependencyCutoff)
+	if op.TargetKind == fleetTargetKindSnapshot {
+		// The freshness storeFleetHold applies: a snapshot hold no pass has seen for the stall window
+		// went unobserved through a closed activation, so its age is not a continuous failure. This
+		// pass's own hold restarts the clock instead.
+		held = held.Where("(hold_seen_at IS NULL OR hold_seen_at >= ?)", fleetTimestampAfter(db, -fleetExecutorStall, time.Time{}))
+	}
+	if err := held.
 		Where("EXISTS (?)", db.Model(&FleetOperation{}).Select("1").
 			Where("id = ? AND execution_epoch = ? AND state_changed_at <= ?", op.ID, op.ExecutionEpoch, dependencyCutoff)).
 		Where("EXISTS (?)", fleetDependencyLines(db, op).Select("1")).Count(&unavailable).Error; err != nil {
@@ -616,39 +623,18 @@ func (api *Api) touchFleetRuntime(ctx context.Context, op *FleetOperation, progr
 	db := api.RDB.DB(ctx)
 	now := fleetTimestamp(db)
 	changes := map[string]any{"driver_seen_at": now}
-	var held map[string]any
-	if hold != nil {
-		if *hold != "" {
-			// hold_since is when THIS hold began: it moves only when the code changes.
-			since := gorm.Expr("CASE WHEN hold_code <> ? THEN ? ELSE hold_since END", *hold, now)
-			if op.TargetKind == fleetTargetKindSnapshot {
-				// A snapshot operation is not driven at all while snapshot activation is closed, so a hold
-				// it carried through such a gap says nothing about the time in between: its lines may have
-				// recovered meanwhile. Its clock restarts when no pass has seen the hold for longer than the
-				// executor's stall window, so a stale age is never lent to whatever fails next.
-				since = gorm.Expr("CASE WHEN hold_code <> ? OR hold_seen_at < ? THEN ? ELSE hold_since END",
-					*hold, fleetTimestampAfter(db, -fleetExecutorStall, time.Time{}), now)
-			}
-			held = map[string]any{"hold_code": *hold, "hold_seen_at": now, "hold_since": since}
-		} else {
-			changes["hold_code"], changes["hold_seen_at"], changes["hold_since"] = "", nil, nil
-		}
+	if hold != nil && *hold == "" {
+		changes["hold_code"], changes["hold_seen_at"], changes["hold_since"] = "", nil, nil
 	}
 	if progressed != nil && *progressed {
 		changes["last_progress_at"] = now
 	}
 	// Best effort by design: a missed heartbeat is visible as STALLED, and must never fail the pass.
 	_ = db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).Updates(changes).Error
-	if held != nil {
-		if fleetHoldHook != nil {
-			fleetHoldHook()
-		}
-		_ = api.storeFleetHold(db, op, *hold, held)
+	if hold != nil && *hold != "" {
+		_ = api.storeFleetHold(db, op, *hold)
 	}
 }
-
-// fleetHoldHook, when set by a test, runs between the heartbeat and the hold write.
-var fleetHoldHook func()
 
 // fleetHoldFenceWait bounds how long a pass waits for the operation's fence and runtime row to store its
 // hold. The write is best effort: one skipped is decided again by the next pass. A variable for tests.
@@ -665,7 +651,19 @@ var fleetHoldFenceWait = "2s"
 // Lock order: the fence, then the runtime row; nothing that holds the runtime row waits for the fence.
 // POST_ERROR is stored only while a dependency line still qualifies, so a hold decided before a peer
 // recovered the line cannot lend its hold_since to a later, unrelated failure.
-func (api *Api) storeFleetHold(db *gorm.DB, op *FleetOperation, code string, held map[string]any) error {
+func (api *Api) storeFleetHold(db *gorm.DB, op *FleetOperation, code string) error {
+	now := fleetTimestamp(db)
+	// hold_since is when THIS hold began: it moves only when the code changes.
+	since := gorm.Expr("CASE WHEN hold_code <> ? THEN ? ELSE hold_since END", code, now)
+	if op.TargetKind == fleetTargetKindSnapshot {
+		// A snapshot operation is not driven at all while snapshot activation is closed, so a hold
+		// it carried through such a gap says nothing about the time in between: its lines may have
+		// recovered meanwhile. Its clock restarts when no pass has seen the hold for longer than the
+		// executor's stall window, so a stale age is never lent to whatever fails next.
+		since = gorm.Expr("CASE WHEN hold_code <> ? OR hold_seen_at < ? THEN ? ELSE hold_since END",
+			code, fleetTimestampAfter(db, -fleetExecutorStall, time.Time{}), now)
+	}
+	held := map[string]any{"hold_code": code, "hold_seen_at": now, "hold_since": since}
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetHoldFenceWait); err != nil {
 			return err

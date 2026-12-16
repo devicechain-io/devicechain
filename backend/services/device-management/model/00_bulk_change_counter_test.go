@@ -170,6 +170,39 @@ func TestFleetWaveDueAndRetry(t *testing.T) {
 	require.Zero(t, rt.PaceIssued)
 }
 
+// A snapshot operation's 24-hour dependency pause needs a hold passes kept seeing: one left
+// unobserved through a closed activation does not pause the first pass after it reopens, which
+// restarts the clock instead; a hold seen within the stall window still pauses.
+func TestFleetWaveDependencyPauseNeedsAFreshHold(t *testing.T) {
+	for _, tc := range []struct {
+		seenAgo time.Duration
+		paused  string
+	}{{2 * time.Hour, ""}, {time.Minute, FleetPauseDependency}} {
+		t.Run(tc.seenAgo.String(), func(t *testing.T) {
+			f := newSnapshotCopyFixture(t, 6)
+			op := startWaveFixture(t, f)
+			now := fleetClock()
+			require.NoError(t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ? AND wave_no = 0", op.ID).
+				Updates(map[string]any{"attempts": 1, "last_error_code": FleetHoldPostError, "next_attempt_at": now.Add(time.Hour)}).Error)
+			require.NoError(t, f.db.Model(&FleetOperation{}).Where("id = ?", op.ID).Update("state_changed_at", now.Add(-26*time.Hour)).Error)
+			since := now.Add(-25 * time.Hour).Truncate(time.Second)
+			require.NoError(t, f.db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).Updates(map[string]any{
+				"hold_code": FleetHoldPostError, "hold_since": since, "hold_seen_at": now.Add(-tc.seenAgo)}).Error)
+			f.api.PrincipalStanding = &fakeStanding{answer: map[string]bool{alice.Name: true}}
+			r, err := f.api.DriveFleetOperation(f.ctx, op.Token, DefaultFleetCaps)
+			require.NoError(t, err)
+			require.Equal(t, tc.paused, r.Paused)
+			if tc.paused != "" {
+				return
+			}
+			require.Equal(t, FleetHoldPostError, r.Hold)
+			rt, err := f.api.FleetOperationRuntimeOf(f.ctx, op)
+			require.NoError(t, err)
+			require.True(t, rt.HoldSince.Time.After(since.Add(24*time.Hour)), "the pass restarts the clock")
+		})
+	}
+}
+
 func TestFleetWaveBarriersAndDispatch(t *testing.T) {
 	f := newSnapshotCopyFixture(t, 3)
 	op := startWaveFixture(t, f)

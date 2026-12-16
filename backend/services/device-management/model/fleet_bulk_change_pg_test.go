@@ -348,7 +348,7 @@ func holdTestFixture(t *testing.T) (*Api, context.Context, *FleetOperation, []Fl
 		"last_error_code": FleetHoldPostError, "next_attempt_at": time.Now().Add(time.Hour)}).Error)
 	prev := fleetHoldFenceWait
 	fleetHoldFenceWait = "30s"
-	t.Cleanup(func() { fleetHoldFenceWait, fleetHoldHook = prev, nil })
+	t.Cleanup(func() { fleetHoldFenceWait = prev })
 	return api, ctx, op, lines
 }
 
@@ -367,21 +367,19 @@ func TestFleetPGBulkChangeHoldAfterATransition(t *testing.T) {
 	peer := api.RDB.DB(ctx).Begin()
 	require.NoError(t, peer.Error)
 	defer peer.Rollback()
-	var committed <-chan peerRelease
-	fleetHoldHook = func() {
-		// The peer pauses the operation under the exclusive fence, as an operator's pause does,
-		// without touching the runtime row, and commits once the pass waits on it.
-		require.NoError(t, peer.Exec("SELECT pg_advisory_xact_lock(?)", fleetOpKey(op.TenantId, op.ID)).Error)
-		require.NoError(t, peer.Model(&FleetOperation{}).Where("id = ?", op.ID).
-			Updates(map[string]any{"dispatch": FleetDispatchPaused, "execution_epoch": op.ExecutionEpoch + 1}).Error)
-		committed = releaseWhenBlocked(t, api, ctx, peer, nil)
-	}
-	hold := FleetHoldPostError
-	api.touchFleetRuntime(ctx, op, nil, &hold)
-	fleetHoldHook = nil
+	// The peer pauses the operation under the exclusive fence, as an operator's pause does,
+	// without touching the runtime row, and commits once the hold write waits on it.
+	require.NoError(t, peer.Exec("SELECT pg_advisory_xact_lock(?)", fleetOpKey(op.TenantId, op.ID)).Error)
+	require.NoError(t, peer.Model(&FleetOperation{}).Where("id = ?", op.ID).
+		Updates(map[string]any{"dispatch": FleetDispatchPaused, "execution_epoch": op.ExecutionEpoch + 1}).Error)
+	committed := releaseWhenBlocked(t, api, ctx, peer, nil)
+	require.NoError(t, api.storeFleetHold(api.RDB.DB(ctx), op, FleetHoldPostError), "the hold transaction completes")
 	released := <-committed
 	require.NoError(t, released.err)
 	f6sResult(t, "a hold decided before a committed transition is not stored", "", readHoldCode(t, api, ctx, op))
+	if t.Failed() {
+		return // a planted run fails on its evidence alone
+	}
 	require.True(t, released.observed, "the hold write must have waited on the peer")
 }
 
@@ -394,22 +392,19 @@ func TestFleetPGBulkChangeHoldAfterARecovery(t *testing.T) {
 	peer := db.Begin()
 	require.NoError(t, peer.Error)
 	defer peer.Rollback()
-	var committed <-chan peerRelease
-	fleetHoldHook = func() {
-		var rt FleetOperationRuntime
-		require.NoError(t, peer.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("operation_id = ?", op.ID).First(&rt).Error)
-		committed = releaseWhenBlocked(t, api, ctx, peer, func() error {
-			return api.RDB.DB(context.WithoutCancel(ctx)).Model(&FleetOperationLine{}).Where("id = ?", lines[0].ID).
-				Updates(map[string]any{"attempts": 0, "last_error_code": ""}).Error
-		})
-	}
-	hold := FleetHoldPostError
-	api.touchFleetRuntime(ctx, op, nil, &hold)
-	fleetHoldHook = nil
+	var rt FleetOperationRuntime
+	require.NoError(t, peer.Clauses(clause.Locking{Strength: "UPDATE"}).Where("operation_id = ?", op.ID).First(&rt).Error)
+	committed := releaseWhenBlocked(t, api, ctx, peer, func() error {
+		return api.RDB.DB(context.WithoutCancel(ctx)).Model(&FleetOperationLine{}).Where("id = ?", lines[0].ID).
+			Updates(map[string]any{"attempts": 0, "last_error_code": ""}).Error
+	})
+	require.NoError(t, api.storeFleetHold(db, op, FleetHoldPostError), "the hold transaction completes")
 	released := <-committed
 	require.NoError(t, released.err)
 	f6sResult(t, "a recovered dependency's hold is not stored", "", readHoldCode(t, api, ctx, op))
+	if t.Failed() {
+		return // a planted run fails on its evidence alone
+	}
 	require.True(t, released.observed, "the hold write must have waited on the peer")
 }
 
