@@ -4329,7 +4329,7 @@ dcctl restore <instance> --from <backup-set> (--plan | --apply --only object-sto
 ```
       --apply[=true|false]              Restore the resources named by --only into the target instance
       --blob-directory string           Mounted/exported target filesystem blob PVC root (read-only for --plan, writable for --apply)
-      --force-foreign[=true|false]      Allow a foreign instance or tenant identity; never bypass loss or coverage checks
+      --force-foreign[=true|false]      Allow a foreign instance or tenant identity when planning. Object restore requires the same instance and a whole-instance backup. Coverage and loss checks still apply.
       --from string                     Local verified backup-set directory (required)
   -h, --help[=true|false]               help for restore
       --kube-context string             Kubernetes context of the installed instance

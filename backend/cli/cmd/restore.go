@@ -110,7 +110,7 @@ func newRestoreCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&apply, "apply", false, "Restore the resources named by --only into the target instance")
 	cmd.Flags().StringVar(&only, "only", "", "With --apply, the resource to restore: object-store (the only one this release applies)")
 	cmd.Flags().BoolVar(&overwriteTarget, "overwrite-target", false, "With --apply, replace target objects that differ from the backup; objects not in the backup are kept")
-	cmd.Flags().BoolVar(&forceForeign, "force-foreign", false, "Allow a foreign instance or tenant identity; never bypass loss or coverage checks")
+	cmd.Flags().BoolVar(&forceForeign, "force-foreign", false, "Allow a foreign instance or tenant identity when planning. Object restore requires the same instance and a whole-instance backup. Coverage and loss checks still apply.")
 	cmd.Flags().StringVar(&opts.KubeContext, "kube-context", "", "Kubernetes context of the installed instance")
 	cmd.Flags().StringVar(&opts.NatsURL, "nats-url", "", "Reachable broker URL (default: port-forward)")
 	cmd.Flags().StringVar(&opts.BlobDirectory, "blob-directory", "", "Mounted/exported target filesystem blob PVC root (read-only for --plan, writable for --apply)")
