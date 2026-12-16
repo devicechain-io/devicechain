@@ -482,9 +482,14 @@ func TestFleetPGBulkChangeSettlementPage(t *testing.T) {
 	}
 	require.NoError(t, db.Model(&lines[1]).Update("redacted_at", time.Now()).Error)
 	future, futureLines := f6sOperation(t, api, ctx, "future", []string{"dev"})
-	// Skip protocol 2: its lines are counted by a trigger from the moment they are written, so
-	// relabelling an operation whose lines were counted as protocol 1 would corrupt its totals.
-	// No code path changes an operation's protocol; any protocol above both will do here.
+	// A ceiling of 2 would admit this explicit list even with claims disabled.
+	// Insert under a protocol-2 header from the start so the trigger counts the line.
+	protocol2 := insertProtocol2OperationForTest(t, db, *future)
+	line := futureLines[0]
+	line.ID, line.OperationId, line.Posting = 0, int64(protocol2.ID), FleetPostingPosted
+	require.NoError(t, db.Create(&line).Error)
+
+	// Keep a separate line above the supported ceiling.
 	require.NoError(t, db.Model(future).Update("driver_protocol", int(ledger.SupportedDriverProtocol)+2).Error)
 	require.NoError(t, db.Model(&futureLines[0]).Update("posting", FleetPostingPosted).Error)
 
@@ -496,7 +501,7 @@ func TestFleetPGBulkChangeSettlementPage(t *testing.T) {
 			ids = append(ids, row.ID)
 		}
 	}
-	f6sResult(t, "settlement keyset excludes redacted and future-protocol lines",
+	f6sResult(t, "settlement keyset excludes redacted and incompatible protocol lines",
 		[]uint{lines[0].ID, lines[2].ID}, ids)
 }
 
