@@ -211,7 +211,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		}
 		return res, nil
 	}
-	granted, err := api.acquireFleetPermits(ctx, op.ID, len(due), allowed, time.Time{}, caps)
+	granted, err := api.acquireFleetPermits(ctx, op.ID, op.TargetKind, len(due), allowed, time.Time{}, caps)
 	if err != nil {
 		return nil, err
 	}
@@ -488,12 +488,12 @@ func (api *Api) fleetAllowed(ctx context.Context, op *FleetOperation, caps Fleet
 // so the pacing bounds lock traffic and not only successful posts. It returns how many it granted.
 // now is a SQLite fixture input only; PostgreSQL ignores the caller's clock.
 func (api *Api) AcquireFleetPermits(ctx context.Context, opID uint, want, allowed int, now time.Time) (int, error) {
-	return api.acquireFleetPermits(ctx, opID, want, allowed, now, DefaultFleetCaps)
+	return api.acquireFleetPermits(ctx, opID, fleetTargetKindDeviceList, want, allowed, now, DefaultFleetCaps)
 }
 
-func (api *Api) acquireFleetPermits(ctx context.Context, opID uint, want, allowed int, now time.Time, caps FleetCaps) (int, error) {
+func (api *Api) acquireFleetPermits(ctx context.Context, opID uint, target string, want, allowed int, now time.Time, caps FleetCaps) (int, error) {
 	if api.FleetScalePacing() {
-		return api.acquireFleetScalePermits(ctx, opID, want, allowed, caps)
+		return api.acquireFleetScalePermits(ctx, opID, target, want, allowed, caps)
 	}
 	db := api.RDB.DB(ctx)
 	if db.Dialector.Name() == "postgres" {

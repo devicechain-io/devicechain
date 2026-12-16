@@ -6,11 +6,13 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/typedvalue"
 	"gorm.io/gorm"
 )
 
@@ -225,6 +227,13 @@ func normalizeFleetIntent(req *FleetOperationCreateRequest) (any, error) {
 func (n *fleetNormalized) validateNewIntent(req *FleetOperationCreateRequest) error {
 	if facet, ok := n.intent.(FleetFacetsSetIntent); ok {
 		return validateFleetFacetInput(req.FacetsSet, facet)
+	}
+	// normalizeConfigSet reads a LONG the rounding way, so that a request admitted under it
+	// still replays as itself; a new one must be exact.
+	if cfg := req.ConfigSet; cfg != nil && !cfg.Unset && cfg.Value != nil && AttributeValueType(cfg.ValueType) == AttributeValueLong {
+		if _, err := typedvalue.CanonicalLong(*cfg.Value); errors.Is(err, typedvalue.ErrInexact) {
+			return fleetErr(FleetCodeInvalidRequest, "configSet LONG value cannot be normalized without changing its value; use an exact signed 64-bit integer")
+		}
 	}
 	return nil
 }

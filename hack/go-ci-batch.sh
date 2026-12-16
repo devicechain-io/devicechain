@@ -11,11 +11,14 @@ jq -e 'type == "array" and all(.[]; (.module | type == "string") and
   (.static | type == "boolean") and .shard == "" and .exclude == "" and
   (.tests // "") == "" and (.skip_tests // "") == "" and
   (.race_scope == "all" or .race_scope == "changed" or .race_scope == "none"))' <<<"$entries" >/dev/null
-if [ "$(jq length <<<"$entries")" -eq 0 ]; then
-  echo "batch: no selected modules; skipped"
-  exit 0
+expected="$(jq -es 'if length == 1 then .[0] | length else error("expected one batch") end' <<<"$entries")"
+if [ "$expected" -eq 0 ]; then
+  echo "::error::empty batch dispatched; discovery should have emitted no job" >&2
+  exit 1
 fi
 
+# Keep the producer's status and independently check the number consumed.
+jq -c '.[]' <<<"$entries" > "$RUNNER_TEMP/go-batch.jsonl"
 rc=0
 index=0
 while IFS= read -r entry; do
@@ -79,5 +82,9 @@ while IFS= read -r entry; do
   fi
   echo "::endgroup::"
   cd "$root"
-done < <(jq -c '.[]' <<<"$entries")
+done < "$RUNNER_TEMP/go-batch.jsonl"
+if [ "$index" -ne "$expected" ]; then
+  echo "::error::batch processed $index of $expected entries" >&2
+  exit 1
+fi
 exit "$rc"

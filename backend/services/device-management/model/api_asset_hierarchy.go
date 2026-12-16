@@ -247,9 +247,15 @@ func (api *Api) assetSubtreeHeight(tx *gorm.DB, assetId uint, limit int) (int, e
 	level := []uint{assetId}
 	height := 0
 	for height <= limit {
-		var next []uint
-		if err := api.containmentEdges(tx).Where("target_id IS NOT NULL").
-			Where("source_id IN ?", level).Pluck("target_id", &next).Error; err != nil {
+		// A level is as wide as the tree, not as a request: read it in key batches, so an
+		// asset with more children than one statement can bind is still measured.
+		next, err := rdb.LoadByKeyBatches(level, func(batch []uint) ([]uint, error) {
+			var got []uint
+			err := api.containmentEdges(tx).Where("target_id IS NOT NULL").
+				Where("source_id IN ?", batch).Pluck("target_id", &got).Error
+			return got, err
+		})
+		if err != nil {
 			return 0, err
 		}
 		if len(next) == 0 {

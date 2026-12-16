@@ -413,13 +413,16 @@ func TestPullKeepsAdmittedCommands(t *testing.T) {
 	}
 }
 
-func TestPullPastHeldPage(t *testing.T) {
+func heldPullPage(t *testing.T, size int, includeFree bool) (*Api, context.Context) {
+	t.Helper()
 	api, ctx := commandActivationFixture(t)
 	api.PullChannels = pullResolver{pull: map[string]bool{"d": true}}
-	for i := range 2 * MaxPullBatch {
+	for i := range size {
 		enqueuePull(t, api, ctx, fmt.Sprintf("held-%d", i), nil, ptr(int32(1)))
 	}
-	enqueuePull(t, api, ctx, "free", nil, ptr(int32(1)))
+	if includeFree {
+		enqueuePull(t, api, ctx, "free", nil, ptr(int32(1)))
+	}
 	db := api.RDB.DB(ctx)
 	var commands []Command
 	require.NoError(t, db.Order("id").Find(&commands).Error)
@@ -449,6 +452,44 @@ func TestPullPastHeldPage(t *testing.T) {
 	now := time.Now().UTC()
 	require.NoError(t, db.Model(&commandControlFloor{}).Where("tenant_id = ?", "acme").
 		Updates(map[string]any{"observed_at": now, "synced_at": now}).Error)
+	return api, ctx
+}
+
+func TestPullStopsAtInitialBacklog(t *testing.T) {
+	api, ctx := heldPullPage(t, MaxPullBatch, false)
+	db := api.RDB.DB(ctx)
+	appended := false
+	// The first page is already materialized and MAX(id) fixed. Give the new
+	// command an admitted verdict before the poll asks for its next page.
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:append_after_page", func(tx *gorm.DB) {
+		page, ok := tx.Statement.Dest.(*[]*Command)
+		if !ok || appended || len(*page) != MaxPullBatch {
+			return
+		}
+		appended = true
+		enqueuePull(t, api, ctx, "late", nil, ptr(int32(1)))
+		late := commandRow(t, api, ctx, "late")
+		api.syncDispatchGroup(ctx, "acme", "reboot", dispatchControlEffect(*late), []Command{*late},
+			dispatchScanCapture{placement: api.RDB.EvidencePlacementOf(ctx), incarnation: rdb.TenantIncarnation{Known: true}, at: time.Now()})
+	}))
+	got, err := api.PullCommands(ctx, "d", 1)
+	require.NoError(t, err)
+	require.True(t, appended)
+	require.Empty(t, got, "current poll crossed its initial maximum ID")
+	late := commandRow(t, api, ctx, "late")
+	require.Equal(t, CommandQueued.String(), late.Status)
+	require.False(t, late.DeliveryAttempts.Valid)
+	got, err = api.PullCommands(ctx, "d", 1)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, "late", got[0].Command.Token)
+	require.Equal(t, 1, got[0].Attempt)
+}
+
+func TestPullPastHeldPage(t *testing.T) {
+	api, ctx := heldPullPage(t, 2*MaxPullBatch, true)
+	db := api.RDB.DB(ctx)
+	now := time.Now()
 	got, err := api.PullCommands(ctx, "d", 1)
 	t.Logf("pull took %s", time.Since(now))
 	require.NoError(t, err)

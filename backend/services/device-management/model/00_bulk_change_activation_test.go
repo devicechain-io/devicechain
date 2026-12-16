@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // Exercise real registration, heartbeat, inventory, raise and reader. Only
@@ -108,6 +109,95 @@ func TestSnapshotWriterConvergence(t *testing.T) {
 	}
 }
 
+func TestSnapshotParticipantPublishesAndWithdraws(t *testing.T) {
+	api := new(Api)
+	in, p := activateSnapshotFixture(t, api)
+	a := api.fleetSnapshots
+	a.until.Store(nil)
+	// SQLite lacks Inspect's PostgreSQL snapshot. Substitute only that read.
+	a.inspect = func(ctx context.Context, areas []string, observe rolloutfence.Observe) (rolloutfence.Inspection, error) {
+		_, err := observe(ctx, "instance", areas, in.Evidence)
+		return in, err
+	}
+	verify := func(context.Context, string) (rolloutfence.Identity, error) {
+		return rolloutfence.Identity{Instance: "instance", Process: p}, nil
+	}
+	registrar, err := rolloutfence.NewRegistrar(a.ledger, verify, verify, rolloutfence.Manifest{snapshotWriter: {p.ImageDigest: 1}})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	calls := 0
+	err = a.run(ctx, registrar, "startup", func() string {
+		calls++
+		if calls == 1 {
+			return "projected"
+		}
+		require.True(t, api.snapshotActivated())
+		return "" // heartbeat failure
+	}, 100*time.Millisecond, func(error) {
+		require.False(t, api.snapshotActivated())
+		cancel()
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 2, calls)
+	require.False(t, api.snapshotActivated())
+}
+
+func TestSnapshotCreateSealedReplay(t *testing.T) {
+	armed(t)
+	f := newSnapshotCopyFixture(t, 2)
+	activateSnapshotFixture(t, f.api)
+	create := func(token string) (*FleetOperation, error) {
+		return f.api.CreateFleetSnapshotOperation(f.ctx, &token, f.req, nil, nil, "creator")
+	}
+	op, err := create(f.snap.Token)
+	require.NoError(t, err)
+	installWaveRecount(t, f)
+	replay := func(state string) {
+		t.Helper()
+		got, err := create(f.snap.Token)
+		require.NoError(t, err)
+		require.Equal(t, op.ID, got.ID)
+		require.Equal(t, op.ContractDigest, got.ContractDigest)
+		require.Equal(t, state, got.Dispatch)
+	}
+	require.NoError(t, f.api.expireFleetTargetSnapshot(f.ctx, f.snap.ID))
+	require.NoError(t, f.api.purgeFleetTargetSnapshot(f.ctx, f.snap.ID))
+	replay(FleetDispatchReady)
+	_, err = f.api.StartFleetOperation(f.ctx, op.Token, op.ContractDigest, alice)
+	require.NoError(t, err)
+	replay(FleetDispatchRunning)
+	replacement := f.snap
+	replacement.ID = 0
+	require.NoError(t, f.db.Create(&replacement).Error)
+	require.NotEqual(t, f.snap.ID, replacement.ID)
+	f.api.FleetCeiling = nil
+	replay(FleetDispatchRunning)
+	_, err = create("different")
+	requireFleetCode(t, err, FleetCodeConflict)
+	f.req.ConfigSet.Key = "different"
+	_, err = create(f.snap.Token)
+	requireFleetCode(t, err, FleetCodeConflict)
+}
+
+func TestSnapshotCopyWithdrawal(t *testing.T) {
+	f := newSnapshotCopyFixture(t, 2)
+	activateSnapshotFixture(t, f.api)
+	a := f.api.fleetSnapshots
+	until := time.Now().Add(5 * time.Second)
+	a.until.Store(&until)
+	_, err := f.api.planSnapshot(f.ctx, f.api.snapshotActivated, f.snap.ID, f.req, "creator", nil,
+		fleetSnapshotPlanHooks{beforeCommit: func(tx *gorm.DB) error {
+			deadline, ok := tx.Statement.Context.Deadline()
+			require.True(t, ok)
+			require.False(t, deadline.After(until))
+			a.until.Store(nil)
+			return nil
+		}})
+	require.ErrorIs(t, err, errSnapshotInactive)
+	require.Empty(t, f.lines(f.op()))
+}
+
 func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	armed(t)
 	f := newSnapshotCopyFixture(t, 3)
@@ -141,12 +231,26 @@ func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	require.EqualValues(t, 2, op.ContractVersion)
 	installWaveRecount(t, f)
 	var due int64
-	require.NoError(t, fleetExpiryCandidates(f.db.Model(&FleetOperation{}), time.Now().Add(48*time.Hour)).Count(&due).Error)
-	require.Zero(t, due)
-	require.False(t, api.fleetCanControl(op, fleetEventExpire))
 	require.NoError(t, fleetRetentionProtocol(f.db.Model(&FleetOperation{})).Count(&due).Error)
 	require.Zero(t, due)
+	after := op.ExpiresAt.Time.Add(time.Second)
+	list := &FleetOperation{Token: "due-list", Kind: FleetKindConfigSet, DriverProtocol: 1,
+		TargetKind: fleetTargetKindDeviceList, Dispatch: FleetDispatchReady, ExpiresAt: op.ExpiresAt}
+	require.NoError(t, f.db.Create(list).Error)
+	var ordinary, planned []uint
+	require.NoError(t, fleetExpiryCandidates(f.db.Model(&FleetOperation{}), after).Pluck("id", &ordinary).Error)
+	require.Equal(t, []uint{list.ID}, ordinary)
+	require.NoError(t, fleetSnapshotPlanExpiryCandidates(f.db.Model(&FleetOperation{}), after).Pluck("id", &planned).Error)
+	require.ElementsMatch(t, []uint{legacy.ID, op.ID}, planned)
+	require.False(t, api.fleetCanControl(op, fleetEventExpire))
+	reviews := 0
+	require.NoError(t, f.db.Callback().Query().Before("gorm:query").Register("test:reviews", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*FleetOperationContract); ok {
+			reviews++
+		}
+	}))
 	_, err = api.StartFleetOperation(f.ctx, op.Token, "forged", alice)
+	require.Zero(t, reviews)
 	requireFleetCode(t, err, FleetCodeContractDigestMismatch)
 	interrupt()
 	_, err = api.StartFleetOperation(f.ctx, op.Token, op.ContractDigest, alice)
@@ -155,6 +259,7 @@ func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	restore()
 	op, err = api.StartFleetOperation(f.ctx, op.Token, op.ContractDigest, alice)
 	require.NoError(t, err)
+	require.Positive(t, reviews)
 	require.True(t, api.fleetCanPost(op))
 	line := f.lines(op)[0]
 	lease := FleetLease{Epoch: op.ExecutionEpoch, Grantee: op.Grantee, Deadline: time.Now().Add(time.Minute)}

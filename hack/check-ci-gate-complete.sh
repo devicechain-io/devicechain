@@ -14,180 +14,123 @@
 # This repo has already been bitten by exactly that shape once, on a different
 # aggregate job whose `needs` omitted the frontend.
 #
-# It also checks the two properties that make the gate work at all, because both
-# are easy to lose in an edit and neither shows up as a failure:
-#   - `if: always()`, without which a gate whose dependency FAILED is SKIPPED,
-#     and GitHub counts a skipped required check as satisfied;
-#   - a `steps:` body, without which the job succeeds by doing nothing.
-#
-#   hack/check-ci-gate-complete.sh
-#   hack/check-ci-gate-complete.sh --self-test   # prove the check can fail
-
+# Exercise the workflow's actual Bash verdict with synthetic needs. A steps
+# list containing only "true" has the right structure but guards nothing.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORKFLOW="$ROOT/.github/workflows/ci.yml"
-GATE="ci-complete"
+case "$#:${1:-}" in
+  0:|1:--self-test) ;;
+  *) echo "usage: $0 [--self-test]" >&2; exit 2 ;;
+esac
 
-usage() {
-  echo "usage: $0 [--self-test]" >&2
-  exit 2
-}
-
-# ---------------------------------------------------------------------------
-# check <workflow-file>
-# ---------------------------------------------------------------------------
-# 🔴 A missing YAML parser is a HARD FAILURE, never a skip. A guard that cannot
-# read the file must not report on it — "clean" and "never looked" have to be
-# distinguishable, which is the whole reason this file exists.
-check() {
-  python3 - "$1" "$GATE" <<'PY'
+"${PYTHON:-python3}" -I - "$ROOT/.github/workflows/ci.yml" "$BASH" "${1:-}" <<'PY'
+import copy
+import json
+import os
+import subprocess
 import sys
 
 try:
     import yaml
 except ImportError:
-    sys.exit("ERROR: PyYAML is not available, so this guard could not parse the "
-             "workflow. That is a failure, not a pass — nothing was checked.")
+    sys.exit("ERROR: PyYAML is unavailable, so the workflow could not be checked.")
 
-path, gate_name = sys.argv[1], sys.argv[2]
-with open(path) as fh:
-    doc = yaml.safe_load(fh)
+path, bash, mode = sys.argv[1:]
+with open(path, encoding="utf-8") as fh:
+    jobs = yaml.safe_load(fh)["jobs"]
 
-jobs = doc.get("jobs") or {}
-if not jobs:
-    sys.exit(f"ERROR: no jobs found in {path}; the guard examined nothing.")
+# Reviewed job-level overrides only. Remove this exception and the override
+# after 10 consecutive green runs of the PG17 service integration job.
+advisory = {"integration-pg17"}
 
-gate = jobs.get(gate_name)
-if gate is None:
-    sys.exit(f"ERROR: {path} has no `{gate_name}` job. It is the single check branch "
-             f"protection requires; removing it silently unguards every merge.")
 
-problems = []
+def inspect(jobs):
+    gate = jobs.get("ci-complete")
+    if not gate:
+        raise ValueError("missing ci-complete")
+    needs = gate.get("needs") or []
+    if isinstance(needs, str):
+        needs = [needs]
+    missing = set(jobs) - set(needs) - {"ci-complete"}
+    if missing:
+        raise ValueError(f"unguarded jobs: {sorted(missing)}")
+    if str(gate.get("if", "")).strip() not in ("always()", "${{ always() }}"):
+        raise ValueError("ci-complete must run on always()")
+    # A tolerated failure can look like success in needs. Check the declaration,
+    # including expressions, before trusting any result.
+    for name, job in jobs.items():
+        if job.get("continue-on-error", False) is not False:
+            if name not in advisory:
+                raise ValueError(f"unreviewed continue-on-error: {name}")
+            print(f"::warning::{name} is advisory. A tolerated failure may appear successful.")
+    steps = gate.get("steps") or []
+    if len(steps) != 1 or not steps[0].get("run"):
+        raise ValueError("expected the ci-complete verdict step")
+    step = steps[0]
+    if "if" in step or step.get("continue-on-error", False) is not False:
+        raise ValueError("conditional or tolerated verdict")
+    if step.get("env", {}).get("NEEDS") != "${{ toJSON(needs) }}":
+        raise ValueError("verdict must receive all needs")
+    return step["run"]
 
-needs = gate.get("needs") or []
-if isinstance(needs, str):
-    needs = [needs]
-missing = sorted(set(jobs) - set(needs) - {gate_name})
-if missing:
-    problems.append(
-        f"`{gate_name}` does not depend on: {', '.join(missing)}\n"
-        f"    Those jobs can fail while the gate reports success. Add them to its `needs`."
-    )
 
-# `if: always()` — the difference between a gate and a decoration.
-condition = str(gate.get("if", "")).strip()
-if "always()" not in condition:
-    problems.append(
-        f"`{gate_name}` has `if: {condition or '(none)'}`; it must contain always().\n"
-        f"    A job whose dependency failed is SKIPPED, and GitHub counts a skipped\n"
-        f"    required check as satisfied — so without this the gate passes on exactly\n"
-        f"    the runs it exists to block."
-    )
+def exercise(script):
+    # Use the same script for both directions so a missing jq, broken shell or
+    # unconditional exit cannot satisfy the negative controls.
+    for label, job, result, outputs, green in [
+        ("all pass", "go", "success", {"draft": "false"}, True),
+        ("planned skip", "go", "skipped", {"draft": "false", "go_legs": "[]"}, True),
+        ("upstream failure", "go", "failure", {"draft": "false"}, False),
+        ("cancellation", "go", "cancelled", {"draft": "false"}, False),
+        ("unexpected skip", "go", "skipped", {"draft": "false", "go_legs": "[{}]"}, False),
+        ("missing plan", "go", "skipped", {"draft": "false"}, False),
+        ("missing draft verdict", "go", "success", {}, False),
+        ("draft", "go", "success", {"draft": "true"}, False),
+        ("reported PG17 failure", "integration-pg17", "failure", {"draft": "false"}, False),
+    ]:
+        needs = {name: {"result": "success", "outputs": {}} for name in jobs if name != "ci-complete"}
+        needs["discover"]["outputs"] = outputs
+        needs[job]["result"] = result
+        proc = subprocess.run([bash, "-e", "-s"], input=script, text=True, encoding="utf-8",
+                              env=dict(os.environ, NEEDS=json.dumps(needs)),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        if proc.returncode != (0 if green else 1):
+            raise ValueError(f"{label}: unexpected exit {proc.returncode}\n{proc.stdout}")
+        if mode:
+            print(f"  {label}: verdict exit {proc.returncode}")
 
-if not gate.get("steps"):
-    problems.append(
-        f"`{gate_name}` has no steps, so it succeeds without inspecting anything."
-    )
 
-if problems:
-    print(f"FAILED: {path}", file=sys.stderr)
-    for p in problems:
-        print(f"  - {p}", file=sys.stderr)
-    sys.exit(1)
+def self_test():
+    # Plant each defect alone in a fresh copy of the real workflow.
+    for label, mutate in [
+        ("unguarded job", lambda j, g: g["needs"].remove("go")),
+        ("missing always()", lambda j, g: g.pop("if")),
+        ("no steps", lambda j, g: g.pop("steps")),
+        ("deleted gate", lambda j, g: j.pop("ci-complete")),
+        ("tolerated upstream failure", lambda j, g: j["go"].update({"continue-on-error": True})),
+        ("conditional tolerance", lambda j, g: j["go"].update({"continue-on-error": "${{ matrix.experimental }}"})),
+        ("tolerated verdict", lambda j, g: g["steps"][0].update({"continue-on-error": True})),
+        ("no-op verdict", lambda j, g: g["steps"][0].update(run="true")),
+    ]:
+        bad = copy.deepcopy(jobs)
+        mutate(bad, bad["ci-complete"])
+        try:
+            script = inspect(bad)
+            exercise(script)
+        except ValueError as error:
+            print(f"  refused {label}: {str(error).splitlines()[0]}")
+        else:
+            sys.exit(f"SELF-TEST FAILED: accepted {label}")
 
-print(f"==> `{gate_name}` guards all {len(jobs) - 1} other jobs, runs on always(), and inspects them.")
+
+try:
+    exercise(inspect(jobs))
+except ValueError as error:
+    sys.exit(f"FAILED: {error}")
+if mode:
+    self_test()
+    print("==> Self-test passed.")
+else:
+    print(f"==> ci-complete covers all {len(jobs) - 1} upstream jobs and passed verdict fixtures.")
 PY
-}
-
-# ---------------------------------------------------------------------------
-# Self-test.
-# ---------------------------------------------------------------------------
-# 🔴 Each defect is planted ALONE. A self-test that plants all three at once is
-# satisfied by a checker that detects any one of them, which is how a guard ends
-# up enforcing a third of what it claims.
-self_test() {
-  local tmp status
-  tmp="$(mktemp -d)"
-  # shellcheck disable=SC2064  # expand tmp now: the trap must not depend on scope
-  trap "rm -rf '$tmp'" RETURN
-
-  # The good workflow, in the shape of the real one.
-  cat > "$tmp/good.yml" <<'EOF'
-name: ci
-jobs:
-  alpha:
-    runs-on: ubuntu-latest
-    steps:
-      - run: 'true'
-  beta:
-    runs-on: ubuntu-latest
-    steps:
-      - run: 'true'
-  ci-complete:
-    if: always()
-    runs-on: ubuntu-latest
-    needs: [alpha, beta]
-    steps:
-      - run: 'true'
-EOF
-  status=0
-  check "$tmp/good.yml" >/dev/null 2>&1 || status=$?
-  [ "$status" -eq 0 ] || { echo "SELF-TEST FAILED: a correct workflow was rejected." >&2; return 1; }
-  echo "    a correct gate passes"
-
-  # 1. A job the gate does not depend on.
-  sed 's/needs: \[alpha, beta\]/needs: [alpha]/' "$tmp/good.yml" > "$tmp/bad.yml"
-  status=0
-  check "$tmp/bad.yml" >/dev/null 2>&1 || status=$?
-  [ "$status" -eq 1 ] || { echo "SELF-TEST FAILED: an unguarded job was not reported." >&2; return 1; }
-  echo "    an unguarded job is reported"
-
-  # 2. The missing always(), which is the defect that looks most like working code.
-  sed '/if: always()/d' "$tmp/good.yml" > "$tmp/bad.yml"
-  status=0
-  check "$tmp/bad.yml" >/dev/null 2>&1 || status=$?
-  [ "$status" -eq 1 ] || { echo "SELF-TEST FAILED: a gate without always() was not reported." >&2; return 1; }
-  echo "    a gate without always() is reported"
-
-  # 3. A gate that inspects nothing.
-  python3 - "$tmp/good.yml" "$tmp/bad.yml" <<'PY'
-import sys
-src, dst = sys.argv[1], sys.argv[2]
-lines = open(src).read().splitlines(keepends=True)
-out, skipping = [], False
-for line in lines:
-    if line.strip() == "steps:" and skipping is False and "ci-complete" in "".join(out[-6:]):
-        skipping = True
-        continue
-    if skipping and (line.startswith("      - ") or line.startswith("        ")):
-        continue
-    skipping = False
-    out.append(line)
-open(dst, "w").writelines(out)
-PY
-  status=0
-  check "$tmp/bad.yml" >/dev/null 2>&1 || status=$?
-  [ "$status" -eq 1 ] || { echo "SELF-TEST FAILED: a gate with no steps was not reported." >&2; return 1; }
-  echo "    a gate with no steps is reported"
-
-  # 4. The gate deleted outright.
-  python3 -c "
-import sys, yaml
-d = yaml.safe_load(open('$tmp/good.yml'))
-del d['jobs']['ci-complete']
-yaml.safe_dump(d, open('$tmp/bad.yml', 'w'))
-"
-  status=0
-  check "$tmp/bad.yml" >/dev/null 2>&1 || status=$?
-  [ "$status" -eq 1 ] || { echo "SELF-TEST FAILED: a deleted gate was not reported." >&2; return 1; }
-  echo "    a deleted gate is reported"
-
-  echo "==> Self-test passed."
-}
-
-case "$#:${1:-}" in
-  0:)            check "$WORKFLOW" ;;
-  1:--self-test) self_test ;;
-  *)             usage ;;
-esac
