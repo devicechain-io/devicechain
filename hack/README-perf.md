@@ -24,6 +24,12 @@ port, with `kubectl port-forward` to a pod.
   `TF_VAR_timescale_statement_stats=true TF_VAR_nats_profiling_port=6061
   TF_VAR_nats_profiling_block_rate=100000` for `dcctl bootstrap`. Set them before the instance
   exists, so no database or broker restart lands in a measurement.
+- `dcctl upgrade` keeps the event store's statement statistics and the broker's profiling
+  settings even after those environment variables are unset. After the run, turn them off with
+  `TF_VAR_timescale_statement_stats=false TF_VAR_nats_profiling_port=0
+  TF_VAR_nats_profiling_block_rate=0` on an infrastructure upgrade. Update any corresponding
+  entries in the instance's variable files too, since they take precedence over the environment.
+  The relational database switch belongs to `dcctl install`.
 - 🔴 `dcctl bootstrap --values` REFUSES the profiler keys: `functionalAreas.<area>.profiler` is
   deliberately outside the tunable allowlist (`bootstrap/valuesoverlay.go`), so the chart value in
   the table above cannot be set through `dcctl` as shipped. r25 ran a local `dcctl` build with
