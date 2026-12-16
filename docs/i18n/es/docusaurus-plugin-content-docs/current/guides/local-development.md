@@ -206,6 +206,10 @@ El chart de Helm monta esos mismos dos documentos en cada pod.
   cuánto se registra. El nivel viene de `infrastructure.logging.level` en el documento de
   instancia, y es `info` cuando el documento no lo fija (consulta
   [Registros](../deployment/observability.md#logs)).
+- `notification-management` requiere además `DC_NOTIFICATION_ROLLOUT=Recreate`, que el chart fija
+  porque siempre sustituye todos los pods de ese servicio a la vez. Fíjala solo cuando no haya otra
+  copia del servicio en ejecución contra la misma base de datos: el servicio migra sus tablas al
+  arrancar, y una copia anterior que siga enviando notificaciones puede perder su registro.
 - `/etc/dci-config/instance` es el documento de toda la instancia: nombre de host y puerto de NATS,
   los ajustes de base de datos y persistencia, y el resto de la infraestructura compartida. Su forma
   es el tipo `InstanceConfiguration` del paquete `config` de la biblioteca principal. Aquí es donde

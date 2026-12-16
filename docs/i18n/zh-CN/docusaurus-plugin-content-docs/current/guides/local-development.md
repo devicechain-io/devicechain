@@ -134,6 +134,7 @@ hack/fuzz.sh --target backend/core/graphql FuzzRootFieldLimit   # just one
 
 - `DC_INSTANCE_ID` 和 `DC_MS_FUNCTIONAL_AREA` **必填**：分别指定服务所属实例和服务自身的功能域（下面的命令使用 `event-sources`）。缺少任意一项时，服务拒绝启动。
 - `DC_LOG_CONSOLE=1` 将日志输出从 JSON 切换为便于阅读的控制台格式。它不会改变日志量。级别来自实例文档中的 `infrastructure.logging.level`；文档未设置时为 `info`（见[日志](../deployment/observability.md#logs)）。
+- `notification-management` 还要求设置 `DC_NOTIFICATION_ROLLOUT=Recreate`。Chart 会设置该变量，因为它总是一次性替换该服务的全部 Pod。仅当没有其他该服务副本连接同一数据库运行时才设置它：该服务在启动时迁移自己的表，仍在发送通知的旧副本可能丢失其记录。
 - `/etc/dci-config/instance` 是实例范围的文档：包括 NATS 主机名和端口、数据库及持久化设置，以及其余共享基础设施。其结构由核心库 `config` 包中的 `InstanceConfiguration` 类型定义。在这里将服务指向步骤 1 中启动的 NATS 和 TimescaleDB。
 - `/etc/dct-config/<functional-area>` 是每个服务的配置文档，其类型定义在该服务自己的 `config` 包中（此处为 event-sources 服务）。空文档有效，会应用类型定义的默认值。
 

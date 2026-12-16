@@ -378,7 +378,11 @@ exports later) go to a pluggable object store, configured under
 Most Deployments use `RollingUpdate` with `maxUnavailable: 0` / `maxSurge: 1`,
 so a new pod must pass `/readyz` before an old one is removed. By default,
 `event-processing`, `mcp`, `sparkplug-ingest` and `lwm2m-ingest` use `Recreate`,
-which stops the old pod before starting its replacement. On termination a pod flips `/readyz` to
+which stops the old pod before starting its replacement. `notification-management` always uses
+`Recreate`, whatever its `strategy` value and replica count: it migrates its tables at startup,
+and an old pod still delivering must have stopped first. Its replicas are all replaced at once, so
+notification delivery, reminders and its API pause during every rollout of that area; the durable
+consumer keeps pending alarms for the new pods. On termination a pod flips `/readyz` to
 503 first, waits `shutdownDrainSeconds` (default 5) for endpoint removal to
 propagate, then drains in-flight requests — an app-side drain, since the
 distroless images have no shell for a `preStop` hook. That window and
@@ -389,7 +393,7 @@ finishes in-flight work before the kubelet's SIGKILL. Database migrations run un
 Postgres advisory lock so concurrently-rolling replicas don't race on DDL.
 
 For areas that support multiple replicas, set `functionalAreas.<area>.replicas: 2`
-or more to keep serving through a rollout; a `PodDisruptionBudget` is rendered
+or more to keep serving through a rollout (`notification-management` still pauses, see above); a `PodDisruptionBudget` is rendered
 for any area with more than one replica. `mcp`, `sparkplug-ingest` and `lwm2m-ingest`
 are limited to one replica, and to a rollout that cannot surge: keep their shipped `Recreate`,
 or pair `RollingUpdate` with `rollingUpdate.maxSurge: 0`. To give `event-processing` a warm standby, set both
@@ -822,7 +826,7 @@ generated from the schema; do not edit it by hand.
 | `functionalAreas.<area>.image` | string | - | Full image reference for this area, overriding &lt;image.registry&gt;/&lt;area&gt;:&lt;image.tag&gt;. |
 | `functionalAreas.<area>.imageIndex` | string | - | Base64 of the exact image index bytes supplied by dcctl. The operator verifies them against the Pod image digest before accepting a platform manifest. |
 | `functionalAreas.<area>.replicas` | integer | - | Replica count for this area, overriding the top-level replicas. |
-| `functionalAreas.<area>.strategy` | string | - | Deployment rollout strategy for this area: RollingUpdate (the default) or Recreate, which stops every old pod before starting a new one. The template refuses Recreate above one replica. event-processing ships with Recreate and is the one stateful single-owner area that may run more than one replica: the extras are warm standbys arbitrated by a partition lease, and running them means setting RollingUpdate as well. sparkplug-ingest, lwm2m-ingest and mcp are held at one serving pod regardless of strategy, because they own a broker session, a UDP socket or in-memory client sessions respectively. For those three the template also refuses RollingUpdate unless rollingUpdate.maxSurge is 0, since a surging rollout briefly runs two serving pods. |
+| `functionalAreas.<area>.strategy` | string | - | Deployment rollout strategy for this area: RollingUpdate (the default) or Recreate, which stops every old pod before starting a new one. The template refuses Recreate above one replica, except for notification-management, which always uses Recreate whatever this value says: it migrates its tables at startup, so its old pods must stop before a new one starts, and every rollout of that area pauses notifications. event-processing ships with Recreate and is the one stateful single-owner area that may run more than one replica: the extras are warm standbys arbitrated by a partition lease, and running them means setting RollingUpdate as well. sparkplug-ingest, lwm2m-ingest and mcp are held at one serving pod regardless of strategy, because they own a broker session, a UDP socket or in-memory client sessions respectively. For those three the template also refuses RollingUpdate unless rollingUpdate.maxSurge is 0, since a surging rollout briefly runs two serving pods. |
 | `functionalAreas.<area>.resources` | object | - | Container resources for this area, merged key by key over the top-level resources: set only the keys that differ (e.g. limits.cpu). A request above the merged limit is refused at render. |
 | `functionalAreas.<area>.resources.requests` | object | - | Resource requests for this area, merged over the top-level requests. |
 | `functionalAreas.<area>.resources.limits` | object | - | Resource limits for this area, merged over the top-level limits. |
