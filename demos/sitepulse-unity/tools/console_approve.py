@@ -97,18 +97,37 @@ def approve(con, token, lead, hold, clock=time.time):
     with con.record_named(CLIP) as clip:
         con.hold(lead)
         try:
-            con.point_click(button, clip, "Approve")
+            # Approve opens a confirmation ("This is the final approval ... Continue?"); its own Approve button decides
+            def click_and_confirm():
+                con.point_click(button, clip, "Approve")
+                dialog = p.locator("[role=alertdialog], [role=dialog]").last
+                dialog.wait_for(state="visible", timeout=8000)
+                p.wait_for_timeout(700)
+                con.point_click(dialog.get_by_role("button", name=re.compile(r"^Approve$")), clip, "Confirm")
+            click_and_confirm()
             clicked = True
             info["clickUtc"] = utc(clock())
-            # a session older than the policy's step-up age is asked for a fresh code first
-            try:
-                p.wait_for_selector("#step-up-code", state="visible", timeout=2500)
-                p.fill("#step-up-code", totp(con.totp_secret))
-                p.keyboard.press("Enter")
-                info["stepUp"] = True
-            except Exception:  # noqa: BLE001 - no prompt: the sign-in was fresh enough
-                info["stepUp"] = False
-            p.get_by_text(re.compile(r"Executed|Approved", re.I)).first.wait_for(timeout=30000)
+            # the platform queues the command, or (a session older than the policy's step-up age) asks for a fresh second factor first:
+            # the page then shows "Approving needs a fresh second factor" and a Verify code button, and the approval is done again after
+            done = p.get_by_text(re.compile(r"queued for delivery", re.I)).first
+            ask = p.get_by_text(re.compile(r"needs a fresh second factor", re.I)).first
+            info["stepUp"] = False
+            end = clock() + 30
+            while clock() < end:
+                if done.is_visible():
+                    break
+                if ask.is_visible() and not info["stepUp"]:
+                    info["stepUp"] = True
+                    con.point_click(p.get_by_role("button", name=re.compile(r"^Verify code$")).first, clip, "Verify code")
+                    p.wait_for_selector("#step-up-code", state="visible", timeout=8000)
+                    p.type("#step-up-code", totp(con.totp_secret), delay=90)
+                    p.keyboard.press("Enter")
+                    p.wait_for_selector("#step-up-code", state="hidden", timeout=15000)
+                    p.wait_for_timeout(600)
+                    click_and_confirm()
+                p.wait_for_timeout(250)
+            else:
+                raise cc.CaptureError("the console did not show the command queued")
             info["approvedUtc"] = utc(clock())
             con.hold(hold)
         except Exception as e:  # noqa: BLE001
