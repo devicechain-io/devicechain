@@ -2238,67 +2238,67 @@ type GeoFenceGeometry {
 
 """(Preview: may change in a minor release.) An acknowledgement proposed under one customer membership."""
 input DelegatedAlarmAckInput {
-    """Token of the customer selected from the caller's scope."""
+    """Preview. Token of the customer selected from the caller's scope."""
     customer: String!
-    """One to 100 alarm tokens to acknowledge together. Duplicates count once."""
+    """Preview. One to 100 alarm tokens to acknowledge together. Duplicates count once."""
     alarmTokens: [String!]!
-    """Optional explanation for the reviewer."""
+    """Preview. Optional explanation for the reviewer."""
     rationale: String
 }
 
 """(Preview: may change in a minor release.) One visible alarm cycle at preview time."""
 type DelegatedAlarmAckTarget {
-    """Token of the alarm."""
+    """Preview. Token of the alarm."""
     alarmToken: String!
-    """Token of the device that raised the alarm."""
+    """Preview. Token of the device that raised the alarm."""
     deviceToken: String!
-    """When the alarm was raised, as an RFC 3339 timestamp."""
+    """Preview. When the alarm was raised, as an RFC 3339 timestamp."""
     raisedAt: String!
 }
 
 """(Preview: may change in a minor release.) The proposed acknowledgement before submission."""
 type DelegatedAlarmAckPreview {
-    """The selected customer token."""
+    """Preview. The selected customer token."""
     customer: String!
-    """Distinct targets ordered by alarm token."""
+    """Preview. Distinct targets ordered by alarm token."""
     targets: [DelegatedAlarmAckTarget!]!
-    """The explanation the reviewer will see, empty if omitted."""
+    """Preview. The explanation the reviewer will see, empty if omitted."""
     rationale: String!
-    """Opaque digest binding the caller, targets, rationale and review policy. Pass it unchanged to submit."""
+    """Preview. Opaque digest binding the caller, targets, rationale and review policy. Pass it unchanged to submit."""
     digest: String!
 }
 
 """(Preview: may change in a minor release.) A submitted acknowledgement as the caller may see it now."""
 type DelegatedAlarmAckReceipt {
-    """Server-generated proposal token used for lookup and review."""
+    """Preview. Server-generated proposal token used for lookup and review."""
     token: String!
-    """PENDING, EXPIRED, APPROVED or REJECTED."""
+    """Preview. PENDING, EXPIRED, APPROVED or REJECTED."""
     status: String!
-    """The selected customer token."""
+    """Preview. The selected customer token."""
     customer: String!
-    """The person who submitted the proposal."""
+    """Preview. The person who submitted the proposal."""
     proposer: String!
-    """Submission time as an RFC 3339 timestamp."""
+    """Preview. Submission time as an RFC 3339 timestamp."""
     createdAt: String!
-    """Deadline for a decision as an RFC 3339 timestamp."""
+    """Preview. Deadline for a decision as an RFC 3339 timestamp."""
     expiresAt: String!
-    """Only the submitted targets still visible to the caller."""
+    """Preview. Only the submitted targets still visible to the caller."""
     targets: [DelegatedAlarmAckTarget!]!
-    """True if any submitted target has been omitted."""
+    """Preview. True if any submitted target has been omitted."""
     targetsWithheld: Boolean!
-    """The caller's idempotency key, null when any target is withheld."""
+    """Preview. The caller's idempotency key, null when any target is withheld."""
     requestId: String
-    """The submitted explanation, null when any target is withheld."""
+    """Preview. The submitted explanation, null when any target is withheld."""
     rationale: String
-    """Digest to confirm when deciding, null when any target is withheld."""
+    """Preview. Digest to confirm when deciding, null when any target is withheld."""
     digest: String
 }
 
 """(Preview: may change in a minor release.) One page of the caller's submissions."""
 type DelegatedAlarmAckReceiptPage {
-    """Receipts on this page, including those with withheld targets."""
+    """Preview. Receipts on this page, including those with withheld targets."""
     results: [DelegatedAlarmAckReceipt!]!
-    """Page information for the caller's receipts."""
+    """Preview. Page information for the caller's receipts."""
     pagination: SearchResultsPagination!
 }
 
@@ -7339,21 +7339,21 @@ type Query {
     acknowledging anything. Requires alarm:read and the staged alarm:propose-delegated-ack grant.
     """
     previewDelegatedAlarmAck(
-        """Customer, alarms and explanation for review."""
+        """Preview. Customer, alarms and explanation for review."""
         input: DelegatedAlarmAckInput!
     ): DelegatedAlarmAckPreview!
     """(Preview: may change in a minor release.) Read your own receipt with alarm:propose-delegated-ack."""
     delegatedAlarmAckReceipt(
-        """Selected customer token."""
+        """Preview. Selected customer token."""
         customer: String!
-        """Proposal token returned by submission."""
+        """Preview. Proposal token returned by submission."""
         token: String!
     ): DelegatedAlarmAckReceipt!
     """(Preview: may change in a minor release.) List your own receipts with alarm:propose-delegated-ack."""
     delegatedAlarmAckReceipts(
-        """Selected customer token."""
+        """Preview. Selected customer token."""
         customer: String!
-        """Page and number of receipts to return."""
+        """Preview. Page and number of receipts to return."""
         pagination: PaginationInput!
     ): DelegatedAlarmAckReceiptPage!
     """
@@ -7361,9 +7361,9 @@ type Query {
     alarm:review-delegated-ack grant, fresh second-factor verification and alarm:read on every target.
     """
     delegatedAlarmAckForReview(
-        """Selected customer token."""
+        """Preview. Selected customer token."""
         customer: String!
-        """Proposal token to review."""
+        """Preview. Proposal token to review."""
         token: String!
     ): DelegatedAlarmAckReceipt!
     """Read claims readiness evidence on behalf of user-management's service identity."""
@@ -8976,11 +8976,11 @@ type Mutation {
     alarm:read and alarm:propose-delegated-ack. An identical retry returns the same receipt.
     """
     submitDelegatedAlarmAck(
-        """The same input used for the preview."""
+        """Preview. The same input used for the preview."""
         input: DelegatedAlarmAckInput!
-        """A unique request ID within this membership. Reuse only for an identical retry."""
+        """Preview. A unique request ID within this membership. Reuse only for an identical retry."""
         requestId: String!
-        """Digest returned by previewDelegatedAlarmAck."""
+        """Preview. Digest returned by previewDelegatedAlarmAck."""
         digest: String!
     ): DelegatedAlarmAckReceipt!
     """
@@ -8988,11 +8988,11 @@ type Mutation {
     Requires the same live reviewer checks as delegatedAlarmAckForReview.
     """
     approveDelegatedAlarmAck(
-        """Selected customer token."""
+        """Preview. Selected customer token."""
         customer: String!
-        """Proposal token to approve."""
+        """Preview. Proposal token to approve."""
         token: String!
-        """Digest of the reviewed receipt."""
+        """Preview. Digest of the reviewed receipt."""
         digest: String!
     ): DelegatedAlarmAckReceipt!
     """
@@ -9000,11 +9000,11 @@ type Mutation {
     Requires the same live reviewer checks as delegatedAlarmAckForReview.
     """
     rejectDelegatedAlarmAck(
-        """Selected customer token."""
+        """Preview. Selected customer token."""
         customer: String!
-        """Proposal token to reject."""
+        """Preview. Proposal token to reject."""
         token: String!
-        """Digest of the reviewed receipt."""
+        """Preview. Digest of the reviewed receipt."""
         digest: String!
     ): DelegatedAlarmAckReceipt!
     """

@@ -23,7 +23,7 @@ Every schema is published here, generated from the files the services parse at s
 |---|---|
 | **Reference pages** | [GraphQL schema reference](/reference/graphql/) — one page per schema: every query, mutation, subscription and type, with its description |
 | **Index** | [`/schema/index.json`](pathname:///schema/index.json) — every area, its auth plane, its endpoint and its schema file |
-| **Schemas** | `/schema/<area>.graphql`, plus `-admin` for the four areas that serve an admin plane (`user-management`, `ai-inference`, `event-management` and `device-management`) and `-settings` for user-management |
+| **Schemas** | `/schema/<area>.graphql`, plus `-admin` for the five areas that serve an admin plane (`user-management`, `ai-inference`, `outbound-connectors`, `event-management` and `device-management`) and `-settings` for user-management |
 
 Start with the index. It names the auth plane each schema sits on, and the token that plane takes,
 for every area in one place. Each published schema file also opens with a comment naming its own plane,
@@ -71,16 +71,21 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 
 In Preview, `deviceCapabilityDiscovery(deviceToken:)` on `device-management` reads bindings from a device's active published profile version and requires unscoped `device:read`. When capability authoring is enabled, `setDeviceProfileCapabilityBindings` replaces the draft bindings using the current revision and requires unscoped `device:write`.
 
-Five more endpoints sit on a **separate identity-token plane** rather than the tenant plane. They
+**Delegated alarm acknowledgement (Preview)** on `device-management` lets you propose acknowledgements for one customer. Use `previewDelegatedAlarmAck`, then pass the same input and returned digest to `submitDelegatedAlarmAck` with a unique request ID. Read your receipts with `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. A different person uses `delegatedAlarmAckForReview`, then `approveDelegatedAlarmAck` or `rejectDelegatedAlarmAck`. Only approval acknowledges the alarms.
+
+Six more endpoints sit on a **separate identity-token plane** rather than the tenant plane. They
 are authorized for the superuser or operator:
 
 | Endpoint | Covers |
 |---|---|
 | `/api/user-management/admin/graphql` | the instance admin API — identity directory, memberships, role catalog, tenant registry and tiers |
 | `/api/user-management/settings/graphql` | instance settings |
-| `/api/ai-inference/admin/graphql` | operator-registered inference providers |
+| `/api/ai-inference/admin/graphql` | operator-registered inference providers and daily inference admissions (`tenantInferenceUsage`, Preview) |
+| `/api/outbound-connectors/admin/graphql` | daily connector dispatch attempts (`tenantConnectorUsage`, Preview) |
 | `/api/event-management/admin/graphql` | per-tenant event usage (`tenantEventUsage`), read-only, for operators |
 | `/api/device-management/admin/graphql` | the bulk-change evidence issuer: initialize it and publish its public trust document (Preview) |
+
+Both Preview usage queries require `usage:read`. Pass `tenant`, `from` and `to` for up to 366 UTC days, including both dates (`YYYY-MM-DD`). Each `count` is a lower bound by receipt date (`quality` is `LOWER_BOUND`). A zero can mean that receipts are missing.
 
 Each `tenantEventUsage` request reads the daily totals and `complete` from the same database snapshot. `complete=true` means all 24 hourly rollups are final; an event stored after its hour was finalized is not counted.
 

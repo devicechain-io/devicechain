@@ -17,15 +17,15 @@ schema {
     query: Query
 }
 
-"""One tenant's recorded attempted connector dispatches for a UTC day."""
+"""Preview. One tenant's recorded attempted connector dispatches for a UTC day."""
 type TenantConnectorUsageDay {
-    """Tenant token."""
+    """Preview. Tenant token."""
     tenant: String!
-    """UTC day of the first receipt write, as YYYY-MM-DD."""
+    """Preview. UTC day of the first receipt write, as YYYY-MM-DD."""
     day: String!
-    """Number of attempted connector dispatches recorded that day, as a whole number."""
+    """Preview. Number of attempted connector dispatches recorded that day, as a whole number."""
     count: Float!
-    """Always LOWER_BOUND. Receipts can be delayed or lost, even when the count is zero."""
+    """Preview. Always LOWER_BOUND. Receipts can be delayed or lost, even when the count is zero."""
     quality: String!
 }
 
@@ -37,11 +37,11 @@ type Query {
     Requires usage:read.
     """
     tenantConnectorUsage(
-        """Tenant token."""
+        """Preview. Tenant token."""
         tenant: String!
-        """First UTC day, as YYYY-MM-DD."""
+        """Preview. First UTC day, as YYYY-MM-DD."""
         from: String!
-        """Last UTC day, as YYYY-MM-DD."""
+        """Preview. Last UTC day, as YYYY-MM-DD."""
         to: String!
     ): [TenantConnectorUsageDay!]!
 }
