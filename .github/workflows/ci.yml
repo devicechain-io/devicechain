@@ -144,6 +144,7 @@ jobs:
       - name: Discover services
         id: svc
         run: |
+          bash hack/list-services.sh --self-test
           services="$(hack/list-services.sh)"
           echo "services=$services" >> "$GITHUB_OUTPUT"
           echo "Services: $services"
@@ -513,6 +514,8 @@ jobs:
         run: |
           python3 hack/check-no-untagged-wallclock.py --self-test
           python3 hack/check-no-untagged-wallclock.py
+          python3 hack/ci-test-inventory-selftest.py
+          python3 hack/ci-test-inventory.py routes
           bash hack/check-perf-count.sh --self-test
 
       # The release-candidate run script's exit-code, stop and liveness handling, against
@@ -1124,7 +1127,11 @@ jobs:
         working-directory: ${{ matrix.entry.module }}
         env:
           DECODE_PERF_GATE: "1"
-        run: go test -count=1 -p 1 -timeout 10m -run '^(TestFixedCostNativesDoNotScaleWithTheFrame|TestNativeCostChecksFlagUnderDeclaration)' -v ./payloaddecode/
+        run: |
+          set -o pipefail
+          go test -count=1 -p 1 -timeout 10m -run '^(TestFixedCostNativesDoNotScaleWithTheFrame|TestNativeCostChecksFlagUnderDeclaration)$' -json ./payloaddecode/ |
+            tee /dev/stderr | bash "$GITHUB_WORKSPACE/hack/check-perf-count.sh" \
+              TestFixedCostNativesDoNotScaleWithTheFrame TestNativeCostChecksFlagUnderDeclaration
 
       # The docs-command gate (backend/cli/cmd/docs_commands_test.go) already ran in the
       # step above: every `dcctl` invocation in a shell block of the published docs, in

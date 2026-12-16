@@ -103,7 +103,11 @@ jobs:
   # Validate the tag, derive the version + prerelease flag, and enumerate the
   # image build matrix (same source of truth as ci.yml's discover job).
   # ---------------------------------------------------------------------------
+  perf:
+    uses: ./.github/workflows/perf.yml
+
   guard:
+    needs: perf
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.semver.outputs.version }}
@@ -114,6 +118,10 @@ jobs:
       smoke: ${{ steps.smoke.outputs.smoke }}
       sign: ${{ steps.smoke.outputs.sign }}
     steps:
+      - name: Require a green perf verdict for this commit
+        env:
+          PERF_SHA: ${{ needs.perf.outputs.sha }}
+        run: test -n "$PERF_SHA" && test "$PERF_SHA" = "$GITHUB_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # 🔴 Full history: the guard below finds the release BEFORE this one (the nearest
