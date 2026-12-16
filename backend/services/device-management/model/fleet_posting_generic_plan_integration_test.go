@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -105,6 +106,9 @@ func withGenericPlan(t *testing.T, db *gorm.DB, pageCost string, call plannedPro
 		switch v := arg.(type) {
 		case string:
 			literals[i] = "'" + strings.ReplaceAll(v, "'", "''") + "'"
+		case sql.NullInt32:
+			require.True(t, v.Valid)
+			literals[i] = fmt.Sprint(v.Int32)
 		case time.Time:
 			literals[i] = "'" + v.Format(time.RFC3339Nano) + "'"
 		default:
@@ -168,6 +172,102 @@ func addBackoffOperation(t *testing.T, f *costFixture, db *gorm.DB, lines int) u
 	var op FleetOperation
 	require.NoError(t, db.Where("token = ?", "backoff").First(&op).Error)
 	return op.ID
+}
+
+func TestFleetExecutionV2PostgresPartitionedDueGenericPlan(t *testing.T) {
+	api, f, db, ids := plannedProbeFixtureOf(t, 10000)
+	const lines = `"device-management".fleet_operation_lines`
+	op := &FleetOperation{ID: ids["empty"], TenantId: f.active, TargetKind: fleetTargetKindSnapshot, TargetCount: 100000}
+	op.ActiveWave.Valid = true
+	require.NoError(t, f.db.Exec(`INSERT INTO `+lines+`
+ (tenant_id, operation_id, ordinal, target_id, posting, wave_no)
+ SELECT ?, ?, g, ?::bigint + g, 'PLANNED', 0 FROM generate_series(1, 100000) g`,
+		f.active, op.ID, f.devices+int64(op.ID)*100000).Error)
+	vacuumLedger(t, f)
+
+	// Freeze three full batches without posting any of them.
+	uids := []string{"a", "b", "c"}
+	for rank, uid := range uids {
+		replica := NewApi(api.RDB)
+		replica.fleetDriver.scale = true
+		replica.fleetDriver.inventory = postingPods{uid, uids}
+		due, err := replica.selectFleetDueLines(db, op, fleetScaleBatch)
+		require.NoError(t, err)
+		require.Len(t, due, fleetScaleBatch)
+		for i, line := range due {
+			require.EqualValues(t, rank*100000/3+i+1, line.Ordinal)
+		}
+	}
+
+	// Capture one probe, including the empty case before stealing starts.
+	check := func(label string, want ...int32) {
+		t.Helper()
+		bounds := fleetOrdinalRange(op.TargetCount, 2, 3)
+		var due []FleetOperationLine
+		call := onlyStatement(t, label, recordLineStatements(db, func(s *gorm.DB) {
+			var err error
+			due, err = fleetDueLinesInRange(s, op, fleetScaleBatch, &bounds)
+			require.NoError(t, err)
+		}))
+		require.Len(t, due, len(want))
+		for i, ordinal := range want {
+			require.Equal(t, ordinal, due[i].Ordinal)
+		}
+		forPlanPageCosts(t, func(t *testing.T, pageCost string) {
+			work := assertDueLineWork(t, db, pageCost, call, label, 2*fleetScaleBatch)
+			require.GreaterOrEqual(t, strings.Count(work.explain, `"Index Name":`), 2, work.explain)
+			require.Contains(t, work.explain, "ordinal > $", work.explain)
+			require.Contains(t, work.explain, "ordinal <= $", work.explain)
+		})
+	}
+	want := make([]int32, fleetScaleBatch)
+	for i := range want {
+		want[i] = 66667 + int32(i)
+	}
+	check("fresh", want...)
+	// An elapsed retry in each of the first and last partitions, a future
+	// retry and a different wave. Neither foreign hint may fill the batch.
+	require.NoError(t, f.db.Exec(`UPDATE `+lines+` SET
+ next_attempt_at = CASE WHEN ordinal = 66669 THEN now() + interval '1 day'
+                        WHEN ordinal IN (1, 66667) THEN now() - interval '1 day' END,
+ wave_no = CASE WHEN ordinal = 66668 THEN 1 ELSE 0 END
+ WHERE operation_id = ? AND ordinal IN (1, 66667, 66668, 66669)`, op.ID).Error)
+	for i := 1; i < len(want); i++ {
+		want[i] += 2
+	}
+	check("mixed", want...)
+	require.NoError(t, f.db.Exec(`UPDATE `+lines+` SET next_attempt_at = now() + interval '1 day'
+ WHERE operation_id = ? AND ordinal > 66666`, op.ID).Error)
+	vacuumLedger(t, f)
+	check("empty")
+
+	// With c idle and b absent, c wraps past a to recover b's work.
+	require.NoError(t, f.db.Exec(`UPDATE `+lines+` SET posting = 'POSTED'
+ WHERE operation_id = ? AND ordinal <= 33333`, op.ID).Error)
+	api.fleetDriver.scale = true
+	for _, members := range [][]string{uids, {"a", "c"}} {
+		api.fleetDriver.inventory = postingPods{"c", members}
+		due, err := api.selectFleetDueLines(db, op, fleetScaleBatch)
+		require.NoError(t, err)
+		require.Len(t, due, fleetScaleBatch)
+		require.EqualValues(t, 100000/len(members)+1, due[0].Ordinal)
+	}
+
+	// Retry time precedes ordinal in the wave index. Record the cost of
+	// foreign elapsed retries separately: LIMIT bounds results, not pages.
+	require.NoError(t, f.db.Exec(`UPDATE `+lines+` SET next_attempt_at = now() - interval '1 hour'
+ WHERE operation_id = ? AND ordinal BETWEEN 33334 AND 66666`, op.ID).Error)
+	vacuumLedger(t, f)
+	bounds := fleetOrdinalRange(op.TargetCount, 2, 3)
+	call := onlyStatement(t, "foreign retries", recordLineStatements(db, func(s *gorm.DB) {
+		due, err := fleetDueLinesInRange(s, op, fleetScaleBatch, &bounds)
+		require.NoError(t, err)
+		require.Empty(t, due)
+	}))
+	forPlanPageCosts(t, func(t *testing.T, pageCost string) {
+		work := genericLineWork(t, db, pageCost, call)
+		require.NotContains(t, work.explain, "Seq Scan")
+	})
 }
 
 func TestFleetDueLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T) {

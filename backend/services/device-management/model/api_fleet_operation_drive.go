@@ -200,7 +200,11 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	if api.FleetScalePacing() {
 		limit = min(limit, fleetScaleBatch)
 	}
-	due, err := fleetDueLines(db, op, limit)
+	due, err := api.selectFleetDueLines(db, op, limit)
+	if errors.Is(err, errSnapshotInactive) {
+		res.Hold = FleetHoldNotActivated
+		return res, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -341,8 +345,15 @@ func (union fleetDueLineUnion) MergeClause(c *clause.Clause) { c.Expression = un
 // fleetDueLines reads the next lines the driver may post: PLANNED and not backing off, in ordinal order.
 // The posting value is the literal predicate for the reason fleetPlannedRemains gives.
 func fleetDueLines(db *gorm.DB, op *FleetOperation, limit int) ([]FleetOperationLine, error) {
+	return fleetDueLinesInRange(db, op, limit, nil)
+}
+
+func fleetDueLinesInRange(db *gorm.DB, op *FleetOperation, limit int, bounds *fleetOrdinalBounds) ([]FleetOperationLine, error) {
 	var due []FleetOperationLine
 	planned := fleetDriverPlans(db.Session(&gorm.Session{}), op)
+	if bounds != nil {
+		planned = planned.Where("ordinal > ? AND ordinal <= ?", bounds.lo, bounds.hi)
+	}
 	if db.Dialector.Name() == "postgres" {
 		// The first-attempt index supplies ordinal order for this operation,
 		// so it can stop after one batch. For retries, order the elapsed

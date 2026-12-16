@@ -33,7 +33,9 @@ type fleetDriverState struct {
 
 	// Immutable for the replica lifetime. No production writer until
 	// convergence is proven and the throughput gate has passed.
-	scale bool
+	scale     bool
+	inventory fleetPostingInventory
+	steals    map[fleetStealKey]int
 }
 
 // FleetScalePacing keeps the service cadence and permit path on the same
