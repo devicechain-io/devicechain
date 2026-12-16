@@ -172,14 +172,14 @@ DECLARE
  'fleetTargetsPerOperation', 'fleetUnpostedLines', 'fleetEvidenceOpenLines',
  'fleetRetainedLines', 'fleetAttemptsPerSecond'
  ];
- incoming jsonb := COALESCE(NULLIF(NEW.config::jsonb, 'null'), '{}');
+ incoming jsonb := COALESCE(NULLIF(NULLIF(btrim(NEW.config), '')::jsonb, 'null'), '{}');
  retained jsonb;
 BEGIN
  IF jsonb_typeof(incoming) <> 'object' THEN
  RAISE EXCEPTION 'expected a tier config object';
  END IF;
  SELECT jsonb_object_agg(key, value) INTO retained
- FROM jsonb_each(NULLIF(OLD.config::jsonb, 'null'))
+ FROM jsonb_each(NULLIF(NULLIF(btrim(OLD.config), '')::jsonb, 'null'))
  WHERE key = ANY(fleet);
  IF retained IS NOT NULL OR jsonb_exists_any(incoming, fleet) THEN
  NEW.config := NULLIF((incoming - fleet) || COALESCE(retained, '{}'), '{}')::text;
