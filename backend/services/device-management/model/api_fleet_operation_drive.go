@@ -84,17 +84,16 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	// The accounting rule is decided once per pass and held to its end, so a census
 	// that closes mid-pass cannot mix the two rules inside one calculation. An opted-in
 	// replica whose census is not open drives nothing: it never counts permits the
-	// earlier way beside peers that count them the scale way. It still records why the
-	// operation is held, so the hold stays fresh for the gauges while the census is closed.
+	// earlier way beside peers that count them the scale way. It writes nothing either:
+	// its census is its own, and the operation's shared runtime row belongs to the
+	// replicas that can drive it, so a closed census here never masks a peer's progress.
 	mode := api.fleetScaleMode()
 	scale := mode.on
-	unconverged := api.SnapshotScalePreview() && !scale
-	scope := api.fleetExecutableScope
-	if unconverged {
-		scope = fleetMonitoredScope
+	if api.SnapshotScalePreview() && !scale {
+		return res, nil
 	}
 	op := &FleetOperation{}
-	err := api.RDB.DB(ctx).Scopes(scope).
+	err := api.RDB.DB(ctx).Scopes(api.fleetExecutableScope).
 		Where("token = ? AND dispatch = ?", token, FleetDispatchRunning).First(op).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return res, nil
@@ -114,9 +113,6 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		}
 		api.touchFleetRuntime(ctx, op, &posted, &res.Hold)
 	}()
-	if unconverged {
-		return api.holdWithdrawnPass(api.RDB.DB(ctx), op, res)
-	}
 
 	// 0. A timed-out control caller needs a chance to win the fence on retry.
 	// An abandoned marker expires; PostgreSQL never consults the process clock.

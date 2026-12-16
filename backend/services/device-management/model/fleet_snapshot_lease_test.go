@@ -382,20 +382,3 @@ func TestSnapshotScaleWithdrawalDuringTheLastPostHolds(t *testing.T) {
 	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", e.op.ID).First(&rt).Error)
 	require.Equal(t, FleetHoldNotActivated, rt.HoldCode)
 }
-
-// An unconverged opted-in replica records NOT_ACTIVATED on every pass, snapshot
-// operations included, so the hold stays fresh while the census stays closed.
-func TestSnapshotScaleUnconvergedReplicaKeepsTheHoldFresh(t *testing.T) {
-	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
-	e.api.fleetSnapshots = nil
-	e.api.snapshotScale, _ = newScaleCensus()
-	e.api.fleetDriver.scale = true
-	res, err := e.api.DriveFleetOperation(e.ctx, e.op.Token, DefaultFleetCaps)
-	require.NoError(t, err)
-	require.Equal(t, FleetHoldNotActivated, res.Hold)
-	require.Zero(t, res.Posted)
-	var rt FleetOperationRuntime
-	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", e.op.ID).First(&rt).Error)
-	require.Equal(t, FleetHoldNotActivated, rt.HoldCode)
-	require.True(t, rt.HoldSeenAt.Valid)
-}

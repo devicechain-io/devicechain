@@ -53,20 +53,29 @@ func initSnapshotScaleCensus() error {
 	return SnapshotScaleCensus.Initialize(context.Background())
 }
 
+type scaleContainerSpec struct {
+	Name, Image string
+	Env         []struct{ Name, Value string }
+	// RestartPolicy is set only on an init container; "Always" makes it a sidecar that
+	// runs beside the pod's containers for the pod's whole life.
+	RestartPolicy string
+}
+
+type scaleContainerStatus struct{ Name, ImageID string }
+
 type scalePod struct {
 	Metadata struct {
 		UID    string
 		Labels map[string]string
 	}
 	Spec struct {
-		Containers []struct {
-			Name, Image string
-			Env         []struct{ Name, Value string }
-		}
+		Containers     []scaleContainerSpec
+		InitContainers []scaleContainerSpec
 	}
 	Status struct {
-		Phase             string
-		ContainerStatuses []struct{ Name, ImageID string }
+		Phase                 string
+		ContainerStatuses     []scaleContainerStatus
+		InitContainerStatuses []scaleContainerStatus
 	}
 }
 
@@ -76,14 +85,22 @@ var dmImage = regexp.MustCompile(`(^|/)device-management([:@]|$)`)
 // scalePods keeps every pod that runs device-management code, whatever its release: by its
 // area label, its container's name or its image. A pod matched by any one of the three is
 // counted, so a predecessor that names itself differently is still seen. Every matching
-// container of a pod is its own entry (with the pod's UID), so a second device-management
-// container of another build, or without the opt-in, is judged like any other writer.
+// container of a pod, a sidecar init container included, is its own entry (with the pod's
+// UID), so a second device-management writer of another build, or without the opt-in, is
+// judged like any other.
 func scalePods(pods []scalePod) []model.SnapshotScalePod {
 	var out []model.SnapshotScalePod
 	for _, p := range pods {
 		area := p.Metadata.Labels["devicechain.io/functional-area"] == "device-management"
+		running := append([]scaleContainerSpec(nil), p.Spec.Containers...)
+		for _, c := range p.Spec.InitContainers {
+			if c.RestartPolicy == "Always" {
+				running = append(running, c)
+			}
+		}
+		statuses := append(append([]scaleContainerStatus(nil), p.Status.ContainerStatuses...), p.Status.InitContainerStatuses...)
 		var matched []int
-		for i, c := range p.Spec.Containers {
+		for i, c := range running {
 			if c.Name == "device-management" || dmImage.MatchString(c.Image) {
 				matched = append(matched, i)
 			}
@@ -93,24 +110,24 @@ func scalePods(pods []scalePod) []model.SnapshotScalePod {
 		}
 		if len(matched) == 0 {
 			matched = []int{-1}
-			if len(p.Spec.Containers) > 0 {
+			if len(running) > 0 {
 				matched[0] = 0
 			}
 		}
 		for _, at := range matched {
-			out = append(out, scaleContainer(p, at))
+			out = append(out, scaleContainer(p, running, statuses, at))
 		}
 	}
 	return out
 }
 
-// scaleContainer is the census entry for container at of pod p (at < 0: a labelled pod with
+// scaleContainer is the census entry for running[at] of pod p (at < 0: a labelled pod with
 // no containers, which can never be clean).
-func scaleContainer(p scalePod, at int) model.SnapshotScalePod {
+func scaleContainer(p scalePod, running []scaleContainerSpec, statuses []scaleContainerStatus, at int) model.SnapshotScalePod {
 	var image, name string
 	var optedIn bool
 	if at >= 0 {
-		c := p.Spec.Containers[at]
+		c := running[at]
 		image, name = c.Image, c.Name
 		// The chart sets the opt-in as a literal value. Anything else (absent,
 		// "false", a reference the census cannot read) counts as not opted in.
@@ -122,7 +139,7 @@ func scaleContainer(p scalePod, at int) model.SnapshotScalePod {
 	}
 	pod := model.SnapshotScalePod{UID: p.Metadata.UID, Image: image, OptedIn: optedIn,
 		Finished: p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed"}
-	for _, s := range p.Status.ContainerStatuses {
+	for _, s := range statuses {
 		if s.Name == name {
 			pod.ImageID = s.ImageID
 		}

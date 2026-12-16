@@ -305,7 +305,7 @@ func TestSnapshotScaleUnconvergedReplicaDrivesNothing(t *testing.T) {
 	scaleDriver(t, e)
 	c, clock := newScaleCensus()
 	e.api.snapshotScale = c
-	require.Equal(t, FleetDriveResult{Hold: FleetHoldNotActivated}, *e.drive(t), "an unconverged opted-in replica must not drive")
+	require.Equal(t, FleetDriveResult{}, *e.drive(t), "an unconverged opted-in replica must not drive")
 	require.EqualValues(t, 3, e.count(t, FleetPostingPlanned))
 
 	settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
