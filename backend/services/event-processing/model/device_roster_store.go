@@ -9,6 +9,7 @@ import (
 
 	dccore "github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -25,7 +26,7 @@ var rosterMonotonicGuard = clause.Where{Exprs: []clause.Expression{
 
 // DeviceRosterStore is the durable projection of the devices expected to report (ADR-051 slice
 // 4c-2b). The roster consumer upserts each device-roster fact here BEFORE it acks the fact, and
-// the engine's dead-man arming is rebuilt from LoadAll at startup — so a never-reported device's
+// the engine's dead-man arming is rebuilt from WalkMembership at startup — so a never-reported device's
 // absence arming survives a restart independent of the finite-retention roster fact stream.
 // Unlike the rule projection it is live-mutable: Delete removes a decommissioned device's entry
 // (driven by the entity-deleted fact) so its arming is cancelled rather than firing forever.
@@ -88,7 +89,7 @@ func (s *DeviceRosterStore) Delete(ctx context.Context, tenant, deviceToken stri
 // after persisting a fact (ADR-051 slice 4c-2b-2b): because the upsert is monotonic, a stale or
 // racing fact is a no-op, so the consumer re-reads the resolved row to marshal the CURRENT
 // membership onto the arming loop — the live path then matches exactly what startup reconciliation
-// (LoadAll) would arm, with no second, divergent ordering guard. live is false for a tombstoned or
+// (WalkMembership) would arm, with no second, divergent ordering guard. live is false for a tombstoned or
 // absent device (both mean "disarm"). A tombstone still returns the row so a caller could inspect
 // it; the returned row's ProfileToken/ExpectedSince are meaningful only when live is true.
 func (s *DeviceRosterStore) Load(ctx context.Context, tenant, deviceToken string) (roster DeviceRoster, live bool, err error) {
@@ -103,11 +104,10 @@ func (s *DeviceRosterStore) Load(ctx context.Context, tenant, deviceToken string
 	return row, !row.Deleted, nil
 }
 
-// LoadAll returns every LIVE rostered device (tombstones excluded) — the full set the engine's
-// dead-man arming is rebuilt from at startup.
+// LoadAll returns every LIVE rostered device (tombstones excluded).
 //
 // 🔴 IT READS EVERY TENANT'S ROWS, declared with a system context: the engine is a
-// per-Instance singleton rebuilding arming for all tenants at startup, so it has no
+// per-Instance singleton spanning all tenants, so it has no
 // tenant of its own to read under. Declared in sanctionedSystemContexts (backend/core/test).
 func (s *DeviceRosterStore) LoadAll(ctx context.Context) ([]DeviceRoster, error) {
 	var rosters []DeviceRoster
@@ -117,17 +117,68 @@ func (s *DeviceRosterStore) LoadAll(ctx context.Context) ([]DeviceRoster, error)
 	return rosters, nil
 }
 
-// LoadAllLifecycle returns EVERY roster row, tombstones included: the durable record of which
-// device incarnations have ended. LoadAll drops tombstones because arming wants only live devices;
-// the detection-state reconcile needs the tombstones themselves (state for a deleted device is stale)
-// and each live row's LastEventAt (state older than the device's current incarnation is stale).
-//
-// 🔴 IT READS EVERY TENANT'S ROWS, declared with a system context, for the same reason LoadAll does.
-// Declared in sanctionedSystemContexts (backend/core/test).
-func (s *DeviceRosterStore) LoadAllLifecycle(ctx context.Context) ([]DeviceRoster, error) {
-	var rosters []DeviceRoster
-	if err := s.rdb.DB(dccore.WithSystemContext(ctx)).Find(&rosters).Error; err != nil {
-		return nil, err
-	}
-	return rosters, nil
+// Fleet scans can outlast the default five-second request snapshot. The term's
+// earlier deadline or cancellation still wins.
+const rosterSnapshotTimeout = 5 * time.Minute
+
+// WalkLifecycle reads only this tenant's engine series, including tombstones.
+// All batches see one cut. Missing rows are not evidence of deletion.
+func (s *DeviceRosterStore) WalkLifecycle(ctx context.Context, tenant string, tokens []string, visit func(DeviceRoster)) error {
+	return s.rdb.ReadSnapshot(dccore.WithTenant(ctx, tenant), rdb.SnapshotOptions{Timeout: rosterSnapshotTimeout}, func(_ context.Context, tx *gorm.DB) error {
+		return rdb.ForEachKeyBatch(tokens, func(batch []string) error {
+			var rows []DeviceRoster
+			q := tx.Select("device_token", "deleted", "last_event_at").Where("tenant = ?", tenant)
+			if err := rdb.FindByKeys(q, &rows, "device_token", batch); err != nil {
+				return err
+			}
+			for _, row := range rows {
+				visit(row)
+			}
+			return nil
+		})
+	})
+}
+
+// WalkMembership streams a single startup cut of both projections. The engine
+// spans all tenants (sanctionedSystemContexts), and the worker routes each row
+// before retaining it. Read profiles independently to include empty profiles.
+func (s *DeviceRosterStore) WalkMembership(ctx context.Context, profiles *ProfileActiveStore, device func(DeviceRoster) error, active func(ProfileActive) error) error {
+	return s.rdb.ReadSnapshot(dccore.WithSystemContext(ctx), rdb.SnapshotOptions{Timeout: rosterSnapshotTimeout}, func(ctx context.Context, tx *gorm.DB) error {
+		rows, err := tx.Model(&DeviceRoster{}).Select("tenant", "device_token", "profile_token", "expected_since").
+			Where("deleted = ?", false).Order("tenant, device_token").Rows()
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var row DeviceRoster
+		for rows.Next() {
+			if err := rows.Scan(&row.Tenant, &row.DeviceToken, &row.ProfileToken, &row.ExpectedSince); err != nil {
+				return err
+			}
+			if err := device(row); err != nil {
+				return err
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+
+		// DB verifies the profile store shares this snapshot's manager and authority.
+		versions, err := profiles.rdb.DB(ctx).Model(&ProfileActive{}).
+			Select("tenant", "profile_token", "active_version_token", "published_at").Rows()
+		if err != nil {
+			return err
+		}
+		defer versions.Close()
+		var a ProfileActive
+		for versions.Next() {
+			if err := versions.Scan(&a.Tenant, &a.ProfileToken, &a.ActiveVersionToken, &a.PublishedAt); err != nil {
+				return err
+			}
+			if err := active(a); err != nil {
+				return err
+			}
+		}
+		return versions.Err()
+	})
 }

@@ -3,34 +3,45 @@
 
 package processor
 
-import "github.com/devicechain-io/dc-event-processing/model"
+import (
+	"context"
+	"fmt"
 
-// Membership is worker-local even when the durable projections are process-owned.
-// Include active versions without roster entries: a later never-reported device
-// must resolve its profile immediately on its owner's loop.
-func (rp *ResolvedEventsProcessor) ownedMembership(rosters []model.DeviceRoster, actives []model.ProfileActive) ([]model.DeviceRoster, []model.ProfileActive, error) {
-	if rp.ruleRouting == nil {
-		return rosters, actives, nil
-	}
-	ownedRosters := make([]model.DeviceRoster, 0, len(rosters))
-	for _, row := range rosters {
-		owner, err := rp.ruleWorker(row.Tenant)
+	"github.com/devicechain-io/dc-event-processing/internal/runtime"
+	"github.com/devicechain-io/dc-event-processing/model"
+)
+
+// loadMembership runs on the startup goroutine before any live consumers.
+// Route each row before indexing it, including versions with no devices. A
+// failed scan aborts startup and must never install a partial publication gate.
+func (rp *ResolvedEventsProcessor) loadMembership(ctx context.Context) (int, int, error) {
+	d := rp.armer
+	rp.armer = nil
+	rostered, profiles := 0, 0
+	err := rp.RosterStore.WalkMembership(ctx, rp.ProfileActiveStore, func(r model.DeviceRoster) error {
+		owner, err := rp.ruleWorker(r.Tenant)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 		if owner == rp {
-			ownedRosters = append(ownedRosters, row)
+			d.LoadDevice(runtime.RosterEntry{Tenant: r.Tenant, DeviceToken: r.DeviceToken, ProfileToken: r.ProfileToken, ExpectedSince: r.ExpectedSince})
+			rostered++
 		}
-	}
-	ownedActives := make([]model.ProfileActive, 0, len(actives))
-	for _, row := range actives {
-		owner, err := rp.ruleWorker(row.Tenant)
+		return nil
+	}, func(a model.ProfileActive) error {
+		owner, err := rp.ruleWorker(a.Tenant)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 		if owner == rp {
-			ownedActives = append(ownedActives, row)
+			d.LoadActive(runtime.ActiveEntry{Tenant: a.Tenant, ProfileToken: a.ProfileToken, ActiveVersionToken: a.ActiveVersionToken, PublishedAt: a.PublishedAt})
+			profiles++
 		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("load dead-man membership: %w", err)
 	}
-	return ownedRosters, ownedActives, nil
+	rp.armer = d
+	return rostered, profiles, nil
 }
