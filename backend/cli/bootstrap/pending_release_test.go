@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -153,7 +154,7 @@ func TestPendingReleaseIsAlwaysRecoveredForward(t *testing.T) {
 		return rel
 	}
 	ownImage := func(rel *release.Release, image string) *release.Release {
-		rel.Config["notificationManagement"] = map[string]interface{}{"image": image}
+		rel.Config["functionalAreas"] = map[string]interface{}{"notification-management": map[string]interface{}{"image": image}}
 		return rel
 	}
 	const (
@@ -170,7 +171,9 @@ func TestPendingReleaseIsAlwaysRecoveredForward(t *testing.T) {
 		{"dcctl v1.16 to a v1.17 rc", []*release.Release{dcctl(1, deployed, "v1.16.3"), dcctl(2, pending, "v1.17.0-rc.1")}},
 		{"a failed v1.17 try, then a pending retry", []*release.Release{dcctl(1, deployed, "v1.16.3"), dcctl(2, failed, "v1.17.0"), dcctl(3, pending, "v1.17.0")}},
 		{"pre-v1.17 endpoints around a failed v1.17 try", []*release.Release{dcctl(1, deployed, "v1.16.3"), dcctl(2, failed, "v1.17.0"), dcctl(3, pending, "v1.16.4")}},
-		{"an area on an image of its own", []*release.Release{ownImage(dcctl(1, deployed, "v1.15.0"), "example.com/nm:v1.17.0"), ownImage(dcctl(2, pending, "v1.16.0"), "example.com/nm:v1.17.0")}},
+		{"an area on an image of its own", []*release.Release{dcctl(1, deployed, "v1.16.3"), ownImage(dcctl(2, pending, "v1.16.3"), DefaultImageRegistry+"/notification-management:v1.17.0-rc.1")}},
+		{"an area pinned by digest only", []*release.Release{dcctl(1, deployed, "v1.16.3"), ownImage(dcctl(2, pending, "v1.16.3"), DefaultImageRegistry+"/notification-management@sha256:0123")}},
+		{"a pending rollback over a failed v1.17 try", []*release.Release{dcctl(1, deployed, "v1.16.3"), dcctl(2, failed, "v1.17.0-rc.1"), dcctl(3, release.StatusPendingRollback, "v1.16.3")}},
 		{"v1.17 to v1.17", []*release.Release{dcctl(1, superseded, "v1.16.3"), dcctl(2, deployed, "v1.17.0"), dcctl(3, pending, "v1.17.1")}},
 		{"v1.17 to v2", []*release.Release{dcctl(1, deployed, "v1.17.0"), dcctl(2, pending, "v2.0.0")}},
 		{"dcctl v1.15 to v1.16", []*release.Release{dcctl(1, deployed, "v1.15.0"), dcctl(2, pending, "v1.16.0")}},
@@ -222,8 +225,10 @@ func TestPendingReleaseIsAlwaysRecoveredForward(t *testing.T) {
 }
 
 // With no --kube-context the printed command still names the cluster dcctl read: the kubeconfig's
-// current context at the time, not whatever the operator's shell points at later.
-func TestPendingRecoveryNamesTheCurrentContextWhenNoneWasGiven(t *testing.T) {
+// current context at the time, not whatever the operator's shell points at later. A context that
+// cannot be named FAILS CLOSED to a placeholder, never to a bare command, and a name a shell would
+// split is quoted.
+func TestPendingRecoveryNamesTheContextItReadTheReleaseThrough(t *testing.T) {
 	name := helmReleaseNameFor("i")
 	revision := func(version int, status release.Status) *release.Release {
 		rel := deviceChainRelease(name, "i")
@@ -235,9 +240,27 @@ func TestPendingRecoveryNamesTheCurrentContextWhenNoneWasGiven(t *testing.T) {
 	restore := helmActionConfigFor
 	t.Cleanup(func() { helmActionConfigFor = restore })
 	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
-	stubKubeContexts(t, "ctx-a")
-	err := precheckPendingRelease(&State{Instance: "i"})
-	if want := "`kubectl --context ctx-a -n "; err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("refusal lacks %q: %v", want, err)
+	restoreContexts := kubeContextsFor
+	t.Cleanup(func() { kubeContextsFor = restoreContexts })
+	for _, tc := range []struct {
+		name, given, current string
+		lookupErr            error
+		want                 string
+	}{
+		{"the current context", "", "ctx-a", nil, "`kubectl --context ctx-a -n "},
+		{"the given context wins", "kind-i", "ctx-a", nil, "`kubectl --context kind-i -n "},
+		{"an EKS ARN", "arn:aws:eks:us-east-1:1:cluster/prod", "", nil, "`kubectl --context arn:aws:eks:us-east-1:1:cluster/prod -n "},
+		{"a name with a space", "my cluster", "", nil, "`kubectl --context 'my cluster' -n "},
+		{"a name with a quote", "it's", "", nil, `kubectl --context 'it'"'"'s' -n `},
+		{"no current context", "", "", nil, "`kubectl --context <the context of the cluster this instance runs in> -n "},
+		{"an unreadable kubeconfig", "", "ctx-a", errors.New("unreadable"), "`kubectl --context <the context of the cluster this instance runs in> -n "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kubeContextsFor = func() ([]string, string, error) { return nil, tc.current, tc.lookupErr }
+			err := precheckPendingRelease(&State{Instance: "i", KubeContext: tc.given})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("refusal lacks %q: %v", tc.want, err)
+			}
+		})
 	}
 }

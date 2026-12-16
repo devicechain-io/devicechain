@@ -411,15 +411,17 @@ func precheckPendingRelease(st *State) error {
 		"it, and Helm refuses another upgrade over it. Do NOT run `helm rollback` and do not use `--atomic`: a "+
 		"rollback can bring back old rollout settings (from v1.17, notification-management's) while the database may "+
 		"already have moved. Recover forward instead. Make sure no other dcctl run is applying it; if it was abandoned, delete "+
-		"the stuck revision's record (`kubectl%s -n %s delete secret %s`), which leaves the last deployed revision in "+
-		"place, then resolve what stopped the earlier run and rerun `dcctl upgrade`. Nothing has been changed",
+		"the stuck revision's record (`kubectl%s -n %s delete secret %s`), which leaves the last deployed revision, if "+
+		"there is one, in place, then resolve what stopped the earlier run and rerun `dcctl upgrade`. Nothing has been changed",
 		name, last.Namespace, last.Info.Status, last.Version, kubeContextFlag(st), last.Namespace,
 		helmReleaseSecretName(name, last.Version))
 }
 
-// kubeContextFlag is the kube context dcctl read the release through, as kubectl's --context
-// flag for a printed command, so a destructive recovery step cannot land on a same-named object in whichever cluster
-// the operator's current context happens to point at. Empty only when no context can be named at all.
+// kubeContextFlag is the kube context dcctl read the release through, as kubectl's --context flag
+// for a printed command, so a destructive recovery step cannot land on a same-named object in
+// whichever cluster the operator's current context happens to point at. 🔴 When no context can be
+// named it FAILS CLOSED: the flag carries a placeholder, so the command cannot be pasted and run
+// against an unknown cluster. A name a shell would split or expand is single-quoted.
 func kubeContextFlag(st *State) string {
 	kubeContext := st.KubeContext
 	if kubeContext == "" {
@@ -428,9 +430,24 @@ func kubeContextFlag(st *State) string {
 		}
 	}
 	if kubeContext == "" {
-		return ""
+		return " --context <the context of the cluster this instance runs in>"
 	}
-	return " --context " + kubeContext
+	return " --context " + shellQuote(kubeContext)
+}
+
+// shellQuote leaves a plain word as it is and single-quotes anything else for a POSIX shell.
+func shellQuote(s string) string {
+	plain := s != ""
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.:/@+=,", r)) {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
 
 // kubeContextsFor is KubeContexts, a seam so a test does not read the developer's kubeconfig.
