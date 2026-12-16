@@ -378,7 +378,11 @@ exports later) go to a pluggable object store, configured under
 Most Deployments use `RollingUpdate` with `maxUnavailable: 0` / `maxSurge: 1`,
 so a new pod must pass `/readyz` before an old one is removed. By default,
 `event-processing`, `mcp`, `sparkplug-ingest` and `lwm2m-ingest` use `Recreate`,
-which stops the old pod before starting its replacement. On termination a pod flips `/readyz` to
+which stops the old pod before starting its replacement. `notification-management` always uses
+`Recreate`, whatever its `strategy` value and replica count: it migrates its tables at startup,
+and an old pod still delivering must have stopped first. Its replicas are all replaced at once, so
+notification delivery, reminders and its API pause during every rollout of that area; the durable
+consumer keeps pending alarms for the new pods. On termination a pod flips `/readyz` to
 503 first, waits `shutdownDrainSeconds` (default 5) for endpoint removal to
 propagate, then drains in-flight requests — an app-side drain, since the
 distroless images have no shell for a `preStop` hook. That window and
@@ -389,7 +393,7 @@ finishes in-flight work before the kubelet's SIGKILL. Database migrations run un
 Postgres advisory lock so concurrently-rolling replicas don't race on DDL.
 
 For areas that support multiple replicas, set `functionalAreas.<area>.replicas: 2`
-or more to keep serving through a rollout; a `PodDisruptionBudget` is rendered
+or more to keep serving through a rollout (`notification-management` still pauses, see above); a `PodDisruptionBudget` is rendered
 for any area with more than one replica. `mcp`, `sparkplug-ingest` and `lwm2m-ingest`
 are limited to one replica, and to a rollout that cannot surge: keep their shipped `Recreate`,
 or pair `RollingUpdate` with `rollingUpdate.maxSurge: 0`. To give `event-processing` a warm standby, set both

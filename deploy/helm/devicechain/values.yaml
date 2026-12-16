@@ -2235,6 +2235,9 @@ functionalAreas:
   command-delivery:
     config: {}
   notification-management:
+    # Always rolled out with Recreate, whatever strategy says: the service migrates its
+    # tables at startup, and an old pod still delivering must have stopped first. Every
+    # rollout of this area pauses notifications; replicas above 1 are still honoured.
     config: {}
   event-processing:
     config: {}
