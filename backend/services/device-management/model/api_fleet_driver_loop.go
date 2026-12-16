@@ -31,11 +31,13 @@ type fleetDriverState struct {
 	after string
 	posts chan struct{}
 
-	// Immutable for the replica lifetime. No production writer until
-	// convergence is proven and the throughput gate has passed.
-	scale     bool
+	// Immutable for the replica lifetime: EnableSnapshotScalePreview sets it on an
+	// opted-in replica, before the driver is built.
+	scale bool
+	// inventory replaces the census membership in tests that drive selection
+	// without a census. Production leaves it nil.
 	inventory fleetPostingInventory
-	steals    map[fleetStealKey]int
+	steals    map[fleetStealKey]fleetStealCursor
 }
 
 // FleetScalePacing keeps the service cadence and permit path on the same
@@ -53,6 +55,9 @@ type fleetScaleMode struct {
 	on bool
 	// held is nil where no census can change the rule mid-pass.
 	held func() bool
+	// pods is the census membership the pass schedules by, read in the lease's own
+	// generation; nil leaves selection on the whole active wave.
+	pods fleetPostingInventory
 }
 
 func (m fleetScaleMode) holds() bool { return m.held == nil || m.held() }
@@ -63,13 +68,17 @@ func (api *Api) fleetScaleMode() fleetScaleMode {
 	}
 	c := api.snapshotScale
 	if c == nil {
-		return fleetScaleMode{on: true}
+		return fleetScaleMode{on: true, pods: api.fleetDriver.inventory}
 	}
 	l, ok := c.snapshotLease()
 	if !ok {
 		return fleetScaleMode{held: func() bool { return false }}
 	}
-	return fleetScaleMode{on: true, held: func() bool { return c.holdsSnapshotLease(l) }}
+	pods := c.postingMembers(l)
+	if api.fleetDriver.inventory != nil {
+		pods = api.fleetDriver.inventory
+	}
+	return fleetScaleMode{on: true, held: func() bool { return c.holdsSnapshotLease(l) }, pods: pods}
 }
 
 type fleetDriverCandidate struct {

@@ -37,49 +37,69 @@ func fleetOrdinalRange(targets int32, rank, replicas int) fleetOrdinalBounds {
 	return fleetOrdinalBounds{boundary(rank), boundary(rank + 1)}
 }
 
+// A steal cursor belongs to one operation. It restarts when the wave or the
+// replica view it was counted under changes, so it never carries an offset
+// across membership changes.
 type fleetStealKey struct {
-	tenant         string
-	operation      uint
-	wave           int32
-	rank, replicas int
+	tenant    string
+	operation uint
 }
 
+type fleetStealCursor struct {
+	wave           int32
+	rank, replicas int
+	next           int
+}
+
+// fleetStealCursors bounds the cursor map. A pass only ever updates its own
+// operation's entry, and a full map makes room for a new operation by dropping
+// another one, never the entry being updated, so a busy operation keeps its
+// rotation and every foreign range is reached within ceil((n-1)/2) empty passes.
+const fleetStealCursors = 1024
+
 // Remember the next foreign offset across empty passes, independently for
-// each operation. Eviction only resets a hint. Never hold the mutex over SQL.
-func (s *fleetDriverState) stealOffset(key fleetStealKey, visited int) int {
+// each operation. Never hold the mutex over SQL.
+func (s *fleetDriverState) stealOffset(key fleetStealKey, view fleetStealCursor, visited int) int {
 	s.Lock()
 	defer s.Unlock()
 	if s.steals == nil {
-		s.steals = make(map[fleetStealKey]int)
+		s.steals = make(map[fleetStealKey]fleetStealCursor)
 	}
-	start := s.steals[key]
+	cur, present := s.steals[key]
+	if !present || cur.wave != view.wave || cur.rank != view.rank || cur.replicas != view.replicas {
+		cur = view
+	}
+	start := cur.next
 	if visited > 0 {
-		if len(s.steals) >= 1024 {
+		if !present && len(s.steals) >= fleetStealCursors {
 			for old := range s.steals {
 				delete(s.steals, old)
 				break
 			}
 		}
-		s.steals[key] = (start + visited) % (key.replicas - 1)
+		cur.next = (start + visited) % (view.replicas - 1)
+		s.steals[key] = cur
 	}
 	return start
 }
 
-func (api *Api) selectFleetDueLines(db *gorm.DB, op *FleetOperation, limit int) ([]FleetOperationLine, error) {
-	state := &api.fleetDriver
-	if !api.FleetScalePacing() || state.inventory == nil || op.TargetKind != fleetTargetKindSnapshot {
+// selectFleetDueLines reads one pass's due lines. The pass's pacing mode carries
+// the census membership it was decided under, so selection never consults a
+// fresher (or withdrawn) view than the one the pass's permits are pinned to.
+// Membership is only a scheduling hint: without a usable view the pass reads
+// the whole active wave exactly as before, and the final line compare-and-set
+// still decides every post.
+func (api *Api) selectFleetDueLines(db *gorm.DB, op *FleetOperation, limit int, mode fleetScaleMode) ([]FleetOperationLine, error) {
+	if !mode.on || mode.pods == nil || op.TargetKind != fleetTargetKindSnapshot || !op.ActiveWave.Valid || op.TargetCount <= 0 {
 		return fleetDueLines(db, op, limit)
 	}
-	self, uids, ok := state.inventory.ConvergedPods()
-	if !ok || !op.ActiveWave.Valid || op.TargetCount <= 0 {
-		return nil, errSnapshotInactive
+	self, uids, ok := mode.pods.ConvergedPods()
+	if !ok {
+		return fleetDueLines(db, op, limit)
 	}
 	rank, valid := fleetReplicaRank(self, uids)
-	if !valid {
-		return nil, errSnapshotInactive
-	}
 	n := len(uids)
-	if n == 1 {
+	if !valid || n == 1 {
 		return fleetDueLines(db, op, limit)
 	}
 	probe := func(owner int) ([]FleetOperationLine, error) {
@@ -94,10 +114,12 @@ func (api *Api) selectFleetDueLines(db *gorm.DB, op *FleetOperation, limit int) 
 	}
 
 	// At most two distinct foreign ranges. Stop even on a partial batch.
-	key := fleetStealKey{op.TenantId, op.ID, op.ActiveWave.Int32, rank, n}
-	start := state.stealOffset(key, 0)
+	state := &api.fleetDriver
+	key := fleetStealKey{op.TenantId, op.ID}
+	view := fleetStealCursor{wave: op.ActiveWave.Int32, rank: rank, replicas: n}
+	start := state.stealOffset(key, view, 0)
 	visited := 0
-	defer func() { state.stealOffset(key, visited) }()
+	defer func() { state.stealOffset(key, view, visited) }()
 	for visited < min(2, n-1) {
 		offset := 1 + (start+visited)%(n-1)
 		visited++

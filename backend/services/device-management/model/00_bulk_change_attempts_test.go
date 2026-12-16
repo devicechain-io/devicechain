@@ -4,6 +4,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"slices"
 	"strings"
@@ -76,7 +77,7 @@ func TestFleetSelectionStealsAfterExhaustion(t *testing.T) {
 	api.fleetDriver.inventory = postingPods{"b", []string{"e", "c", "a", "b", "d"}}
 	check := func(want ...int32) {
 		t.Helper()
-		due, err := api.selectFleetDueLines(f.db, op, fleetScaleBatch)
+		due, err := api.selectFleetDueLines(f.db, op, fleetScaleBatch, api.fleetScaleMode())
 		require.NoError(t, err)
 		var got []int32
 		for _, line := range due {
@@ -118,26 +119,128 @@ func TestFleetSelectionStealsAfterExhaustion(t *testing.T) {
 	check(1, 2, 10)
 }
 
-func TestFleetSelectionRequiresConvergence(t *testing.T) {
+// Membership only schedules work. A view selection cannot use (none, self missing,
+// an empty or duplicate UID) reads the whole active wave exactly as before.
+func TestFleetSelectionFallsBackToTheWholeWave(t *testing.T) {
+	f := newSnapshotCopyFixture(t, 10)
+	op, err := f.plan(fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	op.ActiveWave.Valid = true
+	api := f.api
+	api.fleetDriver.scale = true
+	ordinals := func(lines []FleetOperationLine) (got []int32) {
+		for _, line := range lines {
+			got = append(got, line.Ordinal)
+		}
+		return got
+	}
+	whole, err := fleetDueLines(f.db, op, fleetScaleBatch)
+	require.NoError(t, err)
+	require.Len(t, whole, 10)
+	for _, uids := range [][]string{nil, {}, {"b"}, {"a", ""}, {"a", "a"}, {"a", "b", "b"}} {
+		api.fleetDriver.inventory = postingPods{"a", uids}
+		due, err := api.selectFleetDueLines(f.db, op, fleetScaleBatch, api.fleetScaleMode())
+		require.NoError(t, err)
+		require.Equal(t, ordinals(whole), ordinals(due), "%v", uids)
+	}
+	// The control: a usable view narrows the read to this replica's own range.
+	api.fleetDriver.inventory = postingPods{"a", []string{"a", "b"}}
+	due, err := api.selectFleetDueLines(f.db, op, fleetScaleBatch, api.fleetScaleMode())
+	require.NoError(t, err)
+	require.Equal(t, []int32{1, 2, 3, 4, 5}, ordinals(due))
+}
+
+// The production path: an opted-in replica's own census membership reaches the
+// driver's selection, with nothing installed by hand, and leaves with the lease.
+func TestFleetSelectionFollowsTheCensus(t *testing.T) {
 	e := snapshotPostFixture(t, false, FleetConfigSetIntent{Key: "k", Unset: true})
 	require.NoError(t, schema.NewFleetScalePacingSchema().Migrate(e.api.RDB.Database))
-	e.api.fleetDriver.scale = true
 	e.api.PrincipalStanding = &fakeStanding{answer: map[string]bool{alice.Name: true}}
-	for _, uids := range [][]string{nil, {}, {"b"}, {"a", ""}, {"a", "a"}, {"a", "b", "b"}} {
-		e.api.fleetDriver.inventory = postingPods{"a", uids}
-		result, err := e.api.DriveFleetOperation(e.ctx, e.op.Token, DefaultFleetCaps)
-		require.NoError(t, err)
-		require.Equal(t, FleetHoldNotActivated, result.Hold)
+	// Pod a lists two writer containers; both are validated, then folded into one UID.
+	pods := []SnapshotScalePod{scalePod("b"), scalePod("a"), scalePod("a"), {UID: "gone", Finished: true}}
+	e.api.EnableSnapshotScalePreview("a", func(context.Context) ([]SnapshotScalePod, error) { return pods, nil })
+	clock := &scaleClock{now: time.Now().Truncate(time.Second)}
+	e.api.snapshotScale.now = func() time.Time { return clock.now }
+	for {
+		require.NoError(t, e.api.RunSnapshotScaleCensus(e.ctx))
+		if e.api.snapshotScale.activated() {
+			break
+		}
+		clock.advance(SnapshotScaleCensusPeriod)
 	}
-	rt, err := e.api.FleetOperationRuntimeOf(e.ctx, e.op)
-	require.NoError(t, err)
-	require.Zero(t, rt.PaceIssued)
-	assertNoSnapshotEffect(t, e)
-	// A mathematically empty local range can still steal from the last rank.
-	e.api.fleetDriver.inventory = postingPods{"a", []string{"a", "b", "c"}}
+	require.Nil(t, e.api.fleetDriver.inventory)
+	mode := e.api.fleetScaleMode()
+	require.True(t, mode.on)
+	require.NotNil(t, mode.pods)
+	self, uids, ok := mode.pods.ConvergedPods()
+	require.True(t, ok)
+	require.Equal(t, "a", self)
+	require.Equal(t, []string{"a", "b"}, uids)
+
+	// Rank 0 of two owns no ordinal of a one-target snapshot, so the driver's pass
+	// reaches the line only by probing b's range, which leaves a steal cursor.
 	result, err := e.api.DriveFleetOperation(e.ctx, e.op.Token, DefaultFleetCaps)
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Posted)
+	require.Contains(t, e.api.fleetDriver.steals, fleetStealKey{e.op.TenantId, e.op.ID},
+		"the driver selected without the census membership")
+
+	// A dirty census closes the lease and takes its membership with it.
+	pods = append(pods, SnapshotScalePod{UID: "c", Image: scaleImage, ImageID: scaleDigest})
+	require.NoError(t, e.api.RunSnapshotScaleCensus(e.ctx))
+	mode = e.api.fleetScaleMode()
+	require.False(t, mode.on)
+	require.Nil(t, mode.pods)
+}
+
+// Membership belongs to the generation of the lease it was read under.
+func TestSnapshotScaleMembershipFollowsTheLease(t *testing.T) {
+	c, clock := newScaleCensus()
+	settle(t, c, clock, []SnapshotScalePod{scalePod("self"), scalePod("peer")})
+	l, ok := c.snapshotLease()
+	require.True(t, ok)
+	_, uids, _ := c.postingMembers(l).ConvergedPods()
+	require.Equal(t, []string{"peer", "self"}, uids)
+	// A renewal in the same generation publishes the newer membership.
+	clock.advance(SnapshotScaleCensusPeriod)
+	census(c, clock, []SnapshotScalePod{scalePod("self")}, nil)
+	_, uids, _ = c.postingMembers(l).ConvergedPods()
+	require.Equal(t, []string{"self"}, uids)
+	// A UID-less writer leaves the lease open but publishes no membership.
+	clock.advance(SnapshotScaleCensusPeriod)
+	census(c, clock, []SnapshotScalePod{scalePod("self"), scalePod("")}, nil)
+	require.True(t, c.activated())
+	require.Nil(t, c.postingMembers(l))
+	// Closing forgets it, and a reopened generation never revives the old one.
+	clock.advance(SnapshotScaleCensusPeriod)
+	census(c, clock, []SnapshotScalePod{scalePod("self")}, nil)
+	require.NotNil(t, c.postingMembers(l))
+	c.withdraw()
+	require.Nil(t, c.postingMembers(l))
+	settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
+	require.Nil(t, c.postingMembers(l))
+	reopened, _ := c.snapshotLease()
+	require.NotNil(t, c.postingMembers(reopened))
+}
+
+// A full cursor map makes room for a new operation, never by dropping the entry
+// being updated, so a busy operation keeps rotating through every foreign range.
+func TestFleetStealCursorSurvivesAFullMap(t *testing.T) {
+	var s fleetDriverState
+	view := fleetStealCursor{wave: 0, rank: 0, replicas: 5}
+	busy := fleetStealKey{"t", 1}
+	require.Zero(t, s.stealOffset(busy, view, 2))
+	for i := range fleetStealCursors {
+		s.stealOffset(fleetStealKey{"t", uint(100 + i)}, view, 1)
+	}
+	require.Len(t, s.steals, fleetStealCursors)
+	for want := 2; want < 10; want += 2 {
+		require.Equal(t, want%4, s.stealOffset(busy, view, 0))
+		s.stealOffset(busy, view, 2)
+		require.Len(t, s.steals, fleetStealCursors)
+	}
+	// A new view (another wave, rank or width) restarts the rotation.
+	require.Zero(t, s.stealOffset(busy, fleetStealCursor{wave: 1, rank: 0, replicas: 5}, 0))
 }
 
 // Freeze both hints before any post. These inconsistent inventories each
@@ -150,7 +253,7 @@ func stalePostingReplica(t *testing.T, e *postEnv) *Api {
 	other.fleetDriver.inventory = postingPods{"b", []string{"a", "b"}}
 	for _, api := range []*Api{e.api, other} {
 		api.fleetDriver.scale = true
-		due, err := api.selectFleetDueLines(api.RDB.DB(e.ctx), e.op, fleetScaleBatch)
+		due, err := api.selectFleetDueLines(api.RDB.DB(e.ctx), e.op, fleetScaleBatch, api.fleetScaleMode())
 		require.NoError(t, err)
 		require.Len(t, due, 1)
 		require.Equal(t, e.line.ID, due[0].ID)

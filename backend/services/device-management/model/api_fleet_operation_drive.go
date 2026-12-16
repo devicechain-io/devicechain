@@ -222,16 +222,19 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	if scale {
 		limit = min(limit, fleetScaleBatch)
 	}
-	due, err := api.selectFleetDueLines(db, op, limit)
-	if errors.Is(err, errSnapshotInactive) {
-		res.Hold = FleetHoldNotActivated
-		return res, nil
+	// A census that withdrew the pass's rule since it was decided ends the pass the
+	// way a withdrawal after posting does: replica-local, never over a peer's hold.
+	if !mode.holds() {
+		return api.holdWithdrawnPass(db, op, res)
 	}
+	due, err := api.selectFleetDueLines(db, op, limit, mode)
 	if err != nil {
 		return nil, err
 	}
 	if len(due) == 0 {
-		// Every remaining line is backing off. One waiting out an undecided failure keeps its hold.
+		// Nothing this replica may take now: every line it probed is backing off, or a
+		// foreign range it has not probed yet still has work for its owner or a later pass.
+		// One waiting out an undecided failure keeps its hold.
 		if err := api.holdForUndecidedLines(db, op, res); err != nil {
 			return res, err
 		}

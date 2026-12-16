@@ -191,7 +191,7 @@ func TestFleetExecutionV2PostgresPartitionedDueGenericPlan(t *testing.T) {
 		replica := NewApi(api.RDB)
 		replica.fleetDriver.scale = true
 		replica.fleetDriver.inventory = postingPods{uid, uids}
-		due, err := replica.selectFleetDueLines(db, op, fleetScaleBatch)
+		due, err := replica.selectFleetDueLines(db, op, fleetScaleBatch, replica.fleetScaleMode())
 		require.NoError(t, err)
 		require.Len(t, due, fleetScaleBatch)
 		for i, line := range due {
@@ -247,7 +247,7 @@ func TestFleetExecutionV2PostgresPartitionedDueGenericPlan(t *testing.T) {
 	api.fleetDriver.scale = true
 	for _, members := range [][]string{uids, {"a", "c"}} {
 		api.fleetDriver.inventory = postingPods{"c", members}
-		due, err := api.selectFleetDueLines(db, op, fleetScaleBatch)
+		due, err := api.selectFleetDueLines(db, op, fleetScaleBatch, api.fleetScaleMode())
 		require.NoError(t, err)
 		require.Len(t, due, fleetScaleBatch)
 		require.EqualValues(t, 100000/len(members)+1, due[0].Ordinal)
