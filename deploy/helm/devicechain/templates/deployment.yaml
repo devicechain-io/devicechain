@@ -34,6 +34,7 @@ pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, t
 {{- $census := .Values.claimReadinessCensus | default dict }}
 {{- range $area := $enabledAreas }}
 {{- $claimReadinessCensus := and (eq $area "user-management") $census.enabled }}
+{{- $snapshotScale := and (eq $area "device-management") (($root.Values.fleetSnapshotScalePreview | default dict).enabled) }}
 {{- $mountRootKey := has $area $rootKeyAreas }}
 {{- /* The area-bound mint credentials this Deployment mounts: user-management mounts every
 enabled area-bound area's (it checks them), an area-bound area mounts its own, and no other
@@ -304,6 +305,9 @@ spec:
       {{- if $claimReadinessCensus }}
       serviceAccountName: {{ include "devicechain.claimReadinessCensusName" $root }}
       automountServiceAccountToken: false
+      {{- else if $snapshotScale }}
+      serviceAccountName: {{ include "devicechain.snapshotScaleCensusName" $root }}
+      automountServiceAccountToken: false
       {{- else }}
       {{- if $root.Values.serviceAccount.create }}
       serviceAccountName: {{ include "devicechain.serviceAccountName" $root }}
@@ -329,6 +333,10 @@ spec:
             {{- end }}
             - name: DC_INSTANCE_ID
               value: {{ $root.Values.instance.id | quote }}
+            {{- if $snapshotScale }}
+            - name: DC_FLEET_SNAPSHOT_SCALE_PREVIEW
+              value: "true"
+            {{- end }}
             {{- if $claimReadinessCensus }}
             - name: DC_CLAIM_READINESS_CONFIG_SECRET
               value: {{ include "devicechain.instanceConfigSecret" $root | quote }}
@@ -623,6 +631,11 @@ spec:
               mountPath: /var/run/devicechain/claim-readiness
               readOnly: true
             {{- end }}
+            {{- if $snapshotScale }}
+            - name: snapshot-scale-census
+              mountPath: /var/run/devicechain/snapshot-scale
+              readOnly: true
+            {{- end }}
             - name: instance-config
               mountPath: /etc/dci-config
               readOnly: true
@@ -655,6 +668,24 @@ spec:
       volumes:
         {{- if $claimReadinessCensus }}
         - name: claim-readiness-census
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        {{- end }}
+        {{- if $snapshotScale }}
+        - name: snapshot-scale-census
           projected:
             sources:
               - serviceAccountToken:

@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+"""Planted inventory failures and offline checks of the actual workflow commands."""
+
+import json
+import os
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+guard = runpy.run_path(str(ROOT / "hack/ci-test-inventory.py"))
+
+
+def listing(*tests, package="a"):
+    events = [dict(Package=package, Action="output", Output=name + "\n") for name in tests]
+    events.append(dict(Package=package, Action="pass"))
+    return "\n".join(map(json.dumps, events))
+
+
+class Inventory(unittest.TestCase):
+    def test_failed_or_empty(self):
+        error = subprocess.CalledProcessError(1, "go test", output=listing("TestPG"))
+        for evidence in (error, "", listing(), listing("TestPG").splitlines()[0]):
+            with patch("subprocess.check_output", side_effect=[evidence]):
+                with self.assertRaises((subprocess.CalledProcessError, ValueError)):
+                    guard["inventory"]("integration", ["a"])
+
+    def test_unit(self):
+        tagged = listing("TestPG", "TestUnit")
+        with patch("subprocess.check_output", side_effect=[tagged, listing("TestUnit")]):
+            guard["integration"](["a"], {("a", "TestPG")})
+        for unit in (listing("TestOther"), listing("TestUnit", package="b"), listing()):
+            with patch("subprocess.check_output", side_effect=[tagged, unit]):
+                with self.assertRaises(ValueError):
+                    guard["integration"](["a"], {("a", "TestPG")})
+
+    def test_perf(self):
+        plain = listing("TestUnit")
+        with patch("subprocess.check_output", side_effect=[listing("TestPerf", "TestUnit"), plain]):
+            guard["perf"]("a", "integration", ["TestPerf"])
+        with patch("subprocess.check_output", side_effect=[listing("TestPerf", "TestNew", "TestUnit"), plain]):
+            with self.assertRaises(ValueError):
+                guard["perf"]("a", "integration", ["TestPerf"])
+        with self.assertRaises(ValueError):
+            guard["routes"]([])
+        with tempfile.TemporaryDirectory() as tmp:
+            new = Path(tmp) / "extra_test.go"
+            new.write_text("//go:build perf\n\npackage x\n", encoding="utf8")
+            with self.assertRaises(ValueError):
+                guard["routes"]([str(new)])
+
+
+def workflow(name):
+    return (ROOT / ".github/workflows" / (name + ".yml")).read_text(encoding="utf8")
+
+
+def command(source, step):
+    block = source.split("- name: " + step + "\n", 1)[1].split("\n      - ", 1)[0]
+    return textwrap.dedent(block.split("        run: ", 1)[1].removeprefix("|\n")).strip()
+
+
+def succeeds(script, **env):
+    return subprocess.call([shutil.which("bash"), "-ec", script], env=dict(os.environ, **env),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+
+
+class Workflow(unittest.TestCase):
+    def test_release(self):
+        release = workflow("release")
+        self.assertIn("\n  perf:\n    uses: ./.github/workflows/perf.yml", release)
+        self.assertIn("\n  guard:\n    needs: perf\n", release)
+        self.assertIn("PERF_SHA: ${{ needs.perf.outputs.sha }}", release)
+        check = command(release, "Require a green perf verdict for this commit")
+        for sha in ("abc", "", "old"):
+            self.assertEqual(succeeds(check, PERF_SHA=sha, GITHUB_SHA="abc"), sha == "abc")
+        verdict = command(workflow("perf"), "Name what went red")
+        for result in ("success", "failure", "skipped", "cancelled"):
+            for group in ("decoder", "settlement"):
+                script = re.sub(r"\$\{\{ needs\.(\w+)\.result \}\}",
+                                lambda m: result if m[1] == group else "success", verdict)
+                with tempfile.TemporaryDirectory() as tmp:
+                    output = Path(tmp) / "output"
+                    ok = succeeds(script, GITHUB_OUTPUT=output.as_posix(), GITHUB_SHA="abc")
+                    self.assertEqual(ok, result == "success")
+                    self.assertEqual(output.exists(), ok)
+
+    def test_decoder(self):
+        script = command(workflow("ci"), "payload decoder perf gate")
+        names = ["TestFixedCostNativesDoNotScaleWithTheFrame", "TestNativeCostChecksFlagUnderDeclaration"]
+        for tests in (names, [], names[:1]):
+            events = "\n".join(json.dumps(dict(Package="x", Action="pass", Test=n)) for n in tests)
+            events += '\n{"Action":"pass","Package":"x"}'
+            stub = 'go() { printf "%s\\n" "$EVENTS"; }\n'
+            ok = succeeds(stub + script, GITHUB_WORKSPACE=ROOT.as_posix(), EVENTS=events)
+            self.assertEqual(ok, tests == names)
+
+
+if __name__ == "__main__":
+    unittest.main()

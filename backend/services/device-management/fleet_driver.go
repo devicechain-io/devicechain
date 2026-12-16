@@ -29,7 +29,7 @@ func initFleetDriver() error {
 	}
 	// Every replica runs this task; posting claims, device try-locks and the DB pacer arbitrate overlap.
 	interval := fleetDriverInterval
-	if Api != nil && Api.FleetScalePacing() {
+	if Api != nil && (Api.FleetScalePacing() || Api.SnapshotScalePreview()) {
 		// PeriodicTask waits this gap after a pass finishes.
 		interval = 25 * time.Millisecond
 	}

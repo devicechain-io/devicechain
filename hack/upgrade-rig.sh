@@ -1428,6 +1428,32 @@ unreachable one."
 # up — the baseline release, and the rows it can hold
 # ---------------------------------------------------------------------------
 
+# CI overlaps the target build with the baseline install. Both drills must
+# still find every image, including those the recreate refusal never pulls.
+prebuild_pid=""
+stop_prebuild() {
+  [[ -n "$prebuild_pid" ]] || return 0
+  kill -TERM -- "-$prebuild_pid" 2>/dev/null || kill -TERM "$prebuild_pid" 2>/dev/null || true
+  wait "$prebuild_pid" 2>/dev/null || true
+}
+
+verify_prebuild() {
+  local tag="$1" d image status
+  local images=()
+  for d in "$repo_root"/backend/services/*/; do
+    [[ -f "${d}main.go" ]] || continue
+    images+=("$(basename "$d")")
+  done
+  (( ${#images[@]} > 0 )) || fail "no service images discovered"
+  images+=(operator dc-broker-admin dc-nats-server frontend)
+  for image in "${images[@]}"; do
+    status="$(curl -sSI --max-time 15 -o /dev/null -w '%{http_code}' \
+      -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+      "http://$registry/v2/$image/manifests/$tag")" && [[ "$status" == 200 ]] ||
+      fail "missing target image $registry/$image:$tag"
+  done
+}
+
 cmd_up() {
   local mode="${1:-}" host=localhost
   local area area_args=() baseline_cluster_flags=(--compact)
@@ -1453,7 +1479,7 @@ cmd_up() {
     # The marker from a previous session must not certify this one. See ran_file. The
     # infrastructure readings taken before the upgrade, likewise: see infra_before_file.
     rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran" \
-      "$work/claims-ran" "$work/claims-session" "$work/claims.jsonl"
+      "$work/claims-ran" "$work/claims-session" "$work/claims.jsonl" "$work/prebuilt-tag"
     # Fresh even for two local drills of the same baseline in the same work directory.
     openssl rand -hex 16 >"$work/claims-session"
     rm -rf "${work:?}/reviewroll"
@@ -1462,6 +1488,15 @@ cmd_up() {
     build_baseline_dcctl
     create_cluster
     ensure_registry
+    if [[ "$upgrade_images" == build && -n "${DC_UPGRADE_PREBUILD:-}" ]]; then
+      # A separate process group lets baseline failure stop the whole build.
+      REGISTRY="$registry" TAG="$DC_UPGRADE_PREBUILD" \
+        setsid nice -n 10 "$repo_root/deploy/local/build-images.sh" >"$work/target-build.log" 2>&1 &
+      prebuild_pid=$!
+      trap stop_prebuild EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+    fi
 
     # Every area the coverage table writes to, ASKED FOR rather than assumed.
     #
@@ -1557,6 +1592,16 @@ says nothing about the release under test — it says the baseline install could
 be written to."
 
   [[ -s "$receipt" ]] || fail "the seed reported success but wrote no receipt at $receipt"
+  if [[ -n "$prebuild_pid" ]]; then
+    if ! wait "$prebuild_pid"; then
+      tail -100 "$work/target-build.log" >&2
+      fail "target image build failed"
+    fi
+    prebuild_pid=""
+    trap - EXIT INT TERM
+    verify_prebuild "$DC_UPGRADE_PREBUILD"
+    printf '%s\n' "$DC_UPGRADE_PREBUILD" >"$work/prebuilt-tag"
+  fi
   say "BASELINE SEEDED — $baseline_tag is installed and holds the rows the upgrade must carry"
 }
 
@@ -1600,6 +1645,13 @@ resolve_upgrade_target() {
     note "the pull is anonymous — every package for $target_tag must be public"
   else
     target_registry="$registry"
+    if [[ -n "${DC_UPGRADE_PREBUILD:-}" ]]; then
+      target_tag="$DC_UPGRADE_PREBUILD"
+      [[ -s "$work/prebuilt-tag" && "$(<"$work/prebuilt-tag")" == "$target_tag" ]] ||
+        fail "missing or stale target build evidence"
+      verify_prebuild "$target_tag"
+      return 0
+    fi
     target_tag="head-$(date -u +%Y%m%d%H%M%S)"
     say "building the working tree's images → $target_registry (tag $target_tag)"
     REGISTRY="$target_registry" TAG="$target_tag" "$repo_root/deploy/local/build-images.sh"
@@ -8967,7 +9019,78 @@ selftest_claims() (
   bash "$repo_root/hack/claim-activation-rig.sh" selftest
 )
 
+# Exercise cmd_up and the shared upgrade/recreate resolver without a cluster.
+# shellcheck disable=SC2030,SC2031,SC2329
+selftest_prebuild() (
+  local tmp build_case
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  local work="$tmp/run" repo_root="$tmp" baseline_src="$tmp/from" baseline_dcctl=true
+  local receipt="$tmp/seeded" ran_file="$tmp/ran" infra_before_file="$tmp/infra"
+  local infra_inventory_before="$tmp/inventory" cluster_target_file="$tmp/cluster"
+  local upgrade_images=build DC_UPGRADE_PREBUILD=head-1 apiprobe=seed_stub
+  mkdir -p "$tmp/deploy/local" "$tmp/backend/services/test"
+  touch "$tmp/backend/services/test/main.go"
+  cat > "$tmp/deploy/local/build-images.sh" <<'BUILD'
+#!/usr/bin/env bash
+set -eu
+[[ "$TAG" == head-1 && "$REGISTRY" == localhost:5000 ]]
+trap 'touch "$fixture/stopped"; exit 1' TERM
+touch "$fixture/building"
+for _ in {1..200}; do
+  if [[ -e "$fixture/seeded" ]]; then
+    echo "build complete"
+    [[ "$build_case" != failed ]] || exit 17
+    exit 0
+  fi
+  sleep 0.05
+done
+exit 2
+BUILD
+  chmod +x "$tmp/deploy/local/build-images.sh"
+  export fixture="$tmp" build_case
+  need_all() { :; }
+  build_apiprobe() { :; }
+  extract_baseline() { :; }
+  build_baseline_dcctl() { :; }
+  create_cluster() { :; }
+  ensure_registry() { :; }
+  rig_areas() { echo test; }
+  pin_baseline_charts() { :; }
+  choose_cluster_target() { :; }
+  load_cluster_target() { :; }
+  wait_for_every_api() { :; }
+  signer_baseline_supported() { return 0; }
+  idp_baseline_supported() { return 1; }
+  superuser_password() { echo fixture; }
+  seed_stub() {
+    for _ in {1..100}; do
+      [[ ! -e "$tmp/building" ]] || break
+      sleep 0.05
+    done
+    [[ -e "$tmp/building" && "$build_case" != seedfailed ]] || return 1
+    echo seeded > "$receipt"
+  }
+  curl() {
+    if [[ "$build_case" == missing && "${!#}" == */frontend/manifests/head-1 ]]; then echo 404; else echo 200; fi
+  }
+  build_case=good
+  (cmd_up)
+  resolve_upgrade_target
+  [[ "$target_tag" == head-1 ]] || fail "wrong target tag"
+  if (DC_UPGRADE_PREBUILD=head-2 resolve_upgrade_target) 2>/dev/null; then fail "accepted stale tag"; fi
+  build_case=missing
+  if (resolve_upgrade_target) 2>/dev/null; then fail "accepted vanished image"; fi
+  for build_case in missing failed seedfailed; do
+    rm -f "$receipt" "$tmp/building"
+    if (cmd_up) >"$tmp/log" 2>&1; then fail "up accepted $build_case"; fi
+    if (resolve_upgrade_target) 2>/dev/null; then fail "consumed $build_case build"; fi
+  done
+  [[ -e "$tmp/stopped" ]] || fail "seed failure left the build running"
+)
+
 selftest() {
+  selftest_prebuild
   selftest_drill_clis
   # Exercise the Helm on PATH, including Helm 4's refusal of Helm 3's --all.
   (
@@ -9964,6 +10087,7 @@ selftest)
   case "${2:-}" in
   "") selftest ;;
   clis) selftest_drill_clis ;;
+  prebuild) selftest_prebuild ;;
   claims) selftest_claims ;;
   automation)
     selftest_automation

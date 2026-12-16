@@ -16,6 +16,7 @@
 #
 #   decoder   backend/core/payloaddecode: the paired timing gate against Cut A's flatten, its planted-slow-native
 #             control, the tracker overhead and the ns-per-declared-cost check.
+#   cache     backend/core/messaging: a bypassed read returns within 5 ms.
 #   settlement  device-management: the reconciler's settlement throughput backstops (scalar 450/s,
 #             keyed 380/s) on real PostgreSQL.
 #
@@ -25,9 +26,8 @@
 #
 # WHEN, AND WHAT A RED RUN MEANS
 #
-# Nightly at an off-peak minute, on every release tag push (the same tag filter as release.yml), and
-# on demand. It runs ALONGSIDE the release workflow, it does not gate it: before cutting a tag,
-# dispatch it against the candidate commit and read the result. Like the other nightlies, a red
+# Nightly, on demand, and called by release.yml at the tag's exact commit. Only a green
+# verdict returns the SHA that unlocks the release guard. As with other nightlies, a red
 # run is the alert: GitHub emails the maintainer when a scheduled workflow fails on the default branch,
 # the `perf lane verdict` job below turns any red group into one named error, and the raw `go test -json` stream is
 # kept as an artifact. A red night with no code change is first a question about the host (a hosted 4-vCPU
@@ -38,9 +38,11 @@ on:
   schedule:
     # 05:53 UTC daily. Not on the hour (the scheduler queues heavily at :00), and clear of the other nightlies.
     - cron: '53 5 * * *'
-  push:
-    tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_call:
+    outputs:
+      sha:
+        description: Commit measured by every passing group
+        value: ${{ jobs.verdict.outputs.sha }}
   workflow_dispatch:
 
 permissions:
@@ -65,6 +67,8 @@ jobs:
           cache: true
       - name: go mod download
         run: hack/go-mod-download.sh --workspace
+      - name: Verify perf package coverage
+        run: python3 hack/ci-test-inventory.py routes
       - name: Decoder timing gates
         working-directory: backend/core
         env:
@@ -72,16 +76,29 @@ jobs:
           DECODE_PERF_GATE: "1"
         run: |
           set -o pipefail
+          expected=(TestPerfGate TestPerfGateGoesRedWithSlowNative TestCostTrackerOverhead TestNativeCostsMatchMeasuredTime)
+          python3 "$GITHUB_WORKSPACE/hack/ci-test-inventory.py" perf github.com/devicechain-io/dc-microservice/payloaddecode '' "${expected[@]}"
           go test -tags perf -count=1 -p 1 -timeout 20m -json ./payloaddecode/ | tee "$RUNNER_TEMP/decoder.json" |
-            "$GITHUB_WORKSPACE/hack/check-perf-count.sh" \
-              TestPerfGate TestPerfGateGoesRedWithSlowNative TestCostTrackerOverhead TestNativeCostsMatchMeasuredTime \
+            "$GITHUB_WORKSPACE/hack/check-perf-count.sh" "${expected[@]}" \
               TestFixedCostNativesDoNotScaleWithTheFrame TestNativeCostChecksFlagUnderDeclaration
+      - name: Cache bypass latency
+        working-directory: backend/core
+        run: |
+          set -o pipefail
+          jq -n --arg src "$GITHUB_WORKSPACE/hack/cache_bypass_perf_test.go" \
+            --arg dst "$PWD/messaging/cache_bypass_perf_test.go" '{Replace:{($dst):$src}}' > "$RUNNER_TEMP/cache-overlay.json"
+          export GOFLAGS="-overlay=$RUNNER_TEMP/cache-overlay.json"
+          python3 "$GITHUB_WORKSPACE/hack/ci-test-inventory.py" perf github.com/devicechain-io/dc-microservice/messaging '' TestCacheBypassLatency
+          go test -tags perf -count=1 -p 1 -timeout 10m -json -run '^TestCacheBypassLatency$' ./messaging/ | tee "$RUNNER_TEMP/cache.json" |
+            "$GITHUB_WORKSPACE/hack/check-perf-count.sh" TestCacheBypassLatency
       - name: Upload the raw test events
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: perf-decoder
-          path: ${{ runner.temp }}/decoder.json
+          path: |
+            ${{ runner.temp }}/decoder.json
+            ${{ runner.temp }}/cache.json
           if-no-files-found: warn
           retention-days: 30
 
@@ -121,10 +138,12 @@ jobs:
         working-directory: backend/services/device-management
         run: |
           set -o pipefail
+          expected=(TestSettlementSustainsFiveHundredPerSecondOnPostgres)
+          python3 "$GITHUB_WORKSPACE/hack/ci-test-inventory.py" perf github.com/devicechain-io/dc-device-management/model integration "${expected[@]}"
           go test -tags 'integration perf' -count=1 -p 1 -timeout 30m -json \
             -run '^TestSettlementSustainsFiveHundredPerSecondOnPostgres$' ./model/ | tee "$RUNNER_TEMP/settlement.json" |
             "$GITHUB_WORKSPACE/hack/check-perf-count.sh" \
-              TestSettlementSustainsFiveHundredPerSecondOnPostgres \
+              "${expected[@]}" \
               TestSettlementSustainsFiveHundredPerSecondOnPostgres/scalar \
               TestSettlementSustainsFiveHundredPerSecondOnPostgres/keyed
       - name: Upload the raw test events
@@ -140,12 +159,16 @@ jobs:
     name: perf lane verdict
     if: always() && github.repository == 'devicechain-io/devicechain'
     needs: [decoder, settlement]
+    outputs:
+      sha: ${{ steps.green.outputs.sha }}
     runs-on: ubuntu-latest
     steps:
       - name: Name what went red
+        id: green
         run: |
           echo "decoder=${{ needs.decoder.result }} settlement=${{ needs.settlement.result }}"
           if [ "${{ needs.decoder.result }}" != success ] || [ "${{ needs.settlement.result }}" != success ]; then
-            echo "::error::PERF LANE RED at ${GITHUB_SHA}: a wall-clock gate failed, or a perf test did not run (see the failing group's log and its perf-* artifact). It gates no merge; read it before tagging."
+            echo "::error::PERF LANE RED at ${GITHUB_SHA}: a wall-clock gate failed, or a perf test did not run (see the failing group's log and its perf-* artifact). Release publishing requires a green result."
             exit 1
           fi
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"

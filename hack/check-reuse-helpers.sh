@@ -30,7 +30,7 @@ cd "$ROOT/backend/tools/patterns"
 
 case "${1:-}" in
   --self-test)
-    go test -count=1 -run 'Lint|Planted|Legitimate|Allowlist|Migrated|Malformed|Sleep|InList|Duration' ./...
+    go test -count=1 -timeout 10m -run 'Lint|Planted|Legitimate|Allowlist|Migrated|Malformed|Sleep|InList|Duration' ./...
     ;;
   "")
     go run . -root "$ROOT" lint

@@ -150,7 +150,7 @@ func (d *DeadmanArmer) ApplyDeviceMembership(e RosterEntry, present bool) {
 	}
 	d.roster[dk] = rosterMember{profileToken: e.ProfileToken, expectedSince: e.ExpectedSince}
 	d.addToProfile(profKey{e.Tenant, e.ProfileToken}, e.DeviceToken)
-	d.armDevice(e)
+	d.armDevice(e, nil)
 }
 
 // ApplyActiveVersion applies one authoritative active-version change (slice 4c-2b-2b feeds it the
@@ -193,18 +193,15 @@ func (d *DeadmanArmer) ApplyActiveVersion(a ActiveEntry) {
 	}
 }
 
-// loadMembership (re)populates the armer's three membership views (active / roster / byProfile) from
-// the authoritative projections WITHOUT arming — the read-only half of a reconcile, shared by the
-// pre-replay gate load (LoadMembership) and the post-replay Reconcile. It does not reset first;
-// callers that need a clean rebuild (Reconcile) reset() beforehand.
-func (d *DeadmanArmer) loadMembership(rosters []RosterEntry, actives []ActiveEntry) {
-	for _, a := range actives {
-		d.active[profKey{a.Tenant, a.ProfileToken}] = activeState{version: a.ActiveVersionToken, publishedAt: a.PublishedAt}
-	}
-	for _, e := range rosters {
-		d.roster[devKey{e.Tenant, e.DeviceToken}] = rosterMember{profileToken: e.ProfileToken, expectedSince: e.ExpectedSince}
-		d.addToProfile(profKey{e.Tenant, e.ProfileToken}, e.DeviceToken)
-	}
+// LoadDevice indexes one unique live row during a rebuild, without arming.
+func (d *DeadmanArmer) LoadDevice(e RosterEntry) {
+	d.roster[devKey{e.Tenant, e.DeviceToken}] = rosterMember{profileToken: e.ProfileToken, expectedSince: e.ExpectedSince}
+	d.addToProfile(profKey{e.Tenant, e.ProfileToken}, e.DeviceToken)
+}
+
+// LoadActive indexes one current profile version, even if it has no devices yet.
+func (d *DeadmanArmer) LoadActive(a ActiveEntry) {
+	d.active[profKey{a.Tenant, a.ProfileToken}] = activeState{version: a.ActiveVersionToken, publishedAt: a.PublishedAt}
 }
 
 // LoadMembership populates the membership views for the publish-time absence gate (AbsenceLive)
@@ -214,7 +211,12 @@ func (d *DeadmanArmer) loadMembership(rosters []RosterEntry, actives []ActiveEnt
 // heartbeat absence timer (a device deleted or superseded while the process was down) is dropped
 // rather than published. Idempotent with the Reconcile that follows, which resets and reloads.
 func (d *DeadmanArmer) LoadMembership(rosters []RosterEntry, actives []ActiveEntry) {
-	d.loadMembership(rosters, actives)
+	for _, a := range actives {
+		d.LoadActive(a)
+	}
+	for _, e := range rosters {
+		d.LoadDevice(e)
+	}
 }
 
 // BindEngine points the armer at the engine it arms. It is called after replay (which may have
@@ -309,13 +311,12 @@ func (d *DeadmanArmer) VersionSuperseded(key core.SeriesKey) bool {
 	return a.version != sr.ProfileVersionToken
 }
 
-// reset clears the three membership views so Reconcile is a full rebuild even when LoadMembership
-// pre-populated them for the gate (a device deleted/superseded during replay must not linger as a
-// stale roster entry the gate would read as live).
-func (d *DeadmanArmer) reset() {
-	d.active = map[profKey]activeState{}
-	d.roster = map[devKey]rosterMember{}
-	d.byProfile = map[profKey]map[string]struct{}{}
+// ResetMembership releases the replay gate's entries before the fresh scan,
+// reusing map capacity without touching the engine's restored timers.
+func (d *DeadmanArmer) ResetMembership() {
+	clear(d.active)
+	clear(d.roster)
+	clear(d.byProfile)
 }
 
 // RemoveTenant drops one tenant's three membership views and reports how many entries it
@@ -371,23 +372,17 @@ func (d *DeadmanArmer) RemoveTenant(tenant string) int {
 // rule's scope is swept (HeartbeatAbsenceKeys, which the ExpectedKeys sweep above cannot see). It runs
 // once, on the startup goroutine, before the live loop.
 func (d *DeadmanArmer) Reconcile(rosters []RosterEntry, actives []ActiveEntry) {
-	d.reset()
-	d.loadMembership(rosters, actives)
+	d.ResetMembership()
+	d.LoadMembership(rosters, actives)
+	d.ReconcileLoaded()
+}
+
+// ReconcileLoaded arms and sweeps only after the entire scan succeeded. Each
+// device has a unique key, and the wheel orders ties by key regardless of map order.
+func (d *DeadmanArmer) ReconcileLoaded() {
 	desired := make(map[core.SeriesKey]struct{})
-	for _, e := range rosters {
-		a, ok := d.active[profKey{e.Tenant, e.ProfileToken}]
-		if !ok {
-			continue
-		}
-		since, ok := d.graceBase(e.ExpectedSince, a.publishedAt)
-		if !ok {
-			continue
-		}
-		for _, sr := range d.reg.AbsenceRulesFor(e.Tenant, a.version) {
-			key := core.SeriesKey{Rule: sr.Compiled.ID, Series: e.DeviceToken}
-			d.engine.SetExpected(key, since)
-			desired[key] = struct{}{}
-		}
+	for k, m := range d.roster {
+		d.armDevice(RosterEntry{Tenant: k.tenant, DeviceToken: k.deviceToken, ProfileToken: m.profileToken, ExpectedSince: m.expectedSince}, desired)
 	}
 	for _, key := range d.engine.ExpectedKeys() {
 		if _, want := desired[key]; !want {
@@ -410,7 +405,7 @@ func (d *DeadmanArmer) Reconcile(rosters []RosterEntry, actives []ActiveEntry) {
 // armDevice arms one device under its profile's active version's absence rules, if the active
 // version is known yet (a device-roster fact that races ahead of the profile's first published-
 // rule fact simply defers — the later ApplyActiveVersion arms it once the version is known).
-func (d *DeadmanArmer) armDevice(e RosterEntry) {
+func (d *DeadmanArmer) armDevice(e RosterEntry, desired map[core.SeriesKey]struct{}) {
 	a, ok := d.active[profKey{e.Tenant, e.ProfileToken}]
 	if !ok {
 		return
@@ -420,7 +415,11 @@ func (d *DeadmanArmer) armDevice(e RosterEntry) {
 		return
 	}
 	for _, sr := range d.reg.AbsenceRulesFor(e.Tenant, a.version) {
-		d.engine.SetExpected(core.SeriesKey{Rule: sr.Compiled.ID, Series: e.DeviceToken}, since)
+		key := core.SeriesKey{Rule: sr.Compiled.ID, Series: e.DeviceToken}
+		d.engine.SetExpected(key, since)
+		if desired != nil {
+			desired[key] = struct{}{}
+		}
 	}
 }
 

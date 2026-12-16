@@ -37,7 +37,7 @@ jobs:
           go-version-file: go.work
       - name: Prove the judges independently
         run: |
-          go test -count=1 -run '^TestF6L' ./backend/tools/apiprobe
+          go test -count=1 -timeout 10m -run '^TestF6L' ./backend/tools/apiprobe
           go build -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
           F6L_PROBE="$RUNNER_TEMP/apiprobe" bash hack/bulk-change-f6l.sh --self-test
       - name: Require both pinned PostgreSQL suites

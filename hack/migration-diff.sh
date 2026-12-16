@@ -289,11 +289,11 @@ if [ "$MODE" = "verify" ]; then
     if [ -n "${DC_F6S_REPORT_DIR:-}" ]; then
       env DC_FLEET_PG_DSN="$f6s_dsn" python3 "$ROOT/hack/f6s-pg-controls.py" --pg-major "${DC_F6S_PG_MAJOR:?set the expected PostgreSQL major}" \
         --image-id "$(docker inspect --format '{{.Image}}' "$CONTAINER")" --output "$DC_F6S_REPORT_DIR" &&
-        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 13 13 < "$DC_F6S_REPORT_DIR/clean.jsonl"
+        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 15 15 < "$DC_F6S_REPORT_DIR/clean.jsonl"
     else
       cd "$ROOT/backend/services/device-management" &&
         env DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGBulkChange' ./model |
-        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 13 13
+        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 15 15
     fi
   ) || {
     echo "device-management's bulk-change real-Postgres suite FAILED" >&2
@@ -389,7 +389,7 @@ if [ "$MODE" = "verify" ]; then
   echo "==> Running dcctl's per-instance database suite"
   if ! dcctl_db_out="$(cd "$ROOT/backend/cli" &&
       DCCTL_TEST_POSTGRES_URL="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
-      go test -count=1 -v -run 'InstanceDatabase|Provisioner|ADropBlockedByASuperuserSession' ./bootstrap 2>&1)"; then
+      go test -count=1 -timeout 10m -v -run 'InstanceDatabase|Provisioner|ADropBlockedByASuperuserSession' ./bootstrap 2>&1)"; then
     printf '%s\n' "$dcctl_db_out"
     echo "dcctl's per-instance database suite FAILED" >&2
     exit 1

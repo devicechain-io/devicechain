@@ -50,6 +50,7 @@ func TestFleetExpiryRejectsSystemContextBeforeDiscovery(t *testing.T) {
 	api, ctx := fleetFixture(t, 0)
 	other := core.WithTenant(context.Background(), "globex")
 	now := time.Now().UTC().Truncate(time.Second)
+	setFleetClock(t, &now)
 	// An unscoped lookup by token would resolve the other tenant's lower ID first.
 	foreign := seedExpiryOperation(t, api, other, "shared", FleetDispatchReady, now)
 	own := seedExpiryOperation(t, api, ctx, "shared", FleetDispatchReady, now)

@@ -826,7 +826,7 @@ func updateIAMRecord(db *gorm.DB, row any, id uint, readAt time.Time, cols map[s
 
 // SetOAuthClientEnabled flips a client's enabled flag in place.
 func (s *Store) SetOAuthClientEnabled(ctx context.Context, c *OAuthClient, enabled bool) error {
-	return s.sys(ctx).Model(c).Update("enabled", enabled).Error
+	return rdb.UpdateLoaded(s.sys(ctx), c, c.UpdatedAt, map[string]any{"enabled": enabled})
 }
 
 // SetOAuthClientSecretHash writes a client's bcrypt secret hash in place (a

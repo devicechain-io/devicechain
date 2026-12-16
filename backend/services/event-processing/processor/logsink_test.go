@@ -6,7 +6,6 @@ package processor
 import (
 	"fmt"
 	"os"
-	"runtime/debug"
 	"testing"
 	"time"
 
@@ -28,15 +27,9 @@ var logSink *dctest.LogSink
 func TestMain(m *testing.M) {
 	logSink = dctest.InstallLogSink()
 	code := m.Run()
-	// The go test timeout is disarmed when m.Run returns. Keep a shutdown
-	// stuck inside the embedded server visible even after the last PASS.
-	watchdog := time.AfterFunc(30*time.Second, func() {
-		debug.SetTraceback("all")
-		panic("processor tests: shared JetStream broker shutdown exceeded 30s")
-	})
-	err := stopSharedBroker()
-	watchdog.Stop()
-	if err != nil {
+	// go test's timeout is disarmed once m.Run returns, so a stuck shutdown would otherwise
+	// stay silent after the last PASS: BoundedTeardown panics with every goroutine stack.
+	if err := dctest.BoundedTeardown("shared JetStream broker shutdown", 30*time.Second, stopSharedBroker); err != nil {
 		fmt.Fprintf(os.Stderr, "processor tests: shared JetStream broker teardown: %v\n", err)
 		if code == 0 {
 			code = 1

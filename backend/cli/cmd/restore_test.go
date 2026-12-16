@@ -39,6 +39,27 @@ func TestInstanceDirectoryHintOnlyForTheInstanceDirectory(t *testing.T) {
 	}
 }
 
+func TestRestoreForceForeignHelpExplainsApplicationLimits(t *testing.T) {
+	cmd := newRestoreCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--help"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	help := strings.Join(strings.Fields(out.String()), " ")
+	for _, want := range []string{
+		"Allow a foreign instance or tenant identity when planning",
+		"Object restore requires the same instance",
+		"a whole-instance backup",
+		"Coverage and loss checks still apply",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("restore --help missing %q", want)
+		}
+	}
+}
+
 func TestRestoreValidationBeforeCluster(t *testing.T) {
 	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "absent"))
 	for _, tc := range []struct {

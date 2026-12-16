@@ -299,6 +299,117 @@ func TestFleetPGBulkChangePostingFence(t *testing.T) {
 	f6sResult(t, "exclusive operation fence excludes posts", "FENCE_BUSY/PLANNED", fmt.Sprintf("%s/%s", post.Outcome, line.Posting))
 }
 
+// releaseWhenBlocked commits the peer once another backend is waiting on a lock the peer
+// holds, running then first, and reports whether that wait was seen. It commits anyway once
+// the bound passes, so a planted defect that never waits still reaches the test's evidence;
+// the clean run then requires the wait, so it cannot pass without its interleaving.
+func releaseWhenBlocked(t *testing.T, api *Api, ctx context.Context, peer *gorm.DB, then func() error) <-chan peerRelease {
+	t.Helper()
+	var pid int64
+	require.NoError(t, peer.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+	done := make(chan peerRelease, 1)
+	go func() {
+		watch := api.RDB.DB(context.WithoutCancel(ctx))
+		var r peerRelease
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			var blocked int64
+			if r.err = watch.Raw("SELECT count(*) FROM pg_stat_activity WHERE pid <> ? AND ? = ANY(pg_blocking_pids(pid))", pid, pid).
+				Scan(&blocked).Error; r.err != nil {
+				done <- r
+				return
+			}
+			if r.observed = blocked > 0; r.observed {
+				break
+			}
+		}
+		if then != nil {
+			if r.err = then(); r.err != nil {
+				done <- r
+				return
+			}
+		}
+		r.err = peer.Commit().Error
+		done <- r
+	}()
+	return done
+}
+
+type peerRelease struct {
+	observed bool
+	err      error
+}
+
+// holdTestFixture is a running operation whose first line is a failing dependency, with the
+// hold write's lock bound raised so the interleaving, not a timeout, decides the test.
+func holdTestFixture(t *testing.T) (*Api, context.Context, *FleetOperation, []FleetOperationLine) {
+	t.Helper()
+	api, ctx, op, lines, _ := f6sPostingFixture(t)
+	require.NoError(t, api.RDB.DB(ctx).Model(&lines[0]).Updates(map[string]any{"attempts": 1,
+		"last_error_code": FleetHoldPostError, "next_attempt_at": time.Now().Add(time.Hour)}).Error)
+	prev := fleetHoldFenceWait
+	fleetHoldFenceWait = "30s"
+	t.Cleanup(func() { fleetHoldFenceWait = prev })
+	return api, ctx, op, lines
+}
+
+func readHoldCode(t *testing.T, api *Api, ctx context.Context, op *FleetOperation) string {
+	t.Helper()
+	var rt FleetOperationRuntime
+	require.NoError(t, api.RDB.DB(ctx).Where("operation_id = ?", op.ID).First(&rt).Error)
+	return rt.HoldCode
+}
+
+// A peer's control transition that commits while a pass waits to store its hold wins: the
+// pass reads the operation under the fence after the transition, never from a snapshot
+// taken before it, and the operation keeps the peer's cleared hold.
+func TestFleetPGBulkChangeHoldAfterATransition(t *testing.T) {
+	api, ctx, op, _ := holdTestFixture(t)
+	peer := api.RDB.DB(ctx).Begin()
+	require.NoError(t, peer.Error)
+	defer peer.Rollback()
+	// The peer pauses the operation under the exclusive fence, as an operator's pause does,
+	// without touching the runtime row, and commits once the hold write waits on it.
+	require.NoError(t, peer.Exec("SELECT pg_advisory_xact_lock(?)", fleetOpKey(op.TenantId, op.ID)).Error)
+	require.NoError(t, peer.Model(&FleetOperation{}).Where("id = ?", op.ID).
+		Updates(map[string]any{"dispatch": FleetDispatchPaused, "execution_epoch": op.ExecutionEpoch + 1}).Error)
+	committed := releaseWhenBlocked(t, api, ctx, peer, nil)
+	stored := api.storeFleetHold(api.RDB.DB(ctx), op, FleetHoldPostError)
+	released := <-committed // joined before any assertion, so teardown never races the peer
+	require.NoError(t, stored, "the hold transaction completes")
+	require.NoError(t, released.err)
+	f6sResult(t, "a hold decided before a committed transition is not stored", "", readHoldCode(t, api, ctx, op))
+	if t.Failed() {
+		return // a planted run fails on its evidence alone
+	}
+	require.True(t, released.observed, "the hold write must have waited on the peer")
+}
+
+// A dependency recovered while the hold write waits for the runtime row (scale pacing holds
+// it in its own transaction) is seen: the hold is judged after the row is locked, never from
+// a snapshot taken before the wait, so a recovered dependency's POST_ERROR is not stored.
+func TestFleetPGBulkChangeHoldAfterARecovery(t *testing.T) {
+	api, ctx, op, lines := holdTestFixture(t)
+	db := api.RDB.DB(ctx)
+	peer := db.Begin()
+	require.NoError(t, peer.Error)
+	defer peer.Rollback()
+	var rt FleetOperationRuntime
+	require.NoError(t, peer.Clauses(clause.Locking{Strength: "UPDATE"}).Where("operation_id = ?", op.ID).First(&rt).Error)
+	committed := releaseWhenBlocked(t, api, ctx, peer, func() error {
+		return api.RDB.DB(context.WithoutCancel(ctx)).Model(&FleetOperationLine{}).Where("id = ?", lines[0].ID).
+			Updates(map[string]any{"attempts": 0, "last_error_code": ""}).Error
+	})
+	stored := api.storeFleetHold(db, op, FleetHoldPostError)
+	released := <-committed // joined before any assertion, so teardown never races the peer
+	require.NoError(t, stored, "the hold transaction completes")
+	require.NoError(t, released.err)
+	f6sResult(t, "a recovered dependency's hold is not stored", "", readHoldCode(t, api, ctx, op))
+	if t.Failed() {
+		return // a planted run fails on its evidence alone
+	}
+	require.True(t, released.observed, "the hold write must have waited on the peer")
+}
+
 func TestFleetPGBulkChangePlannedLineLock(t *testing.T) {
 	api, ctx, op, lines, _ := f6sPostingFixture(t)
 	db := api.RDB.DB(ctx)

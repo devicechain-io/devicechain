@@ -162,7 +162,8 @@ func TestTenantRevisionCheckedAtWrite(t *testing.T) {
 	ctx := t.Context()
 	row, err := s.CreateTenant(ctx, TenantInput{Token: "racing", TierToken: iam.TierGoldToken})
 	require.NoError(t, err)
-	expected := row.EditRevision()
+	expected, err := row.EditRevision()
+	require.NoError(t, err)
 	afterCatalogRead(t, db, func(tx *gorm.DB) bool {
 		_, ok := tx.Statement.Dest.(*iam.Tenant)
 		return ok
@@ -180,6 +181,29 @@ func TestTenantRevisionCheckedAtWrite(t *testing.T) {
 	require.Nil(t, got.AiExternalEnabled)
 }
 
+func TestMfaChangeRollsBackOnTokenReuse(t *testing.T) {
+	s, db := newPurgeTestServiceDB(t)
+	ctx := t.Context()
+	input := TenantInput{Token: "original", TierToken: iam.TierGoldToken}
+	row, err := s.CreateTenant(ctx, input)
+	require.NoError(t, err)
+	afterCatalogRead(t, db, func(tx *gorm.DB) bool {
+		_, ok := tx.Statement.Dest.(*iam.Tenant)
+		return ok
+	}, func() {
+		// Release the token but keep the old row so we can detect a stray write.
+		require.NoError(t, s.iam.UpdateTenantFields(ctx, row, map[string]any{"token": "retired"}))
+		_, err := s.CreateTenant(ctx, input)
+		require.NoError(t, err)
+	})
+	got, err := s.SetTenantMfaRequired(ctx, input.Token, true)
+	require.ErrorIs(t, err, ErrTenantNotFound)
+	require.Nil(t, got)
+	retired, err := s.iam.TenantByToken(ctx, "retired")
+	require.NoError(t, err)
+	require.False(t, retired.MfaRequired)
+}
+
 func TestTenantServiceWritersAdvanceRevision(t *testing.T) {
 	s, _ := newPurgeTestServiceDB(t)
 	ctx := t.Context()
@@ -187,7 +211,8 @@ func TestTenantServiceWritersAdvanceRevision(t *testing.T) {
 	require.NoError(t, err)
 	other, err := s.CreateTenant(ctx, TenantInput{Token: "other", TierToken: iam.TierGoldToken})
 	require.NoError(t, err)
-	wrong := other.EditRevision()
+	wrong, err := other.EditRevision()
+	require.NoError(t, err)
 	_, err = s.UpdateTenant(ctx, row.Token, &TenantUpdateRequest{ExpectedRevision: dcgraphql.OptionalStringOf(wrong)})
 	require.ErrorIs(t, err, iam.ErrCatalogConflict)
 

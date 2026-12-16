@@ -49,7 +49,24 @@ func (s *Service) setTenantMfaRequired(ctx context.Context, tenant, actor string
 	if t.MfaRequired == required {
 		return t, nil
 	}
-	if err := s.iam.SetTenantMfaRequired(ctx, t, required); err != nil {
+	// The write bumps the revision in SQL. Commit only if we can return it
+	// for the same tenant, since a purge can release the token for reuse.
+	var fresh *iam.Tenant
+	err = s.iam.InTransaction(ctx, func(tx *iam.Store) error {
+		if err := tx.SetTenantMfaRequired(ctx, t, required); err != nil {
+			return err
+		}
+		row, err := tx.TenantByToken(ctx, tenant)
+		if err != nil {
+			return err
+		}
+		if row.ID != t.ID {
+			return ErrTenantNotFound
+		}
+		fresh = row
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	label := "required"
@@ -58,5 +75,5 @@ func (s *Service) setTenantMfaRequired(ctx context.Context, tenant, actor string
 	}
 	// Best-effort, like every auth audit row: the setting has already changed.
 	_ = s.iam.RecordAuth(ctx, rdb.AuditOpTenantMfaRequiredChanged, actor, tenant, label)
-	return t, nil
+	return fresh, nil
 }

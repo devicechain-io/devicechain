@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // batchCancelPasses bounds how many times a cancel re-checks its own work.
@@ -38,8 +39,7 @@ const batchCancelPasses = 3
 // on purpose: folding it into AlreadyFinished would report a live, dispatchable command
 // as finished, which is the single lie this whole status vocabulary exists to prevent.
 // Matched is therefore >= the sum, and a difference means "some rows are back in play" —
-// which a second cancel resolves, and which the release path (see ReleaseClaim) stops
-// happening once this cancel is committed.
+// which a second cancel or the next upgraded sweep resolves.
 type BatchCancellation struct {
 	// Cancelled is how many commands this call moved to CANCELLED.
 	Cancelled int
@@ -118,7 +118,28 @@ func (api *Api) CancelCommandBatch(ctx context.Context, batch *CommandBatch) (*B
 				break
 			}
 		}
+		// A v1.16 dispatcher checks the stamp and then releases or parks in a
+		// separate write, which can land after the last pass. Lock every row of
+		// the batch still in play until the stamp commits, and take one more pass
+		// under that lock: a late legacy write then lands after the commit, when
+		// no upgraded claim can see the batch live and the sweep repairs it.
+		// Without the lock an upgraded claim whose snapshot predates the commit
+		// could take that row and send it after this call returned.
+		if tx.Dialector.Name() == "postgres" {
+			if err := lockBatchInPlay(tx, batch.ID); err != nil {
+				return err
+			}
+			cancelled, passCounts, err := cancelBatchPass(tx, batch.ID)
+			if err != nil {
+				return err
+			}
+			result.Cancelled += cancelled
+			counts = passCounts
+		}
 		result.observe(counts)
+		if api.beforeBatchCancelCommit != nil {
+			api.beforeBatchCancelCommit()
+		}
 		if !stamped {
 			// An earlier cancel owns the record. This call still cancelled whatever it
 			// found — a release can have re-armed a row since — but the stored count
@@ -172,6 +193,45 @@ func cancelBatchPass(tx *gorm.DB, batchId uint) (int, map[string]int, error) {
 	}
 	return int(res.RowsAffected), counts, nil
 }
+
+// A v1.16 dispatcher can check cancellation before the stamp commits and
+// requeue or park after the final pass. Reapply the same conditional update
+// on every sweep, leaving SENT rows and the original cancel receipt alone.
+// A row the device was seen to have is left as it is: v1.16 can park one,
+// and CANCELLED would record it NOT_DELIVERED. No upgraded claim takes it.
+func (api *Api) reconcileBatchCancellations(ctx context.Context) error {
+	cancelled := api.cancelledBatchIds(ctx).Select("tenant_id, id").
+		Where("cancelled_at > ?", time.Now().Add(-reconcileHorizon))
+	res := api.RDB.DB(ctx).Model(&Command{}).
+		Where("status IN ?", cancellableStatusStrings()).
+		Where("(tenant_id, batch_id) IN (?)", cancelled).
+		Where("delivered_time IS NULL").
+		Updates(terminalUpdate(CommandCancelled, OutcomeNotDelivered, nil))
+	if res.Error != nil {
+		return res.Error
+	}
+	api.BatchMetrics.recordCancel(cancelDispositionReconciled, int(res.RowsAffected))
+	return nil
+}
+
+// lockBatchInPlay row-locks, in id order, every command of the batch that is
+// SENT or still cancellable, so no other writer can move one until the
+// cancellation commits.
+func lockBatchInPlay(tx *gorm.DB, batchId uint) error {
+	var ids []uint
+	statuses := append([]string{CommandSent.String()}, cancellableStatusStrings()...)
+	return tx.Model(&Command{}).
+		Where("batch_id = ? AND status IN ?", batchId, statuses).
+		Order("id").
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Pluck("id", &ids).Error
+}
+
+// reconcileHorizon bounds the sweep's repair to recently cancelled batches.
+// The legacy write it repairs follows its cancellation by one dispatch round
+// trip, so a day is far more than the race needs while keeping the repair
+// from walking the whole cancellation history on every sweep.
+const reconcileHorizon = 24 * time.Hour
 
 // stillCancellable counts, in a pass's snapshot, the rows a FURTHER pass could still take.
 // It is what decides whether the loop has converged.

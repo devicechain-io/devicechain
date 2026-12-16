@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/ledger"
@@ -29,7 +28,7 @@ type fleetSnapshotActivation struct {
 	lifetime time.Duration
 	observe  rolloutfence.Observe
 	inspect  func(context.Context, []string, rolloutfence.Observe) (rolloutfence.Inspection, error)
-	until    atomic.Pointer[time.Time]
+	until    snapshotLeaseCell
 }
 
 // Kept private until the release gate admits production participation. The
@@ -160,34 +159,40 @@ func (a *fleetSnapshotActivation) verifiedUntil(start time.Time, in rolloutfence
 	return until
 }
 
-func (api *Api) snapshotActivated() bool {
-	if api == nil || api.fleetSnapshots == nil {
-		return false
+func (a *fleetSnapshotActivation) snapshotLease() (snapshotLease, bool) {
+	if !a.reader.Allows(snapshotRequirements()) {
+		return snapshotLease{}, false
 	}
-	a := api.fleetSnapshots
-	until := a.until.Load()
-	return until != nil && time.Now().Before(*until) && a.reader.Allows(snapshotRequirements())
+	cur := a.until.current(time.Now())
+	return *cur, cur.open
+}
+
+func (a *fleetSnapshotActivation) holdsSnapshotLease(l snapshotLease) bool {
+	return a.reader.Allows(snapshotRequirements()) && a.until.holds(l, time.Now())
+}
+
+func (api *Api) snapshotActivated() bool {
+	_, _, ok := api.snapshotLease()
+	return ok
 }
 
 // Pin the transaction to the lease observed before BEGIN. A renewal must
-// never extend a write already waiting on a lock.
-func (api *Api) snapshotDeadline(ctx context.Context) (context.Context, context.CancelFunc, error) {
-	if !api.snapshotActivated() {
-		return nil, nil, errSnapshotInactive
+// never extend a write already waiting on a lock, and the returned check
+// fails once that lease closes, even if a later one has opened since.
+func (api *Api) snapshotDeadline(ctx context.Context) (context.Context, context.CancelFunc, func() bool, error) {
+	src, l, ok := api.snapshotLease()
+	if !ok {
+		return nil, nil, nil, errSnapshotInactive
 	}
-	until := api.fleetSnapshots.until.Load()
-	if until == nil || !time.Now().Before(*until) {
-		return nil, nil, errSnapshotInactive
-	}
-	bounded, cancel := context.WithDeadline(ctx, *until)
-	return bounded, cancel, nil
+	bounded, cancel := context.WithDeadline(ctx, l.until)
+	return bounded, cancel, func() bool { return src.holdsSnapshotLease(l) }, nil
 }
 
 func (api *Api) snapshotWriteTx(db *gorm.DB, guarded bool, write func(*gorm.DB) error) error {
 	if !guarded {
 		return db.Transaction(write)
 	}
-	ctx, cancel, err := api.snapshotDeadline(db.Statement.Context)
+	ctx, cancel, holds, err := api.snapshotDeadline(db.Statement.Context)
 	if err != nil {
 		return err
 	}
@@ -196,7 +201,7 @@ func (api *Api) snapshotWriteTx(db *gorm.DB, guarded bool, write func(*gorm.DB) 
 		if err := write(tx); err != nil {
 			return err
 		}
-		if !api.snapshotActivated() {
+		if !holds() {
 			return errSnapshotInactive
 		}
 		return ctx.Err()

@@ -56,6 +56,12 @@ func TestSnapshotFrozenWaves(t *testing.T) {
 		return err
 	}
 	require.NoError(t, check())
+	for _, column := range []string{"opened_at", "drained_at"} {
+		require.NoError(t, f.db.Model(&waves[0]).Where("wave_no = 0").Update(column, time.Now().UTC()).Error)
+		require.ErrorIs(t, check(), errFleetSnapshotReviewChanged, column)
+		require.NoError(t, f.db.Model(&waves[0]).Where("wave_no = 0").Update(column, nil).Error)
+	}
+	require.NoError(t, check())
 	require.NoError(t, f.db.Model(&waves[0]).Where("wave_no = 0").Update("frozen_size", 2).Error)
 	require.ErrorIs(t, check(), errFleetSnapshotReviewChanged)
 }

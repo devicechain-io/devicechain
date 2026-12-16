@@ -17,8 +17,8 @@ import (
 
 // Only snapshot work can use the tier rate. Resolve before taking any
 // permit locks. A failed refresh must not reuse a previous grant.
-func (api *Api) fleetPacingCaps(ctx context.Context, op *FleetOperation, caps FleetCaps) (FleetCaps, error) {
-	if !api.FleetScalePacing() {
+func (api *Api) fleetPacingCaps(ctx context.Context, op *FleetOperation, caps FleetCaps, scale bool) (FleetCaps, error) {
+	if !scale {
 		return caps, nil
 	}
 	caps.InstancePostsPerSecond = min(caps.InstancePostsPerSecond, ledger.InstancePostsPerSecond)
@@ -55,7 +55,11 @@ func (w *fleetPaceWindow) remaining(now time.Time, limit int) int {
 // Lock in operation, tenant, instance order. The runtime lookup is tenant
 // scoped even when a caller supplies another tenant's operation ID. Only
 // the instance row is shared across tenants. No lock survives into posting.
-func (api *Api) acquireFleetScalePermits(ctx context.Context, opID uint, target string, want, allowed int, caps FleetCaps) (int, error) {
+// errFleetScaleModeChanged rolls a scale permit transaction back when the census that
+// decided the pass's rule closed before the permits were charged.
+var errFleetScaleModeChanged = errors.New("fleet scale pacing withdrawn during the pass")
+
+func (api *Api) acquireFleetScalePermits(ctx context.Context, opID uint, target string, want, allowed int, caps FleetCaps, mode fleetScaleMode) (int, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" {
 		return 0, core.ErrNoTenant
@@ -95,6 +99,10 @@ func (api *Api) acquireFleetScalePermits(ctx context.Context, opID uint, target 
 		if len(windows) != 2 {
 			return gorm.ErrRecordNotFound
 		}
+		// Revalidate the pass's rule after every lock wait, before charging anything.
+		if !mode.holds() {
+			return errFleetScaleModeChanged
+		}
 		// Sample once after all lock waits, never from the caller's clock.
 		now, err := fleetDBNow(tx)
 		if err != nil {
@@ -123,6 +131,11 @@ func (api *Api) acquireFleetScalePermits(ctx context.Context, opID uint, target 
 		}
 		if res.RowsAffected != 1 {
 			return gorm.ErrRecordNotFound
+		}
+		// And once more before commit: a stalled clock read or update must not
+		// commit a charge the census withdrew in the meantime.
+		if !mode.holds() {
+			return errFleetScaleModeChanged
 		}
 		return nil
 	})

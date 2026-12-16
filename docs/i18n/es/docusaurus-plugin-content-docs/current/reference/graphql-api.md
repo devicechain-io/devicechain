@@ -25,7 +25,7 @@ arrancar:
 |---|---|
 | **Páginas de referencia** | [Referencia de los esquemas GraphQL](/reference/graphql/): una página por esquema, con cada consulta, mutación, suscripción y tipo, y su descripción |
 | **Índice** | [`/schema/index.json`](pathname:///schema/index.json) — cada área, su plano de autenticación, su endpoint y su archivo de esquema |
-| **Esquemas** | `/schema/<area>.graphql`, más `-admin` para las cuatro áreas que sirven un plano de administración (`user-management`, `ai-inference`, `event-management` y `device-management`) y `-settings` para user-management |
+| **Esquemas** | `/schema/<area>.graphql`, más `-admin` para las cinco áreas que sirven un plano de administración (`user-management`, `ai-inference`, `outbound-connectors`, `event-management` y `device-management`) y `-settings` para user-management |
 
 Empieza por el índice. Nombra el plano de autenticación en el que reside cada esquema, y el token que
 acepta ese plano, para todas las áreas en un solo sitio. Cada archivo de esquema publicado abre
@@ -75,16 +75,21 @@ son `https://<tu-host>/api/<area>/graphql`:
 
 En Preview, `deviceCapabilityDiscovery(deviceToken:)` en `device-management` lee los enlaces de la versión publicada y activa del perfil de un dispositivo, y requiere `device:read` sin restricción de ámbito. Cuando la autoría de capacidades está habilitada, `setDeviceProfileCapabilityBindings` reemplaza los enlaces del borrador usando la revisión actual y requiere `device:write` sin restricción de ámbito.
 
-Otros cinco endpoints residen en un **plano de token de identidad separado**, no en el plano de
+El **reconocimiento delegado de alarmas (Preview)** en `device-management` permite proponer el reconocimiento de alarmas de un solo cliente. Use `previewDelegatedAlarmAck` y pase los mismos datos y el resumen devuelto a `submitDelegatedAlarmAck` con un identificador de solicitud único. Consulte sus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckReceipts`. Otra persona usa `delegatedAlarmAckForReview` y luego `approveDelegatedAlarmAck` o `rejectDelegatedAlarmAck`. Solo la aprobación reconoce las alarmas.
+
+Otros seis endpoints residen en un **plano de token de identidad separado**, no en el plano de
 inquilino. Están autorizados para el superusuario o el operador:
 
 | Endpoint | Cubre |
 |---|---|
 | `/api/user-management/admin/graphql` | la API de administración de instancia — directorio de identidades, membresías, catálogo de roles, registro de inquilinos y niveles |
 | `/api/user-management/settings/graphql` | ajustes de instancia |
-| `/api/ai-inference/admin/graphql` | proveedores de inferencia registrados por el operador |
+| `/api/ai-inference/admin/graphql` | proveedores de inferencia registrados por el operador y solicitudes de inferencia admitidas por día (`tenantInferenceUsage`, Preview) |
+| `/api/outbound-connectors/admin/graphql` | intentos diarios de envío de conectores (`tenantConnectorUsage`, Preview) |
 | `/api/event-management/admin/graphql` | uso de eventos por inquilino (`tenantEventUsage`), de solo lectura, para operadores |
 | `/api/device-management/admin/graphql` | el emisor de evidencia de cambios masivos: inicializarlo y publicar su documento de confianza público (Preview) |
+
+Ambas consultas de uso en vista previa requieren `usage:read`. Indique `tenant`, `from` y `to` para un máximo de 366 días UTC, incluidas ambas fechas (`YYYY-MM-DD`). Cada `count` es un límite inferior por fecha de registro (`quality` vale `LOWER_BOUND`). Un cero puede indicar que faltan registros.
 
 Cada solicitud `tenantEventUsage` lee los totales diarios y `complete` desde la misma instantánea de la base de datos. `complete=true` significa que las 24 agregaciones horarias están finalizadas; un evento almacenado después de que su hora se finalizara no se cuenta.
 

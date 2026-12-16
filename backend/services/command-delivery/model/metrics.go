@@ -45,6 +45,7 @@ const (
 	cancelDispositionCancelled       = "cancelled"
 	cancelDispositionAlreadySent     = "already_sent"
 	cancelDispositionAlreadyFinished = "already_finished"
+	cancelDispositionReconciled      = "reconciled"
 
 	// codeOtherLabel is where a refusal code this build does not know lands.
 	codeOtherLabel = "other"
@@ -155,7 +156,7 @@ func NewBatchMetrics(ms *core.Microservice) *BatchMetrics {
 			[]string{"code", "bound"}),
 		cancels: ms.NewCounterVec("batch_cancel_commands_total",
 			"Commands examined by a batch cancel, by what the cancel was able to do with "+
-				"each. A standing already_sent share is a brake that keeps arriving late.",
+				"each. Reconciled counts commands cancelled later by the delivery sweep.",
 			[]string{"disposition"}),
 	}
 	m.seedZero()
@@ -202,6 +203,7 @@ func (m *BatchMetrics) seedZero() {
 	m.refusals.WithLabelValues(codeOtherLabel, boundNone)
 	for _, disposition := range []string{
 		cancelDispositionCancelled, cancelDispositionAlreadySent, cancelDispositionAlreadyFinished,
+		cancelDispositionReconciled,
 	} {
 		m.cancels.WithLabelValues(disposition)
 	}

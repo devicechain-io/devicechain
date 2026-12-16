@@ -43,6 +43,7 @@ How to choose:
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions` | `backend/core/rdb` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
+| stop a shared test resource after m.Run without a silent hang | `test.BoundedTeardown`, `test.GuardTeardown` | `backend/core/test` |
 | turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly | `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` | `backend/core/typedvalue` |
 | update a loaded row without clobbering a concurrent edit | `rdb.UpdateIfUnmoved`, `rdb.UpdateLoaded`, `rdb.AdvancingFrom`, `rdb.RefuseIfMoved`, `rdb.NewStaleWriteError` | `backend/core/rdb` |
 | write to the Instance object from dcctl with a compare-and-set that survives the operator's own status writes | `bootstrap.retryInstanceCAS`, `bootstrap.instanceCAS`, `bootstrap.updateInstanceMetadata` | `backend/cli/bootstrap` |
@@ -144,6 +145,14 @@ How to choose:
 - **Example:** backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 - **Not for:** a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 - **Tags:** deadlock, 40P01, 40001, 55P03, unique violation, retry
+
+### stop a shared test resource after m.Run without a silent hang
+
+- **Use:** `test.BoundedTeardown`, `test.GuardTeardown` (`backend/core/test`)
+- **Replaces:** a hand-rolled time.AfterFunc(30*time.Second, func() { debug.SetTraceback("all"); panic(...) }) around a TestMain's shutdown, which go test's own -timeout cannot cover because it is disarmed once m.Run returns
+- **Example:** backend/services/event-processing/processor/logsink_test.go dctest.BoundedTeardown("shared JetStream broker shutdown", 30*time.Second, stopSharedBroker)
+- **Not for:** work inside a test (go test's -timeout covers it), a teardown that may legitimately take minutes (raise the limit instead), or abandoning a hung call: expiry only panics with every goroutine stack
+- **Tags:** TestMain, teardown, shutdown, watchdog, goroutine dump, hang, embedded server
 
 ### turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly
 

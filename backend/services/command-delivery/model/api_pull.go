@@ -201,7 +201,7 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 			Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
 			Where(liveSQL, liveArgs...).
 			Where(heldSQL, heldArgs...).
-			Where("(batch_id IS NULL OR batch_id NOT IN (?))", api.cancelledBatchIds(ctx)).
+			Where("(batch_id IS NULL OR EXISTS (?))", api.liveBatch(ctx)).
 			Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 			Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 			Scopes(api.agentDispatchScope(ctx))
@@ -318,7 +318,6 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 		Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
 		Where(liveSQL, liveArgs...).
 		Where(heldSQL, heldArgs...).
-		Where("(batch_id IS NULL OR batch_id NOT IN (?))", api.cancelledBatchIds(ctx)).
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx))
 	claim = api.withAgentDispatchFence(ctx, claim)

@@ -38,7 +38,7 @@ SPLITS
 ------
 A few packages are long enough that one leg per module would set the run's critical path (core's
 messaging package alone is ~36 minutes of test + race). SPLITS gives such a package its own legs,
-its top-level tests dealt round-robin over N shards by hack/go-leg.sh; the rest of the module runs
+its top-level tests dealt deterministically over N shards by hack/go-leg.sh; the rest of the module runs
 in one catch-all leg that also carries the module's static checks. The catch-all is `go list ./...`
 MINUS the split packages, computed in the leg, so a new package lands there by construction.
 One test too long for any shard to balance is named in ALONE: the shards deal the package's tests
@@ -382,7 +382,7 @@ READERS = [
     ("backend/core", "test/kobase", [".ko.yaml", "hack/check-ko-base-pin.sh", "hack/lib/ko-base-image.sh"], [], "ko_base_pin_test.go"),
     ("backend/tools/docsgql", "decoderfuncs", ["docs/**/decoder-functions.md"], [], "decoderfuncs/decoderfuncs_test.go:19"),
     ("backend/tools/docsgql", "sdlcompat", [SDL], [], "sdlcompat/sdlcompat_test.go:17"),
-    ("backend/tools/docsgql", "sdldesc", [SDL, "backend/services/**/*.go"], [], "sdldesc/sdldesc_test.go:18,241"),
+    ("backend/tools/docsgql", "sdldesc", [SDL, "backend/services/**/*.go", "docs/**"], [], "sdldesc/sdldesc_test.go:18,241, sdldesc/preview_test.go (versioning-policy and graphql-api pages, all locales)"),
     ("backend/tools/docsgql", "apicompat/jsonschema", ["backend/k8s/config/crd/bases/**"], [], "apicompat/jsonschema/jsonschema_test.go:239"),
     # export runs `go test` in backend/core/natsauth through go.work.
     ("backend/tools/docsgql", "apicompat/export", ["backend/core/**", "go.work"], [], "apicompat/export/export.go:46"),
@@ -1627,9 +1627,17 @@ def event_plan(ws, event, mode, integration_plan, smoke_all):
     return s, go, integ, smoke
 
 
+def run_demo_checks(files):
+    # Towerpulse reads simulator Go constants. Harborpulse reads service Go and SDL.
+    # Only exempt known unrelated inputs. --no-renames supplies both sides of moves.
+    safe = r"(?:docs/[^\\\r\n]+\.md|backend/(?:cli|core)/[^\\\r\n]+\.go)"
+    return not files or not all(re.fullmatch(safe, f) for f in files)
+
+
 def cmd_plan():
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     mode = plan_mode(event, os.environ.get("GITHUB_REF", ""))
+    demo_checks = True
     modules = json.loads(os.environ["DISCOVERED_MODULES"])  # the count-cross-checked full list
     integration_plan = json.loads(os.environ["INTEGRATION_PLAN"])
     ws = load_workspace(modules)
@@ -1650,6 +1658,7 @@ def cmd_plan():
             if len(files) > 200:
                 print("  ... and %d more" % (len(files) - 200), file=sys.stderr)
             s = select(ws, files, PackageGraph(ws))
+            demo_checks = s.full or run_demo_checks(files)
         except Exception as e:  # noqa: BLE001 - any failure to select means run everything
             print("::warning::affected-module selection failed (%s: %s); running everything" % (type(e).__name__, e), file=sys.stderr)
             s = full_selection(ws, "the selection itself failed: %s" % e)
@@ -1665,6 +1674,7 @@ def cmd_plan():
     report(ws, s, go, integ, integration_plan, smoke, smoke_all)
     print(json.dumps({"go": go, "integration": integ, "smoke": smoke, "frontend": s.frontend, "migrations": s.migrations, "fleet_runner": s.fleet_runner,
                       "tui_windows": s.tui_windows,
+                      "demo_checks": demo_checks,
                       "full": s.full, "cache_warm": s.cache_warm, "draft": s.draft}, separators=(",", ":")))
 
 
@@ -1891,6 +1901,17 @@ def self_test():
         print(("  ok: " if cond else "  FAIL: ") + what)
         if not cond:
             fails.append(what)
+
+    print("==> demo job selection")
+    expect(not run_demo_checks(["docs/x.md", "backend/cli/x.go", "backend/core/y.go"]),
+           "unrelated docs and Go files skip the demo checks")
+    expect(run_demo_checks([]), "empty diff runs demo checks")
+    for path in ("global.json", "sdks/csharp/Client.cs", "demos/shared/Runtime.cs",
+                 "backend/sims/dc-simulator/sim/towerpulse_model.go",
+                 "backend/services/device-management/model/model_alarm_suppression.go",
+                 "backend/services/device-management/graphql/schema.graphql",
+                 "hack/video-capture/shots/demo.yaml", ".github/workflows/ci.yml", "unknown"):
+        expect(run_demo_checks([path, "docs/x.md"]), path + " (even moved to docs) runs demo checks")
 
     print("==> repository split regressions")
     snapshot = "TestSnapshotCopy100K"

@@ -255,6 +255,7 @@ backend/tools/docsgql/decoderfuncs/decoderfuncs_test.go
 backend/tools/docsgql/docsgql_test.go
 backend/tools/docsgql/sdlcompat/sdlcompat_test.go
 backend/tools/docsgql/sdldesc/fleet_operation_test.go
+backend/tools/docsgql/sdldesc/preview_test.go
 backend/tools/docsgql/sdldesc/sdldesc_test.go
 backend/tools/migrationdiff/chaincheck/main.go
 backend/tools/migrationdiff/harness_test.go

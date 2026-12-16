@@ -42,8 +42,8 @@ PLANTS = {
                           'Where("next_attempt_at IS NOT NULL AND next_attempt_at >= ?",'),
     "posting-due-order": ("PostingSelection", DRIVE, 'Select("id", "ordinal").Order("ordinal").Limit(limit).Find(&due)',
                           'Select("id", "ordinal").Order("ordinal DESC").Limit(limit).Find(&due)'),
-    "posting-dependencies": ("PostingSelection", DRIVE, " AND attempts > 0 AND last_error_code IN ?",
-                             " AND attempts > 1 AND last_error_code IN ?"),
+    "posting-dependencies": ("PostingSelection", DRIVE, 'Where("attempts > 0 AND last_error_code IN ?",',
+                             'Where("attempts > 1 AND last_error_code IN ?",'),
     "posting-unposted-count": ("PostingSelection", "api_fleet_operation.go",
                                'fleetPlannedPredicate + " AND next_attempt_at IS NOT NULL"',
                                'fleetPlannedPredicate + " AND next_attempt_at IS NULL"'),
@@ -93,6 +93,11 @@ PLANTS = {
                                "UpdateColumns"),
     "settlement-unsettled-blocker": ("EvidenceClose", SETTLE, "(l.settlement IS NULL OR (l.settlement='AMBIGUOUS'",
                                      "(l.settlement IS NOT NULL AND (l.settlement='AMBIGUOUS'"),
+    "hold-fence": ("HoldAfterATransition", DRIVE, 'fleetFence(tx, fleetOpKey(op.TenantId, op.ID), true, "HOLD")',
+                   'fleetFence(tx, fleetOpKey(op.TenantId, op.ID+1), true, "HOLD")'),
+    "hold-runtime-lock": ("HoldAfterARecovery", DRIVE,
+                          'row := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("operation_id").',
+                          'row := tx.Select("operation_id").'),
 }
 
 

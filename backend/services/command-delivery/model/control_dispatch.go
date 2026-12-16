@@ -321,9 +321,14 @@ func (v commandControlVerdict) matchesActivation(active control.Activation) bool
 }
 
 // applyDispatch shares the original conditional UPDATE across broker claims,
-// transport confirmations and HTTP pulls. Only enforcing builds take locks.
+// transport confirmations and HTTP pulls. A legacy dispatcher can requeue
+// after cancellation, so check the batch again in the claim itself.
+// The read takes no lock: every claim of a fan-out would otherwise share-lock
+// the same batch row. None is needed, since a cancel pass and a claim meet on
+// the command row, and the cancel either takes it or counts it already sent.
 // The successful CAS is still the only source of a dispatch receipt.
 func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispatchCapture) (bool, error) {
+	q = q.Where("(batch_id IS NULL OR EXISTS (?))", api.liveBatch(q.Statement.Context))
 	if !api.checksControl() {
 		result := q.Updates(updates)
 		return result.RowsAffected == 1, result.Error

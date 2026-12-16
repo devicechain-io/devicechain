@@ -111,6 +111,13 @@ func fleetSnapshotV2(op *FleetOperation) bool {
 		op.ContractVersion == ledger.SnapshotPlanContractVersion && op.PlanningSpec.Valid
 }
 
+// fleetMonitoredScope is what the bulk-change gauges count: every operation this release
+// drives, and every snapshot operation whether or not activation is open right now. A
+// withdrawn census or an unconverged replica must not make running work vanish from them.
+func fleetMonitoredScope(db *gorm.DB) *gorm.DB {
+	return db.Where("(" + fleetDrivableSQL + ") OR (" + fleetSnapshotV2SQL + ")")
+}
+
 func (api *Api) fleetExecutableScope(db *gorm.DB) *gorm.DB {
 	if api.snapshotActivated() {
 		return db.Where("(" + fleetDrivableSQL + ") OR (" + fleetSnapshotV2SQL + " AND active_wave IS NOT NULL)")

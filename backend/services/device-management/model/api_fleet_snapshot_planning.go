@@ -170,7 +170,7 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		return nil, err
 	}
 	var op FleetOperation
-	err = api.snapshotWriteTx(api.RDB.DB(ctx), api.fleetSnapshots != nil, func(tx *gorm.DB) error {
+	err = api.snapshotWriteTx(api.RDB.DB(ctx), api.snapshotSource() != nil, func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 			return err
 		}
@@ -357,7 +357,7 @@ func fleetSnapshotPlanStillLive(tx *gorm.DB, deadline time.Time) error {
 func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID uint, input *fleetSnapshotCopy, beforeCommit func(*gorm.DB) error) (*FleetOperation, bool, error) {
 	var op FleetOperation
 	copied := false
-	guarded := input != nil && api.fleetSnapshots != nil
+	guarded := input != nil && api.snapshotSource() != nil
 	err := api.snapshotWriteTx(api.RDB.DB(ctx), guarded, func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 			return err
