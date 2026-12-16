@@ -213,6 +213,8 @@ jobs:
           cache: true
           cache-dependency-path: "**/go.sum"
 
+      - uses: ./.github/actions/docker-mirror
+
       # kind: install ONLY the binary, pinned. `dcctl install` runs `kind create
       # cluster` itself from its embedded topology (ingress-ready node + host ports
       # 80/443/1883), so this job must never `kind create` -- that would fight dcctl
