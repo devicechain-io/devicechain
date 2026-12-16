@@ -220,7 +220,7 @@ jobs:
           # Preserve the independent count guard above, and also compare exact membership
           # against that reader. Then prove that batches partition the full list: no loss,
           # duplication or substitution can turn a shortened matrix green.
-          batches="$(DISCOVERED_MODULES="$modules" WORKSPACE_MODULES="$(hack/list-workspace-modules.sh)" python3 hack/ci-go-batch.py discover)"
+          batches="$(DISCOVERED_MODULES="$modules" WORKSPACE_MODULES="$(hack/list-workspace-modules.sh)" python3 -I hack/ci-go-batch.py discover)"
           echo "go_batches=$batches" >> "$GITHUB_OUTPUT"
           echo "Go batches: $batches"
           echo "modules=$modules" >> "$GITHUB_OUTPUT"
@@ -380,7 +380,7 @@ jobs:
           # Select first, then remove unselected members from the fixed full-run batches.
           # ci-go-batch compares every original leg payload after flattening; empty batches
           # emit no matrix entry. Split/envtest/slow modules retain their original jobs.
-          sel="$(printf '%s\n' "$sel" | python3 hack/ci-go-batch.py select)"
+          sel="$(printf '%s\n' "$sel" | python3 -I hack/ci-go-batch.py select)"
           go_legs="$(jq -c '.go' <<<"$sel")"
           integ="$(jq -c '.integration' <<<"$sel")"
           integ_device_pg17="$(jq -c '[.[] | select(.modules == "backend/services/device-management")]' <<<"$integ")"
@@ -714,6 +714,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG || needs.discover.outputs.baseline_tag }}
+      GO_TIMING_LAYOUT: ${{ matrix.entry.module }}
+      GO_TIMING_LEG: ${{ matrix.entry.leg }}
     strategy:
       fail-fast: false
       matrix:
@@ -780,6 +782,11 @@ jobs:
           CACHE_HIT: ${{ steps.go-cache.outputs.cache-hit }}
         run: python3 -I hack/ci-cache-warm.py --decide >> "$GITHUB_OUTPUT"
 
+      - name: Record the build cache outcome for Go timings
+        env:
+          CACHE_RESULT: ${{ steps.go-cache.outputs.cache-hit == 'true' && 'hit' || steps.go-cache.outputs.cache-matched-key && 'partial' || 'miss' }}
+        run: echo "GO_TIMING_CACHE=$CACHE_RESULT" >> "$GITHUB_ENV"
+
       - name: Validate selected modules in this batch
         if: matrix.entry.batch
         env:
@@ -834,12 +841,12 @@ jobs:
       - name: go build
         if: matrix.entry.static && steps.warm.outputs.skip != 'true'
         working-directory: ${{ matrix.entry.module }}
-        run: go build ./...
+        run: bash "$GITHUB_WORKSPACE/hack/go-ci-time.sh" "${{ matrix.entry.module }}" build
 
       - name: go vet
         if: matrix.entry.static
         working-directory: ${{ matrix.entry.module }}
-        run: go vet ./...
+        run: bash "$GITHUB_WORKSPACE/hack/go-ci-time.sh" "${{ matrix.entry.module }}" vet
 
       # 🔴 THE OPERATOR'S CRD CARRIES CEL RULES, AND CEL IS ENFORCED BY AN API
       # SERVER — so testing it needs one. envtest supplies a real apiserver+etcd
@@ -1213,6 +1220,15 @@ jobs:
         with:
           path: ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+      # Never publish partial evidence from a failed job or narrowed PR.
+      - name: Upload Go phase timings
+        if: success() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: go-timings-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/go-timings.jsonl
+          if-no-files-found: error
 
   # NOTE: a golangci-lint job is intentionally omitted for now — no golangci-lint
   # release yet supports Go 1.26 (it refuses: "the Go language version used to

@@ -31,6 +31,7 @@ case "$DC_RACE_SCOPE" in
   none) args=() ;;
   *) echo "::error::race_scope is '$DC_RACE_SCOPE', not all, changed or none"; exit 1 ;;
 esac
+started=$EPOCHREALTIME
 hack/go-race.sh "$MODULE" "${args[@]}" 2>&1 | tee "$output_dir/go-race.log"
 # Fixed strings, not a pattern: the module path is data, and a regex
 # here would only be one metacharacter away from matching the wrong
@@ -45,3 +46,4 @@ else
   echo "::error::the race step reached the end without recording a verdict this $GITHUB_EVENT_NAME run may accept for $MODULE. Its green tick would mean nothing, so it fails instead."
   exit 1
 fi
+bash "$GITHUB_WORKSPACE/hack/go-ci-time.sh" "$MODULE" race "$started"
