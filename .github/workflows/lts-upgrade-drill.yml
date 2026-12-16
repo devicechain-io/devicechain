@@ -67,6 +67,8 @@ jobs:
       - name: go mod download
         run: hack/go-mod-download.sh backend/cli
 
+      - uses: ./.github/actions/docker-mirror
+
       - name: Install kind
         run: |
           curl -fsSL -o kind https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64

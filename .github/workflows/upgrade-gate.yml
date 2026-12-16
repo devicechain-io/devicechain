@@ -287,6 +287,8 @@ jobs:
       - name: go mod download
         run: hack/go-mod-download.sh backend/cli
 
+      - uses: ./.github/actions/docker-mirror
+
       # kind: the binary only, pinned to the same version loadtest-gate uses. The
       # rig runs `kind create cluster` itself from deploy/local's config, so this
       # job must never create one -- that would fight the rig for the name.
