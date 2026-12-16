@@ -162,7 +162,8 @@ func TestTenantRevisionCheckedAtWrite(t *testing.T) {
 	ctx := t.Context()
 	row, err := s.CreateTenant(ctx, TenantInput{Token: "racing", TierToken: iam.TierGoldToken})
 	require.NoError(t, err)
-	expected := row.EditRevision()
+	expected, err := row.EditRevision()
+	require.NoError(t, err)
 	afterCatalogRead(t, db, func(tx *gorm.DB) bool {
 		_, ok := tx.Statement.Dest.(*iam.Tenant)
 		return ok
@@ -187,7 +188,8 @@ func TestTenantServiceWritersAdvanceRevision(t *testing.T) {
 	require.NoError(t, err)
 	other, err := s.CreateTenant(ctx, TenantInput{Token: "other", TierToken: iam.TierGoldToken})
 	require.NoError(t, err)
-	wrong := other.EditRevision()
+	wrong, err := other.EditRevision()
+	require.NoError(t, err)
 	_, err = s.UpdateTenant(ctx, row.Token, &TenantUpdateRequest{ExpectedRevision: dcgraphql.OptionalStringOf(wrong)})
 	require.ErrorIs(t, err, iam.ErrCatalogConflict)
 

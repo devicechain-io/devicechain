@@ -192,4 +192,4 @@ func wrapTier(tier *iam.TenantTier, err error) (*AdminTenantTierResolver, error)
 	return &AdminTenantTierResolver{M: *tier}, nil
 }
 
-func (r *AdminTenantTierResolver) Revision() string { return r.M.EditRevision() }
+func (r *AdminTenantTierResolver) Revision() (string, error) { return r.M.EditRevision() }
