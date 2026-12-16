@@ -355,23 +355,72 @@ func TestAStoreGoingDirtyRestartsTheSettleWindow(t *testing.T) {
 		"the window must be measured from the restart, or a resurrection buys nothing")
 }
 
-// TestEveryStoreIsAskedEvenWhenOneFails guards a plausible refactor: aborting the tenant
-// on the first error. A store that is down would then hide every other store's state, so
-// the ledger would say nothing about them and an operator diagnosing a stuck purge would
-// be reading a report shaped by the order the stores happen to be registered in.
+// Broker and KV erasure can discard pending agent kills while the relational
+// rows they protect still exist. Only a clean relational sweep permits either.
+func TestIncompleteRelationalPurgePreservesDependentStores(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		deferred []string
+	}{
+		{name: "failure", err: errors.New("connection refused")},
+		{name: "deferral", deferred: []string{"residual rows"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rel := &fakeStore{name: StoreRelational, err: tc.err, deferred: tc.deferred}
+			broker := &fakeStore{name: StoreBroker}
+			kv := &fakeStore{name: StoreKeyValue}
+			h := newHarness(t, rel, broker, kv)
+			tenant := h.deleteTenant("acme")
+
+			require.NoError(t, h.passResult())
+			require.Equal(t, 1, rel.calls)
+			assert.Zero(t, broker.calls, "broker erasure before relational cleanup")
+			assert.Zero(t, kv.calls, "pending agent kill erased before relational cleanup")
+			require.True(t, h.exists("acme"))
+			line := h.ledger("acme", *tenant.PurgeEpoch)[StoreRelational]
+			require.False(t, line.Complete)
+			if tc.err != nil {
+				require.Contains(t, line.Failure, tc.err.Error())
+			} else {
+				require.Contains(t, line.Deferred, tc.deferred[0])
+			}
+
+			// Time spent blocked cannot count towards settling.
+			h.clock = h.clock.Add(settleWindow)
+			rel.err, rel.deferred = nil, nil
+			require.NoError(t, h.passResult())
+			require.Equal(t, 2, rel.calls)
+			require.Equal(t, 1, broker.calls)
+			require.Equal(t, 1, kv.calls)
+			line = h.ledger("acme", *tenant.PurgeEpoch)[StoreRelational]
+			require.True(t, line.Complete)
+			require.Empty(t, line.Failure)
+			require.Empty(t, line.Deferred)
+			require.True(t, h.exists("acme"), "the first clean pass starts the settle window")
+
+			h.clock = h.clock.Add(settleWindow)
+			require.NoError(t, h.passResult())
+			require.False(t, h.exists("acme"))
+		})
+	}
+}
+
+// Once relational cleanup succeeds, an independent failure must not hide
+// the other stores' results from an operator diagnosing a stuck purge.
 func TestEveryStoreIsAskedEvenWhenOneFails(t *testing.T) {
-	first := &fakeStore{name: "rdb", err: errors.New("connection refused")}
-	second := &fakeStore{name: "broker", rows: 4}
-	h := newHarness(t, first, second)
+	telemetry := &fakeStore{name: StoreTelemetry, err: errors.New("connection refused")}
+	broker := &fakeStore{name: StoreBroker, rows: 4}
+	h := newHarness(t, &fakeStore{name: StoreRelational}, telemetry, broker)
 	tenant := h.deleteTenant("acme")
 
 	h.pass()
 
-	require.Equal(t, 1, first.calls)
-	require.Equal(t, 1, second.calls, "a failing store must not stop the ones after it")
+	require.Equal(t, 1, telemetry.calls)
+	require.Equal(t, 1, broker.calls)
 	lines := h.ledger("acme", *tenant.PurgeEpoch)
-	require.Contains(t, lines["rdb"].Failure, "connection refused")
-	require.True(t, lines["broker"].Complete)
+	require.Contains(t, lines[StoreTelemetry].Failure, "connection refused")
+	require.True(t, lines[StoreBroker].Complete)
 	require.True(t, h.exists("acme"))
 }
 
@@ -414,7 +463,8 @@ func TestCompletionRecordsWhatWasErasedAcrossEveryPass(t *testing.T) {
 // would leave every tenant behind it unpurged, and on a queue drained oldest-first that
 // means one wedged purge freezes every later deletion indefinitely.
 func TestAStuckTenantDoesNotHoldUpTheQueue(t *testing.T) {
-	h := newHarness(t, &fakeStore{name: "rdb", failFor: "wedged"})
+	kv := &fakeStore{name: StoreKeyValue}
+	h := newHarness(t, &fakeStore{name: StoreRelational, failFor: "wedged"}, kv)
 	h.deleteTenant("wedged")
 	h.clock = h.clock.Add(time.Minute) // a later cut, so "wedged" sorts first
 	h.deleteTenant("healthy")
@@ -424,6 +474,8 @@ func TestAStuckTenantDoesNotHoldUpTheQueue(t *testing.T) {
 	h.pass()
 
 	require.True(t, h.exists("wedged"), "the stuck tenant's token stays reserved")
+	require.False(t, kv.erased["wedged"])
+	require.True(t, kv.erased["healthy"])
 	require.False(t, h.exists("healthy"), "a tenant behind a stuck one must still complete")
 }
 

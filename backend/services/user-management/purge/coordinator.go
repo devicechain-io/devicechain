@@ -261,9 +261,9 @@ func (c *Coordinator) pass(ctx context.Context) error {
 	return core.PassResult(visited, failed, lastErr)
 }
 
-// PurgeTenant runs one pass of one tenant's purge: every store erases, the ledger
-// records what each reported, and the purge completes if everything has been clean for
-// the settle window.
+// PurgeTenant runs one pass of one tenant's purge. An incomplete relational
+// sweep stops this tenant's pass. Other store failures are recorded without
+// interrupting independent stores.
 //
 // 🔴 THE FIRST THING IT DOES IS THE INTERLOCK, AND THAT IS THIS FUNCTION'S MOST IMPORTANT
 // LINE. core/tenantpurge.Sweep documents a precondition it deliberately cannot enforce —
@@ -401,6 +401,7 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 		// elapsed. So a per-pass count is ZERO on every pass that could ever complete, and
 		// the row count the deletion record cites as evidence would read 0 for every real
 		// purge while every test using a fake that re-reports its rows looked healthy.
+		var complete bool
 		if err := withOpenPurge(func(tx *iam.Store) error {
 			current, err := tx.PurgeStore(sys, rec.ID, name)
 			if err != nil {
@@ -414,6 +415,7 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 			}
 			started := time.Now()
 			line := c.eraseOne(ctx, store, t.Token, epoch, rec.ID, prior.CleanSince)
+			complete = line.Complete
 			// Only this pass's progress counts towards the metric.
 			c.metrics.recordErase(name, line.Rows, time.Since(started))
 			tally.addLine(line)
@@ -421,6 +423,11 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 			return tx.RecordPurgeStore(sys, line)
 		}); err != nil {
 			return fmt.Errorf("sweeping and recording %q for %q: %w", name, t.Token, err)
+		}
+		// Keep broker messages and pending agent kills in KV until the
+		// relational sweep and its clean ledger entry have both committed.
+		if name == StoreRelational && !complete {
+			return nil
 		}
 	}
 
