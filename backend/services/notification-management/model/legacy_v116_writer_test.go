@@ -193,3 +193,13 @@ func TestClaimLosesToAPageRecordedAfterTheRead(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, won)
 }
+
+func TestLegacyOverwriteBeforeFirstPageStaysUnverified(t *testing.T) {
+	api, ctx := newTestApi(t), tenantCtx("A")
+	require.NoError(t, api.TouchSeverity(ctx, "a", "k", "MAJOR", testCycle, testCycle))
+	require.EqualValues(t, 1, v116TouchSeverity(t, api, ctx, "a", "MINOR"))
+	require.NoError(t, api.RecordNotification(ctx, "a", "k", "CRITICAL", testCycle, testCycle.Add(time.Second)))
+	row := mustState(t, api, ctx, "a")
+	require.Equal(t, "CRITICAL", row.OrderedSeverity)
+	require.True(t, row.SeverityUnverified, "the first page must preserve evidence of the legacy write")
+}

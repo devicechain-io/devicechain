@@ -14,9 +14,58 @@ import (
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-notification-management/model"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestHeldReraiseAfterLegacyWriteToPreviousCycle(t *testing.T) {
+	clock := insideQuiet
+	n, api, adapter, ctx := quietFixture(t, "Europe/Berlin", quietSlots, "", &clock)
+	old := clock.Add(-time.Hour)
+	require.NoError(t, api.RecordNotification(ctx, "a1", "k", "MINOR", old, old))
+	require.NoError(t, api.MarkCleared(ctx, "a1", "k", "MINOR", old, old.Add(time.Minute)))
+	require.NoError(t, n.Notify(ctx, eventAt(dmcontract.AlarmEventRaised, "MAJOR", clock)))
+	require.Len(t, heldRows(t, api, ctx), 1)
+	res := api.RDB.DB(ctx).Model(&model.NotificationState{}).Where("alarm_token = ?", "a1").Update("severity", "MINOR")
+	require.NoError(t, res.Error)
+	require.EqualValues(t, 1, res.RowsAffected)
+
+	policies := enabledPolicies(t, api, ctx)
+	clock = quietEnds
+	require.NoError(t, n.ReleaseHeld(ctx, policies, clock))
+	require.Equal(t, 1, adapter.calls)
+	row := mustOpen(t, api, ctx)
+	require.True(t, row.NeedsSeverityCheck(), "the previous cycle cannot certify this release")
+	n.SuppressionLookup = suppressionFunc(func(context.Context, []string) (map[string]SuppressionStatus, error) {
+		return map[string]SuppressionStatus{"a1": {State: "ACTIVE", Severity: "MINOR"}}, nil
+	})
+	policies[0].EscalateAfterSeconds.Valid, policies[0].EscalateAfterSeconds.Int64 = true, 60
+	clock = clock.Add(time.Minute)
+	require.NoError(t, n.Escalate(ctx, row, policies, clock, 5))
+	require.Equal(t, "MINOR", mustOpen(t, api, ctx).Severity)
+	require.Equal(t, 1, adapter.calls)
+}
+
+func TestHeldReleaseStartsWindowAtDelivery(t *testing.T) {
+	clock := insideQuiet
+	n, api, _, ctx := quietFixture(t, "Europe/Berlin", quietSlots, "", &clock)
+	holdOne(t, n, api, ctx, clock)
+	policies := enabledPolicies(t, api, ctx)
+	policies[0].EscalateAfterSeconds.Valid, policies[0].EscalateAfterSeconds.Int64 = true, 60
+	clock = quietEnds
+	n.adapters[model.ChannelTypeSMTP] = &funcAdapter{fn: func(int) error {
+		clock = clock.Add(90 * time.Second)
+		return nil
+	}}
+	require.NoError(t, n.ReleaseHeld(ctx, policies, clock))
+	row := mustOpen(t, api, ctx)
+	require.True(t, row.FirstNotifiedAt.Time.Equal(clock))
+	require.True(t, row.LastNotifiedAt.Time.Equal(clock))
+	require.True(t, row.EscalationBaseAt.Time.Equal(clock))
+	require.False(t, escalationDue(row, policies[0], clock.Add(59*time.Second), 5))
+	require.True(t, escalationDue(row, policies[0], clock.Add(time.Minute), 5))
+}
 
 func TestLateDeescalationCannotRegressSameCycleSeverity(t *testing.T) {
 	clock := outsideQuiet
@@ -369,12 +418,107 @@ func TestUnverifiedRowIsCheckedFromThePassBatch(t *testing.T) {
 	p.EscalateAfterSeconds.Valid, p.EscalateAfterSeconds.Int64 = true, 10
 	clock = clock.Add(time.Minute)
 	pass := &tenantPass{deadline: time.Now().Add(time.Minute),
-		statuses: map[string]SuppressionStatus{"a1": {State: "ACTIVE", Severity: "WARNING"}},
-		asked:    map[string]bool{"a1": true}}
+		statuses: map[string]SuppressionStatus{"a1": {State: "ACTIVE", Severity: "WARNING"}}}
 	require.NoError(t, n.Escalate(context.WithValue(ctx, tenantPassKey{}, pass), row,
 		[]*model.NotificationPolicy{p}, clock, 5))
 	require.Zero(t, adapter.calls)
 	settled := mustOpen(t, api, ctx)
 	require.False(t, settled.NeedsSeverityCheck())
 	require.Equal(t, "WARNING", settled.Severity)
+}
+
+func TestLegacyWriteRestoringOrderedSeverityStillChecksOwner(t *testing.T) {
+	clock := outsideQuiet
+	n, api, adapter, ctx := quietFixture(t, "", "", "", &clock)
+	raised := clock
+	require.NoError(t, api.RecordNotification(ctx, "a1", "k", "MAJOR", raised, raised))
+	// T3 restores T1's value before the T2 escalation reaches this writer.
+	db := api.RDB.DB(ctx)
+	res := db.Model(&model.NotificationState{}).Where("alarm_token = ?", "a1").Update("severity", "MAJOR")
+	require.NoError(t, res.Error)
+	require.EqualValues(t, 1, res.RowsAffected)
+	require.NoError(t, api.RecordNotification(ctx, "a1", "k", "CRITICAL", raised, raised.Add(time.Second)))
+	row := mustOpen(t, api, ctx)
+	require.False(t, row.NeedsSeverityCheck(), "no local evidence of the T3 write")
+	require.Equal(t, "CRITICAL", row.Severity)
+	p := enabledPolicies(t, api, ctx)[0]
+	require.NoError(t, db.Model(&model.NotificationPolicy{}).Where("id = ?", p.ID).Update("escalate_after_seconds", 10).Error)
+	require.NoError(t, db.Model(&model.NotificationRule{}).Where("policy_id = ?", p.ID).Update("severity", "MAJOR").Error)
+	calls := 0
+	n.SuppressionLookup = suppressionFunc(func(_ context.Context, tokens []string) (map[string]SuppressionStatus, error) {
+		calls++
+		require.Equal(t, []string{"a1"}, tokens)
+		return map[string]SuppressionStatus{"a1": {State: "ACTIVE", Severity: "MAJOR"}}, nil
+	})
+	clock = clock.Add(time.Minute)
+	s := &EscalationScheduler{Api: api, Notifier: n, defaultMax: 5}
+	require.False(t, s.serveTenant(ctx, "acme", nil).failed)
+	require.Equal(t, 1, calls, "look up even when the stored severity matches no rule")
+	require.Equal(t, "MAJOR", mustOpen(t, api, ctx).Severity)
+	require.Zero(t, adapter.calls)
+	require.False(t, s.serveTenant(ctx, "acme", nil).failed)
+	require.Equal(t, 1, adapter.calls)
+}
+
+func TestBatchedClearPreventsReminderWhenLifecycleLookupFails(t *testing.T) {
+	clock := outsideQuiet
+	n, api, adapter, ctx := quietFixture(t, "", "", "", &clock)
+	require.NoError(t, api.RecordNotification(ctx, "a1", "k", "MAJOR", clock, clock))
+	n.AlarmLookup = &fakeAlarmLookup{err: context.DeadlineExceeded}
+	policies := enabledPolicies(t, api, ctx)
+	policies[0].EscalateAfterSeconds.Valid, policies[0].EscalateAfterSeconds.Int64 = true, 10
+	clock = clock.Add(time.Minute)
+	pass := &tenantPass{statuses: map[string]SuppressionStatus{"a1": {State: "CLEARED"}}}
+	require.NoError(t, n.Escalate(context.WithValue(ctx, tenantPassKey{}, pass), mustOpen(t, api, ctx), policies, clock, 5))
+	require.Zero(t, adapter.calls)
+	rows, err := api.NotificationStatesByAlarmToken(ctx, []string{"a1"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.True(t, rows[0].ClearedAt.Valid)
+	require.Zero(t, rows[0].EscalationLevel)
+}
+
+func TestUnverifiedEscalationDecisionsAndClaims(t *testing.T) {
+	for _, reason := range []string{"unavailable", "missing", "invalid"} {
+		t.Run(reason, func(t *testing.T) {
+			clock := outsideQuiet
+			n, api, adapter, ctx := quietFixture(t, "", "", "", &clock)
+			ms := &core.Microservice{InstanceId: "test", FunctionalArea: "notification-management"}
+			ms.UseMetricsRegistry(prometheus.NewRegistry())
+			n.unverified = NewNotifyMetrics(ms).unverified
+			require.NoError(t, api.RecordNotification(ctx, "a1", "k", "MAJOR", clock, clock))
+			require.NoError(t, api.RDB.DB(ctx).Model(&model.NotificationState{}).Where("alarm_token = ?", "a1").
+				Update("severity", "MINOR").Error)
+			row := mustOpen(t, api, ctx)
+			policies := enabledPolicies(t, api, ctx)
+			policies[0].EscalateAfterSeconds.Valid, policies[0].EscalateAfterSeconds.Int64 = true, 10
+			clock = clock.Add(time.Minute)
+			calls := 0
+			n.SuppressionLookup = suppressionFunc(func(context.Context, []string) (map[string]SuppressionStatus, error) {
+				calls++
+				switch reason {
+				case "unavailable":
+					return nil, context.DeadlineExceeded
+				case "missing":
+					return nil, nil
+				default:
+					return map[string]SuppressionStatus{"a1": {State: "ACTIVE", Severity: "unknown"}}, nil
+				}
+			})
+			// Two replicas read the same row. Both decide to page, only one wins.
+			for range 2 {
+				require.NoError(t, n.Escalate(ctx, row, policies, clock, 1))
+			}
+			require.Equal(t, 2, calls)
+			require.Equal(t, 1, adapter.calls)
+			require.Equal(t, 2.0, testutil.ToFloat64(n.unverified.WithLabelValues(reason, "decision")))
+			require.Equal(t, 1.0, testutil.ToFloat64(n.unverified.WithLabelValues(reason, "claim")))
+			clock = clock.Add(time.Minute)
+			capped := mustOpen(t, api, ctx)
+			require.True(t, capped.NeedsSeverityCheck())
+			require.NoError(t, n.Escalate(ctx, capped, policies, clock, 1))
+			require.Equal(t, 2, calls, "a capped alarm gets no next-pass verification")
+			require.Equal(t, 1, adapter.calls)
+		})
+	}
 }

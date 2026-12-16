@@ -363,6 +363,8 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		}
 	}
 	tally := n.deliverAll(rctx, deliveries, message, alarm, model.AttemptTriggerQuietHoursRelease)
+	// Earlier releases and this send may have consumed the entire reminder window.
+	deliveredAt := n.clock()
 	failure := fmt.Errorf("all %d deliveries failed releasing held notifications for alarm %q",
 		len(deliveries), alarm)
 	if tally.delivered > 0 {
@@ -382,7 +384,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 				n.finish(ctx, alarm, []*model.NotificationDeferral{d})
 				n.countHeld(d, quietDroppedPolicy, 1)
 			default:
-				if err := n.settleUndelivered(ctx, alarm, d, outcome, now, failure); err != nil {
+				if err := n.settleUndelivered(ctx, alarm, d, outcome, deliveredAt, failure); err != nil {
 					settleErrs = append(settleErrs, err)
 				}
 			}
@@ -395,16 +397,12 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		// this write is the only record that it happened. Without it the alarm has no throttle
 		// basis and never escalates. Held on the notifier's own Holder (the scheduler has no
 		// message to beat); at-least-once, as dispatch documents.
-		// With no state row, a v1.16 pod that consumed a de-escalation while the page was
-		// held updated nothing and left no trace (it cannot be told from "no de-escalation").
-		// Take the owner's answer when the pass has one, so the first page does not record an
-		// obsolete severity that routes later reminders. Either way the row is recorded
-		// UNVERIFIED: an unavailable lookup keeps the held severity (fail toward paging), and
-		// the scheduler asks the owner again before it routes a reminder, so a failed lookup
-		// here never certifies the held severity for good.
+		// A v1.16 update by token can miss the row or land on the previous
+		// cycle. Neither vouches for this page, even after a successful lookup.
 		recordSeverity := latest.Severity
 		record := n.api.RecordPagedFrom
-		if state == nil {
+		if state == nil || !state.CycleRaisedAt.Valid || event.RaisedTime.IsZero() ||
+			!state.SameCycleAs(event.RaisedTime) || state.NeedsSeverityCheck() {
 			record = n.api.RecordUnverifiedPage
 			// The pass's batched status read already carries the owner's live facts.
 			status := suppressions[alarm]
@@ -422,7 +420,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 			// rather than writing it into the newer cycle as that cycle's first page.
 			var err error
 			recorded, err = record(sctx, alarm, latest.AlarmKey, recordSeverity,
-				event.RaisedTime, now, pagedTargets(tally.targets), eventSource(&event), event.OccurredTime, now)
+				event.RaisedTime, deliveredAt, pagedTargets(tally.targets), eventSource(&event), event.OccurredTime, deliveredAt)
 			return err
 		}); err != nil {
 			log.Error().Err(err).Str("alarm", alarm).
@@ -448,7 +446,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		if outcome == outcomeNoRoute {
 			outcome = outcomeRefused
 		}
-		if err := n.settleUndelivered(ctx, alarm, d, outcome, now, failure); err != nil {
+		if err := n.settleUndelivered(ctx, alarm, d, outcome, deliveredAt, failure); err != nil {
 			errs = append(errs, err)
 		}
 	}
