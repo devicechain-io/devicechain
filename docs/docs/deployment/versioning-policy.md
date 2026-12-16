@@ -123,9 +123,14 @@ Automation review: device-management's `automationReviewPolicy`, `automationRevi
 `approveAutomationReview` and `rejectAutomationReview`, and event-processing's `compareRuleVersions`
 (service-identity only; see [Automation Change Review](../concepts/automation-change-review.md));
 promotion: **covered from v2.0, when approvals move to a common approval model**.
-Delegated alarm acknowledgement: user-management's `delegatedAlarmAckProposalAuthority` and
-`delegatedAlarmAckReviewAuthority`, which answer null unless the process enables them;
-promotion: **covered from v2.0, when approvals move to a common approval model**.
+
+**Delegated alarm acknowledgement (Preview).** The user-management queries `delegatedAlarmAckProposalAuthority` and
+`delegatedAlarmAckReviewAuthority` return null unless enabled. In device-management, proposers use
+`previewDelegatedAlarmAck` and `submitDelegatedAlarmAck`, then read their submissions with
+`delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. Reviewers use `delegatedAlarmAckForReview`,
+`approveDelegatedAlarmAck` and `rejectDelegatedAlarmAck`. The entire workflow becomes **covered from
+v2.0, when approvals move to a common approval model**.
+
 The GraphQL preview surfaces include their dedicated input and result types, fields, arguments and
 enum values, under the same promotion condition as their operations. The `ServiceAccount.agent`
 field is not in preview: it is covered from the release that adds it. Ordinary service-account roles remain covered.
@@ -214,6 +219,11 @@ In **v1.16** snapshot bulk-change capability discovery joins the preview tier: d
 review contract version, driver protocol, supported kinds and limits separately from whether snapshot
 start is activated. It requires `fleet:operate`; scoped members are refused. Promotion: **two minors
 after it joined (default)**.
+
+In **v1.17**, two admin queries enter Preview. The ai-inference query `tenantInferenceUsage` reports
+inference admissions. The outbound-connectors query `tenantConnectorUsage` reports attempted dispatches.
+Both require `usage:read`. The queries and their daily results (`TenantInferenceUsageDay` and
+`TenantConnectorUsageDay`) become covered **two minor releases after entering Preview (default)**.
 
 In **v1.17** the fleet manager joins the preview tier: the `FleetManager` kind
 (`core.devicechain.io/v1alpha1`), the `devicechain-fleet` chart and its values, and the

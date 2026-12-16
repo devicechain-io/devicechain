@@ -83,7 +83,9 @@ v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration`
 它们的提升条件为**从 v2.0 起受兼容性承诺保障，届时审批将采用通用审批模型**。由人在控制台批准；MCP 不提供批准、拒绝或执行工具。普通 MCP 读取工具仍属于上述不受保障的工具目录。
 
 自动化审查：device-management 的 `automationReviewPolicy`、`automationReviewBreakGlass`、`automationReview`、`automationReviews`、`setAutomationReviewPolicy`、`approveAutomationReviewPolicyChange`、`cancelAutomationReviewPolicyChange`、`runAutomationReview`、`approveAutomationReview`、`rejectAutomationReview`，以及 event-processing 的 `compareRuleVersions`（仅限服务身份；参见[自动化变更审查](../concepts/automation-change-review.md)）；提升条件：**从 v2.0 起受兼容性承诺保障，届时审批将采用通用审批模型**。
-委派告警确认：user-management 的 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority`，除非进程启用它们，否则返回 null；提升条件：**从 v2.0 起受兼容性承诺保障，届时审批将采用通用审批模型**。
+
+**委派告警确认（Preview）。** user-management 的 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority` 查询在未启用时返回 null。在 device-management 中，提案人通过 `previewDelegatedAlarmAck` 和 `submitDelegatedAlarmAck` 预览并提交提案，通过 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。审核人使用 `delegatedAlarmAckForReview`、`approveDelegatedAlarmAck` 和 `rejectDelegatedAlarmAck`。整个流程**从 v2.0 起受兼容性承诺保障，届时审批将采用通用审批模型**。
+
 GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及枚举值，提升条件与所属操作相同。`ServiceAccount.agent` 字段不属于预览：从引入它的版本起即受兼容性承诺保护。普通服务账户的角色仍受保障。
 
 批量变更就绪检查从 **v1.9** 起进入预览阶段，预览期限也从该版本开始。
@@ -141,6 +143,8 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 `bulkChangeSnapshotCapabilities` 查询及其 `BulkChangeSnapshotCapabilities` 类型。它将审查契约版本、
 驱动协议、支持的变更种类和各项上限与快照启动是否已激活分开报告。需要 `fleet:operate`；
 带范围的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
+
+在 **v1.17** 中，两项管理查询进入预览阶段。ai-inference 的 `tenantInferenceUsage` 统计已接纳的推理请求，outbound-connectors 的 `tenantConnectorUsage` 统计尝试发送的次数。两者都需要 `usage:read` 权限。这些查询及其每日结果（`TenantInferenceUsageDay` 和 `TenantConnectorUsageDay`）在**进入预览后经过两个次版本（默认）**即受兼容性承诺保障。
 
 在 **v1.17** 中，舰队管理器加入预览层级：`FleetManager` 类型（`core.devicechain.io/v1alpha1`）、
 `devicechain-fleet` chart 及其值，以及 `dcctl fleet-manager install` 和 `dcctl fleet-manager uninstall`
