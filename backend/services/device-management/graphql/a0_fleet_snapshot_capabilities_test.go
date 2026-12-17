@@ -92,7 +92,7 @@ func TestBulkChangeSnapshotCapabilities(t *testing.T) {
 	require.Len(t, errs, 1)
 
 	// A predecessor has no discovery field. Its GraphQL error supplies no capability.
-	const field = `    """Preview. Snapshot bulk change capabilities of the answering build. Requires fleet:operate. A missing answer leaves snapshot bulk changes unavailable."""
+	const field = `    """Snapshot bulk change capabilities of the answering build. Requires fleet:operate. A missing answer leaves snapshot bulk changes unavailable."""
     bulkChangeSnapshotCapabilities: BulkChangeSnapshotCapabilities!
 `
 	priorSDL := strings.Replace(SchemaContent, field, "", 1)

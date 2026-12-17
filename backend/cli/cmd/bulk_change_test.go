@@ -19,20 +19,20 @@ import (
 	"github.com/spf13/pflag"
 )
 
-func TestBulkChangeCommandsArePreviewAndNeverLegacy(t *testing.T) {
+func TestBulkChangeCommandsAreCoveredAndNeverLegacy(t *testing.T) {
 	for _, name := range []string{"plan", "create", "start", "status", "lines", "pause", "resume", "abort", "reverse", "resolve", "state"} {
 		c, rest, err := rootCmd.Find([]string{"bulk-change", name})
 		if err != nil || len(rest) != 0 || c.Name() != name {
 			t.Errorf("bulk-change %s missing: %v %v", name, rest, err)
 			continue
 		}
-		if !strings.HasPrefix(c.Short, "Preview.") || !strings.HasPrefix(c.Long, "Preview.") {
-			t.Errorf("%s help must start Preview.", name)
+		if strings.HasPrefix(c.Short, "Preview.") || strings.HasPrefix(c.Long, "Preview.") {
+			t.Errorf("%s help must not say Preview: the command is covered by the compatibility policy", name)
 		}
 		c.InheritedFlags()
 		check := func(f *pflag.Flag) {
-			if !strings.HasPrefix(f.Usage, "Preview.") {
-				t.Errorf("%s --%s help must start Preview.", name, f.Name)
+			if strings.HasPrefix(f.Usage, "Preview.") {
+				t.Errorf("%s --%s help must not say Preview: the flag is covered by the compatibility policy", name, f.Name)
 			}
 		}
 		c.Flags().VisitAll(check)
