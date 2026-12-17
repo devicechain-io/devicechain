@@ -375,6 +375,12 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 			return err
 		}
+		// Deletes and reads pass the tenant's erasure fence, so without this check a page
+		// of a purged tenant's plan would take its locks, delete, and only then be refused
+		// at its first update, again on every pass and in the purge's way each time.
+		if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
+			return err
+		}
 		if err := fleetFence(tx, fleetOpKey(tenant, opID), false, "CREATE"); err != nil {
 			return err
 		}
@@ -412,11 +418,17 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 			}
 			return nil
 		}
+		// A drop reads no members, so an expired plan leaves its snapshot alone. A v1.17
+		// purge deletes lines and accounting before the snapshot: holding the snapshot
+		// here while waiting for any of those rows would close a cycle with it.
+		if !op.ExpiresAt.Valid || !op.ExpiresAt.Time.After(now) {
+			return fleetDropSnapshotPlan(tx, &op, now, FleetAbortPlanningDropped)
+		}
 		snap, err := fleetSnapshotForPlan(tx, uint(op.SnapshotId.Int64))
 		if err != nil {
 			return err
 		}
-		if snap == nil || !op.ExpiresAt.Valid || !op.ExpiresAt.Time.After(now) || !snap.ExpiresAt.After(now) {
+		if snap == nil || !snap.ExpiresAt.After(now) {
 			return fleetDropSnapshotPlan(tx, &op, now, FleetAbortPlanningDropped)
 		}
 		if input == nil {
@@ -713,6 +725,9 @@ func (api *Api) expireFleetSnapshotPlans(ctx context.Context, now time.Time, lim
 		}
 		d := due[i]
 		op, _, err := api.fleetSnapshotPlanStep(ctx, tenant, d.ID, nil, nil)
+		if errors.Is(err, rdb.ErrTenantPurged) {
+			return dropped, nil // the purge erases the rest
+		}
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return dropped, ctxErr
@@ -741,9 +756,18 @@ func (api *Api) expireFleetSnapshotPlan(ctx context.Context, id uint) error {
 func fleetDropSnapshotPlan(tx *gorm.DB, op *FleetOperation, now time.Time, reason string) error {
 	// Keep line lock order consistent with foreground erasure. The extra ID
 	// distinguishes a full final page from a prefix without counting all rows.
+	//
+	// The locks are not waited for: whoever holds a line may be a purge on its way to a
+	// row this transaction holds. Giving the page up releases everything, and the next
+	// pass tries again.
 	var ids []uint
-	if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Scopes(fleetLineLockOrder).
-		Limit(fleetSnapshotPlanChunk+1).Pluck("id", &ids).Error; err != nil {
+	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Order("id").
+		Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
+		Limit(fleetSnapshotPlanChunk+1).Pluck("id", &ids).Error
+	if rdb.IsLockNotAvailable(err) {
+		return fleetErr(FleetCodeAdmissionBusy, "the snapshot plan's lines are in use; retry")
+	}
+	if err != nil {
 		return err
 	}
 	more := len(ids) > fleetSnapshotPlanChunk

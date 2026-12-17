@@ -5,7 +5,10 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -357,4 +360,56 @@ func TestFleetStripedSettlementPage(t *testing.T) {
 		require.EqualValues(t, i%2-1, row.WaveNo)
 	}
 	require.Equal(t, FleetEvidenceOpen, f.op().Evidence)
+}
+
+// A settlement page can hold lines of several operations, in any order. Every page must
+// take their accounting rows in operation order, or two pages can wait for each other.
+func TestFleetSettlementLocksOperationsInOrder(t *testing.T) {
+	f, op := newStripedPlan(t, 1)
+	first := int64(op.ID)
+	headers := make(map[int64]*fleetSettlementRow)
+	var lines []FleetOperationLine
+	var want []string
+	for i := range int64(8) {
+		id := first + 100 + i
+		header := &fleetSettlementRow{DriverProtocol: 2, AccountingFormat: fleetAccountingStriped, TargetKind: fleetTargetKindSnapshot}
+		if i%2 == 0 {
+			header.AccountingFormat = fleetAccountingLegacy
+			require.NoError(t, f.db.Create(&FleetOperationCounter{OperationId: id}).Error)
+			want = append(want, fmt.Sprintf("counter %d", id), fmt.Sprintf("waves %d", id))
+		} else {
+			for stripe := range int16(2) {
+				for wave := int32(-1); wave < 1; wave++ {
+					require.NoError(t, f.db.Create(&FleetOperationStripe{OperationId: id, Stripe: stripe, WaveNo: wave}).Error)
+				}
+			}
+			want = append(want, fmt.Sprintf("stripes %d [0/-1 0/0 1/-1 1/0]", id))
+		}
+		headers[id] = header
+		for _, line := range []uint{17, 16} {
+			lines = append(lines, FleetOperationLine{ID: line, OperationId: id, WaveNo: sql.NullInt32{Valid: true}})
+		}
+	}
+	slices.Reverse(lines) // the highest operation first
+	var got []string
+	require.NoError(t, f.db.Callback().Query().After("gorm:query").Register("test:operation-order", func(tx *gorm.DB) {
+		if lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking); !ok || lock.Strength != "UPDATE" {
+			return
+		}
+		id := tx.Statement.Clauses["WHERE"].Expression.(clause.Where).Exprs[0].(clause.Expr).Vars[0]
+		switch rows := tx.Statement.Dest.(type) {
+		case *FleetOperationCounter:
+			got = append(got, fmt.Sprintf("counter %v", id))
+		case *[]FleetOperationWave:
+			got = append(got, fmt.Sprintf("waves %v", id))
+		case *[]FleetOperationStripe:
+			var keys []string
+			for _, row := range *rows {
+				keys = append(keys, fmt.Sprintf("%d/%d", row.Stripe, row.WaveNo))
+			}
+			got = append(got, fmt.Sprintf("stripes %v %v", id, keys))
+		}
+	}))
+	require.NoError(t, fleetLockSettlementCounts(f.db, headers, lines))
+	require.Equal(t, want, got)
 }

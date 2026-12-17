@@ -111,6 +111,10 @@ SELECT 15+i,'acme',3,i,(i-1)/16,'PLANNED' FROM generate_series(1,32)i`).Error)
 		"UPDATE fleet_operation_lines SET posting='SKIPPED' WHERE id=25",
 		"UPDATE fleet_operation_lines SET posting='CANCELLED' WHERE id=26",
 		"DELETE FROM fleet_operation_lines WHERE id=16",
+		// 22 and 38 share a stripe, and from here a wave: equal changes must add up.
+		"UPDATE fleet_operation_lines SET wave_no=0 WHERE id=38",
+		"UPDATE fleet_operation_lines SET posting='CANCELLED' WHERE id IN (22,38)",
+		"DELETE FROM fleet_operation_lines WHERE id IN (22,38)",
 	} {
 		require.NoError(t, db.Exec(stmt).Error)
 		check()

@@ -888,6 +888,13 @@ func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
 		return 0, errors.New("bulk-change expiry must not inherit system authority")
 	}
 	db := api.RDB.DB(ctx)
+	if tenant, ok := core.TenantFromContext(ctx); ok {
+		if err := rdb.ReadFenceIfEnforced(ctx, db, tenant); errors.Is(err, rdb.ErrTenantPurged) {
+			return 0, nil // the purge erases these rows; expiring them would only be in its way
+		} else if err != nil {
+			return 0, err
+		}
+	}
 	seen, err := fleetDBNow(db)
 	if err != nil {
 		return 0, err

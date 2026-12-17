@@ -57,6 +57,28 @@ posting text, settlement text, refused_at_plan boolean, code text)`,
 		{2, 1, 15, zero, fleetStripedBuckets{Planned: -1}},
 		{2, 1, 15, one, refused},
 	}, got)
+
+	// Lines 16 and 32 share stripe 0 and wave 0. Each must count, not each distinct
+	// change: equal deltas in one group are what a batch cancellation produces.
+	for _, stmt := range []string{
+		"DELETE FROM old_lines", "DELETE FROM new_lines",
+		`INSERT INTO old_lines VALUES (32,'a',2,0,'PLANNED',NULL,false,''), (16,'a',2,0,'PLANNED',NULL,false,'')`,
+		`INSERT INTO new_lines VALUES (16,'a',2,0,'CANCELLED',NULL,false,''), (32,'a',2,0,'CANCELLED',NULL,false,'')`,
+	} {
+		require.NoError(t, db.Exec(stmt).Error)
+	}
+	for _, tc := range []struct {
+		rows string
+		want fleetStripedBuckets
+	}{
+		{fleetExecutionV2UpdateRows, fleetStripedBuckets{Planned: -2, Cancelled: 2}},
+		{fleetExecutionV2InsertRows, fleetStripedBuckets{Cancelled: 2}},
+		{fleetExecutionV2DeleteRows, fleetStripedBuckets{Planned: -2}},
+	} {
+		got = nil
+		require.NoError(t, db.Raw(fleetStripedDeltaPrefix+tc.rows+fleetStripedDeltaSuffix).Scan(&got).Error)
+		require.Equal(t, []delta{{2, 1, 0, total, tc.want}, {2, 1, 0, zero, tc.want}}, got)
+	}
 }
 
 func TestFleetStripedMigrationBoundaries(t *testing.T) {

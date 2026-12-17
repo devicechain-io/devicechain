@@ -7,7 +7,9 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -120,53 +122,167 @@ func (f snapshotPlannerFixture) planForPurge(striped bool) (*FleetOperation, err
 	return f.plan(fleetSnapshotPlanHooks{})
 }
 
-// During the upgrade a v1.17 purge can still meet this release's planner. It takes no
-// fence and deletes lines before headers, the order the planner also follows. A planner
-// that locked its header when it read it would deadlock with that purge.
+// A v1.17 purge takes no fence of a bulk change. It deletes each table in the order the
+// catalog gives, lines and accounting before operations before snapshots. Stop it after
+// the lines, let this release's expiry run into it, then let it finish.
 func TestFleetExecutionV2PostgresOldPurgePlannerRace(t *testing.T) {
 	armed(t)
 	mgr := driverPGManager(t)
-	const tenant = "old-purge"
+	ready := func(f snapshotPlannerFixture) error { _, err := f.planForPurge(false); return err }
+	for _, tc := range []struct {
+		name  string
+		lines int
+		after string
+		plan  func(snapshotPlannerFixture) error
+	}{
+		{"ready", 3, "fleet_operation_lines", ready},
+		// One page of two is copied.
+		{"partial copy", fleetSnapshotPlanChunk, "fleet_operation_lines", func(f snapshotPlannerFixture) error {
+			_, err := f.plan(fleetSnapshotPlanHooks{afterCommit: func() error { return errSnapshotTestInterrupted }})
+			return err
+		}},
+		// Nothing is copied, so no line is contested and the runtime row is the first.
+		{"empty copy", 0, "fleet_operation_runtime", func(f snapshotPlannerFixture) error {
+			_, err := f.plan(fleetSnapshotPlanHooks{beforeCommit: func(*gorm.DB) error { return errSnapshotTestInterrupted }})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tenant := "old-purge-" + strings.ReplaceAll(tc.name, " ", "-")
+			ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), time.Minute)
+			defer cancel()
+			members := fleetSnapshotPlanChunk + 3
+			dispatch := FleetDispatchPlanning
+			if tc.name == "ready" {
+				members, dispatch = 3, FleetDispatchReady
+			}
+			f := seedSnapshotPlanner(t, NewApi(mgr), ctx, members, true)
+			if err := tc.plan(f); err != nil {
+				require.ErrorIs(t, err, errSnapshotTestInterrupted)
+			}
+			op := f.op()
+			require.Equal(t, dispatch, op.Dispatch)
+			require.Len(t, f.lines(op), tc.lines)
+			require.NoError(t, f.db.Model(op).Update("expires_at", time.Now().Add(-time.Hour)).Error)
+
+			sys := core.WithSystemContext(ctx)
+			plan, err := tenantpurge.Classify(sys, mgr.Database)
+			require.NoError(t, err)
+			attrprotocol.RegisterPurge(plan)
+			purge := mgr.Database.WithContext(sys).Begin()
+			require.NoError(t, purge.Error)
+			defer purge.Rollback()
+			require.NoError(t, plan.BeforeDelete(purge, tenant))
+			var expired chan error
+			deleted := make(map[string]int64)
+			for _, e := range plan.Actionable() {
+				if e.Class != tenantpurge.ClassDirect || e.Table.Schema != "device-management" {
+					continue
+				}
+				out := purge.Exec(fmt.Sprintf(`DELETE FROM %q.%q WHERE %q = ?`, e.Table.Schema, e.Table.Name, e.Column), tenant)
+				require.NoError(t, out.Error, e.Table.Name)
+				deleted[e.Table.Name] = out.RowsAffected
+				if e.Table.Name != tc.after {
+					continue
+				}
+				expired = make(chan error, 1)
+				go func() {
+					_, _, err := f.api.fleetSnapshotPlanStep(ctx, tenant, op.ID, nil, nil)
+					expired <- err
+				}()
+				if tc.lines > 0 {
+					// It must give the page up while the purge still holds the lines.
+					var fe *FleetOperationError
+					select {
+					case err := <-expired:
+						require.ErrorAs(t, err, &fe)
+						require.Equal(t, FleetCodeAdmissionBusy, fe.Code)
+						expired <- nil
+					case <-time.After(time.Second):
+						t.Error("expiry waits for lines the purge holds")
+					}
+					continue
+				}
+				require.Eventually(t, func() bool {
+					var blocked bool
+					return purge.Raw(`SELECT EXISTS (SELECT FROM pg_locks
+WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&blocked).Error == nil && blocked
+				}, 5*time.Second, 5*time.Millisecond)
+			}
+			require.NotNil(t, expired, "the purge never reached %s", tc.after)
+			for table, n := range map[string]int{"fleet_operations": 1, "fleet_target_snapshots": 1, "fleet_operation_lines": tc.lines} {
+				require.EqualValues(t, n, deleted[table], table)
+			}
+			require.NoError(t, purge.Commit().Error)
+			require.False(t, rdb.IsDeadlock(<-expired))
+			var events int64
+			require.NoError(t, mgr.Database.Raw(`SELECT count(*) FROM "device-management".fleet_operation_events WHERE tenant_id = ?`, tenant).Scan(&events).Error)
+			require.Zero(t, events, "expiry wrote for an erased bulk change")
+		})
+	}
+}
+
+// With the tenant's erasure fence planted, expiry must not touch its bulk changes at all:
+// each pass would otherwise hold fences and line locks in the purge's way.
+func TestFleetExecutionV2PostgresExpiryStopsAtTheTenantFence(t *testing.T) {
+	armed(t)
+	mgr := driverPGManager(t)
+	const tenant = "fenced-expiry"
 	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), time.Minute)
 	defer cancel()
 	f := seedSnapshotPlanner(t, NewApi(mgr), ctx, 3, true)
-	op, err := f.planForPurge(false)
+	_, err := f.planForPurge(false)
 	require.NoError(t, err)
+	op := f.op()
 	require.NoError(t, f.db.Model(op).Update("expires_at", time.Now().Add(-time.Hour)).Error)
+	sys := core.WithSystemContext(ctx)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, mgr.Database.WithContext(sys).Create(&rdb.PurgedTenant{Token: tenant, Epoch: now, PlantedAt: now}).Error)
 
-	var armedHook atomic.Bool
-	reached, release := make(chan struct{}), make(chan struct{})
-	armedHook.Store(true)
-	// The planner reads its runtime row straight after its header.
-	require.NoError(t, mgr.Database.Callback().Query().Before("gorm:query").Register("test:planner-read", func(tx *gorm.DB) {
-		if _, ok := tx.Statement.Dest.(*FleetOperationRuntime); ok && armedHook.CompareAndSwap(true, false) {
-			close(reached)
-			<-release
+	var touched atomic.Int64
+	count := func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && strings.HasPrefix(tx.Statement.Schema.Name, "FleetOperation") {
+			touched.Add(1)
 		}
-	}))
-	planned := make(chan error, 1)
-	go func() {
-		_, _, err := f.api.fleetSnapshotPlanStep(ctx, tenant, op.ID, nil, nil)
-		planned <- err
-	}()
-	select {
-	case <-reached:
-	case err := <-planned:
-		t.Fatalf("the planner never read its header: %v", err)
 	}
-	purge := mgr.Database.WithContext(core.WithSystemContext(ctx)).Begin()
-	require.NoError(t, purge.Error)
-	defer purge.Rollback()
-	require.NoError(t, attrprotocol.Mark(purge))
-	require.NoError(t, purge.Exec("SELECT set_config(?, ?, true)", attrprotocol.PurgeTenantSetting, tenant).Error)
-	require.NoError(t, purge.Exec(`DELETE FROM "device-management".fleet_operation_lines WHERE tenant_id = ?`, tenant).Error)
-	close(release)
-	require.Eventually(t, func() bool {
-		var blocked bool
-		return purge.Raw(`SELECT EXISTS (SELECT FROM pg_locks
-WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&blocked).Error == nil && blocked
-	}, 5*time.Second, 5*time.Millisecond)
-	require.NoError(t, purge.Exec(`DELETE FROM "device-management".fleet_operations WHERE tenant_id = ?`, tenant).Error)
-	require.NoError(t, purge.Commit().Error)
-	require.False(t, rdb.IsDeadlock(<-planned))
+	require.NoError(t, mgr.Database.Callback().Query().Before("gorm:query").Register("test:fenced-read", count))
+	require.NoError(t, mgr.Database.Callback().Delete().Before("gorm:delete").Register("test:fenced-delete", count))
+
+	plan, err := tenantpurge.Classify(sys, mgr.Database)
+	require.NoError(t, err)
+	attrprotocol.RegisterPurge(plan)
+	expire := func() error {
+		if _, _, err := f.api.fleetSnapshotPlanStep(ctx, tenant, op.ID, nil, nil); !errors.Is(err, rdb.ErrTenantPurged) {
+			return fmt.Errorf("a planner page of a fenced tenant: %v", err)
+		}
+		n, err := f.api.ExpireFleetOperations(ctx)
+		if err == nil && n != 0 {
+			err = fmt.Errorf("expired %d operations of a fenced tenant", n)
+		}
+		return err
+	}
+	require.NoError(t, expire())
+	stop, stopped := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				stopped <- nil
+				return
+			default:
+			}
+			if err := expire(); err != nil {
+				stopped <- err
+				return
+			}
+		}
+	}()
+	_, sweepErr := tenantpurge.Sweep(sys, mgr.Database, plan, tenant, now, nil)
+	close(stop)
+	require.NoError(t, <-stopped)
+	require.NoError(t, sweepErr)
+	require.Zero(t, touched.Load(), "expiry read or deleted a fenced tenant's bulk change")
+	var left int64
+	require.NoError(t, mgr.Database.Raw(`SELECT count(*) FROM "device-management".fleet_operations WHERE tenant_id = ?`, tenant).Scan(&left).Error)
+	require.Zero(t, left)
 }
