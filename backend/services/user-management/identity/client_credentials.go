@@ -241,6 +241,11 @@ func (m *Manager) ClientCredentials(ctx context.Context, req ClientCredentialsRe
 		rp.record(GrantClientCredentials, acct.ClientId, acct.TenantId, rc)
 		return nil, errInvalidTarget(rc.Desc)
 	}
+	unscoped := unscopedRequest(req.Resources, req.Scope)
+	if unscoped && rp.enforceUnscoped {
+		rp.metrics.countUnscoped(auth.VerdictRejected)
+		return nil, errInvalidScope("specify a scope when requesting a resource")
+	}
 	if !m.saMints.Allow(acct.ClientId) {
 		return nil, errSlowDown(serviceAccountMintLimits.Every)
 	}
@@ -282,10 +287,9 @@ func (m *Manager) ClientCredentials(ctx context.Context, req ClientCredentialsRe
 		log.Warn().Err(err).Msg("Could not record a service account secret's last use.")
 	}
 	m.saTrusted.mark(source, now)
-	// Counted once the token is really minted. Rule 3 is deprecated, not enforced: a resource
-	// with no scope is counted and warned about per client, and served as before in EVERY mode.
+	// Only count observed requests once the token is minted.
 	rp.record(GrantClientCredentials, acct.ClientId, acct.TenantId, rc)
-	if unscopedRequest(req.Resources, req.Scope) {
+	if unscoped {
 		rp.recordUnscoped(acct.ClientId, acct.TenantId)
 	}
 	m.recordAuth(ctx, rdb.AuditOpServiceAccountToken, subject, acct.TenantId)

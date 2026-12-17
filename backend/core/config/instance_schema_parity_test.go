@@ -124,7 +124,7 @@ func TestInstanceSchemaStaticValidation(t *testing.T) {
 		{"shutdown", "terminationGracePeriodSeconds", []string{`null`, `0`, `30`}, []string{`-1`}},
 		{"messaging", "wireFormat", []string{`null`, `""`, `"legacy"`, `"compact"`}, []string{`"other"`}},
 		{"tokenAudience", "enforcement", []string{`null`, `""`, `"enforce"`}, []string{`"observe"`}},
-		{"tokenAudience", "unscopedClientCredentials", []string{`null`, `""`, `"observe"`}, []string{`"enforce"`}},
+		{"tokenAudience", "unscopedClientCredentials", []string{`null`, `""`, `"observe"`, `"enforce"`}, []string{`"off"`}},
 		{"messaging.envelopes", "inboundLingerMillis", []string{`null`, `0`, `10`}, []string{`-1`, `11`}},
 		{"nats.fetch", "batch", []string{`null`, `0`, `1`}, []string{`-1`, `2147483647`}},
 		{"nats.fetch", "aheadHoldBudgetMillis", []string{`null`, `0`, `1`}, []string{`-1`}},
