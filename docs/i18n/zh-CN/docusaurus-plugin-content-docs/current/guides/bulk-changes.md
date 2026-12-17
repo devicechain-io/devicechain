@@ -4,9 +4,11 @@ title: 设备批量变更
 
 # 设备批量变更
 
-**Preview.** 使用 `dcctl bulk-change` 为多个设备规划、创建、启动、查询、暂停、恢复、中止或撤销 `config.set` 变更，并对结果不明确的行作出裁定。它设置或移除一个已声明的 SHARED 配置键。
+使用 `dcctl bulk-change` 为多个设备规划、创建、启动、查询、暂停、恢复、中止或撤销 `config.set` 变更，并对结果不明确的行作出裁定。它设置或移除一个已声明的 SHARED 配置键。
 
-批量变更自 v1.10 起提供，可通过 device-management GraphQL API（`createBulkChange`、`startBulkChange`、`bulkChange` 等操作列于 [GraphQL 模式参考](/reference/graphql/)）以及这些命令使用。两者均为 Preview：可能在次版本中变更。v1.10 之前的服务器返回 **this instance does not serve bulk changes**。滚动升级到 v1.10 期间，发现的模式与处理请求的 Pod 可能不同，且只有已升级的 Pod 会应用行；**still upgrading; retry** 表示应等待后重试。API 不可用不会被报告为令牌不存在。
+批量变更自 v1.10 起提供，可通过 device-management GraphQL API（`createBulkChange`、`startBulkChange`、`bulkChange` 等操作列于 [GraphQL 模式参考](/reference/graphql/)）以及这些命令使用。自 v1.12 起，最初提供的 GraphQL 操作和 `dcctl bulk-change` 命令均受[兼容性政策](../deployment/versioning-policy.md#covered-interfaces)保障。v1.10 之前的服务器返回 **this instance does not serve bulk changes**。滚动升级到 v1.10 期间，发现的模式与处理请求的 Pod 可能不同，且只有已升级的 Pod 会应用行；**still upgrading; retry** 表示应等待后重试。API 不可用不会被报告为令牌不存在。
+
+**预览功能。** 针对快照执行 `config.set` 以及使用 `facets.set`、`devices.setEnabled` 或 `groups.membership` 仍处于预览阶段。通过 `bulkChangeSnapshotCapabilities` 查询快照能力的功能自 v1.18 起受兼容性保障。这些功能的预览状态不会改变现有操作和命令行选项的兼容性保障。
 
 只有实例已为其启用时变更才会执行：当数据库强制执行设备属性写入协议、且你的租户没有孤立属性行时，`dcctl bulk-change readiness` 会在可执行类型中列出 `config.set`。启动和恢复检查的正是这两项。
 
@@ -111,7 +113,7 @@ dcctl bulk-change resolve <token> --all-ambiguous --verdict failed --note "devic
 
 dcctl 在命令开始时登录，因此通过 `--otp` 提供的代码通常足够新。如果服务器仍要求更新的验证（例如登录时使用了恢复码，此处不算数），命令会重新登录一次，并在终端中请求新的身份验证器代码。没有终端时，命令会停止并提示 `--otp`：请使用新代码重新运行命令。只有在该拒绝之后才会重新发送请求，而该拒绝不会写入任何内容。
 
-## 签名证据（Preview） {#signed-evidence}
+## 签名证据 {#signed-evidence}
 
 批量变更的证据可以导出为一个已签名的文件：其中包含它的合约和审批、每个目标的投递与结算结果以及它的日志，取自实例所记录内容的同一个一致视图。审计人员无需访问实例即可离线验证该文件。处于 `DISPATCHED` 或 `ABORTED` 状态的变更，在其证据保留期内都可以导出；`OPEN` 证据表示部分结果仍可能结算，之后再次导出即可包含它们。文件中含有已审批的配置值以及提出和审批该变更的人员姓名，请像保管这些记录一样保管它。
 

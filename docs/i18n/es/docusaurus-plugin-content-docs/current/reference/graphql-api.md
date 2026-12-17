@@ -87,7 +87,7 @@ inquilino. Están autorizados para el superusuario o el operador:
 | `/api/ai-inference/admin/graphql` | proveedores de inferencia registrados por el operador y solicitudes de inferencia admitidas por día (`tenantInferenceUsage`, Preview) |
 | `/api/outbound-connectors/admin/graphql` | intentos diarios de envío de conectores (`tenantConnectorUsage`, Preview) |
 | `/api/event-management/admin/graphql` | uso de eventos por inquilino (`tenantEventUsage`), de solo lectura, para operadores |
-| `/api/device-management/admin/graphql` | el emisor de evidencia de cambios masivos: inicializarlo y publicar su documento de confianza público (Preview) |
+| `/api/device-management/admin/graphql` | Inicializar el emisor de evidencia de cambios masivos y publicar su documento de confianza público. |
 
 Ambas consultas de uso en vista previa requieren `usage:read`. Indique `tenant`, `from` y `to` para un máximo de 366 días UTC, incluidas ambas fechas (`YYYY-MM-DD`). Cada `count` es un límite inferior por fecha de registro (`quality` vale `LOWER_BOUND`). Un cero puede indicar que faltan registros.
 
@@ -1347,14 +1347,14 @@ Cuando se dispare la alerta, lo más probable es que alguien esté probando much
 
 `SECRET_RESUPPLY_REQUIRED` indica que una actualización cambiaría el destino o la presentación de una credencial almacenada. En `updateConnector`, `updateNotificationChannel` o `updateAiProvider`, vuelve a enviar `secret` en la misma solicitud o bórralo con `secret: null`. Para restaurar un conector con otro destino, usa `updateConnector` con la configuración de destino y su credencial.
 
-## Preparación de cambios masivos (Preview) {#fleet-operation-readiness}
+## Preparación de cambios masivos {#fleet-operation-readiness}
 
 En v1.10, las operaciones de flota de dispositivos se llaman **cambios masivos**. Utiliza `bulkChangeReadiness: BulkChangeReadiness!`
 y `BulkChangeEnforcement`. La consulta obsoleta `fleetOperationReadiness` y sus tipos
 `FleetOperationReadiness` / `FleetOperationEnforcement` siguen funcionando para clientes v1.9.
 `dcctl fleet-op readiness` también sigue funcionando y escribe un aviso de una línea en stderr.
 
-Preview. El plano de datos por inquilino de device-management ofrece `bulkChangeReadiness`
+El plano de datos por inquilino de device-management ofrece `bulkChangeReadiness`
 a quienes tienen `fleet:operate`; rechaza a los miembros con ámbito limitado. Informa de la
 versión del protocolo de escritura, el estado actual de cumplimiento en la base de datos, los
 tipos de operación ejecutables y un recuento actualizado de filas huérfanas de atributos y
@@ -1364,15 +1364,15 @@ la versión que instale el cumplimiento, que es v1.10: cuando una instancia term
 ella, el cumplimiento devuelve `ENFORCED`. Un error de lectura del catálogo devuelve `UNREADABLE`
 y conserva los demás datos. Solo un trigger habilitado `ALWAYS` cuenta como `ENFORCED`;
 los modos ordinario, solo réplica y deshabilitado devuelven `DISABLED`. La ausencia o falta de
-coincidencia devuelve `NOT_INSTALLED`. La consulta cuenta filas, así que trátela como un diagnóstico que se ejecuta cuando se necesita la respuesta, no como algo que consultar periódicamente. El plazo de vista previa comienza en v1.9.
+coincidencia devuelve `NOT_INSTALLED`. La consulta cuenta filas, así que trátela como un diagnóstico que se ejecuta cuando se necesita la respuesta, no como algo que consultar periódicamente. La comprobación de preparación entró en vista previa en la v1.9 y está cubierta desde la v1.11.
 
 Desde la v1.10, `executableKinds` incluye `config.set` cuando la aplicación es `ENFORCED` y el
 recuento de filas huérfanas es cero, los mismos dos hechos que comprueban `startBulkChange` y
-`resumeBulkChange`; en otro caso está vacío. Las consultas y mutaciones de cambios masivos
-(`planBulkChange`, `createBulkChange`, `startBulkChange` y las demás) son Preview desde la v1.10;
-consulta [Cambios masivos en dispositivos](../guides/bulk-changes.md).
+`resumeBulkChange`; en otro caso está vacío. Las consultas y mutaciones originales de cambios masivos,
+entre ellas `planBulkChange`, `createBulkChange` y `startBulkChange`, están cubiertas desde la v1.12.
+Consulta [Cambios masivos en dispositivos](../guides/bulk-changes.md).
 
-El comando Preview muestra los mismos cuatro datos y solo termina con éxito si el estado es
+El comando de preparación muestra estos datos y solo termina con éxito si el estado es
 `ENFORCED` y no hay filas huérfanas. En v1.9 se espera una salida distinta de cero. Utiliza
 las mismas opciones de inicio de sesión e instancia que `dcctl attr`:
 
@@ -1380,9 +1380,9 @@ las mismas opciones de inicio de sesión e instancia que `dcctl attr`:
 dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
 ```
 
-## Instantáneas de destino de flota (Preview) {#fleet-target-snapshots}
+## Instantáneas de destino de flota {#fleet-target-snapshots}
 
-Preview desde v1.11. Una instantánea de destino de flota es una lista congelada de los dispositivos
+Cubiertas desde la v1.13. Una instantánea de destino de flota es una lista congelada de los dispositivos
 de un grupo de dispositivos. La instantánea conserva las identidades de los dispositivos que capturó aunque el grupo de origen
 cambie después. Un lector de todo el inquilino ve la lista almacenada. Un lector con ámbito ve solo
 los dispositivos de esa lista que siguen existiendo y que puede leer actualmente dentro de su ámbito. El plano de datos por inquilino de
@@ -1423,12 +1423,11 @@ leer cuando se creó la instantánea, y `deviceCount` cuenta esos. Una instantá
 persona con su propio token de acceso: un agente o una identidad de servicio puede leer una y no
 puede crear una (`AGENT_NOT_PERMITTED`).
 
-Una instantánea todavía no puede indicarse como destino de un cambio masivo, un lote de comandos o
-un despliegue de actualización.
+La consulta de capacidades mediante `bulkChangeSnapshotCapabilities` está cubierta desde la v1.18. Ejecutar un cambio masivo `config.set` sobre una instantánea sigue siendo una función en vista previa que requiere activación explícita. Comprueba `startActivated` antes de iniciarlo. Los lotes de comandos y los despliegues de actualizaciones no admiten instantáneas como destino.
 
-## Resúmenes de estado de flota (Preview) {#fleet-state-summaries}
+## Resúmenes de estado de flota {#fleet-state-summaries}
 
-Preview desde v1.12. `fleetStateSummary` cuenta los dispositivos de un destino según una dimensión,
+Cubiertos desde la v1.14. `fleetStateSummary` cuenta los dispositivos de un destino según una dimensión,
 para que veas cómo está un conjunto de dispositivos antes de cambiarlo y después. Lo ofrece el
 plano de datos por inquilino de device-management, requiere `device:read` y no escribe nada.
 

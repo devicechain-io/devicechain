@@ -4,9 +4,11 @@ title: Cambios masivos en dispositivos
 
 # Cambios masivos en dispositivos
 
-**Preview.** Usa `dcctl bulk-change` para planificar, crear, iniciar, consultar, pausar, reanudar, abortar o revertir un cambio `config.set` en varios dispositivos, y para resolver las líneas que quedaron ambiguas. Establece o elimina una clave de configuración declarada con ámbito SHARED.
+Usa `dcctl bulk-change` para planificar, crear, iniciar, consultar, pausar, reanudar, abortar o revertir un cambio `config.set` en varios dispositivos, y para resolver las líneas que quedaron ambiguas. Establece o elimina una clave de configuración declarada con ámbito SHARED.
 
-Los cambios masivos se sirven desde la v1.10, en la API GraphQL de device-management (`createBulkChange`, `startBulkChange`, `bulkChange` y las demás aparecen en la [referencia del esquema GraphQL](/reference/graphql/)) y mediante estos comandos. Ambos son Preview: pueden cambiar en una versión menor. Un servidor anterior a la v1.10 responde **this instance does not serve bulk changes**. Durante una actualización gradual a la v1.10, el esquema descubierto y el pod que responde pueden diferir, y solo los pods actualizados aplican líneas; **still upgrading; retry** indica que debes esperar y volver a intentarlo. Una API no disponible nunca se presenta como un token inexistente.
+Los cambios masivos se sirven desde la v1.10, en la API GraphQL de device-management (`createBulkChange`, `startBulkChange`, `bulkChange` y las demás aparecen en la [referencia del esquema GraphQL](/reference/graphql/)) y mediante estos comandos. Las operaciones originales de GraphQL y los comandos originales de `dcctl bulk-change` están cubiertos por la [política de compatibilidad](../deployment/versioning-policy.md#covered-interfaces) desde la v1.12. Un servidor anterior a la v1.10 responde **this instance does not serve bulk changes**. Durante una actualización gradual a la v1.10, el esquema descubierto y el pod que responde pueden diferir, y solo los pods actualizados aplican líneas; **still upgrading; retry** indica que debes esperar y volver a intentarlo. Una API no disponible nunca se presenta como un token inexistente.
+
+**Funciones en vista previa.** La ejecución de `config.set` sobre una instantánea y el uso de `facets.set`, `devices.setEnabled` o `groups.membership` siguen en vista previa. La consulta de capacidades mediante `bulkChangeSnapshotCapabilities` está cubierta desde la v1.18. Estas designaciones no modifican las garantías de compatibilidad de las operaciones y opciones existentes.
 
 Un cambio solo se ejecuta cuando la instancia está activada para ello: `dcctl bulk-change readiness` incluye `config.set` entre los tipos ejecutables cuando la base de datos aplica el protocolo de escritura de atributos de dispositivo y tu tenant no tiene filas de atributos huérfanas. Iniciar y reanudar comprueban esos mismos dos hechos.
 
@@ -111,7 +113,7 @@ Resolver, y crear una reversión con una anulación, requieren tu propio inicio 
 
 dcctl inicia sesión al empezar el comando, por lo que un código pasado con `--otp` suele ser lo bastante reciente. Si el servidor aún pide uno más reciente (por ejemplo, porque el inicio de sesión usó un código de recuperación, que aquí no cuenta), el comando vuelve a iniciar sesión una vez y pide un nuevo código de autenticación en el terminal. Sin terminal, se detiene e indica `--otp`: vuelve a ejecutar el comando con un código nuevo. La solicitud solo se reenvía tras ese rechazo, que no escribe nada.
 
-## Evidencia firmada (Preview) {#signed-evidence}
+## Evidencia firmada {#signed-evidence}
 
 La evidencia de un cambio masivo se puede exportar como un único archivo firmado: su contrato y aprobaciones, cada destino con su resultado de envío y de liquidación, y su diario, capturados de una vista coherente de lo que registró la instancia. Un auditor verifica el archivo sin conexión, sin acceso a la instancia. Un cambio `DISPATCHED` o `ABORTED` se puede exportar mientras se conserve su evidencia; una evidencia `OPEN` significa que algunos resultados aún pueden liquidarse, y una exportación posterior los recoge. El archivo contiene los valores de configuración aprobados y los nombres de las personas que propusieron y aprobaron el cambio, así que guárdelo como guardaría esos registros.
 
