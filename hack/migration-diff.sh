@@ -373,7 +373,7 @@ if [ "$MODE" = "verify" ]; then
     exit 1
   fi
   printf '%s\n' "$fleet_storage_out"
-  for storage_test in ReplayAndOldShape Counters PurgeLineWriter ErasureChunks ScalePlanning ScalePlanningCachedRead; do
+  for storage_test in ReplayAndOldShape Counters PurgeLineWriter ErasureChunks ScalePlanning ScalePlanningCachedRead PartitionedDueGenericPlan; do
     if ! grep -q -- "--- PASS: TestFleetExecutionV2Postgres$storage_test (" <<<"$fleet_storage_out"; then
       echo "device-management's protocol-2 storage PostgreSQL suite did not pass $storage_test" >&2
       exit 1
