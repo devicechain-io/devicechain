@@ -4351,6 +4351,18 @@ jobs:
           set -o pipefail
           go test -count=1 -p 2 -timeout 20m ./internal/installtui/... ./internal/installflow/... ./internal/installplain ./internal/installchoice ./internal/proctree ./cmd
 
+      # Exercise both Git Bash path conversion and native PowerShell argument parsing.
+      - name: Pending release recovery commands survive Windows shells
+        working-directory: backend/cli
+        run: |
+          out="$RUNNER_TEMP/recovery.json"
+          rc=0
+          go test -count=1 -timeout 10m -json -run '^TestPrintedRecoveryCommandSurvivesARealShell$' ./bootstrap > "$out" || rc=$?
+          if ! ../../hack/check-fleetpg-count.sh TestPrintedRecoveryCommandSurvivesARealShell 10 1 < "$out" || [ "$rc" -ne 0 ]; then
+            jq -r 'select(.Action == "output") | .Output' "$out"
+            exit 1
+          fi
+
       # The escrow artifact's Windows access-list tests (bootstrap/escrow*_windows_test.go) run
       # nowhere else: the Linux legs do not build them and the windows vet only compiles them. They
       # are run by name, not the whole bootstrap package, because about a dozen of its other tests

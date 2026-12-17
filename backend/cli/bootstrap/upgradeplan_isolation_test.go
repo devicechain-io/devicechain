@@ -13,8 +13,7 @@ import (
 	tfjson "github.com/hashicorp/terraform-json"
 )
 
-// Two runs on one instance plan before either holds the cluster lock, so a rehearsal can sit
-// beside a real upgrade. Each run's saved plan is its own file: the second run's planning and its
+// An admission retry can plan twice in the same root. The second plan and its
 // cleanup must neither replace nor delete the plan the first reviewed and is about to apply.
 func TestTwoRunsOnOneInstanceKeepSeparateSavedPlans(t *testing.T) {
 	root := t.TempDir()
