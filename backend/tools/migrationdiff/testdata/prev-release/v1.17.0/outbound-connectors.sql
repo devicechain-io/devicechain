@@ -11,6 +11,8 @@ ALTER TABLE ONLY "outbound-connectors".connector_versions
 ALTER TABLE ONLY "outbound-connectors".connector_versions ALTER COLUMN id SET DEFAULT nextval('"outbound-connectors".connector_versions_id_seq'::regclass);
 ALTER TABLE ONLY "outbound-connectors".connectors
  ADD CONSTRAINT connectors_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "outbound-connectors".connectors
+ ADD CONSTRAINT connectors_rename_version_id_fkey FOREIGN KEY (rename_version_id) REFERENCES "outbound-connectors".connector_versions(id) DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE ONLY "outbound-connectors".connectors ALTER COLUMN id SET DEFAULT nextval('"outbound-connectors".connectors_id_seq'::regclass);
 ALTER TABLE ONLY "outbound-connectors".lpwan_pending_acks
  ADD CONSTRAINT lpwan_pending_acks_pkey PRIMARY KEY (id);
@@ -35,6 +37,8 @@ CREATE INDEX "idx_outbound-connectors_secrets_name" ON "outbound-connectors".sec
 CREATE INDEX "idx_outbound-connectors_secrets_scope" ON "outbound-connectors".secrets USING btree (scope);
 CREATE INDEX "idx_outbound-connectors_secrets_tenant_id" ON "outbound-connectors".secrets USING btree (tenant_id);
 CREATE INDEX idx_audit_tenant_time ON "outbound-connectors".audit_events USING btree (tenant_id, occurred_time DESC);
+CREATE INDEX idx_connectors_rename_version ON "outbound-connectors".connectors USING btree (rename_version_id);
+CREATE INDEX idx_lpwan_pending_acks_retry ON "outbound-connectors".lpwan_pending_acks USING btree (settling_until) WHERE (ack_frame_counter IS NOT NULL);
 CREATE SCHEMA "outbound-connectors";
 CREATE SEQUENCE "outbound-connectors".audit_events_id_seq
  START WITH 1
@@ -106,7 +110,8 @@ CREATE TABLE "outbound-connectors".connectors (
  name character varying(128),
  description character varying(1024),
  type character varying(64) NOT NULL,
- config jsonb NOT NULL
+ config jsonb NOT NULL,
+ rename_version_id bigint
 );
 CREATE TABLE "outbound-connectors".lpwan_pending_acks (
  id bigint NOT NULL,
@@ -121,7 +126,9 @@ CREATE TABLE "outbound-connectors".lpwan_pending_acks (
  deadline_at timestamp with time zone NOT NULL,
  transmitted_at timestamp with time zone,
  settling_until timestamp with time zone,
- device_ref character varying(256)
+ device_ref character varying(256),
+ ack_frame_counter bigint,
+ unsent_until timestamp with time zone
 );
 CREATE TABLE "outbound-connectors".outbound_connectors_migrations (
  id character varying(255) NOT NULL
