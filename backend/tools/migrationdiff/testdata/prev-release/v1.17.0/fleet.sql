@@ -42,6 +42,10 @@ ALTER TABLE ONLY fleet.provider_instance_operation_approvals
  ADD CONSTRAINT fk_provider_instance_operation_approvals_operation FOREIGN KEY (operation_id) REFERENCES fleet.provider_instance_operations(id);
 ALTER TABLE ONLY fleet.provider_instance_operation_approvals
  ADD CONSTRAINT provider_instance_operation_approvals_pkey PRIMARY KEY (operation_id, terms_digest, approver_issuer, approver_subject, approver_incarnation, approver_sid);
+ALTER TABLE ONLY fleet.provider_instance_operation_deliveries
+ ADD CONSTRAINT fk_provider_instance_operation_deliveries_dispatch FOREIGN KEY (operation_id) REFERENCES fleet.provider_instance_operation_dispatches(operation_id);
+ALTER TABLE ONLY fleet.provider_instance_operation_deliveries
+ ADD CONSTRAINT provider_instance_operation_deliveries_pkey PRIMARY KEY (operation_id);
 ALTER TABLE ONLY fleet.provider_instance_operation_dispatches
  ADD CONSTRAINT fk_provider_instance_operation_dispatches_operation FOREIGN KEY (operation_id) REFERENCES fleet.provider_instance_operations(id);
 ALTER TABLE ONLY fleet.provider_instance_operation_dispatches
@@ -437,6 +441,16 @@ CREATE TABLE fleet.provider_instance_operation_approvals (
  consumed_at timestamp with time zone,
  CONSTRAINT ck_provider_instance_operation_approvals_approver_v1 CHECK (((approver_issuer <> ''::text) AND (approver_subject <> ''::text) AND (approver_incarnation <> ''::text) AND (approver_sid <> ''::text))),
  CONSTRAINT ck_provider_instance_operation_approvals_terms_digest_v1 CHECK ((terms_digest ~ '^sha256:[0-9a-f]{64}$'::text))
+);
+CREATE TABLE fleet.provider_instance_operation_deliveries (
+ operation_id text NOT NULL,
+ dispatch_digest text NOT NULL,
+ revision bigint NOT NULL,
+ attempted boolean NOT NULL,
+ observed_uid text NOT NULL,
+ failures bigint NOT NULL,
+ retry_at timestamp with time zone,
+ quarantine text NOT NULL
 );
 CREATE TABLE fleet.provider_instance_operation_dispatches (
  operation_id text NOT NULL,
