@@ -4,6 +4,8 @@
 package charttest
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -182,7 +184,7 @@ func TestClaimReadinessReleaseCatalogueIsProjectedOnlyIntoTheCensus(t *testing.T
 	}
 	cm := maps[0]
 	if cm.Immutable == nil || !*cm.Immutable || cm.Namespace == "" || !reflect.DeepEqual(cm.Data, map[string]string{"release.json": catalogue}) ||
-		!strings.HasPrefix(cm.Name, "dc-devicechain-claim-readiness-release-") {
+		cm.Name != "dc-devicechain-claim-readiness-release-"+fmt.Sprintf("%x", sha256.Sum256([]byte(catalogue)))[:20] {
 		t.Fatalf("unexpected catalogue ConfigMap: %+v", cm)
 	}
 	sources := censusSources(pods["user-management"])

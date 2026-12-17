@@ -54,7 +54,8 @@ type Image struct {
 }
 
 // Catalogue binds a release's images to the release and the digest of the manifest they came
-// from. Registry is the spelling the instance's workloads are rendered with.
+// from. Registry is normalized (lowercase, no scheme, no trailing slash, no :443); a reader
+// compares image references in the same normalized form.
 type Catalogue struct {
 	Schema         int     `json:"schema"`
 	Release        string  `json:"release"`
@@ -83,7 +84,7 @@ func (c Catalogue) Validate() error {
 	if !digestRE.MatchString(c.ManifestDigest) {
 		return fmt.Errorf("release catalogue manifest digest %q is not sha256:<64 hex>", c.ManifestDigest)
 	}
-	if !hostRE.MatchString(c.Registry) {
+	if !hostRE.MatchString(c.Registry) || NormalizeRegistry(c.Registry) != c.Registry {
 		return fmt.Errorf("release catalogue registry %q is not a registry path", c.Registry)
 	}
 	if len(c.Images) == 0 {
@@ -93,6 +94,7 @@ func (c Catalogue) Validate() error {
 		return fmt.Errorf("release catalogue names %d images, more than %d", len(c.Images), MaxImages)
 	}
 	digests := make(map[string]bool)
+	repositories := make(map[string]bool)
 	claim := func(image, digest string) error {
 		if !digestRE.MatchString(digest) {
 			return fmt.Errorf("image %q: digest %q is not sha256:<64 hex>", image, digest)
@@ -115,6 +117,12 @@ func (c Catalogue) Validate() error {
 		if !pathRE.MatchString(image.Repository) {
 			return fmt.Errorf("image %q: repository %q is not a path under the registry", image.Name, image.Repository)
 		}
+		// The census recognises an image's owner by its repository whatever the digest, so
+		// one repository listed under two names would let a pod of one be read as the other.
+		if repositories[image.Repository] {
+			return fmt.Errorf("image %q: repository %q is listed more than once in the catalogue", image.Name, image.Repository)
+		}
+		repositories[image.Repository] = true
 		if err := claim(image.Name, image.Digest); err != nil {
 			return err
 		}
@@ -148,6 +156,21 @@ func Encode(c Catalogue) ([]byte, error) {
 		return nil, err
 	}
 	return json.Marshal(c)
+}
+
+// NormalizeRegistry is the registry spelling a catalogue records and a reader compares, and
+// the form dcctl compares registries in: surrounding space, an https:// scheme, trailing
+// slashes, case (including the path) and the default :443 are not differences.
+func NormalizeRegistry(r string) string {
+	r = strings.ToLower(strings.TrimSpace(r))
+	r = strings.TrimPrefix(r, "https://")
+	r = strings.TrimRight(r, "/")
+	host, rest, hasPath := strings.Cut(r, "/")
+	host = strings.TrimSuffix(host, ":443")
+	if hasPath {
+		return host + "/" + rest
+	}
+	return host
 }
 
 // Decode reads a catalogue and refuses anything that is not exactly its canonical encoding,

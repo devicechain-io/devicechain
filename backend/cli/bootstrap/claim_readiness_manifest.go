@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"fmt"
 
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-k8s/imageindex"
 	"github.com/devicechain-io/dc-microservice/releasecatalogue"
 	"github.com/devicechain-io/dcctl/releasemanifest"
@@ -23,7 +24,7 @@ var claimReadinessReleaseValue = []string{"claimReadinessCensus", "release"}
 // must then clear no pod by digest. With pins, a manifest that does not yield a catalogue is an
 // error, never an empty answer: the run is deploying the release the catalogue would describe.
 func claimReadinessCatalogue(registry string, pins map[string]releasemanifest.Artifact) (string, error) {
-	if pins == nil {
+	if len(pins) == 0 {
 		return "", nil
 	}
 	m, err := StampedReleaseManifest()
@@ -34,10 +35,11 @@ func claimReadinessCatalogue(registry string, pins map[string]releasemanifest.Ar
 	if err != nil {
 		return "", fmt.Errorf("deriving the claim readiness release catalogue: %w", err)
 	}
+	// nil when the record names no functional-area image: there is nothing to clear by digest.
 	return string(raw), nil
 }
 
-// releaseCatalogueFor binds every image of a validated index manifest to the manifest's
+// releaseCatalogueFor binds every functional-area image of a validated index manifest to the manifest's
 // release and digest, in the catalogue's canonical encoding. Each image's children come from
 // the image index bytes the manifest carries, re-validated against the image's digest here, so
 // no child is accepted that the pushed index does not name.
@@ -50,9 +52,17 @@ func releaseCatalogueFor(m releasemanifest.Manifest, registry string) ([]byte, e
 		return nil, err
 	}
 	catalogue := releasecatalogue.Catalogue{
-		Schema: releasecatalogue.Schema, Release: m.Release, ManifestDigest: digest, Registry: registry,
+		Schema: releasecatalogue.Schema, Release: m.Release, ManifestDigest: digest,
+		Registry: releasecatalogue.NormalizeRegistry(registry),
 	}
 	for _, artifact := range m.Images() {
+		// Only functional-area images: they are the release's own single-binary service images,
+		// the only ones the chart runs with the instance's credentials. The console, the
+		// operator, the broker and its admin are never cleared by digest, so a pod running one
+		// of them with the instance's credentials stays a possible writer.
+		if !functionalarea.Known(functionalarea.FunctionalArea(artifact.Name)) {
+			continue
+		}
 		children, err := imageindex.ValidateRelease(artifact.Index, artifact.Digest)
 		if err != nil {
 			return nil, fmt.Errorf("image %q: %w", artifact.Name, err)
@@ -62,6 +72,9 @@ func releaseCatalogueFor(m releasemanifest.Manifest, registry string) ([]byte, e
 			image.Children = append(image.Children, releasecatalogue.Child{Platform: child.Platform, Digest: child.Digest})
 		}
 		catalogue.Images = append(catalogue.Images, image)
+	}
+	if len(catalogue.Images) == 0 {
+		return nil, nil
 	}
 	return releasecatalogue.Encode(catalogue)
 }
