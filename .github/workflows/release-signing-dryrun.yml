@@ -436,21 +436,21 @@ jobs:
           proved charts/devicechain-fleet "$FLEET_DIGEST"
           grep -Fxq "Charts verified: 2" verdict.log
 
-          # Control: a fleet chart this workflow SIGNED but never attested. Its digest is unique to
-          # the run, so no earlier run's attestation can stand in for the missing one.
-          mkdir unattested
-          helm package deploy/helm/devicechain-fleet --version "${TAG#v}" \
-            --app-version "$TAG-unattested-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --destination unattested
-          helm push "unattested/devicechain-fleet-${TAG#v}.tgz" "oci://$REG/charts" 2>&1 | tee unattested.log
-          digest="$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' unattested.log | tail -n1)"
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$digest" != "$FLEET_DIGEST" ]] || { echo "::error::no digest of its own for the unattested chart"; exit 1; }
-          hack/sign-release-image.sh "$REG/charts/devicechain-fleet@$digest" --no-sbom
+          # Control: a fleet chart this workflow SIGNED but never attested: the genuine manifest
+          # with one more annotation, so its blobs are complete and its digest is unique to the
+          # run, and no earlier run's attestation can stand in for the missing one.
+          fleet="$REG/charts/devicechain-fleet"
+          oras manifest fetch "$fleet@$FLEET_DIGEST" |
+            jq -c --arg run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" '.annotations["io.devicechain.dryrun"] = $run' >unattested.json
+          digest="sha256:$(sha256sum <unattested.json | cut -d' ' -f1)"
+          oras manifest push --media-type application/vnd.oci.image.manifest.v1+json "$fleet:${TAG#v}" unattested.json
+          hack/sign-release-image.sh "$fleet@$digest" --no-sbom
           rc=0
           verify >verdict.log 2>&1 || rc=$?
           cat verdict.log
           if [[ $rc != 1 ]] ||
              ! grep -Fxq "  ok    charts/devicechain-fleet  signature  $digest" verdict.log ||
-             ! grep -Fxq "  FAIL  charts/devicechain-fleet  provenance  ($REG/charts/devicechain-fleet@$digest)" verdict.log ||
+             ! grep -Fxq "  FAIL  charts/devicechain-fleet  provenance  ($fleet@$digest)" verdict.log ||
              ! grep -Fq " 1 check(s) FAILED for $TAG" verdict.log; then
             echo "::error::a signed but unattested fleet chart must fail at provenance, and only there"; exit 1
           fi
