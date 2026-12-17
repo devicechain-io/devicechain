@@ -79,6 +79,10 @@ var pendingOwnershipUpsert = rdb.NewColumnUpsert(pendingOwnershipTenant, []strin
 // database, which can outlast the whole erasure, and the ordinary fence no longer stands then.
 // Without this, the fact would come back for a tenant that is gone, and nothing would remove it:
 // the orphan sweep visits only tenants that exist.
+//
+// The erasure's end and the fact's time come from different clocks, so an ownership change made
+// within their skew of a re-created tenant's start can be refused too; the orphan sweep then
+// stamps that device's live view from the authority (reconcileOwners).
 func stagePendingOwnership(tx *gorm.DB, token string, inc int64, owners rdb.Anchors, at time.Time) (int64, error) {
 	tenant, ok := core.TenantFromContext(tx.Statement.Context)
 	if !ok {
