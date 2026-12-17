@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -84,6 +85,68 @@ exit 42''',
                                      ["5", "15", "45"][:want_calls - 1])
                     if want_status == 0:
                         self.assertEqual(result.stdout, "ready\n")
+
+    def retry_run(self, diagnostic, success_on, attempts="4"):
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            for name, body in {
+                "sleep": ":",
+                "cmd": '''echo "$*" >> calls
+if [ "$(wc -l < calls)" -eq "$SUCCESS_ON" ]; then echo ref-ok; exit 0; fi
+echo "stdout-of-a-failed-attempt"
+echo "$DIAGNOSTIC" >&2
+exit 42''',
+            }.items():
+                path = directory / name
+                path.write_bytes(("#!/usr/bin/env bash\n" + body + "\n").encode())
+                path.chmod(0o755)
+            (directory / "calls").write_text("")
+            env = dict(os.environ, PATH=work + os.pathsep + os.environ["PATH"], CI_RETRY_ATTEMPTS=attempts,
+                       DIAGNOSTIC=diagnostic, SUCCESS_ON=str(success_on))
+            result = subprocess.run([BASH, ROOT / "hack/ci-retry.sh", "./cmd", "build"], cwd=work, env=env,
+                                    capture_output=True, text=True, timeout=12)
+            return result, len((directory / "calls").read_text().splitlines())
+
+    def test_retry_verdict(self):
+        for diagnostic, want_status, want_calls in [
+            # Failures the pipelines really had.
+            ("UNAVAILABLE: Rate exceeded", 0, 2),
+            ("error getting matching image from index: GET https://cgr.dev/v2/chainguard/static/manifests/latest: UNAVAILABLE: Rate exceeded", 0, 2),
+            ("go.uber.org/zap@v1.27.0: reading https://sum.golang.org/lookup/x: stream error: stream ID 5; INTERNAL_ERROR; received from peer", 0, 2),
+            # A package named for a digest is not a verification failure.
+            ("go: downloading github.com/opencontainers/go-digest v1.0.0\n503 Service Unavailable", 0, 2),
+            ("go: downloading github.com/opencontainers/go-digest v1.0.0\nsome compile error", 42, 1),
+            # Verification failures stay final, even beside a transport error.
+            ("504 Gateway Timeout\nchecksum mismatch", 42, 1),
+            ("504 Gateway Timeout\ninvalid signature", 42, 1),
+            ("504 Gateway Timeout; unexpected commit digest sha256:bad, expected sha256:good", 42, 1),
+            ("504 Gateway Timeout\ndigest mismatch for blob", 42, 1),
+            ("504 Gateway Timeout\nsignature verification failed", 42, 1),
+        ]:
+            with self.subTest(diagnostic=diagnostic):
+                result, calls = self.retry_run(diagnostic, 2)
+                self.assertEqual(result.returncode, want_status, result.stderr)
+                self.assertEqual(calls, want_calls)
+                # stdout carries only the successful attempt's output, so a caller reading it gets the ref alone.
+                self.assertEqual(result.stdout, "ref-ok\n" if want_status == 0 else "")
+
+    def test_retry_streams_diagnostics_while_running(self):
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "slow")
+            script.write_bytes(b"#!/usr/bin/env bash\necho first-line >&2\nsleep 4\necho ref\n")
+            script.chmod(0o755)
+            proc = subprocess.Popen([BASH, ROOT / "hack/ci-retry.sh", str(script)], stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True)
+            try:
+                start = time.monotonic()
+                line = proc.stderr.readline()
+                seen = time.monotonic() - start
+                out, _ = proc.communicate(timeout=20)
+            finally:
+                proc.kill()
+            self.assertEqual(line, "first-line\n")
+            self.assertLess(seen, 3, "the diagnostic only appeared when the command ended")
+            self.assertEqual(out, "ref\n")
 
     def test_fleet_archive(self):
         recipe = DOCKERFILE.read_text().split('# OpenTofu, verified.\nRUN ', 1)[1]

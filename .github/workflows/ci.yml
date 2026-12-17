@@ -1756,18 +1756,10 @@ jobs:
       # in the monorepo — a packagecloud 5xx would otherwise red-line a PR that
       # has nothing to do with any of them. The same failure class took out all
       # 12 image-smoke jobs on 2026-07-16, which is why that job already does
-      # this. A real build failure still fails all three attempts.
+      # this. Only a transient network failure is retried (hack/ci-retry.sh); a verification failure
+      # or a real build error fails at once.
       - name: Build the PostgreSQL 17 operand image
-        run: |
-          for attempt in 1 2 3; do
-            if deploy/images/timescaledb/build.sh operand:ci; then
-              exit 0
-            fi
-            echo "::warning::operand image build attempt ${attempt}/3 failed (likely a transient registry/apt blip); retrying..." >&2
-            sleep $((attempt * 15))
-          done
-          echo "::error::operand image build failed after 3 attempts" >&2
-          exit 1
+        run: hack/ci-retry.sh deploy/images/timescaledb/build.sh operand:ci
 
       - name: migration-diff verify (PostgreSQL 17 operand image)
         env:
@@ -1927,15 +1919,7 @@ jobs:
           restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.leg.cache_group }}]-
 
       - name: Build the PostgreSQL 17 operand used by migration-diff verify
-        run: |
-          for attempt in 1 2 3; do
-            if deploy/images/timescaledb/build.sh operand:ci; then
-              exit 0
-            fi
-            echo "::warning::operand image build attempt ${attempt}/3 failed"
-            sleep $((attempt * 15))
-          done
-          exit 1
+        run: hack/ci-retry.sh deploy/images/timescaledb/build.sh operand:ci
 
       - name: Integration tests against PostgreSQL 17
         env:
