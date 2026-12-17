@@ -193,7 +193,7 @@ func TestCandidateHandoff(t *testing.T) {
 		"cli-package":  {"contents": "read"},
 		"cli-attest":   {"contents": "read", "id-token": "write", "attestations": "write"},
 		"cli-check":    {"contents": "read", "attestations": "read"},
-		"upgrade-gate": {"contents": "read", "pull-requests": "read"},
+		"upgrade-gate": {"contents": "read", "pull-requests": "read", "actions": "read"},
 		"cli":          {"contents": "write"},
 	} {
 		if !maps.Equal(jobs[id].Permissions, want) {
@@ -242,20 +242,29 @@ func TestCandidateHandoff(t *testing.T) {
 	}) {
 		t.Errorf("unverified publication path: %v %v", downloads, order)
 	}
-	var phases []string
-	for _, s := range releaseJobs(t, "upgrade-gate")["drill"].Steps {
-		if s.With["artifact-ids"] == "${{ inputs.cli_pair_id }}" || s.Run == "bash hack/release-cli-candidate.sh handoff" {
-			if s.If != "inputs.candidate" {
-				t.Fatal("drill can miss the handoff")
+	// Both runners upgrade a cluster, so both must use the verified CLIs and enforce their verdict.
+	for _, job := range []string{"drill", "claims"} {
+		var phases []string
+		for _, s := range releaseJobs(t, "upgrade-gate")[job].Steps {
+			if s.With["artifact-ids"] == "${{ inputs.cli_pair_id }}" || s.Run == "bash hack/release-cli-candidate.sh handoff" {
+				if s.If != "inputs.candidate" {
+					t.Fatalf("%s can miss the handoff", job)
+				}
+				phases = append(phases, s.Run)
 			}
-			phases = append(phases, s.Run)
+			if strings.Contains(s.Run, "hack/upgrade-rig.sh up\n") {
+				phases = append(phases, "up")
+			}
+			if strings.Contains(s.Run, "hack/upgrade-rig.sh ranwhat\n") {
+				if s.If != "" {
+					t.Errorf("%s can skip its verdict", job)
+				}
+				phases = append(phases, "ranwhat")
+			}
 		}
-		if s.Run == "hack/upgrade-rig.sh up" || s.Run == "hack/upgrade-rig.sh ranwhat" {
-			phases = append(phases, s.Run)
+		if !slices.Equal(phases, []string{"", "bash hack/release-cli-candidate.sh handoff", "up", "ranwhat"}) {
+			t.Errorf("%s must recheck before up and enforce the verdict: %q", job, phases)
 		}
-	}
-	if !slices.Equal(phases, []string{"", "bash hack/release-cli-candidate.sh handoff", "hack/upgrade-rig.sh up", "hack/upgrade-rig.sh ranwhat"}) {
-		t.Errorf("drill must recheck before up and enforce the verdict: %v", phases)
 	}
 }
 

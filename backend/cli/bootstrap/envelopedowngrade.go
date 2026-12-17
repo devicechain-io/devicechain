@@ -289,25 +289,19 @@ func envelopeSwitchNames(e config.EnvelopesConfiguration) []string {
 	return out
 }
 
-// recordEnvelopesEnabled makes the instance remember that it has turned envelopes on: before the
-// run that turns them on moves anything, so a run that dies half-way still leaves the record. A
-// switch that is already on but was never recorded (it was set outside dcctl) is recorded too. It
-// clears the off-marks: they described an earlier off.
-func recordEnvelopesEnabled(ctx context.Context, dyn dynamic.Interface, instance string, turningOn bool,
-	confirm func(context.Context) error) error {
-	return mutateInstanceAnnotations(ctx, dyn, instance, confirm, func(a map[string]string) bool {
-		if a[AnnotationEnvelopesEnabledAt] != "" && !turningOn {
-			return false
-		}
-		if turningOn || a[AnnotationEnvelopesEnabledAt] == "" {
-			a[AnnotationEnvelopesEnabledAt] = time.Now().UTC().Format(time.RFC3339)
-			if !turningOn {
-				a[AnnotationEnvelopesEnabledAt] += " (set outside dcctl)"
-			}
-		}
-		delete(a, AnnotationEnvelopesOffMarks)
-		return true
-	})
+// setEnvelopesEnabled makes the instance remember that it has turned envelopes on. The upgrade
+// writes it before it moves anything (setUpgradeAnnotations), so a run that dies half-way still
+// leaves the record. A switch that is already on but was never recorded (it was set outside dcctl)
+// is recorded too. It clears the off-marks: they described an earlier off.
+func setEnvelopesEnabled(a map[string]string, turningOn bool) {
+	if a[AnnotationEnvelopesEnabledAt] != "" && !turningOn {
+		return
+	}
+	a[AnnotationEnvelopesEnabledAt] = time.Now().UTC().Format(time.RFC3339)
+	if !turningOn {
+		a[AnnotationEnvelopesEnabledAt] += " (set outside dcctl)"
+	}
+	delete(a, AnnotationEnvelopesOffMarks)
 }
 
 // settleEnvelopeMarks runs at the end of a successful upgrade. When envelopes are off and the
