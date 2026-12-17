@@ -68,9 +68,9 @@ ALTER SEQUENCE "device-management".provisioning_profiles_id_seq OWNED BY "device
 ALTER SEQUENCE "device-management".secrets_id_seq OWNED BY "device-management".secrets.id;
 ALTER SEQUENCE "device-management".semantic_contexts_id_seq OWNED BY "device-management".semantic_contexts.id;
 ALTER SEQUENCE "device-management".static_membership_generations_id_seq OWNED BY "device-management".static_membership_generations.id;
-ALTER TABLE "device-management".entity_attributes DISABLE TRIGGER dc_enforce_control_write;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol_origin;
+ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_control_write;
 ALTER TABLE ONLY "device-management".agent_actuation_fences
  ADD CONSTRAINT agent_actuation_fences_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".agent_effect_outboxes
@@ -137,10 +137,14 @@ ALTER TABLE ONLY "device-management".automation_reviews ALTER COLUMN id SET DEFA
 ALTER TABLE ONLY "device-management".command_definitions
  ADD CONSTRAINT command_definitions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".command_definitions ALTER COLUMN id SET DEFAULT nextval('"device-management".command_definitions_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".control_activation_stages
+ ADD CONSTRAINT control_activation_stages_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".control_admission_journal
  ADD CONSTRAINT control_admission_journal_pkey PRIMARY KEY (tenant_id, stage, effect_id, attempt, point);
 ALTER TABLE ONLY "device-management".control_admission_policies
  ADD CONSTRAINT control_admission_policies_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "device-management".control_budget_scopes
+ ADD CONSTRAINT control_budget_scopes_pkey PRIMARY KEY (tenant_id, scope);
 ALTER TABLE ONLY "device-management".control_claim_events
  ADD CONSTRAINT control_claim_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".control_claim_events ALTER COLUMN id SET DEFAULT nextval('"device-management".control_claim_events_id_seq'::regclass);
@@ -157,6 +161,8 @@ ALTER TABLE ONLY "device-management".customers
 ALTER TABLE ONLY "device-management".customers
  ADD CONSTRAINT customers_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".customers ALTER COLUMN id SET DEFAULT nextval('"device-management".customers_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".delegated_alarm_decisions
+ ADD CONSTRAINT delegated_alarm_decisions_pkey PRIMARY KEY (tenant_id, proposal_token);
 ALTER TABLE ONLY "device-management".delegated_alarm_proposals
  ADD CONSTRAINT delegated_alarm_proposals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".delegated_alarm_proposals ALTER COLUMN id SET DEFAULT nextval('"device-management".delegated_alarm_proposals_id_seq'::regclass);
@@ -313,6 +319,8 @@ ALTER TABLE ONLY "device-management".fleet_operation_waves
 ALTER TABLE ONLY "device-management".fleet_operations
  ADD CONSTRAINT fleet_operations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".fleet_operations ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_operations_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".fleet_scale_pace_windows
+ ADD CONSTRAINT fleet_scale_pace_windows_pkey PRIMARY KEY (scope, tenant_id);
 ALTER TABLE ONLY "device-management".fleet_target_snapshot_members
  ADD CONSTRAINT fleet_target_snapshot_members_pkey PRIMARY KEY (snapshot_id, ordinal);
 ALTER TABLE ONLY "device-management".fleet_target_snapshots
@@ -399,6 +407,10 @@ ALTER TABLE ONLY "device-management".semantic_contexts ALTER COLUMN id SET DEFAU
 ALTER TABLE ONLY "device-management".static_membership_generations
  ADD CONSTRAINT static_membership_generations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".static_membership_generations ALTER COLUMN id SET DEFAULT nextval('"device-management".static_membership_generations_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".tenant_usage_inventory
+ ADD CONSTRAINT tenant_usage_inventory_pkey PRIMARY KEY (tenant_id, day);
+ALTER TABLE ONLY "device-management".usage_inventory_seals
+ ADD CONSTRAINT usage_inventory_seals_pkey PRIMARY KEY (day);
 CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_group_facet_refs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
 CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_group_memberships DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
 CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_groups DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
@@ -664,6 +676,33 @@ CREATE FUNCTION "device-management".dc_entity_attr_try_lock(p_type text, p_id bi
  AS $$
  SELECT pg_try_advisory_xact_lock(hashtextextended('dc.attr|' || p_type || '|' || p_id::text, 0))
 $$;
+CREATE FUNCTION "device-management".dc_fleet_line_redaction_scrub() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ NEW.claim_verdict := NULL;
+ RETURN NEW;
+END
+$$;
+CREATE FUNCTION "device-management".dc_fleet_plan_generation() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ NEW.plan_generation := OLD.plan_generation + 1;
+ RETURN NEW;
+END;
+$$;
+CREATE FUNCTION "device-management".dc_fleet_source_changed() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ UPDATE "device-management".fleet_operation_counters c SET plan_generation = c.plan_generation
+ FROM "device-management".fleet_operations o
+ WHERE o.id = c.operation_id AND o.tenant_id = c.tenant_id AND o.dispatch = 'PLANNING'
+ AND EXISTS (SELECT FROM old_members m WHERE m.tenant_id = o.tenant_id AND m.snapshot_id = o.snapshot_id);
+ RETURN NULL;
+END;
+$$;
 CREATE FUNCTION "device-management".dc_require_attr_protocol() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -749,9 +788,10 @@ BEGIN
  IF old_tenant IS NOT NULL OR new_tenant IS NOT NULL THEN
  IF EXISTS (
  SELECT 1 FROM "device-management".control_admission_policies p
- WHERE p.tenant_id IN (old_tenant, new_tenant) AND p.effective = 'ENFORCE' AND p.activation_epoch > 0
- AND current_setting('devicechain.control_write', true)
- IS DISTINCT FROM format('%s:%s:%s', p.activation_epoch, p.revision, p.tenant_id)
+ WHERE p.tenant_id IN (old_tenant, new_tenant) AND p.effective = 'ENFORCE'
+ AND (p.activation_epoch IS NULL OR p.activation_epoch <= 0 OR p.revision <= 0
+ OR current_setting('devicechain.control_write', true)
+ IS DISTINCT FROM format('%s:%s:%s', p.activation_epoch, p.revision, p.tenant_id))
  AND (TG_OP <> 'DELETE' OR current_setting('devicechain.attr_purge_tenant', true) IS DISTINCT FROM p.tenant_id)
  ) THEN
  RAISE EXCEPTION 'device SHARED attribute write without a current control marker' USING ERRCODE = 'DCC01';
@@ -1059,6 +1099,7 @@ CREATE INDEX ix_fleet_operation_lines_due_first ON "device-management".fleet_ope
 CREATE INDEX ix_fleet_operation_lines_due_retry ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id, next_attempt_at) INCLUDE (id, ordinal) WHERE (((posting)::text = 'PLANNED'::text) AND (next_attempt_at IS NOT NULL));
 CREATE INDEX ix_fleet_operation_lines_evidence_close ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id) WHERE (((posting)::text = 'POSTED'::text) AND ((settlement IS NULL) OR (((settlement)::text = 'AMBIGUOUS'::text) AND ((code)::text <> 'TARGET_ERASED'::text))));
 CREATE INDEX ix_fleet_operation_lines_evidence_open ON "device-management".fleet_operation_lines USING btree (tenant_id) WHERE (((posting)::text = 'POSTED'::text) AND ((settlement IS NULL) OR ((settlement)::text = 'AMBIGUOUS'::text)) AND ((code)::text <> 'TARGET_ERASED'::text));
+CREATE INDEX ix_fleet_operation_lines_lock_order ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id, id);
 CREATE INDEX ix_fleet_operation_lines_tenant_awaiting ON "device-management".fleet_operation_lines USING btree (tenant_id, id) WHERE (((posting)::text = 'POSTED'::text) AND (evidence_revision IS NULL) AND (redacted_at IS NULL));
 CREATE INDEX ix_fleet_operation_lines_unsettled ON "device-management".fleet_operation_lines USING btree (operation_id) WHERE (((posting)::text = 'POSTED'::text) AND (evidence_revision IS NULL) AND (redacted_at IS NULL) AND (settlement IS NULL));
 CREATE INDEX ix_geo_fences_list_order ON "device-management".geo_fences USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);
@@ -1835,6 +1876,12 @@ CREATE TABLE "device-management".command_definitions (
  impact character varying(16),
  encoder jsonb
 );
+CREATE TABLE "device-management".control_activation_stages (
+ tenant_id character varying(128) NOT NULL,
+ prepared_epoch bigint NOT NULL,
+ prepared_revision bigint NOT NULL,
+ CONSTRAINT control_prepared_stamp CHECK (((prepared_epoch > 0) AND (prepared_revision > 0)))
+);
 CREATE TABLE "device-management".control_admission_journal (
  tenant_id character varying(128) NOT NULL,
  stage character varying(32) NOT NULL,
@@ -1875,6 +1922,11 @@ CREATE TABLE "device-management".control_admission_policies (
  CONSTRAINT control_admission_policies_requested_check CHECK (((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying])::text[]))),
  CONSTRAINT control_admission_policies_revision_check CHECK ((revision >= 0)),
  CONSTRAINT control_guard_shadow_only CHECK ((activation_epoch IS NULL))
+);
+CREATE TABLE "device-management".control_budget_scopes (
+ tenant_id character varying(128) NOT NULL,
+ scope character varying(128) NOT NULL,
+ leases text NOT NULL
 );
 CREATE TABLE "device-management".control_claim_events (
  id bigint NOT NULL,
@@ -1947,6 +1999,15 @@ CREATE TABLE "device-management".customers (
  description character varying(1024),
  metadata jsonb,
  customer_type_id bigint
+);
+CREATE TABLE "device-management".delegated_alarm_decisions (
+ tenant_id character varying(128) NOT NULL,
+ proposal_token character varying(64) NOT NULL,
+ decision character varying(16) NOT NULL,
+ actor character varying(320) NOT NULL,
+ digest character varying(80) NOT NULL,
+ decided_at timestamp with time zone NOT NULL,
+ effect_ref character varying(128) NOT NULL
 );
 CREATE TABLE "device-management".delegated_alarm_proposals (
  id bigint NOT NULL,
@@ -2556,6 +2617,7 @@ CREATE TABLE "device-management".fleet_operation_lines (
  target_incarnation bigint,
  wave_no integer,
  image_version integer DEFAULT 1 NOT NULL,
+ claim_verdict text,
  CONSTRAINT chk_fleet_operation_lines_posting CHECK (((posting)::text = ANY ((ARRAY['PLANNED'::character varying, 'POSTED'::character varying, 'REFUSED'::character varying, 'SKIPPED'::character varying, 'CANCELLED'::character varying, 'DISPATCHING'::character varying, 'POSTING_UNKNOWN'::character varying])::text[]))),
  CONSTRAINT chk_fleet_operation_lines_prior CHECK (((prior IS NULL) OR ((posting)::text = 'POSTED'::text))),
  CONSTRAINT chk_fleet_operation_lines_settlement CHECK (((settlement IS NULL) OR (((posting)::text = 'POSTED'::text) AND ((settlement)::text = ANY ((ARRAY['CONFIRMED'::character varying, 'FAILED'::character varying, 'SUPERSEDED'::character varying, 'AMBIGUOUS'::character varying, 'RESOLVED_CONFIRMED'::character varying, 'RESOLVED_FAILED'::character varying, 'SERVER_APPLIED'::character varying])::text[])))))
@@ -2572,7 +2634,10 @@ CREATE TABLE "device-management".fleet_operation_runtime (
  hold_since timestamp with time zone,
  hold_seen_at timestamp with time zone,
  last_error_code character varying(64) DEFAULT ''::character varying NOT NULL,
- last_error_at timestamp with time zone
+ last_error_at timestamp with time zone,
+ verified_cursor integer,
+ verified_digest text,
+ cleanup_pending boolean DEFAULT false NOT NULL
 );
 CREATE TABLE "device-management".fleet_operation_waves (
  tenant_id character varying(128) NOT NULL,
@@ -2642,9 +2707,17 @@ CREATE TABLE "device-management".fleet_operations (
  planning_copied integer,
  planning_digest character varying(71),
  active_wave integer,
+ planning_spec text,
+ claims_required boolean,
  CONSTRAINT chk_fleet_operations_dispatch CHECK (((dispatch)::text = ANY ((ARRAY['PLANNING'::character varying, 'READY'::character varying, 'RUNNING'::character varying, 'PAUSED'::character varying, 'DISPATCHED'::character varying, 'ABORTED'::character varying, 'DRAFT'::character varying])::text[]))),
  CONSTRAINT chk_fleet_operations_driver_protocol CHECK ((driver_protocol >= 1)),
  CONSTRAINT chk_fleet_operations_evidence CHECK (((evidence)::text = ANY ((ARRAY['OPEN'::character varying, 'CLOSED'::character varying])::text[])))
+);
+CREATE TABLE "device-management".fleet_scale_pace_windows (
+ scope character varying(16) NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ window_start timestamp with time zone,
+ issued integer DEFAULT 0 NOT NULL
 );
 CREATE TABLE "device-management".fleet_target_snapshot_members (
  snapshot_id bigint NOT NULL,
@@ -2954,6 +3027,15 @@ CREATE TABLE "device-management".static_membership_generations (
  member_id bigint NOT NULL,
  generation bigint NOT NULL
 );
+CREATE TABLE "device-management".tenant_usage_inventory (
+ tenant_id character varying(128) NOT NULL,
+ day date NOT NULL,
+ count bigint NOT NULL,
+ CONSTRAINT tenant_usage_inventory_count_check CHECK ((count >= 0))
+);
+CREATE TABLE "device-management".usage_inventory_seals (
+ day date NOT NULL
+);
 CREATE TRIGGER alarm_position_stale BEFORE UPDATE OF contributor_version ON "device-management".alarms FOR EACH ROW EXECUTE FUNCTION "device-management".alarm_position_stale();
 CREATE TRIGGER automation_review_guard_device_update BEFORE UPDATE OF device_type_id ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
 CREATE TRIGGER automation_review_guard_profile_delete BEFORE DELETE ON "device-management".device_profiles FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
@@ -2968,6 +3050,9 @@ CREATE TRIGGER dc_fleet_counts_delete AFTER DELETE ON "device-management".fleet_
 CREATE TRIGGER dc_fleet_counts_drop_header AFTER DELETE ON "device-management".fleet_operations FOR EACH ROW WHEN ((old.driver_protocol = 2)) EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
 CREATE TRIGGER dc_fleet_counts_insert AFTER INSERT ON "device-management".fleet_operation_lines REFERENCING NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
 CREATE TRIGGER dc_fleet_counts_update AFTER UPDATE ON "device-management".fleet_operation_lines REFERENCING OLD TABLE AS old_lines NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
+CREATE TRIGGER dc_fleet_line_redaction_scrub BEFORE UPDATE ON "device-management".fleet_operation_lines FOR EACH ROW WHEN (((new.redacted_at IS NOT NULL) AND (new.claim_verdict IS NOT NULL))) EXECUTE FUNCTION "device-management".dc_fleet_line_redaction_scrub();
+CREATE TRIGGER dc_fleet_plan_generation BEFORE UPDATE ON "device-management".fleet_operation_counters FOR EACH ROW WHEN ((old.plan_generation > 0)) EXECUTE FUNCTION "device-management".dc_fleet_plan_generation();
+CREATE TRIGGER dc_fleet_source_changed AFTER UPDATE ON "device-management".fleet_target_snapshot_members REFERENCING OLD TABLE AS old_members FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_fleet_source_changed();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
 CREATE UNIQUE INDEX effect_permits_one_device ON "device-management".effect_permits USING btree (tenant_id, tenant_epoch, device_id) WHERE (state = ANY (ARRAY['reserved'::text, 'exposed'::text]));
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);
