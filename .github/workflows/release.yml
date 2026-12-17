@@ -11,13 +11,13 @@
 #             and enumerates the image build matrix (hack/list-services.sh).
 #   - images: ko-builds + pushes every service image and the operator image to
 #             ghcr.io/devicechain-io, multi-arch (amd64 + arm64).
-#   - chart:  packages the Helm chart at the tag version and pushes it as an OCI
-#             artifact to ghcr.io/devicechain-io/charts.
+#   - chart:  packages both Helm charts at the tag version and pushes them as OCI
+#             artifacts to ghcr.io/devicechain-io/charts.
 #   - cli-package / cli-attest / cli-check: for v2.0.0-rc.N only, build once,
 #             attest the archives and verify both inputs to the upgrade drill.
 #   - cli:    create the Release from those exact bytes, or run GoReleaser
 #             after the gates for all other tags.
-#   - sign:   cosign-signs (keyless, by DIGEST) every image and the chart, attaches an SBOM
+#   - sign:   cosign-signs (keyless, by DIGEST) every image and both charts, attaches an SBOM
 #             attestation to each image and a SLSA provenance attestation to everything.
 #   - verify-signatures:
 #             runs hack/verify-release-signatures.sh against what was just published,
@@ -117,6 +117,7 @@ jobs:
       lts_line: ${{ steps.lts.outputs.line }}
       smoke: ${{ steps.smoke.outputs.smoke }}
       sign: ${{ steps.smoke.outputs.sign }}
+      charts: ${{ steps.smoke.outputs.charts }}
     steps:
       - name: Require a green perf verdict for this commit
         env:
@@ -238,16 +239,21 @@ jobs:
 
           # The SIGN matrix: every artifact this release publishes to the registry, named
           # the way the registry names it (backend/k8s publishes as "operator"; the other
-          # modules by directory basename), plus the console image and the chart, which
+          # modules by directory basename), plus the console image and both charts, which
           # their own jobs publish. `artifact` is the name of the digest file those jobs
           # upload; `path` is the repository under $REGISTRY. hack/verify-release-
           # signatures.sh embeds the same list and the release contract test in
-          # backend/k8s/functionalarea fails when it, this step and the chart drift.
+          # backend/k8s/functionalarea fails when it, this step and the charts drift.
+          # The chart job's matrix is derived from this same inventory, so every chart
+          # it pushes has a matching signing job.
           sign="$(jq -c '
             [ .[] | (if . == "backend/k8s" then "operator" else (split("/") | last) end)
               | {artifact: ., path: ., kind: "image"} ]
             + [ {artifact: "frontend", path: "frontend", kind: "image"},
-                {artifact: "chart", path: "charts/devicechain", kind: "chart"} ]' <<<"$smoke")"
+                {artifact: "chart", path: "charts/devicechain", kind: "chart"},
+                {artifact: "fleet-chart", path: "charts/devicechain-fleet", kind: "chart"} ]' <<<"$smoke")"
+          charts="$(jq -ce '[.[] | select(.kind == "chart")] | select(length == 2)' <<<"$sign")"
+          echo "charts=$charts" >> "$GITHUB_OUTPUT"
           echo "sign=$sign" >> "$GITHUB_OUTPUT"
           echo "Signed artifacts: $(jq 'length' <<<"$sign")"
 
@@ -385,13 +391,17 @@ jobs:
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
-  # Package the Helm chart at the release version and push it as an OCI artifact.
+  # Package each Helm chart at the release version and push it as an OCI artifact.
   # ---------------------------------------------------------------------------
   chart:
     needs: guard
     runs-on: ubuntu-latest
     permissions:
       packages: write # helm push (OCI) to ghcr
+    strategy:
+      fail-fast: false
+      matrix:
+        item: ${{ fromJson(needs.guard.outputs.charts) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -413,40 +423,41 @@ jobs:
       - name: Package + push chart
         env:
           VERSION: ${{ needs.guard.outputs.version }}
+          CHART_PATH: ${{ matrix.item.path }}
         run: |
           set -euo pipefail
-          # The chart version/appVersion are SemVer WITHOUT the leading 'v'.
-          # OCI tags follow chart version, so strip the prefix for the chart only.
+          chart="${CHART_PATH#charts/}"
+          # The chart version is SemVer WITHOUT the leading 'v', and OCI tags
+          # follow it, so strip the prefix for the chart version only.
           chart_version="${VERSION#v}"
           # Artifact Hub reads the prerelease flag from an annotation, and
           # helm package cannot set annotations, so stamp it here: an rc must
           # not be listed as an ordinary release.
-          hack/stamp-chart-prerelease.sh deploy/helm/devicechain/Chart.yaml "$chart_version"
+          hack/stamp-chart-prerelease.sh "deploy/helm/$chart/Chart.yaml" "$chart_version"
 
-          # Pin every rendered image to this release tag. `helm package` cannot
-          # override values, so the chart defaults image.tag to .Chart.AppVersion
-          # (templates/_helpers.tpl); setting --app-version to the release version
-          # therefore makes the packaged chart deploy the matching images by
-          # default, with no value override needed.
-          helm package deploy/helm/devicechain \
+          # --app-version keeps the leading 'v': the instance chart defaults
+          # image.tag to .Chart.AppVersion (templates/_helpers.tpl), so the
+          # packaged chart deploys this release's images with no override. The
+          # fleet chart requires image.tag explicitly and never defaults it.
+          helm package "deploy/helm/$chart" \
             --version "$chart_version" \
             --app-version "$VERSION"
 
-          # helm package writes devicechain-<chart_version>.tgz to the cwd.
+          # helm package writes <chart name>-<chart_version>.tgz to the cwd.
           # The digest helm prints is what the `sign` job signs (see the images job).
-          helm push "devicechain-${chart_version}.tgz" "oci://${REGISTRY}/charts" 2>&1 | tee push.log
+          helm push "${chart}-${chart_version}.tgz" "oci://${REGISTRY}/charts" 2>&1 | tee push.log
           digest="$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | tail -n1)"
           if [ -z "$digest" ]; then
             echo "::error::helm push did not report a digest"
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/ref"
-          printf '%s\n' "${REGISTRY}/charts/devicechain@${digest}" > "$RUNNER_TEMP/ref/ref.txt"
+          printf '%s\n' "${REGISTRY}/${CHART_PATH}@${digest}" > "$RUNNER_TEMP/ref/ref.txt"
 
       - name: Record the pushed digest for the sign job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ref-chart
+          name: ref-${{ matrix.item.artifact }}
           path: ${{ runner.temp }}/ref/ref.txt
           if-no-files-found: error
 
@@ -549,8 +560,7 @@ jobs:
   #   - images only: a syft SPDX SBOM attached as a signed cosign attestation,
   #   - a SLSA build-provenance attestation (actions/attest-build-provenance), pushed to the
   #     registry and recorded in GitHub's attestation store.
-  # The chart has no SBOM: it is a bundle of YAML, and a package list of one is not a bill of
-  # materials. Its images are covered by their own.
+  # Charts bundle YAML. Their images have their own SBOMs.
   #
   # Runs BEFORE the load gate on purpose, beside it: the gates decide whether the release
   # proceeds, not whether the bytes are attributable. A signature is a statement of origin,

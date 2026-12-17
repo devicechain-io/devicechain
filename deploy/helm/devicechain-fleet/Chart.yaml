@@ -19,3 +19,5 @@ keywords:
 maintainers:
   - name: The DeviceChain Authors
     url: https://github.com/devicechain-io/devicechain
+annotations:
+  artifacthub.io/license: Apache-2.0
