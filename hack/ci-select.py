@@ -367,7 +367,7 @@ READERS = [
         "backend/services/outbound-connectors/graphql/**",
         "backend/services/notification-management/graphql/**",
         "backend/services/update-management/graphql/**",
-    ], [], "scenarioverify/documents_test.go:21"),
+    ], [], "scenarioverify/documents_test.go:21; scenarioverify/reader_preview_test.go:34"),
     # scenarioverify/rig_s7_test.go:17 extracts the rig's OAuth-client cleanup from hack/harborpulse-rig.sh and runs it.
     ("backend/sims/dc-simulator", "scenarioverify", ["hack/harborpulse-rig.sh"], [], "scenarioverify/rig_s7_test.go:17"),
     ("backend/sims/dc-simulator", "updater", ["backend/core/ota/testdata/**"], [], "updater/*_test.go"),
