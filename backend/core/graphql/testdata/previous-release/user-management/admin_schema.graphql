@@ -110,6 +110,8 @@ override them. Editing a tier changes every tenant at it.
 # none redefines it. gold/silver/bronze ship seeded and are editable: packaging is
 # data, not a code deploy.
 type AdminTenantTier {
+    """Opaque revision of this record. Pass it back as expectedRevision when editing."""
+    revision: String!
     """Server-assigned identifier. Address a tier by its token, not by this."""
     id: ID!
     """When the tier was created, as an RFC 3339 timestamp."""
@@ -211,6 +213,8 @@ tenant at the tier.
 # within a minute) and that was too destructive to reach by omission. Every field has the
 # absent state now, so the asymmetry is gone rather than generalized.
 input AdminTenantTierUpdateRequest {
+    """Revision read by the editor. A changed or replaced record fails with CONFLICT. Omit to update unconditionally."""
+    expectedRevision: String
     """New name, or null to clear it."""
     name: String
     """New description, or null to clear it."""
@@ -239,6 +243,8 @@ operator's view of the tenant's registry entry, its limits and its deletion stat
 # A control-plane tenant record (ADR-033): a registry entry, not a provisioned
 # resource. Config is freeform JSON exposed as a JSON-encoded string.
 type AdminTenant {
+    """Opaque revision of this record. Pass it back as expectedRevision when editing."""
+    revision: String!
     """Server-assigned identifier. Address a tenant by its token, not by this."""
     id: ID!
     """When the tenant was created, as an RFC 3339 timestamp."""
@@ -770,6 +776,8 @@ for creation.
 #                  default — never zero, and never unlimited
 #   a value        set the override to it
 input AdminTenantUpdateRequest {
+    """Revision read by the editor. A changed or replaced record fails with CONFLICT. Omit to update unconditionally."""
+    expectedRevision: String
     """New name, or null to clear it."""
     name: String
     """
@@ -1908,6 +1916,10 @@ type TenantControlAdmissionReadiness {
     effectiveMode: String!
     """True when every readiness prerequisite is satisfied."""
     ready: Boolean!
+    """Whether all prerequisites were verified. Like ready, this is advisory only."""
+    prepared: Boolean!
+    """Whether enforcement is active for the tenant. Always false in this preview."""
+    active: Boolean!
     """Unsatisfied or unverified prerequisites."""
     blockers: [ControlAdmissionReadinessBlocker!]!
 }
@@ -2202,6 +2214,8 @@ type Mutation {
     reorderTenantTiers(
         """Tokens of every tier, in the desired order, first to last."""
         orderedTokens: [String!]!
+        """Tokens in the order originally loaded. A different current order fails with CONFLICT."""
+        expectedOrder: [String!]
     ): [AdminTenantTier!]!
 
     """
