@@ -455,7 +455,8 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	}
 
 	// 🔴 THE DECLARATION IS UPDATED BEFORE ANYTHING MOVES, AND BOTH HALVES OF THAT
-	// ARE DELIBERATE. See recordUpgradedVersion.
+	// ARE DELIBERATE. See recordUpgradedVersion. One write holds all of it, the values
+	// overlay and the other recorded choices included: see setUpgradeAnnotations.
 	//
 	// A refusal before the declaration write returns the claim here. Once the
 	// declaration says Upgrading, finishUpgradePhase owns the claim instead.
@@ -498,39 +499,6 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if opts.DryRun {
 		sayUpgradeDryRun(st)
 		return nil
-	}
-
-	if err := stillHoldsTheCluster(ctx, st, "recording upgrade settings"); err != nil {
-		return err
-	}
-	// 🔴 TURNING ENVELOPES ON IS RECORDED BEFORE THE MOVE that turns them on, so a run that dies
-	// half-way still leaves the record that the instance may hold some. See envelopedowngrade.go.
-	if overlayEnvelopesOn(st.ValuesOverlay) {
-		if err := recordEnvelopesEnabled(ctx, dyn, opts.Instance, !st.EnvelopesResolvedOn, lockFence(st, "recording the envelope switch")); err != nil {
-			return err
-		}
-	}
-
-	// 🔴 THE OVERLAY IS RECORDED BEFORE THE MOVE, for the reason the version is: a run that
-	// dies half-way leaves the declaration naming the tuning this run was asked for, and the
-	// flagless re-run finishes the job instead of rolling the moved half back.
-	if valuesOverlayChanges(st) {
-		if err := recordValuesOverlay(ctx, dyn, opts.Instance, st.ValuesOverlay, lockFence(st, "recording the values overlay")); err != nil {
-			return err
-		}
-	}
-	// The development egress allowance, recorded before the move for the same reason.
-	if st.DevAllowEgressChange {
-		if err := recordDevAllowEgress(ctx, dyn, opts.Instance, st.DevAllowEgress, lockFence(st, "recording the development egress allowance")); err != nil {
-			return err
-		}
-	}
-	// And so is the front-end choice: a rollback to the Ingress objects has to survive the next
-	// plain upgrade, which re-derives everything from the cluster.
-	if st.IngressControllerChange {
-		if err := recordIngressController(ctx, dyn, opts.Instance, st.IngressControllerOverride, lockFence(st, "recording the front-end choice")); err != nil {
-			return err
-		}
 	}
 
 	// 🔴 UPGRADE HOLDS THE CLUSTER LOCK, taken before the declaration was written (above). It no
@@ -969,8 +937,8 @@ func upgradeImages(st *State) string {
 //     instance, and the flagless re-run rolls the moved half BACK. That is the defect
 //     this function exists to remove, merely narrowed.
 //
-// It records the planned image source, area changes, and settings requested by
-// this run. The rest of the spec comes from the same live read used for the update.
+// It records the planned image source, area changes, values overlay, and settings
+// requested by this run. The rest of the spec comes from the same live read used for the update.
 // It takes the dynamic client rather than a kube context for the reason
 // writeInstanceCR is split from WriteInstanceCR one file over: the refusals here —
 // a declaration that vanished mid-run, a spec whose immutable half moved — are the
@@ -1103,8 +1071,16 @@ func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instan
 			"values overlay, egress allowance, front-end choice or envelope record). Nothing has been applied; "+
 			"re-run to plan from the new declaration", instance)
 	}
+	annotations := maps.Clone(inst.Annotations)
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	if err := setUpgradeAnnotations(annotations, st); err != nil {
+		return false, err
+	}
 	areasMove := st.AreaChange != nil && !slices.Equal(inst.Spec.ExtraFunctionalAreas, st.EnableAreas)
 	if inst.Spec.ImageRegistry == st.ImageRegistry && inst.Spec.ImageVersion == st.ImageVersion && !areasMove &&
+		maps.Equal(inst.Annotations, annotations) &&
 		!(st.MqttDeviceUplinksChange && !sameBoolPtr(inst.Spec.MQTTDeviceUplinks, st.MqttDeviceUplinks)) &&
 		!(st.MqttFailClosedChange && !sameBoolPtr(inst.Spec.MQTTFailClosed, st.MqttFailClosed)) &&
 		!(st.TrustedProxiesChange && !trustedProxiesRecorded(inst.Spec, st)) &&
@@ -1162,8 +1138,47 @@ func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instan
 	if inst.ResourceVersion == "" {
 		return false, fmt.Errorf("the declaration for instance %q carries no resourceVersion; refusing to update it", instance)
 	}
+	inst.Annotations = annotations
 	err = writeValidatedInstanceDecl(ctx, dyn, instance, inst, spec, st.DcctlVersion, phase, markCarried)
 	return err == nil, err
+}
+
+// setUpgradeAnnotations puts the choices an upgrade keeps in annotations into a: the values
+// overlay, the envelope record, the development egress allowance and the front-end choice.
+//
+// 🔴 THEY GO IN THE SAME WRITE AS THE VERSION. As writes of their own after it, a run that died in
+// between left a declaration naming the new version and the OLD overlay, and the flagless re-run
+// deployed exactly that: the setting the operator had asked for was gone, on a run that reported
+// success.
+func setUpgradeAnnotations(a map[string]string, st *State) error {
+	// Turning envelopes on must be on record before the move that does it. See envelopedowngrade.go.
+	if overlayEnvelopesOn(st.ValuesOverlay) {
+		setEnvelopesEnabled(a, !st.EnvelopesResolvedOn)
+	}
+	if valuesOverlayChanges(st) {
+		if err := setValuesOverlay(a, st.ValuesOverlay); err != nil {
+			return err
+		}
+	}
+	if st.DevAllowEgressChange {
+		setOrDelete(a, AnnotationDevAllowEgress, strings.Join(st.DevAllowEgress, ","))
+	}
+	if st.IngressControllerChange {
+		setOrDelete(a, AnnotationIngressController, st.IngressControllerOverride)
+	}
+	return nil
+}
+
+// setOrDelete records value under key, or removes the key when there is nothing to record. It
+// reports whether that changed anything.
+func setOrDelete(a map[string]string, key, value string) bool {
+	old, had := a[key]
+	if value == "" {
+		delete(a, key)
+		return had
+	}
+	a[key] = value
+	return !had || old != value
 }
 
 // finishUpgradePhase records how this upgrade ENDED on the declaration, and gives
