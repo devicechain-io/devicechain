@@ -9,7 +9,7 @@ probe_a() {
   measured="$(python3 - "$S0_OUT/discovery.json" <<'PY'
 import json,sys
 p=json.load(open(sys.argv[1]))["schemas"]["Cluster"]["properties"]
-assert p, "empty Cluster schema"
+if not (p): raise SystemExit("empty Cluster schema")
 fields=sorted(p)
 found=[k for k in fields if "deletion" in k.lower() and "protect" in k.lower()]
 print(json.dumps(dict(fields=fields,deletion_protection_fields=found)))
@@ -26,15 +26,18 @@ probe_b() {
   require_preflight
   # Prove the identity can delete BEFORE attaching the deny.
   create_cluster s0-e-b-control
+  s0_require_owned s0-e-b-control
   cluster_gc delete s0-e-b-control --impersonate-service-account="$FLEET_S0_TEST_IDENTITY"
   create_cluster s0-e-b
   deny_policy
   sleep "${FLEET_S0_DENY_SETTLE_SECONDS:-120}"
+  s0_require_owned s0-e-b
   expect_denied cluster_gc delete s0-e-b --impersonate-service-account="$FLEET_S0_TEST_IDENTITY"
   [[ $(cluster_gc describe s0-e-b --format='value(status)') == RUNNING ]] ||
     die "E-b cluster is not RUNNING after refusal"
   remove_deny
   sleep "${FLEET_S0_DENY_SETTLE_SECONDS:-120}"
+  s0_require_owned s0-e-b
   cluster_gc delete s0-e-b --impersonate-service-account="$FLEET_S0_TEST_IDENTITY"
   result E-b HOLDS '["cloud"]' '{"baseline_delete":true,"deny":"PERMISSION_DENIED","status":"RUNNING","remove_only_deny_delete":true}'
 }
@@ -62,6 +65,7 @@ probe_b2() {
   [[ " $held " != *" container.clusters.delete "* ]] || die "the console identity already holds container.clusters.delete: nothing to refuse"
   [[ " $held " == *" container.clusters.create "* ]] || die "the console identity cannot create clusters: not the console's intended roles"
   create_cluster s0-e-b2
+  s0_require_owned s0-e-b2
   out="$(timeout 1800 gcloud container clusters delete s0-e-b2 --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --quiet --impersonate-service-account="$who" 2>&1)" || rc=$?
   printf '%s
 ' "$out"
@@ -83,6 +87,7 @@ probe_b2() {
   start="$(date +%s)"
   deadline=$((SECONDS + ${FLEET_S0_IAM_PROPAGATION_SECONDS:-420}))
   while :; do
+    s0_require_owned s0-e-b2
     rc=0; out="$(timeout 1800 gcloud container clusters delete s0-e-b2 --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --quiet --impersonate-service-account="$who" 2>&1)" || rc=$?
     if (( rc == 0 )); then granted_after=$(( $(date +%s) - start )); break; fi
     grep -Eq 'Required "container\.clusters\.delete" permission|PERMISSION_DENIED' <<<"$out" ||
@@ -118,8 +123,8 @@ probe_c() {
   python3 - "$S0_OUT/update-role.json" <<'PY'
 import json,sys
 p=set(json.load(open(sys.argv[1]))["includedPermissions"])
-assert "container.clusters.update" in p
-assert p <= {"container.clusters.update","container.clusters.get","container.operations.get"}
+if not ("container.clusters.update" in p): raise SystemExit("fleet-s0: check failed (probes.sh:116)")
+if not (p <= {"container.clusters.update","container.clusters.get","container.operations.get"}): raise SystemExit("fleet-s0: check failed (probes.sh:117)")
 PY
   create_cluster s0-e-c
   gcloud container node-pools create probe --cluster=s0-e-c --num-nodes=1 --machine-type="$S0_MACHINE_TYPE" --disk-size="$S0_DISK_GB"     --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION"
@@ -130,7 +135,7 @@ PY
   gcloud projects remove-iam-policy-binding "$FLEET_S0_PROJECT"     --member="serviceAccount:$FLEET_S0_UPDATE_ONLY_IDENTITY"     --role="projects/$FLEET_S0_PROJECT/roles/$FLEET_S0_UPDATE_ONLY_ROLE" --condition=None --quiet
   sleep "${FLEET_S0_DENY_SETTLE_SECONDS:-120}"
   expect_denied gcloud container node-pools delete control --cluster=s0-e-c --project="$FLEET_S0_PROJECT"     --location="$FLEET_S0_LOCATION" --impersonate-service-account="$FLEET_S0_UPDATE_ONLY_IDENTITY" --quiet
-  cluster_gc delete s0-e-c
+  owned_cluster_delete s0-e-c
   result E-c HOLDS '["cloud"]' '{"update_only_pool_delete":true,"without_update":"PERMISSION_DENIED","scope":"control plane only"}'
 }
 iam_has_delete() {
@@ -141,8 +146,8 @@ iam_has_delete() {
   answer="$(python3 - "$S0_OUT/permissions.json" <<'PY'
 import json,sys
 p=json.load(open(sys.argv[1]))
-assert isinstance(p,dict) and "error" not in p
-assert isinstance(p.get("permissions",[]),list)
+if not (isinstance(p,dict) and "error" not in p): raise SystemExit("fleet-s0: check failed (probes.sh:139)")
+if not (isinstance(p.get("permissions",[]),list)): raise SystemExit("fleet-s0: check failed (probes.sh:140)")
 print("allowed" if "container.clusters.delete" in p.get("permissions",[]) else "denied")
 PY
 )" || die "malformed testIamPermissions response"
@@ -173,7 +178,7 @@ probe_e() {
   result E-e HOLDS '["cloud"]' "$(python3 - "$S0_OUT/deny-latencies" <<'PY'
 import json,statistics,sys
 samples=[int(x) for x in open(sys.argv[1])]
-assert len(samples)==5
+if not (len(samples)==5): raise SystemExit("fleet-s0: check failed (probes.sh:171)")
 print(json.dumps(dict(samples_s=samples,median_s=statistics.median(samples),max_s=max(samples),
 measurement="Resource Manager testIamPermissions for container.clusters.delete")))
 PY
@@ -204,7 +209,7 @@ probe_f2() {
       401|403)
         python3 - "$S0_OUT/token-probe.json" <<'PY'
 import json,sys
-assert json.load(open(sys.argv[1]))["error"]["status"] in ("PERMISSION_DENIED","UNAUTHENTICATED")
+if not (json.load(open(sys.argv[1]))["error"]["status"] in ("PERMISSION_DENIED","UNAUTHENTICATED")): raise SystemExit("fleet-s0: check failed (probes.sh:202)")
 PY
         (( cached >= 0 )) || cached=$(( $(date +%s) - start ))
         ;;
@@ -223,7 +228,7 @@ PY
   post_status="$(token_status)"
   [[ $post_status == 200 || $post_status == 401 || $post_status == 403 ]] || die "unexpected re-enable HTTP $post_status"
   export S0_DISABLED_IDENTITY=
-  cluster_gc delete s0-e-f2
+  owned_cluster_delete s0-e-f2
   result E-f2 HOLDS '["cloud"]' "{\"cached_refusal_s\":$cached,\"fresh_issuance_refusal_s\":$fresh,\"pre_disable_token_after_reenable_http\":$post_status,\"containment_only\":true}"
 }
 probe_g_gcs() {
@@ -258,7 +263,7 @@ EOF
   python3 - "$S0_OUT/gcs-lock.json" <<'PY'
 import json,sys
 p=json.load(open(sys.argv[1]))
-assert p["ID"] and p["Who"] and p["Operation"] and p["Created"]
+if not (p["ID"] and p["Who"] and p["Operation"] and p["Created"]): raise SystemExit("fleet-s0: check failed (probes.sh:256)")
 PY
   # Negative control: after holder verification, unlock only the killed writer, run to completion.
   # The gcs backend's lock id is the lock OBJECT's generation, not the "ID" inside it (the first real
@@ -355,7 +360,7 @@ YAML
   kubectl get volumesnapshotcontent -o json >"$S0_OUT/snapshot-before.json"
   gcloud compute disks list --project="$FLEET_S0_PROJECT" --format=json >"$S0_OUT/disks-before.json"
   gcloud compute snapshots list --project="$FLEET_S0_PROJECT" --format=json >"$S0_OUT/snapshots-before.json"
-  cluster_gc delete s0-e-k
+  owned_cluster_delete s0-e-k
   gcloud compute disks list --project="$FLEET_S0_PROJECT" --format=json >"$S0_OUT/disks-after.json"
   gcloud compute snapshots list --project="$FLEET_S0_PROJECT" --format=json >"$S0_OUT/snapshots-after.json"
   result E-k HOLDS '["cloud","kubernetes"]' "$(python3 - "$S0_OUT" <<'PY'
@@ -365,7 +370,7 @@ pv=json.loads((d/"pv-before.json").read_text())["items"]
 contents=json.loads((d/"snapshot-before.json").read_text())["items"]
 disks={p["spec"]["csi"]["volumeHandle"].split("/")[-1] for p in pv}
 snapshots={p["status"]["snapshotHandle"].split("/")[-1] for p in contents}
-assert disks and snapshots, "disk and snapshot creation controls missing"
+if not (disks and snapshots): raise SystemExit("disk and snapshot creation controls missing")
 after_d=json.loads((d/"disks-after.json").read_text())
 after_s=json.loads((d/"snapshots-after.json").read_text())
 print(json.dumps(dict(disks=[x["name"] for x in after_d if x["name"] in disks],
@@ -373,16 +378,23 @@ snapshots=[x["name"] for x in after_s if x["name"] in snapshots],
 disk_handles=sorted(disks),snapshot_handles=sorted(snapshots))))
 PY
 )"
-  # The survivors are the measurement, and they bill: remove them once recorded.
-  local survivor
-  for survivor in $(python3 -c 'import json,sys; print(" ".join(x["spec"]["csi"]["volumeHandle"].split("/")[-1] for x in json.load(open(sys.argv[1]))["items"]))' "$S0_OUT/pv-before.json"); do
-    timeout 600 gcloud compute disks delete "$survivor" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet ||
-      s0_leaked "disk $survivor"
-  done
-  for survivor in $(python3 -c 'import json,sys; print(" ".join(x["status"]["snapshotHandle"].split("/")[-1] for x in json.load(open(sys.argv[1]))["items"]))' "$S0_OUT/snapshot-before.json"); do
-    timeout 600 gcloud compute snapshots delete "$survivor" --project="$FLEET_S0_PROJECT" --quiet ||
-      s0_leaked "snapshot $survivor"
-  done
+  # The survivors are the measurement, and they bill: remove them once recorded. Only what this probe
+  # made and saw survive: a resource whose FULL identity (project, zone, name) matches a handle its own
+  # PV or snapshot content recorded, and that the post-delete listing still holds. A bare name is not
+  # an identity, and a handle in another project or zone is not this probe's to delete.
+  # Read the survivors BEFORE the loop: a process substitution drops the reader's exit status, and a
+  # reader that failed would then look like nothing to clean up.
+  local kind where survivor survivors
+  survivors="$(python3 "$S0_HERE/instrument.py" k-survivors "$S0_OUT" "$FLEET_S0_PROJECT" "$FLEET_S0_LOCATION")" ||
+    { s0_leaked "E-k survivors (could not be read back; check disks and snapshots by hand)"; return 1; }
+  while read -r kind where survivor; do
+    case "$kind" in
+      disk) timeout 600 gcloud compute disks delete "$survivor" --zone="$where" --project="$FLEET_S0_PROJECT" --quiet ||
+              s0_leaked "disk $survivor" ;;
+      snapshot) timeout 600 gcloud compute snapshots delete "$survivor" --project="$FLEET_S0_PROJECT" --quiet ||
+              s0_leaked "snapshot $survivor" ;;
+    esac
+  done <<<"$survivors"
 }
 experiment() {
   case "$1" in

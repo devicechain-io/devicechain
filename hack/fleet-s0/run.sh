@@ -9,7 +9,7 @@ source "$here/probes.sh"
 source "$here/local.sh"
 source "$here/kind.sh"
 source "$here/instrument.sh"
-unset S0_PREFLIGHT S0_TTL S0_B2_CONDITION S0_KIND_NAME S0_PG_DB S0_PG_OWNER S0_PG_RUNNER S0_PG_ROLES_OWNED S0_WRITER_PID
+unset S0_PREFLIGHT S0_RUN S0_TTL S0_B2_CONDITION S0_B2_MEMBER S0_DISABLED_IDENTITY S0_RESTORE_UPDATE_ROLE S0_KIND_NAME S0_PG_DB S0_PG_OWNER S0_PG_RUNNER S0_PG_ROLES_OWNED S0_WRITER_PID
 S0_BACKEND=pg
 S0_REAPER_ONLY=false
 ids=()
@@ -49,24 +49,37 @@ finish() {
     timeout 300 gcloud projects add-iam-policy-binding "$FLEET_S0_PROJECT" --member="serviceAccount:$FLEET_S0_UPDATE_ONLY_IDENTITY"       --role="projects/$FLEET_S0_PROJECT/roles/$FLEET_S0_UPDATE_ONLY_ROLE" --condition=None --quiet >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   fi
   # A step that died between its create and its own delete leaves its cluster behind. In sandbox mode
-  # delete every cluster this run's experiments name, and count any that will not go as leaked; the
-  # reaper's ttl stays the backstop, not the plan (the first E-h run left a protected cluster this way).
-  if [[ ${FLEET_S0_REAPER:-} == sandbox && -n ${FLEET_S0_PROJECT:-} ]]; then
-    local existing name id prefix
-    existing="$(timeout 300 gcloud container clusters list --project="$FLEET_S0_PROJECT" --format='value(name)' 2>>"$S0_OUT/transcript.log")" || cleanup_rc=1
-    for name in "${S0_CLUSTER_NAMES[@]}"; do
-      [[ $'
-'$existing$'
-' == *$'
-'$name$'
-'* ]] || continue
-      for id in "${ids[@]:-}"; do
-        prefix="s0-$(tr '[:upper:]' '[:lower:]' <<<"$id")"
-        [[ $name == "$prefix" || $name == "$prefix"-* ]] || continue
-        echo "fleet-s0: deleting $name, left behind by a step that did not finish" >>"$S0_OUT/transcript.log"
-        timeout 1800 gcloud container clusters delete "$name" --project="$FLEET_S0_PROJECT"           --location="$FLEET_S0_LOCATION" --quiet >>"$S0_OUT/transcript.log" 2>&1 || s0_leaked "cluster $name"
-      done
-    done
+  # delete the clusters THIS run created, and count any that will not go as leaked; the reaper's ttl
+  # stays the backstop, not the plan. Ownership is the s0run label every cluster of this run carries,
+  # read back from the cloud: a name is not ownership (a refused preflight, or another run of the same
+  # experiment, must never lose its cluster here), and a run whose preflight did not pass owns nothing.
+  # The list is scoped to the location the delete targets (the all-locations list answers an unreachable
+  # zone with exit 0 and a partial view, and a name read elsewhere would be deleted here), and a name
+  # must also be one this run's own experiments create.
+  if [[ ${FLEET_S0_REAPER:-} == sandbox && -n ${FLEET_S0_PROJECT:-} && ${S0_PREFLIGHT:-} == "$$" && -n ${S0_RUN:-} ]]; then
+    local owned name item listed=true
+    owned="$(timeout 300 gcloud container clusters list --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION"       --filter="resourceLabels.s0run=$S0_RUN" --format='value(name)' 2>>"$S0_OUT/transcript.log")" || listed=false
+    if [[ $listed != true ]]; then
+      echo "fleet-s0: cannot list this run's clusters; deleting none" >>"$S0_OUT/transcript.log"
+      cleanup_rc=1
+    else
+      # fd 3, not stdin: nothing a gcloud call inside the loop reads can consume the list.
+      while read -r name <&3; do
+        [[ -n $name ]] || continue
+        for item in "${S0_CLUSTER_NAMES[@]}"; do
+          [[ $item == "$name" ]] || continue
+          s0_name_in_run "$name" || continue
+          # Read the label again just before this delete: an earlier delete in this loop can take minutes.
+          if ! s0_owns_cluster "$name" 2>>"$S0_OUT/transcript.log"; then
+            echo "fleet-s0: $name no longer reads as this run's (s0run=$S0_RUN); not deleting it" >>"$S0_OUT/transcript.log"
+            cleanup_rc=1
+            continue
+          fi
+          echo "fleet-s0: deleting $name (s0run=$S0_RUN), left behind by a step that did not finish" >>"$S0_OUT/transcript.log"
+          timeout 1800 gcloud container clusters delete "$name" --project="$FLEET_S0_PROJECT"             --location="$FLEET_S0_LOCATION" --quiet >>"$S0_OUT/transcript.log" 2>&1 || s0_leaked "cluster $name"
+        done
+      done 3<<<"$owned"
+    fi
   fi
   pg_cleanup >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
   kind_cleanup >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?
