@@ -89,6 +89,7 @@ func newFx(t *testing.T, backend string, cfg Config) *fx {
 	dropRolesAfter(t, r1, r2, "fleet_provider")
 	env := pgtest.OpenArea(t, "fleet")
 	require.NoError(t, schema.NewWriterExclusionSchema().Migrate(env.Gorm))
+	require.NoError(t, schema.NewOperationObserverSchema().Migrate(env.Gorm))
 	m, err := NewManager(env.Gorm, "manager-a", cfg)
 	require.NoError(t, err)
 	f := &fx{t: t, env: env, db: env.Gorm, mgr: m, ctx: context.Background(), backend: backend}
@@ -930,6 +931,7 @@ func TestFleetPGUnknownValuesRefuseOnEveryReleasePath(t *testing.T) {
 		f.acquire(run1, KindCreate)
 		f.running(run1, podA)
 		dropChecks(f)
+		f.exec(`ALTER TABLE runs DISABLE TRIGGER tr_runs_evidence`)
 		f.exec(`UPDATE runs SET kind = 'FUTURE_KIND'`)
 		refused(t, f.mgr.Exit(f.ctx, run1, ExitSpec{Pod: terminated(podA), Head: StateHead{Lineage: "l", Serial: 1}}), ErrUnknownValue)
 	})
