@@ -280,3 +280,25 @@ func TestCommandEvidenceWaitEndsWithTheCallersHTTPRequest(t *testing.T) {
 	free()
 	allFree(t, &p)
 }
+
+// A reader that takes a free slot after the 100 ms cutoff has passed (descheduled between taking the turn
+// and the slot, say) is refused, and its callback never runs.
+func TestCommandEvidenceSlotTakenAfterTheCutoffIsRefused(t *testing.T) {
+	var p commandEvidencePools
+	t0 := time.Now()
+	calls := 0
+	commandEvidenceNow = func() time.Time {
+		calls++
+		if calls == 1 {
+			return t0
+		}
+		return t0.Add(commandEvidenceSlotWait + time.Millisecond)
+	}
+	defer func() { commandEvidenceNow = time.Now }()
+	ran := false
+	err := p.withSlotWithin(context.Background(), func() error { ran = true; return nil })
+	require.ErrorIs(t, err, errCommandEvidenceBusy)
+	require.False(t, ran, "the callback ran after the queue cutoff")
+	commandEvidenceNow = time.Now
+	allFree(t, &p)
+}

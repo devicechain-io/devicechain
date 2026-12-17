@@ -87,6 +87,7 @@ func (p *commandEvidencePools) withSlotWithin(ctx context.Context, run func() er
 	defer p.queued.Add(-1)
 	timer := time.NewTimer(commandEvidenceSlotWait)
 	defer timer.Stop()
+	deadline := commandEvidenceNow().Add(commandEvidenceSlotWait)
 	waitedTurn, ok := acquire(ctx, p.turn, timer)
 	if !ok {
 		return p.busy()
@@ -97,6 +98,11 @@ func (p *commandEvidencePools) withSlotWithin(ctx context.Context, run func() er
 		return p.busy()
 	}
 	defer p.releaseSlot()
+	// One absolute cutoff, read after the slot is in hand: a slot that came free after it, or a reader
+	// that was descheduled past it, is refused here rather than starting SQL late.
+	if !commandEvidenceNow().Before(deadline) {
+		return p.busy()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -124,6 +130,9 @@ func acquire(ctx context.Context, ch chan struct{}, timer *time.Timer) (waited, 
 	}
 	return true, false
 }
+
+// commandEvidenceNow is the clock the queue cutoff is read from; tests replace it.
+var commandEvidenceNow = time.Now
 
 func (p *commandEvidencePools) busy() error {
 	commandEvidenceSlotTotal.WithLabelValues("busy").Inc()
