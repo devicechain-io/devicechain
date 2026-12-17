@@ -11,7 +11,9 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/presence"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func pendingRows(t *testing.T, api *Api, ctx context.Context, token string) []PendingOwnership {
@@ -231,4 +233,155 @@ func TestAFactFromBeforeItsTenantsErasureIsNotKept(t *testing.T) {
 	var states int64
 	require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(&DeviceState{}).Where("device_token = ?", "unreported").Count(&states).Error)
 	require.Zero(t, states, "the refused claim is rolled back")
+}
+
+func TestUnownedFactSurvivesDuplicateDeliveryAndFirstReport(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "pending-unowned-replay")
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	stamp := at.Add(ownershipSettle)
+	applied, err := api.ApplyDeviceOwnership(ctx, "d", nil, at, 23)
+	require.NoError(t, err)
+	require.True(t, applied, "an empty owner set is a fact")
+
+	for _, owners := range [][]string{nil, {"customer:former"}} {
+		applied, err := api.ApplyDeviceOwnership(ctx, "d", owners, at, 23)
+		require.NoError(t, err)
+		require.False(t, applied, "a duplicate or equal-time fact cannot replace the first")
+	}
+	pending := pendingRows(t, api, ctx, "d")
+	require.Len(t, pending, 1)
+	require.Equal(t, rdb.Anchors{}, pending[0].ScopeAnchors)
+	require.True(t, pending[0].ScopeAnchorsAt.Equal(stamp))
+
+	report := withOwners(withIncarnation(data("a", "d", at), 23), at, "customer:former")
+	for range 2 {
+		require.NoError(t, api.MergeProjectionBatch(t.Context(), []ProjectionUpdate{report}))
+		applied, err := api.ApplyDeviceOwnership(ctx, "d", nil, at, 23)
+		require.NoError(t, err)
+		require.False(t, applied, "replaying a promoted fact is a no-op")
+		require.Empty(t, pendingRows(t, api, ctx, "d"))
+		row := loadRow(t, api, "a", "d")
+		require.Equal(t, rdb.Anchors{}, row.ScopeAnchors)
+		require.True(t, row.ScopeAnchorsAt.Valid && row.ScopeAnchorsAt.Time.Equal(stamp))
+	}
+}
+
+func TestFirstReportPromotesOnlyItsOwnTenantsFact(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "pending-tenants")
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	tenantA, tenantB := core.WithTenant(t.Context(), "a"), core.WithTenant(t.Context(), "b")
+	for _, tc := range []struct {
+		ctx   context.Context
+		owner string
+	}{{tenantA, "customer:a"}, {tenantB, "customer:b"}} {
+		applied, err := api.ApplyDeviceOwnership(tc.ctx, "shared", []string{tc.owner}, at, 23)
+		require.NoError(t, err)
+		require.True(t, applied)
+	}
+
+	require.NoError(t, api.MergeProjectionBatch(t.Context(), []ProjectionUpdate{
+		withIncarnation(data("a", "shared", at), 23),
+		withIncarnation(data("b", "other", at), 23),
+	}))
+	require.Equal(t, rdb.Anchors{"customer:a"}, loadRow(t, api, "a", "shared").ScopeAnchors)
+	require.Empty(t, pendingRows(t, api, tenantA, "shared"))
+	waiting := pendingRows(t, api, tenantB, "shared")
+	require.Len(t, waiting, 1, "tenant a's promotion must leave tenant b's matching key pending")
+	require.Equal(t, rdb.Anchors{"customer:b"}, waiting[0].ScopeAnchors)
+
+	require.NoError(t, api.MergeProjectionBatch(t.Context(), []ProjectionUpdate{withIncarnation(data("b", "shared", at), 23)}))
+	require.Equal(t, rdb.Anchors{"customer:b"}, loadRow(t, api, "b", "shared").ScopeAnchors)
+	require.Equal(t, rdb.Anchors{"customer:a"}, loadRow(t, api, "a", "shared").ScopeAnchors)
+	require.Empty(t, pendingRows(t, api, tenantB, "shared"))
+}
+
+func TestFirstReportRollsBackPendingPromotionWhenItsReadingFails(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "pending-report-rollback")
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	applied, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, at, 23)
+	require.NoError(t, err)
+	require.True(t, applied)
+	before := pendingRows(t, api, ctx, "d")
+	require.Len(t, before, 1)
+
+	db := api.RDB.Database
+	require.NoError(t, db.Exec(`CREATE TRIGGER reject_first_reading BEFORE INSERT ON latest_measurements
+		BEGIN SELECT RAISE(ABORT, 'reject first reading'); END`).Error)
+	report := withIncarnation(reading("a", "d", at, "temperature", 21), 23)
+	require.ErrorContains(t, api.MergeProjectionBatch(t.Context(), []ProjectionUpdate{report}), "reject first reading")
+	var parents int64
+	require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(&DeviceState{}).Count(&parents).Error)
+	require.Zero(t, parents, "the failed report must leave the device unreported")
+	require.Equal(t, before, pendingRows(t, api, ctx, "d"), "the failed report must leave the fact intact")
+
+	require.NoError(t, db.Exec("DROP TRIGGER reject_first_reading").Error)
+	require.NoError(t, api.MergeProjectionBatch(t.Context(), []ProjectionUpdate{report}))
+	require.Equal(t, rdb.Anchors{"customer:new"}, loadRow(t, api, "a", "d").ScopeAnchors)
+	require.Empty(t, pendingRows(t, api, ctx, "d"))
+	var latest LatestMeasurement
+	require.NoError(t, api.RDB.DB(ctx).Where("device_token = ? AND name = ?", "d", "temperature").Take(&latest).Error)
+	require.True(t, latest.Value.Valid)
+	require.Equal(t, 21.0, latest.Value.Float64)
+}
+
+func TestHeartbeatBatchPromotesFreshRowWhenAnotherReportIsSkipped(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "pending-heartbeat-fallback")
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, api.MergeProjectionBatch(t.Context(), []ProjectionUpdate{withIncarnation(data("a", "existing", at), 31)}))
+	applied, err := api.ApplyDeviceOwnership(ctx, "fresh", []string{"customer:new"}, at, 23)
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	require.NoError(t, api.MergeProjectionBatch(t.Context(), []ProjectionUpdate{
+		withIncarnation(data("a", "fresh", at), 23),
+		withIncarnation(data("a", "existing", at.Add(time.Minute)), 23),
+	}))
+	require.Equal(t, int64(31), loadRow(t, api, "a", "existing").Incarnation.Int64)
+	require.Equal(t, rdb.Anchors{"customer:new"}, loadRow(t, api, "a", "fresh").ScopeAnchors)
+	require.Empty(t, pendingRows(t, api, ctx, "fresh"))
+}
+
+func TestLegacyHeartbeatAndReplayCoexistWithPendingOwnership(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "pending-legacy-heartbeat")
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	stamp := at.Add(ownershipSettle)
+	applied, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:fact"}, at, 23)
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	// The previous release used the ordinary heartbeat upsert, without the fresh-key result.
+	// Capture its statements so the old writer cannot accidentally exercise the new handoff.
+	pendingSQL := rdbtest.NewStatementCounter("pending_ownerships")
+	legacyDB := countedApi(api, pendingSQL).RDB.DB(ctx)
+	legacy := newDeviceState("d", at, nil, DeviceIdentity{Owners: Owners{
+		Anchors: []string{"customer:report"}, At: stamp,
+	}})
+	legacy.Incarnation = eventIncarnation(23)
+	legacyWrite := func() {
+		t.Helper()
+		require.NoError(t, legacyDB.Transaction(func(tx *gorm.DB) error {
+			_, err := upsertDeviceStates(tx, deviceStateHeartbeat, []DeviceState{*legacy})
+			return err
+		}))
+		_, pending := pendingSQL.Counts()
+		require.Zero(t, pending, "the legacy write must work using only the old schema")
+	}
+	legacyWrite()
+	row := loadRow(t, api, "a", "d")
+	require.Equal(t, rdb.Anchors{"customer:report"}, row.ScopeAnchors)
+	require.Len(t, pendingRows(t, api, ctx, "d"), 1)
+
+	n, err := api.SettlePendingOwnership(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "the sweep consumes the fact even when the stamp ties")
+	legacyWrite()
+	require.Empty(t, pendingRows(t, api, ctx, "d"))
+	after := loadRow(t, api, "a", "d")
+	require.Equal(t, row.ID, after.ID)
+	require.Equal(t, row.ScopeAnchors, after.ScopeAnchors, "the fact cannot overwrite the legacy report at equal precedence")
+	require.Equal(t, row.ScopeAnchorsAt, after.ScopeAnchorsAt)
 }
