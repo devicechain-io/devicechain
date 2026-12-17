@@ -197,6 +197,8 @@ jobs:
 
           fleet="$REG/charts/devicechain-fleet"
           version="${TAG#v}"
+          FLEET_LAYER="$(oras manifest fetch --plain-http "$fleet@$FLEET_DIGEST" | jq -er '.layers[0].digest')"
+          export FLEET_LAYER
           # C1: keep the real signed manifest, substitute only the downloaded archive.
           # A registry would refuse to store these bytes under the original layer digest.
           mkdir altered
@@ -206,8 +208,9 @@ jobs:
           grep -Fq '"watch", "delete"' "$role"
           helm package altered/devicechain-fleet --destination altered
           (
+            # shellcheck disable=SC2329 # exported: the verifier calls it
             oras() {
-              if [[ "$1" == blob && "${!#}" == "$REG/charts/devicechain-fleet@"* ]]; then
+              if [[ "$1" == blob && "${!#}" == *"@$FLEET_LAYER" ]]; then
                 cat "altered/devicechain-fleet-${TAG#v}.tgz"
               else
                 command oras "$@"
@@ -237,9 +240,9 @@ jobs:
           # C5: the tag names the genuine chart when verification starts, and is moved while the
           # last blob is read. Every check of the first digest passes; the verdict must not.
           oras tag --plain-http "$fleet@$FLEET_DIGEST" "$version"
-          layer="$(oras manifest fetch --plain-http "$fleet@$FLEET_DIGEST" | jq -er '.layers[0].digest')"
-          export OTHER_DIGEST="$digest" FLEET_LAYER="$layer"
+          export OTHER_DIGEST="$digest"
           (
+            # shellcheck disable=SC2329 # exported: the verifier calls it
             oras() {
               command oras "$@" || return
               if [[ "$1" == blob && "${!#}" == *"@$FLEET_LAYER" ]]; then
