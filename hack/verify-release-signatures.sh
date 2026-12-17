@@ -14,9 +14,11 @@
 #   2. for images, the signed SPDX SBOM ATTESTATION (cosign verify-attestation);
 #   3. the SLSA build PROVENANCE attestation (gh attestation verify, which checks it against
 #      GitHub's attestation store and the same workflow identity), naming this artifact's
-#      repository and digest together in one subject;
+#      repository and digest together in one subject, and with --source-digest the commit;
 #   4. for charts, the Helm name and version in the manifest and in the config blob, and the
 #      bytes of both blobs a pull downloads, against the digests in the signed manifest.
+# None of that tells the artifact a tag names from an OLDER one of the same tag, which was signed
+# and attested too: the release also passes --expect-refs, the digests its build jobs pushed.
 # Then it runs the NEGATIVE CONTROLS (below) so a green run means the verifier discriminates,
 # and last it resolves every chart tag again: a tag that moved meanwhile fails the run. The
 # verdict prints each chart as oci://...@sha256:...; only that reference is fixed, since a tag
@@ -33,6 +35,10 @@
 #   --identity-regexp RE    replaces the derived certificate identity regexp entirely
 #                           (the signing dry run uses it; a release verification must not)
 #   --source-ref REF        git ref the provenance must name (default refs/tags/<tag>)
+#   --source-digest SHA     commit the provenance must name, 40 hex digits (default: not checked,
+#                           and the output says so)
+#   --expect-refs FILE      the artifacts that were pushed, one REGISTRY/NAME@sha256:... a line;
+#                           what is verified must be exactly these
 #   --issuer URL            default https://token.actions.githubusercontent.com
 #   --image NAME            verify only this image (repeatable); default every image
 #   --foreign-image REF     image NOT signed by the workflow for this tag, for negative
@@ -43,7 +49,7 @@
 #                           newer tag in any case)
 #   --skip-provenance       do not run `gh attestation verify` (explicit, never implicit)
 #   --with-chart            with --image, verify the release's charts too
-#   --skip-chart            do not verify charts
+#   --skip-chart            do not verify charts (not with --with-chart)
 #   --list-images           print the release image names, one per line, and exit (the evidence
 #                           pack builds its per-image SBOM list from this, so there is one list)
 #
@@ -53,7 +59,7 @@
 # NEGATIVE CONTROLS. A verifier that only ever sees good input has never been shown to
 # reject anything -- "cosign verify" returning 0 is worth exactly as much as the identity
 # it was told to demand. So after the real checks:
-#   A. the SAME signed image is verified against an identity that cannot match; this must
+#   A. the SAME signed image, by digest, is verified against an identity that cannot match; this must
 #      FAIL, with cosign's identity-mismatch error (proves the identity binding bites);
 #   B. a FOREIGN image is verified against the real identity; this must FAIL with a
 #      no-signature / identity error, not a pull error (a registry 404 "fails" too, for
@@ -74,6 +80,8 @@ WORKFLOW="release.yml"
 ISSUER="https://token.actions.githubusercontent.com"
 IDENTITY_RE=""
 SOURCE_REF=""
+SOURCE_DIGEST=""
+EXPECT_REFS=""
 FOREIGN=""
 SKIP_PROV=0
 SKIP_CHART=0
@@ -127,7 +135,8 @@ verify_sbom() { # <ref> <identity-regexp>
 verify_prov() { # <repository> <digest> <tag>
   gh attestation verify "oci://$1@$2" --repo "$REPO" \
     --signer-workflow "$REPO/.github/workflows/$WORKFLOW" \
-    --source-ref "${SOURCE_REF:-refs/tags/$3}" --format json >"$work/provenance" 2>"$ERR" || return 1
+    --source-ref "${SOURCE_REF:-refs/tags/$3}" ${SOURCE_DIGEST:+--source-digest "$SOURCE_DIGEST"} \
+    --format json >"$work/provenance" 2>"$ERR" || return 1
   # gh matches the digest and ignores the subject's name, and one attestation can carry many
   # subjects. Require this repository and this digest on the SAME subject.
   jq -e --arg name "$1" --arg sha "${2#sha256:}" '
@@ -143,19 +152,30 @@ note_fail() { echo "  FAIL  $1"; sed -n '1,8s/^/        /p' "$ERR"; fail_count=$
 # The error a REAL rejection carries. A pull error / 404 / auth error is deliberately not
 # in this list: it would make a control pass over a broken registry.
 REJECTION_RE='no signatures found|no matching signatures|none of the expected identities matched|no matching attestations|expected SAN|certificate identity'
+# The subset that says a signature WAS found and its identity is wrong.
+IDENTITY_RE_ERR='none of the expected identities matched|expected SAN|certificate identity'
+# The same distinction for gh: no attestation for the digest, or one that names something else.
+# Only the attestation store's own 404 counts, not a registry's.
+PROV_REJECTION_RE='HTTP 404: Not Found \([^ ]*/attestations/|no attestations found|expected SourceRepository(Ref|Digest) to be|verifying with issuer|no verified attestation has a subject named'
+# reason <regexp>: "rejected" when $ERR is a verdict on the evidence, "check failed" when the check
+# itself could not be made (a timeout, a 503, a registry error).
+reason() { if grep -qiE "$1" "$ERR"; then echo rejected; else echo "check failed"; fi; }
 
-negative_controls() { # <identity-re> <tag> <image>
-  local re="$1" tag="$2" img="$3" ref bogus foreign
-  # A: right image, wrong identity.
-  ref="$REGISTRY/$img:$tag"
+negative_controls() { # <identity-re> <verified image reference, by digest>
+  local re="$1" ref="$2" bogus foreign
+  # A: right image, wrong identity. By digest: the tag can move to an image nobody signed, and
+  # "no signature" would then say nothing about identity.
   bogus='^https://github\.com/not-the-devicechain-repo/nothing/\.github/workflows/nope\.yml@refs/heads/main$'
-  if verify_sig "$ref" "$bogus" >/dev/null; then
+  if [ -z "$ref" ]; then
+    echo "  CONTROL A NOT RUN: no image verified"
+    fail_count=$((fail_count + 1))
+  elif verify_sig "$ref" "$bogus" >/dev/null; then
     echo "  CONTROL A FAILED: $ref verified against an identity that cannot match -- the verifier does not bind identity."
     fail_count=$((fail_count + 1))
-  elif grep -qiE "$REJECTION_RE" "$ERR"; then
+  elif grep -qiE "$IDENTITY_RE_ERR" "$ERR"; then
     echo "  ok    control A: a signed image is REJECTED under a wrong identity"
   else
-    echo "  CONTROL A INCONCLUSIVE: it failed, but not with an identity/signature error:"
+    echo "  CONTROL A INCONCLUSIVE: it failed, but not with an identity error:"
     head -5 "$ERR" | sed 's/^/        /'
     fail_count=$((fail_count + 1))
   fi
@@ -199,6 +219,52 @@ fetch_chart_blob() {
 
 # Charts that passed every check, as "<path> <digest>".
 VERIFIED_CHARTS=()
+# Images whose signature verified, in the same form.
+SIGNED_IMAGES=()
+# --expect-refs, in the same form.
+EXPECTED=()
+
+load_expected_refs() { # <file>
+  local line name digest entry
+  [ -r "$1" ] || die "cannot read $1"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [ -n "$line" ] || continue
+    name="${line#"$REGISTRY/"}" digest="${line##*@}"
+    name="${name%@*}"
+    if [ "$line" != "$REGISTRY/$name@$digest" ] || ! [[ "$name" =~ ^[a-z0-9/._-]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      die "$1: '$line' is not a reference in $REGISTRY by digest"
+    fi
+    for entry in ${EXPECTED[@]+"${EXPECTED[@]}"}; do
+      [ "${entry% *}" != "$name" ] || die "$1 names $name twice"
+    done
+    EXPECTED+=("$name $digest")
+  done <"$1"
+  [ "${#EXPECTED[@]}" -gt 0 ] || die "$1 names no artifact"
+}
+
+# What was verified must be what was pushed, both ways. An artifact that already failed a check is
+# not reported again here.
+check_expected_refs() { # <every name this run checked>...
+  local entry want name found
+  : >"$ERR"
+  for entry in ${SIGNED_IMAGES[@]+"${SIGNED_IMAGES[@]}"} ${VERIFIED_CHARTS[@]+"${VERIFIED_CHARTS[@]}"}; do
+    found=""
+    for want in "${EXPECTED[@]}"; do
+      [ "${want% *}" != "${entry% *}" ] || found="${want#* }"
+    done
+    if [ -z "$found" ]; then
+      note_fail "${entry% *}  is not in the list of pushed artifacts"
+    elif [ "$found" != "${entry#* }" ]; then
+      note_fail "${entry% *}  is not the artifact that was pushed  (pushed $found, the tag names ${entry#* })"
+    fi
+  done
+  for want in "${EXPECTED[@]}"; do
+    found=""
+    for name in "$@"; do [ "$name" != "${want% *}" ] || found=1; done
+    [ -n "$found" ] || note_fail "${want% *}  was pushed and not checked  (${want#* })"
+  done
+}
 
 # Resolve the tag, hash the raw manifest bytes, then use that digest for BOTH evidence checks.
 # The chart's config and archive have digests of their own inside the manifest.
@@ -232,11 +298,7 @@ verify_chart() { # <path> <tag> <identity-re>
   fi
   config="${fields% *}" layer="${fields#* }"
   if ! signed="$(verify_sig "$pinned" "$re")"; then
-    if grep -qiE "$REJECTION_RE" "$ERR"; then
-      note_fail "$path  signature rejected  ($pinned)"
-    else
-      note_fail "$path  signature check failed  ($pinned)"
-    fi
+    note_fail "$path  signature $(reason "$REJECTION_RE")  ($pinned)"
     return
   fi
   if [ "$signed" != "$digest" ]; then
@@ -246,15 +308,15 @@ verify_chart() { # <path> <tag> <identity-re>
   echo "  ok    $path  signature  $digest"
   if [ "$SKIP_PROV" -eq 0 ]; then
     if ! verify_prov "$repo" "$digest" "$tag"; then
-      note_fail "$path  provenance  ($pinned)"
+      note_fail "$path  provenance $(reason "$PROV_REJECTION_RE")  ($pinned)"
       return
     fi
     echo "  ok    $path  provenance  $digest"
   fi
   # Helm downloads the config as well as the archive, and takes the chart's name from it.
   fetch_chart_blob "$path" config "$repo" "$config" "$work/config" || return 0
-  if ! jq -e --arg name "${path##*/}" --arg version "$version" '.name == $name and .version == $version' \
-       <"$work/config" >/dev/null 2>"$ERR"; then
+  if ! jq -e --arg name "${path##*/}" --arg version "$version" --arg tag "$tag" '
+       .name == $name and .version == $version and .appVersion == $tag' <"$work/config" >/dev/null 2>"$ERR"; then
     note_fail "$path  config is not ${path##*/} $version  ($config)"
     return
   fi
@@ -282,11 +344,12 @@ recheck_chart_tags() { # <tag>
 charts_wanted() { [ "$SKIP_CHART" -eq 0 ] && { [ "${#ONLY[@]}" -eq 0 ] || [ "$WITH_CHART" -eq 1 ]; }; }
 
 run_checks() { # <tag>
-  local tag="$1" re="$IDENTITY_RE" name ref digest pinned
+  local tag="$1" re="$IDENTITY_RE" name ref digest pinned charts=()
   [ -n "$re" ] || re="$(derive_identity_re "$tag")"
   echo "identity : $re"
   echo "issuer   : $ISSUER"
   echo "registry : $REGISTRY"
+  if [ "$SKIP_PROV" -eq 0 ]; then echo "commit   : ${SOURCE_DIGEST:-not checked (pass --source-digest)}"; fi
   echo
 
   local images=("${RELEASE_IMAGES[@]}")
@@ -296,6 +359,7 @@ run_checks() { # <tag>
     ref="$REGISTRY/$name:$tag"
     if digest="$(verify_sig "$ref" "$re")" && [ -n "$digest" ]; then
       echo "  ok    $name  signature  $digest"
+      SIGNED_IMAGES+=("$name $digest")
     else
       note_fail "$name  signature  ($ref)"
       continue
@@ -305,7 +369,7 @@ run_checks() { # <tag>
     pinned="$REGISTRY/$name@$digest"
     if verify_sbom "$pinned" "$re"; then echo "  ok    $name  sbom attestation"; else note_fail "$name  sbom attestation"; fi
     if [ "$SKIP_PROV" -eq 0 ]; then
-      if verify_prov "$REGISTRY/$name" "$digest" "$tag"; then echo "  ok    $name  provenance"; else note_fail "$name  provenance"; fi
+      if verify_prov "$REGISTRY/$name" "$digest" "$tag"; then echo "  ok    $name  provenance"; else note_fail "$name  provenance $(reason "$PROV_REJECTION_RE")"; fi
     fi
   done
 
@@ -316,13 +380,21 @@ run_checks() { # <tag>
         echo "  skip  $name is not part of $tag"
         continue
       fi
-      verify_chart "$name" "$tag" "$re"
+      charts+=("$name")
     done
+    [ "${#charts[@]}" -gt 0 ] || die "no chart to verify for $tag"
+    for name in "${charts[@]}"; do verify_chart "$name" "$tag" "$re"; done
   fi
 
   echo
-  negative_controls "$re" "$tag" "${images[0]}"
+  ref="${SIGNED_IMAGES[0]-}"
+  negative_controls "$re" "${ref:+$REGISTRY/${ref% *}@${ref#* }}"
   recheck_chart_tags "$tag"
+  [ -z "$EXPECT_REFS" ] || check_expected_refs "${images[@]}" ${charts[@]+"${charts[@]}"}
+  if [ "$fail_count" -eq 0 ] && [ "${#VERIFIED_CHARTS[@]}" -ne "${#charts[@]}" ]; then
+    echo "  FAIL  ${#VERIFIED_CHARTS[@]} of ${#charts[@]} charts verified, and no check said why"
+    fail_count=1
+  fi
 
   echo
   if [ "$fail_count" -gt 0 ]; then
@@ -358,6 +430,13 @@ self_test() {
     if grep -qE "$re" <<<"$other"; then echo "FAIL regexp accepted: $other"; bad=1; fi
   done
   [ "${#RELEASE_IMAGES[@]}" -ge 18 ] || { echo "FAIL image list suspiciously short"; bad=1; }
+  [ "${#RELEASE_CHARTS[@]}" -ge 2 ] || { echo "FAIL chart list suspiciously short"; bad=1; }
+  for good in v1.18.0 v1.18.0-rc.1; do
+    [[ "$good" =~ $RELEASE_TAG_RE ]] || { echo "FAIL tag rejected: $good"; bad=1; }
+  done
+  for other in 1.18.0 v1.18 v01.18.0 v1.18.0-rc.01 v1.18.0- v1.18.0+build; do
+    if [[ "$other" =~ $RELEASE_TAG_RE ]]; then echo "FAIL tag accepted: $other"; bad=1; fi
+  done
   if [ "$bad" -eq 0 ]; then echo "$SELF self-test: ok"; else echo "$SELF self-test: FAILED"; return 1; fi
 }
 
@@ -372,6 +451,8 @@ while [ $# -gt 0 ]; do
     --workflow) WORKFLOW="${2:?}"; shift 2 ;;
     --identity-regexp) IDENTITY_RE="${2:?}"; shift 2 ;;
     --source-ref) SOURCE_REF="${2:?}"; shift 2 ;;
+    --source-digest) SOURCE_DIGEST="${2:?}"; shift 2 ;;
+    --expect-refs) EXPECT_REFS="${2:?}"; shift 2 ;;
     --issuer) ISSUER="${2:?}"; shift 2 ;;
     --image) ONLY+=("${2:?}"); shift 2 ;;
     --foreign-image) FOREIGN="${2:?}"; shift 2 ;;
@@ -384,6 +465,9 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$tag" ] || die "usage: $SELF <tag> [options]   (e.g. $SELF v1.0.0)"
 [[ "$tag" =~ $RELEASE_TAG_RE ]] || die "'$tag' is not a release tag (vX.Y.Z[-pre])"
+[ "$WITH_CHART$SKIP_CHART" != 11 ] || die "--with-chart and --skip-chart cannot be combined"
+[ -z "$SOURCE_DIGEST" ] || [[ "$SOURCE_DIGEST" =~ ^[0-9a-f]{40}$ ]] || die "--source-digest '$SOURCE_DIGEST' is not a full commit id"
+[ -z "$EXPECT_REFS" ] || load_expected_refs "$EXPECT_REFS"
 for t in cosign jq; do command -v "$t" >/dev/null || die "$t is required"; done
 if [ "$SKIP_PROV" -eq 0 ]; then command -v gh >/dev/null || die "gh is required for provenance (or pass --skip-provenance)"; fi
 if charts_wanted; then

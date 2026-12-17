@@ -74,6 +74,8 @@ jobs:
           cosign-release: v3.1.3
 
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+        with:
+          version: 1.4.0
 
       - name: Install syft
         id: syft
@@ -147,7 +149,7 @@ jobs:
         run: |
           mkdir -p work/attach
           # Fail-open here would turn a verification failure into a pack without the evidence of it.
-          hack/verify-release-signatures.sh "$TAG" 2>&1 | tee work/attach/release-signature-verification.txt
+          hack/verify-release-signatures.sh "$TAG" --source-digest "$(git rev-parse HEAD)" 2>&1 | tee work/attach/release-signature-verification.txt
           # The tags must still resolve to the digests the SBOMs were taken of.
           while read -r img digest; do
             now="$(docker buildx imagetools inspect "ghcr.io/devicechain-io/$img:$TAG" --format '{{json .Manifest}}' | jq -r .digest)"

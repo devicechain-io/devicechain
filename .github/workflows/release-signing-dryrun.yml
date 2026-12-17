@@ -33,8 +33,8 @@
 # `gh attestation verify oci://` over https. So the `ghcr` job repeats the round trip against
 # SCRATCH packages under ghcr.io/devicechain-io/release-signing-dryrun/ -- never a release
 # repository: a run-unique image, an unsigned "foreign" one, and both charts. It writes only
-# under that prefix (the same tags are overwritten each run; older digests become untagged
-# versions of the scratch packages, which can be deleted at any time), and its negative
+# under that prefix (every run has a tag of its own, so concurrent runs cannot move each other's;
+# any version of the scratch packages can be deleted at any time), and its negative
 # control B uses the verifier's DEFAULT foreign image, the one the release itself relies on.
 
 name: release-signing-dryrun
@@ -92,6 +92,8 @@ jobs:
           syft-version: v1.55.0
 
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+        with:
+          version: 1.4.0
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
@@ -312,7 +314,7 @@ jobs:
       attestations: write # record the provenance attestation
     env:
       REG: ghcr.io/devicechain-io/release-signing-dryrun
-      TAG: v1.18.0-dryrun
+      TAG: v1.18.0-dryrun.${{ github.run_id }}.${{ github.run_attempt }}
       BASE: registry:3.1.2@sha256:01cd312e67026f06f5d89c3e133a4a9adc7cb9eeb9b1194e0b2954dfd770efd2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -330,6 +332,8 @@ jobs:
           syft-version: v1.55.0
 
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+        with:
+          version: 1.4.0
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
@@ -409,18 +413,23 @@ jobs:
       - name: Verify with hack/verify-release-signatures.sh (provenance + negative controls)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_DIGEST: ${{ steps.push.outputs.image_digest }}
           CHART_DIGEST: ${{ steps.push.outputs.devicechain_digest }}
           FLEET_DIGEST: ${{ steps.push.outputs.devicechain_fleet_digest }}
         run: |
           set -euo pipefail
-          verify() {
+          pushed() { # <fleet digest>
+            printf '%s\n' "$REG/svc-a@$IMAGE_DIGEST" "$REG/charts/devicechain@$CHART_DIGEST" "$REG/charts/devicechain-fleet@$1" >refs.txt
+          }
+          verify() { # [option]...
             hack/verify-release-signatures.sh "$TAG" \
               --registry "$REG" --image svc-a --with-chart \
               --repo "$GITHUB_REPOSITORY" --workflow release-signing-dryrun.yml \
               --identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY//./\\.}/\\.github/workflows/release-signing-dryrun\\.yml@refs/(pull/[0-9]+/merge|heads/.+)\$" \
-              --source-ref "$GITHUB_REF"
+              --source-ref "$GITHUB_REF" --expect-refs refs.txt "$@"
           }
-          verify | tee verdict.log
+          pushed "$FLEET_DIGEST"
+          verify --source-digest "$GITHUB_SHA" | tee verdict.log
           # Exit 0 alone would also be what a verifier that skipped a chart returns. Require the
           # evidence of each kind for the two digests THIS run pushed.
           proved() { # <chart path> <digest>
@@ -436,6 +445,25 @@ jobs:
           proved charts/devicechain-fleet "$FLEET_DIGEST"
           grep -Fxq "Charts verified: 2" verdict.log
 
+          reject() { # <defect> <line the verdict must hold> <failures> [option]...
+            local defect="$1" line="$2" count="$3" rc=0
+            shift 3
+            verify "$@" >verdict.log 2>&1 || rc=$?
+            cat verdict.log
+            if [[ $rc != 1 ]] || ! grep -Fxq -- "$line" verdict.log || ! grep -Fq " $count check(s) FAILED for $TAG" verdict.log; then
+              echo "::error::$defect must fail with '$line' and nothing else"; exit 1
+            fi
+            echo "$defect: rejected, as it must be"
+          }
+          # Controls on the same genuine artifacts: provenance for another commit (the image and both
+          # charts), and a run that pushed a different fleet chart than the one its tag names.
+          reject "another commit" "  FAIL  charts/devicechain-fleet  provenance rejected  ($REG/charts/devicechain-fleet@$FLEET_DIGEST)" 3 \
+            --source-digest 0000000000000000000000000000000000000000
+          pushed "$CHART_DIGEST"
+          reject "an older artifact on the tag" \
+            "  FAIL  charts/devicechain-fleet  is not the artifact that was pushed  (pushed $CHART_DIGEST, the tag names $FLEET_DIGEST)" 1 \
+            --source-digest "$GITHUB_SHA"
+
           # Control: a fleet chart this workflow SIGNED but never attested: the genuine manifest
           # with one more annotation, so its blobs are complete and its digest is unique to the
           # run, and no earlier run's attestation can stand in for the missing one.
@@ -445,16 +473,12 @@ jobs:
           digest="sha256:$(sha256sum <unattested.json | cut -d' ' -f1)"
           oras manifest push --media-type application/vnd.oci.image.manifest.v1+json "$fleet:${TAG#v}" unattested.json
           hack/sign-release-image.sh "$fleet@$digest" --no-sbom
-          rc=0
-          verify >verdict.log 2>&1 || rc=$?
-          cat verdict.log
-          if [[ $rc != 1 ]] ||
-             ! grep -Fxq "  ok    charts/devicechain-fleet  signature  $digest" verdict.log ||
-             ! grep -Fxq "  FAIL  charts/devicechain-fleet  provenance  ($fleet@$digest)" verdict.log ||
-             ! grep -Fq " 1 check(s) FAILED for $TAG" verdict.log; then
-            echo "::error::a signed but unattested fleet chart must fail at provenance, and only there"; exit 1
-          fi
-          echo "rejected, as it must be"
+          pushed "$digest"
+          # "rejected", not "check failed": a timeout or a 503 does not show that the missing
+          # attestation was noticed.
+          reject "a signed but unattested fleet chart" "  FAIL  charts/devicechain-fleet  provenance rejected  ($fleet@$digest)" 1 \
+            --source-digest "$GITHUB_SHA"
+          grep -Fxq "  ok    charts/devicechain-fleet  signature  $digest" verdict.log
 
       # push-to-registry is otherwise unverified: `gh attestation verify` reads the attestation
       # STORE by default. --bundle-from-oci reads the copy pushed next to the artifact instead.

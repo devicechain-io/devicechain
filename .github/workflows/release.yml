@@ -705,6 +705,14 @@ jobs:
 
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
         continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }}
+        with:
+          version: 1.4.0
+
+      - name: Fetch every pushed digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ref-*
+          path: ${{ runner.temp }}/pushed-refs
 
       - name: Verify signatures, SBOMs and provenance
         id: verify
@@ -712,7 +720,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-        run: hack/verify-release-signatures.sh "$TAG"
+        # A tag can name an older artifact, or one built from another commit under the same tag, and
+        # both are signed and attested. Bind the verdict to this run's pushes and this commit.
+        run: |
+          cat "$RUNNER_TEMP"/pushed-refs/ref-*/ref.txt > "$RUNNER_TEMP/pushed-refs.txt"
+          hack/verify-release-signatures.sh "$TAG" --source-digest "$GITHUB_SHA" --expect-refs "$RUNNER_TEMP/pushed-refs.txt"
 
       - name: Signing was waived
         if: steps.verify.outcome == 'failure'

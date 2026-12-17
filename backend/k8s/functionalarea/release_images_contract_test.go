@@ -528,12 +528,13 @@ const verifierFixtures = `
 version="${VERSION#v}"
 sha() { printf 'sha256:%s' "$(printf %s "$1" | sha256sum | cut -d' ' -f1)"; }
 config() {
-  local name="$1" v="$version"
+  local name="$1" v="$version" app="$VERSION"
   case "$CASE:$1" in
     config-name:devicechain-fleet) name=devicechain ;;
     config-version:devicechain-fleet) v=1.2.3 ;;
+    config-app:devicechain-fleet) app=v1.2.3 ;;
   esac
-  printf '{"name":"%s","version":"%s"}' "$name" "$v"
+  printf '{"name":"%s","version":"%s","appVersion":"%s"}' "$name" "$v" "$app"
 }
 manifest() {
   printf '{"config":{"mediaType":"application/vnd.cncf.helm.config.v1+json","digest":"%s"},"layers":[{"mediaType":"application/vnd.cncf.helm.chart.content.v1.tar+gzip","digest":"%s"}],"annotations":{"org.opencontainers.image.title":"%s","org.opencontainers.image.version":"%s"}}' \
@@ -565,14 +566,20 @@ signed() { printf '[{"critical":{"image":{"docker-manifest-digest":"%s"}}}]' "$1
 cosign() {
   local ref="${!#}" identity="https://github.com/devicechain-io/devicechain/.github/workflows/release.yml@refs/tags/$VERSION" chart
   [[ "$1" == verify ]] || return 0
-  if [[ "$3" == *not-the-devicechain-repo* || "$ref" == *operator@* ]]; then
-    echo "no signatures found" >&2; return 1
+  if [[ "$ref" == *operator@* ]]; then echo "Error: no signatures found" >&2; return 1; fi
+  if [[ "$3" == *not-the-devicechain-repo* ]]; then
+    # The tag has been moved to an unsigned image since it was verified; the digest has not.
+    if [[ "$ref" != *@sha256:* || "$CASE" == control-a ]]; then echo "Error: no signatures found" >&2; return 1; fi
+    echo "Error: no matching attestations: failed to verify certificate identity: expected SAN value to match regex" >&2
+    return 1
   fi
   case "$ref" in
     */charts/*@*)
       chart="${ref##*/charts/}"; chart="${chart%%@*}"
       [[ "$ref" == "ghcr.io/devicechain-io/charts/$chart@$(sha "$(manifest "$chart")")" ]] || return 1
       if [[ "$chart" == devicechain-fleet ]]; then
+        if [[ "$CASE" == sig-down ]]; then echo "Error: getting Rekor public keys: 503 Service Unavailable" >&2; return 1; fi
+        if [[ "$CASE" == sig-digest ]]; then signed "$(sha other)"; return 0; fi
         if [[ "$CASE" == unsigned ]]; then echo "no signatures found" >&2; return 1; fi
         if [[ "$CASE" == other ]]; then identity="${identity%/*}/v1.18.1"; fi
       fi
@@ -583,13 +590,19 @@ cosign() {
   esac
 }
 gh() {
-  local ref="${3#oci://}" source="" arg previous="" name digest zero
-  for arg in "$@"; do [[ "$previous" != --source-ref ]] || source="$arg"; previous="$arg"; done
+  local ref="${3#oci://}" source="" commit="" arg previous="" name digest zero
+  for arg in "$@"; do
+    case "$previous" in --source-ref) source="$arg" ;; --source-digest) commit="$arg" ;; esac
+    previous="$arg"
+  done
   [[ "$source" == "refs/tags/$VERSION" && "$*" == *"--format json"* ]] || return 1
   name="${ref%@*}" digest="${ref#*@sha256:}" zero="$(printf '%064d' 0)"
   if [[ "$name" == */charts/devicechain-fleet ]]; then
     case "$CASE" in
-      unattested) return 1 ;;
+      unattested) echo "Error: HTTP 404: Not Found (https://api.github.com/repos/devicechain-io/devicechain/attestations/sha256:$digest?per_page=30)" >&2; return 1 ;;
+      prov-down) echo "Error: HTTP 503: Service Unavailable (https://api.github.com/repos/devicechain-io/devicechain/attestations/sha256:$digest?per_page=30)" >&2; return 1 ;;
+      old-commit)
+        if [[ -n "$commit" ]]; then echo "Error: expected SourceRepositoryDigest to be $commit, got 00000" >&2; return 1; fi ;;
       misnamed) name="${name%-fleet}" ;;
       split) printf '[{"verificationResult":{"statement":{"subject":[{"name":"%s","digest":{"sha256":"%s"}},{"name":"other","digest":{"sha256":"%s"}}]}}}]' "$name" "$zero" "$digest"; return 0 ;;
     esac
@@ -626,13 +639,19 @@ func TestReleaseChartVerification(t *testing.T) {
 		{"missing", "v1.18.0", fleet + "manifest", 1},
 		{"unsigned", "v1.18.0", fleet + "signature rejected", 1},
 		{"other", "v1.18.0", fleet + "signature rejected", 1},
-		{"unattested", "v1.18.0", fleet + "provenance", 1},
+		{"sig-down", "v1.18.0", fleet + "signature check failed", 1},
+		{"sig-digest", "v1.18.0", fleet + "signature digest mismatch", 1},
+		{"unattested", "v1.18.0", fleet + "provenance rejected", 1},
+		{"prov-down", "v1.18.0", fleet + "provenance check failed", 1},
+		{"old-commit", "v1.18.0", fleet + "provenance rejected", 1},
+		{"control-a", "v1.18.0", "CONTROL A INCONCLUSIVE", 1},
 		{"misnamed", "v1.18.0", "no verified attestation has a subject named ghcr.io/devicechain-io/charts/devicechain-fleet", 1},
 		{"split", "v1.18.0", "no verified attestation has a subject named ghcr.io/devicechain-io/charts/devicechain-fleet", 1},
 		{"config-missing", "v1.18.0", fleet + "config fetch", 1},
 		{"config-altered", "v1.18.0", fleet + "config digest mismatch", 1},
 		{"config-name", "v1.18.0", fleet + "config is not devicechain-fleet 1.18.0", 1},
 		{"config-version", "v1.18.0", fleet + "config is not devicechain-fleet 1.18.0", 1},
+		{"config-app", "v1.18.0", fleet + "config is not devicechain-fleet 1.18.0", 1},
 		{"altered", "v1.18.0", fleet + "layer digest mismatch", 1},
 		{"moved", "v1.18.0", fleet + "tag moved during verification", 1},
 		{"gone", "v1.18.0", fleet + "tag re-check", 1},
@@ -642,7 +661,7 @@ func TestReleaseChartVerification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var args []string
 			if tc.name != "release" {
-				args = []string{"--image", "svc", "--with-chart"}
+				args = []string{"--image", "svc", "--with-chart", "--source-digest", strings.Repeat("a", 40)}
 			}
 			out, err := runVerifier(script, tc.name, tc.tag, args...)
 			status := 0
@@ -665,6 +684,132 @@ func TestReleaseChartVerification(t *testing.T) {
 	}
 	if out, err := runVerifier(script, "no-oras", "v1.18.0", "--image", "svc"); err != nil {
 		t.Errorf("verifying one image must not need oras: %v\n%s", err, out)
+	}
+	for _, tc := range []struct {
+		script, want string
+		args         []string
+	}{
+		{script, "cannot be combined", []string{"--with-chart", "--skip-chart"}},
+		{script, "not a full commit", []string{"--source-digest", "abc123"}},
+		{strings.Replace(script, "RELEASE_CHARTS=(charts/devicechain charts/devicechain-fleet)", "RELEASE_CHARTS=()", 1),
+			"no chart to verify", nil},
+		// A loop that looks at a chart and reports neither a pass nor a failure.
+		{strings.Replace(script, `  VERIFIED_CHARTS+=("$path $digest")`, "  :", 1), "0 of 2 charts verified", nil},
+	} {
+		if out, err := runVerifier(tc.script, "clean", "v1.18.0", tc.args...); err == nil || !strings.Contains(out, tc.want) {
+			t.Errorf("%v: want a failure saying %q, got %v\n%s", tc.args, tc.want, err, out)
+		}
+	}
+}
+
+// --expect-refs: the verdict holds only for the digests this run pushed. An older artifact of the
+// same tag is signed and attested too, so nothing else tells it apart.
+func TestVerifierBindsToThePushedArtifacts(t *testing.T) {
+	requireTools(t)
+	script := readRepoFile(t, "hack/verify-release-signatures.sh")
+	args := []string{"--image", "svc", "--with-chart"}
+	clean, err := runVerifier(script, "clean", "v1.18.0", args...)
+	if err != nil {
+		t.Fatalf("verifier: %v\n%s", err, clean)
+	}
+	var refs []string
+	for _, m := range regexp.MustCompile(`(?m)^  ok    (\S+)  signature  (sha256:[0-9a-f]{64})`).FindAllStringSubmatch(clean, -1) {
+		refs = append(refs, "ghcr.io/devicechain-io/"+m[1]+"@"+m[2])
+	}
+	if len(refs) != 3 {
+		t.Fatalf("want svc and two charts, got %v", refs)
+	}
+	older := func(ref string) string { return ref[:strings.Index(ref, "@")] + "@sha256:" + strings.Repeat("0", 64) }
+	for _, tc := range []struct {
+		name, want string
+		refs       []string
+	}{
+		{"exact", "", refs},
+		{"older fleet chart", "FAIL  charts/devicechain-fleet  is not the artifact that was pushed", []string{refs[0], refs[1], older(refs[2])}},
+		{"older image", "FAIL  svc  is not the artifact that was pushed", []string{older(refs[0]), refs[1], refs[2]}},
+		{"a pushed artifact nobody checked", "FAIL  charts/third  was pushed and not checked", append([]string{"ghcr.io/devicechain-io/charts/third@sha256:" + strings.Repeat("1", 64)}, refs...)},
+		{"a verified artifact nobody pushed", "FAIL  charts/devicechain-fleet  is not in the list of pushed artifacts", refs[:2]},
+		{"two digests for one artifact", "names charts/devicechain-fleet twice", append([]string{older(refs[2])}, refs...)},
+		{"another registry", "not a reference in", []string{"evil.io/svc@sha256:" + strings.Repeat("1", 64)}},
+		{"empty", "names no artifact", nil},
+	} {
+		file := filepath.Join(t.TempDir(), "refs.txt")
+		if err := os.WriteFile(file, []byte(strings.Join(append(tc.refs, ""), "\n")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runVerifier(script, "clean", "v1.18.0", append(args, "--expect-refs", filepath.ToSlash(file))...)
+		if (err == nil) != (tc.want == "") || !strings.Contains(out, tc.want) ||
+			(strings.HasPrefix(tc.want, "FAIL") && !strings.Contains(out, " 1 check(s) FAILED")) {
+			t.Errorf("%s: want %q, got %v\n%s", tc.name, tc.want, err, out)
+		}
+	}
+}
+
+// The release hands the verifier every reference its build jobs recorded, and the commit being
+// released. The step is run against a stand-in verifier that prints what it was given.
+func TestReleaseVerifiesWhatThisRunPushed(t *testing.T) {
+	requireTools(t)
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				ID, If, Uses, Run string
+				With              map[string]string
+			}
+		}
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github/workflows/release.yml")), &wf); err != nil {
+		t.Fatal(err)
+	}
+	var run, into string
+	for _, s := range wf.Jobs["verify-signatures"].Steps {
+		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.With["pattern"] == "ref-*" && s.With["merge-multiple"] == "" && s.If == "" {
+			into = s.With["path"]
+		}
+		if s.ID == "verify" {
+			run = s.Run
+		}
+	}
+	const prefix = "${{ runner.temp }}/"
+	if !strings.HasPrefix(into, prefix) || run == "" {
+		t.Fatalf("verify-signatures must download every ref-* artifact under runner.temp before it verifies (path %q)", into)
+	}
+	stub := "#!/usr/bin/env bash\necho \"args: $*\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --expect-refs ]; then cat \"$2\"; fi; shift; done\n"
+	for _, downloaded := range []bool{true, false} {
+		dir, temp := t.TempDir(), t.TempDir()
+		write := func(path, body string) {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(filepath.Join(dir, "hack", "verify-release-signatures.sh"), stub)
+		if downloaded {
+			for _, name := range []string{"operator", "chart", "fleet-chart"} {
+				write(filepath.Join(temp, strings.TrimPrefix(into, prefix), "ref-"+name, "ref.txt"), "reference of "+name+"\n")
+			}
+		}
+		commit := strings.Repeat("c", 40)
+		cmd := exec.Command("bash", "-e", "-c", run)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "TAG=v1.18.0", "GITHUB_SHA="+commit, "RUNNER_TEMP="+filepath.ToSlash(temp))
+		out, err := cmd.CombinedOutput()
+		if !downloaded {
+			if err == nil {
+				t.Errorf("the step passed with no recorded reference\n%s", out)
+			}
+			continue
+		}
+		for _, want := range []string{"args: v1.18.0 ", "--source-digest " + commit, "reference of operator\n", "reference of chart\n", "reference of fleet-chart\n"} {
+			if err != nil || !strings.Contains(string(out), want) {
+				t.Errorf("the verifier was not given %q: %v\n%s", want, err, out)
+			}
+		}
+	}
+	if pack := readRepoFile(t, ".github/workflows/evidence-pack.yml"); !strings.Contains(pack,
+		`hack/verify-release-signatures.sh "$TAG" --source-digest "$(git rev-parse HEAD)" 2>&1 | tee`) {
+		t.Error("the evidence pack must verify provenance against the commit it checked out at the tag")
 	}
 }
 
