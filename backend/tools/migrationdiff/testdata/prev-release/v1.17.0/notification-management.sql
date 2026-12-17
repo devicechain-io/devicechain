@@ -196,7 +196,9 @@ CREATE TABLE "notification-management".notification_deferrals (
  release_at timestamp with time zone NOT NULL,
  attempts bigint DEFAULT 0 NOT NULL,
  event jsonb NOT NULL,
- held_by_window character varying(128)
+ held_by_window character varying(128),
+ lease_until timestamp with time zone,
+ hold_until timestamp with time zone
 );
 CREATE TABLE "notification-management".notification_management_migrations (
  id character varying(255) NOT NULL
@@ -262,7 +264,12 @@ CREATE TABLE "notification-management".notification_states (
  device_type_token text,
  source_at timestamp with time zone,
  escalation_base_at timestamp with time zone,
- position_derived boolean
+ position_derived boolean,
+ severity_at timestamp with time zone,
+ ordered_severity character varying(16),
+ severity_cycle timestamp with time zone,
+ severity_unverified boolean DEFAULT false NOT NULL,
+ severity_checked_at timestamp with time zone
 );
 CREATE TABLE "notification-management".purged_tenants (
  token character varying(128) NOT NULL,

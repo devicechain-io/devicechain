@@ -4,11 +4,12 @@
 #
 # Event Management ADMIN GraphQL Schema
 #
-# The INSTANCE-scoped, operator-facing record of what each tenant used of THIS service: the
-# events it ingested and the devices that sent them. Served at /admin/graphql behind an
-# IDENTITY token - the same shape user-management's and ai-inference's admin planes use. A
-# tenant access token cannot authenticate here. Usage measured by other services (commands,
-# AI-agent calls, stored bytes) is not this API's to report; it gets its own.
+# The INSTANCE-scoped, operator-facing record of what each tenant used: the events this
+# service ingested and the devices that sent them, plus two daily figures measured where they
+# are written and sealed into this record (the registered-device balance from
+# device-management, accepted commands from command-delivery). Served at /admin/graphql behind
+# an IDENTITY token - the same shape user-management's and ai-inference's admin planes use. A
+# tenant access token cannot authenticate here.
 #
 # The record reports and never enforces: nothing on this plane limits, throttles or bills
 # anyone. It exists so an operator can see what each tenant used, and so a self-hoster can
@@ -25,13 +26,16 @@ schema {
 type Query {
     """
     One tenant's event usage for each UTC calendar day from `from` to `to`, both inclusive,
-    oldest first. Every figure is counted by INGEST time, the time the platform received
+    oldest first. Every event figure is counted by INGEST time, the time the platform received
     each event, not the time the event is dated. Every day in the range is returned: a day
     on which the tenant had no events reads zero, and so does every day of a tenant the
     instance does not know (the record does not consult the tenant catalogue). `complete`
     says whether the day's figures are final. Each UTC hour becomes final a few minutes
-    after it ends, so a day in progress lags by a little over an hour. At most 366 days per
-    request. Requires the usage:read authority.
+    after it ends, so a day in progress lags by a little over an hour. `registeredDevices`
+    and `commandsAccepted` are measured by the services that own them and have their own
+    finality: each is null until its source has sealed the day and this record has received
+    it, independently of `complete`.
+    At most 366 days per request. Requires the usage:read authority.
     """
     tenantEventUsage(
         "The tenant's token."
@@ -44,9 +48,9 @@ type Query {
 }
 
 """
-One tenant's event usage on one UTC calendar day, counted from the events the event store
-holds by the time the platform received them. Devices that are registered but silent are
-not counted.
+One tenant's usage on one UTC calendar day. The event figures are counted from the events
+the event store holds by the time the platform received them, so devices that are registered
+but silent are not counted in them; `registeredDevices` counts those.
 """
 type TenantEventUsageDay {
     "The tenant's token."
@@ -70,9 +74,25 @@ type TenantEventUsageDay {
     """
     devicesAvg: Float!
     """
-    True once every hour of the day is final, after which the day's figures never change. A
-    day still in progress, or one not (or never) fully measured, is false: a zero on such a
-    day means not yet measured, not nothing used.
+    True once every hour of the day is final, after which the day's event figures never
+    change. A day still in progress, or one not (or never) fully measured, is false: a zero
+    on such a day means not yet measured, not nothing used. It says nothing about
+    `registeredDevices` or `commandsAccepted`, whose null says the same thing for them.
     """
     complete: Boolean!
+    """
+    Devices registered to the tenant at the end of the UTC day, including silent and
+    disabled ones, as a whole number. Null when the registry has no verified cutoff for that
+    day (a day before metering started, or one whose midnight snapshot was missed). Once a
+    value is returned it never changes; 0 is a measured zero.
+    """
+    registeredDevices: Float
+    """
+    Commands accepted for the tenant on this UTC day, as a whole number: one per command
+    admitted, so a batch counts one per admitted device. Idempotent replays, refusals and
+    delivery attempts add nothing. Null until the source has sealed the whole day, including
+    every day before command metering started. Once a value is returned it never changes; 0
+    is a measured zero.
+    """
+    commandsAccepted: Float
 }
