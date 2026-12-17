@@ -206,6 +206,14 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	}
 	st.Evolving = true
 	st.AlertRouting = opts.AlertRouting
+	// 🔴 A RELEASE AN EARLIER RUN LEFT PART-WAY THROUGH A HELM APPLY IS REFUSED FIRST, before any
+	// step that writes: Helm itself refuses only at the submit, after this run had removed areas,
+	// planned infrastructure (with its local state) and rewritten credentials for a release that
+	// cannot be applied. It is a Helm history read and nothing else, and it is asked again under
+	// the lock below. Dry run included: the rehearsal must say what the real run would refuse.
+	if err := precheckPendingRelease(st); err != nil {
+		return err
+	}
 	v2Entry := isV2Build(opts.DcctlVersion)
 	var v2OperatorNS string
 	if v2Entry {
@@ -284,6 +292,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// nothing has moved. Under --dry-run this IS the rehearsal of the infrastructure:
 	// it plans and prints, and the apply below is never reached.
 	var infra *upgradeInfraPlan
+	// lockTaken is set once the upgrade's cluster lock is held and every recheck under it has
+	// passed: the boundary before which a refusal has changed nothing in the cluster.
+	lockTaken := false
 	if appliesInfrastructure(st) {
 		if err := precheckBrokerPin(ctx, typed, st); err != nil {
 			return err
@@ -297,6 +308,15 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		}
 		defer func() {
 			err = infra.closeAfterUpgrade(ctx, err)
+		}()
+		// 🔴 FROM HERE "NOTHING HAS BEEN CHANGED" IS NO LONGER TRUE OF THE DISK. Planning rewrote
+		// local files under the instance's state directory, so a refusal from here until the
+		// lock is held (the cluster is still untouched) says what may have moved instead.
+		rootdir := infra.rootdir
+		defer func() {
+			if err != nil && !lockTaken {
+				err = &plannedLocallyError{err: err, rootdir: rootdir}
+			}
 		}()
 		infra.say()
 	}
@@ -336,12 +356,6 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err := precheckCarriedRelease(ctx, typed, st); err != nil {
 		return err
 	}
-	// And a release an earlier run left part-way through a Helm apply, which Helm itself would
-	// refuse only after this run had rewritten credentials and infrastructure.
-	if err := precheckPendingRelease(st); err != nil {
-		return err
-	}
-
 	// 🔴 THE CLUSTER LOCK IS TAKEN BEFORE THE FIRST WRITE, AND IT IS ENFORCED. It used to be
 	// taken after the declaration had been written and only announced when it could not be,
 	// and both halves of that left a gap: the operator check above ran during hydration, so a
@@ -362,6 +376,11 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		var attempt *corev1.ConfigMap
 		c, err := takeUpgradeClaim(ctx, kubeContext, opts.Instance, func(ctx context.Context) error {
 			if err := requireOperatorFor(ctx, kubeContext, "an upgrade", InstallCommand(provider.Name(), binding)); err != nil {
+				return err
+			}
+			// A run that began its Helm apply after the first check and before this lock was taken
+			// left a pending release this one must not write over: asked again under the lock.
+			if err := precheckPendingRelease(st); err != nil {
 				return err
 			}
 			// 🔴 THE INSTALL RECORD WAS READ DURING HYDRATION, BEFORE THE LOCK. An install holds the same
@@ -390,6 +409,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		upgradeClaim = c
 		st.Claim = c
 		v2Attempt = attempt
+		lockTaken = true
 	}
 
 	// 🔴 THE CONNECTION BUDGET IS ASKED BEFORE THE FIRST WRITE TO THE INSTANCE, UNDER THE LOCK. The
@@ -1556,3 +1576,28 @@ func refuseNoInstanceDefinition(err error, installCommand string) error {
 	}
 	return err
 }
+
+// plannedLocallyError is a refusal reached after the infrastructure was planned and before the
+// cluster lock was held. The cluster is untouched, but planning (openInstanceRoot and the saved
+// plan) may have rewritten local files, so the refusal's "Nothing has been changed" is replaced by
+// what is true; a refusal that does not say it gets the same sentence added. It unwraps to the
+// refusal, so errors.Is and errors.As still see it.
+type plannedLocallyError struct {
+	err     error
+	rootdir string
+}
+
+func (e *plannedLocallyError) Error() string {
+	honest := fmt.Sprintf("No change has been applied to the cluster, but this run had already planned the "+
+		"instance's infrastructure, which may have rewritten local files under %s: the OpenTofu configuration "+
+		"and its variable files, the state file's location and superseded configuration, and a saved plan "+
+		"(removed on the way out). The next run plans them again", e.rootdir)
+	msg := e.err.Error()
+	if strings.Contains(msg, "Nothing has been changed") || strings.Contains(msg, "nothing has been changed") {
+		msg = strings.ReplaceAll(msg, "Nothing has been changed", honest)
+		return strings.ReplaceAll(msg, "nothing has been changed", strings.ToLower(honest[:1])+honest[1:])
+	}
+	return msg + "\n  " + honest
+}
+
+func (e *plannedLocallyError) Unwrap() error { return e.err }
