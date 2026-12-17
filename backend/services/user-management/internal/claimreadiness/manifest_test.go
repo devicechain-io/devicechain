@@ -22,7 +22,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testRegistry = "ghcr.io/devicechain-io"
+const (
+	testRegistry = "ghcr.io/devicechain-io"
+	selfUID      = "um-uid"
+)
 
 func testDigest(s string) string { return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(s))) }
 
@@ -59,14 +62,20 @@ func pinned(c *releasecatalogue.Catalogue, name string) string {
 	return c.Registry + "/" + image.Repository + ":" + c.Release + "@" + image.Digest
 }
 
-// runtimeID is what containerd reports for a container started from the platform child.
-func runtimeID(c *releasecatalogue.Catalogue, name string) string {
+// runtimeID is what containerd reports for a container started from a platform child.
+func runtimeID(c *releasecatalogue.Catalogue, name string, child int) string {
 	image := imageOf(c, name)
-	return c.Registry + "/" + image.Repository + "@" + image.Children[0].Digest
+	return c.Registry + "/" + image.Repository + "@" + image.Children[child].Digest
 }
 
-// releasePod is a running pod of the instance, holding the shared instance document, whose one
-// container runs area's image from the catalogue.
+func running(name, imageID string) containerState {
+	s := containerState{Name: name, ImageID: imageID}
+	s.State.Running = &struct{}{}
+	return s
+}
+
+// releasePod is a running, ready pod of the instance, holding the shared instance document,
+// whose one container runs area's image from the catalogue.
 func releasePod(c *releasecatalogue.Catalogue, name, area string) pod {
 	var p pod
 	p.Metadata.Name, p.Metadata.UID = name, name+"-uid"
@@ -76,10 +85,15 @@ func releasePod(c *releasecatalogue.Catalogue, name, area string) pod {
 		panic(err)
 	}
 	p.Status.Phase, p.Status.PodIP = "Running", "10.0.0.1"
-	status := containerState{Name: area, ImageID: runtimeID(c, area)}
-	status.State.Running = &struct{}{}
-	p.Status.ContainerStatuses = []containerState{status}
+	p.Status.Conditions = []podCondition{{Type: "Ready", Status: "True"}}
+	p.Status.ContainerStatuses = []containerState{running(area, runtimeID(c, area, 0))}
 	return p
+}
+
+// release is the candidate's own pods: user-management (the census's own pod), one owner each.
+func release(c *releasecatalogue.Catalogue, extra ...pod) []pod {
+	return append([]pod{releasePod(c, "um", "user-management"), releasePod(c, "dm", "device-management"),
+		releasePod(c, "cd", "command-delivery")}, extra...)
 }
 
 func writerNames(writers []Writer) []string {
@@ -92,31 +106,33 @@ func writerNames(writers []Writer) []string {
 
 func TestCatalogueClearsOnlyFullyAttestedNonOwnerPods(t *testing.T) {
 	c := testCatalogue("v2.0.0")
-	dm, cd := releasePod(c, "dm", "device-management"), releasePod(c, "cd", "command-delivery")
 
-	healthy := releasePod(c, "em", "event-management")
-	// A pull by the index digest is what containerd records too.
-	healthy.Status.ContainerStatuses[0].ImageID = testRegistry + "/event-management@" + imageOf(c, "event-management").Digest
-	writers := classifyPods("acme", "", c, []pod{dm, cd, healthy})
-	require.Equal(t, []string{"dm"}, writerNames(writers[controljournal.DeviceManagement]))
-	require.Equal(t, []string{"cd"}, writerNames(writers[controljournal.CommandDelivery]))
+	for _, imageID := range []string{
+		testRegistry + "/event-management@" + imageOf(c, "event-management").Digest, // pulled by the index digest
+		runtimeID(c, "event-management", 0), runtimeID(c, "event-management", 1),    // either platform
+		"docker-pullable://GHCR.io:443/devicechain-io/event-management@" + imageOf(c, "event-management").Digest,
+	} {
+		healthy := releasePod(c, "em", "event-management")
+		healthy.Status.ContainerStatuses[0].ImageID = imageID
+		writers := classifyPods("acme", "", selfUID, c, release(c, healthy))
+		require.Equal(t, []string{"dm"}, writerNames(writers[controljournal.DeviceManagement]), imageID)
+		require.Equal(t, []string{"cd"}, writerNames(writers[controljournal.CommandDelivery]), imageID)
+	}
 
 	// Without a catalogue every holder of the shared document is a possible writer of both
-	// areas, as before, the other owner included.
-	writers = classifyPods("acme", "", nil, []pod{dm, cd, healthy})
-	require.Equal(t, []string{"dm", "cd", "em"}, writerNames(writers[controljournal.DeviceManagement]))
-	require.Equal(t, []string{"cd", "dm", "em"}, writerNames(writers[controljournal.CommandDelivery]))
+	// areas, the other owner included.
+	writers := classifyPods("acme", "", selfUID, nil, release(c, releasePod(c, "em", "event-management")))
+	require.Equal(t, []string{"dm", "um", "cd", "em"}, writerNames(writers[controljournal.DeviceManagement]))
+	require.Equal(t, []string{"cd", "um", "dm", "em"}, writerNames(writers[controljournal.CommandDelivery]))
 
-	running := func(name, imageID string) containerState {
-		s := containerState{Name: name, ImageID: imageID}
-		s.State.Running = &struct{}{}
-		return s
-	}
 	for name, plant := range map[string]func(p *pod){
 		"another release's image": func(p *pod) {
 			other := testCatalogue("v1.18.0")
 			p.Spec.Containers[0].Image = pinned(other, "event-management")
-			p.Status.ContainerStatuses[0].ImageID = runtimeID(other, "event-management")
+			p.Status.ContainerStatuses[0].ImageID = runtimeID(other, "event-management", 0)
+		},
+		"declared current, running an older build": func(p *pod) {
+			p.Status.ContainerStatuses[0].ImageID = runtimeID(testCatalogue("v1.18.0"), "event-management", 0)
 		},
 		"a mutable tag": func(p *pod) { p.Spec.Containers[0].Image = testRegistry + "/event-management:v2.0.0" },
 		"declared by a child digest": func(p *pod) {
@@ -127,9 +143,12 @@ func TestCatalogueClearsOnlyFullyAttestedNonOwnerPods(t *testing.T) {
 		},
 		"runtime ID without a repository": func(p *pod) { p.Status.ContainerStatuses[0].ImageID = testDigest("config") },
 		"runtime child of an unrelated image": func(p *pod) {
-			p.Status.ContainerStatuses[0].ImageID = runtimeID(c, "user-management")
+			p.Status.ContainerStatuses[0].ImageID = runtimeID(c, "user-management", 0)
 		},
 		"runtime ID unknown yet": func(p *pod) { p.Status.ContainerStatuses[0].ImageID = "" },
+		"an overridden entrypoint": func(p *pod) {
+			p.Spec.Containers[0].Command = []string{"/bin/sh"}
+		},
 		"an unknown sidecar": func(p *pod) {
 			p.Spec.Containers = append(p.Spec.Containers, container{Name: "proxy", Image: "docker.io/library/envoy:1@" + testDigest("envoy")})
 			p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, running("proxy", "docker.io/library/envoy@"+testDigest("envoy")))
@@ -141,7 +160,7 @@ func TestCatalogueClearsOnlyFullyAttestedNonOwnerPods(t *testing.T) {
 			p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, p.Status.ContainerStatuses[0])
 		},
 		"a status the spec does not declare": func(p *pod) {
-			p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, running("ghost", runtimeID(c, "event-management")))
+			p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, running("ghost", runtimeID(c, "event-management", 0)))
 		},
 		"missing status": func(p *pod) { p.Status.ContainerStatuses = nil },
 		"waiting":        func(p *pod) { p.Status.ContainerStatuses[0].State.Running = nil },
@@ -151,9 +170,13 @@ func TestCatalogueClearsOnlyFullyAttestedNonOwnerPods(t *testing.T) {
 		},
 		"pending":   func(p *pod) { p.Status.Phase = "Pending" },
 		"no pod IP": func(p *pod) { p.Status.PodIP = "" },
+		"not ready (unreachable)": func(p *pod) {
+			p.Status.Conditions = []podCondition{{Type: "Ready", Status: "Unknown"}}
+		},
+		"no ready condition": func(p *pod) { p.Status.Conditions = nil },
 		"failed init container": func(p *pod) {
 			p.Spec.InitContainers = []container{{Name: "init", Image: pinned(c, "event-management")}}
-			s := containerState{Name: "init", ImageID: runtimeID(c, "event-management")}
+			s := containerState{Name: "init", ImageID: runtimeID(c, "event-management", 0)}
 			s.State.Terminated = &struct{ ExitCode int32 }{ExitCode: 1}
 			p.Status.InitContainerStatuses = []containerState{s}
 		},
@@ -174,7 +197,7 @@ func TestCatalogueClearsOnlyFullyAttestedNonOwnerPods(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			planted := releasePod(c, "em", "event-management")
 			plant(&planted)
-			writers := classifyPods("acme", "", c, []pod{dm, cd, planted})
+			writers := classifyPods("acme", "", selfUID, c, release(c, planted))
 			for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery} {
 				require.Contains(t, writerNames(writers[area]), "em", "%s: cleared from %s", name, area)
 			}
@@ -184,38 +207,165 @@ func TestCatalogueClearsOnlyFullyAttestedNonOwnerPods(t *testing.T) {
 	// Attested init and ephemeral containers of the release do not stop clearance.
 	withExtras := releasePod(c, "em", "event-management")
 	withExtras.Spec.InitContainers = []container{{Name: "init", Image: pinned(c, "event-management")}}
-	done := containerState{Name: "init", ImageID: runtimeID(c, "event-management")}
+	done := containerState{Name: "init", ImageID: runtimeID(c, "event-management", 0)}
 	done.State.Terminated = &struct{ ExitCode int32 }{}
 	withExtras.Status.InitContainerStatuses = []containerState{done}
 	withExtras.Spec.EphemeralContainers = []container{{Name: "debug", Image: pinned(c, "user-management")}}
-	withExtras.Status.EphemeralContainerStatuses = []containerState{running("debug", runtimeID(c, "user-management"))}
-	writers = classifyPods("acme", "", c, []pod{dm, cd, withExtras})
+	withExtras.Status.EphemeralContainerStatuses = []containerState{running("debug", runtimeID(c, "user-management", 0))}
+	writers = classifyPods("acme", "", selfUID, c, release(c, withExtras))
 	require.NotContains(t, writerNames(writers[controljournal.DeviceManagement]), "em")
 }
 
-// A pod running an owner's image stays that owner's probe target however it is labelled, and
-// counts as the owner (so it must answer the owner's contract), while the other owner area
-// clears it like any attested workload of the release.
-func TestOwnerImageRemainsAnOwnerProbeTargetAfterRelabeling(t *testing.T) {
+// The catalogue clears nothing unless it attests the census's own pod as user-management: a
+// catalogue of some other release (stale, or not this one) is no catalogue.
+func TestCatalogueMustAttestTheCensusItself(t *testing.T) {
 	c := testCatalogue("v2.0.0")
-	dm, cd := releasePod(c, "dm", "device-management"), releasePod(c, "cd", "command-delivery")
-	relabeled := releasePod(c, "renamed", "device-management")
-	relabeled.Metadata.Labels = map[string]string{"app": "something-else"}
-	relabeled.Spec.Containers[0].Name = "main"
-	relabeled.Status.ContainerStatuses[0].Name = "main"
-	writers := classifyPods("acme", "", c, []pod{dm, cd, relabeled})
-	require.Equal(t, []Writer{
-		{Name: "dm", UID: "dm-uid", IP: "10.0.0.1", ExpectedArea: true},
-		{Name: "renamed", UID: "renamed-uid", IP: "10.0.0.1", ExpectedArea: true},
-	}, writers[controljournal.DeviceManagement])
-	require.Equal(t, []string{"cd"}, writerNames(writers[controljournal.CommandDelivery]))
+	em := releasePod(c, "em", "event-management")
+	for name, pods := range map[string][]pod{
+		"self missing": release(c, em)[1:],
+		"self another release": func() []pod {
+			pods := release(c, em)
+			other := testCatalogue("v2.0.1")
+			pods[0].Spec.Containers[0].Image = pinned(other, "user-management")
+			pods[0].Status.ContainerStatuses[0].ImageID = runtimeID(other, "user-management", 0)
+			return pods
+		}(),
+		"self not attested": func() []pod {
+			pods := release(c, em)
+			pods[0].Spec.Containers = append(pods[0].Spec.Containers, container{Name: "sidecar", Image: "docker.io/library/envoy:1"})
+			return pods
+		}(),
+		"self runs another area's image": func() []pod {
+			pods := release(c, em)
+			pods[0].Spec.Containers[0].Image = pinned(c, "event-management")
+			pods[0].Status.ContainerStatuses[0].ImageID = runtimeID(c, "event-management", 0)
+			return pods
+		}(),
+	} {
+		writers := classifyPods("acme", "", selfUID, c, pods)
+		require.Contains(t, writerNames(writers[controljournal.DeviceManagement]), "em", name)
+	}
+	writers := classifyPods("acme", "", "", c, release(c, em))
+	require.Contains(t, writerNames(writers[controljournal.DeviceManagement]), "em", "no self UID")
+}
 
-	// Declared with the owner image but running something the catalogue cannot place: still
-	// the owner's, and still not cleared for the other area.
-	relabeled.Status.ContainerStatuses[0].ImageID = testDigest("config")
-	writers = classifyPods("acme", "", c, []pod{dm, cd, relabeled})
-	require.Contains(t, writers[controljournal.DeviceManagement], Writer{Name: "renamed", UID: "renamed-uid", IP: "10.0.0.1", ExpectedArea: true})
-	require.Contains(t, writerNames(writers[controljournal.CommandDelivery]), "renamed")
+// A pod running an owner's image, at any digest, is that owner's own and always probed,
+// however it is labelled, whatever its container is called, and whether or not it holds a
+// credential the census recognises. The other owner area clears it only when it is attested.
+func TestOwnerIsFoundIndependentlyOfCredentialsAndLabels(t *testing.T) {
+	c := testCatalogue("v2.0.0")
+	strip := func(p pod) pod {
+		p.Metadata.Labels = map[string]string{"app": "something-else"}
+		p.Spec.Volumes = nil
+		p.Spec.Containers[0].Name = "main"
+		p.Status.ContainerStatuses[0].Name = "main"
+		return p
+	}
+	attestedOwner := strip(releasePod(c, "renamed", "device-management"))
+	writers := classifyPods("acme", "", selfUID, c, release(c, attestedOwner))
+	require.Contains(t, writers[controljournal.DeviceManagement], Writer{Name: "renamed", UID: "renamed-uid", IP: "10.0.0.1", ExpectedArea: true, Trusted: true})
+	require.NotContains(t, writerNames(writers[controljournal.CommandDelivery]), "renamed")
+
+	for name, plant := range map[string]func(p *pod){
+		"an older owner build, declared and running": func(p *pod) {
+			old := testCatalogue("v1.18.0")
+			p.Spec.Containers[0].Image = pinned(old, "device-management")
+			p.Status.ContainerStatuses[0].ImageID = runtimeID(old, "device-management", 0)
+		},
+		"declared as another image, running the owner's": func(p *pod) {
+			p.Spec.Containers[0].Image = pinned(c, "event-management")
+			p.Status.ContainerStatuses[0].ImageID = runtimeID(testCatalogue("v1.18.0"), "device-management", 0)
+		},
+		"owner image only in a ghost status": func(p *pod) {
+			p.Spec.Containers[0].Image = pinned(c, "event-management")
+			p.Status.ContainerStatuses[0].ImageID = runtimeID(c, "event-management", 0)
+			p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, running("ghost", runtimeID(c, "device-management", 0)))
+		},
+		"owner image as an init container": func(p *pod) {
+			p.Spec.Containers[0].Image = pinned(c, "event-management")
+			p.Status.ContainerStatuses[0].ImageID = runtimeID(c, "event-management", 0)
+			p.Spec.InitContainers = []container{{Name: "init", Image: pinned(c, "device-management")}}
+		},
+	} {
+		owner := strip(releasePod(c, "renamed", "device-management"))
+		plant(&owner)
+		writers := classifyPods("acme", "", selfUID, c, release(c, owner))
+		i := slices.IndexFunc(writers[controljournal.DeviceManagement], func(w Writer) bool { return w.Name == "renamed" })
+		require.GreaterOrEqual(t, i, 0, "%s: owner left the census", name)
+		w := writers[controljournal.DeviceManagement][i]
+		require.True(t, w.ExpectedArea, name)
+		require.False(t, w.Trusted, "%s: an unattested owner was trusted for store evidence", name)
+	}
+
+	// The container name alone makes an owner, without labels or credentials, even with no
+	// catalogue at all.
+	named := strip(releasePod(c, "named", "device-management"))
+	named.Spec.Containers[0].Name = "device-management"
+	named.Spec.Containers[0].Image = "registry.example/whatever:1"
+	writers = classifyPods("acme", "", selfUID, nil, release(c, named))
+	require.Contains(t, writerNames(writers[controljournal.DeviceManagement]), "named")
+}
+
+// An owner pod's own database-user Secret is learned from any owner pod, however identified,
+// so a non-owner holding only that Secret is still a possible writer.
+func TestOwnerSecretsAreLearnedFromEveryOwner(t *testing.T) {
+	c := testCatalogue("v2.0.0")
+	owner := releasePod(c, "renamed", "device-management")
+	owner.Metadata.Labels = nil
+	require.NoError(t, json.Unmarshal([]byte(`[{"name":"DC_RDB_USER","valueFrom":{"secretKeyRef":{"name":"dm-db"}}}]`), &owner.Spec.Containers[0].Env))
+	var holder pod
+	holder.Metadata.Name, holder.Metadata.UID = "holder", "holder-uid"
+	holder.Status.Phase = "Running"
+	require.NoError(t, json.Unmarshal([]byte(`[{"name":"x","image":"docker.io/library/busybox:1","envFrom":[{"secretRef":{"name":"dm-db"}}]}]`), &holder.Spec.Containers))
+	writers := classifyPods("acme", "", selfUID, c, release(c, owner, holder))
+	require.Contains(t, writerNames(writers[controljournal.DeviceManagement]), "holder")
+}
+
+// A pod labelled as the owner but not running the owner's attested image is probed, but is
+// never trusted for the store, in either inventory order, and alone it is no inventory.
+func TestFalselyLabelledOwnerIsNeverTrustedForTheStore(t *testing.T) {
+	c := testCatalogue("v2.0.0")
+	impostor := releasePod(c, "impostor", "event-management")
+	impostor.Metadata.Labels["devicechain.io/functional-area"] = controljournal.DeviceManagement
+	genuine := releasePod(c, "dm", "device-management")
+	for _, order := range [][]pod{{impostor, genuine}, {genuine, impostor}} {
+		pods := append([]pod{releasePod(c, "um", "user-management"), releasePod(c, "cd", "command-delivery")}, order...)
+		writers := classifyPods("acme", "", selfUID, c, pods)[controljournal.DeviceManagement]
+		for _, w := range writers {
+			require.Equal(t, w.Name == "dm", w.Trusted, w.Name)
+		}
+	}
+	writers := classifyPods("acme", "", selfUID, c, []pod{releasePod(c, "um", "user-management"), impostor})
+	_, blockers := inspectArea(t.Context(), nil, nil, "acme", controljournal.DeviceManagement, config.ServiceEndpoint{Port: 8080},
+		writers[controljournal.DeviceManagement])
+	require.Contains(t, blockers, controljournal.ReadinessBlocker{Area: controljournal.DeviceManagement, Code: "WRITER_INVENTORY_UNAVAILABLE"})
+}
+
+// Departure needs every declared container's own terminated status; anything less is counted.
+func TestTerminalPodNeedsEveryContainerTerminated(t *testing.T) {
+	c := testCatalogue("v2.0.0")
+	gone := releasePod(c, "gone", "device-management")
+	gone.Status.Phase = "Failed"
+	stopped := containerState{Name: "device-management", ImageID: runtimeID(c, "device-management", 0)}
+	stopped.State.Terminated = &struct{ ExitCode int32 }{ExitCode: 137}
+	gone.Status.ContainerStatuses = []containerState{stopped}
+	require.True(t, terminalPod(gone))
+	for name, plant := range map[string]func(p *pod){
+		"no statuses":         func(p *pod) { p.Status.ContainerStatuses = nil },
+		"waiting status":      func(p *pod) { p.Status.ContainerStatuses[0].State.Terminated = nil },
+		"duplicated status":   func(p *pod) { p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, stopped) },
+		"init with no status": func(p *pod) { p.Spec.InitContainers = []container{{Name: "init"}} },
+		"ephemeral running": func(p *pod) {
+			p.Spec.EphemeralContainers = []container{{Name: "debug"}}
+			p.Status.EphemeralContainerStatuses = []containerState{running("debug", "")}
+		},
+	} {
+		p := gone
+		p.Status.ContainerStatuses = slices.Clone(gone.Status.ContainerStatuses)
+		plant(&p)
+		require.False(t, terminalPod(p), name)
+		require.Contains(t, writerNames(classifyPods("acme", "", selfUID, c, release(c, p))[controljournal.DeviceManagement]), "gone", name)
+	}
 }
 
 func TestLoadCatalogueFailsClosed(t *testing.T) {
@@ -228,19 +378,26 @@ func TestLoadCatalogueFailsClosed(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, append(raw, ' '), 0o600))
 	require.Nil(t, loadCatalogue(dir), "a non-canonical catalogue loaded")
+	for _, missing := range []string{"device-management", "command-delivery", "user-management"} {
+		partial := *testCatalogue("v2.0.0")
+		partial.Images = slices.DeleteFunc(slices.Clone(partial.Images), func(i releasecatalogue.Image) bool { return i.Name == missing })
+		raw, err := releasecatalogue.Encode(partial)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, raw, 0o600))
+		require.Nil(t, loadCatalogue(dir), "a catalogue without %s loaded", missing)
+	}
 	require.NoError(t, os.WriteFile(path, raw, 0o600))
 	loaded := loadCatalogue(dir)
 	require.NotNil(t, loaded)
 	require.Equal(t, "v2.0.0", loaded.Release)
 }
 
-// End to end: a healthy candidate with unrelated workloads on the shared login probes only the
-// owners, issues evidence tokens only to them, and reports no writer blocker. Unrelated
-// workloads are never required to answer an owner's contract.
+// End to end: a candidate with unrelated workloads on the shared login probes only the owners
+// and issues evidence tokens only to them. Unrelated workloads are never required to answer an
+// owner's contract; every owner replica is still judged (none can enforce yet).
 func TestCensusProbesOnlyOwnersWhenTheCatalogueAttestsTheRest(t *testing.T) {
 	c := testCatalogue("v2.0.0")
-	pods := []pod{releasePod(c, "dm-a", "device-management"), releasePod(c, "dm-b", "device-management"),
-		releasePod(c, "cd", "command-delivery"), releasePod(c, "em", "event-management"), releasePod(c, "um", "user-management")}
+	pods := release(c, releasePod(c, "dm-b", "device-management"), releasePod(c, "em", "event-management"))
 	for i := range pods {
 		pods[i].Status.PodIP = fmt.Sprintf("127.0.0.%d", i+1)
 	}
@@ -269,7 +426,7 @@ func TestCensusProbesOnlyOwnersWhenTheCatalogueAttestsTheRest(t *testing.T) {
 	for _, catalogue := range []*releasecatalogue.Catalogue{c, nil} {
 		issued = nil
 		check := New(peer, issue, func(context.Context) (map[string][]Writer, error) {
-			return classifyPods("acme", "", catalogue, pods), nil
+			return classifyPods("acme", "", selfUID, catalogue, pods), nil
 		}, endpoint, endpoint)
 		var writerBlockers []controljournal.ReadinessBlocker
 		for _, b := range check(t.Context(), "acme", "1") {
@@ -279,36 +436,38 @@ func TestCensusProbesOnlyOwnersWhenTheCatalogueAttestsTheRest(t *testing.T) {
 		}
 		slices.Sort(issued)
 		if catalogue != nil {
-			require.Equal(t, []string{"command-delivery/cd-uid", "device-management/dm-a-uid", "device-management/dm-b-uid"}, issued)
-			// Every owner replica is still judged: none can enforce yet.
+			require.Equal(t, []string{"command-delivery/cd-uid", "device-management/dm-b-uid", "device-management/dm-uid"}, issued)
 			require.ElementsMatch(t, []controljournal.ReadinessBlocker{
-				{Area: controljournal.DeviceManagement, Code: "WRITER_ENFORCEMENT_UNAVAILABLE", Subject: "dm-a"},
+				{Area: controljournal.DeviceManagement, Code: "WRITER_ENFORCEMENT_UNAVAILABLE", Subject: "dm"},
 				{Area: controljournal.DeviceManagement, Code: "WRITER_ENFORCEMENT_UNAVAILABLE", Subject: "dm-b"},
 				{Area: controljournal.CommandDelivery, Code: "WRITER_ENFORCEMENT_UNAVAILABLE", Subject: "cd"},
 			}, writerBlockers)
 		} else {
-			// Without the catalogue the unrelated holders are probed and answer as the
-			// process they are not, which the census reports.
+			// Without the catalogue the unrelated holders are probed too.
 			require.Contains(t, issued, "device-management/em-uid")
 			require.Contains(t, issued, "command-delivery/um-uid")
 		}
 	}
 }
 
-// An inventory of credential holders with no owner replica among them is not an inventory of
-// the owner, and a holder that is not the owner never supplies the owner's store evidence.
-func TestCensusRequiresAnOwnerReplica(t *testing.T) {
-	stranger := Writer{Name: "stranger", UID: "stranger-uid", IP: "127.0.0.9"}
-	peer := queryFunc(func(_ context.Context, _, tenant, _ string, _ map[string]any, out any) error {
-		e := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: stranger.UID, WriterProtocol: controljournal.WriterProtocol,
-			CanEnforce: true, Transports: []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}, Paths: []string{},
-			Guard: controljournal.GuardDormant}
-		data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": e})
-		require.NoError(t, err)
-		return json.Unmarshal(data, out)
-	})
-	full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", controljournal.DeviceManagement,
-		config.ServiceEndpoint{Port: 8080}, []Writer{stranger})
-	require.Nil(t, full, "a possible writer supplied the owner's store evidence")
-	require.Equal(t, []controljournal.ReadinessBlocker{{Area: controljournal.DeviceManagement, Code: "WRITER_INVENTORY_UNAVAILABLE"}}, blockers)
+// An inventory of credential holders with no trusted owner replica among them is not an
+// inventory of the owner, and an untrusted holder never supplies the owner's store evidence.
+func TestCensusRequiresATrustedOwnerReplica(t *testing.T) {
+	for _, stranger := range []Writer{
+		{Name: "stranger", UID: "stranger-uid", IP: "127.0.0.9"},
+		{Name: "labelled", UID: "stranger-uid", IP: "127.0.0.9", ExpectedArea: true},
+	} {
+		peer := queryFunc(func(_ context.Context, _, tenant, _ string, _ map[string]any, out any) error {
+			e := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: stranger.UID, WriterProtocol: controljournal.WriterProtocol,
+				CanEnforce: true, Transports: []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}, Paths: []string{},
+				Guard: controljournal.GuardDormant}
+			data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": e})
+			require.NoError(t, err)
+			return json.Unmarshal(data, out)
+		})
+		full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", controljournal.DeviceManagement,
+			config.ServiceEndpoint{Port: 8080}, []Writer{stranger})
+		require.Nil(t, full, "%s supplied the owner's store evidence", stranger.Name)
+		require.Equal(t, []controljournal.ReadinessBlocker{{Area: controljournal.DeviceManagement, Code: "WRITER_INVENTORY_UNAVAILABLE"}}, blockers)
+	}
 }

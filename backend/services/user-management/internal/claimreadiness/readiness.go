@@ -20,10 +20,13 @@ import (
 )
 
 type Writer struct {
-	Name         string
-	UID          string
-	IP           string
+	Name string
+	UID  string
+	IP   string
+	// ExpectedArea marks the area's own pod: probed, and required to answer as the area.
 	ExpectedArea bool
+	// Trusted marks an owner that may supply the area's store evidence (see classifyPods).
+	Trusted bool
 }
 
 type Inventory func(context.Context) (map[string][]Writer, error)
@@ -88,9 +91,9 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 	add := func(code, subject string) {
 		blockers = append(blockers, controljournal.ReadinessBlocker{Area: area, Code: code, Subject: subject})
 	}
-	// The area's own replicas must be in the inventory. Credential holders that are not the
-	// area cannot stand in for it, so an inventory of only those is no inventory of the area.
-	if !slices.ContainsFunc(writers, func(w Writer) bool { return w.ExpectedArea }) {
+	// A trusted replica of the area must be in the inventory. Credential holders that are not
+	// the area, or claim to be it without the catalogue attesting it, cannot stand in for it.
+	if !slices.ContainsFunc(writers, func(w Writer) bool { return w.Trusted }) {
 		add("WRITER_INVENTORY_UNAVAILABLE", "")
 	}
 	var evidence *controljournal.ReadinessEvidence
@@ -119,10 +122,10 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 		if code := probe.WriterBlocker(area); code != "" {
 			add(code, writer.Name)
 		}
-		if evidence == nil && writer.ExpectedArea {
+		if evidence == nil && writer.Trusted {
 			// A writer that fails the full read stays unverified even if another
-			// replica supplies the store evidence. Only the area's own replicas
-			// supply it: a possible writer is probed, never trusted for the store.
+			// replica supplies the store evidence. Only trusted replicas supply it:
+			// any other writer is probed, never trusted for the store.
 			readCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
 			full, err := readEvidence(readCtx, client, url, tenant, token.Token, false)
 			cancel()

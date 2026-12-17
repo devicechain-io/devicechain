@@ -44,11 +44,15 @@ type pod struct {
 	}
 	Status struct {
 		PodIP, Phase, Reason       string
-		Conditions                 []struct{ Reason string }
+		Conditions                 []podCondition
 		ContainerStatuses          []containerState
 		InitContainerStatuses      []containerState
 		EphemeralContainerStatuses []containerState
 	}
+}
+
+type podCondition struct {
+	Type, Status, Reason string
 }
 
 type containerState struct {
@@ -61,9 +65,10 @@ type containerState struct {
 }
 
 type container struct {
-	Name  string
-	Image string
-	Env   []struct {
+	Name    string
+	Image   string
+	Command []string
+	Env     []struct {
 		Name      string
 		ValueFrom struct {
 			SecretKeyRef struct{ Name string }
@@ -103,7 +108,7 @@ func InClusterInventory(instance string) Inventory {
 		if err != nil {
 			return nil, err
 		}
-		return classifyPods(instance, configSecret, loadCatalogue(censusMount), pods), nil
+		return classifyPods(instance, configSecret, os.Getenv("DC_POD_UID"), loadCatalogue(censusMount), pods), nil
 	}
 }
 
@@ -145,13 +150,40 @@ func listPods(ctx context.Context, client *http.Client, endpoint, token string) 
 	}
 }
 
-// classifyPods names, per owner area, every pod that could write that area's store. A pod the
-// area's labels or container name claim, or that runs the area's catalogue image, is the
-// area's own (ExpectedArea) and is probed. Any other pod holding the shared credentials is a
-// possible writer, unless the catalogue attests it (attestPod): then it is a workload of the
-// candidate release that is not this area, and it is left out, so it is never probed and never
-// issued this area's evidence token.
-func classifyPods(instance, configSecret string, catalogue *releasecatalogue.Catalogue, pods []pod) map[string][]Writer {
+// classifyPods names, per owner area, every pod that could write that area's store.
+//
+// A pod is the area's own (ExpectedArea, always probed) when its labels say so, when any of its
+// containers of any kind is named after the area, or when any container or status names the
+// area's catalogue repository at any digest. These are looked for in every pod, before and
+// independently of the credential test, so an owner cannot leave the census by being relabelled
+// or by mounting its login under a name the census has not seen. Any other pod that holds the
+// shared credentials, or a Secret an owner pod reads its database user from, is a possible
+// writer, unless the catalogue attests it (attestPod): then it is a workload of the candidate
+// release that is not this area, and it is left out, so it is never probed and never issued
+// this area's evidence token.
+//
+// Only an owner the catalogue attests running the area's own image may supply the store
+// evidence (Trusted). Without a catalogue, the census cannot attest anything: owners are
+// trusted as they always were, and nothing is cleared. A catalogue that does not attest this
+// pod (self) as user-management is not this release's, and is treated as absent.
+func classifyPods(instance, configSecret, self string, catalogue *releasecatalogue.Catalogue, pods []pod) map[string][]Writer {
+	type assessed struct {
+		origins  map[string]bool
+		attested bool
+	}
+	assessments := make([]assessed, len(pods))
+	for i, p := range pods {
+		assessments[i].origins, assessments[i].attested = attestPod(catalogue, p)
+	}
+	if catalogue != nil {
+		i := slices.IndexFunc(pods, func(p pod) bool { return self != "" && p.Metadata.UID == self })
+		if i < 0 || !assessments[i].attested || !assessments[i].origins[selfImage] {
+			catalogue = nil
+			for i := range assessments {
+				assessments[i] = assessed{origins: map[string]bool{}}
+			}
+		}
+	}
 	writers := make(map[string][]Writer)
 	// Both instance documents carry the shared database login. Count any pod
 	// referencing them, including one using a mount copy from an older rollout.
@@ -160,14 +192,26 @@ func classifyPods(instance, configSecret string, catalogue *releasecatalogue.Cat
 		return name != "" && (name == configSecret || name == configName || strings.HasPrefix(name, configName+"-mount-"))
 	}
 	for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery} {
-		isArea := func(p pod) bool {
-			return p.Metadata.Labels["devicechain.io/instance"] == instance &&
-				p.Metadata.Labels["devicechain.io/functional-area"] == area
+		owner := func(i int) bool {
+			p := pods[i]
+			if p.Metadata.Labels["devicechain.io/instance"] == instance && p.Metadata.Labels["devicechain.io/functional-area"] == area {
+				return true
+			}
+			for _, kind := range containerKinds(p) {
+				if slices.ContainsFunc(kind.declared, func(c container) bool { return c.Name == area }) {
+					return true
+				}
+			}
+			return assessments[i].origins[area]
 		}
+		// The Secrets any owner pod reads its database user from, in any container.
 		secrets := make(map[string]bool)
-		for _, p := range pods {
-			if isArea(p) {
-				for _, c := range p.Spec.Containers {
+		for i, p := range pods {
+			if !owner(i) {
+				continue
+			}
+			for _, kind := range containerKinds(p) {
+				for _, c := range kind.declared {
 					for _, env := range c.Env {
 						if name := env.ValueFrom.SecretKeyRef.Name; env.Name == "DC_RDB_USER" && name != "" {
 							secrets[name] = true
@@ -177,26 +221,26 @@ func classifyPods(instance, configSecret string, catalogue *releasecatalogue.Cat
 			}
 		}
 		var named, possible []Writer
-		for _, p := range pods {
+		for i, p := range pods {
 			if terminalPod(p) {
 				continue
 			}
-			if isArea(p) || sharesCredentials(p, func(name string) bool { return shared(name) || secrets[name] }) {
-				images, attested := attestPod(catalogue, p)
-				owner := isArea(p) || images[area] ||
-					slices.ContainsFunc(p.Spec.Containers, func(c container) bool { return c.Name == area })
-				if attested && !owner {
-					continue
-				}
-				writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: owner}
-				if p.Status.Phase == "Running" && p.Metadata.DeletionTimestamp == nil {
-					writer.IP = p.Status.PodIP
-				}
-				if writer.ExpectedArea {
-					named = append(named, writer)
-				} else {
-					possible = append(possible, writer)
-				}
+			isOwner := owner(i)
+			if !isOwner && !sharesCredentials(p, func(name string) bool { return shared(name) || secrets[name] }) {
+				continue
+			}
+			if assessments[i].attested && !isOwner {
+				continue
+			}
+			writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isOwner,
+				Trusted: isOwner && (catalogue == nil || (assessments[i].attested && assessments[i].origins[area]))}
+			if p.Status.Phase == "Running" && p.Metadata.DeletionTimestamp == nil {
+				writer.IP = p.Status.PodIP
+			}
+			if writer.ExpectedArea {
+				named = append(named, writer)
+			} else {
+				possible = append(possible, writer)
 			}
 		}
 		writers[area] = append(named, possible...)
@@ -204,6 +248,10 @@ func classifyPods(instance, configSecret string, catalogue *releasecatalogue.Cat
 	return writers
 }
 
+// terminalPod is a pod that has unambiguously departed: Succeeded or Failed, not lost with its
+// node or collected by the pod garbage collector, and every container it declares, of every
+// kind, reported by exactly one status that has terminated. A missing or running status is not
+// evidence of departure, so such a pod is counted.
 func terminalPod(p pod) bool {
 	if p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed" || p.Status.Reason == "NodeLost" {
 		return false
@@ -213,8 +261,26 @@ func terminalPod(p pod) bool {
 			return false
 		}
 	}
-	states := slices.Concat(p.Status.ContainerStatuses, p.Status.InitContainerStatuses, p.Status.EphemeralContainerStatuses)
-	return !slices.ContainsFunc(states, func(c containerState) bool { return c.State.Running != nil })
+	for _, kind := range containerKinds(p) {
+		if slices.ContainsFunc(kind.statuses, func(c containerState) bool { return c.State.Running != nil }) {
+			return false
+		}
+		for _, declared := range kind.declared {
+			var terminated int
+			for _, status := range kind.statuses {
+				if status.Name == declared.Name {
+					if status.State.Terminated == nil {
+						return false
+					}
+					terminated++
+				}
+			}
+			if terminated != 1 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func sharesCredentials(p pod, matches func(string) bool) bool {
