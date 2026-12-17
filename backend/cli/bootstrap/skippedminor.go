@@ -6,7 +6,6 @@ package bootstrap
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/fatih/color"
@@ -33,21 +32,6 @@ import (
 // skippedMinorProbe reads the version the instance has completed; a seam for tests.
 var skippedMinorProbe = completedVersion
 
-// runningAreaPods includes old replicas still terminating during a rollout.
-func runningAreaPods(ctx context.Context, typed kubernetes.Interface, instance string) ([]corev1.Pod, error) {
-	pods, err := typed.CoreV1().Pods(InstanceNamespace(instance)).List(ctx, metav1.ListOptions{LabelSelector: areaLabel})
-	if err != nil {
-		return nil, fmt.Errorf("listing the instance's area pods: %w", err)
-	}
-	active := slices.DeleteFunc(pods.Items, func(p corev1.Pod) bool {
-		return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
-	})
-	if len(active) == 0 {
-		return nil, fmt.Errorf("no area pod of instance %q is running", instance)
-	}
-	return active, nil
-}
-
 // completedVersion is the oldest release tag any functional-area POD runs.
 //
 // 🔴 PODS, NOT DEPLOYMENTS. A Deployment's template names the version it is rolling TO: after a
@@ -64,15 +48,23 @@ func runningAreaPods(ctx context.Context, typed kubernetes.Interface, instance s
 // A tag that is not a release (a local "dev" build) names no position in the release order: it
 // is returned only when no pod runs a release tag.
 func completedVersion(ctx context.Context, typed kubernetes.Interface, instance string) (string, error) {
-	pods, err := runningAreaPods(ctx, typed, instance)
+	pods, err := typed.CoreV1().Pods(InstanceNamespace(instance)).List(ctx, metav1.ListOptions{LabelSelector: areaLabel})
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("listing the instance's area pods: %w", err)
 	}
 	oldest, oldestCore, other := "", [3]int{}, ""
-	for i := range pods {
-		p := &pods[i]
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue // finished: it runs nothing
+		}
 		area := p.Labels[areaLabel]
-		image := areaImage(p.Spec.Containers, area)
+		image := ""
+		for _, c := range p.Spec.Containers {
+			if c.Name == area {
+				image = c.Image
+			}
+		}
 		if image == "" {
 			return "", fmt.Errorf("pod %s has no container named after its area %q", p.Name, area)
 		}
@@ -92,7 +84,10 @@ func completedVersion(ctx context.Context, typed kubernetes.Interface, instance 
 	if oldest != "" {
 		return oldest, nil
 	}
-	return other, nil
+	if other != "" {
+		return other, nil
+	}
+	return "", fmt.Errorf("no area pod of instance %q is running", instance)
 }
 
 // imageTagOf is the tag of an image reference, "" when it has none (a digest-only reference).

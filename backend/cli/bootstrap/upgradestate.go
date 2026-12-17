@@ -216,7 +216,7 @@ func hydrateUpgradeState(
 			"infrastructure.tokenAudience.enforcement to observe, which v1.4 refuses. Re-run `dcctl upgrade` with "+
 			"`--values <file without the key>` or `--reset-values`. Nothing has been changed", opts.Instance)
 	}
-	if err := precheckUnscopedClientCredentials(ctx, typed, st, deployed.Infrastructure.TokenAudience); err != nil {
+	if err := refuseDroppingUnscopedEnforce(st, deployed.Infrastructure.TokenAudience); err != nil {
 		return nil, err
 	}
 	st.FromImageVersion = inst.Spec.ImageVersion
@@ -301,65 +301,6 @@ func hydrateUpgradeState(
 	}
 
 	return st, nil
-}
-
-// firstUnscopedEnforceRelease is the first release whose services accept
-// tokenAudience.unscopedClientCredentials: enforce. An earlier pod refuses to start with it.
-const firstUnscopedEnforceRelease = "v1.18.0"
-
-// predatesUnscopedEnforce is whether version names a release below firstUnscopedEnforceRelease. A
-// tag that cannot be ordered as a release (a local build) is not judged, as in the other checks.
-func predatesUnscopedEnforce(registry, version string) bool {
-	tag, _, _ := strings.Cut(version, "@")
-	release, ok := parseRelease(tag)
-	first, _ := releaseCore(firstUnscopedEnforceRelease)
-	return ok && orderableOn(registry, tag) && compareCore(release.core, first) < 0
-}
-
-// precheckUnscopedClientCredentials refuses to turn enforce on unless every pod already runs the
-// images this run keeps, and those images accept the value.
-//
-// It compares the settled overlay with the deployed document. Staying on the same images is not
-// enough by itself: an upgrade without --version keeps the declared release, which can be one that
-// refuses the value. And the declaration can already name the new images after an interrupted
-// upgrade, so every pod is checked too.
-func precheckUnscopedClientCredentials(ctx context.Context, typed kubernetes.Interface, st *State, deployed config.TokenAudienceConfiguration) error {
-	target, _ := nestedString(effectiveOverlay(st), "instance", "config", "infrastructure", "tokenAudience", "unscopedClientCredentials")
-	if target != string(config.TokenAudienceEnforce) || deployed.EffectiveUnscopedClientCredentials() == config.TokenAudienceEnforce {
-		return nil
-	}
-	const remedy = "Pods older than " + firstUnscopedEnforceRelease + " cannot start with " +
-		"tokenAudience.unscopedClientCredentials set to enforce. First run `dcctl upgrade` with `--version` " +
-		"(" + firstUnscopedEnforceRelease + " or later), any `--registry` change, and the setting at observe, and wait for " +
-		"all pods to roll out. Then run `dcctl upgrade` again with the setting at enforce, at the same version and " +
-		"registry. Set it in the `--values` file each time, and keep your other settings in that file: it replaces " +
-		"the recorded one. Nothing has been changed"
-	if predatesUnscopedEnforce(st.ImageRegistry, st.ImageVersion) {
-		return fmt.Errorf("cannot enable OAuth enforcement: this upgrade leaves instance %q on %s. %s", st.Instance, st.ImageVersion, remedy)
-	}
-	if st.ImageVersion != st.upgradeInputs.imageVersion || normalizeRegistry(st.ImageRegistry) != normalizeRegistry(st.upgradeInputs.imageRegistry) {
-		return fmt.Errorf("cannot enable OAuth enforcement while changing service images. %s", remedy)
-	}
-	pods, err := runningAreaPods(ctx, typed, st.Instance)
-	if err != nil {
-		return fmt.Errorf("cannot verify the image rollout: %w. %s", err, remedy)
-	}
-	for i := range pods {
-		pod := &pods[i]
-		area := pod.Labels[areaLabel]
-		image := areaImage(pod.Spec.Containers, area)
-		want := area + ":" + st.ImageVersion
-		if pin, ok := st.releaseImagePins[area]; ok {
-			want = pin.Repository + ":" + st.ImageVersion + "@" + pin.Digest
-		} else if !strings.Contains(st.ImageVersion, "@") {
-			// A same-release repair can carry the installed digest pin.
-			image, _, _ = strings.Cut(image, "@")
-		}
-		if !matchesIndexRef(image, st.ImageRegistry, want) {
-			return fmt.Errorf("pod %q is not on the target image. %s", pod.Name, remedy)
-		}
-	}
-	return nil
 }
 
 type upgradeDeclarationInputs struct {
