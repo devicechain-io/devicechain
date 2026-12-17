@@ -42,6 +42,28 @@ class Inventory(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     guard["integration"](["a"], {("a", "TestPG")})
 
+    def test_dm_shards(self):
+        model, processor = guard["DM_MODEL"], guard["DM_PROCESSOR"]
+        same_name = (processor, "Test1")
+        rest = (guard["DM_MODULE"] + "/schema", "TestSchema")
+        required = {(model, f"Test{i}") for i in range(6)} | {rest}
+        tagged = required | {same_name, (model, "TestUnitOnly")}
+        expected = guard["integration_matches"](tagged, required)
+        self.assertEqual(expected, required | {same_name})
+
+        shards = guard["dm_shards"](expected, {"Test1": 9000, "Test2": 8000, "Test3": 7000, "Test4": 1000})
+        self.assertEqual(shards["processor"], [same_name])
+        self.assertEqual(shards["rest"], [rest])
+        self.assertIn((model, "Test1"), shards["model-1"])
+        check = guard["check_partition"]
+        check(expected, shards)
+        with self.assertRaisesRegex(ValueError, r"unassigned=\[.*TestPlantedUnassigned"):
+            check(expected | {(model, "TestPlantedUnassigned")}, shards)
+        with self.assertRaisesRegex(ValueError, r"duplicate=\[.*processor.*Test1"):
+            check(expected, shards | {"model-2": shards["model-2"] + [same_name]})
+        with self.assertRaisesRegex(ValueError, r"empty=\['rest'\]"):
+            check(expected, shards | {"rest": [], "processor": shards["processor"] + [rest]})
+
     def test_perf(self):
         plain = listing("TestUnit")
         with patch("subprocess.check_output", side_effect=[listing("TestPerf", "TestUnit"), plain]):

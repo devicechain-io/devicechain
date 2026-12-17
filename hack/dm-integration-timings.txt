@@ -1,0 +1,34 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+# Top-level PASS durations (ms), December 10 PG16 integration sample.
+# Unmeasured model tests use the median weight and the live binary supplies the roster.
+TestFleetPGBulkChangeEvidenceClose 2180
+TestFleetPGBulkChangeGroupLock 2200
+TestFleetPGBulkChangeGroupPage 11310
+TestFleetPGBulkChangeOrphanHeads 2130
+TestFleetPGBulkChangeOrphanOwners 2210
+TestFleetPGBulkChangePlannedLineLock 2220
+TestFleetPGBulkChangePostingFence 5160
+TestFleetPGBulkChangePostingReversals 2190
+TestFleetPGBulkChangePostingSelection 2340
+TestFleetPGBulkChangeSettlementDeadline 2300
+TestFleetPGBulkChangeSettlementPage 2380
+TestFleetPGBulkChangeSettlementReport 2230
+TestFleetPGSnapshotPlanAbandonedRecovery 2180
+TestFleetPGSnapshotPlanAfterCommit 2110
+TestFleetPGSnapshotPlanConcurrentReservation 2110
+TestFleetPGSnapshotPlanDirectPost 2270
+TestFleetPGSnapshotPlanDriverSkip 2270
+TestFleetPGSnapshotPlanDuplicate 2130
+TestFleetPGSnapshotPlanDurableVerification 2090
+TestFleetPGSnapshotPlanExpiryRace 2100
+TestFleetPGSnapshotPlanForegroundErasure 2330
+TestFleetPGSnapshotPlanIncomplete 2150
+TestFleetPGSnapshotPlanPreStart 2010
+TestFleetPGSnapshotPlanPrevReleaseWorker 2310
+TestFleetPGSnapshotPlanProtocolOne 2200
+TestFleetPGSnapshotPlanRefusals 2090
+TestFleetPGSnapshotPlanReplay 2050
+TestFleetPGSnapshotPlanRollback 2040
+TestFleetPGSnapshotPlanSealedRecovery 2080
+TestFleetPGSnapshotPlanSourceVerification 2110
