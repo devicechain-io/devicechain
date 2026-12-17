@@ -657,10 +657,13 @@ func httpGet(t *testing.T, url string) (int, string) {
 // out; flip DiscardOld→DiscardNew ⇒ the newest are lost ⇒ the survivor-suffix assertion
 // fails (max seq ≠ nEvents-1); zero the drop computation ⇒ dropped_total ≠ published−received.
 func TestSpoolBoundedRingBufferDropsOldestVisibly(t *testing.T) {
-	cloudPort := freePort(t)
-	cloudStore := dctest.JetStreamStoreDir(t)
-	cloudAddr := fmt.Sprintf("127.0.0.1:%d", cloudPort)
-	cloudURL := fmt.Sprintf("tcp://%s", cloudAddr)
+	cloudAddr := fmt.Sprintf("127.0.0.1:%d", startCloudBroker(t))
+	uplink := newNetem(t, cloudAddr)
+	uplink.setCut(true)
+	if _, err := mqttConnectAuth(t, uplink.addr(), "outage-probe", "", ""); err == nil {
+		t.Fatal("cloud broker accepted an MQTT connection during the spool outage")
+	}
+	cloudURL := "tcp://" + uplink.addr()
 	storeDir := dctest.JetStreamStoreDir(t) // shared across the restart; the spool lives here
 
 	const cap = config.SpoolMinBytes // 16 MiB — the floor, tiny on purpose
@@ -668,8 +671,9 @@ func TestSpoolBoundedRingBufferDropsOldestVisibly(t *testing.T) {
 	const padBytes = 500 * 1024 // ~500 KiB each ⇒ ~20 MiB ≫ 16 MiB ⇒ forced eviction
 	pad := strings.Repeat("x", padBytes)
 
-	// Boot #1 with the cloud DOWN (port reserved, broker not started) so the uplink never
-	// connects and the drain stays paused while the spool fills.
+	// The uplink is cut across both boots, so the spool fills and the drain stays paused. The cloud
+	// broker and the cut both hold their ports from the start: a port only reserved for a broker
+	// started at the end can be taken by another process in the meantime.
 	agentPort := freePort(t)
 	a1 := newAgent(t, config.Configuration{
 		InstanceId: "test",
@@ -739,11 +743,10 @@ func TestSpoolBoundedRingBufferDropsOldestVisibly(t *testing.T) {
 	}
 
 	// Restore the cloud; the surviving (newest) events drain.
-	srv := newCloudBroker(t, cloudPort, cloudStore)
-	t.Cleanup(srv.Shutdown)
 	var mu sync.Mutex
 	var seqs []int
 	collectSeqs(t, cloudAddr, "cloud-collect", &mu, &seqs)
+	uplink.setCut(false)
 	waitUntil(t, 20*time.Second, a2.uplink.Connected)
 	waitUntil(t, 40*time.Second, func() bool { return a2.spoolDepth() == 0 })
 	time.Sleep(1 * time.Second) // let the last in-flight deliveries land
