@@ -34,6 +34,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/httptransport"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -351,6 +352,9 @@ func (c *Client) query(ctx context.Context, baseURL, tenant, query string, varia
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set(auth.ServiceTenantHeader, tenant)
+	if core.EvidenceWaitFromContext(ctx) {
+		req.Header.Set(core.EvidenceWaitHeader, core.EvidenceWaitEnqueue)
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
