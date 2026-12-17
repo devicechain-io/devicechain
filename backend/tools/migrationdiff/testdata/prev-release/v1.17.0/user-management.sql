@@ -34,6 +34,8 @@ ALTER TABLE ONLY "user-management".iam_agent_policies ALTER COLUMN id SET DEFAUL
 ALTER TABLE ONLY "user-management".iam_agent_policy_versions
  ADD CONSTRAINT iam_agent_policy_versions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_agent_policy_versions ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_agent_policy_versions_id_seq'::regclass);
+ALTER TABLE ONLY "user-management".iam_control_activation_events
+ ADD CONSTRAINT iam_control_activation_events_pkey PRIMARY KEY (tenant_id, epoch, step);
 ALTER TABLE ONLY "user-management".iam_control_admission_policy_revisions
  ADD CONSTRAINT iam_control_admission_policy_revisions_pkey PRIMARY KEY (tenant_id, revision);
 ALTER TABLE ONLY "user-management".iam_identities
@@ -162,6 +164,29 @@ ALTER TABLE ONLY "user-management".system_settings
  ADD CONSTRAINT system_settings_pkey PRIMARY KEY (key);
 ALTER TABLE ONLY "user-management".user_management_migrations
  ADD CONSTRAINT user_management_migrations_pkey PRIMARY KEY (id);
+CREATE FUNCTION "user-management".preserve_tier_fleet_limits() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ fleet CONSTANT text[] := ARRAY[
+ 'fleetTargetsPerOperation', 'fleetUnpostedLines', 'fleetEvidenceOpenLines',
+ 'fleetRetainedLines', 'fleetAttemptsPerSecond'
+ ];
+ incoming jsonb := COALESCE(NULLIF(NULLIF(btrim(NEW.config), '')::jsonb, 'null'), '{}');
+ retained jsonb;
+BEGIN
+ IF jsonb_typeof(incoming) <> 'object' THEN
+ RAISE EXCEPTION 'expected a tier config object';
+ END IF;
+ SELECT jsonb_object_agg(key, value) INTO retained
+ FROM jsonb_each(NULLIF(NULLIF(btrim(OLD.config), '')::jsonb, 'null'))
+ WHERE key = ANY(fleet);
+ IF retained IS NOT NULL OR jsonb_exists_any(incoming, fleet) THEN
+ NEW.config := NULLIF((incoming - fleet) || COALESCE(retained, '{}'), '{}')::text;
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE INDEX "idx_user-management_secrets_deleted_at" ON "user-management".secrets USING btree (deleted_at);
 CREATE INDEX "idx_user-management_secrets_name" ON "user-management".secrets USING btree (name);
 CREATE INDEX "idx_user-management_secrets_scope" ON "user-management".secrets USING btree (scope);
@@ -395,6 +420,20 @@ CREATE TABLE "user-management".iam_agent_policy_versions (
  document jsonb NOT NULL,
  origin character varying(32) NOT NULL,
  published_by character varying(256) NOT NULL
+);
+CREATE TABLE "user-management".iam_control_activation_events (
+ tenant_id character varying(128) NOT NULL,
+ epoch bigint NOT NULL,
+ step text NOT NULL,
+ incarnation bigint NOT NULL,
+ revision bigint NOT NULL,
+ actor character varying(256) NOT NULL,
+ reason character varying(1024) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ CONSTRAINT control_epoch_positive CHECK ((epoch > 0)),
+ CONSTRAINT control_incarnation_positive CHECK ((incarnation > 0)),
+ CONSTRAINT control_revision_positive CHECK ((revision > 0)),
+ CONSTRAINT control_step_known CHECK ((step = ANY (ARRAY['PREPARE'::text, 'QUIESCE'::text, 'COMMIT'::text, 'device-management'::text, 'command-delivery'::text])))
 );
 CREATE TABLE "user-management".iam_control_admission_policy_revisions (
  tenant_id character varying(128) NOT NULL,
@@ -634,7 +673,8 @@ CREATE TABLE "user-management".iam_tenant_tiers (
  token character varying(128) NOT NULL,
  config text,
  display_order bigint DEFAULT 0 NOT NULL,
- color character varying(32)
+ color character varying(32),
+ revision bigint DEFAULT 1 NOT NULL
 );
 CREATE TABLE "user-management".iam_tenant_vpartition_overrides (
  tenant_token character varying(128) NOT NULL,
@@ -684,7 +724,8 @@ CREATE TABLE "user-management".iam_tenants (
  sso_enforced boolean DEFAULT false NOT NULL,
  provisioning_registrations_per_second numeric,
  provisioning_burst bigint,
- mfa_required boolean DEFAULT false NOT NULL
+ mfa_required boolean DEFAULT false NOT NULL,
+ revision bigint DEFAULT 1 NOT NULL
 );
 CREATE TABLE "user-management".iam_vpartition_assignments (
  vpartition bigint NOT NULL,
@@ -732,6 +773,7 @@ CREATE TABLE "user-management".system_settings (
 CREATE TABLE "user-management".user_management_migrations (
  id character varying(255) NOT NULL
 );
+CREATE TRIGGER preserve_tier_fleet_limits BEFORE UPDATE OF config ON "user-management".iam_tenant_tiers FOR EACH ROW WHEN (((new.revision = old.revision) AND (new.config IS DISTINCT FROM old.config))) EXECUTE FUNCTION "user-management".preserve_tier_fleet_limits();
 CREATE UNIQUE INDEX idx_dead_letters_stream_seq ON "user-management".dead_letters USING btree (stream_seq, append_time);
 CREATE UNIQUE INDEX idx_iam_agent_policies_tenant ON "user-management".iam_agent_policies USING btree (tenant_id);
 CREATE UNIQUE INDEX idx_iam_agent_policy_versions_tenant_version ON "user-management".iam_agent_policy_versions USING btree (tenant_id, version);
