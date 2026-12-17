@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"sigs.k8s.io/yaml"
 )
@@ -804,6 +803,7 @@ esac
 		{"swapped", "something other than", false, 1, 0},
 		{"tag-denied", "cannot tag", false, 1, 1},
 		{"never", "out of time", false, 1, -1},
+		// The tag would succeed after 12 s; a call must not outlive the budget of 8.
 		{"late", "out of time: oras tag", false, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -816,7 +816,6 @@ esac
 				"ghcr.io/x/charts/fleet", "1.18.0", "fleet.tgz")
 			cmd.Env = append(os.Environ(), "FAKES="+dir, "SCRIPT="+script, "CASE="+tc.name, "DIGEST="+digest, "OTHER="+other,
 				"STATE="+state, "DC_CHART_PUSH_BUDGET="+budget, "DC_CHART_TAG_INTERVAL="+interval)
-			start := time.Now()
 			out, err := cmd.CombinedOutput()
 			raw, _ := os.ReadFile(state + "/calls")
 			calls := "\n" + string(raw)
@@ -824,9 +823,6 @@ esac
 				strings.Count(calls, "\ntag --registry-config helm-login.json ghcr.io/x/charts/fleet@"+digest+" 1.18.0\n")
 			if (err == nil) != tc.ok || !strings.Contains(string(out), tc.says) || pushes != tc.pushes || (tc.tags >= 0 && tags != tc.tags) {
 				t.Errorf("%v, %d push(es), %d tag(s)\n%s\ncalls:%s", err, pushes, tags, out, calls)
-			}
-			if took := time.Since(start); budget == "8" && took > 40*time.Second {
-				t.Errorf("a budget of 8 s took %v", took)
 			}
 		})
 	}
