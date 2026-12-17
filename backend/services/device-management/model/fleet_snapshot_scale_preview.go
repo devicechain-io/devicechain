@@ -25,13 +25,26 @@ const EnvSnapshotScalePreview = "DC_FLEET_SNAPSHOT_SCALE_PREVIEW"
 // SnapshotScalePreviewEnabled reads the opt-in. Any value but "", "false" or "true"
 // refuses to start, so a typo never decides the question either way.
 func SnapshotScalePreviewEnabled(getenv func(string) string) (bool, error) {
-	switch getenv(EnvSnapshotScalePreview) {
+	return fleetPreviewEnabled(getenv, EnvSnapshotScalePreview)
+}
+
+// ConfigureFleetStriping controls only new reservations. Enable this only
+// after every replica runs this release. A census cannot fence a predecessor
+// that still has database access after its pod disappears.
+func (api *Api) ConfigureFleetStriping(getenv func(string) string) error {
+	enabled, err := fleetPreviewEnabled(getenv, "DC_FLEET_STRIPED_ACCOUNTING")
+	api.stripeNewPlans = enabled
+	return err
+}
+
+func fleetPreviewEnabled(getenv func(string) string, key string) (bool, error) {
+	switch getenv(key) {
 	case "", "false":
 		return false, nil
 	case "true":
 		return true, nil
 	default:
-		return false, fmt.Errorf("%s must be true or false", EnvSnapshotScalePreview)
+		return false, fmt.Errorf("%s must be true or false", key)
 	}
 }
 

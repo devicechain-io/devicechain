@@ -4,6 +4,7 @@
 package model
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -73,6 +74,15 @@ func (p *fleetSnapshotCopy) createWaves(tx *gorm.DB, op *FleetOperation) error {
 	for i, n := range p.sizes(op) {
 		rows = append(rows, FleetOperationWave{TenantId: op.TenantId, OperationId: int64(op.ID), WaveNo: int32(i), FrozenSize: n})
 	}
+	striped, err := fleetStriped(tx, op)
+	if err != nil {
+		return err
+	}
+	if striped {
+		if err := createFleetStripes(tx, op, len(rows)); err != nil {
+			return err
+		}
+	}
 	return tx.Create(&rows).Error
 }
 
@@ -105,6 +115,14 @@ func (p *fleetSnapshotCopy) upgradeWavePage(tx *gorm.DB, op *FleetOperation, run
 	if !op.PlanningSpec.Valid || end == 0 {
 		return false, nil
 	}
+	striped, err := fleetStriped(tx, op)
+	if err != nil {
+		return false, err
+	}
+	if striped {
+		// A resumed striped prefix must already own the entire rectangle.
+		return false, fleetCheckSnapshotWaves(tx, op, p.sizes(op))
+	}
 	after := runtime.VerifiedCursor.Int32
 	old, next, converting := strings.Cut(runtime.VerifiedDigest.String, "|")
 	if !converting {
@@ -113,9 +131,6 @@ func (p *fleetSnapshotCopy) upgradeWavePage(tx *gorm.DB, op *FleetOperation, run
 		}
 		var count int64
 		if err := tx.Model(&FleetOperationWave{}).Where("operation_id = ? AND wave_no = 0", op.ID).Count(&count).Error; err != nil || count != 0 {
-			return false, err
-		}
-		if err := p.createWaves(tx, op); err != nil {
 			return false, err
 		}
 		old, next = op.RequestDigest, op.RequestDigest
@@ -147,11 +162,17 @@ func (p *fleetSnapshotCopy) upgradeWavePage(tx *gorm.DB, op *FleetOperation, run
 	if len(ids) != int(n) {
 		return false, fleetErr(FleetCodeSnapshotIncomplete, "invalid wave-free copy")
 	}
+	if !converting {
+		if err := p.createWaves(tx, op); err != nil {
+			return false, err
+		}
+	}
 	groups := make(map[int32][]int32)
 	for _, m := range members {
 		groups[*m.Wave] = append(groups[*m.Wave], m.Ordinal)
 	}
-	for wave, ordinals := range groups {
+	for _, wave := range slices.Sorted(maps.Keys(groups)) {
+		ordinals := groups[wave]
 		if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND ordinal IN ?", op.ID, ordinals).
 			Update("wave_no", wave).Error; err != nil {
 			return false, err
@@ -180,6 +201,15 @@ func fleetCheckSnapshotWaves(tx *gorm.DB, op *FleetOperation, sizes []int32) err
 			return errFleetSnapshotReviewChanged
 		}
 		actual = append(actual, row.FrozenSize)
+	}
+	striped, err := fleetStriped(tx, op)
+	if err != nil {
+		return err
+	}
+	if striped {
+		if _, err := fleetFoldStripes(tx, op, rows, false); err != nil {
+			return err
+		}
 	}
 	if !slices.Equal(actual, sizes) {
 		return errFleetSnapshotReviewChanged

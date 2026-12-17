@@ -188,6 +188,26 @@ func Sweep(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epoch ti
 				return fmt.Errorf("preparing to sweep %q: %w", tenant, err)
 			}
 		}
+		// Control takes the header before lines and accounting (including
+		// event inserts). Settlement starts at the lines and never locks a
+		// header afterwards. Take all headers before the first delete, even
+		// though the header delete itself must follow the child tables.
+		headers := Table{Schema: "device-management", Name: "fleet_operations"}
+		if e, ok := idx[headers]; ok && e.Class == ClassDirect {
+			if err := tx.Exec("SELECT id FROM "+headers.quoted()+" WHERE tenant_id = ? ORDER BY id FOR UPDATE", tenant).Error; err != nil {
+				return fmt.Errorf("locking fleet operations for purge: %w", err)
+			}
+			// A DELETE can visit lines in heap order. Match the settlement
+			// page's ID order before deleting any events or accounting rows.
+			// Count on the server so the line IDs never cross the wire.
+			lines := Table{Schema: headers.Schema, Name: "fleet_operation_lines"}
+			if entry, ok := idx[lines]; ok && entry.Class == ClassDirect {
+				if err := tx.Exec("SELECT count(*) FROM (SELECT id FROM "+lines.quoted()+
+					" WHERE tenant_id = ? ORDER BY id FOR UPDATE) AS locked", tenant).Error; err != nil {
+					return fmt.Errorf("locking fleet lines for purge: %w", err)
+				}
+			}
+		}
 		affinity, err := affinityPurgeEnabled(tx, plan)
 		if err != nil {
 			return fmt.Errorf("checking the device-state purge mode: %w", err)

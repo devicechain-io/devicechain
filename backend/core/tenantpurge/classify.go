@@ -787,7 +787,8 @@ func deleteOrder(order []Table, entries map[Table]*Entry, edges map[Table][]Link
 		refs := []Table{}
 		// The protocol-2 line trigger takes counter locks after line locks.
 		// Mirror that dependency even though these journals have no FK.
-		if t == (Table{Schema: "device-management", Name: "fleet_operation_counters"}) {
+		if t.Schema == "device-management" && (t.Name == "fleet_operation_counters" ||
+			t.Name == "fleet_operation_stripes" || t.Name == "fleet_operation_waves") {
 			lines := Table{Schema: t.Schema, Name: "fleet_operation_lines"}
 			if entries[lines] != nil {
 				refs = append(refs, lines)

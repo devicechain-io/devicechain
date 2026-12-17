@@ -228,6 +228,13 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		if err := tx.Create(&op).Error; err != nil {
 			return err
 		}
+		// Only a fresh reservation may choose the format. Replays above
+		// keep it across census withdrawal and changes to the opt-in.
+		if api.stripeNewPlans && fleetSnapshotV2(&op) && api.snapshotScale.activated() {
+			if err := tx.Create(&FleetOperationFormat{TenantId: op.TenantId, OperationId: int64(op.ID)}).Error; err != nil {
+				return err
+			}
+		}
 		if err := tx.Create(&FleetOperationRuntime{OperationId: int64(op.ID)}).Error; err != nil {
 			return err
 		}
@@ -759,6 +766,9 @@ func fleetDropSnapshotPlan(tx *gorm.DB, op *FleetOperation, now time.Time, reaso
 			return err
 		}
 		return tx.First(op, op.ID).Error
+	}
+	if err := tx.Where("operation_id = ?", op.ID).Delete(&FleetOperationStripe{}).Error; err != nil {
+		return err
 	}
 	if err := tx.Where("operation_id = ?", op.ID).Delete(&FleetOperationWave{}).Error; err != nil {
 		return err

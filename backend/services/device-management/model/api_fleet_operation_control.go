@@ -352,6 +352,17 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 			"state_changed_by": by.Name, "broker_fail_closed": api.fleetBrokerFailClosed(),
 		}
 		if op.TargetKind == fleetTargetKindSnapshot {
+			// Erasure acquires generation before stripes. Pin it in that
+			// order through the final approval check and dispatch change.
+			striped, err := fleetStriped(tx, op)
+			if err != nil {
+				return nil, nil, err
+			}
+			if striped {
+				if err := fleetSnapshotGeneration(tx, op.ID, false); err != nil {
+					return nil, nil, err
+				}
+			}
 			if err := openFleetWave(tx, op, 0, now); err != nil {
 				return nil, nil, err
 			}
@@ -557,7 +568,8 @@ const fleetAbortChunk = 1000
 // lock. Otherwise erasure could hold a later line and wait on our counter.
 // Under the operation fence no new plans can appear. Revisit locked pages
 // for the mutations so neither pass retains an operation-sized ID list.
-func fleetCancelPlanned(tx *gorm.DB, opID uint) error {
+func fleetCancelPlanned(tx *gorm.DB, op *FleetOperation) error {
+	opID := op.ID
 	page := func(after uint) ([]uint, error) {
 		return fleetLockPlannedLines(tx.Where("id > ?", after).Limit(fleetAbortChunk), opID)
 	}
@@ -574,6 +586,27 @@ func fleetCancelPlanned(tx *gorm.DB, opID uint) error {
 		}
 		ids, err = page(0)
 		if err != nil {
+			return err
+		}
+	}
+	// Every page's stripes, including the independent operation totals,
+	// must be locked before page one. No new line lock after this point.
+	striped, err := fleetStriped(tx, op)
+	if err != nil {
+		return err
+	}
+	if striped {
+		if op.Dispatch == FleetDispatchReady || op.Dispatch == FleetDispatchPlanning {
+			var generation FleetOperationCounter
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("operation_id = ?", opID).Take(&generation).Error; err != nil {
+				return err
+			}
+		}
+		if _, _, err := fleetCheckedWaves(tx, op, true); err != nil {
+			return err
+		}
+	} else if op.TargetKind == fleetTargetKindSnapshot {
+		if err := fleetLockLegacyAccounting(tx, int64(op.ID), true); err != nil {
 			return err
 		}
 	}
@@ -600,7 +633,7 @@ func fleetCancelPlanned(tx *gorm.DB, opID uint) error {
 // fleetAbortChanges cancels the PLANNED lines and returns the header changes of an abort. An
 // operation that ends with nothing applied holds no evidence, so it is closed at once.
 func fleetAbortChanges(tx *gorm.DB, op *FleetOperation, now time.Time, actor, reason, kind string) (map[string]any, *FleetOperationEvent, error) {
-	if err := fleetCancelPlanned(tx, op.ID); err != nil {
+	if err := fleetCancelPlanned(tx, op); err != nil {
 		return nil, nil, err
 	}
 	var posted int64
@@ -729,6 +762,33 @@ func fleetAmbiguityCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 	return n, err
 }
 
+// Read both thresholds from one snapshot in preview and one locked set
+// after admission on resume. Explicit lists retain their line predicates.
+func fleetResumeCounts(db *gorm.DB, op *FleetOperation, fenced bool) (int64, int64, error) {
+	var failures, ambiguities int64
+	read := func(tx *gorm.DB) error {
+		if op.TargetKind == fleetTargetKindSnapshot {
+			_, total, err := fleetCheckedWaves(tx, op, fenced)
+			failures, ambiguities = total.Failures, total.Ambiguities
+			return err
+		}
+		var err error
+		failures, err = fleetFailureCount(tx, op)
+		if err != nil {
+			return err
+		}
+		ambiguities, err = fleetAmbiguityCount(tx, op)
+		return err
+	}
+	var err error
+	if fenced {
+		err = read(db)
+	} else {
+		err = rdb.ReadSnapshotDB(db.Statement.Context, db, rdb.SnapshotOptions{}, read)
+	}
+	return failures, ambiguities, err
+}
+
 // PreviewFleetOperationResume reports what resuming with this safety would do. It writes nothing.
 func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, in *FleetResumeSafety) (*FleetResumePreview, error) {
 	op, err := api.fleetOperationByToken(ctx, token)
@@ -750,11 +810,7 @@ func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, i
 		return nil, err
 	}
 	db := api.RDB.DB(ctx)
-	failures, err := fleetFailureCount(db, op)
-	if err != nil {
-		return nil, err
-	}
-	ambiguities, err := fleetAmbiguityCount(db, op)
+	failures, ambiguities, err := fleetResumeCounts(db, op, false)
 	if err != nil {
 		return nil, err
 	}
@@ -794,19 +850,15 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 			}
 			return nil, nil, err
 		}
-		failures, err := fleetFailureCount(tx, op)
-		if err != nil {
+		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op, rate); err != nil {
 			return nil, nil, err
 		}
-		ambiguities, err := fleetAmbiguityCount(tx, op)
+		failures, ambiguities, err := fleetResumeCounts(tx, op, true)
 		if err != nil {
 			return nil, nil, err
 		}
 		if (failure.Valid && failures >= int64(failure.Int32)) || (ambiguity.Valid && ambiguities >= int64(ambiguity.Int32)) {
 			return nil, nil, fleetErr(FleetCodeThresholdStillExceeded, "the failure or ambiguity limit is still reached; raise it within the contract or abort")
-		}
-		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op, rate); err != nil {
-			return nil, nil, err
 		}
 		changes := map[string]any{"dispatch": FleetDispatchRunning, "pause_reason": "", "eff_posts_per_second": rate,
 			"eff_failure_threshold": failure, "eff_ambiguity_threshold": ambiguity, "state_changed_by": by.Name}
