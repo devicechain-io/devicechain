@@ -155,7 +155,8 @@ extract_baseline() {
   # A release cut after the reference device joined the workspace lists it in go.work, and the
   # workspace does not load without it. Older releases have no such directory.
   git cat-file -e "${baseline}:examples" 2>/dev/null && paths+=(examples)
-  git archive --format=tar "$baseline" "${paths[@]}" | tar -x -C "$dir"
+  # Keep archived release blobs byte-identical on Git Bash with autocrlf enabled.
+  git -c core.autocrlf=false archive --format=tar "$baseline" "${paths[@]}" | tar -x -C "$dir"
   [ -f "$dir/go.work" ] && [ -d "$dir/backend" ] || {
     echo "::error::$baseline has no Go workspace to compare against." >&2
     return 1

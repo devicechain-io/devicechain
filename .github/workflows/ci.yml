@@ -4055,6 +4055,9 @@ jobs:
       - name: Previous-release schema snapshot self-test
         run: hack/previous-release-sdl.sh --self-test
 
+      - name: Release baseline refresh self-test
+        run: bash hack/test-refresh-release-baselines.sh
+
       - name: Previous-release schema snapshot is the release it names
         run: hack/previous-release-sdl.sh --check
 

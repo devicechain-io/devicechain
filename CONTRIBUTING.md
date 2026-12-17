@@ -371,6 +371,9 @@ The pull request cannot know which version ships it, so two rules apply at relea
   report-only while the baseline is below 1.0.0, and enforced from then on. A removal declared on
   another surface is printed as `window-unchecked`: the same rule applies and a reviewer checks it.
 
+- Prepare the baseline PR from a clean checkout with `bash hack/refresh-release-baselines.sh <commit> <version>`
+  before the final tag exists. Exit 3 lists frozen writers to review. Add `--capture-fleet` on Linux
+  to include fleet state, or run the capture separately before merging.
 - **The previous-release schema snapshot.** The frontend check above reads a copy of the served
   schemas of the release being upgraded from. It is derived, never edited:
   `hack/previous-release-sdl.sh` rewrites it from the branch's baseline (or from the tag given), and

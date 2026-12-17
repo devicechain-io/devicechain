@@ -117,6 +117,7 @@ nats-config-adoption|opentofu: NATS config changes reach the running broker|git|
 tofu-destroy-outputs|opentofu: destroy output notice|tofu|^deploy/opentofu/|^hack/check-tofu-destroy-outputs\.sh$
 security-txt|supply-chain guards: security.txt valid and not near expiry|git|^docs/static/\.well-known/|^hack/check-security-txt\.sh$
 graphql-compat|api-compat: served GraphQL schemas against the release baseline|go git-history|\.(graphql|graphqls)$|^hack/check-graphql-compat\.sh$
+release-baselines|api-compat: release baseline refresh self-test|python3|^hack/((test-)?refresh-release-baselines\.sh|release-baselines/|previous-release-sdl\.sh|api-baseline\.sh|capture-fleet-release-state\.sh|check-fleet-release-plans\.sh)
 deprecation-window|api-compat: deprecation windows|go git-history|\.(graphql|graphqls)$|^hack/check-deprecation-window\.sh$
 csharp-api|api-compat: C# SDK public surface against the release baseline|dotnet git-history|^sdks/csharp/|^hack/check-csharp-api\.sh$
 unity-shared-sources|sim-traffic: Unity package source rules shared with the dotnet sidecar|git|^demos/shared/io\.devicechain\.sim-traffic/|^hack/check-unity-shared-sources\.sh$
@@ -516,6 +517,10 @@ run_security_txt() {
   selftest_if_changed '^hack/check-security-txt\.sh$' hack/check-security-txt.sh --self-test
   hack/check-security-txt.sh
 }
+run_release_baselines() {
+  bash hack/test-refresh-release-baselines.sh
+}
+
 run_graphql_compat() {
   selftest_if_changed '^hack/check-graphql-compat\.sh$' hack/check-graphql-compat.sh --self-test
   hack/check-graphql-compat.sh
