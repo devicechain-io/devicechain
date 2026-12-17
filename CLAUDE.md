@@ -143,12 +143,12 @@ hack/                         license headers, dev scripts, and the nine VALIDAT
                               area's role or Secrets, the intent lifecycle or the reconciler change, and on
                               every release candidate)
                               and `sharelink-rig.sh` (dashboard share links on their own kind cluster:
-                              S-ROLL installs v1.13.0 with its own dcctl and upgrades under an old-pod
+                              S-ROLL installs the previous minor with its own dcctl and upgrades under an old-pod
                               overlap, then enables links and reads a board, readings and history
                               through one; S-LOG walks the viewer and every public status and proves no
                               credential reaches the ingress, frontend or service logs; S-HDR judges the
                               security headers on the viewer and on every API status, 429 and 503
-                              included; six planted defects N1-N6, the dashboard-management and frontend
+                              included; seven planted defects N1-N7, the dashboard-management and frontend
                               ones built from a patched copy in the work dir, each judged by the clean
                               run's function, and `selftest` with no cluster. Run it on every release
                               candidate and whenever share links, the viewer, nginx.conf or the ingress
