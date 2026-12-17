@@ -570,7 +570,7 @@ func mergeWithLocks(tdb *gorm.DB, tokens []string, devices map[string][]int, upd
 	if err != nil {
 		return err
 	}
-	if err := settlePendingOwnership(tdb, began); err != nil {
+	if _, err := settlePendingOwnership(tdb, began); err != nil {
 		return err
 	}
 	return writeLatest(tdb, tokens, devices, updates)
@@ -592,16 +592,9 @@ func lockOrCreate(tdb *gorm.DB, tokens []string) error {
 	for i, tok := range tokens {
 		devices[tok] = []int{i}
 	}
-	fresh, err := lockOrCreateInputs(tdb, tokens, devices, updates)
-	if err != nil {
-		return err
-	}
-	// The blank rows it created stay as they are, unstamped.
-	began := make(map[string]sql.NullInt64, len(fresh))
-	for tok := range fresh {
-		began[tok] = sql.NullInt64{}
-	}
-	return settlePendingOwnership(tdb, began)
+	// The blank rows it creates stay unstamped, and an unstamped row takes no pending fact.
+	_, err := lockOrCreateInputs(tdb, tokens, devices, updates)
+	return err
 }
 
 // lockOrCreateInputs is lockOrCreate's statement, each new row stamped with its device's
@@ -772,7 +765,7 @@ func mergeHeartbeats(tdb *gorm.DB, tokens []string, devices map[string][]int, up
 			began[tok] = eventIncarnation(updates[devices[tok][0]].Incarnation)
 		}
 	}
-	if err := settlePendingOwnership(tdb, began); err != nil {
+	if _, err := settlePendingOwnership(tdb, began); err != nil {
 		return err
 	}
 	return writeLatest(tdb, tokens, devices, updates)

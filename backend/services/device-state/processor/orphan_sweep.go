@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-device-state/model"
@@ -159,6 +160,8 @@ func (s *OrphanSweep) sweepTenant(ctx context.Context, tenant string) (deleted, 
 		for i := range page {
 			tokens[i] = page[i].DeviceToken
 		}
+		slices.Sort(tokens) // a token has one fact per incarnation; ask about it once
+		tokens = slices.Compact(tokens)
 		live, e := s.Source.Devices(ctx, tenant, tokens)
 		if e != nil {
 			return deleted, stamped, e

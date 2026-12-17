@@ -11,7 +11,7 @@ import (
 var _ = MigrationChain.Register(newPendingOwnershipSchema())
 
 // pendingOwnershipDDL is the snapshot of the pending_ownerships table as this migration
-// creates it: one ownership fact per device that has not reported yet (PendingOwnership is
+// creates it: one ownership fact per device incarnation that has not reported yet (PendingOwnership is
 // the live model, and never stands in for this). Each statement is re-runnable.
 var pendingOwnershipDDL = []string{
 	`CREATE TABLE IF NOT EXISTS "device-state".pending_ownerships (
@@ -20,12 +20,12 @@ var pendingOwnershipDDL = []string{
 		updated_at timestamptz,
 		tenant_id varchar(128) NOT NULL,
 		device_token varchar(128) NOT NULL,
-		incarnation bigint,
+		incarnation bigint NOT NULL,
 		scope_anchors text[],
 		scope_anchors_at timestamptz NOT NULL
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_ownership_tenant_token
-		ON "device-state".pending_ownerships (tenant_id, device_token)`,
+		ON "device-state".pending_ownerships (tenant_id, device_token, incarnation)`,
 }
 
 // newPendingOwnershipSchema creates the table an ownership fact that precedes a device's

@@ -50,9 +50,10 @@ import (
 //
 // An event received before a change therefore never overrides the change's fact, whichever
 // arrives first — once the device has a live view. A fact that arrives before the device's
-// first report is not kept (ApplyDeviceOwnership), so until the orphan sweep restamps the
-// device from the authority, that first report's owners stand, even a former owner's. One
-// received inside the settle window does not either; it carries the new
+// first report is kept apart and applied with that report (ApplyDeviceOwnership). Only a fact
+// that carries no incarnation is not: it names no device that could later be recognized, so
+// the first report's owners stand until the orphan sweep restamps the device from the
+// authority. An event received inside the settle window does not override the fact; it carries the new
 // owners anyway once device-management's caches have caught up, so nothing is lost. One
 // received after the window does: it was resolved after the change, so it carries the new
 // owners too, and it is what restamps a device whose fact has not arrived yet — or was
@@ -191,7 +192,10 @@ func applyOwnership(tx *gorm.DB, deviceToken string, inc sql.NullInt64, owners r
 		if err := tx.Unscoped().Where("id = ?", claim.ID).Delete(&DeviceState{}).Error; err != nil {
 			return false, err
 		}
-		n, err := stagePendingOwnership(tx, deviceToken, inc, owners, at)
+		if !inc.Valid {
+			return false, nil // names no device: nothing could later tell whose fact it was
+		}
+		n, err := stagePendingOwnership(tx, deviceToken, inc.Int64, owners, at)
 		return n != 0, err
 	}
 	var row DeviceState
@@ -200,12 +204,12 @@ func applyOwnership(tx *gorm.DB, deviceToken string, inc sql.NullInt64, owners r
 		return false, err
 	}
 	if row.Incarnation != inc {
-		// A row begun by an earlier (or unstamped) incarnation's report: the fact belongs to a
-		// device whose first report has not arrived, and waits for the reset that begins it.
-		// It is never applied to this row, which is another device's, so the live view is
-		// not restamped and the fact reports false.
-		if inc.Valid && (!row.Incarnation.Valid || row.Incarnation.Int64 < inc.Int64) {
-			_, err := stagePendingOwnership(tx, deviceToken, inc, owners, at)
+		// The row is another incarnation's, or unstamped. The fact is never applied to it, so
+		// the live view is not restamped and the fact reports false. Nor does either number
+		// say which device is live, so the fact waits, on its own incarnation, for that
+		// incarnation's live view or for the orphan sweep to find that its device is gone.
+		if inc.Valid {
+			_, err := stagePendingOwnership(tx, deviceToken, inc.Int64, owners, at)
 			return false, err
 		}
 		return false, nil

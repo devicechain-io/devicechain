@@ -238,7 +238,7 @@ func (api *Api) MergeDeviceState(ctx context.Context, deviceToken string, occurr
 				if err := tx.Create(found).Error; err != nil {
 					return err
 				}
-				if err := settlePendingOwnership(tx, map[string]sql.NullInt64{deviceToken: found.Incarnation}); err != nil {
+				if _, err := settlePendingOwnership(tx, map[string]sql.NullInt64{deviceToken: found.Incarnation}); err != nil {
 					return err
 				}
 				// The settled stamp, if any, is the row's now, not the one Create wrote.
@@ -260,7 +260,7 @@ func (api *Api) MergeDeviceState(ctx context.Context, deviceToken string, occurr
 		if !reset {
 			return nil
 		}
-		if err := settlePendingOwnership(tx, map[string]sql.NullInt64{deviceToken: found.Incarnation}); err != nil {
+		if _, err := settlePendingOwnership(tx, map[string]sql.NullInt64{deviceToken: found.Incarnation}); err != nil {
 			return err
 		}
 		// Save wrote the stamp the fold held; the settled one, if any, is the row's now.

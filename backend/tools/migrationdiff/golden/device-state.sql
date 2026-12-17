@@ -216,7 +216,7 @@ CREATE TABLE "device-state".pending_ownerships (
  updated_at timestamp with time zone,
  tenant_id character varying(128) NOT NULL,
  device_token character varying(128) NOT NULL,
- incarnation bigint,
+ incarnation bigint NOT NULL,
  scope_anchors text[],
  scope_anchors_at timestamp with time zone NOT NULL
 );
@@ -313,4 +313,4 @@ CREATE UNIQUE INDEX idx_dropped_measurement_tenant_device_name_reason ON "device
 CREATE UNIQUE INDEX idx_latest_location_tenant_device ON "device-state".latest_locations USING btree (tenant_id, device_token);
 CREATE UNIQUE INDEX idx_latest_measurement_tenant_device_name ON "device-state".latest_measurements USING btree (tenant_id, device_token, name);
 CREATE UNIQUE INDEX idx_latest_measurement_text_tenant_device_name ON "device-state".latest_measurement_texts USING btree (tenant_id, device_token, name);
-CREATE UNIQUE INDEX idx_pending_ownership_tenant_token ON "device-state".pending_ownerships USING btree (tenant_id, device_token);
+CREATE UNIQUE INDEX idx_pending_ownership_tenant_token ON "device-state".pending_ownerships USING btree (tenant_id, device_token, incarnation);

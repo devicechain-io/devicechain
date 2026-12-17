@@ -50,7 +50,7 @@ func TestDeviceAffinityOffParity(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) {
 		baseline = replayProjection(t, `{}`, newParitySQLite, legacyProjectionComponents)
 	})
-	const legacyDigest = "b13f83b4bda68d1dbb686307bae3ecafe9007af9b861f2c86c71acd2aae0b76a"
+	const legacyDigest = "a2f67cab2b4aea89943c6364793920c8bf550f998d02106c3bceebfca87183df"
 	require.Equal(t, legacyDigest, fmt.Sprintf("%x", sha256.Sum256(baseline)), "legacy transcript changed")
 	assertProjectionOffParity(t, baseline, newParitySQLite)
 }

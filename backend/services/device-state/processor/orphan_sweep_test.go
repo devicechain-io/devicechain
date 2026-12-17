@@ -196,20 +196,15 @@ func TestOrphanSweepRemovesTheSiblingAnOldPodsDeletionLeft(t *testing.T) {
 // for the row pages to find; the sweep asks about it separately and deletes it when the device
 // is gone or is another incarnation, and keeps the fact of a live device that has not reported.
 func TestOrphanSweepDropsThePendingFactOfADeviceThatNeverReported(t *testing.T) {
-	db := sqlitetest.OpenMemory(t, nil)
-	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
-	api := model.NewApi(&rdb.RdbManager{Database: db})
-	ctx := core.WithTenant(context.Background(), "good")
+	api, ctx := newPendingSweepApi(t)
 	at := time.Now().UTC().Add(-time.Hour)
-	for token, inc := range map[string]uint64{"gone": 5, "replaced": 5, "waiting": 23, "unknown": 0} {
+	for token, inc := range map[string]uint64{"gone": 5, "replaced": 5, "waiting": 23} {
 		_, err := api.ApplyDeviceOwnership(ctx, token, []string{"customer:a"}, at, inc)
 		require.NoError(t, err)
 	}
 	fake := &orphanFake{live: map[string]map[string]LiveDevice{"good": {
 		"replaced": {Token: "replaced", ID: 9, CreatedAt: at},
 		"waiting":  {Token: "waiting", ID: 23, CreatedAt: at},
-		"unknown":  {Token: "unknown", ID: 31, CreatedAt: at},
 	}}, failures: map[string]bool{"bad": true}, calls: map[string]int{}}
 	sweep := &OrphanSweep{Api: api, Source: fake}
 	require.NoError(t, sweep.Sweep(context.Background()))
@@ -220,7 +215,7 @@ func TestOrphanSweepDropsThePendingFactOfADeviceThatNeverReported(t *testing.T) 
 	for i := range left {
 		tokens[i] = left[i].DeviceToken
 	}
-	require.Equal(t, []string{"unknown", "waiting"}, tokens)
+	require.Equal(t, []string{"waiting"}, tokens)
 	var states int64
 	require.NoError(t, api.RDB.DB(ctx).Model(&model.DeviceState{}).Count(&states).Error)
 	require.Zero(t, states)
@@ -230,11 +225,7 @@ func TestOrphanSweepDropsThePendingFactOfADeviceThatNeverReported(t *testing.T) 
 // so a deleted higher ID can follow the live lower one) sits beside the live view forever unless
 // the sweep asks the authority about it too.
 func TestOrphanSweepDropsAPendingFactBesideAnotherIncarnationsView(t *testing.T) {
-	db := sqlitetest.OpenMemory(t, nil)
-	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
-	api := model.NewApi(&rdb.RdbManager{Database: db})
-	ctx := core.WithTenant(context.Background(), "good")
+	api, ctx := newPendingSweepApi(t)
 	at := time.Now().UTC().Add(-time.Hour)
 	row := model.DeviceState{Model: gorm.Model{CreatedAt: at, UpdatedAt: at}, DeviceToken: "d",
 		Incarnation: sql.NullInt64{Int64: 17, Valid: true}}
@@ -257,11 +248,7 @@ func TestOrphanSweepDropsAPendingFactBesideAnotherIncarnationsView(t *testing.T)
 // bucket leaves the fact to the owner and finishes its pass, and the owner deletes it inside
 // its fenced transaction.
 func TestOrphanSweepDropsAPendingFactOnlyThroughTheBucketOwner(t *testing.T) {
-	db := sqlitetest.OpenMemory(t, nil)
-	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
-	api := model.NewApi(&rdb.RdbManager{Database: db})
-	ctx := core.WithTenant(context.Background(), "good")
+	api, ctx := newPendingSweepApi(t)
 	for _, token := range []string{"mine", "theirs"} {
 		_, err := api.ApplyDeviceOwnership(ctx, token, []string{"customer:a"}, time.Now().UTC(), 5)
 		require.NoError(t, err)
@@ -277,4 +264,108 @@ func TestOrphanSweepDropsAPendingFactOnlyThroughTheBucketOwner(t *testing.T) {
 	var left []string
 	require.NoError(t, api.RDB.DB(ctx).Model(&model.PendingOwnership{}).Pluck("device_token", &left).Error)
 	require.Equal(t, []string{"theirs"}, left)
+}
+
+func newPendingSweepApi(t *testing.T) (*model.Api, context.Context) {
+	t.Helper()
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	api := model.NewApi(&rdb.RdbManager{Database: db})
+	ctx := core.WithTenant(context.Background(), "good")
+	return api, ctx
+}
+
+// lookupHook answers as orphanFake does, after running during: what another pod commits
+// between the sweep's scan and its answer.
+type lookupHook struct {
+	orphanFake
+	during func()
+}
+
+func (h *lookupHook) Devices(ctx context.Context, tenant string, tokens []string) (map[string]LiveDevice, error) {
+	h.during()
+	return h.orphanFake.Devices(ctx, tenant, tokens)
+}
+
+// The sweep deletes a fact only as it scanned it: one a later fact replaced while the authority
+// was being asked is left, and the next pass asks about it again.
+func TestOrphanSweepKeepsAFactReplacedDuringItsLookup(t *testing.T) {
+	api, ctx := newPendingSweepApi(t)
+	at := time.Now().UTC().Add(-time.Hour)
+	_, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:a"}, at, 5)
+	require.NoError(t, err)
+	source := &lookupHook{orphanFake: orphanFake{live: map[string]map[string]LiveDevice{"good": {}}, calls: map[string]int{}}}
+	source.during = func() {
+		_, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:b"}, at.Add(time.Minute), 5)
+		require.NoError(t, err)
+	}
+	sweep := &OrphanSweep{Api: api, Source: source}
+	require.NoError(t, sweep.Sweep(context.Background()))
+	var left []model.PendingOwnership
+	require.NoError(t, api.RDB.DB(ctx).Find(&left).Error)
+	require.Len(t, left, 1)
+	require.Equal(t, rdb.Anchors{"customer:b"}, left[0].ScopeAnchors)
+
+	source.during = func() {}
+	require.NoError(t, sweep.Sweep(context.Background()))
+	require.NoError(t, api.RDB.DB(ctx).Find(&left).Error)
+	require.Empty(t, left)
+}
+
+// A live view a writer of the previous release created never took over its pending fact. The
+// sweep hands it over, with no help from the authority's own owners (the source gives none).
+func TestOrphanSweepSettlesAPendingFactBesideItsLiveView(t *testing.T) {
+	api, ctx := newPendingSweepApi(t)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	_, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:new"}, at, 23)
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Create(&model.DeviceState{Model: gorm.Model{CreatedAt: at, UpdatedAt: at}, DeviceToken: "d",
+		Incarnation: sql.NullInt64{Int64: 23, Valid: true}, ScopeAnchors: rdb.Anchors{"customer:old"},
+		ScopeAnchorsAt: sql.NullTime{Time: at, Valid: true}}).Error)
+	source := &orphanFake{live: map[string]map[string]LiveDevice{"good": {"d": {Token: "d", ID: 23, CreatedAt: at}}}, calls: map[string]int{}}
+	require.NoError(t, (&OrphanSweep{Api: api, Source: source}).Sweep(context.Background()))
+	var row model.DeviceState
+	require.NoError(t, api.RDB.DB(ctx).First(&row).Error)
+	require.Equal(t, rdb.Anchors{"customer:new"}, row.ScopeAnchors)
+	var n int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.PendingOwnership{}).Count(&n).Error)
+	require.Zero(t, n)
+}
+
+// A fact can arrive after its device's deletion and is kept again. It never reaches the device
+// that takes the token next, whichever way their numbers compare, and the sweep removes it.
+func TestAFactStagedAfterItsDevicesDeletionNeverReachesTheNextDevice(t *testing.T) {
+	for _, next := range []uint64{3, 9} {
+		api, ctx := newPendingSweepApi(t)
+		at := time.Now().UTC().Add(-time.Hour)
+		_, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:deleted"}, at, 5)
+		require.NoError(t, err)
+		_, err = api.ApplyDeviceDeleted(ctx, "d", 5, at)
+		require.NoError(t, err)
+		pending := func() (n int64) {
+			require.NoError(t, api.RDB.DB(ctx).Model(&model.PendingOwnership{}).Count(&n).Error)
+			return n
+		}
+		require.Zero(t, pending())
+		_, err = api.ApplyDeviceOwnership(ctx, "d", []string{"customer:deleted"}, at, 5)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, pending(), "the late fact is kept again")
+
+		owners := func() rdb.Anchors {
+			var row model.DeviceState
+			require.NoError(t, api.RDB.DB(ctx).First(&row).Error)
+			return row.ScopeAnchors
+		}
+		// The next device's report was received before the late fact's own time.
+		u := raceUpdate("d", next, at.Add(-time.Minute), 1)
+		u.Tenant = "good"
+		u.Identity.Owners = model.Owners{Anchors: []string{"customer:live"}, At: at.Add(-time.Minute)}
+		require.NoError(t, api.MergeProjectionBatch(ctx, []model.ProjectionUpdate{u}))
+		require.Equal(t, rdb.Anchors{"customer:live"}, owners())
+		source := &orphanFake{live: map[string]map[string]LiveDevice{"good": {"d": {Token: "d", ID: int64(next), CreatedAt: at}}}, calls: map[string]int{}}
+		require.NoError(t, (&OrphanSweep{Api: api, Source: source}).Sweep(context.Background()))
+		require.Equal(t, rdb.Anchors{"customer:live"}, owners())
+		require.Zero(t, pending())
+	}
 }
