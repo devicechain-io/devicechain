@@ -424,8 +424,8 @@ allowed_skips_here() {
 # 🔴 ONLY THE PACKAGES THE TAG CHANGES, AND THAT IS NOT A CUT. The tag is a build constraint and
 # nothing else: a package whose test binary links no file the tag adds or removes (in itself, its
 # tests, or any package it links) compiles to the SAME binary with `-tags integration` as without
-# it, and the `go` job already runs that binary for every package of every module, under -race as
-# well. Running it here again only bought time: integration (core) spent ~19 of its 21 minutes
+# it, and the `go` job already runs that binary for every package of every module (and under
+# -race on the nightly and dispatched runs). Running it here again only bought time: integration (core) spent ~19 of its 21 minutes
 # re-running untagged packages (core/messaging alone ~17) and was the last job of the run to finish.
 # The only environment this script adds is the DC_IT_PG*
 # server. The run below also includes packages of required untagged PostgreSQL tests.
