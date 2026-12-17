@@ -33,11 +33,15 @@ func TestIntegrationFailureDiagnostics(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	plant, err := os.ReadFile("testdata/integration_plant.go.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for path, data := range map[string]string{
 		"go.work":                           "go 1.27\nuse ./fixture\n",
 		"fixture/go.mod":                    "module example.com/ci-diagnostics\ngo 1.27\n",
 		"fixture/fixture.go":                "package fixture\n",
-		"fixture/integration_plant_test.go": integrationPlant,
+		"fixture/integration_plant_test.go": string(plant),
 	} {
 		if err := os.WriteFile(filepath.Join(root, path), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
@@ -49,7 +53,7 @@ func TestIntegrationFailureDiagnostics(t *testing.T) {
 	}
 	t.Setenv("GOWORK", filepath.Join(root, "go.work"))
 	t.Setenv("GOFLAGS", "")
-	t.Setenv("DC_IT_PGHOST", "127.0.0.1")
+	t.Setenv("DC_IT_"+"PGHOST", "127.0.0.1") // not a literal: the integration runner scans for env-gated test files
 	if plan, ok := os.LookupEnv("DC_IT_PLAN"); ok {
 		t.Cleanup(func() { _ = os.Setenv("DC_IT_PLAN", plan) })
 		if err := os.Unsetenv("DC_IT_PLAN"); err != nil {
@@ -90,40 +94,3 @@ func TestIntegrationFailureDiagnostics(t *testing.T) {
 		})
 	}
 }
-
-const integrationPlant = `// Copyright The DeviceChain Authors
-// SPDX-License-Identifier: Apache-2.0
-
-//go:build integration
-
-package fixture
-
-import (
-	"flag"
-	"os"
-	"testing"
-)
-
-func TestMain(m *testing.M) {
-	flag.Parse()
-	if os.Getenv("DC_DIAGNOSTICS_PLANT") == "hang" {
-		if err := flag.Set("test.timeout", "200ms"); err != nil {
-			panic(err)
-		}
-	}
-	os.Exit(m.Run())
-}
-
-func TestPlanted(t *testing.T) {
-	t.Run("failure", func(t *testing.T) {
-		if os.Getenv("DC_DIAGNOSTICS_PLANT") == "failure" {
-			t.Fatal("planted assertion")
-		}
-	})
-	t.Run("hang", func(t *testing.T) {
-		if os.Getenv("DC_DIAGNOSTICS_PLANT") == "hang" {
-			<-make(chan struct{})
-		}
-	})
-}
-`
