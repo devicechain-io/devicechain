@@ -137,6 +137,8 @@ type State struct {
 	// (AnnotationIngressController), and IngressControllerChange says this run's flag changes it.
 	IngressControllerRecorded string
 	IngressControllerChange   bool
+	// Remember Traefik discovery for the upgrade notice without probing the cluster again.
+	gatewayClassAvailable bool
 	// RemoveLegacyIngress is `dcctl install --remove-legacy-ingress`, and ClusterFrontEndVars
 	// the cluster root's controller settings the install planned from what the cluster runs
 	// (planClusterFrontEnd). Only install sets them; infraVars emits them when present.
