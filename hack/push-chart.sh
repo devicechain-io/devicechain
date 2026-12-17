@@ -5,6 +5,9 @@
 # Publish one packaged Helm chart under its version tag: create the tag, or find it already naming
 # these same bytes. A tag that names anything else is never replaced.
 #
+# helm package records the time, so packaging the same chart again gives different bytes. A release
+# job that is re-run after it has published its chart is therefore refused here: use a new version.
+#
 #   hack/push-chart.sh <registry/path/chart> <version> <chart.tgz> [--plain-http]
 #
 # The expected digest comes from the PACKAGE. Helm derives a chart's manifest from the file alone,
@@ -41,9 +44,10 @@ bounded() { # <command>...: run it for at most the time left
   [ "$rc" -ne 124 ] || echo "out of time: $1 $2" >&2
   return "$rc"
 }
-pause() { # sleep one interval, or fail when no time is left after it
+pause() { # one interval, or the time left if that is shorter; the next bounded call then fails
   local left=$((deadline - SECONDS)) nap="${DC_CHART_TAG_INTERVAL:-3}"
-  [ "$left" -gt "$nap" ] || die "out of time: $repo@$expected did not resolve"
+  [ "$left" -gt 0 ] || return 0
+  [ "$nap" -le "$left" ] || nap="$left"
   sleep "$nap"
 }
 
