@@ -4,6 +4,8 @@
 package main
 
 import (
+	"context"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -56,3 +58,45 @@ func TestTokenAudienceCountersAreBuiltFromTheMicroservice(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, mscfg.TokenAudienceEnforce, m.ResourceEnforcement())
 }
+
+// The scope rule comes from this service's environment, on a Manager built the way main builds
+// it. The document cannot turn it on: it is mounted by pods that would not start on "enforce".
+func TestTheScopeRuleComesFromTheEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value *string
+		want  mscfg.TokenAudienceMode
+	}{
+		{"unset, as on a Deployment rendered before the setting existed", nil, mscfg.TokenAudienceObserve},
+		{"observe", ptr("observe"), mscfg.TokenAudienceObserve},
+		{"enforce", ptr("enforce"), mscfg.TokenAudienceEnforce},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envUnscopedClientCredentials, "")
+			if tc.value == nil {
+				require.NoError(t, os.Unsetenv(envUnscopedClientCredentials))
+			} else {
+				t.Setenv(envUnscopedClientCredentials, *tc.value)
+			}
+			// The document a v1.17 install wrote: the old key at the only value it took.
+			m, err := newIdentityManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
+				mscfg.InfrastructureConfiguration{TokenAudience: mscfg.TokenAudienceConfiguration{UnscopedClientCredentials: "observe"}})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, m.UnscopedClientCredentials())
+		})
+	}
+}
+
+// A mode this build does not know stops startup, through main's own initializer.
+func TestStartupRejectsAnUnknownScopeRule(t *testing.T) {
+	old := Microservice
+	t.Cleanup(func() { Microservice = old })
+	Microservice = &core.Microservice{MicroserviceConfigurationRaw: []byte("{")}
+	for _, invalid := range []string{"", "Enforce", "off"} {
+		t.Setenv(envUnscopedClientCredentials, invalid)
+		err := lifecycleCallbacks().Initializer.Postprocess(context.Background())
+		require.ErrorContains(t, err, "DC_UNSCOPED_CLIENT_CREDENTIALS=")
+	}
+}
+
+func ptr(s string) *string { return &s }
