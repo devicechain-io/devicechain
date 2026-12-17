@@ -177,16 +177,25 @@ func Sweep(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epoch ti
 	retained := RetainedTenant(tenant, epoch)
 	idx := plan.index()
 
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	sweep := func(tx *gorm.DB) error {
 		if pre != nil {
 			if err := pre(tx); err != nil {
 				return fmt.Errorf("refusing to sweep %q: %w", tenant, err)
 			}
 		}
+		// Before BeforeDelete, which locks the tenant's devices: a planner in the way
+		// then costs no row locks at all.
+		fenced, err := tryFleetPlannerFences(tx, idx, tenant)
+		if err != nil {
+			return err
+		}
 		if plan.BeforeDelete != nil {
 			if err := plan.BeforeDelete(tx, tenant); err != nil {
 				return fmt.Errorf("preparing to sweep %q: %w", tenant, err)
 			}
+		}
+		if err := lockFleetRows(tx, idx, tenant, fenced); err != nil {
+			return err
 		}
 		affinity, err := affinityPurgeEnabled(tx, plan)
 		if err != nil {
@@ -266,7 +275,8 @@ func Sweep(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epoch ti
 			return fmt.Errorf("device-state affinity sweep does not match the classification plan")
 		}
 		return nil
-	})
+	}
+	err := sweepRetrying(ctx, func() error { return db.WithContext(ctx).Transaction(sweep) })
 	if err != nil {
 		return Result{Tenant: tenant, Deferred: res.Deferred, Elapsed: time.Since(started)}, err
 	}

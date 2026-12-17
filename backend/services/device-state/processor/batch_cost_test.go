@@ -111,10 +111,11 @@ func TestAQueueOfEventsIsMergedInOneTransaction(t *testing.T) {
 		seeded bool
 		at     time.Time
 		// The fence read, one upsert for the devices' states, one for the latest values — at
-		// first sight and once the devices exist alike.
+		// first sight and once the devices exist alike. At first sight only, one read of the
+		// new devices' pending ownership, whatever their number.
 		wantAll, wantFence int64
 	}{
-		{"first sight", false, t0, 3, 1},
+		{"first sight", false, t0, 4, 1},
 		{"every device seen before", true, t1, 3, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,9 +194,9 @@ func TestEventsForOneDeviceInABatchFoldInArrivalOrder(t *testing.T) {
 	acks := drainQueue(sp, []messaging.Message{
 		threeMetrics(t, "bf-01", t2), threeMetrics(t, "bf-01", t0), threeMetrics(t, "bf-01", t1),
 	})
-	if all, fence := counter.Counts(); all != 3 || fence != 1 {
-		t.Errorf("three events for one new device made %d statements with %d fence reads; want 3 with 1 "+
-			"(fence, state upsert, latest-value upsert)", all, fence)
+	if all, fence := counter.Counts(); all != 4 || fence != 1 {
+		t.Errorf("three events for one new device made %d statements with %d fence reads; want 4 with 1 "+
+			"(fence, state upsert, the new device's pending-ownership read, latest-value upsert)", all, fence)
 	}
 	for i, n := range ackCounts(acks) {
 		if n != 1 {

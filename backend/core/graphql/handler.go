@@ -306,6 +306,10 @@ func (h *HttpHandler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// (auth.WithBearer). Never a credential this process uses for itself.
 	ctx = auth.WithBearer(ctx, token)
 	ctx = h.withServiceDocument(ctx, claims)
+	// Only a verified service caller may ask for the enqueue-time wait.
+	if claims.TokenType == auth.TokenTypeService && r.Header.Get(core.EvidenceWaitHeader) == core.EvidenceWaitEnqueue {
+		ctx = core.WithEvidenceWait(ctx)
+	}
 	h.serveExec(w, r.WithContext(ctx))
 }
 

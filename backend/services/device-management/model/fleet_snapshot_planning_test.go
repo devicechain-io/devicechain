@@ -43,21 +43,31 @@ func seedSnapshotPlanner(t *testing.T, api *Api, ctx context.Context, n int, com
 		// Mirror the counter write of the PostgreSQL statement trigger for
 		// this fixture. The generation trigger itself comes from the migration.
 		setup := api.RDB.DB(core.WithSystemContext(ctx))
-		require.NoError(t, setup.AutoMigrate(&FleetOperationCounter{}, &FleetOperationWave{}))
+		require.NoError(t, setup.AutoMigrate(&FleetOperationCounter{}, &FleetOperationWave{}, &FleetOperationStripe{}, &FleetOperationFormat{}))
 		for range 2 {
 			require.NoError(t, schema.NewFleetPlanGenerationSchema().Migrate(setup))
 		}
 		require.NoError(t, setup.Exec(`CREATE TRIGGER test_snapshot_counter AFTER INSERT ON fleet_operation_lines
+WHEN NOT EXISTS (SELECT 1 FROM fleet_operation_formats WHERE tenant_id=NEW.tenant_id AND operation_id=NEW.operation_id)
 BEGIN
   INSERT INTO fleet_operation_counters (tenant_id, operation_id, planned) VALUES (NEW.tenant_id, NEW.operation_id, 1)
   ON CONFLICT (tenant_id, operation_id) DO UPDATE SET planned = planned + 1;
   UPDATE fleet_operation_waves SET planned = planned + 1
     WHERE tenant_id = NEW.tenant_id AND operation_id = NEW.operation_id AND wave_no = NEW.wave_no;
 END`).Error)
+		require.NoError(t, setup.Exec(`CREATE TRIGGER test_stripe_copy AFTER INSERT ON fleet_operation_lines
+WHEN EXISTS (SELECT 1 FROM fleet_operation_formats WHERE tenant_id=NEW.tenant_id AND operation_id=NEW.operation_id)
+BEGIN
+  UPDATE fleet_operation_stripes SET planned=planned+1
+    WHERE tenant_id=NEW.tenant_id AND operation_id=NEW.operation_id AND stripe=NEW.id%16 AND wave_no IN (-1,NEW.wave_no);
+  SELECT CASE WHEN changes()<>2 THEN RAISE(ABORT, 'missing accounting stripe') END;
+END`).Error)
 		for _, action := range []string{"UPDATE", "DELETE"} {
 			require.NoError(t, setup.Exec(fmt.Sprintf(`CREATE TRIGGER test_snapshot_%s AFTER %s ON fleet_operation_lines
 BEGIN
-  UPDATE fleet_operation_counters SET planned = planned WHERE tenant_id = OLD.tenant_id AND operation_id = OLD.operation_id;
+  UPDATE fleet_operation_counters SET planned = planned WHERE tenant_id = OLD.tenant_id AND operation_id = OLD.operation_id
+    AND EXISTS (SELECT 1 FROM fleet_operations WHERE id=OLD.operation_id AND (NOT EXISTS (SELECT 1 FROM fleet_operation_formats
+      WHERE tenant_id=OLD.tenant_id AND operation_id=OLD.operation_id) OR dispatch IN ('PLANNING','READY')));
 END`, action, action)).Error)
 		}
 	}
