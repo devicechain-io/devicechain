@@ -8,10 +8,21 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 
 	"github.com/devicechain-io/dcctl/internal/installflow"
 	"github.com/fatih/color"
 )
+
+// operatorValue keeps simple names readable and quotes everything else for
+// display only. A quoted value is not a portable shell argument.
+func operatorValue(s string) string {
+	quoted := strconv.Quote(s)
+	if quoted[1:len(quoted)-1] == s {
+		return s
+	}
+	return quoted
+}
 
 // console is where a run's human-readable output goes: the doing/done lines, the
 // dry-run plan, the headings, and the streamed output of the tools it runs.

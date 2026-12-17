@@ -354,6 +354,19 @@ FIXTURE
     done
   done
 
+  # A valid first pin cannot excuse a second override, even another pin.
+  # YAML double quotes decode the last fixture's \n as a driver-opts line break.
+  local pinned="image=moby/buildkit@sha256:$digest" floating="image=moby/buildkit:latest" other opts
+  printf -v other 'image=moby/buildkit@sha256:%064d' 2
+  for opts in "$pinned,$floating" "$floating,$pinned" "$pinned\\n$other"; do
+    sed '/^          driver-opts:/d' "$tmp/clean.yml" >"$tmp/bad.yaml"
+    printf '          driver-opts: "%s"\n' "$opts" >>"$tmp/bad.yaml"
+    if out="$(main "$tmp/bad.yaml" 2>&1)" || ! grep -q 'docker/setup-buildx-action requires' <<<"$out"; then
+      echo "FAIL: duplicate BuildKit images ($opts) were not caught: $out" >&2
+      return 1
+    fi
+  done
+
   echo "self-test passed: a clean fixture passes, each rule fails on its own defect, and an empty enumeration is refused"
 }
 
