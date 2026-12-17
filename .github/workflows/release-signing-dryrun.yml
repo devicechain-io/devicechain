@@ -44,6 +44,7 @@ on:
     paths:
       - 'deploy/helm/devicechain*/**'
       - '.github/workflows/release.yml'
+      - 'hack/push-chart.sh'
       - 'hack/sign-release-image.sh'
       - 'hack/verify-release-signatures.sh'
       - '.github/workflows/release-signing-dryrun.yml'
@@ -121,7 +122,7 @@ jobs:
 
           for chart in devicechain devicechain-fleet; do
             helm package "deploy/helm/$chart" --version "${TAG#v}" --app-version "$TAG"
-            helm push "$chart-${TAG#v}.tgz" "oci://$REG/charts" --plain-http 2>&1 | tee push-chart.log
+            hack/push-chart.sh "$REG/charts/$chart" "${TAG#v}" "$chart-${TAG#v}.tgz" --plain-http 2>&1 | tee push-chart.log
             digest="$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' push-chart.log | tail -n1)"
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $chart"; exit 1; }
             echo "${chart//-/_}_digest=$digest" >> "$GITHUB_OUTPUT"
@@ -367,7 +368,7 @@ jobs:
 
           for chart in devicechain devicechain-fleet; do
             helm package "deploy/helm/$chart" --version "${TAG#v}" --app-version "$TAG"
-            helm push "$chart-${TAG#v}.tgz" "oci://$REG/charts" 2>&1 | tee push-chart.log
+            hack/push-chart.sh "$REG/charts/$chart" "${TAG#v}" "$chart-${TAG#v}.tgz" 2>&1 | tee push-chart.log
             digest="$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' push-chart.log | tail -n1)"
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $chart"; exit 1; }
             echo "${chart//-/_}_digest=$digest" >> "$GITHUB_OUTPUT"
@@ -471,7 +472,20 @@ jobs:
           oras manifest fetch "$fleet@$FLEET_DIGEST" |
             jq -c --arg run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" '.annotations["io.devicechain.dryrun"] = $run' >unattested.json
           digest="sha256:$(sha256sum <unattested.json | cut -d' ' -f1)"
-          oras manifest push --media-type application/vnd.oci.image.manifest.v1+json "$fleet:${TAG#v}" unattested.json
+          # Stored without a tag, then tagged by hack/push-chart.sh after a planted read-delay error:
+          # the state ghcr leaves behind when it interrupts a push, finished with helm's own login.
+          oras manifest push --media-type application/vnd.oci.image.manifest.v1+json "$fleet@$digest" unattested.json
+          (
+            export PLANTED="$digest"
+            # shellcheck disable=SC2329 # exported: hack/push-chart.sh calls it
+            helm() {
+              if [[ "$1" != push ]]; then command helm "$@"; return; fi
+              echo "Error: failed to perform \"Tag\" on destination: $PLANTED: not found" >&2
+              return 1
+            }
+            export -f helm
+            hack/push-chart.sh "$fleet" "${TAG#v}" unused.tgz
+          )
           hack/sign-release-image.sh "$fleet@$digest" --no-sbom
           pushed "$digest"
           # "rejected", not "check failed": a timeout or a 503 does not show that the missing

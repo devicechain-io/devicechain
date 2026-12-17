@@ -382,7 +382,7 @@ func TestReleaseChartPipeline(t *testing.T) {
 		`chart_version="${VERSION#v}"`, `chart="${CHART_PATH#charts/}"`,
 		`hack/stamp-chart-prerelease.sh "deploy/helm/$chart/Chart.yaml" "$chart_version"`,
 		`helm package "deploy/helm/$chart"`, `--version "$chart_version"`, `--app-version "$VERSION"`,
-		`helm push "${chart}-${chart_version}.tgz" "oci://${REGISTRY}/charts"`,
+		`hack/push-chart.sh "${REGISTRY}/${CHART_PATH}" "$chart_version" "${chart}-${chart_version}.tgz"`,
 		`"${REGISTRY}/${CHART_PATH}@${digest}" > "$RUNNER_TEMP/ref/ref.txt"`,
 	} {
 		if !strings.Contains(pack.Run, want) {
@@ -698,6 +698,60 @@ func TestReleaseChartVerification(t *testing.T) {
 	} {
 		if out, err := runVerifier(tc.script, "clean", "v1.18.0", tc.args...); err == nil || !strings.Contains(out, tc.want) {
 			t.Errorf("%v: want a failure saying %q, got %v\n%s", tc.args, tc.want, err, out)
+		}
+	}
+}
+
+// ghcr can answer "not found" for a manifest it has just stored, which leaves a pushed chart with no
+// tag. The push waits for that digest and tags it, and treats every other error as final.
+func TestChartPushWaitsForThePushedDigest(t *testing.T) {
+	requireTools(t)
+	digest := "sha256:" + strings.Repeat("d", 64)
+	fakes := `set -euo pipefail
+helm() {
+  if [[ "$1" == env ]]; then echo helm-login.json; return; fi
+  echo "push $*" >>"$CALLS"
+  case "$CASE" in
+    clean) echo "Digest: $DIGEST" ;;
+    denied) echo "Error: denied" >&2; return 1 ;;
+    *) echo "Error: failed to perform \"Tag\" on destination: $DIGEST: not found" >&2; return 1 ;;
+  esac
+}
+oras() {
+  echo "oras $*" >>"$CALLS"
+  case "$CASE" in
+    tag-denied) echo "Error: denied" >&2; return 1 ;;
+    never) echo "Error: $DIGEST: not found" >&2; return 1 ;;
+    delay) [ "$(grep -c ^oras "$CALLS")" -ge 3 ] || { echo "Error: $DIGEST: not found" >&2; return 1; } ;;
+  esac
+}
+`
+	for _, tc := range []struct {
+		name, says string
+		ok         bool
+		tags       int
+	}{
+		{"clean", "Digest: " + digest, true, 0},
+		{"delay", "Digest: " + digest, true, 3},
+		{"denied", "Error: denied", false, 0},
+		{"tag-denied", "could not tag", false, 1},
+		{"never", "did not resolve in time", false, 1},
+	} {
+		calls := filepath.ToSlash(filepath.Join(t.TempDir(), "calls"))
+		wait := "60"
+		if tc.name == "never" {
+			wait = "0"
+		}
+		cmd := exec.Command("bash", "-s", "ghcr.io/x/charts/fleet", "1.18.0", "fleet.tgz")
+		cmd.Stdin = strings.NewReader(fakes + readRepoFile(t, "hack/push-chart.sh"))
+		cmd.Env = append(os.Environ(), "CASE="+tc.name, "DIGEST="+digest, "CALLS="+calls,
+			"DC_CHART_TAG_WAIT="+wait, "DC_CHART_TAG_INTERVAL=0")
+		out, err := cmd.CombinedOutput()
+		log, _ := os.ReadFile(calls)
+		if (err == nil) != tc.ok || !strings.Contains(string(out), tc.says) ||
+			strings.Count(string(log), "push push fleet.tgz oci://ghcr.io/x/charts\n") != 1 ||
+			strings.Count(string(log), "oras tag --registry-config helm-login.json ghcr.io/x/charts/fleet@"+digest+" 1.18.0\n") != tc.tags {
+			t.Errorf("%s: %v\n%s\ncalls:\n%s", tc.name, err, out, log)
 		}
 	}
 }

@@ -425,6 +425,11 @@ jobs:
         with:
           version: v3.18.6
 
+      # hack/push-chart.sh finishes a push that ghcr's read delay interrupted.
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+        with:
+          version: 1.4.0
+
       - name: Log in to ghcr (helm registry)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -455,10 +460,10 @@ jobs:
 
           # helm package writes <chart name>-<chart_version>.tgz to the cwd.
           # The digest helm prints is what the `sign` job signs (see the images job).
-          helm push "${chart}-${chart_version}.tgz" "oci://${REGISTRY}/charts" 2>&1 | tee push.log
+          hack/push-chart.sh "${REGISTRY}/${CHART_PATH}" "$chart_version" "${chart}-${chart_version}.tgz" 2>&1 | tee push.log
           digest="$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | tail -n1)"
           if [ -z "$digest" ]; then
-            echo "::error::helm push did not report a digest"
+            echo "::error::the chart push did not report a digest"
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/ref"
