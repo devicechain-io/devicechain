@@ -580,15 +580,22 @@ for runner, phases in [
         sys.exit(f"{runner}: expected {phases}, got {selected}")
 if not any("DC_UPGRADE_PREBUILD=head-" in step.get("run", "") for step in jobs["drill"]["steps"]):
     sys.exit("source builds must hand off the run-specific target")
-stub = """
-gh() {
-    if [[ "$*" == */files ]]; then
-        echo '[[{"status":"modified","filename":"backend/services/example/schema/migration.go"}]]'
-    else
-        echo "$LIVE"
-    fi
-}
-"""
+# The scope calls `hack/ci-retry.sh gh ...`, which execs a gh from PATH and so never sees a shell
+# function: stub gh as an executable first on PATH, and answer nothing else.
+bindir = pathlib.Path(sys.argv[2]) / "bin"
+bindir.mkdir(exist_ok=True)
+fake = bindir / "gh"
+fake.write_text("""#!/usr/bin/env bash
+if [[ "$*" == */files ]]; then
+    echo '[[{"status":"modified","filename":"backend/services/example/schema/migration.go"}]]'
+elif [[ "$*" == *pulls/* ]]; then
+    echo "$LIVE"
+else
+    echo "unexpected gh call: $*" >&2; exit 1
+fi
+""", encoding="utf-8", newline="\n")
+fake.chmod(0o755)
+stub = ""
 out = pathlib.Path(sys.argv[2]) / "scope"
 for event, payload, live, call, want in [
     ("pull_request", "true", "true", "", "deferred"),
@@ -599,7 +606,8 @@ for event, payload, live, call, want in [
     ("merge_group", "true", "true", "", "true"),
 ]:
     env = dict(os.environ, EVENT=event, PR="1", GITHUB_REPOSITORY="test/repo", LIVE=live,
-               PAYLOAD_DRAFT=payload, CALL_BUILD=call, GITHUB_OUTPUT=str(out), RUNNER_TEMP=sys.argv[2])
+               PAYLOAD_DRAFT=payload, CALL_BUILD=call, GITHUB_OUTPUT=str(out), RUNNER_TEMP=sys.argv[2],
+               PATH=str(bindir) + os.pathsep + os.environ["PATH"])
     out.write_text("")
     subprocess.run([sys.argv[3], "-c", stub + decide["run"]], env=env, check=True,
                    stdin=subprocess.DEVNULL, timeout=30)
