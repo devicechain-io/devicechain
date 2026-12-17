@@ -4,6 +4,8 @@
 package model
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -18,7 +20,9 @@ func convergeStripedFixture(t *testing.T, api *Api) {
 	activateSnapshotFixture(t, api)
 	c, clock := newScaleCensus()
 	api.snapshotScale = c
-	settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
+	pods := []SnapshotScalePod{scalePod("self")}
+	c.inventory = func(context.Context) ([]SnapshotScalePod, error) { return pods, nil }
+	settle(t, c, clock, pods)
 }
 
 func activateStripedFixture(t *testing.T, api *Api) {
@@ -63,6 +67,45 @@ func TestFleetStripingDefaultOffAfterConvergence(t *testing.T) {
 	var n int64
 	require.NoError(t, f.db.Model(&FleetOperationStripe{}).Where("operation_id = ?", op.ID).Count(&n).Error)
 	require.Zero(t, n)
+}
+
+// The lease is open throughout: only the read made inside the reservation can tell.
+func TestFleetStripingReadsTheInventoryInsideTheReservation(t *testing.T) {
+	old := scalePod("old")
+	old.ImageID = "registry/device-management@sha256:old"
+	for name, tc := range map[string]struct {
+		pods      []SnapshotScalePod
+		err       error
+		slow      time.Duration
+		activated bool
+	}{
+		"predecessor":       {pods: []SnapshotScalePod{scalePod("self"), old}},
+		"failed read":       {err: errors.New("unreachable"), activated: true},
+		"slow clean answer": {pods: []SnapshotScalePod{scalePod("self")}, slow: snapshotScaleReadBound + 1, activated: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			armed(t)
+			f := newSnapshotCopyFixture(t, 2)
+			activateStripedFixture(t, f.api)
+			c := f.api.snapshotScale
+			reads, now := 0, c.now()
+			c.now = func() time.Time { return now }
+			c.inventory = func(context.Context) ([]SnapshotScalePod, error) {
+				reads++
+				now = now.Add(tc.slow)
+				return tc.pods, tc.err
+			}
+			_, err := f.api.CreateFleetSnapshotOperation(f.ctx, &f.snap.Token, f.req, nil, nil, "creator")
+			require.ErrorIs(t, err, errSnapshotInactive)
+			require.Equal(t, 1, reads)
+			require.Equal(t, tc.activated, c.activated())
+			for _, model := range []any{&FleetOperation{}, &FleetOperationFormat{}, &FleetOperationRuntime{}} {
+				var n int64
+				require.NoError(t, f.db.Model(model).Count(&n).Error)
+				require.Zero(t, n, "%T", model)
+			}
+		})
+	}
 }
 
 func requireStripedFormat(t *testing.T, f snapshotPlannerFixture, op *FleetOperation, want bool) {

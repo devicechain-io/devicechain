@@ -231,6 +231,12 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		// Only a fresh reservation may choose the format. Replays above
 		// keep it across census withdrawal and changes to the opt-in.
 		if api.stripeNewPlans && fleetSnapshotV2(&op) && api.snapshotScale.activated() {
+			// The lease may be a census period old. A predecessor cannot read
+			// stripes, so look once more here, under the admission locks and as
+			// late as possible, and refuse the reservation rather than guess.
+			if !api.snapshotScale.confirm(tx.Statement.Context) {
+				return errSnapshotInactive
+			}
 			if err := tx.Create(&FleetOperationFormat{TenantId: op.TenantId, OperationId: int64(op.ID)}).Error; err != nil {
 				return err
 			}
@@ -375,6 +381,8 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 		if guarded && !api.snapshotActivated() {
 			return errSnapshotInactive
 		}
+		// Not FOR UPDATE: a v1.17 tenant purge deletes lines before headers and
+		// takes no fence. The fence held here excludes every other header writer.
 		if err := tx.First(&op, opID).Error; err != nil {
 			return err
 		}

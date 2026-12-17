@@ -43,8 +43,8 @@ type fleetStripedRow struct {
 
 func (fleetStripedRow) TableName() string { return "fleet_operation_stripes" }
 
-// Commit each shape and each trigger phase independently. A header writer
-// may already hold a line lock or vice versa. Never backfill on replay.
+// Commit each shape and each trigger phase independently. Only the new, empty
+// tables are locked. Never backfill on replay.
 func NewFleetStripedAccountingSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270315120000",
@@ -90,10 +90,9 @@ var fleetStripedAccountingSteps = [][]string{
 		fleetAccountingFormatGuardFunction,
 		fleetAccountingFormatGuardTrigger,
 	},
-	{
-		`LOCK TABLE "device-management".fleet_operation_lines IN SHARE ROW EXCLUSIVE MODE`,
-		fleetStripedAccountingFunction,
-	},
+	// Replacing a function takes no table lock. A line writer that already planned the
+	// old body is safe: no striped operation can exist until a new pod creates one.
+	{fleetStripedAccountingFunction},
 	{fleetOrderedSourceInvalidation},
 }
 

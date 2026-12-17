@@ -61,6 +61,11 @@ func TestFleetExecutionV2PostgresStripedAccounting(t *testing.T) {
 (tenant_id,token,kind,name,dispatch,request_digest,intent,target_kind,target_count,max_posts_per_second,
  eff_posts_per_second,settle_deadline_s,initiator,driver_protocol,contract_version,snapshot_id,planning_spec)
 VALUES ('acme','striped','config.set','n','PLANNING','d','{}','SNAPSHOT',32,1,1,60,'u',2,2,1,'{}')`).Error)
+	// Otherwise eligible, so only the runtime row can refuse it: a reservation that has
+	// one is complete, and an old pod may already have planned from its legacy counters.
+	require.NoError(t, db.Exec("INSERT INTO fleet_operation_runtime (tenant_id,operation_id) VALUES ('acme',3)").Error)
+	require.ErrorContains(t, db.Exec("INSERT INTO fleet_operation_formats VALUES ('acme',3)").Error, "invalid striped")
+	require.NoError(t, db.Exec("DELETE FROM fleet_operation_runtime WHERE operation_id=3").Error)
 	require.NoError(t, db.Exec("INSERT INTO fleet_operation_formats VALUES ('acme',3)").Error)
 	require.ErrorContains(t, db.Exec("UPDATE fleet_operation_formats SET operation_id=2").Error, "immutable")
 	require.ErrorContains(t, db.Exec("DELETE FROM fleet_operation_formats").Error, "immutable")
