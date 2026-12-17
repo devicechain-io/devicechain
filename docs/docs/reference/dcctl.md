@@ -25,7 +25,7 @@ dcctl [command]
 * [dcctl backup](#dcctl-backup)	 - Export instance streams and blobs, or inspect a local backup set
 * [dcctl bootstrap](#dcctl-bootstrap)	 - Bootstrap a DeviceChain instance
 * [dcctl broker](#dcctl-broker)	 - Message broker operations
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 * [dcctl config-schema](#dcctl-config-schema)	 - Print this release's instance configuration JSON Schema
 * [dcctl dead-letters](#dcctl-dead-letters)	 - Inspect work the platform accepted and then gave up on
 * [dcctl destroy](#dcctl-destroy)	 - Destroy a DeviceChain instance
@@ -654,51 +654,51 @@ dcctl broker reconcile <instance> [flags]
 
 ## dcctl bulk-change {#dcctl-bulk-change}
 
-Preview. Plan, run and inspect device bulk changes
+Plan, run and inspect device bulk changes
 
 ### Synopsis
 
-Preview. Plan, run and inspect device bulk changes. Commands that sign in as a tenant member require --tenant, --email and --password. See each evidence command for offline verification and the instance operator's sign-in.
+Plan, run and inspect device bulk changes. Commands that sign in as a tenant member require --tenant, --email and --password. See each evidence command for offline verification and the instance operator's sign-in.
 
 The commands probe this instance for support. The deprecated dcctl fleet-op readiness alias keeps working and prints a one-line deprecation notice to stderr.
 
 ### Options
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl bulk-change abort](#dcctl-bulk-change-abort)	 - Preview. Abort a bulk change
-* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Preview. Create a device bulk change
-* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
-* [dcctl bulk-change lines](#dcctl-bulk-change-lines)	 - Preview. List every page of a bulk change's lines
-* [dcctl bulk-change pause](#dcctl-bulk-change-pause)	 - Preview. Pause a bulk change
-* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Preview. Plan a device bulk change
-* [dcctl bulk-change readiness](#dcctl-bulk-change-readiness)	 - Preview. Report whether this instance can run bulk changes
-* [dcctl bulk-change resolve](#dcctl-bulk-change-resolve)	 - Preview. Resolve ambiguous lines of a bulk change as confirmed or failed
-* [dcctl bulk-change resume](#dcctl-bulk-change-resume)	 - Preview. Resume a paused bulk change within its approved contract
-* [dcctl bulk-change reverse](#dcctl-bulk-change-reverse)	 - Preview. Preview or create the reversal of a DISPATCHED or ABORTED bulk change
-* [dcctl bulk-change start](#dcctl-bulk-change-start)	 - Preview. Start a reviewed READY bulk change
-* [dcctl bulk-change state](#dcctl-bulk-change-state)	 - Preview. Count the devices of a snapshot or a group by their state
-* [dcctl bulk-change status](#dcctl-bulk-change-status)	 - Preview. Inspect dispatch and evidence for a bulk change
+* [dcctl bulk-change abort](#dcctl-bulk-change-abort)	 - Abort a bulk change
+* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Create a device bulk change
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Export, verify and publish trust for signed bulk-change evidence
+* [dcctl bulk-change lines](#dcctl-bulk-change-lines)	 - List every page of a bulk change's lines
+* [dcctl bulk-change pause](#dcctl-bulk-change-pause)	 - Pause a bulk change
+* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Plan a device bulk change
+* [dcctl bulk-change readiness](#dcctl-bulk-change-readiness)	 - Report whether this instance can run bulk changes
+* [dcctl bulk-change resolve](#dcctl-bulk-change-resolve)	 - Resolve ambiguous lines of a bulk change as confirmed or failed
+* [dcctl bulk-change resume](#dcctl-bulk-change-resume)	 - Resume a paused bulk change within its approved contract
+* [dcctl bulk-change reverse](#dcctl-bulk-change-reverse)	 - Preview or create the reversal of a DISPATCHED or ABORTED bulk change
+* [dcctl bulk-change start](#dcctl-bulk-change-start)	 - Start a reviewed READY bulk change
+* [dcctl bulk-change state](#dcctl-bulk-change-state)	 - Count the devices of a snapshot or a group by their state
+* [dcctl bulk-change status](#dcctl-bulk-change-status)	 - Inspect dispatch and evidence for a bulk change
 
 ## dcctl bulk-change abort {#dcctl-bulk-change-abort}
 
-Preview. Abort a bulk change
+Abort a bulk change
 
 ### Synopsis
 
-Preview. Abort a bulk change.
+Abort a bulk change.
 
 Pause stops new posts until resume. Abort cancels unposted lines permanently; posted lines keep settling. A fence timeout is reported as an error.
 
@@ -709,33 +709,33 @@ dcctl bulk-change abort TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change create {#dcctl-bulk-change-create}
 
-Preview. Create a device bulk change
+Create a device bulk change
 
 ### Synopsis
 
-Preview. Create a device bulk change.
+Create a device bulk change.
 
 Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
@@ -749,77 +749,77 @@ dcctl bulk-change create [flags]
 ### Options
 
 ```
-      --ambiguity-threshold int    Preview. Positive ambiguous line count that pauses dispatch; omitted on create: no limit
-      --device stringArray         Preview. Device token; repeat for each device, preserving order
-      --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
-      --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED key (required)
-      --kind string                Preview. Change kind: config.set or facets.set (required)
-      --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
-      --name string                Preview. Display name; defaults to the bulk change token
-  -o, --output string              Preview. Output format: table or json (default "table")
-      --settle-deadline string     Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
-      --token string               Preview. Idempotency token; defaults to the input-derived SHA-256
-      --type string                Preview. Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON
-      --unset[=true|false]         Preview. Remove the key instead of setting a value
-      --value string               Preview. Value as text; use with --type, including for an empty value
+      --ambiguity-threshold int    Positive ambiguous line count that pauses dispatch; omitted on create: no limit
+      --device stringArray         Device token; repeat for each device, preserving order
+      --devices-file string        UTF-8 file containing one device token per nonempty line
+      --failure-threshold int      Positive failed/refused line count that pauses dispatch; omitted on create: no limit
+      --key string                 Declared SHARED key (required)
+      --kind string                Change kind: config.set, or facets.set (Preview) (required)
+      --max-posts-per-second int   Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
+      --name string                Display name; defaults to the bulk change token
+  -o, --output string              Output format: table or json (default "table")
+      --settle-deadline string     Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
+      --token string               Idempotency token; defaults to the input-derived SHA-256
+      --type string                Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON
+      --unset[=true|false]         Remove the key instead of setting a value
+      --value string               Value as text; use with --type, including for an empty value
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change evidence {#dcctl-bulk-change-evidence}
 
-Preview. Export, verify and publish trust for signed bulk-change evidence
+Export, verify and publish trust for signed bulk-change evidence
 
 ### Synopsis
 
-Preview. A bulk change's evidence is one signed file: what the instance recorded about the change, captured from one consistent view and signed with the instance's evidence key.
+A bulk change's evidence is one signed file: what the instance recorded about the change, captured from one consistent view and signed with the instance's evidence key.
 
 An auditor verifies it offline with verify, against the instance's public trust document and issuer ID, which the instance operator hands over through a channel of their own (trust).
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
-* [dcctl bulk-change evidence export](#dcctl-bulk-change-evidence-export)	 - Preview. Download one bulk change's signed evidence file
-* [dcctl bulk-change evidence initialize](#dcctl-bulk-change-evidence-initialize)	 - Preview. Instance operator: create the instance's evidence issuer
-* [dcctl bulk-change evidence trust](#dcctl-bulk-change-evidence-trust)	 - Preview. Instance operator: write the instance's public evidence trust document
-* [dcctl bulk-change evidence verify](#dcctl-bulk-change-evidence-verify)	 - Preview. Verify an evidence file offline against trusted public keys
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
+* [dcctl bulk-change evidence export](#dcctl-bulk-change-evidence-export)	 - Download one bulk change's signed evidence file
+* [dcctl bulk-change evidence initialize](#dcctl-bulk-change-evidence-initialize)	 - Instance operator: create the instance's evidence issuer
+* [dcctl bulk-change evidence trust](#dcctl-bulk-change-evidence-trust)	 - Instance operator: write the instance's public evidence trust document
+* [dcctl bulk-change evidence verify](#dcctl-bulk-change-evidence-verify)	 - Verify an evidence file offline against trusted public keys
 
 ## dcctl bulk-change evidence export {#dcctl-bulk-change-evidence-export}
 
-Preview. Download one bulk change's signed evidence file
+Download one bulk change's signed evidence file
 
 ### Synopsis
 
-Preview. Download one bulk change's signed evidence file to --out.
+Download one bulk change's signed evidence file to --out.
 
 Requires --tenant, --email and --password for a whole-tenant member with device:read and fleet:export-evidence, and an instance reached over HTTPS (--tls). The file is written to --out only once it has arrived complete and names this tenant and change; a failed download leaves --out as it was. Verify it with dcctl bulk-change evidence verify.
 
@@ -830,33 +830,33 @@ dcctl bulk-change evidence export TOKEN [flags]
 ### Options
 
 ```
-      --out string   Preview. File to write the evidence to (required)
+      --out string   File to write the evidence to (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Export, verify and publish trust for signed bulk-change evidence
 
 ## dcctl bulk-change evidence initialize {#dcctl-bulk-change-evidence-initialize}
 
-Preview. Instance operator: create the instance's evidence issuer
+Instance operator: create the instance's evidence issuer
 
 ### Synopsis
 
-Preview. Create the instance's evidence issuer and its first signing key, and print the issuer ID. Until this has run, every evidence download is refused. Running it again changes nothing and prints the same ID. Requires --email and --password for an instance operator identity holding settings:write, and HTTPS (--tls). It selects no tenant.
+Create the instance's evidence issuer and its first signing key, and print the issuer ID. Until this has run, every evidence download is refused. Running it again changes nothing and prints the same ID. Requires --email and --password for an instance operator identity holding settings:write, and HTTPS (--tls). It selects no tenant.
 
 ```
 dcctl bulk-change evidence initialize [flags]
@@ -865,27 +865,27 @@ dcctl bulk-change evidence initialize [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Export, verify and publish trust for signed bulk-change evidence
 
 ## dcctl bulk-change evidence trust {#dcctl-bulk-change-evidence-trust}
 
-Preview. Instance operator: write the instance's public evidence trust document
+Instance operator: write the instance's public evidence trust document
 
 ### Synopsis
 
-Preview. Write the instance's public evidence trust document to --out and print its issuer ID. Requires --email and --password for an instance operator identity holding settings:read, and HTTPS (--tls). It selects no tenant.
+Write the instance's public evidence trust document to --out and print its issuer ID. Requires --email and --password for an instance operator identity holding settings:read, and HTTPS (--tls). It selects no tenant.
 
 Hand the document and the issuer ID to auditors through a channel of your own. Write it again, and hand it over again, after any evidence key is activated, retired or revoked, and after a restore.
 
@@ -896,33 +896,33 @@ dcctl bulk-change evidence trust [flags]
 ### Options
 
 ```
-      --out string   Preview. File to write the trust document to (required)
+      --out string   File to write the trust document to (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Export, verify and publish trust for signed bulk-change evidence
 
 ## dcctl bulk-change evidence verify {#dcctl-bulk-change-evidence-verify}
 
-Preview. Verify an evidence file offline against trusted public keys
+Verify an evidence file offline against trusted public keys
 
 ### Synopsis
 
-Preview. Verify an evidence file offline. Reads only local files and never contacts an instance.
+Verify an evidence file offline. Reads only local files and never contacts an instance.
 
 Requires --trust (the instance's public trust document), --issuer (its evidence issuer ID) and --tenant (the tenant the file must belong to): take all three from the instance operator, not from the file. --change, when given, must be the file's bulk change token.
 
@@ -935,35 +935,35 @@ dcctl bulk-change evidence verify FILE [flags]
 ### Options
 
 ```
-      --change string   Preview. Expected bulk change token, if known
-      --issuer string   Preview. Expected evidence issuer ID, from the instance operator (required)
-      --trust string    Preview. Trusted public key document from the instance operator (required)
+      --change string   Expected bulk change token, if known
+      --issuer string   Expected evidence issuer ID, from the instance operator (required)
+      --trust string    Trusted public key document from the instance operator (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Export, verify and publish trust for signed bulk-change evidence
 
 ## dcctl bulk-change lines {#dcctl-bulk-change-lines}
 
-Preview. List every page of a bulk change's lines
+List every page of a bulk change's lines
 
 ### Synopsis
 
-Preview. List every page of a bulk change's lines.
+List every page of a bulk change's lines.
 
 Filter by posting or settlement. JSON includes the full line evidence; CSV quotes embedded commas, quotes and newlines.
 
@@ -974,36 +974,36 @@ dcctl bulk-change lines TOKEN [flags]
 ### Options
 
 ```
-      --devices-file string   Preview. Original UTF-8 device input file to join by ordinal; erased identifiers stay erased
-  -o, --output string         Preview. Output format: table, json or csv (default "table")
-      --posting string        Preview. Filter by posting state, for example POSTED
-      --settlement string     Preview. Filter by settlement state, for example AMBIGUOUS
+      --devices-file string   Original UTF-8 device input file to join by ordinal; erased identifiers stay erased
+  -o, --output string         Output format: table, json or csv (default "table")
+      --posting string        Filter by posting state, for example POSTED
+      --settlement string     Filter by settlement state, for example AMBIGUOUS
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change pause {#dcctl-bulk-change-pause}
 
-Preview. Pause a bulk change
+Pause a bulk change
 
 ### Synopsis
 
-Preview. Pause a bulk change.
+Pause a bulk change.
 
 Pause stops new posts until resume. Abort cancels unposted lines permanently; posted lines keep settling. A fence timeout is reported as an error.
 
@@ -1014,33 +1014,33 @@ dcctl bulk-change pause TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change plan {#dcctl-bulk-change-plan}
 
-Preview. Plan a device bulk change
+Plan a device bulk change
 
 ### Synopsis
 
-Preview. Plan a device bulk change.
+Plan a device bulk change.
 
 Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
@@ -1054,46 +1054,46 @@ dcctl bulk-change plan [flags]
 ### Options
 
 ```
-      --ambiguity-threshold int    Preview. Positive ambiguous line count that pauses dispatch; omitted on create: no limit
-      --device stringArray         Preview. Device token; repeat for each device, preserving order
-      --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
-      --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED key (required)
-      --kind string                Preview. Change kind: config.set or facets.set (required)
-      --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
-      --name string                Preview. Display name; defaults to the bulk change token
-  -o, --output string              Preview. Output format: table or json (default "table")
-      --settle-deadline string     Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
-      --token string               Preview. Idempotency token; defaults to the input-derived SHA-256
-      --type string                Preview. Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON
-      --unset[=true|false]         Preview. Remove the key instead of setting a value
-      --value string               Preview. Value as text; use with --type, including for an empty value
+      --ambiguity-threshold int    Positive ambiguous line count that pauses dispatch; omitted on create: no limit
+      --device stringArray         Device token; repeat for each device, preserving order
+      --devices-file string        UTF-8 file containing one device token per nonempty line
+      --failure-threshold int      Positive failed/refused line count that pauses dispatch; omitted on create: no limit
+      --key string                 Declared SHARED key (required)
+      --kind string                Change kind: config.set, or facets.set (Preview) (required)
+      --max-posts-per-second int   Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
+      --name string                Display name; defaults to the bulk change token
+  -o, --output string              Output format: table or json (default "table")
+      --settle-deadline string     Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
+      --token string               Idempotency token; defaults to the input-derived SHA-256
+      --type string                Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON
+      --unset[=true|false]         Remove the key instead of setting a value
+      --value string               Value as text; use with --type, including for an empty value
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change readiness {#dcctl-bulk-change-readiness}
 
-Preview. Report whether this instance can run bulk changes
+Report whether this instance can run bulk changes
 
 ### Synopsis
 
-Preview. Report the writer protocol version, fresh database enforcement state,
+Report the writer protocol version, fresh database enforcement state,
 executable operation kinds and orphaned device attribute and generation rows in your tenant.
 Requires fleet:operate; scoped members are refused.
 
@@ -1113,33 +1113,33 @@ dcctl bulk-change readiness [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change resolve {#dcctl-bulk-change-resolve}
 
-Preview. Resolve ambiguous lines of a bulk change as confirmed or failed
+Resolve ambiguous lines of a bulk change as confirmed or failed
 
 ### Synopsis
 
-Preview. Resolve ambiguous lines of a bulk change as confirmed or failed.
+Resolve ambiguous lines of a bulk change as confirmed or failed.
 
 Select lines with --ordinals or every ambiguous line with --all-ambiguous. Lines that are not ambiguous are left unchanged.
 A note of 1 to 1000 characters records why. The verdict is a person's, not device evidence: a later report that contradicts it sets the line's evidence flag.
@@ -1152,37 +1152,37 @@ dcctl bulk-change resolve TOKEN [flags]
 ### Options
 
 ```
-      --all-ambiguous[=true|false]   Preview. Resolve every ambiguous line instead of selecting ordinals
-      --note string                  Preview. Why, from 1 to 1000 characters (required)
-      --ordinals ints                Preview. Positions of the lines to resolve, starting at 1
-  -o, --output string                Preview. Output format: table or json (default "table")
-      --verdict string               Preview. Verdict: confirmed or failed (required)
+      --all-ambiguous[=true|false]   Resolve every ambiguous line instead of selecting ordinals
+      --note string                  Why, from 1 to 1000 characters (required)
+      --ordinals ints                Positions of the lines to resolve, starting at 1
+  -o, --output string                Output format: table or json (default "table")
+      --verdict string               Verdict: confirmed or failed (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change resume {#dcctl-bulk-change-resume}
 
-Preview. Resume a paused bulk change within its approved contract
+Resume a paused bulk change within its approved contract
 
 ### Synopsis
 
-Preview. Resume a paused bulk change within its approved contract.
+Resume a paused bulk change within its approved contract.
 
 Omitted limits remain unchanged. Without --contract-digest, the client asks the server for a resume preview and uses its digest. A wider contract is refused in this release.
 
@@ -1193,37 +1193,37 @@ dcctl bulk-change resume TOKEN [flags]
 ### Options
 
 ```
-      --ambiguity-threshold int    Preview. Positive ambiguous line count that pauses dispatch; omitted on create: no limit
-      --contract-digest string     Preview. Reviewed server contract digest; default: request a server resume preview
-      --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
-  -o, --output string              Preview. Output format: table or json (default "table")
+      --ambiguity-threshold int    Positive ambiguous line count that pauses dispatch; omitted on create: no limit
+      --contract-digest string     Reviewed server contract digest; default: request a server resume preview
+      --failure-threshold int      Positive failed/refused line count that pauses dispatch; omitted on create: no limit
+      --max-posts-per-second int   Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
+  -o, --output string              Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change reverse {#dcctl-bulk-change-reverse}
 
-Preview. Preview or create the reversal of a DISPATCHED or ABORTED bulk change
+Preview or create the reversal of a DISPATCHED or ABORTED bulk change
 
 ### Synopsis
 
-Preview. Preview or create the reversal of a DISPATCHED or ABORTED bulk change.
+Preview or create the reversal of a DISPATCHED or ABORTED bulk change.
 
 A reversal is a new bulk change that puts back, line by line, the value each device held before the original.
 Without --create nothing is written: the server reports how many lines would be reversed, how many changed after the original was applied, how many were erased, already reversed or never applied, and the digests.
@@ -1238,43 +1238,43 @@ dcctl bulk-change reverse TOKEN [flags]
 ### Options
 
 ```
-      --ambiguity-threshold int         Preview. Positive ambiguous line count that pauses dispatch; omitted on create: no limit
-      --create[=true|false]             Preview. Create the reversal in READY; without it nothing is written
-      --failure-threshold int           Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --max-posts-per-second int        Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
-      --name string                     Preview. Display name; defaults to the reversal token
-      --ordinals ints                   Preview. Positions of the original's lines to reverse, starting at 1; default: every applied line
-  -o, --output string                   Preview. Output format: table or json (default "table")
-      --override-changed[=true|false]   Preview. Apply every selected line even where the value changed after the original; needs a recent second factor
-      --override-ordinals ints          Preview. Apply these lines even where the value changed after the original; needs a recent second factor
-      --settle-deadline string          Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
-      --token string                    Preview. Token of the reversal, unique within the tenant (required)
+      --ambiguity-threshold int         Positive ambiguous line count that pauses dispatch; omitted on create: no limit
+      --create[=true|false]             Create the reversal in READY; without it nothing is written
+      --failure-threshold int           Positive failed/refused line count that pauses dispatch; omitted on create: no limit
+      --max-posts-per-second int        Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
+      --name string                     Display name; defaults to the reversal token
+      --ordinals ints                   Positions of the original's lines to reverse, starting at 1; default: every applied line
+  -o, --output string                   Output format: table or json (default "table")
+      --override-changed[=true|false]   Apply every selected line even where the value changed after the original; needs a recent second factor
+      --override-ordinals ints          Apply these lines even where the value changed after the original; needs a recent second factor
+      --settle-deadline string          Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
+      --token string                    Token of the reversal, unique within the tenant (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change start {#dcctl-bulk-change-start}
 
-Preview. Start a reviewed READY bulk change
+Start a reviewed READY bulk change
 
 ### Synopsis
 
-Preview. Start a reviewed READY bulk change.
+Start a reviewed READY bulk change.
 
 Present --contract-digest exactly as returned by the server after reviewing its contract. The client never computes an approval digest.
 
@@ -1285,34 +1285,34 @@ dcctl bulk-change start TOKEN [flags]
 ### Options
 
 ```
-      --contract-digest string   Preview. Exact server contract digest you reviewed (required)
-  -o, --output string            Preview. Output format: table or json (default "table")
+      --contract-digest string   Exact server contract digest you reviewed (required)
+  -o, --output string            Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change state {#dcctl-bulk-change-state}
 
-Preview. Count the devices of a snapshot or a group by their state
+Count the devices of a snapshot or a group by their state
 
 ### Synopsis
 
-Preview. Count the devices of a snapshot or a group by their state.
+Count the devices of a snapshot or a group by their state.
 
 Name the devices with --snapshot (a fleet target snapshot's token) or --group (a device group's
 token, read as it is now; --group-version pins a published version of a dynamic group).
@@ -1338,38 +1338,38 @@ dcctl bulk-change state [flags]
 ### Options
 
 ```
-      --by string           Preview. What to count by: config-sync or device-type (default "config-sync")
-      --first int           Preview. Maximum number of values listed, from 1 to 200 (default 50)
-      --group string        Preview. Token of the device group to count
-      --group-version int   Preview. Published version of a dynamic --group; default: the active version
-  -o, --output string       Preview. Output format: table or json (default "table")
-      --snapshot string     Preview. Token of the fleet target snapshot to count
+      --by string           What to count by: config-sync or device-type (default "config-sync")
+      --first int           Maximum number of values listed, from 1 to 200 (default 50)
+      --group string        Token of the device group to count
+      --group-version int   Published version of a dynamic --group; default: the active version
+  -o, --output string       Output format: table or json (default "table")
+      --snapshot string     Token of the fleet target snapshot to count
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change status {#dcctl-bulk-change-status}
 
-Preview. Inspect dispatch and evidence for a bulk change
+Inspect dispatch and evidence for a bulk change
 
 ### Synopsis
 
-Preview. Inspect dispatch and evidence for a bulk change.
+Inspect dispatch and evidence for a bulk change.
 
 Exit 0 only for DISPATCHED with CLOSED evidence, 3 for PAUSED, 4 for ABORTED, and 1 for other states or errors. DISPATCHED with OPEN evidence is still awaiting verdicts.
 --watch polls until completion, pause, abort or interruption. JSON watch output is one object per line.
@@ -1381,26 +1381,26 @@ dcctl bulk-change status TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string        Preview. Output format: table or json (default "table")
-      --watch[=true|false]   Preview. Wait for DISPATCHED+CLOSED, pause or abort; interrupt to stop waiting
+  -o, --output string        Output format: table or json (default "table")
+      --watch[=true|false]   Wait for DISPATCHED+CLOSED, pause or abort; interrupt to stop waiting
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl config-schema {#dcctl-config-schema}
 
