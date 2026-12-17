@@ -445,6 +445,8 @@ func TestReadinessReplicaSelectionAndDeadline(t *testing.T) {
 			return nil, ctx.Err()
 		case "hit":
 			return []byte(positiveBody), nil
+		case "lost":
+			return nil, errors.New("node unreachable")
 		default:
 			t.Errorf("unexpected replica %s", pod)
 			return nil, nil
@@ -453,6 +455,10 @@ func TestReadinessReplicaSelectionAndDeadline(t *testing.T) {
 	if hit, ok := unscopedClientCredentials(t.Context(), typed, "i"); hit || ok {
 		t.Error("no live replica should give an incomplete observation")
 	}
+	// NodeLost can mark a still-serving replica Failed. Its counter remains unverified.
+	lost := readinessPod("lost")
+	lost.Status.Phase, lost.Status.Reason = corev1.PodFailed, "NodeLost"
+	checkReadinessWarnings(t, readinessPrefix+oauthWarning+"\n"+readinessPrefix+incompleteWarning+"\n", readinessPod("hit"), lost)
 	typed = bridgeTestTyped(testClaimNS, readinessPod("slow"), readinessPod("hit"))
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()

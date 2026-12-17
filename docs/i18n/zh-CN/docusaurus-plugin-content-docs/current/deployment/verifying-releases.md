@@ -33,7 +33,7 @@ DeviceChain 每个发布版本所发布的所有容器镜像和 Helm chart 都�
 
 ## 一次验证全部 {#script}
 
-仓库提供了一个脚本，它会检查每个镜像和 chart，然后证明它自己的检查确实能够失败。它需要 [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) 3 或更高版本、`jq`，以及已登录（`gh auth login`）的 [GitHub CLI](https://cli.github.com/)（用于溯源验证）。
+仓库提供了一个脚本，它会检查每个镜像和 chart，然后证明它自己的检查确实能够失败。它需要 [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) 3 或更高版本、`jq`，以及已登录（`gh auth login`）的 [GitHub CLI](https://cli.github.com/)（用于溯源验证）。从 `v1.18` 起，它还需要 [`oras`](https://oras.land/docs/installation) 和 `sha256sum`。
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/devicechain-io/devicechain/v0.25.0/hack/verify-release-signatures.sh
@@ -42,6 +42,8 @@ chmod +x verify-release-signatures.sh
 ```
 
 请从你正在验证的**同一个标签**获取脚本。只要有任何签名、SBOM 或溯源检查失败，它就会以非零状态退出，并指出是哪一项。
+
+从 `v1.18` 起，验证通过时，脚本会在最后按摘要列出它验证过的每个镜像和 chart。通过的结果**只对这些摘要负责**。脚本会在结束前再次读取每个标签，如有变化则失败；但此后标签随时可能被移动，因此请[部署这些摘要](#digest)。
 
 :::note 在 Windows 上
 Git Bash 在启动 `cosign.exe` 或 `gh.exe` 这类 Windows 程序之前，会改写看起来像路径的参数，这会破坏检查所要求的身份。脚本会为它运行的命令关闭这种转换。如果你在 Git Bash 中手动运行 `cosign` 或 `gh`，请先自行关闭它：

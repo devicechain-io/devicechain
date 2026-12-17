@@ -326,8 +326,11 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- tenant-write ---
 	{
-		Path: "backend/core/rdb/insert_columns.go", Func: "ColumnTable.exec", Count: 2,
-		Why: "the column-array insert and upsert (one statement on Postgres, its VALUES rendering on sqlite). " +
+		Path: "backend/core/rdb/insert_columns.go", Func: "ColumnTable.exec", Count: 4,
+		Why: "the column-array insert and upsert (one statement on Postgres, its VALUES rendering on sqlite), " +
+			"plus UpsertFresh's two forms: on Postgres the same upsert wrapped in a CTE that RETURNs the key " +
+			"and xmax = 0 (built in the plan from the schema alone), and on sqlite a read of the batch's " +
+			"existing keys from the same table, tenant-bound and with the keys as bound parameters. " +
 			"The text is built from the model's own gorm schema plus, for an upsert, caller-written SQL " +
 			"FRAGMENTS (each SET expression and the WHERE guard): those are constants given once, when the " +
 			"table is built, and are not computed. Three things make that so. rdb.Fragment is a named string " +
@@ -614,6 +617,18 @@ var rawSQLAllowList = []siteEntry{
 		Path: "backend/core/tenantpurge/sweep.go", Func: "Residue", Count: 2,
 		Why: "counts what the sweep left behind for the purged tenant, binding the tenant explicitly, " +
 			"under a system context",
+	},
+	{
+		Path: "backend/core/tenantpurge/fleet_locks.go", Func: "fleetPlannable", Count: 1,
+		Why: "the tenant purge's list of the purged tenant's unplanned bulk changes, whose fences it then " +
+			"tries: reads ids only, binds the tenant, under the purge's system context. The table is a " +
+			"constant quoted by Table.quoted",
+	},
+	{
+		Path: "backend/core/tenantpurge/fleet_locks.go", Func: "lockFleetRows", Count: 2,
+		Why: "the tenant purge locks the purged tenant's bulk change headers, then its lines, FOR UPDATE in id " +
+			"order before the sweep deletes them, so it cannot deadlock with settlement. Each binds the " +
+			"tenant and returns no row content; the tables are constants quoted by Table.quoted",
 	},
 	{
 		Path: "backend/core/attrprotocol/attrprotocol.go", Func: "lockTenantDevices", Count: 1,

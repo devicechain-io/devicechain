@@ -33,7 +33,7 @@ Las imágenes llevan la etiqueta de la versión (`v0.25.0`). El chart lleva la v
 
 ## Verificarlo todo de una vez {#script}
 
-El repositorio incluye un script que comprueba todas las imágenes y el chart, y después demuestra que su propia comprobación puede fallar. Necesita [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) 3 o posterior, `jq` y la [CLI de GitHub](https://cli.github.com/) con la sesión iniciada (`gh auth login`) para la procedencia.
+El repositorio incluye un script que comprueba todas las imágenes y el chart, y después demuestra que su propia comprobación puede fallar. Necesita [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) 3 o posterior, `jq` y la [CLI de GitHub](https://cli.github.com/) con la sesión iniciada (`gh auth login`) para la procedencia. A partir de `v1.18` también necesita [`oras`](https://oras.land/docs/installation) y `sha256sum`.
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/devicechain-io/devicechain/v0.25.0/hack/verify-release-signatures.sh
@@ -42,6 +42,8 @@ chmod +x verify-release-signatures.sh
 ```
 
 Obtén el script de la **misma etiqueta** que estás verificando. Termina con un código distinto de cero si falla cualquier comprobación de firma, SBOM o procedencia, e indica cuál.
+
+A partir de `v1.18`, una verificación correcta termina con la lista de todas las imágenes y los charts verificados, por digest. El resultado responde **solo de esos digests**. Al final, el script lee cada etiqueta por segunda vez y falla si alguna ha cambiado, pero una etiqueta puede moverse en cualquier momento posterior, así que [despliega los digests](#digest).
 
 :::note En Windows
 Git Bash reescribe los argumentos que parecen rutas antes de iniciar un programa de Windows como `cosign.exe` o `gh.exe`, lo que estropea la identidad que exige la comprobación. El script desactiva esa conversión para los comandos que ejecuta. Si ejecutas `cosign` o `gh` a mano desde Git Bash, desactívala tú antes:

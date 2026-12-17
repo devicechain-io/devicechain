@@ -131,7 +131,7 @@ func fleetSettlementReadUpTo(db *gorm.DB, tenant string, after, upTo uint, limit
 	decidingRevision := "CASE WHEN r.id IS NOT NULL THEN r.revision WHEN " + tail + " THEN s.reported_revision END"
 	const fields = `l.id, l.tenant_id, l.operation_id, l.target_id, l.target_incarnation, l.wave_no,
  l.posting, l.settlement, l.code, l.image_version, l.posted_value, l.posted_revision, l.claim_verdict`
-	const header = "o.intent, o.target_kind, o.claims_required, o.contract_digest, o.snapshot_id"
+	const header = "o.driver_protocol, o.intent, o.target_kind, o.claims_required, o.contract_digest, o.snapshot_id"
 	candidates := `
  SELECT ` + fields + `, ` + header + ` FROM ` + l + ` l JOIN ` + o + ` o ON o.id=l.operation_id AND o.tenant_id=l.tenant_id` + recentJoin + `
  WHERE l.tenant_id=? AND l.id>? AND (` + fleetConfigSettlementSQL + `)
@@ -153,12 +153,13 @@ func fleetSettlementReadUpTo(db *gorm.DB, tenant string, after, upTo uint, limit
 	}
 	contracts := fleetSettlementTable(db, "FleetOperationContract")
 	query := `WITH ` + recent + `candidates AS (` + candidates + `)
- SELECT c.*, k.body AS sealed_body, ` + decidingRevision + ` AS deciding_revision,
+ SELECT c.*, CASE WHEN fmt.operation_id IS NULL THEN 0 ELSE 1 END AS accounting_format, k.body AS sealed_body, ` + decidingRevision + ` AS deciding_revision,
  CASE WHEN r.id IS NOT NULL THEN r.status WHEN ` + tail + ` THEN s.reported_status END AS deciding_status,
  CASE WHEN r.id IS NOT NULL THEN r.errors ELSE s.reported_errors END AS deciding_errors,
  r.id AS report_id, r.source AS report_source, s.capture_gap_through,
  v.document AS deciding_document, d.disabled_at AS device_disabled_at
  FROM candidates c
+ LEFT JOIN ` + fleetSettlementTable(db, "FleetOperationFormat") + ` fmt ON fmt.tenant_id=c.tenant_id AND fmt.operation_id=c.operation_id
  LEFT JOIN ` + contracts + ` k ON c.target_kind='` + fleetTargetKindSnapshot + `' AND k.tenant_id=c.tenant_id
  AND k.operation_id=c.operation_id AND k.version=2 AND k.digest=c.contract_digest AND k.approved_at IS NOT NULL AND k.activated_at IS NOT NULL
  LEFT JOIN ` + s + ` s ON s.tenant_id=c.tenant_id AND s.device_id=c.target_id
@@ -208,6 +209,8 @@ func fleetSettlementPageDone(rows []fleetSettlementRow, limit int) bool {
 
 type fleetSettlementRow struct {
 	FleetOperationLine `gorm:"embedded"`
+	AccountingFormat   int16
+	DriverProtocol     int32
 	TargetKind         string
 	ClaimsRequired     sql.NullBool
 	ContractDigest     string
@@ -462,6 +465,7 @@ func (api *Api) settleFleetLines(ctx context.Context, fast, due bool) (int64, er
 		}
 		var writes []decision
 		var ids []uint
+		prelock := false
 		for i := range rows {
 			row := &rows[i]
 			touched[row.OperationId] = true
@@ -476,6 +480,7 @@ func (api *Api) settleFleetLines(ctx context.Context, fast, due bool) (int64, er
 			if verdict.Decided || due && !row.DecidingRevision.Valid && !row.Settlement.Valid {
 				writes = append(writes, decision{row, verdict})
 				ids = append(ids, row.ID)
+				prelock = prelock || row.AccountingFormat != fleetAccountingLegacy || verdict.Contradicts
 			}
 		}
 		if len(writes) == 0 {
@@ -494,9 +499,26 @@ func (api *Api) settleFleetLines(ctx context.Context, fast, due bool) (int64, er
 		var count int64
 		var chunk []fleetSettled
 		err = db.Transaction(func(tx *gorm.DB) error {
-			var locked []uint
-			if err := tx.Model(&FleetOperationLine{}).Where("id IN ?", ids).Scopes(fleetLineLockOrder).Pluck("id", &locked).Error; err != nil {
-				return err
+			q := tx.Model(&FleetOperationLine{}).Where("id IN ?", ids).Scopes(fleetLineLockOrder)
+			if prelock {
+				var locked []FleetOperationLine
+				if err := q.Select("id", "operation_id", "wave_no").Find(&locked).Error; err != nil {
+					return err
+				}
+				// Mixed pages must also acquire legacy totals in operation order.
+				// A contradiction may append an event even on the first CAS.
+				headers := make(map[int64]*fleetSettlementRow)
+				for _, write := range writes {
+					headers[write.row.OperationId] = write.row
+				}
+				if err := fleetLockSettlementCounts(tx, headers, locked); err != nil {
+					return err
+				}
+			} else {
+				var locked []uint
+				if err := q.Pluck("id", &locked).Error; err != nil {
+					return err
+				}
 			}
 			for _, write := range writes {
 				row, verdict := write.row, write.verdict

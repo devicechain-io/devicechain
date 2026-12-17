@@ -112,7 +112,7 @@ jobs:
       go_legs: ${{ steps.select.outputs.go_legs }}
       frontend: ${{ steps.select.outputs.frontend }}
       baseline_tag: ${{ steps.baseline.outputs.tag }}
-      # Whether the two `migrations` jobs run: true unless no changed file reaches a package
+      # Whether the three `migrations` jobs run: true unless no changed file reaches a package
       # hack/migration-diff.sh compiles (or its operand image). Always true off a pull request,
       # except on a push to main (a cache warm-up), where it is always false.
       migrations: ${{ steps.select.outputs.migrations }}
@@ -506,6 +506,11 @@ jobs:
       # compiled anything. Prove once, here, that the count check refuses an empty suite.
       - name: fleet real-Postgres count check self-test
         run: bash hack/check-fleetpg-count.sh --self-test
+
+      # The upgrade drill's baseline for main skips a tag whose release is not published and fails
+      # when that cannot be read. Prove it, with a planted defect for each rule.
+      - name: upgrade baseline picker self-test
+        run: bash hack/pick-upgrade-baseline.sh --self-test
 
       # Wall-clock and rate assertions live behind the `perf` build tag (nightly and pre-tag lane,
       # perf.yml). The guard fails on a NEW untagged one; the count check keeps the lane from passing
@@ -1676,7 +1681,7 @@ jobs:
   # (hack/migration-diff.sh snapshot) so the diff shows a human what moved.
   # ---------------------------------------------------------------------------
   #
-  # 🔴 SKIPPED ON A PULL REQUEST THAT CANNOT REACH THEM, and only then. Both migrations jobs run
+  # 🔴 SKIPPED ON A PULL REQUEST THAT CANNOT REACH THEM, and only then. All three migrations jobs run
   # hack/migration-diff.sh verify, which compiles the Go roots in hack/ci-select.py and builds
   # the operand image. discover's `migrations` output is false only
   # when no changed file reaches a package those roots compile, nor deploy/images/timescaledb
@@ -1721,7 +1726,7 @@ jobs:
         run: hack/check-duplicate-indexes.sh --self-test
 
       # Reads the goldens only — no container, no Postgres — so it is cheap and
-      # runs before the two verify passes below. It asserts no area declares two
+      # runs before the verify pass below. It asserts no area declares two
       # indexes over an identical key, which is a property of the EMITTED schema
       # rather than of the code style that produced it: the defect it was written
       # for (two snapshot structs describing one table, one pinning TableName) is
@@ -1736,6 +1741,35 @@ jobs:
       # area's pg_dump against backend/tools/migrationdiff/golden/.
       - name: migration-diff verify (PostgreSQL 16, the image the goldens came from)
         run: hack/migration-diff.sh verify
+
+  # ---------------------------------------------------------------------------
+  # The PostgreSQL 17 half of what `migrations` used to run in series. It shares nothing with
+  # that job: its own runner and workspace, its own operand image (built here, used only here),
+  # and a container name no other job uses. Running beside it instead of after it takes the
+  # PG17 verify (about 12-15 minutes) off the longest path of every pull request. Every step
+  # this half ran before it still runs, here; the checks that ran once (the selection watch,
+  # the duplicate-index check) still run once, in `migrations`.
+  # ---------------------------------------------------------------------------
+  migrations-pg17:
+    name: migrations (PostgreSQL 17 operand image)
+    needs: discover
+    if: needs.discover.outputs.migrations == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: "**/go.sum"
+
+      # The same bounded-retry prefetch `migrations` does; see hack/go-mod-download.sh.
+      - name: go mod download
+        run: hack/go-mod-download.sh --workspace
+
+      - uses: ./.github/actions/docker-mirror
 
       # The SAME goldens, on the PostgreSQL 17 operand image the `tsdb` cluster
       # actually runs (ADR-020 A2.4). The pass above is NOT the deployed image —
@@ -2026,6 +2060,13 @@ jobs:
       # A mutable `@v4` ref is code an outsider can change without a diff here.
       - name: Every action is pinned to a commit SHA
         run: hack/check-action-pins.sh
+
+      # A script a step runs directly (hack/foo.sh, not bash hack/foo.sh) must be committed
+      # executable, or the step dies with "Permission denied" only when it runs.
+      - name: workflow-run scripts are executable
+        run: |
+          hack/check-workflow-script-modes.sh --self-test
+          hack/check-workflow-script-modes.sh
 
       # A hung test must fail fast with a goroutine dump, not sit until the job is killed:
       # every `go test` carries an explicit -timeout at least 5 minutes below its job's
@@ -4426,6 +4467,7 @@ jobs:
       - data-access
       - migration-chains
       - migrations
+      - migrations-pg17
       - migrations-timescaledb-next
       - integration
       - integration-pg17
@@ -4500,7 +4542,7 @@ jobs:
                      (["sim-traffic","demo-platform","demo-hud","towerpulse-model","harborpulse-model","video-capture"] | index($job)) != null
                 then "discover found only unrelated Markdown or Go files"
                 elif $job == "tui-windows" and $d.outputs.tui_windows == "false" then "the diff reaches nothing the install terminal UI compiles in backend/cli"
-                elif ($job == "migrations" or $job == "migrations-timescaledb-next") and $d.outputs.migrations == "false" then "the diff reaches nothing migration-diff.sh compiles"
+                elif (["migrations","migrations-pg17","migrations-timescaledb-next"] | index($job)) != null and $d.outputs.migrations == "false" then "the diff reaches nothing migration-diff.sh compiles"
                 else empty end' <<<"$NEEDS"
           }
           bad=0

@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"gorm.io/gorm"
@@ -19,12 +20,17 @@ func (api *Api) ApplyDeviceDeleted(ctx context.Context, deviceToken string, inca
 	}
 	var deleted bool
 	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
-		var row DeviceState
-		err := deviceStateQuery(tx).Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", deviceToken).First(&row).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		row, parent, err := lockOrClaimDevice(tx, deviceToken)
+		if err != nil {
 			return err
 		}
-		parent := err == nil
+		// The deleted incarnation's pending ownership goes with it, whatever its live view.
+		if incarnation != 0 && incarnation <= math.MaxInt64 {
+			if err := tx.Where("device_token = ? AND incarnation = ?", deviceToken, int64(incarnation)).
+				Delete(&PendingOwnership{}).Error; err != nil {
+				return err
+			}
+		}
 		if parent {
 			if row.Incarnation.Valid {
 				// Sequence allocation can precede another device's entire lifetime.
@@ -40,6 +46,42 @@ func (api *Api) ApplyDeviceDeleted(ctx context.Context, deviceToken string, inca
 		return err
 	})
 	return deleted && err == nil, err
+}
+
+// lockOrClaimDevice locks the device's live view, or, when it has none, holds its key for the
+// rest of the transaction the way an ownership fact does: a blank row inserted and deleted in
+// this transaction, so a concurrent first report waits for it and nothing is committed. Every
+// writer of the device then meets device_states first, which keeps the lock order
+// device_states, pending_ownerships, children even for a deletion that finds no parent: a
+// first report's reset deletes children before it settles the pending fact, and a deletion
+// that took the pending fact first would otherwise wait on those children in a cycle.
+func lockOrClaimDevice(tx *gorm.DB, deviceToken string) (DeviceState, bool, error) {
+	var row DeviceState
+	read := func() error {
+		return deviceStateQuery(tx).Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("device_token = ?", deviceToken).First(&row).Error
+	}
+	err := read()
+	if err == nil || !errors.Is(err, gorm.ErrRecordNotFound) {
+		return row, err == nil, err
+	}
+	claim := blankDeviceState(deviceToken)
+	insert := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "device_token"}},
+		DoNothing: true,
+	}).Create(claim)
+	if insert.Error != nil {
+		return row, false, insert.Error
+	}
+	if insert.RowsAffected != 0 {
+		return row, false, tx.Unscoped().Where("id = ?", claim.ID).Delete(&DeviceState{}).Error
+	}
+	// A first report committed its row while we looked: lock that one.
+	row = DeviceState{}
+	if err := read(); err != nil {
+		return row, false, err
+	}
+	return row, true, nil
 }
 
 // deleteLiveProjection is called after locking the parent, in the same order as batch writers.

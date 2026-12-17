@@ -1494,6 +1494,46 @@ verify_prebuild() {
   done
 }
 
+# Snapshot running release containers by image reference and runtime digest. Pod
+# names and replica counts vary between clusters. Keep a skewed or unready
+# replica visible and refuse an empty/partial census of the claims writers. A pod
+# can be briefly unready just after a rollout, so a refused census is taken again.
+cmd_images() {
+  local reg tag census="" try
+  case "$1" in
+    baseline) reg="$published_registry"; tag="${baseline_tag:?}" ;;
+    target) reg="$(sed -n '1p' "$target_file")"; tag="$(sed -n '2p' "$target_file")" ;;
+    *) fail "unknown image census: $1" ;;
+  esac
+  [[ -n "$reg" && -n "$tag" ]] || fail "missing image registry or tag"
+  for try in {1..12}; do
+    census="$(image_census "$reg" "$tag")" && break
+    census=""
+    [[ "$try" == 12 ]] || sleep 5
+  done
+  [[ -n "$census" ]] || fail "could not measure the running $1 release images"
+  note "$1 images: $census"
+  printf 'images=%s\n' "$census" >>"${GITHUB_OUTPUT:?}"
+}
+
+image_census() {
+  k get pods -A -o json | jq -cer --arg reg "$1/" --arg tag "$2" '
+    [.items[] | select(.metadata.deletionTimestamp == null and .status.phase == "Running") as $pod
+     | $pod.spec.containers[] as $c | ($c.image | split("@")[0]) as $ref
+     | if $pod.metadata.labels["devicechain.io/functional-area"] == $c.name or
+          ($ref | test("/(operator|frontend):"))
+       then if (($ref | startswith($reg)) and ($ref | endswith(":" + $tag))) then .
+            else error("unexpected release image " + $ref) end
+       else select(($ref | startswith($reg)) and ($ref | endswith(":" + $tag))) end
+     | ([$pod.status.containerStatuses[]? | select(.name == $c.name)][0]) as $status
+     | if ($status.ready and ($status.imageID | test("sha256:[0-9a-f]{64}$")))
+       then [$ref, ($status.imageID | match("sha256:[0-9a-f]{64}$").string)]
+       else error("no ready image digest for " + $ref) end] | unique
+    | if (group_by(.[0]) | any(length != 1)) then error("mixed image digests") else . end
+    | . as $rows | select(all("device-management","command-delivery","user-management","operator";
+        . as $name | any($rows[]; .[0] == $reg + $name + ":" + $tag)))'
+}
+
 cmd_up() {
   local mode="${1:-}" host=localhost
   local area area_args=() baseline_cluster_flags=(--compact)
@@ -2231,7 +2271,7 @@ cmd_ranwhat() {
     [[ "$want" == data && -s "$work/bulkroll/passed" && "$(<"$work/bulkroll/passed")" == "$expected" ]] ||
       fail "BULKROLL DID NOT PASS for this data drill, baseline and run"
   fi
-  if [[ "$want" == data ]]; then
+  if [[ "$want" == data && "${1:-}" != drill ]]; then
     expected="$(claims_binding)" || fail "cannot identify this claims session"
     [[ -s "$work/claims-ran" && "$(<"$work/claims-ran")" == "$expected" ]] ||
       fail "CLAIMS DID NOT PASS for this data drill, baseline and run"
@@ -9436,6 +9476,36 @@ selftest_drill_clis() (
     fail "ordinary drill did not build both CLIs"
 )
 
+# Exercise the same Kubernetes-status census and Actions output used by both jobs.
+selftest_images() (
+  local dir pods reg=localhost:5000 tag=head-1
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  local target_file="$dir/target" GITHUB_OUTPUT="$dir/output"
+  printf '%s\n' "$reg" "$tag" >"$target_file"
+  pods="$(jq -nc --arg reg "$reg/" --arg tag "$tag" '{items:[
+    ("operator","device-management","user-management","command-delivery") as $name
+    | {metadata:{labels:{"devicechain.io/functional-area":$name}},
+       spec:{containers:[{name:$name,image:($reg+$name+":"+$tag)}]},
+       status:{phase:"Running",containerStatuses:[
+         {name:$name,ready:true,imageID:("containerd://sha256:" + ("1"*64))} ]}}]}')"
+  k() { printf '%s\n' "$pods"; }
+  sleep() { :; }
+  cmd_images target
+  local first change
+  first="$(cat "$GITHUB_OUTPUT")"
+  : >"$GITHUB_OUTPUT"
+  pods="$(jq '.items |= reverse' <<<"$pods")"
+  cmd_images target
+  [[ "$(<"$GITHUB_OUTPUT")" == "$first" ]] || fail "image census depended on pod order"
+  for change in '.items=[]' '.items |= .[1:]' '.items[0].status.containerStatuses[0].imageID="missing"' \
+    '.items[0].spec.containers[0].image="other/frontend:stale"'; do
+    if (pods="$(jq "$change" <<<"$pods")"; cmd_images target) >/dev/null 2>&1; then
+      fail "invalid image census accepted: $change"
+    fi
+  done
+)
+
 selftest_claims() (
   local work ran_file out
   work="$(mktemp -d)"
@@ -9449,6 +9519,9 @@ selftest_claims() (
   fi
   claims_binding >"$work/claims-ran"
   cmd_ranwhat
+  if out="$(GITHUB_RUN_ID=previous-run cmd_ranwhat 2>&1)" || [[ "$out" != *"CLAIMS DID NOT PASS"* ]]; then
+    fail "SELF-TEST FAILED: claims marker from another run accepted: $out"
+  fi
   printf '%032d\n' 2 >"$work/claims-session"
   if out="$(cmd_ranwhat 2>&1)" || [[ "$out" != *"CLAIMS DID NOT PASS"* ]]; then
     fail "SELF-TEST FAILED: claims from a previous session accepted: $out"
@@ -9532,6 +9605,7 @@ BUILD
 
 selftest() {
   local bulkroll=0 # Each recorded scenario chooses its own opt-ins.
+  selftest_images
   selftest_prebuild
   selftest_drill_clis
   # Exercise the Helm on PATH, including Helm 4's refusal of Helm 3's --all.
@@ -10519,8 +10593,14 @@ up)
 upgrade) cmd_upgrade ;;
 logins) cmd_logins ;;
 recreate) cmd_recreate ;;
+images) cmd_images "${2:?baseline or target}" ;;
+import-target)
+  docker cp - "$registry_container:/var/lib/registry/" <"${2:?registry archive}"
+  verify_prebuild "${DC_UPGRADE_PREBUILD:?}"
+  printf '%s\n' "$DC_UPGRADE_PREBUILD" >"$work/prebuilt-tag"
+  ;;
 ranwhat)
-  cmd_ranwhat
+  cmd_ranwhat "${2:-}"
   cmd_automation_ranwhat
   ;;
 verify) cmd_verify ;;

@@ -162,6 +162,13 @@ func (api *Api) ResolveAmbiguousFleetLines(ctx context.Context, req FleetAmbigui
 			// A note with no line referring to it would escape erasure's redaction.
 			return nil
 		}
+		// Explicit lists have no waves. The RESOLUTION id is needed by
+		// the line CAS, so acquire its protocol-2 total before INSERT.
+		if op.DriverProtocol == 2 {
+			if err := fleetLockLegacyAccounting(tx, int64(op.ID), false); err != nil {
+				return err
+			}
+		}
 		resolution := FleetOperationEvent{OperationId: int64(op.ID), Kind: "RESOLUTION", At: now,
 			Actor: sql.NullString{String: claims.Username, Valid: true}, Note: sql.NullString{String: req.Note, Valid: true}}
 		if err := tx.Create(&resolution).Error; err != nil {

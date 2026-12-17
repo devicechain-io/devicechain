@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -43,7 +42,7 @@ var fleetKindExecutable = ledger.Executable
 // fleetOpKey is the fence key of one operation (K_op): shared by posting transactions, exclusive
 // for every control transition and for the planning step that inserts lines.
 func fleetOpKey(tenant string, id uint) int64 {
-	return rdb.AdvisoryLockKey(tenant + "\x00fleet-op\x00" + strconv.FormatUint(uint64(id), 10))
+	return rdb.FleetOperationLockKey(tenant, id)
 }
 
 func fleetAdmissionTenantKey(tenant string) int64 {
