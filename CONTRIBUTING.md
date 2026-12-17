@@ -380,6 +380,18 @@ The pull request cannot know which version ships it, so two rules apply at relea
   runs `hack/previous-release-sdl.sh --check --strict` and refuses a release whose snapshot is not
   of its own baseline.
 
+## Re-running a release whose chart is already published
+
+A published chart version is never replaced. Packaging a chart records the time, so a second run of
+the release's `chart` job builds different bytes, and `hack/push-chart.sh` refuses them with
+`already names sha256:...; refusing to replace it`.
+
+- **Another job failed, the other chart's included:** use GitHub's "Re-run failed jobs". It leaves the
+  finished `chart` job alone. Do not use "Re-run all jobs".
+- **A `chart` job failed after it published its chart**, for example while uploading the digest: that
+  version cannot be finished. Tag a new version: the next release candidate, or the next patch for a
+  stable tag. Do not delete or move the published tag to get around the refusal.
+
 ## Commit & PR conventions
 
 - Use clear, imperative commit subjects; conventional-commit prefixes

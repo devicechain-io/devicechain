@@ -6,7 +6,8 @@
 # these same bytes. A tag that names anything else is never replaced.
 #
 # helm package records the time, so packaging the same chart again gives different bytes. A release
-# job that is re-run after it has published its chart is therefore refused here: use a new version.
+# job that is re-run after it has published its chart is therefore refused here: use a new version
+# (CONTRIBUTING.md, "Re-running a release whose chart is already published").
 #
 #   hack/push-chart.sh <registry/path/chart> <version> <chart.tgz> [--plain-http]
 #
@@ -95,7 +96,7 @@ read_tag() {
       { cat "$work/read" >&2; die "cannot read what $repo:$version names"; }
     now=""
   elif [ "$now" != "$expected" ]; then
-    die "$repo:$version already names $now; refusing to replace it with $expected"
+    die "$repo:$version already names $now; refusing to replace it with $expected. Use a new version: see CONTRIBUTING.md, \"Re-running a release whose chart is already published\""
   fi
 }
 

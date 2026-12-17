@@ -784,6 +784,12 @@ esac
 `,
 	})
 	script := readRepoFile(t, "hack/push-chart.sh")
+	// A refusal sends the reader to a section that exists.
+	if !strings.Contains(readRepoFile(t, "CONTRIBUTING.md"), "\n## Re-running a release whose chart is already published\n") {
+		t.Error("CONTRIBUTING.md has no section for the refusal hack/push-chart.sh points at")
+	}
+	refused := "already names " + other + "; refusing to replace it with " + digest +
+		`. Use a new version: see CONTRIBUTING.md, "Re-running a release whose chart is already published"`
 	for _, tc := range []struct {
 		name, says   string
 		ok           bool
@@ -792,8 +798,8 @@ esac
 		{"clean", "Digest: " + digest, true, 1, 0},
 		{"same", "already names these bytes", true, 0, 0},
 		{"delay", "Digest: " + digest, true, 1, 3},
-		{"occupied", "already names " + other + "; refusing", false, 0, 0},
-		{"taken-meanwhile", "already names " + other + "; refusing", false, 1, 0},
+		{"occupied", refused, false, 0, 0},
+		{"taken-meanwhile", refused, false, 1, 0},
 		{"unreadable", "cannot read what", false, 0, 0},
 		{"wrong-name", "is chart 'devicechain', not 'fleet'", false, 0, 0},
 		{"wrong-version", "is version '1.17.0', not '1.18.0'", false, 0, 0},
