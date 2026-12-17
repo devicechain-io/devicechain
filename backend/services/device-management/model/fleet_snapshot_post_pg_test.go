@@ -16,7 +16,7 @@ import (
 // Use the real device lock, shared operation fence and counter triggers.
 func TestFleetPGSnapshotPlanConcurrentPosters(t *testing.T) {
 	t.Run("rolling-upgrade-selection", func(t *testing.T) {
-		checkRollingUpgradeSelection(t, newSnapshotPlannerPG(t, 6, true))
+		checkRollingUpgradeSelection(t, newSnapshotPlannerPG(t, 8, true))
 	})
 	f := newSnapshotPlannerPG(t, 1, true)
 	e := startPostingPatch(t, f, false, FleetConfigSetIntent{Key: "k", ValueType: "STRING", Value: sptr("new")})
@@ -41,6 +41,16 @@ func TestFleetPGSnapshotPlanConcurrentPosters(t *testing.T) {
 	require.EqualValues(t, 1, waves[0].Posted)
 	require.EqualValues(t, 1, countRevisions(t, e.api, e.ctx))
 	require.JSONEq(t, `{"k":"new","z":7}`, readConfig(t, e.api, e.ctx).Desired.Document)
+}
+
+// The second replica of two probes its own range of the real two-arm query: the
+// due retry of ordinal 5 and the first attempt of 6, never the first replica's
+// due retry of ordinal 1.
+func TestFleetPGSnapshotPlanRollingUpgrade(t *testing.T) {
+	r := newRollingUpgrade(t, newSnapshotPlannerPG(t, 8, true))
+	_, err := r.b.DriveFleetOperation(r.f.ctx, r.op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	f6sResult(t, "rolling-upgrade-range", []int32{5, 6}, r.posted())
 }
 
 // A publish that commits between the poster's declaration read and its

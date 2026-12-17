@@ -6,14 +6,18 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dcctl/operator"
+	"github.com/fatih/color"
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/action"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -71,8 +75,7 @@ func TestReadinessUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	betaWarning := "the Instance CRD still stores v1beta1. Run the v1.18 `dcctl install` to switch storage to v1, " +
-		"then run `dcctl instances rewrite-storage --kube-context " + testKubeContext + "` before upgrading to v2.0."
+	betaWarning := betaReadinessWarning(testKubeContext)
 	for _, tc := range []struct {
 		name               string
 		nginx, oauth, beta bool
@@ -166,42 +169,159 @@ const withoutTraefikWarning = "ingress-nginx is DEPRECATED and this instance sti
 	"then `dcctl upgrade --ingress-controller auto` to start the cutover (a recorded nginx choice survives a plain upgrade). " +
 	"Verify through the Gateway, move DNS to Traefik, and run `dcctl upgrade --drop-legacy-ingress` before v2.0."
 
+const cutoverWarning = "ingress-nginx is DEPRECATED and still serves this instance alongside the Gateway. " +
+	"Move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress` before v2.0."
+
 func TestReadinessIngress(t *testing.T) {
 	old := stdConsole
 	t.Cleanup(func() { stdConsole = old })
 	var log strings.Builder
 	stdConsole = console{out: &log}
-	opts := UpgradeOptions{DcctlVersion: "1.18.0"}
+	nginxOnly := frontEndFacts{clusterFrontEnd: clusterFrontEnd{NginxClass: true}, InstanceHasIngress: true}
+	gatewayOnly := frontEndFacts{clusterFrontEnd: bothControllers.clusterFrontEnd}
 	for _, tc := range []struct {
-		name, recorded string
-		facts          frontEndFacts
-		want           string
+		name, recorded, flag string
+		facts                frontEndFacts
+		drop                 bool
+		override, want       string
 	}{
-		{"recorded", frontEndNginx, bothControllers, nginxWarning},
-		{"recorded nginx without Traefik", frontEndNginx, frontEndFacts{clusterFrontEnd: clusterFrontEnd{NginxClass: true}, InstanceHasIngress: true}, withoutTraefikWarning},
-		{"without Traefik", "", frontEndFacts{clusterFrontEnd: clusterFrontEnd{NginxClass: true}, InstanceHasIngress: true},
-			"ingress-nginx is DEPRECATED and this instance still depends on it. Run the v1.18 `dcctl install` to add Traefik, " +
-				"then `dcctl upgrade --ingress-controller auto` to start the cutover (a recorded nginx choice survives a plain upgrade). " +
-				"Verify through the Gateway, move DNS to Traefik, and run `dcctl upgrade --drop-legacy-ingress` before v2.0."},
-		{"cutover", "", bothControllers, "ingress-nginx is DEPRECATED and still serves this instance alongside the Gateway. " +
-			"Move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress` before v2.0."},
-		{"Gateway alone", "", frontEndFacts{clusterFrontEnd: bothControllers.clusterFrontEnd}, ""},
+		{"recorded", frontEndNginx, "", bothControllers, false, frontEndNginx, nginxWarning},
+		{"recorded nginx without Traefik", frontEndNginx, "", nginxOnly, false, frontEndNginx, withoutTraefikWarning},
+		{"without Traefik", "", "", nginxOnly, false, "", withoutTraefikWarning},
+		{"cutover", "", "", bothControllers, false, "", cutoverWarning},
+		{"Gateway alone", "", "", gatewayOnly, false, "", ""},
+		{"recorded Gateway cutover", frontEndGateway, "", bothControllers, false, frontEndGateway, cutoverWarning},
+		{"recorded Gateway alone", frontEndGateway, "", gatewayOnly, false, frontEndGateway, ""},
+		{"clear nginx", frontEndNginx, frontEndAuto, bothControllers, false, "", cutoverWarning},
+		{"replace nginx", frontEndNginx, frontEndGateway, bothControllers, false, frontEndGateway, cutoverWarning},
+		{"replace Gateway", frontEndGateway, frontEndNginx, bothControllers, false, frontEndNginx, nginxWarning},
+		{"select nginx", "", frontEndNginx, bothControllers, false, frontEndNginx, nginxWarning},
+		{"drop legacy", frontEndGateway, "", bothControllers, true, frontEndGateway, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			log.Reset()
+			opts := UpgradeOptions{Options: Options{IngressController: tc.flag, DropLegacyIngress: tc.drop}, DcctlVersion: "1.18.0"}
+			if tc.drop {
+				stubGatewayCertificates(t, readyGatewayCert(InstanceNamespace("prod")), nil)
+			}
 			st := hydrateUpgrade(t, opts, map[string]string{AnnotationIngressController: tc.recorded}, tc.facts)
-			if strings.Contains(log.String(), "DEPRECATED") {
-				t.Fatal("duplicate deprecation during hydration")
+			require.NotContains(t, log.String(), "DEPRECATED")
+			require.Equal(t, tc.override, st.IngressControllerOverride)
+			require.Equal(t, tc.recorded != tc.override, st.IngressControllerChange)
+			controller := frontEndGateway
+			if tc.want == nginxWarning || tc.want == withoutTraefikWarning {
+				controller = frontEndNginx
 			}
-			warnV2Readiness(t.Context(), bridgeTestTyped(testClaimNS), betaStorageCRD(), st)
-			if tc.want == "" {
-				if strings.Contains(log.String(), "DEPRECATED") {
-					t.Errorf("Gateway warned for another instance: %s", log.String())
-				}
-			} else if strings.Count(log.String(), readinessPrefix+tc.want) != 1 {
-				t.Errorf("want %q, got %s", tc.want, log.String())
+			require.Equal(t, controller, st.IngressController)
+			require.Equal(t, tc.want == cutoverWarning, st.LegacyIngress)
+			if tc.drop {
+				values := ingressValues(st)
+				require.Equal(t, frontEndGateway, values["controller"])
+				require.NotContains(t, values, "legacy")
+				require.Equal(t, map[string]any{"tlsSecretName": gatewayCutoverSecret}, values["gateway"])
 			}
+			want := ""
+			if tc.want != "" {
+				want = readinessPrefix + tc.want + "\n"
+			}
+			checkReadinessTranscript(t, bridgeTestTyped(testClaimNS), betaStorageCRD(), st,
+				want+readinessPrefix+betaReadinessWarning(st.KubeContext)+"\n"+readinessPrefix+incompleteWarning+"\n")
 		})
+	}
+}
+
+func betaReadinessWarning(kubeContext string) string {
+	return "the Instance CRD still stores v1beta1. Run the v1.18 `dcctl install` to switch storage to v1, " +
+		"then run `dcctl instances rewrite-storage --kube-context " + kubeContext + "` before upgrading to v2.0."
+}
+
+func checkReadinessTranscript(t *testing.T, typed kubernetes.Interface, crd *apiextensionsv1.CustomResourceDefinition, st *State, want string) {
+	t.Helper()
+	old := color.NoColor
+	defer func() { color.NoColor = old }()
+	color.NoColor = true
+	var log strings.Builder
+	ctx := withRun(t.Context(), &installRun{con: console{out: &log}})
+	warnV2Readiness(ctx, typed, crd, st)
+	require.Equal(t, want, log.String())
+}
+
+func checkReadinessWarnings(t *testing.T, want string, pods ...runtime.Object) {
+	t.Helper()
+	ns, err := operator.Namespace()
+	require.NoError(t, err)
+	typed := bridgeTestTyped(ns, pods...)
+	crd := bridgeTestCRD()
+	addBridgeTestCheckpoint(t, typed, ns, crd)
+	checkReadinessTranscript(t, typed, crd, &State{Instance: "i", IngressController: frontEndGateway}, want)
+}
+
+type readinessFindings struct {
+	nginx, beta, oauth, incomplete bool
+}
+
+func TestReadinessDoesNotMutateUpgradeState(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		findings readinessFindings
+		want     string
+	}{
+		{"nginx", readinessFindings{nginx: true}, nginxWarning},
+		{"storage", readinessFindings{beta: true}, betaReadinessWarning("prod")},
+		{"oauth", readinessFindings{oauth: true}, oauthWarning},
+		{"incomplete", readinessFindings{incomplete: true}, incompleteWarning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkReadinessState(t, tc.findings, readinessPrefix+tc.want+"\n")
+		})
+	}
+}
+
+func TestReadinessExactOutput(t *testing.T) {
+	all := readinessFindings{nginx: true, beta: true, oauth: true, incomplete: true}
+	checkReadinessState(t, all, readinessPrefix+nginxWarning+"\n"+
+		readinessPrefix+betaReadinessWarning("prod")+"\n"+
+		readinessPrefix+oauthWarning+"\n"+
+		readinessPrefix+incompleteWarning+"\n")
+}
+
+func checkReadinessState(t *testing.T, findings readinessFindings, want string) {
+	t.Helper()
+	ns, err := operator.Namespace()
+	require.NoError(t, err)
+	old := userManagementMetrics
+	t.Cleanup(func() { userManagementMetrics = old })
+	// Construct the snapshot separately so nested maps and slices cannot alias.
+	state := func() *State {
+		st := compactState(true)
+		st.Instance, st.KubeContext = "i", "prod"
+		st.TrustedProxies = []string{"10.0.0.0/8"}
+		st.IngressController, st.gatewayClassAvailable = frontEndGateway, true
+		if findings.nginx {
+			st.IngressController, st.IngressControllerOverride = frontEndNginx, frontEndNginx
+		}
+		return st
+	}
+	st, before := state(), state()
+	typed := bridgeTestTyped(ns, readinessPod("a"), readinessPod("b"))
+	crd := bridgeTestCRD()
+	userManagementMetrics = func(_ context.Context, _ kubernetes.Interface, _, pod string) ([]byte, error) {
+		if pod == "a" && findings.oauth {
+			return []byte(positiveBody), nil
+		}
+		if pod == "b" && findings.incomplete {
+			return nil, errors.New("denied")
+		}
+		return []byte(zeroBody), nil
+	}
+	if findings.beta {
+		crd = betaStorageCRD()
+	} else {
+		addBridgeTestCheckpoint(t, typed, ns, crd)
+	}
+	checkReadinessTranscript(t, typed, crd, st, want)
+	if !reflect.DeepEqual(before, st) {
+		t.Fatal("readiness changed the hydrated upgrade state")
 	}
 }
 
@@ -256,6 +376,11 @@ func TestReadinessStorage(t *testing.T) {
 			if got := storageReadiness(t.Context(), typed, crd, "prod"); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
+			want := ""
+			if tc.want != "" {
+				want = readinessPrefix + tc.want + "\n"
+			}
+			checkReadinessTranscript(t, typed, crd, &State{Instance: "i", KubeContext: "prod"}, want+readinessPrefix+incompleteWarning+"\n")
 			assertV2EntryReadOnly(t, typed.Actions())
 		})
 	}
@@ -297,10 +422,10 @@ func TestReadinessMetricsSizeLimit(t *testing.T) {
 	if raw, err := readMetricsLimited(strings.NewReader(positiveBody)); err != nil || string(raw) != positiveBody {
 		t.Fatalf("small body: %q, %v", raw, err)
 	}
-	if _, err := readMetricsLimited(strings.NewReader(strings.Repeat("x", maxMetricsBytes+1))); !errors.Is(err, errMetricsTooLarge) {
+	if _, err := readMetricsLimited(strings.NewReader(strings.Repeat("x", readinessLimit+1))); !errors.Is(err, errMetricsTooLarge) {
 		t.Errorf("oversize body: got %v, want errMetricsTooLarge", err)
 	}
-	if raw, err := readMetricsLimited(strings.NewReader(strings.Repeat("x", maxMetricsBytes))); err != nil || len(raw) != maxMetricsBytes {
+	if raw, err := readMetricsLimited(strings.NewReader(strings.Repeat("x", readinessLimit))); err != nil || len(raw) != readinessLimit {
 		t.Errorf("exact-limit body: %d, %v", len(raw), err)
 	}
 }
