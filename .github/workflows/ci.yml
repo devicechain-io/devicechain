@@ -2028,6 +2028,13 @@ jobs:
       - name: Every action is pinned to a commit SHA
         run: hack/check-action-pins.sh
 
+      # A script a step runs directly (hack/foo.sh, not bash hack/foo.sh) must be committed
+      # executable, or the step dies with "Permission denied" only when it runs.
+      - name: workflow-run scripts are executable
+        run: |
+          hack/check-workflow-script-modes.sh --self-test
+          hack/check-workflow-script-modes.sh
+
       # A hung test must fail fast with a goroutine dump, not sit until the job is killed:
       # every `go test` carries an explicit -timeout at least 5 minutes below its job's
       # timeout-minutes, and every job that runs tests has one. The self-test plants each
