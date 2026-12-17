@@ -36,21 +36,23 @@ func TestAcceptanceRequiresIssuedReview(t *testing.T) {
 	require.NoError(t, err)
 	issued := issuedPlan{Digest: plan.Digest, ProjectID: record.Project, ClusterID: record.Binding.ClusterID,
 		InstanceID: record.ID, ActorIncarnation: actor.Incarnation, ExpiresAt: plan.ExpiresAt}
-	check := func(p issuedPlan, r InventoryRecord, a Actor, grant bool, at time.Time) error {
-		return p.check(record.Project, a, grant, r, at, areas, time.Hour)
+	check := func(p issuedPlan, r InventoryRecord, a Actor, at time.Time) error {
+		return p.check(record.Project, a, r, at, areas, time.Hour)
 	}
-	require.NoError(t, check(issued, record, actor, true, plan.ExpiresAt.Add(-time.Microsecond)))
-	require.ErrorIs(t, check(issued, record, actor, true, plan.ExpiresAt), ErrStaleBinding)
-	require.ErrorIs(t, check(issued, record, actor, false, now), ErrNotFound)
+	require.NoError(t, check(issued, record, actor, plan.ExpiresAt.Add(-time.Microsecond)))
+	require.ErrorIs(t, check(issued, record, actor, plan.ExpiresAt), ErrStaleBinding)
+	consumed := issued
+	consumed.ConsumedAt = &now
+	require.ErrorIs(t, check(consumed, record, actor, now), ErrStaleBinding)
 	foreign := issued
 	foreign.ProjectID = "project-b"
-	require.ErrorIs(t, check(foreign, record, actor, true, now), ErrNotFound)
+	require.ErrorIs(t, check(foreign, record, actor, now), ErrNotFound)
 	recreated := actor
 	recreated.Incarnation = "new"
-	require.ErrorIs(t, check(issued, record, recreated, true, now), ErrNotFound)
+	require.ErrorIs(t, check(issued, record, recreated, now), ErrNotFound)
 	other := actor
 	other.Subject = "other"
-	require.ErrorIs(t, check(issued, record, other, true, now), ErrStaleBinding)
+	require.ErrorIs(t, check(issued, record, other, now), ErrStaleBinding)
 	for name, edit := range map[string]func(*InventoryRecord){
 		"duplicate":             func(r *InventoryRecord) { r.Adopted = true },
 		"instance UID":          func(r *InventoryRecord) { r.Binding.InstanceUID = "replacement" },
@@ -64,7 +66,7 @@ func TestAcceptanceRequiresIssuedReview(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			target := record
 			edit(&target)
-			require.ErrorIs(t, check(issued, target, actor, true, now), ErrStaleBinding)
+			require.ErrorIs(t, check(issued, target, actor, now), ErrStaleBinding)
 		})
 	}
 }
@@ -74,15 +76,20 @@ type acceptanceStore struct {
 	issued, accepted string
 	allowAccept      bool
 	refuse           error
+	refusePlan       error
 }
 
 func (s *acceptanceStore) Authorized(_ context.Context, _ string, _ Actor, permission string) (bool, error) {
 	return permission == PermissionPlan || permission == PermissionRead || permission == PermissionAccept && s.allowAccept, nil
 }
 
-func (s *acceptanceStore) RecordPlan(_ context.Context, _ InventoryRecord, _ Actor, digest string, _ time.Time) error {
-	s.issued = digest
-	return nil
+func (s *acceptanceStore) RecordPlan(ctx context.Context, record InventoryRecord, actor Actor, areas ResolveAreas) (adoptionPlan, error) {
+	if s.refusePlan != nil {
+		return adoptionPlan{}, s.refusePlan
+	}
+	plan, err := s.oneInstanceStore.RecordPlan(ctx, record, actor, areas)
+	s.issued = plan.Digest
+	return plan, err
 }
 
 func (s *acceptanceStore) AcceptPlan(_ context.Context, project string, actor Actor, digest string, _ ResolveAreas, _ time.Duration) error {
@@ -105,6 +112,10 @@ func TestAdoptionRequiresExplicitProjectGrant(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &plan))
 	require.NotEmpty(t, plan.Digest)
 	require.Equal(t, plan.Digest, s.issued)
+	// The grant can be revoked after the request was admitted; the store then issues nothing.
+	s.refusePlan = ErrNotFound
+	require.Equal(t, `{"code":"NotFound"}`+"\n", string(previewRequest(t, h, http.MethodPost, "/instance-plans",
+		planRequest{Action: "adopt", Binding: s.record.Binding}, http.StatusNotFound)))
 	accept := func(request map[string]string, status int, body string) {
 		t.Helper()
 		require.Equal(t, body, string(previewRequest(t, h, http.MethodPost, "/instance-adoptions", request, status)))

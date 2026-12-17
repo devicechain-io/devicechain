@@ -92,15 +92,15 @@ func TestFleetPGRequesterDelivery(t *testing.T) {
 	require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding, "discovery alone")
 	require.NoError(t, db.Exec(`UPDATE provider_instances SET spec = '{"imageVersion":"v1.14.0","profile":"default"}' WHERE id = 'instance-1'`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO provider_project_grants (project_id, issuer, subject, incarnation, permission)
-		VALUES ('project-a','issuer','actor','inc1.test','adoption:accept'),
+		VALUES ('project-a','issuer','actor','inc1.test','adoption:plan'),
+		       ('project-a','issuer','actor','inc1.test','adoption:accept'),
 		       ('project-a','issuer','actor','inc1.test','management:authorize')`).Error)
 	actor, _ := previewActor(ctx, "test")
 	record, err := store.PostgresStore.Get(ctx, op.Project, op.Instance)
 	require.NoError(t, err)
 	areas := BuildCatalog("v1.14.0")
-	plan, err := buildPlan(record, actor, time.Now().Add(planLifetime).Truncate(time.Microsecond), areas)
+	plan, err := store.RecordPlan(ctx, record, actor, areas)
 	require.NoError(t, err)
-	require.NoError(t, store.RecordPlan(ctx, record, actor, plan.Digest, plan.ExpiresAt))
 	require.NoError(t, store.AcceptPlan(ctx, op.Project, actor, plan.Digest, areas, time.Minute))
 	require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding, "adoption alone")
 	require.Zero(t, f.kube.creates)
@@ -127,6 +127,10 @@ func TestFleetPGRequesterDelivery(t *testing.T) {
 		require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = false, adopted = true WHERE id = 'instance-1'`).Error)
 		if change == "DELETE FROM provider_adoptions" {
 			require.NoError(t, db.Exec("UPDATE provider_instances SET adopted = false").Error)
+			// The accepted plan was consumed. Adopting again takes a new one.
+			require.ErrorIs(t, store.AcceptPlan(ctx, op.Project, actor, plan.Digest, areas, time.Minute), ErrStaleBinding)
+			plan, err = store.RecordPlan(ctx, record, actor, areas)
+			require.NoError(t, err)
 			require.NoError(t, store.AcceptPlan(ctx, op.Project, actor, plan.Digest, areas, time.Minute))
 		}
 		if change == "DELETE FROM provider_management_authorizations" || change == "DELETE FROM provider_adoptions" {

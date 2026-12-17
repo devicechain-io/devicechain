@@ -123,7 +123,7 @@ paths:
         '400': {description: Invalid plan digest.}
         '401': {description: Console identity required.}
         '404': {description: No matching plan or grant is available in this project.}
-        '409': {description: 'The plan expired, the binding or review changed, or the Instance was already adopted.'}
+        '409': {description: 'The plan expired, the binding or review changed, the plan was already accepted, or the Instance was already adopted.'}
         '503': {description: Inventory unavailable.}
   /instance-plans:
     post:

@@ -22,6 +22,8 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 			InstanceID       string    `gorm:"type:text;not null"`
 			ActorIncarnation string    `gorm:"type:text;not null"`
 			ExpiresAt        time.Time `gorm:"type:timestamptz;not null"`
+			// Set by the acceptance, which a plan allows once.
+			ConsumedAt *time.Time `gorm:"type:timestamptz"`
 		}
 		type providerAdoption struct {
 			PlanDigest       string    `gorm:"type:text;primaryKey"`
@@ -68,6 +70,6 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 				}
 			}
 		}
-		return tx.Exec("CREATE INDEX IF NOT EXISTS ix_provider_adoption_plans_expiry ON provider_adoption_plans (expires_at)").Error
+		return tx.Exec("CREATE INDEX IF NOT EXISTS ix_provider_adoption_plans_expiry ON provider_adoption_plans (project_id, expires_at)").Error
 	},
 })

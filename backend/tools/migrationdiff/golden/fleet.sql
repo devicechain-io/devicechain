@@ -284,7 +284,7 @@ CREATE INDEX idx_audit_tenant_time ON fleet.audit_events USING btree (tenant_id,
 CREATE INDEX ix_cloud_identities_onboarding_id ON fleet.cloud_identities USING btree (onboarding_id);
 CREATE INDEX ix_cloud_operations_unsettled ON fleet.cloud_operations USING btree (cluster_uid) WHERE (NOT ((status = 'DONE'::text) AND ((error_code IS NULL) OR COALESCE((resolution = ANY (ARRAY['RECONCILED'::text, 'QUARANTINED'::text])), false))));
 CREATE INDEX ix_import_records_cluster_uid ON fleet.import_records USING btree (cluster_uid);
-CREATE INDEX ix_provider_adoption_plans_expiry ON fleet.provider_adoption_plans USING btree (expires_at);
+CREATE INDEX ix_provider_adoption_plans_expiry ON fleet.provider_adoption_plans USING btree (project_id, expires_at);
 CREATE INDEX ix_provider_instance_operations_project_instance ON fleet.provider_instance_operations USING btree (project_id, instance_id, created_at);
 CREATE INDEX ix_provider_instance_operations_state_expires ON fleet.provider_instance_operations USING btree (state, expires_at);
 CREATE INDEX ix_provider_instances_project_id ON fleet.provider_instances USING btree (project_id, id);
@@ -437,7 +437,8 @@ CREATE TABLE fleet.provider_adoption_plans (
  cluster_id text NOT NULL,
  instance_id text NOT NULL,
  actor_incarnation text NOT NULL,
- expires_at timestamp with time zone NOT NULL
+ expires_at timestamp with time zone NOT NULL,
+ consumed_at timestamp with time zone
 );
 CREATE TABLE fleet.provider_adoptions (
  plan_digest text NOT NULL,

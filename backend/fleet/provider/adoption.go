@@ -12,30 +12,59 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// RecordPlan keeps proof of issuance. A hash of public fields alone would
-// let a caller choose its own expiry. Expired receipts carry no authority.
-func (s *PostgresStore) RecordPlan(ctx context.Context, record InventoryRecord, actor Actor, digest string, expires time.Time) error {
-	db := s.db.WithContext(ctx)
-	if err := db.Exec("DELETE FROM provider_adoption_plans WHERE project_id = ? AND expires_at <= statement_timestamp()", record.Project).Error; err != nil {
-		return err
-	}
-	return db.Exec(`INSERT INTO provider_adoption_plans
+// RecordPlan builds the plan for record and keeps proof that it was issued. A hash of public
+// fields alone would let a caller choose its own expiry. The planning grant is locked first, so
+// one revoked since the request was admitted issues nothing. The expiry is the database's clock,
+// the one acceptance reads. Expired receipts carry no authority and are removed here; one an
+// acceptance holds is skipped, for the next plan to remove.
+func (s *PostgresStore) RecordPlan(ctx context.Context, record InventoryRecord, actor Actor, areas ResolveAreas) (plan adoptionPlan, err error) {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := requireGrant(tx, record.Project, actor, PermissionPlan); err != nil {
+			return err
+		}
+		if err := tx.Exec(`DELETE FROM provider_adoption_plans WHERE digest IN (
+			SELECT digest FROM provider_adoption_plans WHERE project_id = ? AND expires_at <= statement_timestamp()
+			FOR UPDATE SKIP LOCKED)`, record.Project).Error; err != nil {
+			return err
+		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		// PostgreSQL stores the expiry at microsecond precision. Rebuilding the exact
+		// document at acceptance must produce the same public digest.
+		if plan, err = buildPlan(record, actor, now.Add(planLifetime).Truncate(time.Microsecond), areas); err != nil {
+			return err
+		}
+		return storeReceipt(tx, record, actor, plan)
+	})
+	return plan, err
+}
+
+// storeReceipt keeps the proof of one issued plan. Two requests for the same plan in the same
+// microsecond are the same plan, and share the receipt. Should the instance row or the identity's
+// incarnation, which the digest omits, differ between them, acceptance compares both with the
+// receipt and refuses the plan that did not store it.
+func storeReceipt(tx *gorm.DB, record InventoryRecord, actor Actor, plan adoptionPlan) error {
+	return tx.Exec(`INSERT INTO provider_adoption_plans
 		(digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, digest, record.Project, record.Binding.ClusterID, record.ID, actor.Incarnation, expires).Error
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (digest) DO NOTHING`,
+		plan.Digest, record.Project, record.Binding.ClusterID, record.ID, actor.Incarnation, plan.ExpiresAt).Error
 }
 
 type issuedPlan struct {
 	Digest, ProjectID, ClusterID, InstanceID, ActorIncarnation string
 	ExpiresAt                                                  time.Time
+	ConsumedAt                                                 *time.Time
 }
 
 // The digest pins the actor's issuer and subject, both UIDs, name,
 // generation, declaration resolution and observed differences.
-func (p issuedPlan) check(project string, actor Actor, granted bool, target InventoryRecord, now time.Time, areas ResolveAreas, maxAge time.Duration) error {
-	if !granted || p.ProjectID != project || p.ActorIncarnation != actor.Incarnation || !target.belongsTo(project) {
+func (p issuedPlan) check(project string, actor Actor, target InventoryRecord, now time.Time, areas ResolveAreas, maxAge time.Duration) error {
+	if p.ProjectID != project || p.ActorIncarnation != actor.Incarnation || !target.belongsTo(project) {
 		return ErrNotFound
 	}
-	if target.Adopted || target.ID != p.InstanceID || target.Binding.ClusterID != p.ClusterID ||
+	if p.ConsumedAt != nil || target.Adopted || target.ID != p.InstanceID || target.Binding.ClusterID != p.ClusterID ||
 		!now.Before(p.ExpiresAt) || checkAdoption(project, target.Binding, target, now, maxAge) != nil {
 		return ErrStaleBinding
 	}
@@ -51,15 +80,20 @@ func (s *PostgresStore) adoptionQuery(ctx context.Context, project, instance str
 		Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: clause.CurrentTable}})
 }
 
-func lockedGrant(tx *gorm.DB, project string, actor Actor, permission string) (bool, error) {
+// requireGrant holds the grant until the transaction ends, so a revocation either precedes the
+// decision it allows, which is then refused, or waits for it.
+func requireGrant(tx *gorm.DB, project string, actor Actor, permission string) error {
 	if actor.Issuer == "" || actor.Subject == "" || actor.Incarnation == "" || actor.Sid == "" {
-		return false, nil
+		return ErrNotFound
 	}
 	var granted bool
 	err := tx.Raw(`SELECT true FROM provider_project_grants
 		WHERE project_id = ? AND issuer = ? AND subject = ? AND incarnation = ? AND permission = ? FOR SHARE`,
 		project, actor.Issuer, actor.Subject, actor.Incarnation, permission).Scan(&granted).Error
-	return granted, err
+	if err != nil || granted {
+		return err
+	}
+	return ErrNotFound
 }
 
 // Observe updates the cluster before the instances. Take locks in that order
@@ -76,12 +110,17 @@ func lockCluster(tx *gorm.DB, project, cluster string) error {
 	return nil
 }
 
-// AcceptPlan serializes even different plans for the same inventory row.
+// AcceptPlan serializes even different plans for the same inventory row, and consumes the plan's
+// receipt: a digest is accepted once, even if its adoption is removed before it would expire.
+// Locks are taken in one order by every writer here: grant, receipt, cluster, instance.
 // Keep adopted set for overlapping readers. It confers no management rights.
 func (s *PostgresStore) AcceptPlan(ctx context.Context, project string, actor Actor, digest string, areas ResolveAreas, maxAge time.Duration) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := requireGrant(tx, project, actor, PermissionAccept); err != nil {
+			return err
+		}
 		var plan issuedPlan
-		q := tx.Raw(`SELECT * FROM provider_adoption_plans WHERE project_id = ? AND digest = ? FOR SHARE`,
+		q := tx.Raw(`SELECT * FROM provider_adoption_plans WHERE project_id = ? AND digest = ? FOR UPDATE`,
 			project, digest).Scan(&plan)
 		if q.Error != nil {
 			return q.Error
@@ -96,15 +135,11 @@ func (s *PostgresStore) AcceptPlan(ctx context.Context, project string, actor Ac
 		if err != nil {
 			return err
 		}
-		granted, err := lockedGrant(tx, project, actor, PermissionAccept)
-		if err != nil {
-			return err
-		}
 		now, err := rdb.WallNow(tx, time.Now)
 		if err != nil {
 			return err
 		}
-		if err := plan.check(project, actor, granted, target, now, areas, maxAge); err != nil {
+		if err := plan.check(project, actor, target, now, areas, maxAge); err != nil {
 			return err
 		}
 		b := target.Binding
@@ -117,6 +152,9 @@ func (s *PostgresStore) AcceptPlan(ctx context.Context, project string, actor Ac
 			if rdb.IsUniqueViolation(err) {
 				return ErrStaleBinding
 			}
+			return err
+		}
+		if err := tx.Exec("UPDATE provider_adoption_plans SET consumed_at = ? WHERE digest = ?", now, digest).Error; err != nil {
 			return err
 		}
 		return tx.Exec("UPDATE provider_instances SET adopted = true WHERE project_id = ? AND id = ?", project, target.ID).Error
@@ -134,12 +172,19 @@ const adoptionJoin = `JOIN provider_adoptions a ON a.project_id = provider_insta
 // to one accepted plan. Removing that adoption cascades to its authorization.
 func (s *PostgresStore) AuthorizeManagement(ctx context.Context, project, instance, digest string, actor Actor) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		granted, err := lockedGrant(tx, project, actor, "management:authorize")
-		if err != nil {
+		if err := requireGrant(tx, project, actor, "management:authorize"); err != nil {
 			return err
 		}
-		if !granted {
-			return ErrNotFound
+		var cluster string
+		if err := tx.Raw(`SELECT cluster_id FROM provider_adoptions WHERE project_id = ? AND instance_id = ? AND plan_digest = ?`,
+			project, instance, digest).Scan(&cluster).Error; err != nil {
+			return err
+		}
+		if cluster == "" {
+			return ErrStaleBinding
+		}
+		if err := lockCluster(tx, project, cluster); err != nil {
+			return err
 		}
 		var present bool
 		if err := tx.Raw(`SELECT true FROM provider_instances `+adoptionJoin+`

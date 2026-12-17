@@ -104,8 +104,8 @@ func (s oneInstanceStore) AdoptionTarget(_ context.Context, _, _, _ string) (Inv
 	return s.record, nil
 }
 
-func (oneInstanceStore) RecordPlan(context.Context, InventoryRecord, Actor, string, time.Time) error {
-	return nil
+func (oneInstanceStore) RecordPlan(_ context.Context, record InventoryRecord, actor Actor, areas ResolveAreas) (adoptionPlan, error) {
+	return buildPlan(record, actor, time.Now().Add(planLifetime).Truncate(time.Microsecond), areas)
 }
 
 func (oneInstanceStore) AcceptPlan(context.Context, string, Actor, string, ResolveAreas, time.Duration) error {

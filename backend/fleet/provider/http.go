@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -84,7 +85,7 @@ type Store interface {
 	List(context.Context, string, string, string, int) ([]InventoryRecord, error)
 	Get(context.Context, string, string) (InventoryRecord, error)
 	AdoptionTarget(context.Context, string, string, string) (InventoryRecord, error)
-	RecordPlan(context.Context, InventoryRecord, Actor, string, time.Time) error
+	RecordPlan(context.Context, InventoryRecord, Actor, ResolveAreas) (adoptionPlan, error)
 	AcceptPlan(context.Context, string, Actor, string, ResolveAreas, time.Duration) error
 }
 
@@ -92,6 +93,10 @@ type Store interface {
 type ResolveAreas func(release, profile string, extra []string) ([]string, error)
 
 var ErrUnknownRelease = errors.New("release catalog unavailable")
+
+// errUnresolvedDeclaration is a declaration the catalog cannot resolve: the caller's to fix, not
+// a failure of the store that issues its plan.
+var errUnresolvedDeclaration = errors.New("declaration cannot be resolved")
 
 // BuildCatalog exposes the area catalog shipped with this build under its release.
 func BuildCatalog(buildRelease string) ResolveAreas {
@@ -368,25 +373,22 @@ func (h *handler) plan(w http.ResponseWriter, r *http.Request, project string, a
 		storeError(w, err)
 		return
 	}
-	now := h.now().UTC()
-	if err := checkAdoption(project, request.Binding, record, now, h.maxAge); err != nil {
+	if err := checkAdoption(project, request.Binding, record, h.now(), h.maxAge); err != nil {
 		storeError(w, err)
 		return
 	}
-	// PostgreSQL stores the expiry at microsecond precision. Rebuilding the
-	// exact document at acceptance must produce the same public digest.
-	plan, err := buildPlan(record, actor, now.Add(planLifetime).Truncate(time.Microsecond), h.areas)
+	plan, err := h.store.RecordPlan(r.Context(), record, actor, h.areas)
 	if errors.Is(err, ErrUnknownRelease) {
 		writeJSON(w, http.StatusUnprocessableEntity, releaseCatalogRefusal{
 			Code: "ReleaseCatalogUnavailable", Release: record.Spec.ImageVersion,
 		})
 		return
 	}
-	if err != nil {
+	if errors.Is(err, errUnresolvedDeclaration) {
 		fail(w, http.StatusUnprocessableEntity, "DeclarationCannotBeResolved")
 		return
 	}
-	if err := h.store.RecordPlan(r.Context(), record, actor, plan.Digest, plan.ExpiresAt); err != nil {
+	if err != nil {
 		storeError(w, err)
 		return
 	}
@@ -397,7 +399,7 @@ func buildPlan(record InventoryRecord, actor Actor, expires time.Time, areas Res
 	release := record.Spec.ImageVersion
 	resolved, err := areas(release, record.Spec.Profile, record.Spec.ExtraFunctionalAreas)
 	if err != nil {
-		return adoptionPlan{}, err
+		return adoptionPlan{}, fmt.Errorf("%w: %w", errUnresolvedDeclaration, err)
 	}
 	plan := adoptionPlan{
 		Action: "adopt", Project: record.Project, Actor: actor, Binding: record.Binding,

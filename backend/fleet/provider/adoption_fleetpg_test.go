@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-fleet/internal/pgtest"
 	"github.com/devicechain-io/dc-fleet/schema"
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -121,7 +122,7 @@ func TestFleetPGRejectChangedAdoption(t *testing.T) {
 				p, err := buildPlan(f.record, f.actor, time.Now().Add(-time.Second).Truncate(time.Microsecond), BuildCatalog("v1.14.0"))
 				require.NoError(t, err)
 				digest = p.Digest
-				require.NoError(t, f.RecordPlan(ctx, f.record, f.actor, digest, p.ExpiresAt))
+				require.NoError(t, storeReceipt(f.db, f.record, f.actor, p))
 			case "instance UID", "enrollment", "generation":
 				e := verifiedEnrollment("enrollment-1")
 				switch name {
@@ -183,11 +184,160 @@ func TestFleetPGManagementIsSeparate(t *testing.T) {
 		}
 	}
 	require.NoError(t, f.db.Exec("DELETE FROM provider_adoptions").Error)
+	require.NoError(t, f.db.Exec("UPDATE provider_instances SET adopted = false").Error)
 	_, err = store.Get(ctx, "project-a", f.record.ID)
 	require.ErrorIs(t, err, ErrStaleBinding)
 	var n int64
 	require.NoError(t, f.db.Raw("SELECT count(*) FROM provider_management_authorizations").Scan(&n).Error)
 	require.Zero(t, n)
+
+	// Removing the adoption does not revive the plan it came from, though the plan has not
+	// expired. Adopting again takes a new one.
+	previewRequest(t, f.h, http.MethodPost, path, body, http.StatusConflict)
+	previewRequest(t, f.h, http.MethodPost, path, map[string]string{"digest": f.plan(t)}, http.StatusNoContent)
+}
+
+// Management needs the exact adopted instance, on a connected cluster under its own enrollment,
+// and is authorized once.
+func TestFleetPGAuthorizationNeedsTheAdoptedInstance(t *testing.T) {
+	f := newAdoptionFixture(t)
+	digest := f.plan(t)
+	require.NoError(t, f.AcceptPlan(t.Context(), "project-a", f.actor, digest, BuildCatalog("v1.14.0"), time.Minute))
+	require.NoError(t, f.db.Exec(`INSERT INTO provider_project_grants VALUES
+		('project-a','issuer','actor','inc1.test','management:authorize'),
+		('project-b','issuer','actor','inc1.test','management:authorize')`).Error)
+	for _, change := range []string{
+		"UPDATE provider_instances SET deleting = true",
+		"UPDATE provider_instances SET adopted = false",
+		"UPDATE provider_instances SET instance_uid = 'other'",
+		"UPDATE provider_instances SET instance_name = 'other'",
+		"UPDATE provider_instances SET enrollment_uid = 'other'",
+		"UPDATE provider_clusters SET connected = false",
+		"UPDATE provider_clusters SET enrollment_verified = false",
+		"UPDATE provider_clusters SET registered_enrollment_uid = 'other'",
+		"UPDATE provider_clusters SET current_enrollment_uid = 'other'",
+	} {
+		tx := f.db.Begin()
+		require.NoError(t, tx.Error)
+		require.NoError(t, tx.Exec(change).Error, change)
+		require.ErrorIs(t, NewPostgresStore(tx).AuthorizeManagement(t.Context(), "project-a", f.record.ID, digest, f.actor), ErrStaleBinding, change)
+		require.NoError(t, tx.Rollback().Error)
+	}
+	authorize := func(project, instance string) error {
+		return f.AuthorizeManagement(t.Context(), project, instance, digest, f.actor)
+	}
+	require.ErrorIs(t, authorize("project-b", f.record.ID), ErrStaleBinding)
+	require.ErrorIs(t, authorize("project-a", "other"), ErrStaleBinding)
+	require.NoError(t, authorize("project-a", f.record.ID))
+	require.ErrorIs(t, authorize("project-a", f.record.ID), ErrStaleBinding, "authorized already")
+}
+
+// refusedByLock runs stmt on a connection of its own, which gives up waiting at once.
+func (f adoptionFixture) refusedByLock(t *testing.T, stmt string) bool {
+	t.Helper()
+	tx := f.db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("SET LOCAL lock_timeout = '200ms'").Error)
+	err := tx.Exec(stmt).Error
+	if !rdb.IsLockNotAvailable(err) {
+		require.NoError(t, err)
+	}
+	return err != nil
+}
+
+// Each write holds what it decided on until it commits: the grant that allows it, and for an
+// adoption or an authorization the cluster whose enrollment it compared. A revocation or an
+// observation either comes first and is seen, or waits.
+func TestFleetPGDecisionsHoldTheirGrantAndCluster(t *testing.T) {
+	f := newAdoptionFixture(t)
+	areas, digest := BuildCatalog("v1.14.0"), f.plan(t)
+	require.NoError(t, f.db.Exec("INSERT INTO provider_project_grants VALUES ('project-a','issuer','actor','inc1.test','management:authorize')").Error)
+	const cluster = "UPDATE provider_clusters SET current_enrollment_uid = current_enrollment_uid"
+	for _, tc := range []struct {
+		permission string
+		run        func(*PostgresStore) error
+		cluster    bool
+	}{
+		{PermissionPlan, func(s *PostgresStore) error {
+			_, err := s.RecordPlan(t.Context(), f.record, f.actor, areas)
+			return err
+		}, false},
+		{PermissionAccept, func(s *PostgresStore) error {
+			return s.AcceptPlan(t.Context(), "project-a", f.actor, digest, areas, time.Minute)
+		}, true},
+		{"management:authorize", func(s *PostgresStore) error {
+			return s.AuthorizeManagement(t.Context(), "project-a", f.record.ID, digest, f.actor)
+		}, true},
+	} {
+		t.Run(tc.permission, func(t *testing.T) {
+			revoke := "DELETE FROM provider_project_grants WHERE project_id = 'project-a' AND permission = '" + tc.permission + "'"
+			require.False(t, f.refusedByLock(t, revoke), "nothing holds the grant yet")
+			tx := f.db.Begin()
+			require.NoError(t, tx.Error)
+			require.NoError(t, tc.run(NewPostgresStore(tx)))
+			require.True(t, f.refusedByLock(t, revoke))
+			require.Equal(t, tc.cluster, f.refusedByLock(t, cluster))
+			require.NoError(t, tx.Commit().Error)
+
+			// Revoked first, the same write is refused and leaves nothing.
+			tx = f.db.Begin()
+			require.NoError(t, tx.Error)
+			require.NoError(t, tx.Exec(revoke).Error)
+			require.ErrorIs(t, tc.run(NewPostgresStore(tx)), ErrNotFound)
+			require.NoError(t, tx.Rollback().Error)
+		})
+	}
+}
+
+// An observation locks the cluster and then its instances. While one holds the cluster, an
+// authorization must be waiting for it with no instance locked, or the two would deadlock.
+func TestFleetPGAuthorizationLocksTheClusterFirst(t *testing.T) {
+	f := newAdoptionFixture(t)
+	digest := f.plan(t)
+	require.NoError(t, f.AcceptPlan(t.Context(), "project-a", f.actor, digest, BuildCatalog("v1.14.0"), time.Minute))
+	require.NoError(t, f.db.Exec("INSERT INTO provider_project_grants VALUES ('project-a','issuer','actor','inc1.test','management:authorize')").Error)
+	observation := f.db.Begin()
+	require.NoError(t, observation.Error)
+	defer observation.Rollback()
+	require.NoError(t, observation.Exec("UPDATE provider_clusters SET connected = connected").Error)
+	done := make(chan error, 1)
+	go func() { done <- f.AuthorizeManagement(t.Context(), "project-a", f.record.ID, digest, f.actor) }()
+	require.Eventually(t, func() bool {
+		var waiting int64
+		require.NoError(t, f.db.Raw(`SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`).Scan(&waiting).Error)
+		return waiting == 1
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, observation.Exec("SELECT 1 FROM provider_instances FOR UPDATE NOWAIT").Error)
+	require.NoError(t, observation.Commit().Error)
+	require.NoError(t, <-done)
+}
+
+// The expiry comes from the database's clock, and the same plan issued twice in one microsecond
+// is one receipt rather than an error.
+func TestFleetPGIssuedPlansUseTheDatabaseClock(t *testing.T) {
+	f := newAdoptionFixture(t)
+	plan, err := f.RecordPlan(t.Context(), f.record, f.actor, BuildCatalog("v1.14.0"))
+	require.NoError(t, err)
+	require.NoError(t, storeReceipt(f.db, f.record, f.actor, plan))
+	var receipts []time.Time
+	require.NoError(t, f.db.Raw("SELECT expires_at FROM provider_adoption_plans WHERE digest = ?", plan.Digest).Scan(&receipts).Error)
+	require.Len(t, receipts, 1)
+	require.True(t, receipts[0].Equal(plan.ExpiresAt))
+
+	// The pod's clock and the database's agree here, so give this transaction a database clock
+	// of its own.
+	tx := f.db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	var area string
+	require.NoError(t, tx.Raw("SELECT quote_ident(current_schema())").Scan(&area).Error)
+	require.NoError(t, tx.Exec("CREATE FUNCTION "+area+".clock_timestamp() RETURNS timestamptz LANGUAGE sql AS $$ SELECT timestamptz '2040-01-01 00:00:00Z' $$").Error)
+	require.NoError(t, tx.Exec("SET LOCAL search_path = "+area+", pg_catalog").Error)
+	plan, err = NewPostgresStore(tx).RecordPlan(t.Context(), f.record, f.actor, BuildCatalog("v1.14.0"))
+	require.NoError(t, err)
+	require.Equal(t, time.Date(2040, 1, 1, 0, 15, 0, 0, time.UTC), plan.ExpiresAt)
 }
 
 // An answer about a plan must not tell a caller in one project anything about another:
@@ -219,7 +369,8 @@ func TestFleetPGAcceptanceAnswersRevealNoOtherProject(t *testing.T) {
 	// the same as a digest never issued.
 	require.NoError(t, f.db.Exec("UPDATE provider_adoption_plans SET expires_at = statement_timestamp() - interval '1 second'").Error)
 	accept("project-a", digest, http.StatusConflict, `{"code":"StaleBinding"}`+"\n")
-	require.NoError(t, f.RecordPlan(t.Context(), f.record, f.actor, unissued, time.Now().Add(time.Minute)))
+	_, err := f.RecordPlan(t.Context(), f.record, f.actor, BuildCatalog("v1.14.0"))
+	require.NoError(t, err)
 	accept("project-a", digest, http.StatusNotFound, missing)
 }
 

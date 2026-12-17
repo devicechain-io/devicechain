@@ -19,6 +19,7 @@ To accept a plan, grant the same identity `adoption:accept` in that project and 
 Plans issued by older pods have no stored receipt. Request a fresh plan if the receipt is missing.
 Success returns 204 and inventory shows `observeOnly`.
 
+A plan is accepted once, even if its adoption is removed before the plan would expire; adopting again needs a new plan.
 Repeated acceptance returns 409 `StaleBinding` while the plan's receipt is stored. The first plan issued
 in the project after the receipt expires removes it, and repeated acceptance then returns 404 `NotFound`,
 the same answer as for a digest that was never issued or belongs to another project.
