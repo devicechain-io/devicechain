@@ -87,7 +87,7 @@ inquilino. Están autorizados para el superusuario o el operador:
 | `/api/ai-inference/admin/graphql` | proveedores de inferencia registrados por el operador y solicitudes de inferencia admitidas por día (`tenantInferenceUsage`, Preview) |
 | `/api/outbound-connectors/admin/graphql` | intentos diarios de envío de conectores (`tenantConnectorUsage`, Preview) |
 | `/api/event-management/admin/graphql` | uso de eventos por inquilino (`tenantEventUsage`), de solo lectura, para operadores |
-| `/api/device-management/admin/graphql` | Inicializar el emisor de evidencia de cambios masivos y publicar su documento de confianza público. |
+| `/api/device-management/admin/graphql` | inicialización del emisor de evidencia de cambios masivos y publicación de su documento de confianza público |
 
 Ambas consultas de uso en vista previa requieren `usage:read`. Indique `tenant`, `from` y `to` para un máximo de 366 días UTC, incluidas ambas fechas (`YYYY-MM-DD`). Cada `count` es un límite inferior por fecha de registro (`quality` vale `LOWER_BOUND`). Un cero puede indicar que faltan registros.
 
@@ -1364,12 +1364,12 @@ la versión que instale el cumplimiento, que es v1.10: cuando una instancia term
 ella, el cumplimiento devuelve `ENFORCED`. Un error de lectura del catálogo devuelve `UNREADABLE`
 y conserva los demás datos. Solo un trigger habilitado `ALWAYS` cuenta como `ENFORCED`;
 los modos ordinario, solo réplica y deshabilitado devuelven `DISABLED`. La ausencia o falta de
-coincidencia devuelve `NOT_INSTALLED`. La consulta cuenta filas, así que trátela como un diagnóstico que se ejecuta cuando se necesita la respuesta, no como algo que consultar periódicamente. La comprobación de preparación entró en vista previa en la v1.9 y está cubierta desde la v1.11.
+coincidencia devuelve `NOT_INSTALLED`. La consulta cuenta filas, así que trátela como un diagnóstico que se ejecuta cuando se necesita la respuesta, no como algo que consultar periódicamente. La comprobación de preparación entró en vista previa en v1.9 y está cubierta desde v1.11.
 
 Desde la v1.10, `executableKinds` incluye `config.set` cuando la aplicación es `ENFORCED` y el
 recuento de filas huérfanas es cero, los mismos dos hechos que comprueban `startBulkChange` y
 `resumeBulkChange`; en otro caso está vacío. Las consultas y mutaciones originales de cambios masivos,
-entre ellas `planBulkChange`, `createBulkChange` y `startBulkChange`, están cubiertas desde la v1.12.
+entre ellas `planBulkChange`, `createBulkChange` y `startBulkChange`, están cubiertas desde v1.12.
 Consulta [Cambios masivos en dispositivos](../guides/bulk-changes.md).
 
 El comando de preparación muestra estos datos y solo termina con éxito si el estado es
@@ -1382,7 +1382,7 @@ dcctl bulk-change readiness --tenant acme --email ops@example.com --password <pa
 
 ## Instantáneas de destino de flota {#fleet-target-snapshots}
 
-Cubiertas desde la v1.13. Una instantánea de destino de flota es una lista congelada de los dispositivos
+Cubiertas desde v1.13. Una instantánea de destino de flota es una lista congelada de los dispositivos
 de un grupo de dispositivos. La instantánea conserva las identidades de los dispositivos que capturó aunque el grupo de origen
 cambie después. Un lector de todo el inquilino ve la lista almacenada. Un lector con ámbito ve solo
 los dispositivos de esa lista que siguen existiendo y que puede leer actualmente dentro de su ámbito. El plano de datos por inquilino de
@@ -1423,11 +1423,11 @@ leer cuando se creó la instantánea, y `deviceCount` cuenta esos. Una instantá
 persona con su propio token de acceso: un agente o una identidad de servicio puede leer una y no
 puede crear una (`AGENT_NOT_PERMITTED`).
 
-La consulta de capacidades mediante `bulkChangeSnapshotCapabilities` está cubierta desde la v1.18. Ejecutar un cambio masivo `config.set` sobre una instantánea sigue siendo una función en vista previa que requiere activación explícita. Comprueba `startActivated` antes de iniciarlo. Los lotes de comandos y los despliegues de actualizaciones no admiten instantáneas como destino.
+El descubrimiento de capacidades de instantáneas mediante `bulkChangeSnapshotCapabilities` sigue en vista previa en v1.17 y quedará cubierto a partir de v1.18. Ejecutar un cambio masivo `config.set` sobre una instantánea sigue siendo una función en vista previa que requiere activación explícita. Comprueba `startActivated` antes de crear, iniciar o reanudar el cambio. Los lotes de comandos y los despliegues de actualizaciones no admiten instantáneas como destino.
 
 ## Resúmenes de estado de flota {#fleet-state-summaries}
 
-Cubiertos desde la v1.14. `fleetStateSummary` cuenta los dispositivos de un destino según una dimensión,
+Cubiertos desde v1.14. `fleetStateSummary` cuenta los dispositivos de un destino según una dimensión,
 para que veas cómo está un conjunto de dispositivos antes de cambiarlo y después. Lo ofrece el
 plano de datos por inquilino de device-management, requiere `device:read` y no escribe nada.
 

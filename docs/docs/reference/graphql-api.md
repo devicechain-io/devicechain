@@ -83,7 +83,7 @@ are authorized for the superuser or operator:
 | `/api/ai-inference/admin/graphql` | operator-registered inference providers and daily inference admissions (`tenantInferenceUsage`, Preview) |
 | `/api/outbound-connectors/admin/graphql` | daily connector dispatch attempts (`tenantConnectorUsage`, Preview) |
 | `/api/event-management/admin/graphql` | per-tenant event usage (`tenantEventUsage`), read-only, for operators |
-| `/api/device-management/admin/graphql` | Initialize the bulk-change evidence issuer and publish its public trust document. |
+| `/api/device-management/admin/graphql` | initialization of the bulk-change evidence issuer and publication of its public trust document |
 
 Both Preview usage queries require `usage:read`. Pass `tenant`, `from` and `to` for up to 366 UTC days, including both dates (`YYYY-MM-DD`). Each `count` is a lower bound by receipt date (`quality` is `LOWER_BOUND`). A zero can mean that receipts are missing.
 
@@ -1354,7 +1354,7 @@ devices it can read now, whatever it could read when the snapshot was made, and 
 those. A snapshot is created by a person under their own access token: an agent or a service
 identity can read one and cannot create one (`AGENT_NOT_PERMITTED`).
 
-Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covered from v1.18. Running a `config.set` bulk change against a snapshot remains an opt-in Preview feature. Check `startActivated` before starting it. Command batches and update rollouts cannot target a snapshot.
+Snapshot capability discovery through `bulkChangeSnapshotCapabilities` remains in Preview in v1.17 and will be covered from v1.18. Running `config.set` against a snapshot remains an opt-in Preview feature. Check `startActivated` before creating, starting or resuming the change. Command batches and update rollouts cannot target a snapshot.
 
 ## Fleet state summaries {#fleet-state-summaries}
 

@@ -162,7 +162,16 @@ posteriores.
 
 {/* TODO(screenshot): role-detail, a tenant role with the grouped authority checklist. */}
 
-`fleet:operate` autoriza los [cambios masivos](../guides/bulk-changes.md) y su comprobación de preparación. Un cambio masivo también requiere `device:write`. No se incluye en ningún rol integrado, aunque `*` ya lo satisface. Concédelo a roles personalizados solo después de que haya finalizado el despliegue de la actualización: un pod antiguo de user-management rechaza cualquier edición de un rol que contenga un permiso desconocido, incluso una edición no relacionada de un rol que ya lo tenga.
+Los permisos necesarios para los [cambios masivos](../guides/bulk-changes.md) dependen de la operación.
+
+| Operación | Permisos necesarios |
+| --- | --- |
+| Comprobar la preparación o consultar las capacidades de instantáneas | `fleet:operate` |
+| Leer cambios masivos o sus líneas | `device:read` |
+| Planificar, crear, iniciar, reanudar, revertir o resolver líneas ambiguas | `device:write` y `fleet:operate` |
+| Pausar o abortar | `device:write` |
+
+Ningún rol integrado incluye explícitamente el permiso `fleet:operate`, aunque `*` ya lo concede. Concédelo a roles personalizados solo cuando haya finalizado la actualización gradual. Un pod antiguo de user-management rechaza cualquier edición de un rol que contenga un permiso desconocido, incluso si se modifica otra cosa.
 
 `intent:read` e `intent:write` pertenecen a las intenciones declaradas, que ofrece el área de automatización (una vista previa) donde esa área está desplegada. `intent:read` permite a un rol leer los límites del área, las intenciones del inquilino con sus versiones y el estado, los planes registrados y el informe de sombra de cada intención publicada: lo que haría la intención si actuara, contado a partir del registro deseado (la configuración que DeviceChain conserva para cada dispositivo, no lo que el dispositivo ha informado); `intent:write` le permite crearlas, editarlas, publicarlas, revertirlas a una versión anterior, suspenderlas, reanudarlas y retirarlas. Publicar y revertir requieren además `device:read`, y suspender se permite con `alarm:write` en lugar de `intent:write`. Solo una persona cambia una intención: a los agentes y a los tokens de servicio se les rechaza cualquier cambio. Previsualizar un documento de intención con `previewIntent`, que no almacena nada, requiere `intent:write` y `device:read` a la vez, porque su respuesta informa sobre los dispositivos a los que apunta el documento; también se rechaza a los agentes y a los tokens de servicio. Ninguno se incluye en un rol integrado ni se da a todos los miembros, aunque `*` ya satisface ambos. Igual que con `fleet:operate`, concédelos a roles personalizados solo después de que haya finalizado el despliegue de la actualización.
 

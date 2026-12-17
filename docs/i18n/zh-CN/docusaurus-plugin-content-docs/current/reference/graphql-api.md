@@ -77,7 +77,7 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `/api/ai-inference/admin/graphql` | 运维人员注册的推理提供商和每日接纳的推理请求数（`tenantInferenceUsage`，Preview） |
 | `/api/outbound-connectors/admin/graphql` | 连接器每日尝试发送的次数（`tenantConnectorUsage`，Preview） |
 | `/api/event-management/admin/graphql` | 每个租户的事件用量（`tenantEventUsage`），只读，供运维人员使用 |
-| `/api/device-management/admin/graphql` | 初始化批量变更证据签发者并发布其公开信任文档。 |
+| `/api/device-management/admin/graphql` | 初始化批量变更证据签发者并发布其公开信任文档 |
 
 这两项预览用量查询都需要 `usage:read` 权限。传入 `tenant`、`from` 和 `to`，最多查询 366 个 UTC 日，包含起止日期（`YYYY-MM-DD`）。每个 `count` 都是按回执日期统计的下限（`quality` 为 `LOWER_BOUND`）。计数为零也可能是因为回执缺失。
 
@@ -1111,7 +1111,7 @@ dcctl bulk-change readiness --tenant acme --email ops@example.com --password <pa
 当前可以读取的设备，`deviceCount` 统计的也是这些设备。快照由个人使用自己的访问令牌创建：
 代理或服务身份可以读取快照，但不能创建快照（`AGENT_NOT_PERMITTED`）。
 
-通过 `bulkChangeSnapshotCapabilities` 查询快照能力的功能自 v1.18 起受兼容性保障。针对快照执行 `config.set` 批量变更仍是需要显式启用的预览功能。启动前请检查 `startActivated`。命令批次和更新发布不能以快照为目标。
+通过 `bulkChangeSnapshotCapabilities` 发现快照能力的功能在 v1.17 中仍处于预览阶段，自 v1.18 起将受兼容性保障。针对快照执行 `config.set` 批量变更仍是需要显式启用的预览功能。创建、启动或恢复变更前，请检查 `startActivated`。命令批次和更新发布不能以快照为目标。
 
 ## 设备群状态汇总 {#fleet-state-summaries}
 
