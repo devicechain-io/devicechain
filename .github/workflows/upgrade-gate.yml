@@ -56,8 +56,7 @@
 #
 # Tools beyond the runner defaults (docker, kubectl, helm, git, curl are
 # preinstalled): kind and tofu always; ko + a frontend docker build on the --build
-# path only. Everything runs on ONE runner, because everything lives in one kind
-# cluster on it.
+# path only. Each drill runner owns its kind cluster and its seed receipts.
 
 name: upgrade-gate
 
@@ -179,9 +178,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Granted here rather than at the top of the file, because a job-level block
-    # REPLACES the workflow-level one: this is the only job that reads the API, and
-    # `drill` — the job that builds images and runs a cluster — keeps the narrower
-    # set it already had.
+    # REPLACES the workflow-level one: only this job reads the pull request, only
+    # `claims` reads the run's own jobs and artifacts, and `drill` — the job that
+    # builds images — keeps the narrower set it already had.
     #
     # The API is asked which files the pull request changed because that is the same
     # set GitHub's own `paths:` filter would have consulted. A merge-base diff would
@@ -265,7 +264,13 @@ jobs:
     # and settled across a held roll, the old pod restarted after the hook, and the
     # repair control that must wait out its whole 150 s bound before it is released.
     timeout-minutes: ${{ inputs.build == false && 90 || 120 }}
-    steps:
+    outputs: &drill_outputs
+      mode: ${{ steps.drillmode.outputs.mode }}
+      baseline: ${{ steps.baseline.outputs.baseline }}
+      before: ${{ steps.before.outputs.images }}
+      after: ${{ steps.after.outputs.images }}
+      passed: ${{ steps.verdict.outputs.passed }}
+    steps: &drill_steps
       # 🔴 fetch-depth: 0 IS REQUIRED, twice over. The rig `git archive`s the
       # baseline tag out of THIS checkout to build that release's own dcctl, and
       # the derivation below reads the tag list. A shallow clone has neither, and
@@ -560,7 +565,68 @@ jobs:
       # `up` is COMMON to both drills: both need the baseline installed and seeded,
       # because both measure what happens to those rows.
       - name: Install the baseline and seed one of every entity
-        run: hack/upgrade-rig.sh up
+        if: github.job == 'drill' || env.DC_UPGRADE_MODE == 'data'
+        run: |
+          if [[ "$GITHUB_JOB" == claims ]]; then
+            DC_UPGRADE_PREBUILD='' hack/upgrade-rig.sh up
+          else
+            hack/upgrade-rig.sh up
+          fi
+
+      - name: Record installed baseline images
+        id: before
+        if: env.DC_UPGRADE_MODE == 'data'
+        run: hack/upgrade-rig.sh images baseline
+
+      # The frontend Docker build and the ko builds must reach both clusters
+      # byte-for-byte. Transfer only the completed throwaway image registry.
+      - name: Pack the built target
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build'
+        run: docker cp kind-registry:/var/lib/registry/docker - > "$RUNNER_TEMP/registry.tar"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build'
+        with:
+          name: target-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/registry.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Wait for this attempt's built target
+        if: github.job == 'claims' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build'
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          name="target-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          while true; do
+            # The builder's state is read first, so a builder that has ended can no longer
+            # add the artifact the second read looks for. A failed read is tried again.
+            drill="$(gh api --paginate "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name | test("(^|/ )drill$")) | .status')" || drill=unread
+            count="$(gh api "$run/artifacts?name=$name" --jq '.artifacts | length')" || count=unread
+            case "$count:$drill" in
+              1:*) break ;;
+              0:completed)
+                echo "::error::The drill job ended without handing over a target in this attempt. See its log. If only failed jobs were re-run, re-run all jobs instead."
+                exit 1
+                ;;
+              0:* | unread:*) sleep 15 ;;
+              *) echo "::error::Unexpected artifact count for $name: $count"; exit 1 ;;
+            esac
+          done
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.job == 'claims' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build'
+        with:
+          name: target-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/target
+
+      - name: Load the built target into the claims registry
+        if: github.job == 'claims' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build'
+        run: hack/upgrade-rig.sh import-target "$RUNNER_TEMP/target/registry.tar"
 
       # The egress NetworkPolicy is API-VALIDATED here, because this job already has
       # the one thing that can do it: a real API server.
@@ -605,6 +671,7 @@ jobs:
       # accepting every invalid prefix we planted. It would turn this step green over
       # precisely the defect it was written to catch.
       - name: The egress NetworkPolicy is valid Kubernetes
+        if: github.job == 'drill'
         run: |
           set -euo pipefail
           ctx=kind-devicechain-upgrade
@@ -632,7 +699,7 @@ jobs:
       # BASELINE. A failure here must not stand between the drill and its primary result, so it
       # does not stop the job; the review-roll step below then fails for want of its state.
       - name: Record a review approval on the baseline for the review-roll phase to carry across
-        if: env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         continue-on-error: true
         run: hack/upgrade-rig.sh reviewroll-seed
 
@@ -647,6 +714,11 @@ jobs:
       - name: The shared broker login -- kept by the first upgrade, retired by the second
         if: env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh logins
+
+      - name: Record upgraded images after the broker-login rollout
+        id: after
+        if: env.DC_UPGRADE_MODE == 'data'
+        run: hack/upgrade-rig.sh images target
 
       - name: THE DRILL -- every seeded row must read back unchanged
         if: env.DC_UPGRADE_MODE == 'data'
@@ -681,6 +753,12 @@ jobs:
         if: env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh tablesweep
 
+      - name: Pin old claim writers and verify exact readiness blockers under SHADOW
+        if: github.job == 'claims' && env.DC_UPGRADE_MODE == 'data'
+        env:
+          DC_CLAIMS_EVIDENCE: ${{ runner.temp }}/claims.jsonl
+        run: hack/upgrade-rig.sh claims
+
       # The check on the checks. A verify whose ability to FAIL has not been shown
       # in this session has certified nothing -- it would report the same green
       # against an instance that had lost everything. The sweep's control carries
@@ -689,7 +767,7 @@ jobs:
       # same damage. Without that second half the two checks might be seeing the
       # same thing.
       - name: Negative controls -- break the instance three ways, require the right check to notice
-        if: env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh control
 
       # 🔴 THIS MUST BE GREEN NOW, AND IT WAS RED BY DESIGN FOR A RELEASE. The
@@ -710,7 +788,7 @@ jobs:
       # folds into the finding.
       - name: The operator must be running the version the services were upgraded to
         id: operator
-        if: env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh operator
 
       # The instance's own infrastructure -- its NATS servers and its event store --
@@ -721,7 +799,7 @@ jobs:
       # Every phase above stays green over a broker the upgrade never applied, which is
       # why this one exists.
       - name: The instance's broker and event store must carry the release's settings
-        if: env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh infra
 
       # A pod of the BASELINE release must still start on the configuration the upgrade
@@ -731,14 +809,14 @@ jobs:
       # area's Deployment on the baseline's own image and requires it to become Ready, and
       # it shows itself to fail by planting a v1.9-only key and requiring that copy NOT to.
       - name: A baseline pod must start on the upgraded configuration
-        if: env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh oldpods
 
       # The in-cluster executor is a Preview that executes nothing: an upgrade installs its
       # two resource definitions and no executor, enrollment or operation. The step checks
       # exactly that, and shows itself to fail against a planted InstanceOperation.
       - name: The in-cluster executor must be installed as resource definitions only
-        if: env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh executor
 
       # A baseline device-management pod and the upgraded pods write the same device's
@@ -747,7 +825,7 @@ jobs:
       # attribute row or generation head is left. The wait and the orphan count are each
       # shown to fail against a control. The delete-versus-writer window is T-del-2, a test.
       - name: A baseline pod must write attributes beside the upgraded ones
-        if: env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh attrlock
 
       # The attribute guard: a database trigger refuses any write to a device's SHARED attribute that
@@ -759,14 +837,14 @@ jobs:
       # user-management (the only one running) purge a throwaway tenant, each beside an unmarked
       # control the trigger refuses. The pure halves are covered by the rig's self-test.
       - name: The attribute guard must pass a baseline pod's writes and refuse an unmarked one
-        if: env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh attrguard
 
       # A STRING metric: declared, a text reading posted over the HTTP ingress and read back through
       # latestMeasurements and measurementEvents, and an aggregate over it refused. Its control is a
       # probe that reads the wrong field, which must fail with MISMATCH.
       - name: A text reading must be declared, stored and read back on the upgraded instance
-        if: env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh stringmetric
 
       # A 2,000-device bulk change runs through an upgraded pod while a baseline device-management
@@ -783,21 +861,15 @@ jobs:
       # The expectation is read from the tree, so the release that serves bulk changes needs no input
       # to turn this on.
       - name: A bulk change through the upgraded pods while a baseline pod writes, deletes and restarts
-        if: env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh bulkchange
 
       # Review approval and protected publish while a baseline user-management serves an upgraded
       # device-management, and again after convergence. Without this step the workflow would pass
       # a release whose mixed-version approval or publish no longer works.
       - name: Review approval and protected publish across the user-management roll
-        if: env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: hack/upgrade-rig.sh reviewroll
-
-      - name: Pin old claim writers and verify exact readiness blockers under SHADOW
-        if: env.DC_UPGRADE_MODE == 'data'
-        env:
-          DC_CLAIMS_EVIDENCE: ${{ runner.temp }}/claims.jsonl
-        run: hack/upgrade-rig.sh claims
 
       # -------------------------------------------------------------------
       # DRILL B -- the recreate drill. This release does not upgrade onto the
@@ -816,7 +888,7 @@ jobs:
       # this drill exists to prove did not happen -- and the drill already asserts that
       # its image is exactly what it was.
       - name: THE RECREATE DRILL -- the unsupported upgrade must refuse and damage nothing
-        if: env.DC_UPGRADE_MODE == 'recreate'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'recreate'
         run: hack/upgrade-rig.sh recreate
 
       # 🔴 THE CHECK ON THE CHECK, AND WITHOUT IT THE DRILL ABOVE IS HALF A RESULT. Its
@@ -828,7 +900,7 @@ jobs:
       # the sweep builds its documents from the WORKING TREE's schemas and the instance
       # is still the baseline, so every door this release added would be a finding.
       - name: Negative controls -- verify must be shown to fail before its pass means anything
-        if: env.DC_UPGRADE_MODE == 'recreate'
+        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'recreate'
         run: hack/upgrade-rig.sh controlverify
 
       # -------------------------------------------------------------------
@@ -840,12 +912,21 @@ jobs:
       # shape, reached here by the same route the `upgrade-gate` job refuses when
       # `scope` gives no usable answer. The rig records which drill it performed, and
       # this asks: was one performed, and was it the one this baseline selected?
-      - name: Verify the selected drill and its required phases, including claims for data
-        run: hack/upgrade-rig.sh ranwhat
+      - name: Verify this runner completed its selected phases
+        id: verdict
+        run: |
+          if [[ "$GITHUB_JOB" == drill ]]; then
+            hack/upgrade-rig.sh ranwhat drill
+          elif [[ "$DC_UPGRADE_MODE" == data ]]; then
+            hack/upgrade-rig.sh ranwhat
+          elif [[ "$DC_UPGRADE_MODE" != recreate ]]; then
+            exit 1
+          fi
+          echo "passed=$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       # Only the sanitized phase records. The work directory contains credentials.
       - name: Preserve claims phase evidence
-        if: failure() && env.DC_UPGRADE_MODE == 'data'
+        if: github.job == 'claims' && failure() && env.DC_UPGRADE_MODE == 'data'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: claims-${{ github.run_id }}-${{ github.run_attempt }}
@@ -877,7 +958,9 @@ jobs:
             # string is command substitution, and the spellings that make it safe
             # (escapes, a quoted heredoc that must then sit at column 0 inside a
             # YAML block scalar) are each a way to break this file for a code font.
-            if [ "$MODE" = "recreate" ]; then
+            if [[ "$GITHUB_JOB" == claims ]]; then
+              printf '| claims runner | %s |\n' "${MODE:-not resolved}"
+            elif [ "$MODE" = "recreate" ]; then
               printf '\n### This release does not upgrade onto %s\n\n' "$BASELINE"
               printf 'So the data drill did not run, and this is NOT a skip. What ran instead is the\n'
               printf 'drill for the claim this release actually makes: the unsupported upgrade must\n'
@@ -993,8 +1076,24 @@ jobs:
             echo "::endgroup::"
           done
 
+  # The claims phase on a runner and cluster of its own, beside `drill` rather than at
+  # the end of it. The step list is the same one: a step with no job condition runs on
+  # both runners, and hack/check-upgrade-gate-paths.sh pins which phase runs where. The
+  # target is built once, by `drill`, and `upgrade-gate` requires both clusters to have
+  # run the same image digests before and after the upgrade.
+  claims:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # see the concurrent build's job state and its artifact
+    timeout-minutes: ${{ inputs.build == false && 90 || 120 }}
+    outputs: *drill_outputs
+    steps: *drill_steps
+
   # ---------------------------------------------------------------------------
-  # THE REPORTED RESULT. This is the check to require, not `drill`.
+  # THE REPORTED RESULT. This is the check to require, not `drill` or `claims`.
   # ---------------------------------------------------------------------------
   # `drill` is conditional, so on a pull request that changes no stored shape it does
   # not run. GitHub does map a skipped job onto a passing required check — but that is
@@ -1005,7 +1104,7 @@ jobs:
   # same word, in the same repository, one file apart.
   #
   # So the reasoning is written down instead. This job always runs, always reports, and
-  # says in its own log WHY it is green: either the drill ran and passed, or the
+  # says in its own log WHY it is green: either both runners ran and passed, or the
   # decision was made, recorded, and was that there is nothing here to drill.
   #
   # 🔴 IT ALSO CATCHES THE CONTRADICTION, which nothing else would. `scope` saying the
@@ -1016,55 +1115,12 @@ jobs:
   upgrade-gate:
     name: upgrade-gate
     if: always()
-    needs: [scope, drill]
+    needs: [scope, drill, claims]
     runs-on: ubuntu-latest
     steps:
-      # Results arrive through the environment rather than interpolated into the
-      # script, so nothing from the workflow context is ever executed as shell.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Report
         env:
-          SCOPE: ${{ needs.scope.result }}
-          DRILL: ${{ needs.drill.result }}
-          WANTED: ${{ needs.scope.outputs.run }}
-        run: |
-          set -euo pipefail
-          echo "scope=$SCOPE wanted=${WANTED:-<none>} drill=$DRILL"
-
-          if [ "$SCOPE" != "success" ]; then
-            echo "::error::the scope job did not succeed ($SCOPE), so it is not known"
-            echo "whether this pull request needed the upgrade drill. Refusing to pass."
-            exit 1
-          fi
-
-          case "$WANTED" in
-            deferred)
-              echo "::error::Draft PR. Mark ready for review to run the upgrade gate."
-              exit 1
-              ;;
-            false)
-              if [ "$DRILL" != "skipped" ]; then
-                echo "::error::scope decided the drill was not needed, but the drill"
-                echo "reports '$DRILL' rather than 'skipped'. The job condition and the"
-                echo "scope output disagree, which means the mechanism deciding whether"
-                echo "this gate runs is broken. Refusing to pass."
-                exit 1
-              fi
-              echo "Nothing in this pull request can change what an existing instance holds."
-              echo "The drill was not needed. See the scope job's log for the file list."
-              ;;
-            true)
-              if [ "$DRILL" != "success" ]; then
-                echo "::error::the upgrade drill did not pass ($DRILL). This pull request"
-                echo "changes something that can alter what an existing instance holds, and"
-                echo "the drill is the only check that reads real rows back across a real"
-                echo "upgrade. See the drill job's summary and diagnostics."
-                exit 1
-              fi
-              echo "The upgrade drill ran and passed."
-              ;;
-            *)
-              echo "::error::scope produced no usable decision (run='${WANTED:-<none>}')."
-              echo "Refusing to pass on an answer that was never given."
-              exit 1
-              ;;
-          esac
+          NEEDS: ${{ toJSON(needs) }}
+        # Standard library only. The reporter also runs on scope-only PRs.
+        run: GO111MODULE=off go run backend/tools/drdrill/cmd/upgradeverdict/main.go
