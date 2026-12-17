@@ -97,6 +97,15 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 	// Collected across chunks and locked once, after the last one.
 	seen := map[int64]bool{}
 	var notes []int64
+	// Defer journal INSERTs until the last chunk has taken its accounting
+	// locks. Keep only the keys and timestamp, not the full line images.
+	type redaction struct {
+		tenant    string
+		operation int64
+		line      uint
+		at        time.Time
+	}
+	var pending []redaction
 	var now time.Time
 	for {
 		if len(lines) != remaining || remaining == 0 {
@@ -109,7 +118,7 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 				return err
 			}
 			if len(lines) == 0 && remaining == 0 {
-				return redactFleetResolutionNotesOnTx(tx, notes, now, counts)
+				break
 			}
 			if len(lines) == 0 || lines[0].Remaining != remaining {
 				return errors.New("bulk-change lines changed during device erasure")
@@ -146,26 +155,30 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 		counts.add("lines", int64(len(updated)))
 		// RETURNING captures the resolution reference after any line-lock wait.
 		// Clearing one shared note also removes it from surviving targets' views.
-		events := make([]FleetOperationEvent, len(updated))
-		for i, current := range updated {
+		for _, current := range updated {
 			if current.ResolutionId.Valid && !seen[current.ResolutionId.Int64] {
 				notes = append(notes, current.ResolutionId.Int64)
 				seen[current.ResolutionId.Int64] = true
 			}
-			events[i] = FleetOperationEvent{TenantId: current.TenantId, OperationId: current.OperationId,
-				LineId: sql.NullInt64{Int64: int64(current.ID), Valid: true}, At: now, Kind: "REDACTED"}
-		}
-		if len(events) != 0 {
-			if err := tx.CreateInBatches(&events, 500).Error; err != nil {
-				return err
-			}
+			pending = append(pending, redaction{current.TenantId, current.OperationId, current.ID, now})
 		}
 		if repair {
-			return redactFleetResolutionNotesOnTx(tx, notes, now, counts)
+			break
 		}
 		remaining -= len(ids)
 		lines = lines[:0]
 	}
+	for batch := range slices.Chunk(pending, fleetLinesPerInsert) {
+		events := make([]FleetOperationEvent, len(batch))
+		for i, r := range batch {
+			events[i] = FleetOperationEvent{TenantId: r.tenant, OperationId: r.operation,
+				LineId: sql.NullInt64{Int64: int64(r.line), Valid: true}, At: r.at, Kind: "REDACTED"}
+		}
+		if err := tx.Create(&events).Error; err != nil {
+			return err
+		}
+	}
+	return redactFleetResolutionNotesOnTx(tx, notes, now, counts)
 }
 
 // redactFleetResolutionNotesOnTx clears the shared resolution notes once, after the last chunk.

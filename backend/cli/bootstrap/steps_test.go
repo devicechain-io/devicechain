@@ -147,12 +147,7 @@ func dockerShim(t *testing.T, failOn string) string {
 	shim := "#!/bin/sh\n" +
 		"printf '%s\\n' \"$1\" >> '" + filepath.Join(dir, "order") + "'\n" +
 		"printf '%s\\n' \"$@\" >> '" + filepath.Join(dir, "argv.") + "'\"$1\"\n" +
-		fail +
-		"case \"$1\" in\n" +
-		"  ps) echo \"$TEST_REGISTRY_STATE\" ;;\n" +
-		"  inspect) echo \"$TEST_REGISTRY_CONNECTED\" ;;\n" +
-		"esac\n" +
-		"exit 0\n"
+		fail + "exit 0\n"
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(shim), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -170,43 +165,102 @@ func readShimFile(t *testing.T, dir, name string) string {
 }
 
 func TestEnsureRegistryContainer(t *testing.T) {
-	want := map[string]string{
-		"ps":      "ps -a --filter name=^/kind-registry$ --format {{.State}}",
-		"run":     "run -d --restart=always -p 127.0.0.1:5050:5000 --name kind-registry " + localRegistryImage,
-		"start":   "start kind-registry",
-		"inspect": `inspect -f {{if index .NetworkSettings.Networks "kind"}}true{{end}} kind-registry`,
-		"network": "network connect kind kind-registry",
-	}
+	// Each docker invocation runs in a new process. Mark the losing run/connect
+	// so only a subsequent lookup can observe the other caller's work.
+	const shim = `#!/bin/sh
+cd "$TEST_DIR" || exit 1
+case "$*" in
+  'ps -a --filter name=^/kind-registry$ --format {{.State}}') op=ps ;;
+  "run -d --restart=always -p 127.0.0.1:5050:5000 --name kind-registry $PIN") op=run ;;
+  'inspect -f {{.Config.Image}} {{.Image}}{{range index .HostConfig.PortBindings "5000/tcp"}} {{.HostIp}}:{{.HostPort}}{{end}} kind-registry') op=config ;;
+  'image inspect -f {{range .RepoDigests}}{{println .}}{{end}} sha256:abc') op=digests ;;
+  'start kind-registry') op=start ;;
+  'inspect -f {{if index .NetworkSettings.Networks "kind"}}true{{end}} kind-registry') op=inspect ;;
+  'network connect kind kind-registry') op=connect ;;
+  *) echo "unexpected docker $*" >&2; exit 1 ;;
+esac
+echo "$op" >>order
+if [ "$op" = "$EVENT" ]; then echo 'simulated docker failure' >&2; exit 1; fi
+case "$op" in
+  ps)
+    if [ "$EVENT" = conflict ] && [ ! -f ran ]; then exit 0; fi
+    echo "$STATE" ;;
+  run)
+    if [ "$EVENT" = conflict ]; then
+      : >ran
+      echo 'Conflict. The container name "/kind-registry" is already in use by container "abc".' >&2
+      exit 125
+    fi ;;
+  config) echo "$CONFIG" ;;
+  digests) echo "$DIGESTS" ;;
+  inspect)
+    if [ ! -f attempted ]; then echo "$CONNECTED"
+    elif [ "$EVENT" = recheck ]; then echo 'recheck failed' >&2; exit 1
+    else echo true; fi ;;
+  connect)
+    if [ "$EVENT" = attached ] || [ "$EVENT" = recheck ]; then : >attempted; exit 1; fi ;;
+esac
+`
+	const failure = "simulated docker failure"
+	const binding = " sha256:abc 127.0.0.1:5050"
+	tag, digest, _ := strings.Cut(localRegistryImage, "@")
 	for _, tc := range []struct {
-		name, state, connected, failOn, order string
+		name, state, connected, event, config, wantErr, order string
 	}{
-		{"missing", "", "", "", "ps run inspect network"},
-		{"stopped", "exited", "", "", "ps start inspect network"},
-		{"created", "created", "true", "", "ps start inspect"},
-		{"running", "running", "true", "", "ps inspect"},
-		{"running disconnected", "running", "", "", "ps inspect network"},
-		{"lookup failed", "", "", "ps", "ps"},
-		{"run failed", "", "", "run", "ps run"},
-		{"start failed", "exited", "", "start", "ps start"},
-		{"inspect failed", "running", "", "inspect", "ps inspect"},
-		{"connect failed", "running", "", "network", "ps inspect network"},
+		{"missing", "", "", "", "", "", "ps run inspect connect"},
+		{"stopped", "exited", "", "", "", "", "ps config start inspect connect"},
+		{"created", "created", "true", "", "", "", "ps config start inspect"},
+		{"running", "running", "true", "", "", "", "ps config inspect"},
+		{"running disconnected", "running", "", "", "", "", "ps config inspect connect"},
+		{"lookup failed", "", "", "ps", "", failure, "ps"},
+		{"run failed", "", "", "run", "", failure, "ps run"},
+		{"start failed", "exited", "", "start", "", failure, "ps config start"},
+		{"config failed", "running", "", "config", "", failure, "ps config"},
+		{"inspect failed", "running", "", "inspect", "", failure, "ps config inspect"},
+		{"connect failed", "running", "", "connect", "", failure, "ps config inspect connect inspect"},
+		{"concurrent connect", "running", "", "attached", "", "", "ps config inspect connect inspect"},
+		{"recheck failed", "running", "", "recheck", "", "recheck failed", "ps config inspect connect inspect"},
+		{"concurrent run", "running", "true", "conflict", "", "", "ps run ps config inspect"},
+		{"concurrent create", "created", "", "conflict", "", "", "ps run ps config start inspect connect"},
+		{"still missing", "", "", "conflict", "", "already in use", "ps run ps"},
+		{"paused", "paused", "", "", "", "paused", "ps"},
+		{"dead", "dead", "", "", "", "dead", "ps"},
+		{"restarting", "restarting", "", "", "", "restarting", "ps"},
+		{"wrong port", "running", "", "", localRegistryImage + " sha256:abc 127.0.0.1:5000", "127.0.0.1:5050", "ps config"},
+		{"no port", "running", "", "", localRegistryImage + " sha256:abc", "127.0.0.1:5050", "ps config"},
+		{"extra binding", "running", "", "", localRegistryImage + binding + " 0.0.0.0:5050", "127.0.0.1:5050", "ps config"},
+		{"wrong address", "created", "", "", localRegistryImage + " sha256:abc 0.0.0.0:5050", "127.0.0.1:5050", "ps config"},
+		{"wrong image", "exited", "", "", "other" + binding, localRegistryImage, "ps config"},
+		{"foreign winner", "running", "", "conflict", "other" + binding, localRegistryImage, "ps run ps config"},
+		{"verified mirror", "running", "true", "mirror", tag + binding, "", "ps config digests inspect"},
+		{"digest without tag", "running", "true", "", "registry@" + digest + binding, "", "ps config inspect"},
+		{"unverified tag", "running", "", "", tag + binding, localRegistryImage, "ps config digests"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := dockerShim(t, tc.failOn)
-			t.Setenv("TEST_REGISTRY_STATE", tc.state)
-			t.Setenv("TEST_REGISTRY_CONNECTED", tc.connected)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(shim), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("TEST_DIR", dir)
+			t.Setenv("PIN", localRegistryImage)
+			t.Setenv("STATE", tc.state)
+			t.Setenv("CONNECTED", tc.connected)
+			t.Setenv("EVENT", tc.event)
+			if tc.config == "" {
+				tc.config = localRegistryImage + binding
+			}
+			t.Setenv("CONFIG", tc.config)
+			t.Setenv("DIGESTS", "mirror/registry@sha256:wrong")
+			if tc.event == "mirror" {
+				t.Setenv("DIGESTS", "mirror/registry@"+digest)
+			}
 			err := ensureRegistryContainer(t.Context(), "5050")
-			if (err != nil) != (tc.failOn != "") {
-				t.Fatalf("failOn = %q, got error %v", tc.failOn, err)
+			if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("want error containing %q, got %v", tc.wantErr, err)
 			}
 			if got := strings.Fields(readShimFile(t, dir, "order")); strings.Join(got, " ") != tc.order {
 				t.Fatalf("docker calls = %v, want %s", got, tc.order)
-			}
-			for _, cmd := range strings.Fields(tc.order) {
-				got := strings.ReplaceAll(strings.TrimSpace(readShimFile(t, dir, "argv."+cmd)), "\n", " ")
-				if got != want[cmd] {
-					t.Errorf("docker %s, want docker %s", got, want[cmd])
-				}
 			}
 		})
 	}

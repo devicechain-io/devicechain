@@ -429,6 +429,7 @@ jobs:
         id: baseline
         env:
           BASELINE_IN: ${{ inputs.baseline }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ "${DC_UPGRADE_CANDIDATE:-}" == 1 ]]; then
@@ -467,8 +468,12 @@ jobs:
           # path there is no target tag, so the newest stable release is the one an
           # operator would be upgrading from.
           if [ "$DC_UPGRADE_IMAGES" = "build" ]; then
-            baseline="$(printf '%s\n' "$stable" | tail -1)"
-            echo "Baseline (newest stable, build path): $baseline"
+            # The newest stable TAG is not yet a release anyone can pull: its images and its
+            # GitHub release land after the tag. hack/pick-upgrade-baseline.sh skips (and says so)
+            # a tag whose release is unpublished and FAILS when publication cannot be read or
+            # nothing published remains. The release path below is untouched.
+            baseline="$(printf '%s\n' "$stable" | hack/pick-upgrade-baseline.sh)"
+            echo "Baseline (newest published stable, build path): $baseline"
           else
             [ -n "$DC_UPGRADE_TAG" ] || {
               echo "::error::build is off but no version was given; there is nothing to upgrade TO."

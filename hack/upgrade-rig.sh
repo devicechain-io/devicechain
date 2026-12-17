@@ -5179,6 +5179,7 @@ bulkroll_pods() {
     jq -ce --arg label "$oldpod_label" '[.items[] | {
       name:.metadata.name, uid:.metadata.uid, copy:.metadata.labels[$label],
       image:.spec.containers[0].image, id:.status.containerStatuses[0].imageID,
+      scale:[.spec.containers[].env[]? | select(.name=="DC_FLEET_SNAPSHOT_SCALE_PREVIEW") | .value],
       ready:(.metadata.deletionTimestamp == null and any(.status.conditions[]?; .type=="Ready" and .status=="True"))
     }] | sort_by(.name)' | tr -d '\r'
 }
@@ -5186,26 +5187,33 @@ bulkroll_pods() {
 # Require the same retained pod before and during the roll. After its deletion
 # even a terminating old pod disqualifies the candidate-only checkpoint.
 bulkroll_topology() {
-  jq -e --arg old "$published_registry/device-management:$baseline_tag" \
+  jq -se --arg old "$published_registry/device-management:$baseline_tag" \
     --arg new "$target_registry/device-management:$target_tag" --arg copy "$bc_copy" \
     --arg phase "$1" --arg uid "$2" --arg id "$3" '
     def valid: type=="string" and length>0;
     def retained: .copy==$copy and .image==$old and .uid==$uid and .id==$id;
     def candidate: .copy==null and .image==$new and .uid!=$uid and .id!=$id;
-    length>0 and ($uid|valid) and ($id|valid) and
-    all(.[]; .ready==true and (.name|valid) and (.uid|valid) and (.id|valid)) and
+    if length != 1 then false else .[0] |
+    type=="array" and length>0 and ($uid|valid) and ($id|valid) and
+    all(.[]; .ready==true and .scale==[] and (.name|valid) and (.uid|valid) and (.id|valid)) and
     (if $phase=="base" then any(.[]; retained) and all(.[]; .image==$old and .id==$id)
      elif $phase=="mixed" then any(.[]; retained) and any(.[]; candidate) and all(.[]; retained or candidate)
      elif $phase=="candidate" then all(.[]; candidate)
-     else false end)' >/dev/null
+     else false end) end' >/dev/null
 }
 
-bulkroll_owner() {
-  bc_sql "SELECT a.pid || ':' || a.backend_start FROM pg_stat_activity a JOIN pg_locks l USING (pid)
+bulkroll_owner_sql() {
+  echo "SELECT json_build_object('database',a.datname,'key',($br_key)::bigint,
+      'pid',a.pid,'backendStart',a.backend_start) FROM pg_stat_activity a JOIN pg_locks l USING (pid)
     WHERE a.application_name='$bc_hold_app' AND a.datname=current_database()
+      AND l.database=a.datid
       AND l.locktype='advisory' AND l.mode='ExclusiveLock' AND l.granted AND l.objsubid=1
       AND l.classid::bigint=((($br_key)::bigint >> 32) & 4294967295)
       AND l.objid::bigint=(($br_key)::bigint & 4294967295)"
+}
+
+bulkroll_owner() {
+  bc_sql "$(bulkroll_owner_sql)"
 }
 
 # select_drill_clis has already checked the bridge, RC and distinct CLIs.
@@ -5220,18 +5228,49 @@ bulkroll_check_mode() {
   fi
 }
 
+# Log the actual main-operation probe verbs. The seed canaries and the
+# broker reports are separate from this list's control requests.
+bulkroll_request() {
+  local verb="$1"
+  shift
+  if [[ "$br_mode" == check-v2 ]]; then
+    printf '%s\n' "$verb" >>"$bc_dir/requests.txt"
+  fi
+  if [[ "$verb" == wait ]]; then
+    bc_wait "$br_token" "$@"
+  else
+    "$apiprobe" bulkchange "$verb" "${bc_api[@]}" --token "$br_token" "$@"
+  fi
+}
+
 # One statement per checkpoint. For DEVICE_LIST the line journal, not the
 # snapshot planner's counters, is the independent source of truth.
-bulkroll_snapshot() {
-  local stage="$1" url="$2" file="$bc_dir/$1"
-  local fields="" events=""
+bulkroll_journal() {
+  local fields="" events="" row_filter="" posted=""
   if [[ "$br_mode" == check-v2 ]]; then
-    fields="'activeWave',o.active_wave,'controls',e.controls,"
+    fields="'activeWave',o.active_wave,'controls',e.controls,
+      'observedUS',(extract(epoch FROM clock_timestamp())*1000000)::bigint,
+      'owner',($(bulkroll_owner_sql)),
+      'approval',json_build_object('initiator',o.initiator,'grantee',o.grantee,'grantBoundAt',o.grant_bound_at,
+        'intent',o.intent,'driverProtocol',o.driver_protocol,'claimsRequired',o.claims_required::text,
+        'rate',o.max_posts_per_second,'effectiveRate',o.eff_posts_per_second,'deadline',o.settle_deadline_s,
+        'thresholdsUnset',o.failure_threshold IS NULL AND o.eff_failure_threshold IS NULL
+          AND o.ambiguity_threshold IS NULL AND o.eff_ambiguity_threshold IS NULL),
+      'contracts',(SELECT json_agg(json_build_object('id',c.id,'version',c.version,'digest',c.digest,
+        'body',c.body,'approvalKind',c.approval_kind,'policyVersion',c.policy_version,'proposedBy',c.proposed_by,
+        'approvedBy',c.approved_by,'authorities',c.authorities,'approvedAt',c.approved_at,
+        'activatedAt',c.activated_at,'expiresAt',c.expires_at) ORDER BY c.version)
+        FROM fleet_operation_contracts c WHERE c.tenant_id=o.tenant_id AND c.operation_id=o.id),"
     events=",json_agg(json_build_object('kind',kind,'epoch',epoch,'reason',reason) ORDER BY id)
-      FILTER (WHERE line_id IS NULL AND kind <> 'CREATE') controls"
+      FILTER (WHERE line_id IS NULL) controls"
+    posted="'postedUS',(extract(epoch FROM l.posted_at)*1000000)::bigint,"
+    if [[ "$1" == first ]]; then
+      row_filter="AND l.id=(SELECT p.id FROM fleet_operation_lines p
+        WHERE p.tenant_id=o.tenant_id AND p.operation_id=o.id AND p.posting='POSTED'
+          AND (extract(epoch FROM p.posted_at)*1000000)::bigint >= $br_release
+        ORDER BY p.posted_at,p.ordinal LIMIT 1)"
+    fi
   fi
-  "$apiprobe" bulkchange status "${bc_api[@]}" --url "$url" --token "$br_token" >"$file-status.json"
-  "$apiprobe" bulkchange lines "${bc_api[@]}" --url "$url" --token "$br_token" --out "$file-lines.json"
   bc_sql "SET search_path TO \"device-management\";
     SELECT json_build_object(
       'identity',json_build_object('id',o.id,'tenant',o.tenant_id,'token',o.token,'kind',o.kind,
@@ -5241,17 +5280,25 @@ bulkroll_snapshot() {
       'creates',e.creates,'starts',e.starts,'resumes',e.resumes,
       $fields
       'rows',(SELECT json_agg(json_build_object(
+        $posted
         'ordinal',l.ordinal,'targetToken',l.target_key,'posting',l.posting,'settlement',l.settlement,
         'code',l.code,'prior',l.prior,'postedValue',l.posted_value,'postedRevision',l.posted_revision,
         'redacted',l.redacted_at IS NOT NULL,'postedEpoch',l.posted_epoch,'evidenceBasis',l.evidence_basis,
         'evidenceRevision',l.evidence_revision,'device',dev.state) ORDER BY l.ordinal)
         FROM fleet_operation_lines l LEFT JOIN ($br_devices) dev ON dev.id=l.target_id
-        WHERE l.operation_id=o.id AND l.tenant_id=o.tenant_id))
+        WHERE l.operation_id=o.id AND l.tenant_id=o.tenant_id $row_filter))
     FROM fleet_operations o CROSS JOIN LATERAL (
       SELECT count(*) FILTER (WHERE kind='CREATE') creates, count(*) FILTER (WHERE kind='START') starts,
         count(*) FILTER (WHERE kind='RESUME') resumes $events FROM fleet_operation_events
       WHERE tenant_id=o.tenant_id AND operation_id=o.id) e
-    WHERE o.tenant_id='$bc_tenant' AND o.token='$br_token' AND o.id=$br_id" >"$file-journal.json"
+    WHERE o.tenant_id='$bc_tenant' AND o.token='$br_token' AND o.id=$br_id" >"$bc_dir/$1-journal.json"
+}
+
+bulkroll_snapshot() {
+  local stage="$1" url="$2" file="$bc_dir/$1"
+  bulkroll_request status --url "$url" >"$file-status.json"
+  bulkroll_request lines --url "$url" --out "$file-lines.json"
+  bulkroll_journal "$stage"
   "$br_judge" "$br_mode" "$bc_dir" "$stage" || fail "BULKROLL $stage checkpoint rejected (above)"
 }
 
@@ -5303,11 +5350,11 @@ bulkroll_begin() {
       AND g.scope='SHARED' AND g.attr_key='$mode'
     WHERE d.tenant_id='$bc_tenant' AND d.token LIKE '$bc_prefix-%' AND d.deleted_at IS NULL"
   bc_sql "SET search_path TO \"device-management\"; SELECT json_agg(state ORDER BY token) FROM ($br_devices) seed" >"$bc_dir/seed.json"
-  "$apiprobe" bulkchange start "${bc_api[@]}" --url "$bc_old_url" --bulk "$bc_dir/bulk.json" \
-    --token "$br_token" --value "bulk-$br_token" --rate 10 --settle-deadline 3600 >"$bc_dir/start.json"
+  bulkroll_request start --url "$bc_old_url" --bulk "$bc_dir/bulk.json" \
+    --value "bulk-$br_token" --rate 10 --settle-deadline 3600 >"$bc_dir/start.json"
   jq -e --arg t "$br_token" --argjson n "$bc_spec_count" '.token==$t and .targetCount==$n' "$bc_dir/start.json" >/dev/null ||
     fail "BULKROLL wrong start receipt"
-  bc_wait "$br_token" half-posted 15m
+  bulkroll_request wait half-posted 15m
   br_id="$(bc_sql "SELECT id FROM \"device-management\".fleet_operations WHERE tenant_id='$bc_tenant' AND token='$br_token'")"
   [[ "$br_id" =~ ^[1-9][0-9]*$ ]] || fail "BULKROLL missing operation"
   br_key="$("$br_judge" key "$bc_tenant" "$br_id" | tr -d '\r')"
@@ -5327,7 +5374,7 @@ bulkroll_begin() {
 }
 
 bulkroll_finish() {
-  local pods pod side url
+  local pods pod side url br_release deadline
   pods="$(bulkroll_pods)"
   printf '%s\n' "$pods" >"$bc_dir/mixed-pods.json"
   bulkroll_topology mixed "$br_uid" "$br_image" <<<"$pods" || fail "BULKROLL no Ready mixed-version pair"
@@ -5348,13 +5395,42 @@ bulkroll_finish() {
     --cascade=foreground --wait=true --timeout=180s >/dev/null
   bulkroll_pods >"$bc_dir/candidate-pods.json"
   bulkroll_topology candidate "$br_uid" "$br_image" <"$bc_dir/candidate-pods.json" || fail "BULKROLL old pod remains"
+  if [[ "$br_mode" == check-v2 ]]; then
+    bulkroll_snapshot held "$bc_new_url"
+    [[ "$(bulkroll_pods)" == "$(<"$bc_dir/candidate-pods.json")" ]] || fail "BULKROLL pod changed under fence"
+  fi
   [[ "$(bulkroll_owner)" == "$br_owner" ]] || fail "BULKROLL lost operation fence during upgrade"
+  if [[ "$br_mode" == check-v2 ]]; then
+    # Sample the database clock immediately before releasing the fence.
+    br_release="$(bc_sql 'SELECT (extract(epoch FROM clock_timestamp())*1000000)::bigint')"
+    [[ "$br_release" =~ ^[1-9][0-9]*$ ]] || fail "BULKROLL missing release time"
+    printf '%s\n' "$br_release" >"$bc_dir/release.json"
+  fi
   bc_release_hold "$bc_pg" || fail "BULKROLL could not release operation fence"
-  bc_wait "$br_token" dispatched 15m
+  if [[ "$br_mode" == check-v2 ]]; then
+    deadline=$((SECONDS + 60))
+    while :; do
+      bulkroll_journal first
+      [[ -s "$bc_dir/first-journal.json" ]] || fail "BULKROLL missing continuation journal"
+      if jq -e '.rows | length == 1' "$bc_dir/first-journal.json" >/dev/null; then break; fi
+      ((SECONDS < deadline)) || fail "BULKROLL no committed post within 60s of release"
+      sleep 1
+    done
+    "$br_judge" "$br_mode" "$bc_dir" first || fail "BULKROLL first post rejected"
+    bulkroll_pods >"$bc_dir/first-pods.json"
+    bulkroll_topology candidate "$br_uid" "$br_image" <"$bc_dir/first-pods.json" || fail "BULKROLL lost convergence"
+  fi
+  bulkroll_request wait dispatched 15m
   bc_nats_setup
   bc_answer after
-  bc_wait "$br_token" closed 10m
-  bulkroll_snapshot final "$bc_new_url"
+  bulkroll_request wait closed 10m
+  if [[ "$br_mode" == check-v2 ]]; then
+    bulkroll_pods >"$bc_dir/final-pods.json"
+    bulkroll_topology candidate "$br_uid" "$br_image" <"$bc_dir/final-pods.json" || fail "BULKROLL old pod at closure"
+    bulkroll_snapshot final "$api_scheme://$api_server/api/device-management/graphql"
+  else
+    bulkroll_snapshot final "$bc_new_url"
+  fi
   bc_cleanup
   trap - EXIT
   claims_binding >"$bc_dir/passed"
@@ -5378,8 +5454,8 @@ selftest_bulkroll() (
     [[ "$(bulkroll_check_mode)" == check-v2 ]] || fail "v2 bulkroll skipped candidate checks"
     if target_tag=v2.0.0-rc.2 bulkroll_check_mode; then fail "v2 bulkroll accepted a different target"; fi
   )
-  local old='{"name":"old","uid":"a","id":"sha1","copy":"held","ready":true,"image":"reg/device-management:v1.17.0"}'
-  local new='{"name":"new","uid":"b","id":"sha2","ready":true,"image":"reg/device-management:v1.18.0-rc.1"}'
+  local old='{"name":"old","uid":"a","id":"sha1","copy":"held","ready":true,"scale":[],"image":"reg/device-management:v1.17.0"}'
+  local new='{"name":"new","uid":"b","id":"sha2","ready":true,"scale":[],"image":"reg/device-management:v1.18.0-rc.1"}'
   local mixed="[$old,$new]" bad
   bulkroll_topology base a sha1 <<<"[$old]" || fail "bulkroll rejected baseline"
   bulkroll_topology mixed a sha1 <<<"$mixed" || fail "bulkroll rejected overlap"
@@ -5388,6 +5464,9 @@ selftest_bulkroll() (
     if bulkroll_topology mixed a sha1 <<<"$bad"; then fail "bulkroll accepted false overlap: $bad"; fi
   done
   if bulkroll_topology candidate a sha1 <<<"$mixed"; then fail "bulkroll released with baseline still present"; fi
+  if bulkroll_topology candidate a sha1 </dev/null; then fail "bulkroll accepted empty inventory"; fi
+  bad="$(jq -c '.[0].scale=["true"]' <<<"[$new]")"
+  if bulkroll_topology candidate a sha1 <<<"$bad"; then fail "bulkroll accepted scale opt-in"; fi
   note "bulkroll: old, overlapping and candidate-only pods checked"
 
   local work ran_file bulkroll=1 out
@@ -5408,6 +5487,41 @@ selftest_bulkroll() (
   if out="$(cmd_ranwhat 2>&1)" || [[ "$out" != *"BULKROLL DID NOT PASS"* ]]; then
     fail "bulkroll stale result was not rejected: $out"
   fi
+
+  # Replay the actual candidate finish with recorded topology. Check the
+  # last held read, the release, the first committed effect and ingress.
+  (
+    local br_mode=check-v2 br_uid=a br_image=sha1 br_owner=fence br_token=op br_judge=br_verify
+    local bc_dir="$work/bulkroll" bc_old_url=old bc_new_url bc_prefix=br bc_pg=pg bc_api=()
+    local apiprobe=br_probe api_scheme=https api_server=ingress sequence="" converged=0
+    baseline_tag=v1.18.3 target_tag=v2.0.0-rc.1
+    old="${old/v1.17.0/$baseline_tag}"
+    new="${new/v1.18.0-rc.1/$target_tag}"
+    bulkroll_pods() {
+      if [[ "$converged" == 1 ]]; then echo "[$new]"; else echo "[$old,$new]"; fi
+    }
+    instance_namespace() { echo test; }
+    kubectl() { converged=1; sequence+=" delete"; }
+    bc_forward() { :; }
+    # shellcheck disable=SC2329 # called via apiprobe
+    br_probe() {
+      if [[ "$2" == status ]]; then sequence+=" $6"; fi
+    }
+    bulkroll_owner() { echo fence; }
+    bc_sql() { echo 300; }
+    bulkroll_journal() { echo '{"rows":[{}]}' >"$bc_dir/$1-journal.json"; }
+    # shellcheck disable=SC2329 # called via br_judge
+    br_verify() { sequence+=" $3"; }
+    bc_release_hold() { sequence+=" release"; }
+    bc_wait() { sequence+=" $2"; }
+    bc_nats_setup() { :; }
+    bc_answer() { sequence+=" reports"; }
+    bc_cleanup() { :; }
+    # shellcheck disable=SC2218 # the real bulkroll_finish, defined above; the stub at the end of this function is for a later case
+    bulkroll_finish >/dev/null
+    [[ "$sequence" == " old old $bc_new_url new delete $bc_new_url held release first dispatched reports closed https://ingress/api/device-management/graphql final" ]] ||
+      fail "bulkroll candidate order: $sequence"
+  )
 
   # Exercise the real ordering and both sides of the opt-in without dcctl.
   local repo_root="$work" receipt="$ran_file" target_file="$work/target" target_dcctl=br_cli

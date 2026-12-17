@@ -25,13 +25,29 @@ const EnvSnapshotScalePreview = "DC_FLEET_SNAPSHOT_SCALE_PREVIEW"
 // SnapshotScalePreviewEnabled reads the opt-in. Any value but "", "false" or "true"
 // refuses to start, so a typo never decides the question either way.
 func SnapshotScalePreviewEnabled(getenv func(string) string) (bool, error) {
-	switch getenv(EnvSnapshotScalePreview) {
+	return fleetPreviewEnabled(getenv, EnvSnapshotScalePreview)
+}
+
+// ConfigureFleetStriping controls only new reservations. Enable this only
+// after every replica runs this release. Each striped reservation reads the pod
+// inventory again before it commits to the format, but a read is not a fence: a
+// predecessor pod that starts after it, or a predecessor process that still has
+// database access without a pod, is not seen. It would read zero from the
+// legacy counters of a striped operation.
+func (api *Api) ConfigureFleetStriping(getenv func(string) string) error {
+	enabled, err := fleetPreviewEnabled(getenv, "DC_FLEET_STRIPED_ACCOUNTING")
+	api.stripeNewPlans = enabled
+	return err
+}
+
+func fleetPreviewEnabled(getenv func(string) string, key string) (bool, error) {
+	switch getenv(key) {
 	case "", "false":
 		return false, nil
 	case "true":
 		return true, nil
 	default:
-		return false, fmt.Errorf("%s must be true or false", EnvSnapshotScalePreview)
+		return false, fmt.Errorf("%s must be true or false", key)
 	}
 }
 
@@ -217,6 +233,29 @@ func snapshotScaleClean(self string, pods []SnapshotScalePod) bool {
 		}
 	}
 	return true
+}
+
+// confirm reads the inventory again, now, and reports whether activation still stands
+// against it. The lease alone may rest on a read up to snapshotScaleLease old. It never
+// opens or renews anything, so it cannot disturb the periodic census; a read that sees
+// another build withdraws activation at once. A read that failed decides only the caller:
+// a cancelled request must not close activation for everyone.
+func (c *snapshotScaleCensus) confirm(ctx context.Context) bool {
+	if c == nil || c.inventory == nil {
+		return false
+	}
+	started := c.now()
+	readCtx, cancel := context.WithTimeout(ctx, snapshotScaleReadBound)
+	defer cancel()
+	pods, err := c.inventory(readCtx)
+	if err != nil || c.now().Sub(started) > snapshotScaleReadBound {
+		return false
+	}
+	if !snapshotScaleClean(c.self, pods) {
+		c.withdraw()
+		return false
+	}
+	return c.activated()
 }
 
 func (c *snapshotScaleCensus) activated() bool {

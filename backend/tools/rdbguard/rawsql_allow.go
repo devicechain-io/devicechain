@@ -616,6 +616,18 @@ var rawSQLAllowList = []siteEntry{
 			"under a system context",
 	},
 	{
+		Path: "backend/core/tenantpurge/fleet_locks.go", Func: "fleetPlannable", Count: 1,
+		Why: "the tenant purge's list of the purged tenant's unplanned bulk changes, whose fences it then " +
+			"tries: reads ids only, binds the tenant, under the purge's system context. The table is a " +
+			"constant quoted by Table.quoted",
+	},
+	{
+		Path: "backend/core/tenantpurge/fleet_locks.go", Func: "lockFleetRows", Count: 2,
+		Why: "the tenant purge locks the purged tenant's bulk change headers, then its lines, FOR UPDATE in id " +
+			"order before the sweep deletes them, so it cannot deadlock with settlement. Each binds the " +
+			"tenant and returns no row content; the tables are constants quoted by Table.quoted",
+	},
+	{
 		Path: "backend/core/attrprotocol/attrprotocol.go", Func: "lockTenantDevices", Count: 1,
 		Why: "the tenant purge's BeforeDelete hook: locks the purged tenant's device rows FOR UPDATE in id " +
 			"order before the sweep deletes them, so the purge and a device attribute writer take the device " +
