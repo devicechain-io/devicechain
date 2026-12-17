@@ -9,15 +9,22 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/release"
-	"k8s.io/apimachinery/pkg/runtime"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 )
 
@@ -120,7 +127,7 @@ func TestAPendingReleaseRefusesTheUpgradeBeforeItTouchesAnything(t *testing.T) {
 			t.Cleanup(func() { helmActionConfigFor = restore })
 			helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
 			typed := kubefake.NewSimpleClientset()
-			dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+			dyn := dynamicfake.NewSimpleDynamicClient(k8sruntime.NewScheme())
 			st := &State{Instance: "i", ImageVersion: "v2.0.0", ImageRegistry: DefaultImageRegistry, Values: map[string]string{}}
 			runBridgeUpgradeToEntry(t, dyn, typed, st)
 			home := os.Getenv("HOME")
@@ -145,9 +152,11 @@ func TestAPendingReleaseRefusesTheUpgradeBeforeItTouchesAnything(t *testing.T) {
 	}
 }
 
-func filesUnder(t *testing.T, root string) []string {
+// filesUnder is every path under root with what it holds (a directory holds ""), so a run that
+// REWRITES a file in place is seen as surely as one that adds or removes one.
+func filesUnder(t *testing.T, root string) map[string]string {
 	t.Helper()
-	var files []string
+	files := map[string]string{}
 	if root == "" {
 		t.Fatal("no HOME to watch")
 	}
@@ -155,7 +164,15 @@ func filesUnder(t *testing.T, root string) []string {
 		if err != nil {
 			return err
 		}
-		files = append(files, path)
+		if d.IsDir() {
+			files[path] = ""
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[path] = string(b)
 		return nil
 	})
 	if err != nil {
@@ -289,7 +306,7 @@ func TestPendingReleaseIsAlwaysRecoveredForward(t *testing.T) {
 				"Recover forward",
 				"Make sure no other dcctl run is applying it",
 				fmt.Sprintf("`kubectl --context=kind-i -n default delete secret sh.helm.release.v1.%s.v%d`", name, stuck),
-				"rerun `dcctl upgrade`",
+				"rerun the dcctl command you ran (upgrade, enable-area or disable-area) with the same arguments and flags",
 				"Nothing has been changed",
 			} {
 				if !strings.Contains(msg, want) {
@@ -311,11 +328,12 @@ func TestPendingReleaseIsAlwaysRecoveredForward(t *testing.T) {
 }
 
 // With no --kube-context the printed command still names the cluster dcctl read: the kubeconfig's
-// current context at the time, not whatever the operator's shell points at later. A context that
-// cannot be named FAILS CLOSED to a placeholder, never to a bare command, and a name a shell would
-// split is quoted.
+// current context at the time it read the history, not whatever the operator's shell points at
+// later. A context that cannot be named, or is not paste-safe, prints NO command at all: an
+// instruction in words, never a bare command and never a quoted one.
 func TestPendingRecoveryNamesTheContextItReadTheReleaseThrough(t *testing.T) {
 	name := helmReleaseNameFor("i")
+	secret := fmt.Sprintf("sh.helm.release.v1.%s.v2", name)
 	revision := func(version int, status release.Status) *release.Release {
 		rel := deviceChainRelease(name, "i")
 		rel.Version = version
@@ -325,36 +343,290 @@ func TestPendingRecoveryNamesTheContextItReadTheReleaseThrough(t *testing.T) {
 	cfg, _ := inMemoryHelm(t, revision(1, release.StatusDeployed), revision(2, release.StatusPendingUpgrade))
 	restore := helmActionConfigFor
 	t.Cleanup(func() { helmActionConfigFor = restore })
-	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
 	restoreContexts := kubeContextsFor
 	t.Cleanup(func() { kubeContextsFor = restoreContexts })
+	command := func(ctx string) string {
+		return "`kubectl --context=" + ctx + " -n default delete secret " + secret + "`"
+	}
+	const noCommand = ""
 	for _, tc := range []struct {
 		name, given, current string
 		lookupErr            error
-		want                 string
+		want                 string // the command printed; noCommand when none may be
 	}{
-		{"the current context", "", "ctx-a", nil, "`kubectl --context=ctx-a -n default delete secret "},
-		{"the given context wins", "kind-i", "ctx-a", nil, "`kubectl --context=kind-i -n default delete secret "},
-		{"an EKS ARN", "arn:aws:eks:us-east-1:1:cluster/prod", "", nil, "`kubectl --context=arn:aws:eks:us-east-1:1:cluster/prod -n default delete secret "},
-		{"a name with a space", "my cluster", "", nil, "`kubectl --context='my cluster' -n default delete secret "},
-		{"a command in the name", "x;rm -rf ~ $(id) `id`", "", nil, "`kubectl --context='x;rm -rf ~ $(id) `id`' -n default delete secret "},
-		{"a name that looks like a flag", "--server=https://elsewhere", "", nil, "`kubectl --context=--server=https://elsewhere -n default delete secret "},
-		{"PowerShell's array and splat characters", "@a,b", "", nil, "`kubectl --context='@a,b' -n default delete secret "},
-		{"a single quote", "it's", "", nil, "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
-		{"a typographic quote", "it\u2019s", "", nil, "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
-		{"a newline", "ctx\nrm -rf ~", "", nil, "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
-		{"an escape sequence", "ctx\x1b[2J", "", nil, "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
-		{"no current context", "", "", nil, "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
-		{"an unreadable kubeconfig", "", "ctx-a", errors.New("unreadable"), "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
+		{"the current context", "", "ctx-a", nil, command("ctx-a")},
+		{"the given context wins", "kind-i", "ctx-a", nil, command("kind-i")},
+		{"an EKS ARN", "arn:aws:eks:us-east-1:1:cluster/prod", "", nil, command("arn:aws:eks:us-east-1:1:cluster/prod")},
+		{"an OpenShift context", "default/api-c-example-com:6443/kube:admin", "", nil, command("default/api-c-example-com:6443/kube:admin")},
+		{"a user@cluster context", "admin@kubernetes", "", nil, command("admin@kubernetes")},
+		{"a name that looks like a flag", "--server", "", nil, command("--server")},
+		{"a name with a space", "my cluster", "", nil, noCommand},
+		{"a command in the name", "x;rm -rf ~ $(id) `id`", "", nil, noCommand},
+		{"a name with an equals sign", "--server=https://elsewhere", "", nil, noCommand},
+		{"PowerShell's array and splat characters", "@a,b", "", nil, noCommand},
+		{"a double quote PowerShell 5.1 strips", "p\"rod\"", "", nil, noCommand},
+		{"a single quote", "it's", "", nil, noCommand},
+		{"a typographic quote", "it\u2019s", "", nil, noCommand},
+		{"a low single quote PowerShell reads as a quote", "a\u201a;Write-Output x;#", "", nil, noCommand},
+		{"a newline", "ctx\nrm -rf ~", "", nil, noCommand},
+		{"an escape sequence", "ctx\x1b[2J", "", nil, noCommand},
+		{"no current context", "", "", nil, noCommand},
+		{"an unreadable kubeconfig", "", "ctx-a", errors.New("unreadable"), noCommand},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			kubeContextsFor = func() ([]string, string, error) { return nil, tc.current, tc.lookupErr }
+			current := tc.current
+			kubeContextsFor = func() ([]string, string, error) { return nil, current, tc.lookupErr }
+			var readThrough []string
+			helmActionConfigFor = func(kubeContext string) (*action.Configuration, error) {
+				readThrough = append(readThrough, kubeContext)
+				// The current context moves while the history is read: the printed command must
+				// still name the one the history was read through.
+				current = "moved-meanwhile"
+				return cfg, nil
+			}
 			err := precheckPendingRelease(&State{Instance: "i", KubeContext: tc.given})
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("refusal lacks %q: %v", tc.want, err)
+			if err == nil {
+				t.Fatal("a pending release was not refused")
+			}
+			msg := err.Error()
+			wantRead := tc.given
+			if wantRead == "" && tc.lookupErr == nil {
+				wantRead = tc.current
+			}
+			if !reflect.DeepEqual(readThrough, []string{wantRead}) {
+				t.Errorf("history read through %q, want once through %q", readThrough, wantRead)
+			}
+			if strings.Contains(msg, "moved-meanwhile") {
+				t.Errorf("refusal names the context the kubeconfig moved to after the read: %s", msg)
+			}
+			if tc.want != noCommand {
+				if !strings.Contains(msg, tc.want) {
+					t.Errorf("refusal lacks %q: %s", tc.want, msg)
+				}
+				return
+			}
+			if strings.Contains(msg, "`kubectl") {
+				t.Errorf("refusal prints a kubectl command for a context it cannot print safely: %s", msg)
+			}
+			if !strings.Contains(msg, "so no command is printed") || !strings.Contains(msg, strconv.Quote(secret)) {
+				t.Errorf("refusal does not say in words what to delete: %s", msg)
 			}
 		})
 	}
+}
+
+// pasteSafeArg is an ALLOWLIST: every ASCII printable character and a sample of Unicode is
+// judged, and only letters, digits and - _ . : / @ pass. Everything a shell quotes, expands,
+// splits, comments or redirects on (quotes of every kind included) fails it.
+func TestPasteSafeArgIsAnAllowlist(t *testing.T) {
+	allowed := "-_.:/@"
+	for r := rune(0); r < 0x80; r++ {
+		want := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(allowed, r)
+		if got := pasteSafeArg("a" + string(r) + "b"); got != want {
+			t.Errorf("pasteSafeArg(%q) = %v, want %v", "a"+string(r)+"b", got, want)
+		}
+	}
+	for _, s := range []string{"\"", "'", "`", "$", ";", "&", "|", "\n", "\r", "\t", " ", ",", "#", "%", "<", ">", "(", "{", "~", "*", "?", "!", "=", "+", "\\",
+		"\u2018", "\u2019", "\u201a", "\u201b", "\u201c", "\u201d", "\u201e", "\u00a0", "\u2028", "\u202e", "\u0430", "\u3000", "\u00e9"} {
+		if pasteSafeArg("ctx" + s + "x") {
+			t.Errorf("pasteSafeArg accepts %q", s)
+		}
+	}
+	if pasteSafeArg("") {
+		t.Error("pasteSafeArg accepts the empty string")
+	}
+	for _, s := range []string{"-n", "@x", ".x", "/x", ":x", "_x", ""} {
+		if pasteSafeWord(s) {
+			t.Errorf("pasteSafeWord accepts %q, which does not start with a letter or digit", s)
+		}
+	}
+	if !pasteSafeWord("default") || !pasteSafeWord("sh.helm.release.v1.dc-i.v2") {
+		t.Error("pasteSafeWord refuses dcctl's own namespace or secret name")
+	}
+}
+
+// The printed command, pasted into a real shell, reaches the program as exactly the arguments it
+// names: a POSIX shell always (CI has one), and PowerShell (Windows PowerShell 5.1 or pwsh)
+// where it is installed, passing them on to a native program, which is where 5.1 strips quotes.
+func TestPrintedRecoveryCommandSurvivesARealShell(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		if runtime.GOOS != "windows" {
+			t.Fatalf("no POSIX shell to paste into: %v", err)
+		}
+		t.Skip("no sh on this Windows box")
+	}
+	name := helmReleaseNameFor("i")
+	secret := fmt.Sprintf("sh.helm.release.v1.%s.v2", name)
+	rel := deviceChainRelease(name, "i")
+	rel.Version, rel.Info = 2, &release.Info{Status: release.StatusPendingUpgrade}
+	cfg, _ := inMemoryHelm(t, rel)
+	restore := helmActionConfigFor
+	t.Cleanup(func() { helmActionConfigFor = restore })
+	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+	stubKubeContexts(t, "")
+	// echo prints each argument it is given on a line of its own, as a native program sees it.
+	// It has no double quote in it, which Windows PowerShell 5.1 would strip on its way to sh;
+	// $a needs none, since an argument that passes pasteSafeArg holds nothing sh splits or globs.
+	const echo = `for a; do printf '[%s]\n' $a; done`
+	var powershell string
+	for _, ps := range []string{"powershell.exe", "pwsh"} {
+		if p, err := exec.LookPath(ps); err == nil {
+			powershell = p
+			break
+		}
+	}
+	for _, ctx := range []string{"kind-i", "arn:aws:eks:us-east-1:1:cluster/prod", "default/api-c-example-com:6443/kube:admin",
+		"admin@kubernetes", "--server", "gke_p_us-central1-a_c", "1e5", "a.b"} {
+		t.Run(ctx, func(t *testing.T) {
+			err := precheckPendingRelease(&State{Instance: "i", KubeContext: ctx})
+			if err == nil {
+				t.Fatal("a pending release was not refused")
+			}
+			msg := err.Error()
+			start := strings.Index(msg, "`kubectl ")
+			if start < 0 {
+				t.Fatalf("no command printed for %q: %s", ctx, msg)
+			}
+			end := strings.Index(msg[start+1:], "`")
+			args := strings.TrimPrefix(msg[start+1:start+1+end], "kubectl ")
+			want := fmt.Sprintf("[--context=%s]\n[-n]\n[default]\n[delete]\n[secret]\n[%s]\n", ctx, secret)
+			// The shell reads the pasted line itself, as it reads a paste.
+			got, err := shellCommand(sh, "-c", "set -- "+args+"\n"+echo).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != want {
+				t.Errorf("pasted into sh, %q arrives as\n%s\nwant\n%s", args, got, want)
+			}
+			if powershell == "" {
+				return
+			}
+			got, err = shellCommand(powershell, "-NoProfile", "-NonInteractive", "-Command",
+				"& '"+sh+"' -c '"+strings.ReplaceAll(echo, "'", "''")+"' echo "+args).Output()
+			if err != nil {
+				t.Fatalf("%s: %v", powershell, err)
+			}
+			if g := strings.ReplaceAll(string(got), "\r\n", "\n"); g != want {
+				t.Errorf("pasted into %s, %q arrives as\n%s\nwant\n%s", powershell, args, g, want)
+			}
+		})
+	}
+}
+
+// shellCommand is exec.Command with MSYS's argument rewriting off, so Git for Windows' sh does not
+// turn an argument holding a ':' and a '/' into a Windows path before echoing it.
+func shellCommand(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.Env = append(os.Environ(), "MSYS2_ARG_CONV_EXCL=*", "MSYS_NO_PATHCONV=1")
+	return cmd
+}
+
+// 🔴 A RELEASE THAT GOES PENDING WHILE THE LOCK IS BEING TAKEN is caught under the lock, on both
+// paths that take one: the upgrade's own claim and the settled disable-area's separate claim,
+// which never reaches the upgrade's. The deployed->pending transition is planted INSIDE the lock
+// acquisition, after Upgrade's first check passed, so only the under-lock recheck can see it; the
+// lock is given back and nothing but the Lease is written.
+func TestAReleaseThatGoesPendingDuringTheLockIsCaughtUnderIt(t *testing.T) {
+	plantPendingOnAcquire := func(t *testing.T, typed kubernetes.Interface, ns string, store *action.Configuration, from int) {
+		t.Helper()
+		oldClients, oldAcquire, oldRequire := claimClientsFor, acquireClaimFor, requireOperatorFor
+		t.Cleanup(func() { claimClientsFor, acquireClaimFor, requireOperatorFor = oldClients, oldAcquire, oldRequire })
+		requireOperatorFor = func(context.Context, string, string, string) error { return nil }
+		claimClientsFor = func(string) (string, kubernetes.Interface, error) { return ns, typed, nil }
+		acquireClaimFor = func(ctx context.Context, kube kubernetes.Interface, ns, name, kubeContext string) (*Claim, error) {
+			claim, err := AcquireClaim(ctx, kube, ns, name, kubeContext)
+			if err != nil {
+				return nil, err
+			}
+			rel := deviceChainRelease(helmReleaseNameFor("i"), "i")
+			rel.Version, rel.Info = from+1, &release.Info{Status: release.StatusPendingUpgrade}
+			if err := store.Releases.Create(rel); err != nil {
+				t.Fatal(err)
+			}
+			return claim, nil
+		}
+	}
+	assertOnlyTheLease := func(t *testing.T, typed *kubefake.Clientset, ns string) {
+		t.Helper()
+		for _, a := range typed.Actions() {
+			if v := a.GetVerb(); v != "get" && v != "list" && a.GetResource().Resource != "leases" {
+				t.Errorf("the refused run performed %s on %s", v, a.GetResource().Resource)
+			}
+		}
+		if _, err := typed.CoordinationV1().Leases(ns).Get(t.Context(), claimLeaseName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Errorf("the refused run did not give the cluster lock back: %v", err)
+		}
+	}
+
+	t.Run("upgrade", func(t *testing.T) {
+		dyn, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
+		st.Values = compactState(true).Values
+		st.Compact, st.NoTLS, st.NoMonitoring, st.SkipInfrastructure = true, true, true, true
+		st.LiveVolumes.JetStream = "100Gi"
+		rec := aCompleteInstall()
+		rec.Outputs.Rdb.MaxConnections = 1000
+		if err := writeInstalled(t.Context(), typed, rec, installClock); err != nil {
+			t.Fatal(err)
+		}
+		st.ClusterUID = testClusterUID
+		var err error
+		if st.Install, err = readInstallRecord(t.Context(), typed, testClusterUID); err != nil {
+			t.Fatal(err)
+		}
+		runBridgeUpgradeToEntry(t, dyn, typed, st)
+		store, err := helmActionConfigFor("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		plantPendingOnAcquire(t, typed, ns, store, 7)
+		home := os.Getenv("HOME")
+		before := filesUnder(t, home)
+		typed.ClearActions()
+		err = Upgrade(t.Context(), localProvider{}, UpgradeOptions{
+			Options:      Options{Instance: st.Instance, KubeContext: testKubeContext, ImageVersion: st.ImageVersion},
+			DcctlVersion: "2.0.0", AllowSkippedMinor: true, SkipInfrastructure: true,
+		})
+		if err == nil || !strings.Contains(err.Error(), "Recover forward") || !strings.Contains(err.Error(), "at revision 8") {
+			t.Fatalf("upgrade over a release that went pending during the lock = %v, want the forward-recovery refusal", err)
+		}
+		assertV2EntryReadOnly(t, dyn.Actions())
+		assertOnlyTheLease(t, typed, ns)
+		if after := filesUnder(t, home); !reflect.DeepEqual(before, after) {
+			t.Error("the refused upgrade wrote under the state home")
+		}
+	})
+
+	t.Run("settled disable-area", func(t *testing.T) {
+		const ns = "devicechain-system"
+		typed := kubefake.NewSimpleClientset()
+		cfg, _ := inMemoryHelm(t, func() *release.Release {
+			rel := deviceChainRelease(helmReleaseNameFor("i"), "i")
+			rel.Version, rel.Info = 3, &release.Info{Status: release.StatusDeployed}
+			return rel
+		}())
+		restore := helmActionConfigFor
+		t.Cleanup(func() { helmActionConfigFor = restore })
+		helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+		st := &State{Instance: "i", KubeContext: testKubeContext, AreaChange: &AreaChange{Removed: "automation", Settled: true}}
+		// Upgrade's first check, before the lock: the release is deployed, so it passes.
+		if err := precheckPendingRelease(st); err != nil {
+			t.Fatalf("the first check refused a deployed release: %v", err)
+		}
+		plantPendingOnAcquire(t, typed, ns, cfg, 3)
+		finished, err := runSettledAreaRemoval(t.Context(), st, typed,
+			func(ctx context.Context) (*Claim, error) {
+				return takeSettledRemovalClaim(ctx, testKubeContext, st, localProvider{}, ClusterBinding{KubeContext: testKubeContext})
+			},
+			func(context.Context) (*v1beta1.Instance, error) {
+				t.Fatal("the settled removal went on to read the declaration under a lock it should have given back")
+				return nil, nil
+			})
+		if !finished || err == nil || !strings.Contains(err.Error(), "Recover forward") || !strings.Contains(err.Error(), "at revision 4") {
+			t.Fatalf("settled removal over a release that went pending during the lock = %v, %v; want the forward-recovery refusal", finished, err)
+		}
+		assertOnlyTheLease(t, typed, ns)
+	})
 }
 
 // The namespace and the stuck revision come from what dcctl controls and from the revision NUMBERS,

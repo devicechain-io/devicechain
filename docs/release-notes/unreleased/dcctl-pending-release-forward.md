@@ -1,0 +1,17 @@
+---
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+section: before-upgrade
+---
+
+## en
+
+- **A Helm release left pending is recovered forward, never rolled back.** This replaces the earlier advice to roll a pending release back with `helm rollback`: do not run `helm rollback`, and do not use `--atomic`, for a stalled upgrade at any version. From v1.17 a rollback can bring back the old `notification-management` rollout settings while the database may already have moved. `dcctl upgrade`, `dcctl enable-area` and `dcctl disable-area` refuse a release left `pending-upgrade`, `pending-install` or `pending-rollback` before they change anything, and ask again once they hold the cluster lock. To recover, first make sure no other `dcctl` run is applying the release. If the earlier run was abandoned, delete the stuck revision's record, the Secret `sh.helm.release.v1.<release>.v<revision>` in the namespace the message names, through the kube context the instance runs in. This leaves the last deployed revision, if there is one, in place. The message prints the exact `kubectl --context=... delete secret` command when every part of it can be pasted safely into any shell; otherwise it names the Secret in words and prints no command. Then resolve what stopped the earlier run and rerun the same `dcctl` command with the same arguments and flags.
+
+## es
+
+- **Una release de Helm que quedó pendiente se recupera hacia delante, nunca con una reversión.** Esto sustituye la indicación anterior de revertir una release pendiente con `helm rollback`: no ejecutes `helm rollback` ni uses `--atomic` ante una actualización bloqueada, en ninguna versión. Desde v1.17, una reversión puede restaurar la configuración de despliegue anterior de `notification-management` cuando la base de datos ya puede haber cambiado. `dcctl upgrade`, `dcctl enable-area` y `dcctl disable-area` rechazan una release que quedó en `pending-upgrade`, `pending-install` o `pending-rollback` antes de modificar nada, y lo comprueban de nuevo una vez que tienen el bloqueo del clúster. Para recuperarla, asegúrate primero de que ninguna otra ejecución de `dcctl` esté aplicando la release. Si la ejecución anterior se abandonó, elimina el registro de la revisión atascada, el Secret `sh.helm.release.v1.<release>.v<revision>` en el namespace que indica el mensaje, a través del contexto de kube en el que se ejecuta la instancia. Así se conserva la última revisión desplegada, si existe. El mensaje imprime el comando exacto `kubectl --context=... delete secret` cuando todas sus partes se pueden pegar con seguridad en cualquier shell; en caso contrario, nombra el Secret con palabras y no imprime ningún comando. Después, corrige lo que detuvo la ejecución anterior y vuelve a ejecutar el mismo comando de `dcctl` con los mismos argumentos y opciones.
+
+## zh-CN
+
+- **处于 pending 状态的 Helm release 一律向前恢复，绝不回滚。** 这取代了此前用 `helm rollback` 回滚 pending release 的建议：无论哪个版本，升级停滞时都不要运行 `helm rollback`，也不要使用 `--atomic`。从 v1.17 起，回滚可能会恢复 `notification-management` 旧的发布设置，而数据库可能已经变更。`dcctl upgrade`、`dcctl enable-area` 和 `dcctl disable-area` 会在做出任何更改之前拒绝处于 `pending-upgrade`、`pending-install` 或 `pending-rollback` 状态的 release，并在持有集群锁之后再次检查。恢复时，请先确认没有其他 `dcctl` 运行正在应用该 release。如果之前的运行已被放弃，请通过实例所在的 kube 上下文，删除卡住的修订版本的记录，即消息中所指命名空间里的 Secret `sh.helm.release.v1.<release>.v<revision>`。这样会保留最后一个已部署的修订版本（如果存在）。当命令的每个部分都能安全地粘贴到任何 shell 中时，消息会打印确切的 `kubectl --context=... delete secret` 命令；否则，它会用文字说明该 Secret，不打印任何命令。然后，排除导致之前运行停止的问题，并使用相同的参数和选项重新运行同一个 `dcctl` 命令。

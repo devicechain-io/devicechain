@@ -371,7 +371,7 @@ func precheckCarriedRelease(ctx context.Context, typed kubernetes.Interface, st 
 }
 
 // precheckPendingRelease refuses an upgrade whose Helm release is still pending: an earlier
-// run stopped (or is still running) while Helm was applying it.
+// run left it part-way through a Helm apply, or is still applying it.
 //
 // 🔴 HELM REFUSES THE UPGRADE ITSELF, BUT ONLY AT THE SUBMIT, minutes in, after this run has
 // rewritten the instance's credentials, configuration Secrets and infrastructure for a
@@ -413,14 +413,15 @@ func precheckPendingRelease(st *State) error {
 	// 🔴 THE NAMESPACE IS dcctl's OWN, NOT THE ONE THE RECORD CARRIES. The Secrets driver keeps every
 	// revision in the namespace dcctl configures it with (helmReleaseNamespace); the record's own
 	// field is payload, and an empty one would print `-n  delete`.
-	return fmt.Errorf("release %s in namespace %s is %s at revision %d: an earlier run stopped while Helm was applying "+
-		"it, and Helm refuses another upgrade over it. Do NOT run `helm rollback` and do not use `--atomic`: a "+
-		"rollback can bring back old rollout settings (from v1.17, notification-management's) while the database may "+
-		"already have moved. Recover forward instead. Make sure no other dcctl run is applying it; if it was abandoned, delete "+
-		"the stuck revision's record (`kubectl %s -n %s delete secret %s`), which leaves the last deployed revision, if "+
-		"there is one, in place, then resolve what stopped the earlier run and rerun `dcctl upgrade`. Nothing has been changed",
-		name, helmReleaseNamespace, last.Info.Status, last.Version, kubeContextFlag(kubeContext),
-		printableArg(helmReleaseNamespace), printableArg(helmReleaseSecretName(name, last.Version)))
+	return fmt.Errorf("release %s in namespace %s is %s at revision %d: it was left part-way through a Helm apply, "+
+		"and Helm refuses another upgrade over it until that apply is finished or abandoned. Do NOT run `helm "+
+		"rollback` and do not use `--atomic`: a rollback can bring back old rollout settings (from v1.17, "+
+		"notification-management's) while the database may already have moved. Recover forward instead. Make sure "+
+		"no other dcctl run is applying it; if it was abandoned, %s, which leaves the last deployed revision, if "+
+		"there is one, in place. Then resolve what stopped the earlier run and rerun the dcctl command you ran "+
+		"(upgrade, enable-area or disable-area) with the same arguments and flags. Nothing has been changed",
+		name, helmReleaseNamespace, last.Info.Status, last.Version,
+		pendingRecoveryStep(kubeContext, helmReleaseNamespace, helmReleaseSecretName(name, last.Version)))
 }
 
 // resolvedKubeContext is the kube context dcctl reads the release through: the one it was given,
@@ -435,44 +436,59 @@ func resolvedKubeContext(st *State) string {
 	return ""
 }
 
-// pendingContextPlaceholder stands in for a context that cannot be printed safely. It is an inert
-// word to every shell (no redirection, no expansion) and names no real context, so a pasted
-// command fails at kubectl instead of reaching whichever cluster the shell points at.
-const pendingContextPlaceholder = "--context=REPLACE-WITH-THIS-INSTANCES-KUBE-CONTEXT"
-
-// kubeContextFlag is the kube context as kubectl's --context flag for a printed command, so a
-// destructive recovery step cannot land on a same-named object in whichever cluster the operator's
-// current context happens to point at. 🔴 It FAILS CLOSED: a context that cannot be named, or one
-// printableArg will not print, becomes the placeholder, never a bare command. The `=` form keeps a
-// name that starts with a dash from being read as another flag.
-func kubeContextFlag(kubeContext string) string {
-	if arg := printableArg(kubeContext); arg != "" {
-		return "--context=" + arg
+// pendingRecoveryStep is the step that deletes the stuck revision's record. It is a command to
+// paste only when every argument passes pasteSafeArg; otherwise it is an instruction in words,
+// with no command in it at all.
+//
+// 🔴 A COMMAND IS PRINTED ONLY WITH --context, AND ONLY IF EVERY ARGUMENT IS PASTE-SAFE. A bare
+// command lands on whichever cluster the operator's shell points at later, and an argument a
+// shell rewrites can name a different object or cluster: Windows PowerShell 5.1 strips the `"`
+// inside a quoted native argument (`--context='p"rod"'` reaches kubectl as `--context=prod`), and
+// treats four Unicode characters as single quotes. Quoting cannot be made right for every shell,
+// so nothing is quoted: an argument either needs no quoting anywhere, or no command is printed.
+// The `=` form keeps a context that starts with a dash from being read as another flag.
+func pendingRecoveryStep(kubeContext, namespace, secret string) string {
+	if pasteSafeArg(kubeContext) && pasteSafeWord(namespace) && pasteSafeWord(secret) {
+		return fmt.Sprintf("delete the stuck revision's record (`kubectl --context=%s -n %s delete secret %s`)",
+			kubeContext, namespace, secret)
 	}
-	return pendingContextPlaceholder
+	why := "the kube context it was read through cannot be printed as a shell argument that every shell reads literally"
+	if kubeContext == "" {
+		why = "the kube context it was read through could not be named"
+	}
+	return fmt.Sprintf("delete the stuck revision's record, the Secret %q in namespace %q of the cluster this "+
+		"instance runs in (%s, so no command is printed: give kubectl that context explicitly with --context)",
+		secret, namespace, why)
 }
 
-// printableArg is s as ONE argument a POSIX shell and PowerShell both read literally: a plain word
-// as it is, anything else single-quoted. It returns "" for what neither can carry that way (empty,
-// a control character, a single quote), and the caller fails closed on that.
-func printableArg(s string) string {
+// pasteSafeArg reports whether s can be printed as ONE argument, unquoted, that a POSIX shell,
+// Windows PowerShell 5.1 and PowerShell 7 all pass to a native program exactly as it is. It is an
+// ALLOWLIST (ASCII letters and digits and - _ . : / @, which spell kind, GKE, EKS ARN, OpenShift
+// and user@cluster contexts), never a list of what to reject: a character that is not on it,
+// whatever a shell makes of it, fails it, so a shell rule nobody here knows cannot break out.
+func pasteSafeArg(s string) bool {
 	if s == "" {
-		return ""
+		return false
 	}
-	plain := true
 	for _, r := range s {
 		switch {
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x27 || r == 0x2018 || r == 0x2019:
-			return ""
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("-_.:/+=", r):
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("-_.:/@", r):
 		default:
-			plain = false
+			return false
 		}
 	}
-	if plain {
-		return s
+	return true
+}
+
+// pasteSafeWord is pasteSafeArg for an argument that stands alone rather than after `--context=`:
+// it must also START with a letter or digit, so no shell reads it as an option, a splat (`@x`
+// in PowerShell) or a path to expand.
+func pasteSafeWord(s string) bool {
+	if !pasteSafeArg(s) {
+		return false
 	}
-	return "'" + s + "'"
+	c := s[0]
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 // kubeContextsFor is KubeContexts, a seam so a test does not read the developer's kubeconfig.
