@@ -41,7 +41,7 @@ tools=$hack/release-baselines
   cp "$tools/config.go" "$cli/releasebaselinegen/main.go"
   (cd "$cli" && go run ./releasebaselinegen ../../../instance.json ../../../areas.json) || die "config generator failed"
   cp "$tools/streams_test.go" "$msg/zz_release_snapshot_test.go"
-  (cd backend/core && DC_STREAM_SNAPSHOT_OUT=../../../../streams.json go test -count=1 -run '^TestZZGenerateStreamSnapshot$' ./messaging) || die "stream generator failed"
+  (cd backend/core && DC_STREAM_SNAPSHOT_OUT=../../../../streams.json go test -timeout 5m -count=1 -run '^TestZZGenerateStreamSnapshot$' ./messaging) || die "stream generator failed"
   (cd "$mig" && go run . -mode ids) >"$tmp/chains" || die "migration chain listing failed"
 )
 PREVIOUS_RELEASE_SDL_REPO="$root" bash "$hack/previous-release-sdl.sh" --extract "$commit" "$version" "$tmp/sdl"

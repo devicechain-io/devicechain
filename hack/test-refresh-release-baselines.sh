@@ -71,7 +71,7 @@ case "$1 $2" in
       *) echo '{"areas":{"a":{"tree":{"fields":{"x":{}}}},"b":{"tree":{"fields":{"x":{}}}}}}' >"$4" ;;
     esac
     if [[ $FAULT == failed ]]; then echo "planted generator failure" >&2; exit 1; fi ;;
-  'test -count=1')
+  'test -timeout')
     [[ $FAULT == empty ]] || echo '{"release":{}}' >"messaging/$DC_STREAM_SNAPSHOT_OUT" ;;
   'run .') printf 'chain\ta\tone\n' ;;
   *) exit 1 ;;
