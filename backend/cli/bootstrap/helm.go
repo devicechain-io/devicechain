@@ -413,8 +413,8 @@ func precheckPendingRelease(st *State) error {
 	// 🔴 THE NAMESPACE IS dcctl's OWN, NOT THE ONE THE RECORD CARRIES. The Secrets driver keeps every
 	// revision in the namespace dcctl configures it with (helmReleaseNamespace); the record's own
 	// field is payload, and an empty one would print `-n  delete`.
-	return fmt.Errorf("release %s in namespace %s is %s at revision %d: it was left part-way through a Helm apply, "+
-		"and Helm refuses another upgrade over it until that apply is finished or abandoned. Do NOT run `helm "+
+	return fmt.Errorf("release %s in namespace %s is %s at revision %d: a Helm apply of it "+
+		"has not finished, and Helm refuses another upgrade over it until that apply finishes or is abandoned. Do NOT run `helm "+
 		"rollback` and do not use `--atomic`: a rollback can bring back old rollout settings (from v1.17, "+
 		"notification-management's) while the database may already have moved. Recover forward instead. Make sure "+
 		"no other dcctl run is applying it; if it was abandoned, %s, which leaves the last deployed revision, if "+
@@ -447,6 +447,9 @@ func resolvedKubeContext(st *State) string {
 // treats four Unicode characters as single quotes. Quoting cannot be made right for every shell,
 // so nothing is quoted: an argument either needs no quoting anywhere, or no command is printed.
 // The `=` form keeps a context that starts with a dash from being read as another flag.
+//
+// A release left pending is not proof the run that left it is gone, so the step is only for a
+// release the operator has found abandoned.
 func pendingRecoveryStep(kubeContext, namespace, secret string) string {
 	if pasteSafeArg(kubeContext) && pasteSafeWord(namespace) && pasteSafeWord(secret) {
 		return fmt.Sprintf("delete the stuck revision's record (`kubectl --context=%s -n %s delete secret %s`)",
@@ -462,17 +465,22 @@ func pendingRecoveryStep(kubeContext, namespace, secret string) string {
 }
 
 // pasteSafeArg reports whether s can be printed as ONE argument, unquoted, that a POSIX shell,
-// Windows PowerShell 5.1 and PowerShell 7 all pass to a native program exactly as it is. It is an
-// ALLOWLIST (ASCII letters and digits and - _ . : / @, which spell kind, GKE, EKS ARN, OpenShift
-// and user@cluster contexts), never a list of what to reject: a character that is not on it,
-// whatever a shell makes of it, fails it, so a shell rule nobody here knows cannot break out.
+// Git for Windows' bash, Windows PowerShell 5.1 and PowerShell 7 all pass to a native program
+// exactly as it is. It is an ALLOWLIST (ASCII letters and digits and - _ . : @, which spell kind,
+// GKE, AKS and user@cluster contexts), never a list of what to reject: a character that is not on
+// it, whatever a shell makes of it, fails it, so a shell rule nobody here knows cannot break out.
+//
+// 🔴 NO '/'. Git for Windows' bash rewrites what looks like a POSIX path on its way to a native
+// program (`--context=/prod` reaches kubectl as `--context=C:/Program Files/Git/prod`), and which
+// arguments it rewrites is a heuristic. A context with a slash in it (an EKS ARN, an OpenShift
+// context) gets the step in words instead.
 func pasteSafeArg(s string) bool {
 	if s == "" {
 		return false
 	}
 	for _, r := range s {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("-_.:/@", r):
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("-_.:@", r):
 		default:
 			return false
 		}

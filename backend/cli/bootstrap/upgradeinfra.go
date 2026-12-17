@@ -1677,8 +1677,12 @@ func (p *upgradeInfraPlan) closeAfterUpgrade(ctx context.Context, runErr error) 
 
 // planUpgradeInfra settles the instance's inputs, opens the instance root (bootstrap's
 // extract, init and fences) and returns a judged plan of it. It changes nothing in the
-// cluster. The caller closes the plan.
-func planUpgradeInfra(ctx context.Context, st *State) (*upgradeInfraPlan, error) {
+// cluster, but it DOES rewrite local files under the instance's state directory (see
+// plannedLocallyError). The caller closes the plan. A variable so a test of what comes
+// after planning does not need tofu.
+var planUpgradeInfra = planUpgradeInfraNow
+
+func planUpgradeInfraNow(ctx context.Context, st *State) (*upgradeInfraPlan, error) {
 	if err := settleUpgradeInfraInputs(ctx, st); err != nil {
 		return nil, err
 	}

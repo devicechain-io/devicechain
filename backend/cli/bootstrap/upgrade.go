@@ -292,6 +292,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// nothing has moved. Under --dry-run this IS the rehearsal of the infrastructure:
 	// it plans and prints, and the apply below is never reached.
 	var infra *upgradeInfraPlan
+	// lockTaken is set once the upgrade's cluster lock is held and every recheck under it has
+	// passed: the boundary before which a refusal has changed nothing in the cluster.
+	lockTaken := false
 	if appliesInfrastructure(st) {
 		if err := precheckBrokerPin(ctx, typed, st); err != nil {
 			return err
@@ -305,6 +308,15 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		}
 		defer func() {
 			err = infra.closeAfterUpgrade(ctx, err)
+		}()
+		// 🔴 FROM HERE "NOTHING HAS BEEN CHANGED" IS NO LONGER TRUE OF THE DISK. Planning rewrote
+		// local files under the instance's state directory, so a refusal from here until the
+		// lock is held (the cluster is still untouched) says what may have moved instead.
+		rootdir := infra.rootdir
+		defer func() {
+			if err != nil && !lockTaken {
+				err = &plannedLocallyError{err: err, rootdir: rootdir}
+			}
 		}()
 		infra.say()
 	}
@@ -397,6 +409,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		upgradeClaim = c
 		st.Claim = c
 		v2Attempt = attempt
+		lockTaken = true
 	}
 
 	// 🔴 THE CONNECTION BUDGET IS ASKED BEFORE THE FIRST WRITE TO THE INSTANCE, UNDER THE LOCK. The
@@ -1563,3 +1576,28 @@ func refuseNoInstanceDefinition(err error, installCommand string) error {
 	}
 	return err
 }
+
+// plannedLocallyError is a refusal reached after the infrastructure was planned and before the
+// cluster lock was held. The cluster is untouched, but planning (openInstanceRoot and the saved
+// plan) may have rewritten local files, so the refusal's "Nothing has been changed" is replaced by
+// what is true; a refusal that does not say it gets the same sentence added. It unwraps to the
+// refusal, so errors.Is and errors.As still see it.
+type plannedLocallyError struct {
+	err     error
+	rootdir string
+}
+
+func (e *plannedLocallyError) Error() string {
+	honest := fmt.Sprintf("No change has been applied to the cluster, but this run had already planned the "+
+		"instance's infrastructure, which may have rewritten local files under %s: the OpenTofu configuration "+
+		"and its variable files, the state file's location and superseded configuration, and a saved plan "+
+		"(removed on the way out). The next run plans them again", e.rootdir)
+	msg := e.err.Error()
+	if strings.Contains(msg, "Nothing has been changed") || strings.Contains(msg, "nothing has been changed") {
+		msg = strings.ReplaceAll(msg, "Nothing has been changed", honest)
+		return strings.ReplaceAll(msg, "nothing has been changed", strings.ToLower(honest[:1])+honest[1:])
+	}
+	return msg + "\n  " + honest
+}
+
+func (e *plannedLocallyError) Unwrap() error { return e.err }

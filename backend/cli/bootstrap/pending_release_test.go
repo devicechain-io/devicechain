@@ -356,8 +356,10 @@ func TestPendingRecoveryNamesTheContextItReadTheReleaseThrough(t *testing.T) {
 	}{
 		{"the current context", "", "ctx-a", nil, command("ctx-a")},
 		{"the given context wins", "kind-i", "ctx-a", nil, command("kind-i")},
-		{"an EKS ARN", "arn:aws:eks:us-east-1:1:cluster/prod", "", nil, command("arn:aws:eks:us-east-1:1:cluster/prod")},
-		{"an OpenShift context", "default/api-c-example-com:6443/kube:admin", "", nil, command("default/api-c-example-com:6443/kube:admin")},
+		{"an AKS-style context", "aks:prod-1", "", nil, command("aks:prod-1")},
+		{"an EKS ARN, which Git bash may rewrite", "arn:aws:eks:us-east-1:1:cluster/prod", "", nil, noCommand},
+		{"an OpenShift context, which Git bash may rewrite", "default/api-c-example-com:6443/kube:admin", "", nil, noCommand},
+		{"a leading slash Git bash turns into a path", "/prod", "", nil, noCommand},
 		{"a user@cluster context", "admin@kubernetes", "", nil, command("admin@kubernetes")},
 		{"a name that looks like a flag", "--server", "", nil, command("--server")},
 		{"a name with a space", "my cluster", "", nil, noCommand},
@@ -419,14 +421,14 @@ func TestPendingRecoveryNamesTheContextItReadTheReleaseThrough(t *testing.T) {
 // judged, and only letters, digits and - _ . : / @ pass. Everything a shell quotes, expands,
 // splits, comments or redirects on (quotes of every kind included) fails it.
 func TestPasteSafeArgIsAnAllowlist(t *testing.T) {
-	allowed := "-_.:/@"
+	allowed := "-_.:@"
 	for r := rune(0); r < 0x80; r++ {
 		want := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(allowed, r)
 		if got := pasteSafeArg("a" + string(r) + "b"); got != want {
 			t.Errorf("pasteSafeArg(%q) = %v, want %v", "a"+string(r)+"b", got, want)
 		}
 	}
-	for _, s := range []string{"\"", "'", "`", "$", ";", "&", "|", "\n", "\r", "\t", " ", ",", "#", "%", "<", ">", "(", "{", "~", "*", "?", "!", "=", "+", "\\",
+	for _, s := range []string{"/", "\"", "'", "`", "$", ";", "&", "|", "\n", "\r", "\t", " ", ",", "#", "%", "<", ">", "(", "{", "~", "*", "?", "!", "=", "+", "\\",
 		"\u2018", "\u2019", "\u201a", "\u201b", "\u201c", "\u201d", "\u201e", "\u00a0", "\u2028", "\u202e", "\u0430", "\u3000", "\u00e9"} {
 		if pasteSafeArg("ctx" + s + "x") {
 			t.Errorf("pasteSafeArg accepts %q", s)
@@ -445,9 +447,15 @@ func TestPasteSafeArgIsAnAllowlist(t *testing.T) {
 	}
 }
 
-// The printed command, pasted into a real shell, reaches the program as exactly the arguments it
-// names: a POSIX shell always (CI has one), and PowerShell (Windows PowerShell 5.1 or pwsh)
-// where it is installed, passing them on to a native program, which is where 5.1 strips quotes.
+// argvEchoEnv makes this package's test binary print each argument it was started with, one per
+// line, and exit (see TestMain): a NATIVE program, which is what kubectl is to a shell, so the
+// round trip below sees every rewrite a shell makes on the way to one.
+const argvEchoEnv = "DC_TEST_ARGV_ECHO"
+
+// The printed command, pasted into a real shell, reaches a native program as exactly the
+// arguments it names: a POSIX shell always (CI has one; on Windows it is Git for Windows' bash,
+// with its path conversion ON, as an operator has it), and PowerShell (Windows PowerShell 5.1 or
+// pwsh) where it is installed. 5.1 strips quotes; Git's bash rewrites what looks like a path.
 func TestPrintedRecoveryCommandSurvivesARealShell(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {
@@ -456,6 +464,48 @@ func TestPrintedRecoveryCommandSurvivesARealShell(t *testing.T) {
 		}
 		t.Skip("no sh on this Windows box")
 	}
+	echoBin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ordinary shell settings: nothing that turns a shell's own argument rewriting off.
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "MSYS2_ARG_CONV_EXCL=") && !strings.HasPrefix(kv, "MSYS_NO_PATHCONV=") {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, argvEchoEnv+"=1", "DC_ECHO_BIN="+echoBin)
+	run := func(name string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(name, args...)
+		cmd.Env = env
+		got, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return strings.ReplaceAll(string(got), "\r\n", "\n")
+	}
+	// The shell reads the pasted line itself, as it reads a paste, and starts the program.
+	viaSh := func(args string) string { return run(sh, "-c", `"$DC_ECHO_BIN" `+args) }
+	var powershell string
+	for _, ps := range []string{"powershell.exe", "pwsh"} {
+		if p, err := exec.LookPath(ps); err == nil {
+			powershell = p
+			break
+		}
+	}
+	viaPowerShell := func(args string) string {
+		return run(powershell, "-NoProfile", "-NonInteractive", "-Command", "& $env:DC_ECHO_BIN "+args)
+	}
+
+	// The harness can see a rewrite: on Windows, Git's bash turns a leading slash into a path.
+	if runtime.GOOS == "windows" {
+		if got := viaSh("--context=/prod"); got == "[--context=/prod]\n" {
+			t.Fatalf("this sh passed --context=/prod through untouched, so it cannot show Git bash's path conversion: %q", got)
+		}
+	}
+
 	name := helmReleaseNameFor("i")
 	secret := fmt.Sprintf("sh.helm.release.v1.%s.v2", name)
 	rel := deviceChainRelease(name, "i")
@@ -465,19 +515,8 @@ func TestPrintedRecoveryCommandSurvivesARealShell(t *testing.T) {
 	t.Cleanup(func() { helmActionConfigFor = restore })
 	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
 	stubKubeContexts(t, "")
-	// echo prints each argument it is given on a line of its own, as a native program sees it.
-	// It has no double quote in it, which Windows PowerShell 5.1 would strip on its way to sh;
-	// $a needs none, since an argument that passes pasteSafeArg holds nothing sh splits or globs.
-	const echo = `for a; do printf '[%s]\n' $a; done`
-	var powershell string
-	for _, ps := range []string{"powershell.exe", "pwsh"} {
-		if p, err := exec.LookPath(ps); err == nil {
-			powershell = p
-			break
-		}
-	}
-	for _, ctx := range []string{"kind-i", "arn:aws:eks:us-east-1:1:cluster/prod", "default/api-c-example-com:6443/kube:admin",
-		"admin@kubernetes", "--server", "gke_p_us-central1-a_c", "1e5", "a.b"} {
+	for _, ctx := range []string{"kind-i", "admin@kubernetes", "--server", "gke_p_us-central1-a_c", "aks:prod-1",
+		"a@b:c", "C:x", "1e5", "a.b"} {
 		t.Run(ctx, func(t *testing.T) {
 			err := precheckPendingRelease(&State{Instance: "i", KubeContext: ctx})
 			if err == nil {
@@ -491,35 +530,17 @@ func TestPrintedRecoveryCommandSurvivesARealShell(t *testing.T) {
 			end := strings.Index(msg[start+1:], "`")
 			args := strings.TrimPrefix(msg[start+1:start+1+end], "kubectl ")
 			want := fmt.Sprintf("[--context=%s]\n[-n]\n[default]\n[delete]\n[secret]\n[%s]\n", ctx, secret)
-			// The shell reads the pasted line itself, as it reads a paste.
-			got, err := shellCommand(sh, "-c", "set -- "+args+"\n"+echo).Output()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != want {
-				t.Errorf("pasted into sh, %q arrives as\n%s\nwant\n%s", args, got, want)
+			if got := viaSh(args); got != want {
+				t.Errorf("pasted into %s, %q arrives as\n%s\nwant\n%s", sh, args, got, want)
 			}
 			if powershell == "" {
 				return
 			}
-			got, err = shellCommand(powershell, "-NoProfile", "-NonInteractive", "-Command",
-				"& '"+sh+"' -c '"+strings.ReplaceAll(echo, "'", "''")+"' echo "+args).Output()
-			if err != nil {
-				t.Fatalf("%s: %v", powershell, err)
-			}
-			if g := strings.ReplaceAll(string(got), "\r\n", "\n"); g != want {
-				t.Errorf("pasted into %s, %q arrives as\n%s\nwant\n%s", powershell, args, g, want)
+			if got := viaPowerShell(args); got != want {
+				t.Errorf("pasted into %s, %q arrives as\n%s\nwant\n%s", powershell, args, got, want)
 			}
 		})
 	}
-}
-
-// shellCommand is exec.Command with MSYS's argument rewriting off, so Git for Windows' sh does not
-// turn an argument holding a ':' and a '/' into a Windows path before echoing it.
-func shellCommand(name string, args ...string) *exec.Cmd {
-	cmd := exec.Command(name, args...)
-	cmd.Env = append(os.Environ(), "MSYS2_ARG_CONV_EXCL=*", "MSYS_NO_PATHCONV=1")
-	return cmd
 }
 
 // 🔴 A RELEASE THAT GOES PENDING WHILE THE LOCK IS BEING TAKEN is caught under the lock, on both
@@ -559,43 +580,11 @@ func TestAReleaseThatGoesPendingDuringTheLockIsCaughtUnderIt(t *testing.T) {
 		}
 	}
 
-	t.Run("upgrade", func(t *testing.T) {
-		dyn, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
-		st.Values = compactState(true).Values
-		st.Compact, st.NoTLS, st.NoMonitoring, st.SkipInfrastructure = true, true, true, true
-		st.LiveVolumes.JetStream = "100Gi"
-		rec := aCompleteInstall()
-		rec.Outputs.Rdb.MaxConnections = 1000
-		if err := writeInstalled(t.Context(), typed, rec, installClock); err != nil {
-			t.Fatal(err)
-		}
-		st.ClusterUID = testClusterUID
-		var err error
-		if st.Install, err = readInstallRecord(t.Context(), typed, testClusterUID); err != nil {
-			t.Fatal(err)
-		}
-		runBridgeUpgradeToEntry(t, dyn, typed, st)
-		store, err := helmActionConfigFor("")
-		if err != nil {
-			t.Fatal(err)
-		}
-		plantPendingOnAcquire(t, typed, ns, store, 7)
-		home := os.Getenv("HOME")
-		before := filesUnder(t, home)
-		typed.ClearActions()
-		err = Upgrade(t.Context(), localProvider{}, UpgradeOptions{
-			Options:      Options{Instance: st.Instance, KubeContext: testKubeContext, ImageVersion: st.ImageVersion},
-			DcctlVersion: "2.0.0", AllowSkippedMinor: true, SkipInfrastructure: true,
+	for _, planned := range []bool{false, true} {
+		t.Run(map[bool]string{false: "upgrade", true: "upgrade after planning the infrastructure"}[planned], func(t *testing.T) {
+			testPendingDuringTheUpgradeLock(t, planned, plantPendingOnAcquire, assertOnlyTheLease)
 		})
-		if err == nil || !strings.Contains(err.Error(), "Recover forward") || !strings.Contains(err.Error(), "at revision 8") {
-			t.Fatalf("upgrade over a release that went pending during the lock = %v, want the forward-recovery refusal", err)
-		}
-		assertV2EntryReadOnly(t, dyn.Actions())
-		assertOnlyTheLease(t, typed, ns)
-		if after := filesUnder(t, home); !reflect.DeepEqual(before, after) {
-			t.Error("the refused upgrade wrote under the state home")
-		}
-	})
+	}
 
 	t.Run("settled disable-area", func(t *testing.T) {
 		const ns = "devicechain-system"
@@ -668,5 +657,90 @@ func TestPendingRecoveryNamesDcctlsNamespaceAndTheHighestRevision(t *testing.T) 
 				t.Errorf("refusal printed the record's own namespace: %v", err)
 			}
 		})
+	}
+}
+
+// testPendingDuringTheUpgradeLock runs Upgrade with a release that goes pending inside the lock
+// acquisition. With planned, the infrastructure is planned first (planning is stubbed, so no tofu
+// runs, but it writes a file under the instance's state directory as the real one does): the
+// refusal must then NOT say "Nothing has been changed", and must say what may have moved.
+func testPendingDuringTheUpgradeLock(t *testing.T, planned bool,
+	plantPendingOnAcquire func(*testing.T, kubernetes.Interface, string, *action.Configuration, int),
+	assertOnlyTheLease func(*testing.T, *kubefake.Clientset, string),
+) {
+	dyn, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
+	st.Values = compactState(true).Values
+	st.Compact, st.NoTLS, st.NoMonitoring, st.SkipInfrastructure = true, true, true, !planned
+	st.LiveVolumes.JetStream = "100Gi"
+	rec := aCompleteInstall()
+	rec.Outputs.Rdb.MaxConnections = 1000
+	if err := writeInstalled(t.Context(), typed, rec, installClock); err != nil {
+		t.Fatal(err)
+	}
+	st.ClusterUID = testClusterUID
+	var err error
+	if st.Install, err = readInstallRecord(t.Context(), typed, testClusterUID); err != nil {
+		t.Fatal(err)
+	}
+	runBridgeUpgradeToEntry(t, dyn, typed, st)
+	store, err := helmActionConfigFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plantPendingOnAcquire(t, typed, ns, store, 7)
+	home := os.Getenv("HOME")
+	before := filesUnder(t, home)
+	rootdir := filepath.Join(home, "planned-infra-root")
+	plannedCalls := 0
+	oldPlan := planUpgradeInfra
+	t.Cleanup(func() { planUpgradeInfra = oldPlan })
+	planUpgradeInfra = func(_ context.Context, st *State) (*upgradeInfraPlan, error) {
+		plannedCalls++
+		if err := os.MkdirAll(rootdir, 0o700); err != nil {
+			return nil, err
+		}
+		planPath := filepath.Join(rootdir, "upgrade.tfplan")
+		if err := os.WriteFile(planPath, []byte("plan"), 0o600); err != nil {
+			return nil, err
+		}
+		return &upgradeInfraPlan{rootdir: rootdir, planPath: planPath, instance: st.Instance}, nil
+	}
+	typed.ClearActions()
+	err = Upgrade(t.Context(), localProvider{}, UpgradeOptions{
+		Options:      Options{Instance: st.Instance, KubeContext: testKubeContext, ImageVersion: st.ImageVersion},
+		DcctlVersion: "2.0.0", AllowSkippedMinor: true, SkipInfrastructure: !planned,
+	})
+	if err == nil || !strings.Contains(err.Error(), "Recover forward") || !strings.Contains(err.Error(), "at revision 8") {
+		t.Fatalf("upgrade over a release that went pending during the lock = %v, want the forward-recovery refusal", err)
+	}
+	assertV2EntryReadOnly(t, dyn.Actions())
+	assertOnlyTheLease(t, typed, ns)
+	msg := err.Error()
+	if !planned {
+		if plannedCalls != 0 {
+			t.Fatal("the infrastructure was planned under --skip-infrastructure")
+		}
+		if !strings.Contains(msg, "Nothing has been changed") {
+			t.Errorf("a refusal before any planning does not say nothing has been changed: %s", msg)
+		}
+		if after := filesUnder(t, home); !reflect.DeepEqual(before, after) {
+			t.Error("the refused upgrade wrote under the state home")
+		}
+		return
+	}
+	if plannedCalls != 1 {
+		t.Fatalf("the infrastructure was planned %d times, want once before the lock", plannedCalls)
+	}
+	if strings.Contains(msg, "Nothing has been changed") || strings.Contains(msg, "nothing has been changed") {
+		t.Errorf("a refusal after planning rewrote local files still says nothing has been changed: %s", msg)
+	}
+	for _, want := range []string{"No change has been applied to the cluster", "may have rewritten local files under " + rootdir} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("a refusal after planning lacks %q: %s", want, msg)
+		}
+	}
+	var planned2 *plannedLocallyError
+	if !errors.As(err, &planned2) {
+		t.Errorf("the refusal after planning does not unwrap to the planned-locally note: %T", err)
 	}
 }

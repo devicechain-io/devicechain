@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"flag"
+	"fmt"
 	"os"
 	"testing"
 
@@ -51,6 +52,14 @@ import (
 const parallelTests = "8"
 
 func TestMain(m *testing.M) {
+	// A child started by TestPrintedRecoveryCommandSurvivesARealShell as the native program a
+	// pasted command reaches: it prints its arguments and does nothing else.
+	if os.Getenv(argvEchoEnv) == "1" {
+		for _, a := range os.Args[1:] {
+			fmt.Printf("[%s]\n", a)
+		}
+		os.Exit(0)
+	}
 	flag.Parse()
 	explicit := false
 	flag.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "test.parallel" })
