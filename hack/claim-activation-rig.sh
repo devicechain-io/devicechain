@@ -567,8 +567,8 @@ selftest_undo() (
   )
   [[ "${#args[@]}" == 25 ]] || die "missing non-stale control"
   for ((i=0;i<25;i+=5)); do
-    area="${args[i]}"; code="${args[i+1]}"; db=dm
-    if [[ "$area" == "$cd_area" ]]; then db=cd; fi
+    area="${args[i]}"; code="${args[i+1]}"; db="dm"
+    if [[ "$area" == "$cd_area" ]]; then db="cd"; fi
     case "$code" in
       PATH_OBSERVATION_MISSING)
         backup="\"$area\".\"r-backup\""; table="\"$area\".control_admission_journal"
