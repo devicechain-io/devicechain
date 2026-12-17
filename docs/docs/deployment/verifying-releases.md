@@ -44,7 +44,8 @@ own provenance; see [Releases & Upgrades](./releases-and-upgrades.md).
 
 The repository ships one script that checks every image and the chart, then proves its own check can
 fail. It needs [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later,
-`jq`, and the [GitHub CLI](https://cli.github.com/) signed in (`gh auth login`) for provenance.
+`jq`, and the [GitHub CLI](https://cli.github.com/) signed in (`gh auth login`) for provenance. From `v1.18` it also
+needs [`oras`](https://oras.land/docs/installation) and `sha256sum`.
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/devicechain-io/devicechain/v0.25.0/hack/verify-release-signatures.sh
@@ -54,6 +55,10 @@ chmod +x verify-release-signatures.sh
 
 Fetch the script from the **same tag** you are verifying. It exits non-zero if any signature,
 SBOM or provenance check fails, and prints which one.
+
+From `v1.18`, a pass ends with a list of every image and chart it verified, by digest. The pass vouches
+for **those digests only**. The script reads each tag a second time at the end and fails if one has
+changed, but a tag can move at any time after that, so [deploy the digests](#digest).
 
 :::note On Windows
 Git Bash rewrites arguments that look like paths before it starts a Windows program such as
