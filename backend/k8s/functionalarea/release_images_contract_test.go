@@ -233,11 +233,11 @@ func TestReleaseImageSetMatchesDeployAndVerifier(t *testing.T) {
 	// The release publishes the operator at ".../operator" and the console at ".../frontend";
 	// assert the workflow text still says so, rather than trusting the constants above.
 	for _, want := range []string{
-		`repo=${REGISTRY}/${name}`,               // ko repo is derived from the name below
-		`name=operator`,                          // backend/k8s -> operator
-		`tags="${REGISTRY}/frontend:${VERSION}"`, // the console image name
-		`oci://${REGISTRY}/charts`,               // the chart's OCI namespace
-		`then "operator" else`,                   // the sign matrix applies the same rename
+		`repo=${REGISTRY}/${name}`,                  // ko repo is derived from the name below
+		`name=operator`,                             // backend/k8s -> operator
+		`tags="${REGISTRY}/frontend:${VERSION}"`,    // the console image name
+		`push-chart.sh "${REGISTRY}/${CHART_PATH}"`, // the chart's OCI namespace, from its path below
+		`then "operator" else`,                      // the sign matrix applies the same rename
 		`{artifact: "frontend", path: "frontend"`,
 		`{artifact: "chart", path: "charts/devicechain"`,
 	} {
