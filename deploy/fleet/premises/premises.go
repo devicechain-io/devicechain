@@ -22,6 +22,9 @@ const (
 	Holds        Verdict = "HOLDS"
 	Fails        Verdict = "FAILS"
 	Inconclusive Verdict = "INCONCLUSIVE"
+	// Dropped records a premise that a ruling removed from the set: it is no longer measured and
+	// no gate may require it. It is never a pass. measured.ruling names the ruling.
+	Dropped Verdict = "DROPPED"
 )
 
 type Status string
@@ -37,7 +40,7 @@ var (
 	// ErrNoFleetRoots means there is no fleet root to take pins from yet. It is reported, never
 	// papered over with a default: a gate that guesses a pin would pass for the wrong reason.
 	ErrNoFleetRoots = errors.New("no fleet roots")
-	validID         = regexp.MustCompile(`^E-([a-l]|f2|g-(pg|gcs)|j-[1-5])$`)
+	validID         = regexp.MustCompile(`^E-([a-l]|b2|f2|g-(pg|gcs)|j-[1-5])$`)
 	validDigest     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	exactVersion    = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$`)
 )
@@ -95,8 +98,13 @@ func (r Record) Validate() error {
 			return fmt.Errorf("%w: invalid or duplicate id %q", ErrInvalidRecord, p.ID)
 		}
 		seen[p.ID] = true
-		if p.Verdict != Holds && p.Verdict != Fails && p.Verdict != Inconclusive {
+		if p.Verdict != Holds && p.Verdict != Fails && p.Verdict != Inconclusive && p.Verdict != Dropped {
 			return fmt.Errorf("%w: %s verdict", ErrInvalidRecord, p.ID)
+		}
+		if p.Verdict == Dropped {
+			if ruling, _ := p.Measured["ruling"].(string); strings.TrimSpace(ruling) == "" || p.Measured["blocked"] != nil {
+				return fmt.Errorf("%w: %s is DROPPED without naming its ruling", ErrInvalidRecord, p.ID)
+			}
 		}
 		if p.Measured != nil && p.Measured["blocked"] != nil && p.Verdict != Inconclusive {
 			return fmt.Errorf("%w: %s is blocked, so it cannot be %s", ErrInvalidRecord, p.ID, p.Verdict)

@@ -191,6 +191,26 @@ func TestRecordedVersionMovingMarksPremiseStale(t *testing.T) {
 	}
 }
 
+func TestDroppedPremisesNeverPass(t *testing.T) {
+	r := fixture()
+	r.Experiments[3].Verdict = Dropped
+	r.Experiments[3].Measured = map[string]any{}
+	if err := r.Validate(); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("a DROPPED premise without a ruling was accepted: %v", err)
+	}
+	r.Experiments[3].Measured = map[string]any{"ruling": "2026-12-16: removed", "blocked": "U2"}
+	if err := r.Validate(); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("a DROPPED premise that is also blocked was accepted: %v", err)
+	}
+	r.Experiments[3].Measured = map[string]any{"ruling": "2026-12-16: removed"}
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RequireHolds("E-a"); !errors.Is(err, ErrPremiseNotHeld) {
+		t.Fatalf("a dropped premise satisfied a gate: %v", err)
+	}
+}
+
 func TestBlockedPremisesNeverPass(t *testing.T) {
 	r := fixture()
 	r.Experiments[3].Verdict = Holds
@@ -218,27 +238,40 @@ func TestCommittedRecordTruthfulness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Tier C experiments need a throwaway cloud project. Only the C0a set (E-d, E-f, E-h, E-i) was approved
-	// to run; every other one stays blocked on U2. A C0a experiment either carries a measured verdict, or,
-	// when the attempt produced none, stays INCONCLUSIVE with the attempt's own cause (never U2, never a pass).
-	cloud := map[string]bool{"E-a": true, "E-b": true, "E-c": true, "E-d": true, "E-e": true, "E-f": true, "E-f2": true,
+	// Tier C experiments need a throwaway cloud project. One was authorized on 2026-12-16 (a single
+	// sandbox project swept by a scheduled reaper), and every Tier C experiment was approved to run in
+	// it. A cloud premise either carries a measured verdict, or stays INCONCLUSIVE naming its own cause
+	// (ATTEMPTED: it ran and produced no verdict). Never a pass without a measurement, and no longer U2.
+	// E-b and E-e (IAM deny policies) were DROPPED by the 2026-12-16 ruling, because the deny-policy role
+	// is organization-level only and will not be granted. Their allow-side replacement is E-b2.
+	cloud := map[string]bool{"E-a": true, "E-b2": true, "E-c": true, "E-d": true, "E-f": true, "E-f2": true,
 		"E-g-gcs": true, "E-h": true, "E-i": true, "E-k": true}
-	c0a := map[string]bool{"E-d": true, "E-f": true, "E-h": true, "E-i": true}
+	dropped := map[string]bool{"E-b": true, "E-e": true}
+	seen := map[string]bool{}
 	for _, p := range r.Experiments {
+		seen[p.ID] = true
+		blocked, _ := p.Measured["blocked"].(string)
 		switch {
-		case !cloud[p.ID]:
-		case !c0a[p.ID]:
-			if p.Verdict != Inconclusive || p.Measured["blocked"] != "U2" {
-				t.Errorf("%s needs cloud but is recorded as %s without a U2 block", p.ID, p.Verdict)
+		case dropped[p.ID]:
+			if p.Verdict != Dropped {
+				t.Errorf("%s was dropped by ruling but is recorded as %s", p.ID, p.Verdict)
 			}
+		case p.Verdict == Dropped:
+			t.Errorf("%s is DROPPED, but no ruling dropped it", p.ID)
+		case !cloud[p.ID]:
 		case p.Verdict == Inconclusive:
-			if b, _ := p.Measured["blocked"].(string); b == "" || b == "U2" || p.Measured["reason"] == nil {
-				t.Errorf("%s was attempted without a verdict: it must name its own cause, not U2", p.ID)
+			if blocked == "" || blocked == "U2" || p.Measured["reason"] == nil {
+				t.Errorf("%s is INCONCLUSIVE without naming its own cause (U2 no longer applies)", p.ID)
 			}
 		default:
 			if p.Measured["blocked"] != nil {
 				t.Errorf("%s carries a verdict and a block", p.ID)
 			}
+		}
+	}
+	for id := range cloud {
+		if !seen[id] {
+			t.Errorf("%s is absent from the record", id)
 		}
 	}
 	if err := r.RequireHolds("E-j-1", "E-j-2", "E-j-4"); err != nil {
