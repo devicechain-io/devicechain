@@ -191,7 +191,8 @@ func f6lJudge(dir, expected, revision string, stdout io.Writer) error {
 			return failWith(exitMismatch, "%s: invalid ingest summary or mismatched workload flags", side)
 		}
 		start := time.Unix(m.WindowStartUnix, 0)
-		end := start.Add(time.Duration(m.DurationS) * time.Second)
+		// m.DurationS was checked equal to req.DurationSeconds, which must be f6lWindowSeconds.
+		end := start.Add(f6lWindowSeconds * time.Second)
 		if start.Before(issued) || (i == 1 && (run.StartedAt.Before(start) || run.PostedAt.After(end) || !run.PostedAt.After(run.StartedAt))) {
 			return failWith(exitMismatch, "%s: stale window or dispatch outside treatment", side)
 		}
