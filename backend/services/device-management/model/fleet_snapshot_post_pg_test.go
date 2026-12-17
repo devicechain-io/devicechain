@@ -43,6 +43,16 @@ func TestFleetPGSnapshotPlanConcurrentPosters(t *testing.T) {
 	require.JSONEq(t, `{"k":"new","z":7}`, readConfig(t, e.api, e.ctx).Desired.Document)
 }
 
+// The second replica of two probes its own range of the real two-arm query: the
+// first attempt and the due retry of ordinals 4 and 5, never the first replica's
+// due retry of ordinal 1.
+func TestFleetPGSnapshotPlanRollingUpgrade(t *testing.T) {
+	r := newRollingUpgrade(t, newSnapshotPlannerPG(t, 6, true))
+	_, err := r.b.DriveFleetOperation(r.f.ctx, r.op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	f6sResult(t, "rolling-upgrade-range", []int32{4, 5}, r.posted())
+}
+
 // A publish that commits between the poster's declaration read and its
 // configuration lock must not be overtaken: the attempt is retried against the
 // new declaration rather than minting a newer revision under the older version.
