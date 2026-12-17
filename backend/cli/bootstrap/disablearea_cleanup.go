@@ -471,7 +471,7 @@ func runSettledAreaRemoval(
 func beginAreaRemoval(ctx context.Context, st *State, typed kubernetes.Interface, provider Provider, binding ClusterBinding, kubeContext string) (finished bool, err error) {
 	fmt.Println(GreenUnderline(fmt.Sprintf(
 		"\nDisable %s on instance %q, provider %q", st.AreaChange.Removed, st.Instance, provider.Name())))
-	fmt.Printf("  %s %s\n", color.WhiteString("Context:"), color.GreenString(kubeContext))
+	announceUpgradeContext(kubeContext)
 	sayAreaRemoval(out(ctx), st)
 	// 🔴 BEFORE THE FIRST WRITE, INCLUDING THE LOCK: a Secret this generation did not write, and a
 	// database login that is not dcctl's or owns something, are refused while the area is still
