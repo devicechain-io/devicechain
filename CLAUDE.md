@@ -328,8 +328,9 @@ about the derived matrix: an empty or truncated module list would run *zero* job
 so the discover step cross-checks its count and exact membership against a second, independent
 parse of `go.work`. `hack/ci-go-batch.py` also proves the full batches partition that module list
 without omissions or duplicates, before narrowing them to ci-select's selected legs. The checked-in
-`hack/ci-go-durations.json` uses successful push timings; regenerate it with the command in its
-`regenerate` field. Split, envtest, slow and unmeasured modules keep independent jobs; small modules
+`hack/ci-go-durations.json` uses historical full-race timings. Regenerate it from successful nightly or dispatched
+run timing records with the command in its `regenerate` field, then review and install `durations.new`.
+The queue keeps the same batches and runs their plain tests without the race phase. Split, envtest, slow and unmeasured modules keep independent jobs; small modules
 share deterministic batches within their cache groups, with per-module log groups and summaries.
 
 Other areas:

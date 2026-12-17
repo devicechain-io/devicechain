@@ -291,7 +291,8 @@ func (s secretLookupTransport) RoundTrip(req *http.Request) (*http.Response, err
 		body = `{"kind":"APIResourceList","groupVersion":"v1","resources":[{"name":"secrets","kind":"Secret","namespaced":true}]}`
 	case prefix:
 		body = `{"apiVersion":"v1","kind":"SecretList","items":[]}`
-	case prefix + "/dci-devicechain-root-key", prefix + "/dci-devicechain-config":
+	case prefix + "/dci-devicechain-root-key", prefix + "/dci-devicechain-config",
+		prefix + "/dci-devicechain-config-automation", prefix + "/dci-devicechain-config-automation-migrate":
 		name := strings.TrimPrefix(req.URL.Path, prefix+"/")
 		if data, ok := s.secrets[name]; ok {
 			body = fmt.Sprintf(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":%q,"namespace":"dci-devicechain"},"data":%s}`, name, data)

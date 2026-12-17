@@ -29,6 +29,7 @@ import (
 // Stored is one event the broker kept: the device and occurredTime the body named, and the
 // session that published it.
 type Stored struct {
+	MessageID    uint16
 	Device       string
 	OccurredTime time.Time
 	ClientID     string
@@ -360,7 +361,7 @@ func (b *Broker) keep(c *packets.ConnectPacket, p *packets.PublishPacket) {
 	at, _ := time.Parse(time.RFC3339Nano, body.OccurredTime)
 	b.mu.Lock()
 	b.stored = append(b.stored, Stored{
-		Device: body.Device, OccurredTime: at, ClientID: c.ClientIdentifier,
+		MessageID: p.MessageID, Device: body.Device, OccurredTime: at, ClientID: c.ClientIdentifier,
 		Topic: p.TopicName, Username: c.Username, Body: append([]byte(nil), p.Payload...),
 	})
 	b.mu.Unlock()
