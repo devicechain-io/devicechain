@@ -167,13 +167,9 @@ func TestDevAllowEgressRecordRoundTrip(t *testing.T) {
 	}
 }
 
-// The verbs' calls are held by the source, as the overlay's are: Upgrade and the declaration
-// step need a cluster to drive.
+// The verbs' calls are held by the source, as the overlay's are: the declaration step needs a
+// cluster to drive. What an upgrade records is TestAnUpgradeRecordsEveryChoiceInOneWrite.
 func TestDevAllowEgressIsSettledAndRecordedByBothVerbs(t *testing.T) {
-	up, _ := overlayCalls(t, "upgrade.go", "Upgrade")
-	if len(up["recordDevAllowEgress"]) == 0 {
-		t.Error("Upgrade no longer records the development egress allowance")
-	}
 	ap, _ := overlayCalls(t, "upgradestate.go", "applyUpgradeDeclaration")
 	if len(ap["settleDevAllowEgress"]) == 0 || len(ap["sayDevAllowEgress"]) == 0 {
 		t.Error("an upgrade no longer settles and reports the development egress allowance")
