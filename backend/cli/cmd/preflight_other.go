@@ -6,9 +6,7 @@
 package cmd
 
 import (
-	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/devicechain-io/dcctl/internal/installplain"
 )
@@ -36,45 +34,4 @@ func hostStatePath() string {
 		return dir
 	}
 	return os.TempDir()
-}
-
-// Thresholds mirror the Linux data-root check: 40Gi is what images plus database
-// volumes want. Below it is a warning here (the VM disk is sparse and the host
-// volume is only a proxy for it); well below is a failure.
-const (
-	hostDiskWarnGi = 40
-	hostDiskFailGi = 20
-)
-
-// checkHostDisk reports free space on the volume holding path. free is a seam so a
-// test can present any amount without a disk.
-func checkHostDisk(d *doctor, path string, free func(string) (uint64, error)) {
-	d.section(installplain.SectionDisk)
-	probe := path
-	for probe != "" {
-		if _, err := os.Stat(probe); err == nil {
-			break
-		}
-		parent := filepath.Dir(probe)
-		if parent == probe {
-			break
-		}
-		probe = parent
-	}
-	b, err := free(probe)
-	if err != nil {
-		d.warn("could not read free space for "+path, "check free disk space manually; the install needs >= 40Gi for images + database volumes")
-		return
-	}
-	gi := int64(b / (1 << 30))
-	switch {
-	case gi >= hostDiskWarnGi:
-		d.pass(fmt.Sprintf("host free on %s: %dGi", probe, gi))
-	case gi >= hostDiskFailGi:
-		d.warn(fmt.Sprintf("host free on %s: %dGi (low)", probe, gi),
-			"free up space; need >= 40Gi for images + DB volumes (Docker Desktop's disk image grows on this volume)")
-	default:
-		d.fail(fmt.Sprintf("host free on %s: %dGi (low)", probe, gi),
-			"free up space; need >= 40Gi for images + DB volumes (Docker Desktop's disk image grows on this volume)")
-	}
 }
