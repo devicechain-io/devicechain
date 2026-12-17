@@ -1702,6 +1702,8 @@ jobs:
       # rather than of the code style that produced it: the defect it was written
       # for (two snapshot structs describing one table, one pinning TableName) is
       # only one of the ways indexes can collide.
+      - uses: ./.github/actions/docker-mirror
+
       - name: no duplicate indexes in any golden schema
         run: hack/check-duplicate-indexes.sh
 
@@ -4257,6 +4259,8 @@ jobs:
 
       - name: go mod download
         run: hack/go-mod-download.sh --workspace
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: PostgreSQL
         run: |
