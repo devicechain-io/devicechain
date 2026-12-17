@@ -169,12 +169,16 @@ func (e *ClaimHeldError) Error() string {
 		what = fmt.Sprintf("this cluster (working on instance %q)", e.Instance)
 	}
 	if e.LooksStale {
+		reclaim := "`dcctl instances reclaim` (pass --kube-context explicitly for context " + operatorValue(e.KubeContext) + ")"
+		if pasteSafeWord(e.KubeContext) {
+			reclaim = "`dcctl instances reclaim --kube-context " + e.KubeContext + "`"
+		}
 		msg := fmt.Sprintf(
 			"%s is claimed by %s, which last renewed %s — by this machine's clock that looks stale, "+
 				"but a clock that disagrees looks the same. If that process is genuinely gone, "+
-				"take the claim with `dcctl instances reclaim --kube-context %s`, which checks properly "+
+				"take the claim with %s, which checks properly "+
 				"before it steals",
-			what, e.Holder, ago, e.KubeContext)
+			what, operatorValue(e.Holder), ago, reclaim)
 		// What THIS machine can add: a holder that is a process here which is no longer
 		// running is the killed-run case, and worth saying. Evidence only — the claim is
 		// still taken by the explicit reclaim, never implicitly, and the reclaim still
@@ -182,14 +186,14 @@ func (e *ClaimHeldError) Error() string {
 		if pid, gone := holderIsGoneFromThisMachine(e.Holder); gone {
 			msg += fmt.Sprintf(".\n  The holder is process %d on this machine, which is no longer running."+
 				"\n  Reclaim asks for the holder identity to be typed back; it is:\n\n    %s",
-				pid, e.Holder)
+				pid, operatorValue(e.Holder))
 		}
 		return msg
 	}
 	return fmt.Sprintf(
 		"%s is being worked on by %s, which renewed %s; wait for it to finish rather than "+
 			"running a second apply against the same cluster",
-		what, e.Holder, ago)
+		what, operatorValue(e.Holder), ago)
 }
 
 // AcquireClaim takes the cluster lock for the duration of this run.

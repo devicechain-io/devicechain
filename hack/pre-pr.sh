@@ -21,7 +21,9 @@
 #   hack/pre-pr.sh --base REF      diff against REF instead of origin/main
 #   hack/pre-pr.sh --require-all   a SKIPPED check (missing tool) fails the run
 #   hack/pre-pr.sh --self-test     plant one defect per cheap check in a temp copy, prove it goes red
+#   DC_PREPR_TIMEOUT=10m           per check, including tool probes (positive Go duration)
 #
+# Running checks requires Go to build the process-tree supervisor once per run.
 # What changed = `git diff --name-only <merge-base of REF and HEAD>..HEAD`, plus staged and
 # unstaged edits, plus untracked files that are not ignored. A guard's own --self-test runs
 # when that guard (or what it builds) changed, and under --all. With no git metadata (the
@@ -551,7 +553,7 @@ run_shellcheck() {
 # workflow cannot start failing, and actionlint spawns shellcheck once per run: block, which
 # on Windows takes well over ten minutes for ci.yml alone.
 run_actionlint() {
-  local files=() f
+  local files=() f sc
   find_actionlint
   if [ "${PREPR_ALL:-0}" != 1 ] && [ -n "$CHANGED" ]; then
     while IFS= read -r f; do
@@ -560,7 +562,13 @@ run_actionlint() {
     [ "${#files[@]}" -gt 0 ] || { echo "no changed workflow file left to lint (deleted only)"; return 0; }
     echo "+ actionlint on the ${#files[@]} changed workflow file(s); CI lints them all"
   fi
-  "$ACTIONLINT" -shellcheck="$(command -v shellcheck)" "${files[@]}"
+  sc="$(command -v shellcheck)"
+  # Git Bash can return an extensionless WinGet link. Give native actionlint
+  # the resolved executable, including its .exe suffix.
+  if is_windows && [ -f "$sc.exe" ]; then
+    sc="$(cygpath -am "$(readlink -f "$sc.exe")")"
+  fi
+  "$ACTIONLINT" -shellcheck="$sc" "${files[@]}"
 }
 
 # ---------------------------------------------------------------------------------------
@@ -580,10 +588,38 @@ list_checks() {
   done <<<"$(check_names)"
 }
 
+build_runner() {
+  runner="$logs/prepr.exe"
+  go build -C backend/cli -buildvcs=false -o "$runner" ./internal/prepr </dev/null
+}
+
+# A foreground command delays Bash's traps until it exits. Wait on a coprocess
+# instead. Its stdin is a private cancellation pipe, never the caller's stdin.
+# Keep stdout on the original file (fd 3), not the unread coprocess pipe.
+supervise() {
+  local pid fd rc=0
+  coproc { exec "$runner" "$BASH" hack/pre-pr.sh --exec-one "$@" >&3; }
+  pid=$!
+  # shellcheck disable=SC2034 # read by the trap, which closes the private cancellation pipe
+  fd=${COPROC[1]}
+  trap 'exec {fd}>&-; wait "$pid" || :; exit 130' INT TERM HUP
+  wait "$pid" || rc=$?
+  trap - INT TERM HUP
+  return "$rc"
+} 3>&1
+
 # Internal: run one check's commands in a fresh bash, so set -e applies inside them (a
 # function invoked under `||` or `if` would run with -e silently off).
-run_one() { # <name>
-  local fn="run_${1//-/_}"
+run_one() { # <name> [skip reason file]
+  local fn="run_${1//-/_}" why
+  if [ -n "${2:-}" ]; then
+    # shellcheck disable=SC2046 # the needs field is a space-separated word list
+    why="$(unmet $(check_field "$1" 3))"
+    if [ -n "$why" ]; then
+      printf '%s\n' "$why" >"$2"
+      return 0
+    fi
+  fi
   CHANGED="${PREPR_CHANGED:-}"
   declare -F "$fn" >/dev/null || { echo "no such check: $1" >&2; exit 2; }
   # Windows Python reads files as cp1252 by default; CI (Linux) is UTF-8. Make the guards agree.
@@ -599,7 +635,7 @@ hint_for() { # <log>: one line of help for the failures that are about the machi
 }
 
 main() {
-  local all=0 only="" base="${DC_PREPR_BASE:-origin/main}" require_all=0
+  local all=0 only="" base="${DC_PREPR_BASE:-origin/main}" require_all=0 logs runner rc
   while [ $# -gt 0 ]; do
     case "$1" in
       --all) all=1 ;;
@@ -610,7 +646,17 @@ main() {
       --require-all) require_all=1 ;;
       --list) list_checks; exit 0 ;;
       --self-test) self_test; exit $? ;;
-      --run-one) [ $# -ge 2 ] || usage; run_one "$2"; exit $? ;;
+      --exec-one) shift; run_one "$@"; exit $? ;;
+      --run-one)
+        [ $# -ge 2 ] || usage
+        logs="$(mktemp -d)"
+        # shellcheck disable=SC2064
+        trap "rm -rf '$logs'" EXIT
+        build_runner
+        rc=0
+        supervise "$2" || rc=$?
+        if [ "$rc" = 124 ]; then echo "TIMED OUT  $2 (${DC_PREPR_TIMEOUT-10m})" >&2; fi
+        exit "$rc" ;;
       -h | --help) usage ;;
       *) echo "unknown argument: $1" >&2; usage ;;
     esac
@@ -647,7 +693,7 @@ main() {
   fi
   export PREPR_ALL="$all" PREPR_CHANGED="$CHANGED"
 
-  local logs passed=() failed=() skipped=() total
+  local passed=() failed=() skipped=() total
   total="$(check_names | wc -l | tr -d ' ')"
   logs="$(mktemp -d)"
   export PREPR_NOTES="$logs/notes" # a check's partial skips, printed under its PASS/FAIL line
@@ -656,24 +702,24 @@ main() {
   trap "rm -rf '$logs'" EXIT
   [ "${#selected[@]}" -gt 0 ] || { echo "pre-pr: no check selected by this diff ($total available; --all runs them)"; exit 0; }
 
-  local why start rc log
+  build_runner
+  local start log status
   for n in "${selected[@]}"; do
-    # shellcheck disable=SC2046 # the needs field is a space-separated word list
-    why="$(unmet $(check_field "$n" 3))"
-    if [ -n "$why" ]; then
-      printf 'SKIP  %-24s NOT verified here: %s\n' "$n" "$why"
-      skipped+=("$n")
-      continue
-    fi
     log="$logs/$n.log"
+    : >"$logs/skip"
     start=$SECONDS
     rc=0
-    bash "$SELF" --run-one "$n" >"$log" 2>&1 || rc=$?
-    if [ "$rc" = 0 ]; then
+    supervise "$n" "$logs/skip" >"$log" 2>&1 || rc=$?
+    if [ "$rc" = 0 ] && [ -s "$logs/skip" ]; then
+      printf 'SKIP  %-24s NOT verified here: %s\n' "$n" "$(<"$logs/skip")"
+      skipped+=("$n")
+    elif [ "$rc" = 0 ]; then
       printf 'PASS  %-24s (%ss)\n' "$n" "$((SECONDS - start))"
       passed+=("$n")
     else
-      printf 'FAIL  %-24s (%ss, exit %s) -- %s; last 40 lines:\n' "$n" "$((SECONDS - start))" "$rc" "$(check_field "$n" 2)"
+      status=FAIL
+      if [ "$rc" = 124 ]; then status='TIMED OUT'; fi
+      printf '%s  %-24s (%ss, exit %s) -- %s; last 40 lines:\n' "$status" "$n" "$((SECONDS - start))" "$rc" "$(check_field "$n" 2)"
       tail -n 40 "$log" | sed 's/^/      | /'
       hint_for "$log"
       failed+=("$n")
@@ -706,6 +752,7 @@ main() {
 # ---------------------------------------------------------------------------------------
 self_test() {
   local tmp copy bad=0
+  (cd backend/cli && go test -count=1 -timeout 1m ./internal/prepr)
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064 # expand now: the path is fixed
   trap "rm -rf '$tmp'" EXIT

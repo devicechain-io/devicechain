@@ -71,7 +71,7 @@ func TestReadinessPrecedesClaimWithInfrastructure(t *testing.T) {
 	// Exercise the real planner's first refusal without opening an OpenTofu root.
 	// Check the successful path's wiring too, including the nested apply.
 	runReadinessUpgrade(t, readinessRun{infra: true, recorded: frontEndNginx, positive: true})
-	want := []string{"warnV2Readiness", "planUpgradeInfra", "takeUpgradeClaim", "applyUpgradeInfra"}
+	want := []string{"warnV2Readiness", "takeUpgradeClaim", "planUpgradeInfra", "applyUpgradeInfra"}
 	require.Equal(t, want, callsWithin(t, "Upgrade", want...))
 }
 
@@ -210,9 +210,25 @@ func runReadinessUpgrade(t *testing.T, run readinessRun) readinessOutcome {
 		} else {
 			require.ErrorContains(t, err, "no broker certificate authority")
 		}
+		if run.infra {
+			// Planning now runs under the claim, after the readiness check:
+			// the claim is taken, the planner refuses, the claim is given back.
+			expected = append(expected, "claim")
+		}
 		require.Equal(t, expected, events)
 		assertV2EntryReadOnly(t, dyn.Actions())
-		assertV2EntryReadOnly(t, typed.Actions())
+		typedActions := typed.Actions()
+		if run.infra {
+			// Only the claim's lease is written, and it is given back.
+			var rest []k8stesting.Action
+			for _, a := range typedActions {
+				if a.GetResource().Resource != "leases" {
+					rest = append(rest, a)
+				}
+			}
+			typedActions = rest
+		}
+		assertV2EntryReadOnly(t, typedActions)
 		return readinessOutcome{refusal: err.Error()}
 	}
 	require.ErrorIs(t, err, stop)
