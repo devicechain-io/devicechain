@@ -63,12 +63,11 @@ const (
 	// build with no commit here to show for it, pulled anonymously and therefore
 	// subject to that registry's rate limits and outages.
 	//
-	// This is the SAME container hack/upgrade-rig.sh starts, and both reuse it
-	// when it is already running — so whichever runs first decides what the other
-	// reuses, and a pin only one of them carries is a pin the other can defeat. Keep
-	// the two in step.
+	// dcctl and the upgrade, sharelink and harborpulse rigs share kind-registry.
+	// dcctl can also restart a stopped registry. Keep the pins in sync so
+	// the same image is used regardless of which caller creates it first.
 	//
-	// hack/check-image-pins.sh enforces the shape for the two shell sites; this
+	// hack/check-image-pins.sh enforces the shape for the shell sites; this
 	// one is pinned by TestLocalRegistryImageIsDigestPinned, because teaching a
 	// shell tokenizer to read Go would trade a rule that is right for one that is
 	// nearly right. To move the pin: `crane digest registry:<version>`.
@@ -626,38 +625,104 @@ func ensureLocalRegistry(ctx context.Context, st *State) error {
 	return err
 }
 
-// List by exact name so a missing container is an empty result, distinct from
-// a Docker error. A stopped container still owns its name and published port.
-func ensureRegistryContainer(ctx context.Context, port string) error {
+// A missing container gives an empty result. A failed lookup must never trigger creation.
+func registryState(ctx context.Context) (string, error) {
 	state, err := outputOf(ctx, "docker", "ps", "-a", "--filter", "name=^/"+registryContainerName+"$", "--format", "{{.State}}")
 	if err != nil {
-		return fmt.Errorf("checking %s: %w", registryContainerName, err)
+		return "", fmt.Errorf("checking %s: %w", registryContainerName, err)
 	}
-	switch strings.TrimSpace(state) {
-	case "":
-		if err := run(ctx, "docker", "run", "-d", "--restart=always",
-			"-p", fmt.Sprintf("127.0.0.1:%s:5000", port), "--name", registryContainerName, localRegistryImage); err != nil {
-			return err
-		}
-	case "exited", "created":
-		if err := run(ctx, "docker", "start", registryContainerName); err != nil {
-			return err
-		}
-	case "running":
-	default:
-		return fmt.Errorf("unexpected %s state %q", registryContainerName, strings.TrimSpace(state))
+	return strings.TrimSpace(state), nil
+}
+
+// Check HostConfig before starting a stopped container. Runtime port mappings
+// are absent until it starts. Require the one loopback binding we create.
+func checkRegistryConfig(ctx context.Context, port string) error {
+	const format = `{{.Config.Image}} {{.Image}}{{range index .HostConfig.PortBindings "5000/tcp"}} {{.HostIp}}:{{.HostPort}}{{end}}`
+	config, err := outputOf(ctx, "docker", "inspect", "-f", format, registryContainerName)
+	if err != nil {
+		return fmt.Errorf("inspecting %s: %w", registryContainerName, err)
+	}
+	ref, rest, _ := strings.Cut(strings.TrimSpace(config), " ")
+	id, published, _ := strings.Cut(rest, " ")
+	if published != "127.0.0.1:"+port {
+		return fmt.Errorf("%s must publish 5000/tcp on 127.0.0.1:%s, got %q", registryContainerName, port, published)
 	}
 
-	// Check after start: Docker may have restored the network attachment.
+	tag, digest, _ := strings.Cut(localRegistryImage, "@")
+	switch ref {
+	case localRegistryImage, "registry@" + digest:
+		return nil
+	case tag:
+		// docker-pull.sh gives mirror pulls a local tag. Verify the image
+		// used by the container, since the tag can move after creation.
+		digests, err := outputOf(ctx, "docker", "image", "inspect", "-f", "{{range .RepoDigests}}{{println .}}{{end}}", id)
+		if err != nil {
+			return fmt.Errorf("inspecting %s image: %w", registryContainerName, err)
+		}
+		for _, repoDigest := range strings.Fields(digests) {
+			if strings.HasSuffix(repoDigest, "@"+digest) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%s uses image %q, expected %s", registryContainerName, ref, localRegistryImage)
+}
+
+func registryConnected(ctx context.Context) (bool, error) {
 	connected, err := outputOf(ctx, "docker", "inspect", "-f",
 		fmt.Sprintf(`{{if index .NetworkSettings.Networks %q}}true{{end}}`, kindNetwork), registryContainerName)
 	if err != nil {
-		return fmt.Errorf("checking %s network: %w", registryContainerName, err)
+		return false, fmt.Errorf("checking %s network: %w", registryContainerName, err)
 	}
-	if strings.TrimSpace(connected) == "true" {
-		return nil
+	return strings.TrimSpace(connected) == "true", nil
+}
+
+func ensureRegistryContainer(ctx context.Context, port string) error {
+	state, err := registryState(ctx)
+	if err != nil {
+		return err
 	}
-	return run(ctx, "docker", "network", "connect", kindNetwork, registryContainerName)
+	if state == "" {
+		runErr := run(ctx, "docker", "run", "-d", "--restart=always",
+			"-p", fmt.Sprintf("127.0.0.1:%s:5000", port), "--name", registryContainerName, localRegistryImage)
+		if runErr != nil {
+			// Another bootstrap or rig may have claimed the name during the pull.
+			if !strings.Contains(runErr.Error(), "container name") || !strings.Contains(runErr.Error(), "already in use") {
+				return runErr
+			}
+			state, err = registryState(ctx)
+			if err != nil || state == "" {
+				return errors.Join(runErr, err)
+			}
+		}
+	}
+	switch state {
+	case "": // Successfully created above.
+	case "running", "exited", "created":
+		if err := checkRegistryConfig(ctx, port); err != nil {
+			return err
+		}
+		if state != "running" {
+			if err := run(ctx, "docker", "start", registryContainerName); err != nil {
+				return err
+			}
+		}
+	default:
+		return fmt.Errorf("unexpected %s state %q", registryContainerName, state)
+	}
+
+	// Docker may restore the attachment on start, or another caller may
+	// connect between our inspection and the connect command.
+	connected, err := registryConnected(ctx)
+	if err != nil || connected {
+		return err
+	}
+	if err := run(ctx, "docker", "network", "connect", kindNetwork, registryContainerName); err != nil {
+		if connected, checkErr := registryConnected(ctx); !connected {
+			return errors.Join(err, checkErr)
+		}
+	}
+	return nil
 }
 
 // koBuild builds one Go module into one image reference and pushes it. --bare
@@ -670,17 +735,53 @@ func ensureRegistryContainer(ctx context.Context, port string) error {
 // builder that always built everything would make `dcctl install --build` spend a
 // full bootstrap's worth of ko builds on images it never applies.
 func koBuild(ctx context.Context, root string, st *State, moduleDir, imageName string, extraEnv ...string) error {
-	cmd := exec.CommandContext(ctx, "ko", "build", "--bare",
-		"--tags", st.ImageVersion, "--platform", "linux/amd64", "./")
-	cmd.Dir = moduleDir
-	cmd.Env = append(append(secretenv.Scrub(os.Environ()),
+	env := append(append(secretenv.Scrub(os.Environ()),
 		"KO_DOCKER_REPO="+imageName,
 		"KO_CONFIG_PATH="+filepath.Join(root, ".ko.yaml")), extraEnv...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ko build %s: %w\n%s", installflow.RedactURL(imageName), err,
-			installflow.RedactURLsInText(string(out)))
+	var out string
+	var err error
+	for attempt := 1; ; attempt++ {
+		out, err = koAttempt(ctx, moduleDir, env, "build", "--bare",
+			"--tags", st.ImageVersion, "--platform", "linux/amd64", "./")
+		if err == nil {
+			return nil
+		}
+		// Only a registry rate limit is retried, and only a few times: any other
+		// failure is a real one and ends the build on its first occurrence, and a
+		// limit that does not lift ends it with the registry's own words.
+		if attempt >= koBuildAttempts || !isRegistryRateLimit(out) || ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(attempt) * koRetryUnit):
+		}
 	}
-	return nil
+	return fmt.Errorf("ko build %s: %w\n%s", installflow.RedactURL(imageName), err,
+		installflow.RedactURLsInText(out))
+}
+
+// koBuildAttempts bounds the tries of one ko build against a registry rate limit.
+const koBuildAttempts = 3
+
+// koRetryUnit paces those tries (1x, then 2x). A variable so a test need not wait.
+var koRetryUnit = 15 * time.Second
+
+// isRegistryRateLimit reports whether ko's output says the base-image registry (cgr.dev,
+// Docker Hub, ghcr.io) refused for rate, as opposed to any other failure.
+func isRegistryRateLimit(out string) bool {
+	low := strings.ToLower(out)
+	return strings.Contains(low, "rate exceeded") || strings.Contains(low, "toomanyrequests") ||
+		strings.Contains(low, "too many requests")
+}
+
+// koAttempt runs one ko command and returns its combined output. A variable for tests.
+var koAttempt = func(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "ko", args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 // buildOperatorImage builds just the controller image the operator overlay names.
@@ -1523,10 +1624,13 @@ func run(ctx context.Context, name string, args ...string) error {
 	return nil
 }
 
-// outputOf runs a command and returns its stdout (trimmed of nothing), ignoring
-// the combined error for callers that only care about the value.
+// outputOf returns stdout unchanged and keeps Docker diagnostics on failure.
 func outputOf(ctx context.Context, name string, args ...string) (string, error) {
 	out, err := exec.CommandContext(ctx, name, args...).Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		err = fmt.Errorf("%w: %s", err, installflow.RedactURLsInText(strings.TrimSpace(string(exit.Stderr))))
+	}
 	return string(out), err
 }
 

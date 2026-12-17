@@ -116,6 +116,44 @@ func TestPreviewBusyExhaustionIsRed(t *testing.T) {
 	})
 }
 
+// Twelve slow refusals would run for minutes: no attempt starts after previewStartLimit, and the last
+// refusal still fails both judges.
+func TestPreviewBusyRetriesStopAtTheStartLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		reply := previewTransport(func() string {
+			calls++
+			time.Sleep(30 * time.Second)
+			return degradedReply(previewTenantBusy)
+		})
+		p, err := reply.read(t.Context())
+		if err != nil || calls != 4 || !strings.Contains(p.Degraded, "after 4 attempts") || !strings.Contains(p.Degraded, previewTenantBusy) ||
+			correlationFires(p) == nil || correlationControlIsRed(p) == nil {
+			t.Fatalf("want a refusal after 4 slow attempts, got %+v, %v after %d calls", p, err, calls)
+		}
+	})
+}
+
+// A slow admitted answer is never cut short by the limit.
+func TestPreviewSlowAdmittedAnswerIsKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		reply := previewTransport(func() string {
+			calls++
+			if calls < 3 {
+				time.Sleep(45 * time.Second)
+				return degradedReply(previewInstanceBusy)
+			}
+			time.Sleep(5 * time.Minute)
+			return fmt.Sprintf(eastQuayReply, "null")
+		})
+		p, err := reply.read(t.Context())
+		if err != nil || calls != 3 || correlationFires(p) != nil {
+			t.Fatalf("want the slow admitted answer, got %+v, %v after %d calls", p, err, calls)
+		}
+	})
+}
+
 func TestPreviewOnlyRetriesBusy(t *testing.T) {
 	const partial = "the window holds more in-scope events than the preview scan limit; the result is truncated"
 	for _, tc := range []struct {
