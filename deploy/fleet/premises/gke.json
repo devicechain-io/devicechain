@@ -126,17 +126,24 @@
         "cloud"
       ],
       "measured": {
-        "identity_roles": "the console's candidate apply role only",
-        "project_permissions_without_grant": [
+        "permissions_checked": [
+          "container.clusters.create",
+          "container.clusters.delete",
+          "container.clusters.update"
+        ],
+        "permissions_held_without_grant": [
           "container.clusters.create",
           "container.clusters.update"
         ],
+        "permissions_method": "testIamPermissions on the project, as the identity; its full role set was not measured",
         "refused_without_grant": true,
         "refusal": "Required \"container.clusters.delete\" permission(s)",
         "cluster_running_after_refusal": true,
-        "control": "container.clusters.delete granted on this cluster only (IAM condition on resource.name)",
+        "grant_condition": "resource.name.endsWith('/clusters/s0-e-b2')",
+        "grant_scope": "clusters named s0-e-b2 in any location of the project; the grant did not read as project-wide container.clusters.delete under testIamPermissions",
         "control_delete_succeeded": true,
-        "control_effective_after_s": 327
+        "control_effective_after_s": 327,
+        "corrected": "2026-12-17: the first assembly described the identity as holding only the candidate apply role and the grant as on this cluster only; neither was measured, and both are restated as what the probe checked"
       },
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",
@@ -297,7 +304,8 @@
       "verdict": "HOLDS",
       "binds": [
         "cloud",
-        "tofu"
+        "tofu",
+        "provider"
       ],
       "measured": {
         "points": [
@@ -310,7 +318,8 @@
             "apply_failed_already_exists": true,
             "clusters_with_name": 1,
             "import_succeeded": true,
-            "cluster_api_id": "e53a41cd217945a0910252d9bdb52f5fe44111e4834348bf982ba01c3c761471"
+            "cluster_api_id": "e53a41cd217945a0910252d9bdb52f5fe44111e4834348bf982ba01c3c761471",
+            "import_attempted": true
           },
           {
             "point": 2,
@@ -321,7 +330,8 @@
             "apply_failed_already_exists": true,
             "clusters_with_name": 1,
             "import_succeeded": true,
-            "cluster_api_id": "dfd9faf158f74b3ab99227a06b4bdf3c153882c99dd04f8eb13c94003a7f1fa9"
+            "cluster_api_id": "dfd9faf158f74b3ab99227a06b4bdf3c153882c99dd04f8eb13c94003a7f1fa9",
+            "import_attempted": true
           },
           {
             "point": 3,
@@ -332,7 +342,8 @@
             "apply_failed_already_exists": true,
             "clusters_with_name": 1,
             "import_succeeded": true,
-            "cluster_api_id": "c96aaf39d7d540ee9ec7bfbca41d2a3713e6bee08e5c417baf9657d7d4aff146"
+            "cluster_api_id": "c96aaf39d7d540ee9ec7bfbca41d2a3713e6bee08e5c417baf9657d7d4aff146",
+            "import_attempted": true
           },
           {
             "point": 4,
@@ -342,8 +353,9 @@
             "plan_proposes_create": true,
             "apply_failed_already_exists": true,
             "clusters_with_name": 1,
-            "import_succeeded": true,
-            "cluster_api_id": "a1a5eddd2a97486cbbe7affc88c2fefc6adaa71362a14c32b885b1b56a569a64"
+            "import_succeeded": null,
+            "cluster_api_id": "a1a5eddd2a97486cbbe7affc88c2fefc6adaa71362a14c32b885b1b56a569a64",
+            "import_attempted": false
           },
           {
             "point": 5,
@@ -353,8 +365,9 @@
             "plan_proposes_create": false,
             "apply_failed_already_exists": false,
             "clusters_with_name": 1,
-            "import_succeeded": true,
-            "cluster_api_id": "7f93409783e4476f9894988bf4092eb5fd45ad1d90a3454aad89c3713f745827"
+            "import_succeeded": null,
+            "cluster_api_id": "7f93409783e4476f9894988bf4092eb5fd45ad1d90a3454aad89c3713f745827",
+            "import_attempted": false
           }
         ],
         "failed_create": {
@@ -373,7 +386,8 @@
           "recreated_id": "8736f5c5cf1040d3bb337b82e7089c2708c9ae07a0db4b4b8608b5a70ef9c736",
           "differs_after_recreate": true
         },
-        "problems": []
+        "problems": [],
+        "corrected": "2026-12-17: points whose cluster was already in state never ran an import; the first assembly recorded those as import_succeeded=true. They now read import_attempted=false, import_succeeded=null"
       },
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",

@@ -96,10 +96,15 @@ probe_b2() {
   export S0_B2_CONDITION=
   result E-b2 HOLDS '["cloud"]' "$(python3 - "$before" "$refused_text" "$granted_after" <<'PY'
 import json,sys
-print(json.dumps(dict(identity_roles="the console's candidate apply role only",
-  project_permissions_without_grant=sys.argv[1].split(),
+# Only what was measured: three permissions asked of testIamPermissions (not the identity's role set),
+# and a grant conditioned on the cluster NAME (any location), which did not read as project-wide.
+print(json.dumps(dict(
+  permissions_checked=["container.clusters.create","container.clusters.delete","container.clusters.update"],
+  permissions_held_without_grant=sys.argv[1].split(),
+  permissions_method="testIamPermissions on the project, as the identity; its full role set was not measured",
   refused_without_grant=True, refusal=sys.argv[2], cluster_running_after_refusal=True,
-  control="container.clusters.delete granted on this cluster only (IAM condition on resource.name)",
+  grant_condition="resource.name.endsWith('/clusters/s0-e-b2')",
+  grant_scope="clusters named s0-e-b2 in any location of the project; the grant did not read as project-wide container.clusters.delete under testIamPermissions",
   control_delete_succeeded=True, control_effective_after_s=int(sys.argv[3]))))
 PY
 )"

@@ -109,6 +109,9 @@ func (r Record) Validate() error {
 		if p.Measured != nil && p.Measured["blocked"] != nil && p.Verdict != Inconclusive {
 			return fmt.Errorf("%w: %s is blocked, so it cannot be %s", ErrInvalidRecord, p.ID, p.Verdict)
 		}
+		if (p.Verdict == Holds || p.Verdict == Fails) && len(p.Measured) == 0 {
+			return fmt.Errorf("%w: %s carries a verdict with no measurement", ErrInvalidRecord, p.ID)
+		}
 		if p.Measured == nil || !exactVersion.MatchString(p.TofuVersion) || !exactVersion.MatchString(p.ProviderVersion) || !validDigest.MatchString(p.TranscriptSHA256) {
 			return fmt.Errorf("%w: %s missing measurements, versions or digest", ErrInvalidRecord, p.ID)
 		}

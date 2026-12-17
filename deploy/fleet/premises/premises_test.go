@@ -5,6 +5,7 @@ package premises
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -228,22 +229,16 @@ func TestBlockedPremisesNeverPass(t *testing.T) {
 }
 
 // The committed record is what the held PRs' gates read.
-func TestCommittedRecordTruthfulness(t *testing.T) {
-	f, err := os.Open("gke.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	r, err := Parse(f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Tier C experiments need a throwaway cloud project. One was authorized on 2026-12-16 (a single
-	// sandbox project swept by a scheduled reaper), and every Tier C experiment was approved to run in
-	// it. A cloud premise either carries a measured verdict, or stays INCONCLUSIVE naming its own cause
-	// (ATTEMPTED: it ran and produced no verdict). Never a pass without a measurement, and no longer U2.
-	// E-b and E-e (IAM deny policies) were DROPPED by the 2026-12-16 ruling, because the deny-policy role
-	// is organization-level only and will not be granted. Their allow-side replacement is E-b2.
+// truthfulness judges a record against what the cloud probes actually measured, and returns each way it
+// claims more. Tier C experiments need a throwaway cloud project. One was authorized on 2026-12-16 (a
+// single sandbox project swept by a scheduled reaper), and every Tier C experiment was approved to run
+// in it. A cloud premise either carries a measured verdict, or stays INCONCLUSIVE naming its own cause
+// (ATTEMPTED: it ran and produced no verdict). Never a pass without a measurement, and no longer U2.
+// E-b and E-e (IAM deny policies) were DROPPED by the 2026-12-16 ruling, because the deny-policy role is
+// organization-level only and will not be granted. Their allow-side replacement is E-b2.
+func truthfulness(r Record) []string {
+	var problems []string
+	bad := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	cloud := map[string]bool{"E-a": true, "E-b2": true, "E-c": true, "E-d": true, "E-f": true, "E-f2": true,
 		"E-g-gcs": true, "E-h": true, "E-i": true, "E-k": true}
 	dropped := map[string]bool{"E-b": true, "E-e": true}
@@ -254,28 +249,175 @@ func TestCommittedRecordTruthfulness(t *testing.T) {
 		switch {
 		case dropped[p.ID]:
 			if p.Verdict != Dropped {
-				t.Errorf("%s was dropped by ruling but is recorded as %s", p.ID, p.Verdict)
+				bad("%s was dropped by ruling but is recorded as %s", p.ID, p.Verdict)
+			}
+			if ruling, _ := p.Measured["ruling"].(string); !strings.Contains(ruling, "2026-12-16") || !strings.Contains(ruling, "E-b2") {
+				bad("%s does not name the 2026-12-16 ruling and its replacement E-b2", p.ID)
 			}
 		case p.Verdict == Dropped:
-			t.Errorf("%s is DROPPED, but no ruling dropped it", p.ID)
+			bad("%s is DROPPED, but no ruling dropped it", p.ID)
 		case !cloud[p.ID]:
 		case p.Verdict == Inconclusive:
 			if blocked == "" || blocked == "U2" || p.Measured["reason"] == nil {
-				t.Errorf("%s is INCONCLUSIVE without naming its own cause (U2 no longer applies)", p.ID)
+				bad("%s is INCONCLUSIVE without naming its own cause (U2 no longer applies)", p.ID)
 			}
 		default:
 			if p.Measured["blocked"] != nil {
-				t.Errorf("%s carries a verdict and a block", p.ID)
+				bad("%s carries a verdict and a block", p.ID)
+			}
+			if len(p.Measured) == 0 {
+				bad("%s carries a verdict with no measurement", p.ID)
+			}
+		}
+		switch p.ID {
+		case "E-b2":
+			// The probe asks testIamPermissions for three permissions and grants delete through a
+			// condition on the cluster NAME: it measures neither the identity's whole role set nor a
+			// grant confined to one cluster, so the record may claim neither.
+			if p.Verdict != Holds && p.Verdict != Fails {
+				break
+			}
+			if _, ok := p.Measured["identity_roles"]; ok {
+				bad("E-b2 claims the identity's role set, which the probe does not measure")
+			}
+			if checked, _ := p.Measured["permissions_checked"].([]any); len(checked) == 0 {
+				bad("E-b2 does not name the permissions it checked")
+			}
+			if cond, _ := p.Measured["grant_condition"].(string); !strings.Contains(cond, "resource.name") {
+				bad("E-b2 does not record the grant's actual condition")
+			}
+			for key, v := range p.Measured {
+				if text, ok := v.(string); ok && key != "corrected" && strings.Contains(text, "cluster only") {
+					bad("E-b2 %s claims a single-cluster grant the condition does not enforce", key)
+				}
+			}
+		case "E-h":
+			// Provider-specific behaviour (create timeouts, deletion_protection) is under test: a provider
+			// move must stale it.
+			if !contains(p.Binds, "provider") {
+				bad("E-h measures provider behaviour but does not bind the provider")
+			}
+			points, _ := p.Measured["points"].([]any)
+			for _, raw := range points {
+				point, _ := raw.(map[string]any)
+				attempted, known := point["import_attempted"].(bool)
+				if !known {
+					bad("E-h point %v does not say whether an import ran", point["point"])
+					continue
+				}
+				if inState, _ := point["cluster_in_state"].(bool); inState && attempted {
+					bad("E-h point %v claims an import although the cluster was already in state", point["point"])
+				}
+				if !attempted && point["import_succeeded"] != nil {
+					bad("E-h point %v reports an import result for an import that never ran", point["point"])
+				}
 			}
 		}
 	}
 	for id := range cloud {
 		if !seen[id] {
-			t.Errorf("%s is absent from the record", id)
+			bad("%s is absent from the record", id)
+		}
+	}
+	for id := range dropped {
+		if !seen[id] {
+			bad("%s (dropped by ruling) is absent from the record", id)
 		}
 	}
 	if err := r.RequireHolds("E-j-1", "E-j-2", "E-j-4"); err != nil {
-		t.Errorf("the S1-6 premises: %v", err)
+		bad("the S1-6 premises: %v", err)
+	}
+	return problems
+}
+
+func contains(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+func committedRecord(t *testing.T) Record {
+	t.Helper()
+	f, err := os.Open("gke.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	r, err := Parse(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestCommittedRecordTruthfulness(t *testing.T) {
+	for _, problem := range truthfulness(committedRecord(t)) {
+		t.Error(problem)
+	}
+}
+
+// Each overclaim a review found in the first assembly must turn the judge red when planted back into
+// the committed record, and an empty measurement must not validate at all.
+func TestTruthfulnessCatchesOverclaims(t *testing.T) {
+	premise := func(r Record, id string) *Premise {
+		for i := range r.Experiments {
+			if r.Experiments[i].ID == id {
+				return &r.Experiments[i]
+			}
+		}
+		t.Fatalf("%s missing from the committed record", id)
+		return nil
+	}
+	cases := []struct {
+		name  string
+		plant func(r *Record)
+	}{
+		{"E-b2 claims the identity's role set", func(r *Record) {
+			premise(*r, "E-b2").Measured["identity_roles"] = "the console's candidate apply role only"
+		}},
+		{"E-b2 claims a single-cluster grant", func(r *Record) {
+			premise(*r, "E-b2").Measured["grant_scope"] = "delete granted on this cluster only"
+		}},
+		{"E-b2 drops its grant condition", func(r *Record) { delete(premise(*r, "E-b2").Measured, "grant_condition") }},
+		{"E-h reports a skipped import as a success", func(r *Record) {
+			for _, raw := range premise(*r, "E-h").Measured["points"].([]any) {
+				point := raw.(map[string]any)
+				if point["cluster_in_state"] == true {
+					point["import_attempted"], point["import_succeeded"] = true, true
+				}
+			}
+		}},
+		{"E-h hides whether an import ran", func(r *Record) {
+			for _, raw := range premise(*r, "E-h").Measured["points"].([]any) {
+				delete(raw.(map[string]any), "import_attempted")
+			}
+		}},
+		{"E-h does not bind the provider", func(r *Record) { premise(*r, "E-h").Binds = []string{"cloud", "tofu"} }},
+		{"a dropped premise is missing", func(r *Record) {
+			var kept []Premise
+			for _, p := range r.Experiments {
+				if p.ID != "E-e" {
+					kept = append(kept, p)
+				}
+			}
+			r.Experiments = kept
+		}},
+		{"a dropped premise names no ruling", func(r *Record) { premise(*r, "E-b").Measured["ruling"] = "dropped" }},
+	}
+	for _, c := range cases {
+		r := committedRecord(t)
+		c.plant(&r)
+		if len(truthfulness(r)) == 0 {
+			t.Errorf("planted %q, and the record still reads as truthful", c.name)
+		}
+	}
+	r := committedRecord(t)
+	premise(r, "E-b2").Measured = map[string]any{}
+	if err := r.Validate(); !errors.Is(err, ErrInvalidRecord) {
+		t.Errorf("a HOLDS premise with an empty measurement validated: %v", err)
 	}
 }
 
