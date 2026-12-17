@@ -175,8 +175,8 @@
       "translationSha256": "069235b245b2684ec06d0b2ccc0fb9b58045b55ac73137c55507e39dbe2aa879"
     },
     "deployment/releases-and-upgrades.md": {
-      "sourceSha256": "2b4473aadd863b8de79c957ff871dcd7c29d7dc6a8cedff9aa084d36001506a1",
-      "translationSha256": "0f5a179f7982d72b38ba5db4764f2e5a22e77b87ba22cc57b5e59a6e96b904fc"
+      "sourceSha256": "34802561b94ddbb7b06939b593cf98df4aa4600a753762e75f0c486f22aadfdf",
+      "translationSha256": "ea3fe16bbc01f15b97e2be8cee4a13f5e744cac244a41db1d28c23550e8adee0"
     },
     "deployment/security-process.md": {
       "sourceSha256": "8a0f79d6d26c39d5f1483a7376ce17e965b5868d437e9534b8288312b5cce500",
@@ -203,8 +203,8 @@
       "translationSha256": "18cb5269cad7a0e57f5ba4bfbcb0858dcec2eddb9be83939bc533c281f2d6774"
     },
     "deployment/versioning-policy.md": {
-      "sourceSha256": "030a0a15fc36c6f51df074714fdf60b33da0c99ad04132ed2ac530ec98aef47b",
-      "translationSha256": "8a0b67f9f16a862e910a308f9d30ac3c9e62136736248522546e0faba806177f"
+      "sourceSha256": "f892d0de7a3a3e0a5af3c9bb438b9660a8d134dec9eaea148aa4653a61db71d7",
+      "translationSha256": "f4268e41b4391ba41c089eca8396123b051a3c282411934cff50a4425056a811"
     },
     "getting-help.md": {
       "sourceSha256": "59c06ac2714e359468580efcf8aacf1a1ca5d85d0ff35cecec9b395e3cc07daf",
