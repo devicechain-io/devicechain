@@ -138,13 +138,22 @@ func applyOwners(row *DeviceState, o Owners) {
 // ApplyDeviceOwnership restamps a device's live view with its complete current owners from a
 // device ownership-changed fact, and reports whether it did.
 //
-// A fact for a device with no live view yet is not kept: nothing is written, as in the
-// previous release, and the device's first report stamps the owners its event carries. The
-// orphan sweep then stamps the owners the authority holds. Keeping the fact in device_states
-// itself is not possible while a previous release's writers share the table: any row there is
-// a report to them, and a row hidden from them still holds the device's key. A table of its
-// own needs the tenant purge's device-state routine to cover it, which a release can install
-// only after the one before it approves the new routine.
+// Before the device's first report there is no live view to restamp, and the fact must not
+// make one: a device_states row is what every writer, of this release and the one before it,
+// collides with on the device's key, and what every reader serves. So the fact is kept in a
+// table of its own (PendingOwnership), and the first report, which creates the row, takes it
+// over in the same transaction (settlePendingOwnership). A writer of the previous release
+// never reads that table; a parent it creates during the rolling upgrade is settled by the
+// orphan sweep's pass (SettlePendingOwnership) instead.
+//
+// THE HANDOFF. Neither side may miss the other: a fact that sees no parent because the first
+// report has not committed yet, while that report sees no pending fact because the fact has
+// not committed yet, would strand the stamp. So the fact first CLAIMS the device's key in
+// device_states' unique index, with an insert it deletes again before it commits. A first
+// report inserting the same key waits for that claim to end, and then reads the committed
+// pending fact; a claim that meets a report's uncommitted row waits for the report, and then
+// finds the parent. Nothing outside the fact's transaction ever sees the claim, and a writer
+// of the previous release only waits on it.
 //
 // ONE row is written, and every latest reading and position of the device moves with it:
 // they hold no stamp of their own (deviceOwners). The transaction locks the parent before
@@ -156,26 +165,53 @@ func (api *Api) ApplyDeviceOwnership(ctx context.Context, deviceToken string, an
 	}
 	inc := eventIncarnation(incarnation)
 	owners := ownerSet(anchors)
-	at := sql.NullTime{Time: storedTime(changedAt).Add(ownershipSettle), Valid: true}
+	at := storedTime(changedAt).Add(ownershipSettle)
 	var applied bool
 	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
-		var row DeviceState
-		err := deviceStateQuery(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("device_token = ?", deviceToken).First(&row).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if row.Incarnation != inc {
-			return nil
-		}
-		res := tx.Model(&DeviceState{}).Where("id = ?", row.ID).
-			Where("scope_anchors_at IS NULL OR scope_anchors_at < ?", at.Time).
-			Updates(map[string]any{"scope_anchors": owners, "scope_anchors_at": at})
-		applied = res.RowsAffected > 0
-		return res.Error
+		var err error
+		applied, err = applyOwnership(tx, deviceToken, inc, owners, at)
+		return err
 	})
 	return applied && err == nil, err
+}
+
+// applyOwnership is ApplyDeviceOwnership's transaction: claim the device's key, then stage the
+// fact if there was no parent, or restamp the parent under its lock if there was.
+func applyOwnership(tx *gorm.DB, deviceToken string, inc sql.NullInt64, owners rdb.Anchors, at time.Time) (bool, error) {
+	claim := blankDeviceState(deviceToken)
+	claim.Incarnation = inc
+	insert := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "device_token"}},
+		DoNothing: true,
+	}).Create(claim)
+	if insert.Error != nil {
+		return false, insert.Error
+	}
+	if insert.RowsAffected != 0 {
+		if err := tx.Unscoped().Where("id = ?", claim.ID).Delete(&DeviceState{}).Error; err != nil {
+			return false, err
+		}
+		n, err := stagePendingOwnership(tx, deviceToken, inc, owners, at)
+		return n != 0, err
+	}
+	var row DeviceState
+	if err := deviceStateQuery(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("device_token = ?", deviceToken).First(&row).Error; err != nil {
+		return false, err
+	}
+	if row.Incarnation != inc {
+		// A row begun by an earlier (or unstamped) incarnation's report: the fact belongs to a
+		// device whose first report has not arrived, and waits for the reset that begins it.
+		// It is never applied to this row, which is another device's, so the live view is
+		// not restamped and the fact reports false.
+		if inc.Valid && (!row.Incarnation.Valid || row.Incarnation.Int64 < inc.Int64) {
+			_, err := stagePendingOwnership(tx, deviceToken, inc, owners, at)
+			return false, err
+		}
+		return false, nil
+	}
+	res := tx.Model(&DeviceState{}).Where("id = ?", row.ID).
+		Where("scope_anchors_at IS NULL OR scope_anchors_at < ?", at).
+		Updates(map[string]any{"scope_anchors": owners, "scope_anchors_at": sql.NullTime{Time: at, Valid: true}})
+	return res.RowsAffected > 0, res.Error
 }

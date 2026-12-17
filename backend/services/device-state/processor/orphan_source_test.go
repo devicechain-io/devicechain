@@ -37,7 +37,7 @@ func TestSweepRepairsQuietOwnership(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db := sqlitetest.OpenMemory(t, nil)
 			require.NoError(t, rdb.RegisterTenantScoping(db))
-			require.NoError(t, db.AutoMigrate(&model.DeviceState{}))
+			require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}))
 			api := model.NewApi(&rdb.RdbManager{Database: db})
 			ctx := core.WithTenant(t.Context(), "acme")
 			at := time.Now().UTC().Add(-time.Hour)

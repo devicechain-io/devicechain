@@ -35,6 +35,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionPurge, "processor/deletion_processor.go -> ApplyDeviceDeleted deletes the device's drop rows with its live view; a higher-incarnation update resets them (projection_merge foldIncarnations); the orphan sweep removes rows of devices that no longer exist."},
 	"backend/services/device-state/model/latest_text_storage.go:LatestMeasurementText": {
 		deletionPurge, "The long-text sibling of LatestMeasurement is deleted with it: ApplyDeviceDeleted, a higher-incarnation reset in the merge and the orphan sweep all delete the device's sibling rows beside its readings. A parentless deletion keeps a sibling a retained reading still names by digest; the tenant purge erases the rest."},
+	"backend/services/device-state/model/pending_ownership.go:PendingOwnership": {
+		deletionPurge, "ApplyDeviceDeleted deletes the device's pending fact of the deleted incarnation; the first report takes the fact over and deletes it; the orphan sweep deletes a fact whose device no longer exists or is another incarnation, and settles one a previous-release writer left beside a row. The tenant purge erases the rest."},
 	"backend/services/device-state/model/model.go:DeviceState": {
 		deletionPurge, "ApplyDeviceDeleted (entity-deleted consumer) hard-deletes the row when its incarnation or creation time belongs to the deleted device; the merge drops lower-incarnation updates and resets on a higher one; the orphan sweep deletes rows of missing or different devices."},
 	"backend/services/device-state/model/model.go:LatestLocation": {

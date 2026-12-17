@@ -59,7 +59,7 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}))
 	Api = model.NewApi(&rdb.RdbManager{Database: db})
 
 	// As afterMicroserviceInitialized builds it, minus the database and GraphQL halves; the

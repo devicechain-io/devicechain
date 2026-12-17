@@ -76,7 +76,7 @@ func newFencedStateProcessor(t *testing.T) (*StateProcessor, *gorm.DB, *rdbtest.
 		t.Fatalf("register erasure fence: %v", err)
 	}
 	if err := db.AutoMigrate(&rdb.PurgedTenant{}, &rdb.AuditEvent{},
-		&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}); err != nil {
+		&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	sp := NewStateProcessor(deviceStateMicroservice, nil, core.NewNoOpLifecycleCallbacks(),
@@ -187,10 +187,11 @@ func TestFenceCostOfAMeasurementEvent(t *testing.T) {
 		check func(t *testing.T, sp *StateProcessor)
 	}{
 		{
-			// One fence read and two upserts, for the parent and the readings.
+			// One fence read and two upserts, for the parent and the readings, and, because the
+			// parent is new, one read of its pending ownership.
 			name:    "first sight",
 			msg:     func(t *testing.T) messaging.Message { return threeMetrics(t, "fc-01", t0) },
-			wantAll: 3, wantFence: 1,
+			wantAll: 4, wantFence: 1,
 			check: func(t *testing.T, sp *StateProcessor) { assertProjectedAt(t, sp, "fc-01", t0) },
 		},
 		{

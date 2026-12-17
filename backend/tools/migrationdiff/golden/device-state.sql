@@ -3,6 +3,7 @@ ALTER SEQUENCE "device-state".device_states_id_seq OWNED BY "device-state".devic
 ALTER SEQUENCE "device-state".dropped_measurements_id_seq OWNED BY "device-state".dropped_measurements.id;
 ALTER SEQUENCE "device-state".latest_locations_id_seq OWNED BY "device-state".latest_locations.id;
 ALTER SEQUENCE "device-state".latest_measurements_id_seq OWNED BY "device-state".latest_measurements.id;
+ALTER SEQUENCE "device-state".pending_ownerships_id_seq OWNED BY "device-state".pending_ownerships.id;
 ALTER TABLE ONLY "device-state".audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-state".audit_events ALTER COLUMN id SET DEFAULT nextval('"device-state".audit_events_id_seq'::regclass);
@@ -20,6 +21,9 @@ ALTER TABLE ONLY "device-state".latest_locations ALTER COLUMN id SET DEFAULT nex
 ALTER TABLE ONLY "device-state".latest_measurements
  ADD CONSTRAINT latest_measurements_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-state".latest_measurements ALTER COLUMN id SET DEFAULT nextval('"device-state".latest_measurements_id_seq'::regclass);
+ALTER TABLE ONLY "device-state".pending_ownerships
+ ADD CONSTRAINT pending_ownerships_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-state".pending_ownerships ALTER COLUMN id SET DEFAULT nextval('"device-state".pending_ownerships_id_seq'::regclass);
 ALTER TABLE ONLY "device-state".projection_affinity_bootstrap
  ADD CONSTRAINT projection_affinity_bootstrap_pkey PRIMARY KEY (singleton);
 ALTER TABLE ONLY "device-state".projection_affinity_bucket_checkpoints
@@ -96,6 +100,12 @@ CREATE SEQUENCE "device-state".latest_locations_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "device-state".latest_measurements_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-state".pending_ownerships_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -200,6 +210,16 @@ CREATE TABLE "device-state".latest_measurements (
  text_digest bytea
 )
 WITH (fillfactor='75', autovacuum_vacuum_scale_factor='0', autovacuum_vacuum_threshold='10000', autovacuum_vacuum_cost_limit='2000', autovacuum_analyze_scale_factor='0.02', autovacuum_analyze_threshold='10000', toast.autovacuum_vacuum_scale_factor='0', toast.autovacuum_vacuum_threshold='1000', toast.autovacuum_vacuum_cost_limit='2000');
+CREATE TABLE "device-state".pending_ownerships (
+ id bigint NOT NULL,
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone,
+ tenant_id character varying(128) NOT NULL,
+ device_token character varying(128) NOT NULL,
+ incarnation bigint,
+ scope_anchors text[],
+ scope_anchors_at timestamp with time zone NOT NULL
+);
 CREATE TABLE "device-state".projection_affinity_bootstrap (
  singleton boolean DEFAULT true NOT NULL,
  instance_id text NOT NULL,
@@ -293,3 +313,4 @@ CREATE UNIQUE INDEX idx_dropped_measurement_tenant_device_name_reason ON "device
 CREATE UNIQUE INDEX idx_latest_location_tenant_device ON "device-state".latest_locations USING btree (tenant_id, device_token);
 CREATE UNIQUE INDEX idx_latest_measurement_tenant_device_name ON "device-state".latest_measurements USING btree (tenant_id, device_token, name);
 CREATE UNIQUE INDEX idx_latest_measurement_text_tenant_device_name ON "device-state".latest_measurement_texts USING btree (tenant_id, device_token, name);
+CREATE UNIQUE INDEX idx_pending_ownership_tenant_token ON "device-state".pending_ownerships USING btree (tenant_id, device_token);

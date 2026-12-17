@@ -66,7 +66,7 @@ func (f *orphanFake) Devices(ctx context.Context, tenant string, tokens []string
 func TestOrphanSweepDeletesOldIdentitiesAndStampsCurrentOnes(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	base := time.Now().UTC().Add(-time.Hour)
 	fake := &orphanFake{live: map[string]map[string]LiveDevice{}, failures: map[string]bool{"bad": true}, calls: map[string]int{}}
@@ -126,7 +126,7 @@ func TestOrphanSweepDeletesOldIdentitiesAndStampsCurrentOnes(t *testing.T) {
 func TestOrphanSweepMissingAnswerIsAnError(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	ctx := core.WithTenant(context.Background(), "good")
 	require.NoError(t, api.RDB.DB(ctx).Create(&model.DeviceState{DeviceToken: "truck-7"}).Error)
@@ -157,7 +157,7 @@ var v110DeviceDeletionSQL = []string{
 func TestOrphanSweepRemovesTheSiblingAnOldPodsDeletionLeft(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	ctx := core.WithTenant(context.Background(), "good")
 	at := time.Now().UTC().Add(-time.Hour)
@@ -190,4 +190,91 @@ func TestOrphanSweepRemovesTheSiblingAnOldPodsDeletionLeft(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, text, *rows[0].TextValue)
+}
+
+// A pending ownership fact whose device was deleted before it ever reported has no live view
+// for the row pages to find; the sweep asks about it separately and deletes it when the device
+// is gone or is another incarnation, and keeps the fact of a live device that has not reported.
+func TestOrphanSweepDropsThePendingFactOfADeviceThatNeverReported(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	api := model.NewApi(&rdb.RdbManager{Database: db})
+	ctx := core.WithTenant(context.Background(), "good")
+	at := time.Now().UTC().Add(-time.Hour)
+	for token, inc := range map[string]uint64{"gone": 5, "replaced": 5, "waiting": 23, "unknown": 0} {
+		_, err := api.ApplyDeviceOwnership(ctx, token, []string{"customer:a"}, at, inc)
+		require.NoError(t, err)
+	}
+	fake := &orphanFake{live: map[string]map[string]LiveDevice{"good": {
+		"replaced": {Token: "replaced", ID: 9, CreatedAt: at},
+		"waiting":  {Token: "waiting", ID: 23, CreatedAt: at},
+		"unknown":  {Token: "unknown", ID: 31, CreatedAt: at},
+	}}, failures: map[string]bool{"bad": true}, calls: map[string]int{}}
+	sweep := &OrphanSweep{Api: api, Source: fake}
+	require.NoError(t, sweep.Sweep(context.Background()))
+	require.Equal(t, 1, fake.calls["good"])
+	var left []model.PendingOwnership
+	require.NoError(t, api.RDB.DB(ctx).Order("device_token").Find(&left).Error)
+	tokens := make([]string, len(left))
+	for i := range left {
+		tokens[i] = left[i].DeviceToken
+	}
+	require.Equal(t, []string{"unknown", "waiting"}, tokens)
+	var states int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.DeviceState{}).Count(&states).Error)
+	require.Zero(t, states)
+}
+
+// A pending fact for an incarnation that is not the device's (sequence IDs are not commit-ordered,
+// so a deleted higher ID can follow the live lower one) sits beside the live view forever unless
+// the sweep asks the authority about it too.
+func TestOrphanSweepDropsAPendingFactBesideAnotherIncarnationsView(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	api := model.NewApi(&rdb.RdbManager{Database: db})
+	ctx := core.WithTenant(context.Background(), "good")
+	at := time.Now().UTC().Add(-time.Hour)
+	row := model.DeviceState{Model: gorm.Model{CreatedAt: at, UpdatedAt: at}, DeviceToken: "d",
+		Incarnation: sql.NullInt64{Int64: 17, Valid: true}}
+	require.NoError(t, api.RDB.DB(ctx).Create(&row).Error)
+	_, err := api.ApplyDeviceOwnership(ctx, "d", []string{"customer:a"}, at, 23)
+	require.NoError(t, err)
+	var n int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.PendingOwnership{}).Count(&n).Error)
+	require.EqualValues(t, 1, n, "the fact waits beside incarnation 17's view")
+	fake := &orphanFake{live: map[string]map[string]LiveDevice{"good": {"d": {Token: "d", ID: 17, CreatedAt: at}}},
+		failures: map[string]bool{}, calls: map[string]int{}}
+	require.NoError(t, (&OrphanSweep{Api: api, Source: fake}).Sweep(context.Background()))
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.PendingOwnership{}).Count(&n).Error)
+	require.Zero(t, n)
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.DeviceState{}).Count(&n).Error)
+	require.EqualValues(t, 1, n)
+}
+
+// With affinity on, a pending fact belongs to its device's bucket: a pod that does not own the
+// bucket leaves the fact to the owner and finishes its pass, and the owner deletes it inside
+// its fenced transaction.
+func TestOrphanSweepDropsAPendingFactOnlyThroughTheBucketOwner(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	api := model.NewApi(&rdb.RdbManager{Database: db})
+	ctx := core.WithTenant(context.Background(), "good")
+	for _, token := range []string{"mine", "theirs"} {
+		_, err := api.ApplyDeviceOwnership(ctx, token, []string{"customer:a"}, time.Now().UTC(), 5)
+		require.NoError(t, err)
+	}
+	api.SetAffinityMutation(func(ctx context.Context, device string, run func(*gorm.DB) error) error {
+		if device != "mine" {
+			return model.ErrAffinityBucketUnowned
+		}
+		return api.RDB.DB(ctx).Transaction(run)
+	})
+	fake := &orphanFake{live: map[string]map[string]LiveDevice{"good": {}}, calls: map[string]int{}}
+	require.NoError(t, (&OrphanSweep{Api: api, Source: fake}).Sweep(context.Background()))
+	var left []string
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.PendingOwnership{}).Pluck("device_token", &left).Error)
+	require.Equal(t, []string{"theirs"}, left)
 }

@@ -326,8 +326,11 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- tenant-write ---
 	{
-		Path: "backend/core/rdb/insert_columns.go", Func: "ColumnTable.exec", Count: 2,
-		Why: "the column-array insert and upsert (one statement on Postgres, its VALUES rendering on sqlite). " +
+		Path: "backend/core/rdb/insert_columns.go", Func: "ColumnTable.exec", Count: 4,
+		Why: "the column-array insert and upsert (one statement on Postgres, its VALUES rendering on sqlite), " +
+			"plus UpsertFresh's two forms: on Postgres the same upsert wrapped in a CTE that RETURNs the key " +
+			"and xmax = 0 (built in the plan from the schema alone), and on sqlite a read of the batch's " +
+			"existing keys from the same table, tenant-bound and with the keys as bound parameters. " +
 			"The text is built from the model's own gorm schema plus, for an upsert, caller-written SQL " +
 			"FRAGMENTS (each SET expression and the WHERE guard): those are constants given once, when the " +
 			"table is built, and are not computed. Three things make that so. rdb.Fragment is a named string " +
