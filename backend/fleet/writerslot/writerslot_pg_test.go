@@ -89,6 +89,7 @@ func newFx(t *testing.T, backend string, cfg Config) *fx {
 	dropRolesAfter(t, r1, r2, "fleet_provider")
 	env := pgtest.OpenArea(t, "fleet")
 	require.NoError(t, schema.NewWriterExclusionSchema().Migrate(env.Gorm))
+	require.NoError(t, schema.NewOperationObserverSchema().Migrate(env.Gorm))
 	m, err := NewManager(env.Gorm, "manager-a", cfg)
 	require.NoError(t, err)
 	f := &fx{t: t, env: env, db: env.Gorm, mgr: m, ctx: context.Background(), backend: backend}

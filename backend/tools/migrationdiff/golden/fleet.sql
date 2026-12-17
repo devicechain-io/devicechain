@@ -32,6 +32,18 @@ ALTER TABLE ONLY fleet.import_records
 ALTER TABLE ONLY fleet.import_records ALTER COLUMN id SET DEFAULT nextval('fleet.import_records_id_seq'::regclass);
 ALTER TABLE ONLY fleet.manager_lease
  ADD CONSTRAINT manager_lease_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_cluster_launch_events
+ ADD CONSTRAINT fk_launch_event FOREIGN KEY (launch_id) REFERENCES fleet.provider_cluster_launches(id);
+ALTER TABLE ONLY fleet.provider_cluster_launch_events
+ ADD CONSTRAINT provider_cluster_launch_events_pkey PRIMARY KEY (launch_id, seq);
+ALTER TABLE ONLY fleet.provider_cluster_launches
+ ADD CONSTRAINT fk_launch_observation FOREIGN KEY (operation_id) REFERENCES fleet.cloud_operations(id);
+ALTER TABLE ONLY fleet.provider_cluster_launches
+ ADD CONSTRAINT fk_launch_project FOREIGN KEY (project_id) REFERENCES fleet.provider_projects(id);
+ALTER TABLE ONLY fleet.provider_cluster_launches
+ ADD CONSTRAINT fk_launch_target FOREIGN KEY (cluster_uid) REFERENCES fleet.cloud_identities(cluster_uid);
+ALTER TABLE ONLY fleet.provider_cluster_launches
+ ADD CONSTRAINT provider_cluster_launches_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY fleet.provider_clusters
  ADD CONSTRAINT provider_clusters_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY fleet.provider_clusters
@@ -118,6 +130,77 @@ BEGIN
  RETURN NEW;
 END
 $$;
+CREATE FUNCTION fleet.provider_cluster_launch_guard() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $_$
+ DECLARE
+ step bigint;
+ matches boolean;
+ BEGIN
+ IF TG_TABLE_NAME = 'provider_cluster_launch_events' AND TG_OP = 'INSERT' THEN
+ EXECUTE format('SELECT EXISTS (SELECT FROM %I.provider_cluster_launches
+ WHERE id = $1 AND state = $2 AND last_progress_at = $3)', TG_TABLE_SCHEMA)
+ INTO matches USING NEW.launch_id, NEW.state, NEW.at;
+ IF matches AND NEW.seq = (CASE NEW.state WHEN 'REQUESTED' THEN 1 WHEN 'UNKNOWN' THEN 2 ELSE 3 END) THEN
+ RETURN NEW;
+ END IF;
+ END IF;
+ IF TG_TABLE_NAME = 'provider_cluster_launch_events' OR TG_OP IN ('DELETE','TRUNCATE') THEN
+ RAISE EXCEPTION 'launch history is immutable' USING ERRCODE = 'restrict_violation';
+ END IF;
+ IF TG_OP = 'INSERT' AND NEW.state = 'REQUESTED' THEN
+ step := 1;
+ ELSIF TG_OP = 'UPDATE' THEN
+ IF (to_jsonb(NEW) - ARRAY['state','operation_name','operation_id','last_progress_at'])
+ IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['state','operation_name','operation_id','last_progress_at']) THEN
+ RAISE EXCEPTION 'immutable launch request' USING ERRCODE = 'restrict_violation';
+ END IF;
+ IF OLD.operation_name IS NOT NULL AND NEW.operation_name IS DISTINCT FROM OLD.operation_name THEN
+ RAISE EXCEPTION 'launch operation is already bound' USING ERRCODE = 'restrict_violation';
+ END IF;
+ IF OLD.state = 'UNKNOWN' AND NEW.state = 'UNKNOWN' AND OLD.operation_name IS NULL AND NEW.operation_name IS NOT NULL THEN
+ RETURN NULL; -- The submission answered. Its outcome is still unknown.
+ END IF;
+ IF OLD.state = 'REQUESTED' AND NEW.state = 'UNKNOWN' THEN
+ step := 2;
+ ELSIF OLD.state = 'UNKNOWN' AND NEW.state IN ('SUCCEEDED','FAILED') THEN
+ -- Recording a new operation needs a key share of the identity. Wait for
+ -- those in flight, then count in a fresh statement.
+ EXECUTE format('SELECT FROM %I.cloud_identities WHERE cluster_uid = $1 FOR UPDATE', TG_TABLE_SCHEMA)
+ USING NEW.cluster_uid;
+ -- Every create of this cluster that no other launch has accounted for must
+ -- be this one operation. A second, or one nobody attributed, may still be
+ -- building the cluster.
+ EXECUTE format($proof$
+ SELECT coalesce(bool_and(o.id = $3 AND o.operation_name = $5
+ AND o.operation_type = 'CREATE_CLUSTER' AND r.id IS NOT NULL
+ AND o.observer_status = 'DONE'
+ AND (($4 = 'SUCCEEDED' AND o.error_code IS NULL
+ AND o.error_message IS NULL AND o.resolution IS NULL)
+ OR ($4 = 'FAILED' AND o.error_code <> '' AND o.resolution = 'RECONCILED'))), false)
+ FROM %1$I.cloud_operations o
+ LEFT JOIN %1$I.runs r ON r.id = o.run_id AND r.cluster_uid = o.cluster_uid
+ AND r.request_id = $2 AND r.kind = 'CREATE'
+ WHERE o.cluster_uid = $1 AND coalesce(o.operation_type, 'CREATE_CLUSTER') = 'CREATE_CLUSTER'
+ AND NOT EXISTS (SELECT FROM %1$I.provider_cluster_launches l
+ WHERE l.operation_id = o.id AND l.id <> $2)
+ $proof$, TG_TABLE_SCHEMA) INTO matches
+ USING NEW.cluster_uid, NEW.id, NEW.operation_id, NEW.state, NEW.operation_name;
+ IF NOT matches THEN
+ RAISE EXCEPTION 'missing launch observation' USING ERRCODE = 'restrict_violation';
+ END IF;
+ step := 3;
+ END IF;
+ END IF;
+ IF step IS NULL THEN
+ RAISE EXCEPTION 'illegal launch transition' USING ERRCODE = 'restrict_violation';
+ END IF;
+ EXECUTE format('INSERT INTO %I.provider_cluster_launch_events (launch_id, seq, state, at)
+ VALUES ($1, $2, $3, $4)', TG_TABLE_SCHEMA)
+ USING NEW.id, step, NEW.state, NEW.last_progress_at;
+ RETURN NULL;
+ END
+ $_$;
 CREATE FUNCTION fleet.provider_instance_operation_approvals_guard() RETURNS trigger
  LANGUAGE plpgsql
  AS $_$
@@ -378,6 +461,7 @@ CREATE TABLE fleet.cloud_operations (
  source text NOT NULL,
  first_seen_at timestamp with time zone NOT NULL,
  last_seen_at timestamp with time zone NOT NULL,
+ observer_status text,
  CONSTRAINT ck_cloud_operations_resolution_v1 CHECK (((resolution IS NULL) OR (resolution = ANY (ARRAY['RECONCILED'::text, 'QUARANTINED'::text])))),
  CONSTRAINT ck_cloud_operations_source_v1 CHECK ((source = ANY (ARRAY['RUNNER_LOG'::text, 'OBSERVER_LIST'::text]))),
  CONSTRAINT ck_cloud_operations_status_v1 CHECK ((status = ANY (ARRAY['PENDING'::text, 'RUNNING'::text, 'DONE'::text, 'ABORTING'::text, 'UNKNOWN'::text])))
@@ -417,6 +501,37 @@ CREATE TABLE fleet.manager_lease (
  expires_at timestamp with time zone NOT NULL,
  updated_at timestamp with time zone NOT NULL,
  CONSTRAINT ck_manager_lease_singleton_v1 CHECK ((id = 1))
+);
+CREATE TABLE fleet.provider_cluster_launch_events (
+ launch_id uuid NOT NULL,
+ seq bigint NOT NULL,
+ state text NOT NULL,
+ at timestamp with time zone NOT NULL
+);
+CREATE TABLE fleet.provider_cluster_launches (
+ id uuid NOT NULL,
+ project_id text NOT NULL,
+ cluster_uid uuid NOT NULL,
+ cloud text NOT NULL,
+ cloud_project text NOT NULL,
+ location text NOT NULL,
+ cloud_name text NOT NULL,
+ request_id text NOT NULL,
+ request text NOT NULL,
+ request_digest text NOT NULL,
+ requester_issuer text NOT NULL,
+ requester_subject text NOT NULL,
+ requester_incarnation text NOT NULL,
+ requester_sid text NOT NULL,
+ state text NOT NULL,
+ operation_name text,
+ operation_id bigint,
+ last_progress_at timestamp with time zone NOT NULL,
+ CONSTRAINT ck_launch_cloud_v1 CHECK (((cloud = 'gke'::text) AND (NOT (((request)::jsonb ->> 'cloudProject'::text) IS DISTINCT FROM cloud_project)) AND (NOT (((request)::jsonb ->> 'location'::text) IS DISTINCT FROM location)) AND (NOT (((request)::jsonb ->> 'cloudName'::text) IS DISTINCT FROM cloud_name)))),
+ CONSTRAINT ck_launch_operation_name_v1 CHECK ((operation_name <> ''::text)),
+ CONSTRAINT ck_launch_person_v1 CHECK (((requester_issuer <> ''::text) AND (requester_subject <> ''::text) AND (requester_incarnation <> ''::text) AND (requester_sid <> ''::text))),
+ CONSTRAINT ck_launch_request_v1 CHECK (((request_id <> ''::text) AND (jsonb_typeof((request)::jsonb) = 'object'::text) AND (request_digest ~ '^sha256:[0-9a-f]{64}$'::text))),
+ CONSTRAINT ck_launch_state_v1 CHECK ((((state = 'REQUESTED'::text) AND (operation_name IS NULL) AND (operation_id IS NULL)) OR ((state = 'UNKNOWN'::text) AND (operation_id IS NULL)) OR ((state = ANY (ARRAY['SUCCEEDED'::text, 'FAILED'::text])) AND (operation_name IS NOT NULL) AND (operation_id IS NOT NULL))))
 );
 CREATE TABLE fleet.provider_clusters (
  id text NOT NULL,
@@ -629,6 +744,10 @@ CREATE TABLE fleet.writer_slots (
  CONSTRAINT ck_writer_slots_uncertain_v1 CHECK (((state <> 'UNCERTAIN'::text) OR (doubted_from IS NOT NULL)))
 );
 CREATE TRIGGER tr_cloud_identities_immutable BEFORE UPDATE ON fleet.cloud_identities FOR EACH ROW EXECUTE FUNCTION fleet.cloud_identities_immutable();
+CREATE TRIGGER tr_launch_event_guard BEFORE INSERT OR DELETE OR UPDATE ON fleet.provider_cluster_launch_events FOR EACH ROW EXECUTE FUNCTION fleet.provider_cluster_launch_guard();
+CREATE TRIGGER tr_launch_event_no_truncate BEFORE TRUNCATE ON fleet.provider_cluster_launch_events FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_cluster_launch_guard();
+CREATE TRIGGER tr_launch_guard AFTER INSERT OR DELETE OR UPDATE ON fleet.provider_cluster_launches FOR EACH ROW EXECUTE FUNCTION fleet.provider_cluster_launch_guard();
+CREATE TRIGGER tr_launch_no_truncate BEFORE TRUNCATE ON fleet.provider_cluster_launches FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_cluster_launch_guard();
 CREATE TRIGGER tr_provider_instance_operation_approvals_guard BEFORE INSERT OR DELETE OR UPDATE ON fleet.provider_instance_operation_approvals FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operation_approvals_guard();
 CREATE TRIGGER tr_provider_instance_operation_approvals_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operation_approvals FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operation_approvals_guard();
 CREATE TRIGGER tr_provider_instance_operation_dispatches_guard BEFORE INSERT OR DELETE OR UPDATE ON fleet.provider_instance_operation_dispatches FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operation_dispatches_guard();
@@ -639,6 +758,9 @@ CREATE TRIGGER tr_provider_instance_operations_guard BEFORE INSERT OR DELETE OR 
 CREATE TRIGGER tr_provider_instance_operations_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operations FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operations_guard();
 CREATE TRIGGER tr_writer_slot_transitions_append_only BEFORE DELETE OR UPDATE ON fleet.writer_slot_transitions FOR EACH ROW EXECUTE FUNCTION fleet.writer_slot_transitions_append_only();
 CREATE TRIGGER tr_writer_slot_transitions_no_truncate BEFORE TRUNCATE ON fleet.writer_slot_transitions FOR EACH STATEMENT EXECUTE FUNCTION fleet.writer_slot_transitions_append_only();
+CREATE UNIQUE INDEX uix_provider_cluster_launches_cloud ON fleet.provider_cluster_launches USING btree (cloud, cloud_project, location, cloud_name) WHERE (state = ANY (ARRAY['REQUESTED'::text, 'UNKNOWN'::text, 'SUCCEEDED'::text]));
+CREATE UNIQUE INDEX uix_provider_cluster_launches_request ON fleet.provider_cluster_launches USING btree (project_id, request_id);
+CREATE UNIQUE INDEX uix_provider_cluster_launches_target ON fleet.provider_cluster_launches USING btree (cluster_uid) WHERE (state = ANY (ARRAY['REQUESTED'::text, 'UNKNOWN'::text, 'SUCCEEDED'::text]));
 CREATE UNIQUE INDEX uix_provider_instance_operation_events_operation_type ON fleet.provider_instance_operation_events USING btree (operation_id, type);
 CREATE UNIQUE INDEX uix_provider_instance_operations_one_active ON fleet.provider_instance_operations USING btree (instance_id) WHERE (state = ANY (ARRAY['REQUESTED'::text, 'APPROVED'::text, 'DISPATCHED'::text]));
 CREATE UNIQUE INDEX uix_provider_instance_operations_request_id ON fleet.provider_instance_operations USING btree (project_id, request_id);

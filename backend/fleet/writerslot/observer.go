@@ -117,15 +117,25 @@ func recordOperationTx(tx *gorm.DB, clusterUID string, op CloudOperation) error 
 		}
 		// An observer listing may omit the runner's error. Only ResolveOperation
 		// can settle a failed operation, even when the listing says DONE.
+		//
+		// status and source are one fact, the latest report, and move together. What the
+		// Observer itself last saw is kept beside them, so a runner's report can neither
+		// borrow the Observer's authority nor erase it.
+		var observed *string
+		if op.Source == SourceObserverList {
+			observed = &op.Status
+		}
 		return tx.Exec(`INSERT INTO cloud_operations (cluster_uid, run_id, operation_name, operation_type, target_link, status, error_code, error_message,
-				cloud_start_time, cloud_end_time, source, first_seen_at, last_seen_at)
-			VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, clock_timestamp(), clock_timestamp())
+				cloud_start_time, cloud_end_time, source, observer_status, first_seen_at, last_seen_at)
+			VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, clock_timestamp(), clock_timestamp())
 			ON CONFLICT (cluster_uid, operation_name) DO UPDATE SET
-				run_id = COALESCE(cloud_operations.run_id, EXCLUDED.run_id), status = EXCLUDED.status,
+				run_id = COALESCE(cloud_operations.run_id, EXCLUDED.run_id), status = EXCLUDED.status, source = EXCLUDED.source,
+				operation_type = COALESCE(cloud_operations.operation_type, EXCLUDED.operation_type),
+				observer_status = COALESCE(EXCLUDED.observer_status, cloud_operations.observer_status),
 				error_code = COALESCE(EXCLUDED.error_code, cloud_operations.error_code),
-				error_message = EXCLUDED.error_message, cloud_start_time = EXCLUDED.cloud_start_time, cloud_end_time = EXCLUDED.cloud_end_time,
+				error_message = COALESCE(EXCLUDED.error_message, cloud_operations.error_message), cloud_start_time = EXCLUDED.cloud_start_time, cloud_end_time = EXCLUDED.cloud_end_time,
 				last_seen_at = EXCLUDED.last_seen_at`,
-			clusterUID, runID, op.Name, op.Type, op.TargetLink, op.Status, op.ErrorCode, op.ErrorMessage, op.StartTime, op.EndTime, op.Source).Error
+			clusterUID, runID, op.Name, op.Type, op.TargetLink, op.Status, op.ErrorCode, op.ErrorMessage, op.StartTime, op.EndTime, op.Source, observed).Error
 	}
 }
 

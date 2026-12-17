@@ -89,6 +89,7 @@ func newFx(t *testing.T) *fx {
 
 	env := pgtest.OpenArea(t, "fleet")
 	require.NoError(t, schema.NewWriterExclusionSchema().Migrate(env.Gorm))
+	require.NoError(t, schema.NewOperationObserverSchema().Migrate(env.Gorm))
 	mgr, err := writerslot.NewManager(env.Gorm, "manager-a", writerslot.Config{})
 	require.NoError(t, err)
 	ctx := context.Background()
