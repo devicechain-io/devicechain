@@ -17,6 +17,18 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
+// Compare the work actually performed with the registry, independently of the
+// slice visited by the runner. One area's passes cannot cover a missing area.
+func checkReplayAttempts(attempts map[string]int) error {
+	for _, a := range allAreas() {
+		got := attempts[a.name]
+		if got == 0 || got != len(a.migrations) {
+			return fmt.Errorf("replayed %d migrations for %s, expected %d", got, a.name, len(a.migrations))
+		}
+	}
+	return nil
+}
+
 // runReplay asserts that every migration in every chain is individually RE-RUNNABLE.
 //
 // # The rule it enforces
@@ -132,6 +144,7 @@ func runReplay(ctx context.Context, container, host string, port int, user, pass
 	}()
 
 	checked, confirmed, failures := 0, 0, 0
+	attempts := make(map[string]int)
 	for _, a := range selected {
 		adb := a.database(replayDB)
 		admin, aerr := adminFor(adb)
@@ -141,6 +154,7 @@ func runReplay(ctx context.Context, container, host string, port int, user, pass
 		for k := 1; k <= len(a.migrations); k++ {
 			id := a.migrations[k-1].ID
 			err := replayOne(ctx, admin, a, k, container, host, port, user, password, adb)
+			attempts[a.name]++
 
 			if ex, isExempt := replayExemptionFor(a.name, id); isExempt {
 				if msg := exemptionVerdict(ex, err); msg != "" {
@@ -163,6 +177,9 @@ func runReplay(ctx context.Context, container, host string, port int, user, pass
 		}
 	}
 
+	if err := checkReplayAttempts(attempts); err != nil {
+		return err
+	}
 	// 🔴 THE NEGATIVE CONTROL. "0 failures" is also what a run that exercised nothing
 	// reports. A gate whose green is indistinguishable from a gate that never ran is not
 	// a gate.

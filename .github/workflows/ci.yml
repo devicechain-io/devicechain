@@ -112,7 +112,7 @@ jobs:
       go_legs: ${{ steps.select.outputs.go_legs }}
       frontend: ${{ steps.select.outputs.frontend }}
       baseline_tag: ${{ steps.baseline.outputs.tag }}
-      # Whether the two `migrations` jobs run: true unless no changed file reaches a package
+      # Whether the three `migrations` jobs run: true unless no changed file reaches a package
       # hack/migration-diff.sh compiles (or its operand image). Always true off a pull request,
       # except on a push to main (a cache warm-up), where it is always false.
       migrations: ${{ steps.select.outputs.migrations }}
@@ -1652,7 +1652,7 @@ jobs:
   # (hack/migration-diff.sh snapshot) so the diff shows a human what moved.
   # ---------------------------------------------------------------------------
   #
-  # 🔴 SKIPPED ON A PULL REQUEST THAT CANNOT REACH THEM, and only then. Both migrations jobs run
+  # 🔴 SKIPPED ON A PULL REQUEST THAT CANNOT REACH THEM, and only then. All three migrations jobs run
   # hack/migration-diff.sh verify, which compiles the Go roots in hack/ci-select.py and builds
   # the operand image. discover's `migrations` output is false only
   # when no changed file reaches a package those roots compile, nor deploy/images/timescaledb
@@ -1661,6 +1661,17 @@ jobs:
   # when discover succeeded and said false. The first step below re-derives the package set with
   # `go list` and fails if the selection's own graph has stopped covering it.
   migrations:
+    name: migrations (PG16, ${{ matrix.part }})
+    strategy: &migration-strategy
+      fail-fast: false
+      matrix:
+        part: [schema, replay, postgres, fleet, planner]
+    outputs: &migration-outputs
+      schema: ${{ steps.verify.outputs.schema }}
+      replay: ${{ steps.verify.outputs.replay }}
+      postgres: ${{ steps.verify.outputs.postgres }}
+      fleet: ${{ steps.verify.outputs.fleet }}
+      planner: ${{ steps.verify.outputs.planner }}
     needs: discover
     if: needs.discover.outputs.migrations == 'true'
     runs-on: ubuntu-latest
@@ -1688,16 +1699,18 @@ jobs:
       # command which workspace packages the roots really compile, and fails if any is missing
       # from the graph: a missed edge would otherwise skip these jobs for a change that reaches them.
       - name: the selection watches every package these jobs compile
+        if: matrix.part == 'schema'
         run: python3 hack/ci-select.py migration-deps
 
       # Proves the duplicate-index check can fail, BEFORE its green run is used as
       # evidence of anything. Plants a duplicate in a copy of the goldens and
       # requires detection, then requires the clean goldens to still pass.
       - name: duplicate-index check self-test
+        if: matrix.part == 'schema'
         run: hack/check-duplicate-indexes.sh --self-test
 
       # Reads the goldens only — no container, no Postgres — so it is cheap and
-      # runs before the two verify passes below. It asserts no area declares two
+      # runs before the verify pass below. It asserts no area declares two
       # indexes over an identical key, which is a property of the EMITTED schema
       # rather than of the code style that produced it: the defect it was written
       # for (two snapshot structs describing one table, one pinning TableName) is
@@ -1705,13 +1718,46 @@ jobs:
       - uses: ./.github/actions/docker-mirror
 
       - name: no duplicate indexes in any golden schema
+        if: matrix.part == 'schema'
         run: hack/check-duplicate-indexes.sh
 
       # Runs the production rdb.RdbManager path against a throwaway TimescaleDB
       # the script starts in docker (present on ubuntu-latest), then diffs each
       # area's pg_dump against backend/tools/migrationdiff/golden/.
-      - name: migration-diff verify (PostgreSQL 16, the image the goldens came from)
-        run: hack/migration-diff.sh verify
+      - id: verify
+        name: migration-diff verify (PostgreSQL 16, the image the goldens came from)
+        run: hack/migration-diff.sh verify "${{ matrix.part }}"
+
+  # ---------------------------------------------------------------------------
+  # The PostgreSQL 17 half of what `migrations` used to run in series. It shares nothing with
+  # that job: its own runner and workspace, its own operand image (built here, used only here),
+  # and a container name no other job uses. Running beside it instead of after it takes the
+  # PG17 verify (about 12-15 minutes) off the longest path of every pull request. Every step
+  # this half ran before it still runs, here; the checks that ran once (the selection watch,
+  # the duplicate-index check) still run once, in `migrations`.
+  # ---------------------------------------------------------------------------
+  migrations-pg17:
+    name: migrations (PostgreSQL 17 operand image, ${{ matrix.part }})
+    strategy: *migration-strategy
+    outputs: *migration-outputs
+    needs: discover
+    if: needs.discover.outputs.migrations == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: "**/go.sum"
+
+      # The same bounded-retry prefetch `migrations` does; see hack/go-mod-download.sh.
+      - name: go mod download
+        run: hack/go-mod-download.sh --workspace
+
+      - uses: ./.github/actions/docker-mirror
 
       # The SAME goldens, on the PostgreSQL 17 operand image the `tsdb` cluster
       # actually runs (ADR-020 A2.4). The pass above is NOT the deployed image —
@@ -1745,12 +1791,13 @@ jobs:
           echo "::error::operand image build failed after 3 attempts" >&2
           exit 1
 
-      - name: migration-diff verify (PostgreSQL 17 operand image)
+      - id: verify
+        name: migration-diff verify (PostgreSQL 17 operand image)
         env:
           MDIFF_IMAGE: operand:ci
           MDIFF_LAUNCH: operand
           MDIFF_CONTAINER: dc-mdiff-operand
-        run: hack/migration-diff.sh verify
+        run: hack/migration-diff.sh verify "${{ matrix.part }}"
 
   # ---------------------------------------------------------------------------
   # The SAME verify (goldens, coverage, replay, the integration suites it runs) on the
@@ -1771,7 +1818,9 @@ jobs:
   # checks nothing the `migrations` job does not.
   # ---------------------------------------------------------------------------
   migrations-timescaledb-next:
-    name: migrations (TimescaleDB next)
+    name: migrations (TimescaleDB next, ${{ matrix.part }})
+    strategy: *migration-strategy
+    outputs: *migration-outputs
     needs: discover
     if: needs.discover.outputs.migrations == 'true'
     runs-on: ubuntu-latest
@@ -1788,11 +1837,12 @@ jobs:
       - name: go mod download
         run: hack/go-mod-download.sh --workspace
 
-      - name: migration-diff verify (TimescaleDB 2.30.2, PostgreSQL 16)
+      - id: verify
+        name: migration-diff verify (TimescaleDB 2.30.2, PostgreSQL 16)
         env:
           MDIFF_IMAGE: timescale/timescaledb:latest-pg16@sha256:6f139d56042989bd35f50ba5986e492cd32e35cc6778c50be2659add298dc09f
           MDIFF_CONTAINER: dc-mdiff-next
-        run: hack/migration-diff.sh verify
+        run: hack/migration-diff.sh verify "${{ matrix.part }}"
 
       # NOT run here yet: the services' integration suites (hack/integration-tests.sh).
       # On 2.30 two of event-management's plan-shape tests fail. 2.30 plans a device
@@ -1801,6 +1851,23 @@ jobs:
       # chunks are walked by the primary key rather than the tenant-led device index.
       # That is a finding for the pin bump, not a catalog read. Add the step once it
       # is settled.
+
+  # A matrix result alone cannot distinguish all parts passing from a leg
+  # omitted by the matrix. Each runner reports the stages it actually finished.
+  migrations-complete:
+    needs: [discover, migrations, migrations-pg17, migrations-timescaledb-next]
+    if: needs.discover.outputs.migrations == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: every database completed every verify part
+        working-directory: backend/tools/migrationdiff/verifyplan
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # This verifier only imports the standard library on the runner.
+          GO111MODULE: 'off'
+          GOTOOLCHAIN: local
+        run: go run main.go complete
 
   # ---------------------------------------------------------------------------
   # License header check (backend only, per CLAUDE.md).
@@ -4407,7 +4474,9 @@ jobs:
       - data-access
       - migration-chains
       - migrations
+      - migrations-pg17
       - migrations-timescaledb-next
+      - migrations-complete
       - integration
       - integration-pg17
       - license
@@ -4481,7 +4550,7 @@ jobs:
                      (["sim-traffic","demo-platform","demo-hud","towerpulse-model","harborpulse-model","video-capture"] | index($job)) != null
                 then "discover found only unrelated Markdown or Go files"
                 elif $job == "tui-windows" and $d.outputs.tui_windows == "false" then "the diff reaches nothing the install terminal UI compiles in backend/cli"
-                elif ($job == "migrations" or $job == "migrations-timescaledb-next") and $d.outputs.migrations == "false" then "the diff reaches nothing migration-diff.sh compiles"
+                elif (["migrations","migrations-pg17","migrations-timescaledb-next","migrations-complete"] | index($job)) != null and $d.outputs.migrations == "false" then "the diff reaches nothing migration-diff.sh compiles"
                 else empty end' <<<"$NEEDS"
           }
           bad=0

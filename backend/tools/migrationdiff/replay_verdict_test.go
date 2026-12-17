@@ -11,6 +11,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReplayChecksEveryAreasAttempts(t *testing.T) {
+	attempts := map[string]int{}
+	require.Error(t, checkReplayAttempts(attempts), "a replay that examined nothing")
+	for _, a := range allAreas() {
+		attempts[a.name] = len(a.migrations)
+	}
+	require.NoError(t, checkReplayAttempts(attempts))
+	delete(attempts, "fleet")
+	require.ErrorContains(t, checkReplayAttempts(attempts), "fleet", "one area omitted from every part")
+}
+
 // exemptionVerdict is the decision that turns an exemption from a skip into an assertion,
 // and it is pure, so all of its branches are testable without a database. That matters
 // more than usual here: the two FAILING branches only ever run on a day something has

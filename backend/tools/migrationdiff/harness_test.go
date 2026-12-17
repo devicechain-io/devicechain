@@ -13,18 +13,8 @@ import (
 )
 
 func TestMigrationDiffHarnessHost(t *testing.T) {
-	script, err := os.ReadFile("../../../hack/migration-diff.sh")
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
 	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	for _, dir := range []string{"hack", "backend/tools/migrationdiff"} {
-		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	scriptPath := filepath.Join(root, "hack", "migration-diff.sh")
-	if err := os.WriteFile(scriptPath, script, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -53,6 +43,35 @@ func TestMigrationDiffHarnessHost(t *testing.T) {
 	}
 }
 
+// A zero-exit replay command that produced no database verdict must never
+// publish a completion output for the matrix.
+func TestReplayPartRequiresLiveSummary(t *testing.T) {
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, suppress string }{
+		{"completed", ""}, {"zero-exit-no-replay", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "outputs")
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", migrationDiffHostFixture, "bash", filepath.ToSlash(scriptPath), "", "replay")
+			cmd.Env = append(cmd.Environ(), "NO_REPLAY_SUMMARY="+tc.suppress, "GITHUB_OUTPUT="+output)
+			log, err := cmd.CombinedOutput()
+			data, readErr := os.ReadFile(output)
+			if tc.suppress != "" {
+				if err == nil || !strings.Contains(string(log), "missing or duplicate replay verdict") || !os.IsNotExist(readErr) {
+					t.Fatalf("empty replay: exit %v, output %q, log\n%s", err, data, log)
+				}
+				return
+			}
+			if err != nil || readErr != nil || strings.TrimSpace(string(data)) != "replay=replay" {
+				t.Fatalf("completed replay: exit %v, output %q, log\n%s", err, data, log)
+			}
+		})
+	}
+}
+
 const migrationDiffHostFixture = `
 unset MDIFF_HOST
 if [[ -n "$2" ]]; then export MDIFF_HOST="$2"; fi
@@ -67,6 +86,8 @@ docker() {
 }
 
 go() {
+  if [[ "$2" == ./verifyplan ]]; then command go "$@"; return; fi
+  if [[ "$*" == *"-mode replay "* && -z "${NO_REPLAY_SUMMARY:-}" ]]; then echo "replay   1 migration(s) replay cleanly across 1 area(s); 0 known-bad confirmed still bad; 0 failing"; fi
   if [[ "$1" == test ]]; then return 99; fi
   while (( $# )); do
     if [[ "$1" == -host ]]; then printf 'host=%s\n' "$2"; return; fi
@@ -75,5 +96,5 @@ go() {
   return 1
 }
 
-source "$1" verify
+if [[ -n "${3:-}" ]]; then source "$1" verify "$3"; else source "$1" verify; fi
 `

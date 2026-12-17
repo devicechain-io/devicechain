@@ -71,6 +71,28 @@ def inspect(jobs):
     for job in ("sim-traffic", "demo-platform", "demo-hud", "towerpulse-model", "harborpulse-model", "video-capture"):
         if jobs[job].get("needs") != "discover" or jobs[job].get("if") != "needs.discover.outputs.demo_checks != 'false'":
             raise ValueError(f"{job} must run unless explicitly excluded by discover")
+    versions = {"migrations", "migrations-pg17", "migrations-timescaledb-next"}
+    checker = jobs["migrations-complete"]
+    if set(checker["needs"]) != versions | {"discover"}:
+        raise ValueError("migration receipts must cover every database")
+    for name in versions | {"migrations-complete"}:
+        if jobs[name].get("if") != "needs.discover.outputs.migrations == 'true'":
+            raise ValueError(f"{name} must follow the migrations plan")
+        if any(step.get("continue-on-error", False) is not False for step in jobs[name]["steps"]):
+            raise ValueError(f"{name} must enforce each step")
+    for name in versions:
+        matrix = jobs[name]["strategy"]["matrix"]
+        parts = matrix.get("part", [])
+        if set(matrix) != {"part"} or not parts or len(set(parts)) != len(parts):
+            raise ValueError(f"{name} must schedule each part exactly once")
+        outputs = {part: "${{ steps.verify.outputs." + part + " }}" for part in parts}
+        if jobs[name].get("outputs") != outputs:
+            raise ValueError(f"{name} must publish a separate verdict for every matrix part")
+    verdict = checker["steps"][-1]
+    if (verdict.get("run") != "go run main.go complete" or "if" in verdict
+            or verdict.get("working-directory") != "backend/tools/migrationdiff/verifyplan"
+            or verdict.get("env", {}).get("NEEDS") != "${{ toJSON(needs) }}"):
+        raise ValueError("migration verdict must check the completed stages from all needs")
     steps = gate.get("steps") or []
     if len(steps) != 1 or not steps[0].get("run"):
         raise ValueError("expected the ci-complete verdict step")
@@ -100,6 +122,18 @@ def exercise(script):
         ("missing draft verdict", "go", "success", {}, False),
         ("draft", "go", "success", {"draft": "true"}, False),
         ("reported PG17 failure", "integration-pg17", "failure", {"draft": "false"}, False),
+        ("missing migration receipts", "migrations-complete", "failure", {"draft": "false", "migrations": "true"}, False),
+        ("migration receipts cancelled", "migrations-complete", "cancelled", {"draft": "false", "migrations": "true"}, False),
+        ("migration receipts skipped", "migrations-complete", "skipped", {"draft": "false", "migrations": "true"}, False),
+        ("migration receipts planned skip", "migrations-complete", "skipped", {"draft": "false", "migrations": "false"}, True),
+        ("migrations all pass", "migrations-pg17", "success", {"draft": "false", "migrations": "true"}, True),
+        ("migrations PG16 failure", "migrations", "failure", {"draft": "false", "migrations": "true"}, False),
+        ("migrations PG17 failure", "migrations-pg17", "failure", {"draft": "false", "migrations": "true"}, False),
+        ("migrations PG17 cancelled", "migrations-pg17", "cancelled", {"draft": "false", "migrations": "true"}, False),
+        ("migrations PG17 unexpected skip", "migrations-pg17", "skipped", {"draft": "false", "migrations": "true"}, False),
+        ("migrations PG17 skip without a plan", "migrations-pg17", "skipped", {"draft": "false"}, False),
+        ("migrations PG16 unexpected skip", "migrations", "skipped", {"draft": "false", "migrations": "true"}, False),
+        ("migrations planned skip", "migrations-pg17", "skipped", {"draft": "false", "migrations": "false"}, True),
     ]:
         needs = {name: {"result": "success", "outputs": {}} for name in jobs if name != "ci-complete"}
         needs["discover"]["outputs"] = outputs
@@ -117,6 +151,11 @@ def self_test():
     # Plant each defect alone in a fresh copy of the real workflow.
     for label, mutate in [
         ("unguarded job", lambda j, g: g["needs"].remove("go")),
+        ("unguarded migration receipt check", lambda j, g: g["needs"].remove("migrations-complete")),
+        ("duplicate migration part", lambda j, g: j["migrations"]["strategy"]["matrix"]["part"].append("replay")),
+        ("no-op migration receipt check", lambda j, g: j["migrations-complete"]["steps"][-1].update(run="true")),
+        ("unguarded PostgreSQL 17 migrations job", lambda j, g: g["needs"].remove("migrations-pg17")),
+        ("unguarded PostgreSQL 16 migrations job", lambda j, g: g["needs"].remove("migrations")),
         ("missing always()", lambda j, g: g.pop("if")),
         ("no steps", lambda j, g: g.pop("steps")),
         ("deleted gate", lambda j, g: j.pop("ci-complete")),
@@ -127,6 +166,11 @@ def self_test():
         ).update({"continue-on-error": True})),
         ("tolerated verdict", lambda j, g: g["steps"][0].update({"continue-on-error": True})),
         ("no-op verdict", lambda j, g: g["steps"][0].update(run="true")),
+        ("PostgreSQL 17 migrations skip always tolerated", lambda j, g: g["steps"][0].update(
+            run=g["steps"][0]["run"].replace('"migrations","migrations-pg17","migrations-timescaledb-next","migrations-complete"] | index($job)) != null and $d.outputs.migrations == "false"', '"migrations","migrations-pg17","migrations-timescaledb-next","migrations-complete"] | index($job)) != null and true'))),
+        ("PostgreSQL 17 migrations left out of the skip rule", lambda j, g: g["steps"][0].update(
+            run=g["steps"][0]["run"].replace('"migrations","migrations-pg17",', '"migrations",'))),
+        ("tolerated PostgreSQL 17 migrations job", lambda j, g: j["migrations-pg17"].update({"continue-on-error": True})),
     ]:
         bad = copy.deepcopy(jobs)
         mutate(bad, bad["ci-complete"])
