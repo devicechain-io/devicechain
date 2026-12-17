@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 // The release image-ref contract, extended past the services.
@@ -260,6 +262,114 @@ func TestReleaseImageSetMatchesDeployAndVerifier(t *testing.T) {
 	}
 	if want := "charts/" + cm[1]; vchart != want {
 		t.Errorf("verifier checks the chart at %q but release.yml pushes it to oci://<registry>/%s", vchart, want)
+	}
+}
+
+// Both chart builds come from the signing inventory. Check the actual sign job
+// steps, since a conditional on either step can silently omit one chart.
+func TestReleaseChartPipeline(t *testing.T) {
+	workflow := readRepoFile(t, ".github/workflows/release.yml")
+	type step struct {
+		ID, If, Uses, Run string
+		Env, With         map[string]string
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Outputs  map[string]string
+			Strategy struct{ Matrix map[string]any }
+			Steps    []step
+		}
+	}
+	if err := yaml.Unmarshal([]byte(workflow), &wf); err != nil {
+		t.Fatal(err)
+	}
+
+	guard := wf.Jobs["guard"]
+	var inventory string
+	for _, s := range guard.Steps {
+		if s.ID == "smoke" {
+			inventory = s.Run
+		}
+	}
+	for artifact, name := range map[string]string{"chart": "devicechain", "fleet-chart": "devicechain-fleet"} {
+		entry := `{artifact: "` + artifact + `", path: "charts/` + name + `", kind: "chart"}`
+		if strings.Count(inventory, entry) != 1 {
+			t.Errorf("signing inventory must include exactly one %s", entry)
+		}
+		chart := readRepoFile(t, "deploy/helm/"+name+"/Chart.yaml")
+		if !strings.Contains(chart, "\nname: "+name+"\n") || !strings.Contains(chart, "\nannotations:\n") {
+			t.Errorf("%s must declare its OCI name and support prerelease stamping", name)
+		}
+	}
+	if guard.Outputs["charts"] != "${{ steps.smoke.outputs.charts }}" ||
+		!strings.Contains(inventory, `charts="$(jq -ce '[.[] | select(.kind == "chart")] | select(length == 2)' <<<"$sign")"`) ||
+		wf.Jobs["chart"].Strategy.Matrix["item"] != "${{ fromJson(needs.guard.outputs.charts) }}" {
+		t.Error("chart job must package both charts from the signing inventory")
+	}
+
+	var pack, upload, download, resolve, sign, attest step
+	for _, s := range wf.Jobs["chart"].Steps {
+		switch {
+		case strings.Contains(s.Run, "helm package"):
+			pack = s
+		case strings.HasPrefix(s.Uses, "actions/upload-artifact@"):
+			upload = s
+		}
+	}
+	for _, want := range []string{
+		`chart_version="${VERSION#v}"`, `chart="${CHART_PATH#charts/}"`,
+		`hack/stamp-chart-prerelease.sh "deploy/helm/$chart/Chart.yaml" "$chart_version"`,
+		`helm package "deploy/helm/$chart"`, `--version "$chart_version"`, `--app-version "$VERSION"`,
+		`helm push "${chart}-${chart_version}.tgz" "oci://${REGISTRY}/charts"`,
+		`"${REGISTRY}/${CHART_PATH}@${digest}" > "$RUNNER_TEMP/ref/ref.txt"`,
+	} {
+		if !strings.Contains(pack.Run, want) {
+			t.Errorf("shared chart publication missing %q", want)
+		}
+	}
+	const ref = "ref-${{ matrix.item.artifact }}"
+	if pack.If != "" || pack.Env["CHART_PATH"] != "${{ matrix.item.path }}" || pack.Env["VERSION"] != "${{ needs.guard.outputs.version }}" ||
+		upload.If != "" || upload.With["name"] != ref || upload.With["path"] != "${{ runner.temp }}/ref/ref.txt" {
+		t.Error("each packaged chart must upload its own digest as ref-chart or ref-fleet-chart")
+	}
+
+	job := wf.Jobs["sign"]
+	if guard.Outputs["sign"] != "${{ steps.smoke.outputs.sign }}" || len(job.Strategy.Matrix) != 1 ||
+		job.Strategy.Matrix["item"] != "${{ fromJson(needs.guard.outputs.sign) }}" {
+		t.Error("sign job must consume the full signing inventory")
+	}
+	for _, s := range job.Steps {
+		switch {
+		case strings.HasPrefix(s.Uses, "actions/download-artifact@"):
+			download = s
+		case s.ID == "ref":
+			resolve = s
+		case strings.Contains(s.Run, "hack/sign-release-image.sh"):
+			sign = s
+		case strings.HasPrefix(s.Uses, "actions/attest-build-provenance@"):
+			attest = s
+		}
+	}
+	if download.If != "" || download.With["name"] != ref || resolve.If != "" || resolve.Env["WANT"] != "${{ env.REGISTRY }}/${{ matrix.item.path }}" {
+		t.Error("sign job must resolve each artifact against its own repository")
+	}
+	if sign.If != "" || sign.Env["REF"] != "${{ steps.ref.outputs.ref }}" || sign.Env["KIND"] != "${{ matrix.item.kind }}" ||
+		strings.TrimSpace(sign.Run) != `flags=()
+[ "$KIND" = "image" ] || flags+=(--no-sbom)
+hack/sign-release-image.sh "$REF" "${flags[@]}"` {
+		t.Error("cosign must sign every resolved digest, skipping only chart SBOMs")
+	}
+	if attest.If != "" || attest.With["subject-name"] != "${{ steps.ref.outputs.name }}" ||
+		attest.With["subject-digest"] != "${{ steps.ref.outputs.digest }}" || attest.With["push-to-registry"] != "true" {
+		t.Error("provenance must be pushed for every signed repository and digest")
+	}
+}
+
+func TestReleaseIndexFetchSelectsOnlyImages(t *testing.T) {
+	fetch := readRepoFile(t, "hack/fetch-release-indexes.sh")
+	if !strings.Contains(fetch, `images="$(jq -er '.[] | select(.kind == "image") | .artifact' <<<"$SIGN")"`) ||
+		!strings.Contains(fetch, `grep -Fxq -- "$artifact" <<<"$images" || continue`) {
+		t.Error("fetch-release-indexes.sh must fetch only image entries from the signing inventory")
 	}
 }
 
