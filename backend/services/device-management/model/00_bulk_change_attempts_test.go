@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -185,6 +186,128 @@ func TestFleetSelectionFollowsTheCensus(t *testing.T) {
 	mode = e.api.fleetScaleMode()
 	require.False(t, mode.on)
 	require.Nil(t, mode.pods)
+}
+
+func TestFleetRollingUpgradeSelection(t *testing.T) {
+	f := snapshotPostPlanner(t, 6)
+	require.NoError(t, schema.NewFleetScalePacingSchema().Migrate(f.api.RDB.Database))
+	installWaveRecount(t, f)
+	checkRollingUpgradeSelection(t, f)
+}
+
+// Exercise the same transition against the deployed triggers under fleetpg.
+// Ignoring a live predecessor spends permits too early. Dropping the census
+// from the pass lets the first replica take both ranges, including retries.
+func checkRollingUpgradeSelection(t *testing.T, f snapshotPlannerFixture) {
+	t.Helper()
+	armed(t)
+	dev := seedConfiguredDevice(t, f.api, f.ctx, []ConfigurationKey{{Key: "site", ValueType: "STRING"}})
+	for ordinal := 1; ordinal <= 6; ordinal++ {
+		if ordinal > 1 {
+			var err error
+			dev, err = f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: fmt.Sprintf("d%d", ordinal), DeviceTypeToken: "sensor"})
+			require.NoError(t, err)
+		}
+		require.NoError(t, f.db.Model(&FleetTargetSnapshotMember{}).
+			Where("snapshot_id = ? AND ordinal = ?", f.snap.ID, ordinal).Updates(map[string]any{
+			"device_id": dev.ID, "device_incarnation": deviceIncarnationOf(dev.ID), "device_token": dev.Token,
+		}).Error)
+	}
+	// Reserve before opt-in, then replay the token on the other replica.
+	patch := &fleetSnapshotPatch{V: 2, Keys: []FleetConfigSetIntent{*f.req.ConfigSet}}
+	f.req.ConfigSet = nil
+	op, err := f.api.planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", patch, fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	a, b := f.api, NewApi(f.api.RDB)
+	pods := []SnapshotScalePod{scalePod("b"), scalePod("a")}
+	clock := &scaleClock{now: time.Now()}
+	for i, api := range []*Api{b, a} {
+		api.FleetCeiling = f.api.FleetCeiling
+		api.PrincipalStanding = &fakeStanding{answer: map[string]bool{alice.Name: true}}
+		api.EnableSnapshotScalePreview(pods[i].UID, func(context.Context) ([]SnapshotScalePod, error) { return pods, nil })
+		api.snapshotScale.now = func() time.Time { return clock.now }
+	}
+	converge := func() {
+		t.Helper()
+		for elapsed := time.Duration(0); elapsed <= snapshotScaleSettle; elapsed += SnapshotScaleCensusPeriod {
+			clock.advance(SnapshotScaleCensusPeriod)
+			for _, api := range []*Api{a, b} {
+				require.NoError(t, api.RunSnapshotScaleCensus(f.ctx))
+				require.Equal(t, elapsed == snapshotScaleSettle, api.FleetScalePacing(), "clean for %v", elapsed)
+			}
+		}
+	}
+	converge()
+	replay, err := b.planSnapshot(f.ctx, b.snapshotActivated, f.snap.ID, f.req, "creator", patch, fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	require.Equal(t, op.ID, replay.ID)
+	require.Equal(t, op.ContractDigest, replay.ContractDigest)
+	cleanupFleetTestOperation(t, a, f.ctx, op.Token)
+	op, err = a.StartFleetOperation(f.ctx, op.Token, op.ContractDigest, alice)
+	require.NoError(t, err)
+
+	// Each range has a due retry, a first attempt and a retry still backing off.
+	now, err := fleetDBNow(f.db)
+	require.NoError(t, err)
+	retry := func(first, second int, when time.Time) {
+		t.Helper()
+		require.NoError(t, f.db.Model(&FleetOperationLine{}).
+			Where("operation_id = ? AND ordinal IN (?, ?)", op.ID, first, second).
+			Updates(map[string]any{"attempts": 1, "next_attempt_at": when}).Error)
+	}
+	retry(1, 4, now.Add(-time.Hour))
+	retry(3, 6, now.Add(time.Hour))
+	grants := 0
+	fleetPermitHook = func(_ time.Time, n int) { grants += n }
+	t.Cleanup(func() { fleetPermitHook = nil })
+	drive := func(api *Api, want int) {
+		t.Helper()
+		before := grants
+		result, err := api.DriveFleetOperation(f.ctx, op.Token, DefaultFleetCaps)
+		require.NoError(t, err)
+		require.Equal(t, want, grants-before, "permits charged")
+		require.Equal(t, want, result.Posted, "%+v", result)
+	}
+	posted := func(want ...int32) {
+		t.Helper()
+		var got []int32
+		for _, line := range f.lines(op) {
+			if line.Posting == FleetPostingPosted {
+				got = append(got, line.Ordinal)
+			} else {
+				require.Equal(t, FleetPostingPlanned, line.Posting)
+			}
+		}
+		require.Equal(t, want, got)
+		require.EqualValues(t, len(want), countRevisions(t, a, f.ctx))
+	}
+
+	old := scalePod("old")
+	old.Image, old.ImageID = "previous", "previous@sha256:"+strings.Repeat("b", 64)
+	pods = append(pods, old)
+	clock.advance(SnapshotScaleCensusPeriod)
+	for _, api := range []*Api{a, b} {
+		require.NoError(t, api.RunSnapshotScaleCensus(f.ctx))
+		drive(api, 0)
+	}
+	posted()
+	pods[2].Finished = true
+	converge()
+	drive(b, 2)
+	posted(4, 5)
+	drive(a, 2)
+	posted(1, 2, 4, 5)
+
+	// Keeping the old membership would strand ordinal 6 for another pass
+	// because a nonempty local range suppresses stealing.
+	pods = []SnapshotScalePod{scalePod("a")}
+	clock.advance(SnapshotScaleCensusPeriod)
+	require.NoError(t, a.RunSnapshotScaleCensus(f.ctx))
+	retry(3, 6, now.Add(-time.Hour))
+	drive(a, 2)
+	require.Equal(t, FleetDispatchDispatched, f.op().Dispatch)
+	drive(a, 0)
+	posted(1, 2, 3, 4, 5, 6)
 }
 
 // activateByCensus runs the real census until it opens, bounded by the settle period.
