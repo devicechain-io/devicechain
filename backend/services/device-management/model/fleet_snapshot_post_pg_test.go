@@ -15,6 +15,9 @@ import (
 
 // Use the real device lock, shared operation fence and counter triggers.
 func TestFleetPGSnapshotPlanConcurrentPosters(t *testing.T) {
+	t.Run("rolling-upgrade-selection", func(t *testing.T) {
+		checkRollingUpgradeSelection(t, newSnapshotPlannerPG(t, 6, true))
+	})
 	f := newSnapshotPlannerPG(t, 1, true)
 	e := startPostingPatch(t, f, false, FleetConfigSetIntent{Key: "k", ValueType: "STRING", Value: sptr("new")})
 	t.Cleanup(func() {
