@@ -196,6 +196,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Download fault tests
+        run: python3 -I hack/test-ci-downloads.py
+
       - name: Can anything in this pull request change what an instance holds?
         id: decide
         env:
@@ -217,7 +220,7 @@ jobs:
           # A rerun can carry a stale draft payload. Only defer on a live
           # confirmation too. A ready_for_review event already has draft=false.
           if [ "$PAYLOAD_DRAFT" = true ]; then
-            live="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .draft)" || live=""
+            live="$(hack/ci-retry.sh gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .draft)" || live=""
             case "$live" in
               true) echo "run=deferred" >> "$GITHUB_OUTPUT"; exit 0 ;;
               false) ;;
@@ -231,7 +234,7 @@ jobs:
           # must not produce the same answer.
           # Keep both identities of renames. The classifier counts API entries
           # before expanding them, and runs the drill at the 3000-file cap.
-          if ! gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" > "$RUNNER_TEMP/changed.json"; then
+          if ! hack/ci-retry.sh gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" > "$RUNNER_TEMP/changed.json"; then
             echo "::warning::could not list this pull request's files; running the drill rather than guessing"
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -242,6 +245,10 @@ jobs:
   drill:
     needs: scope
     if: needs.scope.outputs.run == 'true'
+    env:
+      DC_CI_KO_RETRY: '1'
+      KIND_VERSION: v0.27.0
+      KIND_SHA256: a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b
     runs-on: ubuntu-latest
     # Two budgets, because the two paths are not the same job. The PULL path does
     # no image build at all -- it is a bring-up, a rollout and two probe runs, and
@@ -281,22 +288,24 @@ jobs:
           cache: true
           cache-dependency-path: "**/go.sum"
 
-      # Prefetch the module graph with a bounded retry and a fallback off the module proxy, so
-      # one dropped stream from proxy.golang.org does not fail the job inside whichever build
-      # step happened to trigger the download. See hack/go-mod-download.sh.
-      - name: go mod download
-        run: hack/go-mod-download.sh backend/cli
-
       - uses: ./.github/actions/docker-mirror
 
       # kind: the binary only, pinned to the same version loadtest-gate uses. The
       # rig runs `kind create cluster` itself from deploy/local's config, so this
       # job must never create one -- that would fight the rig for the name.
+      - name: Cache kind
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kind-linux-amd64
+          key: kind-${{ env.KIND_VERSION }}-linux-amd64-${{ env.KIND_SHA256 }}
       - name: Install kind
         run: |
-          curl -fsSL -o kind https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64
-          sudo install -m 0755 kind /usr/local/bin/kind
-          rm -f kind
+          bin="$RUNNER_TEMP/kind-linux-amd64"
+          if [ ! -f "$bin" ]; then
+            curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 -o "$bin" "https://kind.sigs.k8s.io/dl/$KIND_VERSION/kind-linux-amd64"
+          fi
+          echo "$KIND_SHA256  $bin" | sha256sum -c -
+          sudo install -m 0755 "$bin" /usr/local/bin/kind
           kind version
 
       - name: Raise inotify limits for kind
@@ -312,6 +321,17 @@ jobs:
         with:
           tofu_version: 1.10.10
           tofu_wrapper: false
+          checksums: 6c839b92be842e190083a1616226191f6d61bc4b7be5f5a30f09851b5318234c
+
+      # Both CLIs resolve tofu on PATH. Only init fetches providers. All stateful
+      # commands exec the installed binary directly on their first invocation.
+      - name: Prepare provider downloads for both releases
+        run: |
+          echo "DC_CI_TOFU=$(command -v tofu)" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/drill-bin" "$RUNNER_TEMP/tofu-plugins"
+          install -m 0755 hack/ci-tofu.sh "$RUNNER_TEMP/drill-bin/tofu"
+          echo "$RUNNER_TEMP/drill-bin" >> "$GITHUB_PATH"
+          echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/tofu-plugins" >> "$GITHUB_ENV"
 
       # ONE place that decides the run's shape, written into the environment for
       # every step below. The alternative — the same three-line `env:` block on
@@ -402,11 +422,25 @@ jobs:
       # lands forty minutes later inside build-images.sh. (Note `github.event_name`
       # is the CALLER's event under workflow_call, so an event-name test is wrong
       # here for a third reason.)
+      - name: Prefetch Go packages used by the drill
+        run: |
+          if [[ "$DC_UPGRADE_IMAGES" == build ]]; then
+            hack/go-mod-download.sh --workspace
+            GOWORK=off hack/go-mod-download.sh backend/broker/dc-nats-server
+          else
+            hack/go-mod-download.sh backend/cli backend/core backend/tools/apiprobe backend/tools/drdrill
+          fi
+
       - name: Install ko (build path only)
         if: env.DC_UPGRADE_IMAGES == 'build'
-        uses: ko-build/setup-ko@61b4d1d396f5b2e7d6bb6fefdce3dc38d1a13445 # v0.10
-        with:
-          version: v0.19.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          GOWORK=off hack/go-mod-download.sh --retry -- go install github.com/google/ko@v0.19.1
+          if [[ -z "${KO_DOCKER_REPO:-}" ]]; then
+            printf '%s' "$GH_TOKEN" | ko login ghcr.io --username dummy --password-stdin
+            echo "KO_DOCKER_REPO=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          fi
 
       # -------------------------------------------------------------------
       # Which release are we upgrading FROM?
