@@ -231,6 +231,155 @@ func TestFleetStripedMissingRow(t *testing.T) {
 	}
 }
 
+func TestFleetStripedMultiWaveTotals(t *testing.T) {
+	f := newSnapshotCopyFixture(t, 6)
+	op := startStripedWaves(t, f)
+	lines := f.lines(op)
+	require.Len(t, lines, 6)
+	require.EqualValues(t, 0, lines[0].WaveNo.Int32)
+	require.EqualValues(t, 0, lines[1].WaveNo.Int32)
+	require.NotEqual(t, lines[0].ID%16, lines[1].ID%16)
+	require.NoError(t, f.db.Model(op).Update("eff_failure_threshold", 2).Error)
+	for _, line := range lines[:2] {
+		require.NoError(t, f.db.Model(&line).Updates(map[string]any{"posting": "POSTED", "settlement": "FAILED"}).Error)
+	}
+
+	waves, total, err := fleetCheckedWaves(f.db, op, false)
+	require.NoError(t, err)
+	require.Len(t, waves, 2)
+	require.Equal(t, FleetOperationCountBuckets{Planned: 1, Posted: 2, Failures: 2}, waves[0].FleetOperationCountBuckets)
+	require.Equal(t, FleetOperationCountBuckets{Planned: 3}, waves[1].FleetOperationCountBuckets)
+	require.Equal(t, FleetOperationCountBuckets{Planned: 4, Posted: 2, Failures: 2}, total)
+
+	_, err = f.api.finishDriven(f.ctx, &FleetDriveResult{}, op)
+	require.NoError(t, err)
+	cur := f.op()
+	require.Equal(t, FleetDispatchPaused, cur.Dispatch)
+	require.Equal(t, FleetPauseFailureThreshold, cur.PauseReason)
+	require.Equal(t, op.ActiveWave, cur.ActiveWave)
+}
+
+func TestFleetStripedAndLegacySettleInOnePage(t *testing.T) {
+	armed(t)
+	f := newSnapshotReviewFixture(t, 2)
+	require.NoError(t, f.api.RDB.DB(core.WithSystemContext(f.ctx)).AutoMigrate(&DeviceConfigurationState{}, &DeviceConfigurationRevision{}))
+	for i := range 2 {
+		require.NoError(t, f.db.Model(&FleetTargetSnapshotMember{}).Where("snapshot_id = ? AND ordinal = ?", f.snap.ID, i+1).
+			Update("device_incarnation", deviceIncarnationOf(uint(1000+i))).Error)
+	}
+	f.req.ConfigSet = nil
+	patch := snapshotPatchFixture()
+	patch.Waves = nil
+	legacy, err := f.api.planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", patch, fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	activateStripedFixture(t, f.api)
+	req := *f.req
+	req.Token = "striped"
+	striped, err := f.api.planFleetSnapshot(f.ctx, f.snap.ID, &req, "creator", patch, fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	requireStripedFormat(t, f, legacy, false)
+	requireStripedFormat(t, f, striped, true)
+	installWaveRecount(t, f)
+
+	// A creation-disabled replica settles a mixed page from the persisted selectors.
+	reader := NewApi(f.api.RDB)
+	now := time.Now().UTC()
+	for _, op := range []*FleetOperation{legacy, striped} {
+		require.NoError(t, f.db.Model(&FleetOperationContract{}).Where("operation_id = ?", op.ID).
+			Updates(map[string]any{"approved_at": now, "activated_at": now}).Error)
+		require.NoError(t, f.db.Model(op).Updates(map[string]any{"claims_required": false, "dispatch": "ABORTED"}).Error)
+		require.NoError(t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Updates(map[string]any{
+			"posting": "POSTED", "image_version": 2, "posted_value": settlementPatchImage, "posted_revision": 5,
+			"claim_verdict": settlementStampJSON(t, op.TenantId, false), "settle_by": now.Add(-time.Minute),
+		}).Error)
+	}
+	var locked []string
+	require.NoError(t, f.db.Callback().Query().After("gorm:query").Register("test:mixed-settlement-locks", func(tx *gorm.DB) {
+		if lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking); !ok || lock.Strength != "UPDATE" {
+			return
+		}
+		switch tx.Statement.Dest.(type) {
+		case *FleetOperationCounter, *[]FleetOperationWave:
+			locked = append(locked, "legacy")
+		case *[]FleetOperationStripe:
+			locked = append(locked, "striped")
+		}
+	}))
+	n, err := reader.DeadlineFleetLines(f.ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, n)
+	require.Equal(t, []string{"legacy", "legacy", "striped"}, locked)
+	for _, op := range []*FleetOperation{legacy, striped} {
+		waves, total, err := fleetCheckedWaves(f.db, op, false)
+		require.NoError(t, err)
+		require.Len(t, waves, 1)
+		want := FleetOperationCountBuckets{Posted: 2, Ambiguities: 2}
+		require.Equal(t, want, total)
+		require.Equal(t, want, waves[0].FleetOperationCountBuckets)
+	}
+}
+
+func TestFleetStripedCopyRecoversAcrossCommitBoundary(t *testing.T) {
+	armed(t)
+	const targets = fleetSnapshotPlanChunk + 1
+	f := newSnapshotCopyFixture(t, targets)
+	activateStripedFixture(t, f.api)
+	f.req.ConfigSet = nil
+	patch := snapshotPatchFixture()
+	patch.Waves = nil
+
+	// Lose the transaction after the first page has written lines and accounting.
+	_, err := f.api.planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", patch, fleetSnapshotPlanHooks{
+		beforeCommit: func(tx *gorm.DB) error {
+			var n int64
+			require.NoError(t, tx.Model(&FleetOperationStripe{}).Where("planned > 0").Count(&n).Error)
+			require.EqualValues(t, 32, n)
+			return errSnapshotTestInterrupted
+		},
+	})
+	require.ErrorIs(t, err, errSnapshotTestInterrupted)
+	reserved := f.op()
+	requireStripedFormat(t, f, reserved, true)
+	require.Equal(t, FleetDispatchPlanning, reserved.Dispatch)
+	require.Equal(t, sql.NullInt32{Valid: true}, reserved.PlanningCopied)
+	require.Empty(t, f.lines(reserved))
+	for _, model := range []any{&FleetOperationStripe{}, &FleetOperationWave{}, &FleetOperationCounter{}} {
+		var n int64
+		require.NoError(t, f.db.Model(model).Where("operation_id = ?", reserved.ID).Count(&n).Error)
+		require.Zero(t, n, "%T", model)
+	}
+
+	// A fresh replica with the creation flag off retries the same reservation.
+	retry := NewApi(f.api.RDB)
+	retry.FleetCeiling = f.api.FleetCeiling
+	_, err = retry.planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", patch, fleetSnapshotPlanHooks{
+		afterCommit: func() error { return errSnapshotTestInterrupted },
+	})
+	require.ErrorIs(t, err, errSnapshotTestInterrupted)
+	partial := f.op()
+	require.Equal(t, reserved.ID, partial.ID)
+	require.EqualValues(t, fleetSnapshotPlanChunk, partial.PlanningCopied.Int32)
+	prefix := f.lines(partial)
+	require.Len(t, prefix, fleetSnapshotPlanChunk)
+
+	// Lose the reply to that commit, then complete only the missing tail.
+	ready, err := retry.planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", patch, fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	require.Equal(t, reserved.ID, ready.ID)
+	require.Equal(t, FleetDispatchReady, ready.Dispatch)
+	requireStripedFormat(t, f, ready, true)
+	lines := f.lines(ready)
+	require.Len(t, lines, targets)
+	for i, line := range prefix {
+		require.Equal(t, line.ID, lines[i].ID)
+	}
+	waves, total, err := fleetCheckedWaves(f.db, ready, false)
+	require.NoError(t, err)
+	require.Len(t, waves, 1)
+	require.Equal(t, FleetOperationCountBuckets{Planned: targets}, total)
+	require.Equal(t, total, waves[0].FleetOperationCountBuckets)
+}
+
 func TestFleetStripedLockOrder(t *testing.T) {
 	f, op := newStripedPlan(t, 17)
 	var observed []string
