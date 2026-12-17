@@ -46,6 +46,7 @@ import datetime
 import io
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -55,6 +56,11 @@ METADATA_TOKEN = (
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
 )
 DEFAULT_MAX_TTL_SECONDS = 8 * 3600
+# The ceiling the job accepts, as main.tf validates it: below an hour every live run would be reaped,
+# above eight hours a forgotten cluster bills all day. Out of range is a refusal, never a clamp.
+MIN_MAX_TTL_SECONDS, MAX_MAX_TTL_SECONDS = 3600, 8 * 3600
+# A GKE cluster name or location: these are interpolated into the DELETE URL.
+NAME = re.compile(r"[a-z][a-z0-9-]*\Z")
 # Allowance for the label writer's clock running ahead of GKE's when the ceiling is checked.
 SKEW_SECONDS = 300
 BUSY = "CLUSTER_ALREADY_HAS_OPERATION"
@@ -84,15 +90,18 @@ def validate(listing):
         for field in ("name", "location", "createTime"):
             if not isinstance(cluster.get(field), str) or not cluster[field]:
                 raise ListingInvalid("entry %d has no %s" % (index, field))
+        for field in ("name", "location"):
+            if not NAME.match(cluster[field]):
+                raise ListingInvalid("entry %d has a %s that is not a GKE name: %r" % (index, field, cluster[field]))
         try:
             created = parse_time(cluster["createTime"])
         except ValueError:
             raise ListingInvalid("entry %d (%s) has an unreadable createTime" % (index, cluster["name"]))
         if created.tzinfo is None:
             raise ListingInvalid("entry %d (%s) has a createTime with no zone" % (index, cluster["name"]))
+        # GKE omits the key when a cluster has no labels; an explicit null is not a view it gives.
         labels = cluster.get("resourceLabels", {})
-        if labels is not None and (not isinstance(labels, dict) or
-                                   not all(isinstance(v, str) for v in labels.values())):
+        if not isinstance(labels, dict) or not all(isinstance(v, str) for v in labels.values()):
             raise ListingInvalid("entry %d (%s) has malformed labels" % (index, cluster["name"]))
     return clusters
 
@@ -106,7 +115,7 @@ def decide(cluster, now, max_ttl_seconds):
     ttl = (cluster.get("resourceLabels") or {}).get("ttl")
     if ttl is None:
         return True, "no ttl label"
-    if not ttl.isdigit():
+    if not (ttl.isascii() and ttl.isdigit()):
         return True, "ttl %r is not epoch seconds" % ttl
     granted = int(ttl) - created.timestamp()
     if granted > max_ttl_seconds + SKEW_SECONDS:
@@ -134,7 +143,15 @@ def call(method, url, token=None, metadata=False):
 def sweep(call=call, now=None):
     project = os.environ["REAPER_PROJECT"]
     dry_run = os.environ.get("REAPER_DRY_RUN", "") not in ("", "0")
-    max_ttl = int(os.environ.get("REAPER_MAX_TTL_SECONDS", DEFAULT_MAX_TTL_SECONDS))
+    ceiling = os.environ.get("REAPER_MAX_TTL_SECONDS", str(DEFAULT_MAX_TTL_SECONDS))
+    if not (ceiling.isascii() and ceiling.isdigit() and
+            MIN_MAX_TTL_SECONDS <= int(ceiling) <= MAX_MAX_TTL_SECONDS):
+        log(severity="ERROR", event="config-invalid", project=project,
+            detail="REAPER_MAX_TTL_SECONDS %r is not between %d and %d" % (ceiling, MIN_MAX_TTL_SECONDS, MAX_MAX_TTL_SECONDS))
+        log(severity="ERROR", event="sweep", project=project, dry_run=dry_run, clusters=None,
+            deleted=0, kept=0, deferred=0, failed=True)
+        return 1
+    max_ttl = int(ceiling)
     token = call("GET", METADATA_TOKEN, metadata=True)["access_token"]
     listing = call("GET", "%s/projects/%s/locations/-/clusters" % (CONTAINER, project), token)
     now = now or datetime.datetime.now(datetime.timezone.utc)
@@ -202,6 +219,7 @@ def self_test():
         ("ttl exactly now", c(60, str(epoch)), True),
         ("ttl not a number", c(60, "4h"), True),
         ("ttl empty", c(60, ""), True),
+        ("ttl non-ascii digits", c(60, "\u00b2"), True),
         # A live run: older than the old 4-hour cap, ttl still ahead and within the ceiling -> KEPT.
         ("5h old, valid ttl", c(5 * hour, str(epoch + hour)), False),
         ("near ceiling, ttl ahead", c(ceiling - 60, str(epoch + 60)), False),
@@ -223,7 +241,7 @@ def self_test():
             print("WRONG negative control: a planted defect passed the table")
             bad += 1
 
-    def run(listing, dry="", refuse=None):
+    def run(listing, dry="", refuse=None, ceiling=None):
         sent = []
 
         def fake(method, url, token=None, metadata=False):
@@ -237,7 +255,12 @@ def self_test():
             return {"name": "op"}
         os.environ.update(REAPER_PROJECT="p", REAPER_DRY_RUN=dry)
         os.environ.pop("REAPER_MAX_TTL_SECONDS", None)
-        rc = sweep(call=fake, now=now)
+        if ceiling is not None:
+            os.environ["REAPER_MAX_TTL_SECONDS"] = ceiling
+        try:
+            rc = sweep(call=fake, now=now)
+        finally:
+            os.environ.pop("REAPER_MAX_TTL_SECONDS", None)
         return rc, [n for m, n in sent if m == "DELETE"]
 
     def expired(name):
@@ -259,6 +282,9 @@ def self_test():
         ("unreadable createTime", {"clusters": [expired("old"), dict(expired("x"), createTime="yesterday")]}),
         ("entry not an object", {"clusters": [expired("old"), "x"]}),
         ("label value not a string", {"clusters": [expired("old"), dict(expired("x"), resourceLabels={"ttl": 5})]}),
+        ("labels null", {"clusters": [expired("old"), dict(expired("x"), resourceLabels=None)]}),
+        ("name with a slash", {"clusters": [expired("old"), expired("x/../y")]}),
+        ("location with a query", {"clusters": [expired("old"), dict(expired("x"), location="z?a=b")]}),
         ("clusters not a list", {"clusters": {"old": expired("old")}}),
         ("listing not an object", [expired("old")]),
     ]
@@ -266,6 +292,19 @@ def self_test():
         rc, sent = run(listing)
         if rc != 1 or sent:
             print("WRONG %s: rc %d, deleted %s (want rc 1, nothing deleted)" % (label, rc, sent))
+            bad += 1
+    # A ceiling outside one to eight hours is a refusal before any call: 0 would reap every live run.
+    for ceiling in ("0", "3599", "28801", "", "8h", "-1"):
+        rc, sent = run(mixed, ceiling=ceiling)
+        if rc != 1 or sent:
+            print("WRONG ceiling %r: rc %d, deleted %s (want rc 1, nothing deleted)" % (ceiling, rc, sent))
+            bad += 1
+    # At the bounds the ceiling is honoured: at one hour the live entry's ttl (an hour from a cluster
+    # ten minutes old) grants more than the ceiling, so it goes too.
+    for ceiling, want in (("3600", ["bare", "live", "old"]), ("28800", ["bare", "old"])):
+        rc, sent = run(mixed, ceiling=ceiling)
+        if rc != 0 or sorted(sent) != want:
+            print("WRONG ceiling %r at the bound: rc %d, deleted %s" % (ceiling, rc, sent))
             bad += 1
     # A busy cluster defers and the sweep still succeeds; any other refusal fails it.
     for code, body, want in ((400, '{"error":{"status":"FAILED_PRECONDITION","details":[{"reason":"%s"}]}}' % BUSY, 0),

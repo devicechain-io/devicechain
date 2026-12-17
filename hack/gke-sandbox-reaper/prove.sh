@@ -6,7 +6,7 @@
 # delete something on its own. Creates two of the smallest zonal clusters GKE accepts, named for THIS
 # invocation (reaper-nc-exp-ID and reaper-nc-keep-ID) and labelled prove-run=ID:
 #   reaper-nc-exp-ID   ttl=1 (1970: already expired)   -> must be DELETED by the next scheduled tick
-#   reaper-nc-keep-ID  ttl=now+3h                       -> must SURVIVE that tick (a reaper that deletes
+#   reaper-nc-keep-ID  ttl=now+50min                    -> must SURVIVE that tick (a reaper that deletes
 #                                                          everything is as broken as one that deletes nothing)
 # then waits for the first execution the Scheduler job itself starts after both exist (never
 # `jobs execute` or `scheduler jobs run`: the schedule is what is under test), requires that
@@ -31,11 +31,25 @@ die() { echo "prove: $*" >&2; exit 1; }
 poll="${PROVE_POLL_SECONDS:-20}"
 teardown_seconds="${PROVE_TEARDOWN_SECONDS:-1800}"
 created=()
-# Prints a cluster's status, or ABSENT; exits non-zero when the cloud could not be asked.
+# Prints a cluster's status, or ABSENT; exits non-zero when the cloud could not be asked. A describe in
+# the control's own zone, never a list: the all-locations list answers an unreachable zone with exit 0
+# and an empty view, which would read as absence. Only GKE's own not-found for THIS cluster is ABSENT.
 state() {
-  local out
-  out="$(g container clusters list --filter="name=$1" --format='value(status)')" || return 1
-  echo "${out:-ABSENT}"
+  local out err
+  err="$(mktemp)"
+  if out="$(g container clusters describe "$1" --zone="$zone" --format='value(status)' 2>"$err")"; then
+    rm -f "$err"
+    [[ -n $out ]] || return 1
+    echo "$out"
+    return 0
+  fi
+  if grep -qF "code=404, message=Not found: projects/$project/zones/$zone/clusters/$1." "$err"; then
+    rm -f "$err"
+    echo ABSENT
+    return 0
+  fi
+  rm -f "$err"
+  return 1
 }
 # Succeeds only when the cluster of this name carries THIS invocation's prove-run label.
 owned() {
@@ -91,15 +105,21 @@ self_test() {
   out="$(mktemp)"
   declare -gA cloud=()
   declare -ga deleted=()
-  fail_create="" blind=""
+  fail_create="" blind="" blind_owner=""
   g() {
     case "$1 $2 $3" in
       "container clusters list")
+        # GKE's all-locations list: an unreachable zone is a warning, an exit 0 and a partial view.
         local name="${4#--filter=name=}"
-        [[ $name != "$blind" ]] || return 1
-        [[ -z ${cloud[$name]:-} ]] || echo "${cloud[$name]%% *}" ;;
+        [[ $name == "$blind" || -z ${cloud[$name]:-} ]] || echo "${cloud[$name]%% *}" ;;
       "container clusters describe")
-        echo "${cloud[$4]#* }" ;;
+        if [[ $4 == "$blind" || ( $4 == "$blind_owner" && $* == *resourceLabels* ) ]]; then
+          echo "ERROR: (gcloud.container.clusters.describe) ResponseError: code=503, message=zone unavailable" >&2; return 1
+        fi
+        if [[ -z ${cloud[$4]:-} ]]; then
+          echo "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/$project/zones/$zone/clusters/$4." >&2; return 1
+        fi
+        if [[ $* == *resourceLabels* ]]; then echo "${cloud[$4]#* }"; else echo "${cloud[$4]%% *}"; fi ;;
       "container clusters create")
         [[ $4 != "$fail_create" ]] || return 1
         cloud[$4]="RUNNING $run_id" ;;
@@ -112,8 +132,8 @@ self_test() {
     if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "WRONG $1: got [$2] want [$3]"; bad=1; fi
   }
   pass() { teardown_pass >"$out"; tr '\n' ' ' <"$out" | sed 's/ $//'; }
-  reset() { cloud=(); deleted=(); created=(); fail_create=""; blind=""; }
-  zone=z run_id=self
+  reset() { cloud=(); deleted=(); created=(); fail_create=""; blind=""; blind_owner=""; }
+  zone=z run_id=self project=p
 
   reset
   create_control a 1; create_control b 2; pass >/dev/null
@@ -133,13 +153,25 @@ self_test() {
   check "replaced control: reported still present" "$(cat "$out.r")" "a"
   check "replaced control: not deleted" "${deleted[*]}" ""
 
-  # The listing could not be read (though describe could): nothing is deleted on that pass, and the
-  # control counts as present.
+  # The control's zone does not answer (the all-locations list would show it as gone): nothing is
+  # deleted on that pass, and the control counts as present.
   reset
   create_control a 1; blind=a
   pass >"$out.r"
-  check "blind observation: reported present" "$(cat "$out.r")" "a"
-  check "blind observation: not deleted" "${deleted[*]}" ""
+  check "unreachable zone: reported present" "$(cat "$out.r")" "a"
+  check "unreachable zone: not deleted" "${deleted[*]}" ""
+  if state a >/dev/null; then check "unreachable zone: state fails" "answered" "failed"; else check "unreachable zone: state fails" "failed" "failed"; fi
+
+  # The status is readable but the owner label is not: present, and no delete on that pass.
+  reset
+  create_control a 1; blind_owner=a
+  pass >"$out.r"
+  check "unreadable owner: reported present" "$(cat "$out.r")" "a"
+  check "unreadable owner: not deleted" "${deleted[*]}" ""
+
+  # Only GKE's not-found for this very cluster is absence.
+  reset
+  check "not found: ABSENT" "$(state gone)" "ABSENT"
 
   # A control already STOPPING gets no second delete, and one that is gone is done.
   reset
@@ -158,7 +190,10 @@ project="${1:?usage: prove.sh PROJECT [ZONE] [REGION] | --self-test}"
 zone="${2:-us-central1-a}"
 region="${3:-us-central1}"
 # Names and label unique to this invocation: a concurrent or earlier proof never shares a control.
-run_id="$(date +%s)-$((RANDOM % 9000 + 1000))"
+# 32 random bits beside the second: two invocations in one second must not share a label or a name.
+rand="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+[[ $rand =~ ^[0-9a-f]{8}$ ]] || die "cannot read 4 random bytes for the run id"
+run_id="$(date +%s)-$rand"
 expired="reaper-nc-exp-$run_id"
 keep="reaper-nc-keep-$run_id"
 trap teardown EXIT
@@ -176,7 +211,9 @@ if (( offset < 240 || offset > 600 )); then
   sleep "$wait_s"
 fi
 create_control "$expired" 1 || die "could not create $expired"
-create_control "$keep" $(( $(date +%s) + 3 * 3600 )) || die "could not create $keep"
+# 50 minutes: past the tick this proof judges (at most about 26 minutes away, see above), and below the
+# smallest ttl ceiling the reaper accepts (one hour), so the keep control is valid under any deployment.
+create_control "$keep" $(( $(date +%s) + 3000 )) || die "could not create $keep"
 # Both controls must be RUNNING before the execution that judges them starts: GKE refuses to delete a
 # cluster whose create is still in flight (CLUSTER_ALREADY_HAS_OPERATION), and the reaper defers that
 # delete to the next tick, so judging a tick that met a PROVISIONING control would measure GKE's create
@@ -210,7 +247,7 @@ done
 echo "judging execution $execution"
 sleep 60 # its log lines reach Cloud Logging shortly after it completes
 g logging read "resource.type=cloud_run_job AND labels.\"run.googleapis.com/execution_name\"=\"$execution\" AND jsonPayload.event:*" \
-  --freshness=2h --format=json >"${TMPDIR:-/tmp}/prove-$execution.json"
+  --freshness=2h --order=asc --format=json >"${TMPDIR:-/tmp}/prove-$execution.json"
 python3 - "${TMPDIR:-/tmp}/prove-$execution.json" "$expired" "$keep" <<'PY' || die "the execution's own decisions are wrong or missing"
 import json,sys
 path,expired,keep=sys.argv[1:]

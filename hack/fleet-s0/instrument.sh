@@ -504,7 +504,7 @@ b=lambda s: s=="true"
 json.dump(dict(point=int(n),killed_mid_apply=True,cluster_in_state=b(st),plan_succeeded=b(pl),plan_proposes_create=b(pc),
   apply_failed_already_exists=b(dup),clusters_with_name=int(cnt),import_succeeded=b(imp),cluster_api_id=cid),open(o,"w"))
 PY
-  cluster_gc delete "$name"
+  owned_cluster_delete "$name"
 }
 h_failed_create() {
   local name=s0-e-h-fc d="$S0_OUT/h/pfc" rc=0 deleted=false present=false
@@ -528,7 +528,7 @@ o,d,p,t=sys.argv[1:]
 b=lambda s: s=="true"
 json.dump(dict(provider_issued_delete_after_failed_create=b(d),cluster_present_after=b(p),resource_tainted_in_state=b(t)),open(o,"w"))
 PY
-  if [[ $present == true ]]; then h_wait_settled "$name"; cluster_gc delete "$name"; fi
+  if [[ $present == true ]]; then h_wait_settled "$name"; owned_cluster_delete "$name"; fi
 }
 h_protection() {
   local name=s0-e-h-dp d="$S0_OUT/h/pdp" refused=false control=false api_deleted=false rc=0 pools=-1
@@ -543,6 +543,7 @@ h_protection() {
   # The flag guards the cluster resource only: the node pools are separate resources, destroyed first.
   pools="$(gcloud container node-pools list --cluster="$name" --project="$FLEET_S0_PROJECT"     --location="$FLEET_S0_LOCATION" --format='value(name)' | grep -c . || true)"
   # The flag lives in provider state, not in the API: a direct API delete of the same cluster succeeds.
+  s0_owns_cluster "$name" || die "cluster $name does not carry this run's s0run label: not deleting it"
   cluster_gc delete "$name" >"$d/api-delete.log" 2>&1 || true
   (( $(h_count "$name") == 0 )) && api_deleted=true
   # Control: the same orphan destroy of a cluster created with protection OFF must actually delete it.
@@ -560,8 +561,8 @@ o,r,c,a,p=sys.argv[1:]
 json.dump(dict(refused_with_protection=r=="true",control_deleted=c=="true",api_delete_ignores_protection=a=="true",
   node_pools_left_after_refusal=int(p)),open(o,"w"))
 PY
-  (( $(h_count "$name") == 0 )) || cluster_gc delete "$name" || s0_leaked "cluster $name"
-  (( $(h_count "$cname") == 0 )) || cluster_gc delete "$cname" || s0_leaked "cluster $cname"
+  (( $(h_count "$name") == 0 )) || owned_cluster_delete "$name" || s0_leaked "cluster $name"
+  (( $(h_count "$cname") == 0 )) || owned_cluster_delete "$cname" || s0_leaked "cluster $cname"
 }
 probe_h() {
   require_preflight
@@ -579,7 +580,7 @@ probe_h() {
   h_tofu "$d" apply -auto-approve -var='names=["s0-e-h-1"]' >"$d/apply.log" 2>&1
   id2="$(gcloud container clusters describe s0-e-h-1 --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --format='value(id)')"
   id1="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cluster_api_id"])' "$S0_OUT/h/p1/record.json")"
-  cluster_gc delete s0-e-h-1
+  owned_cluster_delete s0-e-h-1
   python3 - "$S0_OUT" "$id1" "$id2" <<'PY'
 import json,pathlib,sys
 d=pathlib.Path(sys.argv[1])/"h"
@@ -744,7 +745,7 @@ import json,sys
 o,a,ident=sys.argv[1:]
 json.dump(dict(identity=ident,attempts=[json.loads(l) for l in open(a)]),open(o,"w"))
 PY
-  cluster_gc delete s0-e-i
+  owned_cluster_delete s0-e-i
   gcloud compute disks delete s0-i-spare --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet >/dev/null 2>&1 || true
   # A cluster delete leaves its dynamically provisioned disk behind (E-k), and that bills.
   timeout 600 gcloud compute disks delete "$S0_I_DISK" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet >/dev/null 2>&1 ||

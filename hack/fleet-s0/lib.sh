@@ -4,14 +4,47 @@
 # Shared S0 primitives. Creation is possible only inside the current runner's shell.
 set -euo pipefail
 S0_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Several safety checks in the embedded Python are asserts (the delete-role scope, the localhost-only
+# Postgres fixture, the private-JWK check). PYTHONOPTIMIZE would strip every one of them: never inherit it.
+unset PYTHONOPTIMIZE
 S0_CLUSTER_NAMES=(s0-e-b-control s0-e-b s0-e-b2 s0-e-c s0-e-e s0-e-f2 s0-e-k s0-e-h-1 s0-e-h-2 s0-e-h-3 s0-e-h-4 s0-e-h-5 s0-e-h-fc s0-e-h-dp s0-e-h-dq s0-e-i)
 die() { echo "fleet-s0 ERROR[PRECONDITION]: $*" >&2; exit 2; }
+# The run id is this run's ownership mark (the s0run label). It carries 48 random bits: a start second
+# and a pid are not unique across containers, where every run is pid 1.
+s0_new_run() {
+  local rand
+  rand="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ $rand =~ ^[0-9a-f]{12}$ ]] || die "cannot read 6 random bytes for the run id"
+  S0_RUN="$S0_STARTED-$rand"
+}
+# True when NAME is a cluster one of this run's experiments (the ids array) creates.
+s0_name_in_run() {
+  local id prefix
+  for id in "${ids[@]:-}"; do
+    [[ -n $id ]] || continue
+    prefix="s0-$(tr '[:upper:]' '[:lower:]' <<<"$id")"
+    [[ $1 == "$prefix" || $1 == "$prefix"-* ]] && return 0
+  done
+  return 1
+}
 not_implemented() { echo "fleet-s0 ERROR[NOT_IMPLEMENTED]: not implemented: $*" >&2; exit 78; }
 required() { [[ -n ${!1:-} ]] || die "required: $1"; }
 require_preflight() {
   [[ ${S0_PREFLIGHT:-} == "$$" ]] || die "reaper preflight has not passed in this run"
 }
 cluster_gc() { gcloud container clusters "$@" --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --quiet; }
+# In sandbox mode the project is shared, so a cluster name is not ownership: a concurrent run of the same
+# experiment can hold the name. True when NAME carries this run's s0run label; a failed read is not ownership.
+s0_owns_cluster() {
+  [[ ${FLEET_S0_REAPER:-} == sandbox ]] || return 0
+  local mark
+  mark="$(cluster_gc describe "$1" --format='value(resourceLabels.s0run)')" || return 1
+  [[ -n $mark && $mark == "${S0_RUN:-}" ]]
+}
+owned_cluster_delete() {
+  s0_owns_cluster "$1" || die "cluster $1 does not carry this run's s0run label: not deleting it"
+  cluster_gc delete "$@"
+}
 create_cluster() {
   require_preflight
   local name="$1" allowed=false item
@@ -127,7 +160,8 @@ need(spec["serviceAccountName"]==reaper, "reaper job runs as the wrong identity"
 env={e["name"]:e.get("value") for e in spec["containers"][0].get("env",[])}
 need(env.get("REAPER_PROJECT")==project, "reaper job sweeps another project")
 ceiling=env.get("REAPER_MAX_TTL_SECONDS","")
-need(ceiling.isdigit() and 3600<=int(ceiling)<=28800, "reaper ttl ceiling %r is not between 1 and 8 hours" % ceiling)
+need(isinstance(ceiling,str) and ceiling.isascii() and ceiling.isdigit() and 3600<=int(ceiling)<=28800, "reaper ttl ceiling %r is not between 1 and 8 hours" % (ceiling,))
+need(run_ttl.isascii() and run_ttl.isdigit() and int(run_ttl)>=300, "this run's ttl %r is not a whole number of at least 300 seconds" % run_ttl)
 need(int(run_ttl)<=int(ceiling), "this run's ttl (%ss) exceeds the reaper's ceiling (%ss): its clusters would be reaped mid-run" % (run_ttl, ceiling))
 need(env.get("REAPER_DRY_RUN","") in ("","0"), "reaper job is in dry-run mode: it deletes nothing")
 e=json.loads((d/"reaper-executions.json").read_text())
@@ -141,21 +175,18 @@ print("sandbox reaper: armed, last fired", s["lastAttemptTime"], "last succeeded
 PY
   # Only the names THIS run's experiments create must be absent (the reaper here is not name-based, so a
   # concurrent run's clusters are no hazard): a probe must never measure a cluster it did not create.
-  existing="$(timeout 300 gcloud container clusters list --project="$FLEET_S0_PROJECT" --format='value(name)')"
-  local id prefix
+  # Location-scoped: the all-locations list answers an unreachable zone with an exit 0 and a partial view.
+  existing="$(timeout 300 gcloud container clusters list --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --format='value(name)')"
   for name in "${S0_CLUSTER_NAMES[@]}"; do
-    for id in "${ids[@]:-}"; do
-      prefix="s0-$(tr '[:upper:]' '[:lower:]' <<<"$id")"
-      [[ $name == "$prefix" || $name == "$prefix"-* ]] || continue
+    s0_name_in_run "$name" || continue
       [[ $'
 '$existing$'
 ' != *$'
 '$name$'
 '* ]] || die "cluster $name already exists in the spike project"
-    done
   done
   S0_STARTED="$(date +%s)"
-  S0_RUN="$S0_STARTED-$$"
+  s0_new_run
   # Absolute expiry for every cluster of this run, and the authority on its life: the reaper never
   # deletes a cluster with a valid ttl for its age, and the check above keeps this ttl under its ceiling.
   S0_TTL=$(( S0_STARTED + ${FLEET_S0_RUN_TTL_SECONDS:-21600} ))
@@ -184,7 +215,7 @@ reaper_preflight() {
   assert_no_lien "$FLEET_S0_PROJECT"
   check_delete_role fleetS0ClusterDelete container.clusters.delete "$FLEET_S0_PROJECT"
   # The reaper is armed against fixed cluster names: it must never be armed against a cluster this run did not create.
-  existing="$(gcloud container clusters list --project="$FLEET_S0_PROJECT" --format='value(name)')"
+  existing="$(gcloud container clusters list --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --format='value(name)')"
   for name in "${S0_CLUSTER_NAMES[@]}"; do
     [[ $'
 '$existing$'
@@ -193,7 +224,7 @@ reaper_preflight() {
 '* ]] || die "cluster $name already exists in the spike project; the reaper would delete one this run did not create"
   done
   S0_STARTED="$(date +%s)"
-  S0_RUN="$S0_STARTED-$$"
+  s0_new_run
   arm_outer "$FLEET_S0_PROJECT" 21600
   gcloud projects add-iam-policy-binding "$FLEET_S0_PROJECT"     --member="serviceAccount:$S0_CLUSTER_REAPER"     --role="projects/$FLEET_S0_PROJECT/roles/fleetS0ClusterDelete" --condition=None --quiet >/dev/null
   for name in "${S0_CLUSTER_NAMES[@]}"; do

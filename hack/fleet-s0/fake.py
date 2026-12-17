@@ -49,6 +49,9 @@ def drop_line(name, value):
 
 def create_cloud_cluster(name, run=""):
     add_line("clusters", name)
+    if case == "foreign-label":
+        # Between this run's create and its delete, a concurrent run took the name.
+        run = "another-run"
     # The s0run label the cluster was created with: the harness's ownership mark.
     mark("run-" + name, run)
     seq = int(lines("idseq")[0]) + 1 if exists("idseq") else 1
@@ -127,7 +130,7 @@ if tool == "gcloud":
     if args[:2] == ["auth", "list"]:
         emit("operator@example.invalid")
     if args[:2] == ["auth", "print-access-token"]:
-        if case in ("step-dies", "step-dies-foreign") and "--lifetime=3600" in args:
+        if case in ("step-dies", "step-dies-foreign", "step-dies-unreachable", "run-collision") and "--lifetime=3600" in args:
             print("planted: the step dies after its cluster exists", file=sys.stderr)
             sys.exit(1)
         if exists("disabled"):
@@ -212,15 +215,32 @@ if tool == "gcloud":
         if args[2] == "get-credentials":
             emit("")
         owner = [a.split("=", 2)[2] for a in args if a.startswith("--filter=resourceLabels.s0run=")]
+        scoped = any(a.startswith("--location=") or a.startswith("--zone=") for a in args)
+        if args[2] == "list" and (case == "zone-unreachable" or (case == "step-dies-unreachable" and owner)):
+            # The zone does not answer. GKE's all-locations list still exits 0 with a partial view
+            # (missingZones); a location-scoped list fails.
+            if scoped:
+                print("ERROR: (gcloud.container.clusters.list) ResponseError: code=503, message=zone unavailable", file=sys.stderr)
+                sys.exit(1)
+            print("WARNING: The following zones did not respond: us-central1-a. List results may be incomplete.", file=sys.stderr)
+            emit("")
         if args[2] == "list" and owner:
             # An EMPTY owner is answered pessimistically, as matching every cluster with no s0run
             # mark (the refused run's planted cluster among them): an unset run id must never be asked.
             unmarked = ["s0-e-f2"] if case == "cluster-exists-own" and not owner[0] else []
             mine = [n for n in lines("clusters") if exists("run-" + n) and (directory / ("run-" + n)).read_text() == owner[0]]
+            if case == "run-collision":
+                # Another experiment's live cluster carries the same run id (two runs that drew one id).
+                mine.append("s0-e-b")
             emit("\n".join(unmarked + mine))
         if args[2] == "list":
             planted = ["s0-e-b"] if case == "cluster-exists" else ["s0-e-f2"] if case == "cluster-exists-own" else []
             emit("\n".join(planted + [n for n in lines("clusters") if n not in planted]))
+        if args[2] == "describe" and "resourceLabels.s0run" in joined:
+            if args[3] not in lines("clusters"):
+                print("ERROR: NOT_FOUND", file=sys.stderr)
+                sys.exit(1)
+            emit((directory / ("run-" + args[3])).read_text() if exists("run-" + args[3]) else "")
         if args[2] == "describe":
             emit("RUNNING")
         if args[2] == "delete" and args[3] == "s0-e-b2" and impersonated(args):

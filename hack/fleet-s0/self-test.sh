@@ -49,6 +49,10 @@ for bad in lien cluster-exists canary-timeout scheduler-error wrong-role wrong-p
   expect_fail run E-a S0_FAKE_CASE="$bad"
   if grep -q 'container clusters create' "$d/calls"; then fail "$bad reached experiment creation"; fi
 done
+# An inherited PYTHONOPTIMIZE strips asserts: the delete-role scope check must still refuse.
+: >"$d/calls"
+expect_fail run E-a S0_FAKE_CASE=wrong-role PYTHONOPTIMIZE=1
+if grep -q 'container clusters create' "$d/calls"; then fail "PYTHONOPTIMIZE stripped the delete-role check"; fi
 for who in other@example.invalid s0-reaper@s0-admin.iam.gserviceaccount.com; do
   : >"$d/calls"
   expect_fail run E-a FLEET_S0_DENIED_PRINCIPAL="$who"
@@ -65,7 +69,7 @@ expect_fail run E-a S0_FAKE_CASE=field-present
 grep -q 'E-a FAILS' "$d/out" || fail 'deletion protection field did not stop experiment'
 # Sandbox mode: one project swept by the scheduled reaper. Each planted reaper defect must stop the run
 # before any creation, and a healthy one must stamp a ttl on every cluster and create no canary project.
-for bad in reaper-paused reaper-stale reaper-failed reaper-wrong-identity reaper-other-project reaper-never-ran reaper-exec-failed reaper-dry-run reaper-huge-ceiling reaper-short-ceiling wrong-project lien cluster-exists-own; do
+for bad in reaper-paused reaper-stale reaper-failed reaper-wrong-identity reaper-other-project reaper-never-ran reaper-exec-failed reaper-dry-run reaper-huge-ceiling reaper-short-ceiling wrong-project lien cluster-exists-own zone-unreachable; do
   : >"$d/calls"
   expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE="$bad"
   if grep -q 'container clusters create' "$d/calls"; then fail "sandbox $bad reached experiment creation"; fi
@@ -80,10 +84,40 @@ grep -q 'container clusters delete s0-e-f2' "$d/calls" || fail 'sandbox cleanup 
 : >"$d/calls"
 expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=step-dies-foreign
 if grep -q 'container clusters delete' "$d/calls"; then fail 'sandbox cleanup deleted a cluster another run owns'; fi
+# A run ttl the reaper would treat as already expired, or as no number at all, stops the run before any creation.
+for ttl in 0 -60 120 abc; do
+  : >"$d/calls"
+  expect_fail run E-f2 FLEET_S0_REAPER=sandbox FLEET_S0_RUN_TTL_SECONDS="$ttl"
+  if grep -q 'container clusters create' "$d/calls"; then fail "sandbox run ttl $ttl reached experiment creation"; fi
+done
+# Two runs that drew one run id: the label list also returns ANOTHER experiment's cluster. Cleanup deletes
+# only names this run's own experiments create.
+: >"$d/calls"
+expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=run-collision
+grep -q 'container clusters delete s0-e-f2' "$d/calls" || fail 'run-collision: cleanup left its own cluster'
+if grep -q 'container clusters delete s0-e-b ' "$d/calls"; then fail 'cleanup deleted another experiment'"'"'s cluster sharing the run id'; fi
+# A zone that does not answer is a failed cleanup, named in the transcript, never an empty one.
+: >"$d/calls"
+expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=step-dies-unreachable
+if grep -q 'container clusters delete' "$d/calls"; then fail 'cleanup deleted on an unreadable listing'; fi
+newest=""
+for r in "$d"/run.*; do if [[ -z $newest || $r -nt $newest ]]; then newest=$r; fi; done
+grep -q 'cannot list this run' "$newest/transcript.log" || fail 'an unreachable zone read as a clean cleanup'
+# A cluster whose s0run label is not this run's is never deleted by its name, by the probe or by cleanup.
+: >"$d/calls"
+expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=foreign-label
+if grep -q 'container clusters delete' "$d/calls"; then fail 'a probe deleted a cluster carrying another run'"'"'s label'; fi
+grep -q "does not carry this run's s0run label" "$d/out" || fail 'foreign-label refusal was not named'
 : >"$d/calls"
 run E-f2 FLEET_S0_REAPER=sandbox >"$d/out" 2>&1 || fail 'sandbox preflight / E-f2'
 grep -q 'sandbox reaper: armed' "$d/out" || fail 'sandbox reaper check did not run'
-grep -Eq 'container clusters create s0-e-f2 .*--labels=fleet-s0=throwaway,ttl=[0-9]+' "$d/calls" || fail 'sandbox cluster created without a ttl'
+grep -Eq 'container clusters create s0-e-f2 .*--labels=fleet-s0=throwaway,ttl=[0-9]+,s0run=[0-9]+-[0-9a-f]{12}( |$)' "$d/calls" ||
+  fail 'sandbox cluster created without a ttl and a random s0run id'
+# Every cluster listing is scoped to the run's location: the all-locations list hides an unreachable zone.
+listings="$(grep 'container clusters list' "$d/calls" || true)"
+[[ -n $listings ]] || fail 'the sandbox run listed no clusters'
+if grep -vq -- '--location=' <<<"$listings"; then fail 'a cluster listing is not location-scoped'; fi
+grep -q 'container clusters delete s0-e-f2' "$d/calls" || fail 'sandbox E-f2 did not delete its own cluster'
 if grep -Eq 'projects create|scheduler jobs create' "$d/calls"; then fail 'sandbox mode armed the per-name reaper or a canary'; fi
 # A cluster another experiment owns (here s0-e-b) does not stop an E-f2 run in sandbox mode.
 run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=cluster-exists >"$d/out" 2>&1 || fail 'sandbox refused over a foreign experiment cluster'
@@ -179,6 +213,14 @@ PY
       for r in "$d"/run.*; do if [[ -z $newest || $r -nt $newest ]]; then newest=$r; fi; done
       python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().splitlines()[0]); assert not r["measured"]["failed_create"]["provider_issued_delete_after_failed_create"]' "$newest/results.jsonl" ||
         fail "an earlier run's DELETE_CLUSTER read as the provider deleting a failed create"
+      # Sandbox mode: every E-h delete is of a cluster carrying THIS run's s0run label. The same run
+      # passes when it does, and deletes nothing by name when a concurrent run holds the label.
+      : >"$d/calls"
+      run E-h FLEET_S0_REAPER=sandbox >"$d/out" 2>&1 || fail "E-h in sandbox mode"
+      grep -q 'container clusters delete s0-e-h-1' "$d/calls" || fail "sandbox E-h did not delete its own cluster"
+      : >"$d/calls"
+      expect_fail run E-h FLEET_S0_REAPER=sandbox S0_FAKE_CASE=foreign-label
+      if grep -q 'container clusters delete' "$d/calls"; then fail "sandbox E-h deleted a cluster carrying another run's label"; fi
     fi
     # Each scripted defect must turn THIS probe red with a FAILS verdict.
     case "$1" in

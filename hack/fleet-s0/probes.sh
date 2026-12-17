@@ -125,7 +125,7 @@ PY
   gcloud projects remove-iam-policy-binding "$FLEET_S0_PROJECT"     --member="serviceAccount:$FLEET_S0_UPDATE_ONLY_IDENTITY"     --role="projects/$FLEET_S0_PROJECT/roles/$FLEET_S0_UPDATE_ONLY_ROLE" --condition=None --quiet
   sleep "${FLEET_S0_DENY_SETTLE_SECONDS:-120}"
   expect_denied gcloud container node-pools delete control --cluster=s0-e-c --project="$FLEET_S0_PROJECT"     --location="$FLEET_S0_LOCATION" --impersonate-service-account="$FLEET_S0_UPDATE_ONLY_IDENTITY" --quiet
-  cluster_gc delete s0-e-c
+  owned_cluster_delete s0-e-c
   result E-c HOLDS '["cloud"]' '{"update_only_pool_delete":true,"without_update":"PERMISSION_DENIED","scope":"control plane only"}'
 }
 iam_has_delete() {
@@ -218,7 +218,7 @@ PY
   post_status="$(token_status)"
   [[ $post_status == 200 || $post_status == 401 || $post_status == 403 ]] || die "unexpected re-enable HTTP $post_status"
   export S0_DISABLED_IDENTITY=
-  cluster_gc delete s0-e-f2
+  owned_cluster_delete s0-e-f2
   result E-f2 HOLDS '["cloud"]' "{\"cached_refusal_s\":$cached,\"fresh_issuance_refusal_s\":$fresh,\"pre_disable_token_after_reenable_http\":$post_status,\"containment_only\":true}"
 }
 probe_g_gcs() {
@@ -350,7 +350,7 @@ YAML
   kubectl get volumesnapshotcontent -o json >"$S0_OUT/snapshot-before.json"
   gcloud compute disks list --project="$FLEET_S0_PROJECT" --format=json >"$S0_OUT/disks-before.json"
   gcloud compute snapshots list --project="$FLEET_S0_PROJECT" --format=json >"$S0_OUT/snapshots-before.json"
-  cluster_gc delete s0-e-k
+  owned_cluster_delete s0-e-k
   gcloud compute disks list --project="$FLEET_S0_PROJECT" --format=json >"$S0_OUT/disks-after.json"
   gcloud compute snapshots list --project="$FLEET_S0_PROJECT" --format=json >"$S0_OUT/snapshots-after.json"
   result E-k HOLDS '["cloud","kubernetes"]' "$(python3 - "$S0_OUT" <<'PY'
@@ -372,7 +372,11 @@ PY
   # made and saw survive: a resource whose FULL identity (project, zone, name) matches a handle its own
   # PV or snapshot content recorded, and that the post-delete listing still holds. A bare name is not
   # an identity, and a handle in another project or zone is not this probe's to delete.
-  local kind where survivor
+  # Read the survivors BEFORE the loop: a process substitution drops the reader's exit status, and a
+  # reader that failed would then look like nothing to clean up.
+  local kind where survivor survivors
+  survivors="$(python3 "$S0_HERE/instrument.py" k-survivors "$S0_OUT" "$FLEET_S0_PROJECT" "$FLEET_S0_LOCATION")" ||
+    { s0_leaked "E-k survivors (could not be read back; check disks and snapshots by hand)"; return 1; }
   while read -r kind where survivor; do
     case "$kind" in
       disk) timeout 600 gcloud compute disks delete "$survivor" --zone="$where" --project="$FLEET_S0_PROJECT" --quiet ||
@@ -380,7 +384,7 @@ PY
       snapshot) timeout 600 gcloud compute snapshots delete "$survivor" --project="$FLEET_S0_PROJECT" --quiet ||
               s0_leaked "snapshot $survivor" ;;
     esac
-  done < <(python3 "$S0_HERE/instrument.py" k-survivors "$S0_OUT" "$FLEET_S0_PROJECT" "$FLEET_S0_LOCATION")
+  done <<<"$survivors"
 }
 experiment() {
   case "$1" in

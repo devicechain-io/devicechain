@@ -9,7 +9,7 @@ source "$here/probes.sh"
 source "$here/local.sh"
 source "$here/kind.sh"
 source "$here/instrument.sh"
-unset S0_PREFLIGHT S0_RUN S0_TTL S0_B2_CONDITION S0_KIND_NAME S0_PG_DB S0_PG_OWNER S0_PG_RUNNER S0_PG_ROLES_OWNED S0_WRITER_PID
+unset S0_PREFLIGHT S0_RUN S0_TTL S0_B2_CONDITION S0_B2_MEMBER S0_DISABLED_IDENTITY S0_RESTORE_UPDATE_ROLE S0_KIND_NAME S0_PG_DB S0_PG_OWNER S0_PG_RUNNER S0_PG_ROLES_OWNED S0_WRITER_PID
 S0_BACKEND=pg
 S0_REAPER_ONLY=false
 ids=()
@@ -53,9 +53,12 @@ finish() {
   # stays the backstop, not the plan. Ownership is the s0run label every cluster of this run carries,
   # read back from the cloud: a name is not ownership (a refused preflight, or another run of the same
   # experiment, must never lose its cluster here), and a run whose preflight did not pass owns nothing.
+  # The list is scoped to the location the delete targets (the all-locations list answers an unreachable
+  # zone with exit 0 and a partial view, and a name read elsewhere would be deleted here), and a name
+  # must also be one this run's own experiments create.
   if [[ ${FLEET_S0_REAPER:-} == sandbox && -n ${FLEET_S0_PROJECT:-} && ${S0_PREFLIGHT:-} == "$$" && -n ${S0_RUN:-} ]]; then
     local owned name item listed=true
-    owned="$(timeout 300 gcloud container clusters list --project="$FLEET_S0_PROJECT"       --filter="resourceLabels.s0run=$S0_RUN" --format='value(name)' 2>>"$S0_OUT/transcript.log")" || listed=false
+    owned="$(timeout 300 gcloud container clusters list --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION"       --filter="resourceLabels.s0run=$S0_RUN" --format='value(name)' 2>>"$S0_OUT/transcript.log")" || listed=false
     if [[ $listed != true ]]; then
       echo "fleet-s0: cannot list this run's clusters; deleting none" >>"$S0_OUT/transcript.log"
       cleanup_rc=1
@@ -63,6 +66,7 @@ finish() {
       for name in $owned; do
         for item in "${S0_CLUSTER_NAMES[@]}"; do
           [[ $item == "$name" ]] || continue
+          s0_name_in_run "$name" || continue
           echo "fleet-s0: deleting $name (s0run=$S0_RUN), left behind by a step that did not finish" >>"$S0_OUT/transcript.log"
           timeout 1800 gcloud container clusters delete "$name" --project="$FLEET_S0_PROJECT"             --location="$FLEET_S0_LOCATION" --quiet >>"$S0_OUT/transcript.log" 2>&1 || s0_leaked "cluster $name"
         done
