@@ -117,27 +117,6 @@ func applyIngressControllerChoice(st *State, inst *dcv1beta1.Instance, opts Upgr
 	return nil
 }
 
-// recordIngressController writes the choice onto the declaration, or removes it when empty.
-// A compare-and-swap, like every declaration write -- one that an operator status write does
-// not lose (updateInstanceMetadata).
-func recordIngressController(ctx context.Context, dyn dynamic.Interface, instance, value string,
-	confirm func(context.Context) error) error {
-	return updateInstanceMetadata(ctx, dyn, instance, "the front-end choice", confirm, func(inst *dcv1beta1.Instance) (bool, error) {
-		if value == "" {
-			if _, had := inst.Annotations[AnnotationIngressController]; !had {
-				return false, nil
-			}
-			delete(inst.Annotations, AnnotationIngressController)
-			return true, nil
-		}
-		if inst.Annotations == nil {
-			inst.Annotations = map[string]string{}
-		}
-		inst.Annotations[AnnotationIngressController] = value
-		return true, nil
-	})
-}
-
 // clusterFrontEnd is what the cluster runs, read once.
 type clusterFrontEnd struct {
 	// GatewayClass is whether the Traefik GatewayClass exists.
