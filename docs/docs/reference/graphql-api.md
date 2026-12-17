@@ -1354,7 +1354,7 @@ devices it can read now, whatever it could read when the snapshot was made, and 
 those. A snapshot is created by a person under their own access token: an agent or a service
 identity can read one and cannot create one (`AGENT_NOT_PERMITTED`).
 
-Snapshot capability discovery through `bulkChangeSnapshotCapabilities` remains in Preview in v1.17 and will be covered from v1.18. Running `config.set` against a snapshot remains an opt-in Preview feature. Check `startActivated` before creating, starting or resuming the change. Command batches and update rollouts cannot target a snapshot.
+Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covered from v1.18. Running `config.set` against a snapshot remains an opt-in Preview feature. Check `startActivated` before creating, starting or resuming the change. Command batches and update rollouts cannot target a snapshot.
 
 ## Fleet state summaries {#fleet-state-summaries}
 

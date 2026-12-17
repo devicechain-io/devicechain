@@ -1423,7 +1423,7 @@ leer cuando se creó la instantánea, y `deviceCount` cuenta esos. Una instantá
 persona con su propio token de acceso: un agente o una identidad de servicio puede leer una y no
 puede crear una (`AGENT_NOT_PERMITTED`).
 
-El descubrimiento de capacidades de instantáneas mediante `bulkChangeSnapshotCapabilities` sigue en vista previa en v1.17 y quedará cubierto a partir de v1.18. Ejecutar un cambio masivo `config.set` sobre una instantánea sigue siendo una función en vista previa que requiere activación explícita. Comprueba `startActivated` antes de crear, iniciar o reanudar el cambio. Los lotes de comandos y los despliegues de actualizaciones no admiten instantáneas como destino.
+El descubrimiento de capacidades de instantáneas mediante `bulkChangeSnapshotCapabilities` está cubierto a partir de v1.18. Ejecutar un cambio masivo `config.set` sobre una instantánea sigue siendo una función en vista previa que requiere activación explícita. Comprueba `startActivated` antes de crear, iniciar o reanudar el cambio. Los lotes de comandos y los despliegues de actualizaciones no admiten instantáneas como destino.
 
 ## Resúmenes de estado de flota {#fleet-state-summaries}
 

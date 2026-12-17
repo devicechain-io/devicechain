@@ -232,7 +232,7 @@ la consulta `bulkChangeSnapshotCapabilities` de device-management con su tipo
 `BulkChangeSnapshotCapabilities`. Informa de la versión del contrato de revisión, el protocolo del
 controlador, los tipos admitidos y los límites por separado de si el inicio por instantánea está
 activado. Requiere `fleet:operate`; los miembros con ámbito se rechazan.
-El descubrimiento sigue en vista previa en v1.17 y quedará cubierto a partir de **v1.18** según la regla predeterminada de dos versiones menores.
+El descubrimiento siguió en vista previa en v1.17 y está cubierto a partir de **v1.18** según la regla predeterminada de dos versiones menores.
 
 Las siguientes ampliaciones de los [cambios masivos](../guides/bulk-changes.md) están en vista previa
 y todavía no tienen fecha de promoción.
@@ -241,11 +241,11 @@ Las operaciones y opciones existentes conservan sus garantías originales.
 | Ampliación | Entrada en vista previa |
 | --- | --- |
 | `facets.set` con listas explícitas de dispositivos, incluido el uso con `dcctl bulk-change` | v1.16 |
-| `devices.setEnabled` y `groups.membership` con listas explícitas de dispositivos | v1.17 |
+| `devices.setEnabled` y `groups.membership` con listas explícitas de dispositivos, incluidas sus entradas `devicesSetEnabled` y `groupsMembership` | v1.17 |
 | Ejecución opcional de `config.set` sobre una instantánea con `snapshotToken`, `snapshotKeys` y `snapshotWaves` en `createBulkChange` | v1.17 |
 | Límites de instantáneas por nivel en `tenantGovernance` (`fleetTargetsPerOperation`, `fleetUnpostedLines`, `fleetEvidenceOpenLines`, `fleetRetainedLines` y `fleetAttemptsPerSecond`) | v1.17 |
 
-Cada una se promueve mediante una nota en la versión que la cubre, no por calendario.
+Estas ampliaciones son una excepción a la regla predeterminada de dos versiones menores. La cobertura comienza cuando una nota de la versión anuncia su promoción.
 
 En **v1.17**, dos consultas de administración entran en vista previa. `tenantInferenceUsage` de
 ai-inference informa de las solicitudes de inferencia admitidas y `tenantConnectorUsage` de
@@ -258,13 +258,6 @@ En **v1.17** el gestor de flota entra en vista previa: el tipo `FleetManager`
 `dcctl fleet-manager install` y `dcctl fleet-manager uninstall` con sus opciones y su salida.
 En esta versión el gestor de flota es solo de observación. Promoción: **dos versiones menores después
 de entrar (predeterminada)**. Consulta [Gestor de flota](./fleet-manager.md).
-
-En **v1.17** entran en vista previa más superficies de cambios masivos: los tipos
-`devices.setEnabled` y `groups.membership` con sus entradas `devicesSetEnabled` y
-`groupsMembership`, y los cambios masivos a partir de instantáneas: los campos `snapshotToken`,
-`snapshotKeys` y `snapshotWaves` de `createBulkChange` y los cinco límites por nivel de instantáneas
-de `tenantGovernance`. El resto de los cambios masivos sigue cubierto. Promoción: **dos versiones
-menores después de entrar (predeterminada)**.
 
 ## Rutas de actualización admitidas {#upgrade-paths}
 
@@ -295,7 +288,8 @@ menores después de entrar (predeterminada)**.
   Ninguna de las dos comprobaciones tiene una opción para omitirla. Un dcctl anterior a esta política
   no incluye estas comprobaciones, así que usa el dcctl de la versión actual.
   Si una actualización sale mal, avance a una versión corregida o restaure desde una copia de seguridad con el procedimiento de
-  [recuperación ante desastres](./disaster-recovery.md). No usa `helm rollback` para volver atrás.
+  [recuperación ante desastres](./disaster-recovery.md). No uses `helm rollback` para volver atrás.
+  Si una actualización de Helm se atasca en cualquier versión, sigue el [procedimiento de recuperación de una release pendiente](./releases-and-upgrades.md#v1170-before-upgrade).
 
 Lee la sección de actualización de la versión a la que vas a pasar antes de ejecutar la actualización. Indica qué comprueba la
 actualización, qué rechaza y qué debe hacer antes.

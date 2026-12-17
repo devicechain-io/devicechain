@@ -5,13 +5,13 @@ title: Verificar las versiones
 
 # Verificar las versiones {#verifying-releases}
 
-Cada imagen de contenedor y el chart de Helm que publica una versión de DeviceChain está **firmado**. Cada uno lleva una declaración firmada sobre cómo se construyó (procedencia de la compilación), y cada imagen lleva además una lista firmada de lo que contiene (un SBOM). Puedes comprobarlo todo antes de ejecutar nada, sin ninguna clave que obtener; comprobar la procedencia requiere iniciar sesión en GitHub.
+DeviceChain **firma** cada imagen de contenedor y cada chart de Helm que publica con una versión. Cada uno lleva una declaración firmada sobre cómo se construyó (procedencia de la compilación), y cada imagen lleva además una lista firmada de lo que contiene (un SBOM). Puedes comprobarlo todo antes de ejecutar nada, sin ninguna clave que obtener; comprobar la procedencia requiere iniciar sesión en GitHub.
 
 | Qué | Dónde está | Qué te dice |
 | --- | --- | --- |
 | **Firma** | Junto a la imagen o el chart en el registro | La publicó el flujo de trabajo de versiones de DeviceChain, para esa etiqueta exacta. |
 | **SBOM** (SPDX) | Junto a cada imagen, como atestación firmada | Los paquetes que contiene la imagen. |
-| **Procedencia de la compilación** (SLSA) | Junto a cada imagen y al chart, y en el almacén de atestaciones de GitHub | Qué commit, flujo de trabajo y ejecución la construyó. |
+| **Procedencia de la compilación** (SLSA) | Junto a cada imagen y cada chart, y en el almacén de atestaciones de GitHub | Qué commit, flujo de trabajo y ejecución la construyó. |
 
 La firma es **sin clave**: no hay ninguna clave de larga duración que pueda filtrarse o rotarse. Cada firma queda ligada a la identidad de la ejecución del flujo de trabajo que la produjo, se registra en un registro de transparencia público y se verifica contra esa identidad. Una firma de cualquier otro flujo de trabajo, repositorio o rama no se verifica como una versión.
 
@@ -27,21 +27,23 @@ La firma empieza con la `v0.25.0`. Las versiones anteriores a la `v0.25.0` no ll
 - la imagen del administrador del bróker, que ejecuta el job pre-install y pre-upgrade del chart: `ghcr.io/devicechain-io/dc-broker-admin`
 - la imagen del bróker de mensajes, la compilación de DeviceChain del servidor NATS, que instala la infraestructura: `ghcr.io/devicechain-io/dc-nats-server`
 - la imagen de la consola web: `ghcr.io/devicechain-io/frontend`
-- el chart de Helm: `oci://ghcr.io/devicechain-io/charts/devicechain`
+- el chart de Helm de la instancia (`chart`): `oci://ghcr.io/devicechain-io/charts/devicechain`
+- el chart de Helm del gestor de flota (`fleet-chart`, a partir de v1.18): `oci://ghcr.io/devicechain-io/charts/devicechain-fleet`
 
-Las imágenes llevan la etiqueta de la versión (`v0.25.0`). El chart lleva la versión **sin** la `v` (`0.25.0`). Los archivos de `dcctl` y del agente de borde adjuntos a la versión de GitHub tienen su propia procedencia; consulta [Versiones y actualizaciones](./releases-and-upgrades.md).
+Las imágenes llevan la etiqueta de la versión (`v0.25.0`). Los charts llevan la versión **sin** la `v` (`0.25.0`). Los archivos de `dcctl` y del agente de borde adjuntos a la versión de GitHub tienen su propia procedencia; consulta [Versiones y actualizaciones](./releases-and-upgrades.md).
 
 ## Verificarlo todo de una vez {#script}
 
-El repositorio incluye un script que comprueba todas las imágenes y el chart, y después demuestra que su propia comprobación puede fallar. Necesita [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) 3 o posterior, `jq` y la [CLI de GitHub](https://cli.github.com/) con la sesión iniciada (`gh auth login`) para la procedencia. A partir de `v1.18` también necesita [`oras`](https://oras.land/docs/installation) y `sha256sum`.
+El repositorio incluye un script que comprueba todas las imágenes y todos los charts, y después demuestra que su propia comprobación puede fallar. Necesita [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) 3 o posterior, `jq` y la [CLI de GitHub](https://cli.github.com/) con la sesión iniciada (`gh auth login`) para la procedencia. A partir de `v1.18` también necesita [`oras`](https://oras.land/docs/installation) y `sha256sum`.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/devicechain-io/devicechain/v0.25.0/hack/verify-release-signatures.sh
+TAG=v1.18.0
+curl -fsSLO "https://raw.githubusercontent.com/devicechain-io/devicechain/$TAG/hack/verify-release-signatures.sh"
 chmod +x verify-release-signatures.sh
-./verify-release-signatures.sh v0.25.0
+./verify-release-signatures.sh "$TAG"
 ```
 
-Obtén el script de la **misma etiqueta** que estás verificando. Termina con un código distinto de cero si falla cualquier comprobación de firma, SBOM o procedencia, e indica cuál.
+Obtén el script de la **misma etiqueta** que estás verificando. Termina con un código distinto de cero si falla cualquier comprobación de firma, SBOM o procedencia, e indica cuál. A partir de v1.18 verifica la firma y la procedencia de ambos charts. Pasa el SHA completo del commit de la versión con `--source-digest` para comprobar que la procedencia identifica ese commit.
 
 A partir de `v1.18`, una verificación correcta termina con la lista de todas las imágenes y los charts verificados, por digest. El resultado responde **solo de esos digests**. Al final, el script lee cada etiqueta por segunda vez y falla si alguna ha cambiado, pero una etiqueta puede moverse en cualquier momento posterior, así que [despliega los digests](#digest).
 
@@ -84,7 +86,7 @@ gh attestation verify "oci://$IMAGE" --repo devicechain-io/devicechain \
   --signer-workflow devicechain-io/devicechain/.github/workflows/release.yml
 ```
 
-El chart se verifica del mismo modo, con su propia etiqueta:
+Para comprobar manualmente la firma de un chart, selecciona su ruta en el registro y su versión. Este ejemplo comprueba el chart de la instancia de v0.25.0. Para el chart del gestor de flota, usa `charts/devicechain-fleet` y una etiqueta de v1.18 o posterior, y usa la identidad del flujo de trabajo de esa versión.
 
 ```bash
 cosign verify ghcr.io/devicechain-io/charts/devicechain:0.25.0 \
@@ -94,7 +96,7 @@ cosign verify ghcr.io/devicechain-io/charts/devicechain:0.25.0 \
 
 ## Fije por digest {#digest}
 
-Una etiqueta es un puntero, y un registro puede moverla. `cosign verify` imprime el digest que verificó; despliega **ese** (`imagen@sha256:...`) y lo que ejecutas es lo que comprobaste. Si replicas las imágenes en tu propio registro, copia con ellas las firmas (`cosign copy`), o verifica antes de replicar y registra los digests.
+Una etiqueta es un puntero, y un registro puede moverla. `cosign verify` imprime el digest que verificó; despliega **ese** (`imagen@sha256:...`) y lo que ejecutas es lo que comprobaste. Si replicas las imágenes en tu propio registro, copia con ellas las firmas (`cosign copy`), o verifica antes de replicar y registra los digests. Para el chart del gestor de flota, usa su digest OCI verificado en el [comando de instalación del gestor de flota](./fleet-manager.md#install).
 
 Para rechazar imágenes sin firmar en la admisión en lugar de a mano, exige la misma identidad y el mismo emisor con una política de admisión como el [policy controller de Sigstore](https://docs.sigstore.dev/policy-controller/overview/).
 

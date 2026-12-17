@@ -85,6 +85,29 @@ func TestFleetOperationReadinessCommandRegistration(t *testing.T) {
 	}
 }
 
+func TestBulkChangeReadinessHelp(t *testing.T) {
+	for _, spelling := range []string{"bulk-change", "fleet-op"} {
+		t.Run(spelling, func(t *testing.T) {
+			var out bytes.Buffer
+			parent, _ := newBulkChangeCommand(spelling)
+			parent.SetOut(&out)
+			parent.SetArgs([]string{"readiness", "--help"})
+			if err := parent.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			help := strings.Join(strings.Fields(out.String()), " ")
+			for _, want := range []string{
+				"bulk-change command includes driverProtocol and kindAvailability when the server provides them",
+				"deprecated dcctl fleet-op readiness alias uses the original readiness query and reports only protocolVersion, enforcement, executableKinds and orphanedAttributeRows",
+			} {
+				if !strings.Contains(help, want) {
+					t.Errorf("%s readiness help does not explain %q", spelling, want)
+				}
+			}
+		})
+	}
+}
+
 func TestBulkChangeReadinessSpellings(t *testing.T) {
 	previous := fleetOpSession
 	t.Cleanup(func() { fleetOpSession = previous })

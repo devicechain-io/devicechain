@@ -8,7 +8,9 @@ title: 设备批量变更
 
 批量变更自 v1.10 起提供，可通过 device-management GraphQL API（`createBulkChange`、`startBulkChange`、`bulkChange` 等操作列于 [GraphQL 模式参考](/reference/graphql/)）以及这些命令使用。自 v1.12 起，最初提供的 GraphQL 操作和 `dcctl bulk-change` 命令均受[兼容性策略](../deployment/versioning-policy.md#covered-interfaces)保障。连接到 v1.10 之前的服务器时，`dcctl` 会显示 **this instance does not serve bulk changes**。滚动升级到 v1.10 期间，发现的模式与处理请求的 Pod 可能不同，且只有已升级的 Pod 会应用行；**still upgrading; retry** 表示应等待后重试。API 不可用不会被报告为令牌不存在。
 
-**预览功能。** 通过 `bulkChangeSnapshotCapabilities` 发现快照能力的功能在 v1.17 中仍处于预览阶段，自 v1.18 起将受兼容性保障。针对快照执行 `config.set` 仍是需要显式启用的预览功能。`facets.set`、`devices.setEnabled` 和 `groups.membership` 也仍处于预览阶段。这些功能的分级说明不会改变现有操作和命令行选项的兼容性保障。
+通过 `bulkChangeSnapshotCapabilities` 发现快照能力的功能自 v1.18 起受兼容性保障。
+
+**预览功能。**针对快照执行 `config.set` 仍是需要显式启用的预览功能。`facets.set`、`devices.setEnabled` 和 `groups.membership` 也仍处于预览阶段。这些功能的分级说明不会改变现有操作和命令行选项的兼容性保障。
 
 只有实例已为其启用时变更才会执行：当数据库强制执行设备属性写入协议、且你的租户没有孤立属性行时，`dcctl bulk-change readiness` 会在可执行类型中列出 `config.set`。启动和恢复检查的正是这两项。
 

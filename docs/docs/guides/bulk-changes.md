@@ -8,7 +8,9 @@ Use `dcctl bulk-change` to plan, create, start, inspect, pause, resume, abort or
 
 Bulk changes are served from v1.10, on the device-management GraphQL API (`createBulkChange`, `startBulkChange`, `bulkChange` and the rest are listed in the [GraphQL schema reference](/reference/graphql/)) and through these commands. The original GraphQL operations and `dcctl bulk-change` commands have been covered by the [compatibility policy](../deployment/versioning-policy.md#covered-interfaces) since v1.12. When you connect to a server older than v1.10, `dcctl` reports **this instance does not serve bulk changes**. During a rolling upgrade to v1.10, schema discovery and the answering pod can differ, and only upgraded pods apply lines; **still upgrading; retry** means to wait and retry. An unavailable API is never reported as a missing token.
 
-**Preview features.** Snapshot capability discovery through `bulkChangeSnapshotCapabilities` remains in Preview in v1.17 and will be covered from v1.18. Running `config.set` against a snapshot remains an opt-in Preview feature. The `facets.set`, `devices.setEnabled` and `groups.membership` kinds also remain in Preview. These designations do not change the compatibility guarantees for existing operations and flags.
+Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covered from v1.18.
+
+**Preview features.** Running `config.set` against a snapshot remains an opt-in Preview feature. The `facets.set`, `devices.setEnabled` and `groups.membership` kinds also remain in Preview. These designations do not change the compatibility guarantees for existing operations and flags.
 
 A change runs only once the instance is activated for it: `dcctl bulk-change readiness` lists `config.set` among the executable kinds when the database enforces the device attribute writer protocol and your tenant has no orphaned attribute rows. Start and resume check the same two facts.
 

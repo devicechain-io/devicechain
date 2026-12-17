@@ -39,8 +39,8 @@ cluster installs neither the `FleetManager` kind nor the fleet-manager mode.
 - A Kubernetes cluster to act as the management cluster, and a kube-context for it.
 - Permission to create a namespace, a CustomResourceDefinition, a ClusterRole and a
   ClusterRoleBinding on that cluster.
-- A released `dcctl`. It installs the operator image of its own release, pinned by the digest the
-  release published.
+- A released `dcctl`, or Helm with OCI support for a direct chart install. `dcctl` installs the
+  operator image from its own release by digest.
 
 ## Install {#install}
 
@@ -60,14 +60,19 @@ installed without changing anything, add `--dry-run`.
 | `--image-tag`, `--image-digest` | Install another operator image instead of this release's, for a development build of `dcctl`. |
 | `--dry-run` | Check the cluster and render the release without changing anything. |
 
-The chart is not published to a chart registry in this release. You can also install it from a
-source checkout of the same release; `image.tag` is required:
+Starting with v1.18, releases publish the fleet chart to
+`oci://ghcr.io/devicechain-io/charts/devicechain-fleet`. [Verify the release](./verifying-releases.md#script)
+before installing it. Set `TAG` to the verified release tag (for example, `v1.18.0`) and
+`FLEET_CHART_DIGEST` and `OPERATOR_DIGEST` to the verified `sha256:...` digests for
+`charts/devicechain-fleet` and `operator`, respectively.
 
 ```bash
-helm install devicechain-fleet deploy/helm/devicechain-fleet \
-  --namespace dc-fleet --create-namespace \
-  --set image.tag=v<X.Y.Z>
+helm install devicechain-fleet "oci://ghcr.io/devicechain-io/charts/devicechain-fleet@$FLEET_CHART_DIGEST" \
+  --kube-context <management-context> --namespace dc-fleet --create-namespace \
+  --set-string "image.tag=$TAG" --set-string "image.digest=$OPERATOR_DIGEST"
 ```
+
+For a source checkout of the same release, use `deploy/helm/devicechain-fleet` as the chart path and supply the same image settings.
 
 ## Check it {#verify}
 
@@ -83,7 +88,7 @@ The fleet manager writes a log line each time it observes the `FleetManager` rec
 Running `dcctl fleet-manager install` again upgrades the same release. It refuses, before changing
 anything:
 
-- a `FleetManager` that this command did not install;
+- a `FleetManager` that does not belong to a `devicechain-fleet` Helm release;
 - a fleet manager installed in another namespace (pass that `--namespace`, or uninstall it first);
 - a release with an operation still in progress or interrupted;
 - a move to an older release than the one installed;
