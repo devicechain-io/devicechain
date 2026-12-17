@@ -141,7 +141,7 @@ func (w *mfaWiring) served(t *testing.T, challenges nats.KeyValue) http.Handler 
 	})
 	require.NoError(t, err)
 	m, err := newIdentityManager(nil, w.db, nil, w.secrets, 0, 0, "", identity.BootstrapConfig{}, checker,
-		mscfg.InfrastructureConfiguration{})
+		mscfg.InfrastructureConfiguration{}, mscfg.TokenAudienceObserve)
 	require.NoError(t, err)
 	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "user-management"}
 	ms.UseMetricsRegistry(prometheus.NewRegistry())

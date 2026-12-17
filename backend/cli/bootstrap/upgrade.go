@@ -217,10 +217,6 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err := precheckPendingRelease(st); err != nil {
 		return err
 	}
-	// Before the plan, and again under the lock below. See unscopedenforce.go.
-	if err := precheckUnscopedEnforce(ctx, typed, st); err != nil {
-		return err
-	}
 	if opts.checkV2Readiness() {
 		warnV2Readiness(ctx, typed, crd, st)
 	}
@@ -351,9 +347,6 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 			// A run that began its Helm apply after the first check and before this lock was taken
 			// left a pending release this one must not write over: asked again under the lock.
 			if err := precheckPendingRelease(st); err != nil {
-				return err
-			}
-			if err := precheckUnscopedEnforce(ctx, typed, st); err != nil {
 				return err
 			}
 			// 🔴 THE INSTALL RECORD WAS READ DURING HYDRATION, BEFORE THE LOCK. An install holds the same

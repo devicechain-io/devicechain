@@ -87,6 +87,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `functionalAreas.<area>.replicas`、`.strategy`、`.resources`、`.measuredRequests`、`.goMemLimitPercent`、`.memoryLimitFloor`、`.memoryLimitFloorWithEnvelopes`、`.gogc`、`.goMemLimit`、`.avoidEventStorePrimary`、`.eventPathSpread` | 同上，但只针对一个区域 |
 | `functionalAreas.<area>.config` | 该区域自身的配置。未知的键会使服务在启动时停止 |
 | `functionalAreas.user-management.serviceTokenCeilingMode` | `enforce`（默认）或 `observe`：user-management 对超出调用方上限的共享密钥服务令牌请求是仅记录还是拒绝（区域绑定签发始终拒绝；见 [生产环境加固](./production-hardening.md#service-token-ceiling)）。仅适用于 user-management |
+| `functionalAreas.user-management.unscopedClientCredentials` | `observe`（默认）或 `enforce`：对于指定了资源却未指定 scope 的 `client_credentials` 请求，user-management 是统计并记录，还是以 `invalid_scope` 拒绝（参见[服务账号](../user-guide/service-accounts.md#binding-a-token-to-a-resource)）。此设置对运行 `v1.18` 或更高版本的 user-management Pod 生效，更早的 Pod 会忽略它。仅适用于 user-management |
 | `functionalAreas.device-management.evidenceSpoolMiB` | 签名的批量变更证据下载在其中暂存的临时卷大小，单位 MiB（288 到 65536，默认 320）。仅适用于 device-management |
 | `functionalAreas.dashboard-management.shareLinks.tenants` | 允许使用仪表板公开分享链接的租户令牌列表。为空（默认）时保持关闭。仅在升级到引入该功能的版本已在所有 Pod 上完成后再开启。仅适用于 dashboard-management |
 | `functionalAreas.<area>.profiler.enabled`、`.blockRate`、`.mutexFraction` | 诊断用的性能分析监听器，默认关闭（见 [可观测性](./observability.md)）。其 `address` 不可调整 |
@@ -98,7 +99,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `instance.config.infrastructure.nats.mqttDeviceUplinks` | 可选的 MQTT 原始载荷上行。通过 `--mqtt-device-uplinks` 记录的选择优先；新的覆盖层若与之冲突会被拒绝。请用该标志更改已记录的选择 |
 | `instance.config.infrastructure.tracing` | 分布式追踪（OpenTelemetry），默认关闭；参见[可观测性](./observability.md)。请在版本滚动发布完成后，通过一次独立升级启用：早期版本的 Pod 会拒绝此键 |
 | `instance.config.infrastructure.messaging.envelopes.resolved`、`.inbound`、`.inboundLingerMillis` | 事件是否以信封形式写入，默认关闭 |
-| `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。不同的设置 `unscopedClientCredentials` 默认为 `observe`；自 `v1.18` 起也接受 `enforce`，拒绝指定了资源却未指定 scope 的 `client_credentials` 请求。请等所有 Pod 都运行 `v1.18` 后再设置 `enforce`：更早的 Pod 会拒绝该值。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
+| `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`unscopedClientCredentials` 只接受 `observe`，不起任何作用；请使用 `functionalAreas.user-management.unscopedClientCredentials`。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
 | `instance.config.infrastructure.mcp.commandProposals` | 固定设置，默认关闭。启用代理命令提案（Preview）。请在版本滚动部署全部完成后，通过单独的一次升级启用：较早版本的 Pod 会拒绝此配置键。关闭时，command-delivery 拒绝命令提案和批准；拒绝提案、读取、过期清理及代理终止路径仍正常工作，且 MCP 仅在此设置开启时提供 `propose_command`。 |
 | `eventSources.ingestMetering` | 可选的带延迟补偿额度的摄取计量；参见 [Ingest metering](#ingest-metering)。默认值为 `legacy` |
 | `brokerAdmin.allowCeilingShrink` | 允许一次升级把某个流的上限降到其现有内容以下。仅在该次升级时设置，之后移除 |

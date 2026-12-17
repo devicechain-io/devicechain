@@ -216,9 +216,6 @@ func hydrateUpgradeState(
 			"infrastructure.tokenAudience.enforcement to observe, which v1.4 refuses. Re-run `dcctl upgrade` with "+
 			"`--values <file without the key>` or `--reset-values`. Nothing has been changed", opts.Instance)
 	}
-	if err := refuseDroppingUnscopedEnforce(st, deployed.Infrastructure.TokenAudience); err != nil {
-		return nil, err
-	}
 	st.FromImageVersion = inst.Spec.ImageVersion
 	st.EnvelopesEnabledAt = inst.Annotations[AnnotationEnvelopesEnabledAt]
 	st.EnvelopesOffMarks = inst.Annotations[AnnotationEnvelopesOffMarks]

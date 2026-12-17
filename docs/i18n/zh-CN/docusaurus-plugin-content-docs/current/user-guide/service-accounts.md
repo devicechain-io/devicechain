@@ -98,7 +98,7 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
   https://dc.example.com/api/user-management/oauth/token
 ```
 
-指定了 `resource` 却没有 `scope` 的请求已被**弃用**。如何处理取决于实例的 `unscopedClientCredentials` 设置。在默认的 `observe` 下，请求仍然成功，令牌带有该账号各角色的全部权限；平台把它以 `would_reject` 计入 `devicechain_usermanagement_oauth_unscoped_client_credentials_total`，并写一条指明你的客户端的警告。从 `v1.18` 起，运维人员可以设置 `enforce`，此时请求会以 `invalid_scope` 被拒绝，并计为 `rejected`。下一个主版本将默认拒绝此类请求。带 scope 的令牌只带有该 scope 的读取权限。需要写入的集成应省略 `resource`，改用未绑定的令牌。
+指定了 `resource` 却没有 `scope` 的请求已被**弃用**。如何处理取决于实例的 `functionalAreas.user-management.unscopedClientCredentials` 设置。在默认的 `observe` 下，请求仍然成功，令牌带有该账号各角色的全部权限；平台把它以 `would_reject` 计入 `devicechain_usermanagement_oauth_unscoped_client_credentials_total`，并写一条指明你的客户端的警告。从 `v1.18` 起，运维人员可以设置 `enforce`，此时请求会以 `invalid_scope` 被拒绝，并计为 `rejected`。下一个主版本将默认拒绝此类请求。带 scope 的令牌只带有该 scope 的读取权限。需要写入的集成应省略 `resource`，改用未绑定的令牌。
 
 `resource` 为实例不提供的资源的请求，从 `v1.3` 起以 `invalid_target` 拒绝。`v1.4` 拒绝 `enforcement: observe`，而 `v1.2` 和 `v1.3` 曾把它作为可选退出方式。在令牌端点，带有多个 `resource` 或其中之一不是绝对 `https` URL 的请求（仅 `localhost`、`127.0.0.1` 和 `::1` 允许 `http`），现在就会被拒绝。
 

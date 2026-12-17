@@ -114,17 +114,6 @@ func stepDeclareInstance(ctx context.Context, st *State) error {
 	if err := settleFrontEnd(ctx, st); err != nil {
 		return err
 	}
-	// 🔴 A RE-RUN OVER EXISTING WORKLOADS (a restore retry, a bootstrap that never finished) rolls
-	// them like an upgrade does, so it is held to the same rule. See unscopedenforce.go.
-	if !st.DryRun && targetsUnscopedEnforce(st) {
-		_, typed, err := claimClientsFor(st.KubeContext)
-		if err != nil {
-			return fmt.Errorf("building a client to check the instance's workloads: %w", err)
-		}
-		if err := precheckUnscopedEnforce(ctx, typed, st); err != nil {
-			return err
-		}
-	}
 	// The MQTT exposure: this run's flags over the declaration's, judged while nothing has been
 	// written. After the front end is settled because gateway mode rides on it.
 	var recorded *dcv1beta1.InstanceSpec

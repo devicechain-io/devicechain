@@ -15,6 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/blob"
+	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/deadletter"
@@ -155,6 +156,10 @@ const envIdentityPassword = "DC_NATS_IDENTITY_PASSWORD"
 // Called after microservice has been initialized.
 func afterMicroserviceInitialized(ctx context.Context) error {
 	ceilingMode, err := readServiceTokenCeilingMode()
+	if err != nil {
+		return err
+	}
+	unscoped, err := readUnscopedClientCredentials()
 	if err != nil {
 		return err
 	}
@@ -342,10 +347,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 	IdentityManager, err = newIdentityManager(Microservice, RdbManager, lock, secretStore, accessTTL, refreshTTL,
 		Configuration.Auth.IssuerUrl, bootstrapConfig(Configuration), credentials,
-		Microservice.InstanceConfiguration.Infrastructure)
+		Microservice.InstanceConfiguration.Infrastructure, unscoped)
 	if err != nil {
 		return err
 	}
+	log.Info().Str("mode", string(IdentityManager.UnscopedClientCredentials())).
+		Msg("policy for client_credentials requests that name a resource without a scope")
 	// The instance switch for agent actions, off unless the configuration turns it on.
 	IdentityManager.SetAgentActuation(Configuration.AgentActuation.Enabled)
 	if err := IdentityManager.Initialize(ctx, refreshKV, codesKV); err != nil {
@@ -783,6 +790,27 @@ func readServiceTokenCeilingMode() (identity.ServiceTokenCeilingMode, error) {
 		return mode, nil
 	default:
 		return "", fmt.Errorf("%s=%q must be observe or enforce", envServiceTokenCeilingMode, value)
+	}
+}
+
+// envUnscopedClientCredentials decides whether a client_credentials request that names a
+// resource without a scope is served and counted (observe) or refused (enforce). It is in the
+// deployment environment for the same reason: a v1.17 pod does not start on an instance
+// document that carries enforce.
+const envUnscopedClientCredentials = "DC_UNSCOPED_CLIENT_CREDENTIALS"
+
+// readUnscopedClientCredentials reads the mode. Unset is observe, the v1.x default; a value
+// this build does not know stops the service rather than leaving a rule off that was asked for.
+func readUnscopedClientCredentials() (mscfg.TokenAudienceMode, error) {
+	value, present := os.LookupEnv(envUnscopedClientCredentials)
+	if !present {
+		return mscfg.TokenAudienceObserve, nil
+	}
+	switch mode := mscfg.TokenAudienceMode(value); mode {
+	case mscfg.TokenAudienceObserve, mscfg.TokenAudienceEnforce:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("%s=%q must be observe or enforce", envUnscopedClientCredentials, value)
 	}
 }
 

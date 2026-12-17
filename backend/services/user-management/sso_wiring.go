@@ -32,7 +32,7 @@ import (
 func newIdentityManager(ms *core.Microservice, db *rdb.RdbManager, lock *messaging.DistributedLock,
 	store secrets.SecretStore, accessTTL, refreshTTL time.Duration, issuerUrl string,
 	bootstrap identity.BootstrapConfig, credentials *credential.Checker,
-	infra mscfg.InfrastructureConfiguration) (*identity.Manager, error) {
+	infra mscfg.InfrastructureConfiguration, unscoped mscfg.TokenAudienceMode) (*identity.Manager, error) {
 
 	m := identity.NewManager(ms, db, lock, store, accessTTL, refreshTTL, issuerUrl, bootstrap, credentials)
 	client, err := identity.NewSsoHTTPClient(infra)
@@ -47,12 +47,13 @@ func newIdentityManager(ms *core.Microservice, db *rdb.RdbManager, lock *messagi
 	}
 	m.SetSsoClientFactory(factory)
 	// The authorization server's resource allowlist (rule 1) is built from the SAME instance
-	// document every API plane reads. A Microservice-less build (a test) counts nothing.
+	// document every API plane reads; the scope rule (unscoped) is this service's own setting.
+	// A Microservice-less build (a test) counts nothing.
 	var metrics *identity.OAuthResourceMetrics
 	if ms != nil {
 		metrics = identity.NewOAuthResourceMetrics(ms.MetricsRegisterer(), ms.MetricsSubsystem())
 	}
-	if err := m.SetTokenAudience(infra.TokenAudience, metrics); err != nil {
+	if err := m.SetTokenAudience(infra.TokenAudience, unscoped, metrics); err != nil {
 		return nil, err
 	}
 	return m, nil

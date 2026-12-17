@@ -296,10 +296,9 @@
                       "type": "string",
                       "enum": [
                         "",
-                        "observe",
-                        "enforce"
+                        "observe"
                       ],
-                      "description": "For client_credentials requests that name a resource without a scope, observe (default) counts and logs them, and enforce refuses them. Set enforce only after every pod runs v1.18. A v1.17 pod refuses this value at startup. In v2.0, refusal becomes the default."
+                      "description": "Accepts observe only and has no effect. To refuse client_credentials requests that name a resource without a scope, set functionalAreas.user-management.unscopedClientCredentials to enforce."
                     },
                     "externalResources": {
                       "type": "array",
@@ -1079,6 +1078,15 @@
             ],
             "default": "enforce",
             "description": "user-management only. Startup mode for shared-secret service-token mints: observe counts all verdicts and preserves issuance; enforce refuses requests outside the caller's authority ceiling before signing."
+          },
+          "unscopedClientCredentials": {
+            "type": "string",
+            "enum": [
+              "observe",
+              "enforce"
+            ],
+            "default": "observe",
+            "description": "user-management only, from v1.18. For client_credentials requests that name a resource without a scope, observe counts and logs them, and enforce refuses them with invalid_scope. In v2.0, refusal becomes the default."
           },
           "evidenceSpoolMiB": {
             "type": "integer",

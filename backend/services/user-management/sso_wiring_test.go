@@ -51,7 +51,7 @@ func TestTheManagerBuiltLikeMainRefusesAPrivateDiscoveryURL(t *testing.T) {
 	url, hits := privateIdp(t)
 
 	m, err := newIdentityManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
-		mscfg.InfrastructureConfiguration{})
+		mscfg.InfrastructureConfiguration{}, mscfg.TokenAudienceObserve)
 	require.NoError(t, err)
 
 	_, err = m.FetchIdpDiscovery(context.Background(), url, "")
@@ -69,7 +69,7 @@ func TestTheEgressAllowanceReachesTheManager(t *testing.T) {
 	url, hits := privateIdp(t)
 
 	m, err := newIdentityManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
-		mscfg.InfrastructureConfiguration{Egress: mscfg.EgressConfiguration{AllowedDestinations: []string{"127.0.0.0/8"}}})
+		mscfg.InfrastructureConfiguration{Egress: mscfg.EgressConfiguration{AllowedDestinations: []string{"127.0.0.0/8"}}}, mscfg.TokenAudienceObserve)
 	require.NoError(t, err)
 
 	snap, err := m.FetchIdpDiscovery(context.Background(), url, "")
@@ -82,7 +82,7 @@ func TestTheEgressAllowanceReachesTheManager(t *testing.T) {
 // would look configured and behave as though it were not.
 func TestAMalformedEgressAllowanceFailsTheManagerConstruction(t *testing.T) {
 	_, err := newIdentityManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
-		mscfg.InfrastructureConfiguration{Egress: mscfg.EgressConfiguration{AllowedDestinations: []string{"10.0.0.1/8"}}})
+		mscfg.InfrastructureConfiguration{Egress: mscfg.EgressConfiguration{AllowedDestinations: []string{"10.0.0.1/8"}}}, mscfg.TokenAudienceObserve)
 	require.Error(t, err)
 }
 
@@ -96,7 +96,7 @@ func TestTheManagerBuiltLikeMainRefusesAPrivateKeySet(t *testing.T) {
 	url, hits := privateIdp(t)
 
 	m, err := newIdentityManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
-		mscfg.InfrastructureConfiguration{})
+		mscfg.InfrastructureConfiguration{}, mscfg.TokenAudienceObserve)
 	require.NoError(t, err)
 
 	conn := &iam.IdpConnection{
@@ -122,7 +122,7 @@ func TestTheManagerBuiltLikeMainRefusesAPrivateKeySet(t *testing.T) {
 	// The control: the same call with the allowance in place reaches the key set (and then
 	// fails to find the key, which is a different error).
 	open, err := newIdentityManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
-		mscfg.InfrastructureConfiguration{Egress: mscfg.EgressConfiguration{AllowedDestinations: []string{"127.0.0.0/8"}}})
+		mscfg.InfrastructureConfiguration{Egress: mscfg.EgressConfiguration{AllowedDestinations: []string{"127.0.0.0/8"}}}, mscfg.TokenAudienceObserve)
 	require.NoError(t, err)
 	_, err = open.VerifySsoIDToken(context.Background(), conn, raw, "n")
 	require.Error(t, err)

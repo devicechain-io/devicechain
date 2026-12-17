@@ -634,11 +634,8 @@ instance:
       # mcpResources (mcp's resolved resourceUrl, when mcp is deployed) from the ingress and the
       # enabled areas, and refuses to render if either is set here. The operator's keys:
       #   enforcement: enforce                      (unset = enforce; v1.4 always enforces)
-      #   unscopedClientCredentials: observe
-      #     For client_credentials requests that name a resource without a scope, observe
-      #     (default) counts and logs them, and enforce refuses them. Set enforce only after
-      #     every pod runs v1.18. A v1.17 pod refuses this value at startup. In v2.0,
-      #     refusal becomes the default.
+      #   unscopedClientCredentials: observe        (no effect; the setting that decides is
+      #     functionalAreas.user-management.unscopedClientCredentials)
       #   externalResources: [https://api.example.com]   (resource servers outside the platform)
       # Under instance.existingSecret the chart does not write the document, so the supplier
       # writes the keys they need. dcctl checks that mcpResources lists mcp's resourceUrl;
@@ -1526,6 +1523,9 @@ functionalAreas:
     # enforce (the default from v1.13) refuses a mint outside the caller's ceiling with
     # HTTP 403; observe only counts it and issues the token as v1.12 did.
     serviceTokenCeilingMode: enforce
+    # client_credentials requests that name a resource without a scope. observe counts and logs
+    # them; enforce refuses them with invalid_scope. In v2.0, refusal becomes the default.
+    unscopedClientCredentials: observe
     # Tenant-purge coordinator. Deleting a tenant cuts its access immediately and
     # marks its row; this loop then erases its data across every store and removes
     # the row, which is what releases its token for reuse.
