@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -407,6 +409,36 @@ func precheckPendingRelease(st *State) error {
 			last = rel
 		}
 	}
+	return refusePendingRevision(kubeContext, name, last, "the dcctl command you ran (upgrade, enable-area or disable-area) "+
+		"with the same arguments and flags. Nothing has been changed")
+}
+
+// Install targets the whole cluster. A first pending revision
+// need not have a declaration or a deployed predecessor. Read Helm's own
+// records through the install client and consider only each chart's latest
+// revision, including when the requested install settings have not changed.
+func precheckInstallReleases(typed kubernetes.Interface, st *State) error {
+	records := driver.NewSecrets(typed.CoreV1().Secrets(helmReleaseNamespace))
+	rels, err := records.List(func(*release.Release) bool { return true })
+	if err != nil {
+		return fmt.Errorf("reading Helm revisions before install: %w", err)
+	}
+	latest := make(map[string]*release.Release)
+	for _, rel := range rels {
+		if prev := latest[rel.Name]; prev == nil || rel.Version > prev.Version {
+			latest[rel.Name] = rel
+		}
+	}
+	for _, name := range releaseNamesFromChart(slices.Collect(maps.Values(latest))) {
+		if err := refusePendingRevision(st.KubeContext, name, latest[name],
+			"the interrupted dcctl command with the same arguments and flags before retrying dcctl install"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func refusePendingRevision(kubeContext, name string, last *release.Release, retry string) error {
 	if last.Info == nil || !last.Info.Status.IsPending() {
 		return nil
 	}
@@ -418,10 +450,9 @@ func precheckPendingRelease(st *State) error {
 		"rollback` and do not use `--atomic`: a rollback can bring back old rollout settings (from v1.17, "+
 		"notification-management's) while the database may already have moved. Recover forward instead. Make sure "+
 		"no other dcctl run is applying it; if it was abandoned, %s, which leaves the last deployed revision, if "+
-		"there is one, in place. Then resolve what stopped the earlier run and rerun the dcctl command you ran "+
-		"(upgrade, enable-area or disable-area) with the same arguments and flags. Nothing has been changed",
-		name, helmReleaseNamespace, last.Info.Status, last.Version,
-		pendingRecoveryStep(kubeContext, helmReleaseNamespace, helmReleaseSecretName(name, last.Version)))
+		"there is one, in place. Then resolve what stopped the earlier run and rerun %s",
+		operatorValue(name), helmReleaseNamespace, last.Info.Status, last.Version,
+		pendingRecoveryStep(kubeContext, helmReleaseNamespace, helmReleaseSecretName(name, last.Version)), retry)
 }
 
 // resolvedKubeContext is the kube context dcctl reads the release through: the one it was given,

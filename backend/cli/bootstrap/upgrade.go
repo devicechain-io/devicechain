@@ -11,6 +11,7 @@ import (
 	"fmt"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -135,7 +136,7 @@ func (o UpgradeOptions) areaChangeGerund() string {
 // changed only instances built after it, and an upgraded instance kept its old
 // settings with nothing saying so. It applies bootstrap's root with inputs read back
 // from the running instance — its broker authority and logins, its archive path, its
-// volume sizes, a restored store's recovery source — plans before the first write, and
+// volume sizes, a restored store's recovery source — plans under the lock before updating the declaration, and
 // refuses a plan that deletes or replaces anything, loses a recovery window or a
 // declared reader, or is made from a state that does not describe the instance. See
 // upgradeinfra.go. --skip-infrastructure leaves the root alone and says so.
@@ -240,7 +241,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 			fmt.Println(GreenUnderline(fmt.Sprintf(
 				"\nEnable %s on instance %q, provider %q", strings.Join(st.AreaChange.Requested, ", "),
 				opts.Instance, provider.Name())))
-			fmt.Printf("  %s %s\n", color.WhiteString("Context:"), color.GreenString(kubeContext))
+			announceUpgradeContext(kubeContext)
 			sayAreaChange(out(ctx), st)
 			// 🔴 BEFORE THE FIRST WRITE, INCLUDING THE LOCK AND THE PHASE. A run with
 			// nothing to do must leave the declaration exactly as it found it: stamping
@@ -259,7 +260,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	} else {
 		fmt.Println(GreenUnderline(fmt.Sprintf(
 			"\nUpgrade instance %q on provider %q", opts.Instance, provider.Name())))
-		fmt.Printf("  %s %s\n", color.WhiteString("Context:"), color.GreenString(kubeContext))
+		announceUpgradeContext(kubeContext)
 		// 🔴 A PLAIN UPGRADE RENDERS THE NEW CHART OVER THE DECLARED AREAS, and a chart that
 		// now mounts the object store from an area the instance already runs is refused at
 		// the Helm step, after recordUpgradedVersion has recorded a version that never
@@ -290,50 +291,10 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	fmt.Printf("  %s %s\n", color.WhiteString("Operator:"),
 		color.GreenString("the cluster's — checked, not moved (`dcctl install` moves it)"))
 
-	// 🔴 THE INFRASTRUCTURE IS PLANNED AND JUDGED BEFORE THE FIRST WRITE, for the same
-	// reason as the budget above: every refusal it can raise — a plan that deletes or
-	// replaces, a state that does not describe this instance, a recovery window about to
-	// be lost, a broker or store already unhealthy — has to come while it still means
-	// nothing has moved. Under --dry-run this IS the rehearsal of the infrastructure:
-	// it plans and prints, and the apply below is never reached.
-	var infra *upgradeInfraPlan
-	// lockTaken is set once the upgrade's cluster lock is held and every recheck under it has
-	// passed: the boundary before which a refusal has changed nothing in the cluster.
-	lockTaken := false
 	if appliesInfrastructure(st) {
 		if err := precheckBrokerPin(ctx, typed, st); err != nil {
 			return err
 		}
-		if err := runStreamed("Planning the instance's message broker and event store", "infrastructure plan", func() error {
-			var perr error
-			infra, perr = planUpgradeInfra(ctx, st)
-			return perr
-		}); err != nil {
-			return err
-		}
-		defer func() {
-			err = infra.closeAfterUpgrade(ctx, err)
-		}()
-		// 🔴 FROM HERE "NOTHING HAS BEEN CHANGED" IS NO LONGER TRUE OF THE DISK. Planning rewrote
-		// local files under the instance's state directory, so a refusal from here until the
-		// lock is held (the cluster is still untouched) says what may have moved instead.
-		rootdir := infra.rootdir
-		defer func() {
-			if err != nil && !lockTaken {
-				err = &plannedLocallyError{err: err, rootdir: rootdir}
-			}
-		}()
-		infra.say()
-	}
-
-	// 🔴 THE JETSTREAM RESERVATION IS ASKED BEFORE THE DECLARATION IS WRITTEN. The document
-	// this run writes reserves every stream ceiling up front against the broker's real
-	// max_file_store, and an upgrade keeps the volume the instance was built with: a setting that
-	// raises a ceiling can be refused by a broker that cannot hold it, and a declaration already
-	// naming the setting would make every flagless retry fail the same way. See
-	// jetstreamreservation.go.
-	if err := precheckJetStreamReservation(ctx, st); err != nil {
-		return err
 	}
 
 	// 🔴 A MOVE BELOW THE FIRST RELEASE THAT READS EVENT ENVELOPES IS REFUSED WHILE THE HOT
@@ -414,7 +375,41 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		upgradeClaim = c
 		st.Claim = c
 		v2Attempt = attempt
-		lockTaken = true
+	}
+
+	// Opening the root rewrites local configuration and can move state. Only plan
+	// after the claim's rechecks. A rehearsal uses a private copy of the inputs.
+	var infra *upgradeInfraPlan
+	beforeDeclaration := true
+	if appliesInfrastructure(st) {
+		if err := runStreamed("Planning the instance's message broker and event store", "infrastructure plan", func() error {
+			var perr error
+			infra, perr = planUpgradeInfra(ctx, st)
+			return perr
+		}); err != nil {
+			giveBackUpgradeClaim(ctx, upgradeClaim)
+			return err
+		}
+		if !st.DryRun {
+			defer func() {
+				if err != nil && beforeDeclaration {
+					err = &plannedLocallyError{err: err, rootdir: infra.rootdir}
+				}
+				err = infra.closeAfterUpgrade(ctx, err)
+			}()
+		}
+		infra.say()
+	}
+
+	// 🔴 THE JETSTREAM RESERVATION IS ASKED BEFORE THE DECLARATION IS WRITTEN. The document
+	// this run writes reserves every stream ceiling up front against the broker's real
+	// max_file_store, and an upgrade keeps the volume the instance was built with: a setting that
+	// raises a ceiling can be refused by a broker that cannot hold it, and a declaration already
+	// naming the setting would make every flagless retry fail the same way. See
+	// jetstreamreservation.go.
+	if err := precheckJetStreamReservation(ctx, st); err != nil {
+		giveBackUpgradeClaim(ctx, upgradeClaim)
+		return err
 	}
 
 	// 🔴 THE CONNECTION BUDGET IS ASKED BEFORE THE FIRST WRITE TO THE INSTANCE, UNDER THE LOCK. The
@@ -434,6 +429,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		}
 	}
 
+	beforeDeclaration = false
 	// The v2 entry attempt is recorded only once every refusal above has passed: a record left
 	// by a refusal would pin a retry to a target nothing has moved to.
 	if v2Attempt != nil {
@@ -461,10 +457,8 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// 🔴 THE DECLARATION IS UPDATED BEFORE ANYTHING MOVES, AND BOTH HALVES OF THAT
 	// ARE DELIBERATE. See recordUpgradedVersion.
 	//
-	// Its refusal is the one exit between taking the lock and finishUpgradePhase owning it
-	// (registered below, and not before, for the reason given there), so it gives the lock back
-	// itself. That is not a second release racing the phase stamp: nothing has been stamped and
-	// nothing will be.
+	// A refusal before the declaration write returns the claim here. Once the
+	// declaration says Upgrading, finishUpgradePhase owns the claim instead.
 	if err := recordUpgradedVersion(ctx, dyn, opts.Instance, st); err != nil {
 		var written *afterDeclarationWrite
 		if errors.As(err, &written) && upgradeClaim != nil {
@@ -1504,6 +1498,10 @@ func currentRevisionPods(ctx context.Context, typed kubernetes.Interface, d *app
 	return out, true
 }
 
+func announceUpgradeContext(kubeContext string) {
+	fmt.Printf("  %s %s\n", color.WhiteString("Context:"), color.GreenString("%s", operatorValue(kubeContext)))
+}
+
 // takeUpgradeClaim takes the cluster lock for an upgrade and then asks recheck, under the lock,
 // whether the cluster is still one this dcctl may write to. It REFUSES when either fails, with
 // nothing written: the lock is given back if the recheck refuses.
@@ -1582,27 +1580,33 @@ func refuseNoInstanceDefinition(err error, installCommand string) error {
 	return err
 }
 
-// plannedLocallyError is a refusal reached after the infrastructure was planned and before the
-// cluster lock was held. The cluster is untouched, but planning (openInstanceRoot and the saved
-// plan) may have rewritten local files, so the refusal's "Nothing has been changed" is replaced by
-// what is true; a refusal that does not say it gets the same sentence added. It unwraps to the
-// refusal, so errors.Is and errors.As still see it.
+// plannedLocallyError preserves the refusal and reports the actual cleanup
+// outcome. The modules and legacy state live one level above the tofu root.
 type plannedLocallyError struct {
-	err     error
-	rootdir string
+	err       error
+	rootdir   string
+	cleanup   string
+	rehearsal bool
 }
 
 func (e *plannedLocallyError) Error() string {
-	honest := fmt.Sprintf("No change has been applied to the cluster, but this run had already planned the "+
-		"instance's infrastructure, which may have rewritten local files under %s: the OpenTofu configuration "+
-		"and its variable files, the state file's location and superseded configuration, and a saved plan "+
-		"(removed on the way out). The next run plans them again", e.rootdir)
-	msg := e.err.Error()
-	if strings.Contains(msg, "Nothing has been changed") || strings.Contains(msg, "nothing has been changed") {
-		msg = strings.ReplaceAll(msg, "Nothing has been changed", honest)
-		return strings.ReplaceAll(msg, "nothing has been changed", strings.ToLower(honest[:1])+honest[1:])
+	cleanup := e.cleanup
+	if cleanup == "" {
+		cleanup = "created no saved plan"
 	}
-	return msg + "\n  " + honest
+	dir := filepath.Dir(e.rootdir)
+	note := fmt.Sprintf("Planning may have rewritten OpenTofu configuration, modules and variable files, "+
+		"moved state and deleted superseded *.tf files under %q. Cleanup left those changes in place. This run %s",
+		dir, cleanup)
+	if e.rehearsal {
+		note = "The temporary rehearsal directory was removed. The instance's files were left in place."
+	}
+	msg := strings.ReplaceAll(e.err.Error(), dir, operatorValue(dir))
+	if !strings.Contains(strings.ToLower(msg), "nothing has been changed") {
+		return msg + "\n  This plan was not applied. " + note
+	}
+	return strings.NewReplacer("Nothing has been changed", "This plan was not applied",
+		"nothing has been changed", "this plan was not applied").Replace(msg) + "\n  " + note
 }
 
 func (e *plannedLocallyError) Unwrap() error { return e.err }
