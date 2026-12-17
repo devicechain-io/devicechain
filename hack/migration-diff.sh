@@ -9,7 +9,7 @@
 #
 #   hack/migration-diff.sh snapshot   # capture golden schemas from the current chains
 #   hack/migration-diff.sh verify     # run all verification stages
-#   hack/migration-diff.sh verify <schema|replay|postgres|fleet|planner>  # one CI part
+#   hack/migration-diff.sh verify <schema|replay|planner>  # one CI part
 #   hack/migration-diff.sh coverage   # assert the tenant purge accounts for every table
 #   hack/migration-diff.sh replay     # assert every migration is individually re-runnable
 #

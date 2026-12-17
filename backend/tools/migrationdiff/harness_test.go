@@ -65,8 +65,12 @@ func TestReplayPartRequiresLiveSummary(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || readErr != nil || strings.TrimSpace(string(data)) != "replay=replay" {
-				t.Fatalf("completed replay: exit %v, output %q, log\n%s", err, data, log)
+			// The fixture stubs only the replay stage, so the part stops at the next one
+			// (fleetpg). Reaching it proves the replay verdict was accepted first, and the
+			// part publishes nothing because it did not finish.
+			if err == nil || strings.Contains(string(log), "missing or duplicate replay verdict") ||
+				!strings.Contains(string(log), "Starting verify stage fleetpg") || !os.IsNotExist(readErr) {
+				t.Fatalf("replay with a live verdict: exit %v, output %q, log\n%s", err, data, log)
 			}
 		})
 	}

@@ -17,7 +17,7 @@ hypertable / continuous-aggregate DDL.
 ## How it works
 
 Run `hack/migration-diff.sh verify` for the full check, or pass one CI part as a
-second argument: `schema`, `replay`, `postgres`, `fleet` or `planner`. Each
+second argument: `schema`, `replay` or `planner`. Each
 invocation starts one container. Add a verification stage as a `stage_*` function
 in the script and assign it to one part in `verifyplan/main.go`. CI compares the
 completed stages from every runner with that manifest on all three database images.

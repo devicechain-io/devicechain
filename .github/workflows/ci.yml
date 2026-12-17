@@ -1665,12 +1665,10 @@ jobs:
     strategy: &migration-strategy
       fail-fast: false
       matrix:
-        part: [schema, replay, postgres, fleet, planner]
+        part: [schema, replay, planner]
     outputs: &migration-outputs
       schema: ${{ steps.verify.outputs.schema }}
       replay: ${{ steps.verify.outputs.replay }}
-      postgres: ${{ steps.verify.outputs.postgres }}
-      fleet: ${{ steps.verify.outputs.fleet }}
       planner: ${{ steps.verify.outputs.planner }}
     needs: discover
     if: needs.discover.outputs.migrations == 'true'

@@ -19,8 +19,8 @@ import (
 
 // Compare the work actually performed with the registry, independently of the
 // slice visited by the runner. One area's passes cannot cover a missing area.
-func checkReplayAttempts(attempts map[string]int) error {
-	for _, a := range allAreas() {
+func checkReplayAttempts(attempts map[string]int, expected []area) error {
+	for _, a := range expected {
 		got := attempts[a.name]
 		if got == 0 || got != len(a.migrations) {
 			return fmt.Errorf("replayed %d migrations for %s, expected %d", got, a.name, len(a.migrations))
@@ -177,7 +177,13 @@ func runReplay(ctx context.Context, container, host string, port int, user, pass
 		}
 	}
 
-	if err := checkReplayAttempts(attempts); err != nil {
+	// A filtered run (-only) is expected to replay exactly the areas it selected; an
+	// unfiltered one is held to the whole registry, whatever slice it visited.
+	expected := allAreas()
+	if filtered {
+		expected = selected
+	}
+	if err := checkReplayAttempts(attempts, expected); err != nil {
 		return err
 	}
 	// 🔴 THE NEGATIVE CONTROL. "0 failures" is also what a run that exercised nothing

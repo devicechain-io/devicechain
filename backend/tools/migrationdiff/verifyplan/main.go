@@ -26,14 +26,14 @@ var manifest = []stage{
 	{"schema", "coverage"},
 	{"replay", "replay"},
 	{"schema", "migration_tests"},
-	{"postgres", "guest"},
-	{"fleet", "fleetpg"},
-	{"fleet", "bulk_change"},
+	{"schema", "guest"},
+	{"replay", "fleetpg"},
+	{"replay", "bulk_change"},
 	{"planner", "snapshot_planner"},
-	{"postgres", "rollout_fence"},
-	{"fleet", "effect_permit"},
-	{"fleet", "protocol_storage"},
-	{"postgres", "instance_logins"},
+	{"schema", "rollout_fence"},
+	{"replay", "effect_permit"},
+	{"replay", "protocol_storage"},
+	{"schema", "instance_logins"},
 }
 
 func plan(part string, implemented []string) ([]string, error) {
