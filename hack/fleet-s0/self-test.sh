@@ -311,11 +311,12 @@ PY
         : >"$d/calls"
         run E-k S0_FAKE_CASE=k-foreign >"$d/out" 2>&1 || fail 'E-k k-foreign'
         if grep -Eq 'compute (disks|snapshots) delete' "$d/calls"; then fail 'E-k cleanup deleted a resource it did not make'; fi
-        # ...and its own survivors, by full identity, it does delete.
+        # Even in our project and zone, delete only the handles recorded before cluster deletion.
         : >"$d/calls"
-        run E-k >"$d/out" 2>&1 || fail 'E-k positive control'
-        grep -q 'compute disks delete s0-disk --zone=us-central1-a' "$d/calls" || fail 'E-k cleanup did not delete its own disk'
-        grep -q 'compute snapshots delete s0-snapshot' "$d/calls" || fail 'E-k cleanup did not delete its own snapshot' ;;
+        run E-k S0_FAKE_CASE=k-mixed >"$d/out" 2>&1 || fail 'E-k k-mixed'
+        deletes="$(grep -E 'compute (disks|snapshots) delete' "$d/calls" | tr -d '\r' | sort)" || fail 'E-k missing cleanup'
+        [[ "$deletes" == 'gcloud compute disks delete s0-disk --zone=us-central1-a --project=s0-spike --quiet
+gcloud compute snapshots delete s0-snapshot --project=s0-spike --quiet' ]] || fail "E-k unexpected cleanup: $deletes" ;;
       E-l) bad=forged-termination ;;
       *) fail "unknown self-test id" ;;
     esac

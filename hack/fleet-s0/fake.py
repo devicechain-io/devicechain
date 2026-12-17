@@ -290,9 +290,12 @@ if tool == "gcloud":
     owner = "elsewhere" if case == "k-foreign" else os.environ["FLEET_S0_PROJECT"]
     api = "https://www.googleapis.com/compute/v1/projects/%s/" % owner
     if args[:3] == ["compute", "disks", "list"]:
-        emit([{"name":"s0-disk","selfLink":api + "zones/%s/disks/s0-disk" % os.environ["FLEET_S0_LOCATION"]}])
+        names = ["s0-disk", "other-disk"] if case == "k-mixed" else ["s0-disk"]
+        emit([{"name": name, "selfLink": api + "zones/%s/disks/%s" % (os.environ["FLEET_S0_LOCATION"], name)}
+              for name in names])
     if args[:3] == ["compute", "snapshots", "list"]:
-        emit([{"name":"s0-snapshot","selfLink":api + "global/snapshots/s0-snapshot"}])
+        names = ["s0-snapshot", "other-snapshot"] if case == "k-mixed" else ["s0-snapshot"]
+        emit([{"name": name, "selfLink": api + "global/snapshots/" + name} for name in names])
 if tool == "curl":
     if any("discovery/rest" in arg for arg in args):
         emit({"schemas":{"Cluster":{"properties":

@@ -201,6 +201,7 @@ READERS = [
     ("backend/cli", "failedevents", ["backend/services/event-management/graphql/**"], [], "failedevents/*_test.go"),
     ("backend/cli", "intent", ["backend/services/automation/graphql/**"], [], "intent/client_test.go, preview_test.go, read_test.go, watch_test.go, write_test.go: the served automation SDL"),
     ("backend/cli", "sim", ["backend/sims/dc-simulator/sim/handshake.go"], [], "sim/handshake_lockstep_test.go:30"),
+    ("backend/cli", "internal/prepr", ["hack/pre-pr.sh"], [], "internal/prepr/main_test.go:25"),
     # core/test walks every .go file in the repository (logsink, defaultorder, sharedcache, ...).
     ("backend/core", "test", ["**/*.go", "go.work"], [], "test/*_repo_test.go"),
     # The fence's live-suite gate and its no-consumer guard: the CI script and allow-list it
@@ -367,7 +368,7 @@ READERS = [
         "backend/services/outbound-connectors/graphql/**",
         "backend/services/notification-management/graphql/**",
         "backend/services/update-management/graphql/**",
-    ], [], "scenarioverify/documents_test.go:21"),
+    ], [], "scenarioverify/documents_test.go:21; scenarioverify/reader_preview_test.go:34"),
     # scenarioverify/rig_s7_test.go:17 extracts the rig's OAuth-client cleanup from hack/harborpulse-rig.sh and runs it.
     ("backend/sims/dc-simulator", "scenarioverify", ["hack/harborpulse-rig.sh"], [], "scenarioverify/rig_s7_test.go:17"),
     ("backend/sims/dc-simulator", "updater", ["backend/core/ota/testdata/**"], [], "updater/*_test.go"),

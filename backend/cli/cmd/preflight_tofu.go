@@ -56,7 +56,12 @@ func (d *doctor) checkTofuVersion() {
 		if err != nil {
 			continue
 		}
-		if err := checkTofuRequirements(d.run(path, "version", "-json"), assets.OpenTofuCluster(), assets.OpenTofuInstance()); err != nil {
+		out, timeout := d.run(path, "version", "-json")
+		if timeout {
+			d.fail(timeoutMessage(name+" version"), "check that "+name+" version -json responds, then re-run preflight")
+			return
+		}
+		if err := checkTofuRequirements(out, assets.OpenTofuCluster(), assets.OpenTofuInstance()); err != nil {
 			d.fail(name+": "+err.Error(), "install a stable OpenTofu or Terraform satisfying the bundled required_version, then re-run preflight")
 			return
 		}
