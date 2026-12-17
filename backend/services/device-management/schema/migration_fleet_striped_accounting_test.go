@@ -79,6 +79,38 @@ posting text, settlement text, refused_at_plan boolean, code text)`,
 		require.NoError(t, db.Raw(fleetStripedDeltaPrefix+tc.rows+fleetStripedDeltaSuffix).Scan(&got).Error)
 		require.Equal(t, []delta{{2, 1, 0, total, tc.want}, {2, 1, 0, zero, tc.want}}, got)
 	}
+
+	t.Run("line IDs wrap independently of wave", func(t *testing.T) {
+		require.NoError(t, db.Exec("DELETE FROM new_lines").Error)
+		require.NoError(t, db.Exec(`INSERT INTO new_lines VALUES
+(47,'a',2,0,'PLANNED',NULL,false,''), (63,'a',2,1,'PLANNED',NULL,false,''),
+(64,'a',2,1,'PLANNED',NULL,false,'')`).Error)
+		var got []delta
+		require.NoError(t, db.Raw(fleetStripedDeltaPrefix+fleetExecutionV2InsertRows+fleetStripedDeltaSuffix).Scan(&got).Error)
+		planned := fleetStripedBuckets{Planned: 1}
+		require.Equal(t, []delta{
+			{2, 1, 0, total, planned},
+			{2, 1, 0, one, planned},
+			{2, 1, 15, total, fleetStripedBuckets{Planned: 2}},
+			{2, 1, 15, zero, planned},
+			{2, 1, 15, one, planned},
+		}, got)
+	})
+
+	t.Run("running posters in one wave target disjoint rows", func(t *testing.T) {
+		require.NoError(t, db.Exec(`UPDATE "device-management".fleet_operations SET dispatch='RUNNING' WHERE id=2`).Error)
+		for _, id := range []int{49, 50} {
+			require.NoError(t, db.Exec("DELETE FROM old_lines").Error)
+			require.NoError(t, db.Exec("DELETE FROM new_lines").Error)
+			require.NoError(t, db.Exec("INSERT INTO old_lines VALUES (?,'a',2,0,'PLANNED',NULL,false,'')", id).Error)
+			require.NoError(t, db.Exec("INSERT INTO new_lines VALUES (?,'a',2,0,'POSTED',NULL,false,'')", id).Error)
+			var got []delta
+			require.NoError(t, db.Raw(fleetStripedDeltaPrefix+fleetExecutionV2UpdateRows+fleetStripedDeltaSuffix).Scan(&got).Error)
+			change := fleetStripedBuckets{Planned: -1, Posted: 1, AwaitingEvidence: 1}
+			stripe := int16(id - 48)
+			require.Equal(t, []delta{{2, 1, stripe, total, change}, {2, 1, stripe, zero, change}}, got)
+		}
+	})
 }
 
 func TestFleetStripedMigrationBoundaries(t *testing.T) {
