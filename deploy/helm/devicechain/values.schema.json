@@ -296,9 +296,10 @@
                       "type": "string",
                       "enum": [
                         "",
-                        "observe"
+                        "observe",
+                        "enforce"
                       ],
-                      "description": "What happens to a client_credentials request that names a resource but no scope. observe counts and logs it and serves it as before. Refusing it arrives in the next major release, so enforce is not accepted yet. Unset means observe."
+                      "description": "For client_credentials requests that name a resource without a scope, observe (default) counts and logs them, and enforce refuses them. Set enforce only after every pod runs v1.18. A v1.17 pod refuses this value at startup. In v2.0, refusal becomes the default."
                     },
                     "externalResources": {
                       "type": "array",

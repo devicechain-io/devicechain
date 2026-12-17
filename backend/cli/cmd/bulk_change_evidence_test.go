@@ -61,9 +61,8 @@ func TestBulkChangeEvidenceFlagsAreFrozen(t *testing.T) {
 				t.Errorf("%s does not inherit --%s", c.Name(), inherited)
 			}
 		}
-		// Signed evidence is covered by the versioning policy from v1.16.
 		if strings.HasPrefix(c.Short, "Preview.") {
-			t.Errorf("%s: help still says Preview", c.Name())
+			t.Errorf("%s: help says Preview but evidence is covered", c.Name())
 		}
 	}
 	slices.Sort(got)

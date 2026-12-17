@@ -45,6 +45,8 @@ jobs:
         with:
           go-version-file: go.work
 
+      - uses: ./.github/actions/docker-mirror
+
       - name: Start Mosquitto and write the fleet
         run: |
           set -euo pipefail

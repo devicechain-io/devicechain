@@ -754,7 +754,7 @@ dcctl bulk-change create [flags]
       --devices-file string        UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Positive failed/refused line count that pauses dispatch; omitted on create: no limit
       --key string                 Declared SHARED key (required)
-      --kind string                Change kind: config.set or facets.set (required)
+      --kind string                Change kind: config.set, or facets.set (Preview) (required)
       --max-posts-per-second int   Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Display name; defaults to the bulk change token
   -o, --output string              Output format: table or json (default "table")
@@ -1059,7 +1059,7 @@ dcctl bulk-change plan [flags]
       --devices-file string        UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Positive failed/refused line count that pauses dispatch; omitted on create: no limit
       --key string                 Declared SHARED key (required)
-      --kind string                Change kind: config.set or facets.set (required)
+      --kind string                Change kind: config.set, or facets.set (Preview) (required)
       --max-posts-per-second int   Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Display name; defaults to the bulk change token
   -o, --output string              Output format: table or json (default "table")

@@ -148,6 +148,10 @@ func dockerShim(t *testing.T, failOn string) string {
 		"printf '%s\\n' \"$1\" >> '" + filepath.Join(dir, "order") + "'\n" +
 		"printf '%s\\n' \"$@\" >> '" + filepath.Join(dir, "argv.") + "'\"$1\"\n" +
 		fail +
+		"case \"$1\" in\n" +
+		"  ps) echo \"$TEST_REGISTRY_STATE\" ;;\n" +
+		"  inspect) echo \"$TEST_REGISTRY_CONNECTED\" ;;\n" +
+		"esac\n" +
 		"exit 0\n"
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(shim), 0o755); err != nil {
 		t.Fatal(err)
@@ -163,6 +167,49 @@ func readShimFile(t *testing.T, dir, name string) string {
 		t.Fatalf("docker was never invoked for %q: %v", name, err)
 	}
 	return string(body)
+}
+
+func TestEnsureRegistryContainer(t *testing.T) {
+	want := map[string]string{
+		"ps":      "ps -a --filter name=^/kind-registry$ --format {{.State}}",
+		"run":     "run -d --restart=always -p 127.0.0.1:5050:5000 --name kind-registry " + localRegistryImage,
+		"start":   "start kind-registry",
+		"inspect": `inspect -f {{if index .NetworkSettings.Networks "kind"}}true{{end}} kind-registry`,
+		"network": "network connect kind kind-registry",
+	}
+	for _, tc := range []struct {
+		name, state, connected, failOn, order string
+	}{
+		{"missing", "", "", "", "ps run inspect network"},
+		{"stopped", "exited", "", "", "ps start inspect network"},
+		{"created", "created", "true", "", "ps start inspect"},
+		{"running", "running", "true", "", "ps inspect"},
+		{"running disconnected", "running", "", "", "ps inspect network"},
+		{"lookup failed", "", "", "ps", "ps"},
+		{"run failed", "", "", "run", "ps run"},
+		{"start failed", "exited", "", "start", "ps start"},
+		{"inspect failed", "running", "", "inspect", "ps inspect"},
+		{"connect failed", "running", "", "network", "ps inspect network"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := dockerShim(t, tc.failOn)
+			t.Setenv("TEST_REGISTRY_STATE", tc.state)
+			t.Setenv("TEST_REGISTRY_CONNECTED", tc.connected)
+			err := ensureRegistryContainer(t.Context(), "5050")
+			if (err != nil) != (tc.failOn != "") {
+				t.Fatalf("failOn = %q, got error %v", tc.failOn, err)
+			}
+			if got := strings.Fields(readShimFile(t, dir, "order")); strings.Join(got, " ") != tc.order {
+				t.Fatalf("docker calls = %v, want %s", got, tc.order)
+			}
+			for _, cmd := range strings.Fields(tc.order) {
+				got := strings.ReplaceAll(strings.TrimSpace(readShimFile(t, dir, "argv."+cmd)), "\n", " ")
+				if got != want[cmd] {
+					t.Errorf("docker %s, want docker %s", got, want[cmd])
+				}
+			}
+		})
+	}
 }
 
 // hasNetworkFlag accepts either docker spelling -- `--network=host` or `--network

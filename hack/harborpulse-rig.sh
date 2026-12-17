@@ -553,16 +553,36 @@ disk_guard() {
 
 cluster_exists() { grep -qx -- "$cluster" <<<"$(kind get clusters 2>/dev/null)"; }
 
+# Release installs skip --build, but the sink still needs the cluster's localhost:5000 mirror.
+ensure_registry() {
+  local registry_container=kind-registry running img
+  local registry_image="registry:3.1.2@sha256:01cd312e67026f06f5d89c3e133a4a9adc7cb9eeb9b1194e0b2954dfd770efd2"
+  running="$(docker inspect -f '{{.State.Running}}' "$registry_container" 2>/dev/null || true)"
+  if [[ "$running" == false ]]; then
+    docker start "$registry_container" >/dev/null
+  elif [[ "$running" != true ]]; then
+    img="$("$repo_root/hack/docker-pull.sh" "$registry_image")" || fail "could not pull $registry_image"
+    docker run -d --restart=always -p 127.0.0.1:5000:5000 --name "$registry_container" "$img" >/dev/null
+  fi
+  if [[ "$(docker inspect -f '{{if index .NetworkSettings.Networks "kind"}}true{{end}}' "$registry_container")" != true ]]; then
+    docker network connect kind "$registry_container"
+  fi
+}
+
 # deploy_sinks builds the sink image into the cluster's local registry and runs it; prints nothing.
 deploy_sinks() {
   need ko
+  if ((own_cluster)); then
+    need docker
+    ensure_registry
+  fi
   local tag image
   tag="hprig-sink-$(git -C "$repo_root" rev-parse --short=8 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"
   image="localhost:5000/scenario-sink:$tag"
   (cd "$repo_root/backend/sims/dc-simulator" &&
     KO_DOCKER_REPO=localhost:5000/scenario-sink \
       "$repo_root/hack/ko-build.sh" --bare --tags "$tag" --platform linux/amd64 ./cmd/scenario-sink >/dev/null) ||
-    fail "could not build the sink image (ko, and the localhost:5000 registry dcctl install creates)"
+    fail "could not build or push the sink image (check ko and the local registry at localhost:5000)"
   k apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Namespace

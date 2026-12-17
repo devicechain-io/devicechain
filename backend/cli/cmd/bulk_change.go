@@ -42,9 +42,9 @@ func addBulkChangeCommands(parent *cobra.Command) {
 		switch name {
 		case "plan", "create":
 			c.Use, c.Args = name, cobra.NoArgs
-			c.Short = strings.ToUpper(name[:1]) + name[1:] + " a device bulk change"
+			c.Short = "" + strings.ToUpper(name[:1]) + name[1:] + " a device bulk change"
 			c.Long = c.Short + ".\n\nUse --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.\nTargets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.\nThe default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.\nPlanning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it."
-			c.Flags().String("kind", "", "Change kind: config.set or facets.set (required)")
+			c.Flags().String("kind", "", "Change kind: config.set, or facets.set (Preview) (required)")
 			c.Flags().String("key", "", "Declared SHARED key (required)")
 			c.Flags().String("value", "", "Value as text; use with --type, including for an empty value")
 			c.Flags().String("type", "", "Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON")
@@ -70,7 +70,7 @@ func addBulkChangeCommands(parent *cobra.Command) {
 			c.Flags().String("settlement", "", "Filter by settlement state, for example AMBIGUOUS")
 			c.Flags().String("devices-file", "", "Original UTF-8 device input file to join by ordinal; erased identifiers stay erased")
 		case "pause", "abort":
-			c.Short = strings.ToUpper(name[:1]) + name[1:] + " a bulk change"
+			c.Short = "" + strings.ToUpper(name[:1]) + name[1:] + " a bulk change"
 			c.Long = c.Short + ".\n\nPause stops new posts until resume. Abort cancels unposted lines permanently; posted lines keep settling. A fence timeout is reported as an error."
 		case "resume":
 			c.Short = "Resume a paused bulk change within its approved contract"

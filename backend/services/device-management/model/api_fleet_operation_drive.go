@@ -222,12 +222,24 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	if scale {
 		limit = min(limit, fleetScaleBatch)
 	}
-	due, err := fleetDueLines(db, op, limit)
+	// A census that withdrew the pass's rule since it was decided ends the pass the
+	// way a withdrawal after posting does: replica-local, never over a peer's hold.
+	if !mode.holds() {
+		return api.holdWithdrawnPass(db, op, res)
+	}
+	due, err := api.selectFleetDueLines(db, op, limit, mode)
 	if err != nil {
 		return nil, err
 	}
+	// The census can withdraw the rule while selection reads; an empty probe must not
+	// then decide (and clear) the operation's shared hold under the withdrawn rule.
+	if !mode.holds() {
+		return api.holdWithdrawnPass(db, op, res)
+	}
 	if len(due) == 0 {
-		// Every remaining line is backing off. One waiting out an undecided failure keeps its hold.
+		// Nothing this replica may take now: every line it probed is backing off, or a
+		// foreign range it has not probed yet still has work for its owner or a later pass.
+		// One waiting out an undecided failure keeps its hold.
 		if err := api.holdForUndecidedLines(db, op, res); err != nil {
 			return res, err
 		}
@@ -417,8 +429,15 @@ func (union fleetDueLineUnion) MergeClause(c *clause.Clause) { c.Expression = un
 // fleetDueLines reads the next lines the driver may post: PLANNED and not backing off, in ordinal order.
 // The posting value is the literal predicate for the reason fleetPlannedRemains gives.
 func fleetDueLines(db *gorm.DB, op *FleetOperation, limit int) ([]FleetOperationLine, error) {
+	return fleetDueLinesInRange(db, op, limit, nil)
+}
+
+func fleetDueLinesInRange(db *gorm.DB, op *FleetOperation, limit int, bounds *fleetOrdinalBounds) ([]FleetOperationLine, error) {
 	var due []FleetOperationLine
 	planned := fleetDriverPlans(db.Session(&gorm.Session{}), op)
+	if bounds != nil {
+		planned = planned.Where("ordinal > ? AND ordinal <= ?", bounds.lo, bounds.hi)
+	}
 	if db.Dialector.Name() == "postgres" {
 		// The first-attempt index supplies ordinal order for this operation,
 		// so it can stop after one batch. For retries, order the elapsed

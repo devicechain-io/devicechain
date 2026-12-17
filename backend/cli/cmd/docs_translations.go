@@ -79,9 +79,9 @@ stops before making changes. Restore access to the resource named in the error a
 		chinese: "已声明的 SHARED 键（必填）。",
 	},
 	{
-		english: "Change kind: config.set or facets.set (required)",
-		spanish: "Tipo de cambio: config.set o facets.set (obligatorio).",
-		chinese: "变更类型：config.set 或 facets.set（必填）。",
+		english: "Change kind: config.set, or facets.set (Preview) (required)",
+		spanish: "Tipo de cambio: config.set, o facets.set (vista previa) (obligatorio).",
+		chinese: "变更类型：config.set，或 facets.set（预览）（必填）。",
 	},
 	{
 		english: "Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions",

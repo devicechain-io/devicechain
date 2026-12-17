@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/httptransport"
+	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/devicechain-io/dc-simulator/sim"
 )
@@ -272,8 +273,48 @@ func (r *Reader) Readings(ctx context.Context, device string, from, to time.Time
 	return nil, fmt.Errorf("read readings of %s: more than %d pages", device, maxPages)
 }
 
+// The admission gate refuses immediately. PreviewResult has no busy code, so
+// match only its three empty, successful refusals (pinned in reader_preview_test).
+const (
+	previewInstanceBusy = "the maximum number of previews are already running on this replica; try again in a moment"
+	previewTenantBusy   = "the maximum number of previews are already running for this tenant; try again in a moment"
+	previewBurstBusy    = "this tenant already has a preview running and the replica is busy; try again when it finishes"
+	previewAttempts     = 12
+)
+
+func (p Preview) busy() bool {
+	return p.OK && len(p.Firings) == 0 &&
+		(p.Degraded == previewInstanceBusy || p.Degraded == previewTenantBusy || p.Degraded == previewBurstBusy)
+}
+
 // Preview runs previewRule for a rule definition against profile's history in [from, to].
 func (r *Reader) Preview(ctx context.Context, definition, profile string, from, to time.Time) (Preview, error) {
+	vars := map[string]any{"input": map[string]any{
+		"ruleDefinition": definition, "profileToken": profile,
+		"start": from.UTC().Format(time.RFC3339), "end": to.UTC().Format(time.RFC3339),
+	}}
+	// Allow roughly a minute for competing replays to finish, without
+	// shortening the server budget for an admitted replay.
+	start := time.Now()
+	delay := 500 * time.Millisecond
+	for attempt := 1; ; attempt++ {
+		p, err := r.previewOnce(ctx, vars)
+		if err != nil || !p.busy() {
+			return p, err
+		}
+		if attempt == previewAttempts {
+			// Keep the refusal judgeable. A read error would discard the day's verdict.
+			p.Degraded = fmt.Sprintf("still busy after %d attempts in %s: %s", attempt, time.Since(start).Round(time.Millisecond), p.Degraded)
+			return p, nil
+		}
+		if err := sleepUntil(ctx, time.Now().Add(storehold.Jitter(delay))); err != nil {
+			return Preview{}, err
+		}
+		delay = min(2*delay, 8*time.Second)
+	}
+}
+
+func (r *Reader) previewOnce(ctx context.Context, vars map[string]any) (Preview, error) {
 	var resp struct {
 		PreviewRule struct {
 			OK       bool    `json:"ok"`
@@ -288,10 +329,6 @@ func (r *Reader) Preview(ctx context.Context, definition, profile string, from, 
 			} `json:"diagnostics"`
 		} `json:"previewRule"`
 	}
-	vars := map[string]any{"input": map[string]any{
-		"ruleDefinition": definition, "profileToken": profile,
-		"start": from.UTC().Format(time.RFC3339), "end": to.UTC().Format(time.RFC3339),
-	}}
 	if err := r.previewSession.Query(ctx, r.endpoints.EventProcessingGraphQL, queryPreview, vars, &resp); err != nil {
 		return Preview{}, fmt.Errorf("previewRule: %w", err)
 	}

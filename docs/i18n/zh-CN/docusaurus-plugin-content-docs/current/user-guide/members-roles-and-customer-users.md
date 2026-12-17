@@ -107,7 +107,16 @@ sidebar_position: 19
 
 {/* TODO(screenshot): role-detail, a tenant role with the grouped authority checklist. */}
 
-`fleet:operate` 用于[批量变更](../guides/bulk-changes.md)及其就绪检查；批量变更还需要 `device:write`。它不会预置到任何内置角色中，但 `*` 已满足该权限。请仅在升级的滚动部署全部完成后才将其授予自定义角色：旧版 user-management Pod 会拒绝包含未知权限的任何角色编辑，即使该角色已持有此权限，且此次编辑与该权限无关。
+[批量变更](../guides/bulk-changes.md)所需的权限因操作而异。
+
+| 操作 | 所需权限 |
+| --- | --- |
+| 检查就绪状态或查询快照能力 | `fleet:operate` |
+| 读取批量变更或其明细行 | `device:read` |
+| 规划、创建、启动、恢复、撤销或对结果不明确的行作出裁定 | `device:write` 和 `fleet:operate` |
+| 暂停或中止 | `device:write` |
+
+内置角色均未显式授予 `fleet:operate`，但 `*` 已包含该权限。请等滚动升级全部完成后再将其授予自定义角色。旧版 user-management Pod 会拒绝对含有未知权限的角色所做的任何编辑，即使编辑的是其他内容。
 
 `intent:read` 和 `intent:write` 属于声明式意图，由自动化区域（预览）在部署了该区域的实例上提供。`intent:read` 允许角色读取该区域的限制、租户的意图及其版本，以及每个已发布意图的状态、已记录的计划和影子报告：即该意图如果执行操作将会做什么，按期望记录统计（DeviceChain 为每台设备保存的配置，而非设备上报的内容）；`intent:write` 允许角色创建、编辑、发布、回滚、暂停、恢复和退役意图。发布和回滚还需要 `device:read`；暂停也可以用 `alarm:write` 代替 `intent:write`。只有人员可以更改意图：代理和服务令牌的任何更改都会被拒绝。使用 `previewIntent` 预览意图文档不会存储任何内容，但需要同时具备 `intent:write` 和 `device:read`，因为其答复会报告该文档所指向的设备；代理和服务令牌同样会被拒绝。它们不会预置到任何内置角色中，也不会授予每个成员，但 `*` 已满足这两项权限。与 `fleet:operate` 相同，请仅在升级的滚动部署全部完成后才将其授予自定义角色。
 

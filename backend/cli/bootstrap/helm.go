@@ -371,15 +371,25 @@ func precheckCarriedRelease(ctx context.Context, typed kubernetes.Interface, st 
 }
 
 // precheckPendingRelease refuses an upgrade whose Helm release is still pending: an earlier
-// run stopped (or is still running) while Helm was applying it.
+// run left it part-way through a Helm apply, or is still applying it.
 //
 // 🔴 HELM REFUSES THE UPGRADE ITSELF, BUT ONLY AT THE SUBMIT, minutes in, after this run has
 // rewritten the instance's credentials, configuration Secrets and infrastructure for a
 // release that cannot be applied. A refusal here comes while nothing has moved. Recovering
-// the release is left to the operator, who can tell an abandoned apply from a live one: a
-// rollback under another run's apply would fight it.
+// the release is left to the operator, who can tell an abandoned apply from a live one.
+//
+// 🔴 THE RECOVERY IS ALWAYS FORWARD, AT EVERY VERSION. A rollback across v1.17 restores the old
+// notification-management rollout settings while the database may already have moved, and the
+// release notes forbid `helm rollback` and `--atomic` for a stalled upgrade. Offering a rollback
+// only "when it is safe" needs the versions on both sides, and a revision does not reliably say
+// which release it runs (the embedded chart's appVersion is a placeholder, an area can run an
+// image of its own, a failed attempt can sit between the two). Forward recovery is correct for
+// any history, so there is no version to read and nothing to get wrong.
 func precheckPendingRelease(st *State) error {
-	cfg, err := helmActionConfigFor(st.KubeContext)
+	// The context is settled ONCE, before the history is read, so the printed command names the
+	// cluster that was read even if the kubeconfig's current context moves meanwhile.
+	kubeContext := resolvedKubeContext(st)
+	cfg, err := helmActionConfigFor(kubeContext)
 	if err != nil {
 		return err
 	}
@@ -400,10 +410,101 @@ func precheckPendingRelease(st *State) error {
 	if last.Info == nil || !last.Info.Status.IsPending() {
 		return nil
 	}
-	return fmt.Errorf("release %s in namespace %s is %s at revision %d: an earlier run stopped while Helm was applying it, "+
-		"and Helm refuses another upgrade over it. Make sure no other dcctl run is applying it, roll it back "+
-		"(`helm rollback %s -n %s`), then rerun the upgrade. Nothing has been changed",
-		name, last.Namespace, last.Info.Status, last.Version, name, last.Namespace)
+	// 🔴 THE NAMESPACE IS dcctl's OWN, NOT THE ONE THE RECORD CARRIES. The Secrets driver keeps every
+	// revision in the namespace dcctl configures it with (helmReleaseNamespace); the record's own
+	// field is payload, and an empty one would print `-n  delete`.
+	return fmt.Errorf("release %s in namespace %s is %s at revision %d: a Helm apply of it "+
+		"has not finished, and Helm refuses another upgrade over it until that apply finishes or is abandoned. Do NOT run `helm "+
+		"rollback` and do not use `--atomic`: a rollback can bring back old rollout settings (from v1.17, "+
+		"notification-management's) while the database may already have moved. Recover forward instead. Make sure "+
+		"no other dcctl run is applying it; if it was abandoned, %s, which leaves the last deployed revision, if "+
+		"there is one, in place. Then resolve what stopped the earlier run and rerun the dcctl command you ran "+
+		"(upgrade, enable-area or disable-area) with the same arguments and flags. Nothing has been changed",
+		name, helmReleaseNamespace, last.Info.Status, last.Version,
+		pendingRecoveryStep(kubeContext, helmReleaseNamespace, helmReleaseSecretName(name, last.Version)))
+}
+
+// resolvedKubeContext is the kube context dcctl reads the release through: the one it was given,
+// else the kubeconfig's current context. Empty when neither can be named.
+func resolvedKubeContext(st *State) string {
+	if st.KubeContext != "" {
+		return st.KubeContext
+	}
+	if _, current, err := kubeContextsFor(); err == nil {
+		return current
+	}
+	return ""
+}
+
+// pendingRecoveryStep is the step that deletes the stuck revision's record. It is a command to
+// paste only when every argument passes pasteSafeArg; otherwise it is an instruction in words,
+// with no command in it at all.
+//
+// 🔴 A COMMAND IS PRINTED ONLY WITH --context, AND ONLY IF EVERY ARGUMENT IS PASTE-SAFE. A bare
+// command lands on whichever cluster the operator's shell points at later, and an argument a
+// shell rewrites can name a different object or cluster: Windows PowerShell 5.1 strips the `"`
+// inside a quoted native argument (`--context='p"rod"'` reaches kubectl as `--context=prod`), and
+// treats four Unicode characters as single quotes. Quoting cannot be made right for every shell,
+// so nothing is quoted: an argument either needs no quoting anywhere, or no command is printed.
+// The `=` form keeps a context that starts with a dash from being read as another flag.
+//
+// A release left pending is not proof the run that left it is gone, so the step is only for a
+// release the operator has found abandoned.
+func pendingRecoveryStep(kubeContext, namespace, secret string) string {
+	if pasteSafeArg(kubeContext) && pasteSafeWord(namespace) && pasteSafeWord(secret) {
+		return fmt.Sprintf("delete the stuck revision's record (`kubectl --context=%s -n %s delete secret %s`)",
+			kubeContext, namespace, secret)
+	}
+	why := "the kube context it was read through cannot be printed as a shell argument that every shell reads literally"
+	if kubeContext == "" {
+		why = "the kube context it was read through could not be named"
+	}
+	return fmt.Sprintf("delete the stuck revision's record, the Secret %q in namespace %q of the cluster this "+
+		"instance runs in (%s, so no command is printed: give kubectl that context explicitly with --context)",
+		secret, namespace, why)
+}
+
+// pasteSafeArg reports whether s can be printed as ONE argument, unquoted, that a POSIX shell,
+// Git for Windows' bash, Windows PowerShell 5.1 and PowerShell 7 all pass to a native program
+// exactly as it is. It is an ALLOWLIST (ASCII letters and digits and - _ . : @, which spell kind,
+// GKE, AKS and user@cluster contexts), never a list of what to reject: a character that is not on
+// it, whatever a shell makes of it, fails it, so a shell rule nobody here knows cannot break out.
+//
+// 🔴 NO '/'. Git for Windows' bash rewrites what looks like a POSIX path on its way to a native
+// program (`--context=/prod` reaches kubectl as `--context=C:/Program Files/Git/prod`), and which
+// arguments it rewrites is a heuristic. A context with a slash in it (an EKS ARN, an OpenShift
+// context) gets the step in words instead.
+func pasteSafeArg(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("-_.:@", r):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// pasteSafeWord is pasteSafeArg for an argument that stands alone rather than after `--context=`:
+// it must also START with a letter or digit, so no shell reads it as an option, a splat (`@x`
+// in PowerShell) or a path to expand.
+func pasteSafeWord(s string) bool {
+	if !pasteSafeArg(s) {
+		return false
+	}
+	c := s[0]
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// kubeContextsFor is KubeContexts, a seam so a test does not read the developer's kubeconfig.
+var kubeContextsFor = KubeContexts
+
+// helmReleaseSecretName is the Secret the Helm Secrets storage driver keeps one revision in.
+func helmReleaseSecretName(name string, version int) string {
+	return fmt.Sprintf("sh.helm.release.v1.%s.v%d", name, version)
 }
 
 // precheckTokenAudienceRelease reads historical user-supplied values before the upgrade writes.

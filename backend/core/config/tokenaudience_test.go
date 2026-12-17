@@ -127,6 +127,7 @@ func TestTokenAudienceEffectiveEnforcement(t *testing.T) {
 	assert.Equal(t, TokenAudienceEnforce, TokenAudienceConfiguration{Enforcement: "enforce"}.EffectiveEnforcement())
 	assert.Equal(t, TokenAudienceObserve, TokenAudienceConfiguration{}.EffectiveUnscopedClientCredentials())
 	assert.Equal(t, TokenAudienceObserve, TokenAudienceConfiguration{UnscopedClientCredentials: "observe"}.EffectiveUnscopedClientCredentials())
+	assert.Equal(t, TokenAudienceEnforce, TokenAudienceConfiguration{UnscopedClientCredentials: "enforce"}.EffectiveUnscopedClientCredentials())
 }
 
 // The shared validator keeps mcp's rule when lowercase is off: an upper-case host that loads
@@ -157,27 +158,13 @@ func TestTokenAudienceIsValidatedThroughTheInstanceDocument(t *testing.T) {
 	assert.True(t, strings.Contains(err.Error(), "tokenAudience"), err.Error())
 }
 
-// An accepted value that does nothing would let an operator believe the rule is on. Rule 3
-// is counted and warned in this release, never refused, so "enforce" is refused at load.
-func TestUnscopedClientCredentialsEnforceIsRefusedInThisRelease(t *testing.T) {
-	err := TokenAudienceConfiguration{UnscopedClientCredentials: "enforce"}.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unscopedClientCredentials")
-	assert.Contains(t, err.Error(), "next major release")
-	// The counterweights: unset and observe load.
-	assert.NoError(t, TokenAudienceConfiguration{}.Validate())
-	assert.NoError(t, TokenAudienceConfiguration{UnscopedClientCredentials: "observe"}.Validate())
-	// And it is independent of the other mode key.
-	assert.NoError(t, TokenAudienceConfiguration{Enforcement: "enforce"}.Validate())
-}
-
-func TestV14TokenAudienceDocumentModes(t *testing.T) {
+func TestTokenAudienceDocumentModes(t *testing.T) {
 	err := (TokenAudienceConfiguration{Enforcement: "observe"}).Validate()
 	require.ErrorContains(t, err, "removed in v1.4")
 	require.ErrorContains(t, err, "Remove the key (unset means enforce)")
 	require.ErrorContains(t, err, `set it to "enforce"`)
 	for _, mode := range []string{"", "enforce"} {
-		for _, unscoped := range []string{"", "observe"} {
+		for _, unscoped := range []string{"", "observe", "enforce"} {
 			require.NoError(t, (TokenAudienceConfiguration{Enforcement: mode, UnscopedClientCredentials: unscoped}).Validate())
 		}
 	}

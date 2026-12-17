@@ -1,0 +1,12 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+name: Docker registry mirror
+description: >-
+  Route docker.io pulls through mirror.gcr.io on a hosted Linux runner, because Docker Hub
+  rate-limits the runner IP pool (429 from auth.docker.io/token). Needs the repository checked out.
+runs:
+  using: composite
+  steps:
+    - name: Configure the Docker registry mirror
+      shell: bash
+      run: bash "${GITHUB_ACTION_PATH}/../../../hack/ci-docker-mirror.sh"

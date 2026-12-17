@@ -144,14 +144,14 @@ La política es configuración de la instancia en `infrastructure.tokenAudience`
 | Clave | La escribe | Valor |
 | --- | --- | --- |
 | `enforcement` | Tú | Sin definir o `enforce`; ambos aplican las comprobaciones. `v1.4` rechaza `observe`. |
-| `unscopedClientCredentials` | Tú | Sin definir u `observe`. `enforce` se rechaza al arrancar en esta versión, porque la regla que activaría todavía no rechaza nada. Consulta [Cuentas de servicio](../user-guide/service-accounts.md#binding-a-token-to-a-resource). |
+| `unscopedClientCredentials` | Tú | Sin definir u `observe` (el valor predeterminado) cuenta y registra una solicitud `client_credentials` que indica un recurso sin ámbito. Desde `v1.18`, `enforce` la rechaza con `invalid_scope`. Usa `enforce` solo cuando todos los pods ejecuten `v1.18`: un pod de `v1.17` rechaza el valor al arrancar. Consulta [Cuentas de servicio](../user-guide/service-accounts.md#binding-a-token-to-a-resource). |
 | `externalResources` | Tú | Una lista de como máximo 8 identificadores de recursos fuera de la plataforma. |
 | `areaBaseUrl` | El chart | `<origin>/api`, a partir del host del ingress. Solo se fija cuando el origen es https, o un host de loopback con http sin cifrar como `localhost`. Un ingress sin TLS en cualquier otro host no tiene recursos de área, igual que no tiene servidor de autorización. |
 | `mcpResources` | El chart | La `resourceUrl` resuelta del servidor MCP, cuando el área `mcp` está desplegada. |
 
 Un servicio se detiene al arrancar, nombrando la clave, cuando el bloque incumple alguna de estas reglas:
 
-- `enforcement` debe estar sin definir o ser `enforce`; `v1.4` rechaza `observe`. La opción distinta `unscopedClientCredentials` admite sin definir u `observe`, y rechaza `enforce`.
+- `enforcement` debe estar sin definir o ser `enforce`; `v1.4` rechaza `observe`. La opción distinta `unscopedClientCredentials` admite sin definir, `observe` o `enforce`; `enforce` exige que todos los pods ejecuten `v1.18` o posterior.
 - `areaBaseUrl` y cada entrada de lista deben ser una URL absoluta con esquema `https` (`http` solo para `localhost`, `127.0.0.1` o `::1`), con esquema y host en minúsculas, sin consulta, fragmento ni información de usuario, y sin barra final.
 - Cada lista contiene como máximo 8 entradas. Ninguna entrada puede aparecer dos veces, en ninguna de las dos listas, ni coincidir con el identificador propio de un área.
 - Una entrada de `externalResources` no puede estar bajo `areaBaseUrl`: con un `areaBaseUrl` de `https://iot.example.com/api`, tanto `https://iot.example.com/api` como `https://iot.example.com/api/x` se rechazan, y `https://iot.example.com/apiary` no. Así se evita que un área de la plataforma se reetiquete como externa.

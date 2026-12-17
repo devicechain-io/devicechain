@@ -1,0 +1,540 @@
+{
+  "description": "Sitepulse v2 test render: the Truck 6 refuel arc in the story look (shared demo HUD over the finished frame, machine-height cameras, one caption a beat, every beat at least 6 s). Six cuts of ONE recorded low-fuel cycle on SP-HL-0006 that run forward in recorded time. Every platform caption and chain row is tied to the recorded event that bears it out. Disclose beside it: Replay of a simulated shift recorded on DeviceChain. Edited for length.",
+  "fps": 30,
+  "continuous": true,
+  "look": "story",
+  "place": "simulated quarry",
+  "shots": [
+    {
+      "name": "sp2-1-running-low",
+      "startEvent": {
+        "kind": "measurement",
+        "name": "fuel_pct",
+        "below": 15,
+        "device": "SP-HL-0006"
+      },
+      "offset": -7,
+      "duration": 6,
+      "camera": {
+        "rig": "follow",
+        "target": "SP-HL-0006",
+        "back": 13,
+        "up": 3,
+        "side": 7,
+        "fov": 40,
+        "lookHeight": 2.4
+      },
+      "focus": "SP-HL-0006",
+      "cards": false,
+      "route": false,
+      "kicker": "Loading bench · Truck 6",
+      "tags": {
+        "SP-HL-0006": "Truck 6"
+      },
+      "chain": [
+        {
+          "text": "Fuel falls below 15 %",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "fuel_pct",
+            "below": 15,
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Low-fuel alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "ACTIVE",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Sent to the fuel bay",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SENT",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Alarm cleared",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "CLEARED",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Truck confirms the refuel",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0006"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "Truck 6 is running low on fuel.",
+          "at": 0.4,
+          "duration": 5.2
+        }
+      ]
+    },
+    {
+      "name": "sp2-2-sent-to-refuel",
+      "startEvent": {
+        "kind": "alarm",
+        "key": "low-fuel",
+        "state": "ACTIVE",
+        "device": "SP-HL-0006"
+      },
+      "offset": -1,
+      "duration": 7,
+      "camera": {
+        "rig": "follow",
+        "target": "SP-HL-0006",
+        "back": -14,
+        "up": 3,
+        "side": -9,
+        "fov": 40,
+        "lookHeight": 2.2
+      },
+      "focus": "SP-HL-0006",
+      "cards": false,
+      "route": false,
+      "kicker": "Loading bench · Truck 6",
+      "tags": {
+        "SP-HL-0006": "Truck 6"
+      },
+      "chain": [
+        {
+          "text": "Fuel falls below 15 %",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "fuel_pct",
+            "below": 15,
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Low-fuel alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "ACTIVE",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Sent to the fuel bay",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SENT",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Alarm cleared",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "CLEARED",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Truck confirms the refuel",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0006"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "Below 15 %, so DeviceChain sends it to the fuel bay.",
+          "tone": "platform",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SENT",
+            "device": "SP-HL-0006"
+          },
+          "offset": 0.3,
+          "duration": 5.6
+        }
+      ]
+    },
+    {
+      "name": "sp2-3-on-its-way",
+      "startEvent": {
+        "kind": "timeline",
+        "device": "SP-HL-0006",
+        "rowKind": "accepted",
+        "contains": "refuel bay"
+      },
+      "offset": 80,
+      "duration": 6,
+      "camera": {
+        "rig": "follow",
+        "target": "SP-HL-0006",
+        "back": 2,
+        "up": 1.7,
+        "side": -12,
+        "fov": 40,
+        "lookHeight": 2.0
+      },
+      "focus": "SP-HL-0006",
+      "cards": false,
+      "route": false,
+      "kicker": "Haul road · Truck 6",
+      "tags": {
+        "SP-HL-0006": "Truck 6"
+      },
+      "chain": [
+        {
+          "text": "Fuel falls below 15 %",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "fuel_pct",
+            "below": 15,
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Low-fuel alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "ACTIVE",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Sent to the fuel bay",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SENT",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Alarm cleared",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "CLEARED",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Truck confirms the refuel",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0006"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "No radio call needed. Truck 6 heads for the fuel bay.",
+          "at": 0.4,
+          "duration": 5.2
+        }
+      ]
+    },
+    {
+      "name": "sp2-4-fuel-bay",
+      "startEvent": {
+        "kind": "timeline",
+        "device": "SP-HL-0006",
+        "rowKind": "refuelling",
+        "contains": "service started"
+      },
+      "offset": -1,
+      "duration": 7,
+      "camera": {
+        "rig": "follow",
+        "target": "SP-HL-0006",
+        "back": -9,
+        "up": 1.8,
+        "side": -5,
+        "fov": 38,
+        "lookHeight": 1.4
+      },
+      "focus": "SP-HL-0006",
+      "cards": false,
+      "route": false,
+      "kicker": "Fuel bay · Truck 6",
+      "tags": {
+        "SP-HL-0006": "Truck 6"
+      },
+      "chain": [
+        {
+          "text": "Fuel falls below 15 %",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "fuel_pct",
+            "below": 15,
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Low-fuel alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "ACTIVE",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Sent to the fuel bay",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SENT",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Alarm cleared",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "CLEARED",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Truck confirms the refuel",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0006"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "The attendant couples the hose.",
+          "event": {
+            "kind": "timeline",
+            "device": "SP-HL-0006",
+            "rowKind": "refuelling",
+            "contains": "service started"
+          },
+          "offset": 0.3,
+          "duration": 2.0
+        },
+        {
+          "text": "Fuel climbs past 15 % and the alarm clears.",
+          "tone": "platform",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "CLEARED",
+            "device": "SP-HL-0006"
+          },
+          "offset": 0.2,
+          "duration": 3.8
+        }
+      ]
+    },
+    {
+      "name": "sp2-5-confirmed",
+      "startEvent": {
+        "kind": "command",
+        "name": "goto-refuel",
+        "status": "SUCCESSFUL",
+        "device": "SP-HL-0006"
+      },
+      "offset": -1.5,
+      "duration": 6,
+      "camera": {
+        "rig": "follow",
+        "target": "SP-HL-0006",
+        "back": -12,
+        "up": 2.5,
+        "side": 8,
+        "fov": 40,
+        "lookHeight": 2.0
+      },
+      "focus": "SP-HL-0006",
+      "cards": false,
+      "route": false,
+      "kicker": "Fuel bay · Truck 6",
+      "tags": {
+        "SP-HL-0006": "Truck 6"
+      },
+      "chain": [
+        {
+          "text": "Fuel falls below 15 %",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "fuel_pct",
+            "below": 15,
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Low-fuel alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "ACTIVE",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Sent to the fuel bay",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SENT",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Alarm cleared",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "CLEARED",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Truck confirms the refuel",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0006"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "Tank full. The truck reports the job done.",
+          "tone": "platform",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0006"
+          },
+          "offset": 0.2,
+          "duration": 5.2
+        }
+      ]
+    },
+    {
+      "name": "sp2-6-back-to-work",
+      "startEvent": {
+        "kind": "timeline",
+        "device": "SP-HL-0006",
+        "rowKind": "working",
+        "contains": "back on its track"
+      },
+      "offset": -1,
+      "duration": 7,
+      "camera": {
+        "rig": "follow",
+        "target": "SP-HL-0006",
+        "back": 18,
+        "up": 7,
+        "side": -6,
+        "fov": 45,
+        "lookHeight": 2.0
+      },
+      "focus": "SP-HL-0006",
+      "cards": false,
+      "route": false,
+      "kicker": "Haul road · Truck 6",
+      "tags": {
+        "SP-HL-0006": "Truck 6"
+      },
+      "chain": [
+        {
+          "text": "Fuel falls below 15 %",
+          "kind": "scenario",
+          "event": {
+            "kind": "measurement",
+            "name": "fuel_pct",
+            "below": 15,
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Low-fuel alarm raised",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "ACTIVE",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Sent to the fuel bay",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SENT",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Alarm cleared",
+          "event": {
+            "kind": "alarm",
+            "key": "low-fuel",
+            "state": "CLEARED",
+            "device": "SP-HL-0006"
+          }
+        },
+        {
+          "text": "Truck confirms the refuel",
+          "event": {
+            "kind": "command",
+            "name": "goto-refuel",
+            "status": "SUCCESSFUL",
+            "device": "SP-HL-0006"
+          }
+        }
+      ],
+      "chips": [
+        {
+          "text": "Back hauling, four minutes after the alarm.",
+          "tone": "platform",
+          "event": {
+            "kind": "timeline",
+            "device": "SP-HL-0006",
+            "rowKind": "working",
+            "contains": "back on its track"
+          },
+          "offset": 0.8,
+          "duration": 5.8
+        }
+      ]
+    }
+  ]
+}

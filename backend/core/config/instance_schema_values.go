@@ -57,7 +57,7 @@ func (b *schemaBuilder) staticValues() {
 	enum("TracingConfiguration", "protocol", tracingProtocols...)
 	enum("MessagingConfiguration", "wireFormat", eventtime.WireLegacy.String(), eventtime.WireCompact.String())
 	enum("TokenAudienceConfiguration", "enforcement", string(TokenAudienceEnforce))
-	enum("TokenAudienceConfiguration", "unscopedClientCredentials", string(TokenAudienceObserve))
+	enum("TokenAudienceConfiguration", "unscopedClientCredentials", string(TokenAudienceObserve), string(TokenAudienceEnforce))
 	for _, name := range []string{"drainSeconds", "terminationGracePeriodSeconds"} {
 		b.field("ShutdownConfiguration", name)["minimum"] = 0
 	}

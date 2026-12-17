@@ -309,7 +309,7 @@ if [ "$MODE" = "verify" ]; then
     env DC_FLEET_PG_DSN="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
       python3 "$ROOT/hack/f6m-pg-controls.py" --pg-major "$f6m_major" \
         --image-id "$(docker inspect --format '{{.Image}}' "$CONTAINER")" --output "$f6m_report" &&
-      "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGSnapshotPlan 27 27 < "$f6m_report/clean.jsonl"
+      "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGSnapshotPlan 28 28 < "$f6m_report/clean.jsonl"
   ) || {
     echo "device-management's snapshot-planner real-Postgres suite FAILED" >&2
     exit 1
@@ -373,7 +373,7 @@ if [ "$MODE" = "verify" ]; then
     exit 1
   fi
   printf '%s\n' "$fleet_storage_out"
-  for storage_test in ReplayAndOldShape Counters PurgeLineWriter ErasureChunks ScalePlanning ScalePlanningCachedRead; do
+  for storage_test in ReplayAndOldShape Counters PurgeLineWriter ErasureChunks ScalePlanning ScalePlanningCachedRead PartitionedDueGenericPlan; do
     if ! grep -q -- "--- PASS: TestFleetExecutionV2Postgres$storage_test (" <<<"$fleet_storage_out"; then
       echo "device-management's protocol-2 storage PostgreSQL suite did not pass $storage_test" >&2
       exit 1

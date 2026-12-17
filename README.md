@@ -8,7 +8,7 @@
 **DeviceChain is an Apache 2.0 IoT platform you run on Kubernetes, ready for AI agents.** Devices connect over MQTT, HTTP, Sparkplug B or LwM2M, or through a LoRaWAN network server. Rules raise alarms and send commands back, and dashboards, over-the-air updates and multi-tenant access are built in. An optional [MCP server](https://docs.devicechain.io/concepts/mcp) lets Claude, Cursor or VS Code read devices, telemetry, alarms and commands with the signed-in user's own token, and an assistant's proposals to acknowledge or clear alarms wait for a person to approve them (Preview). There is no device cap and no enterprise edition.
 
 <p align="center">
-  <a href="https://devicechain.io/#see-it-run"><img src="branding/media/sitepulse-loop.webp" width="720" alt="A haul truck in a quarry runs low on fuel, turns off the haul road into the fuel bay while other trucks keep to their lanes, refuels and goes back to work."></a>
+  <a href="https://devicechain.io/#see-it-run"><img src="branding/media/sitepulse-loop.webp" width="720" alt="In a simulated quarry, DeviceChain sends a haul truck low on fuel to the fuel bay, where it refuels. A second truck with a leaking tyre is sent to the equipment yard only after the shift supervisor approves the move."></a>
   <br>
   <sub>Sitepulse, a simulated quarry. When Truck 6's fuel drops below 15%, DeviceChain raises an alarm and sends it to the fuel bay, and the truck refuels and gets back to work with nobody stepping in. A replay of a simulated shift recorded on DeviceChain, edited for length.</sub>
 </p>

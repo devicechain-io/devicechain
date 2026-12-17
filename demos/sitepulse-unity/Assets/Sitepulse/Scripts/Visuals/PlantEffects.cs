@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace DeviceChain.Sitepulse.Visuals
 {
@@ -12,7 +13,9 @@ namespace DeviceChain.Sitepulse.Visuals
     /// onto its stockpile, with dust where it lands, and a thin dust haze hangs over the crusher
     /// and the screen; the crusher's flywheels turn and the screen box shakes. It finds the
     /// plant's nodes (StackerHead, SideHeadRight, SideHeadLeft, Hopper, Screen, CrusherDischarge,
-    /// FlywheelLeft, FlywheelRight, ScreenBox) by name. Local presentation only.
+    /// FlywheelLeft, FlywheelRight, ScreenBox) by name. Rock lumps ride each of the four belts at the
+    /// belt's speed (the texture alone does not read from further than a few metres). Local
+    /// presentation only.
     /// </summary>
     [ExecuteAlways]
     public sealed class PlantEffects : MonoBehaviour, IQuarryEffect
@@ -25,16 +28,37 @@ namespace DeviceChain.Sitepulse.Visuals
         public float beltSpeed = 2.5f;
         [Tooltip("Metres of belt per repeat of the rock texture (ArtSource: 2 m, times the plant's scale).")]
         public float beltPeriod = 2.8f;
+        [Tooltip("Metres of belt between rock lumps.")]
+        public float lumpSpacing = 0.38f;
         [Tooltip("Flywheel speed (rad/s).")]
         public float flywheelSpeed = 4f;
         [Tooltip("Screen box shake: amplitude (m) and frequency (Hz), exaggerated so that it reads.")]
         public Vector2 screenShake = new Vector2(0.015f, 8f);
+
+        /// <summary>
+        /// The four belts, tail to head, in the plant's own unscaled metres, as ArtSource/props/build_props.py crusher_plant() lays
+        /// them out (its conveyor(a, b) calls): the feed out of the crusher pocket up to the screen, the main stacker straight on, the
+        /// side conveyors to the right and the left. Scaled by <see cref="PlantScale"/> like every vertex of the plant. The stacker's
+        /// head is checked against the StackerHead node when the lumps are built, so a drift between the two is a warning, not a belt
+        /// of rocks in mid-air.
+        /// </summary>
+        public static readonly (Vector3 Tail, Vector3 Head, float Width)[] Belts =
+        {
+            (new Vector3(0f, 0.95f - 2.9f / 1.4f, 5.4f), new Vector3(0f, 7.0f, 17.6f), 0.9f),
+            (new Vector3(0f, 1.5f, 20.6f), new Vector3(0f, 9.0f, 38.5f), 0.8f),
+            (new Vector3(1.0f, 1.1f, 19.7f), new Vector3(12.0f, 6.0f, 19.7f), 0.65f),
+            (new Vector3(-1.0f, 1.1f, 19.7f), new Vector3(-9.5f, 4.6f, 19.7f), 0.65f),
+        };
+
+        /// <summary>ArtSource PLANT_SCALE.</summary>
+        public const float PlantScale = 1.4f;
 
         /// <summary>The nodes of the plant that move, which must not be marked static.</summary>
         public static readonly string[] MovingNodes = { "FlywheelLeft", "FlywheelRight", "ScreenBox" };
 
         readonly List<ParticleSystem> systems = new List<ParticleSystem>();
         readonly List<(Renderer r, int slot)> belts = new List<(Renderer, int)>();
+        readonly List<(Transform lump, Vector3 from, Vector3 dir, float length, float phase)> lumps = new List<(Transform, Vector3, Vector3, float, float)>();
         MaterialPropertyBlock block;
         GameObject holder;
         Transform flywheelLeft, flywheelRight, screenBox;
@@ -55,6 +79,7 @@ namespace DeviceChain.Sitepulse.Visuals
         {
             systems.Clear();
             belts.Clear();
+            lumps.Clear();
             if (holder != null) DestroyImmediate(holder);
             holder = null;
         }
@@ -113,7 +138,73 @@ namespace DeviceChain.Sitepulse.Visuals
             flywheelRight = FleetRig.Find(plant, "FlywheelRight");
             screenBox = FleetRig.Find(plant, "ScreenBox");
             if (screenBox != null) screenRest = screenBox.localPosition;
+            BuildLumps();
             SetBelts(clock);
+        }
+
+        /// <summary>Rock lumps on each belt's load, spaced <see cref="lumpSpacing"/> apart with a fixed jitter, so every render of a moment is the same.</summary>
+        void BuildLumps()
+        {
+            if (effects.chunk == null || effects.rock == null) return;
+            var body = FleetRig.Find(plant, "Body") ?? plant;
+            // the glTF import may mirror x (right-handed to left-handed): find out from the two heads that are not on the centre line
+            var mirror = 1f;
+            Vector3 World(Vector3 local) => body.TransformPoint(new Vector3(local.x * mirror, local.y, local.z) * PlantScale);
+            float Miss()
+            {
+                var worst = 0f;
+                foreach (var (node, at) in new[] { ("StackerHead", new Vector3(0f, 9.0f, 39.2f)), ("SideHeadRight", new Vector3(12.35f, 5.9f, 19.7f)) })
+                {
+                    var n = FleetRig.Find(plant, node);
+                    worst = n == null ? float.PositiveInfinity : Mathf.Max(worst, Vector3.Distance(World(at), n.position));
+                }
+                return worst;
+            }
+
+            if (Miss() > 0.5f) mirror = -1f;
+            if (Miss() > 0.5f)
+            {
+                Debug.LogWarning("[sitepulse] plant effects: the belts' layout no longer matches the plant's StackerHead and SideHeadRight nodes; no rock lumps on the belts");
+                return;
+            }
+
+            var rng = new System.Random(20261216);
+            var parent = new GameObject("Belt Ore").transform;
+            parent.SetParent(holder.transform, false);
+            foreach (var (tail, headAt, width) in Belts)
+            {
+                Vector3 a = World(tail), b = World(headAt);
+                var dir = (b - a).normalized;
+                var up = Vector3.Cross(Vector3.Cross(dir, Vector3.up), dir).normalized;
+                if (up.y < 0f) up = -up;
+                var across = Vector3.Cross(up, dir).normalized;
+                // the load's top: belt_load's box sits 0.13 m off the belt line and is 0.12 m thick; trim the pulleys' ends
+                float length = Vector3.Distance(a, b) - 0.9f * PlantScale, lift = (0.19f) * PlantScale;
+                var from = a + dir * (0.45f * PlantScale) + up * lift;
+                for (float s = 0f; s < length; s += lumpSpacing)
+                {
+                    var go = new GameObject("Lump") { hideFlags = HideFlags.DontSave };
+                    go.transform.SetParent(parent, false);
+                    go.AddComponent<MeshFilter>().sharedMesh = effects.chunk;
+                    var mr = go.AddComponent<MeshRenderer>();
+                    mr.sharedMaterial = effects.rock;
+                    mr.shadowCastingMode = ShadowCastingMode.Off;
+                    var size = 0.2f + 0.2f * (float)rng.NextDouble();
+                    go.transform.localScale = new Vector3(size, size * (0.7f + 0.3f * (float)rng.NextDouble()), size);
+                    go.transform.rotation = Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f);
+                    var offset = across * ((float)rng.NextDouble() - 0.5f) * width * 0.4f * PlantScale;
+                    lumps.Add((go.transform, from + offset, dir, length, s + (float)rng.NextDouble() * lumpSpacing * 0.5f));
+                }
+            }
+        }
+
+        void SetLumps(float t)
+        {
+            foreach (var (lump, from, dir, length, phase) in lumps)
+            {
+                if (lump == null) continue;
+                lump.position = from + dir * Mathf.Repeat(phase + t * beltSpeed, length);
+            }
         }
 
         void SetBelts(float t)
@@ -150,6 +241,7 @@ namespace DeviceChain.Sitepulse.Visuals
             EnsureBuilt();
             clock += dt;
             SetBelts(clock);
+            SetLumps(clock);
             // the flywheels turn about their shaft (X); the screen box shakes along and across its deck
             var spin = Quaternion.Euler(Mathf.Repeat(clock * flywheelSpeed * Mathf.Rad2Deg, 360f), 0f, 0f);
             if (flywheelLeft != null) flywheelLeft.localRotation = spin;

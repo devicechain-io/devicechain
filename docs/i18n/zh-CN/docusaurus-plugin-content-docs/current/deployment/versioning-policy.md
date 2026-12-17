@@ -93,22 +93,22 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 `BulkChangeReadiness` 和 `BulkChangeEnforcement` 类型及其字段和枚举值，以及
 `dcctl bulk-change readiness` 命令。已弃用的 `fleetOperationReadiness`、
 `FleetOperationReadiness`、`FleetOperationEnforcement` 和 `dcctl fleet-op readiness`
-仍可使用，以兼容包括 v1.9 在内的客户端。更名不会重新计算预览期限。提升条件：**进入预览后经过两个次版本（默认）**。
+仍可使用，以兼容包括 v1.9 在内的客户端。更名不会重新计算预览期限。按默认的两个次版本规则，自 **v1.11** 起受兼容性保障。
 它们需要 `fleet:operate` 权限；具有受限范围的成员无法使用。
 
-在 **v1.10** 中，批量变更本身进入预览阶段：查询 `bulkChange`、`bulkChanges`、
+在 **v1.10** 中，最初的批量变更操作进入预览阶段：查询 `bulkChange`、`bulkChanges`、
 `bulkChangeLines`、`planBulkChange`、`previewBulkChangeResume` 和 `previewBulkChangeReversal`，
 变更操作 `createBulkChange`、`startBulkChange`、`pauseBulkChange`、`resumeBulkChange`、
 `abortBulkChange`、`reverseBulkChange` 和 `resolveAmbiguousBulkChangeLines`，以及它们专用的类型、
-输入、枚举值和错误码，还有除 `readiness` 和 `evidence` 之外的 `dcctl bulk-change` 命令。提升条件：**进入预览后经过两个次版本（默认）**。
+输入、枚举值和错误码，还有最初的 `dcctl bulk-change` 命令（不含 `readiness`、`state` 和 `evidence`）。按默认的两个次版本规则，自 **v1.12** 起受兼容性保障。
 规划、创建、启动、恢复、撤销和裁定需要 `device:write` 和 `fleet:operate`；暂停和中止需要
 `device:write`；读取需要 `device:read`。代理和服务身份以及具有受限范围的成员会被拒绝。
 
 在 **v1.11** 中，device-management 的意图观测查询进入预览层级：`configurationKeyStateDigest`、`configurationKeyState`、`groupTargetsIntersect`、`previewIntentBulkChange`、`bulkChangeGranteeStanding` 和 `intentBulkChangeReadiness`，以及它们专用的输入和结果类型与拒绝代码。它们供平台的自动化服务内部使用：每个查询只响应主体为该服务的服务令牌，个人、具有受限范围的成员和代理会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
 
-在 **v1.11** 中，设备群目标快照进入预览层级：查询 `fleetTargetSnapshot` 和 `fleetTargetSnapshotMembers`，变更操作 `createFleetTargetSnapshot`，以及它们专用的类型、输入和错误代码（参见[设备群目标快照](../reference/graphql-api.md#fleet-target-snapshots)）。提升条件：**进入预览后经过两个次版本（默认）**。三者都需要 `device:read`；具有受限范围的成员只能使用其访问权限所指定的组，代理和服务身份不能创建快照。
+在 **v1.11** 中，设备群目标快照进入预览层级：查询 `fleetTargetSnapshot` 和 `fleetTargetSnapshotMembers`，变更操作 `createFleetTargetSnapshot`，以及它们专用的类型、输入和错误代码（参见[设备群目标快照](../reference/graphql-api.md#fleet-target-snapshots)）。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。三者都需要 `device:read`；具有受限范围的成员只能使用其访问权限所指定的组，代理和服务身份不能创建快照。
 
-在 **v1.12** 中，设备群状态汇总进入预览层级：查询 `fleetStateSummary` 及其专用的类型、输入和枚举，以及 `dcctl bulk-change state` 命令及其参数和输出（参见[设备群状态汇总](../reference/graphql-api.md#fleet-state-summaries)）。提升条件：**进入预览后经过两个次版本（默认）**。该查询需要 `device:read`；对具有受限范围的成员，只统计它可以读取的设备。
+在 **v1.12** 中，设备群状态汇总进入预览层级：查询 `fleetStateSummary` 及其专用的类型、输入和枚举，以及 `dcctl bulk-change state` 命令及其参数和输出（参见[设备群状态汇总](../reference/graphql-api.md#fleet-state-summaries)）。按默认的两个次版本规则，自 **v1.14** 起受兼容性保障。该查询需要 `device:read`；对具有受限范围的成员，只统计它可以读取的设备。
 
 在 **v1.11** 中，自动化区域的 `previewIntent` 查询进入预览层级，以及它的 `IntentPreview` 和 `IntentPreviewDeclaration` 类型与资格代码。它需要同时具备 `intent:write` 和 `device:read`；代理和服务身份以及具有受限范围的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
 
@@ -120,7 +120,6 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 
 在 **v1.11** 中，`dcctl doctor` 进入预览层级：该命令、它的标志（`--instance`、`--kube-context`、`--json`、`--expect-fail`、`--timeout`）、它输出的检查标识（`db-secret`、`migration`、`privileges`、`serving-pods`、`config-wiring`、`config-document`、`runtime-load`、`broker-anonymous`）、它们的状态以及退出状态（0、1 和 2）。它不新增平台的任何对外服务接口：它读取集群。提升条件：**进入预览后经过两个次版本（默认）**。
 
-在 **v1.11** 中，设备群目标快照进入预览层级：查询 `fleetTargetSnapshot` 和 `fleetTargetSnapshotMembers`，变更操作 `createFleetTargetSnapshot`，以及它们专用的类型、输入和错误代码（参见[设备群目标快照](../reference/graphql-api.md#fleet-target-snapshots)）。提升条件：**进入预览后经过两个次版本（默认）**。三者都需要 `device:read`；具有受限范围的成员只能使用其访问权限所指定的组，代理和服务身份不能创建快照。
 
 在 **v1.10** 中，`dcctl setup local` 进入预览层级：`dcctl setup` 和 `dcctl setup local` 命令、它们的标志（`--kube-context`、`--cluster`、`--compact`、`--ha`、`--expose-lan`、`--no-splash`）、它们的屏幕以及退出状态（参见[引导式设置](./install-terminal-ui.md#setup-local)）。提升条件：**进入预览后经过两个次版本（默认）**。它所运行的 `dcctl install` 和 `dcctl bootstrap` 仍受覆盖，且不受其影响。
 
@@ -131,7 +130,7 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 在 **v1.14** 中，签名批量变更证据加入预览层级：device-management 的 `bulkChangeEvidenceExport`
 查询及其专用类型和代码、证据下载路径和证据文件格式、管理 API 的 `initializeBulkChangeEvidenceIssuer`
 和 `bulkChangeEvidenceTrust`，以及 `dcctl bulk-change evidence` 及其子命令、标志和输出。
-提升条件：**进入预览后经过两个次版本（默认）**。参见[签名证据](../guides/bulk-changes.md#signed-evidence)。
+按默认的两个次版本规则，自 **v1.16** 起受兼容性保障。参见[签名证据](../guides/bulk-changes.md#signed-evidence)。
 
 在 **v1.14** 中，仪表板公开分享链接加入预览层级：dashboard-management 的 `dashboardShareLinks`
 查询及其 `createDashboardShareLink`、`revokeDashboardShareLink` 和 `revokeDashboardShareLinks`
@@ -142,7 +141,18 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 在 **v1.16** 中，快照批量变更能力发现加入预览层级：device-management 的
 `bulkChangeSnapshotCapabilities` 查询及其 `BulkChangeSnapshotCapabilities` 类型。它将审查契约版本、
 驱动协议、支持的变更种类和各项上限与快照启动是否已激活分开报告。需要 `fleet:operate`；
-带范围的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
+带范围的成员会被拒绝。能力发现在 v1.17 中仍处于预览阶段，按默认的两个次版本规则，自 **v1.18** 起将受兼容性保障。
+
+以下[批量变更](../guides/bulk-changes.md)新增功能处于预览阶段，目前没有晋升日期。现有操作和命令行选项的兼容性保障保持不变。
+
+| 新增功能 | 进入预览的版本 |
+| --- | --- |
+| 对显式设备列表使用 `facets.set`，包括通过 `dcctl bulk-change` 使用该功能 | v1.16 |
+| 对显式设备列表使用 `devices.setEnabled` 和 `groups.membership` | v1.17 |
+| 显式启用后，使用 `createBulkChange` 的 `snapshotToken`、`snapshotKeys` 和 `snapshotWaves` 对快照执行 `config.set` | v1.17 |
+| `tenantGovernance` 中按租户层级设置的快照限额（`fleetTargetsPerOperation`、`fleetUnpostedLines`、`fleetEvidenceOpenLines`、`fleetRetainedLines` 和 `fleetAttemptsPerSecond`） | v1.17 |
+
+每一项都由涵盖它的版本在发布说明中宣布晋升，而不是按日历自动晋升。
 
 在 **v1.17** 中，两项管理查询进入预览阶段。ai-inference 的 `tenantInferenceUsage` 统计已接纳的推理请求，outbound-connectors 的 `tenantConnectorUsage` 统计尝试发送的次数。两者都需要 `usage:read` 权限。这些查询及其每日结果（`TenantInferenceUsageDay` 和 `TenantConnectorUsageDay`）在**进入预览后经过两个次版本（默认）**即受兼容性承诺保障。
 

@@ -48,6 +48,7 @@ begin_phase() {
 
 finish_shadow() {
   local rc=$?
+  trap '' INT TERM HUP
   trap - EXIT
   # Record the verdict before any restore, hold release or pod deletion.
   record_phase "$rc" || rc=1
@@ -64,6 +65,13 @@ start_shadow() {
   : >"${DC_CLAIMS_EVIDENCE:?}"
   begin_phase setup current all
   trap finish_shadow EXIT
+  trap_signals
+}
+
+trap_signals() {
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
 }
 
 selftest_evidence() (
@@ -381,19 +389,374 @@ PODS
   extra='{"area":"device-management","code":"PATH_OBSERVATION_MISSING","subject":"shared_attribute"}'
   has_blocker "$extra" "$(jq --argjson b "$extra" '.data.tenantControlAdmissionReadiness.blockers=[$b]' <<<"$clean")" || die "a planted blocker was not found"
   ! has_blocker "$extra" "$(jq '.data.tenantControlAdmissionReadiness.blockers=[]' <<<"$clean")" || die "a repaired path passed as the planted blocker"
-  [[ "$(declare -f defect)" == *'probe "$expected" "$reply" "$blocker"'* ]] || die "a planted defect is not required in the accepted reply"
+  [[ "$(declare -f defect)" == *'probe "$expected" "$blocker"'* ]] || die "a planted defect is not required in the accepted reply"
   # A terminating writer is refreshed BEFORE its deletion, and nothing slow runs between the delete and the census.
   local body
   body="$(declare -f mixed)"
   body="${body#*terminating\)}"
   body="${body%%;;*}"
-  [[ "$body" == *'write_effect'*'terminate_copy'* && "$body" != *'terminate_copy'*'write_effect'* ]] ||
+  [[ "$body" == *'write_effect'*'wait_policy'*'terminate_copy'* && "$body" != *'terminate_copy'*'write_effect'* ]] ||
     die "the terminating writer is not refreshed before its deletion"
   # The retry must wait out the readiness interval (the journal's is one second).
   (( readiness_gap > 1 )) || die "readiness retries are not spaced"
   [[ "$(declare -f probe)" == *'sleep "$readiness_gap"'* ]] || die "probe retries without waiting"
+  selftest_cd
+  selftest_policy
+  selftest_stale
   echo "Claim rig judges passed (fixtures only)"
 }
+
+# Exercise the real enqueue loop. Record each submitted token on stderr so
+# even a failure followed by a successful retry cannot hide a bad decision.
+selftest_cd() (
+  local run=r sequence=0 phase_attempts=0 hold=h cd_db=cd cd_url=endpoint planted=true
+  local control_attempts=0 unavailable_budget=1 outcome rc got want
+  request() {
+    jq -jr '.variables.r.token' >&2
+    echo '{"createCommandBatch":{"batch":{"accepted":1}}}'
+  }
+  sleep() { [[ "$1" == 2 ]] || die "wrong retry wait"; }
+  sql() {
+    [[ "$1" == cd && "$2" == *"b.token='r-$sequence'"* ]] || die "wrong command"
+    if [[ "$2" == *delivery_attempts* ]]; then
+      if [[ "$outcome" == attempts ]]; then echo 1; else echo 0; fi
+      return
+    fi
+    [[ "$2" == *"j.effect_id=c.token AND j.attempt=c.id"* ]] || die "wrong receipt"
+    local row='"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE","claim_token":""'
+    case "$outcome:$sequence" in
+      wrong:*|wrong_final:2) row='"result":"ADMITTED","reason":"NONE","claim_token":""' ;;
+      timeout:*) row='"result":"UNKNOWN","reason":"TIMEOUT","claim_token":""' ;;
+      token:*) row='"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE","claim_token":"h"' ;;
+      clean:*|busy:2) row='"result":"WOULD_REFUSE","reason":"CONTROL_HOLD","claim_token":"h"' ;;
+    esac
+    echo '[{"mode":"SHADOW","action":"CONTINUE","baseline":"COMMITTED",'"$row"'}]'
+  }
+  for outcome in clean busy stuck wrong wrong_final timeout token attempts; do
+    rc=0
+    got="$(write_effect "$cd_area" "$cd_url" 2>&1 >/dev/null)" || rc=$?
+    case "$outcome" in
+      clean) want='0:r-1' ;;
+      busy) want='0:r-1r-2' ;;
+      stuck) want='1:r-1r-2claim rig: the claim store stayed unavailable for r-2 (2 writes)' ;;
+      wrong_final) want='1:r-1r-2claim rig: ["receipt"]' ;;
+      attempts) want='1:r-1claim rig: ["effect"]' ;;
+      *) want='1:r-1claim rig: ["receipt"]' ;;
+    esac
+    [[ "${rc}:${got%% for \{*}" == "$want" ]] || die "CD $outcome: expected $want, got $rc:$got"
+  done
+)
+
+selftest_policy() (
+  local dm_db=dm cd_db=cd dm_url=d cd_url=c elapsed=0 scenario rc got
+  local dm_fresh cd_fresh
+  [[ "$(declare -f probe)" == *'wait_policy'*'reply="$(readiness)"'* ]] || die "probe did not wait for policy refresh"
+  sleep() {
+    elapsed=$((elapsed+$1))
+    if [[ "$scenario" == delayed && "$elapsed" -ge 33 ]]; then cd_fresh=t; fi
+  }
+  sql() {
+    [[ "$2" == *"synced_at > now()-interval '40 seconds'"*"WHERE tenant_id='east'"* ]] || die "wrong policy read"
+    case "$1" in
+      dm) echo "$dm_fresh" ;;
+      cd) echo "$cd_fresh" ;;
+      *) die "wrong policy database" ;;
+    esac
+  }
+  write_effect() {
+    case "$1:$2" in
+      "$dm:d")
+        dm_fresh=t
+        if [[ "$scenario" == aging ]]; then cd_fresh=f; fi
+        ;;
+      "$cd_area:c")
+        if [[ "$scenario" != stuck && "$scenario" != delayed ]]; then cd_fresh=t; fi
+        ;;
+      *) die "wrong owner refreshed" ;;
+    esac
+    printf '%s@%s ' "$2" "$elapsed" >&2
+  }
+  for scenario in clean dm-stale both-stale aging delayed stuck; do
+    dm_fresh=t cd_fresh=t
+    case "$scenario" in
+      dm-stale|aging) dm_fresh=f ;;
+      both-stale) dm_fresh=f cd_fresh=f ;;
+      delayed|stuck) cd_fresh=f ;;
+    esac
+    rc=0
+    got="$(wait_policy 2>&1)" || rc=$?
+    case "$scenario" in
+      clean) [[ "$rc:$got" == 0: ]] ;;
+      dm-stale) [[ "$rc:$got" == '0:d@0 ' ]] ;;
+      both-stale) [[ "$rc:$got" == '0:d@0 c@0 ' ]] ;;
+      aging) [[ "$rc:$got" == '0:d@0 c@3 ' ]] ;;
+      delayed) [[ "$rc:$got" == '0:c@0 c@3 c@6 c@9 c@12 c@15 c@18 c@21 c@24 c@27 c@30 ' ]] ;;
+      stuck) [[ "$rc:$got" == '1:c@0 c@3 c@6 c@9 c@12 c@15 c@18 c@21 c@24 c@27 c@30 c@33 claim rig: policy projections did not refresh (DM fresh=t, CD fresh=f)' ]] ;;
+    esac || die "policy $scenario: $rc:$got"
+  done
+  local extra='{"area":"command-delivery","code":"POLICY_FLOOR_STALE","subject":""}'
+  if jq --argjson b "$extra" '.data.tenantControlAdmissionReadiness.blockers+=[$b]' <<<"$blocked" |
+    judge_readiness '[{"area":"device-management","code":"LIVE_OLD_WRITER","subject":"old-dm"}]'; then
+    die "accepted an extra stale policy"
+  fi
+)
+
+# The stale controls end to end, through stale, defect and probe, with the
+# cluster replaced by files. The race this guards: the floor sync rewrites
+# synced_at every second, and probe re-reads readiness whenever the observed
+# paths move, so an unpinned plant was gone by the re-read and the drill failed
+# with CLAIM_FLOOR_STALE missing. Every scenario but the clean one must go red.
+selftest_stale() {
+  local scenario got rc want fixture missing
+  # The pin is in place before the plant's UPDATE, in its transaction, and
+  # catches the refreshers' upserts and the verdict expiry's delete, recording
+  # the stamp each refresh offered; the restore drops it, then writes back the
+  # later of the saved stamp and the newest refresh the pin swallowed.
+  local plant undo held args=() table='"command-delivery".command_control_floors'
+  mapfile -d '' args < <(
+    run=r tenant=east dm_db=dm cd_db=cd
+    sql() { if [[ "$1" == dm ]]; then echo CREATE; else echo 1; fi; }
+    defect() {
+      case "$2" in
+        CLAIM_FLOOR_STALE|COMMAND_VERDICT_STALE) printf '%s\0%s\0%s\0' "$4" "$5" "$6" ;;
+      esac
+    }
+    store_controls
+    # Distinct sentinels catch a swap between selection and continued activity.
+    stale "$cd_area" COMMAND_VERDICT_STALE command_control_verdicts refresh_after tenant_id,placement_epoch,incarnation,command_id \
+      "AND command_id IN (41)" "AND bool_or(b.command_id IN (42))"
+  )
+  plant="${args[0]:-}"; undo="${args[1]:-}"; held="${args[2]:-}"
+  [[ "$plant" =~ ^BEGIN\;.*"CREATE TRIGGER \"r-pin\" BEFORE UPDATE OR DELETE ON $table FOR EACH ROW".*"UPDATE $table t SET synced_at='2000-01-01 00:00:00+00'"[^\;]*"; COMMIT;"$ &&
+     "$plant" != *COMMIT\;*COMMIT\;* && "$plant" == *"NEW.synced_at := OLD.synced_at"* && "$plant" == *"THEN RETURN NULL"* &&
+     "$plant" == *"SET offered = greatest(b.offered, NEW.synced_at) WHERE b.tenant_id=OLD.tenant_id AND b.placement_epoch=OLD.placement_epoch AND b.incarnation=OLD.incarnation;"*"NEW.synced_at := OLD.synced_at"* ]] ||
+    die "the planted stale floor is not pinned in the plant's own transaction: $plant"
+  local backup='"command-delivery"."r-stamps"' pin='"command-delivery"."r-pin"'
+  [[ "$plant" == *"LOCK TABLE $table IN SHARE ROW EXCLUSIVE MODE;"*"CREATE TABLE $backup AS SELECT"* ]] ||
+    die "the snapshot precedes writer exclusion"
+  local guard="IF to_regclass('$backup') IS NOT NULL THEN"
+  [[ "$undo" == "BEGIN;"*"DROP TRIGGER IF EXISTS \"r-pin\" ON $table;"*"DROP FUNCTION IF EXISTS $pin();"* &&
+     "$undo" == *"DROP FUNCTION IF EXISTS $pin();"*"$guard"* &&
+     "$undo" == *"$guard"*"UPDATE $table t SET synced_at=greatest(b.stamp, b.offered)"*"AND t.synced_at='2000-01-01 00:00:00+00';"*"END IF;"*"DROP TABLE IF EXISTS $backup; COMMIT;" ]] ||
+    die "the pin restore is incomplete or unsafe to replay"
+  [[ "$held" == "SELECT count(*) > 0 AND "* ]] || die "the pinned floor has no hold check: $held"
+  local active="SELECT id FROM \"$cd_area\".commands WHERE tenant_id='east' AND deleted_at IS NULL AND status IN ('QUEUED','HELD','PARKED','SENT')"
+  [[ "${args[3]:-}" == *"AND command_id IN ($active);"* && "${args[5]:-}" == *"AND bool_or(b.command_id IN ($active))"* ]] ||
+    die "a pinned verdict must belong to a command that is still active"
+  [[ "${args[6]:-}" == *"FROM \"command-delivery\".command_control_verdicts WHERE tenant_id='east' AND command_id IN (41);"* &&
+     "${args[8]:-}" == *"false)) AND bool_or(b.command_id IN (42))"*"FROM $backup b LEFT JOIN"* ]] ||
+    die "the verdict lost its selection or continued activity check"
+  fixture='{"data":{"tenantControlAdmissionPolicy":{"effectiveMode":"SHADOW","activationRevision":"1"},
+    "tenantControlAdmissionReadiness":{"tenant":"east","effectiveMode":"SHADOW","active":false,"prepared":true,"ready":true,"blockers":[]}}}'
+  missing='claim rig: wanted [{"area":"command-delivery","code":"CLAIM_FLOOR_STALE","subject":""}], got '"$(jq -c . <<<"$fixture")"
+  # P = path sample, R = readiness. Include recovery in the clean trace.
+  for scenario in clean absent moved lost unpinned; do
+    rc=0
+    got="$(stale_scenario "$scenario" "$fixture" 2>&1 >/dev/null)" || rc=$?
+    case "$scenario" in
+      clean)    want="0:PRPPRP" ;;
+      absent)   want="1:PRP$missing" ;;
+      moved)    want="1:PRPPRP$missing" ;;
+      lost)     want="1:PRPclaim rig: the planted CLAIM_FLOOR_STALE did not hold through every readiness read" ;;
+      unpinned) want="1:claim rig: the planted CLAIM_FLOOR_STALE is not pinned against its refresher" ;;
+    esac
+    [[ "$rc:$got" == "$want" ]] || die "$scenario: expected $want, got $rc:$got"
+  done
+  selftest_undo
+  selftest_pin_exit
+  selftest_activation_exit
+  echo "Stale controls passed: pinned, held through every read, and red when the blocker is absent"
+}
+
+# Disconnect at each non-stale plant. The pending cleanup must already
+# point at the right database and be safe before or after a committed undo.
+selftest_undo() (
+  local run=r tenant=east dm_db=dm cd_db=cd base='[]' restore="" phase_attempts=0
+  local backup table area code db
+  begin_phase() { :; }
+  current_paths() { echo '[]'; }
+  sleep() { :; }
+  wait_policy() { :; }
+  sql() {
+    case "$2" in
+      SELECT*pg_get_triggerdef*) echo 'CREATE TRIGGER fixture' ;;
+      SELECT*pg_trigger*) echo 1 ;;
+      *)
+        [[ "$restore" == "$undo" && -n "$restore" && "$1" == "$db" ]] || die "unarmed $code"
+        return 1 ;;
+    esac
+  }
+  local args=() i got rc
+  mapfile -d '' args < <(
+    defect() { if [[ "$2" != *_STALE ]]; then printf '%s\0' "$@"; fi; }
+    store_controls
+  )
+  [[ "${#args[@]}" == 25 ]] || die "missing non-stale control"
+  for ((i=0;i<25;i+=5)); do
+    area="${args[i]}"; code="${args[i+1]}"; db="dm"
+    if [[ "$area" == "$cd_area" ]]; then db="cd"; fi
+    case "$code" in
+      PATH_OBSERVATION_MISSING)
+        backup="\"$area\".\"r-backup\""; table="\"$area\".control_admission_journal"
+        [[ "${args[i+4]}" == *"IF to_regclass('$backup') IS NOT NULL THEN"*"INSERT INTO $table SELECT * FROM $backup;"*"DROP TABLE $backup;"*"END IF;"* ]] ||
+          die "path restore is not replayable" ;;
+      DATABASE_GUARD_MISSING)
+        [[ "${args[i+4]}" == 'BEGIN; DROP TRIGGER IF EXISTS dc_enforce_control_write ON "device-management".entity_attributes; CREATE TRIGGER fixture; ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_control_write; COMMIT;' ]] ||
+          die "guard restore is not replayable" ;;
+    esac
+    rc=0
+    got="$(defect "${args[@]:i:5}" 2>&1)" || rc=$?
+    [[ "$rc:$got" == "1:claim rig: could not plant $code" ]] || die "$area $code: $rc:$got"
+  done
+)
+
+selftest_activation_exit() (
+  local event expected rc got
+  judge_readiness() { cat >/dev/null; }
+  clone() { kill -s "$event" "$BASHPID"; exit 77; }
+  k() {
+    [[ "$*" == "delete deployment -l claim-rig=$run --cascade=foreground --wait=true --timeout=120s" ]] || exit 78
+    kill -s "$event" "$BASHPID"
+    echo deleted
+  }
+  for event in INT TERM HUP; do
+    case "$event" in INT) expected=130 ;; TERM) expected=143 ;; HUP) expected=129 ;; esac
+    rc=0
+    got="$(activation /bin/true kind-test dci-test east west 2>&1)" || rc=$?
+    [[ "$rc:$got" == "$expected:deleted" ]] || die "activation $event: $rc:$got"
+  done
+)
+
+selftest_pin_exit() (
+  local dir event rc expected error
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  DC_CLAIMS_EVIDENCE="$dir/evidence"; DC_CLAIMS_MARKER="$dir/marker"; DC_CLAIMS_BINDING="test"
+  dm_db=dm; cd_db="cd"; run=r; tenant=east; base='[]'; hold=h; dm_url=original; pids=(101)
+  wait_policy() { :; }
+  candidate() { [[ "$1" == "$dm" ]] && echo replacement; }
+  forward() { [[ "$1" == replacement ]] || return 1; url=new; pids+=(102); }
+  request() {
+    if [[ "$1" == original && ( "$event" == TERM || "$event" == HUP ) ]]; then return 1; fi
+    jq -e '.variables.t=="h" and (.query|contains("releaseControlHold"))' >/dev/null || return 1
+    echo "$1" >>"$dir/$event.released"
+    echo '{"releaseControlHold":{"token":"h"}}'
+  }
+  kill() {
+    if [[ "$1" == -s ]]; then builtin kill "$@"; else echo "$1" >>"$dir/$event.killed"; fi
+  }
+  k() {
+    [[ "$*" == "delete deployment,role,rolebinding,serviceaccount -l claim-rig=r --cascade=foreground --wait=true --timeout=120s" ]] ||
+      die "unexpected cleanup: $*"
+    touch "$dir/$event.deleted"
+  }
+  sleep() { :; }
+  sql() {
+    case "$2" in
+      *"CREATE TRIGGER"*)
+        if [[ "$event" == disconnect ]]; then return 1; fi
+        kill -s "$event" "$BASHPID"
+        exit 77 ;;
+      *"DROP TRIGGER"*) echo "$1" >>"$dir/$event" ;;
+      *) exit 78 ;;
+    esac
+  }
+  for event in disconnect INT TERM HUP; do
+    case "$event" in
+      disconnect) expected=1 ;; INT) expected=130 ;; TERM) expected=143 ;; HUP) expected=129 ;;
+    esac
+    rc=0
+    ( start_shadow
+      tmp="$(mktemp -d "$dir/work.XXXXXX")"; restore=""; cleanup_ready=true
+      stale "$cd_area" CLAIM_FLOOR_STALE command_control_floors synced_at tenant_id,placement_epoch,incarnation ""
+      exit 79
+    ) 2>"$dir/error" || rc=$?
+    error=""
+    if [[ "$event" == disconnect ]]; then error="claim rig: could not plant CLAIM_FLOOR_STALE"; fi
+    [[ "$(<"$dir/error")" == "$error" ]] || die "$event: unexpected stderr: $(<"$dir/error")"
+    if compgen -G "$dir/work.*" >/dev/null; then die "$event left the temporary directory"; fi
+    [[ -f "$dir/$event.released" && -f "$dir/$event.killed" ]] || die "$event skipped hold or forward cleanup"
+    if [[ "$event" == TERM || "$event" == HUP ]]; then
+      [[ "$(<"$dir/$event.released")" == new && "$(<"$dir/$event.killed")" == $'101\n102' ]] || die "$event lost the hold or forward"
+    else
+      [[ "$(<"$dir/$event.released")" == original && "$(<"$dir/$event.killed")" == 101 ]] || die "$event skipped hold or forward cleanup"
+    fi
+    [[ "$rc" == "$expected" && ! -e "$DC_CLAIMS_MARKER" && -f "$dir/$event" && "$(<"$dir/$event")" == cd ]] ||
+      die "$event failed to undo the pin exactly once (rc=$rc)"
+    [[ -f "$dir/$event.deleted" ]] || die "$event left the run's resources behind"
+    jq -se --argjson rc "$expected" 'last | .phase=="defect" and .exit_code==$rc' "$DC_CLAIMS_EVIDENCE" >/dev/null ||
+      die "$event did not record the failure"
+  done
+)
+
+# stale_scenario <clean|absent|moved|lost|unpinned> <fixture> runs the CLAIM_FLOOR_STALE
+# control against fixtures and fails wherever the drill would:
+#   clean    the blocker is listed until the restore, and the pin holds;
+#   absent   readiness never lists the blocker (a floor that is not stale);
+#   moved    the paths move after the first read, and the re-read lacks it;
+#   lost     every read lists it, but the planted stamp did not survive them;
+#   unpinned the stale defect is planted without a pin.
+stale_scenario() (
+  local dir
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  local scenario="$1" fixture="$2"
+  tenant=east; dm_db="dm"; cd_db="cd"; dm_url="dm"; cd_url="cd"; tmp="$dir"; admin_url=fixture; run=selftest
+  phase=""; phase_attempts=0; base='[]'; restore=""; observed=false
+  begin_phase() { :; }
+  sleep() { :; }
+  wait_policy() { :; }
+  # The recovery writes drive the refreshers, so they must not run under the pin.
+  write_effect() {
+    if [[ -f "$dir/planted" && ! -f "$dir/restored" ]]; then die "a recovery write ran under the pin"; fi
+  }
+  unchanged() { :; }
+  curl() { cat >/dev/null; echo '{"data":{"setTenantControlAdmissionPolicy":null},"errors":[{"message":"requestedMode must be INHERIT or SHADOW"}]}'; }
+  # count <name> increments a counter kept on disk: readiness and the path
+  # list are read in command substitutions, which cannot set variables.
+  count() {
+    local n=0
+    if [[ -f "$dir/$1" ]]; then n="$(<"$dir/$1")"; fi
+    echo $((n+1)) >"$dir/$1"
+    echo $((n+1))
+  }
+  sql() {
+    case "$2" in
+      *"CREATE TRIGGER"*) touch "$dir/planted" ;;
+      *"DROP TRIGGER"*) touch "$dir/restored" ;;
+      "SELECT count(*) > 0"*) if [[ "$scenario" == lost && "$(count held)" -gt 1 ]]; then echo f; else echo t; fi ;;
+      *) die "unexpected statement $2" ;;
+    esac
+  }
+  current_paths() {
+    printf P >&2
+    if [[ "$scenario" == moved && "$(count paths)" == 1 ]]; then
+      echo '[{"area":"command-delivery","code":"PATH_OBSERVATION_MISSING","subject":"command_dispatch"}]'
+    else
+      echo '[]'
+    fi
+  }
+  readiness() {
+    printf R >&2
+    local listed=false
+    if [[ -f "$dir/planted" && ! -f "$dir/restored" ]]; then listed=true; fi
+    case "$scenario" in
+      absent) listed=false ;;
+      moved) if [[ "$(count reads)" != 1 ]]; then listed=false; fi ;;
+    esac
+    if [[ "$listed" == true ]]; then
+      jq -c '.data.tenantControlAdmissionReadiness |= (.blockers=[{area:"command-delivery",code:"CLAIM_FLOOR_STALE",subject:""}] | .prepared=false | .ready=false)' <<<"$fixture"
+    else
+      jq -c . <<<"$fixture"
+    fi
+  }
+  if [[ "$scenario" == unpinned ]]; then
+    defect "$cd_area" CLAIM_FLOOR_STALE "" "BEGIN; CREATE TRIGGER x; COMMIT;" "BEGIN; DROP TRIGGER x; COMMIT;"
+  else
+    stale "$cd_area" CLAIM_FLOOR_STALE command_control_floors synced_at tenant_id,placement_epoch,incarnation ""
+  fi
+  [[ -f "$dir/restored" ]] || die "the planted stamp was not restored"
+)
 
 k() { kubectl --context "$context" -n "$ns" "$@"; }
 sql() {
@@ -401,15 +764,24 @@ sql() {
     -U postgres -d "$1" <<<"$2" | tr -d '\r'
 }
 
+release_hold() {
+  local mutation reply target
+  mutation="$(jq -nc --arg t "$hold" '{query:"mutation($t:String!){releaseControlHold(token:$t){token}}",variables:{t:$t}}')" || return 1
+  # A group TERM or HUP can take down the original forward before EXIT.
+  if ! reply="$(request "$dm_url" access <<<"$mutation")"; then
+    target="$(candidate "$dm")" || return 1
+    forward "$target" || return 1
+    reply="$(request "$url" access <<<"$mutation")" || return 1
+  fi
+  jq -e --arg h "$hold" '.releaseControlHold.token==$h' <<<"$reply" >/dev/null
+}
+
 cleanup() {
   local rc=0 pid
   if [[ -n "$restore" ]]; then sql "$restore_db" "$restore" || rc=1; fi
-  if [[ -n "$hold" ]]; then
-    jq -nc --arg t "$hold" '{query:"mutation($t:String!){releaseControlHold(token:$t){token}}",variables:{t:$t}}' |
-      request "$dm_url" access | jq -e --arg h "$hold" '.releaseControlHold.token==$h' >/dev/null || rc=1
-  fi
+  if [[ -n "$hold" ]]; then release_hold || rc=1; fi
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
-  k delete deployment,role,rolebinding,serviceaccount -l "claim-rig=$run" --wait=true --timeout=120s >/dev/null || rc=1
+  k delete deployment,role,rolebinding,serviceaccount -l "claim-rig=$run" --cascade=foreground --wait=true --timeout=120s >/dev/null || rc=1
   rm -f "$tmp"/{identity,access,forward} || rc=1
   rmdir "$tmp" || rc=1
   return "$rc"
@@ -419,16 +791,19 @@ cleanup() {
 forward() {
   local pod="$1" port i pid
   : >"$tmp/forward"
-  kubectl --context "$context" -n "$ns" port-forward "pod/$pod" :8080 >"$tmp/forward" 2>&1 &
+  # EXIT ignores signals during cleanup. Its replacement forward must
+  # still respond to the TERM sent to every tracked child.
+  ( trap - TERM HUP; exec kubectl --context "$context" -n "$ns" port-forward "pod/$pod" :8080 ) >"$tmp/forward" 2>&1 &
   pid=$!
   pids+=("$pid")
   for ((i=0; i<80; i++)); do
-    kill -0 "$pid" || die "forward lost for $pod"
+    kill -0 "$pid" || { echo "claim rig: forward lost for $pod" >&2; return 1; }
     port="$(sed -nE 's/^Forwarding from 127\.0\.0\.1:([0-9]+) .*/\1/p' "$tmp/forward")"
     if [[ "$port" =~ ^[0-9]+$ ]]; then url="http://127.0.0.1:$port/graphql"; return; fi
     sleep .25
   done
-  die "no forward for $pod"
+  echo "claim rig: no forward for $pod" >&2
+  return 1
 }
 
 request() {
@@ -558,20 +933,35 @@ with_paths() {
   jq -ce --argjson p "$2" '[.[] | select(.code!="PATH_OBSERVATION_MISSING")] + $p' <<<"$1"
 }
 
+# Policy refresh runs only on journal traffic and can skip a turn for
+# 30 seconds. Leave 20 seconds of the 60-second lifetime for the census.
+# Check both owners again after each write, since the other can age out.
+wait_policy() {
+  local d c i
+  for ((i=0;i<=12;i++)); do
+    d="$(sql "$dm_db" "SELECT synced_at > now()-interval '40 seconds' FROM \"$dm\".control_admission_policies WHERE tenant_id='$tenant'")"
+    c="$(sql "$cd_db" "SELECT synced_at > now()-interval '40 seconds' FROM \"$cd_area\".control_admission_policies WHERE tenant_id='$tenant'")"
+    [[ "$d" == t && "$c" == t ]] && return 0
+    [[ "$d" =~ ^[tf]$ && "$c" =~ ^[tf]$ ]] || die "missing policy projection"
+    (( i < 12 )) || die "policy projections did not refresh (DM fresh=$d, CD fresh=$c)"
+    if [[ "$d" == f ]]; then write_effect "$dm" "$dm_url"; fi
+    if [[ "$c" == f ]]; then write_effect "$cd_area" "$cd_url"; fi
+    sleep 3
+  done
+}
+
 probe() {
-  local want="$1" preset="${2:-}" must="${3:-}" expected reply revision before after i n
+  local want="$1" must="${2:-}" expected reply revision before after i n
+  # These two windows are primed before deletion or planting. Traffic
+  # inside them could outlive the pod or recreate the removed observations.
+  if [[ -z "$must" && ! ( "$phase" == mixed && "$scenario" == terminating ) ]]; then wait_policy; fi
   for ((n=0;n<6;n++)); do
     for ((i=0;i<5;i++)); do
       before="$(current_paths)"
-      if [[ -n "$preset" ]]; then
-        reply="$preset"
-      else
-        phase_attempts=$((phase_attempts+1))
-        reply="$(readiness)"
-      fi
+      phase_attempts=$((phase_attempts+1))
+      reply="$(readiness)"
       after="$(current_paths)"
       [[ "$before" != "$after" ]] || break
-      preset=""
       sleep "$readiness_gap"
     done
     [[ "$before" == "$after" ]] || die "observed paths kept moving: $before then $after"
@@ -587,7 +977,6 @@ probe() {
     # after the write that expired it. Retry only when the reply differs by
     # such a blocker; the answer finally accepted is still exact.
     [[ "$n" -lt 5 ]] && stale_retry "$expected" "$reply" || die "wanted $expected, got $reply"
-    preset=""
     sleep "$readiness_gap"
   done
   revision="$(jq -er '.data.tenantControlAdmissionPolicy | select(.effectiveMode=="SHADOW") | .activationRevision' <<<"$reply")"
@@ -646,7 +1035,7 @@ receipt_rows() {
 }
 
 write_effect() {
-  local unavailable=0 area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation gap
+  local unavailable=0 area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation gap sample
   # The hold refuses the command. An operator's direct SHARED write is
   # admitted under it, so the DM leg expects ADMITTED either way.
   if [[ -n "$hold" && "$area" == "$cd_area" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
@@ -703,28 +1092,42 @@ write_effect() {
       echo "$id: no evidence read for its write ($gap, an evidence gap); writing again"
       sleep 2
     done
+    if [[ -z "$hold" ]]; then control_delta="$delta"; fi
+    sample="$(jq -nc --argjson rows "$rows" --arg result "$result" --arg reason "$reason" \
+      --argjson delta "$delta" --argjson cd "$control_delta" \
+      '{success:true,rows:$rows,result:$result,reason:$reason,claim:"",revisionDelta:$delta,controlDelta:$cd,attempts:0,controlAttempts:0}')"
   else
-    phase_attempts=$((phase_attempts+1))
-    sequence=$((sequence+1)); id="$run-$sequence"
-    jq -nc --arg id "$id" '{query:"mutation($r:CommandBatchCreateRequest!){createCommandBatch(request:$r){batch{accepted} rejection{code}}}",
-      variables:{r:{token:$id,name:"reboot",payload:"{\"delaySeconds\":5}",deviceTokens:["apiprobe-device"],allowPartial:false}}}' |
-      request "$endpoint" access | jq -e '.createCommandBatch | .rejection==null and .batch.accepted==1' >/dev/null
+    local from where
     db="$cd_db"
-    local from="FROM \"$cd_area\".commands c JOIN \"$cd_area\".command_batches b ON b.tenant_id=c.tenant_id AND b.id=c.batch_id"
-    local where="WHERE c.tenant_id='$tenant' AND b.token='$id' AND c.device_token='apiprobe-device' AND c.name='reboot'"
-    attempts="$(sql "$db" "SELECT coalesce(c.delivery_attempts,0) $from $where")"
-    [[ "$attempts" =~ ^[0-9]+$ ]] || die "missing command"
-    query="SELECT jsonb_agg(j) $from JOIN \"$cd_area\".control_admission_journal j ON j.tenant_id=c.tenant_id
-      AND j.effect_id=c.token AND j.attempt=c.id AND j.point=c.name AND j.stage='command_enqueue' $where"
-    rows="$(receipt_rows "$db" "$query")"
-    [[ -n "$rows" ]] || die "no winning receipt for $id"
+    while :; do
+      phase_attempts=$((phase_attempts+1))
+      sequence=$((sequence+1)); id="$run-$sequence"
+      jq -nc --arg id "$id" '{query:"mutation($r:CommandBatchCreateRequest!){createCommandBatch(request:$r){batch{accepted} rejection{code}}}",
+        variables:{r:{token:$id,name:"reboot",payload:"{\"delaySeconds\":5}",deviceTokens:["apiprobe-device"],allowPartial:false}}}' |
+        request "$endpoint" access | jq -e '.createCommandBatch | .rejection==null and .batch.accepted==1' >/dev/null
+      from="FROM \"$cd_area\".commands c JOIN \"$cd_area\".command_batches b ON b.tenant_id=c.tenant_id AND b.id=c.batch_id"
+      where="WHERE c.tenant_id='$tenant' AND b.token='$id' AND c.device_token='apiprobe-device' AND c.name='reboot'"
+      attempts="$(sql "$db" "SELECT coalesce(c.delivery_attempts,0) $from $where")"
+      [[ "$attempts" =~ ^[0-9]+$ ]] || die "missing command"
+      query="SELECT jsonb_agg(j) $from JOIN \"$cd_area\".control_admission_journal j ON j.tenant_id=c.tenant_id
+        AND j.effect_id=c.token AND j.attempt=c.id AND j.point=c.name AND j.stage='command_enqueue' $where"
+      rows="$(receipt_rows "$db" "$query")"
+      [[ -n "$rows" ]] || die "no winning receipt for $id"
+      # Establish the unheld baseline once. Every retry is a new committed
+      # command and must match that baseline, even when evidence was busy.
+      if [[ -z "$hold" && "$unavailable" == 0 ]]; then control_attempts="$attempts"; fi
+      sample="$(jq -nc --argjson rows "$rows" --arg result "$result" --arg reason "$reason" --arg claim "$claim" \
+        --argjson attempts "$attempts" --argjson ca "$control_attempts" \
+        '{success:true,rows:$rows,result:$result,reason:$reason,claim:$claim,revisionDelta:0,controlDelta:0,attempts:$attempts,controlAttempts:$ca}')"
+      unavailable_gap "$rows" || break
+      require_clean "$(jq -c '.result="UNKNOWN" | .reason="CLAIM_STORE_UNAVAILABLE" | .claim=""' <<<"$sample")"
+      gap_reason=CLAIM_STORE_UNAVAILABLE
+      unavailable=$((unavailable+1))
+      (( unavailable <= unavailable_budget )) || die "the claim store stayed unavailable for $id ($unavailable writes)"
+      echo "$id: the evidence reader is busy (claim store unavailable); enqueueing again"
+      sleep 2
+    done
   fi
-  if [[ -z "$hold" ]]; then
-    if [[ "$area" == "$dm" ]]; then control_delta="$delta"; else control_attempts="$attempts"; fi
-  fi
-  local sample
-  sample="$(jq -nc --argjson rows "$rows" --arg result "$result" --arg reason "$reason" --arg claim "$claim"     --argjson delta "$delta" --argjson attempts "$attempts" --argjson cd "$control_delta" --argjson ca "$control_attempts"     --arg area "$area" '{success:true,rows:$rows,result:$result,reason:$reason,claim:$claim,revisionDelta:$delta,attempts:$attempts,
-      controlDelta:(if $area=="device-management" then $cd else 0 end),controlAttempts:(if $area=="command-delivery" then $ca else 0 end)}')"
   require_clean "$sample"
   if [[ "$area" == "$cd_area" && -n "$hold" && "$endpoint" == "$cd_url" && "$planted" == false ]]; then
     live_controls "$sample" "$query" "$id"
@@ -815,6 +1218,7 @@ mixed() {
           # deletion request and the census, or the pod could be gone.
           write_effect "$dm" "$dm_url"
           write_effect "$cd_area" "$cd_url"
+          wait_policy
           terminate_copy ;;
       esac
       if [[ "$kind" != terminating ]]; then
@@ -842,15 +1246,19 @@ mixed() {
 }
 
 defect() {
-  local area="$1" code="$2" subject="$3" plant="$4" undo="$5" expected
+  local area="$1" code="$2" subject="$3" plant="$4" undo="$5" held="${6:-}" expected
   begin_phase defect "$code" "$area"
   restore_db="$dm_db"
   if [[ "$area" == "$cd_area" ]]; then restore_db="$cd_db"; fi
+  # A stamp's refresher rewrites it within a second, and probe re-reads
+  # readiness whenever the observed paths move, seconds after the plant. A
+  # stale stamp is therefore PINNED (see stale) and checked to have held from
+  # before the first read to after the last: retrying until one read happens
+  # to land before the refresher does is a race, not a control.
+  [[ "$code" != *_STALE || -n "$held" ]] || die "the planted $code is not pinned against its refresher"
   expected="$(jq -c --arg a "$area" --arg c "$code" --arg s "$subject" \
     '.+[{area:$a,code:$c,subject:$s}]' <<<"$base")"
-  # A refresh may beat the probe. Retry only an exact restoration
-  # of the baseline, and always require that we saw the planted defect.
-  local attempt reply blocker
+  local blocker
   blocker="$(jq -nc --arg a "$area" --arg c "$code" --arg s "$subject" '{area:$a,code:$c,subject:$s}')"
   if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then
     # Removing receipts for a path that is unobserved proves nothing, so first
@@ -867,28 +1275,37 @@ defect() {
       die "inconclusive: $area $subject was never observed, so its deletion control would be vacuous"
     fi
   fi
-  for attempt in 1 2 3 4 5; do
-    phase_attempts=$((phase_attempts+1))
-    sleep 2
-    sql "$restore_db" "$plant"
-    restore="$undo"
-    if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then
-      vacuous_control "$blocker" "$(current_paths)" ||
-        die "removing the $subject receipts did not leave the path unobserved"
-    fi
-    reply="$(readiness)"
-    if [[ "$code" != *_STALE || "$attempt" == 5 ]] || ! judge_readiness "$(with_paths "$base" "$(current_paths)")" <<<"$reply"; then
-      break
-    fi
+  phase_attempts=$((phase_attempts+1))
+  sleep 2
+  wait_policy
+  # Even a disconnected exec may have committed. Every undo is replayable.
+  restore="$undo"
+  sql "$restore_db" "$plant" || die "could not plant $code"
+  if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then
+    vacuous_control "$blocker" "$(current_paths)" ||
+      die "removing the $subject receipts did not leave the path unobserved"
+  fi
+  if [[ -n "$held" ]]; then
+    [[ "$(sql "$restore_db" "$held")" == t ]] || die "the planted $code is not in place"
+  fi
+  probe "$expected" "$blocker"
+  if [[ -n "$held" ]]; then
+    [[ "$(sql "$restore_db" "$held")" == t ]] || die "the planted $code did not hold through every readiness read"
+  fi
+  begin_phase recovery "$code" "$area"
+  # A pin swallows every refresh that lands while it is installed, so it comes
+  # off BEFORE the recovery writes that drive the refreshers, which then land
+  # on the restored row. Other defects keep their order.
+  if [[ -n "$held" ]]; then
     sql "$restore_db" "$restore"
     restore=""
-  done
-  probe "$expected" "$reply" "$blocker"
-  begin_phase recovery "$code" "$area"
+  fi
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
-  sql "$restore_db" "$restore"
-  restore=""
+  if [[ -n "$restore" ]]; then
+    sql "$restore_db" "$restore"
+    restore=""
+  fi
   sleep 3
   probe "$base"
   echo "$area $code $subject: detected and restored"
@@ -904,7 +1321,13 @@ store_controls() {
     backup="\"$area\".\"$run-backup\""
     defect "$area" PATH_OBSERVATION_MISSING "$path" \
       "BEGIN; CREATE TABLE $backup AS WITH removed AS (DELETE FROM $table WHERE tenant_id='$tenant' AND $filter RETURNING *) SELECT * FROM removed; COMMIT;" \
-      "BEGIN; INSERT INTO $table SELECT * FROM $backup; DROP TABLE $backup; COMMIT;"
+      "DO \$restore\$
+       BEGIN
+         IF to_regclass('$backup') IS NOT NULL THEN
+           INSERT INTO $table SELECT * FROM $backup;
+           DROP TABLE $backup;
+         END IF;
+       END \$restore\$;"
   done
   table="\"$dm\".entity_attributes"
   trigger=dc_enforce_control_write
@@ -913,7 +1336,7 @@ store_controls() {
   definition="$(sql "$dm_db" "SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid='$table'::regclass AND tgname='$trigger' AND tgenabled='A'")"
   [[ "$definition" == CREATE* ]] || die "missing armed DM guard"
   defect "$dm" DATABASE_GUARD_MISSING "" "DROP TRIGGER $trigger ON $table" \
-    "BEGIN; $definition; ALTER TABLE $table ENABLE ALWAYS TRIGGER $trigger; COMMIT;"
+    "BEGIN; DROP TRIGGER IF EXISTS $trigger ON $table; $definition; ALTER TABLE $table ENABLE ALWAYS TRIGGER $trigger; COMMIT;"
   # An armed guard demoted to origin-only firing is neither state readiness accepts.
   defect "$dm" DATABASE_GUARD_INCORRECT "" "ALTER TABLE $table ENABLE TRIGGER $trigger" \
     "ALTER TABLE $table ENABLE ALWAYS TRIGGER $trigger"
@@ -925,23 +1348,74 @@ store_controls() {
     die "missing disabled v1.16 CD guard"
   defect "$cd_area" DATABASE_GUARD_INCORRECT "" "ALTER TABLE $table ENABLE TRIGGER $trigger" \
     "ALTER TABLE $table DISABLE TRIGGER $trigger"
-  # The normal refreshers repair timestamps. Restore a saved stamp only
-  # if the worker has not already replaced the planted value.
-  stale "$dm" POLICY_FLOOR_STALE control_admission_policies synced_at ""
-  stale "$cd_area" CLAIM_FLOOR_STALE command_control_floors synced_at ""
-  stale "$cd_area" COMMAND_VERDICT_STALE command_control_verdicts refresh_after \
-    "AND command_id IN (SELECT id FROM \"$cd_area\".commands WHERE tenant_id='$tenant' AND status IN ('QUEUED','HELD','PARKED','SENT'))"
+  # The normal refreshers repair these stamps, so each is pinned while it is judged.
+  stale "$dm" POLICY_FLOOR_STALE control_admission_policies synced_at tenant_id ""
+  stale "$cd_area" CLAIM_FLOOR_STALE command_control_floors synced_at tenant_id,placement_epoch,incarnation ""
+  # Readiness judges the verdicts of the commands active when it reads, so a
+  # pinned verdict counts only while its command is still active.
+  local active="SELECT id FROM \"$cd_area\".commands WHERE tenant_id='$tenant' AND deleted_at IS NULL AND status IN ('QUEUED','HELD','PARKED','SENT')"
+  stale "$cd_area" COMMAND_VERDICT_STALE command_control_verdicts refresh_after tenant_id,placement_epoch,incarnation,command_id \
+    "AND command_id IN ($active)" "AND bool_or(b.command_id IN ($active))"
 }
 
+# stale <area> <code> <table> <stamp column> <key columns> <predicate> [<still>]
+# plants an expired stamp on the tenant's rows and PINS it until the restore.
+# Every refresher is an upsert (a policy refresh, the floor sync, a verdict
+# refresh) or the verdict expiry's delete, so a row trigger that keeps the
+# planted stamp on UPDATE and skips the DELETE of a pinned row holds the stale
+# state for as long as readiness is read, while every other column still moves.
+# A row lock would hold it too, but each area's evidence pool is ONE connection
+# shared with readiness, and a refresher queued on the lock would starve the read.
+# Exclude writers before saving the stamps, then install the trigger and expire
+# the stamps under that same lock. Commit before probing readiness so workers
+# can use the evidence pool again. A refresh the pin swallows is not
+# lost: the trigger records the newest stamp it was offered, and the restore
+# drops the pin and writes back the later of that and the saved stamp. (A policy
+# refresh is throttled for 30 s after it runs, so restoring only the saved stamp
+# could leave it to expire before the refresher may run again.) Rows are matched
+# on their keys, since every pinned update moves a row's ctid. <still> is an
+# extra condition the planted rows must keep meeting while they are judged.
 stale() {
-  local area="$1" code="$2" table="\"$1\".$3" col="$4" predicate="$5" backup="\"$1\".\"$run-stamps\""
+  local area="$1" code="$2" table="\"$1\".$3" col="$4" keys="$5" predicate="$6" still="${7:-}"
+  local expired="2000-01-01 00:00:00+00" backup="\"$1\".\"$run-stamps\"" pin="\"$1\".\"$run-pin\"" trigger="\"$run-pin\""
+  local join="" own="" key
+  for key in ${keys//,/ }; do
+    join+="${join:+ AND }t.$key=b.$key"
+    own+="${own:+ AND }b.$key=OLD.$key"
+  done
   defect "$area" "$code" "" \
-    "BEGIN; CREATE TABLE $backup AS SELECT ctid AS old_id,$col AS stamp FROM $table WHERE tenant_id='$tenant' $predicate;
-     ALTER TABLE $backup ADD COLUMN new_id tid;
-     WITH changed AS (UPDATE $table t SET $col='2000-01-01' FROM $backup b WHERE t.ctid=b.old_id RETURNING t.ctid,b.old_id)
-     UPDATE $backup b SET new_id=c.ctid FROM changed c WHERE c.old_id=b.old_id; COMMIT;" \
-    "BEGIN; UPDATE $table t SET $col=b.stamp FROM $backup b WHERE t.tenant_id='$tenant' AND t.ctid=b.new_id AND t.$col='2000-01-01';
-     DROP TABLE $backup; COMMIT;"
+    "BEGIN;
+     SET LOCAL lock_timeout = '200ms';
+     SET LOCAL statement_timeout = '400ms';
+     SET LOCAL idle_in_transaction_session_timeout = '1s';
+     LOCK TABLE $table IN SHARE ROW EXCLUSIVE MODE;
+     CREATE TABLE $backup AS SELECT $keys,$col AS stamp,NULL::timestamptz AS offered FROM $table WHERE tenant_id='$tenant' $predicate;
+     GRANT SELECT, UPDATE ON $backup TO PUBLIC;
+     CREATE FUNCTION $pin() RETURNS trigger LANGUAGE plpgsql AS \$pin\$
+     BEGIN
+       IF OLD.tenant_id = '$tenant' AND OLD.$col = '$expired' THEN
+         IF TG_OP = 'DELETE' THEN RETURN NULL; END IF;
+         UPDATE $backup b SET offered = greatest(b.offered, NEW.$col) WHERE $own;
+         NEW.$col := OLD.$col;
+       END IF;
+       IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+       RETURN NEW;
+     END \$pin\$;
+     CREATE TRIGGER $trigger BEFORE UPDATE OR DELETE ON $table FOR EACH ROW EXECUTE FUNCTION $pin();
+     UPDATE $table t SET $col='$expired' FROM $backup b WHERE $join; COMMIT;" \
+    "BEGIN;
+     SET LOCAL lock_timeout = '2s';
+     DROP TRIGGER IF EXISTS $trigger ON $table;
+     DROP FUNCTION IF EXISTS $pin();
+     DO \$restore\$
+     BEGIN
+       IF to_regclass('$backup') IS NOT NULL THEN
+         UPDATE $table t SET $col=greatest(b.stamp, b.offered) FROM $backup b WHERE $join AND t.$col='$expired';
+       END IF;
+     END \$restore\$;
+     DROP TABLE IF EXISTS $backup; COMMIT;" \
+    "SELECT count(*) > 0 AND bool_and(coalesce(t.$col = '$expired', false)) $still
+     FROM $backup b LEFT JOIN $table t ON $join"
 }
 
 shadow() {
@@ -1005,7 +1479,8 @@ activation() {
   config="$ns-config"
   legacy_tag=v1.18.0
   registry=ghcr.io/devicechain-io
-  trap 'k delete deployment -l "claim-rig=$run" --wait=true --timeout=120s' EXIT
+  trap 'trap "" INT TERM HUP; k delete deployment -l "claim-rig=$run" --cascade=foreground --wait=true --timeout=120s' EXIT
+  trap_signals
   "$driver" readiness | judge_readiness '[]'
   for area in "$dm" "$cd_area"; do
     for kind in v1.18.0 relabeled wrong-uid unreachable terminating; do
