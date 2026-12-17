@@ -33,8 +33,9 @@ export FLEET_S0_PG_ADMIN_URL=postgres://admin@localhost/s0
 export FLEET_S0_APPLY_IDENTITY=apply@s0-spike.iam.gserviceaccount.com FLEET_S0_NODE_IDENTITY=node@s0-spike.iam.gserviceaccount.com
 export FLEET_S0_OTHER_IDENTITY=other@s0-spike.iam.gserviceaccount.com FLEET_S0_PARTITION_SETTLE_SECONDS=0 FLEET_S0_FAILED_CREATE_SETTLE_SECONDS=0
 export FLEET_S0_UPDATE_ONLY_IDENTITY=update@s0-spike.iam.gserviceaccount.com FLEET_S0_UPDATE_ONLY_ROLE=updateOnly
+export FLEET_S0_CONSOLE_IDENTITY=apply@s0-spike.iam.gserviceaccount.com
 run() {
-  rm -f "$d/deny" "$d/disabled" "$d/role-removed" "$d/revoked" "$d/lock" "$d/node-deleted" "$d/heartbeat" "$d/pg-state" "$d/canary-role" "$d/sessions-dropped" "$d/noinherit" "$d/cutat" "$d/clusters" "$d/ops" "$d/idseq" "$d/protect" "$d"/id-*
+  rm -f "$d/deny" "$d/disabled" "$d/role-removed" "$d/revoked" "$d/lock" "$d/node-deleted" "$d/heartbeat" "$d/pg-state" "$d/canary-role" "$d/sessions-dropped" "$d/noinherit" "$d/cutat" "$d/clusters" "$d/ops" "$d/idseq" "$d/protect-pdp" "$d/protect-pdq" "$d"/id-*
   local id="$1"; shift
   env FLEET_S0_OUTPUT_DIR="$(mktemp -d "$d/run.XXXXXX")" "$@" bash "$here/run.sh" "$id"
 }
@@ -62,6 +63,20 @@ grep -q -- '--oauth-service-account-email=s0-reaper@s0-admin.iam.gserviceaccount
 grep -q 'E-a HOLDS' "$d/out" || fail 'E-a result missing'
 expect_fail run E-a S0_FAKE_CASE=field-present
 grep -q 'E-a FAILS' "$d/out" || fail 'deletion protection field did not stop experiment'
+# Sandbox mode: one project swept by the scheduled reaper. Each planted reaper defect must stop the run
+# before any creation, and a healthy one must stamp a ttl on every cluster and create no canary project.
+for bad in reaper-paused reaper-stale reaper-failed reaper-wrong-identity reaper-other-project reaper-never-ran reaper-exec-failed wrong-project lien cluster-exists-own; do
+  : >"$d/calls"
+  expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE="$bad"
+  if grep -q 'container clusters create' "$d/calls"; then fail "sandbox $bad reached experiment creation"; fi
+done
+: >"$d/calls"
+run E-f2 FLEET_S0_REAPER=sandbox >"$d/out" 2>&1 || fail 'sandbox preflight / E-f2'
+grep -q 'sandbox reaper: armed' "$d/out" || fail 'sandbox reaper check did not run'
+grep -Eq 'container clusters create s0-e-f2 .*--labels=fleet-s0=throwaway,ttl=[0-9]+' "$d/calls" || fail 'sandbox cluster created without a ttl'
+if grep -Eq 'projects create|scheduler jobs create' "$d/calls"; then fail 'sandbox mode armed the per-name reaper or a canary'; fi
+# A cluster another experiment owns (here s0-e-b) does not stop an E-f2 run in sandbox mode.
+run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=cluster-exists >"$d/out" 2>&1 || fail 'sandbox refused over a foreign experiment cluster'
 case "${1:-all}" in
   all|run|reaper|lib|E-a) ;;
   E-d|E-f|E-h|E-i)
@@ -146,6 +161,14 @@ PY
       newest=""
       for r in "$d"/run.*; do if [[ -z $newest || $r -nt $newest ]]; then newest=$r; fi; done
       python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().splitlines()[0]); assert all(p["import_succeeded"] for p in r["measured"]["points"]), "import never succeeded"' "$newest/results.jsonl" || fail "E-h import into a copy of the state did not run"
+      # Earlier runs' operations on the same cluster names must not trip a kill point or read as the
+      # provider's delete: with them present the run still HOLDS and records no provider delete.
+      run E-h S0_FAKE_CASE=stale-ops >"$d/out" 2>&1 || fail "E-h with earlier runs' operations present"
+      grep -q 'E-h HOLDS' "$d/out" || fail "E-h with earlier runs' operations recorded no HOLDS"
+      newest=""
+      for r in "$d"/run.*; do if [[ -z $newest || $r -nt $newest ]]; then newest=$r; fi; done
+      python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().splitlines()[0]); assert not r["measured"]["failed_create"]["provider_issued_delete_after_failed_create"]' "$newest/results.jsonl" ||
+        fail "an earlier run's DELETE_CLUSTER read as the provider deleting a failed create"
     fi
     # Each scripted defect must turn THIS probe red with a FAILS verdict.
     case "$1" in
@@ -169,12 +192,25 @@ PY
     run "$1" >"$d/out" 2>&1 || fail "$1 positive control"
     case "$1" in
       E-b) bad=deny-ineffective ;;
+      E-b2)
+        bad=delete-open
+        grep -q 'E-b2 HOLDS' "$d/out" || fail 'E-b2 positive control recorded no HOLDS'
+        # A grant that never takes effect, an identity that already deletes, or a grant that reads as
+        # project-wide: each leaves NO verdict, never a pass.
+        for void in grant-ineffective console-has-delete grant-project-wide; do
+          expect_fail run E-b2 S0_FAKE_CASE="$void"
+          if grep -Eq 'E-b2 (HOLDS|FAILS)' "$d/out"; then fail "E-b2 under $void recorded a verdict"; fi
+        done ;;
       E-c) bad=role-ineffective ;;
       E-e) bad=deny-ineffective ;;
       E-f2) bad=token-server-error ;;
       E-g) bad=cross-schema-open ;; # pg observations have no mandatory behavioural verdict.
       E-j) bad=cross-schema-open ;;
-      E-k) bad=no-disk ;;
+      E-k)
+        bad=no-disk
+        # A survivor the probe cannot remove after recording it fails the run, by name.
+        expect_fail run E-k S0_FAKE_CASE=leak
+        grep -q 'LEAKED' "$d/out" || fail 'E-k left a billable disk behind without failing the run' ;;
       E-l) bad=forged-termination ;;
       *) fail "unknown self-test id" ;;
     esac

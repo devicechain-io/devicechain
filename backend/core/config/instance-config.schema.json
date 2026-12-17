@@ -1765,7 +1765,8 @@
           "enum": [
             null,
             "",
-            "observe"
+            "observe",
+            "enforce"
           ],
           "type": [
             "string",
@@ -1819,7 +1820,8 @@
           "enum": [
             null,
             "",
-            "observe"
+            "observe",
+            "enforce"
           ],
           "type": [
             "string",

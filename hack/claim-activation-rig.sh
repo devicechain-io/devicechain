@@ -48,6 +48,7 @@ begin_phase() {
 
 finish_shadow() {
   local rc=$?
+  trap '' INT TERM HUP
   trap - EXIT
   # Record the verdict before any restore, hold release or pod deletion.
   record_phase "$rc" || rc=1
@@ -64,6 +65,9 @@ start_shadow() {
   : >"${DC_CLAIMS_EVIDENCE:?}"
   begin_phase setup current all
   trap finish_shadow EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
 }
 
 selftest_evidence() (
@@ -381,7 +385,7 @@ PODS
   extra='{"area":"device-management","code":"PATH_OBSERVATION_MISSING","subject":"shared_attribute"}'
   has_blocker "$extra" "$(jq --argjson b "$extra" '.data.tenantControlAdmissionReadiness.blockers=[$b]' <<<"$clean")" || die "a planted blocker was not found"
   ! has_blocker "$extra" "$(jq '.data.tenantControlAdmissionReadiness.blockers=[]' <<<"$clean")" || die "a repaired path passed as the planted blocker"
-  [[ "$(declare -f defect)" == *'probe "$expected" "$reply" "$blocker"'* ]] || die "a planted defect is not required in the accepted reply"
+  [[ "$(declare -f defect)" == *'probe "$expected" "$blocker"'* ]] || die "a planted defect is not required in the accepted reply"
   # A terminating writer is refreshed BEFORE its deletion, and nothing slow runs between the delete and the census.
   local body
   body="$(declare -f mixed)"
@@ -392,8 +396,182 @@ PODS
   # The retry must wait out the readiness interval (the journal's is one second).
   (( readiness_gap > 1 )) || die "readiness retries are not spaced"
   [[ "$(declare -f probe)" == *'sleep "$readiness_gap"'* ]] || die "probe retries without waiting"
+  selftest_stale
   echo "Claim rig judges passed (fixtures only)"
 }
+
+# The stale controls end to end, through stale, defect and probe, with the
+# cluster replaced by files. The race this guards: the floor sync rewrites
+# synced_at every second, and probe re-reads readiness whenever the observed
+# paths move, so an unpinned plant was gone by the re-read and the drill failed
+# with CLAIM_FLOOR_STALE missing. Every scenario but the clean one must go red.
+selftest_stale() {
+  local scenario got rc want fixture missing
+  # The pin is in place before the plant's UPDATE, in its transaction, and
+  # catches the refreshers' upserts and the verdict expiry's delete, recording
+  # the stamp each refresh offered; the restore drops it, then writes back the
+  # later of the saved stamp and the newest refresh the pin swallowed.
+  local plant undo held args=() table='"command-delivery".command_control_floors'
+  mapfile -d '' args < <(
+    run=r tenant=east dm_db=dm cd_db=cd
+    sql() { if [[ "$1" == dm ]]; then echo CREATE; else echo 1; fi; }
+    defect() {
+      case "$2" in
+        CLAIM_FLOOR_STALE|COMMAND_VERDICT_STALE) printf '%s\0%s\0%s\0' "$4" "$5" "$6" ;;
+      esac
+    }
+    store_controls
+    # Distinct sentinels catch a swap between selection and continued activity.
+    stale "$cd_area" COMMAND_VERDICT_STALE command_control_verdicts refresh_after tenant_id,placement_epoch,incarnation,command_id \
+      "AND command_id IN (41)" "AND bool_or(b.command_id IN (42))"
+  )
+  plant="${args[0]:-}"; undo="${args[1]:-}"; held="${args[2]:-}"
+  [[ "$plant" =~ ^BEGIN\;.*"CREATE TRIGGER \"r-pin\" BEFORE UPDATE OR DELETE ON $table FOR EACH ROW".*"UPDATE $table t SET synced_at='2000-01-01 00:00:00+00'"[^\;]*"; COMMIT;"$ &&
+     "$plant" != *COMMIT\;*COMMIT\;* && "$plant" == *"NEW.synced_at := OLD.synced_at"* && "$plant" == *"THEN RETURN NULL"* &&
+     "$plant" == *"SET offered = greatest(b.offered, NEW.synced_at) WHERE b.tenant_id=OLD.tenant_id AND b.placement_epoch=OLD.placement_epoch AND b.incarnation=OLD.incarnation;"*"NEW.synced_at := OLD.synced_at"* ]] ||
+    die "the planted stale floor is not pinned in the plant's own transaction: $plant"
+  local backup='"command-delivery"."r-stamps"' pin='"command-delivery"."r-pin"'
+  [[ "$plant" == *"LOCK TABLE $table IN SHARE ROW EXCLUSIVE MODE;"*"CREATE TABLE $backup AS SELECT"* ]] ||
+    die "the snapshot precedes writer exclusion"
+  local guard="IF to_regclass('$backup') IS NOT NULL THEN"
+  [[ "$undo" == "BEGIN;"*"DROP TRIGGER IF EXISTS \"r-pin\" ON $table;"*"DROP FUNCTION IF EXISTS $pin();"* &&
+     "$undo" == *"DROP FUNCTION IF EXISTS $pin();"*"$guard"* &&
+     "$undo" == *"$guard"*"UPDATE $table t SET synced_at=greatest(b.stamp, b.offered)"*"AND t.synced_at='2000-01-01 00:00:00+00';"*"END IF;"*"DROP TABLE IF EXISTS $backup; COMMIT;" ]] ||
+    die "the pin restore is incomplete or unsafe to replay"
+  [[ "$held" == "SELECT count(*) > 0 AND "* ]] || die "the pinned floor has no hold check: $held"
+  local active="SELECT id FROM \"$cd_area\".commands WHERE tenant_id='east' AND deleted_at IS NULL AND status IN ('QUEUED','HELD','PARKED','SENT')"
+  [[ "${args[3]:-}" == *"AND command_id IN ($active);"* && "${args[5]:-}" == *"AND bool_or(b.command_id IN ($active))"* ]] ||
+    die "a pinned verdict must belong to a command that is still active"
+  [[ "${args[6]:-}" == *"FROM \"command-delivery\".command_control_verdicts WHERE tenant_id='east' AND command_id IN (41);"* &&
+     "${args[8]:-}" == *"false)) AND bool_or(b.command_id IN (42))"*"FROM $backup b LEFT JOIN"* ]] ||
+    die "the verdict lost its selection or continued activity check"
+  fixture='{"data":{"tenantControlAdmissionPolicy":{"effectiveMode":"SHADOW","activationRevision":"1"},
+    "tenantControlAdmissionReadiness":{"tenant":"east","effectiveMode":"SHADOW","active":false,"prepared":true,"ready":true,"blockers":[]}}}'
+  missing='claim rig: wanted [{"area":"command-delivery","code":"CLAIM_FLOOR_STALE","subject":""}], got '"$(jq -c . <<<"$fixture")"
+  # P = path sample, R = readiness. Include recovery in the clean trace.
+  for scenario in clean absent moved lost unpinned; do
+    rc=0
+    got="$(stale_scenario "$scenario" "$fixture" 2>&1 >/dev/null)" || rc=$?
+    case "$scenario" in
+      clean)    want="0:PRPPRP" ;;
+      absent)   want="1:PRP$missing" ;;
+      moved)    want="1:PRPPRP$missing" ;;
+      lost)     want="1:PRPclaim rig: the planted CLAIM_FLOOR_STALE did not hold through every readiness read" ;;
+      unpinned) want="1:claim rig: the planted CLAIM_FLOOR_STALE is not pinned against its refresher" ;;
+    esac
+    [[ "$rc:$got" == "$want" ]] || die "$scenario: expected $want, got $rc:$got"
+  done
+  selftest_pin_exit
+  echo "Stale controls passed: pinned, held through every read, and red when the blocker is absent"
+}
+
+selftest_pin_exit() (
+  local dir event rc expected
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  DC_CLAIMS_EVIDENCE="$dir/evidence"; DC_CLAIMS_MARKER="$dir/marker"; DC_CLAIMS_BINDING="test"
+  dm_db=dm; cd_db="cd"; run=r; tenant=east; base='[]'; hold=""; pids=()
+  k() {
+    [[ "$*" == "delete deployment,role,rolebinding,serviceaccount -l claim-rig=r --wait=true --timeout=120s" ]] ||
+      die "unexpected cleanup: $*"
+    touch "$dir/$event.deleted"
+  }
+  sleep() { :; }
+  sql() {
+    case "$2" in
+      *"CREATE TRIGGER"*)
+        if [[ "$event" == disconnect ]]; then return 1; fi
+        kill -s "$event" "$BASHPID"
+        exit 77 ;;
+      *"DROP TRIGGER"*) echo "$1" >>"$dir/$event" ;;
+      *) exit 78 ;;
+    esac
+  }
+  for event in disconnect INT TERM HUP; do
+    case "$event" in
+      disconnect) expected=1 ;; INT) expected=130 ;; TERM) expected=143 ;; HUP) expected=129 ;;
+    esac
+    rc=0
+    ( start_shadow
+      tmp="$(mktemp -d "$dir/work.XXXXXX")"; restore=""; cleanup_ready=true
+      stale "$cd_area" CLAIM_FLOOR_STALE command_control_floors synced_at tenant_id,placement_epoch,incarnation ""
+      exit 79
+    ) 2>/dev/null || rc=$?
+    [[ "$rc" == "$expected" && ! -e "$DC_CLAIMS_MARKER" && -f "$dir/$event" && "$(<"$dir/$event")" == cd ]] ||
+      die "$event failed to undo the pin exactly once (rc=$rc)"
+    [[ -f "$dir/$event.deleted" ]] || die "$event left the run's resources behind"
+    jq -se --argjson rc "$expected" 'last | .phase=="defect" and .exit_code==$rc' "$DC_CLAIMS_EVIDENCE" >/dev/null ||
+      die "$event did not record the failure"
+  done
+)
+
+# stale_scenario <clean|absent|moved|lost|unpinned> <fixture> runs the CLAIM_FLOOR_STALE
+# control against fixtures and fails wherever the drill would:
+#   clean    the blocker is listed until the restore, and the pin holds;
+#   absent   readiness never lists the blocker (a floor that is not stale);
+#   moved    the paths move after the first read, and the re-read lacks it;
+#   lost     every read lists it, but the planted stamp did not survive them;
+#   unpinned the stale defect is planted without a pin.
+stale_scenario() (
+  local dir
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  local scenario="$1" fixture="$2"
+  tenant=east; dm_db="dm"; cd_db="cd"; dm_url="dm"; cd_url="cd"; tmp="$dir"; admin_url=fixture; run=selftest
+  phase=""; phase_attempts=0; base='[]'; restore=""; observed=false
+  begin_phase() { :; }
+  sleep() { :; }
+  # The recovery writes drive the refreshers, so they must not run under the pin.
+  write_effect() {
+    if [[ -f "$dir/planted" && ! -f "$dir/restored" ]]; then die "a recovery write ran under the pin"; fi
+  }
+  unchanged() { :; }
+  curl() { cat >/dev/null; echo '{"data":{"setTenantControlAdmissionPolicy":null},"errors":[{"message":"requestedMode must be INHERIT or SHADOW"}]}'; }
+  # count <name> increments a counter kept on disk: readiness and the path
+  # list are read in command substitutions, which cannot set variables.
+  count() {
+    local n=0
+    if [[ -f "$dir/$1" ]]; then n="$(<"$dir/$1")"; fi
+    echo $((n+1)) >"$dir/$1"
+    echo $((n+1))
+  }
+  sql() {
+    case "$2" in
+      *"CREATE TRIGGER"*) touch "$dir/planted" ;;
+      *"DROP TRIGGER"*) touch "$dir/restored" ;;
+      "SELECT count(*) > 0"*) if [[ "$scenario" == lost && "$(count held)" -gt 1 ]]; then echo f; else echo t; fi ;;
+      *) die "unexpected statement $2" ;;
+    esac
+  }
+  current_paths() {
+    printf P >&2
+    if [[ "$scenario" == moved && "$(count paths)" == 1 ]]; then
+      echo '[{"area":"command-delivery","code":"PATH_OBSERVATION_MISSING","subject":"command_dispatch"}]'
+    else
+      echo '[]'
+    fi
+  }
+  readiness() {
+    printf R >&2
+    local listed=false
+    if [[ -f "$dir/planted" && ! -f "$dir/restored" ]]; then listed=true; fi
+    case "$scenario" in
+      absent) listed=false ;;
+      moved) if [[ "$(count reads)" != 1 ]]; then listed=false; fi ;;
+    esac
+    if [[ "$listed" == true ]]; then
+      jq -c '.data.tenantControlAdmissionReadiness |= (.blockers=[{area:"command-delivery",code:"CLAIM_FLOOR_STALE",subject:""}] | .prepared=false | .ready=false)' <<<"$fixture"
+    else
+      jq -c . <<<"$fixture"
+    fi
+  }
+  if [[ "$scenario" == unpinned ]]; then
+    defect "$cd_area" CLAIM_FLOOR_STALE "" "BEGIN; CREATE TRIGGER x; COMMIT;" "BEGIN; DROP TRIGGER x; COMMIT;"
+  else
+    stale "$cd_area" CLAIM_FLOOR_STALE command_control_floors synced_at tenant_id,placement_epoch,incarnation ""
+  fi
+  [[ -f "$dir/restored" ]] || die "the planted stamp was not restored"
+)
 
 k() { kubectl --context "$context" -n "$ns" "$@"; }
 sql() {
@@ -559,19 +737,14 @@ with_paths() {
 }
 
 probe() {
-  local want="$1" preset="${2:-}" must="${3:-}" expected reply revision before after i n
+  local want="$1" must="${2:-}" expected reply revision before after i n
   for ((n=0;n<6;n++)); do
     for ((i=0;i<5;i++)); do
       before="$(current_paths)"
-      if [[ -n "$preset" ]]; then
-        reply="$preset"
-      else
-        phase_attempts=$((phase_attempts+1))
-        reply="$(readiness)"
-      fi
+      phase_attempts=$((phase_attempts+1))
+      reply="$(readiness)"
       after="$(current_paths)"
       [[ "$before" != "$after" ]] || break
-      preset=""
       sleep "$readiness_gap"
     done
     [[ "$before" == "$after" ]] || die "observed paths kept moving: $before then $after"
@@ -587,7 +760,6 @@ probe() {
     # after the write that expired it. Retry only when the reply differs by
     # such a blocker; the answer finally accepted is still exact.
     [[ "$n" -lt 5 ]] && stale_retry "$expected" "$reply" || die "wanted $expected, got $reply"
-    preset=""
     sleep "$readiness_gap"
   done
   revision="$(jq -er '.data.tenantControlAdmissionPolicy | select(.effectiveMode=="SHADOW") | .activationRevision' <<<"$reply")"
@@ -842,15 +1014,19 @@ mixed() {
 }
 
 defect() {
-  local area="$1" code="$2" subject="$3" plant="$4" undo="$5" expected
+  local area="$1" code="$2" subject="$3" plant="$4" undo="$5" held="${6:-}" expected
   begin_phase defect "$code" "$area"
   restore_db="$dm_db"
   if [[ "$area" == "$cd_area" ]]; then restore_db="$cd_db"; fi
+  # A stamp's refresher rewrites it within a second, and probe re-reads
+  # readiness whenever the observed paths move, seconds after the plant. A
+  # stale stamp is therefore PINNED (see stale) and checked to have held from
+  # before the first read to after the last: retrying until one read happens
+  # to land before the refresher does is a race, not a control.
+  [[ "$code" != *_STALE || -n "$held" ]] || die "the planted $code is not pinned against its refresher"
   expected="$(jq -c --arg a "$area" --arg c "$code" --arg s "$subject" \
     '.+[{area:$a,code:$c,subject:$s}]' <<<"$base")"
-  # A refresh may beat the probe. Retry only an exact restoration
-  # of the baseline, and always require that we saw the planted defect.
-  local attempt reply blocker
+  local blocker
   blocker="$(jq -nc --arg a "$area" --arg c "$code" --arg s "$subject" '{area:$a,code:$c,subject:$s}')"
   if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then
     # Removing receipts for a path that is unobserved proves nothing, so first
@@ -867,28 +1043,37 @@ defect() {
       die "inconclusive: $area $subject was never observed, so its deletion control would be vacuous"
     fi
   fi
-  for attempt in 1 2 3 4 5; do
-    phase_attempts=$((phase_attempts+1))
-    sleep 2
-    sql "$restore_db" "$plant"
-    restore="$undo"
-    if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then
-      vacuous_control "$blocker" "$(current_paths)" ||
-        die "removing the $subject receipts did not leave the path unobserved"
-    fi
-    reply="$(readiness)"
-    if [[ "$code" != *_STALE || "$attempt" == 5 ]] || ! judge_readiness "$(with_paths "$base" "$(current_paths)")" <<<"$reply"; then
-      break
-    fi
+  phase_attempts=$((phase_attempts+1))
+  sleep 2
+  # Only stale controls have replayable undo. A failed exec may have committed.
+  if [[ -n "$held" ]]; then restore="$undo"; fi
+  sql "$restore_db" "$plant" || die "could not plant $code"
+  if [[ -z "$held" ]]; then restore="$undo"; fi
+  if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then
+    vacuous_control "$blocker" "$(current_paths)" ||
+      die "removing the $subject receipts did not leave the path unobserved"
+  fi
+  if [[ -n "$held" ]]; then
+    [[ "$(sql "$restore_db" "$held")" == t ]] || die "the planted $code is not in place"
+  fi
+  probe "$expected" "$blocker"
+  if [[ -n "$held" ]]; then
+    [[ "$(sql "$restore_db" "$held")" == t ]] || die "the planted $code did not hold through every readiness read"
+  fi
+  begin_phase recovery "$code" "$area"
+  # A pin swallows every refresh that lands while it is installed, so it comes
+  # off BEFORE the recovery writes that drive the refreshers, which then land
+  # on the restored row. Other defects keep their order.
+  if [[ -n "$held" ]]; then
     sql "$restore_db" "$restore"
     restore=""
-  done
-  probe "$expected" "$reply" "$blocker"
-  begin_phase recovery "$code" "$area"
+  fi
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
-  sql "$restore_db" "$restore"
-  restore=""
+  if [[ -n "$restore" ]]; then
+    sql "$restore_db" "$restore"
+    restore=""
+  fi
   sleep 3
   probe "$base"
   echo "$area $code $subject: detected and restored"
@@ -925,23 +1110,74 @@ store_controls() {
     die "missing disabled v1.16 CD guard"
   defect "$cd_area" DATABASE_GUARD_INCORRECT "" "ALTER TABLE $table ENABLE TRIGGER $trigger" \
     "ALTER TABLE $table DISABLE TRIGGER $trigger"
-  # The normal refreshers repair timestamps. Restore a saved stamp only
-  # if the worker has not already replaced the planted value.
-  stale "$dm" POLICY_FLOOR_STALE control_admission_policies synced_at ""
-  stale "$cd_area" CLAIM_FLOOR_STALE command_control_floors synced_at ""
-  stale "$cd_area" COMMAND_VERDICT_STALE command_control_verdicts refresh_after \
-    "AND command_id IN (SELECT id FROM \"$cd_area\".commands WHERE tenant_id='$tenant' AND status IN ('QUEUED','HELD','PARKED','SENT'))"
+  # The normal refreshers repair these stamps, so each is pinned while it is judged.
+  stale "$dm" POLICY_FLOOR_STALE control_admission_policies synced_at tenant_id ""
+  stale "$cd_area" CLAIM_FLOOR_STALE command_control_floors synced_at tenant_id,placement_epoch,incarnation ""
+  # Readiness judges the verdicts of the commands active when it reads, so a
+  # pinned verdict counts only while its command is still active.
+  local active="SELECT id FROM \"$cd_area\".commands WHERE tenant_id='$tenant' AND deleted_at IS NULL AND status IN ('QUEUED','HELD','PARKED','SENT')"
+  stale "$cd_area" COMMAND_VERDICT_STALE command_control_verdicts refresh_after tenant_id,placement_epoch,incarnation,command_id \
+    "AND command_id IN ($active)" "AND bool_or(b.command_id IN ($active))"
 }
 
+# stale <area> <code> <table> <stamp column> <key columns> <predicate> [<still>]
+# plants an expired stamp on the tenant's rows and PINS it until the restore.
+# Every refresher is an upsert (a policy refresh, the floor sync, a verdict
+# refresh) or the verdict expiry's delete, so a row trigger that keeps the
+# planted stamp on UPDATE and skips the DELETE of a pinned row holds the stale
+# state for as long as readiness is read, while every other column still moves.
+# A row lock would hold it too, but each area's evidence pool is ONE connection
+# shared with readiness, and a refresher queued on the lock would starve the read.
+# Exclude writers before saving the stamps, then install the trigger and expire
+# the stamps under that same lock. Commit before probing readiness so workers
+# can use the evidence pool again. A refresh the pin swallows is not
+# lost: the trigger records the newest stamp it was offered, and the restore
+# drops the pin and writes back the later of that and the saved stamp. (A policy
+# refresh is throttled for 30 s after it runs, so restoring only the saved stamp
+# could leave it to expire before the refresher may run again.) Rows are matched
+# on their keys, since every pinned update moves a row's ctid. <still> is an
+# extra condition the planted rows must keep meeting while they are judged.
 stale() {
-  local area="$1" code="$2" table="\"$1\".$3" col="$4" predicate="$5" backup="\"$1\".\"$run-stamps\""
+  local area="$1" code="$2" table="\"$1\".$3" col="$4" keys="$5" predicate="$6" still="${7:-}"
+  local expired="2000-01-01 00:00:00+00" backup="\"$1\".\"$run-stamps\"" pin="\"$1\".\"$run-pin\"" trigger="\"$run-pin\""
+  local join="" own="" key
+  for key in ${keys//,/ }; do
+    join+="${join:+ AND }t.$key=b.$key"
+    own+="${own:+ AND }b.$key=OLD.$key"
+  done
   defect "$area" "$code" "" \
-    "BEGIN; CREATE TABLE $backup AS SELECT ctid AS old_id,$col AS stamp FROM $table WHERE tenant_id='$tenant' $predicate;
-     ALTER TABLE $backup ADD COLUMN new_id tid;
-     WITH changed AS (UPDATE $table t SET $col='2000-01-01' FROM $backup b WHERE t.ctid=b.old_id RETURNING t.ctid,b.old_id)
-     UPDATE $backup b SET new_id=c.ctid FROM changed c WHERE c.old_id=b.old_id; COMMIT;" \
-    "BEGIN; UPDATE $table t SET $col=b.stamp FROM $backup b WHERE t.tenant_id='$tenant' AND t.ctid=b.new_id AND t.$col='2000-01-01';
-     DROP TABLE $backup; COMMIT;"
+    "BEGIN;
+     SET LOCAL lock_timeout = '200ms';
+     SET LOCAL statement_timeout = '400ms';
+     SET LOCAL idle_in_transaction_session_timeout = '1s';
+     LOCK TABLE $table IN SHARE ROW EXCLUSIVE MODE;
+     CREATE TABLE $backup AS SELECT $keys,$col AS stamp,NULL::timestamptz AS offered FROM $table WHERE tenant_id='$tenant' $predicate;
+     GRANT SELECT, UPDATE ON $backup TO PUBLIC;
+     CREATE FUNCTION $pin() RETURNS trigger LANGUAGE plpgsql AS \$pin\$
+     BEGIN
+       IF OLD.tenant_id = '$tenant' AND OLD.$col = '$expired' THEN
+         IF TG_OP = 'DELETE' THEN RETURN NULL; END IF;
+         UPDATE $backup b SET offered = greatest(b.offered, NEW.$col) WHERE $own;
+         NEW.$col := OLD.$col;
+       END IF;
+       IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+       RETURN NEW;
+     END \$pin\$;
+     CREATE TRIGGER $trigger BEFORE UPDATE OR DELETE ON $table FOR EACH ROW EXECUTE FUNCTION $pin();
+     UPDATE $table t SET $col='$expired' FROM $backup b WHERE $join; COMMIT;" \
+    "BEGIN;
+     SET LOCAL lock_timeout = '2s';
+     DROP TRIGGER IF EXISTS $trigger ON $table;
+     DROP FUNCTION IF EXISTS $pin();
+     DO \$restore\$
+     BEGIN
+       IF to_regclass('$backup') IS NOT NULL THEN
+         UPDATE $table t SET $col=greatest(b.stamp, b.offered) FROM $backup b WHERE $join AND t.$col='$expired';
+       END IF;
+     END \$restore\$;
+     DROP TABLE IF EXISTS $backup; COMMIT;" \
+    "SELECT count(*) > 0 AND bool_and(coalesce(t.$col = '$expired', false)) $still
+     FROM $backup b LEFT JOIN $table t ON $join"
 }
 
 shadow() {

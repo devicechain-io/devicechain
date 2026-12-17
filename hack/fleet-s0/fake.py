@@ -34,6 +34,11 @@ def exists(name):
 def lines(name):
     return (directory / name).read_text().split() if exists(name) else []
 
+def now_iso():
+    import datetime
+    # One second ahead: the harness takes its bound in whole seconds, and the fake runs inside one.
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
 def add_line(name, value):
     with (directory / name).open("a") as f:
         f.write(value + "\n")
@@ -68,9 +73,15 @@ if tool == "gcloud":
         if "status!=DONE" in joined or not exists("ops"):
             emit("")
         import re as _re
-        m = _re.search(r"operationType=(\S+) AND targetLink~(\S+)", joined)
-        have = (directory / "ops").read_text().splitlines()
-        emit("op-1" if m and (m.group(1) + "|" + m.group(2)) in have else "")
+        m = _re.search(r"operationType=(\S+) AND targetLink~(\S+) AND startTime>(\S+)", joined)
+        if not m:
+            print("fake: an operations query with no startTime bound would match earlier runs", file=sys.stderr)
+            sys.exit(3)
+        have = [l.split("|") for l in (directory / "ops").read_text().splitlines()]
+        if case == "stale-ops":
+            # A previous run's operations on the same names: present, but older than this step.
+            have += [[t, m.group(2), "2000-01-01T00:00:00Z"] for t in ("CREATE_CLUSTER", "DELETE_NODE_POOL", "DELETE_CLUSTER")]
+        emit("op-1" if any(t == m.group(1) and n == m.group(2) and at > m.group(3) for t, n, at in have) else "")
     if args[:2] == ["container", "clusters"] and any(a.startswith("--filter=name=") for a in args):
         want = [a for a in args if a.startswith("--filter=name=")][0].split("=", 2)[2]
         emit("\n".join(x for x in lines("clusters") if x == want))
@@ -87,6 +98,9 @@ if tool == "gcloud":
         emit("")
     if args[:3] == ["compute", "instances", "list"]:
         emit("gke-s0-e-i-node-1")
+    if args[:3] == ["compute", "disks", "delete"] and case == "leak":
+        print("ERROR: transient backend error", file=sys.stderr)
+        sys.exit(1)
     if args[:3] == ["compute", "disks", "create"] or args[:3] == ["compute", "disks", "delete"]:
         emit("")
     if args[:3] == ["compute", "disks", "snapshot"]:
@@ -135,9 +149,35 @@ if tool == "gcloud":
         cluster = "fleetS0ClusterDelete" in args
         emit({"includedPermissions": ["owner"] if case == "wrong-role" else
               ["container.clusters.delete"] if cluster else ["resourcemanager.projects.delete"]})
+    if args[:3] in (["scheduler", "jobs", "describe"], ["run", "jobs", "describe"]) or args[:4] == ["run", "jobs", "executions", "list"]:
+        # The sandbox reaper (FLEET_S0_REAPER=sandbox), healthy unless a case plants one defect.
+        import datetime
+        project, region = os.environ["FLEET_S0_PROJECT"], os.environ["FLEET_S0_SCHEDULER_LOCATION"]
+        reaper = "gke-reaper@%s.iam.gserviceaccount.com" % project
+        ago = lambda s: (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        if args[0] == "scheduler":
+            emit(dict(state="PAUSED" if case == "reaper-paused" else "ENABLED", schedule="*/30 * * * *",
+                      lastAttemptTime=ago(9000 if case == "reaper-stale" else 600),
+                      status={"code": 7} if case == "reaper-failed" else {},
+                      httpTarget=dict(uri="https://run.googleapis.com/v2/projects/%s/locations/%s/jobs/gke-reaper:run" % (project, region),
+                                      oauthToken=dict(serviceAccountEmail="other@x.iam.gserviceaccount.com" if case == "reaper-wrong-identity" else reaper))))
+        if args[2] == "describe":
+            env = [dict(name="REAPER_PROJECT", value="elsewhere" if case == "reaper-other-project" else project),
+                   dict(name="REAPER_MAX_AGE_SECONDS", value="14400")]
+            emit({"spec": {"template": {"spec": {"template": {"spec": {"serviceAccountName": reaper,
+                  "containers": [{"env": env}]}}}}}})
+        # Newest first, as the list returns it: a tick still running, then the last finished one.
+        finished = {"succeededCount": 1} if case != "reaper-exec-failed" else {"failedCount": 1}
+        emit([] if case == "reaper-never-ran" else [
+            {"metadata": {"creationTimestamp": ago(30)}, "status": {}},
+            {"metadata": {"creationTimestamp": ago(1800)}, "status": dict(finished, completionTime=ago(1700))}])
     if args[:3] == ["scheduler", "jobs", "create"]:
         if case == "scheduler-error":
             sys.exit(1)
+        emit("")
+    if args[:2] in (["projects", "add-iam-policy-binding"], ["projects", "remove-iam-policy-binding"]) and "s0-e-b2" in joined:
+        # E-b2's control: delete granted on that one cluster through an IAM condition.
+        (mark("b2-grant") if args[1].startswith("add") else (directory / "b2-grant").unlink(missing_ok=True))
         emit("")
     if args[:2] in (["projects", "create"], ["projects", "add-iam-policy-binding"]):
         emit("")
@@ -163,9 +203,15 @@ if tool == "gcloud":
         if args[2] == "get-credentials":
             emit("")
         if args[2] == "list":
-            emit("s0-e-b" if case == "cluster-exists" else "")
+            emit("s0-e-b" if case == "cluster-exists" else "s0-e-f2" if case == "cluster-exists-own" else "")
         if args[2] == "describe":
             emit("RUNNING")
+        if args[2] == "delete" and args[3] == "s0-e-b2" and impersonated(args):
+            if case != "delete-open" and not (exists("b2-grant") and case != "grant-ineffective"):
+                print('ERROR: ResponseError: code=403, message=Required "container.clusters.delete" permission(s) for "projects/p/zones/z/clusters/s0-e-b2".', file=sys.stderr)
+                sys.exit(1)
+            drop_line("clusters", args[3])
+            emit("")
         if args[2] == "delete":
             if exists("deny") and case != "deny-ineffective":
                 denied()
@@ -178,6 +224,14 @@ if tool == "gcloud":
             denied()
         emit("")
     if args[:3] == ["storage", "buckets", "create"]:
+        emit("")
+    if args[:3] == ["storage", "objects", "describe"]:
+        # The gcs backend's lock id is the object's generation (a number), never the JSON "ID".
+        if exists("lock") and case != "lock-missing":
+            emit("1765000000000001")
+        print("404 not found", file=sys.stderr)
+        sys.exit(1)
+    if args[:2] == ["storage", "rm"]:
         emit("")
     if args[:2] == ["storage", "cat"]:
         if exists("lock") and case != "lock-missing":
@@ -210,6 +264,12 @@ if tool == "curl":
         perm = "container.clusters.getCredentials" if any("getCredentials" in a for a in args) else "compute.instances.osAdminLogin"
         subject = any("fake-token-subject" in a for a in args)
         output.write_text(json.dumps({"permissions": [perm] if (not subject or case == "apply-open") else []}))
+        emit("200")
+    if any("testIamPermissions" in arg for arg in args) and any("container.clusters.create" in a for a in args):
+        held = ["container.clusters.create", "container.clusters.update"]
+        if case == "console-has-delete" or (case == "grant-project-wide" and exists("b2-grant")):
+            held.append("container.clusters.delete")
+        output.write_text(json.dumps({"permissions": held}))
         emit("200")
     if any("testIamPermissions" in arg for arg in args):
         output.write_text(json.dumps({"permissions":[] if exists("deny") and case != "deny-ineffective" else ["container.clusters.delete"]}))
@@ -254,22 +314,25 @@ if tool == "tofu" and args and args[0].startswith("-chdir=") and portable(args[0
         sys.exit(2 if "-detailed-exitcode" in args else 0)
     if action == "apply":
         protect = "-var=protect=true" in args
-        if d.name == "pdp":
+        if d.name in ("pdp", "pdq"):
+            # pdp holds the protected cluster, pdq the unprotected control: each its own root and name.
+            owned = "s0-e-h-dp" if d.name == "pdp" else "s0-e-h-dq"
+            flag = "protect-" + d.name
             if name and name not in lines("clusters"):
                 create_cloud_cluster(name)
             if name:
-                mark("protect", "true" if protect else "false")
+                mark(flag, "true" if protect else "false")
                 emit("")
-            held = exists("protect") and (directory / "protect").read_text() == "true"
+            held = exists(flag) and (directory / flag).read_text() == "true"
             if (held and case != "protect-ineffective") or (not held and case == "dp-control-ineffective"):
                 print("Error: Instance cannot be destroyed: deletion_protection is set to true", file=sys.stderr)
                 sys.exit(1)
-            drop_line("clusters", "s0-e-h-dp")
+            drop_line("clusters", owned)
             emit("")
         if d.name == "pfc":
             create_cloud_cluster(name)
             if case == "provider-deletes":
-                add_line("ops", "DELETE_CLUSTER|" + name)
+                add_line("ops", "DELETE_CLUSTER|%s|%s" % (name, now_iso()))
                 drop_line("clusters", name)
             print("Error: timeout while waiting for state to become DONE", file=sys.stderr)
             sys.exit(1)
@@ -282,9 +345,11 @@ if tool == "tofu" and args and args[0].startswith("-chdir=") and portable(args[0
         if first:
             point = int(d.name[1:])
             create_cloud_cluster(name)
-            add_line("ops", "CREATE_CLUSTER|" + name)
+            print(json.dumps({"type": "apply_start", "hook": {"resource": {"addr": 'google_container_cluster.c["%s"]' % name}}}))
+            sys.stdout.flush()
+            add_line("ops", "CREATE_CLUSTER|%s|%s" % (name, now_iso()))
             if point == 2:
-                add_line("ops", "DELETE_NODE_POOL|" + name)
+                add_line("ops", "DELETE_NODE_POOL|%s|%s" % (name, now_iso()))
             events = {3: ["google_container_cluster.c"], 4: ["google_container_cluster.c", "google_container_node_pool.p1"],
                       5: ["google_container_cluster.c", "google_container_node_pool.p1", "google_container_node_pool.p2"]}.get(point, [])
             write_state(events)
@@ -324,6 +389,9 @@ if tool == "tofu":
             for arg in args:
                 if arg.startswith("-out="): (d/arg.split("=",1)[1]).write_text("fake saved plan")
         if action == "force-unlock":
+            if not args[-1].isdigit():
+                print("Failed to unlock state: Lock ID should be numerical value", file=sys.stderr)
+                sys.exit(1)
             (directory/"lock").unlink(missing_ok=True)
         emit("")
     if action == "apply":

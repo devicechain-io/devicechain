@@ -137,6 +137,12 @@ func createKindCluster(ctx context.Context, name string, exposeLAN bool) error {
 	if err != nil {
 		return err
 	}
+	if mirror := os.Getenv(kindDockerHubMirrorEnv); mirror != "" {
+		if rendered, err = withDockerHubMirror(rendered, mirror); err != nil {
+			return err
+		}
+		c.println(color.WhiteString("Docker Hub pulls inside the cluster go through %s first (%s).", mirror, kindDockerHubMirrorEnv))
+	}
 
 	cfg, err := os.CreateTemp("", "dcctl-kind-*.yaml")
 	if err != nil {
@@ -166,6 +172,56 @@ func createKindCluster(ctx context.Context, name string, exposeLAN bool) error {
 		return fmt.Errorf("creating kind cluster %q: %w", name, err)
 	}
 	return nil
+}
+
+// kindDockerHubMirrorEnv names a registry host (for example mirror.gcr.io) that the kind
+// node's containerd tries before Docker Hub for docker.io images. It is OFF by default and
+// exists for CI: Docker Hub rate-limits shared runner IPs, and the host Docker daemon's own
+// mirror does not reach containerd inside a kind node. A user's cluster is unchanged unless
+// they set it. Docker Hub stays the fallback endpoint.
+const kindDockerHubMirrorEnv = "DCCTL_KIND_DOCKERIO_MIRROR"
+
+// withDockerHubMirror appends a containerd docker.io mirror patch to a rendered kind config.
+// host must be a bare DNS name (optionally :port), since it is written into TOML.
+func withDockerHubMirror(rendered []byte, host string) ([]byte, error) {
+	for _, r := range host {
+		ok := r == '.' || r == '-' || r == ':' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		if !ok {
+			return nil, fmt.Errorf("%s=%q is not a bare registry host (letters, digits, '.', '-', ':')", kindDockerHubMirrorEnv, host)
+		}
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(rendered, &doc); err != nil {
+		return nil, fmt.Errorf("the kind config is not valid YAML: %w", err)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("the kind config is not a YAML mapping")
+	}
+	root := doc.Content[0]
+	patch := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.LiteralStyle, Value: "" +
+		"[plugins.\"io.containerd.grpc.v1.cri\".registry.mirrors.\"docker.io\"]\n" +
+		"  endpoint = [\"https://" + host + "\", \"https://registry-1.docker.io\"]"}
+	patches := lookupKey(root, "containerdConfigPatches")
+	switch {
+	case patches == nil:
+		root.Content = append(root.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "containerdConfigPatches"},
+			&yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{patch}})
+	case patches.Kind == yaml.SequenceNode:
+		patches.Content = append(patches.Content, patch)
+	default:
+		return nil, fmt.Errorf("the kind config's containerdConfigPatches is not a list")
+	}
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
 // kindLoopbackListen is the listen address every host port mapping in the embedded kind

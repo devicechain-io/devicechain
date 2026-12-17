@@ -1702,6 +1702,8 @@ jobs:
       # rather than of the code style that produced it: the defect it was written
       # for (two snapshot structs describing one table, one pinning TableName) is
       # only one of the ways indexes can collide.
+      - uses: ./.github/actions/docker-mirror
+
       - name: no duplicate indexes in any golden schema
         run: hack/check-duplicate-indexes.sh
 
@@ -3764,6 +3766,7 @@ jobs:
           for e in hack/fleet-s0/E-*.sh hack/fleet-s0/reaper.sh hack/fleet-s0/run.sh; do
             bash "$e" --self-test
           done
+          python3 hack/gke-sandbox-reaper/reaper.py --self-test
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -4258,9 +4261,11 @@ jobs:
       - name: go mod download
         run: hack/go-mod-download.sh --workspace
 
+      - uses: ./.github/actions/docker-mirror
+
       - name: PostgreSQL
         run: |
-          docker run -d --name fleet-runner-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55432:5432 postgres:16
+          docker run -d --name fleet-runner-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55432:5432 postgres:16@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
           for _ in $(seq 1 60); do
             docker exec fleet-runner-pg pg_isready -U postgres && exit 0
             sleep 1

@@ -19,8 +19,8 @@ POST_FENCE = """		if !api.fleetCanPost(&op) || op.Dispatch != FleetDispatchRunni
 PLANTS = {
     "replay": ("Replay", PLANNER, "if op.RequestDigest != digest || op.ContractVersion != input.contractVersion() {", 'if op.RequestDigest == "" {'),
     "checkpoint": ("AfterCommit", PLANNER, '"planning_cursor": after + count', '"planning_cursor": after'),
-    "double-charge": ("AfterCommit", OPERATION, 'Where("operation_id NOT IN (?)", staged)',
-                      'Where("operation_id NOT IN (?) OR true", staged)'),
+    "double-charge": ("AfterCommit", OPERATION, 'Where("operation_id NOT IN (?)", excluded)',
+                      'Where("operation_id NOT IN (?) OR true", excluded)'),
     "missing-reservation": ("AfterCommit", OPERATION, "dispatch = ? OR plan_digest <> ''",
                             "dispatch <> ? AND plan_digest <> ''"),
     "rollback": ("Rollback", PLANNER, "if err := beforeCommit(tx); err != nil {\n\t\t\t\t\treturn err",

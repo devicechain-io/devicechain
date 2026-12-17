@@ -4,9 +4,11 @@ title: Device bulk changes
 
 # Device bulk changes
 
-**Preview.** Use `dcctl bulk-change` to plan, create, start, inspect, pause, resume, abort or reverse a `config.set` change across devices, and to resolve lines that ended ambiguous. It sets or removes one declared SHARED configuration key.
+Use `dcctl bulk-change` to plan, create, start, inspect, pause, resume, abort or reverse a `config.set` change across devices, and to resolve lines that ended ambiguous. It sets or removes one declared SHARED configuration key.
 
-Bulk changes are served from v1.10, on the device-management GraphQL API (`createBulkChange`, `startBulkChange`, `bulkChange` and the rest are listed in the [GraphQL schema reference](/reference/graphql/)) and through these commands. Both are Preview: they may change in a minor release. A server from before v1.10 answers **this instance does not serve bulk changes**. During a rolling upgrade to v1.10, schema discovery and the answering pod can differ, and only upgraded pods apply lines; **still upgrading; retry** means to wait and retry. An unavailable API is never reported as a missing token.
+Bulk changes are served from v1.10, on the device-management GraphQL API (`createBulkChange`, `startBulkChange`, `bulkChange` and the rest are listed in the [GraphQL schema reference](/reference/graphql/)) and through these commands. The original GraphQL operations and `dcctl bulk-change` commands have been covered by the [compatibility policy](../deployment/versioning-policy.md#covered-interfaces) since v1.12. A server from before v1.10 answers **this instance does not serve bulk changes**. During a rolling upgrade to v1.10, schema discovery and the answering pod can differ, and only upgraded pods apply lines; **still upgrading; retry** means to wait and retry. An unavailable API is never reported as a missing token.
+
+**Preview features.** Running `config.set` against a snapshot and using `facets.set`, `devices.setEnabled` or `groups.membership` remain in Preview. Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covered from v1.18. These feature designations do not change the compatibility guarantees for existing operations and flags.
 
 A change runs only once the instance is activated for it: `dcctl bulk-change readiness` lists `config.set` among the executable kinds when the database enforces the device attribute writer protocol and your tenant has no orphaned attribute rows. Start and resume check the same two facts.
 
@@ -111,7 +113,7 @@ Resolving, and creating a reversal with an override, need your own sign-in with 
 
 dcctl signs in when the command starts, so a code given with `--otp` is normally fresh enough. When the server still asks for a fresher one (for example, the sign-in used a recovery code, which does not count here), the command signs in again once and asks for a new authenticator code at the terminal. Without a terminal it stops and names `--otp`: run the command again with a new code. The request is sent again only after that refusal, which writes nothing.
 
-## Signed evidence (Preview) {#signed-evidence}
+## Signed evidence {#signed-evidence}
 
 A bulk change's evidence can be exported as one signed file: its contract and approvals, every target with its posting and settlement outcome, and its journal, captured from one consistent view of what the instance recorded. An auditor verifies the file offline, without access to the instance. A `DISPATCHED` or `ABORTED` change can be exported while its evidence is retained; `OPEN` evidence means some outcomes may still settle, and a later export captures them. The file holds approved configuration values and the names of the people who proposed and approved the change, so store it as you would those records.
 

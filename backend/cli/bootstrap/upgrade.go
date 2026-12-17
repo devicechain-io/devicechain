@@ -24,6 +24,7 @@ import (
 	"github.com/fatih/color"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
@@ -178,9 +179,10 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err != nil {
 		return fmt.Errorf("building kube clients: %w", err)
 	}
+	var crd *apiextensionsv1.CustomResourceDefinition
 	if !opts.areaChangeRequested() && !isV2Build(opts.DcctlVersion) {
 		// A missing endpoint otherwise looks like a missing declaration during hydration.
-		if _, err := readInstanceStorageCRD(ctx, dyn, false); err != nil {
+		if crd, err = readInstanceStorageCRD(ctx, dyn, false); err != nil {
 			err = refuseNoInstanceDefinition(err, InstallCommand(provider.Name(), binding))
 			return err
 		}
@@ -213,6 +215,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// the lock below. Dry run included: the rehearsal must say what the real run would refuse.
 	if err := precheckPendingRelease(st); err != nil {
 		return err
+	}
+	if opts.checkV2Readiness() {
+		warnV2Readiness(ctx, typed, crd, st)
 	}
 	v2Entry := isV2Build(opts.DcctlVersion)
 	var v2OperatorNS string

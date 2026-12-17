@@ -31,7 +31,7 @@ Shader "Sitepulse/Stylized Terrain"
         _FacetShade("Facet brightness variation", Range(0, 0.3)) = 0.06
         _RubbleSize("Rubble facet size (m)", Float) = 0.9
         _RubbleTilt("Rubble facet tilt", Range(0, 1)) = 0.35
-        _GroundFacet("Worked ground facets: size (m), tilt, brightness", Vector) = (2.4, 0.1, 0.04, 0)
+        _GroundFacet("Worked ground: facet size (m), facet tilt, facet brightness, dirt grain", Vector) = (2.4, 0.1, 0.04, 0)
         _PileFacet("Product pile facets: size (m), tilt, brightness", Vector) = (1.6, 0.4, 0.06, 0)
         _FacetFar("Ground facets out to (m)", Float) = 220
         _GroundVariation("Ground variation", Range(0, 0.2)) = 0.05
@@ -244,6 +244,9 @@ Shader "Sitepulse/Stylized Terrain"
                     half3 f = Facet(nn, p, _GroundFacet.x, _GroundFacet.y, w);
                     inputData.normalWS = normalize(lerp(inputData.normalWS, f, worked));
                     albedo *= 1.0 + _GroundFacet.z * worked * w;
+                    // dirt: a fine, soft grain (w of _GroundFacet) instead of hard facets, so a truck stands on packed earth
+                    float grain = ValueNoise(p.xz / 0.7) * 0.6 + ValueNoise(p.xz / 2.3) * 0.4;
+                    albedo *= 1.0 + _GroundFacet.w * worked * (grain * 2.0 - 1.0);
                 }
                 UNITY_BRANCH if (pile > 0.01)
                 {

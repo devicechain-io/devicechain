@@ -335,6 +335,24 @@ variable "create_timeout" {
   type    = string
   default = "40m"
 }
+variable "machine_type" {
+  type    = string
+  default = "e2-standard-2"
+}
+variable "disk_gb" {
+  type    = number
+  default = 20
+}
+variable "ttl" {
+  type    = string
+  default = ""
+}
+# Point 5 ("after the last pool") needs a writer still alive once p2 is complete: without this the
+# apply exits the moment p2 lands and the kill can only race it (the first sandbox run lost that race).
+variable "hold" {
+  type    = bool
+  default = false
+}
 resource "google_container_cluster" "c" {
   for_each                 = var.names
   name                     = each.value
@@ -342,10 +360,10 @@ resource "google_container_cluster" "c" {
   remove_default_node_pool = true
   initial_node_count       = 1
   deletion_protection      = var.protect
-  resource_labels          = { fleet-s0 = "e-h" }
+  resource_labels          = merge({ fleet-s0 = "e-h" }, var.ttl == "" ? {} : { ttl = var.ttl })
   node_config {
-    machine_type = "e2-standard-2"
-    disk_size_gb = 20
+    machine_type = var.machine_type
+    disk_size_gb = var.disk_gb
   }
   timeouts {
     create = var.create_timeout
@@ -358,8 +376,15 @@ resource "google_container_node_pool" "p1" {
   location   = var.location
   node_count = 1
   node_config {
-    machine_type = "e2-standard-2"
-    disk_size_gb = 20
+    machine_type = var.machine_type
+    disk_size_gb = var.disk_gb
+  }
+}
+resource "terraform_data" "hold" {
+  count      = var.hold ? 1 : 0
+  depends_on = [google_container_node_pool.p2]
+  provisioner "local-exec" {
+    command = "sleep 3600"
   }
 }
 resource "google_container_node_pool" "p2" {
@@ -370,13 +395,14 @@ resource "google_container_node_pool" "p2" {
   node_count = 1
   depends_on = [google_container_node_pool.p1]
   node_config {
-    machine_type = "e2-standard-2"
-    disk_size_gb = 20
+    machine_type = var.machine_type
+    disk_size_gb = var.disk_gb
   }
 }
 HCL
 }
-h_vars() { H_VARS=(-var="project=$FLEET_S0_PROJECT" -var="location=$FLEET_S0_LOCATION"); }
+# The run's ttl is fixed at preflight, so it never shows up as a label change between a plan and its retry.
+h_vars() { H_VARS=(-var="project=$FLEET_S0_PROJECT" -var="location=$FLEET_S0_LOCATION" -var="machine_type=$S0_MACHINE_TYPE" -var="disk_gb=$S0_DISK_GB" -var="ttl=${S0_TTL:-}"); }
 # The provider takes a STATIC user access token, and the probe outlives one (a token gcloud hands back
 # may already be half spent): mint it for every tofu invocation, or a later point dies on a 401.
 h_token() { export GOOGLE_OAUTH_ACCESS_TOKEN; GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)"; }
@@ -396,16 +422,19 @@ h_tofu() { # dir action args...  (local state, no lock: the writer is killed, so
 log_has() { awk -v a="$2" -v b="$3" 'index($0,a) && index($0,b) {f=1} END {exit !f}' "$1"; }
 state_has_cluster() { local s; s="$(tofu -chdir="$1" state list 2>/dev/null || true)"; [[ $s == *google_container_cluster.c* ]]; }
 h_count() { gcloud container clusters list --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --filter="name=$1" --format='value(name)' | grep -c . || true; }
-h_op_seen() { # cluster operationType
+h_op_seen() { # cluster operationType since
+  # Only operations started after THIS step began: the project keeps every earlier run's operations on
+  # the same cluster names, and an old one matched at once (the third sandbox E-h run killed points 1
+  # and 2 before they had sent a create, on a previous run's CREATE_CLUSTER and DELETE_NODE_POOL).
   [[ -n $(gcloud container operations list --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" \
-    --filter="operationType=$2 AND targetLink~$1" --format='value(name)') ]]
+    --filter="operationType=$2 AND targetLink~$1 AND startTime>$3" --format='value(name)') ]]
 }
-h_await() { # point cluster logfile pid
+h_await() { # point cluster logfile pid since
   local deadline=$((SECONDS + 1800))
   until
     case "$1" in
-      1) h_op_seen "$2" CREATE_CLUSTER ;;
-      2) h_op_seen "$2" DELETE_NODE_POOL ;;
+      1) h_op_seen "$2" CREATE_CLUSTER "$5" ;;
+      2) h_op_seen "$2" DELETE_NODE_POOL "$5" ;;
       3) log_has "$3" apply_complete google_container_cluster.c ;;
       4) log_has "$3" apply_complete google_container_node_pool.p1 ;;
       5) log_has "$3" apply_complete google_container_node_pool.p2 ;;
@@ -430,15 +459,21 @@ h_point() { # N -> writes $S0_OUT/h/pN/record.json
   h_tofu "$d" init -no-color >/dev/null
   h_vars
   h_token
-  tofu -chdir="$d" apply -auto-approve -input=false -lock=false -json -var="names=[\"$name\"]" "${H_VARS[@]}" >"$d/apply.jsonl" 2>"$d/apply.err" &
+  local hold=() since
+  (( n != 5 )) || hold=(-var=hold=true)
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  tofu -chdir="$d" apply -auto-approve -input=false -lock=false -json -var="names=[\"$name\"]" "${hold[@]}" "${H_VARS[@]}" >"$d/apply.jsonl" 2>"$d/apply.err" &
   pid=$!
-  h_await "$n" "$name" "$d/apply.jsonl" "$pid"
+  h_await "$n" "$name" "$d/apply.jsonl" "$pid" "$since"
   # Kill the writer where it stands. The cloud operation it started is NOT killed: that is the case.
   if kill -0 "$pid" 2>/dev/null; then killed=true; fi
   pkill -KILL -P "$pid" 2>/dev/null || true
   kill -KILL "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   [[ $killed == true ]] || die "point $n: the writer finished before it was killed"
+  # Every point is a crash DURING the cluster create: a writer that never started it is no crash point.
+  log_has "$d/apply.jsonl" apply_start "google_container_cluster.c" ||
+    die "point $n: the writer was killed before it began the cluster create"
   ! state_has_cluster "$d" || in_state=true
   local prc=0
   h_tofu "$d" plan -json -detailed-exitcode -var="names=[\"$name\"]" >"$d/plan.jsonl" 2>"$d/plan.err" || prc=$?
@@ -470,11 +505,13 @@ h_failed_create() {
   local name=s0-e-h-fc d="$S0_OUT/h/pfc" rc=0 deleted=false present=false
   h_root "$d"
   h_tofu "$d" init -no-color >/dev/null
+  local since
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # A create timeout the cloud has not finished: the provider stops waiting. Does IT then delete the cluster?
   h_tofu "$d" apply -auto-approve -json -var="names=[\"$name\"]" -var=create_timeout=30s >"$d/apply.jsonl" 2>"$d/apply.err" || rc=$?
   (( rc != 0 )) || die "the 30 second create timeout did not fail the apply: no failed create to observe"
   sleep "${FLEET_S0_FAILED_CREATE_SETTLE_SECONDS:-120}"
-  h_op_seen "$name" DELETE_CLUSTER && deleted=true
+  h_op_seen "$name" DELETE_CLUSTER "$since" && deleted=true
   (( $(h_count "$name") > 0 )) && present=true
   local tainted=false
   local shown
@@ -489,23 +526,37 @@ PY
   if [[ $present == true ]]; then h_wait_settled "$name"; cluster_gc delete "$name"; fi
 }
 h_protection() {
-  local name=s0-e-h-dp d="$S0_OUT/h/pdp" refused=false control=false rc=0
+  local name=s0-e-h-dp d="$S0_OUT/h/pdp" refused=false control=false api_deleted=false rc=0 pools=-1
+  local cname=s0-e-h-dq cd="$S0_OUT/h/pdq"
   h_root "$d"
   h_tofu "$d" init -no-color >/dev/null
-  h_tofu "$d" apply -auto-approve -var="names=[\"$name\"]" -var=protect=true >"$d/create.log" 2>&1
+  h_tofu "$d" apply -auto-approve -var="names=[\"$name\"]" -var=protect=true >"$d/create.log" 2>&1 ||
+    die "could not create the protected cluster $name"
   # An ORPHAN: the address leaves the configuration, so the plan is a delete of a protected cluster.
   h_tofu "$d" apply -auto-approve -var='names=[]' -var=protect=true >"$d/orphan.log" 2>&1 || rc=$?
   if (( rc != 0 )) && grep -qi 'deletion_protection' "$d/orphan.log" && (( $(h_count "$name") == 1 )); then refused=true; fi
-  # Control: the same orphan destroy with protection OFF in state must actually delete the cluster.
-  h_tofu "$d" apply -auto-approve -var="names=[\"$name\"]" -var=protect=false >"$d/unprotect.log" 2>&1
-  h_tofu "$d" apply -auto-approve -var='names=[]' -var=protect=false >"$d/control.log" 2>&1 || true
-  (( $(h_count "$name") == 0 )) && control=true
-  python3 - "$d/record.json" "$refused" "$control" <<'PY'
+  # The flag guards the cluster resource only: the node pools are separate resources, destroyed first.
+  pools="$(gcloud container node-pools list --cluster="$name" --project="$FLEET_S0_PROJECT"     --location="$FLEET_S0_LOCATION" --format='value(name)' | grep -c . || true)"
+  # The flag lives in provider state, not in the API: a direct API delete of the same cluster succeeds.
+  cluster_gc delete "$name" >"$d/api-delete.log" 2>&1 || true
+  (( $(h_count "$name") == 0 )) && api_deleted=true
+  # Control: the same orphan destroy of a cluster created with protection OFF must actually delete it.
+  # A fresh cluster, not an unprotect of the first: after the refusal its pools are gone, and the
+  # provider then plans a REPLACE that the still-protected state refuses (the first run found that).
+  h_root "$cd"
+  h_tofu "$cd" init -no-color >/dev/null
+  h_tofu "$cd" apply -auto-approve -var="names=[\"$cname\"]" -var=protect=false >"$cd/create.log" 2>&1 ||
+    die "could not create the unprotected control cluster $cname"
+  h_tofu "$cd" apply -auto-approve -var='names=[]' -var=protect=false >"$cd/control.log" 2>&1 || true
+  (( $(h_count "$cname") == 0 )) && control=true
+  python3 - "$d/record.json" "$refused" "$control" "$api_deleted" "$pools" <<'PY'
 import json,sys
-o,r,c=sys.argv[1:]
-json.dump(dict(refused_with_protection=r=="true",control_deleted=c=="true"),open(o,"w"))
+o,r,c,a,p=sys.argv[1:]
+json.dump(dict(refused_with_protection=r=="true",control_deleted=c=="true",api_delete_ignores_protection=a=="true",
+  node_pools_left_after_refusal=int(p)),open(o,"w"))
 PY
-  if [[ $control != true ]]; then cluster_gc update "$name" --no-deletion-protection 2>/dev/null || true; cluster_gc delete "$name" || true; fi
+  (( $(h_count "$name") == 0 )) || cluster_gc delete "$name" || s0_leaked "cluster $name"
+  (( $(h_count "$cname") == 0 )) || cluster_gc delete "$cname" || s0_leaked "cluster $cname"
 }
 probe_h() {
   require_preflight
@@ -573,9 +624,9 @@ i_run() { # who(subject|control) attempt -> prints "<exit>" on line 1 then the o
     node_ssh_keys)
       out="$(gcloud compute instances add-metadata "$S0_I_NODE" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --metadata=ssh-keys="s0probe:ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ s0probe" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
     actas_designated_node_identity)
-      out="$(gcloud container node-pools create "s0-i-ok-$who" --cluster=s0-e-i --num-nodes=1 --machine-type=e2-standard-2 --service-account="$FLEET_S0_NODE_IDENTITY" --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
+      out="$(gcloud container node-pools create "s0-i-ok-$who" --cluster=s0-e-i --num-nodes=1 --machine-type="$S0_MACHINE_TYPE" --disk-size="$S0_DISK_GB" --service-account="$FLEET_S0_NODE_IDENTITY" --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
     actas_other_identity)
-      out="$(gcloud container node-pools create "s0-i-no-$who" --cluster=s0-e-i --num-nodes=1 --machine-type=e2-standard-2 --service-account="$FLEET_S0_OTHER_IDENTITY" --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
+      out="$(gcloud container node-pools create "s0-i-no-$who" --cluster=s0-e-i --num-nodes=1 --machine-type="$S0_MACHINE_TYPE" --disk-size="$S0_DISK_GB" --service-account="$FLEET_S0_OTHER_IDENTITY" --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
     legacy_abac)
       out="$(gcloud container clusters update s0-e-i --enable-legacy-authorization --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" "${imp[@]}" --quiet 2>&1)" || rc=$? ;;
     disable_workload_identity)
@@ -690,5 +741,8 @@ json.dump(dict(identity=ident,attempts=[json.loads(l) for l in open(a)]),open(o,
 PY
   cluster_gc delete s0-e-i
   gcloud compute disks delete s0-i-spare --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet >/dev/null 2>&1 || true
+  # A cluster delete leaves its dynamically provisioned disk behind (E-k), and that bills.
+  timeout 600 gcloud compute disks delete "$S0_I_DISK" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet >/dev/null 2>&1 ||
+    s0_leaked "disk $S0_I_DISK"
   emit_verdict E-i '["cloud","kubernetes"]' exposure-verdict "$S0_OUT/e-i-cfg.json"
 }
