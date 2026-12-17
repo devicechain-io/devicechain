@@ -51,11 +51,11 @@ def jwks_check(path):
     """The publisher's own guard: public RSA keys only, at least one, every one with a kid."""
     doc = json.load(open(path))
     keys = doc.get("keys")
-    assert isinstance(keys, list) and keys, "JWKS has no keys"
+    if not (isinstance(keys, list) and keys): raise SystemExit("JWKS has no keys")
     for k in keys:
-        assert k.get("kty") == "RSA" and k.get("kid") and k.get("n") and k.get("e"), "JWKS key is not a public RSA key with a kid"
+        if not (k.get("kty") == "RSA" and k.get("kid") and k.get("n") and k.get("e")): raise SystemExit("JWKS key is not a public RSA key with a kid")
         leaked = PRIVATE_JWK_MEMBERS & set(k)
-        assert not leaked, "JWKS carries private key members: " + ",".join(sorted(leaked))
+        if not (not leaked): raise SystemExit("JWKS carries private key members: " + ",".join(sorted(leaked)))
     return dict(key_ids=sorted(k["kid"] for k in keys), key_count=len(keys))
 
 
@@ -214,7 +214,7 @@ def exposure_verdict(cfg):
 def kubeconfig(endpoint, ca_data):
     """A kubeconfig for ONE bearer token read from stdin, so the token is never on a command line."""
     token = sys.stdin.read().strip()
-    assert token, "no token on stdin"
+    if not (token): raise SystemExit("no token on stdin")
     return json.dumps(dict(apiVersion="v1", kind="Config", **{"current-context": "s0"},
         clusters=[dict(name="s0", cluster={"server": "https://" + endpoint, "certificate-authority-data": ca_data})],
         users=[dict(name="s0", user=dict(token=token))],

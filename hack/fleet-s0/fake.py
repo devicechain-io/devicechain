@@ -49,7 +49,7 @@ def drop_line(name, value):
 
 def create_cloud_cluster(name, run=""):
     add_line("clusters", name)
-    if case == "foreign-label":
+    if case == "foreign-label" or (case == "foreign-dp" and name == "s0-e-h-dp") or (case == "foreign-dq" and name == "s0-e-h-dq"):
         # Between this run's create and its delete, a concurrent run took the name.
         run = "another-run"
     # The s0run label the cluster was created with: the harness's ownership mark.
@@ -130,7 +130,7 @@ if tool == "gcloud":
     if args[:2] == ["auth", "list"]:
         emit("operator@example.invalid")
     if args[:2] == ["auth", "print-access-token"]:
-        if case in ("step-dies", "step-dies-foreign", "step-dies-unreachable", "run-collision") and "--lifetime=3600" in args:
+        if case in ("step-dies", "step-dies-foreign", "step-dies-unreachable", "run-collision", "step-dies-relabel") and "--lifetime=3600" in args:
             print("planted: the step dies after its cluster exists", file=sys.stderr)
             sys.exit(1)
         if exists("disabled"):
@@ -229,8 +229,12 @@ if tool == "gcloud":
             # mark (the refused run's planted cluster among them): an unset run id must never be asked.
             unmarked = ["s0-e-f2"] if case == "cluster-exists-own" and not owner[0] else []
             mine = [n for n in lines("clusters") if exists("run-" + n) and (directory / ("run-" + n)).read_text() == owner[0]]
-            if case == "run-collision":
-                # Another experiment's live cluster carries the same run id (two runs that drew one id).
+            if case == "run-collision" and owner[0]:
+                # Another experiment's live cluster carries the same run id (two runs that drew one id):
+                # it exists, and its label reads as this run's, so only the name says it is not.
+                if "s0-e-b" not in lines("clusters"):
+                    add_line("clusters", "s0-e-b")
+                mark("run-s0-e-b", owner[0])
                 mine.append("s0-e-b")
             emit("\n".join(unmarked + mine))
         if args[2] == "list":
@@ -240,6 +244,13 @@ if tool == "gcloud":
             if args[3] not in lines("clusters"):
                 print("ERROR: NOT_FOUND", file=sys.stderr)
                 sys.exit(1)
+            if case == "b2-relabel" and exists("b2-grant"):
+                # E-b2's cluster changes hands while its grant propagates (for good): the retried delete,
+                # and the cleanup after it, must leave it.
+                mark("run-" + args[3], "another-run")
+            if case == "step-dies-relabel":
+                # Listed as this run's, but by the time cleanup reaches it another run holds the name.
+                emit("another-run")
             emit((directory / ("run-" + args[3])).read_text() if exists("run-" + args[3]) else "")
         if args[2] == "describe":
             emit("RUNNING")

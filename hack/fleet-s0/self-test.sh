@@ -40,6 +40,15 @@ run() {
   env FLEET_S0_OUTPUT_DIR="$(mktemp -d "$d/run.XXXXXX")" "$@" bash "$here/run.sh" "$id"
 }
 unset GOOGLE_APPLICATION_CREDENTIALS
+# A safety check written as an assert vanishes under python -O. The harness's runtime code carries none
+# (this file and the fake are test code), and its private-JWK guard still refuses under -O.
+strays="$(grep -nE '^[[:space:]]*assert[[:space:](]|;[[:space:]]*assert[[:space:](]' "$here"/*.sh "$here"/*.py | grep -vE '^[^:]*/(self-test\.sh|fake\.py):' || true)"
+[[ -z $strays ]] || fail "runtime assert statements (stripped by python -O):
+$strays"
+printf '{"keys":[{"kty":"RSA","kid":"k","n":"a","e":"AQAB","d":"x"}]}' >"$d/jwks-private.json"
+if python3 -O -c 'import sys; sys.path.insert(0, sys.argv[1]); import instrument; instrument.jwks_check(sys.argv[2])' "$here" "$d/jwks-private.json" >"$d/out" 2>&1; then
+  fail "under python -O the JWKS guard published a private key member"
+fi
 expect_fail bash -c 'source "$1/lib.sh"; create_cluster s0-e-b' _ "$here"
 [[ ! -s "$d/calls" ]] || fail 'resource call before preflight'
 expect_fail run E-a FLEET_S0_ADMIN_PROJECT=
@@ -103,6 +112,30 @@ if grep -q 'container clusters delete' "$d/calls"; then fail 'cleanup deleted on
 newest=""
 for r in "$d"/run.*; do if [[ -z $newest || $r -nt $newest ]]; then newest=$r; fi; done
 grep -q 'cannot list this run' "$newest/transcript.log" || fail 'an unreachable zone read as a clean cleanup'
+# The cleanup reads the label again right before each delete: a name that stopped being this run's is left.
+: >"$d/calls"
+expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=step-dies-relabel
+if grep -q 'container clusters delete' "$d/calls"; then fail 'cleanup deleted a cluster whose label changed after its listing'; fi
+newest=""
+for r in "$d"/run.*; do if [[ -z $newest || $r -nt $newest ]]; then newest=$r; fi; done
+grep -q 'no longer reads as this run' "$newest/transcript.log" || fail 'a relabelled cluster was skipped without saying so'
+# '-' is GKE's all-locations alias, which the location scoping exists to avoid: refused before anything.
+for mode in sandbox per-name; do
+  : >"$d/calls"
+  expect_fail run E-f2 FLEET_S0_REAPER="$mode" FLEET_S0_LOCATION=-
+  if grep -Eq 'container clusters (create|list)' "$d/calls"; then fail "$mode mode accepted the all-locations alias"; fi
+done
+# A run ttl written with a leading zero is decimal, as the preflight reads it (bash would read 0900 as octal and fail).
+run E-f2 FLEET_S0_REAPER=sandbox FLEET_S0_RUN_TTL_SECONDS=0900 >"$d/out" 2>&1 || fail 'a 0900 run ttl was misread'
+# E-b2's measured deletes are of its own cluster only: a cluster carrying another run's label is never
+# sent the refused delete nor the granted one.
+: >"$d/calls"
+expect_fail run E-b2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=foreign-label
+if grep -q 'container clusters delete' "$d/calls"; then fail 'E-b2 sent a delete to a cluster carrying another run'"'"'s label'; fi
+# ...and the granted delete, retried while the grant propagates, re-reads the label on every attempt.
+: >"$d/calls"
+expect_fail run E-b2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=b2-relabel
+[[ $(grep -c 'container clusters delete s0-e-b2' "$d/calls" || true) == 1 ]] || fail 'E-b2 retried its delete on a cluster that changed hands'
 # A cluster whose s0run label is not this run's is never deleted by its name, by the probe or by cleanup.
 : >"$d/calls"
 expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=foreign-label
@@ -152,9 +185,11 @@ if which == "E-d":
     pub["keys"][0]["d"] = "x"
     f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False); json.dump(pub, f); f.close()
     try:
-        I.jwks_check(f.name); raise SystemExit("a private JWK member was published")
-    except AssertionError:
-        pass
+        I.jwks_check(f.name)
+    except SystemExit as e:
+        assert "private key members" in str(e), e
+    else:
+        raise SystemExit("a private JWK member was published")
     assert I.forge("https://x.invalid", "a", "s").count(".") == 2
 if which == "E-f":
     def log(refuse_at, ctl_ok=True, until=6000):
@@ -221,6 +256,14 @@ PY
       : >"$d/calls"
       expect_fail run E-h FLEET_S0_REAPER=sandbox S0_FAKE_CASE=foreign-label
       if grep -q 'container clusters delete' "$d/calls"; then fail "sandbox E-h deleted a cluster carrying another run's label"; fi
+      # The protection probe destroys through tofu: neither its protected cluster nor its control is
+      # destroyed when it carries another run's label.
+      for which in dp dq; do
+        : >"$d/calls"
+        expect_fail run E-h FLEET_S0_REAPER=sandbox S0_FAKE_CASE=foreign-$which
+        if grep -Eq "p$which apply .*names=\[\]" "$d/calls"; then fail "sandbox E-h destroyed s0-e-h-$which carrying another run's label"; fi
+        grep -q "s0-e-h-$which does not carry this run" "$d/out" || fail "foreign-$which: no refusal named"
+      done
     fi
     # Each scripted defect must turn THIS probe red with a FAILS verdict.
     case "$1" in

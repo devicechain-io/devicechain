@@ -49,10 +49,12 @@ ttl ceiling between one and eight hours, and the run's own ttl is at least 300 s
 that ceiling. Every cluster the run creates is labelled `ttl=<run start + FLEET_S0_RUN_TTL_SECONDS>`
 (default six hours) and `s0run=<run id>`, where the run id is the start second and 48 random bits (a
 pid is no identity in a container, where every run is pid 1). Every delete of a cluster, by a probe or
-on exit, first reads that label back from the cloud and deletes only a cluster carrying this run's id;
+on exit, first reads that label back from the cloud and deletes only a cluster carrying this run's id
+(the deletes a probe measures and its tofu destroys included, each retry read again);
 on exit the run lists its own labelled clusters in `FLEET_S0_LOCATION` (never across all locations,
 which answer an unreachable zone with a partial view and exit 0) and deletes only names its own
-experiments create. A refused run owns nothing, and a same-named cluster of another run is never
+experiments create. `FLEET_S0_LOCATION` must name one zone or region (never `-`). No safety check is an
+`assert`, and `PYTHONOPTIMIZE` is unset, so `python -O` strips none of them. A refused run owns nothing, and a same-named cluster of another run is never
 deleted by name. `FLEET_S0_MACHINE_TYPE` and `FLEET_S0_DISK_GB` size every cluster and
 pool (default `e2-standard-2`, 20 GB; `e2-small`, 16 GB is the smallest GKE accepts). Inside a
 container, a short-lived user token handed in through `CLOUDSDK_AUTH_ACCESS_TOKEN_FILE` is accepted

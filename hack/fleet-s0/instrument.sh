@@ -233,7 +233,7 @@ YAML
 }
 chain_log() { # node pod-uid
   local cid
-  cid="$(docker exec "$1" crictl ps -o json | python3 -c 'import json,sys; p=[x["id"] for x in json.load(sys.stdin)["containers"] if x.get("labels",{}).get("io.kubernetes.pod.uid")==sys.argv[1]]; assert len(p)==1; print(p[0])' "$2")"
+  cid="$(docker exec "$1" crictl ps -o json | python3 -c 'import json,sys; p=[x["id"] for x in json.load(sys.stdin)["containers"] if x.get("labels",{}).get("io.kubernetes.pod.uid")==sys.argv[1]]; len(p)==1 or sys.exit("expected exactly one container for the pod"); print(p[0])' "$2")"
   docker exec "$1" crictl exec "$cid" cat /tmp/chain.log | tr -d '\r'
 }
 chain_authorized() { local l; l="$(chain_log "$1" "$2")" || return 1; grep -Eq '^[0-9]+ 200$' <<<"$l"; }
@@ -538,6 +538,7 @@ h_protection() {
   h_tofu "$d" apply -auto-approve -var="names=[\"$name\"]" -var=protect=true >"$d/create.log" 2>&1 ||
     die "could not create the protected cluster $name"
   # An ORPHAN: the address leaves the configuration, so the plan is a delete of a protected cluster.
+  s0_require_owned "$name"
   h_tofu "$d" apply -auto-approve -var='names=[]' -var=protect=true >"$d/orphan.log" 2>&1 || rc=$?
   if (( rc != 0 )) && grep -qi 'deletion_protection' "$d/orphan.log" && (( $(h_count "$name") == 1 )); then refused=true; fi
   # The flag guards the cluster resource only: the node pools are separate resources, destroyed first.
@@ -553,6 +554,7 @@ h_protection() {
   h_tofu "$cd" init -no-color >/dev/null
   h_tofu "$cd" apply -auto-approve -var="names=[\"$cname\"]" -var=protect=false >"$cd/create.log" 2>&1 ||
     die "could not create the unprotected control cluster $cname"
+  s0_require_owned "$cname"
   h_tofu "$cd" apply -auto-approve -var='names=[]' -var=protect=false >"$cd/control.log" 2>&1 || true
   (( $(h_count "$cname") == 0 )) && control=true
   python3 - "$d/record.json" "$refused" "$control" "$api_deleted" "$pools" <<'PY'

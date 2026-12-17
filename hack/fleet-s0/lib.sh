@@ -32,7 +32,8 @@ required() { [[ -n ${!1:-} ]] || die "required: $1"; }
 require_preflight() {
   [[ ${S0_PREFLIGHT:-} == "$$" ]] || die "reaper preflight has not passed in this run"
 }
-cluster_gc() { gcloud container clusters "$@" --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --quiet; }
+# Bounded: a create or delete GKE has not finished in 30 minutes is a failure, not a hang.
+cluster_gc() { timeout 1800 gcloud container clusters "$@" --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --quiet; }
 # In sandbox mode the project is shared, so a cluster name is not ownership: a concurrent run of the same
 # experiment can hold the name. True when NAME carries this run's s0run label; a failed read is not ownership.
 s0_owns_cluster() {
@@ -41,9 +42,19 @@ s0_owns_cluster() {
   mark="$(cluster_gc describe "$1" --format='value(resourceLabels.s0run)')" || return 1
   [[ -n $mark && $mark == "${S0_RUN:-}" ]]
 }
-owned_cluster_delete() {
+# Every delete of a named cluster, including the ones a probe MEASURES (an impersonated delete that must
+# be refused, or must succeed), goes through this first.
+s0_require_owned() {
   s0_owns_cluster "$1" || die "cluster $1 does not carry this run's s0run label: not deleting it"
+}
+owned_cluster_delete() {
+  s0_require_owned "$1"
   cluster_gc delete "$@"
+}
+# A location is one zone or region, never '-' (GKE's all-locations alias answers an unreachable zone
+# with exit 0 and a partial view, which is what the location scoping exists to avoid).
+s0_check_location() {
+  [[ $FLEET_S0_LOCATION =~ ^[a-z][a-z0-9-]+$ ]] || die "FLEET_S0_LOCATION must name one zone or region: $FLEET_S0_LOCATION"
 }
 create_cluster() {
   require_preflight
@@ -83,7 +94,7 @@ check_delete_role() { # role permission target-project
   python3 - "$S0_OUT/role.json" "$permission" <<'PY'
 import json,sys
 p=json.load(open(sys.argv[1]))
-assert p.get("includedPermissions")==[sys.argv[2]] and not p.get("deleted",False), "reaper role must have exactly one delete permission"
+if not (p.get("includedPermissions")==[sys.argv[2]] and not p.get("deleted",False)): raise SystemExit("reaper role must have exactly one delete permission")
 PY
 }
 scheduler_delete() { # job URI identity delay-seconds; yearly cron retries after scheduled time.
@@ -116,6 +127,7 @@ sandbox_reaper_preflight() {
   unset S0_PREFLIGHT
   local key account label existing name
   for key in FLEET_S0_PROJECT FLEET_S0_LOCATION FLEET_S0_SCHEDULER_LOCATION FLEET_S0_TEST_IDENTITY; do required "$key"; done
+  s0_check_location
   S0_REAPER="${FLEET_S0_SANDBOX_REAPER:-gke-reaper@$FLEET_S0_PROJECT.iam.gserviceaccount.com}"
   S0_CLUSTER_REAPER="$S0_REAPER"
   assert_deny
@@ -189,7 +201,7 @@ PY
   s0_new_run
   # Absolute expiry for every cluster of this run, and the authority on its life: the reaper never
   # deletes a cluster with a valid ttl for its age, and the check above keeps this ttl under its ceiling.
-  S0_TTL=$(( S0_STARTED + ${FLEET_S0_RUN_TTL_SECONDS:-21600} ))
+  S0_TTL=$(( S0_STARTED + 10#${FLEET_S0_RUN_TTL_SECONDS:-21600} ))
   assert_deny
   S0_PREFLIGHT="$$"
 }
@@ -198,6 +210,7 @@ reaper_preflight() {
   # Clear any inherited or previous-run capability before checking anything.
   unset S0_PREFLIGHT
   for key in FLEET_S0_ADMIN_PROJECT FLEET_S0_PROJECT FLEET_S0_FOLDER FLEET_S0_LOCATION       FLEET_S0_SCHEDULER_LOCATION FLEET_S0_TEST_IDENTITY FLEET_S0_CANARY_PROJECT; do required "$key"; done
+  s0_check_location
   [[ $FLEET_S0_PROJECT != "$FLEET_S0_ADMIN_PROJECT" &&
      $FLEET_S0_CANARY_PROJECT != "$FLEET_S0_PROJECT" &&
      $FLEET_S0_CANARY_PROJECT != "$FLEET_S0_ADMIN_PROJECT" ]] || die "admin, spike and canary projects must differ"
@@ -283,7 +296,7 @@ import json,sys
 with open(sys.argv[1],"a") as f:
     p=dict(id=sys.argv[2],verdict=sys.argv[3],binds=json.loads(sys.argv[4]),measured=json.loads(sys.argv[5]))
     if "kubernetes" in p["binds"]:
-        assert sys.argv[6], "missing measured Kubernetes version"
+        if not (sys.argv[6]): raise SystemExit("missing measured Kubernetes version")
         p["kubernetes_version"]=sys.argv[6]
     f.write(json.dumps(p)+"\n")
 PY

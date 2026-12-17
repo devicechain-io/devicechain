@@ -43,7 +43,9 @@ state() {
     echo "$out"
     return 0
   fi
-  if grep -qF "code=404, message=Not found: projects/$project/zones/$zone/clusters/$1." "$err"; then
+  # gcloud names a zonal cluster by zones/ today and may name it by locations/: either is THIS cluster.
+  if grep -qF -e "code=404, message=Not found: projects/$project/zones/$zone/clusters/$1." \
+      -e "code=404, message=Not found: projects/$project/locations/$zone/clusters/$1." "$err"; then
     rm -f "$err"
     echo ABSENT
     return 0
@@ -82,6 +84,7 @@ teardown_pass() {
 teardown() {
   local rc=$? left=() deadline
   trap - EXIT
+  rm -f "${logs:-}"
   set +e
   deadline=$((SECONDS + teardown_seconds))
   while :; do
@@ -196,6 +199,7 @@ rand="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 run_id="$(date +%s)-$rand"
 expired="reaper-nc-exp-$run_id"
 keep="reaper-nc-keep-$run_id"
+logs="$(mktemp)" # the judged execution's log lines; removed by the EXIT trap
 trap teardown EXIT
 
 [[ $(g scheduler jobs describe gke-reaper --location="$region" --format='value(state)') == ENABLED ]] ||
@@ -247,8 +251,8 @@ done
 echo "judging execution $execution"
 sleep 60 # its log lines reach Cloud Logging shortly after it completes
 g logging read "resource.type=cloud_run_job AND labels.\"run.googleapis.com/execution_name\"=\"$execution\" AND jsonPayload.event:*" \
-  --freshness=2h --order=asc --format=json >"${TMPDIR:-/tmp}/prove-$execution.json"
-python3 - "${TMPDIR:-/tmp}/prove-$execution.json" "$expired" "$keep" <<'PY' || die "the execution's own decisions are wrong or missing"
+  --freshness=2h --order=asc --format=json >"$logs"
+python3 - "$logs" "$expired" "$keep" <<'PY' || die "the execution's own decisions are wrong or missing"
 import json,sys
 path,expired,keep=sys.argv[1:]
 entries=[e.get("jsonPayload",{}) for e in json.load(open(path))]

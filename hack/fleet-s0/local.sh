@@ -9,11 +9,11 @@ pg_fixture() {
   python3 - "$FLEET_S0_PG_ADMIN_URL" <<'PY'
 import urllib.parse,sys
 u=urllib.parse.urlsplit(sys.argv[1])
-assert u.scheme in ("postgres","postgresql") and u.hostname in ("localhost","127.0.0.1","::1"), "Tier K PostgreSQL must be local"
+if not (u.scheme in ("postgres","postgresql") and u.hostname in ("localhost","127.0.0.1","::1")): raise SystemExit("Tier K PostgreSQL must be local")
 # libpq parameters can override the host or database named in the URI (hostaddr, host, dbname, service).
 allowed={"sslmode","connect_timeout","application_name"}
 bad=set(urllib.parse.parse_qs(u.query))-allowed
-assert not bad, "unsupported connection parameters: "+",".join(sorted(bad))
+if not (not bad): raise SystemExit("unsupported connection parameters: "+",".join(sorted(bad)))
 PY
   local db="fleet_s0_$$_$RANDOM"
   S0_PG_OWNER="s0_owner_$$_$RANDOM"
@@ -209,7 +209,7 @@ offline_google() {
   python3 - "$dir" "$FLEET_S0_PROVIDER_VERSION" <<'PY'
 import json,pathlib,re,sys
 d=pathlib.Path(sys.argv[1]); v=sys.argv[2]
-assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",v)
+if not (re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",v)): raise SystemExit("fleet-s0: check failed (local.sh:212)")
 (d/"main.tf.json").write_text(json.dumps({
 "terraform":{"required_version":"= 1.10.10","required_providers":{"google":{"source":"hashicorp/google","version":"= "+v}}},
 "provider":{"google":{"project":"s0-sanitized","region":"us-central1","access_token":"dummy-offline-token"}},

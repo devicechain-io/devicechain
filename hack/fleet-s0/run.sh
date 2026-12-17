@@ -63,14 +63,22 @@ finish() {
       echo "fleet-s0: cannot list this run's clusters; deleting none" >>"$S0_OUT/transcript.log"
       cleanup_rc=1
     else
-      for name in $owned; do
+      # fd 3, not stdin: nothing a gcloud call inside the loop reads can consume the list.
+      while read -r name <&3; do
+        [[ -n $name ]] || continue
         for item in "${S0_CLUSTER_NAMES[@]}"; do
           [[ $item == "$name" ]] || continue
           s0_name_in_run "$name" || continue
+          # Read the label again just before this delete: an earlier delete in this loop can take minutes.
+          if ! s0_owns_cluster "$name" 2>>"$S0_OUT/transcript.log"; then
+            echo "fleet-s0: $name no longer reads as this run's (s0run=$S0_RUN); not deleting it" >>"$S0_OUT/transcript.log"
+            cleanup_rc=1
+            continue
+          fi
           echo "fleet-s0: deleting $name (s0run=$S0_RUN), left behind by a step that did not finish" >>"$S0_OUT/transcript.log"
           timeout 1800 gcloud container clusters delete "$name" --project="$FLEET_S0_PROJECT"             --location="$FLEET_S0_LOCATION" --quiet >>"$S0_OUT/transcript.log" 2>&1 || s0_leaked "cluster $name"
         done
-      done
+      done 3<<<"$owned"
     fi
   fi
   pg_cleanup >>"$S0_OUT/transcript.log" 2>&1 || cleanup_rc=$?

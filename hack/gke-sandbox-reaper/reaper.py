@@ -79,8 +79,11 @@ def validate(listing):
     """Return the clusters of a whole listing, or raise ListingInvalid."""
     if not isinstance(listing, dict):
         raise ListingInvalid("listing is not an object")
-    if listing.get("missingZones"):
+    if listing.get("missingZones", []) != []:
         raise ListingInvalid("zones unreachable: %s" % listing["missingZones"])
+    # The clusters list is not paged today; a page token would mean this is only part of it.
+    if listing.get("nextPageToken"):
+        raise ListingInvalid("listing is paged: only its first page was read")
     clusters = listing.get("clusters", [])
     if not isinstance(clusters, list):
         raise ListingInvalid("clusters is not a list")
@@ -141,8 +144,13 @@ def call(method, url, token=None, metadata=False):
 
 
 def sweep(call=call, now=None):
-    project = os.environ["REAPER_PROJECT"]
+    project = os.environ.get("REAPER_PROJECT", "")
     dry_run = os.environ.get("REAPER_DRY_RUN", "") not in ("", "0")
+    if not NAME.match(project):
+        log(severity="ERROR", event="config-invalid", project=project, detail="REAPER_PROJECT is not a project id")
+        log(severity="ERROR", event="sweep", project=project, dry_run=dry_run, clusters=None,
+            deleted=0, kept=0, deferred=0, failed=True)
+        return 1
     ceiling = os.environ.get("REAPER_MAX_TTL_SECONDS", str(DEFAULT_MAX_TTL_SECONDS))
     if not (ceiling.isascii() and ceiling.isdigit() and
             MIN_MAX_TTL_SECONDS <= int(ceiling) <= MAX_MAX_TTL_SECONDS):
@@ -241,7 +249,7 @@ def self_test():
             print("WRONG negative control: a planted defect passed the table")
             bad += 1
 
-    def run(listing, dry="", refuse=None, ceiling=None):
+    def run(listing, dry="", refuse=None, ceiling=None, project="p"):
         sent = []
 
         def fake(method, url, token=None, metadata=False):
@@ -253,7 +261,7 @@ def self_test():
             if refuse:
                 raise urllib.error.HTTPError(url, refuse[0], "refused", None, io.BytesIO(refuse[1].encode()))
             return {"name": "op"}
-        os.environ.update(REAPER_PROJECT="p", REAPER_DRY_RUN=dry)
+        os.environ.update(REAPER_PROJECT=project, REAPER_DRY_RUN=dry)
         os.environ.pop("REAPER_MAX_TTL_SECONDS", None)
         if ceiling is not None:
             os.environ["REAPER_MAX_TTL_SECONDS"] = ceiling
@@ -282,6 +290,8 @@ def self_test():
         ("unreadable createTime", {"clusters": [expired("old"), dict(expired("x"), createTime="yesterday")]}),
         ("entry not an object", {"clusters": [expired("old"), "x"]}),
         ("label value not a string", {"clusters": [expired("old"), dict(expired("x"), resourceLabels={"ttl": 5})]}),
+        ("missingZones null", dict(mixed, missingZones=None)),
+        ("paged listing", dict(mixed, nextPageToken="p2")),
         ("labels null", {"clusters": [expired("old"), dict(expired("x"), resourceLabels=None)]}),
         ("name with a slash", {"clusters": [expired("old"), expired("x/../y")]}),
         ("location with a query", {"clusters": [expired("old"), dict(expired("x"), location="z?a=b")]}),
@@ -305,6 +315,12 @@ def self_test():
         rc, sent = run(mixed, ceiling=ceiling)
         if rc != 0 or sorted(sent) != want:
             print("WRONG ceiling %r at the bound: rc %d, deleted %s" % (ceiling, rc, sent))
+            bad += 1
+    # A project that is not a project id goes into every URL: refused before any call.
+    for project in ("", "p/../q", "P"):
+        rc, sent = run(mixed, project=project)
+        if rc != 1 or sent:
+            print("WRONG project %r: rc %d, deleted %s (want rc 1, nothing deleted)" % (project, rc, sent))
             bad += 1
     # A busy cluster defers and the sweep still succeeds; any other refusal fails it.
     for code, body, want in ((400, '{"error":{"status":"FAILED_PRECONDITION","details":[{"reason":"%s"}]}}' % BUSY, 0),
