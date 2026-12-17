@@ -18,8 +18,11 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dcctl/operator"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/release"
+	"helm.sh/helm/v3/pkg/storage"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -104,6 +107,9 @@ func TestUpgradeAsksForAPendingReleaseBeforeAnyWrite(t *testing.T) {
 		}
 	}
 	claim := strings.Index(body, "takeUpgradeClaim(")
+	if strings.Index(body, "planUpgradeInfra(") < claim {
+		t.Error("infrastructure planning precedes the claim")
+	}
 	if again := strings.Index(body[claim:], call); again < 0 || strings.Index(body[claim:], "})") < again {
 		t.Error("the pending-release check is not asked again inside the lock's recheck")
 	}
@@ -581,7 +587,7 @@ func TestAReleaseThatGoesPendingDuringTheLockIsCaughtUnderIt(t *testing.T) {
 	}
 
 	for _, planned := range []bool{false, true} {
-		t.Run(map[bool]string{false: "upgrade", true: "upgrade after planning the infrastructure"}[planned], func(t *testing.T) {
+		t.Run(map[bool]string{false: "skip infrastructure", true: "with infrastructure"}[planned], func(t *testing.T) {
 			testPendingDuringTheUpgradeLock(t, planned, plantPendingOnAcquire, assertOnlyTheLease)
 		})
 	}
@@ -661,9 +667,7 @@ func TestPendingRecoveryNamesDcctlsNamespaceAndTheHighestRevision(t *testing.T) 
 }
 
 // testPendingDuringTheUpgradeLock runs Upgrade with a release that goes pending inside the lock
-// acquisition. With planned, the infrastructure is planned first (planning is stubbed, so no tofu
-// runs, but it writes a file under the instance's state directory as the real one does): the
-// refusal must then NOT say "Nothing has been changed", and must say what may have moved.
+// acquisition. Even with infrastructure enabled the refusal must precede local writes.
 func testPendingDuringTheUpgradeLock(t *testing.T, planned bool,
 	plantPendingOnAcquire func(*testing.T, kubernetes.Interface, string, *action.Configuration, int),
 	assertOnlyTheLease func(*testing.T, *kubefake.Clientset, string),
@@ -715,32 +719,86 @@ func testPendingDuringTheUpgradeLock(t *testing.T, planned bool,
 	}
 	assertV2EntryReadOnly(t, dyn.Actions())
 	assertOnlyTheLease(t, typed, ns)
-	msg := err.Error()
-	if !planned {
-		if plannedCalls != 0 {
-			t.Fatal("the infrastructure was planned under --skip-infrastructure")
-		}
-		if !strings.Contains(msg, "Nothing has been changed") {
-			t.Errorf("a refusal before any planning does not say nothing has been changed: %s", msg)
-		}
-		if after := filesUnder(t, home); !reflect.DeepEqual(before, after) {
-			t.Error("the refused upgrade wrote under the state home")
-		}
-		return
+	if plannedCalls != 0 {
+		t.Errorf("planned infrastructure %d times before the lock recheck passed", plannedCalls)
 	}
-	if plannedCalls != 1 {
-		t.Fatalf("the infrastructure was planned %d times, want once before the lock", plannedCalls)
+	if !strings.Contains(err.Error(), "Nothing has been changed") {
+		t.Errorf("refusal before planning: %v", err)
 	}
-	if strings.Contains(msg, "Nothing has been changed") || strings.Contains(msg, "nothing has been changed") {
-		t.Errorf("a refusal after planning rewrote local files still says nothing has been changed: %s", msg)
+	if after := filesUnder(t, home); !reflect.DeepEqual(before, after) {
+		t.Error("the refused upgrade wrote under the state home")
 	}
-	for _, want := range []string{"No change has been applied to the cluster", "may have rewritten local files under " + rootdir} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("a refusal after planning lacks %q: %s", want, msg)
+}
+
+func TestInstallRefusesPendingDeviceChainRelease(t *testing.T) {
+	withLocalClusterState(t, testClusterUID)
+	stubIdentifyCluster(t, testClusterUID, nil)
+	dyn, typed := installedCluster(t)
+	stubInstallClients(t, dyn, typed)
+	store := storage.Init(driver.NewSecrets(typed.CoreV1().Secrets(helmReleaseNamespace)))
+	add := func(rel *release.Release, version int, status release.Status) {
+		t.Helper()
+		rel.Version, rel.Info.Status = version, status
+		if err := store.Create(rel); err != nil {
+			t.Fatal(err)
 		}
 	}
-	var planned2 *plannedLocallyError
-	if !errors.As(err, &planned2) {
-		t.Errorf("the refusal after planning does not unwrap to the planned-locally note: %T", err)
+	foreign := deviceChainRelease("dc-other", "other")
+	foreign.Chart = chartNamed("another-chart")
+	add(foreign, 1, release.StatusPendingInstall)
+	add(deviceChainRelease("dc-old", "old"), 1, release.StatusPendingInstall)
+	add(deviceChainRelease("dc-old", "old"), 2, release.StatusDeployed)
+	if _, err := dryRunInstall(t, InstallOptions{}); err != nil {
+		t.Fatalf("an unrelated chart or old revision blocked install: %v", err)
+	}
+	add(deviceChainRelease("dc-prod", "prod"), 1, release.StatusPendingInstall)
+	typed.ClearActions()
+	dyn.ClearActions()
+	st, settings := reinstallState()
+	st.KubeContext = "dead"
+	ns, err := operator.Namespace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.OperatorNamespace = ns
+	_, _, applyErr := connectAndRefuse(t.Context(), st, settings, localClusterStateExists)
+	if applyErr == nil || !strings.Contains(applyErr.Error(), "Recover forward") {
+		t.Errorf("install accepted a pending first revision: %v", applyErr)
+	}
+	out, err := dryRunInstall(t, InstallOptions{})
+	if err == nil || strings.Contains(out, wouldInstallOperator) {
+		t.Fatalf("install rehearsed over a pending first revision: %v\n%s", err, out)
+	}
+	for _, want := range []string{"pending-install", "Recover forward", "Do NOT run `helm rollback`", "do not use `--atomic`", "dcctl install",
+		"kubectl --context=dead -n default delete secret sh.helm.release.v1.dc-prod.v1"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %v", want, err)
+		}
+	}
+	if writes := writesOn(actionsOf(typed, dyn)); len(writes) != 0 {
+		t.Errorf("install wrote before refusing: %v", writes)
+	}
+	assertNoClusterRecord(t, testClusterUID)
+}
+
+func TestOperatorOutputKeepsContextOnOneLine(t *testing.T) {
+	const ctx = "prod\nFORGED\r\x1b[31m"
+	for _, source := range []BindingSource{BindingFromFlag, BindingFromRecord, BindingConflict, BindingGuessed} {
+		for _, cluster := range []string{"", "prod"} {
+			got := captureOutput(t, func() {
+				announceBinding(ClusterBinding{Cluster: cluster, KubeContext: ctx}, source, "i")
+			})
+			if strings.Contains(got, ctx) || !strings.Contains(got, strconv.Quote(ctx)) {
+				t.Errorf("binding %v on %q: %q", source, cluster, got)
+			}
+		}
+	}
+	got := captureOutput(t, func() { announceUpgradeContext(ctx) })
+	if strings.Contains(got, ctx) || !strings.Contains(got, strconv.Quote(ctx)) {
+		t.Errorf("upgrade context: %q", got)
+	}
+	msg := (&ClaimHeldError{KubeContext: ctx, LooksStale: true}).Error()
+	if strings.Contains(msg, ctx) || !strings.Contains(msg, strconv.Quote(ctx)) || strings.Contains(msg, "reclaim --kube-context ") {
+		t.Errorf("unsafe reclaim advice: %q", msg)
 	}
 }

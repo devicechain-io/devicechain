@@ -33,8 +33,9 @@
 #   hack/upgrade-rig.sh upgrade   build the working tree's images, carry the
 #                                 release's values forward, and run the upgrade
 #                                 exactly as docs/deployment/releases-and-upgrades
-#                                 says to run it. DC_UPGRADE_RIG_BULKROLL=1 adds the v1.17.x
-#                                 to v1.18.0-rc.N in-flight explicit list (pull images).
+#                                 says to run it. DC_UPGRADE_RIG_BULKROLL=1 adds an in-flight
+#                                 explicit list for v1.17.x to v1.18.0-rc.N (pull images)
+#                                 or the v1.18.x to v2.0.0-rc.N candidate drill.
 #                                 Use selftest bulkroll for the offline overlap checks.
 #   hack/upgrade-rig.sh logins    the shared broker login (dc_service) goes through its two
 #                                 phases: the first upgrade gives every area a login of its
@@ -1767,7 +1768,7 @@ $baseline_tag will actually meet."
     local bc_copy=bulkroll-baseline bc_dir="$work/bulkroll" bc_pids=() bc_api=() bc_nats_tls=()
     local bc_new_url bc_old_url="http://127.0.0.1:$bc_port_old/graphql" bc_hold_app bc_tenant bc_pg bc_prefix rdb_db
     local bc_dm_deploy bc_instance_id bc_nats_user bc_nats_pass
-    local br_judge="$work/bin/bulkroll" br_uid br_image br_token br_devices br_id br_key br_owner
+    local br_judge="$work/bin/bulkroll" br_mode br_uid br_image br_token br_devices br_id br_key br_owner
     bulkroll_begin
   fi
 
@@ -5207,10 +5208,28 @@ bulkroll_owner() {
       AND l.objid::bigint=(($br_key)::bigint & 4294967295)"
 }
 
+# select_drill_clis has already checked the bridge, RC and distinct CLIs.
+bulkroll_check_mode() {
+  [[ "$upgrade_images" == pull ]] || return 1
+  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 && "$target_tag" == "$upgrade_tag" ]]; then
+    echo check-v2
+  elif [[ "$baseline_tag" =~ ^v1\.17\.[0-9]+$ && "$target_tag" =~ ^v1\.18\.0-rc\.[0-9]+$ ]]; then
+    echo check
+  else
+    return 1
+  fi
+}
+
 # One statement per checkpoint. For DEVICE_LIST the line journal, not the
 # snapshot planner's counters, is the independent source of truth.
 bulkroll_snapshot() {
   local stage="$1" url="$2" file="$bc_dir/$1"
+  local fields="" events=""
+  if [[ "$br_mode" == check-v2 ]]; then
+    fields="'activeWave',o.active_wave,'controls',e.controls,"
+    events=",json_agg(json_build_object('kind',kind,'epoch',epoch,'reason',reason) ORDER BY id)
+      FILTER (WHERE line_id IS NULL AND kind <> 'CREATE') controls"
+  fi
   "$apiprobe" bulkchange status "${bc_api[@]}" --url "$url" --token "$br_token" >"$file-status.json"
   "$apiprobe" bulkchange lines "${bc_api[@]}" --url "$url" --token "$br_token" --out "$file-lines.json"
   bc_sql "SET search_path TO \"device-management\";
@@ -5220,6 +5239,7 @@ bulkroll_snapshot() {
         'planDigest',o.plan_digest,'contractDigest',o.contract_digest,'contractVersion',o.contract_version),
       'dispatch',o.dispatch,'evidence',o.evidence,'epoch',o.execution_epoch,'targets',o.target_count,
       'creates',e.creates,'starts',e.starts,'resumes',e.resumes,
+      $fields
       'rows',(SELECT json_agg(json_build_object(
         'ordinal',l.ordinal,'targetToken',l.target_key,'posting',l.posting,'settlement',l.settlement,
         'code',l.code,'prior',l.prior,'postedValue',l.posted_value,'postedRevision',l.posted_revision,
@@ -5229,16 +5249,16 @@ bulkroll_snapshot() {
         WHERE l.operation_id=o.id AND l.tenant_id=o.tenant_id))
     FROM fleet_operations o CROSS JOIN LATERAL (
       SELECT count(*) FILTER (WHERE kind='CREATE') creates, count(*) FILTER (WHERE kind='START') starts,
-        count(*) FILTER (WHERE kind='RESUME') resumes FROM fleet_operation_events
+        count(*) FILTER (WHERE kind='RESUME') resumes $events FROM fleet_operation_events
       WHERE tenant_id=o.tenant_id AND operation_id=o.id) e
     WHERE o.tenant_id='$bc_tenant' AND o.token='$br_token' AND o.id=$br_id" >"$file-journal.json"
-  "$br_judge" check "$bc_dir" "$stage" || fail "BULKROLL $stage checkpoint rejected (above)"
+  "$br_judge" "$br_mode" "$bc_dir" "$stage" || fail "BULKROLL $stage checkpoint rejected (above)"
 }
 
 bulkroll_begin() {
   local i pods pod mode broker
-  [[ "$upgrade_images" == pull && "$baseline_tag" =~ ^v1\.17\.[0-9]+$ && "$target_tag" =~ ^v1\.18\.0-rc\.[0-9]+$ ]] ||
-    fail "BULKROLL needs a released v1.17.x baseline and DC_UPGRADE_IMAGES=pull with a v1.18.0-rc.N target"
+  br_mode="$(bulkroll_check_mode)" ||
+    fail "BULKROLL needs the v1.17.x to v1.18.0-rc.N pull rehearsal or the v1.18.x to v2.0 candidate drill"
   mkdir -p "$bc_dir"
   rm -f "$bc_dir"/*
   (cd "$repo_root/backend/tools/drdrill" && go build -o "$br_judge" ./cmd/bulkroll)
@@ -5338,13 +5358,26 @@ bulkroll_finish() {
   bc_cleanup
   trap - EXIT
   claims_binding >"$bc_dir/passed"
-  say "BULKROLL PASS explicit list $baseline_tag -> $target_tag (v1.18 engineering evidence only)"
+  if [[ "$br_mode" == check-v2 ]]; then
+    say "BULKROLL PASS explicit list $baseline_tag -> $target_tag"
+  else
+    say "BULKROLL PASS explicit list $baseline_tag -> $target_tag (v1.18 engineering evidence only)"
+  fi
 }
 
 # Recorded Kubernetes evidence, no cluster. The paired operation snapshots
 # and N09 are exercised by backend/tools/drdrill/cmd/bulkroll/main_test.go.
 selftest_bulkroll() (
   local published_registry=reg target_registry=reg baseline_tag=v1.17.0 target_tag=v1.18.0-rc.1 bc_copy=held
+  local upgrade_images=pull DC_UPGRADE_CANDIDATE=0
+  [[ "$(bulkroll_check_mode)" == check ]] || fail "bulkroll lost the v1.18 rehearsal"
+  (
+    baseline_tag=v1.18.3 target_tag=v2.0.0-rc.1 upgrade_tag=v2.0.0-rc.1
+    if bulkroll_check_mode; then fail "v2 bulkroll without candidate handoff"; fi
+    DC_UPGRADE_CANDIDATE=1
+    [[ "$(bulkroll_check_mode)" == check-v2 ]] || fail "v2 bulkroll skipped candidate checks"
+    if target_tag=v2.0.0-rc.2 bulkroll_check_mode; then fail "v2 bulkroll accepted a different target"; fi
+  )
   local old='{"name":"old","uid":"a","id":"sha1","copy":"held","ready":true,"image":"reg/device-management:v1.17.0"}'
   local new='{"name":"new","uid":"b","id":"sha2","ready":true,"image":"reg/device-management:v1.18.0-rc.1"}'
   local mixed="[$old,$new]" bad
