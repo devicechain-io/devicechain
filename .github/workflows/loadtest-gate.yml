@@ -279,6 +279,10 @@ jobs:
       - name: Install + bootstrap --compact (timed)
         id: bootstrap
         env:
+          # CI-only opt-in (off for users): the kind node's containerd pulls docker.io images
+          # (traefik, the NATS reloader) through mirror.gcr.io first. The host daemon's mirror,
+          # set above, does not reach containerd inside the node.
+          DCCTL_KIND_DOCKERIO_MIRROR: mirror.gcr.io
           # Both triggers (dispatch + release's workflow_call) always supply inputs;
           # the shell-defaulting below is belt-and-suspenders, not a push workaround.
           BUILD_IN: ${{ inputs.build }}
