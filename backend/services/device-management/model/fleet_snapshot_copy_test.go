@@ -4,17 +4,31 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+const fleetTestStepBudget = 2 * time.Minute
+
+func fleetTestStep(t *testing.T, parent context.Context, name string, run func(context.Context)) {
+	t.Helper()
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(parent, fleetTestStepBudget)
+	defer cancel()
+	// Deferred so a fatal assertion still reports the phase and its duration.
+	defer func() { t.Logf("%s took %s", name, time.Since(start)) }()
+	run(ctx)
+}
 
 func newSnapshotCopyFixture(t *testing.T, n int) snapshotPlannerFixture {
 	t.Helper()
@@ -43,9 +57,19 @@ func TestSnapshotCopy100K(t *testing.T) {
 
 func checkSnapshotCopy100K(t *testing.T, f snapshotPlannerFixture) {
 	t.Helper()
-	baseline := f.usage()
-	f.api.FleetCeiling = snapshotTier(t, `{"fleetTargetsPerOperation":100000,"fleetUnpostedLines":100000,
+	step := func(name string, check func(snapshotPlannerFixture)) {
+		fleetTestStep(t, f.ctx, name, func(ctx context.Context) {
+			stage := f
+			stage.ctx, stage.db = ctx, f.api.RDB.DB(ctx)
+			check(stage)
+		})
+	}
+	var baseline snapshotPlannerUsage
+	step("measure baseline charge", func(f snapshotPlannerFixture) {
+		baseline = f.usage()
+		f.api.FleetCeiling = snapshotTier(t, `{"fleetTargetsPerOperation":100000,"fleetUnpostedLines":100000,
 		"fleetEvidenceOpenLines":100000,"fleetRetainedLines":500000}`)
+	})
 	// Lose a response halfway through. A new API must continue from the
 	// durable prefix and fill the very last slot of the original reservation.
 	commits, stopAt := 0, 0
@@ -56,69 +80,85 @@ func checkSnapshotCopy100K(t *testing.T, f snapshotPlannerFixture) {
 		}
 		return nil
 	}}
+	var op *FleetOperation
 	for _, want := range []int32{50_000, 100_000} {
-		stopAt = int(want) / 1000
-		_, err := f.plan(hooks)
-		require.ErrorIs(t, err, errSnapshotTestInterrupted)
-		op := f.op()
-		require.Equal(t, FleetDispatchPlanning, op.Dispatch)
-		require.Equal(t, sql.NullInt32{Int32: want, Valid: true}, op.PlanningCursor)
-		require.Equal(t, op.PlanningCursor, op.PlanningCopied)
-		require.NotEqual(t, op.RequestDigest, op.PlanningDigest.String)
-		require.Equal(t, snapshotPlannerUsage{Reserved: 100_000, Retained: 100_000}, f.usage())
-		var count int64
-		require.NoError(t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Count(&count).Error)
-		require.EqualValues(t, want, count)
+		step(fmt.Sprintf("copy through %d rows", want), func(f snapshotPlannerFixture) {
+			stopAt = int(want) / 1000
+			_, err := f.plan(hooks)
+			require.ErrorIs(t, err, errSnapshotTestInterrupted)
+			op = f.op()
+			require.Equal(t, FleetDispatchPlanning, op.Dispatch)
+			require.Equal(t, sql.NullInt32{Int32: want, Valid: true}, op.PlanningCursor)
+			require.Equal(t, op.PlanningCursor, op.PlanningCopied)
+			require.NotEqual(t, op.RequestDigest, op.PlanningDigest.String)
+			require.Equal(t, snapshotPlannerUsage{Reserved: 100_000, Retained: 100_000}, f.usage())
+			var count int64
+			require.NoError(t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Count(&count).Error)
+			require.EqualValues(t, want, count)
+		})
 	}
-	op := f.op()
 	// Check the stored identities in bounded reads independent of copy page size.
-	for after := 0; after < 100_000; {
-		var rows []FleetOperationLine
-		require.NoError(t, f.db.Select("ordinal", "target_id", "target_incarnation", "target_key", "posting").
-			Where("operation_id = ? AND ordinal > ?", op.ID, after).Order("ordinal").Limit(1536).Find(&rows).Error)
-		require.NotEmpty(t, rows)
-		for _, l := range rows {
-			after++
-			if int(l.Ordinal) != after || !l.TargetId.Valid || l.TargetId.Int64 != int64(999+after) ||
-				!l.TargetIncarnation.Valid || l.TargetIncarnation.Int64 != int64(1999+after) ||
-				l.TargetKey != fmt.Sprintf("d%d", after) || l.Posting != FleetPostingPlanned {
-				t.Fatalf("wrong frozen identity at ordinal %d: %+v", after, l)
+	step("verify 100000 frozen identities", func(f snapshotPlannerFixture) {
+		for after := 0; after < 100_000; {
+			var rows []FleetOperationLine
+			require.NoError(t, f.db.Select("ordinal", "target_id", "target_incarnation", "target_key", "posting").
+				Where("operation_id = ? AND ordinal > ?", op.ID, after).Order("ordinal").Limit(1536).Find(&rows).Error)
+			require.NotEmpty(t, rows)
+			for _, l := range rows {
+				after++
+				if int(l.Ordinal) != after || !l.TargetId.Valid || l.TargetId.Int64 != int64(999+after) ||
+					!l.TargetIncarnation.Valid || l.TargetIncarnation.Int64 != int64(1999+after) ||
+					l.TargetKey != fmt.Sprintf("d%d", after) || l.Posting != FleetPostingPlanned {
+					t.Fatalf("wrong frozen identity at ordinal %d: %+v", after, l)
+				}
 			}
 		}
-	}
+	})
 
-	ready, err := f.plan(fleetSnapshotPlanHooks{})
-	require.NoError(t, err)
-	require.Equal(t, op.ID, ready.ID)
-	require.Equal(t, FleetDispatchReady, ready.Dispatch)
-	require.Equal(t, op.PlanningDigest.String, ready.PlanDigest)
-	require.Equal(t, snapshotPlannerUsage{Actual: 100_000, Retained: 100_000}, f.usage())
-	review, err := f.api.reviewFleetSnapshotPlan(f.ctx, ready.ID, ready.ContractDigest)
-	require.NoError(t, err)
-	require.EqualValues(t, 100_000, review.Count)
-	require.Equal(t, ready.PlanDigest, review.PlanDigest)
-	digest, err := ledger.Digest(review)
-	require.NoError(t, err)
-	require.Equal(t, ready.ContractDigest, digest)
+	var ready *FleetOperation
+	step("seal completed copy", func(f snapshotPlannerFixture) {
+		var err error
+		ready, err = f.plan(fleetSnapshotPlanHooks{})
+		require.NoError(t, err)
+		require.Equal(t, op.ID, ready.ID)
+		require.Equal(t, FleetDispatchReady, ready.Dispatch)
+		require.Equal(t, op.PlanningDigest.String, ready.PlanDigest)
+		require.Equal(t, snapshotPlannerUsage{Actual: 100_000, Retained: 100_000}, f.usage())
+	})
+	step("review sealed copy", func(f snapshotPlannerFixture) {
+		review, err := f.api.reviewFleetSnapshotPlan(f.ctx, ready.ID, ready.ContractDigest)
+		require.NoError(t, err)
+		require.EqualValues(t, 100_000, review.Count)
+		require.Equal(t, ready.PlanDigest, review.PlanDigest)
+		digest, err := ledger.Digest(review)
+		require.NoError(t, err)
+		require.Equal(t, ready.ContractDigest, digest)
+	})
 
 	judge := func(t *testing.T, assertion string, expected, observed any) {
 		t.Helper()
 		require.Equal(t, expected, observed, assertion)
 	}
-	snapshotPlannerRecover(f, judge, true, baseline)
+	step("recover sealed copy", func(f snapshotPlannerFixture) {
+		snapshotPlannerRecover(f, judge, true, baseline)
+	})
 
 	// Strand a different operation above PostgreSQL's 65,535 bind limit.
 	f.req.Token = "abandoned"
 	commits, stopAt = 0, 66
-	_, err = f.plan(hooks)
-	require.ErrorIs(t, err, errSnapshotTestInterrupted)
-	prefix := f.op()
-	require.EqualValues(t, 66_000, prefix.PlanningCopied.Int32)
-	var count int64
-	require.NoError(t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ?", prefix.ID).Count(&count).Error)
-	require.EqualValues(t, 66_000, count)
-	require.Equal(t, snapshotPlannerUsage{Reserved: 100_000, Retained: 100_000}, f.usage())
-	snapshotPlannerRecover(f, judge, false, baseline)
+	step("stage abandoned 66000-row copy", func(f snapshotPlannerFixture) {
+		_, err := f.plan(hooks)
+		require.ErrorIs(t, err, errSnapshotTestInterrupted)
+		prefix := f.op()
+		require.EqualValues(t, 66_000, prefix.PlanningCopied.Int32)
+		var count int64
+		require.NoError(t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ?", prefix.ID).Count(&count).Error)
+		require.EqualValues(t, 66_000, count)
+		require.Equal(t, snapshotPlannerUsage{Reserved: 100_000, Retained: 100_000}, f.usage())
+	})
+	step("recover abandoned copy", func(f snapshotPlannerFixture) {
+		snapshotPlannerRecover(f, judge, false, baseline)
+	})
 }
 
 func TestSnapshotCopyReadsOnlyNextIdentities(t *testing.T) {

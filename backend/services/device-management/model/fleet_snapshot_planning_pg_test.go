@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,11 +79,27 @@ func TestFleetPGSnapshotPlanVerifiedIdentity(t *testing.T) {
 func TestFleetPGSnapshotPlanRefusals(t *testing.T) {
 	// Positive control at the exact cap, in the real-Postgres planner suite.
 	t.Run("copy-100k", func(t *testing.T) {
-		checkSnapshotCopy100K(t, newSnapshotPlannerPG(t, 100_000, true))
+		checkSnapshotCopy100K(t, newLargeSnapshotPlannerPG(t, 100_000))
 	})
 	t.Run("refusals", func(t *testing.T) {
-		snapshotPlannerRefusals(newSnapshotPlannerPG(t, 100_001, true), f6sResult)
+		f := newLargeSnapshotPlannerPG(t, 100_001)
+		fleetTestStep(t, f.ctx, "check snapshot refusals", func(ctx context.Context) {
+			f.ctx, f.db = ctx, f.api.RDB.DB(ctx)
+			snapshotPlannerRefusals(f, f6sResult)
+		})
 	})
+}
+
+func newLargeSnapshotPlannerPG(t *testing.T, n int) snapshotPlannerFixture {
+	t.Helper()
+	ctx := attributeTestTenant("f6s")
+	api := openF6SPostgres(t, ctx)
+	var f snapshotPlannerFixture
+	fleetTestStep(t, ctx, fmt.Sprintf("seed %d snapshot members", n), func(ctx context.Context) {
+		f = seedSnapshotPlanner(t, api, ctx, n, true)
+	})
+	f.ctx, f.db = ctx, api.RDB.DB(ctx)
+	return f
 }
 
 func TestFleetPGSnapshotPlanAbandonedRecovery(t *testing.T) {
@@ -120,8 +137,16 @@ func TestFleetPGSnapshotPlanHoldsSourceLockThroughChunk(t *testing.T) {
 }
 
 func TestFleetPGSnapshotPlanExpiryRace(t *testing.T) {
-	f := newSnapshotPlannerPG(t, fleetSnapshotPlanChunk+3, true)
 	openTheEngine(t)
+	for _, resumeFirst := range []bool{false, true} {
+		t.Logf("operation fence queue order: resume first=%t", resumeFirst)
+		checkSnapshotExpiryRace(t, resumeFirst)
+	}
+}
+
+func checkSnapshotExpiryRace(t *testing.T, resumeFirst bool) {
+	t.Helper()
+	f := newSnapshotPlannerPG(t, fleetSnapshotPlanChunk+3, true)
 	dev := seedConfiguredDevice(t, f.api, f.ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
 	f6sOperation(t, f.api, f.ctx, "neighbor", []string{dev.Token})
 	baseline := f.usage()
@@ -132,29 +157,116 @@ func TestFleetPGSnapshotPlanExpiryRace(t *testing.T) {
 	require.NotNil(t, op)
 	require.Len(t, f.lines(op), fleetSnapshotPlanChunk)
 	require.NoError(t, f.api.expireFleetTargetSnapshot(f.ctx, f.snap.ID))
-	resume := make(chan error, 1)
-	expire := make(chan error, 1)
 	tenant, _ := core.TenantFromContext(f.ctx)
+	key := fleetOpKey(tenant, op.ID)
+	pool, err := f.db.DB()
+	require.NoError(t, err)
+	observer, err := pool.Conn(f.ctx)
+	require.NoError(t, err)
+	defer observer.Close()
+
+	type contenderKey struct{}
+	type contender struct {
+		name    string
+		run     func(context.Context) error
+		pid     chan int
+		done    chan struct{}
+		reached bool
+		err     error
+	}
+	raw := f.db.Callback().Raw()
+	const callback = "test:observe_operation_fence"
+	require.NoError(t, raw.Before("gorm:raw").Register(callback, func(tx *gorm.DB) {
+		w, _ := tx.Statement.Context.Value(contenderKey{}).(*contender)
+		if w == nil || w.reached || tx.Statement.SQL.String() != "SELECT pg_advisory_xact_lock($1)" ||
+			len(tx.Statement.Vars) != 1 || tx.Statement.Vars[0] != key {
+			return
+		}
+		w.reached = true
+		session := tx.Session(&gorm.Session{NewDB: true})
+		// This fixture deliberately holds the key while it orders the queue.
+		// Only this first fence wait uses the fixture's overall deadline.
+		if tx.AddError(fleetSetLockTimeout(session, "0")) != nil {
+			return
+		}
+		var pid int
+		if tx.AddError(session.Raw("SELECT pg_backend_pid()").Row().Scan(&pid)) == nil {
+			tx.Statement.Settings.Store(callback, true)
+			w.pid <- pid
+		}
+	}))
+	defer func() { require.NoError(t, raw.Remove(callback)) }()
+	const restoreTimeout = "test:restore_operation_fence_timeout"
+	require.NoError(t, raw.After("gorm:raw").Register(restoreTimeout, func(tx *gorm.DB) {
+		if _, observed := tx.Statement.Settings.Load(callback); observed && tx.Error == nil {
+			tx.AddError(fleetSetLockTimeout(tx.Session(&gorm.Session{NewDB: true}), fleetAdmissionLockTimeout))
+		}
+	}))
+	defer func() { require.NoError(t, raw.Remove(restoreTimeout)) }()
+
+	resume := &contender{name: "resume", run: func(ctx context.Context) error {
+		worker := f
+		worker.ctx = ctx
+		_, err := worker.plan(fleetSnapshotPlanHooks{})
+		return err
+	}}
+	expire := &contender{name: "expire", run: func(ctx context.Context) error {
+		return f.api.expireFleetSnapshotPlan(ctx, op.ID)
+	}}
+	first, second := expire, resume
+	if resumeFirst {
+		first, second = resume, expire
+	}
+
+	var workers sync.WaitGroup
+	defer workers.Wait()
 	require.NoError(t, f.db.Transaction(func(tx *gorm.DB) error {
-		if err := fleetLock(tx, fleetOpKey(tenant, op.ID), false); err != nil {
+		if err := fleetLock(tx, key, false); err != nil {
 			return err
 		}
-		go func() {
-			_, err := f.plan(fleetSnapshotPlanHooks{})
-			resume <- err
-		}()
-		go func() { expire <- f.api.expireFleetSnapshotPlan(f.ctx, op.ID) }()
-		// Both contenders must be waiting for this operation fence before either
-		// can observe and release the expired reservation.
-		waiters := 0
-		require.Eventually(t, func() bool {
-			const lockWaiters = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND NOT granted"
-			return f.db.Raw(lockWaiters).Scan(&waiters).Error == nil && waiters == 2
-		}, time.Second, 10*time.Millisecond)
+		for _, w := range []*contender{first, second} {
+			w.pid, w.done = make(chan int, 1), make(chan struct{})
+			workers.Go(func() {
+				defer close(w.done)
+				w.err = w.run(context.WithValue(f.ctx, contenderKey{}, w))
+			})
+			select {
+			case pid := <-w.pid:
+				if err := waitForSnapshotFence(f.ctx, observer, key, pid); err != nil {
+					return fmt.Errorf("%s waiting for operation fence (pid %d): %w", w.name, pid, err)
+				}
+			case <-w.done:
+				return fmt.Errorf("%s finished before reaching the operation fence: %v", w.name, w.err)
+			case <-f.ctx.Done():
+				return fmt.Errorf("%s reaching operation fence: %w", w.name, f.ctx.Err())
+			}
+		}
 		return nil
 	}))
-	require.NoError(t, <-expire)
-	snapshotPlannerCheckExpiry(f, f6sResult, <-resume, baseline)
+	workers.Wait()
+	require.NoError(t, expire.err)
+	snapshotPlannerCheckExpiry(f, f6sResult, resume.err, baseline)
+}
+
+func waitForSnapshotFence(ctx context.Context, observer *sql.Conn, key int64, pid int) error {
+	const query = `SELECT EXISTS (SELECT 1 FROM pg_locks
+		WHERE locktype = 'advisory' AND objsubid = 1 AND mode = 'ExclusiveLock' AND NOT granted
+		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		AND classid::bigint = (($1::bigint >> 32) & 4294967295)
+		AND objid::bigint = ($1::bigint & 4294967295) AND pid = $2)`
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var waiting bool
+		if err := observer.QueryRowContext(ctx, query, key, pid).Scan(&waiting); err != nil || waiting {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
 }
 
 func TestFleetPGSnapshotPlanAdmissionLastSlot(t *testing.T) {
@@ -234,7 +346,14 @@ func TestFleetPGSnapshotPlanProtocolOne(t *testing.T) {
 	var revision DeviceConfigurationRevision
 	require.NoError(t, db.Where("device_id = ? AND revision = ?", line.TargetId.Int64, line.PostedRevision.Int64).First(&revision).Error)
 	require.NoError(t, api.ApplyDeviceConfigurationReport(ctx, "legacy", revision.Revision, revision.Digest, ConfigurationApplied, nil))
-	_, err = api.ReconcileFleetLines(ctx, true)
+	// Compatibility must hold even after the report ages out of fast reconciliation.
+	now, err := fleetDBNow(db)
+	require.NoError(t, err)
+	aged := db.Model(&DeviceConfigurationReport{}).Where("device_id = ? AND revision = ?", line.TargetId.Int64, revision.Revision).
+		UpdateColumn("created_at", now.Add(-time.Minute))
+	require.NoError(t, aged.Error)
+	require.EqualValues(t, 1, aged.RowsAffected)
+	_, err = api.ReconcileFleetLines(ctx, false)
 	require.NoError(t, err)
 	require.NoError(t, db.First(line, line.ID).Error)
 	skipped, err := api.DriveFleetOperation(ctx, newer.Token, DefaultFleetCaps)
