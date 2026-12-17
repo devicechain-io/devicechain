@@ -591,17 +591,46 @@ cluster_exists() { grep -qx -- "$cluster" <<<"$(kind get clusters 2>/dev/null)";
 
 # Release installs skip --build, but the sink still needs the cluster's localhost:5000 mirror.
 ensure_registry() {
-  local registry_container=kind-registry running img
+  local registry_container=kind-registry state img error config ref id published digests connected
   local registry_image="registry:3.1.2@sha256:01cd312e67026f06f5d89c3e133a4a9adc7cb9eeb9b1194e0b2954dfd770efd2"
-  running="$(docker inspect -f '{{.State.Running}}' "$registry_container" 2>/dev/null || true)"
-  if [[ "$running" == false ]]; then
-    docker start "$registry_container" >/dev/null
-  elif [[ "$running" != true ]]; then
+  local -a lookup=(docker ps -a --filter "name=^/$registry_container$" --format '{{.State}}')
+  local -a networks=(docker inspect -f '{{if index .NetworkSettings.Networks "kind"}}true{{end}}' "$registry_container")
+
+  state="$("${lookup[@]}")" || fail "could not check $registry_container"
+  if [[ -z $state ]]; then
     img="$("$repo_root/hack/docker-pull.sh" "$registry_image")" || fail "could not pull $registry_image"
-    docker run -d --restart=always -p 127.0.0.1:5000:5000 --name "$registry_container" "$img" >/dev/null
+    if ! error="$(docker run -d --restart=always -p 127.0.0.1:5000:5000 --name "$registry_container" "$img" 2>&1)"; then
+      [[ $error == *'container name'*'already in use'* ]] || fail "$error"
+      state="$("${lookup[@]}")" || fail "$error"
+      [[ -n $state ]] || fail "$error"
+    fi
   fi
-  if [[ "$(docker inspect -f '{{if index .NetworkSettings.Networks "kind"}}true{{end}}' "$registry_container")" != true ]]; then
-    docker network connect kind "$registry_container"
+  case "$state" in
+    '') ;; # Newly started above.
+    running|exited|created)
+      # HostConfig includes the configured port even before docker start.
+      config="$(docker inspect -f '{{.Config.Image}} {{.Image}}{{range index .HostConfig.PortBindings "5000/tcp"}} {{.HostIp}}:{{.HostPort}}{{end}}' "$registry_container")" ||
+        fail "could not inspect $registry_container"
+      read -r ref id published <<<"$config"
+      [[ $published == 127.0.0.1:5000 ]] || fail "$registry_container must publish 5000/tcp on 127.0.0.1:5000, got '$published'"
+      if [[ $ref == "${registry_image%@*}" ]]; then
+        # docker-pull.sh tags mirror pulls locally. Verify the actual image ID.
+        digests="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$id")" ||
+          fail "could not inspect $registry_container image"
+        grep -q -- "@${registry_image#*@}$" <<<"$digests" || fail "$registry_container image does not match $registry_image"
+      elif [[ $ref != "$registry_image" && $ref != "registry@${registry_image#*@}" ]]; then
+        fail "$registry_container uses image $ref, expected $registry_image"
+      fi
+      if [[ $state != running ]]; then
+        docker start "$registry_container" >/dev/null || fail "could not start $registry_container"
+      fi ;;
+    *) fail "unexpected $registry_container state '$state'" ;;
+  esac
+
+  connected="$("${networks[@]}")" || fail "could not check $registry_container network"
+  if [[ $connected != true ]] && ! docker network connect kind "$registry_container"; then
+    connected="$("${networks[@]}")" || fail "could not recheck $registry_container network"
+    [[ $connected == true ]] || fail "could not connect $registry_container to kind"
   fi
 }
 
