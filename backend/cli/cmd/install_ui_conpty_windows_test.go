@@ -5,11 +5,13 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -72,6 +74,18 @@ func TestInstallOnAConPTY(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pc := newConPTY(t, 120, 40)
 			env := conptyEnv(t)
+			if tc.name == "dry-run" {
+				trace := filepath.Join(t.TempDir(), "preflight")
+				env = append(env, conptyTraceEnv+"="+trace)
+				t.Cleanup(func() {
+					b, err := os.ReadFile(trace)
+					if t.Failed() {
+						t.Logf("preflight trace (read error %v):\n%s", err, b)
+					} else if !bytes.Contains(b, []byte("kubectl version")) {
+						t.Errorf("dry run did not trace the final preflight command: %v\n%s", err, b)
+					}
+				})
+			}
 			pc.start(t, env, "hold")
 			before := pc.probe(t, env)
 
@@ -106,6 +120,7 @@ func TestInstallOnAConPTY(t *testing.T) {
 const (
 	conptyChildEnv = "DCCTL_CONPTY_CHILD"
 	conptyOutEnv   = "DCCTL_CONPTY_OUT"
+	conptyTraceEnv = "DCCTL_CONPTY_TRACE"
 )
 
 // TestConPTYChild is the child half: a console-mode probe, or dcctl with the arguments
@@ -123,6 +138,9 @@ func TestConPTYChild(t *testing.T) {
 	case "probe":
 		os.Exit(probeConsoleModes(os.Getenv(conptyOutEnv)))
 	case "dcctl":
+		if path := os.Getenv(conptyTraceEnv); path != "" {
+			traceConPTYPreflight(t, path)
+		}
 		var args []string
 		for i := 0; ; i++ {
 			a, ok := os.LookupEnv(fmt.Sprintf("%s_%d", conptyChildEnv, i))
@@ -136,6 +154,46 @@ func TestConPTYChild(t *testing.T) {
 		os.Exit(0)
 	}
 	os.Exit(3)
+}
+
+// The console can lag behind the checks. Record progress independently and
+// capture stacks before the parent's 60s limit, including a blocked output pump.
+func traceConPTYPreflight(t *testing.T, path string) {
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	trace := func(label string) func() {
+		fmt.Fprintf(f, "%v start %s\n", time.Since(start), label)
+		return func() { fmt.Fprintf(f, "%v end %s\n", time.Since(start), label) }
+	}
+	time.AfterFunc(50*time.Second, func() {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		_, _ = f.Write(buf[:n])
+	})
+	lookup, run, system, port, load := lookPath, hostCommand, systemCheck, portInUse, loadKubeContexts
+	lookPath = func(name string) (string, error) {
+		defer trace("lookup " + name)()
+		return lookup(name)
+	}
+	hostCommand = func(ctx context.Context, name string, args ...string) string {
+		defer trace(name + " " + strings.Join(args, " "))()
+		return run(ctx, name, args...)
+	}
+	systemCheck = func(d *doctor, root string, kind bool) {
+		defer trace("system and host disk")()
+		system(d, root, kind)
+	}
+	portInUse = func(p int) bool {
+		defer trace(fmt.Sprintf("port %d", p))()
+		return port(p)
+	}
+	loadKubeContexts = func() (kubeContexts, error) {
+		defer trace("kubeconfig")()
+		return load()
+	}
 }
 
 // probeConsoleModes writes the modes of the console's input buffer and active screen
