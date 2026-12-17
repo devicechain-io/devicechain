@@ -151,6 +151,11 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 命令及其标志和输出。在本版本中舰队管理器只做观察。提升条件：**进入预览后经过两个次版本（默认）**。
 参见[舰队管理器](./fleet-manager.md)。
 
+在 **v1.17** 中，更多批量变更接口加入预览层级：`devices.setEnabled` 和 `groups.membership` 两种变更类型及其
+`devicesSetEnabled`、`groupsMembership` 输入，以及基于快照的批量变更：`createBulkChange` 的 `snapshotToken`、
+`snapshotKeys` 和 `snapshotWaves` 字段，以及 `tenantGovernance` 中的五项快照套餐限额。批量变更的其余部分仍受兼容性承诺保障。
+提升条件：**进入预览后经过两个次版本（默认）**。
+
 ## 支持的升级路径 {#upgrade-paths}
 
 - **同一次版本内**（`1.4.0` 到 `1.4.3`）以及**升级到下一个次版本**（`1.4.x` 到 `1.5.0`）是支持的路径。按[滚动升级](./releases-and-upgrades.md#rolling-upgrades)所述，先运行 `dcctl install`，再运行 `dcctl upgrade`。

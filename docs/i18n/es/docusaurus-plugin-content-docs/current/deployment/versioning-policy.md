@@ -242,6 +242,13 @@ En **v1.17** el gestor de flota entra en vista previa: el tipo `FleetManager`
 En esta versión el gestor de flota es solo de observación. Promoción: **dos versiones menores después
 de entrar (predeterminada)**. Consulta [Gestor de flota](./fleet-manager.md).
 
+En **v1.17** entran en vista previa más superficies de cambios masivos: los tipos
+`devices.setEnabled` y `groups.membership` con sus entradas `devicesSetEnabled` y
+`groupsMembership`, y los cambios masivos a partir de instantáneas: los campos `snapshotToken`,
+`snapshotKeys` y `snapshotWaves` de `createBulkChange` y los cinco límites por nivel de instantáneas
+de `tenantGovernance`. El resto de los cambios masivos sigue cubierto. Promoción: **dos versiones
+menores después de entrar (predeterminada)**.
+
 ## Rutas de actualización admitidas {#upgrade-paths}
 
 - **Dentro de una versión menor** (`1.4.0` a `1.4.3`) y **a la siguiente versión menor** (`1.4.x` a `1.5.0`) son las rutas admitidas.
