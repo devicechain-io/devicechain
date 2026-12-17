@@ -86,7 +86,7 @@ func TestCompletedVersionIsTheOldestRunningAreaPod(t *testing.T) {
 			Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 				Containers: []corev1.Container{{Name: "event-sources", Image: "ghcr.io/devicechain-io/event-sources:v1.9.0"}}}}}},
 		skipAreaPod("dm-new", "device-management", "ghcr.io/devicechain-io/device-management:v1.9.0", corev1.PodRunning, sidecar),
-		skipAreaPod("es-old", "event-sources", "ghcr.io/devicechain-io/event-sources:v1.8.4", corev1.PodRunning, sidecar),
+		skipAreaPod("es-old", "event-sources", "ghcr.io/devicechain-io/event-sources:v1.8.4@"+pinTestDigest("es-old"), corev1.PodRunning, sidecar),
 		skipAreaPod("es-done", "event-sources", "ghcr.io/devicechain-io/event-sources:v1.7.0", corev1.PodSucceeded),
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "nats-0", Namespace: InstanceNamespace("i")},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "nats", Image: "nats:2.10"}}}},

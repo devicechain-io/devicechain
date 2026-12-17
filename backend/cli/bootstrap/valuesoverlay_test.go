@@ -156,9 +156,11 @@ func TestAnUpgradeWithoutValuesCarriesTheRecordedOverlay(t *testing.T) {
 	}
 }
 
-func TestEvidenceAndShareLinkTuningSurvivesUpgrade(t *testing.T) {
+func TestPodLocalTuningSurvivesUpgrade(t *testing.T) {
 	t.Parallel()
 	overlay, err := LoadValuesOverlay([]string{writeOverlayFile(t, "tuning.yaml", `
+fleetSnapshotScalePreview:
+  enabled: true
 functionalAreas:
   device-management:
     evidenceSpoolMiB: 1024
@@ -193,6 +195,10 @@ functionalAreas:
 	}
 	for _, finding := range spoolFindings(t, manifest, 1024) {
 		t.Error(finding)
+	}
+	dm := renderedDeployment(t, manifest, "device-management")
+	if optIn := envOf(*dm, "DC_FLEET_SNAPSHOT_SCALE_PREVIEW"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("snapshot scale opt-in after upgrade = %v, want true", optIn)
 	}
 	checkShareLinkTenantEnv(t, manifest, "acme,west")
 }
