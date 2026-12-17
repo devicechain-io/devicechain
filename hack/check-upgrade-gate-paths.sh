@@ -578,6 +578,11 @@ for runner, phases in [
             selected.append(command)
     if selected != phases:
         sys.exit(f"{runner}: expected {phases}, got {selected}")
+# A job that runs the drill's steps must run them under the drill's job-level env: the steps read
+# KIND_SHA256, KIND_VERSION and DC_CI_KO_RETRY from it, and an empty one fails the kind checksum.
+for name, job in jobs.items():
+    if name != "drill" and job.get("steps") == jobs["drill"]["steps"] and job.get("env") != jobs["drill"].get("env"):
+        sys.exit(f"{name} runs the drill's steps without the drill's job-level env")
 if not any("DC_UPGRADE_PREBUILD=head-" in step.get("run", "") for step in jobs["drill"]["steps"]):
     sys.exit("source builds must hand off the run-specific target")
 # The scope calls `hack/ci-retry.sh gh ...`, which execs a gh from PATH and so never sees a shell

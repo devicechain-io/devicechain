@@ -244,7 +244,7 @@ jobs:
   drill:
     needs: scope
     if: needs.scope.outputs.run == 'true'
-    env:
+    env: &drill_env
       DC_CI_KO_RETRY: '1'
       KIND_VERSION: v0.27.0
       KIND_SHA256: a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b
@@ -1123,6 +1123,8 @@ jobs:
   claims:
     needs: scope
     if: needs.scope.outputs.run == 'true'
+    # The steps are the drill's, so are the variables they read: the job-level env is shared by anchor.
+    env: *drill_env
     runs-on: ubuntu-latest
     permissions:
       contents: read
