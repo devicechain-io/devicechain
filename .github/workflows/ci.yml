@@ -507,6 +507,11 @@ jobs:
       - name: fleet real-Postgres count check self-test
         run: bash hack/check-fleetpg-count.sh --self-test
 
+      # The upgrade drill's baseline for main skips a tag whose release is not published and fails
+      # when that cannot be read. Prove it, with a planted defect for each rule.
+      - name: upgrade baseline picker self-test
+        run: bash hack/pick-upgrade-baseline.sh --self-test
+
       # Wall-clock and rate assertions live behind the `perf` build tag (nightly and pre-tag lane,
       # perf.yml). The guard fails on a NEW untagged one; the count check keeps the lane from passing
       # over zero tests. Prove both can fail.
@@ -2051,6 +2056,13 @@ jobs:
       # A mutable `@v4` ref is code an outsider can change without a diff here.
       - name: Every action is pinned to a commit SHA
         run: hack/check-action-pins.sh
+
+      # A script a step runs directly (hack/foo.sh, not bash hack/foo.sh) must be committed
+      # executable, or the step dies with "Permission denied" only when it runs.
+      - name: workflow-run scripts are executable
+        run: |
+          hack/check-workflow-script-modes.sh --self-test
+          hack/check-workflow-script-modes.sh
 
       # A hung test must fail fast with a goroutine dump, not sit until the job is killed:
       # every `go test` carries an explicit -timeout at least 5 minutes below its job's
