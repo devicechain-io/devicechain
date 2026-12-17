@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -120,23 +121,46 @@ func unscopedClientCredentials(ctx context.Context, typed kubernetes.Interface, 
 }
 
 var userManagementMetrics = func(ctx context.Context, typed kubernetes.Interface, ns, pod string) ([]byte, error) {
-	return typed.CoreV1().Pods(ns).ProxyGet("http", pod, "8083", "/metrics", nil).DoRaw(ctx)
+	body, err := typed.CoreV1().Pods(ns).ProxyGet("http", pod, "8083", "/metrics", nil).Stream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return readMetricsLimited(body)
+}
+
+// maxMetricsBytes bounds one replica's scrape; the 5 s deadline alone does not bound memory.
+const maxMetricsBytes = 8 << 20
+
+var errMetricsTooLarge = errors.New("metrics response exceeds the size limit")
+
+// readMetricsLimited reads at most maxMetricsBytes; an oversize body is an error, so the
+// observation counts as incomplete.
+func readMetricsLimited(r io.Reader) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxMetricsBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxMetricsBytes {
+		return nil, errMetricsTooLarge
+	}
+	return raw, nil
 }
 
 func unscopedSample(raw []byte) (positive, checked bool) {
 	const counter = "devicechain_usermanagement_oauth_unscoped_client_credentials_total"
 	parser := expfmt.NewTextParser(model.UTF8Validation)
 	families, err := parser.TextToMetricFamilies(bytes.NewReader(raw))
-	if err != nil {
-		return false, false
-	}
+	// The parser returns the families it read before an error: a positive sample ahead of
+	// malformed data still counts, but the observation is then incomplete.
+	checked = err == nil
 	for _, sample := range families[counter].GetMetric() {
 		for _, label := range sample.GetLabel() {
 			if label.GetName() == "verdict" && label.GetValue() == string(auth.VerdictWouldReject) &&
 				(sample.GetCounter().GetValue() > 0 || sample.GetUntyped().GetValue() > 0) {
-				return true, true
+				return true, checked
 			}
 		}
 	}
-	return false, true
+	return false, checked
 }

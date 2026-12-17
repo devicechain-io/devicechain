@@ -486,7 +486,8 @@ func nginxNotice(choice frontEndChoice, gatewayClass, readiness bool) string {
 	case choice.Controller == frontEndNginx:
 		if readiness {
 			return "ingress-nginx is DEPRECATED and this instance still depends on it. Run the v1.18 `dcctl install` to add Traefik, " +
-				"then `dcctl upgrade` to start the cutover. Move DNS to Traefik and run `dcctl upgrade --drop-legacy-ingress` before v2.0."
+				"then `dcctl upgrade --ingress-controller auto` to start the cutover (a recorded nginx choice survives a plain upgrade). " +
+				"Verify through the Gateway, move DNS to Traefik, and run `dcctl upgrade --drop-legacy-ingress` before v2.0."
 		}
 		return "ingress-nginx is DEPRECATED: the Kubernetes project has retired it, and this instance stays on it until you move it. " +
 			"Run `dcctl install` with this release to add Traefik beside it, then `dcctl upgrade` to start the move " +

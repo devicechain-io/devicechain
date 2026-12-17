@@ -162,6 +162,10 @@ func readinessPod(name string) *corev1.Pod {
 	return skipAreaPod(name, "user-management", DefaultImageRegistry+"/user-management:v1.17.1", corev1.PodRunning)
 }
 
+const withoutTraefikWarning = "ingress-nginx is DEPRECATED and this instance still depends on it. Run the v1.18 `dcctl install` to add Traefik, " +
+	"then `dcctl upgrade --ingress-controller auto` to start the cutover (a recorded nginx choice survives a plain upgrade). " +
+	"Verify through the Gateway, move DNS to Traefik, and run `dcctl upgrade --drop-legacy-ingress` before v2.0."
+
 func TestReadinessIngress(t *testing.T) {
 	old := stdConsole
 	t.Cleanup(func() { stdConsole = old })
@@ -174,9 +178,11 @@ func TestReadinessIngress(t *testing.T) {
 		want           string
 	}{
 		{"recorded", frontEndNginx, bothControllers, nginxWarning},
+		{"recorded nginx without Traefik", frontEndNginx, frontEndFacts{clusterFrontEnd: clusterFrontEnd{NginxClass: true}, InstanceHasIngress: true}, withoutTraefikWarning},
 		{"without Traefik", "", frontEndFacts{clusterFrontEnd: clusterFrontEnd{NginxClass: true}, InstanceHasIngress: true},
 			"ingress-nginx is DEPRECATED and this instance still depends on it. Run the v1.18 `dcctl install` to add Traefik, " +
-				"then `dcctl upgrade` to start the cutover. Move DNS to Traefik and run `dcctl upgrade --drop-legacy-ingress` before v2.0."},
+				"then `dcctl upgrade --ingress-controller auto` to start the cutover (a recorded nginx choice survives a plain upgrade). " +
+				"Verify through the Gateway, move DNS to Traefik, and run `dcctl upgrade --drop-legacy-ingress` before v2.0."},
 		{"cutover", "", bothControllers, "ingress-nginx is DEPRECATED and still serves this instance alongside the Gateway. " +
 			"Move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress` before v2.0."},
 		{"Gateway alone", "", frontEndFacts{clusterFrontEnd: bothControllers.clusterFrontEnd}, ""},
@@ -267,10 +273,35 @@ func TestReadinessOAuthSamples(t *testing.T) {
 		{"other_" + positiveBody[strings.Index(positiveBody, "\n")+1:], false, true},
 		{"up 1\n", false, true},
 		{"broken{", false, false},
+		{positiveBody + "broken{\n", true, false},
 	} {
 		if got, ok := unscopedSample([]byte(tc.body)); got != tc.positive || ok != tc.checked {
 			t.Errorf("%q: got (%v, %v), want (%v, %v)", tc.body, got, ok, tc.positive, tc.checked)
 		}
+	}
+}
+
+func TestReadinessMalformedAfterPositiveWarnsBoth(t *testing.T) {
+	old := userManagementMetrics
+	t.Cleanup(func() { userManagementMetrics = old })
+	userManagementMetrics = func(context.Context, kubernetes.Interface, string, string) ([]byte, error) {
+		return []byte(positiveBody + "broken{\n"), nil
+	}
+	hit, ok := unscopedClientCredentials(t.Context(), bridgeTestTyped(testClaimNS, readinessPod("a")), "i")
+	if !hit || ok {
+		t.Errorf("got (%v, %v), want (true, false): both the finding and the incomplete note must surface", hit, ok)
+	}
+}
+
+func TestReadinessMetricsSizeLimit(t *testing.T) {
+	if raw, err := readMetricsLimited(strings.NewReader(positiveBody)); err != nil || string(raw) != positiveBody {
+		t.Fatalf("small body: %q, %v", raw, err)
+	}
+	if _, err := readMetricsLimited(strings.NewReader(strings.Repeat("x", maxMetricsBytes+1))); !errors.Is(err, errMetricsTooLarge) {
+		t.Errorf("oversize body: got %v, want errMetricsTooLarge", err)
+	}
+	if raw, err := readMetricsLimited(strings.NewReader(strings.Repeat("x", maxMetricsBytes))); err != nil || len(raw) != maxMetricsBytes {
+		t.Errorf("exact-limit body: %d, %v", len(raw), err)
 	}
 }
 
