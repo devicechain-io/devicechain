@@ -449,23 +449,49 @@ selftest_cd() (
 
 selftest_policy() (
   local dm_db=dm cd_db=cd dm_url=d cd_url=c elapsed=0 scenario rc got
+  local dm_fresh cd_fresh
   [[ "$(declare -f probe)" == *'wait_policy'*'reply="$(readiness)"'* ]] || die "probe did not wait for policy refresh"
-  sleep() { elapsed=$((elapsed+$1)); }
+  sleep() {
+    elapsed=$((elapsed+$1))
+    if [[ "$scenario" == delayed && "$elapsed" -ge 33 ]]; then cd_fresh=t; fi
+  }
   sql() {
     [[ "$2" == *"synced_at > now()-interval '40 seconds'"*"WHERE tenant_id='east'"* ]] || die "wrong policy read"
-    if [[ "$1" == dm || "$scenario" == clean || "$scenario" == delayed && "$elapsed" -ge 33 ]]; then echo t; else echo f; fi
+    case "$1" in
+      dm) echo "$dm_fresh" ;;
+      cd) echo "$cd_fresh" ;;
+      *) die "wrong policy database" ;;
+    esac
   }
   write_effect() {
-    [[ "$1" == "$cd_area" && "$2" == c ]] || die "wrong owner refreshed"
-    printf '%s ' "$elapsed" >&2
+    case "$1:$2" in
+      "$dm:d")
+        dm_fresh=t
+        if [[ "$scenario" == aging ]]; then cd_fresh=f; fi
+        ;;
+      "$cd_area:c")
+        if [[ "$scenario" != stuck && "$scenario" != delayed ]]; then cd_fresh=t; fi
+        ;;
+      *) die "wrong owner refreshed" ;;
+    esac
+    printf '%s@%s ' "$2" "$elapsed" >&2
   }
-  for scenario in clean delayed stuck; do
+  for scenario in clean dm-stale both-stale aging delayed stuck; do
+    dm_fresh=t cd_fresh=t
+    case "$scenario" in
+      dm-stale|aging) dm_fresh=f ;;
+      both-stale) dm_fresh=f cd_fresh=f ;;
+      delayed|stuck) cd_fresh=f ;;
+    esac
     rc=0
     got="$(wait_policy 2>&1)" || rc=$?
     case "$scenario" in
       clean) [[ "$rc:$got" == 0: ]] ;;
-      delayed) [[ "$rc:$got" == '0:0 3 6 9 12 15 18 21 24 27 30 ' ]] ;;
-      stuck) [[ "$rc:$got" == '1:0 3 6 9 12 15 18 21 24 27 30 33 claim rig: policy projections did not refresh (DM fresh=t, CD fresh=f)' ]] ;;
+      dm-stale) [[ "$rc:$got" == '0:d@0 ' ]] ;;
+      both-stale) [[ "$rc:$got" == '0:d@0 c@0 ' ]] ;;
+      aging) [[ "$rc:$got" == '0:d@0 c@3 ' ]] ;;
+      delayed) [[ "$rc:$got" == '0:c@0 c@3 c@6 c@9 c@12 c@15 c@18 c@21 c@24 c@27 c@30 ' ]] ;;
+      stuck) [[ "$rc:$got" == '1:c@0 c@3 c@6 c@9 c@12 c@15 c@18 c@21 c@24 c@27 c@30 c@33 claim rig: policy projections did not refresh (DM fresh=t, CD fresh=f)' ]] ;;
     esac || die "policy $scenario: $rc:$got"
   done
   local extra='{"area":"command-delivery","code":"POLICY_FLOOR_STALE","subject":""}'

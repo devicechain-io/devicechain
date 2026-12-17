@@ -69,7 +69,7 @@ stamp() (
 )
 
 self_test() (
-  local root work original delta
+  local root work original delta chart
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' EXIT
@@ -101,16 +101,25 @@ self_test() (
   sed '/^annotations:$/d' "$original" > "$work/missing.yaml"
   if stamp "$work/missing.yaml" 1.4.0 > /dev/null 2>&1; then fail 'g: missing annotations accepted'; fi
 
+  # Both charts use this release step. Stamping after package leaves the archive unchanged.
+  awk '
+    $1 == "hack/stamp-chart-prerelease.sh" && $2 == "\"deploy/helm/$chart/Chart.yaml\"" { stamp = NR }
+    $1 == "helm" && $2 == "package" && $3 == "\"deploy/helm/$chart\"" { package = NR }
+    END { exit !(stamp && stamp < package) }
+  ' "$root/.github/workflows/release.yml" || fail 'release must stamp before helm package'
+
   if command -v helm > /dev/null 2>&1; then
     # Keep Helm's configuration and caches inside the disposable test directory too.
     export HELM_CONFIG_HOME="$work/helm/config" HELM_CACHE_HOME="$work/helm/cache"
     export HELM_DATA_HOME="$work/helm/data" HELM_REGISTRY_CONFIG="$work/helm/registry.json"
     export DOCKER_CONFIG="$work/docker"
-    cp -R "$root/deploy/helm/devicechain" "$work/chart" || fail 'h: copy chart'
-    stamp "$work/chart/Chart.yaml" 1.4.0-rc.1 || fail 'h: stamp chart'
-    helm package "$work/chart" --version 1.4.0-rc.1 --destination "$work" > /dev/null || fail 'h: package'
-    helm show chart "$work/devicechain-1.4.0-rc.1.tgz" > "$work/shown.yaml" || fail 'h: show chart'
-    grep -qF 'artifacthub.io/prerelease: "true"' "$work/shown.yaml" || fail 'h: packaged annotation'
+    for chart in devicechain devicechain-fleet; do
+      cp -R "$root/deploy/helm/$chart" "$work/$chart" || fail "h: copy $chart"
+      stamp "$work/$chart/Chart.yaml" 1.4.0-rc.1 || fail "h: stamp $chart"
+      helm package "$work/$chart" --version 1.4.0-rc.1 --destination "$work" > /dev/null || fail "h: package $chart"
+      helm show chart "$work/$chart-1.4.0-rc.1.tgz" > "$work/shown.yaml" || fail "h: show $chart"
+      check_flag "$work/shown.yaml" true || fail "h: $chart packaged annotation"
+    done
   else
     echo 'self-test: skip (h: helm is not on PATH)'
   fi
