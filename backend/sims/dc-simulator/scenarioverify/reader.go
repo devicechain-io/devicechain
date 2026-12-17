@@ -280,6 +280,10 @@ const (
 	previewTenantBusy   = "the maximum number of previews are already running for this tenant; try again in a moment"
 	previewBurstBusy    = "this tenant already has a preview running and the replica is busy; try again when it finishes"
 	previewAttempts     = 12
+	// previewStartLimit is the longest the retries run: no further attempt starts once this much time has
+	// passed, so slow refusals cannot stretch twelve attempts past the verifier's own pace. An admitted
+	// replay is never cut short; it keeps the whole server budget.
+	previewStartLimit = 100 * time.Second
 )
 
 func (p Preview) busy() bool {
@@ -302,7 +306,7 @@ func (r *Reader) Preview(ctx context.Context, definition, profile string, from, 
 		if err != nil || !p.busy() {
 			return p, err
 		}
-		if attempt == previewAttempts {
+		if attempt == previewAttempts || time.Since(start) >= previewStartLimit {
 			// Keep the refusal judgeable. A read error would discard the day's verdict.
 			p.Degraded = fmt.Sprintf("still busy after %d attempts in %s: %s", attempt, time.Since(start).Round(time.Millisecond), p.Degraded)
 			return p, nil
