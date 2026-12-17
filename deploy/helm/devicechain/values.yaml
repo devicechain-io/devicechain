@@ -35,6 +35,8 @@ enabledFunctionalAreas: []
 # (visible to `helm get values`, and in every revision the release keeps), so prefer a
 # Secret you manage outside the chart for anything you would not print. A value-only
 # change does not roll pods (the pod stamp covers names and key names, not values).
+# The chart refuses the name of a Secret that holds the instance's configuration or root
+# key, or an enabled area's configuration.
 #   extraSecrets:
 #     - name: my-extra-secret
 #       stringData:

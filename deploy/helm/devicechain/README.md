@@ -167,6 +167,13 @@ in the dedicated Secret. In v1.12 keep the `instance` entry too, with the same k
 | `metrics.natsBrokerHost` is required when `metrics.natsPodMonitor` is on | The PodMonitor's target namespace is derived from the broker hostname in the config. The chart would otherwise use its own default and monitor a namespace this instance may not use — collecting nothing, silently. |
 | `networkPolicy.externalConfigPorts` is required when `networkPolicy.enabled` is on | The egress rule's ports come from the config for the same reason. A port that does not match silently blocks the services' own egress, which presents as a broker or database outage. |
 
+In a document you write yourself, use each JSON key only once per object: the chart's checks read the
+last copy, while the services may combine both.
+
+The chart reads the live Secrets to check them, so it needs the cluster. `helm upgrade` and
+`helm upgrade --dry-run=server` run those checks. Plain `helm template` and `--dry-run=client`
+cannot, and render without a complaint.
+
 The chart also stops applying two transforms it normally performs while writing the
 document: it injects `infrastructure.shutdown` from the top-level
 `shutdownDrainSeconds` and `terminationGracePeriodSeconds`, and it removes
@@ -638,7 +645,7 @@ generated from the schema; do not edit it by hand.
 | --- | --- | --- | --- |
 | `profile` | string | `""` | A named profile, or empty to use enabledFunctionalAreas (or fall back to the default profile). 'default' is the standard system; 'full' ships every area. |
 | `enabledFunctionalAreas` | array | `[]` | Explicit set of functional areas; mutually exclusive with profile. |
-| `extraSecrets` | array | `[]` | Extra Opaque Secrets an operator wants rendered into the instance namespace (templates/extra-secrets.yaml), projected into a functional area via its extraEnv secretKeyRef. Values are held by the Helm release, so prefer a Secret managed outside the chart for anything sensitive. dcctl does not use this. |
+| `extraSecrets` | array | `[]` | Extra Opaque Secrets an operator wants rendered into the instance namespace (templates/extra-secrets.yaml), projected into a functional area via its extraEnv secretKeyRef. Values are held by the Helm release, so prefer a Secret managed outside the chart for anything sensitive. The chart refuses the name of a Secret that holds the instance's configuration or root key, or an enabled area's configuration. dcctl does not use this. |
 | `extraSecrets[].name` | string | - | Secret name, rendered in the instance namespace. |
 | `extraSecrets[].stringData` | object | - | Verbatim key→value entries. |
 | `instance` | object | - | Identity and configuration of this DeviceChain instance. |

@@ -145,6 +145,7 @@ se reparten entre todos. El rechazo solo es fiable cuando **todas** las réplica
 que atienden solicitudes ejecutan `v1.18` o posterior con `enforce`. Hasta entonces, una réplica que
 siga en `observe` puede emitir el token. Los tokens ya emitidos siguen siendo válidos hasta que
 caducan. Fijar user-management a una imagen anterior, o revertirlo, vuelve a permitir la emisión.
+Para dejar de rechazar a propósito, configura `observe` en lugar de quitar el ajuste.
 Tras restaurar en un clúster nuevo, configura el valor otra vez: consulta
 [Recuperar una instancia](../deployment/disaster-recovery.md#recover).
 :::

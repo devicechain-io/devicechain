@@ -2262,14 +2262,23 @@ document) and where (what holds it). */}}
 
 {{/* The OAuth scope rule, functionalAreas.user-management.unscopedClientCredentials. Anywhere else
 it would leave the rule off and say nothing: under another area, under a misspelled one, in another
-case, or as a null. An absent key is the default: a values file reused from an earlier release does
+case, inside an area's config, in instance.config (which instance.existingSecret leaves unrendered),
+or as a null. An absent key is the default: a values file reused from an earlier release does
 not have it. values.yaml sets no default for it on purpose, because Helm drops a null that has a
 chart default before this template could see it. */}}
 {{- define "devicechain.validateScopeRule" -}}
 {{- $path := "functionalAreas.user-management.unscopedClientCredentials" -}}
+{{- include "devicechain.refuseScopeRuleInDocument" (dict "config" .Values.instance.config "where" "instance.config") -}}
 {{- range $area, $cfg := .Values.functionalAreas | default dict -}}
   {{- if kindIs "map" $cfg -}}
     {{- range $key, $value := $cfg -}}
+      {{- if and (regexMatch "(?i)^config$" $key) (kindIs "map" $value) -}}
+        {{- range $inner, $_ := $value -}}
+          {{- if regexMatch "(?i)^unscopedClientCredentials$" $inner -}}
+            {{- fail (printf "functionalAreas.%s.%s.%s is not a setting: no area's configuration has it. Set %s and remove this one." $area $key $inner $path) -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
       {{- if regexMatch "(?i)^unscopedClientCredentials$" $key -}}
         {{- if or (ne $area "user-management") (ne $key "unscopedClientCredentials") -}}
           {{- fail (printf "functionalAreas.%s.%s has no effect. Only user-management reads this setting: set %s and remove this one." $area $key $path) -}}
@@ -2287,7 +2296,6 @@ chart default before this template could see it. */}}
 {{- $runtime := .runtime -}}
 {{- with .root -}}
 {{- $cfg := deepCopy .Values.instance.config -}}
-{{- include "devicechain.refuseScopeRuleInDocument" (dict "config" $cfg "where" "instance.config") -}}
 {{- if not (has "ai-inference" (splitList "," (include "devicechain.enabledAreas" .))) -}}
   {{- if hasKey $cfg "infrastructure" -}}
     {{- $_ := unset (index $cfg "infrastructure") "aiInference" -}}

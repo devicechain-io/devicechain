@@ -136,7 +136,8 @@ Setting `enforce` changes each user-management pod as it is replaced, and reques
 all of them. Refusal is reliable only after **every** serving user-management replica runs `v1.18`
 or later with `enforce`. Until then a replica that still observes can issue the token. Tokens
 already issued stay valid until they expire. Pinning user-management to an older image, or rolling
-it back, restores issuance. After a restore to a fresh cluster, set the value again: see
+it back, restores issuance. To stop refusing on purpose, set `observe` instead of removing the
+setting. After a restore to a fresh cluster, set the value again: see
 [Recovering an instance](../deployment/disaster-recovery.md#recover).
 :::
 

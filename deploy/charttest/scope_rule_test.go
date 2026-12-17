@@ -63,16 +63,19 @@ func TestTheScopeRuleIsRefusedWhereItWouldDoNothing(t *testing.T) {
 		return inlineRoot + "functionalAreas:\n  " + name + ": {" + setting + "}\n"
 	}
 	for name, tc := range map[string]struct{ values, want string }{
-		"another area":            {area("device-management", "unscopedClientCredentials: enforce"), "functionalAreas.device-management.unscopedClientCredentials"},
-		"a misspelled area":       {area("user-managment", "unscopedClientCredentials: enforce"), "functionalAreas.user-managment.unscopedClientCredentials"},
-		"an area in another case": {area("User-Management", "unscopedClientCredentials: enforce"), "functionalAreas.User-Management.unscopedClientCredentials"},
-		"observe on another area": {area("device-management", "unscopedClientCredentials: observe"), "functionalAreas.device-management.unscopedClientCredentials"},
-		"null on another area":    {area("device-state", "unscopedClientCredentials: null"), "functionalAreas.device-state.unscopedClientCredentials"},
-		"a key in another case":   {area("user-management", "UnscopedClientCredentials: enforce"), "functionalAreas.user-management.UnscopedClientCredentials"},
-		"null":                    {area("user-management", "unscopedClientCredentials: null"), scopeRulePath},
-		"empty":                   {area("user-management", "unscopedClientCredentials: ''"), scopeRulePath},
-		"an unknown mode":         {area("user-management", "unscopedClientCredentials: refuse"), scopeRulePath},
-		"a mode in another case":  {area("user-management", "unscopedClientCredentials: Enforce"), scopeRulePath},
+		"another area":               {area("device-management", "unscopedClientCredentials: enforce"), "functionalAreas.device-management.unscopedClientCredentials"},
+		"a misspelled area":          {area("user-managment", "unscopedClientCredentials: enforce"), "functionalAreas.user-managment.unscopedClientCredentials"},
+		"an area in another case":    {area("User-Management", "unscopedClientCredentials: enforce"), "functionalAreas.User-Management.unscopedClientCredentials"},
+		"observe on another area":    {area("device-management", "unscopedClientCredentials: observe"), "functionalAreas.device-management.unscopedClientCredentials"},
+		"null on another area":       {area("device-state", "unscopedClientCredentials: null"), "functionalAreas.device-state.unscopedClientCredentials"},
+		"a key in another case":      {area("user-management", "UnscopedClientCredentials: enforce"), "functionalAreas.user-management.UnscopedClientCredentials"},
+		"null":                       {area("user-management", "unscopedClientCredentials: null"), scopeRulePath},
+		"empty":                      {area("user-management", "unscopedClientCredentials: ''"), scopeRulePath},
+		"an unknown mode":            {area("user-management", "unscopedClientCredentials: refuse"), scopeRulePath},
+		"a misspelled area's config": {area("user-managment", "config: {unscopedClientCredentials: enforce}"), "functionalAreas.user-managment.config.unscopedClientCredentials"},
+		"the area's config":          {area("user-management", "config: {unscopedClientCredentials: enforce}"), "functionalAreas.user-management.config.unscopedClientCredentials"},
+		"config in another case":     {area("device-state", "Config: {UnscopedClientCredentials: observe}"), "functionalAreas.device-state.Config.UnscopedClientCredentials"},
+		"a mode in another case":     {area("user-management", "unscopedClientCredentials: Enforce"), scopeRulePath},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := renderValues(t, tc.values, false)
@@ -121,6 +124,74 @@ func TestTheScopeRuleIsRefusedInTheSharedDocument(t *testing.T) {
 	for _, value := range []string{"observe", `""`} {
 		_, err := renderValues(t, config("infrastructure", "tokenAudience", "unscopedClientCredentials", value), false)
 		noError(t, err) // v1.17 took both
+	}
+}
+
+// With instance.existingSecret the chart renders no document from instance.config, so a rule set
+// there would be dropped. It is refused like any other misplaced one.
+func TestTheScopeRuleIsRefusedInTheInlineConfigBesideAnExternalSecret(t *testing.T) {
+	values := func(ta, mode string) string {
+		return "instance:\n  existingRootKeySecret: " + rootKeySecret + "\n  existingSecret: " + configSecret +
+			"\n  existingSecretChecksum: " + strings.Repeat("a", 64) +
+			"\n  config: {infrastructure: {" + ta + ": {unscopedClientCredentials: " + mode + "}}}\n" +
+			"metrics: {natsBrokerHost: dc-nats}\n"
+	}
+	_, err := renderValues(t, values("tokenAudience", "observe"), true)
+	noError(t, err)
+	for _, ta := range []string{"tokenAudience", "TokenAudience"} {
+		_, err := renderValues(t, values(ta, "enforce"), true)
+		refusedNaming(t, err, "instance.config sets infrastructure."+ta+".unscopedClientCredentials", scopeRulePath)
+	}
+}
+
+// An extraSecrets entry is written after the live Secret was read, so one that names a document an
+// area mounts could put there what the check just refused. The name is refused whether or not the
+// Secret exists, in both modes of supplying the instance document.
+func TestExtraSecretsCannotWriteAnAreasConfiguration(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	external := "instance:\n  existingRootKeySecret: " + rootKeySecret + "\n  existingSecret: " + configSecret +
+		"\n  existingSecretChecksum: " + sum + "\n  areaConfigChecksums: {automation: " + sum +
+		"}\n  areaMigrateConfigChecksums: {automation: " + sum + "}\n  areaDatabaseSecrets: {automation: dci-devicechain-db-automation}\n"
+	const area = "dci-devicechain-config-automation"
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	clean := `{"instance":"` + b64(`{"infrastructure":{}}`) + `"}`
+	// The Secrets the external source needs: the root key and the instance documents.
+	live := func(extra ...string) map[string]string {
+		out := map[string]string{
+			rootKeySecret: `{"rootKey":"` + b64(rootKeyFixture) + `"}`,
+			configSecret: `{"instance":"` + b64(`{"infrastructure":{"secrets":{"rootKey":"`+rootKeyFixture+`"}}}`) +
+				`","instance-runtime":"` + b64(`{"infrastructure":{}}`) + `"}`,
+		}
+		for _, name := range extra {
+			out[name] = clean
+		}
+		return out
+	}
+	for source, instance := range map[string]string{"external": external, "inline": inlineRoot + "      nats: {auth: {user: broker-user}}\n  areaDatabaseSecrets: {automation: dci-devicechain-db-automation}\n"} {
+		values := func(areas, name string) string {
+			return "enabledFunctionalAreas: [" + areas + "]\n" + instance + "metrics: {natsBrokerHost: dc-nats}\n" +
+				"extraSecrets:\n  - {name: " + name + ", stringData: {instance: '{}'}}\n"
+		}
+		const with, without = "user-management, device-management, automation", "user-management, device-management"
+		for _, name := range []string{area, area + "-migrate"} {
+			t.Run(source+" "+name, func(t *testing.T) {
+				for state, secrets := range map[string]map[string]string{"absent": live(), "already there": live(name)} {
+					_, err := renderWithRootKeyLookup(t, values(with, name), secrets)
+					if err == nil {
+						t.Fatalf("%s: the chart rendered", state)
+					}
+					refusedNaming(t, err, "extraSecrets cannot write the reserved Secret "+name)
+				}
+			})
+		}
+		// Only those names, and only while the area runs.
+		for areas, name := range map[string]string{with: area + "-extra", without: area} {
+			if source == "external" && areas == without {
+				continue // the area's checksums are refused without the area
+			}
+			_, err := renderWithRootKeyLookup(t, values(areas, name), live())
+			noError(t, err)
+		}
 	}
 }
 

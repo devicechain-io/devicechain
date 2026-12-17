@@ -4,6 +4,7 @@
 package bootstrap
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
@@ -212,6 +214,35 @@ func TestEnforcingTheScopeRuleOnAnOlderImageIsSaid(t *testing.T) {
 				require.Contains(t, printed, "user-management "+tc.version+" ignores it")
 			}
 			require.Equal(t, want, strings.Count(printed, "warning:"), "%s, carried %v:\n%s", tc.version, carried, printed)
+		}
+	}
+}
+
+// A real bootstrap says it as its dry run does, before it writes the declaration.
+func TestBootstrapSaysTheScopeRuleNeedsNewerImages(t *testing.T) {
+	prevRead, prevWrite, prevRecord := readInstanceDeclaration, writeInstanceDeclaration, recordValuesOverlayFor
+	t.Cleanup(func() {
+		readInstanceDeclaration, writeInstanceDeclaration, recordValuesOverlayFor = prevRead, prevWrite, prevRecord
+	})
+	overlay := unscopedEnforceOverlay(t)
+	for _, dryRun := range []bool{true, false} {
+		var declared *dcv1beta1.Instance
+		readInstanceDeclaration = func(context.Context, string, string) (*dcv1beta1.Instance, error) { return declared, nil }
+		writeInstanceDeclaration = func(_ context.Context, _, _ string, spec dcv1beta1.InstanceSpec, _ string, _ bool) error {
+			fmt.Println("WROTE")
+			declared = aDeclaration(dcv1beta1.PhaseBootstrapping, "")
+			declared.UID, declared.Spec = "7f0d4f2e-0000-4000-8000-000000000001", spec
+			return nil
+		}
+		recordValuesOverlayFor = func(context.Context, string, string, map[string]interface{}, func(context.Context) error) error {
+			return nil
+		}
+		st := &State{Instance: "prod", Provider: "kind", Profile: "default", ImageVersion: "v1.17.0", ValuesOverlay: overlay, DryRun: dryRun}
+		printed := captureStdout(t, func() { require.NoError(t, stepDeclareInstance(t.Context(), st)) })
+		require.Equal(t, 1, strings.Count(printed, "user-management v1.17.0 ignores it"), "dry run %v:\n%s", dryRun, printed)
+		require.Equal(t, !dryRun, strings.Contains(printed, "WROTE"))
+		if !dryRun {
+			require.Less(t, strings.Index(printed, "ignores it"), strings.Index(printed, "WROTE"))
 		}
 	}
 }
