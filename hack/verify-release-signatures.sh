@@ -20,9 +20,11 @@
 # None of that tells the artifact a tag names from an OLDER one of the same tag, which was signed
 # and attested too: the release also passes --expect-refs, the digests its build jobs pushed.
 # Then it runs the NEGATIVE CONTROLS (below) so a green run means the verifier discriminates,
-# and last it resolves every chart tag again: a tag that moved meanwhile fails the run. The
-# verdict prints each chart as oci://...@sha256:...; only that reference is fixed, since a tag
-# can still move later.
+# and last it reads every tag once more and fails on one that names something else by then.
+#
+# WHAT A PASS CLAIMS. It vouches for the DIGESTS it prints, and for nothing else. Tags are read
+# one after another, so no number of reads can show that a tag stayed still, and any tag can move
+# afterwards. Deploy the digests.
 #
 # Self-contained on purpose: a user can download this one file next to a release. The image
 # and chart lists are embedded and checked against release.yml by backend/k8s/functionalarea's
@@ -53,8 +55,7 @@
 #   --list-images           print the release image names, one per line, and exit (the evidence
 #                           pack builds its per-image SBOM list from this, so there is one list)
 #
-# Needs: cosign >= 3, jq, oras and sha256sum for charts, and (unless --skip-provenance)
-# an authenticated gh.
+# Needs: cosign >= 3, jq, oras, sha256sum and (unless --skip-provenance) an authenticated gh.
 #
 # NEGATIVE CONTROLS. A verifier that only ever sees good input has never been shown to
 # reject anything -- "cosign verify" returning 0 is worth exactly as much as the identity
@@ -139,10 +140,16 @@ verify_prov() { # <repository> <digest> <tag>
     --format json >"$work/provenance" 2>"$ERR" || return 1
   # gh matches the digest and ignores the subject's name, and one attestation can carry many
   # subjects. Require this repository and this digest on the SAME subject.
-  jq -e --arg name "$1" --arg sha "${2#sha256:}" '
+  # Output jq cannot read is a check that was not made, not evidence that something is wrong.
+  local named=""
+  named="$(jq --arg name "$1" --arg sha "${2#sha256:}" '
     any(.[].verificationResult.statement.subject[]; .name == $name and .digest.sha256 == $sha)' \
-    <"$work/provenance" >/dev/null 2>"$ERR" && return 0
-  echo "no verified attestation has a subject named $1 with digest $2" >>"$ERR"
+    <"$work/provenance" 2>"$ERR")" || named=""
+  case "$named" in
+    true) return 0 ;;
+    false) echo "no verified attestation has a subject named $1 with digest $2" >"$ERR" ;;
+    *) echo "could not read the result of gh attestation verify" >>"$ERR" ;;
+  esac
   return 1
 }
 
@@ -270,7 +277,7 @@ check_expected_refs() { # <every name this run checked>...
 # The chart's config and archive have digests of their own inside the manifest.
 verify_chart() { # <path> <tag> <identity-re>
   local path="$1" tag="$2" re="$3" repo="$REGISTRY/$1" version="${2#v}"
-  local digest pinned signed fields config layer
+  local digest pinned signed fields config layer same
   if ! oras_fetch manifest "$repo:$version" >"$work/manifest" 2>"$ERR"; then
     note_fail "$path  manifest  ($repo:$version)"
     return
@@ -315,8 +322,12 @@ verify_chart() { # <path> <tag> <identity-re>
   fi
   # Helm downloads the config as well as the archive, and takes the chart's name from it.
   fetch_chart_blob "$path" config "$repo" "$config" "$work/config" || return 0
-  if ! jq -e --arg name "${path##*/}" --arg version "$version" --arg tag "$tag" '
-       .name == $name and .version == $version and .appVersion == $tag' <"$work/config" >/dev/null 2>"$ERR"; then
+  if ! same="$(jq --arg name "${path##*/}" --arg version "$version" --arg tag "$tag" '
+       .name == $name and .version == $version and .appVersion == $tag' <"$work/config" 2>"$ERR")"; then
+    note_fail "$path  config is not readable  ($config)"
+    return
+  fi
+  if [ "$same" != true ]; then
     note_fail "$path  config is not ${path##*/} $version  ($config)"
     return
   fi
@@ -326,19 +337,21 @@ verify_chart() { # <path> <tag> <identity-re>
   VERIFIED_CHARTS+=("$path $digest")
 }
 
-# The checks above describe the digest each tag named when they started. Resolve the tags again
-# as the LAST thing before the verdict, so a tag that moved meanwhile is not reported verified.
-recheck_chart_tags() { # <tag>
-  local entry path digest now
-  for entry in ${VERIFIED_CHARTS[@]+"${VERIFIED_CHARTS[@]}"}; do
-    path="${entry% *}" digest="${entry#* }"
-    if ! oras_fetch manifest "$REGISTRY/$path:${1#v}" >"$work/manifest" 2>"$ERR"; then
-      note_fail "$path  tag re-check  ($REGISTRY/$path:${1#v})"
-      continue
-    fi
-    now="$(sha256_of "$work/manifest")"
-    [ "$now" = "$digest" ] || note_fail "$path  tag moved during verification  (verified $digest, now $now)"
-  done
+# Every tag is read once more after all the other checks, so that a pass does not describe a tag
+# already known to name something else. Once: see WHAT A PASS CLAIMS above.
+recheck_tag() { # <name> <digest> <tag>
+  local now
+  if ! oras_fetch manifest "$REGISTRY/$1:$3" >"$work/manifest" 2>"$ERR"; then
+    note_fail "$1  tag re-check  ($REGISTRY/$1:$3)"
+    return
+  fi
+  now="$(sha256_of "$work/manifest")"
+  [ "$now" = "$2" ] || note_fail "$1  tag moved during verification  (verified $2, now $now)"
+}
+recheck_tags() { # <tag>
+  local entry
+  for entry in ${SIGNED_IMAGES[@]+"${SIGNED_IMAGES[@]}"}; do recheck_tag "${entry% *}" "${entry#* }" "$1"; done
+  for entry in ${VERIFIED_CHARTS[@]+"${VERIFIED_CHARTS[@]}"}; do recheck_tag "${entry% *}" "${entry#* }" "${1#v}"; done
 }
 
 charts_wanted() { [ "$SKIP_CHART" -eq 0 ] && { [ "${#ONLY[@]}" -eq 0 ] || [ "$WITH_CHART" -eq 1 ]; }; }
@@ -389,12 +402,12 @@ run_checks() { # <tag>
   echo
   ref="${SIGNED_IMAGES[0]-}"
   negative_controls "$re" "${ref:+$REGISTRY/${ref% *}@${ref#* }}"
-  recheck_chart_tags "$tag"
   [ -z "$EXPECT_REFS" ] || check_expected_refs "${images[@]}" ${charts[@]+"${charts[@]}"}
   if [ "$fail_count" -eq 0 ] && [ "${#VERIFIED_CHARTS[@]}" -ne "${#charts[@]}" ]; then
     echo "  FAIL  ${#VERIFIED_CHARTS[@]} of ${#charts[@]} charts verified, and no check said why"
     fail_count=1
   fi
+  recheck_tags "$tag"
 
   echo
   if [ "$fail_count" -gt 0 ]; then
@@ -402,6 +415,9 @@ run_checks() { # <tag>
     return 1
   fi
   echo "$SELF: requested checks passed for $tag, including both negative controls."
+  echo "This vouches for the digests below, not for the tags: a tag can move at any time."
+  echo "Images verified: ${#SIGNED_IMAGES[@]}"
+  for name in "${SIGNED_IMAGES[@]}"; do echo "  $REGISTRY/${name% *}@${name#* }"; done
   echo "Charts verified: ${#VERIFIED_CHARTS[@]}"
   for name in ${VERIFIED_CHARTS[@]+"${VERIFIED_CHARTS[@]}"}; do
     echo "  oci://$REGISTRY/${name% *}@${name#* }"
@@ -468,13 +484,8 @@ done
 [ "$WITH_CHART$SKIP_CHART" != 11 ] || die "--with-chart and --skip-chart cannot be combined"
 [ -z "$SOURCE_DIGEST" ] || [[ "$SOURCE_DIGEST" =~ ^[0-9a-f]{40}$ ]] || die "--source-digest '$SOURCE_DIGEST' is not a full commit id"
 [ -z "$EXPECT_REFS" ] || load_expected_refs "$EXPECT_REFS"
-for t in cosign jq; do command -v "$t" >/dev/null || die "$t is required"; done
+for t in cosign jq oras sha256sum; do command -v "$t" >/dev/null || die "$t is required"; done
 if [ "$SKIP_PROV" -eq 0 ]; then command -v gh >/dev/null || die "gh is required for provenance (or pass --skip-provenance)"; fi
-if charts_wanted; then
-  for t in oras sha256sum; do
-    command -v "$t" >/dev/null || die "$t is required to verify the Helm charts (or pass --skip-chart to leave them unverified)"
-  done
-fi
 
 work="$(mktemp -d)"
 ERR="$work/errors"

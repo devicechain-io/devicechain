@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/yaml"
 )
@@ -534,6 +535,7 @@ config() {
     config-version:devicechain-fleet) v=1.2.3 ;;
     config-app:devicechain-fleet) app=v1.2.3 ;;
   esac
+  [[ "$CASE:$1" != config-garbled:devicechain-fleet ]] || { printf '{"name":'; return; }
   printf '{"name":"%s","version":"%s","appVersion":"%s"}' "$name" "$v" "$app"
 }
 manifest() {
@@ -544,7 +546,11 @@ oras() {
   local ref="${!#}" chart
   chart="${ref##*/charts/}"; chart="${chart%%[:@]*}"
   case "$1:$ref" in
-    manifest:*":$version")
+    manifest:*:"$VERSION")
+      [[ "$CASE" != image-gone ]] || { echo "Error response from registry: not found" >&2; return 1; }
+      printf image
+      [[ "$CASE" != image-moved ]] || printf ' replaced' ;;
+    manifest:*/charts/*":$version")
       [[ "$chart" == devicechain || "$CASE" != missing && "$CASE" != legacy ]] || return 1
       manifest "$chart"
       if [[ -e "$work/moved" && "$chart" == devicechain-fleet ]]; then
@@ -565,7 +571,11 @@ oras() {
 signed() { printf '[{"critical":{"image":{"docker-manifest-digest":"%s"}}}]' "$1"; }
 cosign() {
   local ref="${!#}" identity="https://github.com/devicechain-io/devicechain/.github/workflows/release.yml@refs/tags/$VERSION" chart
-  [[ "$1" == verify ]] || return 0
+  if [[ "$1" == verify-attestation ]]; then
+    # The SBOM is checked for the digest that was verified, never for a tag read again.
+    [[ "$ref" == *@sha256:* ]] || { echo "Error: the SBOM was asked for by tag" >&2; return 1; }
+    return 0
+  fi
   if [[ "$ref" == *operator@* ]]; then echo "Error: no signatures found" >&2; return 1; fi
   if [[ "$3" == *not-the-devicechain-repo* ]]; then
     # The tag has been moved to an unsigned image since it was verified; the digest has not.
@@ -603,6 +613,8 @@ gh() {
       prov-down) echo "Error: HTTP 503: Service Unavailable (https://api.github.com/repos/devicechain-io/devicechain/attestations/sha256:$digest?per_page=30)" >&2; return 1 ;;
       old-commit)
         if [[ -n "$commit" ]]; then echo "Error: expected SourceRepositoryDigest to be $commit, got 00000" >&2; return 1; fi ;;
+      prov-garbled) echo '[{"verificationResult":'; return 0 ;;
+      prov-empty) return 0 ;;
       misnamed) name="${name%-fleet}" ;;
       split) printf '[{"verificationResult":{"statement":{"subject":[{"name":"%s","digest":{"sha256":"%s"}},{"name":"other","digest":{"sha256":"%s"}}]}}}]' "$name" "$zero" "$digest"; return 0 ;;
     esac
@@ -643,6 +655,8 @@ func TestReleaseChartVerification(t *testing.T) {
 		{"sig-digest", "v1.18.0", fleet + "signature digest mismatch", 1},
 		{"unattested", "v1.18.0", fleet + "provenance rejected", 1},
 		{"prov-down", "v1.18.0", fleet + "provenance check failed", 1},
+		{"prov-garbled", "v1.18.0", fleet + "provenance check failed", 1},
+		{"prov-empty", "v1.18.0", fleet + "provenance check failed", 1},
 		{"old-commit", "v1.18.0", fleet + "provenance rejected", 1},
 		{"control-a", "v1.18.0", "CONTROL A INCONCLUSIVE", 1},
 		{"misnamed", "v1.18.0", "no verified attestation has a subject named ghcr.io/devicechain-io/charts/devicechain-fleet", 1},
@@ -651,12 +665,15 @@ func TestReleaseChartVerification(t *testing.T) {
 		{"config-altered", "v1.18.0", fleet + "config digest mismatch", 1},
 		{"config-name", "v1.18.0", fleet + "config is not devicechain-fleet 1.18.0", 1},
 		{"config-version", "v1.18.0", fleet + "config is not devicechain-fleet 1.18.0", 1},
+		{"config-garbled", "v1.18.0", fleet + "config is not readable", 1},
 		{"config-app", "v1.18.0", fleet + "config is not devicechain-fleet 1.18.0", 1},
 		{"altered", "v1.18.0", fleet + "layer digest mismatch", 1},
 		{"moved", "v1.18.0", fleet + "tag moved during verification", 1},
 		{"gone", "v1.18.0", fleet + "tag re-check", 1},
-		{"no-oras", "v1.18.0", "error: oras is required to verify the Helm charts", 2},
-		{"no-sha256sum", "v1.17.0", "error: sha256sum is required to verify the Helm charts", 2},
+		{"image-moved", "v1.18.0", "FAIL  svc  tag moved during verification", 1},
+		{"image-gone", "v1.18.0", "FAIL  svc  tag re-check", 1},
+		{"no-oras", "v1.18.0", "error: oras is required", 2},
+		{"no-sha256sum", "v1.17.0", "error: sha256sum is required", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var args []string
@@ -682,8 +699,13 @@ func TestReleaseChartVerification(t *testing.T) {
 			}
 		})
 	}
-	if out, err := runVerifier(script, "no-oras", "v1.18.0", "--image", "svc"); err != nil {
-		t.Errorf("verifying one image must not need oras: %v\n%s", err, out)
+	// A pass claims digests, never tags.
+	out, err := runVerifier(script, "clean", "v1.18.0", "--image", "svc", "--with-chart")
+	if _, claim, _ := strings.Cut(out, "including both negative controls.\n"); err != nil ||
+		!regexp.MustCompile(`^This vouches for the digests below, not for the tags: a tag can move at any time\.\n`+
+			`Images verified: 1\n  ghcr\.io/devicechain-io/svc@sha256:[0-9a-f]{64}\n`+
+			`Charts verified: 2\n(  oci://ghcr\.io/devicechain-io/charts/[a-z-]+@sha256:[0-9a-f]{64}\n){2}$`).MatchString(claim) {
+		t.Errorf("the verdict must name every artifact by digest: %v\n%s", err, out)
 	}
 	for _, tc := range []struct {
 		script, want string
@@ -702,57 +724,111 @@ func TestReleaseChartVerification(t *testing.T) {
 	}
 }
 
-// ghcr can answer "not found" for a manifest it has just stored, which leaves a pushed chart with no
-// tag. The push waits for that digest and tags it, and treats every other error as final.
-func TestChartPushWaitsForThePushedDigest(t *testing.T) {
+// fakeTools writes each script as an executable on a directory for the front of PATH, so a script
+// under test can run it through timeout, which starts programs and cannot call a shell function.
+func fakeTools(t *testing.T, tools map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range tools {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/usr/bin/env bash\nset -euo pipefail\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return filepath.ToSlash(dir)
+}
+
+// A chart is published under its version tag once. The expected digest comes from the package, a
+// tag that names anything else is refused before and after the push, and the one complete error
+// ghcr's read delay causes is recovered from, inside the time budget.
+func TestChartPushCreatesTheTagOrFindsTheSameBytes(t *testing.T) {
 	requireTools(t)
-	digest := "sha256:" + strings.Repeat("d", 64)
-	fakes := `set -euo pipefail
-helm() {
-  if [[ "$1" == env ]]; then echo helm-login.json; return; fi
-  echo "push $*" >>"$CALLS"
-  case "$CASE" in
-    clean) echo "Digest: $DIGEST" ;;
-    denied) echo "Error: denied" >&2; return 1 ;;
-    *) echo "Error: failed to perform \"Tag\" on destination: $DIGEST: not found" >&2; return 1 ;;
-  esac
-}
-oras() {
-  echo "oras $*" >>"$CALLS"
-  case "$CASE" in
-    tag-denied) echo "Error: denied" >&2; return 1 ;;
-    never) echo "Error: $DIGEST: not found" >&2; return 1 ;;
-    delay) [ "$(grep -c ^oras "$CALLS")" -ge 3 ] || { echo "Error: $DIGEST: not found" >&2; return 1; } ;;
-  esac
-}
-`
+	digest, other := "sha256:"+strings.Repeat("d", 64), "sha256:"+strings.Repeat("e", 64)
+	dir := fakeTools(t, map[string]string{
+		"docker": `case "$1" in run) echo staging ;; port) echo 127.0.0.1:5999 ;; esac`,
+		"curl":   `exit 0`,
+		"helm": `case "$1" in
+  show) name=fleet version=1.18.0
+    case "$CASE" in wrong-name) name=devicechain ;; wrong-version) version=1.17.0 ;; esac
+    printf 'apiVersion: v2\ndependencies:\n  - name: x\n    version: 9.9.9\nname: %s\nversion: %s\n' "$name" "$version"; exit ;;
+  env) echo helm-login.json; exit ;;
+esac
+if [[ "$3" == oci://127.0.0.1:5999/staging ]]; then echo "Digest: $DIGEST"; exit; fi
+echo "push $*" >>"$STATE/calls"
+delay() { echo "Error: failed to perform \"Tag\" on destination: $1: not found" >&2; }
+case "$CASE" in
+  denied) echo "Error: denied" >&2; exit 1 ;;
+  mixed) delay "$DIGEST"; echo "Error: denied" >&2; exit 1 ;;
+  unrelated) delay "$OTHER"; exit 1 ;;
+  swapped) echo "Digest: $OTHER"; exit ;;
+  delay | never | late | tag-denied) delay "$DIGEST"; exit 1 ;;
+  taken-meanwhile) echo "$OTHER" >"$STATE/tag"; delay "$DIGEST"; exit 1 ;;
+esac
+echo "$DIGEST" >"$STATE/tag"; echo "Digest: $DIGEST"
+`,
+		"oras": `echo "$*" >>"$STATE/calls"
+[[ "$2 $3" == "--registry-config helm-login.json" ]]
+case "$1" in
+  resolve)
+    if [[ "$CASE" == unreadable ]]; then echo "Error response from registry: denied" >&2; exit 1; fi
+    if [[ "$CASE" == occupied ]]; then echo "$OTHER"; exit; fi
+    if [[ "$CASE" == same ]]; then echo "$DIGEST"; exit; fi
+    cat "$STATE/tag" 2>/dev/null && exit
+    echo "Error response from registry: failed to resolve digest: $4: not found" >&2; exit 1 ;;
+  tag)
+    if [[ "$CASE" == late ]]; then sleep 12; echo "$DIGEST" >"$STATE/tag"; exit; fi
+    if [[ "$CASE" == tag-denied ]]; then echo "Error response from registry: denied" >&2; exit 1; fi
+    if [[ "$CASE" == never || "$(grep -c ^tag "$STATE/calls")" -lt 3 ]]; then
+      echo "Error response from registry: $4: not found" >&2; exit 1
+    fi
+    echo "${4#*@}" >"$STATE/tag" ;;
+esac
+`,
+	})
+	script := readRepoFile(t, "hack/push-chart.sh")
 	for _, tc := range []struct {
-		name, says string
-		ok         bool
-		tags       int
+		name, says   string
+		ok           bool
+		pushes, tags int
 	}{
-		{"clean", "Digest: " + digest, true, 0},
-		{"delay", "Digest: " + digest, true, 3},
-		{"denied", "Error: denied", false, 0},
-		{"tag-denied", "could not tag", false, 1},
-		{"never", "did not resolve in time", false, 1},
+		{"clean", "Digest: " + digest, true, 1, 0},
+		{"same", "already names these bytes", true, 0, 0},
+		{"delay", "Digest: " + digest, true, 1, 3},
+		{"occupied", "already names " + other + "; refusing", false, 0, 0},
+		{"taken-meanwhile", "already names " + other + "; refusing", false, 1, 0},
+		{"unreadable", "cannot read what", false, 0, 0},
+		{"wrong-name", "is chart 'devicechain', not 'fleet'", false, 0, 0},
+		{"wrong-version", "is version '1.17.0', not '1.18.0'", false, 0, 0},
+		{"denied", "Error: denied", false, 1, 0},
+		{"mixed", "Error: denied", false, 1, 0},
+		{"unrelated", "Tag", false, 1, 0},
+		{"swapped", "something other than", false, 1, 0},
+		{"tag-denied", "cannot tag", false, 1, 1},
+		{"never", "out of time", false, 1, -1},
+		{"late", "out of time: oras tag", false, 1, 1},
 	} {
-		calls := filepath.ToSlash(filepath.Join(t.TempDir(), "calls"))
-		wait := "60"
-		if tc.name == "never" {
-			wait = "0"
-		}
-		cmd := exec.Command("bash", "-s", "ghcr.io/x/charts/fleet", "1.18.0", "fleet.tgz")
-		cmd.Stdin = strings.NewReader(fakes + readRepoFile(t, "hack/push-chart.sh"))
-		cmd.Env = append(os.Environ(), "CASE="+tc.name, "DIGEST="+digest, "CALLS="+calls,
-			"DC_CHART_TAG_WAIT="+wait, "DC_CHART_TAG_INTERVAL=0")
-		out, err := cmd.CombinedOutput()
-		log, _ := os.ReadFile(calls)
-		if (err == nil) != tc.ok || !strings.Contains(string(out), tc.says) ||
-			strings.Count(string(log), "push push fleet.tgz oci://ghcr.io/x/charts\n") != 1 ||
-			strings.Count(string(log), "oras tag --registry-config helm-login.json ghcr.io/x/charts/fleet@"+digest+" 1.18.0\n") != tc.tags {
-			t.Errorf("%s: %v\n%s\ncalls:\n%s", tc.name, err, out, log)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			state := filepath.ToSlash(t.TempDir())
+			budget, interval := "60", "0"
+			if tc.name == "never" || tc.name == "late" {
+				budget, interval = "8", "1"
+			}
+			cmd := exec.Command("bash", "-c", `PATH="$(cd "$FAKES" && pwd):$PATH"; eval "$SCRIPT"`, "push-chart.sh",
+				"ghcr.io/x/charts/fleet", "1.18.0", "fleet.tgz")
+			cmd.Env = append(os.Environ(), "FAKES="+dir, "SCRIPT="+script, "CASE="+tc.name, "DIGEST="+digest, "OTHER="+other,
+				"STATE="+state, "DC_CHART_PUSH_BUDGET="+budget, "DC_CHART_TAG_INTERVAL="+interval)
+			start := time.Now()
+			out, err := cmd.CombinedOutput()
+			raw, _ := os.ReadFile(state + "/calls")
+			calls := "\n" + string(raw)
+			pushes, tags := strings.Count(calls, "\npush push fleet.tgz oci://ghcr.io/x/charts\n"),
+				strings.Count(calls, "\ntag --registry-config helm-login.json ghcr.io/x/charts/fleet@"+digest+" 1.18.0\n")
+			if (err == nil) != tc.ok || !strings.Contains(string(out), tc.says) || pushes != tc.pushes || (tc.tags >= 0 && tags != tc.tags) {
+				t.Errorf("%v, %d push(es), %d tag(s)\n%s\ncalls:%s", err, pushes, tags, out, calls)
+			}
+			if took := time.Since(start); budget == "8" && took > 40*time.Second {
+				t.Errorf("a budget of 8 s took %v", took)
+			}
+		})
 	}
 }
 
@@ -861,9 +937,82 @@ func TestReleaseVerifiesWhatThisRunPushed(t *testing.T) {
 			}
 		}
 	}
-	if pack := readRepoFile(t, ".github/workflows/evidence-pack.yml"); !strings.Contains(pack,
-		`hack/verify-release-signatures.sh "$TAG" --source-digest "$(git rev-parse HEAD)" 2>&1 | tee`) {
-		t.Error("the evidence pack must verify provenance against the commit it checked out at the tag")
+}
+
+// The evidence pack of an older release: the tag's checkout supplies the image list and the commit,
+// and this revision's verifier judges them. v1.17.0's own script knows none of the options passed
+// here; its release has one chart, and the pack must say so.
+func TestEvidencePackVerifiesAnOlderRelease(t *testing.T) {
+	requireTools(t)
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				ID, Uses, Run, Shell string
+				With                 map[string]string
+			}
+		}
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github/workflows/evidence-pack.yml")), &wf); err != nil {
+		t.Fatal(err)
+	}
+	var run, tools string
+	for _, s := range wf.Jobs["pack"].Steps {
+		if strings.HasPrefix(s.Uses, "actions/checkout@") && s.With["ref"] == "${{ github.workflow_sha }}" {
+			tools = s.With["path"]
+		}
+		if s.ID == "verify" && s.Shell == "bash" {
+			run = s.Run
+		}
+	}
+	if run == "" || tools == "" {
+		t.Fatal("the evidence pack must check out its own revision beside the tag and verify in a bash step")
+	}
+	legacy := `#!/usr/bin/env bash
+if [ "$*" = --list-images ]; then echo svc; exit; fi
+echo "error: unknown option" >&2; exit 2
+`
+	fake := strings.Replace(verifierFixtures, "gh() {", `gh() { echo "$*" >>"$GH_CALLS"; gh_result "$@"; }
+gh_result() {`, 1)
+	for _, tc := range []struct {
+		defect string
+		ok     bool
+	}{{"legacy", true}, {"image-moved", false}} {
+		dir := t.TempDir()
+		for path, body := range map[string]string{
+			"hack/verify-release-signatures.sh":          legacy,
+			tools + "/hack/verify-release-signatures.sh": "#!/usr/bin/env bash\n" + fake + readRepoFile(t, "hack/verify-release-signatures.sh"),
+		} {
+			file := filepath.Join(dir, filepath.FromSlash(path))
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		commit := strings.Repeat("c", 40)
+		calls := filepath.ToSlash(filepath.Join(dir, "gh-calls"))
+		cmd := exec.Command("bash", "-eo", "pipefail", "-c", "git() { echo "+commit+"; }\n"+run)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "TAG=v1.17.0", "VERSION=v1.17.0", "CASE="+tc.defect, "GH_CALLS="+calls)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != tc.ok {
+			t.Fatalf("%s: %v\n%s", tc.defect, err, out)
+		}
+		if !tc.ok {
+			continue
+		}
+		kept, _ := os.ReadFile(filepath.Join(dir, "work", "attach", "release-signature-verification.txt"))
+		asked, _ := os.ReadFile(calls)
+		for _, want := range []string{"skip  charts/devicechain-fleet is not part of v1.17.0\n", "Images verified: 1\n",
+			"Charts verified: 1\n  oci://ghcr.io/devicechain-io/charts/devicechain@sha256:"} {
+			if !strings.Contains(string(kept), want) {
+				t.Errorf("the kept verdict has no %q\n%s", want, kept)
+			}
+		}
+		if n := strings.Count(string(asked), "--source-digest "+commit); n != 2 {
+			t.Errorf("provenance must name the tag's commit for the image and the chart, got %d\n%s", n, asked)
+		}
 	}
 }
 

@@ -223,7 +223,9 @@ jobs:
             reject C1 "layer digest mismatch"
           )
 
-          # C2: the same tag now resolves to an unsigned replacement.
+          # C2: the same tag now resolves to an unsigned replacement. From here on the tag of this
+          # throwaway registry is moved on purpose, by helm and oras directly: hack/push-chart.sh
+          # refuses to, as the next step proves.
           helm push "altered/devicechain-fleet-$version.tgz" "oci://$REG/charts" --plain-http
           reject C2 "signature rejected"
 
@@ -259,6 +261,26 @@ jobs:
           # The genuine chart back on its tag passes again, so C5 failed over the move alone.
           oras tag --plain-http "$fleet@$FLEET_DIGEST" "$version"
           verify
+
+      # The one overwrite a release must never make, against a real registry: a version that already
+      # names one package is asked to take another.
+      - name: A published chart version is never replaced (control)
+        env:
+          FLEET_DIGEST: ${{ steps.push.outputs.devicechain_fleet_digest }}
+        run: |
+          set -euo pipefail
+          fleet="$REG/charts/devicechain-fleet" version="${TAG#v}"
+          before="$(oras resolve --plain-http "$fleet:$version")"
+          [ "$before" = "$FLEET_DIGEST" ]
+          if hack/push-chart.sh "$fleet" "$version" "altered/devicechain-fleet-$version.tgz" --plain-http 2>refused.log; then
+            echo "::error::a published chart version was replaced"; exit 1
+          fi
+          cat refused.log
+          grep -Fq "already names $FLEET_DIGEST; refusing to replace it" refused.log
+          [ "$(oras resolve --plain-http "$fleet:$version")" = "$FLEET_DIGEST" ]
+          # The same package again is not a change, and is accepted.
+          hack/push-chart.sh "$fleet" "$version" "devicechain-fleet-$version.tgz" --plain-http | tee again.log
+          grep -Fxq "Digest: $FLEET_DIGEST" again.log
 
       # Identity binding, proven the way that matters: these artifacts WERE signed, by this
       # workflow, and the verifier -- told to demand release.yml's identity for this tag --
@@ -422,8 +444,9 @@ jobs:
           pushed() { # <fleet digest>
             printf '%s\n' "$REG/svc-a@$IMAGE_DIGEST" "$REG/charts/devicechain@$CHART_DIGEST" "$REG/charts/devicechain-fleet@$1" >refs.txt
           }
+          release="$TAG"
           verify() { # [option]...
-            hack/verify-release-signatures.sh "$TAG" \
+            hack/verify-release-signatures.sh "$release" \
               --registry "$REG" --image svc-a --with-chart \
               --repo "$GITHUB_REPOSITORY" --workflow release-signing-dryrun.yml \
               --identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY//./\\.}/\\.github/workflows/release-signing-dryrun\\.yml@refs/(pull/[0-9]+/merge|heads/.+)\$" \
@@ -451,7 +474,7 @@ jobs:
             shift 3
             verify "$@" >verdict.log 2>&1 || rc=$?
             cat verdict.log
-            if [[ $rc != 1 ]] || ! grep -Fxq -- "$line" verdict.log || ! grep -Fq " $count check(s) FAILED for $TAG" verdict.log; then
+            if [[ $rc != 1 ]] || ! grep -Fxq -- "$line" verdict.log || ! grep -Fq " $count check(s) FAILED for $release" verdict.log; then
               echo "::error::$defect must fail with '$line' and nothing else"; exit 1
             fi
             echo "$defect: rejected, as it must be"
@@ -465,34 +488,55 @@ jobs:
             "  FAIL  charts/devicechain-fleet  is not the artifact that was pushed  (pushed $CHART_DIGEST, the tag names $FLEET_DIGEST)" 1 \
             --source-digest "$GITHUB_SHA"
 
-          # Control: a fleet chart this workflow SIGNED but never attested: the genuine manifest
-          # with one more annotation, so its blobs are complete and its digest is unique to the
-          # run, and no earlier run's attestation can stand in for the missing one.
-          fleet="$REG/charts/devicechain-fleet"
-          oras manifest fetch "$fleet@$FLEET_DIGEST" |
-            jq -c --arg run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" '.annotations["io.devicechain.dryrun"] = $run' >unattested.json
-          digest="sha256:$(sha256sum <unattested.json | cut -d' ' -f1)"
-          # Stored without a tag, then tagged by hack/push-chart.sh after a planted read-delay error:
-          # the state ghcr leaves behind when it interrupts a push, finished with helm's own login.
-          oras manifest push --media-type application/vnd.oci.image.manifest.v1+json "$fleet@$digest" unattested.json
-          (
-            export PLANTED="$digest"
-            # shellcheck disable=SC2329 # exported: hack/push-chart.sh calls it
-            helm() {
-              if [[ "$1" != push ]]; then command helm "$@"; return; fi
-              echo "Error: failed to perform \"Tag\" on destination: $PLANTED: not found" >&2
-              return 1
-            }
-            export -f helm
-            hack/push-chart.sh "$fleet" "${TAG#v}" unused.tgz
-          )
-          hack/sign-release-image.sh "$fleet@$digest" --no-sbom
-          pushed "$digest"
+          # Control: a second release of this run, with a tag of its own, whose charts this workflow
+          # SIGNED but never attested. Its image is the same one, so only the charts can fail.
+          release="$TAG.unattested" version="${TAG#v}.unattested"
+          docker tag "$REG/svc-a:$TAG" "$REG/svc-a:$release"
+          docker push "$REG/svc-a:$release"
+          for chart in devicechain devicechain-fleet; do
+            helm package "deploy/helm/$chart" --version "$version" --app-version "$release"
+          done
+          hack/push-chart.sh "$REG/charts/devicechain" "$version" "devicechain-$version.tgz" | tee push-chart.log
+          CHART_DIGEST="$(sed -n 's/^Digest: //p' push-chart.log | tail -n1)"
+
+          # The fleet chart goes through the state ghcr's read delay leaves behind: stored without its
+          # tag, and helm stopped. A stand-in for helm makes it, by storing the real manifest by digest
+          # and then failing as helm does; hack/push-chart.sh must finish the push with helm's login.
+          mkdir -p delayed
+          REAL_HELM="$(command -v helm)"
+          export REAL_HELM
+          cat >delayed/helm <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          port="$(dirname "$0")/port"
+          if [[ "$1" == push && "$3" == oci://127.0.0.1:* ]]; then
+            sed -E 's#^oci://127.0.0.1:([0-9]+)/.*#\1#' <<<"$3" >"$port"
+          fi
+          if [[ "$1" != push || "$3" == oci://127.0.0.1:* ]]; then exec "$REAL_HELM" "$@"; fi
+          package="$(basename "$2" .tgz)"
+          from="127.0.0.1:$(cat "$port")/staging/devicechain-fleet"
+          digest="$(oras resolve --plain-http "$from:${package#devicechain-fleet-}")"
+          oras cp --from-plain-http "$from@$digest" "${3#oci://}/devicechain-fleet@$digest" >/dev/null
+          echo "Error: failed to perform \"Tag\" on destination: $digest: not found" >&2
+          exit 1
+          EOF
+          chmod +x delayed/helm
+          PATH="$PWD/delayed:$PATH" hack/push-chart.sh "$REG/charts/devicechain-fleet" "$version" "devicechain-fleet-$version.tgz" | tee push-chart.log
+          grep -Fq "the manifest is stored without its tag" push-chart.log
+          FLEET_DIGEST="$(sed -n 's/^Digest: //p' push-chart.log | tail -n1)"
+
+          hack/sign-release-image.sh "$REG/charts/devicechain@$CHART_DIGEST" --no-sbom
+          hack/sign-release-image.sh "$REG/charts/devicechain-fleet@$FLEET_DIGEST" --no-sbom
+          pushed "$FLEET_DIGEST"
           # "rejected", not "check failed": a timeout or a 503 does not show that the missing
           # attestation was noticed.
-          reject "a signed but unattested fleet chart" "  FAIL  charts/devicechain-fleet  provenance rejected  ($fleet@$digest)" 1 \
+          reject "a signed but unattested fleet chart" \
+            "  FAIL  charts/devicechain-fleet  provenance rejected  ($REG/charts/devicechain-fleet@$FLEET_DIGEST)" 2 \
             --source-digest "$GITHUB_SHA"
-          grep -Fxq "  ok    charts/devicechain-fleet  signature  $digest" verdict.log
+          for line in "  FAIL  charts/devicechain  provenance rejected  ($REG/charts/devicechain@$CHART_DIGEST)" \
+                      "  ok    charts/devicechain-fleet  signature  $FLEET_DIGEST"; do
+            grep -Fxq -- "$line" verdict.log || { echo "::error::the verdict has no line '$line'"; exit 1; }
+          done
 
       # push-to-registry is otherwise unverified: `gh attestation verify` reads the attestation
       # STORE by default. --bundle-from-oci reads the copy pushed next to the artifact instead.
