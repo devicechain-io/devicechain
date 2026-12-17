@@ -485,7 +485,7 @@ func beginAreaRemoval(ctx context.Context, st *State, typed kubernetes.Interface
 	}
 	finished, err = runSettledAreaRemoval(ctx, st, typed,
 		func(ctx context.Context) (*Claim, error) {
-			return takeSettledRemovalClaim(ctx, kubeContext, st.Instance, provider, binding)
+			return takeSettledRemovalClaim(ctx, kubeContext, st, provider, binding)
 		},
 		func(ctx context.Context) (*v1beta1.Instance, error) {
 			return readInstanceDeclaration(ctx, kubeContext, st.Instance)
@@ -501,9 +501,15 @@ func beginAreaRemoval(ctx context.Context, st *State, typed kubernetes.Interface
 }
 
 // takeSettledRemovalClaim is the cluster lock a settled disable-area run holds around its cleanup,
-// taken the way an upgrade takes it (and with the same operator check, asked again under it).
-func takeSettledRemovalClaim(ctx context.Context, kubeContext, instance string, provider Provider, binding ClusterBinding) (*Claim, error) {
-	return takeUpgradeClaim(ctx, kubeContext, instance, func(ctx context.Context) error {
-		return requireOperatorFor(ctx, kubeContext, "an upgrade", InstallCommand(provider.Name(), binding))
+// taken the way an upgrade takes it, with the same rechecks asked again under it: the operator,
+// and a Helm release left pending. 🔴 THIS RUN NEVER REACHES THE UPGRADE'S OWN LOCK, so a release
+// that went pending between Upgrade's first check and this lock is caught here or not at all, and
+// the cleanup that follows drops the area's database login and deletes its Secrets.
+func takeSettledRemovalClaim(ctx context.Context, kubeContext string, st *State, provider Provider, binding ClusterBinding) (*Claim, error) {
+	return takeUpgradeClaim(ctx, kubeContext, st.Instance, func(ctx context.Context) error {
+		if err := requireOperatorFor(ctx, kubeContext, "an upgrade", InstallCommand(provider.Name(), binding)); err != nil {
+			return err
+		}
+		return precheckPendingRelease(st)
 	})
 }
