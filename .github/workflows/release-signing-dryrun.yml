@@ -18,7 +18,7 @@
 #
 # WHAT IT PROVES, each with a control that must FAIL:
 #   - sign -> verify round-trips for an image (signature + SBOM attestation + provenance) and
-#     for a chart (signature + provenance);
+#     for both charts (signature + provenance), including fleet controls C1-C5;
 #   - the verifier binds IDENTITY: this run's artifacts are signed by THIS workflow, so
 #     verifying them as release.yml's output must be rejected;
 #   - the verifier rejects an unsigned/foreign image (hack/verify-release-signatures.sh's own
@@ -32,7 +32,7 @@
 # attestation PUSHED to the registry (attest-build-provenance push-to-registry) and
 # `gh attestation verify oci://` over https. So the `ghcr` job repeats the round trip against
 # SCRATCH packages under ghcr.io/devicechain-io/release-signing-dryrun/ -- never a release
-# repository: a run-unique image, an unsigned "foreign" one, and the chart. It writes only
+# repository: a run-unique image, an unsigned "foreign" one, and both charts. It writes only
 # under that prefix (the same tags are overwritten each run; older digests become untagged
 # versions of the scratch packages, which can be deleted at any time), and its negative
 # control B uses the verifier's DEFAULT foreign image, the one the release itself relies on.
@@ -42,6 +42,8 @@ name: release-signing-dryrun
 on:
   pull_request:
     paths:
+      - 'deploy/helm/devicechain*/**'
+      - '.github/workflows/release.yml'
       - 'hack/sign-release-image.sh'
       - 'hack/verify-release-signatures.sh'
       - '.github/workflows/release-signing-dryrun.yml'
@@ -70,7 +72,7 @@ jobs:
           - 5000:5000
     env:
       REG: localhost:5000/dryrun
-      TAG: v0.0.0-dryrun
+      TAG: v1.18.0-dryrun
       # The image copied into the throwaway registry: pinned like every other image here, and
       # an Alpine image so syft has real packages to list.
       BASE: mirror.gcr.io/library/registry:3.1.2@sha256:01cd312e67026f06f5d89c3e133a4a9adc7cb9eeb9b1194e0b2954dfd770efd2
@@ -89,6 +91,8 @@ jobs:
         with:
           syft-version: v1.55.0
 
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
           version: v3.18.6
@@ -96,7 +100,7 @@ jobs:
       - name: Verifier self-test
         run: hack/verify-release-signatures.sh --self-test
 
-      - name: Push a stand-in image, a foreign image and a chart to the throwaway registry
+      - name: Push a stand-in image, a foreign image and both charts to the throwaway registry
         id: push
         run: |
           set -euo pipefail
@@ -113,9 +117,13 @@ jobs:
           digest_of() { sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' "$1" | tail -n1; }
           echo "image_digest=$(digest_of push-svc-a.log)" >> "$GITHUB_OUTPUT"
 
-          helm package deploy/helm/devicechain --version "${TAG#v}" --app-version "$TAG"
-          helm push "devicechain-${TAG#v}.tgz" "oci://$REG/charts" --plain-http 2>&1 | tee push-chart.log
-          echo "chart_digest=$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' push-chart.log | tail -n1)" >> "$GITHUB_OUTPUT"
+          for chart in devicechain devicechain-fleet; do
+            helm package "deploy/helm/$chart" --version "${TAG#v}" --app-version "$TAG"
+            helm push "$chart-${TAG#v}.tgz" "oci://$REG/charts" --plain-http 2>&1 | tee push-chart.log
+            digest="$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' push-chart.log | tail -n1)"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $chart"; exit 1; }
+            echo "${chart//-/_}_digest=$digest" >> "$GITHUB_OUTPUT"
+          done
 
       - name: The signer refuses a tag reference (control)
         run: |
@@ -125,16 +133,17 @@ jobs:
           fi
           echo "refused, as it must"
 
-      - name: Sign the image (signature + SBOM) and the chart (signature)
+      - name: Sign the image (signature + SBOM) and both charts (signature)
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
           IMAGE_DIGEST: ${{ steps.push.outputs.image_digest }}
-          CHART_DIGEST: ${{ steps.push.outputs.chart_digest }}
+          CHART_DIGEST: ${{ steps.push.outputs.devicechain_digest }}
+          FLEET_DIGEST: ${{ steps.push.outputs.devicechain_fleet_digest }}
         run: |
           set -euo pipefail
-          test -n "$IMAGE_DIGEST" && test -n "$CHART_DIGEST"
           hack/sign-release-image.sh "$REG/svc-a@$IMAGE_DIGEST"
           hack/sign-release-image.sh "$REG/charts/devicechain@$CHART_DIGEST" --no-sbom
+          hack/sign-release-image.sh "$REG/charts/devicechain-fleet@$FLEET_DIGEST" --no-sbom
 
       - name: Attest build provenance (image)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -147,23 +156,103 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.REG }}/charts/devicechain
-          subject-digest: ${{ steps.push.outputs.chart_digest }}
+          subject-digest: ${{ steps.push.outputs.devicechain_digest }}
+          push-to-registry: false
+
+      - name: Attest build provenance (fleet chart)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.REG }}/charts/devicechain-fleet
+          subject-digest: ${{ steps.push.outputs.devicechain_fleet_digest }}
           push-to-registry: false
 
       # The real verifier, the same script a user runs, with its two negative controls.
       # Provenance is checked below instead: `gh attestation verify oci://` talks https to the
       # registry, and this one is plain http on localhost.
-      - name: Verify with hack/verify-release-signatures.sh (negative controls included)
+      - name: Verify both charts and require each planted fleet defect to fail for its own reason
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INSTANCE_DIGEST: ${{ steps.push.outputs.devicechain_digest }}
+          FLEET_DIGEST: ${{ steps.push.outputs.devicechain_fleet_digest }}
         run: |
           set -euo pipefail
-          hack/verify-release-signatures.sh "$TAG" \
-            --registry "$REG" --image svc-a --with-chart \
-            --repo "$GITHUB_REPOSITORY" --workflow release-signing-dryrun.yml \
-            --identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY//./\\.}/\\.github/workflows/release-signing-dryrun\\.yml@refs/(pull/[0-9]+/merge|heads/.+)\$" \
-            --foreign-image "$REG/foreign:$TAG" \
-            --skip-provenance
+          verify() {
+            hack/verify-release-signatures.sh "$TAG" \
+              --registry "$REG" --image svc-a --with-chart \
+              --repo "$GITHUB_REPOSITORY" --workflow release-signing-dryrun.yml \
+              --identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY//./\\.}/\\.github/workflows/release-signing-dryrun\\.yml@refs/(pull/[0-9]+/merge|heads/.+)\$" \
+              --foreign-image "$REG/foreign:$TAG" \
+              --skip-provenance
+          }
+          reject() {
+            local rc=0
+            verify >verdict.log 2>&1 || rc=$?
+            cat verdict.log
+            if [[ $rc != 1 ]] || ! grep -Fq "FAIL  charts/devicechain-fleet  $2" verdict.log ||
+               ! grep -Fq " 1 check(s) FAILED for $TAG" verdict.log; then
+              echo "::error::$1 expected only a fleet $2 rejection"; exit 1
+            fi
+            echo "$1 rejected as expected"
+          }
+          verify
+
+          fleet="$REG/charts/devicechain-fleet"
+          version="${TAG#v}"
+          # C1: keep the real signed manifest, substitute only the downloaded archive.
+          # A registry would refuse to store these bytes under the original layer digest.
+          mkdir altered
+          tar -xzf "devicechain-fleet-$version.tgz" -C altered
+          role=altered/devicechain-fleet/templates/clusterrole.yaml
+          sed -i 's/"watch"/"watch", "delete"/' "$role"
+          grep -Fq '"watch", "delete"' "$role"
+          helm package altered/devicechain-fleet --destination altered
+          (
+            oras() {
+              if [[ "$1" == blob && "${!#}" == "$REG/charts/devicechain-fleet@"* ]]; then
+                cat "altered/devicechain-fleet-${TAG#v}.tgz"
+              else
+                command oras "$@"
+              fi
+            }
+            export -f oras
+            reject C1 "layer digest mismatch"
+          )
+
+          # C2: the same tag now resolves to an unsigned replacement.
+          helm push "altered/devicechain-fleet-$version.tgz" "oci://$REG/charts" --plain-http
+          reject C2 "signature rejected"
+
+          # C3: offer the genuine instance manifest at the fleet path.
+          oras cp --from-plain-http --to-plain-http "$REG/charts/devicechain@$INSTANCE_DIGEST" "$fleet:$version"
+          reject C3 "wrong chart"
+
+          # C4: even valid evidence by this signer for a different version must fail.
+          other=1.18.1-dryrun
+          helm package deploy/helm/devicechain-fleet --version "$other" --app-version "v$other"
+          helm push "devicechain-fleet-$other.tgz" "oci://$REG/charts" --plain-http 2>&1 | tee other.log
+          digest="$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' other.log)"
+          hack/sign-release-image.sh "$fleet@$digest" --no-sbom
+          oras tag --plain-http "$fleet@$digest" "$version"
+          reject C4 "wrong version"
+
+          # C5: the tag names the genuine chart when verification starts, and is moved while the
+          # last blob is read. Every check of the first digest passes; the verdict must not.
+          oras tag --plain-http "$fleet@$FLEET_DIGEST" "$version"
+          layer="$(oras manifest fetch --plain-http "$fleet@$FLEET_DIGEST" | jq -er '.layers[0].digest')"
+          export OTHER_DIGEST="$digest" FLEET_LAYER="$layer"
+          (
+            oras() {
+              command oras "$@" || return
+              if [[ "$1" == blob && "${!#}" == *"@$FLEET_LAYER" ]]; then
+                command oras tag --plain-http "$REG/charts/devicechain-fleet@$OTHER_DIGEST" "${TAG#v}" >/dev/null
+              fi
+            }
+            export -f oras
+            reject C5 "tag moved during verification"
+          )
+
+          # The genuine chart back on its tag passes again, so C5 failed over the move alone.
+          oras tag --plain-http "$fleet@$FLEET_DIGEST" "$version"
+          verify
 
       # Identity binding, proven the way that matters: these artifacts WERE signed, by this
       # workflow, and the verifier -- told to demand release.yml's identity for this tag --
@@ -186,7 +275,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_DIGEST: ${{ steps.push.outputs.image_digest }}
-          CHART_DIGEST: ${{ steps.push.outputs.chart_digest }}
+          CHART_DIGEST: ${{ steps.push.outputs.devicechain_digest }}
+          FLEET_DIGEST: ${{ steps.push.outputs.devicechain_fleet_digest }}
         run: |
           set -euo pipefail
           # A manifest's digest IS the sha256 of its bytes, so fetching it back and handing
@@ -196,7 +286,7 @@ jobs:
             curl -fsS -H "Accept: $accept" "http://localhost:5000/v2/dryrun/$1/manifests/$2" -o manifest.json
             [ "sha256:$(sha256sum manifest.json | cut -d' ' -f1)" = "$2" ] || { echo "::error::fetched manifest does not hash to $2"; exit 1; }
             gh attestation verify manifest.json --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-signing-dryrun.yml"
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-signing-dryrun.yml" --source-ref "$GITHUB_REF"
             # ...and the wrong workflow must not satisfy it.
             if gh attestation verify manifest.json --repo "$GITHUB_REPOSITORY" \
                  --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >/dev/null 2>&1; then
@@ -206,6 +296,7 @@ jobs:
           }
           check svc-a "$IMAGE_DIGEST"
           check charts/devicechain "$CHART_DIGEST"
+          check charts/devicechain-fleet "$FLEET_DIGEST"
 
   ghcr:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
@@ -218,7 +309,7 @@ jobs:
       attestations: write # record the provenance attestation
     env:
       REG: ghcr.io/devicechain-io/release-signing-dryrun
-      TAG: v0.0.0-dryrun
+      TAG: v1.18.0-dryrun
       BASE: registry:3.1.2@sha256:01cd312e67026f06f5d89c3e133a4a9adc7cb9eeb9b1194e0b2954dfd770efd2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -234,6 +325,8 @@ jobs:
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: v1.55.0
+
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
@@ -251,7 +344,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
-      - name: Push a run-unique image, a foreign image and a chart to the scratch packages
+      - name: Push a run-unique image, a foreign image and both charts to the scratch packages
         id: push
         run: |
           set -euo pipefail
@@ -265,21 +358,25 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for svc-a"; exit 1; }
           echo "image_digest=$digest" >> "$GITHUB_OUTPUT"
 
-          helm package deploy/helm/devicechain --version "${TAG#v}" --app-version "$TAG"
-          helm push "devicechain-${TAG#v}.tgz" "oci://$REG/charts" 2>&1 | tee push-chart.log
-          digest="$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' push-chart.log | tail -n1)"
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for the chart"; exit 1; }
-          echo "chart_digest=$digest" >> "$GITHUB_OUTPUT"
+          for chart in devicechain devicechain-fleet; do
+            helm package "deploy/helm/$chart" --version "${TAG#v}" --app-version "$TAG"
+            helm push "$chart-${TAG#v}.tgz" "oci://$REG/charts" 2>&1 | tee push-chart.log
+            digest="$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' push-chart.log | tail -n1)"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $chart"; exit 1; }
+            echo "${chart//-/_}_digest=$digest" >> "$GITHUB_OUTPUT"
+          done
 
-      - name: Sign the image (signature + SBOM) and the chart (signature)
+      - name: Sign the image (signature + SBOM) and both charts (signature)
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
           IMAGE_DIGEST: ${{ steps.push.outputs.image_digest }}
-          CHART_DIGEST: ${{ steps.push.outputs.chart_digest }}
+          CHART_DIGEST: ${{ steps.push.outputs.devicechain_digest }}
+          FLEET_DIGEST: ${{ steps.push.outputs.devicechain_fleet_digest }}
         run: |
           set -euo pipefail
           hack/sign-release-image.sh "$REG/svc-a@$IMAGE_DIGEST"
           hack/sign-release-image.sh "$REG/charts/devicechain@$CHART_DIGEST" --no-sbom
+          hack/sign-release-image.sh "$REG/charts/devicechain-fleet@$FLEET_DIGEST" --no-sbom
 
       # The release's own step shape: push-to-registry TRUE, which is what this job is for.
       - name: Attest build provenance (image)
@@ -293,7 +390,14 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.REG }}/charts/devicechain
-          subject-digest: ${{ steps.push.outputs.chart_digest }}
+          subject-digest: ${{ steps.push.outputs.devicechain_digest }}
+          push-to-registry: true
+
+      - name: Attest build provenance (fleet chart)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.REG }}/charts/devicechain-fleet
+          subject-digest: ${{ steps.push.outputs.devicechain_fleet_digest }}
           push-to-registry: true
 
       # The verifier as verify-signatures runs it -- provenance INCLUDED (gh attestation
@@ -302,13 +406,52 @@ jobs:
       - name: Verify with hack/verify-release-signatures.sh (provenance + negative controls)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHART_DIGEST: ${{ steps.push.outputs.devicechain_digest }}
+          FLEET_DIGEST: ${{ steps.push.outputs.devicechain_fleet_digest }}
         run: |
           set -euo pipefail
-          hack/verify-release-signatures.sh "$TAG" \
-            --registry "$REG" --image svc-a --with-chart \
-            --repo "$GITHUB_REPOSITORY" --workflow release-signing-dryrun.yml \
-            --identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY//./\\.}/\\.github/workflows/release-signing-dryrun\\.yml@refs/(pull/[0-9]+/merge|heads/.+)\$" \
-            --source-ref "$GITHUB_REF"
+          verify() {
+            hack/verify-release-signatures.sh "$TAG" \
+              --registry "$REG" --image svc-a --with-chart \
+              --repo "$GITHUB_REPOSITORY" --workflow release-signing-dryrun.yml \
+              --identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY//./\\.}/\\.github/workflows/release-signing-dryrun\\.yml@refs/(pull/[0-9]+/merge|heads/.+)\$" \
+              --source-ref "$GITHUB_REF"
+          }
+          verify | tee verdict.log
+          # Exit 0 alone would also be what a verifier that skipped a chart returns. Require the
+          # evidence of each kind for the two digests THIS run pushed.
+          proved() { # <chart path> <digest>
+            local line
+            for line in "  ok    $1  signature  $2" "  ok    $1  provenance  $2" "  oci://$REG/$1@$2"; do
+              grep -Fxq -- "$line" verdict.log || { echo "::error::the verdict has no line '$line'"; exit 1; }
+            done
+            for line in config layer; do
+              grep -Eq "^  ok    $1  $line  sha256:[0-9a-f]{64}$" verdict.log || { echo "::error::no $line check for $1"; exit 1; }
+            done
+          }
+          proved charts/devicechain "$CHART_DIGEST"
+          proved charts/devicechain-fleet "$FLEET_DIGEST"
+          grep -Fxq "Charts verified: 2" verdict.log
+
+          # Control: a fleet chart this workflow SIGNED but never attested. Its digest is unique to
+          # the run, so no earlier run's attestation can stand in for the missing one.
+          mkdir unattested
+          helm package deploy/helm/devicechain-fleet --version "${TAG#v}" \
+            --app-version "$TAG-unattested-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --destination unattested
+          helm push "unattested/devicechain-fleet-${TAG#v}.tgz" "oci://$REG/charts" 2>&1 | tee unattested.log
+          digest="$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' unattested.log | tail -n1)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$digest" != "$FLEET_DIGEST" ]] || { echo "::error::no digest of its own for the unattested chart"; exit 1; }
+          hack/sign-release-image.sh "$REG/charts/devicechain-fleet@$digest" --no-sbom
+          rc=0
+          verify >verdict.log 2>&1 || rc=$?
+          cat verdict.log
+          if [[ $rc != 1 ]] ||
+             ! grep -Fxq "  ok    charts/devicechain-fleet  signature  $digest" verdict.log ||
+             ! grep -Fxq "  FAIL  charts/devicechain-fleet  provenance  ($REG/charts/devicechain-fleet@$digest)" verdict.log ||
+             ! grep -Fq " 1 check(s) FAILED for $TAG" verdict.log; then
+            echo "::error::a signed but unattested fleet chart must fail at provenance, and only there"; exit 1
+          fi
+          echo "rejected, as it must be"
 
       # push-to-registry is otherwise unverified: `gh attestation verify` reads the attestation
       # STORE by default. --bundle-from-oci reads the copy pushed next to the artifact instead.
@@ -316,10 +459,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_DIGEST: ${{ steps.push.outputs.image_digest }}
-          CHART_DIGEST: ${{ steps.push.outputs.chart_digest }}
+          CHART_DIGEST: ${{ steps.push.outputs.devicechain_digest }}
+          FLEET_DIGEST: ${{ steps.push.outputs.devicechain_fleet_digest }}
         run: |
           set -euo pipefail
-          for ref in "$REG/svc-a@$IMAGE_DIGEST" "$REG/charts/devicechain@$CHART_DIGEST"; do
+          for ref in "$REG/svc-a@$IMAGE_DIGEST" "$REG/charts/devicechain@$CHART_DIGEST" "$REG/charts/devicechain-fleet@$FLEET_DIGEST"; do
             gh attestation verify "oci://$ref" --bundle-from-oci --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-signing-dryrun.yml"
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-signing-dryrun.yml" --source-ref "$GITHUB_REF"
           done

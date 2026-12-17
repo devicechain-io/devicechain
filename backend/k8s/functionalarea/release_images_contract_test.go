@@ -4,7 +4,10 @@
 package functionalarea
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -27,13 +30,13 @@ import (
 //
 //	PUBLISHED   release.yml, parsed: the `guard` job's image modules (services via
 //	            hack/list-services.sh's rule, plus every module it echoes by hand), the
-//	            backend/k8s -> "operator" rename, the console's tag line, the chart's OCI path.
+//	            backend/k8s -> "operator" rename, the console's tag line, all chart OCI paths.
 //	EXPECTED    what the deploy side pulls: the catalog's areas, dcctl's operator.ImageName,
 //	            the chart's default console image, the edge agent RUNBOOK's image, the
-//	            chart's own name.
-//	VERIFIED    the RELEASE_IMAGES array embedded in hack/verify-release-signatures.sh -- the
-//	            list a user's signature check walks. An image released but missing there ships
-//	            unverified while the verifier reports success.
+//	            charts' own names.
+//	VERIFIED    the RELEASE_IMAGES array in hack/verify-release-signatures.sh. For charts both
+//	            sides are RUN, not read: the inventory the guard step writes to GITHUB_OUTPUT,
+//	            and the references the verifier prints after checking them.
 //
 // A rename on one side only fails here, at PR time, instead of as an ImagePullBackOff or a
 // signature that was never checked on a tag.
@@ -89,30 +92,97 @@ func releaseWorkflowModules(wf string) []string {
 	return out
 }
 
-// verifierImages parses the RELEASE_IMAGES=( ... ) array and RELEASE_CHART="..." out of the
-// verifier script.
-func verifierImages(t *testing.T, script string) (images []string, chart string) {
+func verifierArray(t *testing.T, script, name string) []string {
 	t.Helper()
-	start := strings.Index(script, "RELEASE_IMAGES=(")
-	if start < 0 {
-		t.Fatal("hack/verify-release-signatures.sh has no RELEASE_IMAGES=( array")
+	m := regexp.MustCompile(`(?m)^` + name + `=\(([^)]*)\)`).FindStringSubmatch(script)
+	if m == nil {
+		t.Fatalf("hack/verify-release-signatures.sh has no %s array", name)
 	}
-	rest := script[start+len("RELEASE_IMAGES=("):]
-	end := strings.Index(rest, ")")
-	if end < 0 {
-		t.Fatal("RELEASE_IMAGES array is not closed")
-	}
-	for _, line := range strings.Split(rest[:end], "\n") {
+	var entries []string
+	for _, line := range strings.Split(m[1], "\n") {
 		if i := strings.Index(line, "#"); i >= 0 {
 			line = line[:i]
 		}
-		images = append(images, strings.Fields(line)...)
+		entries = append(entries, strings.Fields(line)...)
 	}
-	m := regexp.MustCompile(`(?m)^RELEASE_CHART="([^"]+)"`).FindStringSubmatch(script)
-	if m == nil {
-		t.Fatal("hack/verify-release-signatures.sh has no RELEASE_CHART=\"...\"")
+	return entries
+}
+
+// requireTools skips on a machine without bash or jq, and fails there in CI, where a skip
+// would leave the release contract unchecked.
+func requireTools(t *testing.T) {
+	t.Helper()
+	for _, tool := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			if os.Getenv("CI") != "" {
+				t.Fatalf("%s is required: %v", tool, err)
+			}
+			t.Skipf("requires %s", tool)
+		}
 	}
-	return images, m[1]
+}
+
+// runStep runs one guard step the way the runner does, and returns what it wrote to GITHUB_OUTPUT.
+func runStep(t *testing.T, run string, env ...string) (outputs map[string]string, log string, err error) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "output")
+	cmd := exec.Command("bash", "-e", "-c", run)
+	cmd.Dir = filepath.FromSlash(repoRoot)
+	cmd.Env = append(append(os.Environ(), "GITHUB_OUTPUT="+filepath.ToSlash(file)), env...)
+	out, err := cmd.CombinedOutput()
+	outputs = map[string]string{}
+	if b, readErr := os.ReadFile(file); readErr == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if k, v, ok := strings.Cut(strings.TrimRight(line, "\r"), "="); ok {
+				outputs[k] = v
+			}
+		}
+	}
+	return outputs, string(out), err
+}
+
+// publishedCharts returns the chart repositories in the signing inventory the guard EMITS, so a
+// path in a comment or an untaken branch of the step counts for nothing.
+func publishedCharts(t *testing.T, inventory string) []string {
+	t.Helper()
+	outputs, log, err := runStep(t, inventory)
+	if err != nil {
+		t.Fatalf("the signing inventory step failed: %v\n%s", err, log)
+	}
+	var charts []string
+	for _, output := range []string{"sign", "charts"} {
+		var items []struct{ Artifact, Path, Kind string }
+		if err := json.Unmarshal([]byte(outputs[output]), &items); err != nil {
+			t.Fatalf("guard output %s = %q: %v", output, outputs[output], err)
+		}
+		var paths []string
+		for _, i := range items {
+			if i.Kind == "chart" {
+				paths = append(paths, i.Path)
+			}
+		}
+		if output == "charts" {
+			if msgs := diffSets("sign", charts, "charts", paths); len(msgs) > 0 {
+				t.Errorf("the charts pushed and the charts signed differ: %v", msgs)
+			}
+		}
+		charts = paths
+	}
+	return charts
+}
+
+// verifiedCharts returns the chart repositories the verifier reports after checking them.
+func verifiedCharts(t *testing.T, script string) []string {
+	t.Helper()
+	out, err := runVerifier(script, "clean", "v1.18.0", "--image", "svc", "--with-chart")
+	if err != nil {
+		t.Fatalf("verifier: %v\n%s", err, out)
+	}
+	var charts []string
+	for _, m := range regexp.MustCompile(`(?m)^  oci://ghcr\.io/devicechain-io/(\S+)@sha256:[0-9a-f]{64}\r?$`).FindAllStringSubmatch(out, -1) {
+		charts = append(charts, m[1])
+	}
+	return charts
 }
 
 // diffSets reports, in both directions, what one side has that the other lacks.
@@ -249,19 +319,11 @@ func TestReleaseImageSetMatchesDeployAndVerifier(t *testing.T) {
 		t.Errorf("release.yml's image set and what dcctl / the chart pull disagree:\n  %s", strings.Join(msgs, "\n  "))
 	}
 
-	// VERIFIED: the signature verifier walks the same set, and the chart under its own path.
+	// VERIFIED: the signature verifier walks the same image set.
 	vscript := readRepoFile(t, "hack/verify-release-signatures.sh")
-	vimages, vchart := verifierImages(t, vscript)
+	vimages := verifierArray(t, vscript, "RELEASE_IMAGES")
 	if msgs := diffSets("release.yml", published, "hack/verify-release-signatures.sh", vimages); len(msgs) > 0 {
 		t.Errorf("an image is released without being verified (or verified without being released):\n  %s", strings.Join(msgs, "\n  "))
-	}
-	chartYAML := readRepoFile(t, "deploy/helm/devicechain/Chart.yaml")
-	cm := regexp.MustCompile(`(?m)^name:\s*(\S+)`).FindStringSubmatch(chartYAML)
-	if cm == nil {
-		t.Fatal("Chart.yaml has no name")
-	}
-	if want := "charts/" + cm[1]; vchart != want {
-		t.Errorf("verifier checks the chart at %q but release.yml pushes it to oci://<registry>/%s", vchart, want)
 	}
 }
 
@@ -362,6 +424,247 @@ hack/sign-release-image.sh "$REF" "${flags[@]}"` {
 	if attest.If != "" || attest.With["subject-name"] != "${{ steps.ref.outputs.name }}" ||
 		attest.With["subject-digest"] != "${{ steps.ref.outputs.digest }}" || attest.With["push-to-registry"] != "true" {
 		t.Error("provenance must be pushed for every signed repository and digest")
+	}
+}
+
+// Every chart the release publishes is a chart the verifier checks, and the other way round. Both
+// sides are executed. The mutations show that a chart on one side only is reported, and that text
+// which does not run is not.
+func TestPublishedChartsAreVerified(t *testing.T) {
+	requireTools(t)
+	inventory := guardStep(t, "smoke")
+	script := readRepoFile(t, "hack/verify-release-signatures.sh")
+	compare := func(inventory, script string) []string {
+		return diffSets("release.yml", publishedCharts(t, inventory), "verifier", verifiedCharts(t, script))
+	}
+	if msgs := compare(inventory, script); len(msgs) > 0 {
+		t.Fatalf("published and verified charts differ: %v", msgs)
+	}
+
+	mutate := func(s string, oldNew ...string) string {
+		t.Helper()
+		for i := 0; i < len(oldNew); i += 2 {
+			if strings.Count(s, oldNew[i]) != 1 {
+				t.Fatalf("want exactly one %q to mutate", oldNew[i])
+			}
+			s = strings.Replace(s, oldNew[i], oldNew[i+1], 1)
+		}
+		return s
+	}
+	const (
+		instance = `{artifact: "chart", path: "charts/devicechain", kind: "chart"},`
+		fleet    = `{artifact: "fleet-chart", path: "charts/devicechain-fleet", kind: "chart"}`
+		third    = `{artifact: "third", path: "charts/third", kind: "chart"},`
+		array    = `RELEASE_CHARTS=(charts/devicechain charts/devicechain-fleet)`
+	)
+	for _, tc := range []struct{ name, inventory, script, want string }{
+		{"a third chart is published",
+			mutate(inventory, instance, instance+"\n"+third, "length == 2", "length == 3"), script,
+			"in release.yml but not in verifier: charts/third"},
+		{"the verifier drops a chart and keeps its name in a comment",
+			inventory, mutate(script, array, "RELEASE_CHARTS=(charts/devicechain) # charts/devicechain-fleet"),
+			"in release.yml but not in verifier: charts/devicechain-fleet"},
+		{"the release stops publishing a chart and keeps its entry in a comment",
+			mutate(inventory, instance, strings.Replace(instance, "},", "} ]", 1), fleet+" ]", "# "+fleet, "length == 2", "length == 1"), script,
+			"in verifier but not in release.yml: charts/devicechain-fleet"},
+	} {
+		if msgs := compare(tc.inventory, tc.script); len(msgs) != 1 || msgs[0] != tc.want {
+			t.Errorf("%s: want %q, got %v", tc.name, tc.want, msgs)
+		}
+	}
+}
+
+func guardStep(t *testing.T, id string) string {
+	t.Helper()
+	var wf struct {
+		Jobs map[string]struct{ Steps []struct{ ID, Run string } }
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github/workflows/release.yml")), &wf); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range wf.Jobs["guard"].Steps {
+		if s.ID == id && s.Run != "" {
+			return s.Run
+		}
+	}
+	t.Fatalf("release.yml's guard job has no step %q", id)
+	return ""
+}
+
+// The guard and the verifier accept the same tags, and the guard refuses the lines whose releases
+// have no fleet chart: the verifier exempts those, so publishing one there would go unchecked.
+func TestReleaseTagGrammar(t *testing.T) {
+	requireTools(t)
+	guard := guardStep(t, "semver")
+	script := readRepoFile(t, "hack/verify-release-signatures.sh")
+	for _, tc := range []struct {
+		tag           string
+		valid, guards bool
+	}{
+		{"v1.18.0", true, true}, {"v1.18.0-rc.1", true, true}, {"v1.18.10", true, true}, {"v1.100.0", true, true},
+		{"v2.0.0-rc.1", true, true}, {"v10.0.0", true, true}, {"v1.18.0-0a.x-y", true, true},
+		{"v1.17.0", true, false}, {"v1.17.1-rc.1", true, false}, {"v1.9.0", true, false}, {"v0.25.0", true, false},
+		{"v1.17.01", false, false}, {"v1.18.01", false, false}, {"v1.018.0", false, false}, {"v01.18.0", false, false},
+		{"v1.18.0-rc..1", false, false}, {"v1.18.0-rc.01", false, false}, {"v1.18.0-rc.", false, false},
+		{"v1.18.0-", false, false}, {"v1.18", false, false}, {"1.18.0", false, false}, {"v1.18.0+b1", false, false},
+	} {
+		outputs, log, err := runStep(t, guard, "GITHUB_REF_NAME="+tc.tag)
+		if (err == nil) != tc.guards || (outputs["version"] == tc.tag) != tc.guards {
+			t.Errorf("guard accepts %s = %t, want %t\n%s", tc.tag, err == nil, tc.guards, log)
+		}
+		if want := map[bool]string{true: "older than v1.18", false: "not a valid semver"}[tc.valid]; !tc.guards && !strings.Contains(log, want) {
+			t.Errorf("guard refused %s without saying %q\n%s", tc.tag, want, log)
+		}
+		out, err := runVerifier(script, "clean", tc.tag, "--image", "svc", "--with-chart")
+		if (err == nil) != tc.valid || strings.Contains(out, "is not a release tag") == tc.valid {
+			t.Errorf("verifier accepts %s = %t, want %t\n%s", tc.tag, err == nil, tc.valid, out)
+		}
+	}
+}
+
+// verifierFixtures stands in for the registry, cosign and gh. jq and sha256sum are the real ones, so
+// the verifier reads real manifests, configs and attestation results. $CASE plants one defect.
+const verifierFixtures = `
+version="${VERSION#v}"
+sha() { printf 'sha256:%s' "$(printf %s "$1" | sha256sum | cut -d' ' -f1)"; }
+config() {
+  local name="$1" v="$version"
+  case "$CASE:$1" in
+    config-name:devicechain-fleet) name=devicechain ;;
+    config-version:devicechain-fleet) v=1.2.3 ;;
+  esac
+  printf '{"name":"%s","version":"%s"}' "$name" "$v"
+}
+manifest() {
+  printf '{"config":{"mediaType":"application/vnd.cncf.helm.config.v1+json","digest":"%s"},"layers":[{"mediaType":"application/vnd.cncf.helm.chart.content.v1.tar+gzip","digest":"%s"}],"annotations":{"org.opencontainers.image.title":"%s","org.opencontainers.image.version":"%s"}}' \
+    "$(sha "$(config "$1")")" "$(sha "archive of $1")" "$1" "$version"
+}
+oras() {
+  local ref="${!#}" chart
+  chart="${ref##*/charts/}"; chart="${chart%%[:@]*}"
+  case "$1:$ref" in
+    manifest:*":$version")
+      [[ "$chart" == devicechain || "$CASE" != missing && "$CASE" != legacy ]] || return 1
+      manifest "$chart"
+      if [[ -e "$work/moved" && "$chart" == devicechain-fleet ]]; then
+        [[ "$CASE" != gone ]] || return 1
+        echo
+      fi ;;
+    blob:*"@$(sha "$(config "$chart")")")
+      [[ "$CASE:$chart" != config-missing:devicechain-fleet ]] || return 1
+      config "$chart"
+      [[ "$CASE:$chart" != config-altered:devicechain-fleet ]] || printf ' ' ;;
+    blob:*"@$(sha "archive of $chart")")
+      printf 'archive of %s' "$chart"
+      [[ "$CASE:$chart" != altered:devicechain-fleet ]] || printf ' altered'
+      [[ "$CASE:$chart" != moved:devicechain-fleet && "$CASE:$chart" != gone:devicechain-fleet ]] || : >"$work/moved" ;;
+    *) return 1 ;;
+  esac
+}
+signed() { printf '[{"critical":{"image":{"docker-manifest-digest":"%s"}}}]' "$1"; }
+cosign() {
+  local ref="${!#}" identity="https://github.com/devicechain-io/devicechain/.github/workflows/release.yml@refs/tags/$VERSION" chart
+  [[ "$1" == verify ]] || return 0
+  if [[ "$3" == *not-the-devicechain-repo* || "$ref" == *operator@* ]]; then
+    echo "no signatures found" >&2; return 1
+  fi
+  case "$ref" in
+    */charts/*@*)
+      chart="${ref##*/charts/}"; chart="${chart%%@*}"
+      [[ "$ref" == "ghcr.io/devicechain-io/charts/$chart@$(sha "$(manifest "$chart")")" ]] || return 1
+      if [[ "$chart" == devicechain-fleet ]]; then
+        if [[ "$CASE" == unsigned ]]; then echo "no signatures found" >&2; return 1; fi
+        if [[ "$CASE" == other ]]; then identity="${identity%/*}/v1.18.1"; fi
+      fi
+      if ! [[ "$identity" =~ $3 ]]; then echo "certificate identity mismatch" >&2; return 1; fi
+      signed "${ref##*@}" ;;
+    */charts/*) return 1 ;;
+    *) signed "$(sha image)" ;;
+  esac
+}
+gh() {
+  local ref="${3#oci://}" source="" arg previous="" name digest zero
+  for arg in "$@"; do [[ "$previous" != --source-ref ]] || source="$arg"; previous="$arg"; done
+  [[ "$source" == "refs/tags/$VERSION" && "$*" == *"--format json"* ]] || return 1
+  name="${ref%@*}" digest="${ref#*@sha256:}" zero="$(printf '%064d' 0)"
+  if [[ "$name" == */charts/devicechain-fleet ]]; then
+    case "$CASE" in
+      unattested) return 1 ;;
+      misnamed) name="${name%-fleet}" ;;
+      split) printf '[{"verificationResult":{"statement":{"subject":[{"name":"%s","digest":{"sha256":"%s"}},{"name":"other","digest":{"sha256":"%s"}}]}}}]' "$name" "$zero" "$digest"; return 0 ;;
+    esac
+  fi
+  printf '[{"verificationResult":{"statement":{"subject":[{"name":"other","digest":{"sha256":"%s"}},{"name":"%s","digest":{"sha256":"%s"}}]}}}]' "$zero" "$name" "$digest"
+}
+case "$CASE" in
+  no-*) command() { if [[ "$1" == -v && "$2" == "${CASE#no-}" ]]; then return 1; fi; builtin command "$@"; } ;;
+esac
+`
+
+func runVerifier(script, defect, tag string, args ...string) (string, error) {
+	cmd := exec.Command("bash", append([]string{"-s", "--", tag}, args...)...)
+	cmd.Stdin = strings.NewReader(verifierFixtures + script)
+	cmd.Env = append(os.Environ(), "CASE="+defect, "VERSION="+tag)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// Run the actual CLI and check its verdict, including the failure count: each defect fails for its
+// own reason and for nothing else. The signing dry run repeats this on real registries and evidence.
+func TestReleaseChartVerification(t *testing.T) {
+	requireTools(t)
+	script := readRepoFile(t, "hack/verify-release-signatures.sh")
+	const fleet = "FAIL  charts/devicechain-fleet  "
+	for _, tc := range []struct {
+		name, tag, want string
+		status          int
+	}{
+		{"release", "v1.18.0", "Charts verified: 2\n", 0},
+		{"rc", "v1.18.0-rc.1", "Charts verified: 2\n", 0},
+		{"future", "v2.0.0", "Charts verified: 2\n", 0},
+		{"legacy", "v1.17.9", "skip  charts/devicechain-fleet is not part of v1.17.9\n", 0},
+		{"missing", "v1.18.0", fleet + "manifest", 1},
+		{"unsigned", "v1.18.0", fleet + "signature rejected", 1},
+		{"other", "v1.18.0", fleet + "signature rejected", 1},
+		{"unattested", "v1.18.0", fleet + "provenance", 1},
+		{"misnamed", "v1.18.0", "no verified attestation has a subject named ghcr.io/devicechain-io/charts/devicechain-fleet", 1},
+		{"split", "v1.18.0", "no verified attestation has a subject named ghcr.io/devicechain-io/charts/devicechain-fleet", 1},
+		{"config-missing", "v1.18.0", fleet + "config fetch", 1},
+		{"config-altered", "v1.18.0", fleet + "config digest mismatch", 1},
+		{"config-name", "v1.18.0", fleet + "config is not devicechain-fleet 1.18.0", 1},
+		{"config-version", "v1.18.0", fleet + "config is not devicechain-fleet 1.18.0", 1},
+		{"altered", "v1.18.0", fleet + "layer digest mismatch", 1},
+		{"moved", "v1.18.0", fleet + "tag moved during verification", 1},
+		{"gone", "v1.18.0", fleet + "tag re-check", 1},
+		{"no-oras", "v1.18.0", "error: oras is required to verify the Helm charts", 2},
+		{"no-sha256sum", "v1.17.0", "error: sha256sum is required to verify the Helm charts", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var args []string
+			if tc.name != "release" {
+				args = []string{"--image", "svc", "--with-chart"}
+			}
+			out, err := runVerifier(script, tc.name, tc.tag, args...)
+			status := 0
+			if err != nil {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) {
+					t.Fatal(err)
+				}
+				status = exit.ExitCode()
+			}
+			if status != tc.status || !strings.Contains(out, tc.want) ||
+				(status == 1 && !strings.Contains(out, " 1 check(s) FAILED")) ||
+				(status != 0 && strings.Contains(out, "  oci://")) {
+				t.Errorf("want status %d and %q, got %d\n%s", tc.status, tc.want, status, out)
+			}
+			if tc.name == "legacy" && !strings.Contains(out, "Charts verified: 1\n  oci://ghcr.io/devicechain-io/charts/devicechain@sha256:") {
+				t.Errorf("a v1.17 release must still have its instance chart verified\n%s", out)
+			}
+		})
+	}
+	if out, err := runVerifier(script, "no-oras", "v1.18.0", "--image", "svc"); err != nil {
+		t.Errorf("verifying one image must not need oras: %v\n%s", err, out)
 	}
 }
 

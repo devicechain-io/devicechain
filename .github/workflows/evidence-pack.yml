@@ -45,6 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # only used by the optional upload step
+      attestations: read # verify release images and charts against the attestation store
       id-token: write # keyless signing of the pack manifest
       security-events: read # the CodeQL open-alert count
     env:
@@ -71,6 +72,8 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.3
+
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
 
       - name: Install syft
         id: syft

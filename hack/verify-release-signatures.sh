@@ -8,16 +8,22 @@
 #   hack/verify-release-signatures.sh <tag> [options]
 #   hack/verify-release-signatures.sh --self-test
 #
-# For each of the release images and the Helm chart it checks:
+# For each of the release images and Helm charts it checks:
 #   1. the cosign keyless SIGNATURE, bound to the workflow identity (certificate identity
 #      + OIDC issuer) -- not merely "signed by somebody";
 #   2. for images, the signed SPDX SBOM ATTESTATION (cosign verify-attestation);
 #   3. the SLSA build PROVENANCE attestation (gh attestation verify, which checks it against
-#      GitHub's attestation store and the same workflow identity).
-# Then it runs the NEGATIVE CONTROLS (below) so a green run means the verifier discriminates.
+#      GitHub's attestation store and the same workflow identity), naming this artifact's
+#      repository and digest together in one subject;
+#   4. for charts, the Helm name and version in the manifest and in the config blob, and the
+#      bytes of both blobs a pull downloads, against the digests in the signed manifest.
+# Then it runs the NEGATIVE CONTROLS (below) so a green run means the verifier discriminates,
+# and last it resolves every chart tag again: a tag that moved meanwhile fails the run. The
+# verdict prints each chart as oci://...@sha256:...; only that reference is fixed, since a tag
+# can still move later.
 #
 # Self-contained on purpose: a user can download this one file next to a release. The image
-# list is embedded and is checked against release.yml by backend/k8s/functionalarea's
+# and chart lists are embedded and checked against release.yml by backend/k8s/functionalarea's
 # release contract test, so it cannot drift from what the release publishes.
 #
 # Options
@@ -36,12 +42,13 @@
 #                           released before signing existed, and never signed for any
 #                           newer tag in any case)
 #   --skip-provenance       do not run `gh attestation verify` (explicit, never implicit)
-#   --with-chart            with --image, verify the chart too (otherwise --image skips it)
-#   --skip-chart            do not verify the chart
+#   --with-chart            with --image, verify the release's charts too
+#   --skip-chart            do not verify charts
 #   --list-images           print the release image names, one per line, and exit (the evidence
 #                           pack builds its per-image SBOM list from this, so there is one list)
 #
-# Needs: cosign >= 3, jq, and (unless --skip-provenance) an authenticated gh.
+# Needs: cosign >= 3, jq, oras and sha256sum for charts, and (unless --skip-provenance)
+# an authenticated gh.
 #
 # NEGATIVE CONTROLS. A verifier that only ever sees good input has never been shown to
 # reject anything -- "cosign verify" returning 0 is worth exactly as much as the identity
@@ -77,7 +84,7 @@ ONLY=()
 # (backend/k8s), the edge agent (backend/edge/dc-edge-agent), the broker administrator and the
 # broker (backend/admin/dc-broker-admin, backend/broker/dc-nats-server) and the console. The release
 # contract test (backend/k8s/functionalarea) fails the build if this array and release.yml
-# disagree. The chart is separate: it is an OCI artifact, not an image.
+# disagree. Helm charts are separate OCI artifacts with no image SBOM.
 RELEASE_IMAGES=(
   ai-inference automation command-delivery dashboard-management device-management device-state
   event-management event-processing event-sources lwm2m-ingest mcp
@@ -85,7 +92,10 @@ RELEASE_IMAGES=(
   user-management
   operator dc-edge-agent dc-broker-admin dc-nats-server frontend
 )
-RELEASE_CHART="charts/devicechain"
+RELEASE_CHARTS=(charts/devicechain charts/devicechain-fleet)
+# Semantic versioning with a leading v: no leading zeros, no empty prerelease part. The
+# release workflow's guard job holds the same expression (the release contract test compares them).
+RELEASE_TAG_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
 DEFAULT_FOREIGN="ghcr.io/devicechain-io/operator@sha256:c3106468ae919b9f129fcf86b659808db10f9fdc49af3300d0cae71db35374dc"
 
 die() { echo "error: $*" >&2; exit 2; }
@@ -104,7 +114,7 @@ verify_sig() {
   cosign verify \
     --certificate-identity-regexp "$2" \
     --certificate-oidc-issuer "$ISSUER" \
-    "$1" 2>"$ERR" | jq -r '.[0].critical.image."docker-manifest-digest"'
+    "$1" 2>"$ERR" | jq -j '.[0].critical.image."docker-manifest-digest"'
 }
 
 verify_sbom() { # <ref> <identity-regexp>
@@ -114,10 +124,17 @@ verify_sbom() { # <ref> <identity-regexp>
     "$1" >/dev/null 2>"$ERR"
 }
 
-verify_prov() { # <ref> <tag>
-  gh attestation verify "oci://$1" --repo "$REPO" \
+verify_prov() { # <repository> <digest> <tag>
+  gh attestation verify "oci://$1@$2" --repo "$REPO" \
     --signer-workflow "$REPO/.github/workflows/$WORKFLOW" \
-    --source-ref "${SOURCE_REF:-refs/tags/$2}" >/dev/null 2>"$ERR"
+    --source-ref "${SOURCE_REF:-refs/tags/$3}" --format json >"$work/provenance" 2>"$ERR" || return 1
+  # gh matches the digest and ignores the subject's name, and one attestation can carry many
+  # subjects. Require this repository and this digest on the SAME subject.
+  jq -e --arg name "$1" --arg sha "${2#sha256:}" '
+    any(.[].verificationResult.statement.subject[]; .name == $name and .digest.sha256 == $sha)' \
+    <"$work/provenance" >/dev/null 2>"$ERR" && return 0
+  echo "no verified attestation has a subject named $1 with digest $2" >>"$ERR"
+  return 1
 }
 
 fail_count=0
@@ -156,10 +173,117 @@ negative_controls() { # <identity-re> <tag> <image>
   fi
 }
 
+# oras against $REGISTRY: plain http only for a registry on this machine.
+oras_fetch() { # <manifest|blob> <reference>
+  case "$REGISTRY" in
+    localhost:* | 127.0.0.1:*) oras "$1" fetch --plain-http --output - "$2" ;;
+    *) oras "$1" fetch --output - "$2" ;;
+  esac
+}
+sha256_of() { printf 'sha256:%s' "$(sha256sum <"$1" | cut -d' ' -f1)"; }
+
+# fetch_chart_blob <path> <what> <repository> <digest> <file>: one blob of a chart, which must
+# hash to the digest the signed manifest gives it.
+fetch_chart_blob() {
+  local actual
+  if ! oras_fetch blob "$3@$4" >"$5" 2>"$ERR"; then
+    note_fail "$1  $2 fetch  ($4)"
+    return 1
+  fi
+  actual="$(sha256_of "$5")"
+  if [ "$actual" != "$4" ]; then
+    note_fail "$1  $2 digest mismatch  (expected $4, got $actual)"
+    return 1
+  fi
+}
+
+# Charts that passed every check, as "<path> <digest>".
+VERIFIED_CHARTS=()
+
+# Resolve the tag, hash the raw manifest bytes, then use that digest for BOTH evidence checks.
+# The chart's config and archive have digests of their own inside the manifest.
+verify_chart() { # <path> <tag> <identity-re>
+  local path="$1" tag="$2" re="$3" repo="$REGISTRY/$1" version="${2#v}"
+  local digest pinned signed fields config layer
+  if ! oras_fetch manifest "$repo:$version" >"$work/manifest" 2>"$ERR"; then
+    note_fail "$path  manifest  ($repo:$version)"
+    return
+  fi
+  digest="$(sha256_of "$work/manifest")"
+  pinned="$repo@$digest"
+  # Both charts have the SAME signing identity. Helm stamps their immutable
+  # title and version into the manifest, so reject a cross-chart or cross-tag copy.
+  if ! fields="$(jq -ej --arg name "${path##*/}" --arg version "$version" '
+    if .config.mediaType != "application/vnd.cncf.helm.config.v1+json" or
+       (.layers | length) != 1 or .layers[0].mediaType != "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
+    then error("expected one Helm chart layer")
+    elif .annotations["org.opencontainers.image.title"] != $name then "wrong chart"
+    elif .annotations["org.opencontainers.image.version"] != $version then "wrong version"
+    else .config.digest + " " + .layers[0].digest end' <"$work/manifest" 2>"$ERR")"; then
+    note_fail "$path  invalid Helm manifest"
+    return
+  fi
+  case "$fields" in
+    "wrong chart"|"wrong version") note_fail "$path  $fields  ($pinned)"; return ;;
+  esac
+  if ! [[ "$fields" =~ ^sha256:[0-9a-f]{64}\ sha256:[0-9a-f]{64}$ ]]; then
+    note_fail "$path  invalid config or layer digest"
+    return
+  fi
+  config="${fields% *}" layer="${fields#* }"
+  if ! signed="$(verify_sig "$pinned" "$re")"; then
+    if grep -qiE "$REJECTION_RE" "$ERR"; then
+      note_fail "$path  signature rejected  ($pinned)"
+    else
+      note_fail "$path  signature check failed  ($pinned)"
+    fi
+    return
+  fi
+  if [ "$signed" != "$digest" ]; then
+    note_fail "$path  signature digest mismatch  ($pinned)"
+    return
+  fi
+  echo "  ok    $path  signature  $digest"
+  if [ "$SKIP_PROV" -eq 0 ]; then
+    if ! verify_prov "$repo" "$digest" "$tag"; then
+      note_fail "$path  provenance  ($pinned)"
+      return
+    fi
+    echo "  ok    $path  provenance  $digest"
+  fi
+  # Helm downloads the config as well as the archive, and takes the chart's name from it.
+  fetch_chart_blob "$path" config "$repo" "$config" "$work/config" || return 0
+  if ! jq -e --arg name "${path##*/}" --arg version "$version" '.name == $name and .version == $version' \
+       <"$work/config" >/dev/null 2>"$ERR"; then
+    note_fail "$path  config is not ${path##*/} $version  ($config)"
+    return
+  fi
+  echo "  ok    $path  config  $config"
+  fetch_chart_blob "$path" layer "$repo" "$layer" "$work/layer" || return 0
+  echo "  ok    $path  layer  $layer"
+  VERIFIED_CHARTS+=("$path $digest")
+}
+
+# The checks above describe the digest each tag named when they started. Resolve the tags again
+# as the LAST thing before the verdict, so a tag that moved meanwhile is not reported verified.
+recheck_chart_tags() { # <tag>
+  local entry path digest now
+  for entry in ${VERIFIED_CHARTS[@]+"${VERIFIED_CHARTS[@]}"}; do
+    path="${entry% *}" digest="${entry#* }"
+    if ! oras_fetch manifest "$REGISTRY/$path:${1#v}" >"$work/manifest" 2>"$ERR"; then
+      note_fail "$path  tag re-check  ($REGISTRY/$path:${1#v})"
+      continue
+    fi
+    now="$(sha256_of "$work/manifest")"
+    [ "$now" = "$digest" ] || note_fail "$path  tag moved during verification  (verified $digest, now $now)"
+  done
+}
+
+charts_wanted() { [ "$SKIP_CHART" -eq 0 ] && { [ "${#ONLY[@]}" -eq 0 ] || [ "$WITH_CHART" -eq 1 ]; }; }
+
 run_checks() { # <tag>
-  local tag="$1" re="$IDENTITY_RE" name ref digest pinned chart_tag
+  local tag="$1" re="$IDENTITY_RE" name ref digest pinned
   [ -n "$re" ] || re="$(derive_identity_re "$tag")"
-  chart_tag="${tag#v}"
   echo "identity : $re"
   echo "issuer   : $ISSUER"
   echo "registry : $REGISTRY"
@@ -181,31 +305,35 @@ run_checks() { # <tag>
     pinned="$REGISTRY/$name@$digest"
     if verify_sbom "$pinned" "$re"; then echo "  ok    $name  sbom attestation"; else note_fail "$name  sbom attestation"; fi
     if [ "$SKIP_PROV" -eq 0 ]; then
-      if verify_prov "$pinned" "$tag"; then echo "  ok    $name  provenance"; else note_fail "$name  provenance"; fi
+      if verify_prov "$REGISTRY/$name" "$digest" "$tag"; then echo "  ok    $name  provenance"; else note_fail "$name  provenance"; fi
     fi
   done
 
-  if [ "$SKIP_CHART" -eq 0 ] && { [ "${#ONLY[@]}" -eq 0 ] || [ "$WITH_CHART" -eq 1 ]; }; then
-    ref="$REGISTRY/$RELEASE_CHART:$chart_tag"
-    if digest="$(verify_sig "$ref" "$re")" && [ -n "$digest" ]; then
-      echo "  ok    chart  signature  $digest"
-      if [ "$SKIP_PROV" -eq 0 ]; then
-        if verify_prov "$REGISTRY/$RELEASE_CHART@$digest" "$tag"; then echo "  ok    chart  provenance"; else note_fail "chart  provenance"; fi
+  if charts_wanted; then
+    for name in "${RELEASE_CHARTS[@]}"; do
+      # Fleet first shipped as an OCI chart in v1.18, including its prereleases.
+      if [[ "$name" == charts/devicechain-fleet && "$tag" =~ ^v(0\.[0-9]+|1\.([0-9]|1[0-7]))\. ]]; then
+        echo "  skip  $name is not part of $tag"
+        continue
       fi
-    else
-      note_fail "chart  signature  ($ref)"
-    fi
+      verify_chart "$name" "$tag" "$re"
+    done
   fi
 
   echo
   negative_controls "$re" "$tag" "${images[0]}"
+  recheck_chart_tags "$tag"
 
   echo
   if [ "$fail_count" -gt 0 ]; then
     echo "$SELF: $fail_count check(s) FAILED for $tag"
     return 1
   fi
-  echo "$SELF: every signature and attestation verified for $tag, and both negative controls failed as they must."
+  echo "$SELF: requested checks passed for $tag, including both negative controls."
+  echo "Charts verified: ${#VERIFIED_CHARTS[@]}"
+  for name in ${VERIFIED_CHARTS[@]+"${VERIFIED_CHARTS[@]}"}; do
+    echo "  oci://$REGISTRY/${name% *}@${name#* }"
+  done
 }
 
 # --self-test: the pure parts, with no network. The cosign-facing parts are exercised by
@@ -255,10 +383,16 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$tag" ] || die "usage: $SELF <tag> [options]   (e.g. $SELF v1.0.0)"
-[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "'$tag' is not a release tag (vX.Y.Z[-pre])"
+[[ "$tag" =~ $RELEASE_TAG_RE ]] || die "'$tag' is not a release tag (vX.Y.Z[-pre])"
 for t in cosign jq; do command -v "$t" >/dev/null || die "$t is required"; done
 if [ "$SKIP_PROV" -eq 0 ]; then command -v gh >/dev/null || die "gh is required for provenance (or pass --skip-provenance)"; fi
+if charts_wanted; then
+  for t in oras sha256sum; do
+    command -v "$t" >/dev/null || die "$t is required to verify the Helm charts (or pass --skip-chart to leave them unverified)"
+  done
+fi
 
-ERR="$(mktemp)"
-trap 'rm -f "$ERR"' EXIT
+work="$(mktemp -d)"
+ERR="$work/errors"
+trap 'rm -rf "$work"' EXIT
 run_checks "$tag"

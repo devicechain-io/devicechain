@@ -163,9 +163,19 @@ jobs:
         id: semver
         run: |
           version="${GITHUB_REF_NAME}"
-          # Strict semver with an optional prerelease segment: vMAJOR.MINOR.PATCH[-pre]
-          if ! echo "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+          # Strict semver with an optional prerelease segment: vMAJOR.MINOR.PATCH[-pre]. The same
+          # expression as RELEASE_TAG_RE in hack/verify-release-signatures.sh, so no tag can be
+          # published that the verifier reads differently (v1.17.01, v1.18.0-rc..1).
+          release_tag_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
+          if ! [[ "$version" =~ $release_tag_re ]]; then
             echo "::error::Tag '$version' is not a valid semver release tag (expected vX.Y.Z or vX.Y.Z-rc.N)."
+            exit 1
+          fi
+          # This workflow publishes the fleet chart, which first ships in v1.18, and the verifier
+          # exempts older tags from it. An older line is released from its own branch, whose
+          # workflow publishes the instance chart only.
+          if [[ "$version" =~ ^v(0|1\.([0-9]|1[0-7]))\. ]]; then
+            echo "::error::Tag '$version' is older than v1.18, and this workflow publishes the fleet chart, which that release does not have. Tag its release branch instead."
             exit 1
           fi
           # At most 64 characters: the executor's approved-release and operation fields hold a
@@ -241,9 +251,9 @@ jobs:
           # the way the registry names it (backend/k8s publishes as "operator"; the other
           # modules by directory basename), plus the console image and both charts, which
           # their own jobs publish. `artifact` is the name of the digest file those jobs
-          # upload; `path` is the repository under $REGISTRY. hack/verify-release-
-          # signatures.sh embeds the same list and the release contract test in
-          # backend/k8s/functionalarea fails when it, this step and the charts drift.
+          # upload; `path` is the repository under $REGISTRY. The functionalarea
+          # contract compares every chart path here with RELEASE_CHARTS in
+          # hack/verify-release-signatures.sh. Tags through v1.17 predate fleet.
           # The chart job's matrix is derived from this same inventory, so every chart
           # it pushes has a matching signing job.
           sign="$(jq -c '
@@ -655,7 +665,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Verify what `sign` just published, the way a user would: hack/verify-release-signatures.sh
-  # checks every image and the chart against the release workflow's identity, then runs its two
+  # checks every image and both charts against the release workflow's identity, then runs its two
   # NEGATIVE CONTROLS (a signed image under a wrong identity, and a foreign image) and fails
   # unless both are rejected. Gates the GitHub Release (`cli`), so a tag whose signing is broken
   # never becomes an official release that claims to be verifiable. npm-packages and nuget
@@ -692,6 +702,9 @@ jobs:
         continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }}
         with:
           cosign-release: v3.1.3
+
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+        continue-on-error: ${{ vars.RELEASE_SIGNING == 'warn' && needs.guard.outputs.candidate == 'false' }}
 
       - name: Verify signatures, SBOMs and provenance
         id: verify
