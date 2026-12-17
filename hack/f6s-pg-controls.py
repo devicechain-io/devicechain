@@ -9,6 +9,7 @@ import copy
 import json
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -134,6 +135,45 @@ def run_tests(output, log, pattern, overlay=None):
     return code, (output / log).read_text(encoding="utf-8").splitlines()
 
 
+def failure_summary(lines, tests=10, per_test=40, tail=40):
+    """Say which tests failed in a `go test -json` log, with their captured output.
+
+    The log lives in a temp dir that dies with the runner, so a red clean run must name its
+    failures on stderr. Bounded: at most `tests` tests, `per_test` output lines each; when
+    no test failed (a timeout, a compile error) the last `tail` lines of the log instead.
+    """
+    outputs, failed, other = {}, [], []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            other.append(line)
+            continue
+        if not isinstance(event, dict):
+            other.append(line)
+            continue
+        name = event.get("Test")
+        if event.get("Action") == "output":
+            text = event.get("Output", "").rstrip("\n")
+            if name:
+                outputs.setdefault(name, []).append(text)
+            else:
+                other.append(text)
+        elif event.get("Action") == "fail" and name and name not in failed:
+            failed.append(name)
+    out = []
+    for name in failed[:tests]:
+        out.append("FAILED " + name)
+        body = outputs.get(name, [])
+        out.extend("    " + text for text in body[-per_test:])
+    if len(failed) > tests:
+        out.append(f"... and {len(failed) - tests} more failed tests")
+    if not failed:
+        out.append("no test failed; last lines of the log:")
+        out.extend("    " + text for text in other[-tail:])
+    return "\n".join(out)
+
+
 def observation(result, test, log):
     code, lines = result
     events = [json.loads(line) for line in lines]
@@ -218,6 +258,7 @@ def run_controls(output, major, image_id, *, prefix=PREFIX, plants=PLANTS, field
     try:
         clean = run_tests(output, "clean.jsonl", "^" + prefix)
         if clean[0] != 0:
+            print(failure_summary(clean[1]), file=sys.stderr)
             raise ValueError(f"clean {prefix} suite failed; see clean.jsonl")
         with tempfile.TemporaryDirectory() as directory:
             scratch = Path(directory)
@@ -312,6 +353,21 @@ def self_test():
                              json.dumps({"Action": "fail", "Test": ptest})]), ptest, "noisy.jsonl")
     if not noisy["unexpected_failure"]:
         raise ValueError("a plain Errorf from a cleanup went unnoticed")
+    # A red clean run must name the failed test and its output, and stay bounded.
+    flaked = PREFIX + "Flaky"
+    log = [json.dumps({"Action": "output", "Test": flaked, "Output": "x_test.go:7: deadline exceeded\n"}),
+           json.dumps({"Action": "fail", "Test": flaked}),
+           json.dumps({"Action": "output", "Test": PREFIX + "Fine", "Output": "quiet\n"}),
+           json.dumps({"Action": "pass", "Test": PREFIX + "Fine"})]
+    said = failure_summary(log)
+    if "FAILED " + flaked not in said or "deadline exceeded" not in said or "quiet" in said:
+        raise ValueError("the failure summary did not name the failed test and its output")
+    many = [json.dumps({"Action": "fail", "Test": f"T{i}"}) for i in range(50)]
+    if len(failure_summary(many).splitlines()) > 12:
+        raise ValueError("the failure summary is not bounded")
+    build = failure_summary(["# pkg", "build failed: undefined: x"])
+    if "undefined: x" not in build:
+        raise ValueError("a build failure with no failed test printed nothing")
     print("F6-S report self-test PASS")
 
 

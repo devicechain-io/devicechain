@@ -310,10 +310,9 @@ func TestAgentRefusesWhatTheCloudCouldOnlyRefuse(t *testing.T) {
 	cloudPort := startCloudBroker(t)
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", cloudPort)
 	storeDir := dctest.JetStreamStoreDir(t)
-	agentPort := freePort(t)
 	a := startAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: storeDir},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: storeDir},
 		Uplink:     gatewayUplinkConfig(cloudAddr),
 	})
 	waitUntil(t, 15*time.Second, a.uplink.Connected)
@@ -326,7 +325,7 @@ func TestAgentRefusesWhatTheCloudCouldOnlyRefuse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	local := fmt.Sprintf("127.0.0.1:%d", agentPort)
+	local := a.mqttAddr(t)
 	dev := mqttConnect(t, local, "dev-all")
 	pub := func(topic, body string) {
 		t.Helper()
@@ -393,17 +392,16 @@ func TestAgentRefusesWhatTheCloudCouldOnlyRefuse(t *testing.T) {
 func TestAgentStripsBodyCredentialsBeforeForwarding(t *testing.T) {
 	cloudPort := startCloudBroker(t)
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", cloudPort)
-	agentPort := freePort(t)
 	a := startAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     gatewayUplinkConfig(cloudAddr),
 	})
 	waitUntil(t, 15*time.Second, a.uplink.Connected)
 	got := make(chan []byte, 1)
 	cloudSubscribeBytes(t, cloudAddr, got)
 
-	devicePublish(t, fmt.Sprintf("127.0.0.1:%d", agentPort), "dev1", "test/tenant1/devices/dev1/events",
+	devicePublish(t, a.mqttAddr(t), "dev1", "test/tenant1/devices/dev1/events",
 		[]byte(`{"altId":"cred-1","occurredTime":"2026-07-22T10:00:00Z","credentialType":"MQTT_BASIC","credentialId":"c","credentialSecret":"hunter2","values":{"t":3}}`))
 
 	select {
@@ -435,12 +433,11 @@ func TestDrainKeepsAWindowInFlightAndNeverMoreThan64(t *testing.T) {
 	var open atomic.Bool
 	var mu sync.Mutex
 	seen := map[string]int{}
-	agentPort := freePort(t)
 	uplink := gatewayUplinkConfig(fmt.Sprintf("127.0.0.1:%d", cloudPort))
 	uplink.ConnectTimeoutSeconds = 120 // AckWait is twice this: the gate must not look like a lost ack
 	a := newAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     uplink,
 	}, func(a *Agent) {
 		a.publishOverride = func(topic string, payload []byte) error {
@@ -469,7 +466,7 @@ func TestDrainKeepsAWindowInFlightAndNeverMoreThan64(t *testing.T) {
 	t.Cleanup(runReady(t, a))
 	waitUntil(t, 15*time.Second, a.uplink.Connected)
 
-	dev := mqttConnect(t, fmt.Sprintf("127.0.0.1:%d", agentPort), "dev-window")
+	dev := mqttConnect(t, a.mqttAddr(t), "dev-window")
 	q := &localQueue{t: t, dev: dev}
 	for i := 0; i < events; i++ {
 		q.publish("test/tenant1/devices/dev1/events", fmt.Sprintf(`{"altId":"w-%d","occurredTime":"2026-07-22T10:00:00Z","values":{"i":%d}}`, i, i))
@@ -537,7 +534,7 @@ func TestUplinkNotConnectedWhenNoticesSubscriptionIsRefused(t *testing.T) {
 	up.Username, up.PasswordEnv = "tenant1:cred", "DC_TEST_UPLINK_PW"
 	a := newAgentLog(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     up,
 	}, &logs)
 	t.Cleanup(runReady(t, a))
@@ -561,7 +558,7 @@ func TestUpgradedStoreWithTheWideFilterDrainsItsBacklog(t *testing.T) {
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", cloudPort)
 	cfg := config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: storeDir},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: storeDir},
 		Uplink:     gatewayUplinkConfig(cloudAddr),
 	}
 

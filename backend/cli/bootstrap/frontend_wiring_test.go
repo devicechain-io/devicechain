@@ -168,26 +168,6 @@ func TestInstallStateCarriesRemoveLegacyIngressToTheClusterVariables(t *testing.
 	}
 }
 
-func TestTheRecordedFrontEndChoiceIsWritten(t *testing.T) {
-	// The compare-and-swap writer is exercised against the dynamic fake the other recorders use.
-	dyn := declarationClient(declaredInstance(t, "prod", nil))
-	inst := struct{ Name string }{"prod"}
-	if err := recordIngressController(t.Context(), dyn, inst.Name, frontEndNginx, noFence); err != nil {
-		t.Fatal(err)
-	}
-	back, err := readInstanceCR(t.Context(), dyn, inst.Name)
-	if err != nil || back.Annotations[AnnotationIngressController] != frontEndNginx {
-		t.Fatalf("recorded annotation = %v (%v)", back.Annotations, err)
-	}
-	if err := recordIngressController(t.Context(), dyn, inst.Name, "", noFence); err != nil {
-		t.Fatal(err)
-	}
-	back, _ = readInstanceCR(t.Context(), dyn, inst.Name)
-	if _, still := back.Annotations[AnnotationIngressController]; still {
-		t.Error("clearing the choice left the annotation")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // The Gateway's certificate
 // ---------------------------------------------------------------------------

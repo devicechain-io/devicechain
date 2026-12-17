@@ -198,7 +198,12 @@ func (api *Api) commandControlCoverage(ctx context.Context, tokens []string, ver
 	}
 	var coverage *ControlCoverage
 	ids := make(map[string]uint, len(tokens))
-	err := api.commandControlReadTx(ctx, func(tx *gorm.DB) error {
+	readTx := api.commandControlReadTx
+	if core.EvidenceWaitFromContext(ctx) {
+		// Only command-delivery's enqueue-time read asks to wait; a dispatch refresh refuses at once.
+		readTx = api.commandControlWaitTx
+	}
+	err := readTx(ctx, func(tx *gorm.DB) error {
 		devices := tx.WithContext(ctx).Model(&Device{}).Select("id", "token").Where("token IN ?", tokens)
 		head := tx.Model(&ControlClaimHead{}).Select("generation", "required_protocol", "coverage_epoch")
 		clock := gorm.Expr("NULL")

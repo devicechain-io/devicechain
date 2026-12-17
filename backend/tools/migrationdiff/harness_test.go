@@ -14,18 +14,8 @@ import (
 )
 
 func TestMigrationDiffHarnessHost(t *testing.T) {
-	script, err := os.ReadFile("../../../hack/migration-diff.sh")
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
 	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	for _, dir := range []string{"hack", "backend/tools/migrationdiff"} {
-		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	scriptPath := filepath.Join(root, "hack", "migration-diff.sh")
-	if err := os.WriteFile(scriptPath, script, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -50,21 +40,54 @@ func TestMigrationDiffHarnessHost(t *testing.T) {
 			if !slices.Equal(hosts, want) {
 				t.Errorf("migrationdiff hosts = %q, want %q", hosts, want)
 			}
-			markers := regexp.MustCompile(`(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ migration-diff (start .+|end .+)$|^(host=.+|go test)$`)
+			markers := regexp.MustCompile(`(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ migration-diff (start .+|end .+)$`)
 			var phases []string
 			for _, match := range markers.FindAllStringSubmatch(string(out), -1) {
-				phases = append(phases, match[1]+match[2])
+				phases = append(phases, match[1])
 			}
 			wantPhases := []string{
 				"start PostgreSQL setup", "end PostgreSQL setup",
-				"start migrationdiff verify", "host=" + tc.want, "end migrationdiff verify",
-				"start migrationdiff coverage", "host=" + tc.want, "end migrationdiff coverage",
-				"start migrationdiff replay", "host=" + tc.want, "end migrationdiff replay",
-				"start tenant-purge drill", "go test",
+				"start verify stage goldens", "start migrationdiff verify", "end migrationdiff verify", "end verify stage goldens",
+				"start verify stage coverage", "start migrationdiff coverage", "end migrationdiff coverage", "end verify stage coverage",
+				"start verify stage replay", "start migrationdiff replay", "end migrationdiff replay", "end verify stage replay",
+				"start verify stage migration_tests",
 				"start PostgreSQL cleanup", "end PostgreSQL cleanup",
 			}
 			if !slices.Equal(phases, wantPhases) {
 				t.Errorf("phase markers = %q, want %q\n%s", phases, wantPhases, out)
+			}
+		})
+	}
+}
+
+// A zero-exit replay command that produced no database verdict must never
+// publish a completion output for the matrix.
+func TestReplayPartRequiresLiveSummary(t *testing.T) {
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, suppress string }{
+		{"completed", ""}, {"zero-exit-no-replay", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "outputs")
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", migrationDiffHostFixture, "bash", filepath.ToSlash(scriptPath), "", "replay")
+			cmd.Env = append(cmd.Environ(), "NO_REPLAY_SUMMARY="+tc.suppress, "GITHUB_OUTPUT="+output)
+			log, err := cmd.CombinedOutput()
+			data, readErr := os.ReadFile(output)
+			if tc.suppress != "" {
+				if err == nil || !strings.Contains(string(log), "missing or duplicate replay verdict") || !os.IsNotExist(readErr) {
+					t.Fatalf("empty replay: exit %v, output %q, log\n%s", err, data, log)
+				}
+				return
+			}
+			// The fixture stubs only the replay stage, so the part stops at the next one
+			// (fleetpg). Reaching it proves the replay verdict was accepted first, and the
+			// part publishes nothing because it did not finish.
+			if err == nil || strings.Contains(string(log), "missing or duplicate replay verdict") ||
+				!strings.Contains(string(log), "Starting verify stage fleetpg") || !os.IsNotExist(readErr) {
+				t.Fatalf("replay with a live verdict: exit %v, output %q, log\n%s", err, data, log)
 			}
 		})
 	}
@@ -115,6 +138,8 @@ docker() {
 }
 
 go() {
+  if [[ "$2" == ./verifyplan ]]; then command go "$@"; return; fi
+  if [[ "$*" == *"-mode replay "* && -z "${NO_REPLAY_SUMMARY:-}" ]]; then echo "replay   1 migration(s) replay cleanly across 1 area(s); 0 known-bad confirmed still bad; 0 failing"; fi
   if [[ "$1" == test ]]; then printf 'go test\n'; return 99; fi
   while (( $# )); do
     if [[ "$1" == -host ]]; then printf 'host=%s\n' "$2"; return; fi
@@ -123,5 +148,5 @@ go() {
   return 1
 }
 
-source "$1" verify
+if [[ -n "${3:-}" ]]; then source "$1" verify "$3"; else source "$1" verify; fi
 `
