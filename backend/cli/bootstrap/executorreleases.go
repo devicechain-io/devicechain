@@ -24,8 +24,8 @@ import (
 // and drop it. Under their own manager, a re-enroll leaves them alone.
 const executorReleasesFieldManager = "dcctl-executor-releases"
 
-// approvedReleaseFrom is the enrollment entry for a release manifest: the release, its chart's
-// digest and every image it published, by digest.
+// approvedReleaseFrom binds the executor to the instance chart digest and every
+// image published by the release. The fleet chart has no role in this approval.
 func approvedReleaseFrom(m releasemanifest.Manifest) dcapi.ApprovedRelease {
 	entry := dcapi.ApprovedRelease{Release: m.Release, ChartDigest: m.Chart().Digest}
 	for _, image := range m.Images() {

@@ -66,6 +66,17 @@ func stampPinTestManifest(t *testing.T, m releasemanifest.Manifest) {
 	setPinTestStamp(t, m.Release, stamp)
 }
 
+func TestApprovedReleaseFromUsesInstanceChart(t *testing.T) {
+	m := pinTestManifest("v1.18.0", operator.ImageName)
+	m.Artifacts = append(m.Artifacts, releasemanifest.Artifact{
+		Name: "fleet-chart", Kind: releasemanifest.KindChart, Repository: "charts/devicechain-fleet", Digest: pinTestDigest("fleet-chart"),
+	})
+	stampPinTestManifest(t, m)
+	stamped, err := StampedReleaseManifest()
+	require.NoError(t, err)
+	require.Equal(t, pinTestDigest("chart"), approvedReleaseFrom(stamped).ChartDigest)
+}
+
 func TestUpgradeRendersReleaseIndexPins(t *testing.T) {
 	const version = "v1.18.1"
 	const profile = "full"

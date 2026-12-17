@@ -19,7 +19,9 @@ import (
 // output): every artifact the release publishes, by the name of its digest record and its path
 // under the registry. The matrix is what the release contract test in backend/k8s/functionalarea
 // already holds against the chart and the signature verifier, so generating from it means the
-// manifest names exactly what the release signs.
+// manifest names exactly what the matrix names. The manifest does not itself prove that any
+// artifact was signed or that a signature verified: signing and verification are the release
+// workflow's jobs, and each artifact is in the manifest only by the digest its push reported.
 type SignItem struct {
 	Artifact string `json:"artifact"`
 	Path     string `json:"path"`
@@ -96,7 +98,7 @@ func generate(release, registry string, sign []SignItem, refsDir string, schema 
 			return Manifest{}, fmt.Errorf("digest record %s names an artifact the sign matrix does not", e.Name())
 		}
 	}
-	if _, err := canonical(m); err != nil {
+	if err := m.sortAndValidate(); err != nil {
 		return Manifest{}, err
 	}
 	return m, nil
