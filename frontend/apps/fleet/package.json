@@ -1,0 +1,41 @@
+{
+  "name": "@devicechain/fleet",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "codegen": "node scripts/generate.mjs",
+    "lint": "eslint \"src/**/*.{ts,tsx}\""
+  },
+  "dependencies": {
+    "@devicechain/brand": "0.0.0-dev",
+    "@fontsource-variable/inter": "^5.3.1",
+    "i18next": "^27.2.5",
+    "i18next-browser-languagedetector": "^8.3.1",
+    "lucide-react": "^1.90.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-i18next": "^18.0.3",
+    "react-router-dom": "^7.18.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-i18next": "^6.1.5",
+    "jsdom": "^31.2.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.0"
+  }
+}

@@ -169,6 +169,7 @@ func stepDeclareInstance(ctx context.Context, st *State) error {
 		return err
 	}
 
+	sayValuesOverlay(out(ctx), st)
 	out(ctx).doing(fmt.Sprintf("declaring instance %q", st.Instance))
 	// 🔴 !OverLiveInstance, NOT true. A run is BUILDING the instance when step 3 found
 	// no configuration document or found the first-bootstrap record still there, and

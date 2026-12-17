@@ -81,6 +81,17 @@ class Workflow(unittest.TestCase):
         check = command(release, "Require a green perf verdict for this commit")
         for sha in ("abc", "", "old"):
             self.assertEqual(succeeds(check, PERF_SHA=sha, GITHUB_SHA="abc"), sha == "abc")
+        race = command(release, "Require a green full race verdict for this commit")
+        # Exercise the actual tag guard, including its copyable recovery command.
+        stub = ('git() { case "$1" in rev-parse) [[ "$2" == "$GITHUB_SHA^{commit}" ]] && echo "$TAG_SHA";; for-each-ref) echo release-test;; esac; }\n'
+                'go() { [[ "$*" == "run ./backend/core/cmd/release-race-check/main.go $TAG_SHA" ]] && return "$RESULT"; }\n')
+        for rc in (0, 1):
+            result = subprocess.run([shutil.which("bash"), "-ec", stub + race],
+                                    env=dict(os.environ, GITHUB_SHA="b" * 40, TAG_SHA="a" * 40, RESULT=str(rc)),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, rc, result.stderr)
+            if rc:
+                self.assertIn("gh workflow run ci.yml --ref release-test", result.stdout)
         verdict = command(workflow("perf"), "Name what went red")
         for result in ("success", "failure", "skipped", "cancelled"):
             for group in ("decoder", "settlement"):

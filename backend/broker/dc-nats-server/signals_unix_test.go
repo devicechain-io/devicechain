@@ -340,102 +340,27 @@ func TestCheckConfigFlag(t *testing.T) {
 	}
 }
 
-// slowStartStore writes a JetStream store whose recovery makes the next start take seconds:
-// streams streams, each recovered one by one inside Server.Start, before Run returns.
-func slowStartStore(t *testing.T, f fixture, streams int) {
-	t.Helper()
-	p := launch(t, f, "seed.log")
-	p.waitMetric(t, "dc_broker_mqtt_client_auth_probes_total", func(v int) bool { return v >= 1 })
-	sec, err := smoke.LoadSecrets(f.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	nc, err := smoke.ConnectService(f.dir, p.nats, sec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	js, err := nc.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < streams; i++ {
-		if _, err := js.AddStream(&nats.StreamConfig{Name: "SLOW" + strconv.Itoa(i), Subjects: []string{"slow." + strconv.Itoa(i)}, Storage: nats.FileStorage}); err != nil {
-			t.Fatalf("stream %d: %v", i, err)
-		}
-	}
-	nc.Close()
-	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.waitExit(t, 60*time.Second); err != nil {
-		t.Fatalf("seeding server exited %v", err)
-	}
-}
-
-// logStamp parses the timestamp of the first log line containing marker.
-func logStamp(t *testing.T, path, marker string) (time.Time, bool) {
-	t.Helper()
-	b, _ := os.ReadFile(path)
-	for _, line := range strings.Split(string(b), "\n") {
-		if !strings.Contains(line, marker) {
-			continue
-		}
-		// "[pid] 2026/10/26 21:47:03.637881 [INF] ..."
-		f := strings.Fields(line)
-		if len(f) < 3 {
-			continue
-		}
-		ts, err := time.ParseInLocation("2006/01/02 15:04:05.000000", f[1]+" "+f[2], time.Local)
-		if err == nil {
-			return ts, true
-		}
-	}
-	return time.Time{}, false
-}
-
-// TestSIGTERMDuringSlowStartExits: a SIGTERM that arrives while the server is still inside
-// Start, recovering its JetStream store, shuts it down at once, as upstream's handler (installed
-// at the end of NewServer) does. A signal loop started only after Run returned would leave the
-// signal waiting for the whole recovery, which on a large single-server store is minutes, and the
-// server would finish starting first. The store here holds enough streams for recovery to take a
-// visible fraction of a second; the assertion is that the server never reports itself ready.
+// Keep recovery blocked until after the exit assertion. A signal loop installed
+// after server.Run could never receive this SIGTERM while the FIFO is held.
 func TestSIGTERMDuringSlowStartExits(t *testing.T) {
-	f := newFixture(t)
-	slowStartStore(t, f, 4000)
-	p := launch(t, f, "slow-start.log")
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if _, ok := logStamp(t, p.log, "Starting JetStream"); ok {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the server never began starting JetStream")
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	sent := time.Now()
+	p, meta := blockedStartup(t)
+	// Opening the writer proves recovery reached this stream. Leave it open
+	// without writing anything, so recovery cannot read EOF or finish.
+	fd := openRecoveryWriter(t, meta)
+	defer syscall.Close(fd)
 	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.waitExit(t, 30*time.Second); err != nil {
 		t.Fatalf("exit after SIGTERM during start = %v, want 0", err)
 	}
-	// ORDER, not presence: "Server is ready" is logged by a defer in Server.Start, so it is
-	// printed even when a shutdown cut the start short (measured on CI: trapped, JetStream shut
-	// down, then the deferred "ready", then "Server Exiting"). What separates the fix from its
-	// absence is whether the signal was acted on before Start returned.
 	log := string(mustRead(t, p.log))
 	trapped := strings.Index(log, `Trapped "terminated" signal`)
 	if trapped < 0 {
 		t.Fatal("the server did not trap the SIGTERM")
 	}
 	if ready := strings.Index(log, "Server is ready"); ready >= 0 && ready < trapped {
-		// Tell the fixture being too fast apart from the defect: if the server was ready before
-		// the signal was even sent, recovery outran the test and proves nothing either way.
-		if at, ok := logStamp(t, p.log, "Server is ready"); ok && at.Before(sent) {
-			t.Fatalf("FIXTURE TOO FAST: the server was ready (%v) before the SIGTERM was sent (%v); raise the stream count in slowStartStore", at, sent)
-		}
-		t.Fatal("the server finished starting before acting on a SIGTERM sent during JetStream recovery: signals are not handled until Run returns")
+		t.Fatal("the server finished starting before acting on SIGTERM")
 	}
 }
 
@@ -494,6 +419,22 @@ func blockedStartup(t *testing.T) (*proc, string) {
 	})
 	p.waitLog(t, `Recovering JetStream state for account "APP"`)
 	return p, meta
+}
+
+// openRecoveryWriter can succeed only once the broker has opened its reader.
+func openRecoveryWriter(t *testing.T, meta string) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		fd, err := syscall.Open(meta, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			return fd
+		}
+		if !errors.Is(err, syscall.ENXIO) || time.Now().After(deadline) {
+			t.Fatalf("open recovery FIFO writer: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // changeConfig makes the next SIGHUP a FULL reload (a changed digest), the one that reaches
@@ -561,18 +502,7 @@ func TestDeferredSIGHUPRunsAfterStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.waitLog(t, "Lame duck mode is not entered: the client listener is not up")
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		fd, err := syscall.Open(meta, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
-		if err == nil {
-			_ = syscall.Close(fd)
-			break
-		}
-		if !errors.Is(err, syscall.ENXIO) || time.Now().After(deadline) {
-			t.Fatalf("open recovery FIFO writer: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	_ = syscall.Close(openRecoveryWriter(t, meta))
 	// EOF makes recovery skip this synthetic stream (it has no checksum file).
 	// This also proves that recovery actually reached the FIFO before startup resumed.
 	p.waitLog(t, "Missing stream checksum file")

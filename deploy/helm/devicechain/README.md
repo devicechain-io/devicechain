@@ -167,6 +167,13 @@ in the dedicated Secret. In v1.12 keep the `instance` entry too, with the same k
 | `metrics.natsBrokerHost` is required when `metrics.natsPodMonitor` is on | The PodMonitor's target namespace is derived from the broker hostname in the config. The chart would otherwise use its own default and monitor a namespace this instance may not use — collecting nothing, silently. |
 | `networkPolicy.externalConfigPorts` is required when `networkPolicy.enabled` is on | The egress rule's ports come from the config for the same reason. A port that does not match silently blocks the services' own egress, which presents as a broker or database outage. |
 
+In a document you write yourself, use each JSON key only once per object: the chart's checks read the
+last copy, while the services may combine both.
+
+The chart reads the live Secrets to check them, so it needs the cluster. `helm upgrade` and
+`helm upgrade --dry-run=server` run those checks. Plain `helm template` and `--dry-run=client`
+cannot, and render without a complaint.
+
 The chart also stops applying two transforms it normally performs while writing the
 document: it injects `infrastructure.shutdown` from the top-level
 `shutdownDrainSeconds` and `terminationGracePeriodSeconds`, and it removes
@@ -638,7 +645,7 @@ generated from the schema; do not edit it by hand.
 | --- | --- | --- | --- |
 | `profile` | string | `""` | A named profile, or empty to use enabledFunctionalAreas (or fall back to the default profile). 'default' is the standard system; 'full' ships every area. |
 | `enabledFunctionalAreas` | array | `[]` | Explicit set of functional areas; mutually exclusive with profile. |
-| `extraSecrets` | array | `[]` | Extra Opaque Secrets an operator wants rendered into the instance namespace (templates/extra-secrets.yaml), projected into a functional area via its extraEnv secretKeyRef. Values are held by the Helm release, so prefer a Secret managed outside the chart for anything sensitive. dcctl does not use this. |
+| `extraSecrets` | array | `[]` | Extra Opaque Secrets an operator wants rendered into the instance namespace (templates/extra-secrets.yaml), projected into a functional area via its extraEnv secretKeyRef. Values are held by the Helm release, so prefer a Secret managed outside the chart for anything sensitive. The chart refuses the name of a Secret that holds the instance's configuration or root key, or an enabled area's configuration. dcctl does not use this. |
 | `extraSecrets[].name` | string | - | Secret name, rendered in the instance namespace. |
 | `extraSecrets[].stringData` | object | - | Verbatim key→value entries. |
 | `instance` | object | - | Identity and configuration of this DeviceChain instance. |
@@ -680,7 +687,7 @@ generated from the schema; do not edit it by hand.
 | `instance.config.infrastructure.mcp.commandProposals` | boolean | - | FIXED, default off. Turns on agent command proposals (Preview). Enable it in an upgrade of its own after the release rollout completes: pods from an earlier release refuse this key. While it is off, command-delivery refuses command proposals and approvals; rejecting, reading, expiry and the kill path keep working, and MCP offers propose_command only while it is on. |
 | `instance.config.infrastructure.tokenAudience` | object | - | Which resource a token must be bound to. Every API plane checks the audience of the access token it is shown against the area it serves (or a registered MCP resource), and the authorization server checks the resource a client asks a token for. The chart derives areaBaseUrl and mcpResources itself and refuses a hand-set value for either; the other three keys are the operator's. |
 | `instance.config.infrastructure.tokenAudience.enforcement` | string | - | Token audiences are always enforced. Leave unset or set to enforce. Governs the authorization-server resource check and the plane audience check together. |
-| `instance.config.infrastructure.tokenAudience.unscopedClientCredentials` | string | - | For client_credentials requests that name a resource without a scope, observe (default) counts and logs them, and enforce refuses them. Set enforce only after every pod runs v1.18. A v1.17 pod refuses this value at startup. In v2.0, refusal becomes the default. |
+| `instance.config.infrastructure.tokenAudience.unscopedClientCredentials` | string | - | Accepts observe only and has no effect. To refuse client_credentials requests that name a resource without a scope, set functionalAreas.user-management.unscopedClientCredentials to enforce. |
 | `instance.config.infrastructure.tokenAudience.externalResources` | array | - | Resource servers outside the platform that validate DeviceChain tokens through the authorization server's JWKS endpoint. The authorization server may issue tokens bound to them; no DeviceChain plane accepts those tokens. Each entry is an https URL (http only for a loopback host) with a lowercase scheme and host, no query, fragment, percent-escape or trailing slash, that does not sit under the platform's own API address. |
 | `instance.config.infrastructure.tokenAudience.areaBaseUrl` | string | - | Derived by the chart: the ingress origin plus /api, set only when the origin is https or a loopback host. Refused if set by hand. |
 | `instance.config.infrastructure.tokenAudience.mcpResources` | array | - | Derived by the chart: the MCP area's resolved resource URL when that area is deployed. Refused if set by hand. |
@@ -820,6 +827,7 @@ generated from the schema; do not edit it by hand.
 | `blobStorage.mountAreas` | array | `["user-management","update-management"]` | Functional areas that mount the blob volume at the store directory (default: user-management and update-management). |
 | `functionalAreas` | object | see values.yaml | Per-functional-area settings, keyed by area name (user-management, device-management, event-sources and so on). Only enabled areas are rendered. Every key an area may set is listed under functionalAreas.&lt;area&gt;. |
 | `functionalAreas.<area>.serviceTokenCeilingMode` | string | - | user-management only. Startup mode for shared-secret service-token mints: observe counts all verdicts and preserves issuance; enforce refuses requests outside the caller's authority ceiling before signing. |
+| `functionalAreas.<area>.unscopedClientCredentials` | string | - | user-management only, from v1.18. For client_credentials requests that name a resource without a scope, observe counts and logs them, and enforce refuses them with invalid_scope. In v2.0, refusal becomes the default. |
 | `functionalAreas.<area>.evidenceSpoolMiB` | integer | - | device-management only. Size, in MiB, of the disk-backed emptyDir that a signed bulk-change evidence download is staged in before its first byte is sent (the root filesystem stays read-only). The 288 MiB minimum covers two 128 MiB downloads plus 32 MiB for filesystem overhead. Quota accounting counts unlinked files while they are open, and exceeding the emptyDir size limit can evict the pod. |
 | `functionalAreas.<area>.shareLinks` | object | - | dashboard-management only. Opt-in settings for public dashboard share links. |
 | `functionalAreas.<area>.shareLinks.tenants` | array | - | Tenant tokens allowed to use public dashboard share links. An empty list leaves them off. If extraEnv already sets DC_DASHBOARD_SHARE_LINK_TENANTS, that entry takes precedence. |
