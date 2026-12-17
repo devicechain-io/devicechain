@@ -1,6 +1,6 @@
 {
   "source": "ci push jobs with success; started-to-completed seconds, including setup",
-  "regenerate": "python3 hack/ci-go-batch.py regenerate /path/to/jobs.json > hack/ci-go-durations.json",
+  "regenerate": "python3 -I hack/ci-go-batch.py regenerate /path/to/timings.jsonl > durations.new",
   "first_started": "2026-11-18T17:34:55Z",
   "last_started": "2026-11-19T21:43:24Z",
   "push_runs": 20,

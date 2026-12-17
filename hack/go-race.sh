@@ -13,7 +13,7 @@
 # 🔴 WHY A SCRIPT AND NOT `run: go test -race ./...` BEHIND AN `if:`.
 #
 # The race step rides the per-module `go` matrix, so it is asked about every
-# workspace module and runs on every one the exempt set does not name. A step that
+# selected module and runs according to the event and the exempt set. A step that
 # skips renders in the GitHub UI as the same green tick as a step that ran, which
 # makes "this module was race checked" and "this module was never race checked"
 # indistinguishable at exactly the moment somebody wants to know. So the step is
@@ -35,7 +35,7 @@
 # fails on everything proves nothing either. Both go through do_module, the same
 # entry point the step calls, against a throwaway go.work holding the probes, so
 # the self-test proves the step's own call and not a copy of it. It runs in
-# `discover`, before the matrix fans out.
+# the CI self-tests job.
 #
 # This replaced backend/services/device-management/.github/workflows/test.yaml,
 # a workflow inherited from that service's pre-monorepo repository. It ran
@@ -253,6 +253,8 @@ EOF
 # --self-test — the standing negative control
 # ---------------------------------------------------------------------------
 do_self_test() {
+  # The synthetic runs choose their own event regardless of which workflow started this probe.
+  local GITHUB_EVENT_NAME=pull_request
   local tmp
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064 # expand tmp now, not at trap time
@@ -509,7 +511,7 @@ PREMISE
   fi
   echo "  ok: passed through"
 
-  echo "==> Self-test: a pull request's narrowed scope says so, and nothing else may narrow"
+  echo "==> Self-test: the verdict and the work match the event's scope"
   set +e
   out="$(DC_RACE_SCOPE=changed GITHUB_EVENT_NAME=pull_request probe_padded "" stub_race do_module clean ./a/ ./b/ 2>&1)"
   rc=$?
@@ -531,7 +533,7 @@ PREMISE
   fi
   echo "  ok: SKIPPED, nothing run"
   local ev sc
-  for ev in push schedule workflow_dispatch merge_group; do
+  for ev in push schedule workflow_dispatch; do
     for sc in changed none; do
       set +e
       out="$(DC_RACE_SCOPE=$sc GITHUB_EVENT_NAME=$ev probe_padded "" stub_race do_module clean ./a/ 2>&1)"
@@ -552,7 +554,15 @@ PREMISE
       return 1
     fi
   done
-  echo "  ok: push, schedule, dispatch and merge_group refuse a narrowed scope and race in full without one"
+  echo "  ok: push, schedule and dispatch refuse a narrowed scope and race in full without one"
+  out="$(DC_RACE_SCOPE=none GITHUB_EVENT_NAME=merge_group probe_padded "" stub_race do_module clean 2>&1)"
+  [[ "$out" == *"race: SKIPPED clean -- merge queue:"* && "$out" != *"race_test stubbed"* ]] || return 1
+  for sc in all changed; do
+    if DC_RACE_SCOPE=$sc GITHUB_EVENT_NAME=merge_group probe_padded "" stub_race do_module clean; then
+      echo "  FAIL: merge_group accepted $sc" >&2
+      return 1
+    fi
+  done
   for sc in bogus ""; do
     set +e
     out="$(DC_RACE_SCOPE=$sc GITHUB_EVENT_NAME=pull_request probe_padded "" stub_race do_module clean 2>&1)"
@@ -717,18 +727,25 @@ do_module() {
     return 0
   fi
 
-  # 🔴 DC_RACE_SCOPE: ON A PULL REQUEST ONLY, the race step may cover less than its leg.
+  # The merge queue skips race. A pull request can race a subset of its leg.
   # hack/ci-select.py plans, per leg, `all` (the leg's own packages: the default, and the only
-  # value any other event may use), `changed` (the packages given, which are the leg's packages
+  # value on a nightly, dispatch or push), `changed` (the packages given, which are the leg's packages
   # holding a changed Go file or directly importing one) or `none` (no such package in this leg).
   # Each says so in its own verdict word, so a partial or skipped race can never read as COVERED:
   #
   #   race: PARTIAL <module> -- go test -race ... <packages> (...)
   #   race: SKIPPED <module> -- pull request: ...
   #
-  # A narrowed scope on any event but a pull request is refused: the merge queue's full race is the net
-  # that catches what a pull request's narrowed one did not reach, so it must never narrow.
+  # Full runs must catch races outside the pull request scope.
   local scope="${DC_RACE_SCOPE:-all}"
+  if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+    if [ "$scope" != none ]; then
+      echo "::error::merge_group requires DC_RACE_SCOPE=none for $module" >&2
+      return 1
+    fi
+    echo "race: SKIPPED $module -- merge queue: full race runs nightly and before tagging"
+    return 0
+  fi
   case "$scope" in
     all) ;;
     changed | none)
@@ -743,7 +760,7 @@ do_module() {
       ;;
   esac
   if [ "$scope" = none ]; then
-    echo "race: SKIPPED $module -- pull request: no package of this leg contains, or directly imports, a changed Go file (hack/ci-select.py); main runs it in full"
+    echo "race: SKIPPED $module -- pull request: no package of this leg contains, or directly imports, a changed Go file (hack/ci-select.py); the nightly runs it in full"
     return 0
   fi
   if [ "$scope" = changed ] && [ "$#" -eq 0 ]; then
@@ -757,7 +774,7 @@ do_module() {
   local shown="${targets[*]}"
   if [ "${#shown}" -gt 300 ]; then shown="${shown:0:300}... (${#targets[@]} args)"; fi
   if [ "$scope" = changed ]; then
-    echo "race: PARTIAL $module -- ${RACE_TEST[*]} $shown (pull request: the packages holding a changed Go file and their direct importers; main runs the rest)"
+    echo "race: PARTIAL $module -- ${RACE_TEST[*]} $shown (pull request: the packages holding a changed Go file and their direct importers; the nightly runs the rest)"
   else
     echo "race: COVERED $module -- ${RACE_TEST[*]} $shown"
   fi

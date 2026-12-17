@@ -72,9 +72,14 @@ def inspect(jobs):
         if jobs[job].get("needs") != "discover" or jobs[job].get("if") != "needs.discover.outputs.demo_checks != 'false'":
             raise ValueError(f"{job} must run unless explicitly excluded by discover")
     steps = gate.get("steps") or []
-    if len(steps) != 1 or not steps[0].get("run"):
-        raise ValueError("expected the ci-complete verdict step")
-    step = steps[0]
+    verdicts = [step for step in steps if "run" in step]
+    if [step.get("name") for step in verdicts] != ["every job succeeded", "Verify full race coverage"]:
+        raise ValueError("expected both ci-complete verdicts")
+    step, race = verdicts
+    if (race.get("if") != "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+            or race.get("continue-on-error", False) is not False
+            or race["run"] != 'python3 -I hack/ci-go-batch.py verify-race "$RUNNER_TEMP/race-evidence"'):
+        raise ValueError("full-race runs must verify their recorded coverage")
     if "if" in step or step.get("continue-on-error", False) is not False:
         raise ValueError("conditional or tolerated verdict")
     if step.get("env", {}).get("NEEDS") != "${{ toJSON(needs) }}":
@@ -136,6 +141,8 @@ def self_test():
             s for s in j["integration"]["steps"] if "hack/integration-tests.sh" in s.get("run", "")
         ).update({"continue-on-error": True})),
         ("tolerated verdict", lambda j, g: g["steps"][0].update({"continue-on-error": True})),
+        ("nightly skips race verification", lambda j, g: g["steps"][-1].update({"if": "false"})),
+        ("no-op race verification", lambda j, g: g["steps"][-1].update(run="true")),
         ("no-op verdict", lambda j, g: g["steps"][0].update(run="true")),
         ("PostgreSQL 17 migrations skip always tolerated", lambda j, g: g["steps"][0].update(
             run=g["steps"][0]["run"].replace('"migrations","migrations-pg17","migrations-timescaledb-next"] | index($job)) != null and $d.outputs.migrations == "false"', '"migrations","migrations-pg17","migrations-timescaledb-next"] | index($job)) != null and true'))),
