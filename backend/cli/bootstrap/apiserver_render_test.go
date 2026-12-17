@@ -724,6 +724,72 @@ func TestInlineRootKeyHelmUpgradeAcceptsMetadataChanges(t *testing.T) {
 	}
 }
 
+// A release from before the refusal can own an area's configuration Secret through extraSecrets.
+// The refusal tells its operator to annotate the live Secret and remove the entry. Follow that on
+// one instance and leave the annotation out on the other: Helm keeps the first Secret and deletes
+// the second, so the annotation is what carries it across.
+func TestAnAreaSecretLeavesExtraSecretsOnlyWithTheKeepAnnotation(t *testing.T) {
+	t.Parallel()
+	c, kubeconfig := renderAPIServer(t)
+	cfg := helmInto(t, kubeconfig)
+	for instance, annotate := range map[string]bool{"kept": true, "dropped": false} {
+		name := "dci-" + instance + "-config-automation"
+		older := chartOfItsOwn(t)
+		allowed := 0
+		for _, template := range older.Templates {
+			if template.Name == "templates/extra-secrets.yaml" {
+				const refusal = "{{- if has $name $areaSecrets }}"
+				allowed = strings.Count(string(template.Data), refusal)
+				template.Data = []byte(strings.Replace(string(template.Data), refusal, "{{- if false }}", 1))
+			}
+		}
+		if allowed != 1 {
+			t.Fatalf("the refusal was found %d times in extra-secrets.yaml", allowed)
+		}
+		vals, _, err := releaseValues(t.Context(), older, profileState(false, false, "full")(instance), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vals["extraSecrets"] = []interface{}{map[string]interface{}{
+			"name": name, "stringData": map[string]interface{}{"instance": "{}"},
+		}}
+		if _, err := installProfile(t, cfg, c, older, instance, vals); err != nil {
+			t.Fatalf("%s: installing the older release: %v", instance, err)
+		}
+
+		key := client.ObjectKey{Namespace: InstanceNamespace(instance), Name: name}
+		_, err = upgradeRelease(t, nil, cfg, helmReleaseNameFor(instance), chartOfItsOwn(t), vals)
+		command := "kubectl -n " + key.Namespace + " annotate secret " + name + " helm.sh/resource-policy=keep"
+		if err == nil || !strings.Contains(err.Error(), command) {
+			t.Fatalf("%s: upgrading with the entry: want a refusal naming `%s`, got %v", instance, command, err)
+		}
+		var secret corev1.Secret
+		if err := c.Get(t.Context(), key, &secret); err != nil {
+			t.Fatalf("%s: the older release did not write the Secret: %v", instance, err)
+		}
+		if annotate {
+			if secret.Annotations == nil {
+				secret.Annotations = map[string]string{}
+			}
+			secret.Annotations["helm.sh/resource-policy"] = "keep"
+			if err := c.Update(t.Context(), &secret); err != nil {
+				t.Fatal(err)
+			}
+		}
+		delete(vals, "extraSecrets")
+		if _, err := upgradeRelease(t, nil, cfg, helmReleaseNameFor(instance), chartOfItsOwn(t), vals); err != nil {
+			t.Fatalf("%s: upgrading without the entry: %v", instance, err)
+		}
+		err = c.Get(t.Context(), key, &secret)
+		if annotate && err != nil {
+			t.Errorf("the annotated Secret did not survive the upgrade: %v", err)
+		}
+		if !annotate && !apierrors.IsNotFound(err) {
+			t.Errorf("Helm no longer deletes the Secret without the annotation (%v), so this test proves nothing", err)
+		}
+	}
+}
+
 // The full profile at the longest instance name dcctl accepts, installed into a real API server with
 // its hooks created as objects: the migration Job's shortened name, its document copies and its pod
 // template are accepted like everything else the chart renders. A render cannot see the server's

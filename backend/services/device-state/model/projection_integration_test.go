@@ -236,15 +236,13 @@ func TestABatchFoldsIntoARowAnotherWriterCreatedMeanwhileOnPostgres(t *testing.T
 	api := newPostgresProjectionApi(t, "race")
 	t0 := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 	armed := true
-	if err := api.RDB.Database.Callback().Raw().Before("gorm:raw").Register("test:create_meanwhile", func(tx *gorm.DB) {
-		if !armed || !writesDeviceStates(tx) {
+	beforeDeviceStatesWrite(t, api.RDB.Database, "test:create_meanwhile", func(tx *gorm.DB) {
+		if !armed {
 			return
 		}
 		armed = false
 		theirRowPG(t, tx, "race-1", t0)
-	}); err != nil {
-		t.Fatalf("register callback: %v", err)
-	}
+	})
 	if err := api.MergeProjectionBatch(context.Background(), []ProjectionUpdate{
 		{Tenant: "acme", DeviceToken: "race-1", OccurredAt: t0.Add(time.Minute), Identity: DeviceIdentity{Source: "mqtt1"},
 			Presence: &PresenceTransition{Claim: presence.ClaimConnected, SessionId: 1, OccurredAt: t0.Add(time.Minute)}},
@@ -271,15 +269,13 @@ func TestAHeartbeatBatchFoldsIntoARowAnotherWriterCreatedMeanwhileOnPostgres(t *
 	api := newPostgresProjectionApi(t, "hbrace")
 	t0 := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 	armed := true
-	if err := api.RDB.Database.Callback().Raw().Before("gorm:raw").Register("test:create_meanwhile", func(tx *gorm.DB) {
-		if !armed || !writesDeviceStates(tx) {
+	beforeDeviceStatesWrite(t, api.RDB.Database, "test:create_meanwhile", func(tx *gorm.DB) {
+		if !armed {
 			return
 		}
 		armed = false
 		theirRowPG(t, tx, "race-1", t0)
-	}); err != nil {
-		t.Fatalf("register callback: %v", err)
-	}
+	})
 	counter := rdbtest.NewStatementCounter("FOR UPDATE")
 	counted := NewApi(&rdb.RdbManager{Database: api.RDB.Database.Session(&gorm.Session{Logger: counter})})
 	counter.Reset()
@@ -337,9 +333,7 @@ func holdsRowUntilCommit(t *testing.T, name string, afterCreate bool, batch func
 		}
 	}
 	if afterCreate {
-		if err := api.RDB.Database.Callback().Raw().After("gorm:raw").Register("test:write_meanwhile", fire); err != nil {
-			t.Fatalf("register callback: %v", err)
-		}
+		afterDeviceStatesWrite(t, api.RDB.Database, "test:write_meanwhile", fire)
 	} else {
 		if err := api.RDB.Database.Callback().Query().After("gorm:query").Register("test:write_meanwhile", fire); err != nil {
 			t.Fatalf("register callback: %v", err)

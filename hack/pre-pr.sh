@@ -94,6 +94,7 @@ redlines|http-routing: declarative-only and remediation red lines|go|^(backend|d
 mojibake|http-routing: no cp1252 mojibake in tracked text|git|\.(go|md|mdx|ts|tsx|js|mjs|json|ya?ml|sh|py|graphql|graphqls|cs|txt)$|^hack/check-mojibake\.sh$
 duplicate-indexes|migrations: no duplicate index in a golden schema|git|^backend/.*(golden|schema|migrat|baseline).*|^hack/check-duplicate-indexes\.sh$
 action-pins|actions: every action reference pinned to a SHA|git|^\.github/|^hack/check-action-pins\.sh$
+workflow-script-modes|actions: every hack/ script a workflow runs directly is executable|git|^\.github/|^hack/
 go-test-timeouts|actions: every go test has an explicit -timeout below its job's timeout-minutes|git|^\.github/workflows/|^hack/
 image-pins|actions: every image a script pulls pinned by digest|git|\.sh$|^\.github/|^hack/check-image-pins\.sh$
 loadtest-l3-tenants|actions: load-test gate tenant count|git|^\.github/workflows/|^hack/check-loadtest-l3-tenants\.sh$
@@ -419,6 +420,11 @@ run_duplicate_indexes() {
   selftest_if_changed '^hack/check-duplicate-indexes\.sh$' hack/check-duplicate-indexes.sh --self-test
   hack/check-duplicate-indexes.sh
 }
+run_workflow_script_modes() {
+  selftest_if_changed '^hack/check-workflow-script-modes\.sh$' hack/check-workflow-script-modes.sh --self-test
+  hack/check-workflow-script-modes.sh
+}
+
 run_action_pins() {
   selftest_if_changed '^hack/check-action-pins\.sh$' hack/check-action-pins.sh --self-test
   hack/check-action-pins.sh

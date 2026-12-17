@@ -415,7 +415,7 @@ selftest_cd() (
     jq -jr '.variables.r.token' >&2
     echo '{"createCommandBatch":{"batch":{"accepted":1}}}'
   }
-  sleep() { [[ "$1" == 2 ]] || die "wrong retry wait"; }
+  sleep() { [[ "$1" == 2 || ( "$outcome" == missing && "$1" == .3 ) ]] || die "wrong retry wait"; }
   sql() {
     [[ "$1" == cd && "$2" == *"b.token='r-$sequence'"* ]] || die "wrong command"
     if [[ "$2" == *delivery_attempts* ]]; then
@@ -425,6 +425,7 @@ selftest_cd() (
     [[ "$2" == *"j.effect_id=c.token AND j.attempt=c.id"* ]] || die "wrong receipt"
     local row='"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE","claim_token":""'
     case "$outcome:$sequence" in
+      missing:*) return 0 ;;
       wrong:*|wrong_final:2) row='"result":"ADMITTED","reason":"NONE","claim_token":""' ;;
       timeout:*) row='"result":"UNKNOWN","reason":"TIMEOUT","claim_token":""' ;;
       token:*) row='"result":"UNKNOWN","reason":"CLAIM_STORE_UNAVAILABLE","claim_token":"h"' ;;
@@ -432,10 +433,11 @@ selftest_cd() (
     esac
     echo '[{"mode":"SHADOW","action":"CONTINUE","baseline":"COMMITTED",'"$row"'}]'
   }
-  for outcome in clean busy stuck wrong wrong_final timeout token attempts; do
+  for outcome in clean busy stuck wrong wrong_final timeout token attempts missing; do
     rc=0
     got="$(write_effect "$cd_area" "$cd_url" 2>&1 >/dev/null)" || rc=$?
     case "$outcome" in
+      missing) want='1:r-1claim rig: no winning receipt for r-1' ;;
       clean) want='0:r-1' ;;
       busy) want='0:r-1r-2' ;;
       stuck) want='1:r-1r-2claim rig: the claim store stayed unavailable for r-2 (2 writes)' ;;

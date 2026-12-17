@@ -65,11 +65,11 @@ func TestFleetOperationModelsMatchThePostgresSchema(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
 	db := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
 	base := map[string]string{
-		"integer": "int4", "bigint": "int8", "bigserial": "int8", "varchar": "varchar", "text": "text",
+		"smallint": "int2", "integer": "int4", "bigint": "int8", "bigserial": "int8", "varchar": "varchar", "text": "text",
 		"timestamptz": "timestamptz", "boolean": "bool",
 	}
 	for _, m := range []any{&FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{}, &FleetOperationLine{}, &FleetOperationEvent{},
-		&FleetOperationCounter{}, &FleetOperationWave{}} {
+		&FleetOperationCounter{}, &FleetOperationWave{}, &FleetOperationStripe{}, &FleetOperationFormat{}} {
 		stmt := &gorm.Statement{DB: db}
 		require.NoError(t, stmt.Parse(m))
 		columns, err := db.Migrator().ColumnTypes(m)

@@ -151,3 +151,24 @@ func TestColumnarUpsertWritesNothingAcrossTenantsOnPostgres(t *testing.T) {
 		require.Equal(t, map[string]string{"acme": "acme-only", "globex": "l-k"}[r.TenantId], r.Label)
 	}
 }
+
+// UpsertFresh names exactly the rows the statement INSERTED: not a row its conflict arm
+// rewrote, not one the guard left alone, and not another tenant's row with the same key.
+func TestColumnarUpsertFreshNamesOnlyInsertedRowsOnPostgres(t *testing.T) {
+	db := colUpPG(t)
+	ctx := tenantCtx("acme")
+	_, err := colUps.Upsert(db.WithContext(ctx), upRows(10, "held", "moved"))
+	require.NoError(t, err)
+	_, err = colUps.Upsert(db.WithContext(tenantCtx("other")), upRows(1, "elsewhere"))
+	require.NoError(t, err)
+	n, fresh, err := colUps.UpsertFresh(db.WithContext(ctx),
+		[]*colUp{upRow("held", 4), upRow("moved", 11), upRow("new", 1), upRow("elsewhere", 1)})
+	require.NoError(t, err)
+	require.EqualValues(t, 3, n)
+	require.ElementsMatch(t, []string{"new", "elsewhere"}, fresh)
+
+	n, fresh, err = colUps.UpsertFresh(db.WithContext(ctx), []*colUp{upRow("held", 4)})
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.Empty(t, fresh)
+}

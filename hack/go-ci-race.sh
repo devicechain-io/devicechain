@@ -8,6 +8,13 @@ args_file="$2"
 output_dir="$3"
 mkdir -p "$output_dir"
 cd "$GITHUB_WORKSPACE"
+# Validate the requested scope before a PR package-resolution fallback can change it.
+case "$GITHUB_EVENT_NAME/$DC_RACE_SCOPE" in
+  merge_group/none|pull_request/changed|pull_request/none|pull_request/all) ;;
+  merge_group/*) echo "::error::merge queue must skip race for $MODULE"; exit 1 ;;
+  */all) ;;
+  *) echo "::error::$GITHUB_EVENT_NAME refuses $DC_RACE_SCOPE race scope for $MODULE"; exit 1 ;;
+esac
 case "$DC_RACE_SCOPE" in
   all) mapfile -t args < "$args_file" ;;
   changed)
@@ -31,10 +38,10 @@ case "$DC_RACE_SCOPE" in
   none) args=() ;;
   *) echo "::error::race_scope is '$DC_RACE_SCOPE', not all, changed or none"; exit 1 ;;
 esac
-# Collect weights only from complete merge-queue bootstrap shards. Leave
+# Collect weights only from full-race bootstrap shards. Leave
 # narrowed PR race arguments and all other packages alone.
 timed=false
-if [[ "$GITHUB_EVENT_NAME" == merge_group && "$MODULE" == backend/cli && "$DC_RACE_SCOPE" == all &&
+if [[ ( "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ) && "$MODULE" == backend/cli && "$DC_RACE_SCOPE" == all &&
       "${args[0]:-}" == -run && "${args[2]:-}" == ./bootstrap/ ]]; then
   args=(-json "${args[@]}")
   timed=true
@@ -53,17 +60,16 @@ if [[ "$timed" == true ]]; then
       {(.[0][0]): ([1, ((map(.[1]) | add) * 1000 | ceil)] | max)}) | add')"
   export test_ms
 fi
-# Fixed strings, not a pattern: the module path is data, and a regex
-# here would only be one metacharacter away from matching the wrong
-# module or nothing at all.
-if grep -qF "race: COVERED $MODULE " "$output_dir/go-race.log" \
-   || grep -qF "race: NOT COVERED $MODULE " "$output_dir/go-race.log"; then
-  :
-elif [ "$GITHUB_EVENT_NAME" = pull_request ] \
-   && { grep -qF "race: PARTIAL $MODULE " "$output_dir/go-race.log" || grep -qF "race: SKIPPED $MODULE " "$output_dir/go-race.log"; }; then
-  :
-else
-  echo "::error::the race step reached the end without recording a verdict this $GITHUB_EVENT_NAME run may accept for $MODULE. Its green tick would mean nothing, so it fails instead."
-  exit 1
-fi
+# Capture exactly one verdict from the successful command, including its module.
+race_verdict="$(awk -v module="$MODULE" '
+  $1 == "race:" && $3 == module && $4 == "--" {print $2}
+  $1 == "race:" && $2 == "NOT" && $3 == "COVERED" && $4 == module && $5 == "--" {print "EXEMPT"}
+' "$output_dir/go-race.log")"
+case "$GITHUB_EVENT_NAME/$race_verdict" in
+  */EXEMPT|merge_group/SKIPPED|pull_request/PARTIAL|pull_request/SKIPPED) ;;
+  merge_group/*) echo "::error::expected SKIPPED for $MODULE, got $race_verdict"; exit 1 ;;
+  */COVERED) ;;
+  *) echo "::error::unexpected race verdict '$race_verdict' for $MODULE on $GITHUB_EVENT_NAME"; exit 1 ;;
+esac
+export race_verdict
 bash "$GITHUB_WORKSPACE/hack/go-ci-time.sh" "$MODULE" race "$started"

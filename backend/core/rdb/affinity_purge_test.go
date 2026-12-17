@@ -32,7 +32,7 @@ func TestAffinityPurgeACLRejectsAnyUnexpectedGrantee(t *testing.T) {
 
 func TestAffinityPurgeRoutinesArePinnedAndNarrow(t *testing.T) {
 	require.Len(t, affinityPurgeRoutines, 3)
-	for i, routine := range slices.Concat(affinityPurgeRoutines, affinityPurgeApprovedAhead) {
+	for i, routine := range slices.Concat(affinityPurgeRoutines, affinityPurgeApprovedPrevious) {
 		t.Run(fmt.Sprintf("%d-%s", i, routine.name), func(t *testing.T) {
 			require.Contains(t, routine.createSQL(), `SECURITY DEFINER SET search_path = pg_catalog AS $purge$`)
 			catalog := affinityPurgeDefiner{
@@ -80,39 +80,37 @@ func TestAffinityPurgeRoutinesUseTenantPredicates(t *testing.T) {
 	}
 }
 
-// The installed sweep body is the one v1.16 installs and approves, byte for byte: a pod of the
-// previous release that restarts mid-roll refuses any other. The body approved ahead is the next
-// release's, which also deletes pending_ownerships. Both are pinned: changing either is a
-// rolling-upgrade change in its own right (see affinityPurgeApprovedAhead).
+// The installed sweep body is the one v1.17 approves ahead, byte for byte: a v1.17 pod that
+// restarts mid-roll refuses any other. v1.17's own body stays approved. Both are pinned: changing
+// either is a rolling-upgrade change in its own right (see affinityPurgeRoutines).
 func TestAffinitySweepBodiesArePinned(t *testing.T) {
 	digest := func(body string) string {
 		sum := sha256.Sum256([]byte(body))
 		return hex.EncodeToString(sum[:])
 	}
-	require.Equal(t, "cd039f906ac322255f70d2becca16c65084c6730e82afcd2c0ed11d22fdabf8e", digest(affinitySweepBody()),
-		"the installed sweep body changed; a previous release's pod would refuse it")
-	require.Len(t, affinityPurgeApprovedAhead, 1)
-	ahead := affinityPurgeApprovedAhead[0]
-	require.Equal(t, AffinitySweep, ahead.name)
-	require.Equal(t, "747d9e663c239123444ed30d1cbe1c864c000f4a4f1e715435b077d381f0d82f", digest(ahead.body),
-		"the sweep body approved for the next release changed")
-	require.Contains(t, ahead.body, `DELETE FROM "device-state"."pending_ownerships" WHERE tenant_id = $1;`)
-	require.NotContains(t, affinitySweepBody(), "pending_ownerships", "this release does not install the next body")
-	require.Equal(t, affinityPurgeTables, slices.DeleteFunc(slices.Clone(affinityPurgeTablesAhead),
-		func(table string) bool { return table == "pending_ownerships" }), "the next body differs by that table only")
+	require.Equal(t, "747d9e663c239123444ed30d1cbe1c864c000f4a4f1e715435b077d381f0d82f", digest(affinitySweepBody()),
+		"the installed sweep body changed; a v1.17 pod would refuse it")
+	require.Len(t, affinityPurgeApprovedPrevious, 1)
+	previous := affinityPurgeApprovedPrevious[0]
+	require.Equal(t, AffinitySweep, previous.name)
+	require.Equal(t, "cd039f906ac322255f70d2becca16c65084c6730e82afcd2c0ed11d22fdabf8e", digest(previous.body),
+		"v1.17's sweep body changed; this release's pods would refuse a database v1.17 bootstrapped")
+	require.Contains(t, affinitySweepBody(), `DELETE FROM "device-state"."pending_ownerships" WHERE tenant_id = $1;`)
+	require.Equal(t, affinityPurgeTablesPrevious, slices.DeleteFunc(slices.Clone(affinityPurgeTables),
+		func(table string) bool { return table == "pending_ownerships" }), "the bodies differ by that table only")
 }
 
-// The verifier accepts the installed body and the next release's, and nothing else under the
+// The verifier accepts the installed body and the previous release's, and nothing else under the
 // sweep's name; only the installed one is created by the bootstrap.
-func TestAffinityVerifierApprovesTheInstalledAndTheNextSweepBody(t *testing.T) {
+func TestAffinityVerifierApprovesTheInstalledAndThePreviousSweepBody(t *testing.T) {
 	row := func(body string) affinityPurgeDefiner {
 		return affinityPurgeDefiner{Schema: "device-state", Name: AffinitySweep, OwnerMatches: true,
 			OneTextArg: true, Pinned: true, Body: body, Language: "plpgsql", Result: "jsonb"}
 	}
 	require.True(t, row(affinitySweepBody()).approved(), "installed body")
-	require.True(t, row(affinityPurgeApprovedAhead[0].body).approved(), "next release's body")
-	require.False(t, row(affinityPurgeApprovedAhead[0].body+" ").approved())
-	other := slices.Clone(affinityPurgeTablesAhead)
+	require.True(t, row(affinityPurgeApprovedPrevious[0].body).approved(), "previous release's body")
+	require.False(t, row(affinityPurgeApprovedPrevious[0].body+" ").approved())
+	other := slices.Clone(affinityPurgeTables)
 	other = append(other, "latest_texts")
 	require.False(t, row(affinitySweepBodyFor(other)).approved())
 	installed := 0

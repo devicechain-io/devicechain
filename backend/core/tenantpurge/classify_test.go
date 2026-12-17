@@ -42,6 +42,7 @@ func TestFleetPurgeDeletesLinesBeforeCounters(t *testing.T) {
 	plan, err := classify([]column{
 		col(schema, "fleet_operation_counters", "tenant_id", "character varying"),
 		col(schema, "fleet_operation_lines", "tenant_id", "character varying"),
+		col(schema, "fleet_operation_stripes", "tenant_id", "character varying"),
 		col(schema, "fleet_operation_waves", "tenant_id", "character varying"),
 	}, nil, nil)
 	require.NoError(t, err)
@@ -50,7 +51,7 @@ func TestFleetPurgeDeletesLinesBeforeCounters(t *testing.T) {
 		require.Equal(t, ClassDirect, entry.Class)
 		tables = append(tables, entry.Table.Name)
 	}
-	require.Equal(t, []string{"fleet_operation_lines", "fleet_operation_counters", "fleet_operation_waves"}, tables)
+	require.Equal(t, []string{"fleet_operation_lines", "fleet_operation_counters", "fleet_operation_stripes", "fleet_operation_waves"}, tables)
 }
 
 func TestDeviceTokenDownstreamCheckpointIsExempt(t *testing.T) {

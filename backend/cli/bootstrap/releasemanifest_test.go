@@ -42,7 +42,7 @@ func TestTheReleaseGuardEnforcesTheTagLength(t *testing.T) {
 	}
 	for _, n := range []int{64, 65} {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
-			tag := "v1.16.0-rc." + strings.Repeat("1", n-len("v1.16.0-rc."))
+			tag := "v1.18.0-rc." + strings.Repeat("1", n-len("v1.18.0-rc."))
 			output := filepath.Join(t.TempDir(), "github-output")
 			cmd := exec.CommandContext(t.Context(), "bash", "-e", "-o", "pipefail", "-c", guard)
 			cmd.Env = append(os.Environ(), "GITHUB_REF_NAME="+tag, "GITHUB_OUTPUT="+filepath.ToSlash(output))

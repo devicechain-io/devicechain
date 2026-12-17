@@ -187,26 +187,14 @@ func sayDevAllowEgress(c console, st *State) {
 }
 
 // recordDevAllowEgress writes (or removes) the annotation, a compare-and-swap like every
-// declaration write.
+// declaration write. The bootstrap uses it; an upgrade records it with its version.
 func recordDevAllowEgress(ctx context.Context, dyn dynamic.Interface, instance string, list []string,
 	confirm func(context.Context) error) error {
 	return updateInstanceMetadata(ctx, dyn, instance, "the development egress allowance", confirm, func(inst *dcv1beta1.Instance) (bool, error) {
-		if len(list) == 0 {
-			if _, had := inst.Annotations[AnnotationDevAllowEgress]; !had {
-				return false, nil
-			}
-			delete(inst.Annotations, AnnotationDevAllowEgress)
-			return true, nil
-		}
 		if inst.Annotations == nil {
 			inst.Annotations = map[string]string{}
 		}
-		enc := strings.Join(list, ",")
-		if inst.Annotations[AnnotationDevAllowEgress] == enc {
-			return false, nil
-		}
-		inst.Annotations[AnnotationDevAllowEgress] = enc
-		return true, nil
+		return setOrDelete(inst.Annotations, AnnotationDevAllowEgress, strings.Join(list, ",")), nil
 	})
 }
 
