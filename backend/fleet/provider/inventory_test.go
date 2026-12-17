@@ -104,13 +104,26 @@ func (s oneInstanceStore) AdoptionTarget(_ context.Context, _, _, _ string) (Inv
 	return s.record, nil
 }
 
+func (oneInstanceStore) RecordPlan(context.Context, InventoryRecord, Actor, string, time.Time) error {
+	return nil
+}
+
+func (oneInstanceStore) AcceptPlan(context.Context, string, Actor, string, ResolveAreas, time.Duration) error {
+	return ErrNotFound
+}
+
 func previewRequest(t *testing.T, h http.Handler, method, path string, body any, status int) []byte {
+	t.Helper()
+	return projectRequest(t, h, method, "project-a", path, body, status)
+}
+
+func projectRequest(t *testing.T, h http.Handler, method, project, path string, body any, status int) []byte {
 	t.Helper()
 	data, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest(method, "/provider/v1/projects/project-a"+path, bytes.NewReader(data))
+	r := httptest.NewRequest(method, "/provider/v1/projects/"+project+path, bytes.NewReader(data))
 	r.Header.Set("Authorization", "Bearer test")
 	resp := httptest.NewRecorder()
 	h.ServeHTTP(resp, r)

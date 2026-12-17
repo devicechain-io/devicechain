@@ -25,11 +25,12 @@ import (
 var openAPI []byte
 
 const (
-	PermissionRead = "inventory:read"
-	PermissionPlan = "adoption:plan"
-	defaultPage    = 50
-	maxPage        = 100
-	planLifetime   = 15 * time.Minute
+	PermissionRead   = "inventory:read"
+	PermissionPlan   = "adoption:plan"
+	PermissionAccept = "adoption:accept"
+	defaultPage      = 50
+	maxPage          = 100
+	planLifetime     = 15 * time.Minute
 )
 
 type Actor struct {
@@ -77,12 +78,14 @@ func ActorFromIdentity(claims *auth.Claims, issuer string) (Actor, error) {
 // VerifyToken validates a bearer token for the configured provider audience.
 type VerifyToken func(ctx context.Context, token string) (Actor, error)
 
-// Store reads provider-owned data. Every lookup is scoped to the requested project.
+// Store scopes inventory and adoption to a provider project.
 type Store interface {
 	Authorized(context.Context, string, Actor, string) (bool, error)
 	List(context.Context, string, string, string, int) ([]InventoryRecord, error)
 	Get(context.Context, string, string) (InventoryRecord, error)
 	AdoptionTarget(context.Context, string, string, string) (InventoryRecord, error)
+	RecordPlan(context.Context, InventoryRecord, Actor, string, time.Time) error
+	AcceptPlan(context.Context, string, Actor, string, ResolveAreas, time.Duration) error
 }
 
 // ResolveAreas resolves a declaration against the trusted catalog for a particular release.
@@ -149,6 +152,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET "+project+"/instances/{id}/capabilities", h.require(PermissionRead, h.capabilities))
 	mux.HandleFunc("GET "+project+"/releases/{release}/profiles", h.require(PermissionRead, h.profiles))
 	mux.HandleFunc("POST "+project+"/instance-plans", h.require(PermissionPlan, h.plan))
+	mux.HandleFunc("POST "+project+"/instance-adoptions", h.require(PermissionAccept, h.accept))
 	mux.HandleFunc("POST "+project+"/instances", h.require(PermissionPlan, unavailable))
 	mux.HandleFunc("POST "+project+"/instances/{id}/operations", h.require(PermissionPlan, unavailable))
 	return mux
@@ -369,11 +373,12 @@ func (h *handler) plan(w http.ResponseWriter, r *http.Request, project string, a
 		storeError(w, err)
 		return
 	}
-	release := record.Spec.ImageVersion
-	resolved, err := h.areas(release, record.Spec.Profile, record.Spec.ExtraFunctionalAreas)
+	// PostgreSQL stores the expiry at microsecond precision. Rebuilding the
+	// exact document at acceptance must produce the same public digest.
+	plan, err := buildPlan(record, actor, now.Add(planLifetime).Truncate(time.Microsecond), h.areas)
 	if errors.Is(err, ErrUnknownRelease) {
 		writeJSON(w, http.StatusUnprocessableEntity, releaseCatalogRefusal{
-			Code: "ReleaseCatalogUnavailable", Release: release,
+			Code: "ReleaseCatalogUnavailable", Release: record.Spec.ImageVersion,
 		})
 		return
 	}
@@ -381,19 +386,52 @@ func (h *handler) plan(w http.ResponseWriter, r *http.Request, project string, a
 		fail(w, http.StatusUnprocessableEntity, "DeclarationCannotBeResolved")
 		return
 	}
+	if err := h.store.RecordPlan(r.Context(), record, actor, plan.Digest, plan.ExpiresAt); err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
+}
+
+func buildPlan(record InventoryRecord, actor Actor, expires time.Time, areas ResolveAreas) (adoptionPlan, error) {
+	release := record.Spec.ImageVersion
+	resolved, err := areas(release, record.Spec.Profile, record.Spec.ExtraFunctionalAreas)
+	if err != nil {
+		return adoptionPlan{}, err
+	}
 	plan := adoptionPlan{
-		Action: "adopt", Project: project, Actor: actor, Binding: record.Binding,
+		Action: "adopt", Project: record.Project, Actor: actor, Binding: record.Binding,
 		ExpectedGeneration: record.Generation, Release: release, ResolvedAreas: resolved,
-		AreaDiff: diffObservedAreas(record, resolved), Mode: "observeOnly", ExpiresAt: now.Add(planLifetime),
+		AreaDiff: diffObservedAreas(record, resolved), Mode: "observeOnly", ExpiresAt: expires.UTC(),
 	}
 	body, err := json.Marshal(plan)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "PlanUnavailable")
-		return
+		return adoptionPlan{}, err
 	}
 	digest := sha256.Sum256(body)
 	plan.Digest = hex.EncodeToString(digest[:])
-	writeJSON(w, http.StatusOK, plan)
+	return plan, nil
+}
+
+func (h *handler) accept(w http.ResponseWriter, r *http.Request, project string, actor Actor) {
+	var request struct {
+		Digest string `json:"digest"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || len(request.Digest) != sha256.Size*2 {
+		fail(w, http.StatusBadRequest, "InvalidPlanDigest")
+		return
+	}
+	if raw, err := hex.DecodeString(request.Digest); err != nil || hex.EncodeToString(raw) != request.Digest {
+		fail(w, http.StatusBadRequest, "InvalidPlanDigest")
+		return
+	}
+	if err := h.store.AcceptPlan(r.Context(), project, actor, request.Digest, h.areas, h.maxAge); err != nil {
+		storeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func unavailable(w http.ResponseWriter, _ *http.Request, _ string, _ Actor) {

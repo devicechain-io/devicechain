@@ -104,6 +104,27 @@ paths:
                   type: array
                   items: {type: string}
         '404': {description: The release catalog is unavailable.}
+  /instance-adoptions:
+    post:
+      operationId: acceptAdoption
+      description: Requires adoption:accept in this project and an unexpired plan issued to this identity. Adoption grants no execution rights.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [digest]
+              properties:
+                digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+      responses:
+        '204': {description: The Instance is now observeOnly.}
+        '400': {description: Invalid plan digest.}
+        '401': {description: Console identity required.}
+        '404': {description: No matching plan or grant is available in this project.}
+        '409': {description: 'The plan expired, the binding or review changed, or the Instance was already adopted.'}
+        '503': {description: Inventory unavailable.}
   /instance-plans:
     post:
       operationId: planAdoption

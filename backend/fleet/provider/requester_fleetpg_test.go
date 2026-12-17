@@ -89,18 +89,49 @@ func TestFleetPGRequesterDelivery(t *testing.T) {
 	require.ErrorIs(t, r.Reconcile(ctx, "project-b", op.ID), opjournal.ErrNotFound)
 	require.Zero(t, f.kube.creates)
 
-	// Change each flag after the unlocked read. Neither race may leave a reservation.
-	for _, flags := range []reservationFlags{{Deleting: true}, {Adopted: true}} {
+	require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding, "discovery alone")
+	require.NoError(t, db.Exec(`UPDATE provider_instances SET spec = '{"imageVersion":"v1.14.0","profile":"default"}' WHERE id = 'instance-1'`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO provider_project_grants (project_id, issuer, subject, incarnation, permission)
+		VALUES ('project-a','issuer','actor','inc1.test','adoption:accept'),
+		       ('project-a','issuer','actor','inc1.test','management:authorize')`).Error)
+	actor, _ := previewActor(ctx, "test")
+	record, err := store.PostgresStore.Get(ctx, op.Project, op.Instance)
+	require.NoError(t, err)
+	areas := BuildCatalog("v1.14.0")
+	plan, err := buildPlan(record, actor, time.Now().Add(planLifetime).Truncate(time.Microsecond), areas)
+	require.NoError(t, err)
+	require.NoError(t, store.RecordPlan(ctx, record, actor, plan.Digest, plan.ExpiresAt))
+	require.NoError(t, store.AcceptPlan(ctx, op.Project, actor, plan.Digest, areas, time.Minute))
+	require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding, "adoption alone")
+	require.Zero(t, f.kube.creates)
+	require.NoError(t, store.AuthorizeManagement(ctx, op.Project, op.Instance, plan.Digest, actor))
+
+	// Change the locked decision after preflight. No race may leave a reservation.
+	for _, change := range []string{
+		"UPDATE provider_instances SET deleting = true",
+		"UPDATE provider_instances SET adopted = false",
+		"DELETE FROM provider_management_authorizations",
+		"DELETE FROM provider_adoptions",
+	} {
+		ran := false
 		r.store = racingInventory{deliveryStore: store, afterGet: func() {
-			require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = ?, adopted = ? WHERE id = 'instance-1'`,
-				flags.Deleting, flags.Adopted).Error)
+			require.NoError(t, db.Exec(change).Error)
+			ran = true
 		}}
 		require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding)
+		require.True(t, ran)
 		require.Zero(t, f.kube.creates)
 		var reservations int64
 		require.NoError(t, db.Raw(`SELECT count(*) FROM provider_instance_operation_deliveries WHERE operation_id = ?`, op.ID).Scan(&reservations).Error)
 		require.Zero(t, reservations)
-		require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = false, adopted = false WHERE id = 'instance-1'`).Error)
+		require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = false, adopted = true WHERE id = 'instance-1'`).Error)
+		if change == "DELETE FROM provider_adoptions" {
+			require.NoError(t, db.Exec("UPDATE provider_instances SET adopted = false").Error)
+			require.NoError(t, store.AcceptPlan(ctx, op.Project, actor, plan.Digest, areas, time.Minute))
+		}
+		if change == "DELETE FROM provider_management_authorizations" || change == "DELETE FROM provider_adoptions" {
+			require.NoError(t, store.AuthorizeManagement(ctx, op.Project, op.Instance, plan.Digest, actor))
+		}
 	}
 	r.store = store
 

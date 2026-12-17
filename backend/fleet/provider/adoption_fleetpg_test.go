@@ -1,0 +1,287 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build fleetpg
+
+package provider
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-fleet/internal/pgtest"
+	"github.com/devicechain-io/dc-fleet/schema"
+	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+type adoptionFixture struct {
+	*PostgresStore
+	h      http.Handler
+	actor  Actor
+	record InventoryRecord
+	list   *api.InstanceList
+}
+
+func newAdoptionFixture(t *testing.T) adoptionFixture {
+	t.Helper()
+	db := pgtest.OpenArea(t, "fleet").Gorm
+	require.NoError(t, gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).Migrate())
+	require.NoError(t, db.Exec(`INSERT INTO provider_projects (id) VALUES ('project-a'), ('project-b')`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO provider_clusters (id, project_id, registered_enrollment_uid)
+		VALUES ('cluster-1', 'project-a', 'enrollment-1')`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO provider_project_grants (project_id, issuer, subject, incarnation, permission)
+		VALUES ('project-a','issuer','actor','inc1.test','inventory:read'),
+		       ('project-a','issuer','actor','inc1.test','adoption:plan'),
+		       ('project-a','issuer','actor','inc1.test','adoption:accept'),
+		       ('project-b','issuer','actor','inc1.test','adoption:accept')`).Error)
+	s := NewPostgresStore(db)
+	list := &api.InstanceList{Items: []api.Instance{{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", UID: "uid-1", Generation: 4},
+		Spec:       api.InstanceSpec{Provider: "local", Profile: "default", ImageVersion: "v1.14.0"},
+	}}}
+	require.NoError(t, s.Observe(t.Context(), "project-a", "cluster-1", time.Now().Add(-time.Second), verifiedEnrollment("enrollment-1"), list))
+	r, err := s.AdoptionTarget(t.Context(), "project-a", "cluster-1", "test")
+	require.NoError(t, err)
+	h, err := NewHandler(s, previewActor, BuildCatalog("v1.14.0"), time.Minute)
+	require.NoError(t, err)
+	actor, _ := previewActor(t.Context(), "test")
+	return adoptionFixture{s, h, actor, r, list}
+}
+
+func (f adoptionFixture) plan(t *testing.T) string {
+	t.Helper()
+	body := previewRequest(t, f.h, http.MethodPost, "/instance-plans", planRequest{Action: "adopt", Binding: f.record.Binding}, http.StatusOK)
+	var p adoptionPlan
+	require.NoError(t, json.Unmarshal(body, &p))
+	require.NotEmpty(t, p.Digest)
+	return p.Digest
+}
+
+func TestFleetPGAcceptOnceAcrossDiscovery(t *testing.T) {
+	f := newAdoptionFixture(t)
+	ctx := t.Context()
+	first, second := f.plan(t), f.plan(t)
+	require.NotEqual(t, first, second)
+	start := make(chan struct{})
+	results := make(chan error, 4)
+	for _, digest := range []string{first, first, second, second} {
+		go func() {
+			<-start
+			results <- f.AcceptPlan(ctx, "project-a", f.actor, digest, BuildCatalog("v1.14.0"), time.Minute)
+		}()
+	}
+	close(start)
+	require.NoError(t, f.Observe(ctx, "project-a", "cluster-1", time.Now(), verifiedEnrollment("enrollment-1"), f.list))
+	success := 0
+	for range cap(results) {
+		if err := <-results; err == nil {
+			success++
+		} else {
+			require.ErrorIs(t, err, ErrStaleBinding)
+		}
+	}
+	require.Equal(t, 1, success)
+	var digests []string
+	require.NoError(t, f.db.Raw("SELECT plan_digest FROM provider_adoptions").Scan(&digests).Error)
+	require.Len(t, digests, 1)
+	require.Contains(t, []string{first, second}, digests[0])
+	previewRequest(t, f.h, http.MethodPost, "/instance-adoptions", map[string]string{"digest": digests[0]}, http.StatusConflict)
+	var matched bool
+	require.NoError(t, f.db.Raw(`SELECT EXISTS (SELECT 1 FROM provider_adoptions WHERE project_id='project-a'
+		AND cluster_id='cluster-1' AND enrollment_uid='enrollment-1' AND instance_id=? AND instance_name='test'
+		AND instance_uid='uid-1' AND generation=4 AND actor_issuer='issuer' AND actor_subject='actor'
+		AND actor_incarnation='inc1.test' AND actor_sid='sid-1' AND accepted_at <= clock_timestamp())`, f.record.ID).Scan(&matched).Error)
+	require.True(t, matched)
+	var instance Instance
+	require.NoError(t, json.Unmarshal(previewRequest(t, f.h, http.MethodGet, "/instances/"+f.record.ID, nil, http.StatusOK), &instance))
+	require.Equal(t, "observeOnly", instance.Mode)
+	_, err := (deliveryStore{NewPostgresStore(f.db)}).Get(ctx, "project-a", f.record.ID)
+	require.ErrorIs(t, err, ErrStaleBinding)
+}
+
+func TestFleetPGRejectChangedAdoption(t *testing.T) {
+	for _, name := range []string{"expired", "instance UID", "enrollment", "generation", "inventory incarnation", "project", "revoked", "actor incarnation"} {
+		t.Run(name, func(t *testing.T) {
+			f := newAdoptionFixture(t)
+			ctx := t.Context()
+			digest := f.plan(t)
+			project := "project-a"
+			want := ErrStaleBinding
+			switch name {
+			case "expired":
+				// Even the hash is correct for this past expiry.
+				p, err := buildPlan(f.record, f.actor, time.Now().Add(-time.Second).Truncate(time.Microsecond), BuildCatalog("v1.14.0"))
+				require.NoError(t, err)
+				digest = p.Digest
+				require.NoError(t, f.RecordPlan(ctx, f.record, f.actor, digest, p.ExpiresAt))
+			case "instance UID", "enrollment", "generation":
+				e := verifiedEnrollment("enrollment-1")
+				switch name {
+				case "instance UID":
+					f.list.Items[0].UID = "replacement"
+				case "enrollment":
+					e.UID = "replacement"
+				case "generation":
+					f.list.Items[0].Generation++
+				}
+				require.NoError(t, f.Observe(ctx, project, "cluster-1", time.Now(), e, f.list))
+			case "inventory incarnation":
+				require.NoError(t, f.db.Exec("UPDATE provider_instances SET id='new' WHERE id=?", f.record.ID).Error)
+				want = ErrNotFound
+			case "project":
+				project = "project-b"
+				want = ErrNotFound
+			case "revoked":
+				allowed, err := f.Authorized(ctx, project, f.actor, PermissionAccept)
+				require.NoError(t, err)
+				require.True(t, allowed)
+				require.NoError(t, f.db.Exec("DELETE FROM provider_project_grants WHERE project_id=? AND permission='adoption:accept'", project).Error)
+				want = ErrNotFound
+			case "actor incarnation":
+				f.actor.Incarnation = "new"
+				require.NoError(t, f.db.Exec("INSERT INTO provider_project_grants VALUES ('project-a','issuer','actor','new','adoption:accept')").Error)
+				want = ErrNotFound
+			}
+			err := f.AcceptPlan(ctx, project, f.actor, digest, BuildCatalog("v1.14.0"), time.Minute)
+			require.ErrorIs(t, err, want)
+			var changed bool
+			require.NoError(t, f.db.Raw(`SELECT EXISTS (SELECT 1 FROM provider_adoptions)
+				OR EXISTS (SELECT 1 FROM provider_instances WHERE adopted)
+				OR EXISTS (SELECT 1 FROM provider_management_authorizations)`).Scan(&changed).Error)
+			require.False(t, changed)
+		})
+	}
+}
+
+func TestFleetPGManagementIsSeparate(t *testing.T) {
+	f := newAdoptionFixture(t)
+	ctx := t.Context()
+	digest := f.plan(t)
+	path := "/instance-adoptions"
+	body := map[string]string{"digest": digest}
+	previewRequest(t, f.h, http.MethodPost, path, body, http.StatusNoContent)
+	authorize := func(d string) error { return f.AuthorizeManagement(ctx, "project-a", f.record.ID, d, f.actor) }
+	require.ErrorIs(t, authorize(digest), ErrNotFound)
+	require.NoError(t, f.db.Exec("INSERT INTO provider_project_grants VALUES ('project-a','issuer','actor','inc1.test','management:authorize')").Error)
+	require.ErrorIs(t, authorize("other"), ErrStaleBinding)
+	require.NoError(t, authorize(digest))
+	store := deliveryStore{f.PostgresStore}
+	target, err := store.Get(ctx, "project-a", f.record.ID)
+	require.NoError(t, err)
+	require.True(t, target.managed())
+	for _, m := range schema.Migrations {
+		if m.ID == "20270403000000" {
+			require.NoError(t, m.Migrate(f.db))
+		}
+	}
+	require.NoError(t, f.db.Exec("DELETE FROM provider_adoptions").Error)
+	_, err = store.Get(ctx, "project-a", f.record.ID)
+	require.ErrorIs(t, err, ErrStaleBinding)
+	var n int64
+	require.NoError(t, f.db.Raw("SELECT count(*) FROM provider_management_authorizations").Scan(&n).Error)
+	require.Zero(t, n)
+}
+
+// An answer about a plan must not tell a caller in one project anything about another:
+// a plan issued elsewhere, a digest never issued and a project the caller has no grant in
+// (or that does not exist) are the same bytes. A repeat is told apart only while the plan's
+// receipt is kept, and only in its own project.
+func TestFleetPGAcceptanceAnswersRevealNoOtherProject(t *testing.T) {
+	f := newAdoptionFixture(t)
+	digest, unissued := f.plan(t), strings.Repeat("0", 64)
+	const missing = `{"code":"NotFound"}` + "\n"
+	accept := func(project, digest string, status int, body string) {
+		t.Helper()
+		require.Equal(t, body, string(projectRequest(t, f.h, http.MethodPost, project, "/instance-adoptions",
+			map[string]string{"digest": digest}, status)))
+	}
+	refusedElsewhere := func() {
+		t.Helper()
+		accept("project-b", digest, http.StatusNotFound, missing)
+		accept("project-b", unissued, http.StatusNotFound, missing)
+		accept("no-such-project", digest, http.StatusNotFound, missing)
+	}
+	refusedElsewhere()
+	accept("project-a", unissued, http.StatusNotFound, missing)
+	accept("project-a", digest, http.StatusNoContent, "")
+	accept("project-a", digest, http.StatusConflict, `{"code":"StaleBinding"}`+"\n")
+	refusedElsewhere()
+
+	// Expiry alone keeps the receipt. The project's next plan removes it, and the repeat is then
+	// the same as a digest never issued.
+	require.NoError(t, f.db.Exec("UPDATE provider_adoption_plans SET expires_at = statement_timestamp() - interval '1 second'").Error)
+	accept("project-a", digest, http.StatusConflict, `{"code":"StaleBinding"}`+"\n")
+	require.NoError(t, f.RecordPlan(t.Context(), f.record, f.actor, unissued, time.Now().Add(time.Minute)))
+	accept("project-a", digest, http.StatusNotFound, missing)
+}
+
+// The migration runs without a transaction and replays from the top after a failure. Stop it
+// after each statement in turn; the replay must reach the schema a clean run builds.
+func TestFleetPGAdoptionMigrationReplaysAfterEveryStatement(t *testing.T) {
+	const id, statements = "20270403000000", 7
+	migrateTo := func(t *testing.T, stopAfter int) (*gorm.DB, error) {
+		t.Helper()
+		db := pgtest.OpenArea(t, "fleet").Gorm
+		for i, m := range schema.Migrations {
+			if m.ID != id {
+				continue
+			}
+			if i > 0 {
+				require.NoError(t, gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).MigrateTo(schema.Migrations[i-1].ID))
+			}
+			require.False(t, db.Migrator().HasTable("provider_adoption_plans"), "the fixture starts before the migration")
+			ran := 0
+			stopped := errors.New("stopped")
+			// Every DDL statement goes through Exec; the migration's reads do not.
+			require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("stop", func(tx *gorm.DB) {
+				if ran++; ran == stopAfter {
+					_ = tx.AddError(stopped)
+				}
+			}))
+			err := m.Migrate(db)
+			require.NoError(t, db.Callback().Raw().Remove("stop"))
+			if stopAfter == 0 {
+				require.NoError(t, err)
+				require.Equal(t, statements, ran, "a new statement needs a stop of its own")
+				return db, nil
+			}
+			require.ErrorIs(t, err, stopped)
+			require.Equal(t, stopAfter, ran)
+			return db, m.Migrate(db)
+		}
+		t.Fatalf("migration %s is not in the chain", id)
+		return nil, nil
+	}
+	shape := func(t *testing.T, db *gorm.DB) []string {
+		t.Helper()
+		var lines []string
+		require.NoError(t, db.Raw(`SELECT line FROM (
+			SELECT format('column %s.%s %s %s %s', table_name, column_name, data_type, is_nullable, column_default) AS line
+				FROM information_schema.columns WHERE table_schema = current_schema()
+			UNION ALL SELECT format('constraint %s %s %s %s', conrelid::regclass, conname, convalidated, pg_get_constraintdef(oid))
+				FROM pg_constraint WHERE connamespace = current_schema()::regnamespace
+			UNION ALL SELECT 'index ' || replace(indexdef, quote_ident(schemaname) || '.', '') FROM pg_indexes WHERE schemaname = current_schema()
+		) s ORDER BY line`).Scan(&lines).Error)
+		return lines
+	}
+	clean, err := migrateTo(t, 0)
+	require.NoError(t, err)
+	want := shape(t, clean)
+	for _, object := range []string{"provider_adoption_plans", "provider_adoptions_instance_key", "fk_provider_adoptions_instance",
+		"fk_provider_management_authorizations_adoption", "ix_provider_adoption_plans_expiry"} {
+		require.Contains(t, strings.Join(want, "\n"), object, "the comparison sees every object")
+	}
+	for stop := 1; stop <= statements; stop++ {
+		db, err := migrateTo(t, stop)
+		require.NoError(t, err, "replay after statement %d", stop)
+		require.Equal(t, want, shape(t, db), "replay after statement %d", stop)
+	}
+}
