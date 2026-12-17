@@ -5,14 +5,16 @@
 # Publish one packaged Helm chart under its version tag: create the tag, or find it already naming
 # these same bytes. A tag that names anything else is never replaced.
 #
-# helm package records the time, so packaging the same chart again gives different bytes. A release
-# job that is re-run after it has published its chart is therefore refused here: use a new version
-# (CONTRIBUTING.md, "Re-running a release whose chart is already published").
+# helm package records the time, so packaging the same chart again gives different bytes, which are
+# refused here. A release therefore packages once, keeps the package, and pushes that same file again
+# when it is re-run (CONTRIBUTING.md, "Re-running a release whose chart is already published").
 #
 #   hack/push-chart.sh <registry/path/chart> <version> <chart.tgz> [--plain-http]
 #
-# The expected digest comes from the PACKAGE. Helm derives a chart's manifest from the file alone,
-# so pushing it to a throwaway registry on this machine gives the digest the real push must give.
+# The expected digest comes from the PACKAGE. Helm derives a chart's manifest from the file's bytes
+# and its modification time, so pushing it to a throwaway registry on this machine gives the digest
+# the real push must give. An upload or a download changes that time, so what is pushed is a copy
+# stamped with the time recorded inside the package: one package always gives one digest.
 # Nothing the real registry or an error message says is trusted for it.
 #
 # WHY THE PUSH CAN NEED FINISHING. helm push stores the manifest, reads it back and tags it. ghcr
@@ -24,9 +26,10 @@
 #
 # The tag is read and then written, which is not atomic. Two pushes of one version cannot overlap:
 # release.yml runs once per tag (its concurrency group), and the dry run's tags are unique per run.
+# Nothing but this repository's workflows has write access to the chart packages.
 #
 # Everything together is bounded by DC_CHART_PUSH_BUDGET seconds (default 300), each call by what is
-# left of it. Prints "Digest: sha256:..." last on success.
+# left of it; removing the throwaway registry afterwards gets 5 more. Prints "Digest: sha256:..." last on success.
 # Needs: helm, logged in to the registry; oras, which reuses helm's login; docker, curl, timeout.
 set -euo pipefail
 
@@ -55,7 +58,7 @@ pause() { # one interval, or the time left if that is shorter; the next bounded 
 work="$(mktemp -d)"
 staging=""
 cleanup() {
-  [ -z "$staging" ] || docker rm -f "$staging" >/dev/null 2>&1 || true
+  [ -z "$staging" ] || timeout -k 2 5 docker rm -f "$staging" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -65,6 +68,13 @@ bounded helm show chart "$tgz" >"$work/chart" || die "cannot read $tgz"
 field() { sed -nE "s/^$1: *[\"']?([^\"']*)[\"']?\$/\\1/p" "$work/chart"; }
 [ "$(field name)" = "${repo##*/}" ] || die "$tgz is chart '$(field name)', not '${repo##*/}'"
 [ "$(field version)" = "$version" ] || die "$tgz is version '$(field version)', not '$version'"
+
+stamp="$(TZ=UTC tar --full-time -tvzf - <"$tgz" | awk 'NR == 1 { print $4, $5 }')" || die "cannot read the time recorded in $tgz"
+[[ "$stamp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:]{8} ]] || die "$tgz records no time"
+mkdir "$work/package"
+cp "$tgz" "$work/package/"
+tgz="$work/package/${tgz##*/}"
+touch -d "$stamp UTC" "$tgz"
 
 digest_in() { sed -nE 's/^Digest: *(sha256:[0-9a-f]{64})[[:space:]]*$/\1/p' "$1"; }
 staging="$(bounded docker run -d -p 127.0.0.1::5000 "$STAGING_IMAGE")" || die "cannot start the staging registry"
@@ -96,7 +106,7 @@ read_tag() {
       { cat "$work/read" >&2; die "cannot read what $repo:$version names"; }
     now=""
   elif [ "$now" != "$expected" ]; then
-    die "$repo:$version already names $now; refusing to replace it with $expected. Use a new version: see CONTRIBUTING.md, \"Re-running a release whose chart is already published\""
+    die "$repo:$version already names $now; refusing to replace it with $expected. See CONTRIBUTING.md, \"Re-running a release whose chart is already published\""
   fi
 }
 

@@ -278,7 +278,9 @@ jobs:
           cat refused.log
           grep -Fq "already names $FLEET_DIGEST; refusing to replace it" refused.log
           [ "$(oras resolve --plain-http "$fleet:$version")" = "$FLEET_DIGEST" ]
-          # The same package again is not a change, and is accepted.
+          # The same package again is not a change, and is accepted: a re-run release downloads it
+          # afresh, which gives the file another modification time.
+          touch -d 2001-02-03T04:05:06Z "devicechain-fleet-$version.tgz"
           hack/push-chart.sh "$fleet" "$version" "devicechain-fleet-$version.tgz" --plain-http | tee again.log
           grep -Fxq "Digest: $FLEET_DIGEST" again.log
 

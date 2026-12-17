@@ -4,15 +4,21 @@
 package functionalarea
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/yaml"
 )
@@ -332,11 +338,14 @@ func TestReleaseImageSetMatchesDeployAndVerifier(t *testing.T) {
 func TestReleaseChartPipeline(t *testing.T) {
 	workflow := readRepoFile(t, ".github/workflows/release.yml")
 	type step struct {
-		ID, If, Uses, Run string
-		Env, With         map[string]string
+		ID, Name, If, Uses, Run string
+		Env, With               map[string]string
 	}
 	var wf struct {
 		Jobs map[string]struct {
+			// A string or a list, a string or a map: GitHub takes either.
+			Needs, Permissions any
+
 			Outputs  map[string]string
 			Strategy struct{ Matrix map[string]any }
 			Steps    []step
@@ -365,33 +374,66 @@ func TestReleaseChartPipeline(t *testing.T) {
 	}
 	if guard.Outputs["charts"] != "${{ steps.smoke.outputs.charts }}" ||
 		!strings.Contains(inventory, `charts="$(jq -ce '[.[] | select(.kind == "chart")] | select(length == 2)' <<<"$sign")"`) ||
+		wf.Jobs["chart-package"].Strategy.Matrix["item"] != "${{ fromJson(needs.guard.outputs.charts) }}" ||
 		wf.Jobs["chart"].Strategy.Matrix["item"] != "${{ fromJson(needs.guard.outputs.charts) }}" {
-		t.Error("chart job must package both charts from the signing inventory")
+		t.Error("both chart jobs must cover every chart of the signing inventory")
 	}
 
-	var pack, upload, download, resolve, sign, attest step
-	for _, s := range wf.Jobs["chart"].Steps {
+	// Packaging is a job of its own, with no way to write to the registry: re-running a failed push
+	// must push the package that was kept, never a second one.
+	var pack, keep, fetch, push, upload, download, resolve, sign, attest step
+	for _, s := range wf.Jobs["chart-package"].Steps {
 		switch {
 		case strings.Contains(s.Run, "helm package"):
 			pack = s
 		case strings.HasPrefix(s.Uses, "actions/upload-artifact@"):
+			keep = s
+		}
+	}
+	for _, s := range wf.Jobs["chart"].Steps {
+		switch {
+		case strings.Contains(s.Run, "helm package"):
+			t.Error("the chart job must push the kept package, not make another")
+		case strings.HasPrefix(s.Uses, "actions/download-artifact@"):
+			fetch = s
+		case strings.Contains(s.Run, "hack/push-chart.sh"):
+			push = s
+		case strings.HasPrefix(s.Uses, "actions/upload-artifact@"):
 			upload = s
 		}
+	}
+	const kept = "chart-package-${{ matrix.item.artifact }}"
+	if !strings.Contains(fmt.Sprint(wf.Jobs["chart"].Needs), "chart-package") ||
+		fmt.Sprint(wf.Jobs["chart-package"].Permissions) != "map[contents:read]" ||
+		keep.If != "" || keep.With["name"] != kept || keep.With["path"] != "${{ runner.temp }}/chart" ||
+		fetch.If != "" || fetch.With["name"] != kept || fetch.With["path"] != "${{ runner.temp }}/chart" {
+		t.Error("the chart job must push the package chart-package kept")
 	}
 	for _, want := range []string{
 		`chart_version="${VERSION#v}"`, `chart="${CHART_PATH#charts/}"`,
 		`hack/stamp-chart-prerelease.sh "deploy/helm/$chart/Chart.yaml" "$chart_version"`,
 		`helm package "deploy/helm/$chart"`, `--version "$chart_version"`, `--app-version "$VERSION"`,
-		`hack/push-chart.sh "${REGISTRY}/${CHART_PATH}" "$chart_version" "${chart}-${chart_version}.tgz"`,
-		`"${REGISTRY}/${CHART_PATH}@${digest}" > "$RUNNER_TEMP/ref/ref.txt"`,
+		`--destination "$RUNNER_TEMP/chart"`,
 	} {
 		if !strings.Contains(pack.Run, want) {
+			t.Errorf("shared chart packaging missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		`hack/push-chart.sh "${REGISTRY}/${CHART_PATH}" "$chart_version"`, `"$RUNNER_TEMP/chart/${chart}-${chart_version}.tgz"`,
+		`"${REGISTRY}/${CHART_PATH}@${digest}" > "$RUNNER_TEMP/ref/ref.txt"`,
+	} {
+		if !strings.Contains(push.Run, want) {
 			t.Errorf("shared chart publication missing %q", want)
 		}
 	}
 	const ref = "ref-${{ matrix.item.artifact }}"
-	if pack.If != "" || pack.Env["CHART_PATH"] != "${{ matrix.item.path }}" || pack.Env["VERSION"] != "${{ needs.guard.outputs.version }}" ||
-		upload.If != "" || upload.With["name"] != ref || upload.With["path"] != "${{ runner.temp }}/ref/ref.txt" {
+	for _, s := range []step{pack, push} {
+		if s.If != "" || s.Env["CHART_PATH"] != "${{ matrix.item.path }}" || s.Env["VERSION"] != "${{ needs.guard.outputs.version }}" {
+			t.Errorf("%q must run for every chart, at the release's version", s.Name)
+		}
+	}
+	if upload.If != "" || upload.With["name"] != ref || upload.With["path"] != "${{ runner.temp }}/ref/ref.txt" {
 		t.Error("each packaged chart must upload its own digest as ref-chart or ref-fleet-chart")
 	}
 
@@ -575,7 +617,7 @@ cosign() {
     [[ "$ref" == *@sha256:* ]] || { echo "Error: the SBOM was asked for by tag" >&2; return 1; }
     return 0
   fi
-  if [[ "$ref" == *operator@* ]]; then echo "Error: no signatures found" >&2; return 1; fi
+  if [[ "$ref" == *operator@sha256:c3106468* ]]; then echo "Error: no signatures found" >&2; return 1; fi
   if [[ "$3" == *not-the-devicechain-repo* ]]; then
     # The tag has been moved to an unsigned image since it was verified; the digest has not.
     if [[ "$ref" != *@sha256:* || "$CASE" == control-a ]]; then echo "Error: no signatures found" >&2; return 1; fi
@@ -784,12 +826,13 @@ esac
 `,
 	})
 	script := readRepoFile(t, "hack/push-chart.sh")
+	tgz := chartArchive(t)
 	// A refusal sends the reader to a section that exists.
 	if !strings.Contains(readRepoFile(t, "CONTRIBUTING.md"), "\n## Re-running a release whose chart is already published\n") {
 		t.Error("CONTRIBUTING.md has no section for the refusal hack/push-chart.sh points at")
 	}
 	refused := "already names " + other + "; refusing to replace it with " + digest +
-		`. Use a new version: see CONTRIBUTING.md, "Re-running a release whose chart is already published"`
+		`. See CONTRIBUTING.md, "Re-running a release whose chart is already published"`
 	for _, tc := range []struct {
 		name, says   string
 		ok           bool
@@ -819,18 +862,152 @@ esac
 				budget, interval = "8", "1"
 			}
 			cmd := exec.Command("bash", "-c", `PATH="$(cd "$FAKES" && pwd):$PATH"; eval "$SCRIPT"`, "push-chart.sh",
-				"ghcr.io/x/charts/fleet", "1.18.0", "fleet.tgz")
+				"ghcr.io/x/charts/fleet", "1.18.0", tgz)
 			cmd.Env = append(os.Environ(), "FAKES="+dir, "SCRIPT="+script, "CASE="+tc.name, "DIGEST="+digest, "OTHER="+other,
 				"STATE="+state, "DC_CHART_PUSH_BUDGET="+budget, "DC_CHART_TAG_INTERVAL="+interval)
 			out, err := cmd.CombinedOutput()
 			raw, _ := os.ReadFile(state + "/calls")
 			calls := "\n" + string(raw)
-			pushes, tags := strings.Count(calls, "\npush push fleet.tgz oci://ghcr.io/x/charts\n"),
+			pushes, tags := len(regexp.MustCompile(`(?m)^push push \S+/fleet\.tgz oci://ghcr\.io/x/charts$`).FindAllString(calls, -1)),
 				strings.Count(calls, "\ntag --registry-config helm-login.json ghcr.io/x/charts/fleet@"+digest+" 1.18.0\n")
 			if (err == nil) != tc.ok || !strings.Contains(string(out), tc.says) || pushes != tc.pushes || (tc.tags >= 0 && tags != tc.tags) {
 				t.Errorf("%v, %d push(es), %d tag(s)\n%s\ncalls:%s", err, pushes, tags, out, calls)
 			}
 		})
+	}
+}
+
+// chartArchive writes fleet.tgz, a package whose entries record 2026-01-02 03:04:05 UTC.
+func chartArchive(t *testing.T) string {
+	t.Helper()
+	dir := filepath.ToSlash(t.TempDir())
+	cmd := exec.Command("bash", "-ec", `cd "$DIR"; mkdir fleet; echo 'name: fleet' >fleet/Chart.yaml
+tar --mtime='2026-01-02 03:04:05 UTC' -czf fleet.tgz fleet/Chart.yaml`)
+	cmd.Env = append(os.Environ(), "DIR="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return dir + "/fleet.tgz"
+}
+
+// A release's chart job that fails right after its push, before the digest is recorded, must finish
+// when it is re-run: the same package, downloaded again with another modification time, has the same
+// digest, and the job records it. The stand-in helm derives the digest as the pinned one does, from
+// the file's bytes and its modification time.
+func TestAFailedChartJobFinishesOnARerun(t *testing.T) {
+	requireTools(t)
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []struct{ Run string }
+		}
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github/workflows/release.yml")), &wf); err != nil {
+		t.Fatal(err)
+	}
+	var push string
+	for _, s := range wf.Jobs["chart"].Steps {
+		if strings.Contains(s.Run, "hack/push-chart.sh") {
+			push = s.Run
+		}
+	}
+	dir := fakeTools(t, map[string]string{
+		"docker": `case "$1" in run) echo staging ;; port) echo 127.0.0.1:5999 ;; esac`,
+		"curl":   `exit 0`,
+		"helm": `case "$1" in
+  show) printf 'name: fleet\nversion: 1.18.0\n'; exit ;;
+  env) echo helm-login.json; exit ;;
+esac
+digest="sha256:$({ cat "$2"; stat -c %Y "$2"; } | sha256sum | cut -d' ' -f1)"
+if [[ "$3" != oci://127.0.0.1:5999/staging ]]; then echo "$digest" >>"$STATE/tag"; fi
+echo "Digest: $digest"
+`,
+		"oras": `[[ "$1" == resolve ]]
+cat "$STATE/tag" 2>/dev/null || { echo "Error response from registry: failed to resolve digest: $4: not found" >&2; exit 1; }
+`,
+	})
+	state, tgz := filepath.ToSlash(t.TempDir()), chartArchive(t)
+	attempt := func(downloaded string) string {
+		t.Helper()
+		temp := filepath.ToSlash(t.TempDir())
+		cmd := exec.Command("bash", "-ec", `PATH="$(cd "$FAKES" && pwd):$PATH"
+mkdir "$RUNNER_TEMP/chart" "$RUNNER_TEMP/hack"; cd "$RUNNER_TEMP"
+cp "$TGZ" chart/fleet-1.18.0.tgz; touch -d "$DOWNLOADED" chart/fleet-1.18.0.tgz
+printf '#!/usr/bin/env bash\n%s' "$SCRIPT" >hack/push-chart.sh; chmod +x hack/push-chart.sh
+eval "$PUSH"`)
+		cmd.Env = append(os.Environ(), "FAKES="+dir, "STATE="+state, "TGZ="+tgz, "RUNNER_TEMP="+temp, "DOWNLOADED="+downloaded,
+			"SCRIPT="+readRepoFile(t, "hack/push-chart.sh"), "PUSH="+push, "REGISTRY=ghcr.io/x", "CHART_PATH=charts/fleet", "VERSION=v1.18.0")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		ref, err := os.ReadFile(temp + "/ref/ref.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(ref)
+	}
+	// The first attempt's reference is lost with its runner: the upload of it is what failed.
+	first := attempt("2026-01-05 10:00:00 UTC")
+	again := attempt("2026-01-05 11:30:00 UTC")
+	if !regexp.MustCompile(`^ghcr\.io/x/charts/fleet@sha256:[0-9a-f]{64}\n$`).MatchString(first) || again != first {
+		t.Errorf("the re-run recorded %q, the first attempt pushed %q", again, first)
+	}
+	if tags, _ := os.ReadFile(state + "/tag"); strings.Count(string(tags), "\n") != 1 {
+		t.Errorf("the chart must be pushed once, got\n%s", tags)
+	}
+}
+
+// Nothing outlives the time budget by waiting: a sleep is cut to what is left of it, and a daemon
+// that never answers does not hold the job in the cleanup.
+func TestChartPushWaitsAreBounded(t *testing.T) {
+	requireTools(t)
+	digest, state := "sha256:"+strings.Repeat("d", 64), filepath.ToSlash(t.TempDir())
+	dir := fakeTools(t, map[string]string{
+		"docker": `case "$1" in
+  run) echo staging ;;
+  port) echo 127.0.0.1:5999 ;;
+  rm) echo removing >>"$STATE/cleanup"; sleep 600; echo removed >>"$STATE/cleanup" ;;
+esac`,
+		"curl": `exit 0`,
+		"helm": `case "$1" in
+  show) printf 'name: fleet\nversion: 1.18.0\n'; exit ;;
+  env) echo helm-login.json; exit ;;
+esac
+if [[ "$3" == oci://127.0.0.1:5999/staging ]]; then echo "Digest: $DIGEST"; exit; fi
+echo "Error: failed to perform \"Tag\" on destination: $DIGEST: not found" >&2; exit 1`,
+		"oras": `case "$1" in
+  resolve) echo "Error response from registry: failed to resolve digest: $4: not found" >&2 ;;
+  tag) echo "Error response from registry: $4: not found" >&2 ;;
+esac
+exit 1`,
+		// The script's own waits: each is recorded, and takes a second whatever was asked for.
+		"sleep": `if [[ "$1" == 600 ]]; then exec /usr/bin/sleep 600; fi
+echo "$1" >>"$STATE/sleeps"; exec /usr/bin/sleep 1`,
+	})
+	const budget = 15
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", `PATH="$(cd "$FAKES" && pwd):$PATH"; eval "$SCRIPT"`, "push-chart.sh",
+		"ghcr.io/x/charts/fleet", "1.18.0", chartArchive(t))
+	cmd.WaitDelay = 5 * time.Second // an unbounded cleanup would keep the output pipe open
+	cmd.Env = append(os.Environ(), "FAKES="+dir, "SCRIPT="+readRepoFile(t, "hack/push-chart.sh"), "DIGEST="+digest,
+		"STATE="+state, fmt.Sprintf("DC_CHART_PUSH_BUDGET=%d", budget), "DC_CHART_TAG_INTERVAL=1000")
+	out, err := cmd.CombinedOutput()
+	if err == nil || ctx.Err() != nil || !strings.Contains(string(out), "out of time") {
+		t.Errorf("want the budget to end the push, got %v\n%s", err, out)
+	}
+	raw, _ := os.ReadFile(state + "/sleeps")
+	sleeps := strings.Fields(string(raw))
+	if len(sleeps) == 0 {
+		t.Error("the push never waited, so this shows nothing")
+	}
+	for _, s := range sleeps {
+		if n, err := strconv.Atoi(s); err != nil || n < 1 || n > budget {
+			t.Errorf("asked to sleep %s s of a %d s budget", s, budget)
+		}
+	}
+	if raw, _ := os.ReadFile(state + "/cleanup"); string(raw) != "removing\n" {
+		t.Errorf("the throwaway registry's removal must be tried, and given up on: %q", raw)
 	}
 }
 
@@ -942,8 +1119,9 @@ func TestReleaseVerifiesWhatThisRunPushed(t *testing.T) {
 }
 
 // The evidence pack of an older release: the tag's checkout supplies the image list and the commit,
-// and this revision's verifier judges them. v1.17.0's own script knows none of the options passed
-// here; its release has one chart, and the pack must say so.
+// and this revision's verifier judges them. The release here is v1.10.0 as it shipped: its own
+// script, which lists 20 images (no automation) and knows none of the options passed. The two
+// checkouts are at different commits, so reading either thing from the wrong one shows.
 func TestEvidencePackVerifiesAnOlderRelease(t *testing.T) {
 	requireTools(t)
 	var wf struct {
@@ -957,46 +1135,66 @@ func TestEvidencePackVerifiesAnOlderRelease(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github/workflows/evidence-pack.yml")), &wf); err != nil {
 		t.Fatal(err)
 	}
-	var run, tools string
+	var run string
+	checkouts := map[string]string{} // path -> ref
 	for _, s := range wf.Jobs["pack"].Steps {
-		if strings.HasPrefix(s.Uses, "actions/checkout@") && s.With["ref"] == "${{ github.workflow_sha }}" {
-			tools = s.With["path"]
+		if strings.HasPrefix(s.Uses, "actions/checkout@") {
+			checkouts[s.With["path"]] = s.With["ref"]
 		}
 		if s.ID == "verify" && s.Shell == "bash" {
 			run = s.Run
 		}
 	}
-	if run == "" || tools == "" {
-		t.Fatal("the evidence pack must check out its own revision beside the tag and verify in a bash step")
+	const tools = "workflow-revision"
+	if run == "" || !maps.Equal(checkouts, map[string]string{"": "${{ inputs.tag }}", tools: "${{ github.workflow_sha }}"}) {
+		t.Fatalf("the pack must check out the tag, with its own revision beside it, and verify in a bash step; got %v", checkouts)
 	}
-	legacy := `#!/usr/bin/env bash
-if [ "$*" = --list-images ]; then echo svc; exit; fi
-echo "error: unknown option" >&2; exit 2
-`
+	released := readRepoFile(t, "backend/k8s/functionalarea/testdata/verify-release-signatures-v1.10.0.sh.txt")
+	list := exec.Command("bash", "-s", "--", "--list-images")
+	list.Stdin = strings.NewReader(released)
+	listed, err := list.Output()
+	images := strings.Fields(string(listed))
+	if err != nil || len(images) != 20 || slices.Contains(images, "automation") {
+		t.Fatalf("the fixture is not v1.10.0's inventory: %v %v", err, images)
+	}
+	// An image that moved needs no full inventory to be refused.
+	short := "#!/usr/bin/env bash\necho svc\n"
 	fake := strings.Replace(verifierFixtures, "gh() {", `gh() { echo "$*" >>"$GH_CALLS"; gh_result "$@"; }
 gh_result() {`, 1)
 	for _, tc := range []struct {
-		defect string
-		ok     bool
-	}{{"legacy", true}, {"image-moved", false}} {
+		defect, tagged string
+		ok             bool
+	}{{"legacy", released, true}, {"image-moved", short, false}} {
 		dir := t.TempDir()
-		for path, body := range map[string]string{
-			"hack/verify-release-signatures.sh":          legacy,
-			tools + "/hack/verify-release-signatures.sh": "#!/usr/bin/env bash\n" + fake + readRepoFile(t, "hack/verify-release-signatures.sh"),
+		commits := map[string]string{}
+		for _, checkout := range []struct{ path, script string }{
+			{"", tc.tagged},
+			{tools, "#!/usr/bin/env bash\n" + fake + readRepoFile(t, "hack/verify-release-signatures.sh")},
 		} {
-			file := filepath.Join(dir, filepath.FromSlash(path))
-			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			root := filepath.Join(dir, checkout.path)
+			if err := os.MkdirAll(filepath.Join(root, "hack"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(file, []byte(body), 0o755); err != nil {
+			if err := os.WriteFile(filepath.Join(root, "hack", "verify-release-signatures.sh"), []byte(checkout.script), 0o755); err != nil {
 				t.Fatal(err)
 			}
+			cmd := exec.Command("bash", "-ec", `git init -q; git add hack
+git -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit -qm "$WHAT" >&2; git rev-parse HEAD`)
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(), "WHAT=checkout "+checkout.path)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("git: %v", err)
+			}
+			commits[checkout.path] = strings.TrimSpace(string(out))
 		}
-		commit := strings.Repeat("c", 40)
+		if commits[""] == commits[tools] {
+			t.Fatal("the two checkouts must be at different commits")
+		}
 		calls := filepath.ToSlash(filepath.Join(dir, "gh-calls"))
-		cmd := exec.Command("bash", "-eo", "pipefail", "-c", "git() { echo "+commit+"; }\n"+run)
+		cmd := exec.Command("bash", "-eo", "pipefail", "-c", run)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "TAG=v1.17.0", "VERSION=v1.17.0", "CASE="+tc.defect, "GH_CALLS="+calls)
+		cmd.Env = append(os.Environ(), "TAG=v1.10.0", "VERSION=v1.10.0", "CASE="+tc.defect, "GH_CALLS="+calls)
 		out, err := cmd.CombinedOutput()
 		if (err == nil) != tc.ok {
 			t.Fatalf("%s: %v\n%s", tc.defect, err, out)
@@ -1004,16 +1202,22 @@ gh_result() {`, 1)
 		if !tc.ok {
 			continue
 		}
-		kept, _ := os.ReadFile(filepath.Join(dir, "work", "attach", "release-signature-verification.txt"))
+		raw, _ := os.ReadFile(filepath.Join(dir, "work", "attach", "release-signature-verification.txt"))
 		asked, _ := os.ReadFile(calls)
-		for _, want := range []string{"skip  charts/devicechain-fleet is not part of v1.17.0\n", "Images verified: 1\n",
-			"Charts verified: 1\n  oci://ghcr.io/devicechain-io/charts/devicechain@sha256:"} {
-			if !strings.Contains(string(kept), want) {
-				t.Errorf("the kept verdict has no %q\n%s", want, kept)
-			}
+		kept := string(raw)
+		if !strings.Contains(kept, "skip  charts/devicechain-fleet is not part of v1.10.0\n") {
+			t.Errorf("the kept verdict must say the fleet chart was not part of the release\n%s", kept)
 		}
-		if n := strings.Count(string(asked), "--source-digest "+commit); n != 2 {
-			t.Errorf("provenance must name the tag's commit for the image and the chart, got %d\n%s", n, asked)
+		_, verdict, _ := strings.Cut(kept, "Images verified: ")
+		var got []string
+		for _, m := range regexp.MustCompile(`(?m)^  (?:oci://)?ghcr\.io/devicechain-io/(\S+)@sha256:`).FindAllStringSubmatch(verdict, -1) {
+			got = append(got, m[1])
+		}
+		if msgs := diffSets("v1.10.0", append(images, "charts/devicechain"), "the kept verdict", got); len(msgs) > 0 {
+			t.Errorf("the pack must verify exactly what the release shipped: %v", msgs)
+		}
+		if n, all := strings.Count(string(asked), "--source-digest "+commits[""]), strings.Count(string(asked), "--source-digest "); n != 21 || all != 21 {
+			t.Errorf("provenance must name the tag's commit for each of 20 images and the chart, got %d of %d\n%s", n, all, asked)
 		}
 	}
 }
