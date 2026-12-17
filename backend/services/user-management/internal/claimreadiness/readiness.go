@@ -88,7 +88,9 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 	add := func(code, subject string) {
 		blockers = append(blockers, controljournal.ReadinessBlocker{Area: area, Code: code, Subject: subject})
 	}
-	if len(writers) == 0 {
+	// The area's own replicas must be in the inventory. Credential holders that are not the
+	// area cannot stand in for it, so an inventory of only those is no inventory of the area.
+	if !slices.ContainsFunc(writers, func(w Writer) bool { return w.ExpectedArea }) {
 		add("WRITER_INVENTORY_UNAVAILABLE", "")
 	}
 	var evidence *controljournal.ReadinessEvidence
@@ -117,9 +119,10 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 		if code := probe.WriterBlocker(area); code != "" {
 			add(code, writer.Name)
 		}
-		if evidence == nil {
+		if evidence == nil && writer.ExpectedArea {
 			// A writer that fails the full read stays unverified even if another
-			// replica supplies the store evidence.
+			// replica supplies the store evidence. Only the area's own replicas
+			// supply it: a possible writer is probed, never trusted for the store.
 			readCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
 			full, err := readEvidence(readCtx, client, url, tenant, token.Token, false)
 			cancel()

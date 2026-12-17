@@ -59,22 +59,22 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 	endpoint := config.ServiceEndpoint{Hostname: "area", Port: 8080}
 	for _, plant := range []string{"", "old", "ambiguous credentials", "wrong UID", "full read fails", "full read wrong UID"} {
 		check := New(peer, issueTestToken, func(context.Context) (map[string][]Writer, error) {
-			dm := []Writer{{Name: "dm-new", IP: "127.0.0.1", UID: "http://127.0.0.1:8080/graphql"}}
+			dm := []Writer{{Name: "dm-new", IP: "127.0.0.1", UID: "http://127.0.0.1:8080/graphql", ExpectedArea: true}}
 			if plant == "full read fails" {
-				dm = append([]Writer{{Name: "dm-slow", IP: "127.0.0.5", UID: "http://127.0.0.5:8080/graphql"}}, dm...)
+				dm = append([]Writer{{Name: "dm-slow", IP: "127.0.0.5", UID: "http://127.0.0.5:8080/graphql", ExpectedArea: true}}, dm...)
 			}
 			if plant == "old" || plant == "ambiguous credentials" {
 				dm = append(dm, Writer{Name: "dm-old", IP: "127.0.0.2", UID: "old-pod", ExpectedArea: plant == "old"})
 			}
 			if plant == "wrong UID" {
-				dm = append(dm, Writer{Name: "dm-replaced", IP: "127.0.0.4", UID: "prior-pod"})
+				dm = append(dm, Writer{Name: "dm-replaced", IP: "127.0.0.4", UID: "prior-pod", ExpectedArea: true})
 			}
 			if plant == "full read wrong UID" {
-				dm = append([]Writer{{Name: "dm-reused-ip", IP: "127.0.0.6", UID: "http://127.0.0.6:8080/graphql"}}, dm...)
+				dm = append([]Writer{{Name: "dm-reused-ip", IP: "127.0.0.6", UID: "http://127.0.0.6:8080/graphql", ExpectedArea: true}}, dm...)
 			}
 			return map[string][]Writer{
 				controljournal.DeviceManagement: dm,
-				controljournal.CommandDelivery:  {{Name: "cd-new", IP: "127.0.0.3", UID: "http://127.0.0.3:8080/graphql"}},
+				controljournal.CommandDelivery:  {{Name: "cd-new", IP: "127.0.0.3", UID: "http://127.0.0.3:8080/graphql", ExpectedArea: true}},
 			}, nil
 		}, endpoint, endpoint)
 		want := []controljournal.ReadinessBlocker{}
@@ -203,7 +203,7 @@ func TestTerminalPodRequiresUnambiguousWriterDeparture(t *testing.T) {
 			old := current
 			old.Metadata.Name, old.Metadata.UID = "old", "old-uid"
 			require.NoError(t, json.Unmarshal([]byte(tc.status), &old.Status))
-			writers := classifyPods("acme", "", []pod{current, old})[area]
+			writers := classifyPods("acme", "", nil, []pod{current, old})[area]
 			full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", area, config.ServiceEndpoint{Port: 8080}, writers)
 			require.NotNil(t, full)
 			require.Equal(t, current.Metadata.UID, full.WriterUID)
@@ -273,7 +273,7 @@ func TestReadinessInventoryIncludesOldReplicaSetsAndOtherCredentialHolders(t *te
 	t.Cleanup(server.Close)
 	pods, err := listPods(t.Context(), server.Client(), server.URL, "token")
 	require.NoError(t, err)
-	writers := classifyPods("acme", "custom-config", pods)
+	writers := classifyPods("acme", "custom-config", nil, pods)
 	require.Equal(t, []Writer{
 		{Name: "candidate", IP: "10.1.1.1", ExpectedArea: true}, {Name: "legacy", IP: "10.1.1.2", ExpectedArea: true},
 		{Name: "relabeled-instance-document", IP: "10.1.1.4", ExpectedArea: true}, {Name: "also-legacy"},

@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/releasecatalogue"
 )
 
 const censusMount = "/var/run/devicechain/claim-readiness"
@@ -51,12 +52,18 @@ type pod struct {
 }
 
 type containerState struct {
-	State struct{ Running *struct{} }
+	Name    string
+	ImageID string
+	State   struct {
+		Running    *struct{}
+		Terminated *struct{ ExitCode int32 }
+	}
 }
 
 type container struct {
-	Name string
-	Env  []struct {
+	Name  string
+	Image string
+	Env   []struct {
 		Name      string
 		ValueFrom struct {
 			SecretKeyRef struct{ Name string }
@@ -96,7 +103,7 @@ func InClusterInventory(instance string) Inventory {
 		if err != nil {
 			return nil, err
 		}
-		return classifyPods(instance, configSecret, pods), nil
+		return classifyPods(instance, configSecret, loadCatalogue(censusMount), pods), nil
 	}
 }
 
@@ -138,7 +145,13 @@ func listPods(ctx context.Context, client *http.Client, endpoint, token string) 
 	}
 }
 
-func classifyPods(instance, configSecret string, pods []pod) map[string][]Writer {
+// classifyPods names, per owner area, every pod that could write that area's store. A pod the
+// area's labels or container name claim, or that runs the area's catalogue image, is the
+// area's own (ExpectedArea) and is probed. Any other pod holding the shared credentials is a
+// possible writer, unless the catalogue attests it (attestPod): then it is a workload of the
+// candidate release that is not this area, and it is left out, so it is never probed and never
+// issued this area's evidence token.
+func classifyPods(instance, configSecret string, catalogue *releasecatalogue.Catalogue, pods []pod) map[string][]Writer {
 	writers := make(map[string][]Writer)
 	// Both instance documents carry the shared database login. Count any pod
 	// referencing them, including one using a mount copy from an older rollout.
@@ -169,8 +182,13 @@ func classifyPods(instance, configSecret string, pods []pod) map[string][]Writer
 				continue
 			}
 			if isArea(p) || sharesCredentials(p, func(name string) bool { return shared(name) || secrets[name] }) {
-				writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isArea(p) ||
-					slices.ContainsFunc(p.Spec.Containers, func(c container) bool { return c.Name == area })}
+				images, attested := attestPod(catalogue, p)
+				owner := isArea(p) || images[area] ||
+					slices.ContainsFunc(p.Spec.Containers, func(c container) bool { return c.Name == area })
+				if attested && !owner {
+					continue
+				}
+				writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: owner}
 				if p.Status.Phase == "Running" && p.Metadata.DeletionTimestamp == nil {
 					writer.IP = p.Status.PodIP
 				}
