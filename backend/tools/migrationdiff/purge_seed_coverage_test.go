@@ -47,6 +47,8 @@ func tenantRowCounts() []seededLocation {
 		{"outbound-connectors.connectors", `"outbound-connectors".connectors`, "tenant_id = ?", 1},
 		{"outbound-connectors.connector_versions", `"outbound-connectors".connector_versions`, "tenant_id = ?", 1},
 		{"user-management.iam_agent_policies", `"user-management".iam_agent_policies`, "tenant_id = ?", 1},
+		{"user-management.iam_control_activation_requests", `"user-management".iam_control_activation_requests`, "tenant_id = ?", 1},
+		{"user-management.iam_control_activation_receipts", `"user-management".iam_control_activation_receipts`, "tenant_id = ?", 1},
 		{"user-management.iam_agent_policy_versions", `"user-management".iam_agent_policy_versions`, "tenant_id = ?", 1},
 
 		{"device-management.area_types", `"device-management".area_types`, "tenant_id = ?", 1},

@@ -427,6 +427,10 @@ var tableSweepExemptions = map[string]string{
 
 	"user-management.iam_control_activation_events": "the tenant activation audit trail. Only isolated " +
 		"fixtures drive the coordinator. No served policy change can prepare or acknowledge an epoch.",
+	"user-management.iam_control_activation_requests": "activation request identity and reconciliation leases. " +
+		"No served operation starts an activation. The purge drill seeds and erases these requests.",
+	"user-management.iam_control_activation_receipts": "owner proofs and release decisions for an activation. " +
+		"No served operation records proofs. The purge drill exercises a release for each tenant.",
 
 	// ---- written only by the instance operator ----------------------------------
 	"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +
