@@ -62,20 +62,27 @@ func newAgentLog(t *testing.T, cfg config.Configuration, w io.Writer) *Agent {
 	return a
 }
 
-// freePort reserves an ephemeral port and releases it, returning the number. It is for
-// the AGENT's own MQTT listener only: the agent validates local.listenPort to 1..65535, so
-// it cannot be asked to bind an ephemeral port itself, and a brief window exists before it
-// binds this one. The cloud broker has no such limit; it binds its own port and the test
-// reads it back (newCloudBroker with -1, then dctest.MQTTPort).
-func freePort(t *testing.T) int {
+// Tests construct an agent directly, bypassing the external config parser. NATS
+// binds -1 atomically. Read the chosen port only after the agent is ready.
+func (a *Agent) mqttAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve port: %v", err)
+	return fmt.Sprintf("127.0.0.1:%d", dctest.MQTTPort(t, a.srv))
+}
+
+// NATS reports startup bind errors only to its logger. Keep the first fatal
+// even if shutdown produces more diagnostics.
+type cloudStartupLog chan string
+
+func (cloudStartupLog) Noticef(string, ...any) {}
+func (cloudStartupLog) Warnf(string, ...any)   {}
+func (cloudStartupLog) Errorf(string, ...any)  {}
+func (cloudStartupLog) Debugf(string, ...any)  {}
+func (cloudStartupLog) Tracef(string, ...any)  {}
+func (l cloudStartupLog) Fatalf(format string, args ...any) {
+	select {
+	case l <- fmt.Sprintf(format, args...):
+	default:
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
-	return port
 }
 
 // newCloudBroker stands in for the cloud Instance's broker: an embedded nats-server
@@ -86,6 +93,14 @@ func freePort(t *testing.T) int {
 // restart on the same port reuses the store.
 func newCloudBroker(t *testing.T, mqttPort int, storeDir string) *natsserver.Server {
 	t.Helper()
+	srv, err := listenCloudBroker(mqttPort, storeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv
+}
+
+func listenCloudBroker(mqttPort int, storeDir string) (*natsserver.Server, error) {
 	srv, err := natsserver.NewServer(&natsserver.Options{
 		Host:      "127.0.0.1",
 		Port:      -1,
@@ -94,13 +109,42 @@ func newCloudBroker(t *testing.T, mqttPort int, storeDir string) *natsserver.Ser
 		MQTT:      natsserver.MQTTOpts{Host: "127.0.0.1", Port: mqttPort},
 	})
 	if err != nil {
-		t.Fatalf("new cloud broker: %v", err)
+		return nil, fmt.Errorf("new cloud broker: %w", err)
 	}
+	log := make(cloudStartupLog, 1)
+	srv.SetLoggerV2(log, false, false, false)
 	go srv.Start()
 	if !srv.ReadyForConnections(15 * time.Second) {
-		t.Fatal("cloud broker not ready")
+		srv.Shutdown()
+		var fatal string
+		select {
+		case fatal = <-log:
+		default:
+			fatal = "(none logged)"
+		}
+		return nil, fmt.Errorf("cloud broker not ready: mqtt=127.0.0.1:%d store=%q first fatal: %s", mqttPort, storeDir, fatal)
 	}
-	return srv
+	return srv, nil
+}
+
+// Reproduce the old pick-close-bind interleaving with the competing socket
+// already listening. The diagnostic must identify the failed MQTT bind.
+func TestCloudBrokerReportsOccupiedMQTTPort(t *testing.T) {
+	thief, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer thief.Close()
+	port := thief.Addr().(*net.TCPAddr).Port
+	srv, err := listenCloudBroker(port, dctest.JetStreamStoreDir(t))
+	if err == nil {
+		srv.Shutdown()
+		t.Fatal("cloud broker reported ready on the competing listener's port")
+	}
+	_, fatal, ok := strings.Cut(err.Error(), "first fatal: ")
+	if !ok || !strings.Contains(fatal, "Unable to listen for MQTT connections") || !strings.Contains(fatal, thief.Addr().String()) {
+		t.Fatalf("missing MQTT bind diagnostic for %s: %v", thief.Addr(), err)
+	}
 }
 
 // startCloudBroker is the auto-cleaned convenience wrapper for tests that only need a
@@ -266,10 +310,9 @@ func TestBridgeForwardsDeviceTransparently(t *testing.T) {
 	cloudPort := startCloudBroker(t)
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", cloudPort)
 
-	agentPort := freePort(t)
 	a := startAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: fmt.Sprintf("tcp://%s", cloudAddr)},
 	})
 	waitUntil(t, 15*time.Second, a.uplink.Connected)
@@ -279,7 +322,7 @@ func TestBridgeForwardsDeviceTransparently(t *testing.T) {
 
 	topic := "test/tenant1/devices/dev1/events"
 	payload := []byte(`{"altId":"dev-1","occurredTime":"2026-07-22T10:30:00Z","eventType":"measurement","values":{"temp":21.5}}`)
-	devicePublish(t, fmt.Sprintf("127.0.0.1:%d", agentPort), "dev1", topic, payload)
+	devicePublish(t, a.mqttAddr(t), "dev1", topic, payload)
 
 	select {
 	case m := <-got:
@@ -318,10 +361,9 @@ func TestStampsIdempotencyWhenDeviceOmitsThem(t *testing.T) {
 	cloudPort := startCloudBroker(t)
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", cloudPort)
 
-	agentPort := freePort(t)
 	a := startAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: fmt.Sprintf("tcp://%s", cloudAddr)},
 	})
 	waitUntil(t, 15*time.Second, a.uplink.Connected)
@@ -329,7 +371,7 @@ func TestStampsIdempotencyWhenDeviceOmitsThem(t *testing.T) {
 	got := make(chan mqtt.Message, 1)
 	cloudSubscribe(t, cloudAddr, "cloud-sub", got)
 
-	devicePublish(t, fmt.Sprintf("127.0.0.1:%d", agentPort), "dev1",
+	devicePublish(t, a.mqttAddr(t), "dev1",
 		"test/tenant1/devices/dev1/events",
 		[]byte(`{"eventType":"measurement","values":{"temp":7.5}}`))
 
@@ -376,10 +418,9 @@ func TestForwardFailureLeavesEventBufferedWithStableKey(t *testing.T) {
 	var attempts [][]byte
 	failing := true
 
-	agentPort := freePort(t)
 	a := newAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		// Low connect timeout ⇒ AckWait = 2s, so the redelivery after the failed
 		// attempt lands within the test's patience.
 		Uplink: config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: fmt.Sprintf("tcp://%s", cloudAddr), ConnectTimeoutSeconds: 1},
@@ -400,7 +441,7 @@ func TestForwardFailureLeavesEventBufferedWithStableKey(t *testing.T) {
 
 	// A device that OMITS occurredTime, so minting is exercised (a device that stamped
 	// its own would false-pass the stamp).
-	devicePublish(t, fmt.Sprintf("127.0.0.1:%d", agentPort), "dev1",
+	devicePublish(t, a.mqttAddr(t), "dev1",
 		"test/tenant1/devices/dev1/events",
 		[]byte(`{"eventType":"measurement","values":{"temp":1}}`))
 
@@ -468,12 +509,12 @@ func TestBuffersAcrossOutageAndRestart(t *testing.T) {
 	// Agent boot #1.
 	a1 := newAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: storeDir},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: storeDir},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: cloudURL},
 	}, nil)
 	stop1 := runReady(t, a1)
 	waitUntil(t, 15*time.Second, a1.uplink.Connected)
-	agent1Addr := fmt.Sprintf("127.0.0.1:%d", a1.cfg.Local.ListenPort)
+	agent1Addr := a1.mqttAddr(t)
 
 	// Sever the cloud.
 	srv.Shutdown()
@@ -493,7 +534,7 @@ func TestBuffersAcrossOutageAndRestart(t *testing.T) {
 	stop1()
 	a2 := newAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: storeDir},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: storeDir},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: cloudURL},
 	}, nil)
 	t.Cleanup(runReady(t, a2))
@@ -558,12 +599,12 @@ func TestMintedKeyIsStableAcrossRestart(t *testing.T) {
 	// Boot #1: a device omits occurredTime (so minting is exercised); the forward fails.
 	a1 := newAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: storeDir},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: storeDir},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: cloudURL, ConnectTimeoutSeconds: 1},
 	}, func(a *Agent) { a.publishOverride = capture })
 	stop1 := runReady(t, a1)
 	waitUntil(t, 15*time.Second, a1.uplink.Connected)
-	devicePublish(t, fmt.Sprintf("127.0.0.1:%d", a1.cfg.Local.ListenPort), "dev1",
+	devicePublish(t, a1.mqttAddr(t), "dev1",
 		"test/tenant1/devices/dev1/events", []byte(`{"eventType":"measurement","values":{"t":1}}`))
 	waitUntil(t, 10*time.Second, func() bool { return keyCount() >= 1 })
 	mu.Lock()
@@ -577,7 +618,7 @@ func TestMintedKeyIsStableAcrossRestart(t *testing.T) {
 	mu.Unlock()
 	a2 := newAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: storeDir},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: storeDir},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: cloudURL, ConnectTimeoutSeconds: 1},
 	}, func(a *Agent) { a.publishOverride = capture })
 	t.Cleanup(runReady(t, a2))
@@ -657,10 +698,11 @@ func httpGet(t *testing.T, url string) (int, string) {
 // out; flip DiscardOld→DiscardNew ⇒ the newest are lost ⇒ the survivor-suffix assertion
 // fails (max seq ≠ nEvents-1); zero the drop computation ⇒ dropped_total ≠ published−received.
 func TestSpoolBoundedRingBufferDropsOldestVisibly(t *testing.T) {
-	cloudPort := freePort(t)
-	cloudStore := dctest.JetStreamStoreDir(t)
+	cloudPort := startCloudBroker(t)
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", cloudPort)
-	cloudURL := fmt.Sprintf("tcp://%s", cloudAddr)
+	proxy := newDelayProxy(t, cloudAddr, 0)
+	proxy.setUp(false)
+	cloudURL := "tcp://" + proxy.addr
 	storeDir := dctest.JetStreamStoreDir(t) // shared across the restart; the spool lives here
 
 	const cap = config.SpoolMinBytes // 16 MiB — the floor, tiny on purpose
@@ -668,17 +710,16 @@ func TestSpoolBoundedRingBufferDropsOldestVisibly(t *testing.T) {
 	const padBytes = 500 * 1024 // ~500 KiB each ⇒ ~20 MiB ≫ 16 MiB ⇒ forced eviction
 	pad := strings.Repeat("x", padBytes)
 
-	// Boot #1 with the cloud DOWN (port reserved, broker not started) so the uplink never
+	// Boot #1 with the uplink down at the proxy so the agent never
 	// connects and the drain stays paused while the spool fills.
-	agentPort := freePort(t)
 	a1 := newAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: storeDir, SpoolMaxBytes: cap},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: storeDir, SpoolMaxBytes: cap},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: cloudURL},
 	}, nil)
 	stop1 := runReady(t, a1)
 
-	dev := mqttConnect(t, fmt.Sprintf("127.0.0.1:%d", agentPort), "dev-overflow")
+	dev := mqttConnect(t, a1.mqttAddr(t), "dev-overflow")
 	for i := 0; i < nEvents; i++ {
 		payload := []byte(fmt.Sprintf(`{"eventType":"m","values":{"seq":%d,"pad":%q}}`, i, pad))
 		if tok := dev.Publish("test/tenant1/devices/dev1/events", 1, false, payload); !tok.WaitTimeout(10*time.Second) || tok.Error() != nil {
@@ -729,7 +770,7 @@ func TestSpoolBoundedRingBufferDropsOldestVisibly(t *testing.T) {
 	stop1()
 	a2 := newAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: storeDir, SpoolMaxBytes: cap},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: storeDir, SpoolMaxBytes: cap},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: cloudURL},
 	}, nil)
 	t.Cleanup(runReady(t, a2))
@@ -738,12 +779,16 @@ func TestSpoolBoundedRingBufferDropsOldestVisibly(t *testing.T) {
 		t.Fatalf("dropped_total = %d after restart, want %d preserved (drop history erased by the ack-floor drag?)", dropped2, dropped1)
 	}
 
-	// Restore the cloud; the surviving (newest) events drain.
-	srv := newCloudBroker(t, cloudPort, cloudStore)
-	t.Cleanup(srv.Shutdown)
+	// A competing bind during the outage used to succeed and prevent restore.
+	if thief, err := net.Listen("tcp", proxy.addr); err == nil {
+		thief.Close()
+		t.Fatalf("uplink address %s was unowned during the outage", proxy.addr)
+	}
+	// Subscribe before releasing the drain, including its very first survivor.
 	var mu sync.Mutex
 	var seqs []int
 	collectSeqs(t, cloudAddr, "cloud-collect", &mu, &seqs)
+	proxy.setUp(true)
 	waitUntil(t, 20*time.Second, a2.uplink.Connected)
 	waitUntil(t, 40*time.Second, func() bool { return a2.spoolDepth() == 0 })
 	time.Sleep(1 * time.Second) // let the last in-flight deliveries land
@@ -815,15 +860,14 @@ func TestAckedCountSeedsFromDrainedStoreOnMigration(t *testing.T) {
 	const n = 5
 
 	// Boot #1: publish and fully drain n events, so FirstSeq advances past 1.
-	agentPort := freePort(t)
 	a1 := newAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: storeDir},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: storeDir},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: cloudURL},
 	}, nil)
 	stop1 := runReady(t, a1)
 	waitUntil(t, 15*time.Second, a1.uplink.Connected)
-	dev := mqttConnect(t, fmt.Sprintf("127.0.0.1:%d", agentPort), "dev-mig")
+	dev := mqttConnect(t, a1.mqttAddr(t), "dev-mig")
 	for i := 0; i < n; i++ {
 		if tok := dev.Publish("test/tenant1/devices/dev1/events", 1, false,
 			[]byte(fmt.Sprintf(`{"eventType":"m","values":{"seq":%d}}`, i))); !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
@@ -841,7 +885,7 @@ func TestAckedCountSeedsFromDrainedStoreOnMigration(t *testing.T) {
 	// Boot #2 on the same store: the seed assumes the removed events were acked → 0 drops.
 	a2 := newAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: storeDir},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: storeDir},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: cloudURL},
 	}, nil)
 	t.Cleanup(runReady(t, a2))
@@ -856,10 +900,9 @@ func TestAckedCountSeedsFromDrainedStoreOnMigration(t *testing.T) {
 // up. (The endpoint binds an ephemeral loopback port via the test harness override.)
 func TestMetricsAndHealthEndpoint(t *testing.T) {
 	cloudPort := startCloudBroker(t)
-	agentPort := freePort(t)
 	a := startAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: fmt.Sprintf("tcp://127.0.0.1:%d", cloudPort)},
 	})
 	waitUntil(t, 15*time.Second, a.uplink.Connected)
@@ -898,7 +941,7 @@ func TestMetricsDisabledWhenPortZero(t *testing.T) {
 	zero := 0
 	cfg := config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: dctest.JetStreamStoreDir(t), MetricsPort: &zero},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t), MetricsPort: &zero},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: "tcp://127.0.0.1:1"},
 	}
 	cfg.ApplyDefaults()
@@ -915,10 +958,9 @@ func TestMetricsDisabledWhenPortZero(t *testing.T) {
 // UNBOUND while the MQTT listener is the only exposed surface. Mutation check: flipping
 // DontListen to false in newServer makes srv.Addr() non-nil and fails this test.
 func TestClientPortUnboundMqttOnly(t *testing.T) {
-	agentPort := freePort(t)
 	cfg := config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: "tcp://127.0.0.1:1"},
 	}
 	cfg.ApplyDefaults()
@@ -937,6 +979,7 @@ func TestClientPortUnboundMqttOnly(t *testing.T) {
 		t.Errorf("client port is bound at %v; DontListen should leave it unbound (F5)", addr)
 	}
 	// The MQTT listener MUST be reachable (it is the intended device surface).
+	agentPort := dctest.MQTTPort(t, srv)
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", agentPort), 3*time.Second)
 	if err != nil {
 		t.Fatalf("MQTT listener not reachable on :%d: %v", agentPort, err)
@@ -950,15 +993,14 @@ func TestClientPortUnboundMqttOnly(t *testing.T) {
 func TestInstanceMismatchIsCounted(t *testing.T) {
 	cloudPort := startCloudBroker(t)
 
-	agentPort := freePort(t)
 	a := startAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: fmt.Sprintf("tcp://127.0.0.1:%d", cloudPort)},
 	})
 
 	// Publish on instanceId "wrong", not "test".
-	devicePublish(t, fmt.Sprintf("127.0.0.1:%d", agentPort), "dev-wrong",
+	devicePublish(t, a.mqttAddr(t), "dev-wrong",
 		"wrong/tenant1/devices/dev1/events", []byte(`{}`))
 	waitUntil(t, 10*time.Second, func() bool { return a.mismatched.Load() > 0 })
 }
@@ -981,17 +1023,16 @@ func TestLocalAuthGatesLocalMqtt(t *testing.T) {
 	cloudPort := startCloudBroker(t)
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", cloudPort)
 
-	agentPort := freePort(t)
 	a := startAgent(t, config.Configuration{
 		InstanceId: "test",
 		Local: config.LocalConfiguration{
-			ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t),
+			ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t),
 			Username: user, PasswordEnv: "DC_EDGE_LOCAL_PASSWORD",
 		},
 		Uplink: config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: fmt.Sprintf("tcp://%s", cloudAddr)},
 	})
 	waitUntil(t, 15*time.Second, a.uplink.Connected)
-	addr := fmt.Sprintf("127.0.0.1:%d", agentPort)
+	addr := a.mqttAddr(t)
 
 	// Wrong password → rejected.
 	if _, err := mqttConnectAuth(t, addr, "dev-wrong", user, "nope"); err == nil {
@@ -1044,7 +1085,7 @@ func TestLocalAuthMissingSecretFailsClosed(t *testing.T) {
 	cfg := config.Configuration{
 		InstanceId: "test",
 		Local: config.LocalConfiguration{
-			ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: dctest.JetStreamStoreDir(t),
+			ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t),
 			Username: "edge", PasswordEnv: "DC_EDGE_LOCAL_PASSWORD_MISSING",
 		},
 		Uplink: config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: "tcp://127.0.0.1:1"},
@@ -1061,16 +1102,15 @@ func TestLocalAuthMissingSecretFailsClosed(t *testing.T) {
 // local_auth_enabled 0. Deleting the WARN, or defaulting the listener closed, fails this.
 func TestLocalAuthOpenByDefaultWarns(t *testing.T) {
 	cloudPort := startCloudBroker(t)
-	agentPort := freePort(t)
 	buf := &syncBuffer{}
 	a := newAgentLog(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: fmt.Sprintf("tcp://127.0.0.1:%d", cloudPort)},
 	}, buf)
 	t.Cleanup(runReady(t, a))
 
-	if _, err := mqttConnectAuth(t, fmt.Sprintf("127.0.0.1:%d", agentPort), "dev-open", "", ""); err != nil {
+	if _, err := mqttConnectAuth(t, a.mqttAddr(t), "dev-open", "", ""); err != nil {
 		t.Errorf("anonymous CONNECT was rejected on an open listener: %v", err)
 	}
 	if !strings.Contains(buf.String(), "UNAUTHENTICATED") {
@@ -1151,10 +1191,9 @@ func TestStoreArtifactsArePrivate(t *testing.T) {
 	if err := os.Chmod(storeDir, 0o755); err != nil { // the mkdir -p / volume default
 		t.Fatalf("chmod storeDir: %v", err)
 	}
-	agentPort := freePort(t)
 	a := startAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: storeDir},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: storeDir},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: fmt.Sprintf("tcp://127.0.0.1:%d", cloudPort)},
 	})
 	waitUntil(t, 15*time.Second, a.uplink.Connected)
@@ -1186,10 +1225,9 @@ func TestUplinkReconnectsAndResumesForwarding(t *testing.T) {
 	cloudPort := dctest.MQTTPort(t, srv) // read back; the restart below reuses it
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", cloudPort)
 
-	agentPort := freePort(t)
 	a := startAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: fmt.Sprintf("tcp://%s", cloudAddr)},
 	})
 	waitUntil(t, 15*time.Second, a.uplink.Connected)
@@ -1206,7 +1244,7 @@ func TestUplinkReconnectsAndResumesForwarding(t *testing.T) {
 	got := make(chan mqtt.Message, 1)
 	cloudSubscribe(t, cloudAddr, "cloud-sub-2", got)
 	payload := []byte(`{"altId":"dev-rc","occurredTime":"2026-07-22T10:30:00Z","eventType":"measurement","values":{"temp":9.0}}`)
-	devicePublish(t, fmt.Sprintf("127.0.0.1:%d", agentPort), "dev-reconnect",
+	devicePublish(t, a.mqttAddr(t), "dev-reconnect",
 		"test/tenant1/devices/dev1/events", payload)
 	select {
 	case m := <-got:
