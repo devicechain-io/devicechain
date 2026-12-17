@@ -250,6 +250,7 @@ FAKE
   local reset='reading https://sum.golang.org/tile/8/0/123: stream error: stream ID 3; INTERNAL_ERROR; received from peer'
   local mismatch='verifying example.com/tool@v1.0.0: checksum mismatch'
   FAKE_ERROR="$reset" run "sumdb stream reset recovers" 0 2 "2" 3 --retry -- go install example.com/tool@v1
+  FAKE_ERROR='go.uber.org/zap@v1.27.0: verifying module: using key sum.golang.org+c987407f: go.uber.org/zap@v1.27.0: reading https://sum.golang.org/lookup/go.uber.org/zap@v1.27.0: stream error: stream ID 5; INTERNAL_ERROR; received from peer' run "the observed zap verification reset recovers" 0 2 "2" 3 --retry -- go install example.com/tool@v1
   FAKE_ERROR='reading https://proxy.golang.org/tool: 503 Service Unavailable' run "proxy outage recovers" 0 2 "2" 3 "$tmp/mod"
   FAKE_ERROR='syntax error: unexpected EOF' run "compiler errors are final" 1 1 "2" 3 --retry -- go install example.com/tool@v1
   FAKE_ERROR="$mismatch" run "checksum mismatch is final" 1 1 "2" 3 --retry -- go install example.com/tool@v1
