@@ -39,6 +39,12 @@ namespace DeviceChain.Demos.Hud
         public AlarmPinBoard Board { get; } = new AlarmPinBoard();
         /// <summary>How many device names may be written at once.</summary>
         public const int MaxTags = 4;
+        /// <summary>Space between a device tag's name and each side of its box, in reference pixels.</summary>
+        public const float TagPadX = 10;
+        /// <summary>The widest a device tag may be, in reference pixels.</summary>
+        public const float TagMaxPx = 360;
+        /// <summary>The device tags drawn now, each the box its name sits in.</summary>
+        public IEnumerable<RectTransform> Tags { get { foreach (var t in tagPool) if (t.Root.gameObject.activeSelf) yield return t.Root; } }
         /// <summary>How many pins were on screen in the last draw.</summary>
         public int OnScreen { get; private set; }
         /// <summary>
@@ -161,8 +167,11 @@ namespace DeviceChain.Demos.Hud
                         tagPool.Add(t);
                     }
                     var view = tagPool[tagIndex++]; view.Root.gameObject.SetActive(true);
-                    var width = HudUi.Width(view.Text, tag.Text) + 20;
-                    view.Root.anchorMin = view.Root.anchorMax = at; view.Root.pivot = new Vector2(0.5f, 1); view.Root.anchoredPosition = new Vector2(0, -5); view.Root.sizeDelta = new Vector2(width, 26);
+                    // measured in the tag's own font; a name too long for a tag wraps rather than running off it
+                    var fit = HudUi.Fit(view.Text, tag.Text, TagMaxPx - 2 * TagPadX);
+                    view.Text.rectTransform.offsetMin = new Vector2(TagPadX, 0); view.Text.rectTransform.offsetMax = new Vector2(-TagPadX, 0);
+                    view.Root.anchorMin = view.Root.anchorMax = at; view.Root.pivot = new Vector2(0.5f, 1); view.Root.anchoredPosition = new Vector2(0, -5);
+                    view.Root.sizeDelta = new Vector2(fit.Width + 2 * TagPadX, fit.Lines > 1 ? fit.Height + 8 : 26);
                 }
             for (var i = tagIndex; i < tagPool.Count; i++) tagPool[i].Root.gameObject.SetActive(false);
         }

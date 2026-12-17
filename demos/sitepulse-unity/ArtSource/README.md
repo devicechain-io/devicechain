@@ -17,7 +17,7 @@ with the code change, so the models in `Assets/Sitepulse/Art/Models/` always mat
 | `machines/loader.py` | Articulated wheel loader |
 | `machines/hauler.py` | Rigid-frame haul truck |
 | `machines/kit_selftest.py` | Exercises the kit builders the dozer does not use |
-| `props/build_props.py` | Site props and vegetation (site office, workshop, containers, fuel tank, light tower, cones, barriers, sign, a site worker, conifers, shrubs, boulders) and the processing plant (jaw crusher in a pocket, with its flywheels and screen box as nodes that move, conveyor, screen, radial stacker, side conveyors) |
+| `props/build_props.py` | Site props and vegetation (site office, workshop, containers, fuel tank, light tower, cones, barriers, sign, a site worker, conifers, shrubs, boulders) and the processing plant (jaw crusher in a pocket, with its flywheels and screen box as nodes that move, conveyor, screen, radial stacker, side conveyors), and the painted fleet-number digits (`fleet_digits`) |
 | `terrain/quarry_heightmap.py` | The quarry terrain: heightmap, site colour map, roads, zones, vegetation and prop placement |
 | `terrain/quarry_fleet.py` | The 18-machine preview choreography played on the terrain |
 
