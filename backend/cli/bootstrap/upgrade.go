@@ -206,6 +206,14 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	}
 	st.Evolving = true
 	st.AlertRouting = opts.AlertRouting
+	// 🔴 A RELEASE AN EARLIER RUN LEFT PART-WAY THROUGH A HELM APPLY IS REFUSED FIRST, before any
+	// step that writes: Helm itself refuses only at the submit, after this run had removed areas,
+	// planned infrastructure (with its local state) and rewritten credentials for a release that
+	// cannot be applied. It is a Helm history read and nothing else, and it is asked again under
+	// the lock below. Dry run included: the rehearsal must say what the real run would refuse.
+	if err := precheckPendingRelease(st); err != nil {
+		return err
+	}
 	v2Entry := isV2Build(opts.DcctlVersion)
 	var v2OperatorNS string
 	if v2Entry {
@@ -336,12 +344,6 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err := precheckCarriedRelease(ctx, typed, st); err != nil {
 		return err
 	}
-	// And a release an earlier run left part-way through a Helm apply, which Helm itself would
-	// refuse only after this run had rewritten credentials and infrastructure.
-	if err := precheckPendingRelease(st); err != nil {
-		return err
-	}
-
 	// 🔴 THE CLUSTER LOCK IS TAKEN BEFORE THE FIRST WRITE, AND IT IS ENFORCED. It used to be
 	// taken after the declaration had been written and only announced when it could not be,
 	// and both halves of that left a gap: the operator check above ran during hydration, so a
@@ -362,6 +364,11 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		var attempt *corev1.ConfigMap
 		c, err := takeUpgradeClaim(ctx, kubeContext, opts.Instance, func(ctx context.Context) error {
 			if err := requireOperatorFor(ctx, kubeContext, "an upgrade", InstallCommand(provider.Name(), binding)); err != nil {
+				return err
+			}
+			// A run that began its Helm apply after the first check and before this lock was taken
+			// left a pending release this one must not write over: asked again under the lock.
+			if err := precheckPendingRelease(st); err != nil {
 				return err
 			}
 			// 🔴 THE INSTALL RECORD WAS READ DURING HYDRATION, BEFORE THE LOCK. An install holds the same

@@ -7,12 +7,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/release"
+	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 )
 
 // An upgrade over a release an earlier run left pending is refused before anything moves; a
@@ -50,7 +56,7 @@ func TestUpgradeRefusesAPendingReleaseBeforeWriting(t *testing.T) {
 				}
 				return
 			}
-			// These revisions record no version, so the refusal is the forward recovery (see below).
+			// Every pending release gets the forward recovery; see TestPendingReleaseIsAlwaysRecoveredForward.
 			if err == nil || !strings.Contains(err.Error(), "Recover forward") || !strings.Contains(err.Error(), "Nothing has been changed") {
 				t.Fatalf("precheck over a pending release = %v, want a refusal naming the forward recovery", err)
 			}
@@ -58,9 +64,10 @@ func TestUpgradeRefusesAPendingReleaseBeforeWriting(t *testing.T) {
 	}
 }
 
-// The precheck sits at the top level of Upgrade, before the cluster lock is taken, so no
-// option can skip it and it refuses while nothing has been written.
-func TestUpgradeAsksForAPendingReleaseBeforeTheLock(t *testing.T) {
+// The precheck is the first thing Upgrade asks once the instance is read, ahead of every step
+// that can write (area removal, the infrastructure plan and its local state, the v2 entry gate
+// and the lock), and it is asked again under the lock.
+func TestUpgradeAsksForAPendingReleaseBeforeAnyWrite(t *testing.T) {
 	raw, err := os.ReadFile("upgrade.go")
 	if err != nil {
 		t.Fatal(err)
@@ -71,11 +78,90 @@ func TestUpgradeAsksForAPendingReleaseBeforeTheLock(t *testing.T) {
 		t.Fatal("Upgrade not found")
 	}
 	body := src[start:]
-	check := strings.Index(body, "\n\tif err := precheckPendingRelease(st); err != nil {")
-	claim := strings.Index(body, "takeUpgradeClaim(")
-	if check < 0 || claim < 0 || check > claim {
-		t.Fatalf("precheckPendingRelease is not called at the top level of Upgrade before the lock (at %d, lock at %d)", check, claim)
+	if end := strings.Index(body[1:], "\nfunc "); end > 0 {
+		body = body[:end+1]
 	}
+	const call = "if err := precheckPendingRelease(st); err != nil {"
+	check := strings.Index(body, "\n\t"+call)
+	hydrate := strings.Index(body, "upgradeHydrateState(")
+	if check < 0 || hydrate < 0 || check < hydrate {
+		t.Fatalf("precheckPendingRelease is not asked at the top level of Upgrade after hydration (at %d, hydration at %d)", check, hydrate)
+	}
+	for _, later := range []string{"precheckV2Upgrade(", "beginAreaRemoval(", "precheckAreaChange(", "planUpgradeInfra(", "takeUpgradeClaim("} {
+		at := strings.Index(body, later)
+		if at < 0 {
+			t.Fatalf("%s not found in Upgrade; this test's map of its writes is out of date", later)
+		}
+		if at < check {
+			t.Errorf("%s comes before the pending-release check", later)
+		}
+	}
+	claim := strings.Index(body, "takeUpgradeClaim(")
+	if again := strings.Index(body[claim:], call); again < 0 || strings.Index(body[claim:], "})") < again {
+		t.Error("the pending-release check is not asked again inside the lock's recheck")
+	}
+}
+
+// By behaviour: a pending release refuses the upgrade before the run touches the cluster or the
+// disk. The v2 entry gate that would otherwise run first reads the cluster, so ANY action on the
+// fakes, or any file under the state home, means the refusal came too late.
+func TestAPendingReleaseRefusesTheUpgradeBeforeItTouchesAnything(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		t.Run(map[bool]string{true: "rehearsal", false: "apply"}[dryRun], func(t *testing.T) {
+			name := helmReleaseNameFor("i")
+			revision := func(version int, status release.Status) *release.Release {
+				rel := deviceChainRelease(name, "i")
+				rel.Version = version
+				rel.Info = &release.Info{Status: status}
+				return rel
+			}
+			cfg, _ := inMemoryHelm(t, revision(1, release.StatusDeployed), revision(2, release.StatusPendingUpgrade))
+			restore := helmActionConfigFor
+			t.Cleanup(func() { helmActionConfigFor = restore })
+			helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+			typed := kubefake.NewSimpleClientset()
+			dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+			st := &State{Instance: "i", ImageVersion: "v2.0.0", ImageRegistry: DefaultImageRegistry, Values: map[string]string{}}
+			runBridgeUpgradeToEntry(t, dyn, typed, st)
+			home := os.Getenv("HOME")
+			before := filesUnder(t, home)
+			err := Upgrade(t.Context(), localProvider{}, UpgradeOptions{
+				Options:      Options{Instance: "i", KubeContext: testKubeContext, DryRun: dryRun},
+				DcctlVersion: "2.0.0",
+			})
+			if err == nil || !strings.Contains(err.Error(), "Recover forward") {
+				t.Fatalf("upgrade over a pending release = %v, want the forward-recovery refusal", err)
+			}
+			if a := typed.Actions(); len(a) != 0 {
+				t.Errorf("the refused upgrade made %d typed-client calls first, e.g. %s %s", len(a), a[0].GetVerb(), a[0].GetResource().Resource)
+			}
+			if a := dyn.Actions(); len(a) != 0 {
+				t.Errorf("the refused upgrade made %d dynamic-client calls first, e.g. %s %s", len(a), a[0].GetVerb(), a[0].GetResource().Resource)
+			}
+			if after := filesUnder(t, home); !reflect.DeepEqual(before, after) {
+				t.Errorf("the refused upgrade wrote under the state home:\nbefore %v\nafter  %v", before, after)
+			}
+		})
+	}
+}
+
+func filesUnder(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	if root == "" {
+		t.Fatal("no HOME to watch")
+	}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		files = append(files, path)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
 
 // A run that lost the cluster lock while it wrote the release's credentials and configuration
@@ -202,7 +288,7 @@ func TestPendingReleaseIsAlwaysRecoveredForward(t *testing.T) {
 				fmt.Sprintf("at revision %d", stuck),
 				"Recover forward",
 				"Make sure no other dcctl run is applying it",
-				fmt.Sprintf("`kubectl --context kind-i -n %s delete secret sh.helm.release.v1.%s.v%d`", helmReleaseNamespace, name, stuck),
+				fmt.Sprintf("`kubectl --context=kind-i -n default delete secret sh.helm.release.v1.%s.v%d`", name, stuck),
 				"rerun `dcctl upgrade`",
 				"Nothing has been changed",
 			} {
@@ -247,19 +333,67 @@ func TestPendingRecoveryNamesTheContextItReadTheReleaseThrough(t *testing.T) {
 		lookupErr            error
 		want                 string
 	}{
-		{"the current context", "", "ctx-a", nil, "`kubectl --context ctx-a -n "},
-		{"the given context wins", "kind-i", "ctx-a", nil, "`kubectl --context kind-i -n "},
-		{"an EKS ARN", "arn:aws:eks:us-east-1:1:cluster/prod", "", nil, "`kubectl --context arn:aws:eks:us-east-1:1:cluster/prod -n "},
-		{"a name with a space", "my cluster", "", nil, "`kubectl --context 'my cluster' -n "},
-		{"a name with a quote", "it's", "", nil, `kubectl --context 'it'"'"'s' -n `},
-		{"no current context", "", "", nil, "`kubectl --context <the context of the cluster this instance runs in> -n "},
-		{"an unreadable kubeconfig", "", "ctx-a", errors.New("unreadable"), "`kubectl --context <the context of the cluster this instance runs in> -n "},
+		{"the current context", "", "ctx-a", nil, "`kubectl --context=ctx-a -n default delete secret "},
+		{"the given context wins", "kind-i", "ctx-a", nil, "`kubectl --context=kind-i -n default delete secret "},
+		{"an EKS ARN", "arn:aws:eks:us-east-1:1:cluster/prod", "", nil, "`kubectl --context=arn:aws:eks:us-east-1:1:cluster/prod -n default delete secret "},
+		{"a name with a space", "my cluster", "", nil, "`kubectl --context='my cluster' -n default delete secret "},
+		{"a command in the name", "x;rm -rf ~ $(id) `id`", "", nil, "`kubectl --context='x;rm -rf ~ $(id) `id`' -n default delete secret "},
+		{"a name that looks like a flag", "--server=https://elsewhere", "", nil, "`kubectl --context=--server=https://elsewhere -n default delete secret "},
+		{"PowerShell's array and splat characters", "@a,b", "", nil, "`kubectl --context='@a,b' -n default delete secret "},
+		{"a single quote", "it's", "", nil, "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
+		{"a typographic quote", "it\u2019s", "", nil, "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
+		{"a newline", "ctx\nrm -rf ~", "", nil, "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
+		{"an escape sequence", "ctx\x1b[2J", "", nil, "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
+		{"no current context", "", "", nil, "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
+		{"an unreadable kubeconfig", "", "ctx-a", errors.New("unreadable"), "`kubectl " + pendingContextPlaceholder + " -n default delete secret "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kubeContextsFor = func() ([]string, string, error) { return nil, tc.current, tc.lookupErr }
 			err := precheckPendingRelease(&State{Instance: "i", KubeContext: tc.given})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("refusal lacks %q: %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// The namespace and the stuck revision come from what dcctl controls and from the revision NUMBERS,
+// never from the record's own fields or the order the driver returns them in: a record carrying
+// another namespace, or none, still prints dcctl's release namespace, and the highest revision is
+// the stuck one wherever it sits in the history.
+func TestPendingRecoveryNamesDcctlsNamespaceAndTheHighestRevision(t *testing.T) {
+	name := helmReleaseNameFor("i")
+	revision := func(version int, status release.Status, namespace string) *release.Release {
+		rel := deviceChainRelease(name, "i")
+		rel.Version = version
+		rel.Info = &release.Info{Status: status}
+		rel.Namespace = namespace
+		return rel
+	}
+	for _, tc := range []struct {
+		name string
+		rels []*release.Release
+		want string
+	}{
+		{"a record carrying another namespace", []*release.Release{revision(1, release.StatusDeployed, helmReleaseNamespace), revision(2, release.StatusPendingUpgrade, "elsewhere; rm -rf ~")},
+			fmt.Sprintf("`kubectl --context=kind-i -n default delete secret sh.helm.release.v1.%s.v2`", name)},
+		{"a record carrying no namespace", []*release.Release{revision(1, release.StatusDeployed, helmReleaseNamespace), revision(2, release.StatusPendingUpgrade, "")},
+			fmt.Sprintf("`kubectl --context=kind-i -n default delete secret sh.helm.release.v1.%s.v2`", name)},
+		{"the stuck revision stored first", []*release.Release{revision(12, release.StatusPendingUpgrade, helmReleaseNamespace), revision(3, release.StatusSuperseded, helmReleaseNamespace), revision(11, release.StatusDeployed, helmReleaseNamespace)},
+			fmt.Sprintf("`kubectl --context=kind-i -n default delete secret sh.helm.release.v1.%s.v12`", name)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := inMemoryHelm(t, tc.rels...)
+			restore := helmActionConfigFor
+			t.Cleanup(func() { helmActionConfigFor = restore })
+			helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+			stubKubeContexts(t, "")
+			err := precheckPendingRelease(&State{Instance: "i", KubeContext: "kind-i"})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("refusal lacks %q: %v", tc.want, err)
+			}
+			if err != nil && strings.Contains(err.Error(), "elsewhere") {
+				t.Errorf("refusal printed the record's own namespace: %v", err)
 			}
 		})
 	}

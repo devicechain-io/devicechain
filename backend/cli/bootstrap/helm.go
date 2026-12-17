@@ -386,7 +386,10 @@ func precheckCarriedRelease(ctx context.Context, typed kubernetes.Interface, st 
 // image of its own, a failed attempt can sit between the two). Forward recovery is correct for
 // any history, so there is no version to read and nothing to get wrong.
 func precheckPendingRelease(st *State) error {
-	cfg, err := helmActionConfigFor(st.KubeContext)
+	// The context is settled ONCE, before the history is read, so the printed command names the
+	// cluster that was read even if the kubeconfig's current context moves meanwhile.
+	kubeContext := resolvedKubeContext(st)
+	cfg, err := helmActionConfigFor(kubeContext)
 	if err != nil {
 		return err
 	}
@@ -407,47 +410,69 @@ func precheckPendingRelease(st *State) error {
 	if last.Info == nil || !last.Info.Status.IsPending() {
 		return nil
 	}
+	// 🔴 THE NAMESPACE IS dcctl's OWN, NOT THE ONE THE RECORD CARRIES. The Secrets driver keeps every
+	// revision in the namespace dcctl configures it with (helmReleaseNamespace); the record's own
+	// field is payload, and an empty one would print `-n  delete`.
 	return fmt.Errorf("release %s in namespace %s is %s at revision %d: an earlier run stopped while Helm was applying "+
 		"it, and Helm refuses another upgrade over it. Do NOT run `helm rollback` and do not use `--atomic`: a "+
 		"rollback can bring back old rollout settings (from v1.17, notification-management's) while the database may "+
 		"already have moved. Recover forward instead. Make sure no other dcctl run is applying it; if it was abandoned, delete "+
-		"the stuck revision's record (`kubectl%s -n %s delete secret %s`), which leaves the last deployed revision, if "+
+		"the stuck revision's record (`kubectl %s -n %s delete secret %s`), which leaves the last deployed revision, if "+
 		"there is one, in place, then resolve what stopped the earlier run and rerun `dcctl upgrade`. Nothing has been changed",
-		name, last.Namespace, last.Info.Status, last.Version, kubeContextFlag(st), last.Namespace,
-		helmReleaseSecretName(name, last.Version))
+		name, helmReleaseNamespace, last.Info.Status, last.Version, kubeContextFlag(kubeContext),
+		printableArg(helmReleaseNamespace), printableArg(helmReleaseSecretName(name, last.Version)))
 }
 
-// kubeContextFlag is the kube context dcctl read the release through, as kubectl's --context flag
-// for a printed command, so a destructive recovery step cannot land on a same-named object in
-// whichever cluster the operator's current context happens to point at. 🔴 When no context can be
-// named it FAILS CLOSED: the flag carries a placeholder, so the command cannot be pasted and run
-// against an unknown cluster. A name a shell would split or expand is single-quoted.
-func kubeContextFlag(st *State) string {
-	kubeContext := st.KubeContext
-	if kubeContext == "" {
-		if _, current, err := kubeContextsFor(); err == nil {
-			kubeContext = current
-		}
+// resolvedKubeContext is the kube context dcctl reads the release through: the one it was given,
+// else the kubeconfig's current context. Empty when neither can be named.
+func resolvedKubeContext(st *State) string {
+	if st.KubeContext != "" {
+		return st.KubeContext
 	}
-	if kubeContext == "" {
-		return " --context <the context of the cluster this instance runs in>"
+	if _, current, err := kubeContextsFor(); err == nil {
+		return current
 	}
-	return " --context " + shellQuote(kubeContext)
+	return ""
 }
 
-// shellQuote leaves a plain word as it is and single-quotes anything else for a POSIX shell.
-func shellQuote(s string) string {
-	plain := s != ""
+// pendingContextPlaceholder stands in for a context that cannot be printed safely. It is an inert
+// word to every shell (no redirection, no expansion) and names no real context, so a pasted
+// command fails at kubectl instead of reaching whichever cluster the shell points at.
+const pendingContextPlaceholder = "--context=REPLACE-WITH-THIS-INSTANCES-KUBE-CONTEXT"
+
+// kubeContextFlag is the kube context as kubectl's --context flag for a printed command, so a
+// destructive recovery step cannot land on a same-named object in whichever cluster the operator's
+// current context happens to point at. 🔴 It FAILS CLOSED: a context that cannot be named, or one
+// printableArg will not print, becomes the placeholder, never a bare command. The `=` form keeps a
+// name that starts with a dash from being read as another flag.
+func kubeContextFlag(kubeContext string) string {
+	if arg := printableArg(kubeContext); arg != "" {
+		return "--context=" + arg
+	}
+	return pendingContextPlaceholder
+}
+
+// printableArg is s as ONE argument a POSIX shell and PowerShell both read literally: a plain word
+// as it is, anything else single-quoted. It returns "" for what neither can carry that way (empty,
+// a control character, a single quote), and the caller fails closed on that.
+func printableArg(s string) string {
+	if s == "" {
+		return ""
+	}
+	plain := true
 	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.:/@+=,", r)) {
+		switch {
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x27 || r == 0x2018 || r == 0x2019:
+			return ""
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("-_.:/+=", r):
+		default:
 			plain = false
-			break
 		}
 	}
 	if plain {
 		return s
 	}
-	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+	return "'" + s + "'"
 }
 
 // kubeContextsFor is KubeContexts, a seam so a test does not read the developer's kubeconfig.
