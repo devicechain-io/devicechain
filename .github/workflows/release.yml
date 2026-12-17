@@ -884,6 +884,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read # permission ceiling for the reusable claims job
     uses: ./.github/workflows/upgrade-gate.yml
     with:
       build: false
