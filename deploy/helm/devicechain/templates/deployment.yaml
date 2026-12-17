@@ -698,6 +698,17 @@ spec:
                     - path: namespace
                       fieldRef:
                         fieldPath: metadata.namespace
+              {{- with include "devicechain.claimReadinessReleaseName" $root }}
+              {{- /* Optional so that a pod of a superseded template, restarted after Helm
+              removed its catalogue, still starts: without the file the census clears no pod
+              by digest, which is the safe direction. */}}
+              - configMap:
+                  name: {{ . }}
+                  optional: true
+                  items:
+                    - key: release.json
+                      path: release.json
+              {{- end }}
         {{- end }}
         {{- if $snapshotScale }}
         - name: snapshot-scale-census
