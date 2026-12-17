@@ -95,6 +95,32 @@ func sayValuesOverlay(c console, st *State) {
 	if st.DryRun && valuesOverlayChanges(st) {
 		c.wouldDo("record the values overlay in the instance declaration")
 	}
+	if line := scopeRuleNotice(st); line != "" {
+		c.println(color.YellowString("  warning: %s", line))
+	}
+}
+
+// firstScopeRuleRelease is the first release whose user-management reads the OAuth scope rule.
+const firstScopeRuleRelease = "1.18.0"
+
+// scopeRuleNotice says that the overlay asks user-management to refuse unscoped
+// client_credentials requests while the images this run deploys are too old to do it: an older
+// pod ignores the setting and keeps issuing the tokens. A build that is not a release tag is
+// outside the release order and is not judged.
+func scopeRuleNotice(st *State) string {
+	areas, _ := st.ValuesOverlay["functionalAreas"].(map[string]interface{})
+	identity, _ := areas["user-management"].(map[string]interface{})
+	if identity["unscopedClientCredentials"] != "enforce" {
+		return ""
+	}
+	target, ok := releaseCore(st.ImageVersion)
+	first, _ := releaseCore(firstScopeRuleRelease)
+	if !ok || compareCore(target, first) >= 0 {
+		return ""
+	}
+	return fmt.Sprintf("functionalAreas.user-management.unscopedClientCredentials is enforce, but user-management %s "+
+		"ignores it and still issues these tokens. Move to v%s or later (--version) for it to take effect.",
+		st.ImageVersion, firstScopeRuleRelease)
 }
 
 // precheckValuesOverlay renders the chart with the overlay in place, before anything is
@@ -122,31 +148,33 @@ func precheckValuesOverlay(ctx context.Context, st *State) error {
 	return nil
 }
 
-// recordValuesOverlay writes the run's overlay onto the declaration (or removes the
-// annotation when it is empty). A compare-and-swap, like every declaration write -- one
-// that an operator status write does not lose (updateInstanceMetadata).
+// setValuesOverlay puts the run's overlay into a declaration's annotations, or removes the
+// annotation when the overlay is empty.
+func setValuesOverlay(a map[string]string, overlay map[string]interface{}) error {
+	if len(overlay) == 0 {
+		delete(a, AnnotationValuesOverlay)
+		return nil
+	}
+	enc, err := encodeValuesOverlay(overlay)
+	if err != nil {
+		return err
+	}
+	a[AnnotationValuesOverlay] = enc
+	return nil
+}
+
+// recordValuesOverlay writes the overlay onto the declaration. A compare-and-swap, like every
+// declaration write -- one that an operator status write does not lose (updateInstanceMetadata).
+// The bootstrap uses it; an upgrade records the overlay with its version (setUpgradeAnnotations).
 func recordValuesOverlay(ctx context.Context, dyn dynamic.Interface, instance string, overlay map[string]interface{},
 	confirm func(context.Context) error) error {
-	var enc string
-	if len(overlay) > 0 {
-		var err error
-		if enc, err = encodeValuesOverlay(overlay); err != nil {
-			return err
-		}
-	}
 	return updateInstanceMetadata(ctx, dyn, instance, "the values overlay", confirm, func(inst *dcv1beta1.Instance) (bool, error) {
-		if len(overlay) == 0 {
-			if _, had := inst.Annotations[AnnotationValuesOverlay]; !had {
-				return false, nil
-			}
-			delete(inst.Annotations, AnnotationValuesOverlay)
-			return true, nil
-		}
 		if inst.Annotations == nil {
 			inst.Annotations = map[string]string{}
 		}
-		inst.Annotations[AnnotationValuesOverlay] = enc
-		return true, nil
+		_, had := inst.Annotations[AnnotationValuesOverlay]
+		err := setValuesOverlay(inst.Annotations, overlay)
+		return had || len(overlay) > 0, err
 	})
 }
 

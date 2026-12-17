@@ -66,6 +66,7 @@ var RuntimeGrants = []rdb.Grant{
 	{Table: "latest_locations", Privs: readWrite, Sequences: true},
 	{Table: "latest_measurements", Privs: readWrite, Sequences: true},
 	{Table: "latest_measurement_texts", Privs: readWrite},
+	{Table: "pending_ownerships", Privs: readWrite, Sequences: true},
 	{Table: "projection_affinity_bootstrap", Privs: []rdb.Priv{rdb.PrivSelect}},
 	{Table: "projection_affinity_worker_leases", Privs: readWrite},
 	{Table: "projection_affinity_bucket_leases", Privs: readUpsert},

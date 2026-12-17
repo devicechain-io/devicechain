@@ -206,6 +206,23 @@ type FleetOperationCountBuckets struct {
 	Ambiguities      int64 `gorm:"not null;default:0"`
 }
 
+type FleetOperationFormat struct {
+	TenantId    string `gorm:"primaryKey;size:128"`
+	OperationId int64  `gorm:"primaryKey;autoIncrement:false"`
+}
+
+func (FleetOperationFormat) TableName() string { return "fleet_operation_formats" }
+
+type FleetOperationStripe struct {
+	TenantId    string `gorm:"primaryKey;size:128"`
+	OperationId int64  `gorm:"primaryKey;autoIncrement:false"`
+	Stripe      int16  `gorm:"primaryKey;autoIncrement:false;type:smallint;check:chk_fleet_stripe_id,stripe BETWEEN 0 AND 15"`
+	WaveNo      int32  `gorm:"primaryKey;autoIncrement:false;check:chk_fleet_stripe_wave,wave_no BETWEEN -1 AND 19"`
+	FleetOperationCountBuckets
+}
+
+func (FleetOperationStripe) TableName() string { return "fleet_operation_stripes" }
+
 type FleetOperationWave struct {
 	TenantId    string `gorm:"primaryKey;size:128"`
 	OperationId int64  `gorm:"primaryKey;autoIncrement:false"`

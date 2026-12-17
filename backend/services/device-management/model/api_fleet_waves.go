@@ -28,6 +28,18 @@ func (b FleetOperationCountBuckets) covers(size int32) bool {
 }
 
 func fleetSnapshotCounts(db *gorm.DB, op *FleetOperation) (FleetOperationCountBuckets, error) {
+	striped, err := fleetStriped(db, op)
+	if err != nil {
+		return FleetOperationCountBuckets{}, err
+	}
+	if striped {
+		_, total, err := fleetCheckedWaves(db, op, true)
+		return total, err
+	}
+	return fleetLegacyCounts(db, op)
+}
+
+func fleetLegacyCounts(db *gorm.DB, op *FleetOperation) (FleetOperationCountBuckets, error) {
 	var total FleetOperationCounter
 	if !fleetIsSnapshotPlan(op) || !op.PlanningSpec.Valid {
 		return total.FleetOperationCountBuckets, errFleetWaveState
@@ -88,17 +100,33 @@ func fleetDriveWork(db *gorm.DB, op *FleetOperation) (post, finish bool, err err
 // under the fence lock the counter first, in the trigger's lock order.
 // No line locks may be taken afterwards.
 func fleetCheckedWaves(tx *gorm.DB, op *FleetOperation, underFence bool) ([]FleetOperationWave, FleetOperationCountBuckets, error) {
-	counter := tx
-	if underFence {
-		counter = tx.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
-	total, err := fleetSnapshotCounts(counter, op)
+	var total FleetOperationCountBuckets
+	striped, err := fleetStriped(tx, op)
 	if err != nil {
 		return nil, total, err
+	}
+	if !striped {
+		counter := tx
+		if underFence {
+			counter = tx.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		total, err = fleetLegacyCounts(counter, op)
+		if err != nil {
+			return nil, total, err
+		}
 	}
 	var waves []FleetOperationWave
 	if err := tx.Where("operation_id = ?", op.ID).Order("wave_no").Limit(21).Find(&waves).Error; err != nil {
 		return nil, total, err
+	}
+	if striped {
+		total, err = fleetFoldStripes(tx, op, waves, underFence)
+		if err != nil {
+			return nil, total, err
+		}
+		if !total.covers(op.TargetCount) {
+			return nil, total, errFleetWaveState
+		}
 	}
 	active := int32(-1)
 	if op.ActiveWave.Valid {
@@ -117,17 +145,7 @@ func fleetCheckedWaves(tx *gorm.DB, op *FleetOperation, underFence bool) ([]Flee
 			w.WaveNo < active && (w.postingPending() || w.AwaitingEvidence != 0) {
 			return nil, total, errFleetWaveState
 		}
-		sum.Planned += w.Planned
-		sum.Posted += w.Posted
-		sum.Refused += w.Refused
-		sum.Skipped += w.Skipped
-		sum.Cancelled += w.Cancelled
-		sum.Dispatching += w.Dispatching
-		sum.PostingUnknown += w.PostingUnknown
-		sum.PostTimeRefusals += w.PostTimeRefusals
-		sum.AwaitingEvidence += w.AwaitingEvidence
-		sum.Failures += w.Failures
-		sum.Ambiguities += w.Ambiguities
+		sum.add(w.FleetOperationCountBuckets)
 	}
 	if sum != total {
 		return nil, total, errFleetWaveState

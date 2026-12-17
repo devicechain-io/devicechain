@@ -82,7 +82,7 @@ func startOwnershipService(t *testing.T, configure func(context.Context)) {
 	// of its own, and a bare ":memory:" would give that connection an empty database.
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.PendingOwnership{}))
 	Api = model.NewApi(&rdb.RdbManager{Database: db})
 	tenant := core.WithTenant(context.Background(), "acme-tenant")
 	t0 := time.Date(2026, 10, 16, 9, 0, 0, 0, time.UTC)
@@ -262,7 +262,7 @@ func testOwnershipReplacement(t *testing.T, scenario string) {
 	ctx := context.Background()
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}))
 	store := &ownershipStore{api: model.NewApi(&rdb.RdbManager{Database: db})}
 	tenant := core.WithTenant(ctx, "acme")
 	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)

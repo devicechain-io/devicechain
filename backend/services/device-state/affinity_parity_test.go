@@ -41,13 +41,16 @@ var parityClock = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 // transcript reproduces the previous digest. It was re-recorded a third time when the
 // projection moved to the inactivity_alarm_time_v2 column: the folded insert and upsert
 // name that column in place of inactivity_alarm_time, and nothing else in the transcript
-// moved.
+// moved. It was re-recorded a fourth time when an ownership fact that precedes a device's
+// first report moved to a table of its own: the transaction that creates a device's row reads
+// that table once for it, which adds that one SELECT to the statements; bindings, acks,
+// outcomes, parents and children are byte-identical.
 func TestDeviceAffinityOffParity(t *testing.T) {
 	var baseline []byte
 	t.Run("legacy", func(t *testing.T) {
 		baseline = replayProjection(t, `{}`, newParitySQLite, legacyProjectionComponents)
 	})
-	const legacyDigest = "23117a8d2c221c8810e88de7b38d30243bf3ecc3c7be405473dfa029041d485f"
+	const legacyDigest = "a2f67cab2b4aea89943c6364793920c8bf550f998d02106c3bceebfca87183df"
 	require.Equal(t, legacyDigest, fmt.Sprintf("%x", sha256.Sum256(baseline)), "legacy transcript changed")
 	assertProjectionOffParity(t, baseline, newParitySQLite)
 }
@@ -87,7 +90,7 @@ func newParitySQLite(t *testing.T) *gorm.DB {
 	db := sqlitetest.OpenMemory(t, &gorm.Config{NowFunc: func() time.Time { return parityClock }})
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTenantFence(db))
-	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &model.DeviceState{}, &model.LatestMeasurement{},
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{},
 		&model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
 	return db
 }

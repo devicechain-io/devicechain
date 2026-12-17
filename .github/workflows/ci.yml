@@ -21,8 +21,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   # The merge queue: GitHub batches queued pull requests onto a temporary commit of
   # main plus the batch and requires this workflow's checks on THAT commit before
-  # merging any of them. hack/ci-select.py runs everything off a merge_group, so a
-  # batch gets the full suite once instead of once per pull request.
+  # merging any of them. The queue runs plain Go tests for every package.
+  # Full race coverage runs nightly and before tagging.
   merge_group:
     types: [checks_requested]
   # A push to main checks each landing's migration chains and saves the caches
@@ -36,11 +36,11 @@ on:
   # Run the full suite on a chosen commit. A push to main runs a targeted plan
   # (above). When a specific commit needs its own
   # full green run -- a release tag, or bisecting a main break -- dispatch it:
-  #   gh workflow run ci.yml --ref vX.Y.Z-rc.N        # a tag
+  #   gh workflow run ci.yml --ref release-X.Y       # release branch, before tagging
   #   gh workflow run ci.yml --ref main               # main's current head
   #   git push origin <sha>:refs/heads/ci/<name>      # any other commit, then
   #   gh workflow run ci.yml --ref ci/<name>
-  # A dispatch always selects every job (hack/ci-select.py), like a merge_group.
+  # A dispatch includes full race coverage for the selected commit.
   workflow_dispatch:
   # THE NIGHTLY: the regular full run on main. A push to main runs the targeted plan
   # above, so the nightly keeps exercising main's head on a schedule: a flaky or
@@ -56,6 +56,8 @@ on:
   #     `gh workflow enable ci.yml`).
   # When a nightly fails, or to check it is still running:
   #   gh run list --workflow ci.yml --event schedule
+  # The nightly is also the first full run of the race detector on what landed: the merge
+  # queue does not race, so a data race a pull request's narrowed scope missed shows here.
   # A nightly failure means main's head is red although its merge_group run was green:
   # rerun the failed jobs first to tell a flake from a real break, then bisect with a
   # dispatch (above) across the commits merged since the last green nightly.
@@ -112,7 +114,7 @@ jobs:
       go_legs: ${{ steps.select.outputs.go_legs }}
       frontend: ${{ steps.select.outputs.frontend }}
       baseline_tag: ${{ steps.baseline.outputs.tag }}
-      # Whether the two `migrations` jobs run: true unless no changed file reaches a package
+      # Whether the three `migrations` jobs run: true unless no changed file reaches a package
       # hack/migration-diff.sh compiles (or its operand image). Always true off a pull request,
       # except on a push to main (a cache warm-up), where it is always false.
       migrations: ${{ steps.select.outputs.migrations }}
@@ -358,8 +360,8 @@ jobs:
       # 🔴 AFFECTED-MODULE SELECTION, PULL REQUESTS ONLY. A pull request runs the Go legs of the
       # modules its diff (against the merge base) changes, every module that requires one of them
       # through go.mod, transitively, and the test packages that READ a changed file from outside
-      # their module (hack/ci-select.py's READERS table). merge_group, schedule and dispatch run
-      # everything; so does a change to go.work, go.work.sum, any go.mod or go.sum (the workspace
+      # their module (hack/ci-select.py's READERS table). merge_group, schedule and dispatch select
+      # every module (merge_group skips race); so does a change to go.work, go.work.sum, any go.mod or go.sum (the workspace
       # resolves one version of each dependency for every module), .github/ or hack/, a file outside
       # every module the tables do not account for, an empty diff, and any failure of the selection
       # itself. The log below names every module skipped and why. `modules` above is still the
@@ -419,6 +421,8 @@ jobs:
           # image-smoke, migrations, fleet-runner or tui-windows job. Nothing but a push to main may
           # be one. Any other run that is not a pull request must plan every module. The script
           # asserts both; this re-reads its output so that neither rests on the script alone.
+          expected_scope=all
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then expected_scope=none; fi
           if [ "$cache_warm" = true ]; then
             if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ] || [ "$(jq -r '.full' <<<"$sel")" != false ] \
                || [ "$integ" != "[]" ] || [ "$smoke" != "[]" ] || [ "$migrations" != false ] || [ "$fleet_runner" != false ] || [ "$tui_windows" != false ] || [ "$draft" != false ] \
@@ -427,7 +431,7 @@ jobs:
               exit 1
             fi
           elif [ "$GITHUB_EVENT_NAME" != pull_request ] && { [ "$(jq -r '.full' <<<"$sel")" != true ] || [ "$migrations" != true ] || [ "$fleet_runner" != true ] || [ "$tui_windows" != true ] || [ "$draft" != false ] || [ "$smoke" != "$SMOKE_MODULES" ] \
-             || ! jq -e '[.go[] | (.batch // [.])[]] | all(.race_scope == "all")' <<<"$sel" >/dev/null; }; then
+             || ! jq -e --arg scope "$expected_scope" '[.go[] | (.batch // [.])[]] | length > 0 and all(.race_scope == $scope)' <<<"$sel" >/dev/null; }; then
             echo "::error::a $GITHUB_EVENT_NAME run selected a subset"
             exit 1
           fi
@@ -506,6 +510,11 @@ jobs:
       # compiled anything. Prove once, here, that the count check refuses an empty suite.
       - name: fleet real-Postgres count check self-test
         run: bash hack/check-fleetpg-count.sh --self-test
+
+      # The upgrade drill's baseline for main skips a tag whose release is not published and fails
+      # when that cannot be read. Prove it, with a planted defect for each rule.
+      - name: upgrade baseline picker self-test
+        run: bash hack/pick-upgrade-baseline.sh --self-test
 
       # Wall-clock and rate assertions live behind the `perf` build tag (nightly and pre-tag lane,
       # perf.yml). The guard fails on a NEW untagged one; the count check keeps the lane from passing
@@ -689,8 +698,7 @@ jobs:
         run: hack/go-race.sh --self-test
 
       # Which modules the detector covers, said once, as a table. The race step
-      # rides the whole per-module `go` matrix and runs on every module except the
-      # exempt list in hack/go-race.sh, and a step
+      # on a full run covers every module except the exempt list in hack/go-race.sh. A step
       # that decides not to run renders as the same green tick as one that ran —
       # so a reader cannot recover the covered set from the matrix. This is where
       # that set is legible.
@@ -805,6 +813,10 @@ jobs:
           CACHE_RESULT: ${{ steps.go-cache.outputs.cache-hit == 'true' && 'hit' || steps.go-cache.outputs.cache-matched-key && 'partial' || 'miss' }}
         run: echo "GO_TIMING_CACHE=$CACHE_RESULT" >> "$GITHUB_ENV"
 
+      - name: Install pinned govulncheck
+        if: matrix.entry.static || contains(matrix.entry.batch.*.static, true)
+        run: hack/govulncheck.sh --install
+
       - name: Validate selected modules in this batch
         if: matrix.entry.batch
         env:
@@ -828,6 +840,12 @@ jobs:
           # and the step where both observed proxy stream resets landed. Prefetch it too.
           DC_GOMOD_TIDY: ${{ matrix.entry.static && '1' || '' }}
         run: hack/go-mod-download.sh "${{ matrix.entry.module }}"
+
+      # The license audit reads both complete build lists, including zips that
+      # neither go list -deps nor tidy needs. Use the same fetch as tui-windows.
+      - name: Prefetch the install TUI license audit
+        if: matrix.entry.module == 'backend/cli' && (matrix.entry.static || contains(matrix.entry.pkgs, 'internal/installtui')) && steps.warm.outputs.skip != 'true'
+        run: hack/go-mod-download.sh --retry -- hack/tui-audit-prefetch.sh
 
       # Which packages (and, for a shard, which tests) this leg runs; the test and race steps both
       # read the result. hack/go-leg.sh derives a catch-all as `go list ./...` minus the split
@@ -909,6 +927,18 @@ jobs:
           path: ~/.cache/dc-envtest
           key: envtest-${{ runner.os }}-${{ runner.arch }}-${{ steps.envtest-version.outputs.version }}
 
+      # The build cache contains no tool modules. Install the Makefile pins once
+      # into bin/ with the retry scoped to go install, before either gate runs.
+      - name: Install pinned Kubernetes tools
+        if: matrix.entry.module == 'backend/k8s' || matrix.entry.module == 'backend/cli'
+        working-directory: backend/k8s
+        env:
+          GO_INSTALL: ../../hack/go-mod-download.sh --retry -- go install
+          NEED_GENERATOR: ${{ matrix.entry.module == 'backend/k8s' && matrix.entry.static }}
+        run: |
+          make envtest
+          if [ "$NEED_GENERATOR" = true ]; then make controller-gen; fi
+
       - name: envtest binaries
         if: matrix.entry.module == 'backend/k8s' || matrix.entry.module == 'backend/cli'
         working-directory: backend/k8s
@@ -923,7 +953,6 @@ jobs:
             echo "::error::could not read ENVTEST_K8S_VERSION from backend/k8s/Makefile"
             exit 1
           fi
-          make envtest
           assets="$(../../hack/ci-retry.sh bin/setup-envtest use "$version" --bin-dir "$HOME/.cache/dc-envtest" -p path)"
           if [ ! -x "$assets/kube-apiserver" ] || [ ! -x "$assets/etcd" ]; then
             echo "::error::setup-envtest reported $assets but it holds no kube-apiserver/etcd; the API-server suites would fail for the wrong reason"
@@ -950,7 +979,7 @@ jobs:
         working-directory: ${{ matrix.entry.module }}
         run: |
           set -euo pipefail
-          make manifests generate
+          GOPROXY=off make manifests generate GO_INSTALL=false
           # Only the GENERATED artifacts are compared. `api/` also holds the
           # hand-written types, and including the whole directory would let an
           # ordinary source edit report itself as generated drift — a gate that
@@ -1160,7 +1189,7 @@ jobs:
           DC_TEST_FETCH_AHEAD: "1"
         run: go test -count=1 -timeout 20m ./processor/
 
-      # Data-race detection, on every module except the exempt ones.
+      # Record a race verdict for each selected leg, including deliberate skips.
       #
       # 🔴 THE STEP IS UNCONDITIONAL AND THE VERDICT IS A LINE IN THE LOG. An
       # `if:` here would skip on the exempt entries, and a skipped step and a
@@ -1171,25 +1200,24 @@ jobs:
       #
       #   race: COVERED backend/core -- go test -race -count=1 -timeout 30m ./...
       #   race: NOT COVERED <module> -- exempt (hack/go-race.sh): <reason>
+      #   race: SKIPPED <module> -- <reason>
+      #   race: PARTIAL <module> -- <PR packages and reason>
       #
       # and the step then requires that line to be present. A future edit that
       # leaves this returning 0 without deciding anything fails here rather than
       # passing quietly. The authoritative covered set is printed as a table by
-      # `hack/go-race.sh --list` in `discover`; the exempt set, and the reason for
+      # `hack/go-race.sh --list` in `self-tests`; the exempt set, and the reason for
       # each entry, live in hack/go-race.sh.
       #
-      # The detector's own liveness is established in `discover` by
+      # The detector's own liveness is established in `self-tests` by
       # `hack/go-race.sh --self-test`, which requires a DATA RACE report from a
       # program with a known race. Without that, a green step here would be
       # equally consistent with the instrumentation being off.
       #
       # 🔴 ON A PULL REQUEST THE SCOPE IS NARROWED (the maintainer's call, accepted with its
-      # tradeoff). hack/ci-select.py plans each leg's `race_scope`: `all` (every event but a pull
-      # request, and any doubt), `changed` (only `race_pkgs`: the leg's packages holding a changed
-      # file, plus the packages directly importing one) or `none`. They print PARTIAL and SKIPPED
-      # rather than COVERED, and the check below refuses either on any other event: a race the
-      # narrowed scope does not reach surfaces on the merge queue's full run, which must therefore
-      # stay full (as must a push to main's cache-saving legs: their entries are what PRs restore).
+      # tradeoff). A PR races changed packages and direct importers (or the full leg on doubt).
+      # The queue records SKIPPED for every covered module. Schedule, dispatch and main's
+      # cache-populating legs require full scope, including modules sharing a batch.
       # The plain `go test` step above is NOT narrowed; it still runs every package of the leg.
       - name: race detector
         if: ${{ !matrix.entry.batch && steps.warm.outputs.skip != 'true' }}
@@ -1437,6 +1465,9 @@ jobs:
       - name: no tenant code runtime, constant agent remediation text
         run: hack/check-redlines.sh
 
+      - name: Prefetch phaseguard's standalone dependencies
+        run: GOWORK=off hack/go-mod-download.sh backend/tools/phaseguard
+
       # Proves this checker can fail too, and does it BEFORE the green run below is
       # read as evidence. It plants 21 evasion shapes across all three phase rules —
       # each one a module that really type-checks against a miniature framework of
@@ -1652,7 +1683,7 @@ jobs:
   # (hack/migration-diff.sh snapshot) so the diff shows a human what moved.
   # ---------------------------------------------------------------------------
   #
-  # 🔴 SKIPPED ON A PULL REQUEST THAT CANNOT REACH THEM, and only then. Both migrations jobs run
+  # 🔴 SKIPPED ON A PULL REQUEST THAT CANNOT REACH THEM, and only then. All three migrations jobs run
   # hack/migration-diff.sh verify, which compiles the Go roots in hack/ci-select.py and builds
   # the operand image. discover's `migrations` output is false only
   # when no changed file reaches a package those roots compile, nor deploy/images/timescaledb
@@ -1661,6 +1692,15 @@ jobs:
   # when discover succeeded and said false. The first step below re-derives the package set with
   # `go list` and fails if the selection's own graph has stopped covering it.
   migrations:
+    name: migrations (PG16, ${{ matrix.part }})
+    strategy: &migration-strategy
+      fail-fast: false
+      matrix:
+        part: [schema, replay, planner]
+    outputs: &migration-outputs
+      schema: ${{ steps.verify.outputs.schema }}
+      replay: ${{ steps.verify.outputs.replay }}
+      planner: ${{ steps.verify.outputs.planner }}
     needs: discover
     if: needs.discover.outputs.migrations == 'true'
     runs-on: ubuntu-latest
@@ -1688,16 +1728,18 @@ jobs:
       # command which workspace packages the roots really compile, and fails if any is missing
       # from the graph: a missed edge would otherwise skip these jobs for a change that reaches them.
       - name: the selection watches every package these jobs compile
+        if: matrix.part == 'schema'
         run: python3 hack/ci-select.py migration-deps
 
       # Proves the duplicate-index check can fail, BEFORE its green run is used as
       # evidence of anything. Plants a duplicate in a copy of the goldens and
       # requires detection, then requires the clean goldens to still pass.
       - name: duplicate-index check self-test
+        if: matrix.part == 'schema'
         run: hack/check-duplicate-indexes.sh --self-test
 
       # Reads the goldens only — no container, no Postgres — so it is cheap and
-      # runs before the two verify passes below. It asserts no area declares two
+      # runs before the verify pass below. It asserts no area declares two
       # indexes over an identical key, which is a property of the EMITTED schema
       # rather than of the code style that produced it: the defect it was written
       # for (two snapshot structs describing one table, one pinning TableName) is
@@ -1705,13 +1747,46 @@ jobs:
       - uses: ./.github/actions/docker-mirror
 
       - name: no duplicate indexes in any golden schema
+        if: matrix.part == 'schema'
         run: hack/check-duplicate-indexes.sh
 
       # Runs the production rdb.RdbManager path against a throwaway TimescaleDB
       # the script starts in docker (present on ubuntu-latest), then diffs each
       # area's pg_dump against backend/tools/migrationdiff/golden/.
-      - name: migration-diff verify (PostgreSQL 16, the image the goldens came from)
-        run: hack/migration-diff.sh verify
+      - id: verify
+        name: migration-diff verify (PostgreSQL 16, the image the goldens came from)
+        run: hack/migration-diff.sh verify "${{ matrix.part }}"
+
+  # ---------------------------------------------------------------------------
+  # The PostgreSQL 17 half of what `migrations` used to run in series. It shares nothing with
+  # that job: its own runner and workspace, its own operand image (built here, used only here),
+  # and a container name no other job uses. Running beside it instead of after it takes the
+  # PG17 verify (about 12-15 minutes) off the longest path of every pull request. Every step
+  # this half ran before it still runs, here; the checks that ran once (the selection watch,
+  # the duplicate-index check) still run once, in `migrations`.
+  # ---------------------------------------------------------------------------
+  migrations-pg17:
+    name: migrations (PostgreSQL 17 operand image, ${{ matrix.part }})
+    strategy: *migration-strategy
+    outputs: *migration-outputs
+    needs: discover
+    if: needs.discover.outputs.migrations == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: "**/go.sum"
+
+      # The same bounded-retry prefetch `migrations` does; see hack/go-mod-download.sh.
+      - name: go mod download
+        run: hack/go-mod-download.sh --workspace
+
+      - uses: ./.github/actions/docker-mirror
 
       # The SAME goldens, on the PostgreSQL 17 operand image the `tsdb` cluster
       # actually runs (ADR-020 A2.4). The pass above is NOT the deployed image —
@@ -1745,12 +1820,13 @@ jobs:
           echo "::error::operand image build failed after 3 attempts" >&2
           exit 1
 
-      - name: migration-diff verify (PostgreSQL 17 operand image)
+      - id: verify
+        name: migration-diff verify (PostgreSQL 17 operand image)
         env:
           MDIFF_IMAGE: operand:ci
           MDIFF_LAUNCH: operand
           MDIFF_CONTAINER: dc-mdiff-operand
-        run: hack/migration-diff.sh verify
+        run: hack/migration-diff.sh verify "${{ matrix.part }}"
 
   # ---------------------------------------------------------------------------
   # The SAME verify (goldens, coverage, replay, the integration suites it runs) on the
@@ -1771,7 +1847,9 @@ jobs:
   # checks nothing the `migrations` job does not.
   # ---------------------------------------------------------------------------
   migrations-timescaledb-next:
-    name: migrations (TimescaleDB next)
+    name: migrations (TimescaleDB next, ${{ matrix.part }})
+    strategy: *migration-strategy
+    outputs: *migration-outputs
     needs: discover
     if: needs.discover.outputs.migrations == 'true'
     runs-on: ubuntu-latest
@@ -1788,11 +1866,12 @@ jobs:
       - name: go mod download
         run: hack/go-mod-download.sh --workspace
 
-      - name: migration-diff verify (TimescaleDB 2.30.2, PostgreSQL 16)
+      - id: verify
+        name: migration-diff verify (TimescaleDB 2.30.2, PostgreSQL 16)
         env:
           MDIFF_IMAGE: timescale/timescaledb:latest-pg16@sha256:6f139d56042989bd35f50ba5986e492cd32e35cc6778c50be2659add298dc09f
           MDIFF_CONTAINER: dc-mdiff-next
-        run: hack/migration-diff.sh verify
+        run: hack/migration-diff.sh verify "${{ matrix.part }}"
 
       # NOT run here yet: the services' integration suites (hack/integration-tests.sh).
       # On 2.30 two of event-management's plan-shape tests fail. 2.30 plans a device
@@ -1801,6 +1880,23 @@ jobs:
       # chunks are walked by the primary key rather than the tenant-led device index.
       # That is a finding for the pin bump, not a catalog read. Add the step once it
       # is settled.
+
+  # A matrix result alone cannot distinguish all parts passing from a leg
+  # omitted by the matrix. Each runner reports the stages it actually finished.
+  migrations-complete:
+    needs: [discover, migrations, migrations-pg17, migrations-timescaledb-next]
+    if: needs.discover.outputs.migrations == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: every database completed every verify part
+        working-directory: backend/tools/migrationdiff/verifyplan
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # This verifier only imports the standard library on the runner.
+          GO111MODULE: 'off'
+          GOTOOLCHAIN: local
+        run: go run main.go complete
 
   # ---------------------------------------------------------------------------
   # License header check (backend only, per CLAUDE.md).
@@ -1937,14 +2033,10 @@ jobs:
           cache: true
           cache-dependency-path: "**/go.sum"
 
-      # The tool is fetched outside any module's graph, so it gets the retry wrapper's own
-      # fetch (and its fallback off the proxy) rather than going bare. It is INSTALLED and the
-      # binary run below, not `go run ...@latest` there: `@latest` is a version query that goes
-      # back to the proxy on every invocation, cache or no cache, so a prefetch followed by a
-      # `go run @latest` would still put one bare proxy request in the check step.
+      # Install the pinned tool once. The check below runs only the binary.
       - name: Install addlicense
         run: |
-          GOWORK=off GOBIN="$RUNNER_TEMP/addlicense" hack/go-mod-download.sh --retry -- go install github.com/google/addlicense@latest
+          GOWORK=off GOBIN="$RUNNER_TEMP/addlicense" hack/go-mod-download.sh --retry -- go install github.com/google/addlicense@v1.2.0
           echo "$RUNNER_TEMP/addlicense" >> "$GITHUB_PATH"
 
       - name: Check SPDX headers
@@ -2023,6 +2115,13 @@ jobs:
       - name: Every action is pinned to a commit SHA
         run: hack/check-action-pins.sh
 
+      # A script a step runs directly (hack/foo.sh, not bash hack/foo.sh) must be committed
+      # executable, or the step dies with "Permission denied" only when it runs.
+      - name: workflow-run scripts are executable
+        run: |
+          hack/check-workflow-script-modes.sh --self-test
+          hack/check-workflow-script-modes.sh
+
       # A hung test must fail fast with a goroutine dump, not sit until the job is killed:
       # every `go test` carries an explicit -timeout at least 5 minutes below its job's
       # timeout-minutes, and every job that runs tests has one. The self-test plants each
@@ -2076,9 +2175,11 @@ jobs:
             sudo apt-get install -y -qq shellcheck
           }
           shellcheck --version
+      - name: Install actionlint
+        run: GOWORK=off hack/go-mod-download.sh --retry -- go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
       - name: actionlint
         run: |
-          GOWORK=off hack/go-mod-download.sh --retry -- go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           command -v shellcheck >/dev/null || {
             echo "::error::shellcheck is not on PATH; actionlint would silently skip"
             echo "all shell checks and still pass. Refusing to report a weaker result"
@@ -3100,7 +3201,7 @@ jobs:
       # only), and for the fact that checksum verification stays on. It resolves the module
       # graph the way the build does and fails if it modifies go.mod, go.sum or go.work.sum.
       - name: go mod download
-        run: hack/go-mod-download.sh backend/core
+        run: hack/go-mod-download.sh backend/core backend/tools/promqlguard
 
       # The tenant-egress boundary is written twice — in Go for the paths that have a
       # dialer, in the chart's NetworkPolicy for the three that do not — and nothing at
@@ -3972,7 +4073,8 @@ jobs:
                 "$dest/ko" version
                 exit 0
               fi
-              echo "::warning::ko checksum mismatch on attempt ${attempt} (truncated or corrupt download)"
+              echo "::error::ko checksum mismatch"
+              exit 1
             fi
             echo "ko install attempt ${attempt} failed; retrying"
             rm -f "${RUNNER_TEMP}/ko.tar.gz"
@@ -4035,6 +4137,18 @@ jobs:
 
       - name: go mod download
         run: hack/go-mod-download.sh backend/tools/docsgql backend/cli backend/core
+
+      # The CLI and topic exporters also compile tests in the tagged workspace,
+      # whose selected module versions can differ from the checkout's.
+      - name: Prefetch the release baseline's exporter dependencies
+        run: |
+          source hack/api-baseline.sh
+          baseline="$(resolve_baseline)"
+          base="$(mktemp -d)"
+          trap 'rm -rf "$base"' EXIT
+          extract_baseline "$baseline" "$base"
+          cd "$base"
+          "$GITHUB_WORKSPACE/hack/go-mod-download.sh" --retry -- bash -c 'go list -deps -test ./backend/cli/cmd ./backend/core/natsauth >/dev/null'
 
       # End to end on the real served schemas, through the script and the built command:
       # identical trees pass with zero changes, a planted field removal fails naming the
@@ -4168,7 +4282,7 @@ jobs:
         working-directory: backend/core
         env:
           GOWORK: "off"
-        run: go mod download
+        run: ../../hack/go-mod-download.sh --retry -- go mod download
 
       - name: the runner is arm64
         run: test "$(go env GOARCH)" = arm64
@@ -4310,7 +4424,7 @@ jobs:
   # cmd includes TestInstallOnAConPTY, which runs dcctl on a pseudo console (ConPTY) through
   # --help, --dry-run and the terminal UI itself, and checks the console's modes are restored;
   # its count is asserted, because a test that skipped (no pseudo console) would otherwise read
-  # as a pass. No envtest: apiserver_render_test.go is !windows. No -race: the Linux legs race
+  # as a pass. No envtest: apiserver_render_test.go is !windows. No -race: the full Linux race runs cover
   # the same packages, and the race detector on Windows needs cgo for no new coverage.
   # ---------------------------------------------------------------------------
   tui-windows:
@@ -4407,7 +4521,9 @@ jobs:
       - data-access
       - migration-chains
       - migrations
+      - migrations-pg17
       - migrations-timescaledb-next
+      - migrations-complete
       - integration
       - integration-pg17
       - license
@@ -4481,7 +4597,7 @@ jobs:
                      (["sim-traffic","demo-platform","demo-hud","towerpulse-model","harborpulse-model","video-capture"] | index($job)) != null
                 then "discover found only unrelated Markdown or Go files"
                 elif $job == "tui-windows" and $d.outputs.tui_windows == "false" then "the diff reaches nothing the install terminal UI compiles in backend/cli"
-                elif ($job == "migrations" or $job == "migrations-timescaledb-next") and $d.outputs.migrations == "false" then "the diff reaches nothing migration-diff.sh compiles"
+                elif (["migrations","migrations-pg17","migrations-timescaledb-next","migrations-complete"] | index($job)) != null and $d.outputs.migrations == "false" then "the diff reaches nothing migration-diff.sh compiles"
                 else empty end' <<<"$NEEDS"
           }
           bad=0
@@ -4508,3 +4624,15 @@ jobs:
             exit 1
           fi
           echo "all $(wc -l < "$results") jobs succeeded or were skipped by the plan"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        with:
+          pattern: go-timings-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/race-evidence
+      # The release guard reads this exact step's conclusion in the successful attempt.
+      - name: Verify full race coverage
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: python3 -I hack/ci-go-batch.py verify-race "$RUNNER_TEMP/race-evidence"

@@ -363,7 +363,13 @@ func requireFleetExecutionV2WaveZeroCounts(t *testing.T, db *gorm.DB, tenant str
 
 func checkFleetExecutionV2Recount(t *testing.T, db *gorm.DB, operation int64) {
 	t.Helper()
+	checkFleetRecount(t, db, operation, false)
+}
+
+func checkFleetRecount(t *testing.T, db *gorm.DB, operation int64, striped bool) {
+	t.Helper()
 	var lines []struct {
+		ID            int64
 		WaveNo        sql.NullInt32
 		Posting       string
 		Settlement    sql.NullString
@@ -371,8 +377,11 @@ func checkFleetExecutionV2Recount(t *testing.T, db *gorm.DB, operation int64) {
 		RefusedAtPlan bool
 	}
 	require.NoError(t, db.Table("fleet_operation_lines").Where("tenant_id = ? AND operation_id = ?", "acme", operation).Find(&lines).Error)
-	buckets := func(wave sql.NullInt32) (out fleetExecutionV2Buckets) {
+	buckets := func(wave sql.NullInt32, stripe int16) (out fleetExecutionV2Buckets) {
 		for _, line := range lines {
+			if stripe >= 0 && line.ID%16 != int64(stripe) {
+				continue
+			}
 			if wave.Valid && line.WaveNo != wave {
 				continue
 			}
@@ -407,12 +416,22 @@ func checkFleetExecutionV2Recount(t *testing.T, db *gorm.DB, operation int64) {
 		}
 		return out
 	}
+	if striped {
+		var rows []fleetStripedRow
+		require.NoError(t, db.Where("tenant_id = ? AND operation_id = ?", "acme", operation).Find(&rows).Error)
+		require.Len(t, rows, 16*3)
+		for _, row := range rows {
+			wave := sql.NullInt32{Int32: row.WaveNo, Valid: row.WaveNo != -1}
+			require.Equal(t, buckets(wave, row.Stripe), fleetExecutionV2Buckets(row.Buckets), "stripe %d wave %d", row.Stripe, row.WaveNo)
+		}
+		return
+	}
 	var totals fleetExecutionV2Counter
 	require.NoError(t, db.Where("tenant_id = ? AND operation_id = ?", "acme", operation).Take(&totals).Error)
-	require.Equal(t, buckets(sql.NullInt32{}), totals.Buckets, "operation totals")
+	require.Equal(t, buckets(sql.NullInt32{}, -1), totals.Buckets, "operation totals")
 	var waves []fleetExecutionV2Wave
 	require.NoError(t, db.Where("tenant_id = ? AND operation_id = ?", "acme", operation).Find(&waves).Error)
 	for _, wave := range waves {
-		require.Equal(t, buckets(sql.NullInt32{Int32: wave.WaveNo, Valid: true}), wave.Buckets, "wave %d", wave.WaveNo)
+		require.Equal(t, buckets(sql.NullInt32{Int32: wave.WaveNo, Valid: true}, -1), wave.Buckets, "wave %d", wave.WaveNo)
 	}
 }

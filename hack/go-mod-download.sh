@@ -10,9 +10,8 @@
 #
 # usage: hack/go-mod-download.sh [DIR ...]     prefetch the modules of each DIR (default: .)
 #        hack/go-mod-download.sh --workspace   every module go.work declares
-#        hack/go-mod-download.sh --retry -- CMD...   run CMD (a `go install` / `go run` of a
-#                                              tool, which resolves outside any DIR) with the
-#                                              same retry and fallback shape
+#        hack/go-mod-download.sh --retry -- CMD...   fetch a pinned tool or other dependencies
+#                                              outside the build graph. Never wrap a gate.
 #        hack/go-mod-download.sh --self-test
 #
 # Environment:
@@ -36,7 +35,7 @@
 # constraints), so the prefetch runs the same `GOWORK=off go mod tidy -diff` the check runs,
 # which writes nothing. Its VERDICT is not this script's business: drift (exit 1 with a diff
 # on stdout) counts as a completed fetch and is left for the check to report; only a failure
-# to resolve (exit 1 with no diff, or any other status) is retried.
+# to resolve with a transient network diagnostic is retried.
 #
 # THE SHAPE, AND WHY. Attempts before the last use the configured GOPROXY unchanged. The
 # LAST attempt rewrites that list so it falls through on any error: every `,` separator
@@ -118,7 +117,7 @@ prefetch() {
 }
 
 # prefetch_tidy fetches what hack/check-go-mod-tidy.sh will fetch, by running the same command.
-# Tidy and drift are both a completed fetch; anything else is a failure to retry.
+# Tidy and drift are both a completed fetch. Propagate resolution failures.
 prefetch_tidy() {
   local out rc=0
   out="$(cd "$1" && GOWORK=off go mod tidy -diff)" || rc=$?
@@ -128,54 +127,43 @@ prefetch_tidy() {
   return "$rc"
 }
 
-download_dir() {
-  local dir="$1" n rc fb before
-  before="$(tree_state "$dir")"
+# A failed fetch can report several errors. An integrity failure always wins,
+# even if another download dropped a stream in the same attempt.
+transient_fetch_error() {
+  local fatal='checksum mismatch|SECURITY ERROR|invalid signature|inconsistent go.sum|sumdb.*(misbehaving|invalid|corrupt)'
+  local network='stream error:.*(INTERNAL_ERROR|REFUSED_STREAM)|connection (reset by peer|refused)|i/o timeout|TLS handshake timeout|temporary failure in name resolution|network is unreachable'
+  local http='(https?://|server response:).*(context deadline exceeded|: (unexpected )?EOF| (408|429|50[0234])([[:space:]]|$))'
+  ! grep -Eiq "$fatal" <<<"$1" && grep -Eiq "$network|$http" <<<"$1"
+}
+
+# DIR is empty for a standalone tool install. Inspect the entire attempt before
+# deciding to retry, and check for writes even when the fetch itself failed.
+retry_cmd() {
+  local dir="$1" n rc fb before output
+  shift
+  if [ -n "$dir" ]; then before="$(tree_state "$dir")"; fi
   for ((n = 1; n <= attempts; n++)); do
     rc=0
     if [ "$n" -eq "$attempts" ] && [ "$attempts" -gt 1 ]; then
-      fb="$(fallback_proxy "$(cd "$dir" && go env GOPROXY)")"
-      echo "module prefetch in $dir: attempt $n/$attempts with GOPROXY=$fb"
-      GOPROXY="$fb" prefetch "$dir" || rc=$?
+      fb="$(cd "${dir:-.}" && go env GOPROXY)" || return 1
+      fb="$(fallback_proxy "$fb")"
+      echo "retry '$*': attempt $n/$attempts with GOPROXY=$fb"
+      output="$(GOPROXY="$fb" "$@" 2>&1)" || rc=$?
     else
-      echo "module prefetch in $dir: attempt $n/$attempts"
-      prefetch "$dir" || rc=$?
+      echo "retry '$*': attempt $n/$attempts"
+      output="$("$@" 2>&1)" || rc=$?
     fi
-    if [ "$(tree_state "$dir")" != "$before" ]; then
+    if [ -n "$output" ]; then printf '%s\n' "$output"; fi
+    if [ -n "$dir" ] && [ "$(tree_state "$dir")" != "$before" ]; then
       echo "::error::module prefetch in $dir modified go.mod, go.sum, go.work or go.work.sum; a prefetch must not write to the tree"
       return 1
     fi
     if [ "$rc" -eq 0 ]; then
       return 0
     fi
-    if [ "$n" -lt "$attempts" ]; then
-      echo "::warning::module prefetch in $dir failed (exit $rc) on attempt $n/$attempts; retrying in $((backoff * n))s"
-      sleep "$((backoff * n))"
-    fi
-  done
-  echo "::error::module prefetch in $dir failed on all $attempts attempts"
-  return 1
-}
-
-# retry_cmd runs a command that fetches modules outside any directory's graph (a `go install
-# tool@version`, a `go run tool@latest`), with the same attempts, backoff and last-attempt
-# fallback as download_dir. There is no tree to guard here. Every attempt streams the command's
-# own output, so the final failure's error is on the log exactly as the command printed it; the
-# exit status is the command's own on the last attempt.
-retry_cmd() {
-  local n rc fb
-  for ((n = 1; n <= attempts; n++)); do
-    rc=0
-    if [ "$n" -eq "$attempts" ] && [ "$attempts" -gt 1 ]; then
-      fb="$(fallback_proxy "$(go env GOPROXY)")"
-      echo "retry '$*': attempt $n/$attempts with GOPROXY=$fb"
-      GOPROXY="$fb" "$@" || rc=$?
-    else
-      echo "retry '$*': attempt $n/$attempts"
-      "$@" || rc=$?
-    fi
-    if [ "$rc" -eq 0 ]; then
-      return 0
+    if ! transient_fetch_error "$output"; then
+      echo "::error::'$*' failed (exit $rc); refusing to retry"
+      return "$rc"
     fi
     if [ "$n" -lt "$attempts" ]; then
       echo "::warning::'$*' failed (exit $rc) on attempt $n/$attempts; retrying in $((backoff * n))s"
@@ -206,6 +194,9 @@ self_test() {
 if [ "$1" = env ]; then printf '%s\n' "$FAKE_GOPROXY"; exit 0; fi
 echo "GOPROXY=${GOPROXY-<unset>} GOWORK=${GOWORK-<unset>} GONOSUMDB=${GONOSUMDB-<unset>} GOSUMDB=${GOSUMDB-<unset>} GOFLAGS=${GOFLAGS-<unset>} GOINSECURE=${GOINSECURE-<unset>} GONOSUMCHECK=${GONOSUMCHECK-<unset>} DIR=$(basename "$PWD") ARGS=$*" >>"$FAKE_LOG"
 n="$(wc -l <"$FAKE_LOG")"
+# Even the longest tidy fixture needs only six calls. Let an unbounded
+# retry mutant escape and fail the count assertion instead of hanging CI.
+if [ "$n" -gt 6 ]; then exit 0; fi
 [ -z "${FAKE_TOUCH-}" ] || echo "# touched" >>"$FAKE_TOUCH"
 if [ "$*" = "mod tidy -diff" ] && [ -n "${FAKE_TIDY_DRIFT-}" ]; then
   printf 'diff current/go.mod proposed/go.mod\n+require example.com/x v1.0.0\n'
@@ -217,7 +208,7 @@ case " $FAKE_OK_ON " in
   *" all "*) exit 0 ;;
   *" fallback "*) case "${GOPROXY-}" in *"|direct") exit 0 ;; esac ;;
 esac
-echo "stream error: INTERNAL_ERROR" >&2
+echo "${FAKE_ERROR:-stream error: INTERNAL_ERROR}" >&2
 exit 1
 FAKE
   chmod +x "$bin/go"
@@ -225,7 +216,7 @@ FAKE
   # exec_script ARGS... runs this script against the stand-in go, capped at 60s so a loop that
   # never ends is a FAILED case rather than a hung job. A hang is not a kill.
   exec_script() {
-    env -u GONOSUMDB -u GOSUMDB -u GOFLAGS -u GOINSECURE -u GONOSUMCHECK -u GOWORK \
+    env -u GOPROXY -u GONOSUMDB -u GOSUMDB -u GOFLAGS -u GOINSECURE -u GONOSUMCHECK -u GOWORK \
       PATH="$bin:$PATH" FAKE_LOG="$tmp/log" FAKE_OK_ON="${FAKE_OK_ON-}" FAKE_GOPROXY="${FAKE_GOPROXY-https://proxy.golang.org,direct}" \
       DC_GOMOD_ATTEMPTS="${ATT:-3}" DC_GOMOD_BACKOFF=0 timeout 60 bash "$0" "$@" >"$tmp/out" 2>&1
   }
@@ -254,7 +245,19 @@ FAKE
   run "every directory is prefetched" 0 2 "all" 3 "$tmp/mod" "$tmp/mod2"
   FAKE_FAIL_DIR=mod2 run "a failure in a later directory fails the run" 1 4 "all" 3 "$tmp/mod" "$tmp/mod2"
 
-  # --retry: same shape for an arbitrary command.
+  # A planted second/fourth success exposes a retry after a mismatch or an
+  # unbounded loop without waiting for the timeout. Check status AND call count.
+  local reset='reading https://sum.golang.org/tile/8/0/123: stream error: stream ID 3; INTERNAL_ERROR; received from peer'
+  local mismatch='verifying example.com/tool@v1.0.0: checksum mismatch'
+  FAKE_ERROR="$reset" run "sumdb stream reset recovers" 0 2 "2" 3 --retry -- go install example.com/tool@v1
+  FAKE_ERROR='go.uber.org/zap@v1.27.0: verifying module: using key sum.golang.org+c987407f: go.uber.org/zap@v1.27.0: reading https://sum.golang.org/lookup/go.uber.org/zap@v1.27.0: stream error: stream ID 5; INTERNAL_ERROR; received from peer' run "the observed zap verification reset recovers" 0 2 "2" 3 --retry -- go install example.com/tool@v1
+  FAKE_ERROR='reading https://proxy.golang.org/tool: 503 Service Unavailable' run "proxy outage recovers" 0 2 "2" 3 "$tmp/mod"
+  FAKE_ERROR='syntax error: unexpected EOF' run "compiler errors are final" 1 1 "2" 3 --retry -- go install example.com/tool@v1
+  FAKE_ERROR="$mismatch" run "checksum mismatch is final" 1 1 "2" 3 --retry -- go install example.com/tool@v1
+  FAKE_ERROR="$reset"$'\n'"$mismatch" run "mismatch beats a simultaneous reset" 1 1 "2" 3 --retry -- go install example.com/tool@v1
+  FAKE_ERROR="$mismatch" run "workspace checksum mismatch is final" 1 1 "2" 3 "$tmp/mod"
+  FAKE_ERROR='unknown revision v1' run "non-network errors are final" 1 1 "2" 3 --retry -- go install example.com/tool@v1
+  run "retry mode: no fourth attempt" 1 3 "4" 3 --retry -- go install example.com/tool@v1
   run "retry mode: a transient failure is retried" 0 2 "2" 3 --retry -- go install example.com/tool@v1
   run "retry mode: the last attempt falls back through a pipe" 0 3 "fallback" 3 --retry -- go install example.com/tool@v1
   run "retry mode: every attempt failing is a failure" 1 3 "" 3 --retry -- go install example.com/tool@v1
@@ -348,7 +351,7 @@ if [ "${1:-}" = "--retry" ]; then
     echo "::error::--retry needs a command: hack/go-mod-download.sh --retry -- CMD..." >&2
     exit 2
   fi
-  retry_cmd "$@"
+  retry_cmd "" "$@"
   exit $?
 fi
 
@@ -360,5 +363,5 @@ if [ "${1:-}" = "--workspace" ]; then
 fi
 [ "$#" -gt 0 ] || set -- .
 for d in "$@"; do
-  download_dir "$d"
+  retry_cmd "$d" prefetch "$d"
 done

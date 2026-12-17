@@ -380,6 +380,20 @@ The pull request cannot know which version ships it, so two rules apply at relea
   runs `hack/previous-release-sdl.sh --check --strict` and refuses a release whose snapshot is not
   of its own baseline.
 
+## Re-running a release whose chart is already published
+
+Use GitHub's "Re-run failed jobs". The release packages each chart once, in the `chart-package` job,
+and keeps the package with the run. A `chart` job that failed after it published its chart pushes the
+same package again, finds its digest already on the tag, and succeeds.
+
+Do not use "Re-run all jobs". Packaging a chart records the time, so packaging it again builds
+different bytes. A published chart version is never replaced, and `hack/push-chart.sh` refuses them with
+`already names sha256:...; refusing to replace it`.
+
+If the run's kept package is gone, that version cannot be finished: tag a new one, the next release
+candidate, or the next patch for a stable tag. Do not delete or move the published tag to get around
+the refusal.
+
 ## Commit & PR conventions
 
 - Use clear, imperative commit subjects; conventional-commit prefixes
@@ -427,6 +441,13 @@ cd docs && npm ci && npm run build
 hack/check-docs-adr-refs.sh
 hack/check-docs-locale-parity.sh
 ```
+
+### Before tagging a release
+
+For both release candidates and final tags, wait for a successful nightly CI run on the exact
+commit or dispatch CI on a branch pointing at it with `gh workflow run ci.yml --ref <branch>`.
+Check the run's head SHA and wait for `ci-complete` to verify full race coverage before pushing
+the tag. A green merge queue run covers plain tests for every package.
 
 ### Release notes
 
