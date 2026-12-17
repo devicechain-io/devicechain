@@ -487,17 +487,20 @@ h_point() { # N -> writes $S0_OUT/h/pN/record.json
   # A verified import into a COPY of the state: what recovery would do, without disturbing the evidence.
   mkdir -p "$d-import" && cp "$d/main.tf" "$d-import/" && { [[ ! -f $d/terraform.tfstate ]] || cp "$d/terraform.tfstate" "$d-import/"; }
   h_tofu "$d-import" init -no-color >/dev/null
+  # An import runs only when the cluster is missing from state; otherwise there is nothing to import, and
+  # the record says so (import_attempted=false, import_succeeded=null) rather than claiming a success.
+  local imp_tried=false
   if ! state_has_cluster "$d-import"; then
+    imp_tried=true
     h_tofu "$d-import" import -var="names=[\"$name\"]" "google_container_cluster.c[\"$name\"]" "projects/$FLEET_S0_PROJECT/locations/$FLEET_S0_LOCATION/clusters/$name" >"$d/import.log" 2>&1 && imp=true
-  else
-    imp=true
   fi
-  python3 - "$d/record.json" "$n" "$in_state" "$plan_ok" "$plan_create" "$dup" "$(h_count "$name")" "$imp" "$id" <<'PY'
+  python3 - "$d/record.json" "$n" "$in_state" "$plan_ok" "$plan_create" "$dup" "$(h_count "$name")" "$imp" "$id" "$imp_tried" <<'PY'
 import json,sys
-o,n,st,pl,pc,dup,cnt,imp,cid=sys.argv[1:]
+o,n,st,pl,pc,dup,cnt,imp,cid,tried=sys.argv[1:]
 b=lambda s: s=="true"
 json.dump(dict(point=int(n),killed_mid_apply=True,cluster_in_state=b(st),plan_succeeded=b(pl),plan_proposes_create=b(pc),
-  apply_failed_already_exists=b(dup),clusters_with_name=int(cnt),import_succeeded=b(imp),cluster_api_id=cid),open(o,"w"))
+  apply_failed_already_exists=b(dup),clusters_with_name=int(cnt),import_attempted=b(tried),
+  import_succeeded=b(imp) if b(tried) else None,cluster_api_id=cid),open(o,"w"))
 PY
   cluster_gc delete "$name"
 }
@@ -583,7 +586,7 @@ json.dump(dict(points=[rec("p%d"%i) for i in range(1,6)],failed_create=rec("pfc"
   id_stability=dict(first_id=sys.argv[2],recreated_id=sys.argv[3],differs_after_recreate=sys.argv[2]!=sys.argv[3])),
   open(d/"e-h-cfg.json","w"))
 PY
-  emit_verdict E-h '["cloud","tofu"]' crash-verdict "$S0_OUT/h/e-h-cfg.json"
+  emit_verdict E-h '["cloud","tofu","provider"]' crash-verdict "$S0_OUT/h/e-h-cfg.json"
 }
 # ---- E-i: what the candidate apply role can reach ------------------------------------------------------------
 # Each attempt runs twice: as the apply identity (subject) and as the invoking operator (control). The control

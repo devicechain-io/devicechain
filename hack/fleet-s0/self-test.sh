@@ -160,7 +160,7 @@ PY
       # The import into a copy of the state is a RECORDED finding, so no verdict guards it: check it here.
       newest=""
       for r in "$d"/run.*; do if [[ -z $newest || $r -nt $newest ]]; then newest=$r; fi; done
-      python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().splitlines()[0]); assert all(p["import_succeeded"] for p in r["measured"]["points"]), "import never succeeded"' "$newest/results.jsonl" || fail "E-h import into a copy of the state did not run"
+      python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().splitlines()[0]); pts=r["measured"]["points"]; assert all(p["import_attempted"] == (not p["cluster_in_state"]) for p in pts), "import ran where the cluster was in state, or not where it was missing"; assert all(p["import_succeeded"] is True for p in pts if p["import_attempted"]), "an attempted import failed"; assert all(p["import_succeeded"] is None for p in pts if not p["import_attempted"]), "a skipped import reports a result"' "$newest/results.jsonl" || fail "E-h import into a copy of the state did not run"
       # Earlier runs' operations on the same cluster names must not trip a kill point or read as the
       # provider's delete: with them present the run still HOLDS and records no provider delete.
       run E-h S0_FAKE_CASE=stale-ops >"$d/out" 2>&1 || fail "E-h with earlier runs' operations present"
