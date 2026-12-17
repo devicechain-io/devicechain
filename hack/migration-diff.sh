@@ -85,8 +85,13 @@ HOST="${MDIFF_HOST:-127.0.0.1}"
 PASSWORD="postgres"
 DB="dcmigrationdiff"
 
+phase() {
+  printf '%s migration-diff %s %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$1" "$2"
+}
+
+phase start "PostgreSQL setup"
 cleanup() { docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
-trap cleanup EXIT
+trap 'phase start "PostgreSQL cleanup"; cleanup; phase end "PostgreSQL cleanup"' EXIT
 cleanup
 
 if [ -n "$PORT" ]; then
@@ -161,8 +166,9 @@ case "$LAUNCH" in
     exit 2
     ;;
 esac
+phase end "PostgreSQL setup"
 
-echo "==> Running migrationdiff (mode=$MODE)"
+phase start "migrationdiff $MODE"
 cd "$TOOL_DIR"
 go run . \
   -mode "$MODE" \
@@ -171,17 +177,19 @@ go run . \
   -user postgres -password "$PASSWORD" \
   -db "$DB" \
   -golden-dir "$GOLDEN_DIR"
+phase end "migrationdiff $MODE"
 
 # The tenant-purge coverage gate, over the database `verify` just migrated. It re-runs
 # the chains first, which is a no-op on an already-migrated database, so the only cost
 # here is the classification itself.
 if [ "$MODE" = "verify" ]; then
-  echo "==> Running migrationdiff (mode=coverage)"
+  phase start "migrationdiff coverage"
   go run . \
     -mode coverage \
     -host "$HOST" -port "$HOST_PORT" \
     -user postgres -password "$PASSWORD" \
     -db "$DB"
+  phase end "migrationdiff coverage"
 
   # The REPLAY gate. `verify` compares pg_dump output, which is blind to this property by
   # construction: gormigrate skips an ID it has already recorded, so running a chain twice
@@ -194,13 +202,14 @@ if [ "$MODE" = "verify" ]; then
   # against the goldens. Nothing after this point reads that database today — the drill
   # builds its own — so the separation is defensive: it is what keeps a check ADDED after
   # this one from silently running against a rebuilt schema.
-  echo "==> Running migrationdiff (mode=replay)"
+  phase start "migrationdiff replay"
   go run . \
     -mode replay \
     -container "$CONTAINER" \
     -host "$HOST" -port "$HOST_PORT" \
     -user postgres -password "$PASSWORD" \
     -db "$DB"
+  phase end "migrationdiff replay"
 
   # The purge DRILL, which is a different claim from the coverage gate above and the only
   # one that touches a row. Coverage proves every table is accounted for; this proves a
@@ -217,15 +226,16 @@ if [ "$MODE" = "verify" ]; then
   # tree. No -run filter, deliberately: naming the tests here is the same
   # remember-to-add-it coverage a list always turns out to be, and an integration test
   # added tomorrow should run tomorrow.
-  echo "==> Running the tenant-purge drill"
+  phase start "tenant-purge drill"
   DC_IT_PGPORT="$HOST_PORT" go test -tags integration -count=1 -timeout 20m ./...
+  phase end "tenant-purge drill"
 
   # core/rdb's guest-connection suite. It is the only thing that proves a real "database
   # does not exist" error survives pgx, database/sql, gorm and our own wrapping as
   # something errors.As can still recognise — the single assumption the telemetry store's
   # "absent database ⇒ nothing to erase" conclusion rests on, and one a hand-built
   # pgconn.PgError structurally cannot check. Different module, so a separate invocation.
-  echo "==> Running the guest-connection integration suite"
+  phase start "core/rdb guest-connection integration suite"
   rdb_out="$(mktemp)"
   if ! ( cd "$ROOT/backend/core" && DC_IT_PGPORT="$HOST_PORT" \
       go test -tags integration -count=1 -timeout 20m -v ./rdb/... >"$rdb_out" 2>&1 ); then
@@ -252,6 +262,7 @@ if [ "$MODE" = "verify" ]; then
     done
   fi
   rm -f "$rdb_out"
+  phase end "core/rdb guest-connection integration suite"
 
   # The fleet module's real-Postgres suite (build tag fleetpg). The fleet schema and its
   # writer-exclusion protocol are row locks, triggers, partial indexes and roles, which SQLite
@@ -264,7 +275,7 @@ if [ "$MODE" = "verify" ]; then
   # and a package that stopped compiling its tagged files would otherwise hide behind the rest.
   # Raise a floor when tests are added; never lower it.
   # `pipefail` keeps go test's own status.
-  echo "==> Running the fleet module's real-Postgres suite"
+  phase start "fleet real-Postgres suite"
   ( cd "$ROOT/backend/fleet" && set -o pipefail &&
       export DC_FLEET_PG_DSN="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" &&
       go build -tags fleetpg ./... &&
@@ -278,10 +289,11 @@ if [ "$MODE" = "verify" ]; then
     echo "the fleet module's real-Postgres suite FAILED" >&2
     exit 1
   }
+  phase end "fleet real-Postgres suite"
 
   # F6-S exercises service-owned bulk-change queries on the same pinned servers.
   # Keep its floor separate so a passing fleet module cannot hide an empty service suite.
-  echo "==> Running device-management's bulk-change real-Postgres controls"
+  phase start "device-management bulk-change real-Postgres controls"
   python3 "$ROOT/hack/f6s-pg-controls.py" --self-test
   (
     set -o pipefail
@@ -299,7 +311,8 @@ if [ "$MODE" = "verify" ]; then
     echo "device-management's bulk-change real-Postgres suite FAILED" >&2
     exit 1
   }
-  echo "==> Running device-management's snapshot-planner real-Postgres controls"
+  phase end "device-management bulk-change real-Postgres controls"
+  phase start "device-management snapshot-planner real-Postgres controls"
   python3 "$ROOT/hack/f6m-pg-controls.py" --check-plants
   (
     set -o pipefail
@@ -314,9 +327,10 @@ if [ "$MODE" = "verify" ]; then
     echo "device-management's snapshot-planner real-Postgres suite FAILED" >&2
     exit 1
   }
+  phase end "device-management snapshot-planner real-Postgres controls"
   # The fence's ownership, privilege and writer-exclusion checks need a real
   # server. This verify block runs on both supported PostgreSQL majors.
-  echo "==> Running core's rollout fence PostgreSQL suite"
+  phase start "core rollout fence PostgreSQL suite"
   if ! fence_pg_out="$(cd "$ROOT/backend/core" &&
       DCCTL_TEST_POSTGRES_URL="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
       go test -count=1 -v -timeout 2m -run Postgres ./rolloutfence 2>&1)"; then
@@ -334,8 +348,10 @@ if [ "$MODE" = "verify" ]; then
     echo "core's rollout fence PostgreSQL suite did not run its ownership and writer checks" >&2
     exit 1
   fi
+  phase end "core rollout fence PostgreSQL suite"
 
   # The user-management migration must refuse a table owned by the wrong role.
+  phase start "user-management rollout fence migration"
   if ! fence_migration_out="$(cd "$ROOT/backend/services/user-management" &&
       DCCTL_TEST_POSTGRES_URL="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
       go test -count=1 -v -timeout 2m -run '^TestRolloutFenceOwnershipPostgres$' ./schema 2>&1)"; then
@@ -347,10 +363,11 @@ if [ "$MODE" = "verify" ]; then
     echo "user-management's rollout fence PostgreSQL migration test did not run" >&2
     exit 1
   fi
+  phase end "user-management rollout fence migration"
 
   # The device permit's partial unique index and recovery transitions need actual
   # PostgreSQL sessions. Run on both majors, with each witness required to pass.
-  echo "==> Running device-management's effect permit PostgreSQL suite"
+  phase start "device-management effect permit PostgreSQL suite"
   if ! permit_pg_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
       go test -tags integration -count=1 -timeout 5m -v -run '^TestEffectPermitPostgres' ./model 2>&1)"; then
     printf '%s\n' "$permit_pg_out"
@@ -364,9 +381,10 @@ if [ "$MODE" = "verify" ]; then
       exit 1
     fi
   done
+  phase end "device-management effect permit PostgreSQL suite"
 
   # The trigger, rolling writes and purge must agree on both PostgreSQL majors.
-  echo "==> Running device-management's protocol-2 storage PostgreSQL suite"
+  phase start "device-management protocol-2 storage PostgreSQL suite"
   if ! fleet_storage_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
       go test -tags integration -count=1 -timeout 5m -v -run '^TestFleetExecutionV2Postgres' ./schema ./model 2>&1)"; then
     printf '%s\n' "$fleet_storage_out"
@@ -380,6 +398,7 @@ if [ "$MODE" = "verify" ]; then
       exit 1
     fi
   done
+  phase end "device-management protocol-2 storage PostgreSQL suite"
 
   # dcctl's per-instance database logins. PostgreSQL 16 changed what CREATEROLE grants,
   # and whether one instance's login is refused by another instance's database — the
@@ -387,7 +406,7 @@ if [ "$MODE" = "verify" ]; then
   # server can check. So they run on every major this script is run against. Without
   # DCCTL_TEST_POSTGRES_URL they skip, which is why the `go` job's green says nothing
   # about them.
-  echo "==> Running dcctl's per-instance database suite"
+  phase start "dcctl per-instance database suite"
   if ! dcctl_db_out="$(cd "$ROOT/backend/cli" &&
       DCCTL_TEST_POSTGRES_URL="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
       go test -count=1 -timeout 10m -v -run 'InstanceDatabase|Provisioner|ADropBlockedByASuperuserSession' ./bootstrap 2>&1)"; then
@@ -457,6 +476,7 @@ if [ "$MODE" = "verify" ]; then
       exit 1
     fi
   done
+  phase end "dcctl per-instance database suite"
 fi
 
 echo "==> Done."

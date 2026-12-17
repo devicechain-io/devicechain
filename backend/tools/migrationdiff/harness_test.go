@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -49,7 +50,54 @@ func TestMigrationDiffHarnessHost(t *testing.T) {
 			if !slices.Equal(hosts, want) {
 				t.Errorf("migrationdiff hosts = %q, want %q", hosts, want)
 			}
+			markers := regexp.MustCompile(`(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ migration-diff (start .+|end .+)$|^(host=.+|go test)$`)
+			var phases []string
+			for _, match := range markers.FindAllStringSubmatch(string(out), -1) {
+				phases = append(phases, match[1]+match[2])
+			}
+			wantPhases := []string{
+				"start PostgreSQL setup", "end PostgreSQL setup",
+				"start migrationdiff verify", "host=" + tc.want, "end migrationdiff verify",
+				"start migrationdiff coverage", "host=" + tc.want, "end migrationdiff coverage",
+				"start migrationdiff replay", "host=" + tc.want, "end migrationdiff replay",
+				"start tenant-purge drill", "go test",
+				"start PostgreSQL cleanup", "end PostgreSQL cleanup",
+			}
+			if !slices.Equal(phases, wantPhases) {
+				t.Errorf("phase markers = %q, want %q\n%s", phases, wantPhases, out)
+			}
 		})
+	}
+}
+
+func TestMigrationProgressWritesBeforeThePhaseEnds(t *testing.T) {
+	log, err := os.CreateTemp(t.TempDir(), "migration-progress")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	stderr := os.Stderr
+	os.Stderr = log
+	defer func() { os.Stderr = stderr }()
+
+	end := migrationProgress("replay", "device-management", "123 reapply migration")
+	out, err := os.ReadFile(log.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const timestamp = `\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`
+	const label = ` migrationdiff replay area=device-management `
+	start := timestamp + label + "start 123 reapply migration\n"
+	if !regexp.MustCompile("^" + start + "$").Match(out) {
+		t.Errorf("during the phase, got %q, want a timestamped start", out)
+	}
+	end()
+	out, err = os.ReadFile(log.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile("^" + start + timestamp + label + "end 123 reapply migration\n$").Match(out) {
+		t.Errorf("after the phase, got %q, want timestamped start and end markers", out)
 	}
 }
 
@@ -67,7 +115,7 @@ docker() {
 }
 
 go() {
-  if [[ "$1" == test ]]; then return 99; fi
+  if [[ "$1" == test ]]; then printf 'go test\n'; return 99; fi
   while (( $# )); do
     if [[ "$1" == -host ]]; then printf 'host=%s\n' "$2"; return; fi
     shift
