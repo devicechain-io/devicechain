@@ -35,7 +35,7 @@ export FLEET_S0_OTHER_IDENTITY=other@s0-spike.iam.gserviceaccount.com FLEET_S0_P
 export FLEET_S0_UPDATE_ONLY_IDENTITY=update@s0-spike.iam.gserviceaccount.com FLEET_S0_UPDATE_ONLY_ROLE=updateOnly
 export FLEET_S0_CONSOLE_IDENTITY=apply@s0-spike.iam.gserviceaccount.com
 run() {
-  rm -f "$d/deny" "$d/disabled" "$d/role-removed" "$d/revoked" "$d/lock" "$d/node-deleted" "$d/heartbeat" "$d/pg-state" "$d/canary-role" "$d/sessions-dropped" "$d/noinherit" "$d/cutat" "$d/clusters" "$d/ops" "$d/idseq" "$d/protect-pdp" "$d/protect-pdq" "$d"/id-*
+  rm -f "$d/deny" "$d/disabled" "$d/role-removed" "$d/revoked" "$d/lock" "$d/node-deleted" "$d/heartbeat" "$d/pg-state" "$d/canary-role" "$d/sessions-dropped" "$d/noinherit" "$d/cutat" "$d/clusters" "$d/ops" "$d/idseq" "$d/protect-pdp" "$d/protect-pdq" "$d"/id-* "$d"/run-*
   local id="$1"; shift
   env FLEET_S0_OUTPUT_DIR="$(mktemp -d "$d/run.XXXXXX")" "$@" bash "$here/run.sh" "$id"
 }
@@ -65,11 +65,21 @@ expect_fail run E-a S0_FAKE_CASE=field-present
 grep -q 'E-a FAILS' "$d/out" || fail 'deletion protection field did not stop experiment'
 # Sandbox mode: one project swept by the scheduled reaper. Each planted reaper defect must stop the run
 # before any creation, and a healthy one must stamp a ttl on every cluster and create no canary project.
-for bad in reaper-paused reaper-stale reaper-failed reaper-wrong-identity reaper-other-project reaper-never-ran reaper-exec-failed wrong-project lien cluster-exists-own; do
+for bad in reaper-paused reaper-stale reaper-failed reaper-wrong-identity reaper-other-project reaper-never-ran reaper-exec-failed reaper-dry-run reaper-huge-ceiling reaper-short-ceiling wrong-project lien cluster-exists-own; do
   : >"$d/calls"
   expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE="$bad"
   if grep -q 'container clusters create' "$d/calls"; then fail "sandbox $bad reached experiment creation"; fi
+  # A refused run owns nothing, so its cleanup deletes nothing (cluster-exists-own: the cluster it refused).
+  if grep -q 'container clusters delete' "$d/calls"; then fail "sandbox $bad: a refused run deleted a cluster"; fi
 done
+# A step that dies after its create leaves the cluster to finish(), which deletes it by its s0run label...
+: >"$d/calls"
+expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=step-dies
+grep -q 'container clusters delete s0-e-f2' "$d/calls" || fail 'sandbox cleanup left an owned cluster of a dead step'
+# ...and a same-named cluster another run owns is never deleted by name.
+: >"$d/calls"
+expect_fail run E-f2 FLEET_S0_REAPER=sandbox S0_FAKE_CASE=step-dies-foreign
+if grep -q 'container clusters delete' "$d/calls"; then fail 'sandbox cleanup deleted a cluster another run owns'; fi
 : >"$d/calls"
 run E-f2 FLEET_S0_REAPER=sandbox >"$d/out" 2>&1 || fail 'sandbox preflight / E-f2'
 grep -q 'sandbox reaper: armed' "$d/out" || fail 'sandbox reaper check did not run'
@@ -210,7 +220,17 @@ PY
         bad=no-disk
         # A survivor the probe cannot remove after recording it fails the run, by name.
         expect_fail run E-k S0_FAKE_CASE=leak
-        grep -q 'LEAKED' "$d/out" || fail 'E-k left a billable disk behind without failing the run' ;;
+        grep -q 'LEAKED' "$d/out" || fail 'E-k left a billable disk behind without failing the run'
+        # A same-named disk and snapshot in another project are not the probe's survivors: the cleanup
+        # must delete neither, though the bare names match its own handles.
+        : >"$d/calls"
+        run E-k S0_FAKE_CASE=k-foreign >"$d/out" 2>&1 || fail 'E-k k-foreign'
+        if grep -Eq 'compute (disks|snapshots) delete' "$d/calls"; then fail 'E-k cleanup deleted a resource it did not make'; fi
+        # ...and its own survivors, by full identity, it does delete.
+        : >"$d/calls"
+        run E-k >"$d/out" 2>&1 || fail 'E-k positive control'
+        grep -q 'compute disks delete s0-disk --zone=us-central1-a' "$d/calls" || fail 'E-k cleanup did not delete its own disk'
+        grep -q 'compute snapshots delete s0-snapshot' "$d/calls" || fail 'E-k cleanup did not delete its own snapshot' ;;
       E-l) bad=forged-termination ;;
       *) fail "unknown self-test id" ;;
     esac

@@ -347,6 +347,11 @@ variable "ttl" {
   type    = string
   default = ""
 }
+# The run's ownership mark: the harness's own cleanup deletes only clusters carrying it.
+variable "run" {
+  type    = string
+  default = ""
+}
 # Point 5 ("after the last pool") needs a writer still alive once p2 is complete: without this the
 # apply exits the moment p2 lands and the kill can only race it (the first sandbox run lost that race).
 variable "hold" {
@@ -360,7 +365,7 @@ resource "google_container_cluster" "c" {
   remove_default_node_pool = true
   initial_node_count       = 1
   deletion_protection      = var.protect
-  resource_labels          = merge({ fleet-s0 = "e-h" }, var.ttl == "" ? {} : { ttl = var.ttl })
+  resource_labels          = merge({ fleet-s0 = "e-h" }, var.ttl == "" ? {} : { ttl = var.ttl }, var.run == "" ? {} : { s0run = var.run })
   node_config {
     machine_type = var.machine_type
     disk_size_gb = var.disk_gb
@@ -402,7 +407,7 @@ resource "google_container_node_pool" "p2" {
 HCL
 }
 # The run's ttl is fixed at preflight, so it never shows up as a label change between a plan and its retry.
-h_vars() { H_VARS=(-var="project=$FLEET_S0_PROJECT" -var="location=$FLEET_S0_LOCATION" -var="machine_type=$S0_MACHINE_TYPE" -var="disk_gb=$S0_DISK_GB" -var="ttl=${S0_TTL:-}"); }
+h_vars() { H_VARS=(-var="project=$FLEET_S0_PROJECT" -var="location=$FLEET_S0_LOCATION" -var="machine_type=$S0_MACHINE_TYPE" -var="disk_gb=$S0_DISK_GB" -var="ttl=${S0_TTL:-}" -var="run=${S0_RUN:-}"); }
 # The provider takes a STATIC user access token, and the probe outlives one (a token gcloud hands back
 # may already be half spent): mint it for every tofu invocation, or a later point dies on a 401.
 h_token() { export GOOGLE_OAUTH_ACCESS_TOKEN; GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)"; }

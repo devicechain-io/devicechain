@@ -221,8 +221,37 @@ def kubeconfig(endpoint, ca_data):
         contexts=[dict(name="s0", context=dict(cluster="s0", user="s0"))]))
 
 
+def k_survivors(out, project, zone):
+    """E-k cleanup: (kind, zone, name) of each resource this probe made that survived the cluster delete.
+
+    A resource qualifies only when its FULL identity matches a handle the probe's own PV or snapshot
+    content recorded before the delete, AND the post-delete listing holds a resource with that same
+    identity. A handle in another project or zone is never returned.
+    """
+    import pathlib
+    d = pathlib.Path(out)
+    pv = json.loads((d / "pv-before.json").read_text())["items"]
+    contents = json.loads((d / "snapshot-before.json").read_text())["items"]
+    want_disks = {p["spec"]["csi"]["volumeHandle"] for p in pv}
+    want_snaps = {c["status"]["snapshotHandle"] for c in contents}
+    found = []
+    for disk in json.loads((d / "disks-after.json").read_text()):
+        ident = "projects/%s/zones/%s/disks/%s" % (project, zone, disk.get("name"))
+        if ident in want_disks and disk.get("selfLink", "").endswith("/" + ident):
+            found.append(("disk", zone, disk["name"]))
+    for snap in json.loads((d / "snapshots-after.json").read_text()):
+        ident = "projects/%s/global/snapshots/%s" % (project, snap.get("name"))
+        if ident in want_snaps and snap.get("selfLink", "").endswith("/" + ident):
+            found.append(("snapshot", "-", snap["name"]))
+    return found
+
+
 def main(argv):
     cmd = argv[1]
+    if cmd == "k-survivors":
+        for kind, where, name in k_survivors(*argv[2:5]):
+            print(kind, where, name)
+        return 0
     if cmd == "kubeconfig":
         print(kubeconfig(argv[2], argv[3]))
         return 0

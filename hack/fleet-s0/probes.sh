@@ -368,16 +368,19 @@ snapshots=[x["name"] for x in after_s if x["name"] in snapshots],
 disk_handles=sorted(disks),snapshot_handles=sorted(snapshots))))
 PY
 )"
-  # The survivors are the measurement, and they bill: remove them once recorded.
-  local survivor
-  for survivor in $(python3 -c 'import json,sys; print(" ".join(x["spec"]["csi"]["volumeHandle"].split("/")[-1] for x in json.load(open(sys.argv[1]))["items"]))' "$S0_OUT/pv-before.json"); do
-    timeout 600 gcloud compute disks delete "$survivor" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet ||
-      s0_leaked "disk $survivor"
-  done
-  for survivor in $(python3 -c 'import json,sys; print(" ".join(x["status"]["snapshotHandle"].split("/")[-1] for x in json.load(open(sys.argv[1]))["items"]))' "$S0_OUT/snapshot-before.json"); do
-    timeout 600 gcloud compute snapshots delete "$survivor" --project="$FLEET_S0_PROJECT" --quiet ||
-      s0_leaked "snapshot $survivor"
-  done
+  # The survivors are the measurement, and they bill: remove them once recorded. Only what this probe
+  # made and saw survive: a resource whose FULL identity (project, zone, name) matches a handle its own
+  # PV or snapshot content recorded, and that the post-delete listing still holds. A bare name is not
+  # an identity, and a handle in another project or zone is not this probe's to delete.
+  local kind where survivor
+  while read -r kind where survivor; do
+    case "$kind" in
+      disk) timeout 600 gcloud compute disks delete "$survivor" --zone="$where" --project="$FLEET_S0_PROJECT" --quiet ||
+              s0_leaked "disk $survivor" ;;
+      snapshot) timeout 600 gcloud compute snapshots delete "$survivor" --project="$FLEET_S0_PROJECT" --quiet ||
+              s0_leaked "snapshot $survivor" ;;
+    esac
+  done < <(python3 "$S0_HERE/instrument.py" k-survivors "$S0_OUT" "$FLEET_S0_PROJECT" "$FLEET_S0_LOCATION")
 }
 experiment() {
   case "$1" in

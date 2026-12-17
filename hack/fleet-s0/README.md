@@ -37,14 +37,19 @@ after independently verifying that their target projects have been deleted.
 
 **Sandbox mode** (`FLEET_S0_REAPER=sandbox`) replaces the admin project, the canary and the per-name
 deletes with ONE dedicated project swept by the scheduled reaper of `hack/gke-sandbox-reaper`, which
-deletes every cluster older than four hours or without a valid `ttl` label, whoever created it. It
+deletes every cluster whose `ttl` label is missing, invalid or past, whoever created it (a ttl may
+grant at most the reaper's ceiling, eight hours by default, past the cluster's creation; no cluster is
+deleted for its age alone). The project is throwaway BY DESIGN: everything in it is in scope. It
 needs only `FLEET_S0_PROJECT`, `FLEET_S0_LOCATION`, `FLEET_S0_SCHEDULER_LOCATION` (the reaper's region)
 and `FLEET_S0_TEST_IDENTITY`. The preflight refuses to create anything unless that project carries
 `fleet-s0=throwaway` and no lien, the Scheduler job is ENABLED, aimed at this project's reaper job and
 acting as the reaper identity, and both its last scheduled attempt and the job's last execution
-succeeded within `FLEET_S0_REAPER_FRESH_SECONDS` (default 2700). Every cluster the run creates is
-labelled `ttl=<run start + FLEET_S0_RUN_TTL_SECONDS>` (default six hours; the reaper's four-hour age
-ceiling applies regardless). `FLEET_S0_MACHINE_TYPE` and `FLEET_S0_DISK_GB` size every cluster and
+succeeded within `FLEET_S0_REAPER_FRESH_SECONDS` (default 2700), the job is live (not dry-run) with a
+ttl ceiling between one and eight hours, and the run's own ttl fits under that ceiling. Every cluster
+the run creates is labelled `ttl=<run start + FLEET_S0_RUN_TTL_SECONDS>` (default six hours) and
+`s0run=<run id>`. On exit the run deletes the clusters that carry its own `s0run` label, read back from
+the cloud, and nothing else: a refused run owns nothing, and a same-named cluster of another run is
+never deleted by name. `FLEET_S0_MACHINE_TYPE` and `FLEET_S0_DISK_GB` size every cluster and
 pool (default `e2-standard-2`, 20 GB; `e2-small`, 16 GB is the smallest GKE accepts). Inside a
 container, a short-lived user token handed in through `CLOUDSDK_AUTH_ACCESS_TOKEN_FILE` is accepted
 once `tokeninfo` names a user, never a service account.

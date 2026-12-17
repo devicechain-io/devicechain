@@ -17,8 +17,9 @@ create_cluster() {
   local name="$1" allowed=false item
   for item in "${S0_CLUSTER_NAMES[@]}"; do [[ $item != "$name" ]] || allowed=true; done
   [[ $allowed == true ]] || die "cluster has no armed deterministic DELETE target: $name"
-  # The sandbox reaper deletes a cluster with no valid ttl label on its next tick: label every one.
-  cluster_gc create "$name" --num-nodes=1 --machine-type="$S0_MACHINE_TYPE" --disk-size="$S0_DISK_GB"     --labels="fleet-s0=throwaway${S0_TTL:+,ttl=$S0_TTL}"
+  # The sandbox reaper deletes a cluster with no valid ttl label on its next tick: label every one. The
+  # s0run label is this run's ownership mark: finish() deletes only clusters that carry it.
+  cluster_gc create "$name" --num-nodes=1 --machine-type="$S0_MACHINE_TYPE" --disk-size="$S0_DISK_GB"     --labels="fleet-s0=throwaway${S0_TTL:+,ttl=$S0_TTL}${S0_RUN:+,s0run=$S0_RUN}"
 }
 # Node size for every S0 cluster and pool. The default is the original fixture; a sandbox run may pick the
 # smallest machine GKE accepts (e2-small, disk >= 16 GB): the probes measure IAM and API behaviour, not load.
@@ -73,8 +74,8 @@ arm_outer() {
   scheduler_delete "s0-outer-$target-$S0_RUN"     "https://cloudresourcemanager.googleapis.com/v3/projects/$number" "$S0_REAPER" "$seconds" "${3:-$S0_STARTED}"
 }
 # FLEET_S0_REAPER=sandbox: ONE dedicated project whose clusters are swept by the scheduled reaper of
-# hack/gke-sandbox-reaper (every cluster older than 4 hours, or without a valid ttl label, is deleted
-# whoever created it). Instead of arming per-name deletes and a canary project, the preflight proves
+# hack/gke-sandbox-reaper (every cluster whose ttl label is missing, invalid or past is deleted,
+# whoever created it; a valid ttl is never overridden by age). Instead of arming per-name deletes and a canary project, the preflight proves
 # that reaper is armed AND has recently fired and succeeded on its own schedule, then stamps every
 # cluster this run creates with a ttl. The reaper's own negative control (an expired cluster deleted
 # by a scheduled tick, a valid one kept) is evidence recorded when it was built, not repeated here.
@@ -104,31 +105,38 @@ sandbox_reaper_preflight() {
   timeout 300 gcloud scheduler jobs describe gke-reaper "${where[@]}" --location="$FLEET_S0_SCHEDULER_LOCATION" --format=json >"$S0_OUT/reaper-schedule.json"
   timeout 300 gcloud run jobs describe gke-reaper "${where[@]}" --region="$FLEET_S0_SCHEDULER_LOCATION" --format=json >"$S0_OUT/reaper-job.json"
   timeout 300 gcloud run jobs executions list --job=gke-reaper "${where[@]}" --region="$FLEET_S0_SCHEDULER_LOCATION" --limit=5     --sort-by=~metadata.creationTimestamp --format=json >"$S0_OUT/reaper-executions.json"
-  python3 - "$S0_OUT" "$FLEET_S0_PROJECT" "$FLEET_S0_SCHEDULER_LOCATION" "$S0_REAPER" "${FLEET_S0_REAPER_FRESH_SECONDS:-2700}" <<'PY' || die "the sandbox reaper is not armed, not ticking, or not this project's"
+  python3 - "$S0_OUT" "$FLEET_S0_PROJECT" "$FLEET_S0_SCHEDULER_LOCATION" "$S0_REAPER" "${FLEET_S0_REAPER_FRESH_SECONDS:-2700}" "${FLEET_S0_RUN_TTL_SECONDS:-21600}" <<'PY' || die "the sandbox reaper is not armed, not ticking, or not this project's"
 import datetime,json,pathlib,sys
-d,project,region,reaper,fresh=pathlib.Path(sys.argv[1]),sys.argv[2],sys.argv[3],sys.argv[4],int(sys.argv[5])
+d,project,region,reaper,fresh,run_ttl=pathlib.Path(sys.argv[1]),sys.argv[2],sys.argv[3],sys.argv[4],int(sys.argv[5]),sys.argv[6]
+def need(ok, why):
+    # Not assert: python -O strips asserts, and this check must not be optional.
+    if not ok:
+        sys.exit("fleet-s0 preflight: " + why)
 now=datetime.datetime.now(datetime.timezone.utc)
 t=lambda s: datetime.datetime.fromisoformat(s.replace("Z","+00:00"))
 s=json.loads((d/"reaper-schedule.json").read_text())
 target=s["httpTarget"]
-assert s["state"]=="ENABLED", "scheduler job is %s" % s["state"]
-assert target["uri"]=="https://run.googleapis.com/v2/projects/%s/locations/%s/jobs/gke-reaper:run" % (project,region), target["uri"]
-assert target["oauthToken"]["serviceAccountEmail"]==reaper, "scheduler acts as the wrong identity"
-assert (now-t(s["lastAttemptTime"])).total_seconds()<=fresh, "scheduler has not fired recently"
-assert not s.get("status",{}).get("code"), "last scheduled attempt failed: %s" % s["status"]
+need(s["state"]=="ENABLED", "scheduler job is %s" % s["state"])
+need(target["uri"]=="https://run.googleapis.com/v2/projects/%s/locations/%s/jobs/gke-reaper:run" % (project,region), "scheduler targets %s" % target["uri"])
+need(target["oauthToken"]["serviceAccountEmail"]==reaper, "scheduler acts as the wrong identity")
+need((now-t(s["lastAttemptTime"])).total_seconds()<=fresh, "scheduler has not fired recently")
+need(not s.get("status",{}).get("code"), "last scheduled attempt failed: %s" % s["status"])
 j=json.loads((d/"reaper-job.json").read_text())
 spec=j["spec"]["template"]["spec"]["template"]["spec"]
-assert spec["serviceAccountName"]==reaper, "reaper job runs as the wrong identity"
+need(spec["serviceAccountName"]==reaper, "reaper job runs as the wrong identity")
 env={e["name"]:e.get("value") for e in spec["containers"][0].get("env",[])}
-assert env.get("REAPER_PROJECT")==project, "reaper job sweeps another project"
-assert int(env.get("REAPER_MAX_AGE_SECONDS","0"))<=14400, "reaper age ceiling above 4 hours"
+need(env.get("REAPER_PROJECT")==project, "reaper job sweeps another project")
+ceiling=env.get("REAPER_MAX_TTL_SECONDS","")
+need(ceiling.isdigit() and 3600<=int(ceiling)<=28800, "reaper ttl ceiling %r is not between 1 and 8 hours" % ceiling)
+need(int(run_ttl)<=int(ceiling), "this run's ttl (%ss) exceeds the reaper's ceiling (%ss): its clusters would be reaped mid-run" % (run_ttl, ceiling))
+need(env.get("REAPER_DRY_RUN","") in ("","0"), "reaper job is in dry-run mode: it deletes nothing")
 e=json.loads((d/"reaper-executions.json").read_text())
-assert e, "reaper job has never run"
+need(e, "reaper job has never run")
 # Judge the newest FINISHED execution: the newest one may still be running (a tick that just fired).
 done=sorted((x for x in e if x.get("status",{}).get("completionTime")), key=lambda x: x["metadata"]["creationTimestamp"])
-assert done, "reaper job has never finished a run"
+need(done, "reaper job has never finished a run")
 st=done[-1]["status"]
-assert st.get("succeededCount",0)>=1 and (now-t(st["completionTime"])).total_seconds()<=fresh, "latest reaper execution did not succeed recently"
+need(st.get("succeededCount",0)>=1 and (now-t(st["completionTime"])).total_seconds()<=fresh, "latest reaper execution did not succeed recently")
 print("sandbox reaper: armed, last fired", s["lastAttemptTime"], "last succeeded", st["completionTime"])
 PY
   # Only the names THIS run's experiments create must be absent (the reaper here is not name-based, so a
@@ -148,7 +156,8 @@ PY
   done
   S0_STARTED="$(date +%s)"
   S0_RUN="$S0_STARTED-$$"
-  # Absolute expiry for every cluster of this run; the reaper's 4-hour age ceiling applies regardless.
+  # Absolute expiry for every cluster of this run, and the authority on its life: the reaper never
+  # deletes a cluster with a valid ttl for its age, and the check above keeps this ttl under its ceiling.
   S0_TTL=$(( S0_STARTED + ${FLEET_S0_RUN_TTL_SECONDS:-21600} ))
   assert_deny
   S0_PREFLIGHT="$$"

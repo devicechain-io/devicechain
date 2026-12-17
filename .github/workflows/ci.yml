@@ -3767,6 +3767,7 @@ jobs:
             bash "$e" --self-test
           done
           python3 hack/gke-sandbox-reaper/reaper.py --self-test
+          bash hack/gke-sandbox-reaper/prove.sh --self-test
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
