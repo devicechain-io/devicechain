@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -122,9 +123,11 @@ func (f snapshotPlannerFixture) planForPurge(striped bool) (*FleetOperation, err
 	return f.plan(fleetSnapshotPlanHooks{})
 }
 
-// A v1.17 purge takes no fence of a bulk change. It deletes each table in the order the
-// catalog gives, lines and accounting before operations before snapshots. Stop it after
-// the lines, let this release's expiry run into it, then let it finish.
+// A v1.17 purge takes no fence of a bulk change. This stands in for one: it deletes this
+// area's directly owned tables in the order the current catalog classifier gives, which is
+// not a pinned copy of v1.17's own order. What the race needs, and what v1.17 also does, is
+// lines and accounting before operations before snapshots. Stop it after the lines, let this
+// release's expiry run into it, then let it finish.
 func TestFleetExecutionV2PostgresOldPurgePlannerRace(t *testing.T) {
 	armed(t)
 	mgr := driverPGManager(t)
@@ -220,6 +223,73 @@ WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&blo
 			require.Zero(t, events, "expiry wrote for an erased bulk change")
 		})
 	}
+}
+
+// A page of a live copy holds its snapshot before it writes the header. If the tenant's
+// fence is planted in between, the header write must read the fence again and be refused: a
+// v1.17 purge may already have deleted the header and be waiting for the snapshot.
+func TestFleetExecutionV2PostgresOldPurgeLiveCopyRace(t *testing.T) {
+	armed(t)
+	mgr := driverPGManager(t)
+	const tenant = "old-purge-live-copy"
+	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), time.Minute)
+	defer cancel()
+	f := seedSnapshotPlanner(t, NewApi(mgr), ctx, fleetSnapshotPlanChunk+3, true)
+
+	// Arm after the first page commits, and stop the second one once it holds the snapshot.
+	var paused atomic.Bool
+	reached, release := make(chan struct{}), make(chan struct{})
+	require.NoError(t, mgr.Database.Callback().Query().After("gorm:query").Register("test:copy-snapshot", func(tx *gorm.DB) {
+		_, locked := tx.Statement.Clauses["FOR"]
+		if locked && tx.Statement.Schema != nil && tx.Statement.Schema.Name == "FleetTargetSnapshot" && paused.CompareAndSwap(true, false) {
+			close(reached)
+			<-release
+		}
+	}))
+	planned := make(chan error, 1)
+	go func() {
+		_, err := f.plan(fleetSnapshotPlanHooks{afterCommit: func() error { paused.Store(true); return nil }})
+		planned <- err
+	}()
+	select {
+	case <-reached:
+	case err := <-planned:
+		t.Fatalf("the second page never locked its snapshot: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	op := f.op()
+	require.Equal(t, FleetDispatchPlanning, op.Dispatch)
+	require.EqualValues(t, fleetSnapshotPlanChunk, op.PlanningCopied.Int32)
+
+	sys := core.WithSystemContext(ctx)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, mgr.Database.WithContext(sys).Create(&rdb.PurgedTenant{Token: tenant, Epoch: now, PlantedAt: now}).Error)
+	purge := mgr.Database.WithContext(sys).Begin()
+	require.NoError(t, purge.Error)
+	defer purge.Rollback()
+	var purgePID int
+	require.NoError(t, purge.Raw("SELECT pg_backend_pid()").Scan(&purgePID).Error)
+	for _, table := range []string{"fleet_operation_lines", "fleet_operations"} {
+		out := purge.Exec(`DELETE FROM "device-management".`+table+` WHERE tenant_id = ?`, tenant)
+		require.NoError(t, out.Error, table)
+		require.NotZero(t, out.RowsAffected, table)
+	}
+	swept := make(chan error, 1)
+	go func() {
+		swept <- purge.Exec(`DELETE FROM "device-management".fleet_target_snapshots WHERE tenant_id = ?`, tenant).Error
+	}()
+	waits := assert.Eventually(t, func() bool {
+		var blocked bool
+		err := mgr.Database.Raw("SELECT cardinality(pg_blocking_pids(?)) > 0", purgePID).Scan(&blocked).Error
+		return err == nil && blocked
+	}, 5*time.Second, 5*time.Millisecond, "the purge does not wait for the copy's snapshot")
+	close(release)
+	plannerErr, sweepErr := <-planned, <-swept
+	require.True(t, waits)
+	require.NoError(t, sweepErr, "purge")
+	require.ErrorIs(t, plannerErr, rdb.ErrTenantPurged)
+	require.NoError(t, purge.Commit().Error)
 }
 
 // With the tenant's erasure fence planted, expiry must not touch its bulk changes at all:

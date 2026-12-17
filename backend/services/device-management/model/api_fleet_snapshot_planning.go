@@ -370,15 +370,19 @@ func fleetSnapshotPlanStillLive(tx *gorm.DB, deadline time.Time) error {
 func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID uint, input *fleetSnapshotCopy, beforeCommit func(*gorm.DB) error) (*FleetOperation, bool, error) {
 	var op FleetOperation
 	copied := false
+	// Deletes and reads pass the tenant's erasure fence, so without this check a page
+	// of a purged tenant's plan would take its locks, delete, and only then be refused
+	// at its first update, again on every pass and in the purge's way each time.
+	//
+	// Not on tx: a transaction remembers a clear answer, and its first write would reuse
+	// it. A purge can plant the fence after this read and delete the header while the page
+	// holds the snapshot, so that write must read the fence again and be refused.
+	if err := rdb.ReadFenceIfEnforced(ctx, api.RDB.DB(ctx), tenant); err != nil {
+		return nil, false, err
+	}
 	guarded := input != nil && api.snapshotSource() != nil
 	err := api.snapshotWriteTx(api.RDB.DB(ctx), guarded, func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
-			return err
-		}
-		// Deletes and reads pass the tenant's erasure fence, so without this check a page
-		// of a purged tenant's plan would take its locks, delete, and only then be refused
-		// at its first update, again on every pass and in the purge's way each time.
-		if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
 			return err
 		}
 		if err := fleetFence(tx, fleetOpKey(tenant, opID), false, "CREATE"); err != nil {
