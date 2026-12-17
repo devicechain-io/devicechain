@@ -670,17 +670,53 @@ func ensureRegistryContainer(ctx context.Context, port string) error {
 // builder that always built everything would make `dcctl install --build` spend a
 // full bootstrap's worth of ko builds on images it never applies.
 func koBuild(ctx context.Context, root string, st *State, moduleDir, imageName string, extraEnv ...string) error {
-	cmd := exec.CommandContext(ctx, "ko", "build", "--bare",
-		"--tags", st.ImageVersion, "--platform", "linux/amd64", "./")
-	cmd.Dir = moduleDir
-	cmd.Env = append(append(secretenv.Scrub(os.Environ()),
+	env := append(append(secretenv.Scrub(os.Environ()),
 		"KO_DOCKER_REPO="+imageName,
 		"KO_CONFIG_PATH="+filepath.Join(root, ".ko.yaml")), extraEnv...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ko build %s: %w\n%s", installflow.RedactURL(imageName), err,
-			installflow.RedactURLsInText(string(out)))
+	var out string
+	var err error
+	for attempt := 1; ; attempt++ {
+		out, err = koAttempt(ctx, moduleDir, env, "build", "--bare",
+			"--tags", st.ImageVersion, "--platform", "linux/amd64", "./")
+		if err == nil {
+			return nil
+		}
+		// Only a registry rate limit is retried, and only a few times: any other
+		// failure is a real one and ends the build on its first occurrence, and a
+		// limit that does not lift ends it with the registry's own words.
+		if attempt >= koBuildAttempts || !isRegistryRateLimit(out) || ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(attempt) * koRetryUnit):
+		}
 	}
-	return nil
+	return fmt.Errorf("ko build %s: %w\n%s", installflow.RedactURL(imageName), err,
+		installflow.RedactURLsInText(out))
+}
+
+// koBuildAttempts bounds the tries of one ko build against a registry rate limit.
+const koBuildAttempts = 3
+
+// koRetryUnit paces those tries (1x, then 2x). A variable so a test need not wait.
+var koRetryUnit = 15 * time.Second
+
+// isRegistryRateLimit reports whether ko's output says the base-image registry (cgr.dev,
+// Docker Hub, ghcr.io) refused for rate, as opposed to any other failure.
+func isRegistryRateLimit(out string) bool {
+	low := strings.ToLower(out)
+	return strings.Contains(low, "rate exceeded") || strings.Contains(low, "toomanyrequests") ||
+		strings.Contains(low, "too many requests")
+}
+
+// koAttempt runs one ko command and returns its combined output. A variable for tests.
+var koAttempt = func(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "ko", args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 // buildOperatorImage builds just the controller image the operator overlay names.
