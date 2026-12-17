@@ -28,9 +28,10 @@ package that has no row and no written reason, so a new reader cannot be added s
 
 FAIL SAFE, NOT FAIL QUIET
 -------------------------
-Everything runs when: the event is not a pull_request (merge_group, schedule, workflow_dispatch;
-a push to main is the one exception, see CACHE WARM-UP), go.work, go.work.sum, any go.mod or go.sum, .github or hack changed, a changed file sits outside
-every module and matches neither a READERS row nor an INERT glob, the diff cannot be computed or
+All modules run on merge_group (plain tests), schedule and workflow_dispatch (full race).
+A push to main warms caches. A pull request selects all modules when workspace or module metadata,
+.github or hack changed, a file sits outside every module and matches neither a READERS row nor an
+INERT glob, the diff cannot be computed or
 is empty, or the selection raises. Each of those prints the reason it ran everything. A module that
 is skipped is printed with the reason it was skipped. Nothing is capped.
 
@@ -47,8 +48,8 @@ without it, and it runs by name in a leg of its own, so it still runs exactly on
 CACHE WARM-UP
 -------------
 A push to main plans only the cache-saving legs (the `cache_save` leg of each cache group) and the
-frontend job: every commit on main arrived through the merge queue, whose merge_group run ran
-everything on the identical tree, and what the push run still owes pull requests is the caches
+frontend job: every commit on main arrived through the merge queue, whose merge_group run tested
+every package on the identical tree, and what the push run still owes pull requests is the caches
 they restore, which only a run on main can save. See plan_mode and cache_warm.
 """
 import fnmatch
@@ -1061,8 +1062,8 @@ def migrations_verdict(s, files, graph):
 # requires it, whole, on every pull request. On a pull request the race step therefore covers
 # only the packages that hold a changed file and the packages that DIRECTLY import one of them
 # (through their code or their tests), across modules. The plain `go test` step is untouched: it
-# still runs every package of every selected leg. Every other event races everything, and the
-# merge queue's full run is the net for a race this narrower scope does not reach.
+# still runs every package of every selected leg. The queue skips race. Scheduled and dispatched runs cover
+# every eligible module, including races a pull request's narrower scope does not reach.
 #
 # 🔴 WHY ONE LEVEL OF IMPORTERS AND NOT THE CLOSURE. Replayed over 80 merged pull requests (70
 # of them narrowable) with the measured per-leg race minutes, direct importers cut the race minutes
@@ -1071,7 +1072,7 @@ def migrations_verdict(s, files, graph):
 # most of the workspace. A race lives in code that runs
 # concurrently, and the tests most likely to drive a changed package's code concurrently are its
 # own and those of the packages written against its API, its direct importers. A race reachable
-# only through a deeper chain surfaces on the merge queue's full run instead: that is the tradeoff the
+# only through a deeper chain surfaces on a full scheduled or dispatched run: that is the tradeoff the
 # maintainer accepted, for this step only. Widening to the closure is a change to race_select's
 # importer loop alone.
 #
@@ -1135,10 +1136,13 @@ def race_select(ws, s, files, graph):
         s.race_why = "full: the race selection failed (%s: %s)" % (type(e).__name__, e)
 
 
-def apply_race(s, go):
+def apply_race(s, go, event):
     """Annotate each go leg with race_scope (all | changed | none) and race_pkgs."""
     for leg in go:
         leg["race_scope"], leg["race_pkgs"] = "all", ""
+        if event == "merge_group":
+            leg["race_scope"] = "none"
+            continue
         if s.race is None or s.full:
             continue
         m = leg["module"]
@@ -1453,7 +1457,7 @@ def has_integration(module, pkg):
     return False
 
 
-def plan(ws, s, integration_plan, smoke_all=(), files=()):
+def plan(ws, s, integration_plan, smoke_all=(), files=(), event="pull_request"):
     """(go legs, integration legs, smoke legs). A draft pull request plans none of the three: they
     run when it is marked ready for review, and ci-complete fails a draft run (see ci.yml)."""
     if s.draft:
@@ -1465,7 +1469,7 @@ def plan(ws, s, integration_plan, smoke_all=(), files=()):
             go.extend(legs_for(m))
         elif m in s.readers:
             go.extend(legs_for(m, list(s.readers[m])))
-    apply_race(s, go)
+    apply_race(s, go, event)
     integ_modules = set(s.modules)
     for m, pkgs in s.readers.items():
         if any(has_integration(m, p) for p in pkgs):
@@ -1541,7 +1545,7 @@ def full_selection(ws, why):
 # A push to main is a CACHE WARM-UP, not a test run.
 # ---------------------------------------------------------------------------------------------
 # Every commit on main arrives through the merge queue, and the merge_group run that let it in
-# ran everything (below) on exactly the tree that lands: the queue tests each entry on a temporary
+# tested every package on exactly the tree that lands: the queue tests each entry on a temporary
 # commit of main plus the entries ahead of it plus itself, and with ALLGREEN grouping main only
 # advances to commits whose run passed. Running the whole suite again on the push (~460
 # job-minutes) tests an identical tree a second time and takes runners from the queue and from
@@ -1585,7 +1589,7 @@ def cache_warm(s, go, integ, smoke):
         raise RuntimeError("a cache-saving leg must be its module's full static leg, raced in full")
     s.full = False
     s.cache_warm = True
-    s.reasons = ["a push to main: the merge queue's merge_group run already ran the full suite on this exact tree, "
+    s.reasons = ["a push to main: the merge queue's merge_group run already tested every package on this exact tree, "
                  "so this run only saves the caches pull requests restore (dispatch the workflow for a full run)"]
     s.frontend, s.frontend_why = True, "runs: a push to main saves the npm and Playwright caches, and only this job saves them"
     s.migrations, s.migrations_why = False, "skipped: a push to main only warms caches (the merge queue ran them on this tree)"
@@ -1596,16 +1600,16 @@ def cache_warm(s, go, integ, smoke):
     return kept, [], []
 
 
-def check_full(ws, s, go, integ, integration_plan, smoke, smoke_all):
-    """A full, non-draft plan runs every module, integration leg, image, migrations and tui-windows, raced in full."""
+def check_full(ws, s, go, integ, integration_plan, smoke, smoke_all, event):
+    """A full, non-draft plan runs every module, integration leg, image, migrations and tui-windows, with the event's race scope."""
     if len({g["module"] for g in go}) != len(ws.dirs):
         raise RuntimeError("a full run planned %d modules of %d" % (len({g["module"] for g in go}), len(ws.dirs)))
     if len(integ) != len(integration_plan):
         raise RuntimeError("a full run planned %d integration legs of %d" % (len(integ), len(integration_plan)))
     if smoke != smoke_all:
         raise RuntimeError("a full run planned %d image-smoke legs of %d" % (len(smoke), len(smoke_all)))
-    if any(g["race_scope"] != "all" for g in go):
-        raise RuntimeError("a full run narrowed the race step")
+    if any(g["race_scope"] != ("none" if event == "merge_group" else "all") for g in go):
+        raise RuntimeError("wrong race scope for " + event)
     if not s.migrations:
         raise RuntimeError("a full run skipped the migrations jobs")
     if not s.tui_windows:
@@ -1618,9 +1622,11 @@ def event_plan(ws, event, mode, integration_plan, smoke_all):
     warm-up can only ever be a subset of a plan that was shown to be whole."""
     if mode == "pull_request":
         raise RuntimeError("event_plan is not for a pull request")
-    s = full_selection(ws, "the event is %r, not a pull_request: merge_group, schedule and dispatch always run everything" % event)
-    go, integ, smoke = plan(ws, s, integration_plan, smoke_all, [])
-    check_full(ws, s, go, integ, integration_plan, smoke, smoke_all)
+    s = full_selection(ws, "the event is %r, not a pull_request: select every module" % event)
+    go, integ, smoke = plan(ws, s, integration_plan, smoke_all, [], event=event)
+    check_full(ws, s, go, integ, integration_plan, smoke, smoke_all, event)
+    if event == "merge_group":
+        s.race_why = "skipped on the merge queue; the nightly and pre-tag dispatch race every covered module"
     if mode == "cache-warm":
         go, integ, smoke = cache_warm(s, go, integ, smoke)
     if s.draft:
@@ -1671,7 +1677,7 @@ def cmd_plan():
             mark_draft(s)
         go, integ, smoke = plan(ws, s, integration_plan, smoke_all, files)
         if s.full and not s.draft:
-            check_full(ws, s, go, integ, integration_plan, smoke, smoke_all)
+            check_full(ws, s, go, integ, integration_plan, smoke, smoke_all, event)
     report(ws, s, go, integ, integration_plan, smoke, smoke_all)
     print(json.dumps({"go": go, "integration": integ, "smoke": smoke, "frontend": s.frontend, "migrations": s.migrations, "fleet_runner": s.fleet_runner,
                       "tui_windows": s.tui_windows,
@@ -2184,7 +2190,7 @@ def self_test():
                 sc = {k: v for k, v in scopes("hack/x.sh").items()}
                 expect(sc and all(v == ("all", "") for v in sc.values()), "a full selection races every leg in full")
                 s_full = full_selection(ws, "push")
-                expect(all(x["race_scope"] == "all" for x in plan(ws, s_full, [])[0]), "a non-pull-request plan races every leg in full")
+                expect(all(x["race_scope"] == "all" for x in plan(ws, s_full, [])[0]), "a full race plan races every leg in full")
                 SPLITS = {"backend/core": {"messaging": 3}}
                 # A deleted package that a root still imports: unknown, so they run.
                 with open(os.path.join(tmp, "backend/core/leaf/l2.go"), "w", encoding="utf-8") as fh:
@@ -2288,13 +2294,13 @@ def self_test():
             expect(not any(g["cache_save"] for g in go if g["module"] == "backend/core" and not g["static"]), "a split shard never saves")
             expect([l["cache_group"] for l in integ] == ["core", "services"], "an integration leg restores its first module's group")
 
-            print("==> event plans: a push to main warms the caches, everything else off a pull request runs everything")
+            print("==> event plans: a push to main warms the caches, the queue skips race and schedule/dispatch run full race")
             expect(plan_mode("pull_request", "refs/pull/1/merge") == "pull_request", "a pull request selects from its diff")
             expect(plan_mode("push", "refs/heads/main") == "cache-warm", "a push to main is a cache warm-up")
             for ev, ref in [("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"), ("workflow_dispatch", "refs/heads/main"),
                             ("workflow_dispatch", "refs/heads/ci/bisect"), ("schedule", "refs/heads/main"),
                             ("push", "refs/heads/release-1.0"), ("push", "refs/tags/v1.0.0"), ("", "")]:
-                expect(plan_mode(ev, ref) == "full", "%s on %s runs everything" % (ev or "(no event)", ref or "(no ref)"))
+                expect(plan_mode(ev, ref) == "full", "%s on %s selects all modules" % (ev or "(no event)", ref or "(no ref)"))
             full_go, full_integ, full_smoke = plan(ws, full_selection(ws, "t"), integ_plan, smoke_all)
 
             def ev_plan(ev, ref):
@@ -2314,7 +2320,8 @@ def self_test():
             for ev, ref in [("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"), ("workflow_dispatch", "refs/heads/ci/bisect"),
                             ("workflow_dispatch", "refs/heads/main"), ("schedule", "refs/heads/main"), ("push", "refs/heads/release-1.0")]:
                 s, go, integ, sk = ev_plan(ev, ref)
-                expect(go == full_go and integ == full_integ and sk == full_smoke == smoke_all
+                expected_go = [dict(g, race_scope="none") for g in full_go] if ev == "merge_group" else full_go
+                expect(go == expected_go and integ == full_integ and sk == full_smoke == smoke_all
                        and s.full and not s.cache_warm and s.migrations and s.fleet_runner and s.tui_windows and s.frontend and not s.draft,
                        "%s on %s selects everything: %d of %d go legs, %d of %d integration, %d of %d smoke"
                        % (ev, ref, len(go), len(full_go), len(integ), len(full_integ), len(sk), len(smoke_all)))

@@ -21,8 +21,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   # The merge queue: GitHub batches queued pull requests onto a temporary commit of
   # main plus the batch and requires this workflow's checks on THAT commit before
-  # merging any of them. hack/ci-select.py runs everything off a merge_group, so a
-  # batch gets the full suite once instead of once per pull request.
+  # merging any of them. The queue runs plain Go tests for every package.
+  # Full race coverage runs nightly and before tagging.
   merge_group:
     types: [checks_requested]
   # A push to main checks each landing's migration chains and saves the caches
@@ -36,11 +36,11 @@ on:
   # Run the full suite on a chosen commit. A push to main runs a targeted plan
   # (above). When a specific commit needs its own
   # full green run -- a release tag, or bisecting a main break -- dispatch it:
-  #   gh workflow run ci.yml --ref vX.Y.Z-rc.N        # a tag
+  #   gh workflow run ci.yml --ref release-X.Y       # release branch, before tagging
   #   gh workflow run ci.yml --ref main               # main's current head
   #   git push origin <sha>:refs/heads/ci/<name>      # any other commit, then
   #   gh workflow run ci.yml --ref ci/<name>
-  # A dispatch always selects every job (hack/ci-select.py), like a merge_group.
+  # A dispatch includes full race coverage for the selected commit.
   workflow_dispatch:
   # THE NIGHTLY: the regular full run on main. A push to main runs the targeted plan
   # above, so the nightly keeps exercising main's head on a schedule: a flaky or
@@ -56,6 +56,8 @@ on:
   #     `gh workflow enable ci.yml`).
   # When a nightly fails, or to check it is still running:
   #   gh run list --workflow ci.yml --event schedule
+  # The nightly is also the first full run of the race detector on what landed: the merge
+  # queue does not race, so a data race a pull request's narrowed scope missed shows here.
   # A nightly failure means main's head is red although its merge_group run was green:
   # rerun the failed jobs first to tell a flake from a real break, then bisect with a
   # dispatch (above) across the commits merged since the last green nightly.
@@ -358,8 +360,8 @@ jobs:
       # 🔴 AFFECTED-MODULE SELECTION, PULL REQUESTS ONLY. A pull request runs the Go legs of the
       # modules its diff (against the merge base) changes, every module that requires one of them
       # through go.mod, transitively, and the test packages that READ a changed file from outside
-      # their module (hack/ci-select.py's READERS table). merge_group, schedule and dispatch run
-      # everything; so does a change to go.work, go.work.sum, any go.mod or go.sum (the workspace
+      # their module (hack/ci-select.py's READERS table). merge_group, schedule and dispatch select
+      # every module (merge_group skips race); so does a change to go.work, go.work.sum, any go.mod or go.sum (the workspace
       # resolves one version of each dependency for every module), .github/ or hack/, a file outside
       # every module the tables do not account for, an empty diff, and any failure of the selection
       # itself. The log below names every module skipped and why. `modules` above is still the
@@ -419,6 +421,8 @@ jobs:
           # image-smoke, migrations, fleet-runner or tui-windows job. Nothing but a push to main may
           # be one. Any other run that is not a pull request must plan every module. The script
           # asserts both; this re-reads its output so that neither rests on the script alone.
+          expected_scope=all
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then expected_scope=none; fi
           if [ "$cache_warm" = true ]; then
             if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ] || [ "$(jq -r '.full' <<<"$sel")" != false ] \
                || [ "$integ" != "[]" ] || [ "$smoke" != "[]" ] || [ "$migrations" != false ] || [ "$fleet_runner" != false ] || [ "$tui_windows" != false ] || [ "$draft" != false ] \
@@ -427,7 +431,7 @@ jobs:
               exit 1
             fi
           elif [ "$GITHUB_EVENT_NAME" != pull_request ] && { [ "$(jq -r '.full' <<<"$sel")" != true ] || [ "$migrations" != true ] || [ "$fleet_runner" != true ] || [ "$tui_windows" != true ] || [ "$draft" != false ] || [ "$smoke" != "$SMOKE_MODULES" ] \
-             || ! jq -e '[.go[] | (.batch // [.])[]] | all(.race_scope == "all")' <<<"$sel" >/dev/null; }; then
+             || ! jq -e --arg scope "$expected_scope" '[.go[] | (.batch // [.])[]] | length > 0 and all(.race_scope == $scope)' <<<"$sel" >/dev/null; }; then
             echo "::error::a $GITHUB_EVENT_NAME run selected a subset"
             exit 1
           fi
@@ -689,8 +693,7 @@ jobs:
         run: hack/go-race.sh --self-test
 
       # Which modules the detector covers, said once, as a table. The race step
-      # rides the whole per-module `go` matrix and runs on every module except the
-      # exempt list in hack/go-race.sh, and a step
+      # on a full run covers every module except the exempt list in hack/go-race.sh. A step
       # that decides not to run renders as the same green tick as one that ran —
       # so a reader cannot recover the covered set from the matrix. This is where
       # that set is legible.
@@ -1160,7 +1163,7 @@ jobs:
           DC_TEST_FETCH_AHEAD: "1"
         run: go test -count=1 -timeout 20m ./processor/
 
-      # Data-race detection, on every module except the exempt ones.
+      # Record a race verdict for each selected leg, including deliberate skips.
       #
       # 🔴 THE STEP IS UNCONDITIONAL AND THE VERDICT IS A LINE IN THE LOG. An
       # `if:` here would skip on the exempt entries, and a skipped step and a
@@ -1171,25 +1174,24 @@ jobs:
       #
       #   race: COVERED backend/core -- go test -race -count=1 -timeout 30m ./...
       #   race: NOT COVERED <module> -- exempt (hack/go-race.sh): <reason>
+      #   race: SKIPPED <module> -- <reason>
+      #   race: PARTIAL <module> -- <PR packages and reason>
       #
       # and the step then requires that line to be present. A future edit that
       # leaves this returning 0 without deciding anything fails here rather than
       # passing quietly. The authoritative covered set is printed as a table by
-      # `hack/go-race.sh --list` in `discover`; the exempt set, and the reason for
+      # `hack/go-race.sh --list` in `self-tests`; the exempt set, and the reason for
       # each entry, live in hack/go-race.sh.
       #
-      # The detector's own liveness is established in `discover` by
+      # The detector's own liveness is established in `self-tests` by
       # `hack/go-race.sh --self-test`, which requires a DATA RACE report from a
       # program with a known race. Without that, a green step here would be
       # equally consistent with the instrumentation being off.
       #
       # 🔴 ON A PULL REQUEST THE SCOPE IS NARROWED (the maintainer's call, accepted with its
-      # tradeoff). hack/ci-select.py plans each leg's `race_scope`: `all` (every event but a pull
-      # request, and any doubt), `changed` (only `race_pkgs`: the leg's packages holding a changed
-      # file, plus the packages directly importing one) or `none`. They print PARTIAL and SKIPPED
-      # rather than COVERED, and the check below refuses either on any other event: a race the
-      # narrowed scope does not reach surfaces on the merge queue's full run, which must therefore
-      # stay full (as must a push to main's cache-saving legs: their entries are what PRs restore).
+      # tradeoff). A PR races changed packages and direct importers (or the full leg on doubt).
+      # The queue records SKIPPED for every covered module. Schedule, dispatch and main's
+      # cache-populating legs require full scope, including modules sharing a batch.
       # The plain `go test` step above is NOT narrowed; it still runs every package of the leg.
       - name: race detector
         if: ${{ !matrix.entry.batch && steps.warm.outputs.skip != 'true' }}
@@ -4310,7 +4312,7 @@ jobs:
   # cmd includes TestInstallOnAConPTY, which runs dcctl on a pseudo console (ConPTY) through
   # --help, --dry-run and the terminal UI itself, and checks the console's modes are restored;
   # its count is asserted, because a test that skipped (no pseudo console) would otherwise read
-  # as a pass. No envtest: apiserver_render_test.go is !windows. No -race: the Linux legs race
+  # as a pass. No envtest: apiserver_render_test.go is !windows. No -race: the full Linux race runs cover
   # the same packages, and the race detector on Windows needs cgo for no new coverage.
   # ---------------------------------------------------------------------------
   tui-windows:
@@ -4508,3 +4510,15 @@ jobs:
             exit 1
           fi
           echo "all $(wc -l < "$results") jobs succeeded or were skipped by the plan"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        with:
+          pattern: go-timings-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/race-evidence
+      # The release guard reads this exact step's conclusion in the successful attempt.
+      - name: Verify full race coverage
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: python3 -I hack/ci-go-batch.py verify-race "$RUNNER_TEMP/race-evidence"
