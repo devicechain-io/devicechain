@@ -87,15 +87,15 @@ func runPgidHelper(t *testing.T, run func() string) pgidReport {
 	return pgidReport{pid: pid, pgid: pgid, sid: sid, nullStdin: f[2] == "true", tty: f[4] == "true"}
 }
 
-// A screen command leads a process group of its own, which is what lets its whole tree
+// A screen command runs in a process group of its own, which is what lets its whole tree
 // be ended; and it reads the null device, so being outside the terminal's foreground
 // group takes nothing from it (a background group that read the terminal would be
 // stopped).
-func TestAScreenCommandLeadsAProcessGroupOfItsOwn(t *testing.T) {
+func TestAScreenCommandHasAProcessGroupOfItsOwn(t *testing.T) {
 	r := runPgidHelper(t, func() string {
 		return runContext(context.Background(), os.Args[0], procTreeArgs...)
 	})
-	if r.pgid != r.pid || r.pgid == syscall.Getpgrp() {
+	if r.pgid != r.sid || r.pgid == syscall.Getpgrp() {
 		t.Fatalf("the command (pid %d) ran in process group %d; dcctl's is %d", r.pid, r.pgid, syscall.Getpgrp())
 	}
 	if !r.nullStdin {
@@ -105,14 +105,14 @@ func TestAScreenCommandLeadsAProcessGroupOfItsOwn(t *testing.T) {
 
 // 🔴 A SCREEN COMMAND CAN NEVER PROMPT. kubectl's exec credential plugin asking for an
 // MFA code opens /dev/tty itself; in a background group of dcctl's session it would be
-// stopped there by SIGTTOU, and the check would wait on it for ever. The command leads a
+// stopped there by SIGTTOU, and the check would wait on it for ever. The command runs in a
 // session of its own, so it has no controlling terminal and the open fails at once.
 func TestAScreenCommandHasNoControllingTerminal(t *testing.T) {
 	r := runPgidHelper(t, func() string {
 		return runContext(context.Background(), os.Args[0], procTreeArgs...)
 	})
 	own, _ := unix.Getsid(0)
-	if r.sid != r.pid || r.sid == own {
+	if r.sid != r.pgid || r.sid == own {
 		t.Fatalf("the command (pid %d) ran in session %d; dcctl's is %d", r.pid, r.sid, own)
 	}
 	if r.tty {
@@ -120,13 +120,13 @@ func TestAScreenCommandHasNoControllingTerminal(t *testing.T) {
 	}
 }
 
-// 🔴 THE PLAIN DOCTOR IS UNCHANGED: `dcctl preflight`, and every install's own preflight
-// stage, run their commands in dcctl's own process group, as they always have. A Ctrl+C
-// on a cooked terminal signals the foreground group, so a command moved out of it would
-// no longer hear the operator's interrupt.
-func TestThePlainDoctorsCommandsStayInDcctlsProcessGroup(t *testing.T) {
-	r := runPgidHelper(t, func() string { return run(os.Args[0], procTreeArgs...) })
-	if r.pgid != syscall.Getpgrp() {
-		t.Fatalf("the plain command (pid %d) ran in process group %d, not dcctl's %d", r.pid, r.pgid, syscall.Getpgrp())
+// With a Linux subreaper the reaper leads the isolated session and group.
+func TestPlainPreflightCommandsHaveTheirOwnProcessGroup(t *testing.T) {
+	r := runPgidHelper(t, func() string {
+		out, _ := (&doctor{}).run(os.Args[0], procTreeArgs...)
+		return out
+	})
+	if r.pgid == syscall.Getpgrp() || r.pgid != r.sid || r.tty {
+		t.Fatalf("plain command shares the terminal or process group: %+v", r)
 	}
 }
