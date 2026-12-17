@@ -511,6 +511,11 @@ jobs:
       - name: fleet real-Postgres count check self-test
         run: bash hack/check-fleetpg-count.sh --self-test
 
+      # The upgrade drill's baseline for main skips a tag whose release is not published and fails
+      # when that cannot be read. Prove it, with a planted defect for each rule.
+      - name: upgrade baseline picker self-test
+        run: bash hack/pick-upgrade-baseline.sh --self-test
+
       # Wall-clock and rate assertions live behind the `perf` build tag (nightly and pre-tag lane,
       # perf.yml). The guard fails on a NEW untagged one; the count check keeps the lane from passing
       # over zero tests. Prove both can fail.
@@ -808,6 +813,10 @@ jobs:
           CACHE_RESULT: ${{ steps.go-cache.outputs.cache-hit == 'true' && 'hit' || steps.go-cache.outputs.cache-matched-key && 'partial' || 'miss' }}
         run: echo "GO_TIMING_CACHE=$CACHE_RESULT" >> "$GITHUB_ENV"
 
+      - name: Install pinned govulncheck
+        if: matrix.entry.static || contains(matrix.entry.batch.*.static, true)
+        run: hack/govulncheck.sh --install
+
       - name: Validate selected modules in this batch
         if: matrix.entry.batch
         env:
@@ -831,6 +840,12 @@ jobs:
           # and the step where both observed proxy stream resets landed. Prefetch it too.
           DC_GOMOD_TIDY: ${{ matrix.entry.static && '1' || '' }}
         run: hack/go-mod-download.sh "${{ matrix.entry.module }}"
+
+      # The license audit reads both complete build lists, including zips that
+      # neither go list -deps nor tidy needs. Use the same fetch as tui-windows.
+      - name: Prefetch the install TUI license audit
+        if: matrix.entry.module == 'backend/cli' && (matrix.entry.static || contains(matrix.entry.pkgs, 'internal/installtui')) && steps.warm.outputs.skip != 'true'
+        run: hack/go-mod-download.sh --retry -- hack/tui-audit-prefetch.sh
 
       # Which packages (and, for a shard, which tests) this leg runs; the test and race steps both
       # read the result. hack/go-leg.sh derives a catch-all as `go list ./...` minus the split
@@ -912,6 +927,18 @@ jobs:
           path: ~/.cache/dc-envtest
           key: envtest-${{ runner.os }}-${{ runner.arch }}-${{ steps.envtest-version.outputs.version }}
 
+      # The build cache contains no tool modules. Install the Makefile pins once
+      # into bin/ with the retry scoped to go install, before either gate runs.
+      - name: Install pinned Kubernetes tools
+        if: matrix.entry.module == 'backend/k8s' || matrix.entry.module == 'backend/cli'
+        working-directory: backend/k8s
+        env:
+          GO_INSTALL: ../../hack/go-mod-download.sh --retry -- go install
+          NEED_GENERATOR: ${{ matrix.entry.module == 'backend/k8s' && matrix.entry.static }}
+        run: |
+          make envtest
+          if [ "$NEED_GENERATOR" = true ]; then make controller-gen; fi
+
       - name: envtest binaries
         if: matrix.entry.module == 'backend/k8s' || matrix.entry.module == 'backend/cli'
         working-directory: backend/k8s
@@ -926,7 +953,6 @@ jobs:
             echo "::error::could not read ENVTEST_K8S_VERSION from backend/k8s/Makefile"
             exit 1
           fi
-          make envtest
           assets="$(../../hack/ci-retry.sh bin/setup-envtest use "$version" --bin-dir "$HOME/.cache/dc-envtest" -p path)"
           if [ ! -x "$assets/kube-apiserver" ] || [ ! -x "$assets/etcd" ]; then
             echo "::error::setup-envtest reported $assets but it holds no kube-apiserver/etcd; the API-server suites would fail for the wrong reason"
@@ -953,7 +979,7 @@ jobs:
         working-directory: ${{ matrix.entry.module }}
         run: |
           set -euo pipefail
-          make manifests generate
+          GOPROXY=off make manifests generate GO_INSTALL=false
           # Only the GENERATED artifacts are compared. `api/` also holds the
           # hand-written types, and including the whole directory would let an
           # ordinary source edit report itself as generated drift — a gate that
@@ -1438,6 +1464,9 @@ jobs:
 
       - name: no tenant code runtime, constant agent remediation text
         run: hack/check-redlines.sh
+
+      - name: Prefetch phaseguard's standalone dependencies
+        run: GOWORK=off hack/go-mod-download.sh backend/tools/phaseguard
 
       # Proves this checker can fail too, and does it BEFORE the green run below is
       # read as evidence. It plants 21 evasion shapes across all three phase rules —
@@ -1968,14 +1997,10 @@ jobs:
           cache: true
           cache-dependency-path: "**/go.sum"
 
-      # The tool is fetched outside any module's graph, so it gets the retry wrapper's own
-      # fetch (and its fallback off the proxy) rather than going bare. It is INSTALLED and the
-      # binary run below, not `go run ...@latest` there: `@latest` is a version query that goes
-      # back to the proxy on every invocation, cache or no cache, so a prefetch followed by a
-      # `go run @latest` would still put one bare proxy request in the check step.
+      # Install the pinned tool once. The check below runs only the binary.
       - name: Install addlicense
         run: |
-          GOWORK=off GOBIN="$RUNNER_TEMP/addlicense" hack/go-mod-download.sh --retry -- go install github.com/google/addlicense@latest
+          GOWORK=off GOBIN="$RUNNER_TEMP/addlicense" hack/go-mod-download.sh --retry -- go install github.com/google/addlicense@v1.2.0
           echo "$RUNNER_TEMP/addlicense" >> "$GITHUB_PATH"
 
       - name: Check SPDX headers
@@ -2054,6 +2079,13 @@ jobs:
       - name: Every action is pinned to a commit SHA
         run: hack/check-action-pins.sh
 
+      # A script a step runs directly (hack/foo.sh, not bash hack/foo.sh) must be committed
+      # executable, or the step dies with "Permission denied" only when it runs.
+      - name: workflow-run scripts are executable
+        run: |
+          hack/check-workflow-script-modes.sh --self-test
+          hack/check-workflow-script-modes.sh
+
       # A hung test must fail fast with a goroutine dump, not sit until the job is killed:
       # every `go test` carries an explicit -timeout at least 5 minutes below its job's
       # timeout-minutes, and every job that runs tests has one. The self-test plants each
@@ -2107,9 +2139,11 @@ jobs:
             sudo apt-get install -y -qq shellcheck
           }
           shellcheck --version
+      - name: Install actionlint
+        run: GOWORK=off hack/go-mod-download.sh --retry -- go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
       - name: actionlint
         run: |
-          GOWORK=off hack/go-mod-download.sh --retry -- go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           command -v shellcheck >/dev/null || {
             echo "::error::shellcheck is not on PATH; actionlint would silently skip"
             echo "all shell checks and still pass. Refusing to report a weaker result"
@@ -3131,7 +3165,7 @@ jobs:
       # only), and for the fact that checksum verification stays on. It resolves the module
       # graph the way the build does and fails if it modifies go.mod, go.sum or go.work.sum.
       - name: go mod download
-        run: hack/go-mod-download.sh backend/core
+        run: hack/go-mod-download.sh backend/core backend/tools/promqlguard
 
       # The tenant-egress boundary is written twice — in Go for the paths that have a
       # dialer, in the chart's NetworkPolicy for the three that do not — and nothing at
@@ -4003,7 +4037,8 @@ jobs:
                 "$dest/ko" version
                 exit 0
               fi
-              echo "::warning::ko checksum mismatch on attempt ${attempt} (truncated or corrupt download)"
+              echo "::error::ko checksum mismatch"
+              exit 1
             fi
             echo "ko install attempt ${attempt} failed; retrying"
             rm -f "${RUNNER_TEMP}/ko.tar.gz"
@@ -4066,6 +4101,18 @@ jobs:
 
       - name: go mod download
         run: hack/go-mod-download.sh backend/tools/docsgql backend/cli backend/core
+
+      # The CLI and topic exporters also compile tests in the tagged workspace,
+      # whose selected module versions can differ from the checkout's.
+      - name: Prefetch the release baseline's exporter dependencies
+        run: |
+          source hack/api-baseline.sh
+          baseline="$(resolve_baseline)"
+          base="$(mktemp -d)"
+          trap 'rm -rf "$base"' EXIT
+          extract_baseline "$baseline" "$base"
+          cd "$base"
+          "$GITHUB_WORKSPACE/hack/go-mod-download.sh" --retry -- bash -c 'go list -deps -test ./backend/cli/cmd ./backend/core/natsauth >/dev/null'
 
       # End to end on the real served schemas, through the script and the built command:
       # identical trees pass with zero changes, a planted field removal fails naming the
@@ -4199,7 +4246,7 @@ jobs:
         working-directory: backend/core
         env:
           GOWORK: "off"
-        run: go mod download
+        run: ../../hack/go-mod-download.sh --retry -- go mod download
 
       - name: the runner is arm64
         run: test "$(go env GOARCH)" = arm64
