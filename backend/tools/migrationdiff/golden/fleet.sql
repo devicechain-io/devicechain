@@ -130,18 +130,58 @@ BEGIN
  RETURN NEW;
 END
 $$;
-CREATE FUNCTION fleet.provider_cluster_launch_guard() RETURNS trigger
+CREATE FUNCTION fleet.cloud_identity_name_once() RETURNS trigger
+ LANGUAGE plpgsql SECURITY DEFINER
+ AS $_$
+ DECLARE
+ taken boolean;
+ BEGIN
+ EXECUTE format('SELECT EXISTS (SELECT FROM %1$I.cloud_identities WHERE cluster_uid <> $1
+ AND (cloud, project_id, location, cloud_name) = ($2, $3, $4, $5))
+ OR EXISTS (SELECT FROM %1$I.provider_cluster_launches WHERE cluster_uid <> $1
+ AND (cloud, cloud_project, location, cloud_name) = ($2, $3, $4, $5))', TG_TABLE_SCHEMA)
+ INTO taken USING NEW.cluster_uid, NEW.cloud, NEW.project_id, NEW.location, NEW.cloud_name;
+ IF taken THEN
+ RAISE EXCEPTION 'a managed cloud name is never allocated twice'
+ USING ERRCODE = 'unique_violation', CONSTRAINT = 'cloud_identities_name_once';
+ END IF;
+ RETURN NEW;
+ END
+ $_$;
+CREATE FUNCTION fleet.fleet_evidence_guard() RETURNS trigger
  LANGUAGE plpgsql
+ AS $$
+ DECLARE
+ was jsonb := to_jsonb(OLD);
+ becomes jsonb := to_jsonb(NEW);
+ name text;
+ BEGIN
+ FOREACH name IN ARRAY TG_ARGV LOOP
+ IF was->name IN ('null'::jsonb, 'false'::jsonb) THEN
+ CONTINUE; -- Not recorded yet.
+ END IF;
+ IF becomes->name IS DISTINCT FROM was->name THEN
+ RAISE EXCEPTION '%.% is evidence and cannot change once recorded', TG_TABLE_NAME, name
+ USING ERRCODE = 'restrict_violation';
+ END IF;
+ END LOOP;
+ RETURN NEW;
+ END
+ $$;
+CREATE FUNCTION fleet.provider_cluster_launch_guard() RETURNS trigger
+ LANGUAGE plpgsql SECURITY DEFINER
  AS $_$
  DECLARE
  step bigint;
  matches boolean;
+ mutable text[] := ARRAY['state','submission_deadline','operation_name','operation_source','operation_id','last_progress_at',
+ 'cancelled_issuer','cancelled_subject','cancelled_incarnation','cancelled_sid','cancel_reason'];
  BEGIN
  IF TG_TABLE_NAME = 'provider_cluster_launch_events' AND TG_OP = 'INSERT' THEN
  EXECUTE format('SELECT EXISTS (SELECT FROM %I.provider_cluster_launches
  WHERE id = $1 AND state = $2 AND last_progress_at = $3)', TG_TABLE_SCHEMA)
  INTO matches USING NEW.launch_id, NEW.state, NEW.at;
- IF matches AND NEW.seq = (CASE NEW.state WHEN 'REQUESTED' THEN 1 WHEN 'UNKNOWN' THEN 2 ELSE 3 END) THEN
+ IF matches AND NEW.seq = (CASE WHEN NEW.state = 'REQUESTED' THEN 1 WHEN NEW.state IN ('UNKNOWN','CANCELLED') THEN 2 ELSE 3 END) THEN
  RETURN NEW;
  END IF;
  END IF;
@@ -151,43 +191,55 @@ CREATE FUNCTION fleet.provider_cluster_launch_guard() RETURNS trigger
  IF TG_OP = 'INSERT' AND NEW.state = 'REQUESTED' THEN
  step := 1;
  ELSIF TG_OP = 'UPDATE' THEN
- IF (to_jsonb(NEW) - ARRAY['state','operation_name','operation_id','last_progress_at'])
- IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['state','operation_name','operation_id','last_progress_at']) THEN
+ IF (to_jsonb(NEW) - mutable) IS DISTINCT FROM (to_jsonb(OLD) - mutable) THEN
  RAISE EXCEPTION 'immutable launch request' USING ERRCODE = 'restrict_violation';
  END IF;
- IF OLD.operation_name IS NOT NULL AND NEW.operation_name IS DISTINCT FROM OLD.operation_name THEN
+ IF OLD.submission_deadline IS NOT NULL AND NEW.submission_deadline IS DISTINCT FROM OLD.submission_deadline THEN
+ RAISE EXCEPTION 'launch submission deadline is immutable' USING ERRCODE = 'restrict_violation';
+ END IF;
+ IF OLD.operation_name IS NOT NULL AND (NEW.operation_name, NEW.operation_source)
+ IS DISTINCT FROM (OLD.operation_name, OLD.operation_source) THEN
  RAISE EXCEPTION 'launch operation is already bound' USING ERRCODE = 'restrict_violation';
  END IF;
- IF OLD.state = 'UNKNOWN' AND NEW.state = 'UNKNOWN' AND OLD.operation_name IS NULL AND NEW.operation_name IS NOT NULL THEN
- RETURN NULL; -- The submission answered. Its outcome is still unknown.
- END IF;
- IF OLD.state = 'REQUESTED' AND NEW.state = 'UNKNOWN' THEN
+ IF OLD.state = 'REQUESTED' AND NEW.state = 'CANCELLED' THEN
  step := 2;
- ELSIF OLD.state = 'UNKNOWN' AND NEW.state IN ('SUCCEEDED','FAILED') THEN
+ ELSIF OLD.state = 'REQUESTED' AND NEW.state = 'UNKNOWN' THEN
+ EXECUTE format('SELECT EXISTS (SELECT FROM %I.cloud_identities WHERE cluster_uid = $1
+ AND lifecycle = ''INTENT'' AND tombstoned_at IS NULL AND state_backend = ''pg''
+ AND (cloud, project_id, location, cloud_name) = ($2, $3, $4, $5) FOR SHARE)', TG_TABLE_SCHEMA)
+ INTO matches USING NEW.cluster_uid, NEW.cloud, NEW.cloud_project, NEW.location, NEW.cloud_name;
+ IF NOT matches THEN
+ RAISE EXCEPTION 'launch target has changed'
+ USING ERRCODE = 'restrict_violation', CONSTRAINT = 'launch_target';
+ END IF;
+ step := 2;
+ ELSIF OLD.state = 'UNKNOWN' AND NEW.state = 'UNKNOWN' AND OLD.operation_name IS NULL AND NEW.operation_source = 'ANSWERED' THEN
+ RETURN NULL; -- The submission answered. Its outcome is still unknown.
+ ELSIF OLD.state = 'UNKNOWN' AND ((NEW.state = 'UNKNOWN' AND OLD.operation_name IS NULL AND NEW.operation_source = 'ATTRIBUTED')
+ OR (NEW.state IN ('SUCCEEDED','FAILED') AND OLD.operation_name IS NOT NULL)) THEN
  -- Recording a new operation needs a key share of the identity. Wait for
- -- those in flight, then count in a fresh statement.
+ -- those in flight, then hold the recorded ones and count them in a
+ -- fresh statement.
  EXECUTE format('SELECT FROM %I.cloud_identities WHERE cluster_uid = $1 FOR UPDATE', TG_TABLE_SCHEMA)
  USING NEW.cluster_uid;
- -- Every create of this cluster that no other launch has accounted for must
- -- be this one operation. A second, or one nobody attributed, may still be
- -- building the cluster.
- EXECUTE format($proof$
- SELECT coalesce(bool_and(o.id = $3 AND o.operation_name = $5
- AND o.operation_type = 'CREATE_CLUSTER' AND r.id IS NOT NULL
- AND o.observer_status = 'DONE'
- AND (($4 = 'SUCCEEDED' AND o.error_code IS NULL
- AND o.error_message IS NULL AND o.resolution IS NULL)
- OR ($4 = 'FAILED' AND o.error_code <> '' AND o.resolution = 'RECONCILED'))), false)
- FROM %1$I.cloud_operations o
- LEFT JOIN %1$I.runs r ON r.id = o.run_id AND r.cluster_uid = o.cluster_uid
- AND r.request_id = $2 AND r.kind = 'CREATE'
- WHERE o.cluster_uid = $1 AND coalesce(o.operation_type, 'CREATE_CLUSTER') = 'CREATE_CLUSTER'
- AND NOT EXISTS (SELECT FROM %1$I.provider_cluster_launches l
- WHERE l.operation_id = o.id AND l.id <> $2)
- $proof$, TG_TABLE_SCHEMA) INTO matches
- USING NEW.cluster_uid, NEW.id, NEW.operation_id, NEW.state, NEW.operation_name;
+ EXECUTE format('SELECT FROM %I.cloud_operations WHERE cluster_uid = $1 ORDER BY id FOR SHARE', TG_TABLE_SCHEMA)
+ USING NEW.cluster_uid;
+ -- The one candidate must be this operation.
+ EXECUTE format('SELECT coalesce(bool_and(attributable AND operation_name = $2
+ AND ($3 = ''UNKNOWN'' OR (operation_id = $4 AND outcome = $3))), false)
+ FROM %I.provider_cluster_launch_evidence WHERE launch_id = $1', TG_TABLE_SCHEMA)
+ INTO matches USING NEW.id, NEW.operation_name, NEW.state, NEW.operation_id;
+ IF matches AND NEW.state = 'UNKNOWN' THEN
+ EXECUTE format('SELECT EXISTS (SELECT FROM %I.cluster_observations WHERE cluster_uid = $1
+ AND observer_list_complete AND observer_listed_at > $2)', TG_TABLE_SCHEMA)
+ INTO matches USING NEW.cluster_uid, NEW.submission_deadline;
+ END IF;
  IF NOT matches THEN
- RAISE EXCEPTION 'missing launch observation' USING ERRCODE = 'restrict_violation';
+ RAISE EXCEPTION 'missing launch observation'
+ USING ERRCODE = 'restrict_violation', CONSTRAINT = 'launch_observation';
+ END IF;
+ IF NEW.state = 'UNKNOWN' THEN
+ RETURN NULL;
  END IF;
  step := 3;
  END IF;
@@ -462,6 +514,10 @@ CREATE TABLE fleet.cloud_operations (
  first_seen_at timestamp with time zone NOT NULL,
  last_seen_at timestamp with time zone NOT NULL,
  observer_status text,
+ observer_type text,
+ observer_target text,
+ observer_run_id bigint,
+ conflicted boolean DEFAULT false NOT NULL,
  CONSTRAINT ck_cloud_operations_resolution_v1 CHECK (((resolution IS NULL) OR (resolution = ANY (ARRAY['RECONCILED'::text, 'QUARANTINED'::text])))),
  CONSTRAINT ck_cloud_operations_source_v1 CHECK ((source = ANY (ARRAY['RUNNER_LOG'::text, 'OBSERVER_LIST'::text]))),
  CONSTRAINT ck_cloud_operations_status_v1 CHECK ((status = ANY (ARRAY['PENDING'::text, 'RUNNING'::text, 'DONE'::text, 'ABORTING'::text, 'UNKNOWN'::text])))
@@ -524,14 +580,27 @@ CREATE TABLE fleet.provider_cluster_launches (
  requester_incarnation text NOT NULL,
  requester_sid text NOT NULL,
  state text NOT NULL,
+ submission_deadline timestamp with time zone,
  operation_name text,
+ operation_source text,
  operation_id bigint,
+ cancelled_issuer text,
+ cancelled_subject text,
+ cancelled_incarnation text,
+ cancelled_sid text,
+ cancel_reason text,
  last_progress_at timestamp with time zone NOT NULL,
+ CONSTRAINT ck_launch_cancel_v1 CHECK (((num_nonnulls(cancelled_issuer, cancelled_subject, cancelled_incarnation, cancelled_sid, cancel_reason) =
+CASE state
+ WHEN 'CANCELLED'::text THEN 5
+ ELSE 0
+END) AND (cancelled_issuer <> ''::text) AND (cancelled_subject <> ''::text) AND (cancelled_incarnation <> ''::text) AND (cancelled_sid <> ''::text) AND (cancel_reason <> ''::text))),
  CONSTRAINT ck_launch_cloud_v1 CHECK (((cloud = 'gke'::text) AND (NOT (((request)::jsonb ->> 'cloudProject'::text) IS DISTINCT FROM cloud_project)) AND (NOT (((request)::jsonb ->> 'location'::text) IS DISTINCT FROM location)) AND (NOT (((request)::jsonb ->> 'cloudName'::text) IS DISTINCT FROM cloud_name)))),
  CONSTRAINT ck_launch_operation_name_v1 CHECK ((operation_name <> ''::text)),
+ CONSTRAINT ck_launch_operation_source_v1 CHECK ((((operation_name IS NULL) = (operation_source IS NULL)) AND (operation_source = ANY (ARRAY['ANSWERED'::text, 'ATTRIBUTED'::text])))),
  CONSTRAINT ck_launch_person_v1 CHECK (((requester_issuer <> ''::text) AND (requester_subject <> ''::text) AND (requester_incarnation <> ''::text) AND (requester_sid <> ''::text))),
  CONSTRAINT ck_launch_request_v1 CHECK (((request_id <> ''::text) AND (jsonb_typeof((request)::jsonb) = 'object'::text) AND (request_digest ~ '^sha256:[0-9a-f]{64}$'::text))),
- CONSTRAINT ck_launch_state_v1 CHECK ((((state = 'REQUESTED'::text) AND (operation_name IS NULL) AND (operation_id IS NULL)) OR ((state = 'UNKNOWN'::text) AND (operation_id IS NULL)) OR ((state = ANY (ARRAY['SUCCEEDED'::text, 'FAILED'::text])) AND (operation_name IS NOT NULL) AND (operation_id IS NOT NULL))))
+ CONSTRAINT ck_launch_state_v1 CHECK ((((state = ANY (ARRAY['REQUESTED'::text, 'CANCELLED'::text])) AND (submission_deadline IS NULL) AND (operation_name IS NULL) AND (operation_id IS NULL)) OR ((state = 'UNKNOWN'::text) AND (submission_deadline IS NOT NULL) AND (operation_id IS NULL)) OR ((state = ANY (ARRAY['SUCCEEDED'::text, 'FAILED'::text])) AND (submission_deadline IS NOT NULL) AND (operation_name IS NOT NULL) AND (operation_id IS NOT NULL))))
 );
 CREATE TABLE fleet.provider_clusters (
  id text NOT NULL,
@@ -744,6 +813,8 @@ CREATE TABLE fleet.writer_slots (
  CONSTRAINT ck_writer_slots_uncertain_v1 CHECK (((state <> 'UNCERTAIN'::text) OR (doubted_from IS NOT NULL)))
 );
 CREATE TRIGGER tr_cloud_identities_immutable BEFORE UPDATE ON fleet.cloud_identities FOR EACH ROW EXECUTE FUNCTION fleet.cloud_identities_immutable();
+CREATE TRIGGER tr_cloud_identities_name_once BEFORE INSERT OR UPDATE OF cloud, project_id, location, cloud_name ON fleet.cloud_identities FOR EACH ROW WHEN ((new.management_mode = 'managed'::text)) EXECUTE FUNCTION fleet.cloud_identity_name_once();
+CREATE TRIGGER tr_cloud_operations_evidence BEFORE UPDATE ON fleet.cloud_operations FOR EACH ROW EXECUTE FUNCTION fleet.fleet_evidence_guard('cluster_uid', 'operation_name', 'operation_type', 'target_link', 'run_id', 'observer_type', 'observer_target', 'observer_run_id', 'conflicted');
 CREATE TRIGGER tr_launch_event_guard BEFORE INSERT OR DELETE OR UPDATE ON fleet.provider_cluster_launch_events FOR EACH ROW EXECUTE FUNCTION fleet.provider_cluster_launch_guard();
 CREATE TRIGGER tr_launch_event_no_truncate BEFORE TRUNCATE ON fleet.provider_cluster_launch_events FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_cluster_launch_guard();
 CREATE TRIGGER tr_launch_guard AFTER INSERT OR DELETE OR UPDATE ON fleet.provider_cluster_launches FOR EACH ROW EXECUTE FUNCTION fleet.provider_cluster_launch_guard();
@@ -756,6 +827,7 @@ CREATE TRIGGER tr_provider_instance_operation_events_guard BEFORE INSERT OR DELE
 CREATE TRIGGER tr_provider_instance_operation_events_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operation_events FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operation_events_guard();
 CREATE TRIGGER tr_provider_instance_operations_guard BEFORE INSERT OR DELETE OR UPDATE ON fleet.provider_instance_operations FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_guard();
 CREATE TRIGGER tr_provider_instance_operations_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operations FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operations_guard();
+CREATE TRIGGER tr_runs_evidence BEFORE UPDATE ON fleet.runs FOR EACH ROW EXECUTE FUNCTION fleet.fleet_evidence_guard('run_uid', 'cluster_uid', 'epoch', 'request_id', 'actor_id', 'actor_issuer', 'kind');
 CREATE TRIGGER tr_writer_slot_transitions_append_only BEFORE DELETE OR UPDATE ON fleet.writer_slot_transitions FOR EACH ROW EXECUTE FUNCTION fleet.writer_slot_transitions_append_only();
 CREATE TRIGGER tr_writer_slot_transitions_no_truncate BEFORE TRUNCATE ON fleet.writer_slot_transitions FOR EACH STATEMENT EXECUTE FUNCTION fleet.writer_slot_transitions_append_only();
 CREATE UNIQUE INDEX uix_provider_cluster_launches_cloud ON fleet.provider_cluster_launches USING btree (cloud, cloud_project, location, cloud_name) WHERE (state = ANY (ARRAY['REQUESTED'::text, 'UNKNOWN'::text, 'SUCCEEDED'::text]));
@@ -771,3 +843,22 @@ CREATE UNIQUE INDEX ux_cloud_operations_cluster_uid_operation_name ON fleet.clou
 CREATE UNIQUE INDEX ux_import_records_imported_address ON fleet.import_records USING btree (cluster_uid, address) WHERE (decision = 'IMPORTED'::text);
 CREATE UNIQUE INDEX ux_runs_cluster_uid_epoch ON fleet.runs USING btree (cluster_uid, epoch);
 CREATE UNIQUE INDEX ux_runs_run_uid ON fleet.runs USING btree (run_uid);
+CREATE VIEW fleet.provider_cluster_launch_evidence AS
+ SELECT l.id AS launch_id,
+ o.id AS operation_id,
+ o.operation_name,
+ COALESCE(((o.operation_type = 'CREATE_CLUSTER'::text) AND (o.observer_type = 'CREATE_CLUSTER'::text) AND (NOT o.conflicted) AND (r.id IS NOT NULL) AND (EXISTS ( SELECT
+ FROM unnest(ARRAY['/locations/'::text, '/zones/'::text, '/regions/'::text]) kind(part)
+ WHERE ("right"(o.observer_target, length((((kind.part || l.location) || '/clusters/'::text) || l.cloud_name))) = (((kind.part || l.location) || '/clusters/'::text) || l.cloud_name))))), false) AS attributable,
+ CASE
+ WHEN (o.observer_status IS DISTINCT FROM 'DONE'::text) THEN 'UNKNOWN'::text
+ WHEN ((o.error_code IS NULL) AND (o.error_message IS NULL) AND (o.resolution IS NULL)) THEN 'SUCCEEDED'::text
+ WHEN ((o.error_code <> ''::text) AND (o.resolution = 'RECONCILED'::text)) THEN 'FAILED'::text
+ ELSE 'UNKNOWN'::text
+ END AS outcome
+ FROM ((fleet.provider_cluster_launches l
+ JOIN fleet.cloud_operations o ON ((o.cluster_uid = l.cluster_uid)))
+ LEFT JOIN fleet.runs r ON (((r.id = o.run_id) AND (r.cluster_uid = l.cluster_uid) AND (r.request_id = l.id) AND (r.kind = 'CREATE'::text))))
+ WHERE (((o.operation_type IS NULL) OR (o.operation_type = 'CREATE_CLUSTER'::text) OR (o.observer_type = 'CREATE_CLUSTER'::text) OR o.conflicted) AND (NOT (EXISTS ( SELECT
+ FROM fleet.provider_cluster_launches other
+ WHERE ((other.operation_id = o.id) AND (other.id <> l.id))))));

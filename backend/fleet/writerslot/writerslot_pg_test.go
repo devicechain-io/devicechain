@@ -931,6 +931,7 @@ func TestFleetPGUnknownValuesRefuseOnEveryReleasePath(t *testing.T) {
 		f.acquire(run1, KindCreate)
 		f.running(run1, podA)
 		dropChecks(f)
+		f.exec(`ALTER TABLE runs DISABLE TRIGGER tr_runs_evidence`)
 		f.exec(`UPDATE runs SET kind = 'FUTURE_KIND'`)
 		refused(t, f.mgr.Exit(f.ctx, run1, ExitSpec{Pod: terminated(podA), Head: StateHead{Lineage: "l", Serial: 1}}), ErrUnknownValue)
 	})

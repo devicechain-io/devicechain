@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-fleet/opjournal"
-	"github.com/devicechain-io/dc-fleet/writerslot"
 )
 
 type State string
@@ -28,6 +28,7 @@ const (
 	Unknown   State = "UNKNOWN"
 	Succeeded State = "SUCCEEDED"
 	Failed    State = "FAILED"
+	Cancelled State = "CANCELLED"
 )
 
 var (
@@ -40,7 +41,7 @@ var (
 func legal(from, to State) bool {
 	switch from {
 	case Requested:
-		return to == Unknown
+		return to == Unknown || to == Cancelled
 	case Unknown:
 		return to == Succeeded || to == Failed
 	default:
@@ -66,11 +67,9 @@ type Request struct {
 
 func (r Request) canonical() (json.RawMessage, string, error) {
 	a := r.Requester
-	for _, value := range []string{r.Project, r.RequestID, r.ClusterUID, r.Instance, r.Shape, r.Profile, r.Release,
-		r.CloudProject, r.Location, r.CloudName, a.Issuer, a.Subject, a.Incarnation, a.Sid} {
-		if strings.TrimSpace(value) == "" {
-			return nil, "", opjournal.ErrInvalid
-		}
+	if blank(r.Project, r.RequestID, r.ClusterUID, r.Instance, r.Shape, r.Profile, r.Release,
+		r.CloudProject, r.Location, r.CloudName, a.Issuer, a.Subject, a.Incarnation, a.Sid) {
+		return nil, "", opjournal.ErrInvalid
 	}
 	body, err := json.Marshal(r)
 	if err != nil {
@@ -79,13 +78,23 @@ func (r Request) canonical() (json.RawMessage, string, error) {
 	return opjournal.CanonicalRequest(body)
 }
 
+func blank(values ...string) bool {
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			return true
+		}
+	}
+	return false
+}
+
 type Launch struct {
 	ID, ProjectID, ClusterUID, RequestID string
 	Request, RequestDigest               string
 	Requester                            opjournal.Actor `gorm:"embedded;embeddedPrefix:requester_"`
 	State                                State
 	// OperationName is the provider operation this launch is bound to, once the submission
-	// answered or reconciliation attributed one. OperationID is set with the outcome.
+	// answered or, when the answer was lost, reconciliation attributed one. OperationID is
+	// set with the outcome.
 	OperationName *string
 	OperationID   *int64
 }
@@ -169,7 +178,10 @@ func (s *Store) Dispatch(ctx context.Context, project, id string, submit func(co
 	if _, nested := s.db.Statement.ConnPool.(gorm.TxCommitter); nested || submit == nil {
 		return opjournal.ErrInvalid
 	}
-	name, err := dispatch(ctx, func() error { return s.begin(ctx, project, id) }, submit)
+	// The submission's own time starts before the stored deadline's, so it ends first.
+	submitCtx, stop := context.WithTimeout(ctx, submitTimeout)
+	defer stop()
+	name, err := dispatch(submitCtx, func() error { return s.begin(submitCtx, project, id) }, submit)
 	if err != nil {
 		return err
 	}
@@ -179,10 +191,33 @@ func (s *Store) Dispatch(ctx context.Context, project, id string, submit func(co
 	if err := s.bind(bindCtx, project, id, name); err != nil {
 		return errors.Join(ErrUnknown, err)
 	}
-	return s.Reconcile(ctx, project, id)
+	return s.settle(ctx, project, id)
 }
 
-const bindTimeout = 10 * time.Second
+// Cancel gives back the target of a request that was never dispatched, and records who did
+// it and why. Anything dispatched may have created a cluster and cannot be cancelled.
+func (s *Store) Cancel(ctx context.Context, project, id string, by opjournal.Actor, reason string) error {
+	if blank(by.Issuer, by.Subject, by.Incarnation, by.Sid, reason) {
+		return opjournal.ErrInvalid
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := lock(tx, project, id, Cancelled); err != nil {
+			return err
+		}
+		return update(tx, project, id, `state = ?, cancelled_issuer = ?, cancelled_subject = ?,
+			cancelled_incarnation = ?, cancelled_sid = ?, cancel_reason = ?`,
+			Cancelled, by.Issuer, by.Subject, by.Incarnation, by.Sid, reason)
+	})
+}
+
+// A submission has submitTimeout to answer, and bindTimeout more to record the answer. The
+// stored deadline adds attributionDelay, so that a listing recorded after it was also taken
+// after the submission ended: the Observer stamps a listing when it stores it.
+const (
+	submitTimeout    = time.Minute
+	bindTimeout      = 10 * time.Second
+	attributionDelay = 5 * time.Minute
+)
 
 func dispatch(ctx context.Context, commit func() error, submit func(context.Context) (string, error)) (string, error) {
 	if err := commit(); err != nil {
@@ -198,32 +233,25 @@ func dispatch(ctx context.Context, commit func() error, submit func(context.Cont
 	return name, nil
 }
 
-// begin commits REQUESTED -> UNKNOWN, the only permission to submit.
+// begin commits REQUESTED -> UNKNOWN, the only permission to submit. The identity can change
+// or be tombstoned after the request: the database locks it and refuses a target that is no
+// longer the one recorded.
 func (s *Store) begin(ctx context.Context, project, id string) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := lock(tx, project, id, Unknown); err != nil {
 			return err
 		}
-		// The identity can change or be tombstoned after the request. Refuse a target
-		// that is no longer the one recorded before making the intent durable.
-		var matches bool
-		if err := tx.Raw(`SELECT EXISTS (SELECT FROM provider_cluster_launches l
-			JOIN cloud_identities c ON c.cluster_uid = l.cluster_uid
-			WHERE l.project_id = ? AND l.id = ? AND c.lifecycle = 'INTENT' AND c.tombstoned_at IS NULL
-			AND c.state_backend = 'pg' AND c.cloud = l.cloud AND c.project_id = l.cloud_project
-			AND c.location = l.location AND c.cloud_name = l.cloud_name FOR SHARE OF c)`, project, id).Scan(&matches).Error; err != nil {
-			return err
-		}
-		if !matches {
-			return opjournal.ErrStale
-		}
-		return update(tx, project, id, "state = ?", Unknown)
+		return update(tx, project, id, "state = ?, submission_deadline = clock_timestamp() + make_interval(secs => ?)",
+			Unknown, (submitTimeout + bindTimeout + attributionDelay).Seconds())
 	})
+	if refusedBy(err, "launch_target") {
+		return errors.Join(opjournal.ErrStale, err)
+	}
+	return err
 }
 
-// bind records the operation the submission returned. It never replaces one: a
-// reconciliation that ran meanwhile may have attributed an operation already, and if the
-// two disagree the outcome stays unknown.
+// bind records the operation the submission returned. It never replaces one: if a
+// reconciliation has attributed a different operation already, this reports the disagreement.
 func (s *Store) bind(ctx context.Context, project, id, name string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var bound *string
@@ -238,92 +266,102 @@ func (s *Store) bind(ctx context.Context, project, id, name string) error {
 			}
 			return nil
 		}
-		return update(tx, project, id, "operation_name = ?", name)
+		return update(tx, project, id, "operation_name = ?, operation_source = 'ANSWERED'", name)
 	})
 }
 
-type observation struct {
-	ID                                    int64
-	Name, Type                            string
-	ObserverStatus, ErrorCode, Resolution string
-	HasErrorMessage, Linked               bool
-}
-
-// outcome reads only what the Observer saw. A runner's report of DONE settles nothing,
-// but an error from either of them is never a success.
-func (o observation) outcome() State {
-	if o.ObserverStatus != writerslot.OpDone {
-		return Unknown
-	}
-	if o.ErrorCode == "" && !o.HasErrorMessage && o.Resolution == "" {
-		return Succeeded
-	}
-	if o.ErrorCode != "" && o.Resolution == writerslot.ResolutionReconciled {
-		return Failed
-	}
-	return Unknown
-}
-
-// attributed returns the one operation that can be this launch's create, or false. Every
-// create of the cluster that no other launch has accounted for is a candidate, attributed
-// or not: a second one may still be building the cluster after the first has failed.
-func attributed(bound *string, candidates []observation) (observation, bool) {
-	if len(candidates) != 1 {
-		return observation{}, false
-	}
-	op := candidates[0]
-	return op, op.Linked && op.Type == operationCreate && (bound == nil || *bound == op.Name)
-}
-
-const operationCreate = "CREATE_CLUSTER"
-
-// Reconcile only reads the writer's durable observations. A CREATE run carries the launch
-// UUID as its request_id, distinct from the caller's idempotency key. When the submission's
-// answer was lost, it binds the launch to its operation together with the outcome.
+// Reconcile settles a launch from the writer's durable evidence. A launch whose submission
+// never answered is first bound to its operation, in a transaction of its own, and only once
+// a complete listing follows the submission's deadline: before that the submission may still
+// be running, and an operation already visible need not be its own.
+//
+// It returns ErrUnknown, and the launch keeps its target, whenever the evidence is missing,
+// conflicting or not the Observer's. The database applies the same rules to every writer.
 func (s *Store) Reconcile(ctx context.Context, project, id string) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	if err := s.attribute(ctx, project, id); err != nil {
+		return err
+	}
+	return s.settle(ctx, project, id)
+}
+
+type evidence struct {
+	OperationID   int64
+	OperationName string
+	Attributable  bool
+	Outcome       State
+}
+
+// one returns the only operation that can be this launch's create. A second candidate may
+// still be building the cluster after the first has failed, so two prove nothing.
+func one(tx *gorm.DB, id string) (evidence, error) {
+	var seen []evidence
+	if err := tx.Raw(`SELECT operation_id, operation_name, attributable, outcome
+		FROM provider_cluster_launch_evidence WHERE launch_id = ? ORDER BY operation_id LIMIT 2`, id).Scan(&seen).Error; err != nil {
+		return evidence{}, err
+	}
+	if len(seen) != 1 || !seen[0].Attributable {
+		return evidence{}, ErrUnknown
+	}
+	return seen[0], nil
+}
+
+// attribute binds a launch whose answer was lost. A CREATE run carries the launch UUID as
+// its request_id, distinct from the caller's idempotency key.
+func (s *Store) attribute(ctx context.Context, project, id string) error {
+	return unproven(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row, err := lock(tx, project, id, Succeeded)
+		if err != nil || row.OperationName != nil {
+			return err
+		}
+		op, err := one(tx, id)
+		if err != nil {
+			return err
+		}
+		return update(tx, project, id, "operation_name = ?, operation_source = 'ATTRIBUTED'", op.OperationName)
+	}))
+}
+
+// settle records the outcome of the operation the launch is already bound to.
+func (s *Store) settle(ctx context.Context, project, id string) error {
+	return unproven(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		row, err := lock(tx, project, id, Succeeded)
 		if err != nil {
 			return err
 		}
-		// Recording a new operation needs a key share of the identity, so this waits for
-		// those in flight. The database guard repeats the whole check.
-		if err := tx.Exec("SELECT FROM cloud_identities WHERE cluster_uid = ? FOR UPDATE", row.ClusterUID).Error; err != nil {
+		op, err := one(tx, id)
+		if err != nil {
 			return err
 		}
-		var candidates []observation
-		if err := tx.Raw(`SELECT o.id, o.operation_name AS name, COALESCE(o.operation_type, '') AS type,
-			COALESCE(o.observer_status, '') AS observer_status, COALESCE(o.error_code, '') AS error_code,
-			COALESCE(o.resolution, '') AS resolution, o.error_message IS NOT NULL AS has_error_message, r.id IS NOT NULL AS linked
-			FROM cloud_operations o
-			LEFT JOIN runs r ON r.id = o.run_id AND r.cluster_uid = o.cluster_uid AND r.request_id = ? AND r.kind = 'CREATE'
-			WHERE o.cluster_uid = ? AND COALESCE(o.operation_type, ?) = ?
-			AND NOT EXISTS (SELECT FROM provider_cluster_launches l WHERE l.operation_id = o.id AND l.id <> ?)
-			ORDER BY o.id LIMIT 2 FOR SHARE OF o`, id, row.ClusterUID, operationCreate, operationCreate, id).Scan(&candidates).Error; err != nil {
-			return err
-		}
-		op, ok := attributed(row.OperationName, candidates)
-		if !ok {
+		if row.OperationName == nil || *row.OperationName != op.OperationName || op.Outcome == Unknown {
 			return ErrUnknown
 		}
-		to := op.outcome()
-		if to == Unknown {
-			return ErrUnknown
-		}
-		return update(tx, project, id, "state = ?, operation_name = ?, operation_id = ?", to, op.Name, op.ID)
-	})
+		return update(tx, project, id, "state = ?, operation_id = ?", op.Outcome, op.OperationID)
+	}))
+}
+
+// unproven reports the database's refusal of the evidence as the open outcome it is. The
+// guard reads it again under locks, so it can see what the reads above could not.
+func unproven(err error) error {
+	if refusedBy(err, "launch_observation") {
+		return errors.Join(ErrUnknown, err)
+	}
+	return err
+}
+
+func refusedBy(err error, constraint string) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.ConstraintName == constraint
 }
 
 type locked struct {
 	State         State
-	ClusterUID    string
 	OperationName *string
 }
 
 // lock reads the launch under its row lock and refuses a move to a state it cannot reach.
 func lock(tx *gorm.DB, project, id string, to State) (locked, error) {
 	var row locked
-	current := tx.Raw("SELECT state, cluster_uid, operation_name FROM provider_cluster_launches WHERE project_id = ? AND id = ? FOR UPDATE",
+	current := tx.Raw("SELECT state, operation_name FROM provider_cluster_launches WHERE project_id = ? AND id = ? FOR UPDATE",
 		project, id).Scan(&row)
 	if current.Error != nil {
 		return row, current.Error

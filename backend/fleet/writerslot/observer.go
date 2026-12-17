@@ -119,23 +119,36 @@ func recordOperationTx(tx *gorm.DB, clusterUID string, op CloudOperation) error 
 		// can settle a failed operation, even when the listing says DONE.
 		//
 		// status and source are one fact, the latest report, and move together. What the
-		// Observer itself last saw is kept beside them, so a runner's report can neither
-		// borrow the Observer's authority nor erase it.
-		var observed *string
+		// Observer itself saw is kept beside them, so a runner's report can neither
+		// borrow the Observer's authority nor erase it. The shared type, target and run
+		// keep the first report. A report that contradicts it changes nothing but marks the
+		// operation, which then settles no launch. It is not refused: that would discard
+		// the rest of the Observer's listing.
+		var seen CloudOperation
+		var seenRun *uint
 		if op.Source == SourceObserverList {
-			observed = &op.Status
+			seen, seenRun = op, runID
 		}
 		return tx.Exec(`INSERT INTO cloud_operations (cluster_uid, run_id, operation_name, operation_type, target_link, status, error_code, error_message,
-				cloud_start_time, cloud_end_time, source, observer_status, first_seen_at, last_seen_at)
-			VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, clock_timestamp(), clock_timestamp())
+				cloud_start_time, cloud_end_time, source, observer_status, observer_type, observer_target, observer_run_id, first_seen_at, last_seen_at)
+			VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, clock_timestamp(), clock_timestamp())
 			ON CONFLICT (cluster_uid, operation_name) DO UPDATE SET
 				run_id = COALESCE(cloud_operations.run_id, EXCLUDED.run_id), status = EXCLUDED.status, source = EXCLUDED.source,
 				operation_type = COALESCE(cloud_operations.operation_type, EXCLUDED.operation_type),
+				target_link = COALESCE(cloud_operations.target_link, EXCLUDED.target_link),
 				observer_status = COALESCE(EXCLUDED.observer_status, cloud_operations.observer_status),
+				observer_type = COALESCE(cloud_operations.observer_type, EXCLUDED.observer_type),
+				observer_target = COALESCE(cloud_operations.observer_target, EXCLUDED.observer_target),
+				observer_run_id = COALESCE(cloud_operations.observer_run_id, EXCLUDED.observer_run_id),
+				conflicted = cloud_operations.conflicted
+					OR COALESCE(cloud_operations.operation_type <> EXCLUDED.operation_type, false)
+					OR COALESCE(cloud_operations.target_link <> EXCLUDED.target_link, false)
+					OR COALESCE(cloud_operations.run_id <> EXCLUDED.run_id, false),
 				error_code = COALESCE(EXCLUDED.error_code, cloud_operations.error_code),
 				error_message = COALESCE(EXCLUDED.error_message, cloud_operations.error_message), cloud_start_time = EXCLUDED.cloud_start_time, cloud_end_time = EXCLUDED.cloud_end_time,
 				last_seen_at = EXCLUDED.last_seen_at`,
-			clusterUID, runID, op.Name, op.Type, op.TargetLink, op.Status, op.ErrorCode, op.ErrorMessage, op.StartTime, op.EndTime, op.Source, observed).Error
+			clusterUID, runID, op.Name, op.Type, op.TargetLink, op.Status, op.ErrorCode, op.ErrorMessage, op.StartTime, op.EndTime, op.Source,
+			seen.Status, seen.Type, seen.TargetLink, seenRun).Error
 	}
 }
 
