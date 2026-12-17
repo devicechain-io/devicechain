@@ -241,6 +241,7 @@ var purgeSeedExemptions = map[string]string{
 	"device-state.device_state_migrations":                       migrationTable,
 	"device-state.device_states":                                 representedTenantPredicate,
 	"device-state.latest_locations":                              representedTenantPredicate,
+	"device-state.pending_ownerships":                            representedTenantPredicate,
 	"event-management.alert_events":                              representedTenantPredicate,
 	"event-management.analytics_surface_generation":              indirectTable,
 	"event-management.audit_events":                              sharedJournal,

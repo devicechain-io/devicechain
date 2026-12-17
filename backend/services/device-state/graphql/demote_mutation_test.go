@@ -61,7 +61,7 @@ func demoteTestCtx(t *testing.T, n int) (context.Context, *demoteWriter) {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&model.DeviceState{}); err != nil {
+	if err := db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	api := model.NewApi(&rdb.RdbManager{Database: db})

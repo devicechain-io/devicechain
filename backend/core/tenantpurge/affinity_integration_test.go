@@ -43,7 +43,7 @@ func TestProjectionAffinityPurgeOnPostgres(t *testing.T) {
 	)`).Error)
 	shared := []string{"bootstrap", "worker_leases", "bucket_leases", "relay_leases", "relay_progress", "bucket_checkpoints"}
 	ledgers := []string{"source_dedup", "source_dispositions"}
-	projections := []string{"device_states", "latest_measurement_texts", "latest_measurements", "latest_locations", "dropped_measurements"}
+	projections := []string{"device_states", "latest_measurement_texts", "latest_measurements", "latest_locations", "dropped_measurements", "pending_ownerships"}
 	for _, suffix := range shared {
 		table := `"device-state".projection_affinity_` + suffix
 		require.NoError(t, db.Exec(`CREATE TABLE `+table+` (id bigint PRIMARY KEY)`).Error)
