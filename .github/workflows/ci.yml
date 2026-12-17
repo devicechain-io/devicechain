@@ -390,6 +390,9 @@ jobs:
           go_legs="$(jq -c '.go' <<<"$sel")"
           integ="$(jq -c '.integration' <<<"$sel")"
           integ_device_pg17="$(jq -c '[.[] | select(.modules == "backend/services/device-management")]' <<<"$integ")"
+          jq -e --argjson full "$INTEGRATION_PLAN" '
+            length == 0 or (map(del(.cache_group)) == [$full[] | select(.modules == "backend/services/device-management")])
+          ' <<<"$integ_device_pg17" >/dev/null
           echo "integration_device_pg17=$integ_device_pg17" >> "$GITHUB_OUTPUT"
           frontend="$(jq -r '.frontend' <<<"$sel")"
           case "$frontend" in true|false) ;; *) echo "::error::frontend verdict is '$frontend'"; exit 1 ;; esac
@@ -1908,6 +1911,8 @@ jobs:
   # module a leg runs only the packages whose test binary the tag changes: every other package
   # builds the same binary without it, which the go job already runs (hack/integration-tests.sh
   # tag_changed; it took integration (core) from ~21 min, the last job of the run, to a few).
+  # Device-management runs processor and three timed model shards beside its remaining packages.
+  # Both majors use the same matrix assignments and verify them against the compiled inventory.
   # The container, the module discovery and the per-module verdicts all live in the script, so
   # a maintainer runs exactly what CI runs — and a module that GAINS an integration test is
   # covered the day it does, with no list here to fall out of step with go.work.
@@ -1955,6 +1960,7 @@ jobs:
         env:
           DC_IT_AUDIT: ${{ strategy.job-index == 0 }}
           DC_IT_PLAN: ${{ needs.discover.outputs.integration_all }}
+          DC_IT_SHARD: ${{ matrix.leg.shard }}
           LEG_MODULES: ${{ matrix.leg.modules }}
         run: hack/integration-tests.sh --modules "$LEG_MODULES"
 
@@ -1970,6 +1976,7 @@ jobs:
     # exception after 10 consecutive green runs of the PG17 service integration job.
     continue-on-error: true
     strategy:
+      fail-fast: false
       matrix:
         leg: ${{ fromJson(needs.discover.outputs.integration_device_pg17) }}
     steps:
@@ -1997,6 +2004,7 @@ jobs:
         env:
           DC_IT_AUDIT: 'false'
           DC_IT_PLAN: ${{ needs.discover.outputs.integration_all }}
+          DC_IT_SHARD: ${{ matrix.leg.shard }}
           LEG_MODULES: ${{ matrix.leg.modules }}
         run: |
           source deploy/images/timescaledb/standalone.sh
