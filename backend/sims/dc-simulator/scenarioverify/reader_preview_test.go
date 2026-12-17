@@ -4,17 +4,159 @@
 package scenarioverify
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/devicechain-io/dc-simulator/sim"
 )
+
+// PreviewResult serves only a human-readable degraded string. Pin the two gate
+// constants and the tenant refusal in PreviewRule itself to their sources.
+func TestPreviewBusyReasonsMatchService(t *testing.T) {
+	for _, tc := range []struct{ file, prefix, reason string }{
+		{"preview_gate.go", "const previewInstanceBusy = ", previewInstanceBusy},
+		{"preview_gate.go", "const previewBurstBusy = ", previewBurstBusy},
+		{"resolvers_preview_rule.go", "degradedPreview(", previewTenantBusy},
+	} {
+		src, err := os.ReadFile("../../../services/event-processing/graphql/" + tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), tc.prefix+strconv.Quote(tc.reason)) {
+			t.Errorf("check previewRule busy refusals: %s no longer serves %q", tc.file, tc.reason)
+		}
+	}
+}
+
+// Keep the real session and decoder, but no network, so synctest can advance
+// through the whole backoff and measure the elapsed time exactly.
+type previewTransport func() string
+
+func (reply previewTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	body := `{"data":{"login":{"identityToken":"i"},"selectTenant":{"accessToken":"a","refreshToken":"r","expiresAt":"2099-01-01T00:00:00Z"}}}`
+	if req.URL.Path == "/preview" {
+		body = reply()
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func (reply previewTransport) read(ctx context.Context) (Preview, error) {
+	r := Reader{
+		previewSession: userclient.NewTenantSession(&http.Client{Transport: reply}, "http://x/user", "e", "p", "t"),
+		endpoints:      sim.Endpoints{EventProcessingGraphQL: "http://x/preview"},
+	}
+	return r.Preview(ctx, "{}", "profile", time.Now().Add(-time.Hour), time.Now())
+}
+
+func degradedReply(reason string) string {
+	return fmt.Sprintf(`{"data":{"previewRule":{"ok":true,"degraded":%q,"firings":[]}}}`, reason)
+}
+
+const eastQuayReply = `{"data":{"previewRule":{"ok":true,"degraded":%s,
+	"firings":[{"occurredAt":"2026-01-01T00:00:00Z","series":"hp-east-quay","signal":"raised"}]}}}`
+
+func TestPreviewBusyUntilLastAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reasons := []string{previewInstanceBusy, previewTenantBusy, previewBurstBusy}
+		calls := 0
+		last := time.Now()
+		reply := previewTransport(func() string {
+			calls++
+			if calls > 1 {
+				base := min(500*time.Millisecond<<(calls-2), 8*time.Second)
+				if d := time.Since(last); d < base/2 || d > 3*base/2 {
+					t.Errorf("attempt %d waited %v, want jitter around %v", calls, d, base)
+				}
+			}
+			last = time.Now()
+			if calls >= previewAttempts {
+				return fmt.Sprintf(eastQuayReply, "null")
+			}
+			return degradedReply(reasons[(calls-1)%len(reasons)])
+		})
+		p, err := reply.read(t.Context())
+		if err != nil || calls != previewAttempts || correlationFires(p) != nil || correlationControlIsRed(p) == nil {
+			t.Fatalf("want the final East Quay firing, got %+v, %v after %d calls", p, err, calls)
+		}
+	})
+}
+
+func TestPreviewBusyExhaustionIsRed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		calls := 0
+		reply := previewTransport(func() string {
+			calls++
+			if calls > 12 {
+				// End even an unbounded retry without aborting an in-flight HTTP call.
+				return `{"errors":[{"message":"exceeded the preview retry bound"}]}`
+			}
+			return degradedReply(previewInstanceBusy)
+		})
+		p, err := reply.read(t.Context())
+		want := fmt.Sprintf("12 attempts in %s", time.Since(start).Round(time.Millisecond))
+		if err != nil || calls != 12 || !strings.Contains(p.Degraded, want) || !strings.Contains(p.Degraded, previewInstanceBusy) ||
+			correlationFires(p) == nil || correlationControlIsRed(p) == nil {
+			t.Fatalf("want both judges red with %q, got %+v, %v after %d calls", want, p, err, calls)
+		}
+	})
+}
+
+func TestPreviewOnlyRetriesBusy(t *testing.T) {
+	const partial = "the window holds more in-scope events than the preview scan limit; the result is truncated"
+	for _, tc := range []struct {
+		name, body string
+		wantErr    bool
+	}{
+		{"partial scan", degradedReply(partial), false},
+		{"combined", degradedReply(previewInstanceBusy + "; " + partial), false},
+		{"busy with firings", fmt.Sprintf(eastQuayReply, strconv.Quote(previewTenantBusy)), false},
+		{"refused", `{"data":{"previewRule":{"ok":false,"diagnostics":[{"message":"bad rule"}]}}}`, false},
+		{"error", `{"errors":[{"message":"unavailable"}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			reply := previewTransport(func() string {
+				calls++
+				if calls > 1 {
+					return fmt.Sprintf(eastQuayReply, "null")
+				}
+				return tc.body
+			})
+			p, err := reply.read(t.Context())
+			if calls != 1 || (err != nil) != tc.wantErr || correlationFires(p) == nil || correlationControlIsRed(p) == nil {
+				t.Fatalf("want immediate failure, got %+v, %v after %d calls", p, err, calls)
+			}
+		})
+	}
+}
+
+func TestPreviewBackoffHonorsCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		reply := previewTransport(func() string { return degradedReply(previewBurstBusy) })
+		_, err := reply.read(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != time.Millisecond {
+			t.Fatalf("backoff ended after %s with %v", time.Since(start), err)
+		}
+	})
+}
 
 // previewRule's server may spend config.PreviewBudget on one replay and then answers with a
 // typed truncated result. The verifier's client must outwait that, or the truncated answer is

@@ -56,6 +56,43 @@ type journal struct {
 	Epoch                             int64
 	Targets, Creates, Starts, Resumes int
 	Rows                              []entry
+	ActiveWave                        json.RawMessage
+	Controls                          []control
+}
+
+type control struct {
+	Kind, Reason string
+	Epoch        int64
+}
+
+// For an uninterrupted DEVICE_LIST, only START and DISPATCHED advance
+// execution_epoch. A snapshot can also open waves (api_fleet_waves.go),
+// so never infer a wave from progress or apply this rule to snapshots.
+func (db journal) checkControls(final bool) string {
+	if string(db.ActiveWave) != "null" { // missing evidence is not SQL NULL
+		return "ACTIVE_WAVE"
+	}
+	want := []control{{Kind: "START", Epoch: 1}}
+	if final {
+		want = append(want, control{Kind: "DISPATCHED", Epoch: 2})
+	}
+	if db.Epoch != int64(len(want)) {
+		return "EPOCH"
+	}
+	if !slices.Equal(db.Controls, want) {
+		// Resume clears pause_reason and can be journaled as HANDOVER.
+		// Diagnose the original pause. Neither kind qualifies for this roll.
+		for _, e := range db.Controls {
+			if e.Kind == "PAUSE" && e.Reason == "USER" {
+				return "USER_PAUSE"
+			}
+			if e.Kind == "AUTO_PAUSE" {
+				return "AUTO_PAUSE"
+			}
+		}
+		return "CONTROL_HISTORY"
+	}
+	return ""
 }
 
 type checkpoint struct {
@@ -85,7 +122,7 @@ func key(tenant string, id int64) int64 {
 	return rdb.AdvisoryLockKey(tenant + "\x00fleet-op\x00" + strconv.FormatInt(id, 10))
 }
 
-func judge(f fixture, base journal, c checkpoint, final bool) string {
+func judge(f fixture, base journal, c checkpoint, final, candidate bool) string {
 	n := len(f.Devices)
 	db, s := c.DB, c.Status
 	id := db.Identity
@@ -110,6 +147,11 @@ func judge(f fixture, base journal, c checkpoint, final bool) string {
 		}
 	} else if s.Dispatch != "RUNNING" || s.Evidence != "OPEN" || db.Epoch != base.Epoch || db.Epoch <= 0 {
 		return "NOT_RUNNING"
+	}
+	if candidate {
+		if reason := db.checkControls(final); reason != "" {
+			return reason
+		}
 	}
 	seen := make(map[int64]bool, n)
 	posted := 0
@@ -207,11 +249,12 @@ func main() {
 		fmt.Println(key(os.Args[2], id))
 		return
 	}
-	if len(os.Args) != 4 || os.Args[1] != "check" {
-		fmt.Fprintln(os.Stderr, "usage: bulkroll key TENANT ID | check DIR base|old|new|final")
+	if len(os.Args) != 4 || (os.Args[1] != "check" && os.Args[1] != "check-v2") {
+		fmt.Fprintln(os.Stderr, "usage: bulkroll key TENANT ID | check|check-v2 DIR base|old|new|final")
 		os.Exit(2)
 	}
 	dir, stage := os.Args[2], os.Args[3]
+	candidate := os.Args[1] == "check-v2"
 	var f fixture
 	read(dir, "bulk", &f)
 	read(dir, "seed", &f.Seed)
@@ -225,7 +268,7 @@ func main() {
 		if name == "base" {
 			base = c.DB
 		}
-		if reason := judge(f, base, c, name == "final"); reason != "" {
+		if reason := judge(f, base, c, name == "final", candidate); reason != "" {
 			fmt.Println(name, reason)
 			os.Exit(3)
 		}
@@ -242,8 +285,9 @@ func main() {
 			// N09 preserves the totals while losing one completion and
 			// duplicating another. Only the exact mismatch kills it.
 			c.Lines = slices.Clone(c.Lines)
-			c.Lines[1] = c.Lines[0]
-			if reason := judge(f, base, c, true); reason != "ORDINAL_COVERAGE" {
+			c.DB.Rows = slices.Clone(c.DB.Rows)
+			c.Lines[1].Ordinal, c.DB.Rows[1].Ordinal = c.Lines[0].Ordinal, c.DB.Rows[0].Ordinal
+			if reason := judge(f, base, c, true, candidate); reason != "ORDINAL_COVERAGE" {
 				fmt.Fprintf(os.Stderr, "BULKROLL N09 inconclusive or survived: %q\n", reason)
 				os.Exit(1)
 			}
