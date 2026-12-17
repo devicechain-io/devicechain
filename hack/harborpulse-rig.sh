@@ -571,8 +571,11 @@ ensure_registry() {
 
 # deploy_sinks builds the sink image into the cluster's local registry and runs it; prints nothing.
 deploy_sinks() {
-  need ko; need docker
-  ensure_registry
+  need ko
+  if ((own_cluster)); then
+    need docker
+    ensure_registry
+  fi
   local tag image
   tag="hprig-sink-$(git -C "$repo_root" rev-parse --short=8 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"
   image="localhost:5000/scenario-sink:$tag"

@@ -63,8 +63,8 @@ const (
 	// build with no commit here to show for it, pulled anonymously and therefore
 	// subject to that registry's rate limits and outages.
 	//
-	// This is the SAME container hack/upgrade-rig.sh starts, and both only create it
-	// when it is not already running — so whichever runs first decides what the other
+	// This is the SAME container hack/upgrade-rig.sh starts, and both reuse it
+	// when it is already running — so whichever runs first decides what the other
 	// reuses, and a pin only one of them carries is a pin the other can defeat. Keep
 	// the two in step.
 	//
@@ -604,15 +604,9 @@ func stepLocalRegistry(ctx context.Context, st *State) error {
 func ensureLocalRegistry(ctx context.Context, st *State) error {
 	port := registryPort(st.ImageRegistry)
 
-	running, _ := outputOf(ctx, "docker", "inspect", "-f", "{{.State.Running}}", registryContainerName)
-	if strings.TrimSpace(running) != "true" {
-		if err := run(ctx, "docker", "run", "-d", "--restart=always",
-			"-p", fmt.Sprintf("127.0.0.1:%s:5000", port), "--name", registryContainerName, localRegistryImage); err != nil {
-			return err
-		}
+	if err := ensureRegistryContainer(ctx, port); err != nil {
+		return err
 	}
-	// Idempotent: ignore "already connected" / "endpoint already exists".
-	_ = run(ctx, "docker", "network", "connect", kindNetwork, registryContainerName)
 
 	// KEP-1755 ConfigMap so tooling in the cluster can discover the registry.
 	_, _, typed, err := kubeClients(st.KubeContext)
@@ -630,6 +624,40 @@ func ensureLocalRegistry(ctx context.Context, st *State) error {
 		_, err = typed.CoreV1().ConfigMaps("kube-public").Update(ctx, cm, metav1.UpdateOptions{})
 	}
 	return err
+}
+
+// List by exact name so a missing container is an empty result, distinct from
+// a Docker error. A stopped container still owns its name and published port.
+func ensureRegistryContainer(ctx context.Context, port string) error {
+	state, err := outputOf(ctx, "docker", "ps", "-a", "--filter", "name=^/"+registryContainerName+"$", "--format", "{{.State}}")
+	if err != nil {
+		return fmt.Errorf("checking %s: %w", registryContainerName, err)
+	}
+	switch strings.TrimSpace(state) {
+	case "":
+		if err := run(ctx, "docker", "run", "-d", "--restart=always",
+			"-p", fmt.Sprintf("127.0.0.1:%s:5000", port), "--name", registryContainerName, localRegistryImage); err != nil {
+			return err
+		}
+	case "exited", "created":
+		if err := run(ctx, "docker", "start", registryContainerName); err != nil {
+			return err
+		}
+	case "running":
+	default:
+		return fmt.Errorf("unexpected %s state %q", registryContainerName, strings.TrimSpace(state))
+	}
+
+	// Check after start: Docker may have restored the network attachment.
+	connected, err := outputOf(ctx, "docker", "inspect", "-f",
+		fmt.Sprintf(`{{if index .NetworkSettings.Networks %q}}true{{end}}`, kindNetwork), registryContainerName)
+	if err != nil {
+		return fmt.Errorf("checking %s network: %w", registryContainerName, err)
+	}
+	if strings.TrimSpace(connected) == "true" {
+		return nil
+	}
+	return run(ctx, "docker", "network", "connect", kindNetwork, registryContainerName)
 }
 
 // koBuild builds one Go module into one image reference and pushes it. --bare
