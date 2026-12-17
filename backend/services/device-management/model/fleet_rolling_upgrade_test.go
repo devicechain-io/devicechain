@@ -34,15 +34,13 @@ type rollingUpgrade struct {
 	grants int
 	// extra counts revisions the explicit list wrote, beside the snapshot's.
 	extra int
-	// windows counts drives whose instance permit window was read before and after.
-	windows int
 }
 
 func newRollingUpgrade(t *testing.T, f snapshotPlannerFixture) *rollingUpgrade {
 	t.Helper()
 	armed(t)
 	dev := seedConfiguredDevice(t, f.api, f.ctx, []ConfigurationKey{{Key: "site", ValueType: "STRING"}})
-	for ordinal := 1; ordinal <= 6; ordinal++ {
+	for ordinal := 1; ordinal <= 8; ordinal++ {
 		if ordinal > 1 {
 			var err error
 			dev, err = f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: fmt.Sprintf("d%d", ordinal), DeviceTypeToken: "sensor"})
@@ -56,9 +54,7 @@ func newRollingUpgrade(t *testing.T, f snapshotPlannerFixture) *rollingUpgrade {
 	r := &rollingUpgrade{t: t, f: f, a: f.api, b: NewApi(f.api.RDB), old: NewApi(f.api.RDB),
 		base: []SnapshotScalePod{scalePod("b"), scalePod("a")}}
 	r.pods = append([]SnapshotScalePod(nil), r.base...)
-	// The clock starts early enough that the settle period ends at the present: census
-	// leases bound real transaction contexts, so it must not run far ahead of real time.
-	r.clock = &scaleClock{now: time.Now().Add(-snapshotScaleSettle - SnapshotScaleCensusPeriod)}
+	r.clock = &scaleClock{now: time.Now()}
 	standing := &fakeStanding{answer: map[string]bool{alice.Name: true}}
 	for i, api := range []*Api{r.b, r.a} {
 		api.FleetCeiling = f.api.FleetCeiling
@@ -70,19 +66,20 @@ func newRollingUpgrade(t *testing.T, f snapshotPlannerFixture) *rollingUpgrade {
 	r.old.PrincipalStanding = standing
 	// Activated by the rollout fence, as the previous release was, and never by a census.
 	activateSnapshotFixture(t, r.old)
-	r.converge()
 
-	// A reservation interrupted in PLANNING is resumed by the other replica through the
-	// public path, and a retry of the finished request on the first replica is a replay.
+	// The previous release reserves and is interrupted in PLANNING, before any replica has
+	// opted in. After the census opens, a new replica resumes the reservation through the
+	// public path, and a retry of the finished request on the other is a replay.
 	patch := &fleetSnapshotPatch{V: ledger.SnapshotPlanContractVersion, Keys: []FleetConfigSetIntent{*f.req.ConfigSet}}
 	input := *f.req
 	input.ConfigSet = nil
-	_, err := r.a.planSnapshot(f.ctx, r.a.snapshotActivated, f.snap.ID, &input, "creator", patch,
+	_, err := r.old.planSnapshot(f.ctx, r.old.snapshotActivated, f.snap.ID, &input, "creator", patch,
 		fleetSnapshotPlanHooks{beforeCommit: func(*gorm.DB) error { return errSnapshotTestInterrupted }})
 	require.ErrorIs(t, err, errSnapshotTestInterrupted)
 	reserved := f.op()
 	require.NotNil(t, reserved)
 	require.Equal(t, FleetDispatchPlanning, reserved.Dispatch)
+	r.converge()
 	op, err := r.b.CreateFleetSnapshotOperation(f.ctx, &f.snap.Token, f.req, nil, nil, "creator")
 	require.NoError(t, err)
 	require.Equal(t, reserved.ID, op.ID)
@@ -112,8 +109,8 @@ func newRollingUpgrade(t *testing.T, f snapshotPlannerFixture) *rollingUpgrade {
 	require.NoError(t, err)
 
 	// Each range has a due retry, a first attempt and a retry still backing off.
-	r.retry(1, 4, -time.Hour)
-	r.retry(3, 6, time.Hour)
+	r.retry(-time.Hour, 1, 5)
+	r.retry(time.Hour, 3, 4, 7, 8)
 
 	prev := fleetPermitHook
 	fleetPermitHook = func(_ time.Time, n int) { r.grants += n }
@@ -141,12 +138,12 @@ func (r *rollingUpgrade) census(apis ...*Api) {
 }
 
 // retry gives the snapshot's lines a prior attempt due at the offset from the database clock.
-func (r *rollingUpgrade) retry(first, second int, offset time.Duration) {
+func (r *rollingUpgrade) retry(offset time.Duration, ordinals ...int) {
 	r.t.Helper()
 	now, err := fleetDBNow(r.f.db)
 	require.NoError(r.t, err)
 	require.NoError(r.t, r.f.db.Model(&FleetOperationLine{}).
-		Where("operation_id = ? AND ordinal IN (?, ?)", r.op.ID, first, second).
+		Where("operation_id = ? AND ordinal IN ?", r.op.ID, ordinals).
 		Updates(map[string]any{"attempts": 1, "next_attempt_at": now.Add(offset)}).Error)
 }
 
@@ -178,10 +175,15 @@ func (r *rollingUpgrade) drive(api *Api, want int) *FleetDriveResult {
 	require.Equal(r.t, want, r.grants-granted, "permits charged")
 	require.Equal(r.t, want, result.Posted, "%+v", result)
 	// The shared window is the tenant and instance budget: it moves by what was granted.
-	// A window that rolled over during the pass starts again from nothing, so it proves nothing.
-	if after, now, ok := r.instanceWindow(); had && ok && want > 0 && before.Time.Equal(after.Time) {
-		require.Equal(r.t, issued+want, now, "instance window charged")
-		r.windows++
+	// A window created or rolled over during the pass starts again from nothing.
+	if want > 0 {
+		after, now, ok := r.instanceWindow()
+		require.True(r.t, ok, "instance window charged")
+		if had && before.Time.Equal(after.Time) {
+			require.Equal(r.t, issued+want, now, "instance window charged")
+		} else {
+			require.Equal(r.t, want, now, "instance window charged")
+		}
 	}
 	return result
 }
@@ -243,7 +245,7 @@ func (r *rollingUpgrade) overlap(mismatch func(*SnapshotScalePod)) {
 }
 
 func TestFleetRollingUpgradeSelection(t *testing.T) {
-	f := snapshotPostPlanner(t, 6)
+	f := snapshotPostPlanner(t, 8)
 	require.NoError(t, schema.NewFleetScalePacingSchema().Migrate(f.api.RDB.Database))
 	installWaveRecount(t, f)
 	checkRollingUpgradeSelection(t, f)
@@ -259,7 +261,9 @@ func TestFleetRollingUpgradeSelection(t *testing.T) {
 //     activation also hides it);
 //   - one replica withdraws first and the other keeps to its own range;
 //   - a settled replica that has finished its range steals the other's due retry;
-//   - departed membership is released so the last replica posts the remainder.
+//   - the previous release takes due work from both ranges beside a live lease;
+//   - departed membership is released, with due work left in both old ranges, so the
+//     last replica posts the remainder.
 func checkRollingUpgradeSelection(t *testing.T, f snapshotPlannerFixture) {
 	t.Helper()
 	r := newRollingUpgrade(t, f)
@@ -279,17 +283,21 @@ func checkRollingUpgradeSelection(t *testing.T, f snapshotPlannerFixture) {
 	require.True(t, r.a.FleetScalePacing(), "a's lease outlives b's census")
 	r.drive(r.a, 2)
 	r.requirePosted(1, 2)
-	r.census(r.a)
-	r.quiet(r.a, r.b)
 
-	// With every replica withdrawn the previous release drives by its own rule: the
-	// snapshot's whole wave, ignoring who owns which range, and the explicit list. It
-	// spends none of the scale windows.
+	// The previous release drives by its own rule beside a's live lease: the snapshot's
+	// whole wave, ignoring who owns which range. Due work now lies in both ranges (3 in
+	// a's, 5 and 6 in b's), and it takes all of it without spending a scale window.
+	r.retry(-time.Hour, 3)
 	start, issued, _ := r.instanceWindow()
 	result, err := r.old.DriveFleetOperation(r.f.ctx, r.op.Token, DefaultFleetCaps)
 	require.NoError(t, err)
-	require.Equal(t, 2, result.Posted)
-	r.requirePosted(1, 2, 4, 5)
+	require.Equal(t, 3, result.Posted)
+	r.requirePosted(1, 2, 3, 5, 6)
+
+	// a's census now sees it too. Both replicas leave both operations untouched, and the
+	// previous release drives the explicit list.
+	r.census(r.a)
+	r.quiet(r.a, r.b)
 	result, err = r.old.DriveFleetOperation(r.f.ctx, r.list.Token, DefaultFleetCaps)
 	require.NoError(t, err)
 	require.Equal(t, 2, result.Posted)
@@ -298,26 +306,25 @@ func checkRollingUpgradeSelection(t *testing.T, f snapshotPlannerFixture) {
 	require.Equal(t, start, after)
 	require.Equal(t, issued, now, "the previous release spends none of the scale windows")
 	r.extra = 2
-	r.requirePosted(1, 2, 4, 5)
+	r.requirePosted(1, 2, 3, 5, 6)
 
-	// It departs; the census settles; each replica now posts only its own range.
+	// It departs and the census settles. The ranges are a: 1-4 and b: 5-8; a's own range
+	// has only a backing-off line left (4), so it steals b's due retry of 7.
 	r.pods = append([]SnapshotScalePod(nil), r.base...)
 	r.converge()
 	r.drive(r.b, 0)
-
-	// a's range has nothing due (3 backs off), so a steals b's due retry of ordinal 6.
-	r.retry(6, 6, -time.Hour)
+	r.retry(-time.Hour, 7)
 	r.drive(r.a, 1)
-	r.requirePosted(1, 2, 4, 5, 6)
+	r.requirePosted(1, 2, 3, 5, 6, 7)
 
-	// b departs: keeping its membership would strand ordinal 3 behind a nonempty range.
+	// b departs with one due line left in each old range (4 and 8). Keeping its
+	// membership would leave a on its own range, so 8 would wait behind a nonempty one.
+	r.retry(-time.Hour, 4, 8)
 	r.pods = []SnapshotScalePod{scalePod("a")}
 	r.clock.advance(SnapshotScaleCensusPeriod)
 	r.census(r.a)
-	r.retry(3, 3, -time.Hour)
-	r.drive(r.a, 1)
+	r.drive(r.a, 2)
 	require.Equal(t, FleetDispatchDispatched, r.f.op().Dispatch)
 	r.drive(r.a, 0)
-	r.requirePosted(1, 2, 3, 4, 5, 6)
-	require.NotZero(t, r.windows, "no drive proved the shared permit window")
+	r.requirePosted(1, 2, 3, 4, 5, 6, 7, 8)
 }
