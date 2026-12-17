@@ -39,6 +39,8 @@ PLANTS = {
     "pre-start": ("PreStart", POST, POST_FENCE, POST_FENCE.replace("op.Dispatch != FleetDispatchRunning || ", "")),
     "direct-post": ("DirectPost", POST, POST_FENCE,
                     POST_FENCE.replace("!api.fleetCanPost(&op) || ", "")),
+    "rolling-upgrade-range": ("RollingUpgrade", "api_fleet_selection.go", "return fleetDueLinesInRange(db, op, limit, &bounds)",
+                              "return fleetDueLinesInRange(db, op, limit, nil)"),
     "driver-skip": ("DriverSkip", "api_fleet_operation_drive.go", "err := api.RDB.DB(ctx).Scopes(api.fleetExecutableScope).",
                     "err := api.RDB.DB(ctx)."),
     "background-recovery": ("AbandonedRecovery", "api_fleet_operation_control.go",
