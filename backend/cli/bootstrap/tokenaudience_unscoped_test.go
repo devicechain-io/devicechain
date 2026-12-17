@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/chart"
 	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/yaml"
 )
@@ -74,14 +76,19 @@ func TestEnforcingTheScopeRuleLeavesTheSharedDocumentAlone(t *testing.T) {
 				}
 				vals, doc, err := releaseValues(t.Context(), ch, st, nil)
 				require.NoError(t, err)
-				manifest, err := renderChartClientSide(t.Context(), ch, vals)
-				require.NoError(t, err)
-				return doc, splitManifests(manifest)
+				return doc, renderedObjects(t, ch, vals)
 			}
 			before, off := render(false)
 			after, on := render(true)
 			require.Equal(t, string(before), string(after), "enforcement changed the document every pod mounts")
 			require.NoError(t, v117TokenAudienceModes(after), "a v1.17 pod would not start on this document")
+			hooks := 0
+			for name := range on {
+				if strings.HasPrefix(name, "hook ") {
+					hooks++
+				}
+			}
+			require.NotZero(t, hooks, "the comparison left the hooks out")
 			var document map[string]any
 			require.NoError(t, json.Unmarshal(after, &document))
 			require.Empty(t, unknownV130ConfigPaths(document, snapshot.Tree, snapshot.Retired, ""))
@@ -102,6 +109,22 @@ func TestEnforcingTheScopeRuleLeavesTheSharedDocumentAlone(t *testing.T) {
 			require.Equal(t, 1, strings.Count(strings.Join(slices.Collect(maps.Values(on)), "\n"), "name: "+unscopedEnv))
 		})
 	}
+}
+
+// renderedObjects is everything an install of these values creates: the release's manifest and
+// its hooks, which Helm keeps apart. The hooks run before any pod rolls, and some of them carry a
+// copy of the instance document.
+func renderedObjects(t *testing.T, ch *chart.Chart, vals map[string]interface{}) map[string]string {
+	t.Helper()
+	inst := action.NewInstall(&action.Configuration{})
+	inst.ReleaseName, inst.Namespace, inst.DryRun, inst.ClientOnly = "render", "default", true, true
+	rel, err := inst.RunWithContext(t.Context(), ch, vals)
+	require.NoError(t, err)
+	out := splitManifests(rel.Manifest)
+	for i, h := range rel.Hooks {
+		out[fmt.Sprintf("hook %d %s", i, h.Path)] = h.Manifest
+	}
+	return out
 }
 
 // onlyIn returns the objects of a whose text is not in b.
@@ -156,4 +179,39 @@ func TestTheScopeRuleValueIsChecked(t *testing.T) {
 		"extraEnv": []interface{}{map[string]interface{}{"name": unscopedEnv, "value": "observe"}}}}}
 	_, _, err := releaseValues(t.Context(), chartForTest(t), st, nil)
 	require.ErrorContains(t, err, "remove the duplicate entry from extraEnv")
+}
+
+// An image older than the setting ignores it, so recording enforce on one changes nothing. The
+// run says so, on a first bootstrap and on an upgrade that carries the overlay, and goes on.
+func TestEnforcingTheScopeRuleOnAnOlderImageIsSaid(t *testing.T) {
+	observe := map[string]interface{}{"functionalAreas": map[string]interface{}{
+		"user-management": map[string]interface{}{"unscopedClientCredentials": "observe"}}}
+	for _, tc := range []struct {
+		version string
+		overlay map[string]interface{}
+		warned  bool
+	}{
+		{"v1.17.0", unscopedEnforceOverlay(t), true},
+		{"1.17.9", unscopedEnforceOverlay(t), true},
+		{"v1.18.0-rc.1", unscopedEnforceOverlay(t), false},
+		{"v1.18.0", unscopedEnforceOverlay(t), false},
+		{"v2.0.0", unscopedEnforceOverlay(t), false},
+		{"dev", unscopedEnforceOverlay(t), false},
+		{"v1.17.0", observe, false},
+		{"v1.17.0", nil, false},
+	} {
+		for _, carried := range []bool{false, true} {
+			st := &State{Instance: "prod", ImageVersion: tc.version, ValuesOverlay: tc.overlay}
+			if carried {
+				st.ValuesOverlayRecorded = tc.overlay
+			}
+			printed := captureStdout(t, func() { sayValuesOverlay(stdConsole, st) })
+			want := 0
+			if tc.warned {
+				want = 1
+				require.Contains(t, printed, "user-management "+tc.version+" ignores it")
+			}
+			require.Equal(t, want, strings.Count(printed, "warning:"), "%s, carried %v:\n%s", tc.version, carried, printed)
+		}
+	}
 }

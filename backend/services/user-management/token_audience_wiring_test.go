@@ -23,7 +23,7 @@ import (
 func TestTheManagerBuiltLikeMainRunsTheInstancesTokenAudienceMode(t *testing.T) {
 	build := func(block mscfg.TokenAudienceConfiguration) (*identity.Manager, error) {
 		return newIdentityManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
-			mscfg.InfrastructureConfiguration{TokenAudience: block}, mscfg.TokenAudienceObserve)
+			mscfg.InfrastructureConfiguration{TokenAudience: block})
 	}
 
 	m, err := build(mscfg.TokenAudienceConfiguration{Enforcement: "enforce"})
@@ -45,7 +45,7 @@ func TestTheManagerBuiltLikeMainRunsTheInstancesTokenAudienceMode(t *testing.T) 
 
 func TestTheManagerBuiltLikeMainRefusesAnInvalidTokenAudienceBlock(t *testing.T) {
 	_, err := newIdentityManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
-		mscfg.InfrastructureConfiguration{TokenAudience: mscfg.TokenAudienceConfiguration{Enforcement: "sometimes"}}, mscfg.TokenAudienceObserve)
+		mscfg.InfrastructureConfiguration{TokenAudience: mscfg.TokenAudienceConfiguration{Enforcement: "sometimes"}})
 	require.Error(t, err, "a block the loader would refuse was accepted at wiring")
 }
 
@@ -54,7 +54,7 @@ func TestTheManagerBuiltLikeMainRefusesAnInvalidTokenAudienceBlock(t *testing.T)
 func TestTokenAudienceCountersAreBuiltFromTheMicroservice(t *testing.T) {
 	ms := &core.Microservice{FunctionalArea: "user-management"}
 	m, err := newIdentityManager(ms, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
-		mscfg.InfrastructureConfiguration{TokenAudience: mscfg.TokenAudienceConfiguration{Enforcement: "enforce"}}, mscfg.TokenAudienceObserve)
+		mscfg.InfrastructureConfiguration{TokenAudience: mscfg.TokenAudienceConfiguration{Enforcement: "enforce"}})
 	require.NoError(t, err)
 	require.Equal(t, mscfg.TokenAudienceEnforce, m.ResourceEnforcement())
 }
@@ -78,11 +78,9 @@ func TestTheScopeRuleComesFromTheEnvironment(t *testing.T) {
 			} else {
 				t.Setenv(envUnscopedClientCredentials, *tc.value)
 			}
-			mode, err := readUnscopedClientCredentials()
-			require.NoError(t, err)
 			// The document a v1.17 install wrote: the old key at the only value it took.
 			m, err := newIdentityManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
-				mscfg.InfrastructureConfiguration{TokenAudience: mscfg.TokenAudienceConfiguration{UnscopedClientCredentials: "observe"}}, mode)
+				mscfg.InfrastructureConfiguration{TokenAudience: mscfg.TokenAudienceConfiguration{UnscopedClientCredentials: "observe"}})
 			require.NoError(t, err)
 			require.Equal(t, tc.want, m.UnscopedClientCredentials())
 		})

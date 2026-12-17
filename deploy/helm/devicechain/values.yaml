@@ -1523,9 +1523,11 @@ functionalAreas:
     # enforce (the default from v1.13) refuses a mint outside the caller's ceiling with
     # HTTP 403; observe only counts it and issues the token as v1.12 did.
     serviceTokenCeilingMode: enforce
-    # client_credentials requests that name a resource without a scope. observe counts and logs
-    # them; enforce refuses them with invalid_scope. In v2.0, refusal becomes the default.
-    unscopedClientCredentials: observe
+    # client_credentials requests that name a resource without a scope. observe (the default when
+    # the key is absent) counts and logs them; enforce refuses them with invalid_scope. In v2.0,
+    # refusal becomes the default. Left out here so that the chart can refuse a null, which Helm
+    # would otherwise drop and leave the default in force.
+    # unscopedClientCredentials: enforce
     # Tenant-purge coordinator. Deleting a tenant cuts its access immediately and
     # marks its row; this loop then erases its data across every store and removes
     # the row, which is what releases its token for reuse.

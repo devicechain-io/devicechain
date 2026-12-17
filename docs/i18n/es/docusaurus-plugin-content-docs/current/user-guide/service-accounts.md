@@ -137,7 +137,17 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
   https://dc.example.com/api/user-management/oauth/token
 ```
 
-Una solicitud con `resource` y sin `scope` está **obsoleta**. Lo que ocurre con ella depende del ajuste `functionalAreas.user-management.unscopedClientCredentials` de la instancia. Con `observe`, el valor predeterminado, sigue funcionando y el token lleva todas las autoridades de los roles de la cuenta; la plataforma la cuenta en `devicechain_usermanagement_oauth_unscoped_client_credentials_total` como `would_reject` y escribe un aviso con el nombre de tu cliente. Desde `v1.18` un operador puede configurar `enforce`, y entonces la solicitud se rechaza con `invalid_scope` y se cuenta como `rejected`. La próxima versión mayor la rechaza de forma predeterminada. Un token con ámbito lleva solo las autoridades de lectura del ámbito. Una integración que tiene que escribir debe omitir el `resource` y obtener un token sin vínculo.
+Una solicitud con `resource` y sin `scope` está **obsoleta**. Lo que ocurre con ella depende del ajuste `functionalAreas.user-management.unscopedClientCredentials` de la instancia. Con `observe`, el valor predeterminado, sigue funcionando y el token lleva las autoridades admisibles de la cuenta: las de sus roles, salvo las que una máquina no puede tener. El token de una cuenta de agente lleva solo las autoridades de lectura de sus roles. La plataforma cuenta la solicitud en `devicechain_usermanagement_oauth_unscoped_client_credentials_total` como `would_reject` y escribe un aviso con el nombre de tu cliente. Desde `v1.18` un operador puede configurar `enforce`, y entonces la solicitud se rechaza con `invalid_scope` y se cuenta como `rejected`. La próxima versión mayor la rechaza de forma predeterminada. Un token con ámbito lleva solo las autoridades de lectura del ámbito. Una integración que tiene que escribir debe omitir el `resource` y obtener un token sin vínculo.
+
+:::note Para operadores: cuándo es completo el rechazo
+Al configurar `enforce`, cada pod de user-management cambia cuando se sustituye, y las solicitudes
+se reparten entre todos. El rechazo solo es fiable cuando **todas** las réplicas de user-management
+que atienden solicitudes ejecutan `v1.18` o posterior con `enforce`. Hasta entonces, una réplica que
+siga en `observe` puede emitir el token. Los tokens ya emitidos siguen siendo válidos hasta que
+caducan. Fijar user-management a una imagen anterior, o revertirlo, vuelve a permitir la emisión.
+Tras restaurar en un clúster nuevo, configura el valor otra vez: consulta
+[Recuperar una instancia](../deployment/disaster-recovery.md#recover).
+:::
 
 Una solicitud cuyo `resource` la instancia no sirve se rechaza con `invalid_target`, desde `v1.3`. `v1.4` rechaza `enforcement: observe`, que `v1.2` y `v1.3` aceptaban como exclusión voluntaria. En el endpoint de token, una solicitud con más de un `resource`, o con uno que no es una URL `https` absoluta (`http` solo se acepta para `localhost`, `127.0.0.1` y `::1`), se rechaza hoy.
 

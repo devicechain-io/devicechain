@@ -44,7 +44,7 @@ func newBreakGlassRig(t *testing.T) *breakGlassRig {
 	})
 	require.NoError(t, err)
 	m, err := newIdentityManager(nil, w.db, nil, w.secrets, 0, 0, "", identity.BootstrapConfig{}, checker,
-		mscfg.InfrastructureConfiguration{}, mscfg.TokenAudienceObserve)
+		mscfg.InfrastructureConfiguration{})
 	require.NoError(t, err)
 	configureMfa(m, startMfaBroker(t), nil, nil)
 	return &breakGlassRig{w: w, m: m, envVars: map[string]string{

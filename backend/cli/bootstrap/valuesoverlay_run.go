@@ -95,6 +95,32 @@ func sayValuesOverlay(c console, st *State) {
 	if st.DryRun && valuesOverlayChanges(st) {
 		c.wouldDo("record the values overlay in the instance declaration")
 	}
+	if line := scopeRuleNotice(st); line != "" {
+		c.println(color.YellowString("  warning: %s", line))
+	}
+}
+
+// firstScopeRuleRelease is the first release whose user-management reads the OAuth scope rule.
+const firstScopeRuleRelease = "1.18.0"
+
+// scopeRuleNotice says that the overlay asks user-management to refuse unscoped
+// client_credentials requests while the images this run deploys are too old to do it: an older
+// pod ignores the setting and keeps issuing the tokens. A build that is not a release tag is
+// outside the release order and is not judged.
+func scopeRuleNotice(st *State) string {
+	areas, _ := st.ValuesOverlay["functionalAreas"].(map[string]interface{})
+	identity, _ := areas["user-management"].(map[string]interface{})
+	if identity["unscopedClientCredentials"] != "enforce" {
+		return ""
+	}
+	target, ok := releaseCore(st.ImageVersion)
+	first, _ := releaseCore(firstScopeRuleRelease)
+	if !ok || compareCore(target, first) >= 0 {
+		return ""
+	}
+	return fmt.Sprintf("functionalAreas.user-management.unscopedClientCredentials is enforce, but user-management %s "+
+		"ignores it and still issues these tokens. Move to v%s or later (--version) for it to take effect.",
+		st.ImageVersion, firstScopeRuleRelease)
 }
 
 // precheckValuesOverlay renders the chart with the overlay in place, before anything is

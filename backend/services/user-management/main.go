@@ -159,8 +159,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	unscoped, err := readUnscopedClientCredentials()
-	if err != nil {
+	// newIdentityManager reads the mode it applies. A bad one stops startup here, before the
+	// migrations run.
+	if _, err := readUnscopedClientCredentials(); err != nil {
 		return err
 	}
 
@@ -347,7 +348,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 	IdentityManager, err = newIdentityManager(Microservice, RdbManager, lock, secretStore, accessTTL, refreshTTL,
 		Configuration.Auth.IssuerUrl, bootstrapConfig(Configuration), credentials,
-		Microservice.InstanceConfiguration.Infrastructure, unscoped)
+		Microservice.InstanceConfiguration.Infrastructure)
 	if err != nil {
 		return err
 	}
