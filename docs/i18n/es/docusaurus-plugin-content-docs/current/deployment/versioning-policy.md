@@ -143,16 +143,18 @@ En **v1.10**, la superficie de dispositivos se llama cambios masivos: la consult
 sus campos y valores de enumeración, y `dcctl bulk-change readiness`. Los nombres obsoletos
 `fleetOperationReadiness`, `FleetOperationReadiness`, `FleetOperationEnforcement` y
 `dcctl fleet-op readiness` siguen funcionando por compatibilidad, incluidos los clientes v1.9.
-El cambio de nombre no reinicia el plazo de vista previa. Promoción: **dos versiones menores después de entrar (predeterminada)**. Requieren `fleet:operate`; se rechazan
+El cambio de nombre no reinicia el plazo de vista previa.
+La cobertura se aplica desde **v1.11** según la regla predeterminada de dos versiones menores. Requieren `fleet:operate`; se rechazan
 los miembros con ámbito limitado.
 
-En **v1.10** los propios cambios masivos entran en vista previa: las consultas `bulkChange`,
+En **v1.10** las operaciones originales de cambios masivos entraron en vista previa: las consultas `bulkChange`,
 `bulkChanges`, `bulkChangeLines`, `planBulkChange`, `previewBulkChangeResume` y
 `previewBulkChangeReversal`, las mutaciones `createBulkChange`, `startBulkChange`,
 `pauseBulkChange`, `resumeBulkChange`, `abortBulkChange`, `reverseBulkChange` y
 `resolveAmbiguousBulkChangeLines`, con sus tipos, entradas, valores de enumeración y códigos de
-error dedicados, y los comandos `dcctl bulk-change` distintos de `readiness` y `evidence`. Promoción: **dos
-versiones menores después de entrar (predeterminada)**. Planificar, crear, iniciar, reanudar,
+error dedicados, y los comandos originales de `dcctl bulk-change`, salvo `readiness`, `state` y `evidence`.
+La cobertura se aplica desde **v1.12** según la regla predeterminada de dos versiones menores.
+Planificar, crear, iniciar, reanudar,
 revertir y resolver requieren `device:write` y `fleet:operate`; pausar y abortar requieren
 `device:write`; las lecturas requieren `device:read`. Se rechazan las identidades de agente y de
 servicio y los miembros con ámbito limitado.
@@ -182,19 +184,21 @@ imprime (`db-secret`, `migration`, `privileges`, `serving-pods`, `config-wiring`
 interfaz servida de la plataforma: lee el clúster. Promoción: **dos versiones menores después de su
 entrada (predeterminado)**.
 
-En **v1.11** las instantáneas de destino de flota entran en el nivel de vista previa: las consultas
+En **v1.11** las instantáneas de destino de flota entraron en vista previa: las consultas
 `fleetTargetSnapshot` y `fleetTargetSnapshotMembers` y la mutación `createFleetTargetSnapshot`, con
 sus tipos, su entrada y sus códigos de error dedicados (consulta
-[Instantáneas de destino de flota](../reference/graphql-api.md#fleet-target-snapshots)). Promoción:
-**dos versiones menores después de su entrada (predeterminado)**. Las tres requieren `device:read`;
+[Instantáneas de destino de flota](../reference/graphql-api.md#fleet-target-snapshots)).
+La cobertura se aplica desde **v1.13** según la regla predeterminada de dos versiones menores.
+Las tres requieren `device:read`;
 un miembro con ámbito limitado queda restringido a un grupo que su acceso nombra, y las identidades
 de agente y de servicio no pueden crear una instantánea.
 
-En **v1.12** los resúmenes de estado de flota entran en el nivel de vista previa: la consulta
+En **v1.12** los resúmenes de estado de flota entraron en vista previa: la consulta
 `fleetStateSummary` con sus tipos, su entrada y su enumeración dedicados, y el comando
 `dcctl bulk-change state` con sus opciones y su salida (consulta
-[Resúmenes de estado de flota](../reference/graphql-api.md#fleet-state-summaries)). Promoción:
-**dos versiones menores después de su entrada (predeterminado)**. La consulta requiere
+[Resúmenes de estado de flota](../reference/graphql-api.md#fleet-state-summaries)).
+La cobertura se aplica desde **v1.14** según la regla predeterminada de dos versiones menores.
+La consulta requiere
 `device:read`; a un miembro con ámbito limitado solo se le cuentan los dispositivos que puede leer.
 
 En **v1.10** `dcctl setup local` entra en el nivel de vista previa: los comandos `dcctl setup` y
@@ -208,12 +212,12 @@ Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` s
 
 En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. La consulta de solo lectura `controlAdmission`, que requiere `device:read` en su lugar, se incorpora con ellas: responde qué diría la admisión de control sobre un efecto, solo como evidencia. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [retenciones de control](../guides/control-holds.md).
 
-En **v1.14** la evidencia firmada de cambios masivos entra en vista previa: la consulta
+En **v1.14** la evidencia firmada de cambios masivos entró en vista previa: la consulta
 `bulkChangeEvidenceExport` de device-management con su tipo y códigos dedicados, la ruta de descarga
 y el formato del archivo de evidencia, `initializeBulkChangeEvidenceIssuer` y
 `bulkChangeEvidenceTrust` de la API de administración, y `dcctl bulk-change evidence` con sus
-subcomandos, opciones y salida. Promoción: **dos versiones menores después de entrar
-(predeterminada)**. Consulta [evidencia firmada](../guides/bulk-changes.md#signed-evidence).
+subcomandos, opciones y salida.
+La cobertura se aplica desde **v1.16** según la regla predeterminada de dos versiones menores. Consulta [evidencia firmada](../guides/bulk-changes.md#signed-evidence).
 
 En **v1.14** los enlaces públicos de paneles entran en vista previa: la consulta
 `dashboardShareLinks` de dashboard-management y sus mutaciones `createDashboardShareLink`,
@@ -223,12 +227,25 @@ visor público `/dash/share.html` y las operaciones `sharedDashboard`, `sharedLa
 (predeterminada)**. Consulta
 [enlaces públicos de paneles](../user-guide/dashboards.md#public-dashboard-share-links).
 
-En **v1.16** el descubrimiento de capacidades de cambios masivos por instantánea entra en vista previa:
+En **v1.16** el descubrimiento de capacidades de cambios masivos por instantánea entró en vista previa:
 la consulta `bulkChangeSnapshotCapabilities` de device-management con su tipo
 `BulkChangeSnapshotCapabilities`. Informa de la versión del contrato de revisión, el protocolo del
 controlador, los tipos admitidos y los límites por separado de si el inicio por instantánea está
-activado. Requiere `fleet:operate`; los miembros con ámbito se rechazan. Promoción: **dos versiones
-menores después de entrar (predeterminada)**.
+activado. Requiere `fleet:operate`; los miembros con ámbito se rechazan.
+El descubrimiento sigue en vista previa en v1.17 y quedará cubierto a partir de **v1.18** según la regla predeterminada de dos versiones menores.
+
+Las siguientes ampliaciones de los [cambios masivos](../guides/bulk-changes.md) están en vista previa
+y todavía no tienen fecha de promoción.
+Las operaciones y opciones existentes conservan sus garantías originales.
+
+| Ampliación | Entrada en vista previa |
+| --- | --- |
+| `facets.set` con listas explícitas de dispositivos, incluido el uso con `dcctl bulk-change` | v1.16 |
+| `devices.setEnabled` y `groups.membership` con listas explícitas de dispositivos | v1.17 |
+| Ejecución opcional de `config.set` sobre una instantánea con `snapshotToken`, `snapshotKeys` y `snapshotWaves` en `createBulkChange` | v1.17 |
+| Límites de instantáneas por nivel en `tenantGovernance` (`fleetTargetsPerOperation`, `fleetUnpostedLines`, `fleetEvidenceOpenLines`, `fleetRetainedLines` y `fleetAttemptsPerSecond`) | v1.17 |
+
+Cada una se promueve mediante una nota en la versión que la cubre, no por calendario.
 
 En **v1.17**, dos consultas de administración entran en vista previa. `tenantInferenceUsage` de
 ai-inference informa de las solicitudes de inferencia admitidas y `tenantConnectorUsage` de

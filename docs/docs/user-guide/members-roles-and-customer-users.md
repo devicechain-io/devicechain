@@ -159,7 +159,16 @@ every tenant authority, including ones added in later releases.
 
 {/* TODO(screenshot): role-detail, a tenant role with the grouped authority checklist. */}
 
-`fleet:operate` authorizes [bulk changes](../guides/bulk-changes.md) and their readiness check. A bulk change also needs `device:write`. It is not seeded into any built-in role, though `*` already satisfies it. Grant it to custom roles only after the upgrade has finished rolling out: an older user-management pod rejects any role edit containing an unknown authority, even an unrelated edit to a role that already holds it.
+[Bulk changes](../guides/bulk-changes.md) require different permissions for each operation.
+
+| Operation | Required permissions |
+| --- | --- |
+| Check readiness or discover snapshot capabilities | `fleet:operate` |
+| Read bulk changes or their lines | `device:read` |
+| Plan, create, start, resume, reverse or resolve ambiguous lines | `device:write` and `fleet:operate` |
+| Pause or abort | `device:write` |
+
+No built-in role explicitly grants `fleet:operate`, though `*` already satisfies it. Grant it to custom roles only after the rolling upgrade finishes. An older user-management pod rejects any edit to a role that contains an unknown permission, even if the edit changes something else.
 
 `intent:read` and `intent:write` belong to declared intents, served by the automation area (a Preview) where that area is deployed. `intent:read` lets a role read the area's limits, the tenant's intents and their versions, and each published intent's status, recorded plans and shadow report: what the intent would do if it acted, counted from the desired record (the configuration DeviceChain holds for each device, not what the device has reported); `intent:write` lets it create, edit, publish, roll back, suspend, resume and retire them. Publishing and rolling back also need `device:read`, and suspending is allowed with `alarm:write` instead of `intent:write`. Only a person changes an intent: agents and service tokens are refused every change. Previewing an intent document with `previewIntent`, which stores nothing, needs `intent:write` and `device:read` together, because its answer reports on the devices the document targets; it is refused to agents and service tokens too. Neither is seeded into any built-in role or given to every member, though `*` already satisfies both. As with `fleet:operate`, grant them to custom roles only after the upgrade has finished rolling out.
 
