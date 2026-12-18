@@ -2458,7 +2458,13 @@ CREATE TABLE "device-management".devices (
  installed_accuracy numeric(12,4),
  installed_source text,
  installed_updated_at timestamp with time zone,
- state_generation bigint
+ state_generation bigint,
+ esim_eid text,
+ esim_iccid text,
+ esim_active_profile text,
+ esim_connectivity_provider text,
+ esim_source text,
+ esim_observed_at timestamp with time zone
 );
 CREATE TABLE "device-management".effect_permits (
  tenant_id character varying(128) NOT NULL,
@@ -3209,6 +3215,8 @@ CREATE UNIQUE INDEX uix_device_revocation_lists_identity ON "device-management".
 CREATE UNIQUE INDEX uix_device_trust_anchors_tenant_fingerprint ON "device-management".device_trust_anchors USING btree (tenant_id, fingerprint_sha256) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_device_trust_anchors_tenant_token ON "device-management".device_trust_anchors USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_device_types_tenant_token ON "device-management".device_types USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_devices_tenant_esim_eid ON "device-management".devices USING btree (tenant_id, esim_eid) WHERE ((deleted_at IS NULL) AND (esim_eid IS NOT NULL));
+CREATE UNIQUE INDEX uix_devices_tenant_esim_iccid ON "device-management".devices USING btree (tenant_id, esim_iccid) WHERE ((deleted_at IS NULL) AND (esim_iccid IS NOT NULL));
 CREATE UNIQUE INDEX uix_devices_tenant_external_id ON "device-management".devices USING btree (tenant_id, external_id) WHERE ((deleted_at IS NULL) AND (external_id IS NOT NULL));
 CREATE UNIQUE INDEX uix_devices_tenant_token ON "device-management".devices USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_dr_scope_ref ON "device-management".detection_rule_scope_refs USING btree (device_profile_id, rule_token);

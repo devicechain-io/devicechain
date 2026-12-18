@@ -1,0 +1,188 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package graphql
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	esimEID        = "89049032123451234512345678901235"
+	esimICCID      = "8947010000123456784"
+	otherESIMEID   = "89049032000000000000000000001230"
+	otherESIMICCID = "8947010000123456792"
+	esimReadQuery  = `query($tokens: [String!]!) {
+		devicesByToken(tokens: $tokens) { token esim { eid iccid activeProfile connectivityProvider source observedAt } }
+	}`
+	esimSearchQuery = `query($criteria: DeviceSearchCriteria!) {
+		devices(criteria: $criteria) { results { token esim { eid iccid } } pagination { totalRecords } }
+	}`
+)
+
+func setTestESIM(t *testing.T, f scopeFixture, ctx context.Context, device string) {
+	t.Helper()
+	recordTestESIM(t, f, ctx, device, esimEID, esimICCID+"F", "example carrier")
+}
+
+func recordTestESIM(t *testing.T, f scopeFixture, ctx context.Context, device, eid, iccid, provider string) {
+	t.Helper()
+	rows, err := f.api.DevicesByToken(ctx, []string{device})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	profile := "metering"
+	observed := time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)
+	changed, err := f.api.RecordESIMObservation(ctx, rows[0].ID, model.ESIMInventory{
+		EID: &eid, ICCID: &iccid, ActiveProfile: &profile, ConnectivityProvider: &provider,
+		Source: model.ESIMDeviceReport, ObservedAt: &observed,
+	})
+	require.NoError(t, err)
+	require.True(t, changed)
+}
+
+func TestESIMWireMasksIdentifiers(t *testing.T) {
+	f := newScopeFixture(t)
+	setTestESIM(t, f, f.operator(), "acme-pump")
+	args := map[string]any{"tokens": []any{"acme-pump"}}
+	check := func(ctx context.Context, eid, iccid string) {
+		t.Helper()
+		got := serve(t, ctx, esimReadQuery, args)
+		require.Empty(t, got.errs)
+		rows := got.data["devicesByToken"].([]any)
+		require.Len(t, rows, 1)
+		require.Equal(t, map[string]any{"eid": eid, "iccid": iccid, "activeProfile": "metering",
+			"connectivityProvider": "example carrier", "source": "DEVICE_REPORT",
+			"observedAt": "2026-12-18T08:00:00Z"}, rows[0].(map[string]any)["esim"])
+	}
+	check(f.caller(auth.DeviceRead), "****1235", "****6784")
+	check(f.scopedCaller("customer:acme", auth.DeviceRead, auth.DeviceESIMIdentifiersRead), esimEID, esimICCID)
+
+	got := serve(t, f.caller(auth.DeviceRead), esimReadQuery, map[string]any{"tokens": []any{"globex-pump"}})
+	require.Empty(t, got.errs)
+	require.Equal(t, []any{map[string]any{"token": "globex-pump", "esim": nil}}, got.data["devicesByToken"])
+}
+
+func searchESIM(t *testing.T, ctx context.Context, filters map[string]any) served {
+	t.Helper()
+	filters["pageNumber"], filters["pageSize"] = 1, 100
+	return serve(t, ctx, esimSearchQuery, map[string]any{"criteria": filters})
+}
+
+func assertESIMSearch(t *testing.T, got served, want ...string) {
+	t.Helper()
+	require.Empty(t, got.errs)
+	page := got.data["devices"].(map[string]any)
+	require.Equal(t, float64(len(want)), page["pagination"].(map[string]any)["totalRecords"])
+	rows := page["results"].([]any)
+	require.Len(t, rows, len(want))
+	for i, token := range want {
+		require.Equal(t, token, rows[i].(map[string]any)["token"])
+	}
+}
+
+func TestESIMWireExactFiltersRequirePermission(t *testing.T) {
+	f := newScopeFixture(t)
+	setTestESIM(t, f, f.operator(), "acme-pump")
+	reader := f.scopedCaller("customer:acme", auth.DeviceRead)
+	holder := f.scopedCaller("customer:acme", auth.DeviceRead, auth.DeviceESIMIdentifiersRead)
+	for key, value := range map[string]string{"eid": esimEID, "iccid": esimICCID} {
+		for _, probe := range []string{value, "malformed"} {
+			got := searchESIM(t, reader, map[string]any{key: probe})
+			require.Equal(t, "FORBIDDEN", codeOf(got))
+			require.NotContains(t, got.errs[0].Message, probe)
+		}
+		assertESIMSearch(t, searchESIM(t, holder, map[string]any{key: value}), "acme-pump")
+	}
+	assertESIMSearch(t, searchESIM(t, f.caller(auth.DeviceRead), map[string]any{"hasEsim": false}), "globex-pump")
+}
+
+func TestESIMWireRespectsTenantAndCustomerScope(t *testing.T) {
+	f := newScopeFixture(t)
+	otherTenant := f.withClaims(&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "other-tenant", Authorities: []string{"*"}})
+	_, err := f.api.CreateDeviceType(otherTenant, &model.DeviceTypeCreateRequest{Token: "pump"})
+	require.NoError(t, err)
+	_, err = f.api.CreateDevice(otherTenant, &model.DeviceCreateRequest{Token: "other-pump", DeviceTypeToken: "pump"})
+	require.NoError(t, err)
+	setTestESIM(t, f, otherTenant, "other-pump")
+	setTestESIM(t, f, f.operator(), "acme-pump")
+	// Within one tenant the two customers' devices differ in every identifier but share the
+	// provider, so a filter that escaped the customer scope would return both.
+	recordTestESIM(t, f, f.operator(), "globex-pump", otherESIMEID, otherESIMICCID, "example carrier")
+
+	scoped := f.scopedCaller("customer:acme", auth.DeviceRead, auth.DeviceESIMIdentifiersRead)
+	for _, tc := range []struct {
+		caller context.Context
+		want   []string
+	}{
+		{scoped, []string{"acme-pump"}},
+		{otherTenant, []string{"other-pump"}},
+	} {
+		args := map[string]any{"tokens": []any{"acme-pump", "globex-pump", "other-pump"}}
+		got := serve(t, tc.caller, esimReadQuery, args)
+		require.Empty(t, got.errs)
+		rows := got.data["devicesByToken"].([]any)
+		require.Len(t, rows, 1)
+		require.Equal(t, tc.want[0], rows[0].(map[string]any)["token"])
+		require.NotNil(t, rows[0].(map[string]any)["esim"])
+		for _, filter := range []map[string]any{{"hasEsim": true}, {"esimProvider": "example carrier"},
+			{"eid": esimEID}, {"iccid": esimICCID + "F"}} {
+			assertESIMSearch(t, searchESIM(t, tc.caller, filter), tc.want...)
+		}
+	}
+}
+
+// Every row here is visible to the caller, so only the filter itself can keep one out.
+func TestESIMWireFiltersSelectWithinOneScope(t *testing.T) {
+	f := newScopeFixture(t)
+	_, err := f.api.CreateDevice(f.operator(), &model.DeviceCreateRequest{Token: "unobserved", DeviceTypeToken: "pump"})
+	require.NoError(t, err)
+	setTestESIM(t, f, f.operator(), "acme-pump")
+	recordTestESIM(t, f, f.operator(), "globex-pump", otherESIMEID, otherESIMICCID, "other carrier")
+	holder := f.caller(auth.DeviceRead, auth.DeviceESIMIdentifiersRead)
+	for _, tc := range []struct {
+		filter map[string]any
+		want   []string
+	}{
+		{map[string]any{"hasEsim": true, "esimProvider": "example carrier"}, []string{"acme-pump"}},
+		{map[string]any{"hasEsim": false}, []string{"unobserved"}},
+		{map[string]any{"esimProvider": "example carrier"}, []string{"acme-pump"}},
+		{map[string]any{"esimProvider": "other carrier"}, []string{"globex-pump"}},
+		{map[string]any{"esimProvider": "example"}, nil},
+		{map[string]any{"eid": esimEID}, []string{"acme-pump"}},
+		{map[string]any{"eid": otherESIMEID}, []string{"globex-pump"}},
+		{map[string]any{"iccid": esimICCID}, []string{"acme-pump"}},
+		{map[string]any{"iccid": otherESIMICCID + "F"}, []string{"globex-pump"}},
+		{map[string]any{"iccid": "8947010000123456800"}, nil},
+		{map[string]any{"eid": esimEID, "iccid": otherESIMICCID}, nil},
+	} {
+		assertESIMSearch(t, searchESIM(t, holder, tc.filter), tc.want...)
+	}
+	got := searchESIM(t, holder, map[string]any{"hasEsim": true})
+	require.Empty(t, got.errs)
+	require.Len(t, got.data["devices"].(map[string]any)["results"], 2)
+	require.Equal(t, float64(2), got.data["devices"].(map[string]any)["pagination"].(map[string]any)["totalRecords"])
+}
+
+// A mutation returns a Device to a caller who may hold only device:write.
+func TestESIMWireIsWithheldFromAWriteOnlyCaller(t *testing.T) {
+	f := newScopeFixture(t)
+	setTestESIM(t, f, f.operator(), "acme-pump")
+	const mutation = `mutation { updateDevice(token: "acme-pump", request: {description: "spare"}) { token esim { provider: connectivityProvider } } }`
+	for _, tc := range []struct {
+		caller context.Context
+		want   any
+	}{
+		{f.caller(auth.DeviceWrite), nil},
+		{f.caller(auth.DeviceWrite, auth.DeviceRead), map[string]any{"provider": "example carrier"}},
+	} {
+		got := serve(t, tc.caller, mutation, nil)
+		require.Empty(t, got.errs)
+		require.Equal(t, map[string]any{"token": "acme-pump", "esim": tc.want}, got.data["updateDevice"])
+	}
+}

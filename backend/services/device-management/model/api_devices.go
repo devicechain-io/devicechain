@@ -25,6 +25,7 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 // resolveProfileId maps an optional profile token to a profile id for the
@@ -1288,6 +1289,18 @@ func (api *Api) Devices(ctx context.Context, criteria DeviceSearchCriteria) (*De
 	if err := validateNameContains(criteria.NameContains); err != nil {
 		return nil, err
 	}
+	hasExactESIMFilter := criteria.EID != nil || criteria.ICCID != nil
+	var iccid *string
+	if hasExactESIMFilter {
+		if _, err := auth.AuthorizeScoped(ctx, auth.DeviceESIMIdentifiersRead); err != nil {
+			return nil, err
+		}
+		var err error
+		iccid, err = canonicalESIMIdentifiers(criteria.EID, criteria.ICCID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var aliasSearch *DeviceAliasInput
 	if criteria.Alias != nil {
 		normalized, err := normalizeAliasInputs([]DeviceAliasInput{*criteria.Alias})
@@ -1296,9 +1309,30 @@ func (api *Api) Devices(ctx context.Context, criteria DeviceSearchCriteria) (*De
 		}
 		aliasSearch = &normalized[0]
 	}
+	base := api.RDB.DB(ctx)
+	if hasExactESIMFilter || criteria.ESIMProvider != nil {
+		// Database errors can quote filter values, even when SQL tracing uses placeholders.
+		base = base.Session(&gorm.Session{Logger: logger.Discard})
+	}
 	results := make([]Device, 0)
-	db, pag := api.RDB.ListOf(ctx, &Device{}, func(result *gorm.DB) *gorm.DB {
+	db, pag := api.RDB.ListOfDB(base, &Device{}, func(result *gorm.DB) *gorm.DB {
 		result = whereNameContains(result, "devices", criteria.NameContains)
+		if criteria.HasESIM != nil {
+			if *criteria.HasESIM {
+				result = result.Where("esim_observed_at IS NOT NULL")
+			} else {
+				result = result.Where("esim_observed_at IS NULL")
+			}
+		}
+		if criteria.ESIMProvider != nil {
+			result = result.Where("esim_connectivity_provider = ?", *criteria.ESIMProvider)
+		}
+		if criteria.EID != nil {
+			result = result.Where("esim_eid = ?", *criteria.EID)
+		}
+		if iccid != nil {
+			result = result.Where("esim_iccid = ?", *iccid)
+		}
 		if criteria.DeviceType != nil {
 			result = result.Where("device_type_id = (?)",
 				api.RDB.DB(ctx).Model(&DeviceType{}).Select("id").Where("token = ?", criteria.DeviceType))
@@ -1325,6 +1359,9 @@ func (api *Api) Devices(ctx context.Context, criteria DeviceSearchCriteria) (*De
 	}, criteria.Pagination)
 	db.Find(&results)
 	if db.Error != nil {
+		if hasExactESIMFilter || criteria.ESIMProvider != nil {
+			return nil, errESIMRead
+		}
 		return nil, db.Error
 	}
 

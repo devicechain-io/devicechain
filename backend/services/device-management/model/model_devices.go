@@ -278,6 +278,9 @@ type Device struct {
 	// It is written only by SetInstalledPosition / ClearInstalledPosition (see the type).
 	InstalledPosition
 
+	// ESIM is written only by RecordESIMObservation. Exclude it from the device cache's JSON.
+	ESIM ESIMInventory `gorm:"embedded;embeddedPrefix:esim_" json:"-"`
+
 	// ExpectedSince is when the device's membership of its current profile began — the base
 	// of the detection engine's never-reported dead-man clock. A re-type of the device, or a
 	// re-point of its type onto another profile, stamps it; NULL means "since the device was
@@ -399,7 +402,11 @@ type DeviceSearchCriteria struct {
 	ExpectedProvisioningProfile *string
 	// Alias selects the device a sender's identifier names. The value is matched in its canonical
 	// spelling, so a DevEUI in either case finds the same device.
-	Alias *DeviceAliasInput
+	Alias        *DeviceAliasInput
+	HasESIM      *bool
+	ESIMProvider *string
+	EID          *string
+	ICCID        *string
 }
 
 // Search criteria for the devices of one customer: those with a live edge of one

@@ -1393,11 +1393,19 @@ export type DeviceSearchCriteria = {
   alias?: DeviceAliasInput | null | undefined;
   /** Return only devices of the device type with this token. An unknown token matches nothing. */
   deviceType?: string | null | undefined;
+  /** Match a full eUICC identifier of 32 digits. Requires device:esim:identifiers:read. */
+  eid?: string | null | undefined;
+  /** Match the observed connectivity provider label exactly. */
+  esimProvider?: string | null | undefined;
   /**
    * Return only devices earmarked for the provisioning profile with this token. An unknown
    * token matches nothing.
    */
   expectedProvisioningProfile?: string | null | undefined;
+  /** Filter by whether eSIM inventory has been recorded. */
+  hasEsim?: boolean | null | undefined;
+  /** Match a full active profile identifier of 18 to 20 digits. Requires device:esim:identifiers:read. */
+  iccid?: string | null | undefined;
   /**
    * Return only devices whose name or token contains this text, ignoring case (a name is
    * optional, so an unnamed device is found by its token). Blank matches all.
