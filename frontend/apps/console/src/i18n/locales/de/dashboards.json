@@ -1,4 +1,6 @@
 {
+  "widgetTypeAlarmTimeline": "Alarm-Zeitachse",
+  "widgetTypePresenceTransitions": "Verbindungswechsel",
   "widgetLabelExactSeed": "Exakter Startmesswert",
   "widgetHintExactSeed": "Den letzten tatsächlichen Messwert laden. Feste Zeiträume verwenden Messwerte aus dem gewählten Zeitraum. Auf der Statistikkarte gilt dies für den letzten Messwert.",
   "widgetLabelPreviousPeriod": "Änderung zur Vorperiode",

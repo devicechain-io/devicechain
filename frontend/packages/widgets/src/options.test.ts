@@ -270,6 +270,7 @@ describe('the option-read scan', () => {
       'widgets/markdown.tsx',
       ENTITY_INFO_SOURCE,
       'widgets/event-log.tsx',
+      'widgets/incident-widgets.tsx',
     ];
     expect(sorted(found)).toEqual(sorted(listed));
   });

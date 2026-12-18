@@ -184,6 +184,7 @@ export { sameLabel } from './same-label';
 
 export { ConnectionTracker, OFFLINE_AFTER_MS, type ConnectionHandle, type HubConnectionState } from './connection';
 export type { MapEntityLocation, MapEntityLocations } from './map-entities';
+export type { IncidentPage, PresenceTransition } from './internal/incident-reads';
 
 export {
   DashboardHub,

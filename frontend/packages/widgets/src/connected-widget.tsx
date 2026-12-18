@@ -21,6 +21,7 @@ import {
   UNKNOWN_WIDGET_TYPE,
   type MeasurementSample,
   type UnresolvedWidgetReason,
+  type MeasurementStreamState,
   type WidgetActions,
   type WidgetDataSource,
   type WidgetDescriptor,
@@ -42,7 +43,7 @@ import {
 import { isForbiddenError } from '@devicechain/client';
 import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 
-import { alarmSubscription, commandSubscription, groupsAlarmsByDeviceType, historyMode, hostReadsDatasource, measurementSpan, measurementIsMembersOnly, measurementWindow, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
+import { alarmSubscription, commandSubscription, groupsAlarmsByDeviceType, historyMode, hostReadsDatasource, incidentHistoryMode, measurementSpan, measurementIsMembersOnly, measurementWindow, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
 import { useHeld } from './use-held';
 import { accessStrings } from './access-strings';
 import { defaultWidgetRegistry } from './default-registry';
@@ -74,9 +75,9 @@ import type { FleetFeedProps } from './fleet-feed';
 import type { HistoryFeedProps } from './history-feed';
 import type { PresenceFeedProps } from './presence-feed';
 import { narrowActions, narrowCandidates, narrowSelect } from './widget-host';
-import { ImageHotspotSource } from './widgets/image-hotspots';
 import { MapDataSourceContext } from './map-runtime-context';
 import { DeviceInfoSource } from './device-info-source';
+import { WidgetDataSourceContext } from './widget-data-source';
 
 export interface ConnectedWidgetProps {
   widget: WidgetInstance;
@@ -330,13 +331,12 @@ function ChannelBody(props: ChannelProps) {
   }
 }
 
-// Static widgets receive no widget-level subscription. An image with hotspots can
-// ask the same source for the explicit device/measurement pairs it displays.
-function StaticConnectedWidget({ widget, hub, Component, actions }: ChannelProps) {
+// Widgets that manage their own reads use the same source as the board.
+function StaticConnectedWidget({ widget, hub, Component, actions, data = null }: ChannelProps & { data?: MeasurementStreamState | null }) {
   return (
-    <ImageHotspotSource.Provider value={hub}>
-      <Component widget={widget} data={null} actions={actions} />
-    </ImageHotspotSource.Provider>
+    <WidgetDataSourceContext.Provider value={hub}>
+      <Component widget={widget} data={data} actions={actions} />
+    </WidgetDataSourceContext.Provider>
   );
 }
 
@@ -353,11 +353,14 @@ const PresenceFeed = lazyChunk<typeof import('./widgets/presence-widgets')>(() =
 // never downloads it.
 const HistoryFeed = lazyChunk<typeof import('./widgets/history-widgets')>(() => import('./widgets/history-widgets')).component<never, HistoryFeedProps>('HistoryFeed');
 
+const EMPTY_READINGS: MeasurementStreamState = { latest: {}, samples: [], error: null };
+
 function MeasurementConnectedWidget(props: ChannelProps) {
   if (hostReadsDatasource(props.descriptor)) {
     const { widget, Component, actions } = props;
     return <Component widget={widget} data={{ latest: {}, samples: [], error: null }} actions={actions} />;
   }
+  if (incidentHistoryMode(props.descriptor)) return <StaticConnectedWidget {...props} data={EMPTY_READINGS} />;
   // A presence widget reads device-state, not readings: its own feed, whatever it is bound to (the
   // widget itself says so when a card meant for one device is bound to a group).
   if (presenceMode(props.descriptor)) {

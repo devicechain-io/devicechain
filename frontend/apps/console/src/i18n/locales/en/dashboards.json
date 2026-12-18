@@ -1,4 +1,6 @@
 {
+  "widgetTypeAlarmTimeline": "Alarm timeline",
+  "widgetTypePresenceTransitions": "Presence transitions",
   "widgetLabelExactSeed": "Exact startup reading",
   "widgetHintExactSeed": "Load the latest actual reading. Fixed windows use readings within the selected range. On a stat card, this applies to Latest.",
   "widgetLabelPreviousPeriod": "Previous-period change",

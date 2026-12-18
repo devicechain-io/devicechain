@@ -1,4 +1,6 @@
 {
+  "widgetTypeAlarmTimeline": "Cronología de alarmas",
+  "widgetTypePresenceTransitions": "Transiciones de presencia",
   "widgetLabelExactSeed": "Lectura inicial exacta",
   "widgetHintExactSeed": "Cargar la última lectura real. Los intervalos fijos usan lecturas del intervalo seleccionado. En una tarjeta de estadísticas, se aplica al valor más reciente.",
   "widgetLabelPreviousPeriod": "Cambio respecto al período anterior",

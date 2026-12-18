@@ -111,6 +111,10 @@ export function hostReadsDatasource(descriptor: WidgetDescriptor): boolean {
   return (policy(descriptor).hostRead as { const?: boolean } | undefined)?.const === true;
 }
 
+export function incidentHistoryMode(descriptor: WidgetDescriptor): boolean {
+  return (policy(descriptor).incidentHistory as { const?: boolean } | undefined)?.const === true;
+}
+
 // The acknowledged filter is stored as 'true' / 'false' (or absent = any).
 function parseAcknowledged(value: string | undefined): boolean | undefined {
   if (value === 'true') return true;
@@ -167,6 +171,6 @@ export function wantsEventMarkers(descriptor: WidgetDescriptor, widget: WidgetIn
 // stream only delivers what arrives after the board opens, so a device that reports every few
 // minutes would leave it saying there is no data while its readings are stored.
 export function takesHistorySeed(descriptor: WidgetDescriptor, widget: WidgetInstance): boolean {
-  return (descriptor.channel === 'measurement' && !hostReadsDatasource(descriptor)) ||
+  return (descriptor.channel === 'measurement' && !hostReadsDatasource(descriptor) && !incidentHistoryMode(descriptor)) ||
     (descriptor.channel === 'aggregate' && optString(widget.options, 'stat') === 'last');
 }

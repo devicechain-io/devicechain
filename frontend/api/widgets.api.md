@@ -3179,6 +3179,18 @@ re-export of WidgetTimeZoneProvider from @devicechain/widget-sdk
 export declare function absoluteLinkFor(href: string, a: AbsoluteRange): string;
 ```
 
+## `.:alarmTimelineWidget`
+
+```ts
+export declare const alarmTimelineWidget: import("@devicechain/widget-sdk").WidgetDefinition<"measurement", {
+    readonly title: {
+        readonly kind: 'string';
+        readonly labelId: 'widgetLabelTitle';
+        readonly doc: 'Optional title shown above the history.';
+    };
+}>;
+```
+
 ## `.:buildGaugeOption`
 
 ```ts
@@ -10810,6 +10822,18 @@ export declare function placeable(samples: readonly LocationSample[]): Placeable
 
 ```ts
 export declare function preloadWidgets(registry: WidgetRegistry, types: Iterable<string>): Promise<void>;
+```
+
+## `.:presenceTransitionsWidget`
+
+```ts
+export declare const presenceTransitionsWidget: import("@devicechain/widget-sdk").WidgetDefinition<"measurement", {
+    readonly title: {
+        readonly kind: 'string';
+        readonly labelId: 'widgetLabelTitle';
+        readonly doc: 'Optional title shown above the history.';
+    };
+}>;
 ```
 
 ## `.:projectToPanel`
