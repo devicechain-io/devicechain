@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
 vi.mock('@devicechain/client', () => ({
   subscribe: () => () => {},
   gql: (...args: unknown[]) => h.gql(...args),
+  isForbiddenError: () => false,
 }));
 
 function commandRow(over: Partial<CommandRow> = {}): CommandRow {
@@ -72,6 +73,29 @@ afterEach(() => {
 });
 
 describe('DashboardHub control channel', () => {
+  it('reuses the scoped command poll to refresh and reports failures until a successful retry', async () => {
+    h.gql.mockResolvedValue(page([]));
+    const hub = new DashboardHub({ resolver: newResolver() });
+    expect(hub.boardRefresh).toBeUndefined();
+    const refresh = hub.enableBoardRefresh();
+    const dispose = hub.subscribeCommands({ datasource: deviceSel('d1'), pageSize: 20 }, { next: () => {} });
+    await settle();
+    const first = refresh.snapshot().lastUpdated;
+    expect(first).not.toBeNull();
+
+    h.gql.mockRejectedValueOnce(new Error('connection lost'));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(refresh.snapshot()).toEqual({ lastUpdated: first, stale: true, canRefresh: true });
+    refresh.refresh();
+    await settle();
+    expect(h.gql).toHaveBeenCalledTimes(3);
+    expect(criteriaOf(2).deviceToken).toBe('d1');
+    expect(refresh.snapshot().lastUpdated).toBeGreaterThan(first!);
+    expect(refresh.snapshot().stale).toBe(false);
+    dispose();
+    expect(refresh.snapshot()).toEqual({ lastUpdated: null, stale: false, canRefresh: false });
+  });
+
   it('polls the target device commands and reports rows + total + resolved device', async () => {
     h.gql.mockResolvedValue(page([commandRow({ token: 'c' })], 3));
     const hub = new DashboardHub({ resolver: newResolver() });

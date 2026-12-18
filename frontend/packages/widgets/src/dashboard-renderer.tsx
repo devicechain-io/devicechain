@@ -38,6 +38,7 @@ import {
   UNKNOWN_WIDGET_TYPE,
   type BoardTarget,
   type CanvasBackground,
+  type BoardRefresh,
   type CanvasDensity,
   type CanvasPalette,
   type CanvasGrid,
@@ -54,6 +55,7 @@ import {
   type WidgetFrameSpec,
   type WidgetInstance,
 } from '@devicechain/dashboards';
+import { isForbiddenError } from '@devicechain/client';
 import {
   densityScale,
   OPERATOR_THEME_CLASS,
@@ -171,7 +173,7 @@ export function DashboardRenderer({
     () => timeRange ?? initialTimeRange(defaultSeconds),
     [timeRange, defaultSeconds],
   );
-  const { histories, reseed } = useWidgetHistories(widgets, seedHistory, registry, range);
+  const { histories, reseed } = useWidgetHistories(widgets, seedHistory, registry, range, hub.boardRefresh);
   const navigate = useMemo(() => openBoard && ((target: BoardTarget) => openBoard(target, range)), [openBoard, range]);
   // Each fixed window is its own board state: entering, leaving or moving one remounts the widgets,
   // so no live buffer (samples from after the window) and no held snapshot carries across it.
@@ -571,6 +573,7 @@ function useWidgetHistories(
   enabled: boolean,
   registry: WidgetRegistry,
   range: TimeRangeState,
+  boardRefresh?: BoardRefresh,
 ): { histories: Record<string, WidgetHistory | undefined>; reseed: (id: string) => void } {
   const [seeds, setSeeds] = useState<Record<string, Seed>>({});
   // widget id → the (selector, span, re-read) ask most recently REQUESTED for it. A fetch whose
@@ -581,7 +584,9 @@ function useWidgetHistories(
   // it cannot close the gap: it is handed over with the instant it was read up to, which is before
   // the interruption (useMeasurementStream).
   const reseeds = useRef<Record<string, number>>({});
+  const refreshes = useRef<Record<string, number>>({});
   const [reseedTick, bumpReseeds] = useState(0);
+  const watches = useRef(new Map<string, { key: string; feed: ReturnType<BoardRefresh['watch']> }>());
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -589,6 +594,15 @@ function useWidgetHistories(
       mounted.current = false;
     };
   }, []);
+  useEffect(() => {
+    if (!boardRefresh) return;
+    const active = watches.current;
+    return () => {
+      for (const { feed } of active.values()) feed.dispose();
+      active.clear();
+      requested.current = {};
+    };
+  }, [boardRefresh]);
 
   const reseed = useCallback((id: string) => {
     reseeds.current[id] = (reseeds.current[id] ?? 0) + 1;
@@ -610,6 +624,15 @@ function useWidgetHistories(
   const wantedKey = JSON.stringify([tag, wanted]);
 
   useEffect(() => {
+    const active = watches.current;
+    const wantedFeeds = new Map(
+      enabled && boardRefresh ? wanted.map(([id, key, span]) => [id, JSON.stringify([key, span, tag])]) : [],
+    );
+    for (const [id, watch] of active) {
+      if (wantedFeeds.get(id) === watch.key) continue;
+      watch.feed.dispose();
+      active.delete(id);
+    }
     // Preview (enabled=false) must not touch the backend; clear any prior seed so a
     // toggle from live→preview doesn't leave stale real history under synthetic data.
     if (!enabled) {
@@ -622,7 +645,8 @@ function useWidgetHistories(
     const next: Record<string, string> = {};
     for (const [id, key, span] of wanted) {
       // What was asked for: the selector, the span and the re-reads. Equal = fetched, or in flight.
-      const base = `${key}|${span ?? ''}|${tag}|`;
+      const manual = refreshes.current[id] ?? 0;
+      const base = `${key}|${span ?? ''}|${tag}|${manual}|`;
       const n = reseeds.current[id] ?? 0;
       // A read made while frozen ends at the freeze instant, so it answers no re-read: it is asked
       // as `p`, and resuming reads the outage back.
@@ -639,32 +663,44 @@ function useWidgetHistories(
       // selector with nothing, at once). That empty answer is not history across an outage, and
       // taken as one it would wipe what the chart drew before it: such a widget gets no seed.
       if (widget?.datasource?.kind !== 'device') continue;
+      const feedKey = wantedFeeds.get(id);
+      if (boardRefresh && feedKey !== undefined && !active.has(id)) {
+        const feed = boardRefresh.watch(() => {
+          refreshes.current[id] = (refreshes.current[id] ?? 0) + 1;
+          bumpReseeds((n) => n + 1);
+        });
+        active.set(id, { key: feedKey, feed });
+      }
+      const feed = active.get(id)?.feed;
       // A frozen board reads up to the freeze instant, so a range change while paused re-fetches
       // the same moment at the new span instead of sliding forward.
       const end = range.paused && range.pausedAt !== undefined ? range.pausedAt : now;
       // A widget that is not time-ranged reads its fixed hour back from the window's end under a
       // fixed window (the value AS OF that window), and back from now otherwise.
       const historyWindow =
-        span !== null ? historyWindowFor(span, end) : range.absolute ? historyWindowFor(DEFAULT_TIME_RANGE_SECONDS, end) : defaultHistoryWindow();
+        span !== null ? historyWindowFor(span, end) :
+          range.absolute || (range.paused && manual > 0) ? historyWindowFor(DEFAULT_TIME_RANGE_SECONDS, end) : defaultHistoryWindow();
       const current = () => mounted.current && requested.current[id] === asked;
-      void fetchWidgetHistory(widget, historyWindow, { rethrow: n > 0 }).then(
+      void fetchWidgetHistory(widget, historyWindow, { rethrow: n > 0 || feed !== undefined }).then(
         (samples) => {
           if (!current()) return; // superseded or unmounted
+          feed?.settle('ready');
           // `asOf`: what the read covers up to (the fixed hour reads to now, a moment after `now`).
           setSeeds((prev) => ({ ...prev, [id]: { key, window: tag, samples, asOf: end } }));
         },
-        () => {
-          // Only a re-read rejects. The seed on screen stays, the outage stays a gap, and it is
-          // read again later -- unless something newer has been asked for meanwhile, or the board
-          // has gone (current() says both).
-          setTimeout(() => current() && reseed(id), RESEED_RETRY_MS);
+        (error: unknown) => {
+          if (!current()) return;
+          const forbidden = isForbiddenError(error);
+          feed?.settle(forbidden ? 'unavailable' : 'failed');
+          // Keep the seed while a failed read is retried. The question must still be current.
+          if (n > 0 || (feed && !forbidden)) setTimeout(() => current() && reseed(id), RESEED_RETRY_MS);
         },
       );
     }
     requested.current = next;
     // `widgets`/`wanted` are read via wantedKey (value identity), not reference.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wantedKey, enabled, reseedTick, range.paused]);
+  }, [wantedKey, enabled, reseedTick, range.paused, boardRefresh]);
 
   // Hand each widget its seed ONLY if it was fetched for the selector the widget has now.
   const histories = useMemo(() => {

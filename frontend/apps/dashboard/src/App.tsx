@@ -39,7 +39,7 @@ import {
   type BoardTarget,
   type TimeRangeState,
 } from '@devicechain/dashboards';
-import { useDashboardHub, useSlotCandidates, useViewerBindings } from '@devicechain/widget-sdk';
+import { createBoardExport, useDashboardHub, useSlotCandidates, useViewerBindings } from '@devicechain/widget-sdk';
 import {
   AbsoluteIndicator,
   BoundDevicesNotice,
@@ -61,6 +61,7 @@ import { useTranslation } from 'react-i18next';
 import type { Basemap } from '@devicechain/client';
 
 import { ConnectionStatus } from './ConnectionStatus';
+import { BoardEvidence } from './BoardEvidence';
 import { LinkNotes } from './LinkNotes';
 import { Playlist } from './Playlist';
 import { SUPPORTED_LOCALES, setUserLocale } from './i18n/config';
@@ -1074,8 +1075,8 @@ export function View({
   /** Hide the chrome (header and its controls) and offer fullscreen instead. */
   kiosk?: boolean;
   /**
-   * With kiosk: show its floating connection badge and fullscreen button. ?chrome=0 hides the
-   * button, and the badge while the board is live; never a paused or disconnected state.
+   * With kiosk: show its floating controls. ?chrome=0 keeps only the paused, disconnected,
+   * and stale indicators when those states apply.
    */
   kioskChrome?: boolean;
   /**
@@ -1153,6 +1154,8 @@ export function View({
   // It holds no bindings: a selection reaches the renderer as new `bindings`, and only the
   // widgets bound to the re-pointed slot re-subscribe.
   const hub = useDashboardHub(resolver, authorities);
+  const refresh = useMemo(() => hub.enableBoardRefresh?.(), [hub]);
+  const [evidence] = useState(createBoardExport);
 
   // The viewer's time range and pause. The link wins over the board's own default for the span;
   // it is read once, so a viewer's later pick is never undone by a re-render.
@@ -1201,6 +1204,7 @@ export function View({
           >
             {/* chrome=0 hides it only while the board is live: a dropped board still says so. */}
             <ConnectionStatus hub={hub} onlyWhenDown={!kioskChrome} />
+            <BoardEvidence title={title} evidence={evidence} refresh={refresh} quiet={!kioskChrome} controls={kioskChrome} />
             {/* A wall board has no controls, but it must never be frozen without saying so. */}
             {timeRange.absolute ? (
               <AbsoluteIndicator absolute={timeRange.absolute} labels={timeLabels} />
@@ -1229,6 +1233,7 @@ export function View({
           <div style={{ flex: '1 1 auto', fontWeight: 600 }}>{title}</div>
           <TimeRangeBar state={timeRange} controls={timeRangeControls} labels={timeLabels} notice={rangeNotice} />
           <ConnectionStatus hub={hub} />
+          <BoardEvidence title={title} evidence={evidence} refresh={refresh} />
           <LocaleSwitcher />
           {onToggleTheme && (
             <HeaderButton onClick={onToggleTheme} data-shot="dash-theme-toggle">
@@ -1271,19 +1276,21 @@ export function View({
                 onRetry={bound.retry}
               />
             ) : (
-            <DashboardRenderer
-              definition={definition}
-              hub={hub}
-              registry={registry}
-              actions={hub}
-              bindings={bindings}
-              select={select}
-              candidates={candidates}
-              openBoard={onOpenBoard}
-              density={density ?? undefined}
-              palette={palette ?? undefined}
-              timeRange={timeRange}
-            />
+              <evidence.Provider>
+                <DashboardRenderer
+                  definition={definition}
+                  hub={hub}
+                  registry={registry}
+                  actions={hub}
+                  bindings={bindings}
+                  select={select}
+                  candidates={candidates}
+                  openBoard={onOpenBoard}
+                  density={density ?? undefined}
+                  palette={palette ?? undefined}
+                  timeRange={timeRange}
+                />
+              </evidence.Provider>
             )}
           </MapRuntimeProvider>
         </TenantBasemapProvider>

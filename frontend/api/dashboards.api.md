@@ -300,6 +300,16 @@ export type BindParamIssue = {
 };
 ```
 
+## `.:BoardFreshness`
+
+```ts
+export interface BoardFreshness {
+    lastUpdated: number | null;
+    stale: boolean;
+    canRefresh: boolean;
+}
+```
+
 ## `.:BoardRecording`
 
 ```ts
@@ -342,6 +352,24 @@ export interface BoardRecording {
         events: RecordedAlarmEvent[];
     };
     locations: RecordedLocationColumns;
+}
+```
+
+## `.:BoardRefresh`
+
+```ts
+export declare class BoardRefresh {
+    private readonly feeds;
+    private readonly listeners;
+    private state;
+    readonly snapshot: () => BoardFreshness;
+    readonly subscribe: (listener: () => void) => (() => void);
+    refresh(): void;
+    watch(reload?: () => void): {
+        settle: (outcome: 'ready' | 'failed' | 'unavailable') => void;
+        dispose: () => void;
+    };
+    private publish;
 }
 ```
 
@@ -789,6 +817,9 @@ export declare class DashboardDefinitionError extends Error {
 
 ```ts
 export declare class DashboardHub implements WidgetDataSource, WidgetActions {
+    private refreshTracker?;
+    get boardRefresh(): BoardRefresh | undefined;
+    enableBoardRefresh(): BoardRefresh;
     private readonly resolver;
     private readonly authorities;
     private readonly alarmReconcilers;
@@ -2776,6 +2807,7 @@ export interface WidgetClipboard {
 
 ```ts
 export interface WidgetDataSource {
+    readonly boardRefresh?: BoardRefresh;
     subscribeWidget(datasource: DatasourceSelector, sink: WidgetStreamSink): () => void;
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;
     subscribeCommands(subscription: CommandSubscription, sink: CommandStreamSink): () => void;
