@@ -189,7 +189,7 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 			if err := tx.Exec(`LOCK TABLE "command-delivery".commands IN SHARE MODE`).Error; err != nil {
 				return errors.Join(errControlDeferred, err)
 			}
-			if err := inspectCommandGuard(tx, true); err != nil {
+			if err := inspectHandoffGuard(tx); err != nil {
 				return errors.Join(errControlDeferred, err)
 			}
 			var owner commandIdentity
@@ -200,6 +200,11 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 			if err := api.currentBinding(tx, owner.ActivationBinding, time.Now()); err != nil {
 				return err
 			}
+		}
+		idle, err := dispatchIdle(tx, tenant)
+		if err != nil || !idle {
+			count = 1
+			return err
 		}
 		return tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", tenant, CommandSent.String()).Count(&count).Error
 	})

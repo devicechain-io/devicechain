@@ -361,7 +361,7 @@ func TestPostgresGrantDrainWaitsForLegacyClaim(t *testing.T) {
 	}
 	guards := []string{"commands", "command_control_verdicts"}
 	names := []string{"dc_enforce_dispatch_control_v2", "dc_lock_dispatch_coverage"}
-	require.NoError(t, inspectCommandGuard(db, true))
+	require.NoError(t, inspectHandoffGuard(db))
 	legacy := db.Begin()
 	require.NoError(t, legacy.Error)
 	defer legacy.Rollback()

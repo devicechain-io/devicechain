@@ -417,6 +417,9 @@ var tableSweepExemptions = map[string]string{
 	"device-management.control_budget_scopes": "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
 
 	"command-delivery.control_activation_identities": "command activation is not served. The owner migration and purge drill cover this private tenant fence.",
+	"command-delivery.command_dispatch_gates":        "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
+	"command-delivery.command_dispatch_reservations": "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
+	"command-delivery.control_handoff_receipts":      "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
 	"command-delivery.control_activation_releases":   "command activation is not served. The owner migration and purge drill cover this private release history.",
 
 	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
