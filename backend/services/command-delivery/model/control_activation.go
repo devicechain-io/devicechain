@@ -23,6 +23,13 @@ func (api *Api) checksControl() bool {
 	return control.Enforced || api.commandBoundary != nil
 }
 
+// BrokerDispatchEnforced resolves the authoritative local policy before the
+// broker chooses its claim path. A staged or unreadable tenant returns an error.
+func (api *Api) BrokerDispatchEnforced(ctx context.Context) (bool, error) {
+	active, err := api.commandActivation(api.RDB.DB(ctx))
+	return active.Verified, err
+}
+
 func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
 	var active control.Activation
 	if !api.checksControl() {

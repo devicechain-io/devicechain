@@ -1304,6 +1304,7 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	liveSQL, liveArgs := liveWhere(now)
 	heldSQL, heldArgs := dispatchableNowWhere(now)
 	ctx, capture := api.beginDispatchCapture(ctx, now)
+	capture.legacyBroker = true
 	var cmd Command
 	cmd.ID = id
 	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).

@@ -1,0 +1,94 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package processor
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+
+	"github.com/devicechain-io/dc-command-delivery/model"
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/google/uuid"
+)
+
+// BrokerHandoff is the in-process integration point for CD's reservation
+// owner. Binding reads the current activation, incarnation, placement, erasure
+// epochs and gate sequence. ReserveDispatch rechecks them before marking SENT.
+type BrokerHandoff struct {
+	Client  *cmddownlink.ReservationClient
+	Binding func(context.Context) (handoff.Binding, error)
+}
+
+// brokerDispatch returns false, nil only for an authoritative SHADOW policy.
+func (cproc *CommandDeliveryProcessor) brokerDispatch(ctx context.Context, cmd *model.Command, route routing) (bool, error) {
+	policy, ok := cproc.Api.(interface {
+		BrokerDispatchEnforced(context.Context) (bool, error)
+	})
+	if !ok {
+		return false, errors.New("broker dispatch policy cannot be verified")
+	}
+	enforced, err := policy.BrokerDispatchEnforced(ctx)
+	if err != nil || !enforced {
+		return false, err
+	}
+	return true, cproc.deliverReservedCommand(ctx, cmd, route)
+}
+
+func (cproc *CommandDeliveryProcessor) deliverReservedCommand(ctx context.Context, cmd *model.Command, route routing) error {
+	broker := cproc.BrokerHandoff
+	writer, ok := cproc.DeviceCommandsWriter.(messaging.CommandSendWriter)
+	if broker == nil || broker.Client == nil || broker.Binding == nil || !ok {
+		return errors.New("broker dispatch reservation is unavailable")
+	}
+	binding, err := broker.Binding(ctx)
+	if err != nil {
+		return err
+	}
+	if binding.Activation.Tenant != cmd.TenantId {
+		return errors.New("broker dispatch binding names a different tenant")
+	}
+	binding.RequestID = uuid.NewString()
+	request := handoff.ReserveRequest{
+		Binding: binding, CommandToken: cmd.Token,
+		Transport: handoff.MQTT, Site: handoff.SiteMQTT,
+	}
+	if cmd.DispatchNonce.Valid {
+		request.PreviousNonce = cmd.DispatchNonce.String
+	}
+	reservation, err := broker.Client.Reserve(ctx, request)
+	if err != nil {
+		return fmt.Errorf("reserve broker dispatch %s: %w", binding.RequestID, err)
+	}
+	attempt := reservation.Attempt()
+	var payload []byte
+	if cmd.Payload != nil {
+		payload = *cmd.Payload
+	}
+	// PayloadHash covers the stored payload bytes (empty when absent). The
+	// prepared broker writer separately binds the nonce, routing and envelope.
+	if attempt.CommandID != cmd.ID || !attempt.CreatedAt.Equal(cmd.CreatedAt) ||
+		attempt.DeviceToken != cmd.DeviceToken || !cmd.DeviceIncarnation.Valid || cmd.DeviceIncarnation.Int64 <= 0 ||
+		attempt.DeviceID != uint64(cmd.DeviceIncarnation.Int64) || attempt.Point != cmd.Name ||
+		attempt.PreviousStatus != cmd.Status || attempt.PayloadHash != sha256.Sum256(payload) {
+		return errors.Join(errors.New("broker dispatch reservation names a different command image"), reservation.Cancel(ctx))
+	}
+	msg, err := cproc.commandMessage(cmd, attempt.WinningNonce, route)
+	if err != nil {
+		return errors.Join(err, reservation.Cancel(ctx))
+	}
+	wireHash, publish, err := writer.PrepareDeviceSend(ctx, cmd.DeviceToken, msg)
+	if err != nil {
+		return errors.Join(err, reservation.Cancel(ctx))
+	}
+	// A later adapter confirmation needs its own reservation. Error recovery
+	// here replays settlement only, using the signed receipt in the outbox.
+	if err := reservation.Send(ctx, wireHash, publish); err != nil {
+		return fmt.Errorf("broker dispatch %s: %w", binding.RequestID, err)
+	}
+	return nil
+}

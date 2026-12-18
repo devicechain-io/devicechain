@@ -222,11 +222,12 @@ func WithDispatchRoute(ctx context.Context, route string) context.Context {
 }
 
 type dispatchCapture struct {
-	admission   *controljournal.Row
-	placement   rdb.EvidencePlacement
-	incarnation *rdb.TenantIncarnation
-	revision    uint64
-	at          time.Time
+	admission    *controljournal.Row
+	placement    rdb.EvidencePlacement
+	incarnation  *rdb.TenantIncarnation
+	revision     uint64
+	at           time.Time
+	legacyBroker bool
 	// resyncHold marks a pull, which can record a matching CONTROL_HOLD at the capture time
 	// even if the floor revision moved during the claim.
 	resyncHold bool
@@ -341,6 +342,9 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			return err
 		}
 		if active.Verified {
+			if control.Enforced && capture.legacyBroker {
+				return errControlDeferred
+			}
 			var cmd Command
 			read := claim.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Find(&cmd)
 			if read.Error != nil || read.RowsAffected != 1 {
@@ -463,6 +467,9 @@ func (api *Api) CheckDispatchHandoff(ctx context.Context, before *Command, nonce
 		active, err := api.commandActivation(tx)
 		if err != nil || !active.Verified {
 			return err
+		}
+		if control.Enforced {
+			return errControlDeferred
 		}
 		var current Command
 		err = tx.Clauses(clause.Locking{Strength: "SHARE"}).
