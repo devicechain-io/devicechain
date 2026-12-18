@@ -6,6 +6,8 @@
 package iam
 
 import (
+	"bytes"
+	"database/sql"
 	"fmt"
 	"math"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-user-management/schema"
@@ -67,6 +70,22 @@ func TestClaimsV20RequestReplayAndConflict(t *testing.T) {
 		SET expected_effective_revision=?`, int64(math.MaxInt64)).Error))
 	require.Equal(t, "22003", rdb.SQLState(db.Exec(`UPDATE iam_control_activation_requests
 		SET revision=?::bigint + 1`, int64(math.MaxInt64)).Error))
+	// A hash mismatch returns the same error even if replay wrongly ran in
+	// a savepoint. Plant the fence on another connection after the rollback.
+	// The outer transaction must read it instead of reusing a clear memo.
+	ctx := db.Statement.Context
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		epoch, err := replayJournalRequest(tx, key, bytes.Repeat([]byte{2}, 32))
+		require.ErrorIs(t, err, errActivationFenced)
+		require.Zero(t, epoch)
+		now := time.Now().UTC()
+		_, err = tenantpurge.PlantFence(ctx, db, plan, key.tenant, now, now, nil)
+		require.NoError(t, err)
+		require.ErrorIs(t, rdb.ReadFenceIfEnforced(ctx, tx, key.tenant), rdb.ErrTenantPurged)
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted}))
 	checkPurgeReplay(t, db, key)
 }
 
@@ -101,7 +120,61 @@ const insertReceiptV20 = `INSERT INTO iam_control_activation_receipts
 	proof_round,owner,subject,kind,erasure_epoch,census_hash,evidence_hash,evidence,observed_at,created_at)
 	VALUES (?,?,0,0,?,2,?,'SHADOW',?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`
 
+func checkFirstReceiptRace(t *testing.T) {
+	_, db, key := claimsStore(t, false)
+	require.NoError(t, db.Exec(insertRequestV20, key.tenant, key.incarnation, 1, key.id, fixtureHash).Error)
+	generation, err := claimJournalLease(db, key, "worker", 0, time.Minute)
+	require.NoError(t, err)
+	now, err := rdb.WallNow(db, time.Now)
+	require.NoError(t, err)
+	census := censusReceipt(key, now)
+	stage := census
+	stage.Owner, stage.Kind, stage.ErasureEpoch = controljournal.DeviceManagement, controljournal.ReceiptStaged, new(int64)
+	stage.CensusHash = bytes.Repeat([]byte{2}, 32)
+	stage.Evidence = []byte("stage")
+
+	// Queue both writers behind the tenant lock before letting either
+	// proceed. Distinct receipt keys rule out a primary-key collision.
+	holder := db.Begin()
+	require.NoError(t, holder.Error)
+	defer holder.Rollback()
+	_, err = lockControlTenant(holder, key.tenant)
+	require.NoError(t, err)
+	proofs := []controljournal.ActivationReceipt{census, stage}
+	results := make([]chan error, len(proofs))
+	for i, proof := range proofs {
+		results[i] = make(chan error, 1)
+		go func() {
+			results[i] <- appendJournalReceipt(db, "worker", generation, proof)
+		}()
+	}
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := holder.Raw(`SELECT count(DISTINCT pid) FROM pg_locks
+			WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			AND relation = 'iam_tenants'::regclass AND mode = 'RowShareLock' AND granted
+			AND cardinality(pg_blocking_pids(pid)) > 0`).Scan(&waiting).Error
+		return err == nil && waiting == len(proofs)
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, holder.Commit().Error)
+	errs := []error{<-results[0], <-results[1]}
+	winner := 0
+	if errs[0] != nil {
+		winner = 1
+	}
+	require.NoError(t, errs[winner])
+	require.ErrorIs(t, errs[1-winner], errActivationFenced)
+	var stored []journalReceipt
+	require.NoError(t, db.Find(&stored).Error)
+	require.Len(t, stored, 1)
+	require.Equal(t, proofs[winner].CensusHash, stored[0].CensusHash)
+	other := proofs[1-winner]
+	other.CensusHash = proofs[winner].CensusHash
+	require.NoError(t, appendJournalReceipt(db, "worker", generation, other))
+}
+
 func TestClaimsV20ReceiptBindingAndDecisionUniqueness(t *testing.T) {
+	t.Run("conflicting first receipts", checkFirstReceiptRace)
 	_, db, key := claimsStore(t, false)
 	require.NoError(t, db.Exec(insertRequestV20, key.tenant, key.incarnation, 1, key.id, fixtureHash).Error)
 	add := func(epoch int, id string, round int, owner, subject, kind string, erased any) error {
@@ -158,6 +231,11 @@ func TestClaimsV20PolicyRevisionConstraintsAndOldWriter(t *testing.T) {
 		require.NoError(t, pinnedJournalExec(old, "EXECUTE write_policy('acme',3,'ENFORCE')"))
 		return nil
 	}))
+	acme, err := s.ControlAdmissionPolicy(ctx, key.tenant)
+	require.NoError(t, err)
+	require.Equal(t, control.ModeEnforce, acme.Requested)
+	_, err = control.ResolveV112Mode(acme.Requested, acme.InstanceRequested)
+	require.ErrorIs(t, err, control.ErrInvalidPolicyMode)
 	peer, err := s.ControlAdmissionPolicy(ctx, "peer")
 	require.NoError(t, err)
 	require.Equal(t, control.ModeShadow, peer.Requested)

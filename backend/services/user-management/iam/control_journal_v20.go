@@ -46,25 +46,37 @@ func (k journalKey) request(db *gorm.DB) *gorm.DB {
 		Where("tenant_id = ? AND incarnation = ? AND request_id = ?", k.tenant, k.incarnation, k.id)
 }
 
-func (k journalKey) lockTenant(tx *gorm.DB) error {
-	id, err := lockControlTenant(tx, k.tenant)
-	if err != nil {
-		return err
-	}
-	if id != k.incarnation {
+// A savepoint rollback releases the fence lock but leaves the outer transaction's
+// clear memo intact. Own the transaction and read a fresh snapshot after lock
+// waits so the next writer sees the preceding writer's first receipt.
+func (k journalKey) transaction(db *gorm.DB, fn func(*gorm.DB) error) error {
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
 		return errActivationFenced
 	}
-	return rdb.ReadFenceIfEnforced(tx.Statement.Context, tx, k.tenant)
+	var opts *sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		id, err := lockControlTenant(tx, k.tenant)
+		if err != nil {
+			return err
+		}
+		if id != k.incarnation {
+			return errActivationFenced
+		}
+		if err := rdb.ReadFenceIfEnforced(tx.Statement.Context, tx, k.tenant); err != nil {
+			return err
+		}
+		return fn(tx)
+	}, opts)
 }
 
 // Look up the original epoch before comparing the caller's expected
 // revision, which may have been advanced by this very operation.
 func replayJournalRequest(db *gorm.DB, key journalKey, hash []byte) (int64, error) {
 	var row journalRequest
-	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := key.lockTenant(tx); err != nil {
-			return err
-		}
+	err := key.transaction(db, func(tx *gorm.DB) error {
 		if err := key.request(tx).Select("epoch, request_hash").Take(&row).Error; err != nil {
 			return err
 		}
@@ -85,18 +97,14 @@ func claimJournalLease(db *gorm.DB, key journalKey, owner string, generation int
 	if strings.TrimSpace(owner) == "" || generation < 0 || ttl < time.Microsecond {
 		return 0, errActivationFenced
 	}
-	// A savepoint can roll back after returning the generation to a worker.
-	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
-		return 0, errActivationFenced
-	}
 	var next int64
-	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := key.lockTenant(tx); err != nil {
-			return err
-		}
+	err := key.transaction(db, func(tx *gorm.DB) error {
 		var row journalRequest
 		err := key.request(tx).Select("lease_owner, lease_until, lease_generation").
 			Where("finished_at IS NULL").Clauses(clause.Locking{Strength: "UPDATE"}).Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errActivationFenced
+		}
 		if err != nil {
 			return err
 		}
@@ -145,20 +153,8 @@ func appendJournalReceipt(db *gorm.DB, worker string, generation int64, proof co
 	if generation <= 0 || worker == "" || !proof.ValidShape() {
 		return errActivationFenced
 	}
-	// At repeatable read the snapshot can predate a lock wait and hide the
-	// preceding writer's first receipt. A savepoint ignores isolation options.
-	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
-		return errActivationFenced
-	}
-	var opts *sql.TxOptions
-	if db.Dialector.Name() == "postgres" {
-		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
-	}
 	key := journalKey{proof.TenantId, proof.Incarnation, proof.RequestID}
-	return db.Transaction(func(tx *gorm.DB) error {
-		if err := key.lockTenant(tx); err != nil {
-			return err
-		}
+	return key.transaction(db, func(tx *gorm.DB) error {
 		var row journalRequest
 		err := key.request(tx).Select("lease_until").
 			Where("finished_at IS NULL AND lease_owner = ? AND lease_generation = ?", worker, generation).
@@ -216,5 +212,5 @@ func appendJournalReceipt(db *gorm.DB, worker string, generation int64, proof co
 			return errActivationFenced
 		}
 		return nil
-	}, opts)
+	})
 }
