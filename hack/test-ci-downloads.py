@@ -210,11 +210,11 @@ exit 42''',
             elapsed = time.monotonic() - started
         self.assertNotEqual(result.returncode, 0)
         self.assertLess(elapsed, 20)
-        # The shipped defaults are bounded below the step's own limit (5 minutes).
+        # The shipped defaults are bounded below the step's own `timeout 290`.
         text = (ROOT / "hack/ci-setup-tofu.sh").read_text()
         self.assertIn('TOFU_CURL_RETRY:-3', text)
         self.assertIn('TOFU_CURL_MAX_TIME:-60', text)
-        self.assertIn("timeout-minutes: 5", (ROOT / ".github/actions/setup-tofu/action.yml").read_text())
+        self.assertIn("run: timeout 290 bash", (ROOT / ".github/actions/setup-tofu/action.yml").read_text())
 
     def retry_run(self, diagnostic, success_on, attempts="4"):
         with tempfile.TemporaryDirectory() as work:

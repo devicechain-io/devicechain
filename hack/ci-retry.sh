@@ -35,7 +35,7 @@ transient() {
 only_errors() {
   local errs
   errs="$(grep -hE '^Error:' "$@" || true)"
-  [ -n "$errs" ] && ! printf '%s\n' "$errs" | grep -Eqv "$CI_RETRY_ONLY_ERRORS"
+  [ -n "$errs" ] && ! grep -Eqv "$CI_RETRY_ONLY_ERRORS" <<<"$errs"
 }
 
 # The digest-pinned Docker puller uses the same verdict before switching registries.

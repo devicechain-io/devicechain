@@ -27,11 +27,11 @@ runs:
 
     - name: Install OpenTofu
       shell: bash
-      # Well under the job's limit: a hang fails this step in minutes, not the whole job at its ceiling.
-      timeout-minutes: 5
       env:
         TOFU_VERSION: ${{ steps.pin.outputs.version }}
         TOFU_SHA256: ${{ steps.pin.outputs.sha256 }}
         TOFU_ARCHIVE: ${{ runner.temp }}/tofu-archive.zip
         TOFU_BIN_DIR: ${{ runner.temp }}/tofu-bin
-      run: bash "${GITHUB_ACTION_PATH}/../../../hack/ci-setup-tofu.sh" install
+      # Composite steps take no timeout-minutes, so the bound is `timeout`: a hang fails this step in
+      # minutes, not the whole job at its ceiling. 290s covers the 255s worst-case download.
+      run: timeout 290 bash "${GITHUB_ACTION_PATH}/../../../hack/ci-setup-tofu.sh" install
