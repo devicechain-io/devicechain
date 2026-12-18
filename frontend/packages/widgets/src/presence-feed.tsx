@@ -78,7 +78,14 @@ export function buildPresenceFleet(store: Pick<Store, 'roster' | 'states' | 'for
       seed: 'ready',
       observed: [],
       presence: state
-        ? { status: 'ready', active: state.active, lastActivityTime: state.lastActivityTime, inactivityTimeout: state.inactivityTimeout }
+        ? {
+            status: 'ready',
+            active: state.active,
+            lastActivityTime: state.lastActivityTime,
+            inactivityTimeout: state.inactivityTimeout,
+            ...(state.lastConnectTime !== undefined ? { lastConnectTime: state.lastConnectTime } : {}),
+            ...(state.lastDisconnectTime !== undefined ? { lastDisconnectTime: state.lastDisconnectTime } : {}),
+          }
         : states
           ? { status: 'unknown' }
           : error

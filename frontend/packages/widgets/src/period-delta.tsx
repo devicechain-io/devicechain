@@ -40,8 +40,11 @@ export function usePeriodDelta(
   useReadingRefresh(enabled && stat === 'last' && pausedAt === undefined, MINUTE_MS);
   const now = hub.now?.() ?? Date.now();
   const aggregates = aggregate?.result;
-  const start = stat === 'last' ? (pausedAt ?? (Math.floor(now / MINUTE_MS) + 1) * MINUTE_MS) - span * 1000
-    : aggregates?.status === 'ready' ? Date.parse(aggregates.startTime) : NaN;
+  const aggregateStart = aggregates?.status === 'ready' ? Date.parse(aggregates.startTime) : NaN;
+  const exactStart = (pausedAt ?? Math.ceil(now / MINUTE_MS) * MINUTE_MS) - span * 1000;
+  const start = stat === 'last'
+    ? pausedAt === undefined && Number.isFinite(aggregateStart) ? aggregateStart : exactStart
+    : aggregateStart;
   const length = stat === 'last' ? span * 1000 : aggregates?.status === 'ready' ? aggregates.spanSeconds * 1000 : 0;
   const name = current?.name;
   const timestamp = Date.parse(current?.time ?? '');

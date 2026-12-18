@@ -24,6 +24,7 @@ import {
   FIT_MIN_FONT_PX,
   fitValueFont,
   fitValueFontCss,
+  optBoolean,
   optString,
   spaceVar,
   useStickyChars,
@@ -33,7 +34,9 @@ import {
   type WidgetScale,
 } from '@devicechain/widget-sdk';
 
-import { bindControl, deliveryGroup, lastSent, payloadFor, type Binding, type LastSent } from '../command-control-core';
+import { bindControl, deliveryGroup, lastSent, payloadFor, type LastSent } from '../command-control-core';
+import { CommandActualState } from '../command-actual-state';
+import { useCommandReview } from '../command-review';
 import {
   ControlEmpty,
   ControlNotes,
@@ -44,8 +47,6 @@ import {
   useCommandSender,
   type CommandSender,
 } from '../command-control';
-
-type Bound = Extract<Binding, { ok: true }>;
 
 const TRACK_W = 52;
 const TRACK_H = 30;
@@ -67,6 +68,13 @@ export function CommandToggle({ widget, data, actions }: WidgetProps<CommandStre
     commandName,
     `${commandName ?? ''}::${parameterSchema ?? ''}::${parameter ?? ''}`,
   );
+  const review = useCommandReview({
+    enabled: optBoolean(widget.options, 'confirmBeforeSend'),
+    widget, deviceToken: data.deviceToken, commandName, commandLabel, actions,
+    canSend: binding.ok && sender.canSend && !sender.pending,
+    parameters: binding.ok ? binding.sent : [],
+    dispatch: ({ payload, value }: { payload: string; value: boolean }) => sender.send(payload, value),
+  });
   const last =
     binding.ok && commandName
       ? lastSent('boolean', data.commands, commandName, binding.param.name, sender.optimistic)
@@ -80,20 +88,24 @@ export function CommandToggle({ widget, data, actions }: WidgetProps<CommandStre
           <ControlEmpty message={refusalText(binding.refusal, sender.strings, 'boolean')} />
         ) : (
           <ToggleBody
-            binding={binding}
             label={commandLabel ?? binding.param.name}
             value={intentOf(last)}
             sender={sender}
             captionId={captionId}
+            sendValue={(value) => review.submit({ payload: payloadFor(binding, value), value })}
             caption={
-              <LastSentCaption
-                id={captionId}
-                last={last}
-                strings={sender.strings}
-                truncated={data.total > data.commands.length}
-                format={(v) => (typeof v === 'boolean' ? (v ? sender.strings.on : sender.strings.off) : sender.strings.noValue)}
-                override={sender.pending ? sender.strings.sending : undefined}
-              />
+              <>
+                <LastSentCaption
+                  id={captionId}
+                  last={last}
+                  strings={sender.strings}
+                  truncated={data.total > data.commands.length}
+                  format={(v) => (typeof v === 'boolean' ? (v ? sender.strings.on : sender.strings.off) : sender.strings.noValue)}
+                  override={sender.pending ? sender.strings.sending : undefined}
+                />
+                <CommandActualState />
+                {review.dialog}
+              </>
             }
             scale={scale}
           />
@@ -112,20 +124,20 @@ export function intentOf(last: LastSent | null): boolean | undefined {
 }
 
 function ToggleBody({
-  binding,
   label,
   value,
   sender,
   captionId,
   caption,
+  sendValue,
   scale: ws,
 }: {
-  binding: Bound;
   label: string;
   value: boolean | undefined;
   sender: CommandSender;
   captionId: string;
   caption: ReactNode;
+  sendValue: (value: boolean) => void;
   scale: WidgetScale;
 }) {
   const checked = value === true;
@@ -141,10 +153,6 @@ function ToggleBody({
     height: Math.max(TOUCH_TARGET_PX, Math.floor(ws.size.height * 0.5)),
   };
   const font = measured ? fitValueFont(room, chars, { floor }) : fitValueFontCss(chars, { floor });
-
-  const sendValue = (next: boolean) => {
-    sender.send(payloadFor(binding, next), next);
-  };
 
   return (
     <div

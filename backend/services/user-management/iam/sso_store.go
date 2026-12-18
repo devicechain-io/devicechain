@@ -71,6 +71,8 @@ var errIdpConflict = rdb.NewStaleWriteError("identity provider connection")
 // The version guard is what makes the caller's validation hold at write time: enabling is
 // checked against the approved snapshot, an approval against the fingerprint the
 // administrator was shown, claim rules against the claims beside them -- all read from c.
+// Approval also checks the endpoints under a row lock because an older refresh writer can
+// replace the snapshot without advancing its version.
 // A concurrent change refuses with a STALE_WRITE conflict; a deleted connection returns
 // gorm.ErrRecordNotFound and is never re-inserted. UpdatedAt moves, which is what every
 // replica's provider cache is keyed on.
@@ -78,11 +80,27 @@ func (s *Store) UpdateIdpConnection(ctx context.Context, c *IdpConnection, field
 	if !c.Kind.Valid() {
 		return fmt.Errorf("%w: kind must be %q or %q", ErrInvalidIdpConnection, IdpKindTenant, IdpKindInstance)
 	}
-	cols, err := idpColumns(s.sys(ctx), c, fields)
+	db := s.sys(ctx)
+	cols, err := idpColumns(db, c, fields)
 	if err != nil {
 		return err
 	}
-	return updateIAMRecord(s.sys(ctx), c, c.ID, c.UpdatedAt, cols, errIdpConflict)
+	if _, approves := cols["discovery_approved_at"]; !approves || c.DiscoveryApprovedAt == nil {
+		return updateIAMRecord(db, c, c.ID, c.UpdatedAt, cols, errIdpConflict)
+	}
+	if c.ID == 0 || c.DiscoverySnapshot == nil {
+		return errIdpConflict
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		current, err := rdb.LockPinned[IdpConnection](tx.Select("id", "discovery_snapshot"), c.ID, "NO KEY UPDATE")
+		if err != nil {
+			return err
+		}
+		if current.DiscoverySnapshot == nil || !current.DiscoverySnapshot.SameEndpoints(*c.DiscoverySnapshot) {
+			return errIdpConflict
+		}
+		return updateIAMRecord(tx, c, c.ID, c.UpdatedAt, cols, errIdpConflict)
+	})
 }
 
 // idpUpdatable is every column UpdateIdpConnection may be asked to write. Identity
@@ -135,7 +153,21 @@ func (s *Store) UpdateIdpConnectionFields(ctx context.Context, c *IdpConnection,
 	for i, f := range fields[1:] {
 		cols[i] = f
 	}
-	return s.sys(ctx).Model(&IdpConnection{ID: c.ID}).Select(fields[0], cols...).Updates(c).Error
+	if c.ID == 0 {
+		return gorm.ErrMissingWhereClause
+	}
+	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		current, err := rdb.LockPinned[IdpConnection](tx.Select("id", "updated_at"), c.ID, "NO KEY UPDATE")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil // The partial update has no effect if the connection was deleted.
+		}
+		if err != nil {
+			return err
+		}
+		// A caller can hold a stale copy. Advance from the locked row's version so
+		// two writers with the same clock reading still store different versions.
+		return rdb.AdvancingFrom(tx, current.UpdatedAt).Model(current).Select(fields[0], cols...).Updates(c).Error
+	})
 }
 
 // IdpConnectionByToken resolves a connection by its slug, or gorm.ErrRecordNotFound.
