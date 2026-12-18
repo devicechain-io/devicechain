@@ -64,6 +64,8 @@ type PromotionPreview struct {
 
 func promotionDigest(doc []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(doc)) }
 
+// PreviewIntentActivation builds fresh evidence and requires the journal to cover the full
+// 24-hour evidence window.
 func (api *Api) PreviewIntentActivation(ctx context.Context, token string, version int32) (PromotionPreview, error) {
 	var out PromotionPreview
 	tenant, err := tenantOf(ctx)

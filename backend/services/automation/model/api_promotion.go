@@ -144,7 +144,8 @@ type promotionRound struct {
 	ExpiresAt   *time.Time
 }
 
-// IntentPromotion is a review receipt. The evidence digest stays the same across renewal rounds.
+// IntentPromotion is a review receipt. Its evidence captures the journal at request time and
+// makes no claim about current retention. The digest stays the same across renewal rounds.
 type IntentPromotion struct {
 	Digest                string
 	Evidence              PromotionEvidence
@@ -216,8 +217,9 @@ func savePromotionReviews(tx *gorm.DB, row *promotionRow, rounds []promotionRoun
 	return tx.Model(row).Where("tenant_id = ? AND digest = ?", row.TenantId, row.Digest).Update("reviews", row.Reviews).Error
 }
 
-// RequestIntentActivation starts a review of the exact preview digest. Renewal starts a new
-// round against the same immutable evidence and requires new independent votes.
+// RequestIntentActivation starts a review of the exact preview digest. Opening a new review
+// requires journal coverage of the full 24-hour evidence window. Repeating a request or renewing
+// it reuses the saved report and still checks the live subject. Renewal needs new independent votes.
 func (api *Api) RequestIntentActivation(ctx context.Context, token string, version int32, digest, actor string, renew bool) (IntentPromotion, error) {
 	var out IntentPromotion
 	tenant, err := tenantOf(ctx)
@@ -283,7 +285,8 @@ func (api *Api) RequestIntentActivation(ctx context.Context, token string, versi
 	return out, err
 }
 
-// IntentApproval returns the pinned evidence and the latest review receipt for this publication.
+// IntentApproval returns the pinned evidence and latest review receipt for this publication.
+// It reads the saved report regardless of current journal retention.
 func (api *Api) IntentApproval(ctx context.Context, token string, version int32, digest string) (IntentPromotion, error) {
 	tenant, err := tenantOf(ctx)
 	if err != nil {
@@ -305,7 +308,8 @@ func (api *Api) IntentApproval(ctx context.Context, token string, version int32,
 }
 
 // ApproveIntentActivation records a vote only while the observed subject, tenant opt-in
-// generation, and request round still match. The standing RPC runs outside database locks.
+// generation, and request round still match. It reviews the saved report and checks the live
+// subject. The standing RPC runs outside database locks.
 func (api *Api) ApproveIntentActivation(ctx context.Context, token string, version int32, digest string, expectedRound int32) (IntentPromotion, error) {
 	var out IntentPromotion
 	tenant, err := tenantOf(ctx)
@@ -390,6 +394,7 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 	return out, err
 }
 
+// RevokeIntentApproval revokes the pinned review regardless of current journal retention.
 func (api *Api) RevokeIntentApproval(ctx context.Context, token, digest, actor string) (IntentPromotion, error) {
 	var out IntentPromotion
 	tenant, err := tenantOf(ctx)

@@ -568,7 +568,7 @@ type IntentActivationPreview {
   maxWavesPerHour: Int!
   """Maximum concurrent future waves covered by this review."""
   maxOpenWaves: Int!
-  """The pinned 24-hour shadow report."""
+  """The pinned 24-hour shadow report. A saved report records historical evidence and makes no claim about current journal retention."""
   shadowReport: IntentShadowReport!
   """The saved review receipt, present when an approval digest was supplied."""
   approval: IntentApproval
@@ -601,7 +601,11 @@ type IntentApproval {
 type Query {
   """Preview. Reads the caller's tenant policy. Requires tenant-wide intent:read."""
   intentActuationPolicy: IntentActuationPolicy!
-  """Preview. Reads current qualifying evidence, or a pinned review by digest. Requires tenant-wide intent:read and device:read."""
+  """
+  Preview. Builds current qualifying evidence when approvalDigest is omitted. The journal must cover the full 24-hour evidence window.
+  With approvalDigest, reads a saved review and its historical evidence regardless of current journal retention.
+  Requires tenant-wide intent:read and device:read.
+  """
   previewIntentActivation(
     """The intent's token."""
     token: String!
@@ -879,7 +883,11 @@ type Mutation {
         """Whether the tenant allows new reviews. Disabling invalidates prior approvals for future use."""
         enabled: Boolean!
     ): IntentActuationPolicy!
-    """Preview. Opens a review against a pinned shadow report. Requires a person with tenant-wide intent:write and device:read."""
+    """
+    Preview. Opens a review against a pinned shadow report. A new review requires journal coverage of the full 24-hour evidence window.
+    Repeated requests and renewals reuse the saved report and still check the live subject.
+    Requires a person with tenant-wide intent:write and device:read.
+    """
     requestIntentActivation(
         """The intent's token."""
         token: String!
@@ -890,7 +898,10 @@ type Mutation {
         """Open a new review round on the same digest."""
         renew: Boolean! = false
     ): IntentApproval!
-    """Preview. Records a qualified human vote. Requires tenant-wide intent:read, device:read, device:write and fleet:operate, and recent TOTP."""
+    """
+    Preview. Records a qualified human vote on the saved report and checks the live subject.
+    Requires tenant-wide intent:read, device:read, device:write and fleet:operate, and recent TOTP.
+    """
     approveIntentActivation(
         """The intent's token."""
         token: String!
@@ -901,7 +912,7 @@ type Mutation {
         """The review round the caller read."""
         round: Int!
     ): IntentApproval!
-    """Preview. Revokes a review and all of its rounds. Requires a person with tenant-wide intent:write."""
+    """Preview. Revokes a review and all of its rounds regardless of current journal retention. Requires a person with tenant-wide intent:write."""
     revokeIntentApproval(
         """The intent's token."""
         token: String!
