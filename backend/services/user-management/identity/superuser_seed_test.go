@@ -161,3 +161,17 @@ func TestAnExistingSuperuserNeedsNoSeedPassword(t *testing.T) {
 	_, err = again.Login(ctx, "superuser@devicechain.local", "a-different-one")
 	require.True(t, errors.Is(err, ErrInvalidCredentials), "a later seed password must not reach an existing superuser: %v", err)
 }
+
+// The provider realm starts empty: no superuser, no role and no client, and an
+// absent seed password is not an error there because nothing is seeded.
+func TestTheProviderRealmSeedsNothing(t *testing.T) {
+	f := newSeedFixture(t)
+	m := NewProviderManager(f.ms, f.rdbm, f.lock, f.secret, time.Minute, time.Hour, "https://login.example.com", f.creds)
+	require.NoError(t, m.Initialize(t.Context(), &stubRefreshKV{}, nil))
+	require.Zero(t, f.identities(t))
+	for _, row := range []any{&iam.Role{}, &iam.Tenant{}, &iam.OAuthClient{}} {
+		var n int64
+		require.NoError(t, f.rdbm.Database.WithContext(core.WithSystemContext(t.Context())).Model(row).Count(&n).Error)
+		require.Zero(t, n, "%T", row)
+	}
+}
