@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/messaging"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nuid"
@@ -172,6 +173,10 @@ func (p *Peer) ReceiveCoAP(code, path string, body io.Reader) error {
 	return p.receive(code+" "+path, 0, body)
 }
 
+// subscribeTimeout bounds one SUBSCRIBE when the caller's context has no
+// nearer deadline.
+const subscribeTimeout = 10 * time.Second
+
 type SparkplugCapture struct {
 	peer               *Peer
 	client             mqtt.Client
@@ -205,7 +210,7 @@ func (p *Peer) SubscribeSparkplug(ctx context.Context, options mqtt.ClientOption
 	fenced := make(chan struct{})
 	var fenceOnce sync.Once
 	marker := nuid.Next()
-	subscribe := client.SubscribeMultiple(map[string]byte{topic: 1, fenceTopic: 1}, func(_ mqtt.Client, msg mqtt.Message) {
+	receive := func(_ mqtt.Client, msg mqtt.Message) {
 		if msg.Topic() == fenceTopic {
 			if !msg.Retained() && string(msg.Payload()) == marker {
 				fenceOnce.Do(func() { close(fenced) })
@@ -216,22 +221,22 @@ func (p *Peer) SubscribeSparkplug(ctx context.Context, options mqtt.ClientOption
 			p.fail(errors.New("retained Sparkplug command in new capture"))
 		}
 		p.record(Fingerprint(msg.Topic(), 0, msg.Payload()))
-	})
-	select {
-	case <-subscribe.Done():
-		if err := subscribe.Error(); err != nil {
+	}
+	// A refused filter must not read as a capture that saw no traffic. The
+	// command topic comes first, so nothing is fenced before it is granted.
+	for _, filter := range []string{topic, fenceTopic} {
+		timeout := subscribeTimeout
+		if deadline, ok := ctx.Deadline(); ok {
+			timeout = min(timeout, time.Until(deadline))
+		}
+		err := ctx.Err()
+		if err == nil {
+			err = messaging.SubscribeMqttConfirmed(client, filter, 1, receive, timeout)
+		}
+		if err != nil {
 			client.Disconnect(0)
 			return nil, p.fail(err)
 		}
-		for _, qos := range subscribe.(*mqtt.SubscribeToken).Result() {
-			if qos > 1 {
-				client.Disconnect(0)
-				return nil, p.fail(errors.New("Sparkplug broker refused subscription"))
-			}
-		}
-	case <-ctx.Done():
-		client.Disconnect(0)
-		return nil, p.fail(ctx.Err())
 	}
 	return &SparkplugCapture{peer: p, client: client, fenceTopic: fenceTopic, marker: marker, fenced: fenced}, nil
 }
