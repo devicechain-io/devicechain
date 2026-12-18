@@ -17,6 +17,18 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
+// Compare the work actually performed with the registry, independently of the
+// slice visited by the runner. One area's passes cannot cover a missing area.
+func checkReplayAttempts(attempts map[string]int, expected []area) error {
+	for _, a := range expected {
+		got := attempts[a.name]
+		if got == 0 || got != len(a.migrations) {
+			return fmt.Errorf("replayed %d migrations for %s, expected %d", got, a.name, len(a.migrations))
+		}
+	}
+	return nil
+}
+
 // runReplay asserts that every migration in every chain is individually RE-RUNNABLE.
 //
 // # The rule it enforces
@@ -81,14 +93,7 @@ import (
 // this pass drops and rebuilds schemas repeatedly, which destroys the very artefact
 // `verify` just finished asserting against the goldens, and a check added after it would
 // then be silently running against a rebuilt database.
-func runReplay(ctx context.Context, container, host string, port int, user, password, db string, selected []area, filtered bool) error {
-	// A filtered run exercises a subset and reports the same "ok" as a full one. The
-	// coverage gate refuses a filter for the same reason; so does this.
-	if filtered {
-		return fmt.Errorf("replay must run over every area: a filtered run reports the areas it " +
-			"never exercised as clean")
-	}
-
+func runReplay(ctx context.Context, container, host string, port int, user, password, db string, selected, expected []area) error {
 	// An exemption that matches no live migration is a claim about a defect that may no
 	// longer exist. Check the registry against the chains before anything runs.
 	if err := assertExemptionsResolve(areas); err != nil {
@@ -132,15 +137,20 @@ func runReplay(ctx context.Context, container, host string, port int, user, pass
 	}()
 
 	checked, confirmed, failures := 0, 0, 0
+	attempts := make(map[string]int)
 	for _, a := range selected {
+		endArea := migrationProgress("replay", a.name, "area")
 		adb := a.database(replayDB)
+		end := migrationProgress("replay", a.name, "connect to replay database")
 		admin, aerr := adminFor(adb)
+		end()
 		if aerr != nil {
 			return aerr
 		}
 		for k := 1; k <= len(a.migrations); k++ {
 			id := a.migrations[k-1].ID
 			err := replayOne(ctx, admin, a, k, container, host, port, user, password, adb)
+			attempts[a.name]++
 
 			if ex, isExempt := replayExemptionFor(a.name, id); isExempt {
 				if msg := exemptionVerdict(ex, err); msg != "" {
@@ -161,8 +171,13 @@ func runReplay(ctx context.Context, container, host string, port int, user, pass
 				fmt.Printf("ok       %-24s %s replays cleanly\n", a.name, id)
 			}
 		}
+		endArea()
 	}
 
+	// Hold each area to its full chain, even when this runner owns only one part.
+	if err := checkReplayAttempts(attempts, expected); err != nil {
+		return err
+	}
 	// 🔴 THE NEGATIVE CONTROL. "0 failures" is also what a run that exercised nothing
 	// reports. A gate whose green is indistinguishable from a gate that never ran is not
 	// a gate.
@@ -256,6 +271,10 @@ func (e *harnessError) Unwrap() error { return e.err }
 // replayOne runs one (area, migration) pair: fresh schema, chain prefix, forget the last
 // migration's bookkeeping, run again, and require success plus an unchanged database.
 func replayOne(ctx context.Context, admin *gorm.DB, a area, k int, container, host string, port int, user, password, db string) error {
+	id := a.migrations[k-1].ID
+	progress := func(phase string) func() {
+		return migrationProgress("replay", a.name, id+" "+phase)
+	}
 	// Fresh every time. Without this, migration k+1 would replay onto a schema already
 	// carrying the effects of the previous iteration's replay, and a failure could no
 	// longer be attributed to one migration.
@@ -263,20 +282,28 @@ func replayOne(ctx context.Context, admin *gorm.DB, a area, k int, container, ho
 	// Every schema the chain builds, not just the area's own: an object left behind in
 	// an extra schema would carry into the next iteration and show up in a snapshot as
 	// state no migration in that prefix created.
+	end := progress("reset schemas")
 	for _, s := range a.schemas() {
 		if err := dropSchemaWithRetry(func(q string) error { return admin.Exec(q).Error }, s, time.Sleep, logRetry); err != nil {
+			end()
 			return &harnessError{fmt.Errorf("dropping schema %s: %w", s, err)}
 		}
 	}
+	end()
 
 	prefix := a.migrations[:k]
-	if err := migrateSome(ctx, a.name, prefix, host, port, user, password, db); err != nil {
+	end = progress("apply migrations")
+	err := migrateSome(ctx, a.name, prefix, host, port, user, password, db)
+	end()
+	if err != nil {
 		// Not a replay failure — the chain does not even build forward. Say which, or
 		// this gate takes the blame for a broken forward migration.
 		return &harnessError{fmt.Errorf("the FIRST run of this prefix failed, so the replay was "+
 			"never reached (a forward-migration defect, not a replay one): %w", err)}
 	}
+	end = progress("snapshot before replay")
 	before, err := snapshotFor(admin, container, user, db, a)
+	end()
 	if err != nil {
 		return err
 	}
@@ -286,8 +313,9 @@ func replayOne(ctx context.Context, admin *gorm.DB, a area, k int, container, ho
 	// Assert exactly one row went: a silent zero-row DELETE (a renamed table, a changed
 	// ID column) would make the "replay" a no-op that passes vacuously.
 	mtable := rdb.MigrationTableName(a.name)
-	id := a.migrations[k-1].ID
+	end = progress("clear migration record")
 	res := admin.Exec(fmt.Sprintf("DELETE FROM %q.%q WHERE id = ?", a.name, mtable), id)
+	end()
 	if res.Error != nil {
 		return &harnessError{fmt.Errorf("forgetting %s in %s.%s: %w", id, a.name, mtable, res.Error)}
 	}
@@ -296,14 +324,22 @@ func replayOne(ctx context.Context, admin *gorm.DB, a area, k int, container, ho
 			"replay would have been a no-op and passed vacuously", id, res.RowsAffected)
 	}
 
-	if err := migrateSome(ctx, a.name, prefix, host, port, user, password, db); err != nil {
-		return err
-	}
-	after, err := snapshotFor(admin, container, user, db, a)
+	end = progress("reapply migration")
+	err = migrateSome(ctx, a.name, prefix, host, port, user, password, db)
+	end()
 	if err != nil {
 		return err
 	}
-	return before.diff(after)
+	end = progress("snapshot after replay")
+	after, err := snapshotFor(admin, container, user, db, a)
+	end()
+	if err != nil {
+		return err
+	}
+	end = progress("compare snapshots")
+	err = before.diff(after)
+	end()
+	return err
 }
 
 // dropAttempts bounds the total number of attempts to reset a schema.

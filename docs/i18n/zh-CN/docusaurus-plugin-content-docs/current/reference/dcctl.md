@@ -1106,7 +1106,10 @@ config.set as executable. In v1.9 enforcement is not installed and no kind is ex
 the command exits non-zero.
 If the orphan count cannot be read the command reports the error and exits non-zero. The query
 is an expensive diagnostic (it counts rows); run it when you need the answer, do not poll it.
-Use -o json for the four facts as JSON.
+Use -o json for JSON output. The bulk-change command includes driverProtocol and
+kindAvailability when the server provides them. The deprecated dcctl fleet-op readiness
+alias uses the original readiness query and reports only protocolVersion, enforcement,
+executableKinds and orphanedAttributeRows.
 
 ```
 dcctl bulk-change readiness [flags]
@@ -2352,6 +2355,26 @@ Remove the executor, leaving instances and resource definitions
 
 Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
+Stop dispatch and revoke requester access first. --force can refuse only unstarted
+protocol 1 or 2 requests. Wait for active work to finish. For newer protocols use
+the matching dcctl, even if the operation appears terminal.
+
+If the executor is permanently gone, a cluster administrator can recover.
+Disable restarts. Verify that the old holder, provider processes, hooks and
+database work have stopped. Fence the node if necessary. Lease expiry alone
+cannot prove this.
+
+Save kubectl get instanceoperation NAME -o yaml and verify the UID, instance and
+checkpoint. Reconcile Helm history, workloads, credentials and infrastructure
+state with the matching release. Complete any handback of the latest verified
+state. Never clear custody by hand.
+
+Settle the request with that release. Only for an orphan verified safe to retire,
+archive the evidence and delete the operation through the Kubernetes API with
+the saved UID and resourceVersion as preconditions. Stop if either changed.
+For a stranded lock, run dcctl instances reclaim and confirm the stopped holder.
+Then retry.
+
 ```
 dcctl executor unenroll [flags]
 ```
@@ -2359,7 +2382,7 @@ dcctl executor unenroll [flags]
 ### Options
 
 ```
-      --force[=true|false]   mark non-terminal operations Refused/Unenrolled even when no executor is enrolled, then remove any enrolled executor
+      --force[=true|false]   mark unstarted protocol 1 or 2 requests Refused/Unenrolled even without enrollment, then remove any enrolled executor
   -h, --help[=true|false]    help for unenroll
 ```
 
@@ -2975,7 +2998,8 @@ takes about a minute and there is no way to skip it.
 or a closed laptop lid looks exactly the same from here, and no amount of waiting
 changes that. Confirm the other process is really gone before you take its lock.
 You will be asked to type the holder's identity back, which is there to make you
-read it.
+read it. Live executor operations or target custody block reclaim. For recovery
+after executor loss, see dcctl executor unenroll --help.
 
 ```
 dcctl instances reclaim [flags]
@@ -3023,7 +3047,9 @@ let through, because a declaration left without one is what this command is for.
 
 It needs get on customresourcedefinitions (to read the operator's definitions),
 get and patch on instances.core.devicechain.io (it patches the finalizer list rather
-than updating the whole declaration), and delete on it.
+than updating the whole declaration), and delete on it. Release and reclaim also
+need list on InstanceOperations and get on the operator namespace's
+dcctl-infra-custody ConfigMap. --force cannot override these checks.
 
 ```
 dcctl instances release <instance> [flags]

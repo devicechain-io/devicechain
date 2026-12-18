@@ -358,6 +358,25 @@ re-export of HubConnectionBadgeProps from @devicechain/widget-sdk
 export declare function Image(props: WidgetProps<null>): import("react").JSX.Element;
 ```
 
+## `.:ImageHotspotAction`
+
+```ts
+export type ImageHotspotAction = {
+    kind: 'device';
+    deviceToken: string;
+} | {
+    kind: 'board';
+    boardToken: string;
+    deviceToken?: string;
+};
+```
+
+## `.:ImageHotspotActionsProvider`
+
+```ts
+export declare const ImageHotspotActionsProvider: import("react").Provider<((action: ImageHotspotAction) => void) | undefined>;
+```
+
 ## `.:Label`
 
 ```ts
@@ -711,6 +730,62 @@ export declare const WIDGET_OPTIONS: {
             readonly labelId: 'widgetLabelMax';
             readonly helpId: 'widgetHintChartAxisMax';
         };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly bucketStatistic: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "avg",
+                "min",
+                "max",
+                "sum",
+                "count"
+            ];
+            readonly labelId: 'widgetLabelBucketStatistic';
+            readonly helpId: 'widgetHintBucketStatistic';
+            readonly valueLabelIds: {
+                readonly avg: 'widgetStatAvg';
+                readonly min: 'widgetStatMin';
+                readonly max: 'widgetStatMax';
+                readonly sum: 'widgetStatSum';
+                readonly count: 'widgetStatCount';
+            };
+            readonly placeholderId: 'widgetPlaceholderDefault';
+        };
+        readonly bucketResolution: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "60",
+                "300",
+                "900",
+                "3600",
+                "21600",
+                "86400"
+            ];
+            readonly labelId: 'widgetLabelBucketResolution';
+            readonly helpId: 'widgetHintBucketResolution';
+            readonly valueLabels: {
+                '60': string;
+                '300': string;
+                '900': string;
+                '3600': string;
+                '21600': string;
+                '86400': string;
+            };
+            readonly valueLabelIds: {
+                readonly '60': 'widgetBucketOneMinute';
+                readonly '300': 'widgetBucketFiveMinutes';
+                readonly '900': 'widgetBucketFifteenMinutes';
+                readonly '3600': 'widgetBucketOneHour';
+                readonly '21600': 'widgetBucketSixHours';
+                readonly '86400': 'widgetBucketOneDay';
+            };
+            readonly placeholderId: 'widgetBucketAuto';
+            readonly placeholder: 'Automatic';
+        };
     }>;
     readonly 'latest-card': import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -789,6 +864,16 @@ export declare const WIDGET_OPTIONS: {
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly previousPeriodDelta: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelPreviousPeriod';
+            readonly helpId: 'widgetHintPreviousPeriod';
         };
     }>;
     readonly gauge: import("./builtin-descriptors").DocumentedSpecs<{
@@ -876,6 +961,11 @@ export declare const WIDGET_OPTIONS: {
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
         };
     }>;
     readonly table: import("./builtin-descriptors").DocumentedSpecs<{
@@ -971,6 +1061,66 @@ export declare const WIDGET_OPTIONS: {
                 readonly fill: "widgetFitFill";
             };
             readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly hotspots: {
+            readonly kind: "list";
+            readonly labelId: "widgetLabelHotspots";
+            readonly helpId: "widgetHintHotspots";
+            readonly control: "stacked-list";
+            readonly maxItems: 32;
+            readonly ordered: true;
+            readonly item: {
+                readonly x: {
+                    readonly kind: "number";
+                    readonly min: 0;
+                    readonly max: 1;
+                    readonly required: true;
+                    readonly labelId: "widgetHotspotX";
+                };
+                readonly y: {
+                    readonly kind: "number";
+                    readonly min: 0;
+                    readonly max: 1;
+                    readonly required: true;
+                    readonly labelId: "widgetHotspotY";
+                };
+                readonly label: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotLabel";
+                };
+                readonly deviceToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotDeviceToken";
+                };
+                readonly measurement: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotMeasurement";
+                };
+                readonly warningAt: {
+                    readonly kind: "number";
+                    readonly labelId: "widgetHotspotWarningAt";
+                };
+                readonly warningState: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotWarningState";
+                };
+                readonly action: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "device",
+                        "board"
+                    ];
+                    readonly labelId: "widgetHotspotAction";
+                    readonly valueLabelIds: {
+                        readonly device: "widgetGroupByDevice";
+                        readonly board: "widgetHotspotOpenBoard";
+                    };
+                };
+                readonly boardToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotBoardToken";
+                };
+            };
         };
     }>;
     readonly 'alarm-table': import("./builtin-descriptors").DocumentedSpecs<{
@@ -2048,6 +2198,47 @@ export declare const WIDGET_OPTIONS: {
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
         };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly previousPeriodDelta: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelPreviousPeriod';
+            readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly bucketResolution: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "60",
+                "300",
+                "900",
+                "3600",
+                "21600",
+                "86400"
+            ];
+            readonly labelId: 'widgetLabelBucketResolution';
+            readonly helpId: 'widgetHintBucketResolution';
+            readonly valueLabels: {
+                '60': string;
+                '300': string;
+                '900': string;
+                '3600': string;
+                '21600': string;
+                '86400': string;
+            };
+            readonly valueLabelIds: {
+                readonly '60': 'widgetBucketOneMinute';
+                readonly '300': 'widgetBucketFiveMinutes';
+                readonly '900': 'widgetBucketFifteenMinutes';
+                readonly '3600': 'widgetBucketOneHour';
+                readonly '21600': 'widgetBucketSixHours';
+                readonly '86400': 'widgetBucketOneDay';
+            };
+            readonly placeholderId: 'widgetBucketAuto';
+            readonly placeholder: 'Automatic';
+        };
     }>;
     readonly 'bar-chart': import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -2944,6 +3135,62 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelMax';
             readonly helpId: 'widgetHintChartAxisMax';
         };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly bucketStatistic: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "avg",
+                "min",
+                "max",
+                "sum",
+                "count"
+            ];
+            readonly labelId: 'widgetLabelBucketStatistic';
+            readonly helpId: 'widgetHintBucketStatistic';
+            readonly valueLabelIds: {
+                readonly avg: 'widgetStatAvg';
+                readonly min: 'widgetStatMin';
+                readonly max: 'widgetStatMax';
+                readonly sum: 'widgetStatSum';
+                readonly count: 'widgetStatCount';
+            };
+            readonly placeholderId: 'widgetPlaceholderDefault';
+        };
+        readonly bucketResolution: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "60",
+                "300",
+                "900",
+                "3600",
+                "21600",
+                "86400"
+            ];
+            readonly labelId: 'widgetLabelBucketResolution';
+            readonly helpId: 'widgetHintBucketResolution';
+            readonly valueLabels: {
+                '60': string;
+                '300': string;
+                '900': string;
+                '3600': string;
+                '21600': string;
+                '86400': string;
+            };
+            readonly valueLabelIds: {
+                readonly '60': 'widgetBucketOneMinute';
+                readonly '300': 'widgetBucketFiveMinutes';
+                readonly '900': 'widgetBucketFifteenMinutes';
+                readonly '3600': 'widgetBucketOneHour';
+                readonly '21600': 'widgetBucketSixHours';
+                readonly '86400': 'widgetBucketOneDay';
+            };
+            readonly placeholderId: 'widgetBucketAuto';
+            readonly placeholder: 'Automatic';
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -3022,6 +3269,16 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly previousPeriodDelta: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelPreviousPeriod';
+            readonly helpId: 'widgetHintPreviousPeriod';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -3109,6 +3366,11 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -3204,6 +3466,66 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly fill: "widgetFitFill";
             };
             readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly hotspots: {
+            readonly kind: "list";
+            readonly labelId: "widgetLabelHotspots";
+            readonly helpId: "widgetHintHotspots";
+            readonly control: "stacked-list";
+            readonly maxItems: 32;
+            readonly ordered: true;
+            readonly item: {
+                readonly x: {
+                    readonly kind: "number";
+                    readonly min: 0;
+                    readonly max: 1;
+                    readonly required: true;
+                    readonly labelId: "widgetHotspotX";
+                };
+                readonly y: {
+                    readonly kind: "number";
+                    readonly min: 0;
+                    readonly max: 1;
+                    readonly required: true;
+                    readonly labelId: "widgetHotspotY";
+                };
+                readonly label: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotLabel";
+                };
+                readonly deviceToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotDeviceToken";
+                };
+                readonly measurement: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotMeasurement";
+                };
+                readonly warningAt: {
+                    readonly kind: "number";
+                    readonly labelId: "widgetHotspotWarningAt";
+                };
+                readonly warningState: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotWarningState";
+                };
+                readonly action: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "device",
+                        "board"
+                    ];
+                    readonly labelId: "widgetHotspotAction";
+                    readonly valueLabelIds: {
+                        readonly device: "widgetGroupByDevice";
+                        readonly board: "widgetHotspotOpenBoard";
+                    };
+                };
+                readonly boardToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotBoardToken";
+                };
+            };
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
@@ -4280,6 +4602,47 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly max: 604800;
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly previousPeriodDelta: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelPreviousPeriod';
+            readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly bucketResolution: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "60",
+                "300",
+                "900",
+                "3600",
+                "21600",
+                "86400"
+            ];
+            readonly labelId: 'widgetLabelBucketResolution';
+            readonly helpId: 'widgetHintBucketResolution';
+            readonly valueLabels: {
+                '60': string;
+                '300': string;
+                '900': string;
+                '3600': string;
+                '21600': string;
+                '86400': string;
+            };
+            readonly valueLabelIds: {
+                readonly '60': 'widgetBucketOneMinute';
+                readonly '300': 'widgetBucketFiveMinutes';
+                readonly '900': 'widgetBucketFifteenMinutes';
+                readonly '3600': 'widgetBucketOneHour';
+                readonly '21600': 'widgetBucketSixHours';
+                readonly '86400': 'widgetBucketOneDay';
+            };
+            readonly placeholderId: 'widgetBucketAuto';
+            readonly placeholder: 'Automatic';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -5064,6 +5427,62 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelMax';
             readonly helpId: 'widgetHintChartAxisMax';
         };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly bucketStatistic: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "avg",
+                "min",
+                "max",
+                "sum",
+                "count"
+            ];
+            readonly labelId: 'widgetLabelBucketStatistic';
+            readonly helpId: 'widgetHintBucketStatistic';
+            readonly valueLabelIds: {
+                readonly avg: 'widgetStatAvg';
+                readonly min: 'widgetStatMin';
+                readonly max: 'widgetStatMax';
+                readonly sum: 'widgetStatSum';
+                readonly count: 'widgetStatCount';
+            };
+            readonly placeholderId: 'widgetPlaceholderDefault';
+        };
+        readonly bucketResolution: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "60",
+                "300",
+                "900",
+                "3600",
+                "21600",
+                "86400"
+            ];
+            readonly labelId: 'widgetLabelBucketResolution';
+            readonly helpId: 'widgetHintBucketResolution';
+            readonly valueLabels: {
+                '60': string;
+                '300': string;
+                '900': string;
+                '3600': string;
+                '21600': string;
+                '86400': string;
+            };
+            readonly valueLabelIds: {
+                readonly '60': 'widgetBucketOneMinute';
+                readonly '300': 'widgetBucketFiveMinutes';
+                readonly '900': 'widgetBucketFifteenMinutes';
+                readonly '3600': 'widgetBucketOneHour';
+                readonly '21600': 'widgetBucketSixHours';
+                readonly '86400': 'widgetBucketOneDay';
+            };
+            readonly placeholderId: 'widgetBucketAuto';
+            readonly placeholder: 'Automatic';
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -5142,6 +5561,16 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly previousPeriodDelta: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelPreviousPeriod';
+            readonly helpId: 'widgetHintPreviousPeriod';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -5229,6 +5658,11 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -5324,6 +5758,66 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly fill: "widgetFitFill";
             };
             readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly hotspots: {
+            readonly kind: "list";
+            readonly labelId: "widgetLabelHotspots";
+            readonly helpId: "widgetHintHotspots";
+            readonly control: "stacked-list";
+            readonly maxItems: 32;
+            readonly ordered: true;
+            readonly item: {
+                readonly x: {
+                    readonly kind: "number";
+                    readonly min: 0;
+                    readonly max: 1;
+                    readonly required: true;
+                    readonly labelId: "widgetHotspotX";
+                };
+                readonly y: {
+                    readonly kind: "number";
+                    readonly min: 0;
+                    readonly max: 1;
+                    readonly required: true;
+                    readonly labelId: "widgetHotspotY";
+                };
+                readonly label: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotLabel";
+                };
+                readonly deviceToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotDeviceToken";
+                };
+                readonly measurement: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotMeasurement";
+                };
+                readonly warningAt: {
+                    readonly kind: "number";
+                    readonly labelId: "widgetHotspotWarningAt";
+                };
+                readonly warningState: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotWarningState";
+                };
+                readonly action: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "device",
+                        "board"
+                    ];
+                    readonly labelId: "widgetHotspotAction";
+                    readonly valueLabelIds: {
+                        readonly device: "widgetGroupByDevice";
+                        readonly board: "widgetHotspotOpenBoard";
+                    };
+                };
+                readonly boardToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotBoardToken";
+                };
+            };
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
@@ -6401,6 +6895,47 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
         };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly previousPeriodDelta: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelPreviousPeriod';
+            readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly bucketResolution: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "60",
+                "300",
+                "900",
+                "3600",
+                "21600",
+                "86400"
+            ];
+            readonly labelId: 'widgetLabelBucketResolution';
+            readonly helpId: 'widgetHintBucketResolution';
+            readonly valueLabels: {
+                '60': string;
+                '300': string;
+                '900': string;
+                '3600': string;
+                '21600': string;
+                '86400': string;
+            };
+            readonly valueLabelIds: {
+                readonly '60': 'widgetBucketOneMinute';
+                readonly '300': 'widgetBucketFiveMinutes';
+                readonly '900': 'widgetBucketFifteenMinutes';
+                readonly '3600': 'widgetBucketOneHour';
+                readonly '21600': 'widgetBucketSixHours';
+                readonly '86400': 'widgetBucketOneDay';
+            };
+            readonly placeholderId: 'widgetBucketAuto';
+            readonly placeholder: 'Automatic';
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -7183,6 +7718,62 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelMax';
             readonly helpId: 'widgetHintChartAxisMax';
         };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly bucketStatistic: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "avg",
+                "min",
+                "max",
+                "sum",
+                "count"
+            ];
+            readonly labelId: 'widgetLabelBucketStatistic';
+            readonly helpId: 'widgetHintBucketStatistic';
+            readonly valueLabelIds: {
+                readonly avg: 'widgetStatAvg';
+                readonly min: 'widgetStatMin';
+                readonly max: 'widgetStatMax';
+                readonly sum: 'widgetStatSum';
+                readonly count: 'widgetStatCount';
+            };
+            readonly placeholderId: 'widgetPlaceholderDefault';
+        };
+        readonly bucketResolution: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "60",
+                "300",
+                "900",
+                "3600",
+                "21600",
+                "86400"
+            ];
+            readonly labelId: 'widgetLabelBucketResolution';
+            readonly helpId: 'widgetHintBucketResolution';
+            readonly valueLabels: {
+                '60': string;
+                '300': string;
+                '900': string;
+                '3600': string;
+                '21600': string;
+                '86400': string;
+            };
+            readonly valueLabelIds: {
+                readonly '60': 'widgetBucketOneMinute';
+                readonly '300': 'widgetBucketFiveMinutes';
+                readonly '900': 'widgetBucketFifteenMinutes';
+                readonly '3600': 'widgetBucketOneHour';
+                readonly '21600': 'widgetBucketSixHours';
+                readonly '86400': 'widgetBucketOneDay';
+            };
+            readonly placeholderId: 'widgetBucketAuto';
+            readonly placeholder: 'Automatic';
+        };
     }>>;
     readonly 'latest-card': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -7261,6 +7852,16 @@ export declare const builtinWidgetDescriptors: {
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly previousPeriodDelta: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelPreviousPeriod';
+            readonly helpId: 'widgetHintPreviousPeriod';
         };
     }>>;
     readonly gauge: WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -7348,6 +7949,11 @@ export declare const builtinWidgetDescriptors: {
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
         };
     }>>;
     readonly table: WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -7443,6 +8049,66 @@ export declare const builtinWidgetDescriptors: {
                 readonly fill: "widgetFitFill";
             };
             readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly hotspots: {
+            readonly kind: "list";
+            readonly labelId: "widgetLabelHotspots";
+            readonly helpId: "widgetHintHotspots";
+            readonly control: "stacked-list";
+            readonly maxItems: 32;
+            readonly ordered: true;
+            readonly item: {
+                readonly x: {
+                    readonly kind: "number";
+                    readonly min: 0;
+                    readonly max: 1;
+                    readonly required: true;
+                    readonly labelId: "widgetHotspotX";
+                };
+                readonly y: {
+                    readonly kind: "number";
+                    readonly min: 0;
+                    readonly max: 1;
+                    readonly required: true;
+                    readonly labelId: "widgetHotspotY";
+                };
+                readonly label: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotLabel";
+                };
+                readonly deviceToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotDeviceToken";
+                };
+                readonly measurement: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotMeasurement";
+                };
+                readonly warningAt: {
+                    readonly kind: "number";
+                    readonly labelId: "widgetHotspotWarningAt";
+                };
+                readonly warningState: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotWarningState";
+                };
+                readonly action: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "device",
+                        "board"
+                    ];
+                    readonly labelId: "widgetHotspotAction";
+                    readonly valueLabelIds: {
+                        readonly device: "widgetGroupByDevice";
+                        readonly board: "widgetHotspotOpenBoard";
+                    };
+                };
+                readonly boardToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotBoardToken";
+                };
+            };
         };
     }>>;
     readonly 'alarm-table': WidgetDescriptor<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
@@ -8520,6 +9186,47 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
         };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly previousPeriodDelta: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelPreviousPeriod';
+            readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly bucketResolution: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "60",
+                "300",
+                "900",
+                "3600",
+                "21600",
+                "86400"
+            ];
+            readonly labelId: 'widgetLabelBucketResolution';
+            readonly helpId: 'widgetHintBucketResolution';
+            readonly valueLabels: {
+                '60': string;
+                '300': string;
+                '900': string;
+                '3600': string;
+                '21600': string;
+                '86400': string;
+            };
+            readonly valueLabelIds: {
+                readonly '60': 'widgetBucketOneMinute';
+                readonly '300': 'widgetBucketFiveMinutes';
+                readonly '900': 'widgetBucketFifteenMinutes';
+                readonly '3600': 'widgetBucketOneHour';
+                readonly '21600': 'widgetBucketSixHours';
+                readonly '86400': 'widgetBucketOneDay';
+            };
+            readonly placeholderId: 'widgetBucketAuto';
+            readonly placeholder: 'Automatic';
+        };
     }>>;
     readonly 'bar-chart': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -9295,6 +10002,27 @@ export declare function loadLandStyle(): Promise<unknown>;
 export declare function loadLandStyle(attribution: string | undefined): Promise<unknown>;
 ```
 
+## `.:markdownWidget`
+
+```ts
+export declare const markdownWidget: import("@devicechain/widget-sdk").WidgetDefinition<"none", {
+    readonly title: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelTitle";
+        readonly doc: "Optional title shown above the Markdown.";
+    };
+    readonly text: {
+        readonly kind: "string";
+        readonly label: "Markdown text";
+        readonly labelId: "widgetLabelMarkdownText";
+        readonly help: "Use Markdown for headings, lists, emphasis, code and HTTPS links.";
+        readonly helpId: "widgetHintMarkdownText";
+        readonly control: "multiline";
+        readonly doc: "CommonMark text. Raw HTML is discarded. Links must use absolute HTTPS URLs.";
+    };
+}>;
+```
+
 ## `.:numberOptionSpec`
 
 ```ts
@@ -9744,6 +10472,62 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelMax';
             readonly helpId: 'widgetHintChartAxisMax';
         };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly bucketStatistic: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "avg",
+                "min",
+                "max",
+                "sum",
+                "count"
+            ];
+            readonly labelId: 'widgetLabelBucketStatistic';
+            readonly helpId: 'widgetHintBucketStatistic';
+            readonly valueLabelIds: {
+                readonly avg: 'widgetStatAvg';
+                readonly min: 'widgetStatMin';
+                readonly max: 'widgetStatMax';
+                readonly sum: 'widgetStatSum';
+                readonly count: 'widgetStatCount';
+            };
+            readonly placeholderId: 'widgetPlaceholderDefault';
+        };
+        readonly bucketResolution: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "60",
+                "300",
+                "900",
+                "3600",
+                "21600",
+                "86400"
+            ];
+            readonly labelId: 'widgetLabelBucketResolution';
+            readonly helpId: 'widgetHintBucketResolution';
+            readonly valueLabels: {
+                '60': string;
+                '300': string;
+                '900': string;
+                '3600': string;
+                '21600': string;
+                '86400': string;
+            };
+            readonly valueLabelIds: {
+                readonly '60': 'widgetBucketOneMinute';
+                readonly '300': 'widgetBucketFiveMinutes';
+                readonly '900': 'widgetBucketFifteenMinutes';
+                readonly '3600': 'widgetBucketOneHour';
+                readonly '21600': 'widgetBucketSixHours';
+                readonly '86400': 'widgetBucketOneDay';
+            };
+            readonly placeholderId: 'widgetBucketAuto';
+            readonly placeholder: 'Automatic';
+        };
     }>>;
     readonly 'latest-card': WidgetDescriptor<"measurement", DocumentedSpecs<{
         readonly title: {
@@ -9822,6 +10606,16 @@ export declare const builtinWidgetDescriptors: {
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly previousPeriodDelta: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelPreviousPeriod';
+            readonly helpId: 'widgetHintPreviousPeriod';
         };
     }>>;
     readonly gauge: WidgetDescriptor<"measurement", DocumentedSpecs<{
@@ -9909,6 +10703,11 @@ export declare const builtinWidgetDescriptors: {
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
         };
     }>>;
     readonly table: WidgetDescriptor<"measurement", DocumentedSpecs<{
@@ -10004,6 +10803,66 @@ export declare const builtinWidgetDescriptors: {
                 readonly fill: "widgetFitFill";
             };
             readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly hotspots: {
+            readonly kind: "list";
+            readonly labelId: "widgetLabelHotspots";
+            readonly helpId: "widgetHintHotspots";
+            readonly control: "stacked-list";
+            readonly maxItems: 32;
+            readonly ordered: true;
+            readonly item: {
+                readonly x: {
+                    readonly kind: "number";
+                    readonly min: 0;
+                    readonly max: 1;
+                    readonly required: true;
+                    readonly labelId: "widgetHotspotX";
+                };
+                readonly y: {
+                    readonly kind: "number";
+                    readonly min: 0;
+                    readonly max: 1;
+                    readonly required: true;
+                    readonly labelId: "widgetHotspotY";
+                };
+                readonly label: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotLabel";
+                };
+                readonly deviceToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotDeviceToken";
+                };
+                readonly measurement: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotMeasurement";
+                };
+                readonly warningAt: {
+                    readonly kind: "number";
+                    readonly labelId: "widgetHotspotWarningAt";
+                };
+                readonly warningState: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotWarningState";
+                };
+                readonly action: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "device",
+                        "board"
+                    ];
+                    readonly labelId: "widgetHotspotAction";
+                    readonly valueLabelIds: {
+                        readonly device: "widgetGroupByDevice";
+                        readonly board: "widgetHotspotOpenBoard";
+                    };
+                };
+                readonly boardToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotBoardToken";
+                };
+            };
         };
     }>>;
     readonly 'alarm-table': WidgetDescriptor<"alarm", DocumentedSpecs<{
@@ -11080,6 +11939,47 @@ export declare const builtinWidgetDescriptors: {
             readonly max: 604800;
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
+        };
+        readonly exactSeed: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelExactSeed';
+            readonly helpId: 'widgetHintExactSeed';
+        };
+        readonly previousPeriodDelta: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelPreviousPeriod';
+            readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly bucketResolution: {
+            readonly kind: 'enum';
+            readonly values: readonly [
+                "60",
+                "300",
+                "900",
+                "3600",
+                "21600",
+                "86400"
+            ];
+            readonly labelId: 'widgetLabelBucketResolution';
+            readonly helpId: 'widgetHintBucketResolution';
+            readonly valueLabels: {
+                '60': string;
+                '300': string;
+                '900': string;
+                '3600': string;
+                '21600': string;
+                '86400': string;
+            };
+            readonly valueLabelIds: {
+                readonly '60': 'widgetBucketOneMinute';
+                readonly '300': 'widgetBucketFiveMinutes';
+                readonly '900': 'widgetBucketFifteenMinutes';
+                readonly '3600': 'widgetBucketOneHour';
+                readonly '21600': 'widgetBucketSixHours';
+                readonly '86400': 'widgetBucketOneDay';
+            };
+            readonly placeholderId: 'widgetBucketAuto';
+            readonly placeholder: 'Automatic';
         };
     }>>;
     readonly 'bar-chart': WidgetDescriptor<"measurement", DocumentedSpecs<{

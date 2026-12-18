@@ -286,7 +286,7 @@ assert_no_render_context_branches() {
     ' "$affinity_job")" || return 2
   fi
   hits="$(grep -rnE '\.Release\b|\.Capabilities\b|\blookup\b' "$chart_dir/templates/" |
-    grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)|\$copy := lookup "v1" "Secret" \$ns \$c\.name|\$mount := lookup "v1" "Secret" \$ns \$mountName) -\}\}$' || true)"
+    grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)|\$copy := lookup "v1" "Secret" \$ns \$c\.name|\$mount := lookup "v1" "Secret" \$ns \$mountName|\$live := lookup "v1" "Secret" \$ns \$name) -\}\}$' || true)"
   if [ -n "$upgrade_line" ]; then
     hits="$(grep -vxF -- "$affinity_job:$upgrade_line:$upgrade_value" <<<"$hits" || true)"
   fi

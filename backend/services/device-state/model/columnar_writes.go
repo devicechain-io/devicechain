@@ -255,6 +255,36 @@ func upsertDeviceStates(tdb *gorm.DB, table *rdb.ColumnTable[DeviceState], rows 
 	return n, err
 }
 
+// upsertDeviceStatesFresh is upsertDeviceStates that also returns the devices whose rows the
+// statement INSERTED (rdb.ColumnTable.UpsertFresh): on Postgres the same single statement,
+// read back through RETURNING, so a batch of devices that already have rows does no more
+// work than before.
+func upsertDeviceStatesFresh(tdb *gorm.DB, table *rdb.ColumnTable[DeviceState], rows []DeviceState) (int64, map[string]bool, error) {
+	if len(rows) == 0 {
+		return 0, nil, nil
+	}
+	now := tdb.NowFunc()
+	for i := range rows {
+		rows[i].UpdatedAt = now
+		if rows[i].CreatedAt.IsZero() {
+			rows[i].CreatedAt = now
+		}
+	}
+	n, keys, err := table.UpsertFresh(tdb, pointers(rows))
+	if err != nil {
+		return 0, nil, err
+	}
+	noteProjectionParentWrites(tdb.Statement.Context, n)
+	var fresh map[string]bool
+	if len(keys) != 0 {
+		fresh = make(map[string]bool, len(keys))
+		for _, k := range keys {
+			fresh[k] = true
+		}
+	}
+	return n, fresh, nil
+}
+
 // stampLatest gives a latest-value row its times the way a gorm Create does: each is set to now
 // only when the row has none.
 func stampLatest(now time.Time, created, updated *time.Time) {

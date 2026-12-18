@@ -557,6 +557,107 @@ export type AutomationReviewWindowRole =
   /** (Preview: may change in a minor release.) Normal. */
   | 'NORMAL';
 
+/** Where an operation is in dispatching its lines. A paused or dispatched operation is a resting state, not a failure. */
+export type BulkChangeDispatch =
+  /** Stopped for good: lines not yet applied were cancelled. */
+  | 'ABORTED'
+  /** Every line has been applied or refused; evidence may still be outstanding. */
+  | 'DISPATCHED'
+  /** Reserved for a later release. */
+  | 'DRAFT'
+  /** No line is applied until it is resumed. */
+  | 'PAUSED'
+  /** The lines are being written. */
+  | 'PLANNING'
+  /** Planned and waiting for a person to start it. */
+  | 'READY'
+  /** Lines are being applied. */
+  | 'RUNNING';
+
+/** Whether the devices have yet answered for the lines that were applied. */
+export type BulkChangeEvidence =
+  /** Every applied line has a verdict. */
+  | 'CLOSED'
+  /** At least one applied line has no verdict, or is ambiguous. */
+  | 'OPEN';
+
+/** Whether the engine that applies the operation is making progress. */
+export type BulkChangeExecutorState =
+  /** Running and waiting on a hold reported in the last minute; holdCode names it. */
+  | 'HELD'
+  /** Not running, so there is nothing to apply. */
+  | 'IDLE'
+  /** Running with lines left to apply, no hold, and nothing applied for five minutes. */
+  | 'STALLED'
+  /** Running, but no replica has reported on it in the last minute. */
+  | 'UNKNOWN'
+  /** Running and making progress. */
+  | 'WORKING';
+
+/** What happened to a line when it was applied. */
+export type BulkChangeLinePosting =
+  /** Not applied: the operation was aborted first. */
+  | 'CANCELLED'
+  /** Reserved for a later release. */
+  | 'DISPATCHING'
+  /** Not applied yet. */
+  | 'PLANNED'
+  /** Applied; the device's own answer decides the settlement. */
+  | 'POSTED'
+  /** Reserved for a later release. */
+  | 'POSTING_UNKNOWN'
+  /** Not applied: the line was refused, with a code. */
+  | 'REFUSED'
+  /** Not applied: the target no longer qualified. */
+  | 'SKIPPED';
+
+/** Criteria for listing one operation's lines. */
+export type BulkChangeLineSearchCriteria = {
+  /** Only lines after this ordinal. To read every line of a running operation, ask for page 1 after the last ordinal read until a page is empty: a page number skips lines when the driver or settlement moves lines out of the filter between pages. */
+  afterOrdinal?: number | null | undefined;
+  /** Only lines with this code. */
+  code?: string | null | undefined;
+  /** 1-based page number. */
+  pageNumber: number;
+  /** Rows per page. */
+  pageSize: number;
+  /** Only lines in this posting state, one of the BulkChangeLinePosting values. Any other value is refused. */
+  posting?: string | null | undefined;
+  /** Only lines with this settlement, one of the BulkChangeLineSettlement values. Any other value is refused. */
+  settlement?: string | null | undefined;
+};
+
+/** The device's answer for an applied line. */
+export type BulkChangeLineSettlement =
+  /** No answer arrived in time; a person decides. */
+  | 'AMBIGUOUS'
+  /** The device reported it applied the value. */
+  | 'CONFIRMED'
+  /** The device reported it rejected the value. */
+  | 'FAILED'
+  /** A person resolved an ambiguous line as confirmed. */
+  | 'RESOLVED_CONFIRMED'
+  /** A person resolved an ambiguous line as failed. */
+  | 'RESOLVED_FAILED'
+  /** The server committed a facet, device enabled-state or static group membership change. */
+  | 'SERVER_APPLIED'
+  /** The device was given a newer configuration before it answered for this one. */
+  | 'SUPERSEDED';
+
+/** Criteria for listing operations. */
+export type BulkChangeSearchCriteria = {
+  /** Only operations in this dispatch state, one of the BulkChangeDispatch values. Any other value is refused. */
+  dispatch?: string | null | undefined;
+  /** Only operations in this evidence state, one of the BulkChangeEvidence values. Any other value is refused. */
+  evidence?: string | null | undefined;
+  /** Only operations of this kind. */
+  kind?: string | null | undefined;
+  /** 1-based page number. */
+  pageNumber: number;
+  /** Rows per page. */
+  pageSize: number;
+};
+
 /**
  * How an anchor uses its issuers' OCSP responders at connect. A certificate a responder says is
  * revoked is always refused (a verified revoked answer for any certificate on any verified path
@@ -2637,6 +2738,35 @@ export type GroupMembersQueryVariables = Exact<{
 
 
 export type GroupMembersQuery = { entityGroupsByToken: Array<{ token: string, members: { results: Array<{ id: string, token: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } }> };
+
+export type BulkChangesQueryVariables = Exact<{
+  criteria: BulkChangeSearchCriteria;
+}>;
+
+
+export type BulkChangesQuery = { bulkChanges: { results: Array<{ token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, targetCount: number }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type BulkChangeQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type BulkChangeQuery = { bulkChange: { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } } | null };
+
+export type BulkChangeContractQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type BulkChangeContractQuery = { bulkChange: { contractDigest: string, contract: string } | null };
+
+export type BulkChangeLinesQueryVariables = Exact<{
+  token: string;
+  criteria: BulkChangeLineSearchCriteria;
+}>;
+
+
+export type BulkChangeLinesQuery = { bulkChangeLines: { results: Array<{ ordinal: number, targetToken: string | null, redacted: boolean, posting: BulkChangeLinePosting, settlement: BulkChangeLineSettlement | null, code: string | null, detail: string | null, lastErrorCode: string | null }>, pagination: { pageEnd: number | null, totalRecords: number | null } } };
 
 export type DeviceCredentialsQueryVariables = Exact<{
   criteria: DeviceCredentialSearchCriteria;
@@ -4729,6 +4859,91 @@ export const GroupMembersDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<GroupMembersQuery, GroupMembersQueryVariables>;
+export const BulkChangesDocument = new TypedDocumentString(`
+    query BulkChanges($criteria: BulkChangeSearchCriteria!) {
+  bulkChanges(criteria: $criteria) {
+    results {
+      token
+      name
+      kind
+      dispatch
+      evidence
+      createdAt
+      targetCount
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangesQuery, BulkChangesQueryVariables>;
+export const BulkChangeDocument = new TypedDocumentString(`
+    query BulkChange($token: String!) {
+  bulkChange(token: $token) {
+    token
+    name
+    kind
+    dispatch
+    evidence
+    createdAt
+    initiator
+    targetKind
+    targetCount
+    executor
+    pauseReason
+    holdCode
+    holdSince
+    lastProgressAt
+    lastErrorCode
+    contractVersion
+    contractDigest
+    progress {
+      planned
+      posted
+      refused
+      skipped
+      cancelled
+      confirmed
+      serverApplied
+      failed
+      superseded
+      ambiguous
+      resolved
+      awaitingEvidence
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangeQuery, BulkChangeQueryVariables>;
+export const BulkChangeContractDocument = new TypedDocumentString(`
+    query BulkChangeContract($token: String!) {
+  bulkChange(token: $token) {
+    contractDigest
+    contract
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangeContractQuery, BulkChangeContractQueryVariables>;
+export const BulkChangeLinesDocument = new TypedDocumentString(`
+    query BulkChangeLines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {
+  bulkChangeLines(token: $token, criteria: $criteria) {
+    results {
+      ordinal
+      targetToken
+      redacted
+      posting
+      settlement
+      code
+      detail
+      lastErrorCode
+    }
+    pagination {
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangeLinesQuery, BulkChangeLinesQueryVariables>;
 export const DeviceCredentialsDocument = new TypedDocumentString(`
     query DeviceCredentials($criteria: DeviceCredentialSearchCriteria!) {
   deviceCredentials(criteria: $criteria) {

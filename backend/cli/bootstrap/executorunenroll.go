@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -25,20 +24,18 @@ func prepareExecutorUnenroll(ctx context.Context, dyn dynamic.Interface, force b
 }
 
 func closeExecutorOperations(ctx context.Context, dyn dynamic.Interface, force bool) (int, error) {
+	if err := checkStateCustody(ctx, dyn, ""); err != nil {
+		return 0, err
+	}
 	operations, err := listExecutorResource(ctx, dyn, operationGVR)
 	if err != nil {
-		if executorResourceAbsent(err) {
-			return 0, nil
-		}
 		return 0, fmt.Errorf("refusing executor unenrollment: cannot read InstanceOperations: %w", err)
 	}
 	pending := pendingExecutorOperations(operations, "")
-	if len(pending) != 0 && !force {
-		var descriptions []string
-		for _, op := range pending {
-			descriptions = append(descriptions, executorOperationSummary(op, time.Now()))
+	for _, op := range pending {
+		if !force || classifyOperation(op) != operationUnstarted {
+			return 0, judgePendingOperations(pending, nil, "", "executor unenrollment", time.Now())
 		}
-		return 0, fmt.Errorf("refusing executor unenrollment while operations are non-terminal:\n  %s\nWait for a verdict, or use dcctl executor unenroll --force to mark them Refused/Unenrolled first. This is detection, not a lock", strings.Join(descriptions, "\n  "))
 	}
 	closed := 0
 	for _, op := range pending {
@@ -61,14 +58,17 @@ func refuseOperationOnUnenroll(ctx context.Context, dyn dynamic.Interface, name 
 	changed := false
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		op, err := dyn.Resource(operationGVR).Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if isNamedObjectNotFound(err, operationGVR.Group, name) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if !operationNonTerminal(*op) {
+		switch classifyOperation(*op) {
+		case operationTerminal:
 			return nil
+		case operationProtected:
+			return fmt.Errorf("operation may be running or use an unknown protocol. %s", operationRecovery)
 		}
 		now := time.Now().UTC().Format(time.RFC3339)
 		status := map[string]interface{}{
@@ -112,27 +112,27 @@ func UnenrollExecutor(ctx context.Context, kubeContext string, force bool, out i
 	if err != nil {
 		return err
 	}
-	_, enrollmentErr := dyn.Resource(enrollmentGVR).Get(ctx, "cluster", metav1.GetOptions{})
-	if enrollmentErr != nil && !executorResourceAbsent(enrollmentErr) {
-		return fmt.Errorf("refusing executor unenrollment: cannot read ExecutorEnrollment/cluster: %w", enrollmentErr)
-	}
-	if ns == nil && executorResourceAbsent(enrollmentErr) {
-		if force {
-			closed, err := closeExecutorOperations(ctx, dyn, true)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(out, "Executor not enrolled; marked %d non-terminal InstanceOperations Refused/Unenrolled. No resources were deleted.\n", closed)
-		} else {
-			fmt.Fprintln(out, "Executor not enrolled; no resources were changed.")
-		}
-		return nil
+	enrollment, err := readExecutorEnrollment(ctx, dyn)
+	if err != nil {
+		return fmt.Errorf("refusing executor unenrollment: cannot read ExecutorEnrollment/cluster: %w", err)
 	}
 	if ns != nil && ns.GetUID() == "" {
 		return fmt.Errorf("refusing executor unenrollment: Namespace/%s has no UID; no resources were changed", executorNamespace)
 	}
 	closed, err := closeExecutorOperations(ctx, dyn, force)
 	if err != nil {
+		return err
+	}
+	if ns == nil && enrollment == nil {
+		if force {
+			fmt.Fprintf(out, "Executor not enrolled; marked %d non-terminal InstanceOperations Refused/Unenrolled. No resources were deleted.\n", closed)
+		} else {
+			fmt.Fprintln(out, "Executor not enrolled; no resources were changed.")
+		}
+		return nil
+	}
+	// Don't remove the executor over a request dispatched during the status writes.
+	if err := RefuseForPendingOperation(ctx, dyn, "", "executor unenrollment"); err != nil {
 		return err
 	}
 	if force {
@@ -184,7 +184,11 @@ func UnenrollExecutor(ctx context.Context, kubeContext string, force bool, out i
 			options.Preconditions = &metav1.Preconditions{UID: &uid}
 		}
 		err := resource.Delete(ctx, target.name, options)
-		if err != nil && !apierrors.IsNotFound(err) {
+		if target.resource == enrollmentGVR && err != nil && !isNamedObjectNotFound(err, enrollmentGVR.Group, target.name) {
+			if err := checkExecutorAPI(ctx, dyn, enrollmentGVR, err); err != nil {
+				return fmt.Errorf("executor removal stopped deleting ExecutorEnrollment/cluster: %w", err)
+			}
+		} else if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("executor removal stopped deleting %s/%s/%s: %w; earlier deletions have already completed", target.resource.Resource, target.namespace, target.name, err)
 		}
 		fmt.Fprintf(out, "removed %s/%s/%s\n", target.resource.Resource, target.namespace, target.name)

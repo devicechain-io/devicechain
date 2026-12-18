@@ -166,22 +166,20 @@ var tableSweepExemptions = map[string]string{
 		"and the reason is written in publishesNotCovered. The upgrade drill's automation stage publishes " +
 		"at the seeded target in another tenant and counts the row it writes; the probe's draft intent " +
 		"covers intents and intent_events; the table's tenant column is proved by the purge coverage gate.",
-	"device-management.fleet_operation_counters": "a protocol-2 bulk change's per-operation totals, written only " +
-		"by the line-journal trigger when a protocol-2 operation's lines are written. Protocol 2 is live: a facets.set " +
-		"change on an explicit device list is created and posted at protocol 2, and its lines are counted here (snapshot " +
-		"targeting and waves are the parts still off). The probe's bulk changes are all config.set, protocol-1 " +
-		"device-list operations whose lines the trigger deliberately does not count, so no row exists. The table's tenant " +
-		"column is proved by the purge coverage gate, and the counts, facets.set included, by device-management's Postgres " +
-		"storage suite.",
-	"device-management.fleet_operation_waves": "a protocol-2 bulk change's wave records, which nothing creates yet: " +
-		"wave execution is not enabled in this release, and the protocol-2 kind that does run (facets.set) posts without " +
-		"waves, so no operation is ever divided into waves. The table's tenant column is proved by the purge coverage " +
-		"gate, and its counts by device-management's Postgres storage suite.",
-	"device-management.fleet_scale_pace_windows": "the shared permit windows of the bulk-change scale pacer, " +
-		"written only on the scale posting path, which no deployment selects in this release: nothing sets the " +
-		"driver's scale flag, so every bulk change paces through its operation's runtime row and this table stays " +
-		"empty. The table's tenant column is proved by the purge coverage gate, and its windows by device-management's " +
-		"Postgres scale pacing suite.",
+	"device-management.fleet_operation_counters": "the trigger counts protocol-2 lines here for legacy operations, " +
+		"and snapshot verification uses the generation field. The probe posts protocol-1 config.set device lists, " +
+		"which have neither protocol-2 accounting nor a snapshot to verify.",
+	"device-management.fleet_operation_formats": "only snapshot reservations with striped accounting enabled " +
+		"have a selector. The probe uses explicit lists. The Postgres storage suite exercises both formats.",
+	"device-management.fleet_operation_stripes": "the snapshot planner allocates these buckets with the first " +
+		"copy range of a new striped plan after opt-in and writer convergence. Explicit device lists use no stripes, " +
+		"including the probe's config.set operations. The Postgres storage suite checks the line deltas.",
+	"device-management.fleet_operation_waves": "the snapshot planner freezes wave membership during copy, " +
+		"including an implicit first wave. The probe targets explicit device lists, which have no wave assignment.",
+	"device-management.fleet_scale_pace_windows": "the shared tenant and instance permit windows are written " +
+		"only by the scale pacer, which runs only on an install that opted in to 100k snapshot bulk changes; the " +
+		"probe's instance does not, so its explicit lists use operation runtime pacing. The Postgres scale " +
+		"pacing suite exercises the shared windows.",
 	"device-management.automation_review_break_glass": "written only by a break-glass rollback, " +
 		"device-type re-point or device move on a protected profile, which requires a person's sign-in " +
 		"with a second factor verified within the policy's step-up age (15 minutes by default). The " +

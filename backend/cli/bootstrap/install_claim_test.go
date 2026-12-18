@@ -36,6 +36,55 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
+func TestInstallExecutorInterlocks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   int
+	}{
+		{"cluster install before claim", 1},
+		{"instance request under claim", 2},
+		{"instance request after preparation", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			typed := kubefake.NewClientset()
+			dyn := executorTestDynamic()
+			provider, applied := installClaimFixture(t, dyn, typed, &atomic.Bool{})
+			reads := 0
+			dyn.PrependReactor("list", "instanceoperations", func(k8stesting.Action) (bool, runtime.Object, error) {
+				reads++
+				if reads != tc.at {
+					return false, nil, nil
+				}
+				op := executorTestOperation("live-request", "prod", "Pending")
+				if tc.at == 1 {
+					require.Empty(t, typed.Actions())
+					unstructured.RemoveNestedField(op.Object, "spec", "instance")
+					require.NoError(t, unstructured.SetNestedField(op.Object, "Install", "spec", "action"))
+				}
+				return true, &unstructured.UnstructuredList{Items: []unstructured.Unstructured{op}}, nil
+			})
+			require.ErrorContains(t, Install(t.Context(), provider, installClaimOptions(true)), "live-request")
+			require.False(t, *applied)
+			require.Empty(t, writesOn(actionsOf(typed, dyn)))
+		})
+	}
+}
+
+func TestInstallRefusesTargetCustody(t *testing.T) {
+	ns, err := operator.Namespace()
+	require.NoError(t, err)
+	dyn := executorTestDynamic(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": custodyRecord, "namespace": ns},
+		"data":     map[string]any{"version": "1", "instance.prod": "target"},
+	}})
+	typed := kubefake.NewClientset()
+	provider, applied := installClaimFixture(t, dyn, typed, &atomic.Bool{})
+	require.ErrorContains(t, Install(t.Context(), provider, installClaimOptions(true)), "hand back")
+	require.False(t, *applied)
+	require.Empty(t, writesOn(actionsOf(typed, dyn)))
+}
+
 func TestInstallStopsBeforeOperatorApplyWhenApplyingRecordLosesLease(t *testing.T) {
 	typed := kubefake.NewClientset()
 	dyn := storagePreflightDynamic(t, nil)
@@ -168,6 +217,7 @@ func installClaimFixture(t *testing.T, dyn dynamic.Interface, typed kubernetes.I
 	t.Helper()
 	fakeHome(t)
 	stubIdentifyCluster(t, "install-claim-test", nil)
+	useExecutorDynamic(t, dyn)
 	originalClients, originalApply := installClients, applyOperatorManifests
 	t.Cleanup(func() { installClients, applyOperatorManifests = originalClients, originalApply })
 	installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }

@@ -334,6 +334,10 @@ func readInstanceCRObject(ctx context.Context, dyn dynamic.Interface, id string)
 // The two are separable by the Details the API server attaches: a missing OBJECT
 // names the object and its group, a missing RESOURCE TYPE names neither.
 func isInstanceNotFound(err error, id string) bool {
+	return isNamedObjectNotFound(err, instanceGVR.Group, id)
+}
+
+func isNamedObjectNotFound(err error, group, id string) bool {
 	if !apierrors.IsNotFound(err) {
 		return false
 	}
@@ -342,7 +346,7 @@ func isInstanceNotFound(err error, id string) bool {
 		return false
 	}
 	d := se.Status().Details
-	return d != nil && d.Name == id && d.Group == instanceGVR.Group
+	return d != nil && d.Name == id && d.Group == group
 }
 
 // instanceToUnstructured converts the typed object for the dynamic client.
@@ -725,7 +729,9 @@ func ReleaseInstanceDeclaration(ctx context.Context, kubeContext, id string) (re
 // releaseInstanceDeclaration is ReleaseInstanceDeclaration with the client supplied, so the
 // writes it makes can be watched by a test.
 func releaseInstanceDeclaration(ctx context.Context, dyn dynamic.Interface, id string) (released bool, err error) {
-	return releaseDeclaration(ctx, dyn, id, nil, func(context.Context) error { return nil })
+	return releaseDeclaration(ctx, dyn, id, nil, func(ctx context.Context) error {
+		return RefuseForPendingOperation(ctx, dyn, id, "a declaration release")
+	})
 }
 
 func releaseDeclaration(ctx context.Context, dyn dynamic.Interface, id string, original *dcv1beta1.Instance,

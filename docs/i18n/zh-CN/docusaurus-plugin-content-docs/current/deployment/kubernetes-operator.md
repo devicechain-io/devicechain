@@ -150,12 +150,27 @@ dcctl executor releases allow --kube-context prod
 会在注册处被拒绝，但它可能已经把执行器指向了自己的镜像，该镜像随后会报告 `ProtocolUnsupported`；
 请再次运行本版本的 `dcctl executor enroll` 予以恢复。
 
-存在非终态 InstanceOperation 时，`bootstrap` 和 `upgrade` 会拒绝操作对应实例；
-`destroy` 会警告并继续，以保证仍可恢复。请等待执行器裁决，或运行
-`dcctl executor unenroll --force`；即使执行器未注册，该命令也会关闭待处理请求。
-拒绝信息还会为每个请求列出 `kubectl delete instanceoperation <name>`，作为另一种恢复方法。
-这只是检测，不是互斥锁。AB6 不覆盖 `dcctl install`：该命令准备的是集群，
-而本 Preview 无论如何都会拒绝 Install 请求。
+即使执行器未注册，遇到冲突的 InstanceOperation 时，`bootstrap`、`upgrade`、功能区变更、
+`destroy`、`instances release` 和 `instances reclaim` 都会停止。只有协议 1 和 2 的
+`Refused`、`Failed` 和 `Succeeded` 才视为终态，且判定上记录的执行器协议也必须是 1 或 2。
+`dcctl install` 也不例外：它会替换所有实例共享的前提组件，因此任何实例存在冲突的
+InstanceOperation，或任何实例的基础设施状态由目标端托管时，它都会停止。注销前请先停止分发请求。
+`dcctl executor unenroll --force` 只能拒绝这两种协议中阶段为空或 `Pending` 的请求。
+如果协议更新或目标端托管基础设施状态，请使用对应版本。
+
+如果执行器已永久消失，请按照 `dcctl executor unenroll --help` 的说明操作。先阻止重启，
+确认所有工作均已停止并核对状态，再清理孤立操作。请先将操作归档，删除时要求 UID 和
+resourceVersion 均与归档一致。仅凭 Lease 过期无法确认工作已停止。
+
+这些命令还会读取 Operator 命名空间（`dc-k8s-system`）中的 `dcctl-infra-custody` ConfigMap。
+目前没有任何版本会写入它。其格式为 `version: "1"`，外加每个由目标端托管基础设施状态的实例
+一条 `instance.<名称>: target` 条目。该 ConfigMap 不存在时，行为不变。如果其中列出了该实例、
+包含本版本无法识别的版本、键或所有者，含有 `binaryData`，或者无法读取，命令就会停止。
+请勿手动创建或编辑它。
+
+集群中没有 `InstanceOperation` 定义时，只有在 dcctl 确认该定义不存在后才能通过这些检查，
+这需要对 `customresourcedefinitions` 的 `get` 权限。如果定义存在但不提供本 dcctl 的 API 版本，
+或者无法读取确认结果，命令就会停止。
 
 ### Bootstrap 请求 {#executor-bootstrap-requests}
 
@@ -212,8 +227,6 @@ Install 是集群级请求，禁止提供 `spec.instance` 和 `spec.instanceUID`
 `dcctl bootstrap` 和 `dcctl upgrade` 只读取定义。集群没有定义，或定义能够识别为来自不同发布版本时，它们会拒绝操作，并指出应运行的安装命令。手动安装的定义没有安装版本记录，因此允许通过，但会提示同一个命令，而不是拒绝。
 
 ### 实例状态 {#instance-status}
-
-下文基于 Pod 和 ReplicaSet 的滚动更新状态属于 v1.12，目前仍在开发中。在 v1.11 中，Operator 根据 Deployment 推导工作负载状态。
 
 Operator 根据实例的 Deployment、ReplicaSet 和 Pod 写入 `Instance` 的 `status`。
 它会监视这些工作负载的变化，因此状态会随滚动更新而变化。
@@ -336,9 +349,9 @@ kubectl --context <kube-context> get instance <id> -o yaml
 
 ### 提供方清单与纳管规划（预览）{#provider-inventory}
 
-项目范围的车队提供方提供清单和仅观察的纳管计划，其契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`；标准提供方将超过 45 秒的观察结果视为过期。纳管规划能够理解 Instance 所记录的版本（当它是该提供方构建所基于的版本时）以及上一版本的目录（`v1.14.0`）。该预览不提供可执行的操作。
+项目范围的车队提供方提供清单和仅观察的纳管计划，其契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`；标准提供方将超过 45 秒的观察结果视为过期。规划纳管时，标准提供方支持记录版本为提供方自身的稳定版本、`v1.14.0`、`v1.15.0` 或 `v1.16.0` 的 Instance。对其他版本规划纳管时，API 返回 HTTP 422，错误代码为 `ReleaseCatalogUnavailable`。该预览不提供可执行的操作。
 
-要试用该预览，请从源码树构建独立的 `fleet-provider` 命令，并按其旁的 README 操作。它不在本版本的制品之列，也尚未打包供安装。
+从 v2.0 开始，预览功能随已签名的 `fleet-provider` 镜像提供。请按照[舰队 Chart 安装步骤](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api)启用 HTTPS API。预发布镜像提供清单查询，采用计划功能仍不可用。
 
 请求需携带来自提供方所配置签发者的身份令牌，且该身份需要项目授权，例如 `inventory:read` 或 `adoption:plan`。缺少 `sid` 声明的令牌会被拒绝并返回 HTTP 401，自定义验证器的执行者缺少该声明时也一样。授权绑定的是身份的当前化身（incarnation），因此在账户被删除并重建、被禁用后重新启用、在所有位置登出，或其密码或第二因素被设置或重置之后，需要重新授权。变更之前签发的令牌保留其先前的化身，在过期之前仍然有效。
 

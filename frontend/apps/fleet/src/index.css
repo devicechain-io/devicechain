@@ -1,0 +1,80 @@
+/* Copyright The DeviceChain Authors */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+@import 'tailwindcss';
+@import '@devicechain/brand/css/shadcn.css' layer(base);
+
+@custom-variant dark (&:is(.dark *));
+
+/* Console zinc and navy shadcn surfaces, with the brand package supplying primary and ring. */
+@theme inline {
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-success: hsl(var(--success));
+  --color-warning: hsl(var(--warning));
+  --color-destructive: hsl(var(--destructive));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-ring: hsl(var(--ring));
+}
+
+@layer base {
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 240 10% 3.9%;
+    --card: 0 0% 100%;
+    --muted: 240 4.8% 95.9%;
+    --muted-foreground: 240 3.8% 46.1%;
+    --border: 240 5.9% 90%;
+    --input: 240 5.9% 59%;
+    --success: 142 71% 29%;
+    --warning: 38 92% 31%;
+    --destructive: 0 72.2% 50.6%;
+  }
+  .dark {
+    color-scheme: dark;
+    --background: 210 40% 6%;
+    --foreground: 210 16% 96%;
+    --card: 210 24% 11%;
+    --muted: 210 20% 16%;
+    --muted-foreground: 210 12% 66%;
+    --border: 210 20% 17%;
+    --input: 210 22% 42%;
+    --success: 142 71% 45%;
+    --warning: 38 92% 55%;
+    --destructive: 0 72.2% 65%;
+  }
+  * { @apply border-border; }
+  body {
+    @apply bg-background text-foreground;
+    font-family: 'Inter Variable', system-ui, sans-serif;
+  }
+  button, select { cursor: pointer; }
+  :focus-visible { @apply outline-2 outline-offset-2 outline-ring; }
+  h1 { @apply text-2xl font-semibold tracking-tight sm:text-3xl; }
+  h2 { @apply text-lg font-semibold tracking-tight; }
+  th, td { @apply px-5 py-4 text-left; }
+  th { @apply bg-muted/60 text-xs font-medium text-muted-foreground; }
+  label { @apply grid gap-2 text-sm font-medium; }
+}
+
+@layer components {
+  .panel { @apply rounded-xl border bg-card shadow-sm; }
+  .field {
+    @apply flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-base md:text-sm;
+  }
+  .link { @apply font-medium underline decoration-primary/60 underline-offset-4 hover:decoration-2; }
+  .app-gradient {
+    background-image: radial-gradient(900px 600px at 50% -10%, hsl(var(--primary) / .09), transparent 65%);
+  }
+  .grid-art {
+    background-image: radial-gradient(hsl(var(--primary) / .32) 1px, transparent 1px);
+    background-size: 16px 16px;
+    mask-image: radial-gradient(ellipse, black 24%, transparent 70%);
+  }
+}

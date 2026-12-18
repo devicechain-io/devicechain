@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
@@ -27,6 +28,71 @@ func (q queryFunc) QueryWithServiceToken(ctx context.Context, url, tenant, query
 
 func issueTestToken(_, _, uid string) (auth.IssuedToken, error) {
 	return auth.IssuedToken{Token: uid}, nil
+}
+
+func TestDeviceManagementWriterBlockersStayWithTheirPods(t *testing.T) {
+	const area = controljournal.DeviceManagement
+	var pods []pod
+	require.NoError(t, json.Unmarshal([]byte(`[
+		{"metadata":{"name":"command-delivery-74f9b7878f-5dhwr","uid":"cd","labels":{"devicechain.io/instance":"acme","devicechain.io/functional-area":"command-delivery"}},
+		 "spec":{"containers":[{"name":"command-delivery"}],"volumes":[{"secret":{"secretName":"dci-acme-config"}}]},
+		 "status":{"phase":"Running","podIP":"127.0.0.2"}},
+		{"metadata":{"name":"device-management-5c968f99dc-q8flq","uid":"dm","labels":{"devicechain.io/instance":"acme","devicechain.io/functional-area":"device-management"}},
+		 "spec":{"containers":[{"name":"device-management"}],"volumes":[{"secret":{"secretName":"dci-acme-config"}}]},
+		 "status":{"phase":"Running","podIP":"127.0.0.1"}}
+	]`), &pods))
+	cd, dm := pods[0].Metadata.Name, pods[1].Metadata.Name
+	writers := classifyPods("acme", "", pods)[area]
+	for _, tc := range []struct {
+		name       string
+		timeouts   int
+		probeError error
+		wantCode   string
+		wantReads  []bool
+	}{
+		{"transient timeout", 1, nil, "WRITER_ENFORCEMENT_UNAVAILABLE", []bool{true, true, false}},
+		{"persistent timeout", 2, nil, "WRITER_UNVERIFIED", []bool{true, true}},
+		{"rejected probe", 0, auth.ErrForbidden, "WRITER_UNVERIFIED", []bool{true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var dmReads []bool
+				peer := queryFunc(func(ctx context.Context, url, tenant, _ string, vars map[string]any, out any) error {
+					probe := vars["probe"] == true
+					uid := "cd"
+					if strings.Contains(url, "127.0.0.1") {
+						uid = "dm"
+						dmReads = append(dmReads, probe)
+						if probe && len(dmReads) <= tc.timeouts {
+							<-ctx.Done()
+							return ctx.Err()
+						}
+						if tc.probeError != nil {
+							return tc.probeError
+						}
+					}
+					// Simulate an unexpected successful reply from the other area's pod.
+					// Its tenant and UID match, so those checks alone accept it.
+					reply := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: uid, WriterProtocol: controljournal.WriterProtocol}
+					data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": reply})
+					require.NoError(t, err)
+					return json.Unmarshal(data, out)
+				})
+				full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", area, config.ServiceEndpoint{Port: 8080}, writers)
+				require.Equal(t, []controljournal.ReadinessBlocker{
+					{Area: area, Code: tc.wantCode, Subject: dm},
+					{Area: area, Code: "WRITER_UNVERIFIED", Subject: cd},
+				}, blockers)
+				require.Equal(t, tc.wantReads, dmReads)
+				if tc.wantCode == "WRITER_ENFORCEMENT_UNAVAILABLE" {
+					require.NotNil(t, full)
+					require.Equal(t, "dm", full.WriterUID)
+				} else {
+					require.Nil(t, full)
+				}
+			})
+		})
+	}
 }
 
 func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {

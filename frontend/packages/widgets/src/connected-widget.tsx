@@ -17,6 +17,7 @@
 
 import { sharedStrings, unresolvedWidgetDetail } from './shared-strings';
 import {
+  DEFAULT_TIME_RANGE_SECONDS,
   UNKNOWN_WIDGET_TYPE,
   type MeasurementSample,
   type UnresolvedWidgetReason,
@@ -48,6 +49,8 @@ import {
   css,
   fontVar,
   optString,
+  pickSample,
+  primaryMeasurementName,
   spaceVar,
   useAlarmStream,
   useCommandStream,
@@ -61,12 +64,16 @@ import {
 import { WidgetContainment, useReportRejection } from './widget-containment';
 import { ChunkLoadingFrame, lazyChunk } from './widgets/lazy-chunk';
 import type { AggregateFeedProps } from './aggregate-feed';
+import { newestActual, useChartBuckets, useExactSeed } from './reading-feeds';
+import { chartHistory, comparesPeriods, seedNames, wantsExactSeed } from './reading-options';
+import { usePeriodDelta } from './period-delta';
 import type { GroupedAlarmProps } from './widgets/alarm-grouped';
 import type { EventMarkersFeedProps } from './event-markers-feed';
 import type { FleetFeedProps } from './fleet-feed';
 import type { HistoryFeedProps } from './history-feed';
 import type { PresenceFeedProps } from './presence-feed';
 import { narrowActions, narrowCandidates, narrowSelect } from './widget-host';
+import { ImageHotspotSource } from './widgets/image-hotspots';
 
 export interface ConnectedWidgetProps {
   widget: WidgetInstance;
@@ -316,10 +323,14 @@ function ChannelBody(props: ChannelProps) {
   }
 }
 
-// A selection widget (entity-selector) consumes no hub data — it reads the ambient candidate
-// provider + selection callback; a `none` widget is static. Neither subscribes anything.
-function StaticConnectedWidget({ widget, Component, actions }: ChannelProps) {
-  return <Component widget={widget} data={null} actions={actions} />;
+// Static widgets receive no widget-level subscription. An image with hotspots can
+// ask the same source for the explicit device/measurement pairs it displays.
+function StaticConnectedWidget({ widget, hub, Component, actions }: ChannelProps) {
+  return (
+    <ImageHotspotSource.Provider value={hub}>
+      <Component widget={widget} data={null} actions={actions} />
+    </ImageHotspotSource.Provider>
+  );
 }
 
 // The fleet feed is its own chunk (fleet-feed.tsx), like the aggregate feed: a board without a fleet
@@ -372,15 +383,45 @@ function StreamConnectedWidget({ widget, hub, descriptor, Component, actions, in
   const range = useWidgetTimeRange();
   // The source's own clock (a recorded run is dated by the run), else the wall clock.
   const now = useMemo(() => (hub.now ? () => hub.now!() : Date.now), [hub]);
-  const data = useMeasurementStream(hub, widget.datasource, {
+  const span = measurementSpan(descriptor, widget, range?.spanSeconds);
+  const pausedAt = range?.paused ? range.pausedAt : undefined;
+  const ds = widget.datasource;
+  const chart = 'bucketStatistic' in descriptor.options;
+  const spec = chartHistory(widget);
+  const exact = wantsExactSeed(descriptor, widget);
+  const [reconnects, setReconnects] = useState(0);
+  const exactSeed = useExactSeed(hub, exact && ds?.kind === 'device' ? ds.deviceToken : undefined, seedNames(descriptor, widget),
+    span ?? range?.spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS, pausedAt, reconnects);
+  const buckets = useChartBuckets(hub, ds, span ?? DEFAULT_TIME_RANGE_SECONDS, pausedAt,
+    { ...spec, selected: chart && spec.selected }, reconnects);
+  const seed = useMemo(() => {
+    if (!exact) return initialSamples;
+    const readings = exactSeed?.status === 'ready' ? exactSeed.samples : [];
+    return chart && !spec.selected ? [...(initialSamples ?? []), ...readings] : readings;
+  }, [exact, exactSeed, initialSamples, chart, spec.selected]);
+  const stream = useMeasurementStream(hub, ds, {
     window: measurementWindow(descriptor, widget),
-    windowSeconds: measurementSpan(descriptor, widget, range?.spanSeconds),
-    pausedAt: range?.paused ? range.pausedAt : undefined,
+    windowSeconds: span,
+    pausedAt,
     now,
-    initialSamples,
+    initialSamples: seed,
     initialSamplesAsOf,
-    onReconnect,
+    onReconnect: () => {
+      if (exact || (chart && spec.selected)) setReconnects((n) => n + 1);
+      onReconnect?.();
+    },
   });
+  const latest = useMemo(() => exact
+    ? newestActual(pausedAt, stream.samples, Object.values(stream.latest), seed ?? [])
+    : stream.latest, [exact, stream, seed, pausedAt]);
+  const sample = pickSample(latest, primaryMeasurementName(widget));
+  const comparison = usePeriodDelta(hub, comparesPeriods(descriptor, widget), ds,
+    range?.spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS, pausedAt, 'last',
+    sample?.value == null ? undefined : { name: sample.name, value: sample.value, time: sample.occurredTime });
+  const data = exact || buckets || comparison ? {
+    ...stream, latest, comparison, exactSeed, buckets,
+    ...(buckets ? { samples: buckets.status === 'ready' ? buckets.samples : [], gaps: undefined, truncatedBefore: undefined } : {}),
+  } : stream;
 
   // Opt-in through the descriptor. The age is of the newest sample among the measurements this
   // widget shows (its pinned one, else its datasource's, else whatever has arrived) -- right for
@@ -400,6 +441,8 @@ function StreamConnectedWidget({ widget, hub, descriptor, Component, actions, in
   }, [descriptor, widget.options, widget.datasource, data.latest]);
 
   if (data.error) return <WidgetErrorFrame widget={widget} error={data.error} />;
+  if (!chart && !sample && exactSeed?.status === 'failed') return <WidgetErrorFrame widget={widget} error={exactSeed.error} />;
+  if (!chart && !sample && exactSeed?.status === 'loading') return <ChunkLoadingFrame widget={widget} />;
   return (
     <WidgetFreshnessProvider freshness={freshness}>
       {wantsEventMarkers(descriptor, widget) ? (

@@ -17,6 +17,11 @@ const h = vi.hoisted(() => ({
   hub: {},
   runtime: false,
 }));
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  useDashboardHub: () => h.hub,
+  useSlotCandidates: () => undefined,
+}));
 vi.mock('@devicechain/widgets', async (original) => {
   const widgets = await original<typeof import('@devicechain/widgets')>();
   return {
@@ -25,8 +30,6 @@ vi.mock('@devicechain/widgets', async (original) => {
       h.renderer = { ...props };
       return h.runtime ? <widgets.DashboardRenderer {...props} /> : <div data-testid="runtime-preview" />;
     },
-    useDashboardHub: () => h.hub,
-    useSlotCandidates: () => undefined,
   };
 });
 vi.mock('./DashboardCanvas', () => ({

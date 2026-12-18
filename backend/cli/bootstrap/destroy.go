@@ -150,8 +150,8 @@ func Destroy(ctx context.Context, provider Provider, opts DestroyOptions) error 
 	operationCtx, cancelOperationCheck := context.WithTimeout(ctx, 10*time.Second)
 	operationErr := pendingOperationForDestroy(operationCtx, opts.KubeContext, opts.Instance, "a destroy")
 	cancelOperationCheck()
-	if err := operationErr; err != nil {
-		fmt.Println(color.YellowString("warning: %v\n  Continuing destroy so recovery remains possible.", err))
+	if operationErr != nil {
+		return destroyBindingError(operationErr, source, opts.Instance)
 	}
 
 	// 🔴 THE STATE REFUSALS COME BEFORE THE FIRST CHANGE — before the prompt, the lock and
@@ -387,6 +387,10 @@ func uninstallInstance(ctx context.Context, opts DestroyOptions, stateHasResourc
 	}
 	var target destroyTarget
 	defer func() { endDestroy(ctx, claim, target, opts.Instance, true, &err) }()
+	if err := pendingOperationForDestroy(ctx, kubeContext, opts.Instance, "a destroy"); err != nil {
+		retractMarker()
+		return "", "", fmt.Errorf("%w: %w", errDestroyPlanStale, err)
+	}
 	dyn, typed, err := teardownClients(kubeContext)
 	if err != nil {
 		return "", "", fmt.Errorf("connecting to the cluster for destroy: %w", err)

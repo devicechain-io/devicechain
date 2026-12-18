@@ -15,10 +15,10 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
-const prevRelease = "v1.16.0"
+const prevRelease = "v1.17.0"
 
-// Source commit: 15bcad02d71d1c36a5cfc8b8b33a8d3d5f7b1582 (all v1.16.0 citations below).
-// Frozen from v1.16.0:backend/core/cmddownlink/wire.go:ResponseEnvelope.
+// Source commit: 765280c9598defe22643b22baabbb1182ba43f17 (all v1.17.0 citations below).
+// Frozen from v1.17.0:backend/core/cmddownlink/wire.go:ResponseEnvelope.
 // Field order and tags are verbatim; PublishResponseContext marshals this struct.
 type responseEnvelopePrev struct {
 	CommandToken string  `json:"commandToken"`
@@ -50,14 +50,17 @@ const (
 // reasonPayload encodes {"reason":"X"}; success maps marshal with sorted keys.
 // Variable error inputs are pinned to concrete examples: ErrBadLink, an out-of-range
 // fPort, HTTP 400 with no gRPC name, and the egress guard's ErrBlocked.
-// All 25 literals were compared to raw WriteToDevice bytes from the v1.16.0 producers,
+// All 25 literals were compared to raw WriteToDevice bytes from the v1.17.0 producers,
 // including confirmed webhook correlation refusal and final-delivery capacity-wait refusal.
 // HTTP 400 used ChirpStack.Enqueue; the blocked error used classifyTransport.
 // Their text originates in adapter.go, params.go:ParamError.Error/ParseParams and
 // chirpstack.go:ChirpStack.Enqueue/classifyTransport in the same tag.
-// Producers: v1.16.0:backend/services/outbound-connectors/lpwan/adapter.go:
-// Adapter.handle/refuse/finish/awaitAck; v1.16.0:backend/services/outbound-connectors/lpwan/ackfeed.go:
-// AckFeed.handle/respond/Sweep; v1.16.0:backend/core/cmddownlink/wire.go:PublishResponseContext.
+// Producers: v1.17.0:backend/services/outbound-connectors/lpwan/adapter.go:
+// Adapter.handle/refuse/finish/awaitAck; v1.17.0:backend/services/outbound-connectors/lpwan/ackfeed.go:
+// AckFeed.handle/respond/respondAcknowledged/respondUnsent/Sweep; v1.17.0:backend/core/cmddownlink/wire.go:PublishResponseContext.
+// v1.17's Sweep also repeats a recorded acknowledgement or proven drop whose publication
+// failed; those answers were compared too and are the ack_acknowledged and
+// ack_DOWNLINK_FAILED bytes.
 // Concrete inputs also include a confirmed webhook with no correlation template, and
 // a final delivery cancelled while waiting for tenant capacity (context canceled).
 const (

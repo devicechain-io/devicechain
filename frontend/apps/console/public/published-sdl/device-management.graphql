@@ -7411,7 +7411,7 @@ type Query {
     ): ControlAdmission!
     """Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it."""
     bulkChangeReadiness: BulkChangeReadiness!
-    """Snapshot bulk change capabilities of the answering build. Requires fleet:operate. A missing answer leaves snapshot bulk changes unavailable."""
+    """Snapshot bulk change capabilities of the answering build, covered from v1.18. Snapshot execution remains opt-in Preview. Requires fleet:operate. Scoped members are refused. A missing answer leaves snapshot bulk changes unavailable."""
     bulkChangeSnapshotCapabilities: BulkChangeSnapshotCapabilities!
     """Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it."""
     fleetOperationReadiness: FleetOperationReadiness! @deprecated(reason: "Use bulkChangeReadiness.")
@@ -10776,7 +10776,7 @@ schema {
     subscription: Subscription
 }
 
-# Fleet target snapshots (Preview)
+# Fleet target snapshots
 """A frozen set of devices: the members of one device group as they were when the snapshot was made."""
 type FleetTargetSnapshot {
   """Identifier of the snapshot, unique within the tenant."""
@@ -10829,7 +10829,7 @@ input FleetTargetSnapshotRequest {
   groupVersion: Int
 }
 
-# Fleet state summaries (Preview)
+# Fleet state summaries
 """What a fleet state summary counts devices by. More dimensions may be added."""
 enum FleetStateDimension {
   """
@@ -10882,7 +10882,7 @@ type FleetStateSummary {
   truncatedBuckets: Boolean!
 }
 
-# Fleet operation readiness (Preview)
+# Fleet operation readiness (deprecated)
 """Deprecated; use BulkChangeReadiness via bulkChangeReadiness. Whether this instance can run bulk changes."""
 type FleetOperationReadiness {
   """Highest bulk-change protocol version the answering service build follows."""
@@ -10906,7 +10906,7 @@ enum FleetOperationEnforcement {
   UNREADABLE
 }
 
-# Bulk change readiness (Preview)
+# Bulk change readiness
 """Whether this instance can run bulk changes."""
 type BulkChangeReadiness {
   """Device attribute writer protocol version of the answering service build."""
@@ -10943,7 +10943,7 @@ enum BulkChangeEnforcement {
   UNREADABLE
 }
 
-# Bulk changes (Preview)
+# Bulk changes
 
 """Bounded snapshot bulk change planning capabilities and start activation of the answering build."""
 type BulkChangeSnapshotCapabilities {

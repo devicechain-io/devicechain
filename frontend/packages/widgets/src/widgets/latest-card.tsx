@@ -34,16 +34,21 @@ import {
 
 import { builtinWidgetDescriptors } from '../builtin-descriptors';
 import { NoReading } from './no-reading-lazy';
+import { PeriodDelta, type Comparison } from '../period-delta';
 
 // The room a timestamp line needs under the value. The frame's content column (what the
 // widget scale reports) is already net of the frame's padding.
 const TIMESTAMP_ROOM_PX = 18;
 
-export function LatestCard({ widget, data }: WidgetProps) {
+export function LatestCard({ widget, data: base }: WidgetProps) {
+  // The period comparison rides on the feed's data beside the fields every widget gets; the exported
+  // signature stays `WidgetProps`.
+  const data = base as WidgetProps['data'] & { comparison?: Comparison };
   const severity = useSeverityColors();
   const timeZone = useWidgetTimeZone();
   const name = primaryMeasurementName(widget);
   const sample = pickSample(data.latest, name);
+  const comparison = data.comparison;
 
   const title = optString(widget.options, 'title') ?? name;
   const unit = optString(widget.options, 'unit');
@@ -73,18 +78,20 @@ export function LatestCard({ widget, data }: WidgetProps) {
       {({ size, scale }) => {
         // No reading: say why, rather than print a bare dash.
         if (sample?.value == null) {
-          return <NoReading unbound={widget.datasource?.kind === 'unbound'} measurement={name} />;
+          const empty = <NoReading unbound={widget.datasource?.kind === 'unbound'} measurement={name} />;
+          return comparison ? <div>{empty}<PeriodDelta comparison={comparison} /></div> : empty;
         }
         // Measured: the JS curve. Unmeasured (first frame): the SAME curve in cq units, resolved
         // by the browser against the frame's content column, so there is no fallback-size flash.
         const floor = Math.round(FIT_MIN_FONT_PX * scale);
         const measured = size.width > 0 && size.height > 0;
-        const valuePx = measured ? fitValueFont(size, chars, { floor }) : undefined;
+        const figure = comparison ? { ...size, height: Math.max(0, size.height - 2 * TIMESTAMP_ROOM_PX * scale) } : size;
+        const valuePx = measured ? fitValueFont(figure, chars, { floor }) : undefined;
         const valueFont = valuePx ?? fitValueFontCss(chars, { floor });
         // The timestamp is the first thing to give: it shows only when the measured box has room
         // for it under the value (unmeasured -- first frame, jsdom -- it shows).
         const showTimestamp =
-          valuePx === undefined || size.height - Math.ceil(valuePx * 1.1) >= TIMESTAMP_ROOM_PX * scale;
+          !comparison && (valuePx === undefined || size.height - Math.ceil(valuePx * 1.1) >= TIMESTAMP_ROOM_PX * scale);
         return (
           <div
             style={{
@@ -93,7 +100,7 @@ export function LatestCard({ widget, data }: WidgetProps) {
               justifyContent: 'safe center',
               height: '100%',
               boxSizing: 'border-box',
-              overflow: 'hidden',
+              overflow: comparison ? 'auto' : 'hidden',
             }}
           >
             <div
@@ -129,6 +136,7 @@ export function LatestCard({ widget, data }: WidgetProps) {
                 {formatTimestamp(sample.occurredTime, timeZone)}
               </div>
             ) : null}
+            {comparison && <PeriodDelta comparison={comparison} precision={precision} unit={unit} />}
           </div>
         );
       }}

@@ -112,7 +112,7 @@ func withEngine(t *testing.T) {
 // bulkChangeSection is the served schema's bulk-change type definitions, from their marker to the end.
 func bulkChangeSection(t *testing.T) string {
 	t.Helper()
-	_, section, found := strings.Cut(SchemaContent, "\n# Bulk changes (Preview)\n")
+	_, section, found := strings.Cut(SchemaContent, "\n# Bulk changes\n")
 	require.True(t, found, "the bulk-change section marker is missing from schema.graphql")
 	require.Contains(t, section, "enum BulkChangeDispatch")
 	return section

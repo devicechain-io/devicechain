@@ -233,7 +233,7 @@ func calloutAgent(t *testing.T, mqttPort int, brokerAddr string) *Agent {
 	t.Setenv("DC_TEST_GATEWAY_SECRET", "not-checked-by-this-rig")
 	a := newAgent(t, config.Configuration{
 		InstanceId: calloutInstance,
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink: config.UplinkConfiguration{
 			BrokerURL: "tcp://" + brokerAddr, Tenant: calloutTenant, GatewayToken: calloutGateway,
 			Username: calloutTenant + ":" + calloutGateway, PasswordEnv: "DC_TEST_GATEWAY_SECRET",
@@ -252,7 +252,7 @@ func TestAgentAsGatewayAgainstARealCalloutBroker(t *testing.T) {
 	platform := startStandInPlatform(t, svc, "c1") // c1 is assigned to the gateway; c2 exists but is NOT
 	a := calloutAgent(t, mqttPort, fmt.Sprintf("127.0.0.1:%d", mqttPort))
 
-	local := fmt.Sprintf("127.0.0.1:%d", a.cfg.Local.ListenPort)
+	local := a.mqttAddr(t)
 	dev := mqttConnect(t, local, "site-devices")
 	pub := func(device, body string) {
 		t.Helper()
@@ -388,7 +388,7 @@ func TestBacklogDrainsFasterThanSerialThroughACalloutBroker(t *testing.T) {
 	// The agent starts with the link CUT, so the events accumulate in the spool.
 	proxy.setUp(false)
 	a := calloutAgent2(t, proxy.addr)
-	dev := mqttConnect(t, fmt.Sprintf("127.0.0.1:%d", a.cfg.Local.ListenPort), "site-devices")
+	dev := mqttConnect(t, a.mqttAddr(t), "site-devices")
 	first := time.Now().UTC()
 	q := &localQueue{t: t, dev: dev}
 	for i := 0; i < events; i++ {
@@ -435,7 +435,7 @@ func calloutAgent2(t *testing.T, brokerAddr string) *Agent {
 	t.Setenv("DC_TEST_GATEWAY_SECRET", "x")
 	a := newAgent(t, config.Configuration{
 		InstanceId: calloutInstance,
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink: config.UplinkConfiguration{
 			BrokerURL: "tcp://" + brokerAddr, Tenant: calloutTenant, GatewayToken: calloutGateway,
 			Username: calloutTenant + ":" + calloutGateway, PasswordEnv: "DC_TEST_GATEWAY_SECRET",

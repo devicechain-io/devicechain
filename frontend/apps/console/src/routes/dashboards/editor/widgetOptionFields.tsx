@@ -50,6 +50,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 
 import { EntityPicker, SharedDeviceTypeCatalogue, type EntityKind } from './EntityPicker';
 import { editorControlOf, hostControl, type ControlEditorProps } from './controlEditors';
@@ -178,6 +179,13 @@ function SchemaField({
       // would then be announced twice and shown above a control that already says it.
       return <BooleanField option={option} label={label} hint={hint} ctx={ctx} />;
     case 'string':
+      if (spec.control === 'multiline') {
+        return (
+          <FormField label={label} description={hint}>
+            <Textarea value={optString(ctx.widget, option)} onChange={(e) => ctx.setOption(option, e.target.value)} />
+          </FormField>
+        );
+      }
       if (spec.control === DEVICE_TYPE_CONTROL) {
         return (
           <FormField label={label} description={hint}>
@@ -278,6 +286,7 @@ function ListField({
   const lookup = useMessageLookup();
   const rows = readRows(ctx.widget.options?.[option]);
   const full = spec.maxItems !== undefined && rows.length >= spec.maxItems;
+  const stacked = spec.control === 'stacked-list';
 
   // An empty list drops the key (applyOptionPatch), so removing the last row unsets the option.
   const write = (next: Row[]) => ctx.setOptions({ [option]: next });
@@ -320,7 +329,7 @@ function ListField({
     <FormField label={label} description={hint}>
       <Rows>
         <div ref={listRef} className="flex flex-col gap-2">
-          {rows.length > 0 && (
+          {rows.length > 0 && !stacked && (
             // Visible column headings: a row of bare controls (a number, a select, a text box)
             // says nothing about which is which to a sighted author. Each cell also carries its
             // own accessible name, so this row is hidden from a screen reader.
@@ -345,10 +354,14 @@ function ListField({
               // Rows are positional (no identity of their own), so the index is the key.
               key={index}
               data-testid={`list-row-${option}-${index}`}
-              className="flex items-start gap-2"
+              className={stacked ? 'flex items-start gap-2 rounded-md border border-border p-2' : 'flex items-start gap-2'}
             >
-              {Object.entries(spec.item).map(([field, fieldSpec]) => (
+              <div className={stacked ? 'grid min-w-0 flex-1 grid-cols-2 gap-2' : 'contents'}>
+              {Object.entries(spec.item).map(([field, fieldSpec]) => {
+                const cellLabel = fieldLabel(field, fieldSpec, lookup);
+                return (
                 <div key={field} className="min-w-0 flex-1" data-testid={`list-cell-${option}-${index}-${field}`}>
+                  {stacked && <div aria-hidden className="mb-1 text-xs font-medium text-muted-foreground">{cellLabel}</div>}
                   <ListCell
                     fieldSpec={fieldSpec}
                     value={row[field]}
@@ -359,10 +372,12 @@ function ListField({
                       setCell(index, field, v);
                     }}
                     lookup={lookup}
-                    ariaLabel={`${fieldLabel(field, fieldSpec, lookup)} ${index + 1}`}
+                    ariaLabel={`${cellLabel} ${index + 1}`}
                   />
                 </div>
-              ))}
+                );
+              })}
+              </div>
               {spec.ordered && (
                 <>
                   <IconButton

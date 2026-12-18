@@ -24,6 +24,7 @@ import {
 } from './options';
 import { builtinWidgetCatalog } from './builtin-descriptors';
 import { WIDGET_BINDS_DATASOURCE, WIDGET_CHANNEL } from './registry';
+import { markdownWidget } from './widgets/markdown-registration';
 
 const SRC = dirname(fileURLToPath(import.meta.url));
 // The dashboards package reads a widget's options too (slots.ts), so the gate spans both.
@@ -110,6 +111,7 @@ const SHARED_SOURCES = [
   'fleet-feed.tsx',
   // The aggregate feed reads the stat card's `sparkline`, to ask for the trend's buckets.
   'aggregate-feed.tsx',
+  'reading-options.ts',
   // The chart's event markers: binding-policy decides whether they are wanted, and the feed reads
   // which channels (alarms, commands) to draw.
   'binding-policy.ts',
@@ -139,6 +141,10 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   selectionTarget: ['alarm-table', 'entity-selector'],
   // aggregate-feed.tsx asks for the trend's buckets when the stat card is set to draw one.
   sparkline: ['stat-card'],
+  exactSeed: ['timeseries-chart', 'latest-card', 'gauge', 'stat-card'],
+  previousPeriodDelta: ['latest-card', 'stat-card'],
+  bucketStatistic: ['timeseries-chart'],
+  bucketResolution: ['timeseries-chart', 'stat-card'],
   // binding-policy.ts: a stat card showing the latest reading takes the stored history as a seed.
   stat: ['stat-card'],
   // binding-policy.ts and event-markers-feed.tsx read which markers the timeseries chart draws.
@@ -249,8 +255,12 @@ describe('the option-read scan', () => {
     const found = sourceFiles()
       .filter((file) => optionKeysIn(relative(SRC, file)).length > 0)
       .map((file) => relative(SRC, file).split('\\').join('/'));
-    const listed = [...Object.values(WIDGET_SOURCES), ...SHARED_SOURCES];
+    const listed = [...Object.values(WIDGET_SOURCES), ...SHARED_SOURCES, 'widgets/markdown.tsx'];
     expect(sorted(found)).toEqual(sorted(listed));
+  });
+
+  it('declares the options the namespaced Markdown widget reads', () => {
+    expect(sorted(optionKeysIn('widgets/markdown.tsx'))).toEqual(sorted(Object.keys(markdownWidget.descriptor.options)));
   });
 });
 

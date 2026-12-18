@@ -14,7 +14,7 @@ import (
 
 func TestFleetOperationReadinessIsCoveredAndAdditive(t *testing.T) {
 	sdl := preServeSDL(t)
-	base, _, found := strings.Cut(sdl, "# Fleet operation readiness (Preview)")
+	base, _, found := strings.Cut(sdl, "# Fleet operation readiness (deprecated)")
 	if !found {
 		t.Fatal("readiness types missing")
 	}
@@ -65,7 +65,7 @@ func TestFleetOperationReadinessIsCoveredAndAdditive(t *testing.T) {
 
 func TestBulkChangeRenamePreservesV19Contract(t *testing.T) {
 	sdl := preServeSDL(t)
-	base, _, found := strings.Cut(sdl, "# Bulk change readiness (Preview)")
+	base, _, found := strings.Cut(sdl, "# Bulk change readiness")
 	if !found {
 		t.Fatal("bulk change types missing")
 	}
@@ -113,7 +113,7 @@ var intentSeamOperations = []string{
 // preServeDroppedOperations are the fields preServeSDL takes out.
 var preServeDroppedOperations = append(append([]string{}, servedBulkChangeOperations...), intentSeamOperations...)
 
-const bulkChangeSectionMarker = "\n# Bulk changes (Preview)\n"
+const bulkChangeSectionMarker = "\n# Bulk changes\n"
 
 // previewBulkChangeCoordinate names what remains Preview inside the bulk-change surface: the kinds
 // facets.set, devices.setEnabled and groups.membership, and running a config.set change against a

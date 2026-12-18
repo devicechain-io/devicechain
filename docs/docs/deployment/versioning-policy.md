@@ -221,8 +221,8 @@ operations. Promotion: **two minors after they joined (default)**. See
 In **v1.16** snapshot bulk-change capability discovery joined the preview tier: device-management's
 `bulkChangeSnapshotCapabilities` query with its `BulkChangeSnapshotCapabilities` type. It reports the
 review contract version, driver protocol, supported kinds and limits separately from whether snapshot
-start is activated. It requires `fleet:operate`. Scoped members are refused. Discovery remains in
-Preview in v1.17 and will be covered from **v1.18** under the default two-minor rule.
+start is activated. It requires `fleet:operate`. Scoped members are refused. Discovery was in
+Preview in v1.17 and is covered from **v1.18** under the default two-minor rule.
 
 The following additions to [bulk changes](../guides/bulk-changes.md) are in Preview and have no promotion date yet.
 Existing operations and flags keep their original guarantees.
@@ -230,11 +230,12 @@ Existing operations and flags keep their original guarantees.
 | Addition | Entered Preview |
 | --- | --- |
 | `facets.set` on explicit device lists, including `dcctl bulk-change` support | v1.16 |
-| `devices.setEnabled` and `groups.membership` on explicit device lists | v1.17 |
+| `devices.setEnabled` and `groups.membership` on explicit device lists, including their `devicesSetEnabled` and `groupsMembership` inputs | v1.17 |
 | Opt-in `config.set` execution against a snapshot using `snapshotToken`, `snapshotKeys` and `snapshotWaves` on `createBulkChange` | v1.17 |
 | Snapshot tier limits on `tenantGovernance` (`fleetTargetsPerOperation`, `fleetUnpostedLines`, `fleetEvidenceOpenLines`, `fleetRetainedLines` and `fleetAttemptsPerSecond`) | v1.17 |
 
-Each is promoted by a note in the release that covers it, not by the calendar.
+The default two-minor rule has an exception for these additions. Coverage starts when a release
+note announces their promotion.
 
 In **v1.17**, two admin queries enter Preview. The ai-inference query `tenantInferenceUsage` reports
 inference admissions. The outbound-connectors query `tenantConnectorUsage` reports attempted dispatches.
@@ -277,6 +278,7 @@ In this release the fleet manager is observation-only. Promotion: **two minors a
   the current release's dcctl.
   If an upgrade goes wrong, roll forward to a fixed release, or restore from backup using the
   [disaster recovery](./disaster-recovery.md) procedure. Do not use `helm rollback` to go back.
+  For a stalled Helm upgrade at any version, follow the [pending release recovery procedure](./releases-and-upgrades.md#v1170-before-upgrade).
 
 Read the upgrade section for the release you are moving to before you run the upgrade. It lists what
 the upgrade checks, what it refuses and anything you must do first.

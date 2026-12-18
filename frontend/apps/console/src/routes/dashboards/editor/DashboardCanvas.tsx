@@ -70,9 +70,10 @@ import {
   tokenStyle,
   WidgetDensityProvider,
   WidgetFrameStyleProvider,
+  WidgetSubjectProvider,
   WidgetThemeRootProvider,
 } from '@devicechain/widget-sdk';
-import { ConnectedWidget, WidgetSubjectProvider, resolveWidgets, widgetSubjectLabel } from '@devicechain/widgets';
+import { ConnectedWidget, resolveWidgets, widgetSubjectLabel } from '@devicechain/widgets';
 import { defaultWidgetRegistry, type EditorWidgetRegistry } from './widgetRegistry';
 import { Button } from '@/components/ui/button';
 import { Select, SelectItem } from '@/components/ui/select';

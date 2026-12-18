@@ -58,14 +58,15 @@
     "site is a separate repository and nothing here reads its prose. Answering \"no site",
     "impact\" is a fine answer; not asking is not."
   ],
-  "version": "v1.16.0",
-  "theme": "Instance storage moves to v1 under a guarded rollout",
+  "version": "v1.17.0",
+  "theme": "Bulk changes enable devices and edit group membership",
   "breaking": false,
   "highlights": [
-    "Upgrade in place from v1.15. Run this release's dcctl install before upgrading instances. Switching Instance storage from v1beta1 to v1 requires a verified control-plane snapshot. Both API versions stay served, and dcctl instances rewrite-storage migrates older records.",
-    "dcctl upgrade takes the cluster lock before writing, stops if it loses the lock, and refuses a pending Helm release before applying changes.",
-    "Bulk changes can set one declared shared facet on an explicit device list with facets.set. This requires writer enforcement and a verified zero orphan count. During a rolling upgrade, use upgraded endpoints to inspect facet progress.",
-    "Once device-management finishes rolling out, new events use current customer assignments and access-group memberships for live and historical visibility. Previously recorded events keep their original access.",
-    "The admin GraphQL API reports blockers to tenant claims enforcement. Claims continue in SHADOW throughout v1.16."
+    "Upgrade in place from v1.16. notification-management now always rolls out with Recreate, so alarm delivery pauses while it is replaced; remove any DC_NOTIFICATION_ROLLOUT entry from its extraEnv before upgrading.",
+    "Bulk changes can enable or disable devices and add devices to or remove them from a static group, from explicit device lists (Preview). Undo one with a new change; bulk reversal does not cover these kinds.",
+    "Bulk changes from a fleet snapshot are an opt-in Preview for test installations. v1.17 makes no performance claim for 100,000-device changes: measured posting is about 60-130 lines per second, and a 300 lines per second target is planned for v1.18.",
+    "Delegated alarm acknowledgement arrives as an opt-in Preview: a customer-scoped member proposes, and a different person with a recent second factor approves or rejects.",
+    "Tenant usage now reports registered devices and accepted commands, and dcctl usage export can add them with --include-dimensions.",
+    "LONG attribute values must be exact: attribute writes, facet imports and configuration bulk changes refuse a value that could only be stored by rounding it."
   ]
 }

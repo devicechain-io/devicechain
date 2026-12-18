@@ -266,9 +266,14 @@ func TestInstanceManagerUsesV1DuringBetaCoexistence(t *testing.T) {
 	v1Collection := "/apis/" + dcv1.GroupVersion.String() + "/instances"
 	betaCollection := "/apis/" + dcv1beta1.GroupVersion.String() + "/instances"
 	targetPath := "/" + target.Name
+	v1Target := v1Collection + targetPath
+	settled := make(chan struct{})
+	releaseRetry := make(chan struct{})
+	retryRecorded := make(chan struct{})
 	var inject atomic.Bool
 	var mu sync.Mutex
 	var calls []instanceRequest
+	var retryPending, reread bool
 
 	// Wrap only the manager's clients, including its informer and direct API reader.
 	managerCfg := rest.CopyConfig(cfg)
@@ -286,6 +291,13 @@ func TestInstanceManagerUsesV1DuringBetaCoexistence(t *testing.T) {
 			}
 			if req.Method == http.MethodPatch && strings.HasSuffix(path, targetPath+"/status") &&
 				inject.CompareAndSwap(true, false) {
+				// The fresh attempt must see the settled Deployment even if the
+				// first workload event prompted a PATCH before it was ready.
+				select {
+				case <-settled:
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
 				// Advance the resourceVersion after the manager has built the patch.
 				if err := mutateThrough(req.Context(), c, versionV1beta1, target.Name, func(spec map[string]interface{}) {
 					spec["imageVersion"] = racedVersion
@@ -300,8 +312,32 @@ func TestInstanceManagerUsesV1DuringBetaCoexistence(t *testing.T) {
 				call.code = res.StatusCode
 			}
 			mu.Lock()
+			if call.raced && call.code == http.StatusConflict {
+				retryPending = true
+			}
+			if retryPending && call.method == http.MethodGet && path == v1Target && call.code == http.StatusOK {
+				reread = true
+			}
+			retried := retryPending && reread && call.method == http.MethodPatch && path == v1Target+"/status" && call.code == http.StatusOK
+			if retried {
+				retryPending = false
+				mu.Unlock()
+				// The status is persisted, but the manager has yet to receive
+				// its response. Hold it here to exercise the teardown race.
+				select {
+				case <-releaseRetry:
+				case <-req.Context().Done():
+					_ = res.Body.Close()
+					res, err = nil, req.Context().Err()
+					call.code = 0
+				}
+				mu.Lock()
+			}
 			calls = append(calls, call)
 			mu.Unlock()
+			if retried && err == nil {
+				close(retryRecorded)
+			}
 			return res, err
 		})
 	})
@@ -328,6 +364,7 @@ func TestInstanceManagerUsesV1DuringBetaCoexistence(t *testing.T) {
 	inject.Store(true)
 	d := r.deployment(t, ns, target.Name, "device-management", "registry.example.com/dc/device-management:"+editedVersion, 1)
 	r.settle(t, d, 1)
+	close(settled)
 	observed := r.await(t, target.Name, "workload and racing beta spec edit", func(i *dcv1beta1.Instance) bool {
 		area := areaStatus(i, "device-management")
 		return i.Status.ObservedGeneration == i.Generation && i.Status.Version != nil &&
@@ -335,6 +372,12 @@ func TestInstanceManagerUsesV1DuringBetaCoexistence(t *testing.T) {
 			area != nil && area.Deployment != nil && area.Deployment.UID == string(d.UID) &&
 			area.DesiredReplicas == 1 && area.ReadyReplicas == 1 && area.AvailableReplicas == 1
 	})
+	close(releaseRetry)
+	select {
+	case <-retryRecorded:
+	case <-time.After(15 * time.Second):
+		t.Fatal("waiting for the successful v1 status PATCH after the fresh v1 GET")
+	}
 	stop()
 
 	want := target.DeepCopy()

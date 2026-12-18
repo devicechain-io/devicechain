@@ -777,17 +777,17 @@ the table that remembers deleted entities is over 1 GiB
 
 **严重程度:** `warning` · **规则组:** `devicechain.event-management`
 
-the platform has been refusing more than one event a second for the same reason for 15 minutes
+平台因同一原因每秒拒绝超过一个事件，已持续 15 分钟
 
-**含义与处理方式.** Events are being refused or could not be stored at more than one a second for the reason named by the reason label, and have been for 15 minutes. That can be a single device sending that fast (2 a second from one device is enough to fire it) or many devices failing together: a credential or certificate that is wrong across many devices (unauthenticated), devices that were never registered (device_not_found), a gateway publishing for devices it does not hold (not_gateway_child), or a failing dependency (api_call_failed). The tenants' failedEvents query and the Ingest failures view in the console show which devices and what the platform said, at most ten rows per device an hour with the rest counted. Nothing is re-sent: the events were not stored, and fixing the cause makes the devices' next events succeed.
+**含义与处理方式.** 在过去 15 分钟内，平台因 reason 标签所示原因，每秒拒绝或无法存储超过一个事件。这可能来自单个设备（每秒两个事件即可触发），也可能是多个设备同时失败，例如凭据或证书错误（unauthenticated）、设备尚未注册（device_not_found）、网关为不归其管理的设备发布事件（not_gateway_child），或依赖项出错（api_call_failed）。failedEvents 查询和控制台的 Ingest 失败视图会显示记录的设备和原因。在一小时的滑动窗口内，索引按租户、原因和设备组合最多新增 10 条明细记录。另有一项独立上限，同一租户和原因下的所有设备合计最多新增 1,000 条明细记录。额外失败计入现有记录或按原因汇总的溢出记录。修复原因后，设备即可正常发送后续事件。
 
 ### FailedReplayResolverPermissionDenied {#failedreplayresolverpermissiondenied}
 
 **严重程度:** `warning` · **规则组:** `devicechain.event-management`
 
-the failed-event replay resolver probe was denied
+消息代理拒绝了失败事件重放解析器的探测请求
 
-**含义与处理方式.** The dedicated replay requester was denied by the broker. Check its login and grants for the resolver subject and requester reply inbox. Apply the instance's current replay grants, then check that the probe succeeds. The probe only reads resolver readiness.
+**含义与处理方式.** 本版本已禁用失败事件重放，因此不会运行解析器探测。无需更改重放权限。
 
 ## `devicechain.event-processing`
 

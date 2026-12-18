@@ -5,7 +5,7 @@ title: Verifying releases
 
 # Verifying releases {#verifying-releases}
 
-Every container image and the Helm chart a DeviceChain release publishes is **signed**. Each carries a signed
+Every container image and Helm chart a DeviceChain release publishes is **signed**. Each carries a signed
 statement of how it was made (build provenance), and each image also carries a signed list of what is
 inside it (an SBOM). You can check all of it before you run anything, with
 no key to obtain; checking the provenance needs a GitHub sign-in.
@@ -14,7 +14,7 @@ no key to obtain; checking the provenance needs a GitHub sign-in.
 | --- | --- | --- |
 | **Signature** | Next to the image or chart in the registry | It was published by DeviceChain's release workflow, for that exact tag. |
 | **SBOM** (SPDX) | Next to each image, as a signed attestation | The packages inside the image. |
-| **Build provenance** (SLSA) | Next to each image and the chart, and in GitHub's attestation store | Which commit, workflow and run built it. |
+| **Build provenance** (SLSA) | Next to each image and chart, and in GitHub's attestation store | Which commit, workflow and run built it. |
 
 The signing is **keyless**: there is no long-lived key to leak or rotate. Each signature is bound to
 the identity of the workflow run that made it, recorded in a public transparency log, and verified
@@ -34,26 +34,35 @@ with "no signatures found". That is the correct answer, not a fault in your setu
 - the broker administrator image, which the chart's pre-install and pre-upgrade job runs: `ghcr.io/devicechain-io/dc-broker-admin`
 - the message broker image, DeviceChain's build of the NATS server, which the infrastructure installs: `ghcr.io/devicechain-io/dc-nats-server`
 - the web console image: `ghcr.io/devicechain-io/frontend`
-- the Helm chart: `oci://ghcr.io/devicechain-io/charts/devicechain`
+- the instance Helm chart (`chart`): `oci://ghcr.io/devicechain-io/charts/devicechain`
+- the fleet manager Helm chart (`fleet-chart`, from v1.18): `oci://ghcr.io/devicechain-io/charts/devicechain-fleet`
 
-Images are tagged with the release tag (`v0.25.0`). The chart is tagged with the version **without**
+Images are tagged with the release tag (`v0.25.0`). Charts are tagged with the version **without**
 the `v` (`0.25.0`). The `dcctl` and edge agent archives attached to the GitHub Release have their
 own provenance; see [Releases & Upgrades](./releases-and-upgrades.md).
 
 ## Verify everything at once {#script}
 
-The repository ships one script that checks every image and the chart, then proves its own check can
+The repository ships one script that checks every image and chart, then proves its own check can
 fail. It needs [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later,
-`jq`, and the [GitHub CLI](https://cli.github.com/) signed in (`gh auth login`) for provenance.
+`jq`, and the [GitHub CLI](https://cli.github.com/) signed in (`gh auth login`) for provenance. From `v1.18` it also
+needs [`oras`](https://oras.land/docs/installation) and `sha256sum`.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/devicechain-io/devicechain/v0.25.0/hack/verify-release-signatures.sh
+TAG=v1.18.0
+curl -fsSLO "https://raw.githubusercontent.com/devicechain-io/devicechain/$TAG/hack/verify-release-signatures.sh"
 chmod +x verify-release-signatures.sh
-./verify-release-signatures.sh v0.25.0
+./verify-release-signatures.sh "$TAG"
 ```
 
 Fetch the script from the **same tag** you are verifying. It exits non-zero if any signature,
-SBOM or provenance check fails, and prints which one.
+SBOM or provenance check fails, and prints which one. From v1.18 it verifies the signature and
+provenance of both charts. Pass `--source-digest` with the full release commit SHA to check that
+the provenance names that commit.
+
+From `v1.18`, a pass ends with a list of every image and chart it verified, by digest. The pass vouches
+for **those digests only**. The script reads each tag a second time at the end and fails if one has
+changed, but a tag can move at any time after that, so [deploy the digests](#digest).
 
 :::note On Windows
 Git Bash rewrites arguments that look like paths before it starts a Windows program such as
@@ -102,7 +111,9 @@ gh attestation verify "oci://$IMAGE" --repo devicechain-io/devicechain \
   --signer-workflow devicechain-io/devicechain/.github/workflows/release.yml
 ```
 
-The chart is verified the same way, with its own tag:
+To check a chart signature by hand, select its registry path and version. This example checks the
+instance chart from v0.25.0. For the fleet chart, use `charts/devicechain-fleet` and a tag from v1.18
+or later, and match the workflow identity to that release.
 
 ```bash
 cosign verify ghcr.io/devicechain-io/charts/devicechain:0.25.0 \
@@ -115,7 +126,8 @@ cosign verify ghcr.io/devicechain-io/charts/devicechain:0.25.0 \
 A tag is a pointer, and a registry can move it. `cosign verify` prints the digest it verified;
 deploy **that** (`image@sha256:...`) and what you ran is what you checked. If you mirror images into
 your own registry, copy the signatures with them (`cosign copy`), or verify before mirroring and
-record the digests.
+record the digests. For the fleet chart, use its verified OCI digest in the
+[fleet manager install command](./fleet-manager.md#install).
 
 To refuse unsigned images at admission rather than by hand, enforce the same identity and issuer
 with an admission policy such as [Sigstore's policy controller](https://docs.sigstore.dev/policy-controller/overview/).

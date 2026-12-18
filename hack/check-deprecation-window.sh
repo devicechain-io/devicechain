@@ -179,6 +179,10 @@ self_test() {
     }
     # 1.x: a deprecated in 1.1.0 and kept; b never deprecated.
     cut v1.0.0 "$plain"; cut v1.1.0 "$dep"; cut v1.2.0 "$dep"; cut v1.3.0 "$dep"
+    # A v1.10 deprecation has its own window, independent of the v1.6 widget cohort.
+    policy='type Query { policy: NotificationPolicy } type NotificationPolicy { deviceTypeToken: String }'
+    policy_dep='type Query { policy: NotificationPolicy } type NotificationPolicy { deviceTypeToken: String @deprecated(reason: "Tenant-wide policies.") }'
+    cut v1.9.0 "$policy"; cut v1.10.0 "$policy_dep"; cut v1.11.0 "$policy_dep"
     # 0.x: the same shape, before the rule is armed.
     cut v0.1.0 "$plain"; cut v0.2.0 "$dep"; cut v0.3.0 "$dep"
   )
@@ -221,7 +225,89 @@ self_test() {
   window_ok v1.1.0 v1.3.0 || { echo "self-test: 2 minors is inside the window" >&2; return 1; }
   ! window_ok v1.2.0 v1.3.0 || { echo "self-test: 1 minor is outside the window" >&2; return 1; }
   window_ok v1.9.0 v2.0.0 || { echo "self-test: an earlier major satisfies the window" >&2; return 1; }
+  # 7. A v1.10 deprecation removed against v1.11 is refused on its own history.
+  declare_break v1.11.0 NotificationPolicy.deviceTypeToken
+  run v1.11.0 --root "$tmp"
+  check_rc "a v1.10 deprecation after one minor" 1 "$rc" "$out" || return 1
+  check_has "a v1.10 deprecation after one minor" "NotificationPolicy.deviceTypeToken field-removed: deprecated since v1.10.0, only 1 minor(s) before v1.11.0" "$out" || return 1
+
+  # 8. Pin the v2.0 widget inventory to the v1.6 release. This is a fixture, independent
+  # of live breaks declarations. The four retained npm exports (client resolveAuthToken,
+  # widgets BuiltinOptionIssue and DefinitionOptionIssue, dashboards OptionIssue), the
+  # Instance v1beta1 API, spec.grafanaSSO, spec.compact and InstanceConfiguration are outside
+  # this set. So are later deprecations, including the v1.10 notification-policy fields.
+  local widget_src=frontend/packages/widgets/src shipped
+  {
+    git -C "$TOOL_ROOT" show "v1.6.0:$widget_src/index.ts" |
+      sed -nE '/@deprecated/{n;s/^[[:blank:]]+(type )?([[:alnum:]_]+),[[:space:]]*$/\2/p;}' &&
+    git -C "$TOOL_ROOT" show "v1.6.0:$widget_src/registry.ts" "v1.6.0:$widget_src/widgets/command-status.ts" |
+      sed -nE '/@deprecated/{n;s/^export (const|function) ([[:alnum:]_]+).*/\2/p;}'
+  } >"$tmp/widgets-v1.6.txt" || { echo "self-test: could not read the v1.6 widget exports" >&2; return 1; }
+  shipped="$(LC_ALL=C sort "$tmp/widgets-v1.6.txt")"
+  diff -u - <(printf '%s\n' "$shipped") <<'WIDGETS_V2' || {
+AlarmStreamState
+CandidatesState
+ChartTheme
+CommandStreamState
+DatasourceAvailability
+EChart
+EChartOption
+FlashDirection
+FlashValue
+GaugeChartOptions
+HubConnectionBadge
+HubConnectionBadgeProps
+LineChartOptions
+LocationStreamState
+MeasurementStreamState
+OptionIssue
+ThemeVar
+WIDGET_BINDS_DATASOURCE
+WIDGET_CHANNEL
+WidgetCandidates
+WidgetCandidatesProvider
+WidgetComponent
+WidgetFrame
+WidgetFrameProps
+WidgetProps
+WidgetSelect
+WidgetSelectProvider
+WidgetSubjectProvider
+WidgetThemeRootProvider
+WidgetTimeZoneProvider
+buildGaugeOption
+buildLineOption
+css
+fitValueFont
+flashBackgroundStyle
+flashTextStyle
+isTerminalStatus
+optBoolean
+pickSample
+resolveChartTheme
+useAlarmStream
+useCandidates
+useChartTheme
+useCommandStream
+useDashboardHub
+useDatasourceAvailability
+useFlashOnChange
+useHubConnectionState
+useLocationStream
+useMeasurementStream
+useResolvedBindings
+useSlotCandidates
+useViewerBindings
+useWidgetCandidates
+useWidgetSelect
+useWidgetThemeRoot
+useWidgetTimeZone
+WIDGETS_V2
+    echo "self-test: v2.0 widget inventory differs from the 57 v1.6 deprecations" >&2
+    return 1
+  }
   echo "deprecation-window self-test: two minors pass; one minor and never-deprecated fail naming the element; pre-1.0 reports; --enforce arms it; other surfaces are listed as unchecked"
+  echo "deprecation-window self-test: v1.10 deprecation refused after one minor; v2.0 widget inventory matches v1.6"
 }
 
 MODE=check ENFORCE=0 ROOT_ARG="" BASE=""

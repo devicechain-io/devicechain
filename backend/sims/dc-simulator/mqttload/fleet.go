@@ -60,7 +60,9 @@ type session struct {
 
 	lost   chan struct{} // buffered 1: the connection was lost
 	everUp atomic.Bool
-	up     atomic.Bool
+
+	upMu sync.RWMutex // keeps a publish from crossing a connection change
+	up   bool
 
 	errMu    sync.Mutex
 	firstErr error
@@ -146,6 +148,12 @@ func (f *Fleet) newSession(idx int, d sim.DeviceInstance, id sessionIdentity) *s
 		store: mqttack.NewStore(),
 		lost:  make(chan struct{}, 1),
 	}
+	s.client = mqtt.NewClient(s.clientOptions(id))
+	return s
+}
+
+func (s *session) clientOptions(id sessionIdentity) *mqtt.ClientOptions {
+	f := s.f
 	opts := mqtt.NewClientOptions()
 	opts.AddBroker(f.broker)
 	opts.SetClientID(id.clientID)
@@ -172,16 +180,13 @@ func (f *Fleet) newSession(idx int, d sim.DeviceInstance, id sessionIdentity) *s
 		}
 		opts.SetTLSConfig(tc)
 	}
-	opts.SetOnConnectHandler(func(mqtt.Client) {
-		s.up.Store(true)
-		s.everUp.Store(true)
-		f.Counters.Connects.Add(1)
-		f.Counters.Up.Add(1)
-	})
 	opts.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
-		if s.up.Swap(false) {
+		s.upMu.Lock()
+		if s.up {
+			s.up = false
 			f.Counters.Up.Add(-1)
 		}
+		s.upMu.Unlock()
 		f.Counters.ConnectionLosses.Add(1)
 		s.noteErr(fmt.Errorf("connection lost: %w", err))
 		select {
@@ -189,8 +194,7 @@ func (f *Fleet) newSession(idx int, d sim.DeviceInstance, id sessionIdentity) *s
 		default:
 		}
 	})
-	s.client = mqtt.NewClient(opts)
-	return s
+	return opts
 }
 
 func (f *Fleet) tlsConfig(deviceToken string) *tls.Config {
@@ -407,6 +411,16 @@ func (s *session) connect(ctx context.Context) error {
 	if err := tok.Error(); err != nil {
 		return fmt.Errorf("connect to %s: %w", s.f.broker, err)
 	}
+	// Paho opens the connection before replaying the store. Until the CONNECT token
+	// completes, a new publish can enter the store and be replayed on the same socket.
+	s.upMu.Lock()
+	defer s.upMu.Unlock()
+	if s.client.IsConnectionOpen() {
+		s.f.Counters.Connects.Add(1)
+		s.f.Counters.Up.Add(1)
+		s.up = true
+		s.everUp.Store(true)
+	}
 	return nil
 }
 
@@ -445,7 +459,9 @@ type result struct {
 // send publishes body on the session's topic. It does not wait. A session that is down returns
 // ErrNotConnected and sends nothing.
 func (s *session) send(body []byte, stamp string, now time.Time) (*pending, error) {
-	if !s.up.Load() || !s.client.IsConnectionOpen() {
+	s.upMu.RLock()
+	defer s.upMu.RUnlock()
+	if !s.up || !s.client.IsConnectionOpen() {
 		return nil, ErrNotConnected
 	}
 	tok := s.client.Publish(s.topic, s.f.cfg.QoS, false, body)

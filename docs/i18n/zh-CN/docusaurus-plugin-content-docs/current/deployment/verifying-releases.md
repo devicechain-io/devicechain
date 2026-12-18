@@ -27,21 +27,25 @@ DeviceChain 每个发布版本所发布的所有容器镜像和 Helm chart 都�
 - 代理管理镜像，由 Chart 的 pre-install 和 pre-upgrade 作业运行：`ghcr.io/devicechain-io/dc-broker-admin`
 - 消息代理镜像，即 DeviceChain 构建的 NATS 服务器，由基础设施安装：`ghcr.io/devicechain-io/dc-nats-server`
 - Web 控制台镜像：`ghcr.io/devicechain-io/frontend`
-- Helm chart：`oci://ghcr.io/devicechain-io/charts/devicechain`
+- 实例 Helm chart（`chart`）：`oci://ghcr.io/devicechain-io/charts/devicechain`
+- 舰队管理器 Helm chart（`fleet-chart`，自 v1.18 起）：`oci://ghcr.io/devicechain-io/charts/devicechain-fleet`
 
 镜像使用发布标签（`v0.25.0`）。chart 使用**不带** `v` 的版本号（`0.25.0`）。GitHub Release 附带的 `dcctl` 和边缘代理压缩包有各自的溯源信息，参见[发布与升级](./releases-and-upgrades.md)。
 
 ## 一次验证全部 {#script}
 
-仓库提供了一个脚本，它会检查每个镜像和 chart，然后证明它自己的检查确实能够失败。它需要 [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) 3 或更高版本、`jq`，以及已登录（`gh auth login`）的 [GitHub CLI](https://cli.github.com/)（用于溯源验证）。
+仓库提供了一个脚本，它会检查每个镜像和 chart，然后证明它自己的检查确实能够失败。它需要 [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) 3 或更高版本、`jq`，以及已登录（`gh auth login`）的 [GitHub CLI](https://cli.github.com/)（用于溯源验证）。从 `v1.18` 起，它还需要 [`oras`](https://oras.land/docs/installation) 和 `sha256sum`。
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/devicechain-io/devicechain/v0.25.0/hack/verify-release-signatures.sh
+TAG=v1.18.0
+curl -fsSLO "https://raw.githubusercontent.com/devicechain-io/devicechain/$TAG/hack/verify-release-signatures.sh"
 chmod +x verify-release-signatures.sh
-./verify-release-signatures.sh v0.25.0
+./verify-release-signatures.sh "$TAG"
 ```
 
-请从你正在验证的**同一个标签**获取脚本。只要有任何签名、SBOM 或溯源检查失败，它就会以非零状态退出，并指出是哪一项。
+请从你正在验证的**同一个标签**获取脚本。只要有任何签名、SBOM 或溯源检查失败，它就会以非零状态退出，并指出是哪一项。从 v1.18 起，脚本会验证两个 chart 的签名和构建溯源。通过 `--source-digest` 传入发布提交的完整 SHA，即可检查构建溯源是否指向该提交。
+
+从 `v1.18` 起，验证通过时，脚本会在最后按摘要列出它验证过的每个镜像和 chart。通过的结果**只对这些摘要负责**。脚本会在结束前再次读取每个标签，如有变化则失败；但此后标签随时可能被移动，因此请[部署这些摘要](#digest)。
 
 :::note 在 Windows 上
 Git Bash 在启动 `cosign.exe` 或 `gh.exe` 这类 Windows 程序之前，会改写看起来像路径的参数，这会破坏检查所要求的身份。脚本会为它运行的命令关闭这种转换。如果你在 Git Bash 中手动运行 `cosign` 或 `gh`，请先自行关闭它：
@@ -82,7 +86,7 @@ gh attestation verify "oci://$IMAGE" --repo devicechain-io/devicechain \
   --signer-workflow devicechain-io/devicechain/.github/workflows/release.yml
 ```
 
-chart 的验证方式相同，只是使用它自己的标签：
+要手动检查 chart 的签名，请选用它在仓库中的路径和版本。此示例检查 v0.25.0 的实例 chart。对于舰队管理器 chart，请使用 `charts/devicechain-fleet` 和 v1.18 或更新版本的标签，并使用相应发布版本的工作流身份。
 
 ```bash
 cosign verify ghcr.io/devicechain-io/charts/devicechain:0.25.0 \
@@ -92,7 +96,7 @@ cosign verify ghcr.io/devicechain-io/charts/devicechain:0.25.0 \
 
 ## 按摘要固定镜像 {#digest}
 
-标签只是一个指针，镜像仓库可以移动它。`cosign verify` 会打印它所验证的摘要；请部署**该摘要**（`image@sha256:...`），这样你运行的就是你检查过的内容。如果你把镜像镜像到自己的仓库，请连同签名一起复制（`cosign copy`），或者在镜像之前先验证并记录摘要。
+标签只是一个指针，镜像仓库可以移动它。`cosign verify` 会打印它所验证的摘要；请部署**该摘要**（`image@sha256:...`），这样你运行的就是你检查过的内容。如果你把镜像镜像到自己的仓库，请连同签名一起复制（`cosign copy`），或者在镜像之前先验证并记录摘要。请在[舰队管理器安装命令](./fleet-manager.md#install)中使用已验证的舰队管理器 chart OCI 摘要。
 
 若要在准入阶段而不是手动拒绝未签名镜像，可使用 [Sigstore policy controller](https://docs.sigstore.dev/policy-controller/overview/) 之类的准入策略，强制要求相同的身份和签发者。
 

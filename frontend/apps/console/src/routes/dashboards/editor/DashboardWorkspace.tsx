@@ -68,6 +68,7 @@ import {
   type WidgetDescriptor,
   type WidgetInstance,
 } from '@devicechain/dashboards';
+import { useDashboardHub, useSlotCandidates, useViewerBindings } from '@devicechain/widget-sdk';
 import {
   type AbsoluteLabels,
   rejectedLinkNote,
@@ -78,9 +79,6 @@ import {
   useBoundDevices,
   stripUnknownOptions,
   useBoardTimeRange,
-  useDashboardHub,
-  useViewerBindings,
-  useSlotCandidates,
 } from '@devicechain/widgets';
 import { ErrorState } from '@/components/ui/error-state';
 import { PageShell } from '@/components/ui/page-shell';

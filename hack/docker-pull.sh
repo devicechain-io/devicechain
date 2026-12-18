@@ -58,13 +58,18 @@ echo "$*" >>"$STUB_LOG"
 case "$1" in
   pull)
     ref="${@: -1}"
+    if [[ -n "${BAD_DIGEST_AT:-}" && "$ref" == "$BAD_DIGEST_AT"* ]]; then
+      echo "504 Gateway Timeout; unexpected commit digest sha256:bad, expected sha256:good" >&2
+      exit 1
+    fi
     case "$ref" in
-      mirror.gcr.io/*) [ "${MIRROR_FAIL:-0}" != 0 ] && exit 1 ;;
-      public.ecr.aws/*) [ "${MIRROR_FAIL:-0}" = 1 ] && exit 1 ;;
+      mirror.gcr.io/*) [ "${MIRROR_FAIL:-0}" = 0 ] && exit 0 ;;
+      public.ecr.aws/*) [ "${MIRROR_FAIL:-0}" != 1 ] && exit 0 ;;
       *) [ "${HUB_HANG:-0}" = 1 ] && sleep 30
-         [ "${HUB_FAIL:-0}" = 1 ] && exit 1 ;;
+         [ "${HUB_FAIL:-0}" != 1 ] && exit 0 ;;
     esac
-    exit 0 ;;
+    echo "503 Service Unavailable" >&2
+    exit 1 ;;
   tag) exit 0 ;;
 esac
 exit 0
@@ -89,6 +94,10 @@ STUB
 
   want hub-ok 0 "timescale/timescaledb:pg16@$d" -- "timescale/timescaledb:pg16@$d"
   unlogged mirror.gcr.io
+  want hub-digest-mismatch 1 "" BAD_DIGEST_AT=registry: -- "registry:3.1.2@$d"
+  [ "$(wc -l < "$STUB_LOG")" -eq 1 ] || exit 1
+  want mirror-digest-mismatch 1 "" DC_PULL_ATTEMPTS=1 HUB_FAIL=1 BAD_DIGEST_AT=mirror.gcr.io/ -- "registry:3.1.2@$d"
+  [ "$(wc -l < "$STUB_LOG")" -eq 2 ] || exit 1
   want hub-down-mirror-ok 0 "timescale/timescaledb:pg16" HUB_FAIL=1 -- "timescale/timescaledb:pg16@$d"
   logged "pull --quiet mirror.gcr.io/timescale/timescaledb@$d"
   logged "tag mirror.gcr.io/timescale/timescaledb@$d timescale/timescaledb:pg16"
@@ -139,13 +148,23 @@ digest="${BASH_REMATCH[2]}"
 
 attempts="${DC_PULL_ATTEMPTS:-3}"
 backoff="${DC_PULL_BACKOFF:-10}"
+diagnostic="$(mktemp)"
+trap 'rm -f "$diagnostic"' EXIT
+retry="$(dirname "${BASH_SOURCE[0]}")/ci-retry.sh"
 
 # pull_ref <ref> <seconds per attempt>: up to $attempts tries with linear backoff.
 pull_ref() {
-  local r="$1" limit="$2" a
+  local r="$1" limit="$2" a rc
   for ((a = 1; a <= attempts; a++)); do
     # A per-attempt timeout: a hung Hub auth endpoint must fail fast so the mirror actually runs.
-    if timeout "$limit" docker pull --quiet "${platform[@]}" "$r" >/dev/null 2>&1; then return 0; fi
+    if timeout "$limit" docker pull --quiet "${platform[@]}" "$r" >"$diagnostic" 2>&1; then return 0; else rc=$?; fi
+    [ "$rc" != 124 ] || echo "connection timed out" >> "$diagnostic"
+    cat "$diagnostic" >&2
+    # Exit the entire puller on a content failure, including one at the first mirror.
+    if ! bash "$retry" --transient "$diagnostic"; then
+      log "refusing another pull after this failure. NOTHING WAS VERIFIED."
+      exit 1
+    fi
     log "pull of $r failed (attempt $a/$attempts)"
     [ "$a" -lt "$attempts" ] && sleep $((a * backoff))
   done

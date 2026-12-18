@@ -14,6 +14,7 @@
 #                                                 workflow's guard: a release is held to its own
 #                                                 baseline, never to an older one)
 #   hack/previous-release-sdl.sh --self-test      every refusal above, against a planted repository
+#   hack/previous-release-sdl.sh --extract <commit> <version> <new-dir>   stage a pre-tag refresh
 #
 # WHY A SNAPSHOT OF THE LAST RELEASE. An upgrade is in place and rolling: old and new pods run side
 # by side, and the frontend Deployment rolls on its own schedule. A console of this release can
@@ -54,7 +55,7 @@ extract() {
   git -C "$REPO" rev-parse --verify --quiet "${tag}^{commit}" >/dev/null ||
     die "'$tag' is not a tag or commit here (fetch the tags: a clone without them has no baseline)"
   paths="$(git -C "$REPO" ls-tree -r --name-only "$tag" -- backend/services | tr -d '\r' |
-    grep -E '^backend/services/[^/]+/graphql/[^/]+\.(graphql|gql|graphqls|gqls|sdl)$' || true)"
+    sed -nE '\@^backend/services/[^/]+/graphql/[^/]+\.(graphql|gql|graphqls|gqls|sdl)$@p')" || die "cannot list served schemas at $tag"
   [ -n "$paths" ] || die "$tag has no served schema under backend/services/*/graphql; refusing an empty snapshot"
   mkdir -p "$dir"
   while IFS= read -r p; do
@@ -64,10 +65,11 @@ extract() {
     base="${base%.*}.graphql"
     mkdir -p "$dir/$area"
     [ ! -e "$dir/$area/$base" ] || die "$tag serves two schemas named $area/$base"
-    git -C "$REPO" show "$tag:$p" >"$dir/$area/$base"
+    git -C "$REPO" show "$tag:$p" >"$dir/$area/$base" || die "cannot extract $tag:$p"
+    [ -s "$dir/$area/$base" ] || die "empty served schema $tag:$p"
     n=$((n + 1))
   done <<<"$paths"
-  printf '%s\n' "$tag" >"$dir/RELEASE"
+  printf '%s\n' "${3:-$tag}" >"$dir/RELEASE"
   echo "previous-release-sdl: $n served schema(s) of $tag" >&2
 }
 
@@ -184,6 +186,10 @@ self_test() {
 }
 
 case "${1:-}" in
+--extract)
+  [[ $# == 4 && $3 =~ $API_STABLE_TAG_RE && ! -e $4 ]] || die 'expected --extract <commit> <version> <new-dir>'
+  extract "$2" "$4" "$3"
+  ;;
 --self-test) self_test ;;
 --check)
   case "${2:-}" in

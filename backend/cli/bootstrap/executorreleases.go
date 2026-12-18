@@ -62,12 +62,12 @@ func AllowExecutorRelease(ctx context.Context, kubeContext string, dryRun bool, 
 	if err != nil {
 		return err
 	}
-	enrollment, err := dyn.Resource(enrollmentGVR).Get(ctx, "cluster", metav1.GetOptions{})
-	if ns == nil || apierrors.IsNotFound(err) || executorResourceAbsent(err) {
-		return errors.New("refusing to approve a release: no executor is enrolled on this cluster; run dcctl executor enroll first")
-	}
+	enrollment, err := readExecutorEnrollment(ctx, dyn)
 	if err != nil {
 		return fmt.Errorf("reading ExecutorEnrollment/cluster: %w", err)
+	}
+	if ns == nil || enrollment == nil {
+		return errors.New("refusing to approve a release: no executor is enrolled on this cluster; run dcctl executor enroll first")
 	}
 	// An enrollment below this release's protocol is still decided by an executor that has no
 	// allowlist: an approval written there would be recorded and never consulted.

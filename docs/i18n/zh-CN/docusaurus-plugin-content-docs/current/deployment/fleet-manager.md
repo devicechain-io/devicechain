@@ -34,7 +34,7 @@ Pod 就绪只表示观察者正在运行，并不能证明任何舰队操作已�
 
 - 一个用作管理集群的 Kubernetes 集群，以及它的 kube-context。
 - 在该集群上创建命名空间、CustomResourceDefinition、ClusterRole 和 ClusterRoleBinding 的权限。
-- 一个已发布的 `dcctl`。它安装自身版本的 operator 镜像，并按该版本发布的 digest 固定。
+- 已发布的 `dcctl`，或支持 OCI 的 Helm（用于直接安装 chart）。`dcctl` 按摘要安装自身版本的 operator 镜像。
 
 ## 安装 {#install}
 
@@ -53,13 +53,18 @@ dcctl fleet-manager install --kube-context <management-context>
 | `--image-tag`、`--image-digest` | 安装另一个 operator 镜像以代替本版本的镜像，用于 `dcctl` 的开发构建。 |
 | `--dry-run` | 检查集群并渲染 release，不做任何更改。 |
 
-本版本中该 chart 不发布到 chart 仓库。你也可以从同一版本的源代码检出中安装它；`image.tag` 是必需的：
+从 v1.18 起，发布流程会将舰队管理器 chart 发布到
+`oci://ghcr.io/devicechain-io/charts/devicechain-fleet`。安装前请[验证发布版本](./verifying-releases.md#script)。
+将 `TAG` 设为已验证的发布标签（例如 `v1.18.0`），将 `FLEET_CHART_DIGEST` 和
+`OPERATOR_DIGEST` 分别设为 `charts/devicechain-fleet` 和 `operator` 已验证的 `sha256:...` 摘要。
 
 ```bash
-helm install devicechain-fleet deploy/helm/devicechain-fleet \
-  --namespace dc-fleet --create-namespace \
-  --set image.tag=v<X.Y.Z>
+helm install devicechain-fleet "oci://ghcr.io/devicechain-io/charts/devicechain-fleet@$FLEET_CHART_DIGEST" \
+  --kube-context <management-context> --namespace dc-fleet --create-namespace \
+  --set-string "image.tag=$TAG" --set-string "image.digest=$OPERATOR_DIGEST"
 ```
+
+如果从同一版本的源代码安装，请将 chart 路径改为 `deploy/helm/devicechain-fleet`，并使用相同的镜像设置。
 
 ## 检查 {#verify}
 
@@ -72,9 +77,13 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 
 ## 再次运行 {#rerun}
 
-再次运行 `dcctl fleet-manager install` 会升级同一个 release。在做任何更改之前，它会拒绝：
+对于仅运行观察器的安装，请再次运行 `dcctl fleet-manager install` 来升级同一个 release。
+如果 release 启用了提供方，请运行 `helm upgrade` 并再次传入提供方的 values 文件，其中应包含
+`provider.enabled: true` 和目标版本的提供方镜像摘要。
 
-- 不是由该命令安装的 `FleetManager`；
+`dcctl fleet-manager install` 会在进行任何更改前拒绝以下情况：
+
+- 不属于 `devicechain-fleet` Helm release 的 `FleetManager`；
 - 安装在另一个命名空间中的舰队管理器（传入该 `--namespace`，或先将其卸载）；
 - 仍有操作在进行或已中断的 release；
 - 回退到比已安装版本更旧的版本；

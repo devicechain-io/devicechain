@@ -203,6 +203,7 @@ GATE_PATHS=(
   # workflow reaches forty of them, mostly through comments, so a hand list of the
   # "real" ones would be a judgement nobody can check. All of hack/ runs it instead.
   'hack/**'
+  'backend/tools/drdrill/cmd/upgradeverdict/**'
   '.github/workflows/upgrade-gate.yml'
 )
 
@@ -551,20 +552,55 @@ PY
 import os, pathlib, subprocess, sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]
 decide = jobs["scope"]["steps"][-1]
-report = jobs["upgrade-gate"]["steps"][0]["run"]
-if jobs["drill"]["if"] != "needs.scope.outputs.run == 'true'" or jobs["upgrade-gate"]["if"] != "always()":
-    sys.exit("unexpected drill or reporter condition")
+gate = jobs["upgrade-gate"]
+if gate["if"] != "always()" or set(gate["needs"]) != {"scope", "drill", "claims"}:
+    sys.exit("required check must judge scope and both drill runners")
+report = gate["steps"][-1]
+if report["env"]["NEEDS"] != "${{ toJSON(needs) }}" or "cmd/upgradeverdict/main.go" not in report["run"]:
+    sys.exit("reporter must receive the actual direct dependencies")
+common = ["upgrade", "logins", "verify", "readsweep", "tablesweep"]
+for runner, phases in [
+    ("drill", common + ["control", "operator", "infra", "oldpods", "executor", "attrlock",
+                        "attrguard", "stringmetric", "bulkchange", "reviewroll"]),
+    ("claims", common + ["claims"]),
+]:
+    job = jobs[runner]
+    if job["needs"] != "scope" or job["if"] != "needs.scope.outputs.run == 'true'":
+        sys.exit(f"{runner} must start directly after scope")
+    selected = []
+    for step in job["steps"]:
+        command = step.get("run", "").removeprefix("hack/upgrade-rig.sh ")
+        if command not in common + ["claims", "control", "operator", "infra", "oldpods", "executor",
+                                    "attrlock", "attrguard", "stringmetric", "bulkchange", "reviewroll"]:
+            continue
+        if step.get("if") in ("env.DC_UPGRADE_MODE == 'data'",
+                              f"github.job == '{runner}' && env.DC_UPGRADE_MODE == 'data'"):
+            selected.append(command)
+    if selected != phases:
+        sys.exit(f"{runner}: expected {phases}, got {selected}")
+# A job that runs the drill's steps must run them under the drill's job-level env: the steps read
+# KIND_SHA256, KIND_VERSION and DC_CI_KO_RETRY from it, and an empty one fails the kind checksum.
+for name, job in jobs.items():
+    if name != "drill" and job.get("steps") == jobs["drill"]["steps"] and job.get("env") != jobs["drill"].get("env"):
+        sys.exit(f"{name} runs the drill's steps without the drill's job-level env")
 if not any("DC_UPGRADE_PREBUILD=head-" in step.get("run", "") for step in jobs["drill"]["steps"]):
     sys.exit("source builds must hand off the run-specific target")
-stub = """
-gh() {
-    if [[ "$*" == */files ]]; then
-        echo '[[{"status":"modified","filename":"backend/services/example/schema/migration.go"}]]'
-    else
-        echo "$LIVE"
-    fi
-}
-"""
+# The scope calls `hack/ci-retry.sh gh ...`, which execs a gh from PATH and so never sees a shell
+# function: stub gh as an executable first on PATH, and answer nothing else.
+bindir = pathlib.Path(sys.argv[2]) / "bin"
+bindir.mkdir(exist_ok=True)
+fake = bindir / "gh"
+fake.write_text("""#!/usr/bin/env bash
+if [[ "$*" == */files ]]; then
+    echo '[[{"status":"modified","filename":"backend/services/example/schema/migration.go"}]]'
+elif [[ "$*" == *pulls/* ]]; then
+    echo "$LIVE"
+else
+    echo "unexpected gh call: $*" >&2; exit 1
+fi
+""", encoding="utf-8", newline="\n")
+fake.chmod(0o755)
+stub = ""
 out = pathlib.Path(sys.argv[2]) / "scope"
 for event, payload, live, call, want in [
     ("pull_request", "true", "true", "", "deferred"),
@@ -575,18 +611,47 @@ for event, payload, live, call, want in [
     ("merge_group", "true", "true", "", "true"),
 ]:
     env = dict(os.environ, EVENT=event, PR="1", GITHUB_REPOSITORY="test/repo", LIVE=live,
-               PAYLOAD_DRAFT=payload, CALL_BUILD=call, GITHUB_OUTPUT=str(out), RUNNER_TEMP=sys.argv[2])
+               PAYLOAD_DRAFT=payload, CALL_BUILD=call, GITHUB_OUTPUT=str(out), RUNNER_TEMP=sys.argv[2],
+               PATH=str(bindir) + os.pathsep + os.environ["PATH"])
     out.write_text("")
     subprocess.run([sys.argv[3], "-c", stub + decide["run"]], env=env, check=True,
                    stdin=subprocess.DEVNULL, timeout=30)
     if out.read_text().strip() != "run=" + want:
         sys.exit(f"wrong drill plan for {event}/{payload}/{live}/{call}: {out.read_text()}")
-for wanted, result, code in [("deferred", "skipped", 1), ("true", "failure", 1),
-                             ("true", "skipped", 1), ("true", "success", 0), ("false", "skipped", 0)]:
-    env = dict(os.environ, SCOPE="success", WANTED=wanted, DRILL=result)
-    if subprocess.run([sys.argv[3], "-c", report], env=env, stdout=subprocess.PIPE,
-                      stdin=subprocess.DEVNULL, timeout=30).returncode != code:
-        sys.exit(f"wrong upgrade verdict for {wanted}/{result}")
+
+# The claims runner's wait for the image handoff: one "<drill status> <artifacts>" answer a round.
+wait = next(s["run"] for s in jobs["claims"]["steps"] if s.get("name", "").startswith("Wait for this attempt"))
+stub = """
+set -e
+sleep() { printf x >> "$ROUNDS"; }
+gh() {
+    local n; n="$(wc -c < "$ROUNDS")"
+    [[ "$n" -lt 9 ]] || { echo "still waiting" >&2; kill "$$"; }
+    set -- "$*" $(sed -n "$((n + 1))p" <<<"$ANSWERS")
+    case "$1" in
+        */attempts/2/jobs*) set -- "$2" ;;
+        *"artifacts?name=target-1-2 "*) set -- "$3" ;;
+        *) echo "wrong request: $1" >&2; kill "$$" ;;
+    esac
+    [[ "$1" != error ]] || return 1
+    echo "$1"
+}
+"""
+rounds = pathlib.Path(sys.argv[2]) / "rounds"
+for answers, code, waits in [
+    ("in_progress 0\nin_progress 1", 0, 1),
+    ("completed 1", 0, 0),
+    ("error error\nin_progress error\nerror 1", 0, 2),
+    ("in_progress 0\ncompleted 0", 1, 1),
+    ("in_progress 2", 1, 0),
+]:
+    rounds.write_text("")
+    env = dict(os.environ, GITHUB_REPOSITORY="test/repo", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="2",
+               ANSWERS=answers, ROUNDS=str(rounds))
+    rc = subprocess.run([sys.argv[3], "-c", stub + wait], env=env, stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL, timeout=30).returncode
+    if (rc, len(rounds.read_text())) != (code, waits):
+        sys.exit(f"wrong image wait for {answers!r}: exit {rc} after {len(rounds.read_text())} waits")
 PY
 
   # --- claim 3: the decision -------------------------------------------------

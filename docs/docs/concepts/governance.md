@@ -41,7 +41,7 @@ The HTTP ingest endpoint takes the tenant from the request path, before any devi
 
 Anyone who can reach the HTTP port and knows a tenant's name can still use up that tenant's HTTP allowance, because the device credential is checked only after the request is admitted. The allowance is counted in readings, and a request's readings are charged before its credential is checked, so this takes few requests: at the platform default, about four requests a second of 256 readings each are enough. Within the HTTP allowance, a tenant name gets an allowance of its own only if the control plane has confirmed it, or from a fixed set of 1024. Past that set, all such names share one allowance at the platform default, and the `RateLimiterOverflowInUse` alert fires.
 
-The set bounds the service's memory, not the total admitted across invented names: up to 1024 times the platform default can be admitted across them.
+Unconfirmed HTTP tenant names can use up to 1,024 individual buckets plus one shared overflow bucket. Each bucket has the platform-default allowance.
 
 MQTT, NATS and LwM2M traffic comes from a source that is authenticated or that the operator chose to trust, and it always gets its own allowance:
 
