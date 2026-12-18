@@ -25,7 +25,7 @@
   "widgetColumnSourceLocation": "Ubicación de instalación",
   "widgetColumnSourceArea": "Áreas",
   "widgetColumnSourceMetadata": "Metadatos",
-  "widgetHintFleetDeviceColumns": "Añada campos actuales del dispositivo. Introduzca la clave exacta para una columna de metadatos.",
+  "widgetHintFleetDeviceColumns": "Añade campos actuales del dispositivo. Introduce la clave exacta para una columna de metadatos.",
   "canvasBreakpoint": "Punto de quiebre",
   "title": "Paneles",
   "description": "Paneles en vivo para este inquilino",
