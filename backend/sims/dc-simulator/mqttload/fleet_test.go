@@ -6,6 +6,7 @@ package mqttload
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-simulator/internal/fakemqtt"
 	"github.com/devicechain-io/dc-simulator/sim"
+	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
 const (
@@ -454,6 +456,93 @@ func TestEmitAllRunsOverTheFleetWire(t *testing.T) {
 	}
 	if int64(len(b.Stored())) < snap.Emitted {
 		t.Fatalf("broker kept %d, fewer than the %d it PUBACKed", len(b.Stored()), snap.Emitted)
+	}
+}
+
+// resumeGateStore can pause Paho just before it lists the messages it will replay.
+type resumeGateStore struct {
+	mqtt.Store
+	pause func()
+}
+
+func (s resumeGateStore) All() []string {
+	s.pause()
+	return s.Store.All()
+}
+
+func TestPersistentSessionStaysDownUntilResumeFinishes(t *testing.T) {
+	b := fakemqtt.New(t)
+	cfg := testConfig(b)
+	cfg.CleanSession = false
+	f, err := NewFleet(cfg, devices(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f.sessions[0]
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	socketOpen := make(chan struct{})
+	resuming := make(chan struct{})
+	resume := make(chan struct{})
+	opts := s.clientOptions(sessionIdentity{clientID: s.dev.Token, topic: s.topic})
+	onConnect := opts.OnConnect
+	opts.SetOnConnectHandler(func(client mqtt.Client) {
+		if onConnect != nil {
+			onConnect(client)
+		}
+		close(socketOpen)
+	})
+	opts.SetStore(resumeGateStore{Store: s.store, pause: func() {
+		select {
+		case <-socketOpen:
+		case <-ctx.Done():
+			return
+		}
+		close(resuming)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}})
+	s.client = mqtt.NewClient(opts)
+	f.Start(ctx)
+	t.Cleanup(f.Close)
+	select {
+	case <-resuming:
+	case <-ctx.Done():
+		t.Fatalf("Paho did not enter resume: %v", ctx.Err())
+	}
+	if !s.client.IsConnectionOpen() {
+		t.Fatal("premise: Paho must have opened the connection before resuming")
+	}
+	if c := f.Counters.Snapshot(); c.Up != 0 || c.Connects != 0 || f.NeverConnected() != 1 {
+		t.Errorf("while resume is blocked, up=%d connects=%d never connected=%d, want 0 / 0 / 1",
+			c.Up, c.Connects, f.NeverConnected())
+	}
+	if _, err := s.send([]byte("{}"), "", time.Now()); !errors.Is(err, ErrNotConnected) {
+		t.Errorf("send while resume is blocked returned %v, want ErrNotConnected", err)
+	}
+
+	close(resume)
+	if _, err := f.AwaitConnected(ctx, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.Counters.Snapshot(); c.Up != 1 || c.Connects != 1 || f.NeverConnected() != 0 {
+		t.Errorf("after resume, up=%d connects=%d never connected=%d, want 1 / 1 / 0",
+			c.Up, c.Connects, f.NeverConnected())
+	}
+	p, err := s.send([]byte("{}"), "", time.Now())
+	if err != nil {
+		t.Fatalf("send after resume: %v", err)
+	}
+	select {
+	case <-p.tok.Done():
+	case <-ctx.Done():
+		t.Fatalf("publish did not finish: %v", ctx.Err())
+	}
+	if !s.store.PubAcked(p.mid) || b.Received() != 1 {
+		t.Fatalf("after resume, PUBACK=%t and broker received %d publishes, want true / 1",
+			s.store.PubAcked(p.mid), b.Received())
 	}
 }
 
