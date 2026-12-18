@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -123,11 +124,46 @@ func TestClaimsV20CDEvidenceAtAdmission(t *testing.T) {
 	require.Zero(t, stored.DeliveryAttempts.Int32)
 }
 
+// A lost race rolls the whole enqueue back and tells the caller to send it again.
+func TestClaimsV20CDLostRaceIsRetryable(t *testing.T) {
+	for _, code := range []string{"40P01", "40001"} {
+		api, ctx := commandActivationFixture(t)
+		db := api.RDB.Database
+		tables := []any{&Command{}, &CommandBatch{}}
+		before := make([]int64, len(tables))
+		for i, row := range tables {
+			require.NoError(t, api.RDB.DB(ctx).Model(row).Count(&before[i]).Error)
+		}
+		lose := true
+		require.NoError(t, db.Callback().Create().After("gorm:create").Register("test:lose", func(tx *gorm.DB) {
+			if lose && tx.Statement.Table == "commands" {
+				tx.AddError(&pgconn.PgError{Code: code})
+			}
+		}))
+		single := &CommandCreateRequest{Token: "single", DeviceToken: "free", Name: "reboot"}
+		_, err := api.CreateCommand(ctx, single)
+		require.ErrorIs(t, err, errEnqueueContended)
+		_, err = api.CreateCommandBatch(ctx, batchRequest("bulk", []string{"free"}))
+		require.ErrorIs(t, err, errEnqueueContended)
+		for i, row := range tables {
+			var stored int64
+			require.NoError(t, api.RDB.DB(ctx).Model(row).Count(&stored).Error)
+			require.Equal(t, before[i], stored)
+		}
+
+		lose = false
+		_, err = api.CreateCommand(ctx, single)
+		require.NoError(t, err)
+		_, err = api.CreateCommandBatch(ctx, batchRequest("bulk", []string{"free"}))
+		require.NoError(t, err)
+	}
+}
+
 func TestClaimsV20CDFrozenGuard(t *testing.T) {
 	// The normalized dump cannot pin raw PL/pgSQL. Guard changes after
 	// qualification require a successor migration.
-	require.Equal(t, "30f76b302f38e246e9649dc3ec89f54636b60395474cd7540cc0a9de3ddd2e77", fmt.Sprintf("%x", sha256.Sum256([]byte(dispatchSourceV20))))
-	require.Equal(t, "a60bbe2940abeb3313608cb01ea980c2993c1ebd3fcb750378122d92bb20489c", fmt.Sprintf("%x", sha256.Sum256([]byte(enqueueSourceV20))))
+	require.Equal(t, "ba5d881078f5695b4984bd145c0357590b119bd89289e55842a873b5c571025c", fmt.Sprintf("%x", sha256.Sum256([]byte(dispatchSourceV20))))
+	require.Equal(t, "796e8f0f58de5d8f4332f2d57a01ea358d0bb7316bf97a615e9ad42ea7b61b07", fmt.Sprintf("%x", sha256.Sum256([]byte(enqueueSourceV20))))
 	require.Contains(t, guardSwapV20, "commands ENABLE ALWAYS TRIGGER dc_require_control_enqueue")
 	require.Contains(t, guardSwapV20, "command_batches ENABLE ALWAYS TRIGGER dc_require_control_batch_enqueue")
 }
@@ -156,6 +192,9 @@ func TestClaimsV20CDEnqueueMarker(t *testing.T) {
 	require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
 		if tx.Statement.SQL.String() == "SELECT pg_advisory_xact_lock(?)" {
 			return // existing batch headroom lock
+		}
+		if tx.Statement.SQL.String() == sharedOwnerFence {
+			return // the owner fence, taken before the policy row
 		}
 		require.Contains(t, tx.Statement.SQL.String(), "set_config('dc.control_enqueue'")
 		require.Contains(t, tx.Statement.SQL.String(), "::text, true)")

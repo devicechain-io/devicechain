@@ -1233,6 +1233,9 @@ ensure_registry() {
 
 create_cluster() {
   if grep -qx -- "$cluster" <<<"$(kind get clusters 2>/dev/null)"; then
+    if [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then
+      fail "snapshot roll requires a fresh kind cluster, found $cluster"
+    fi
     say "kind cluster $cluster already exists; reusing it"
     return
   fi
@@ -1280,7 +1283,7 @@ wait_for_api() {
 # baseline tree has the service at all. It stops filtering by itself the day a release that
 # ships the area becomes the baseline, which is when the entity starts being exercised.
 rig_areas() {
-  if [[ "${DC_V118_SNAPSHOT:-0}" == 1 ]]; then
+  if [[ "${DC_V118_SNAPSHOT:-0}" == 1 || "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then
     printf '%s\n' user-management device-management event-sources
     return
   fi
@@ -1591,7 +1594,7 @@ cmd_up() {
     # ingress that has nothing behind it, reported as though the API had declined
     # the request. Reading the list from apiprobe means the day the table gains
     # another opt-in area, this keeps working.
-    if [[ "${DC_V118_SNAPSHOT:-0}" == 1 ]]; then
+    if [[ "${DC_V118_SNAPSHOT:-0}" == 1 || "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then
       area_args=(--profile ingest-only)
     else
       while read -r area; do
@@ -1614,6 +1617,13 @@ cmd_up() {
       fail "DC_V118_SNAPSHOT=1 requires a separate v1.17.0 run with the explicit-list phase off"
     printf 'fleetSnapshotScalePreview:\n  enabled: true\nfunctionalAreas:\n  device-management:\n    replicas: 2\n' >"$work/v118-snapshot-values.yaml"
     area_args+=(--values "$work/v118-snapshot-values.yaml")
+  fi
+  if [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then
+    [[ "$baseline_tag" == v1.18.0 && "$bulkroll" == 0 && "$mode" != --tokceil &&
+       "${DC_UPGRADE_CANDIDATE:-0}" == 1 && "${DC_V118_SNAPSHOT:-0}" == 0 ]] ||
+      fail "snapshot roll requires the verified v1.18.0 to v2.0 RC pair"
+    printf 'fleetSnapshotScalePreview:\n  enabled: true\nfunctionalAreas:\n  device-management:\n    replicas: 2\n' >"$work/snapshot-roll-values.yaml"
+    area_args+=(--values "$work/snapshot-roll-values.yaml")
   fi
 
   # --no-escrow is for a throwaway instance and keeps bootstrap non-interactive.
@@ -1654,6 +1664,7 @@ cmd_up() {
     say "run v118-fleet-seed before upgrading the snapshot fixture"
     return 0
   fi
+  [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" != 1 ]] || return 0
   # The seed signs the artifact it assigns wherever the baseline can, so only a baseline
   # older than the signer registry needs the rig-only edit (see allow_unverified_artifacts).
   if ! signer_baseline_supported; then
@@ -1864,6 +1875,7 @@ finding: an operator on $baseline_tag following the documented procedure types t
 first and would see exactly this. Read the output above — an image that cannot be
 pulled leaves the controller in ImagePullBackOff on the new tag, and a rollout timeout
 means it never became ready. Nothing was upgraded, so nothing below has run."
+  if [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then snapshot_roll_receipt install; fi
 
   # 🔴 A SKIPPED MINOR IS REFUSED BY `dcctl upgrade`, AND THE RIG PASSES THE OVERRIDE ONLY WHEN TOLD TO.
   # The one run that needs it is the bulkchange phase's baseline control: a baseline from BEFORE the
@@ -1897,6 +1909,7 @@ above rather than this command: the upgrade checks that the cluster carries the
 operator this release needs, and the install that just reported success is what puts
 it there. Read the two together before reading either as an upgrade defect."
 
+  if [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then snapshot_roll_receipt upgrade; fi
   # The upgrade's exit status is not evidence that the API is serving again: it
   # returns when the workloads report Ready, and the ingress still has to pick the
   # new pods up as healthy upstreams.
@@ -10605,6 +10618,8 @@ cmd_down() {
 
 # shellcheck source=hack/lib/upgrade-v118.sh
 source "$repo_root/hack/lib/upgrade-v118.sh"
+# shellcheck source=hack/lib/bulk-change-roll.sh
+source "$repo_root/hack/lib/bulk-change-roll.sh"
 
 if [[ "${1:-}" == --self-test ]]; then
   set -- selftest "${@:2}"
@@ -10629,6 +10644,8 @@ up)
   fi
   ;;
 upgrade) cmd_upgrade ;;
+snapshot-roll) cmd_snapshot_roll ;;
+snapshot-roll-config-control) snapshot_roll_config_control ;;
 logins) cmd_logins ;;
 recreate) cmd_recreate ;;
 images) cmd_images "${2:?baseline or target}" ;;

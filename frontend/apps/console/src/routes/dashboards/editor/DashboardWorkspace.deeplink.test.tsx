@@ -6,7 +6,7 @@
 // history entry, and a link that cannot be honoured shows an explicit state instead of the board.
 
 import '@/i18n/config';
-import type { DashboardDefinition, DeviceResolver, SelectionTarget, SlotBinding } from '@devicechain/dashboards';
+import type { BoardTarget, DashboardDefinition, DeviceResolver, SelectionTarget, SlotBinding, TimeRangeState } from '@devicechain/dashboards';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   view: [] as Array<Record<string, SlotBinding> | undefined>,
   select: undefined as ((t: SelectionTarget) => void) | undefined,
+  openBoard: undefined as ((target: BoardTarget, range: TimeRangeState) => void) | undefined,
 }));
 
 vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
@@ -23,9 +24,11 @@ vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
 }));
 vi.mock('@devicechain/widgets', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  DashboardRenderer: (props: { bindings?: Record<string, SlotBinding>; select?: (t: SelectionTarget) => void }) => {
+  DashboardRenderer: (props: { bindings?: Record<string, SlotBinding>; select?: (t: SelectionTarget) => void;
+    openBoard?: (target: BoardTarget, range: TimeRangeState) => void }) => {
     h.view.push(props.bindings);
     h.select = props.select;
+    h.openBoard = props.openBoard;
     return <div data-testid="renderer" />;
   },
 }));
@@ -96,10 +99,29 @@ const flush = () =>
 beforeEach(() => {
   h.view.length = 0;
   h.select = undefined;
+  h.openBoard = undefined;
 });
 afterEach(cleanup);
 
 describe('the console workspace opened by a deep link', () => {
+  it('pushes a published detail link and restores the source board search on Back', async () => {
+    mount('/dashboards/dash-1?bind.machine=hauler-2');
+    await screen.findByTestId('renderer');
+    expect(h.openBoard).toBeDefined();
+    act(() => h.openBoard?.({ boardToken: 'detail', slot: 'machine', deviceToken: 'hauler-3' }, { paused: false, spanSeconds: 21600 }));
+    await flush();
+    expect(screen.getByTestId('path').textContent).toBe('/dashboards/detail');
+    expect(Object.fromEntries(new URLSearchParams(screen.getByTestId('search').textContent ?? ''))).toEqual({
+      published: '1', 'bind.machine': 'hauler-3', range: '6h',
+    });
+    act(() => nav?.(-1));
+    await flush();
+    expect(screen.getByTestId('path').textContent).toBe('/dashboards/dash-1');
+    expect(Object.fromEntries(new URLSearchParams(screen.getByTestId('search').textContent ?? ''))).toEqual({
+      'bind.machine': 'hauler-2', range: '6h',
+    });
+  });
+
   it('binds a valid device before the board first renders', async () => {
     mount('/dashboards/dash-1?bind.machine=hauler-2');
     await flush();

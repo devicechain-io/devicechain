@@ -120,15 +120,20 @@ DECLARE
  active_revision bigint;
  owner_placement bigint;
  owner_erasure bigint;
- protected boolean;
+ owner_tenant text;
+ unguarded boolean;
  released boolean;
- admitted_token text;
- path text;
+ marker text := current_setting('dc.control_enqueue', true);
 BEGIN
- PERFORM pg_advisory_xact_lock_shared(hashtextextended(NEW.tenant_id, 20270405000106));
+ FOR owner_tenant IN SELECT DISTINCT tenant_id FROM inserted ORDER BY tenant_id LOOP
+ PERFORM pg_advisory_xact_lock_shared(hashtextextended(owner_tenant, 20270405000106));
+ unguarded := NOT EXISTS (SELECT 1 FROM "command-delivery".control_activation_identities WHERE tenant_id = owner_tenant)
+ AND NOT EXISTS (SELECT 1 FROM "command-delivery".control_activation_releases WHERE tenant_id = owner_tenant)
+ AND NOT EXISTS (SELECT 1 FROM "command-delivery".control_activation_stages WHERE tenant_id = owner_tenant)
+ AND NOT EXISTS (SELECT 1 FROM "command-delivery".control_admission_policies
+ WHERE tenant_id = owner_tenant AND effective = 'ENFORCE');
+ IF NOT unguarded THEN
  SELECT p.activation_epoch, p.revision, i.placement_epoch, i.erasure_epoch,
- (i.tenant_id IS NOT NULL OR r.tenant_id IS NOT NULL OR p.effective = 'ENFORCE'
- OR s.tenant_id IS NOT NULL) IS TRUE,
  (s.tenant_id IS NULL AND i.state = 'RELEASED' AND i.target = p.effective
  AND (i.incarnation, i.placement_group, i.placement_epoch, i.erasure_epoch, i.epoch,
  i.revision, i.request_id, i.target, i.binding_hash, i.released_at) =
@@ -137,34 +142,39 @@ BEGIN
  AND r.release_hash = sha256(r.authorization)
  AND i.erasure_epoch = COALESCE((SELECT CASE WHEN completed_at IS NULL THEN -1
  ELSE (extract(epoch FROM epoch) * 1000000)::bigint END
- FROM "command-delivery".purged_tenants WHERE token = NEW.tenant_id
+ FROM "command-delivery".purged_tenants WHERE token = owner_tenant
  ORDER BY (completed_at IS NULL) DESC, epoch DESC LIMIT 1), 0)
  AND ((p.effective = 'ENFORCE' AND p.activation_epoch = i.epoch AND p.revision = i.revision)
  OR (p.effective = 'SHADOW' AND p.activation_epoch IS NULL AND p.revision >= i.revision))) IS TRUE
- INTO active_epoch, active_revision, owner_placement, owner_erasure, protected, released
- FROM (VALUES (NEW.tenant_id)) t(tenant_id)
+ INTO active_epoch, active_revision, owner_placement, owner_erasure, released
+ FROM (VALUES (owner_tenant)) t(tenant_id)
  LEFT JOIN "command-delivery".control_admission_policies p USING (tenant_id)
  LEFT JOIN "command-delivery".control_activation_stages s USING (tenant_id)
  LEFT JOIN "command-delivery".control_activation_identities i USING (tenant_id)
  LEFT JOIN LATERAL (SELECT * FROM "command-delivery".control_activation_releases
- WHERE tenant_id = NEW.tenant_id ORDER BY incarnation DESC, epoch DESC LIMIT 1) r ON true;
- IF NOT protected OR (released AND active_epoch IS NULL) THEN
- RETURN NEW;
+ WHERE tenant_id = owner_tenant ORDER BY incarnation DESC, epoch DESC LIMIT 1) r ON true;
+ unguarded := released AND active_epoch IS NULL;
  END IF;
- admitted_token := NEW.token;
- path := 'direct';
- IF TG_TABLE_NAME = 'command_batches' THEN
- path := 'batch';
- ELSIF NEW.batch_id IS NOT NULL THEN
- path := 'batch';
- SELECT token INTO admitted_token FROM "command-delivery".command_batches
- WHERE tenant_id = NEW.tenant_id AND id = NEW.batch_id AND token = NEW.batch_token;
+ CONTINUE WHEN unguarded;
+ IF released AND TG_TABLE_NAME = 'command_batches' THEN
+ released := NOT EXISTS (SELECT 1 FROM inserted n WHERE n.tenant_id = owner_tenant
+ AND (n.token <> '' AND marker = jsonb_build_array(
+ owner_tenant, active_epoch, active_revision, 'batch', n.token)::text) IS NOT TRUE);
+ ELSIF released THEN
+ released := NOT EXISTS (SELECT 1 FROM inserted n
+ LEFT JOIN "command-delivery".command_batches b
+ ON b.tenant_id = n.tenant_id AND b.id = n.batch_id AND b.token = n.batch_token
+ CROSS JOIN LATERAL (SELECT CASE WHEN n.batch_id IS NULL THEN 'direct' ELSE 'batch' END AS path,
+ CASE WHEN n.batch_id IS NULL THEN n.token ELSE b.token END AS token) admitted
+ WHERE n.tenant_id = owner_tenant
+ AND (admitted.token <> '' AND marker = jsonb_build_array(
+ owner_tenant, active_epoch, active_revision, admitted.path, admitted.token)::text) IS NOT TRUE);
  END IF;
- IF released AND admitted_token <> '' AND current_setting('dc.control_enqueue', true) =
- jsonb_build_array(NEW.tenant_id, active_epoch, active_revision, path, admitted_token)::text THEN
- RETURN NEW;
- END IF;
+ IF released IS NOT TRUE THEN
  RAISE EXCEPTION 'command enqueue requires admission' USING ERRCODE = '40001';
+ END IF;
+ END LOOP;
+ RETURN NULL;
 END;
 $$;
 CREATE FUNCTION "command-delivery".dc_require_dispatch_control() RETURNS trigger
@@ -227,7 +237,8 @@ DECLARE
  active_revision bigint;
  owner_placement bigint;
  owner_erasure bigint;
- protected boolean;
+ owner_tenant text;
+ unguarded boolean;
  released boolean;
  checked_at timestamptz;
 BEGIN
@@ -237,6 +248,9 @@ BEGIN
  RAISE EXCEPTION 'cannot move command coverage' USING ERRCODE = '40001';
  END IF;
  PERFORM pg_advisory_xact_lock(hashtext(NEW.tenant_id), hashtext(NEW.device));
+ RETURN NEW;
+ END IF;
+ IF TG_OP = 'INSERT' AND NEW.status <> 'SENT' THEN
  RETURN NEW;
  END IF;
  IF TG_OP = 'UPDATE' AND NEW.tenant_id IS DISTINCT FROM OLD.tenant_id THEN
@@ -256,10 +270,15 @@ BEGIN
  OLD.origin_class, OLD.control_kind, OLD.control_writer, OLD.batch_id, OLD.batch_token) THEN
  RETURN NEW;
  END IF;
- PERFORM pg_advisory_xact_lock_shared(hashtextextended(NEW.tenant_id, 20270405000106));
+ owner_tenant := NEW.tenant_id;
+ PERFORM pg_advisory_xact_lock_shared(hashtextextended(owner_tenant, 20270405000106));
+ unguarded := NOT EXISTS (SELECT 1 FROM "command-delivery".control_activation_identities WHERE tenant_id = owner_tenant)
+ AND NOT EXISTS (SELECT 1 FROM "command-delivery".control_activation_releases WHERE tenant_id = owner_tenant)
+ AND NOT EXISTS (SELECT 1 FROM "command-delivery".control_activation_stages WHERE tenant_id = owner_tenant)
+ AND NOT EXISTS (SELECT 1 FROM "command-delivery".control_admission_policies
+ WHERE tenant_id = owner_tenant AND effective = 'ENFORCE');
+ IF NOT unguarded THEN
  SELECT p.activation_epoch, p.revision, i.placement_epoch, i.erasure_epoch,
- (i.tenant_id IS NOT NULL OR r.tenant_id IS NOT NULL OR p.effective = 'ENFORCE'
- OR s.tenant_id IS NOT NULL) IS TRUE,
  (s.tenant_id IS NULL AND i.state = 'RELEASED' AND i.target = p.effective
  AND (i.incarnation, i.placement_group, i.placement_epoch, i.erasure_epoch, i.epoch,
  i.revision, i.request_id, i.target, i.binding_hash, i.released_at) =
@@ -268,25 +287,24 @@ BEGIN
  AND r.release_hash = sha256(r.authorization)
  AND i.erasure_epoch = COALESCE((SELECT CASE WHEN completed_at IS NULL THEN -1
  ELSE (extract(epoch FROM epoch) * 1000000)::bigint END
- FROM "command-delivery".purged_tenants WHERE token = NEW.tenant_id
+ FROM "command-delivery".purged_tenants WHERE token = owner_tenant
  ORDER BY (completed_at IS NULL) DESC, epoch DESC LIMIT 1), 0)
  AND ((p.effective = 'ENFORCE' AND p.activation_epoch = i.epoch AND p.revision = i.revision)
  OR (p.effective = 'SHADOW' AND p.activation_epoch IS NULL AND p.revision >= i.revision))) IS TRUE
- INTO active_epoch, active_revision, owner_placement, owner_erasure, protected, released
- FROM (VALUES (NEW.tenant_id)) t(tenant_id)
+ INTO active_epoch, active_revision, owner_placement, owner_erasure, released
+ FROM (VALUES (owner_tenant)) t(tenant_id)
  LEFT JOIN "command-delivery".control_admission_policies p USING (tenant_id)
  LEFT JOIN "command-delivery".control_activation_stages s USING (tenant_id)
  LEFT JOIN "command-delivery".control_activation_identities i USING (tenant_id)
  LEFT JOIN LATERAL (SELECT * FROM "command-delivery".control_activation_releases
- WHERE tenant_id = NEW.tenant_id ORDER BY incarnation DESC, epoch DESC LIMIT 1) r ON true;
- IF NOT protected OR (released AND active_epoch IS NULL) THEN
+ WHERE tenant_id = owner_tenant ORDER BY incarnation DESC, epoch DESC LIMIT 1) r ON true;
+ unguarded := released AND active_epoch IS NULL;
+ END IF;
+ IF unguarded THEN
  RETURN NEW;
  END IF;
  IF TG_OP = 'INSERT' THEN
- IF NEW.status = 'SENT' THEN
  RETURN NULL;
- END IF;
- RETURN NEW;
  END IF;
  IF (NEW.id, NEW.token, NEW.created_at, NEW.device_token, NEW.device_incarnation, NEW.name, NEW.payload,
  NEW.origin_class, NEW.control_kind, NEW.control_writer, NEW.batch_id, NEW.batch_token)
@@ -984,8 +1002,8 @@ CREATE TRIGGER dc_enforce_dispatch_control_v2 BEFORE INSERT OR UPDATE ON "comman
 CREATE TRIGGER dc_lock_dispatch_coverage BEFORE INSERT OR UPDATE ON "command-delivery".command_control_verdicts FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
 CREATE TRIGGER dc_protect_attempt BEFORE DELETE ON "command-delivery".command_dispatch_reservations FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();
 CREATE TRIGGER dc_protect_gate BEFORE DELETE ON "command-delivery".command_dispatch_gates FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();
-CREATE TRIGGER dc_require_control_batch_enqueue BEFORE INSERT ON "command-delivery".command_batches FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
-CREATE TRIGGER dc_require_control_enqueue BEFORE INSERT ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
+CREATE TRIGGER dc_require_control_batch_enqueue AFTER INSERT ON "command-delivery".command_batches REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
+CREATE TRIGGER dc_require_control_enqueue AFTER INSERT ON "command-delivery".commands REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
 CREATE TRIGGER seal_usage_commands BEFORE UPDATE OF sealed_through ON "command-delivery".usage_command_coverage FOR EACH ROW EXECUTE FUNCTION "command-delivery".seal_usage_commands();
 CREATE UNIQUE INDEX dispatch_unresolved_command ON "command-delivery".command_dispatch_reservations USING btree (tenant_id, command_id) WHERE (state = ANY (ARRAY['RESERVED'::text, 'IN_FLIGHT'::text, 'UNKNOWN'::text]));
 CREATE UNIQUE INDEX uix_agent_proposals_request ON "command-delivery".agent_proposals USING btree (tenant_id, proposer_client, proposer_sub, request_id) WHERE (deleted_at IS NULL);

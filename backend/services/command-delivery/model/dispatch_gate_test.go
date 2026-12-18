@@ -308,7 +308,7 @@ func TestDispatchGrantInspection(t *testing.T) {
 func TestDispatchGuardRejectsOldWriter(t *testing.T) {
 	require.Contains(t, handoffSource(), "AND a.xmin = pg_current_xact_id()::xid")
 	require.Contains(t, handoffSource(), "AND a.winning_nonce = NEW.dispatch_nonce")
-	require.Equal(t, "2afdb8ea7ade5cf87c9c9720b9d0aa508bc277a9b362c914a7275336a9c6d818", fmt.Sprintf("%x", sha256.Sum256([]byte(handoffSource()))))
+	require.Equal(t, "7b0e5d0a2f9b1c4bebd4bb2563eda634591fc6a8b1042677880b538cc5ef7f41", fmt.Sprintf("%x", sha256.Sum256([]byte(handoffSource()))))
 }
 
 func TestDispatchAuthenticationAndRollback(t *testing.T) {

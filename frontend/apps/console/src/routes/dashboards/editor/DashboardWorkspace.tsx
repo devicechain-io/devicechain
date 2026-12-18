@@ -41,7 +41,11 @@ import {
   setBoardTimeRange,
   setCanvasSizing,
   setSlotScope,
+  setBoardPicker,
   setSlotCandidates,
+  boardSpanFromSearch,
+  boardTargetParams,
+  withBoardRange,
   setTitle,
   UNKNOWN_WIDGET_TYPE,
   isResolvedWidget,
@@ -76,6 +80,7 @@ import {
   DashboardRenderer,
   TimeRangeBar,
   describeBoundDevicesProblems,
+  readDeviceEventPage,
   useBoundDevices,
   stripUnknownOptions,
   useBoardTimeRange,
@@ -438,6 +443,8 @@ export function DashboardWorkspace({
   updatedAt,
   loaded,
   resolver,
+  publishedOnly = false,
+  drilled = false,
   registry = defaultWidgetRegistry(),
 }: {
   token: string;
@@ -445,6 +452,8 @@ export function DashboardWorkspace({
   updatedAt: string | null;
   loaded: DashboardDefinition;
   resolver: DeviceResolver;
+  publishedOnly?: boolean;
+  drilled?: boolean;
   // The widgets this console can author. Defaults to the built-ins; a host composing extra
   // widgets passes the registry it composed, and the menu and settings follow it.
   registry?: EditorWidgetRegistry;
@@ -456,7 +465,7 @@ export function DashboardWorkspace({
   const { claims } = useAuth();
   // A member limited to part of the tenant is served only the published version, so they
   // view even when their role names dashboard:write.
-  const canEdit = mayWrite(claims, 'dashboard:write');
+  const canEdit = !publishedOnly && mayWrite(claims, 'dashboard:write');
 
   const [mode, setMode] = useState<'view' | 'edit'>('view');
   // The working copy, as an undo/redo history (see useEditHistory for when it resets).
@@ -469,9 +478,12 @@ export function DashboardWorkspace({
   // page header; it starts at the board's own default span and follows the author changing it.
   // A `?from=&to=` link opens the preview on that fixed window (the picker offers the same); an
   // unusable one is ignored with a note in the bar. Read once, like the rest of the range state.
-  const [rangeLink] = useState(() => timeRangeLinkFromSearch(window.location.search));
+  const location = useLocation();
+  const [rangeLink] = useState(() => timeRangeLinkFromSearch(location.search || window.location.search));
   const [timeRange, timeRangeControls] = useBoardTimeRange(working.timeRange?.defaultSeconds, {
     absolute: rangeLink.absolute,
+    spanSeconds: rangeLink.spanSeconds ?? boardSpanFromSearch(location.search),
+    paused: rangeLink.paused,
   });
   // The view-driven selection overlay (ADR-039 selection amendment): an alarm-originator
   // drill (and, in PR2b, a context-selector) accumulates slot→binding picks here.
@@ -480,13 +492,12 @@ export function DashboardWorkspace({
   // It also follows the address: a `?bind.<slot>=<device>` link opens the board with that device
   // bound (checked against the caller's own scope first), and a pick rewrites the address by
   // REPLACING the history entry. See useBoundDevices for the reasoning.
-  const location = useLocation();
   const address = useMemo(
     () => ({
       search: location.search,
-      replaceSearch: (search: string) => navigate({ search: search ? `?${search}` : '' }, { replace: true }),
+      replaceSearch: (search: string) => navigate({ search: search ? `?${search}` : '' }, { replace: true, state: location.state }),
     }),
-    [location.search, navigate],
+    [location.search, location.state, navigate],
   );
   const {
     selection,
@@ -586,11 +597,11 @@ export function DashboardWorkspace({
 
   // In-app navigation (BackLink / sidebar) unmounts this workspace and drops
   // unsaved edits — beforeunload only covers tab close. The console mounts a
-  // BrowserRouter (no data router → no useBlocker), so guard the one back-nav this
+  // BrowserRouter (no data router → no useBlocker), so guard the navigation this
   // component owns with a confirm. Sidebar nav mid-edit is the residual gap
   // (needs a data-router migration) — mitigated by keeping the unsaved indicator
   // and Save reachable in view mode below.
-  const leaveGuarded = async (to: string) => {
+  const leaveGuarded = async (leave: () => void) => {
     if (
       dirty &&
       !(await confirm({
@@ -600,7 +611,7 @@ export function DashboardWorkspace({
       }))
     )
       return;
-    navigate(to);
+    leave();
   };
 
   const addWidgetOfType = (descriptor: WidgetDescriptor) => {
@@ -1093,9 +1104,9 @@ export function DashboardWorkspace({
             variant="quiet"
             size="inline"
             className="gap-1 text-sm"
-            onClick={() => void leaveGuarded('/dashboards')}
+            onClick={() => drilled ? navigate(-1) : void leaveGuarded(() => navigate('/dashboards'))}
           >
-            <ArrowLeft size={14} /> {t('title')}
+            <ArrowLeft size={14} /> {drilled ? t('boardBack') : t('title')}
           </Button>
         </div>
       }
@@ -1244,6 +1255,10 @@ export function DashboardWorkspace({
                 const slot = widgetSlotName(selected);
                 if (slot) history.commit((w) => setSlotCandidates(w, slot, candidates), { action: 'candidates', name: widgetName(selected) }, `candidates:${selected.id}`);
               }}
+              onBoardPicker={(enabled) => {
+                const slot = widgetSlotName(selected);
+                if (slot) history.commit((w) => setBoardPicker(w, slot, enabled), { action: 'candidates', name: widgetName(selected) });
+              }}
               onClose={() => setSelectedId(null)}
             />
           )}
@@ -1288,11 +1303,19 @@ export function DashboardWorkspace({
             actions={viewportWidth === undefined ? dataHub : undefined}
             seedHistory={!preview}
             timeRange={timeRange}
+            setAbsoluteTimeRange={viewportWidth === undefined && mode === 'view' ? timeRangeControls.setAbsolute : undefined}
+            readEventPage={!preview && viewportWidth === undefined && mode === 'view' ? readDeviceEventPage : undefined}
             bindings={mode === 'edit' ? editBindings : bindings}
             // No drill in preview: synthetic alarm rows carry fabricated originator
             // tokens, and a drill would poison the live selection overlay with a token
             // that's not a real member (blanking the widgets after preview is turned off).
             select={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : select}
+            openBoard={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : (target, range) => void leaveGuarded(() => {
+              navigate({ pathname: location.pathname, search: `?${withBoardRange(location.search, range)}` }, { replace: true, state: location.state });
+              const next = boardTargetParams(location.search, target, range);
+              next.set('published', '1');
+              navigate({ pathname: `/dashboards/${encodeURIComponent(target.boardToken)}`, search: `?${next}` }, { state: { boardDrill: location.key } });
+            })}
             // Selector candidates likewise off in preview — synthetic data has no real
             // entities to offer, and a pick would poison the live overlay.
             candidates={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : candidates}

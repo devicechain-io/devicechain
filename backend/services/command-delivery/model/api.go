@@ -689,7 +689,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		}
 		conflicted = true
 	} else if err != nil {
-		return nil, err
+		return nil, retryableEnqueue(err)
 	}
 	if conflicted {
 		// The token was claimed between this call's replay lookup and its insert. Re-probe
@@ -734,6 +734,19 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	api.nudgeDispatch(ctx, created)
 	api.journalCommandEnqueue(ctx, receipt, created)
 	return created, nil
+}
+
+// errEnqueueContended tells a caller that nothing was stored and that the same
+// request, with the same token, can be sent again.
+var errEnqueueContended = errors.New("the command could not be stored because of a concurrent change, retry it")
+
+// retryableEnqueue names a rolled-back enqueue transaction for what it is: the
+// server gave it up for another one, or the guard found control state that moved.
+func retryableEnqueue(err error) error {
+	if rdb.IsTransactionConflict(err) {
+		return fmt.Errorf("%w: %w", errEnqueueContended, err)
+	}
+	return err
 }
 
 // checkUndeliveredCeiling refuses an enqueue for a tenant that already has its ceiling

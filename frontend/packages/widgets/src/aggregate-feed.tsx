@@ -39,6 +39,7 @@ import {
   type WidgetDescriptor,
   type WidgetInstance,
 } from '@devicechain/dashboards';
+import { isForbiddenError } from '@devicechain/client';
 import { optBoolean, optString, useMeasurementStream, useWidgetTimeRange } from '@devicechain/widget-sdk';
 import { useEffect, useMemo, useReducer, useState, type ComponentType } from 'react';
 
@@ -46,7 +47,7 @@ import { aggregateBuckets, aggregateRefreshMs, aggregateSeries, aggregateWindow 
 import { measurementSpan } from './binding-policy';
 import { parseStat, statReading } from './aggregate-reading';
 import { usePeriodDelta } from './period-delta';
-import { newestActual, useExactSeed } from './reading-feeds';
+import { newestActual, readingStrings, useExactSeed } from './reading-feeds';
 import { chartHistory, comparesPeriods, seedNames, wantsExactSeed } from './reading-options';
 
 const LOADING: AggregateResult = { status: 'loading' };
@@ -115,20 +116,27 @@ export default function AggregateFeed({ hub, widget, descriptor, Component, acti
       hub.bucketMeasurements!(ds, window).then((buckets) => ({ byName: aggregateBuckets(buckets), buckets })).then(
         ({ byName, buckets }) => {
           if (!current || mine !== latest) return;
+          freshness?.settle('ready');
           const { startTime, endTime } = window;
           const series = trend ? { series: aggregateSeries(buckets) } : {};
           setTagged({ key, result: { status: 'ready', byName, ...series, startTime, endTime, spanSeconds: covered } });
         },
         (err: unknown) => {
           if (!current || mine !== latest) return;
+          freshness?.settle(isForbiddenError(err) ? 'unavailable' : 'failed');
           const message = err instanceof Error ? err.message : String(err);
           setTagged({ key, result: { status: 'unavailable', reason: 'failed', message } });
         },
       );
     };
+    const freshness = ds.kind === 'unbound' ? undefined : hub.boardRefresh?.watch(run);
+    const dispose = () => {
+      current = false;
+      freshness?.dispose();
+    };
     run();
     // Paused, the window is fixed at the freeze instant: nothing new can land in it.
-    if (pausedAt !== undefined) return () => void (current = false);
+    if (pausedAt !== undefined) return dispose;
     const hidden = () => document.hidden;
     const every = aggregateRefreshMs(spanSeconds);
     let timer: ReturnType<typeof setTimeout>;
@@ -147,7 +155,7 @@ export default function AggregateFeed({ hub, widget, descriptor, Component, acti
     };
     document.addEventListener('visibilitychange', shown);
     return () => {
-      current = false;
+      dispose();
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', shown);
     };
@@ -165,6 +173,7 @@ export default function AggregateFeed({ hub, widget, descriptor, Component, acti
   const reading = compare ? statReading(widget, data, stat) : undefined;
   const comparison = usePeriodDelta(hub, compare, ds, spanSeconds, pausedAt, stat,
     reading?.kind === 'value' ? reading : undefined, { result: aggregates, fold: aggregateBuckets });
+  if (exactSeed?.status === 'unavailable') return <ErrorFrame widget={widget} error={readingStrings().unsupported} />;
   if (exactSeed?.status === 'failed' && Object.keys(latest).length === 0) return <ErrorFrame widget={widget} error={exactSeed.error} />;
   if (comparison || exactSeed) return data.error ? <ErrorFrame widget={widget} error={data.error} />
     : <Component widget={widget} data={{ ...data, comparison, exactSeed }} actions={actions} />;

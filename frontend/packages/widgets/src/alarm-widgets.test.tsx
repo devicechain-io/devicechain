@@ -17,6 +17,7 @@ import {
 } from '@devicechain/widget-sdk';
 import { AlarmCount } from './widgets/alarm-count';
 import { AlarmTable } from './widgets/alarm-table';
+import { OpenBoardContext } from './board-navigation';
 
 const widget = (
   type: WidgetType,
@@ -122,6 +123,19 @@ describe('AlarmTable', () => {
 // wired select callback, a device originator becomes a link that re-points the target
 // slot; without either it stays plain text.
 describe('AlarmTable originator drill', () => {
+  it('opens the authored board only for rows with a device originator', () => {
+    const openBoard = vi.fn();
+    const alarms = [alarm({ token: 'a-1', originatorType: 'device', originatorToken: 'thermostat-07' }),
+      alarm({ token: 'a-2', originatorType: 'asset', originatorToken: 'building-03' })];
+    render(<OpenBoardContext.Provider value={openBoard}>
+      <AlarmTable widget={widget('alarm-table', { openBoard: 'device-detail', openBoardSlot: 'device' })}
+        data={state({ alarms, total: 2 })} />
+    </OpenBoardContext.Provider>);
+    expect(screen.queryByRole('button', { name: /building/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /thermostat/ }));
+    expect(openBoard).toHaveBeenCalledWith({ boardToken: 'device-detail', slot: 'device', deviceToken: 'thermostat-07' });
+  });
+
   const drillWidget = () => widget('alarm-table', { selectionTarget: 'selectedThermostat' });
 
   it('fires select({slot, device-binding}) when a device originator is clicked', () => {

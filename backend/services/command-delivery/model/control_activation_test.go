@@ -196,6 +196,9 @@ func TestCoverageLockPrecedesPeerRead(t *testing.T) {
 	db.Dialector = admissionDialect{db.Dialector}
 	locked := false
 	require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() == sharedOwnerFence {
+			return
+		}
 		require.Equal(t, "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", tx.Statement.SQL.String())
 		require.Equal(t, []any{"acme", "pump"}, tx.Statement.Vars)
 		locked = true
@@ -229,6 +232,7 @@ func TestDispatchNonceIsTransactionLocal(t *testing.T) {
 	var connection gorm.ConnPool
 	require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
 		switch tx.Statement.SQL.String() {
+		case sharedOwnerFence:
 		case "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))":
 			connection = tx.Statement.ConnPool
 		case "SELECT set_config('dc.dispatch_nonce', ?, true)":
@@ -574,7 +578,7 @@ func TestPullReservesResponseTime(t *testing.T) {
 }
 
 func TestPullAdmissionFailure(t *testing.T) {
-	for _, failure := range []string{"policy", "stage", "floor", "verdict", "peers", "lock", "nonce"} {
+	for _, failure := range []string{"fence", "policy", "stage", "floor", "verdict", "peers", "lock", "nonce"} {
 		t.Run(failure, func(t *testing.T) {
 			api, ctx, commands := admittedPullPair(t)
 			db := api.RDB.Database
@@ -606,6 +610,8 @@ func TestPullAdmissionFailure(t *testing.T) {
 			}))
 			require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
 				switch tx.Statement.SQL.String() {
+				case sharedOwnerFence:
+					inject(tx, "fence")
 				case "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))":
 					inject(tx, "lock")
 				case "SELECT set_config('dc.dispatch_nonce', ?, true)":

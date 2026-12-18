@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useMemo } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   createDeviceResolver,
@@ -13,6 +13,7 @@ import {
   type DashboardDefinition,
 } from '@devicechain/dashboards';
 import { PageShell } from '@/components/ui/page-shell';
+import { Button } from '@/components/ui/button';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -82,7 +83,12 @@ export default function DashboardDetailPage() {
   const { claims } = useAuth();
   // A member limited to part of the tenant (a customer user) is served only the published
   // versions shared with their customers, whatever their role says about writing.
-  const canEdit = mayWrite(claims, 'dashboard:write');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const publishedOnly = new URLSearchParams(location.search).get('published') === '1';
+  const drill = publishedOnly ? location.state?.boardDrill : undefined;
+  const back = drill ? <Button variant="quiet" size="inline" onClick={() => navigate(-1)}>{t('boardBack')}</Button> : undefined;
+  const canEdit = !publishedOnly && mayWrite(claims, 'dashboard:write');
   // The one widget registry this deployment composed (shared with /dash and the replay
   // player): parse, edit, validate, preview and render all go through it.
   const registry = defaultWidgetRegistry();
@@ -96,11 +102,12 @@ export default function DashboardDetailPage() {
       return loaded;
     },
     [token, canEdit],
+    [token, canEdit],
   );
 
   // The resolver (anchor → device tokens) that backs the hub's stream resolution.
   // The hub itself is created by the workspace, once per (resolver, authorities).
-  const resolver = useMemo(() => createDeviceResolver(), []);
+  const resolver = useMemo(() => createDeviceResolver(), [token, publishedOnly, drill]);
 
   // Parse the stored JSON into a DashboardDefinition. A malformed definition must
   // surface as an error state, not a white screen — hence the guarded parse. The
@@ -132,42 +139,42 @@ export default function DashboardDetailPage() {
 
   if (loading) {
     return (
-      <PageShell title={token} banner="dashboard">
+      <PageShell title={token} banner="dashboard" description={back}>
         <LoadingState description={t('detailLoading')} />
       </PageShell>
     );
   }
   if (error) {
     return (
-      <PageShell title={token} banner="dashboard">
+      <PageShell title={token} banner="dashboard" description={back}>
         <ErrorState description={error} />
       </PageShell>
     );
   }
   if (data === NOT_PUBLISHED) {
     return (
-      <PageShell title={token} banner="dashboard">
+      <PageShell title={token} banner="dashboard" description={back}>
         <ErrorState description={t('detailNotPublished', { token })} />
       </PageShell>
     );
   }
   if (!data) {
     return (
-      <PageShell title={token} banner="dashboard">
+      <PageShell title={token} banner="dashboard" description={back}>
         <ErrorState description={t('detailNotFound', { token })} />
       </PageShell>
     );
   }
   if (parsed && 'error' in parsed) {
     return (
-      <PageShell title={data.name || token} banner="dashboard">
+      <PageShell title={data.name || token} banner="dashboard" description={back}>
         <ErrorState description={t('detailParseError', { error: parsed.error })} />
       </PageShell>
     );
   }
   if (parsed && 'tooNew' in parsed) {
     return (
-      <PageShell title={data.name || token} banner="dashboard">
+      <PageShell title={data.name || token} banner="dashboard" description={back}>
         <ErrorState description={t('schemaTooNew')} />
       </PageShell>
     );
@@ -178,7 +185,9 @@ export default function DashboardDetailPage() {
     <DashboardWorkspace
       // Remount on token change so the workspace re-seeds working/saved from the
       // newly loaded definition (its state is initialized once from `loaded`).
-      key={token}
+      key={`${token}:${publishedOnly}:${drill ?? ''}`}
+      publishedOnly={publishedOnly}
+      drilled={!!drill}
       token={token}
       name={data.name ?? null}
       updatedAt={data.updatedAt ?? null}
