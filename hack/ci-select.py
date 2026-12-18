@@ -270,6 +270,7 @@ READERS = [
         "backend/cli/bootstrap/brokerimage.go",
         "deploy/helm/devicechain/templates/_helpers.tpl",
         "deploy/helm/devicechain/Chart.yaml",
+        "deploy/helm/devicechain-fleet/templates/provider.yaml",
         "deploy/local/build-images.sh",
         "deploy/opentofu/modules/nats/main.tf",
         "**/RUNBOOK.md",
@@ -1866,7 +1867,7 @@ def cmd_replay(shas):
     # The image list as discover builds it: every service with a main.go, plus the four fixed images.
     smoke_all = sorted("backend/services/" + d for d in os.listdir(os.path.join(ROOT, "backend", "services"))
                        if os.path.exists(os.path.join(ROOT, "backend", "services", d, "main.go")))
-    smoke_all += ["backend/k8s", "backend/edge/dc-edge-agent", "backend/admin/dc-broker-admin", "backend/broker/dc-nats-server"]
+    smoke_all += ["backend/k8s", "backend/edge/dc-edge-agent", "backend/admin/dc-broker-admin", "backend/broker/dc-nats-server", "backend/fleet"]
     for sha in shas:
         title = subprocess.check_output(["git", "log", "-1", "--format=%h %s", sha], cwd=ROOT, text=True).strip()
         files = changed_files(sha + "^", sha)

@@ -1,10 +1,9 @@
 # DeviceChain fleet manager chart (Preview)
 
 This chart installs the **Preview** DeviceChain fleet manager on a management
-cluster. In this release the fleet manager is **observation-only**: it records that a
-fleet manager exists on the cluster and runs an observer of that record. It holds no
-credentials, writes nothing, and does not create, change or remove any DeviceChain
-instance.
+cluster. By default it installs a FleetManager record and an observer of that record.
+The optional provider API serves project-scoped inventory over HTTPS. Both workloads
+are observe-only.
 
 It is separate from the `devicechain` instance chart and from the operator that
 `dcctl install` puts on an instance cluster. Installing it changes neither.
@@ -19,8 +18,8 @@ It is separate from the `devicechain` instance chart and from the operator that
 | ClusterRole and ClusterRoleBinding | `devicechain-fleet-manager` | `get`, `list` and `watch` on `fleetmanagers`. No other permission. |
 | Deployment | `devicechain-fleet-manager` | One replica of the release's `operator` image, run with `--fleet-manager`. |
 
-There is no Service, no ingress and no metrics endpoint. The pod's readiness probe
-shows that the observer is running, not that any fleet operation succeeded.
+The default installation has no Service or ingress. The observer pod's readiness
+probe shows that the observer is running.
 
 ## Install
 
@@ -43,6 +42,67 @@ helm install devicechain-fleet deploy/helm/devicechain-fleet \
 Only one fleet manager can be installed on a cluster: every object has a fixed name,
 so a second release collides with the first and Helm refuses it.
 
+### Install the provider API
+
+Starting with the v2.0 Preview, use Helm with `provider.enabled: true` to add the
+`devicechain-fleet-provider` Deployment and ClusterIP Service. The chart supplies
+HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
+
+1. Prepare a separate PostgreSQL database with the release's
+   [fleet migration chain](https://github.com/devicechain-io/devicechain/blob/main/backend/fleet/schema/migrations.go)
+   applied by your database administrator. Provision the project and identity grants
+   using the [provider setup notes](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider).
+   Use a dedicated, non-owner login with `USAGE` on the `fleet` schema and `SELECT`
+   on `fleet.provider_project_grants`, `fleet.provider_clusters`, and
+   `fleet.provider_instances`. Set `search_path=fleet` in the connection string and
+   configure PostgreSQL TLS with server identity verification. The API reads the
+   observations in this database. A project without observations has empty inventory.
+2. In the release namespace, create the three Secrets below from your credential
+   store or files. The issuer must exactly match the `iss` claim of the provider's
+   identity tokens. Use the provider identity issuer's RSA verification key and a
+   TLS certificate valid for the hostname clients will use.
+
+   | Example Secret name | Required keys |
+   | --- | --- |
+   | `fleet-db` | `dsn` contains the PostgreSQL connection string. |
+   | `fleet-auth` | `public.pem` contains the issuer's RS256 public key in PKIX PEM format. |
+   | `fleet-tls` | `tls.crt` contains the HTTPS certificate chain and `tls.key` its private key. |
+
+3. Use the signed release manifest to obtain the `operator` and `fleet-provider`
+   image digests. Save the tag, digests, issuer and Secret names in `fleet-values.yaml`.
+
+   ```yaml
+   image:
+     tag: v2.0.0
+     digest: <operator-sha256-digest>
+   provider:
+     enabled: true
+     imageDigest: <fleet-provider-sha256-digest>
+     issuer: https://identity.example.com
+     databaseSecretName: fleet-db
+     authSecretName: fleet-auth
+     tlsSecretName: fleet-tls
+   ```
+
+4. Install the fleet chart from the matching release, whose OCI chart version is
+   the release tag without the leading `v`. The following example assumes `dc-fleet`
+   already exists and holds the Secrets.
+
+   ```bash
+   helm install devicechain-fleet oci://ghcr.io/devicechain-io/charts/devicechain-fleet \
+     --version 2.0.0 --kube-context <management-cluster-context> \
+     --namespace dc-fleet --values fleet-values.yaml
+   ```
+
+The API pod runs without a mounted Kubernetes API token or target cluster
+credentials. Use the private Service from the management cluster, or port-forward
+it for local access and verify TLS against the certificate's hostname. The OpenAPI
+contract is at `/provider/v1/openapi.yaml`. Inventory requests need an identity token
+and a project grant. Capabilities list zero executable actions, and authorized
+instance-creation and operation requests return HTTP 501. Prerelease images serve
+inventory with release catalog resolution unavailable. Restart the provider pods
+after replacing the DSN, verification key or serving certificate.
+
 ## Values
 
 | Value | Default | Meaning |
@@ -53,6 +113,12 @@ so a second release collides with the first and Helm refuses it.
 | `image.pullPolicy` | `IfNotPresent` | Kubernetes image pull policy. |
 | `imagePullSecrets` | `[]` | Pull Secrets in the release namespace. |
 | `resources` | small requests and limits | CPU and memory requests and limits. |
+| `provider.enabled` | `false` | Deploy the provider API and private HTTPS Service. |
+| `provider.imageDigest` | `""` | Required when enabled. The `fleet-provider` image's release digest. The provider shares `image.registry`, `image.tag` and `image.pullPolicy` with the observer. |
+| `provider.issuer` | `""` | Required when enabled. Expected identity token issuer. |
+| `provider.databaseSecretName` | `""` | Required when enabled. Secret containing `dsn`. |
+| `provider.authSecretName` | `""` | Required when enabled. Secret containing `public.pem`. |
+| `provider.tlsSecretName` | `""` | Required when enabled. Secret containing `tls.crt` and `tls.key`. |
 
 Every other part of the workload — its mode, arguments, replica count and
 permissions — is fixed by the chart. Unknown values are refused.
@@ -63,8 +129,10 @@ permissions — is fixed by the chart. Unknown values are refused.
 helm uninstall devicechain-fleet --namespace dc-fleet
 ```
 
-This removes the FleetManager record, the Deployment, the ServiceAccount and the
-RBAC. Helm keeps the CustomResourceDefinition and the namespace.
+This removes the FleetManager record, the workloads, the ServiceAccount and the
+RBAC, along with the provider Service if enabled. Helm keeps the
+CustomResourceDefinition and the namespace. The pre-provisioned Secrets and
+database remain under their owners' control.
 
 ## Compatibility
 
