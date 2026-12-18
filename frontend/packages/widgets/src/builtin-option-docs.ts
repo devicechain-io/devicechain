@@ -63,6 +63,8 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   commandName: 'Command key issued to the target device. Without it the control cannot send.',
   commandLabel: 'Name of the control for assistive technology. Defaults to the command key.',
   parameterSchema: "The command's parameter descriptors, baked in as JSON at author time. Gives the control its range and its refusals.",
+  confirmBeforeSend: 'Require the operator to review the device, command and payload before sending. Leave off to send directly.',
+  actualMeasurement: 'Exact name of a telemetry measurement to show with the time it was observed. Leave blank to hide actual state.',
   tileUrl: "Raster tile URL template, e.g. https://tiles.example.com/{z}/{x}/{y}.png. Leave empty to inherit the tenant's basemap; setting one overrides it for this board only.",
   attribution: 'Credit line the tile source requires, shown on the map. Set whatever the provider you chose asks for.',
   style: 'A plain bar (default) or a thermometer: a vertical tube with a bulb. A thermometer is always vertical.',

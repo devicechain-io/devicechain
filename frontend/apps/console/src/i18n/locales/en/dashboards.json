@@ -1,4 +1,8 @@
 {
+  "widgetLabelCommandConfirmation": "Confirm before sending",
+  "widgetHintCommandConfirmation": "Show the device, command, and values for review before sending.",
+  "widgetLabelCommandActualMeasurement": "Actual state measurement",
+  "widgetHintCommandActualMeasurement": "Enter a telemetry measurement name to show the device’s last observed state.",
   "widgetLabelExactSeed": "Exact startup reading",
   "widgetHintExactSeed": "Load the latest actual reading. Fixed windows use readings within the selected range. On a stat card, this applies to Latest.",
   "widgetLabelPreviousPeriod": "Previous-period change",

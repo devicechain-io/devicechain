@@ -1,4 +1,8 @@
 {
+  "widgetLabelCommandConfirmation": "发送前确认",
+  "widgetHintCommandConfirmation": "发送前显示设备、命令和参数值供审核。",
+  "widgetLabelCommandActualMeasurement": "实际状态指标",
+  "widgetHintCommandActualMeasurement": "输入遥测指标名称以显示设备最近一次观测到的状态。",
   "widgetLabelExactSeed": "精确初始读数",
   "widgetHintExactSeed": "加载最新的实际读数。固定时间范围使用所选范围内的读数。在统计卡片上，此选项适用于最新值。",
   "widgetLabelPreviousPeriod": "较上一时段的变化",
