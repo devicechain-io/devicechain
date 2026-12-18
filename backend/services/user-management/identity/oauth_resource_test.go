@@ -1025,8 +1025,7 @@ func TestClientCredentialsRequiresScopeForResource(t *testing.T) {
 				errorOf(t, rec, http.StatusBadRequest, "invalid_scope")
 				var body tokenErrorResponse
 				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-				require.Contains(t, body.ErrorDescription, "specify an explicit scope")
-				require.Contains(t, body.ErrorDescription, "omit resource")
+				require.Equal(t, "specify a scope when requesting a resource", body.ErrorDescription, "match a v1.18 replica in enforce mode")
 				require.Empty(t, decode(t, rec).AccessToken)
 				require.NotContains(t, rec.Body.String(), secret)
 				require.NotContains(t, logs.String(), secret)

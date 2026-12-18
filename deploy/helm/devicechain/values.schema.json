@@ -298,7 +298,7 @@
                         "",
                         "observe"
                       ],
-                      "description": "Accepts observe only and has no effect. To refuse client_credentials requests that name a resource without a scope, set functionalAreas.user-management.unscopedClientCredentials to enforce."
+                      "description": "Accepts observe only for shared-document compatibility."
                     },
                     "externalResources": {
                       "type": "array",
@@ -1086,7 +1086,7 @@
               "enforce"
             ],
             "default": "observe",
-            "description": "user-management only, from v1.18. For client_credentials requests that name a resource without a scope, observe counts and logs them, and enforce refuses them with invalid_scope. In v2.0, refusal becomes the default."
+            "description": "Bridge setting for v1.18 user-management pods. Set enforce and finish the v1.18 rollout before upgrading to v2.0. v2.0 pods always refuse resource-bound client_credentials requests without a scope with invalid_scope."
           },
           "evidenceSpoolMiB": {
             "type": "integer",

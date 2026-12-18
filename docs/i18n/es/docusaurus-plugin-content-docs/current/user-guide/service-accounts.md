@@ -139,15 +139,12 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
 
 Una solicitud `client_credentials` que indique un `resource` debe incluir un `scope` explícito. El endpoint de tokens devuelve `invalid_scope` si falta el ámbito o está vacío. La plataforma registra el rechazo en `devicechain_usermanagement_oauth_unscoped_client_credentials_total` como `rejected`. Un token con ámbito lleva las autoridades que este permite. Si la integración necesita acceso directo de escritura, omite `resource` para obtener un token sin vínculo.
 
-:::note Para operadores: cuándo es completo el rechazo
-Al configurar `enforce`, cada pod de user-management cambia cuando se sustituye, y las solicitudes
-se reparten entre todos. El rechazo solo es fiable cuando **todas** las réplicas de user-management
-que atienden solicitudes ejecutan `v1.18` o posterior con `enforce`. Hasta entonces, una réplica que
-siga en `observe` puede emitir el token. Los tokens ya emitidos siguen siendo válidos hasta que
-caducan. Fijar user-management a una imagen anterior, o revertirlo, vuelve a permitir la emisión.
-Para dejar de rechazar a propósito, configura `observe` en lugar de quitar el ajuste.
-Tras restaurar en un clúster nuevo, configura el valor otra vez: consulta
-[Recuperar una instancia](../deployment/disaster-recovery.md#recover).
+:::note Para operadores que actualizan desde v1.18
+Antes de actualizar a v2.0, ejecuta `dcctl upgrade` de v1.18 con un archivo de valores que
+establezca `functionalAreas.user-management.unscopedClientCredentials` en `enforce`. Espera a
+que se actualicen todas las réplicas de user-management. `dcctl` de v2.0 comprueba el modo de
+cada réplica de v1.18 que siga activa para que todas devuelvan el mismo rechazo durante el
+despliegue. Los tokens ya emitidos siguen siendo válidos hasta que caducan.
 :::
 
 Una solicitud cuyo `resource` la instancia no sirve se rechaza con `invalid_target`, desde `v1.3`. `v1.4` rechaza `enforcement: observe`, que `v1.2` y `v1.3` aceptaban como exclusión voluntaria. En el endpoint de token, una solicitud con más de un `resource`, o con uno que no es una URL `https` absoluta (`http` solo se acepta para `localhost`, `127.0.0.1` y `::1`), se rechaza hoy.

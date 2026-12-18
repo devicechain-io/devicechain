@@ -23,6 +23,7 @@ const (
 	plantedAreaPassword   = "planted-area-password-4d1e"
 	plantedSysPassword    = "planted-sys-password-0b77"
 	plantedIdentityPass   = "planted-identity-password-a3f0"
+	plantedCalloutSeed    = "SAPLANTEDCALLOUTISSUERSEED"
 	plantedXKeySeed       = "SXPLANTEDCALLOUTXKEYSEED"
 	plantedRdbPassword    = "planted-rdb-password-55aa"
 	plantedRdbUser        = "planted-rdb-user"
@@ -33,7 +34,7 @@ const (
 
 var plantedValues = []string{
 	plantedServiceSecret, plantedRootKey, plantedNatsPassword, plantedAreaPassword,
-	plantedSysPassword, plantedIdentityPass, plantedXKeySeed,
+	plantedSysPassword, plantedIdentityPass, plantedCalloutSeed, plantedXKeySeed,
 	plantedRdbPassword, plantedRdbUser, plantedShardPassword, plantedTsdbPassword,
 	plantedBlobBucketName,
 }
@@ -52,7 +53,7 @@ const richInstanceDocument = `{
         "user": "dc", "password": "` + plantedNatsPassword + `",
         "sysUser": "sys", "sysPassword": "` + plantedSysPassword + `",
         "identityAccount": true, "identityPassword": "` + plantedIdentityPass + `",
-        "calloutIssuerPublic": "APUBLIC",
+        "calloutIssuerPublic": "APUBLIC", "calloutIssuerSeed": "` + plantedCalloutSeed + `",
         "calloutXKeyPublic": "XPUBLIC", "calloutXKeySeed": "` + plantedXKeySeed + `",
         "areaLogins": true, "areaPasswords": {"automation": "` + plantedAreaPassword + `"}
       }

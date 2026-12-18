@@ -131,14 +131,12 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
 
 A `client_credentials` request that names a `resource` must include an explicit `scope`. The token endpoint refuses a missing or blank scope with `invalid_scope`. The platform counts the refusal in `devicechain_usermanagement_oauth_unscoped_client_credentials_total` as `rejected`. A scoped token carries the authorities allowed by its scope. For integrations that need direct write access, omit `resource` to get an unbound token.
 
-:::note For operators: when refusal is complete
-Setting `enforce` changes each user-management pod as it is replaced, and requests are spread over
-all of them. Refusal is reliable only after **every** serving user-management replica runs `v1.18`
-or later with `enforce`. Until then a replica that still observes can issue the token. Tokens
-already issued stay valid until they expire. Pinning user-management to an older image, or rolling
-it back, restores issuance. To stop refusing on purpose, set `observe` instead of removing the
-setting. After a restore to a fresh cluster, set the value again: see
-[Recovering an instance](../deployment/disaster-recovery.md#recover).
+:::note For operators upgrading from v1.18
+Before upgrading to v2.0, use v1.18 `dcctl upgrade` with a values overlay that sets
+`functionalAreas.user-management.unscopedClientCredentials` to `enforce`. Wait for every
+user-management replica to roll out. v2.0 `dcctl` checks the mode of each remaining v1.18
+replica so they return the same refusal during the rollout. Tokens already issued stay valid
+until they expire.
 :::
 
 A request whose `resource` the instance does not serve is refused with `invalid_target`, from `v1.3`. `v1.4` refuses `enforcement: observe`, which `v1.2` and `v1.3` accepted as an opt-out. At the token endpoint, a request with more than one `resource`, or one that is not an absolute `https` URL (`http` is accepted only for `localhost`, `127.0.0.1` and `::1`), is refused today.

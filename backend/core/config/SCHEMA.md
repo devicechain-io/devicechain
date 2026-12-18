@@ -4,7 +4,7 @@
 # Instance configuration schema
 
 `instance-config.schema.json` is generated from `InstanceConfiguration` and its
-reachable Go types and deterministic startup constraints.
+reachable Go types, deterministic startup constraints, and `RetiredConfigKeys()`.
 Do not edit the JSON by hand.
 It describes the JSON document mounted at `/etc/dci-config/instance`, not Helm
 values, an Instance CR, or the separate per-service config documents.
@@ -29,7 +29,9 @@ the decoder's case-insensitive spelling. The document and `infrastructure` must
 be objects; `infrastructure.nats` and `infrastructure.userManagement` must each
 supply a nonempty `hostname` and a `port` in 1..65535. These endpoints have no
 startup defaults. Other fields may be omitted; `null` follows `encoding/json`
-and startup default behavior. Removed keys are refused. Slices and map values retain their element types. Datastore
+and startup default behavior. Declared retired keys
+are marked deprecated and remain accepted, since startup ignores their values
+with a warning. Slices and map values retain their element types. Datastore
 `configuration` maps intentionally accept arbitrary JSON: their driver owns
 the nested contract.
 
@@ -68,5 +70,6 @@ and verify the release asset declaration and command output.
 
 The existing `wirecontract.Generate` targets authoring types with explicit JSON
 tags and required fields. Instance decoding instead uses mostly untagged,
-case-insensitive fields with startup defaults, accepts nulls, and has integer-keyed maps. Its generator therefore lives beside these config types
+case-insensitive fields with startup defaults, accepts nulls, and has retired keys and
+integer-keyed maps. Its generator therefore lives beside these config types
 without changing the authoring contracts.

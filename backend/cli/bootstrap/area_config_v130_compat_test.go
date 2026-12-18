@@ -18,8 +18,7 @@ package bootstrap
 // map nodes, slices become elem nodes, and interface, json.RawMessage, and
 // json.Unmarshaler types become any:true nodes. Include RetiredConfigKeys() where
 // the type has it, and emit the JSON above. Delete the generator afterward. The
-// snapshot comes from the tag's code with v2.0 removals excluded, so this test
-// enforces both old-pod readability and absence of the removed keys.
+// snapshot MUST come from the tag's code, never the current code.
 
 import (
 	"encoding/base64"

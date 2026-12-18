@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/config"
-	"github.com/devicechain-io/dc-microservice/core"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -75,9 +74,6 @@ func (e *RootKeyMismatchError) Error() string {
 // validateInstanceRuntimeDocument checks an operator-supplied document as it sits
 // in the cluster. JSON field matching here is the same as in the service loader.
 func validateInstanceRuntimeDocument(raw []byte) error {
-	if err := core.CheckRemovedConfigKeys(raw, (&config.InstanceConfiguration{}).RemovedConfigKeys()); err != nil {
-		return err
-	}
 	if _, err := checkedFailedReplayDocument(raw, false); err != nil {
 		return err
 	}

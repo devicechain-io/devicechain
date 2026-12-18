@@ -434,8 +434,20 @@ type NatsAuthConfiguration struct {
 	// mismatched one.
 	CalloutIssuerPublic string
 	CalloutXKeyPublic   string
-	// CalloutIssuerSeed is populated by dcctl from the dedicated Secret for reuse.
-	CalloutIssuerSeed string `json:"-"`
+	// CalloutIssuerSeed is the account nkey seed, as releases before the seeds got their own
+	// Secret wrote it into this document.
+	//
+	// Deprecated: read ONLY by dcctl, to carry the seed into the callout Secret when it upgrades
+	// such an instance. Nothing writes it now and no service reads it as a seed: a document that
+	// still carries one makes device-management refuse to start unless the Secret supplies the
+	// seeds too, so a half-migrated instance is loud rather than quietly served from the wrong
+	// place.
+	//
+	// dcctl also uses this field, and CalloutXKeySeed, as the VIEW it builds of a running
+	// instance: DeployedInstanceConfig overlays what the callout Secret holds, so every caller
+	// that asks "what is this instance running on" gets the seeds from where they now live.
+	// That view is never marshalled back into a document.
+	CalloutIssuerSeed string
 	// CalloutXKeySeed is the curve seed that opens the broker's encrypted callout requests. It
 	// exists only in dcctl's view of a running instance (see CalloutIssuerSeed) and is never
 	// written to the document.
@@ -469,9 +481,11 @@ type NatsAuthConfiguration struct {
 	AreaPasswords map[string]string
 }
 
-// CalloutEnabled reports whether the broker runs the device auth callout.
+// CalloutEnabled reports whether the broker runs the device auth callout. It is keyed on the
+// public issuer key, with the deprecated seed as the fallback for a document written before the
+// split.
 func (a NatsAuthConfiguration) CalloutEnabled() bool {
-	return a.CalloutIssuerPublic != ""
+	return a.CalloutIssuerPublic != "" || a.CalloutIssuerSeed != ""
 }
 
 // NatsTlsConfiguration controls client-side TLS to the NATS broker (ADR-025).
@@ -1605,11 +1619,27 @@ func (c *NatsConfiguration) tierMaxBytesFor(suffix string) int64 {
 	return DefaultStreamMaxBytes
 }
 
-// RemovedConfigKeys names pre-v2.0 instance settings that startup refuses.
-func (c *InstanceConfiguration) RemovedConfigKeys() map[string]string {
+// RetiredConfigKeys names the keys the instance configuration document accepted in an
+// earlier release and no longer has a field for, so a document still carrying one is
+// reported rather than refused. Each is a PATH from the document root: this document is
+// nested, unlike the per-service ones, and a bare key name would match nothing here.
+//
+// infrastructure.metrics.httpPort was a configurable Prometheus listener. The
+// field was dead config and was removed; operations now use a fixed port. The chart shipped it as a DEFAULT under
+// instance.config, which means every operator who copied values.yaml has it, and an
+// operator running a pre-created instance Secret (instance.existingSecret) has it in a
+// document this chart cannot edit. Refusing it would stop every pod in the instance on
+// upgrade over a value that has not been read by anything for several releases.
+//
+// The value is not honoured anywhere. Nothing listens on it, and nothing did when it was
+// still a field — which is why the guidance says to delete the key rather than where to
+// set it instead.
+func (c *InstanceConfiguration) RetiredConfigKeys() map[string]string {
 	return map[string]string{
-		"infrastructure.metrics.httpPort":            "In v2.0, delete this key and scrape /metrics on the operations port (8083). Use the chart's metrics.enabled for scrape discovery.",
-		"infrastructure.nats.auth.calloutIssuerSeed": "In v2.0, delete this key. Use the dedicated dci-<instance>-callout Secret and infrastructure.nats.auth.calloutIssuerPublic. If the seed is still in the document, run the v1.18 dcctl upgrade to move it before upgrading to v2.0.",
+		"infrastructure.metrics.httpPort": "Metrics are served on the operations port (8083) at /metrics " +
+			"on a separate mux; this configuration key does not control the listener. " +
+			"Delete the key. Scrape discovery is controlled by the chart's metrics.enabled value, which " +
+			"renders the ServiceMonitor against the ops port.",
 	}
 }
 

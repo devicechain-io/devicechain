@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/config"
@@ -315,8 +314,7 @@ func TestParseDeployedConfigRefusesAnUnreadableLiveInstance(t *testing.T) {
 // ...and it still reads a well-formed one, or the refusal above would just be a
 // bootstrap that never works.
 func TestParseDeployedConfigReadsAWellFormedInstance(t *testing.T) {
-	cfg, creds, _ := deployedInstance(t)
-	cfg.Infrastructure.Nats.Auth.CalloutIssuerPublic = creds.IssuerPublic
+	cfg, _, _ := deployedInstance(t)
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -327,11 +325,8 @@ func TestParseDeployedConfigReadsAWellFormedInstance(t *testing.T) {
 		t.Fatalf("parseDeployedConfig: %v", err)
 	}
 	if got.Infrastructure.Secrets.RootKey != cfg.Infrastructure.Secrets.RootKey ||
-		got.Infrastructure.Nats.Auth.CalloutIssuerPublic != creds.IssuerPublic {
-		t.Error("the round trip lost the root key or the public callout issuer")
-	}
-	if got.Infrastructure.Nats.Auth.CalloutIssuerSeed != "" || strings.Contains(string(raw), creds.IssuerSeed) {
-		t.Error("the callout issuer seed reached the instance document")
+		got.Infrastructure.Nats.Auth.CalloutIssuerSeed != cfg.Infrastructure.Nats.Auth.CalloutIssuerSeed {
+		t.Errorf("the round trip lost credentials: %+v", got.Infrastructure)
 	}
 }
 

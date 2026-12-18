@@ -77,7 +77,8 @@ func writeCalloutSecret(ctx context.Context, typed kubernetes.Interface, st *Sta
 }
 
 // readCalloutSeeds reads the seeds a running instance holds, from the Secret in namespace.
-// An absent Secret yields empty strings. The caller checks whether the callout is enabled.
+// An absent Secret yields empty strings and no error: an instance built before the seeds had
+// a Secret has none, and its issuer seed is still in the document.
 //
 // 🔴 IT READS BY NAME AND NOT BY OWNER, the way DeployedInstanceConfig reads the document it
 // sits beside, because the question is "what is this instance running on". A Secret that is

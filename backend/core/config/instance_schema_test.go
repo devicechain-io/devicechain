@@ -59,15 +59,10 @@ func TestInstanceSchemaDecodingRules(t *testing.T) {
 			t.Errorf("%s accepts unknown keys", name)
 		}
 	}
-	for _, tc := range []struct{ def, key string }{
-		{"MetricsConfiguration", "httpPort"},
-		{"NatsAuthConfiguration", "calloutIssuerSeed"},
-	} {
-		properties := schema.Defs[tc.def]["properties"].(map[string]any)
-		patterns := schema.Defs[tc.def]["patternProperties"].(map[string]any)
-		if properties[tc.key] != nil || patterns[foldedKeyPattern(tc.key)] != nil {
-			t.Errorf("%s still admits removed key %s", tc.def, tc.key)
-		}
+	metrics := schema.Defs["MetricsConfiguration"]["properties"].(map[string]any)
+	retired := metrics["httpPort"].(map[string]any)
+	if retired["deprecated"] != true || retired["type"] != nil {
+		t.Fatal("retired values must be documented and ignored for every JSON type")
 	}
 	for _, key := range []string{"rootKey", "ROOTKEY", "rootKey"} {
 		if ok, err := regexp.MatchString(foldedKeyPattern("rootKey"), key); err != nil || !ok {

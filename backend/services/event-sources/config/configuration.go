@@ -434,6 +434,35 @@ func (c *EventSourcesConfiguration) ApplyDefaults() {
 	}
 }
 
+// RetiredConfigKeys names the keys this service accepted in an earlier release and has
+// since removed, so a document still carrying one is reported rather than refused.
+//
+// maxReadingsPerMessage set the JSON transports' per-message reading ceiling, defaulting to
+// 1000 with no upper bound. The limit is now the platform's eventlimit.MaxReadingsPerEvent on
+// every transport, and a constant, so the key has nothing left to configure.
+//
+// inboundEventBatching (a `KafkaEventBatching`, on a platform that has never had Kafka in
+// it) named a producer batch size and a flush timeout for a producer that does not exist:
+// nothing in this service ever read either value. It stayed harmless right up to its
+// Validate clause, which REFUSED THE LOAD on a non-positive value — so an operator who
+// wrote `maxBatchSize: 0` took down every event source and the presence tap on the
+// instance over a number nothing would have consulted.
+//
+// It is listed here rather than simply deleted because the load is a strict decode: a
+// document still carrying the key would otherwise be called unknown and fail closed, which
+// is the same outage in a different sentence.
+func (c *EventSourcesConfiguration) RetiredConfigKeys() map[string]string {
+	return map[string]string{
+		"inboundEventBatching": "Inbound events are not batched by this service and never were — " +
+			"the key configured a Kafka producer this platform does not have, and no code read it. " +
+			"Remove it; there is no replacement setting.",
+		"maxReadingsPerMessage": "The readings one event may carry are now a fixed platform limit of 256, the same " +
+			"on every transport, and no longer configurable — a value above 256 is no longer honoured, and neither " +
+			"is a value below it. Remove the key. A device that sends more than 256 readings in one message is " +
+			"refused and counted on total_msg_too_many_readings; it must split them across messages.",
+	}
+}
+
 // Validate enforces semantic constraints after decoding and defaulting, failing
 // the load closed on an invalid configuration (ADR-022 decision 1): a shed floor must
 // name a level, a source id must be usable AS the value it becomes, and the listeners
@@ -584,8 +613,6 @@ func (c *EventSourcesConfiguration) validateSourceIds() error {
 // "strip" has a fleet that is about to go quiet, and has to be told before it happens.
 func (c *EventSourcesConfiguration) RemovedConfigKeys() map[string]string {
 	return map[string]string{
-		"inboundEventBatching":  "In v2.0, delete this key. There is no replacement setting.",
-		"maxReadingsPerMessage": "In v2.0, delete this key. The platform limit is 256 readings per event. Split larger payloads across messages.",
 		"capture.bodyCredential": "Delete functionalAreas.event-sources.config.capture.bodyCredential. " +
 			"A body credential on the platform MQTT broker is always refused (counted on total_msg_credential_in_mqtt_body); " +
 			"update the devices still sending one and rotate their credentials.",

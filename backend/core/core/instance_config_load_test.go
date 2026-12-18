@@ -141,22 +141,38 @@ func TestLoadInstanceConfigurationDefaultsAnOmittedKey(t *testing.T) {
 }
 
 // The retirement path, on the one key this document has retired. infrastructure.
-func TestLoadInstanceConfigurationRefusesV2RemovedKeys(t *testing.T) {
-	for _, tc := range []struct {
-		name, fragment, replacement string
-	}{
-		{"metrics port", `"nats":{"hostname":"h","port":4222},"Metrics":{"HttpPort":null}`, "operations port (8083)"},
-		{"issuer seed", `"nats":{"hostname":"h","port":4222,"auth":{"calloutIssuerSeed":"planted-issuer-seed"}}`, "dci-<instance>-callout"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			doc := `{"infrastructure":{"userManagement":{"hostname":"u","port":8080},` + tc.fragment + `}}`
-			ms := &Microservice{}
-			err := ms.LoadInstanceConfigurationFrom(instanceDoc(t, doc))
-			require.ErrorContains(t, err, "v2.0")
-			require.ErrorContains(t, err, tc.replacement)
-			assert.NotContains(t, err.Error(), "planted-issuer-seed")
-		})
-	}
+// metrics.httpPort was shipped as a chart DEFAULT, so every operator who copied
+// values.yaml has it, and one running a pre-created instance Secret has it in a document
+// the chart cannot edit. Refusing it would stop every pod in the instance on upgrade over
+// a value nothing has read for several releases.
+//
+// It is NESTED, which is the whole reason the retirement path grew a path syntax: matched
+// at the top level only, this key would not have matched and the load would have failed
+// closed — the outcome that path exists to prevent.
+func TestLoadInstanceConfigurationAcceptsTheRetiredMetricsPort(t *testing.T) {
+	doc := `{"infrastructure":{"nats":{"hostname":"h","port":4222},
+	         "userManagement":{"hostname":"u","port":8080},
+	         "metrics":{"enabled":true,"httpPort":9090}}}`
+
+	ms := &Microservice{}
+	require.NoError(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, doc)),
+		"a key this project shipped and then removed must warn and load, not stop the pod")
+	assert.True(t, ms.InstanceConfiguration.Infrastructure.Metrics.Enabled,
+		"the live key beside the retired one must still apply")
+}
+
+// Retiring a key must not relax the posture for its neighbours: the same object still
+// refuses a typo.
+func TestLoadInstanceConfigurationRetirementDoesNotAdmitUnknownKeys(t *testing.T) {
+	doc := `{"infrastructure":{"nats":{"hostname":"h","port":4222},
+	         "userManagement":{"hostname":"u","port":8080},
+	         "metrics":{"httpPort":9090,"enabeld":true}}}`
+
+	ms := &Microservice{}
+	err := ms.LoadInstanceConfigurationFrom(instanceDoc(t, doc))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "enabeld")
 }
 
 // A bad VALUE is still refused. Strictness is added to the name check, not in place of the
@@ -192,7 +208,7 @@ func TestLoadInstanceConfigurationAcceptsAFullyPopulatedDocument(t *testing.T) {
       "kvCacheMaxBytes": 134217728, "kvStateMaxBytes": 268435456,
       "tls": {"enabled": false, "ca": ""},
       "auth": {"user": "dc_service", "password": "p", "sysUser": "dc_sys",
-               "sysPassword": "p", "calloutIssuerPublic": "A"}
+               "sysPassword": "p", "calloutIssuerSeed": "s"}
     },
     "metrics": {"enabled": true},
     "graphql": {"maxSubscriptionMessageBytes": 8388608},

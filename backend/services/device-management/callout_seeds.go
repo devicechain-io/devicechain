@@ -45,6 +45,10 @@ type calloutSeeds struct {
 // The seeds are checked against the public keys they must derive, so a Secret that came from
 // another mint (or the issuer seed in the xkey's place) is named at startup, not discovered as
 // a fleet that cannot connect.
+//
+// A document that still carries the DEPRECATED in-config seed is refused when the Secret does not
+// supply it: it is a half-migrated instance, and serving from the config would quietly undo the
+// reason the seeds moved.
 func resolveCalloutSeeds(auth mscfg.NatsAuthConfiguration, getenv func(string) string) (calloutSeeds, error) {
 	if !auth.CalloutEnabled() {
 		return calloutSeeds{}, nil
@@ -53,21 +57,28 @@ func resolveCalloutSeeds(auth mscfg.NatsAuthConfiguration, getenv func(string) s
 	out := calloutSeeds{Enabled: true, IssuerSeed: issuer, XKeySeed: xkey, XKeyPublic: auth.CalloutXKeyPublic}
 
 	if issuer == "" {
+		if auth.CalloutIssuerSeed != "" {
+			return calloutSeeds{}, fmt.Errorf("the instance configuration still carries the callout issuer seed "+
+				"and %s is not set: this instance predates the callout Secret. Run `dcctl upgrade`, which moves "+
+				"the seed into the Secret the chart mounts here", envCalloutIssuerSeed)
+		}
 		return calloutSeeds{}, fmt.Errorf("the broker runs the device auth callout but %s is not set, so there "+
 			"is nothing to sign device grants with. Refusing to start rather than leave every device "+
 			"connect unanswered", envCalloutIssuerSeed)
 	}
-	kp, err := nkeys.FromSeed([]byte(issuer))
-	if err != nil {
-		return calloutSeeds{}, fmt.Errorf("%s is not a valid account seed: %w", envCalloutIssuerSeed, err)
-	}
-	pub, err := kp.PublicKey()
-	if err != nil {
-		return calloutSeeds{}, err
-	}
-	if pub != auth.CalloutIssuerPublic {
-		return calloutSeeds{}, errors.New("the callout issuer seed does not match the issuer the broker is " +
-			"configured to trust; the Secret and the instance configuration came from different mints")
+	if auth.CalloutIssuerPublic != "" {
+		kp, err := nkeys.FromSeed([]byte(issuer))
+		if err != nil {
+			return calloutSeeds{}, fmt.Errorf("%s is not a valid account seed: %w", envCalloutIssuerSeed, err)
+		}
+		pub, err := kp.PublicKey()
+		if err != nil {
+			return calloutSeeds{}, err
+		}
+		if pub != auth.CalloutIssuerPublic {
+			return calloutSeeds{}, errors.New("the callout issuer seed does not match the issuer the broker is " +
+				"configured to trust; the Secret and the instance configuration came from different mints")
+		}
 	}
 
 	if auth.CalloutXKeyPublic == "" {
@@ -81,7 +92,7 @@ func resolveCalloutSeeds(auth mscfg.NatsAuthConfiguration, getenv func(string) s
 			"not set, so no request could be read. Refusing to start rather than refuse every device",
 			auth.CalloutXKeyPublic, envCalloutXKeySeed)
 	}
-	pub, err = natsauth.XKeyPublicFromSeed(xkey)
+	pub, err := natsauth.XKeyPublicFromSeed(xkey)
 	if err != nil {
 		return calloutSeeds{}, fmt.Errorf("%s: %w", envCalloutXKeySeed, err)
 	}

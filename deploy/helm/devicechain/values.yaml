@@ -443,6 +443,10 @@ instance:
         # metrics.enabled (the ServiceMonitor), not by the running service.
         #
         # There is no configurable port here. /metrics uses the fixed ops port 8083.
+        # The httpPort this block used to carry was never bound by anything. It has been
+        # retired: a document that still sets it — a copied values file, or a pre-created
+        # instance Secret — logs a warning naming the key and starts, rather than being
+        # refused as unknown.
         enabled: true
       # OpenTelemetry is off by default. Restart services after changing FIXED config.
       # While enabled is false the chart leaves this block out of the instance document, so a
@@ -1520,8 +1524,8 @@ functionalAreas:
     # enforce (the default from v1.13) refuses a mint outside the caller's ceiling with
     # HTTP 403; observe only counts it and issues the token as v1.12 did.
     serviceTokenCeilingMode: enforce
-    # Bridge setting for v1.18 pods. Set enforce to refuse client_credentials requests that
-    # name a resource without a scope during the rollout. v2.0 pods always refuse them.
+    # Set enforce on v1.18 and finish that rollout before upgrading to v2.0.
+    # v2.0 always refuses resource-bound client_credentials requests without a scope.
     # unscopedClientCredentials: enforce
     # Tenant-purge coordinator. Deleting a tenant cuts its access immediately and
     # marks its row; this loop then erases its data across every store and removes
@@ -1939,8 +1943,10 @@ functionalAreas:
     #     credential lookup the measurement above did not include.
     #
     # The readings one event may carry are a fixed platform limit of 256 on every
-    # transport. Oversized events are counted on total_msg_too_many_readings. On MQTT,
-    # the broker sends PUBACK at capture, before decode.
+    # transport, not a setting (the old maxReadingsPerMessage key is retired: it is
+    # reported and ignored). A JSON message over it is refused whole and counted on
+    # total_msg_too_many_readings. WATCH THAT COUNTER: on the MQTT path the broker
+    # PUBACKs at capture, before decode, so the device is never told.
     #
     # ADR-063 preferential shedding. Set an operator floor to shed the lowest tiers
     # first under contention (gold is never shed). 0 (the default) = off.

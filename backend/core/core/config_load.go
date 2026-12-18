@@ -41,6 +41,11 @@ type ConfigValidator interface {
 // wrong, they upgraded — and refusing the load turns every future config removal into
 // an upgrade that stops the pod.
 //
+// That is not hypothetical. maxEventFutureSkewSeconds was documented on the detection
+// engine's deployment page, in both locales, and then moved to another service; without
+// this, every operator who had set the key as documented got a crash-looping
+// event-processing on upgrade, with an error naming the key as unknown.
+//
 // A retired key is stripped from the document before the strict decode and reported at
 // WARN. The warning must say the value is NOT being applied, because the failure this
 // replaces was at least loud: an operator who reads "ignored" and does nothing is in the
@@ -50,8 +55,10 @@ type ConfigValidator interface {
 // matched case-insensitively — which is how encoding/json matches field names, so both
 // spellings of a key reached the field while it existed and both must be retired
 // together. A name with no dot is a top-level key, which is what every retirement was
-// until the instance configuration document needed nested paths. Top-level-only matching
-// would leave a retired key inside a nested document unmatched and fail the load. Nothing in this platform's configuration has a dot IN a key
+// until the instance configuration document needed one: that document is nested
+// (infrastructure.metrics.httpPort), so top-level-only matching would leave a retired key
+// inside it unmatched and fail the load closed — precisely the upgrade-stopping outcome
+// this exists to prevent. Nothing in this platform's configuration has a dot IN a key
 // name, so the separator is unambiguous; a document that did carry one would simply not
 // match, and the load would fail closed as it does for any unknown key.
 type ConfigRetirer interface {
@@ -105,7 +112,7 @@ func LoadConfiguration(raw []byte, into any) error {
 			}
 		}
 		if r, ok := into.(ConfigRemover); ok {
-			if err := CheckRemovedConfigKeys(raw, r.RemovedConfigKeys()); err != nil {
+			if err := refuseRemovedKeys(raw, r.RemovedConfigKeys()); err != nil {
 				return err
 			}
 		}
@@ -158,10 +165,10 @@ func refuseRenamedKeys(raw []byte, renamed map[string]string) error {
 	return nil
 }
 
-// CheckRemovedConfigKeys fails a preflight or load when the document carries any removed key, whatever its
+// refuseRemovedKeys fails the load when the document carries any removed key, whatever its
 // value, naming the key as written and the guidance. Sorted, so the error is the same on every
 // run; a document that does not parse as an object is left to the strict decode.
-func CheckRemovedConfigKeys(raw []byte, removed map[string]string) error {
+func refuseRemovedKeys(raw []byte, removed map[string]string) error {
 	if len(removed) == 0 {
 		return nil
 	}
@@ -254,8 +261,8 @@ func stripRetiredKeys(raw []byte, retired map[string]string) []byte {
 // delete needs their own spelling back.
 //
 // Every segment is matched case-insensitively, because encoding/json binds field names
-// that way: a document writing Infrastructure.Metrics.LegacyPort reached the same field as
-// infrastructure.metrics.legacyPort did, so retiring one spelling and leaving the other to
+// that way: a document writing Infrastructure.Metrics.HttpPort reached the same field as
+// infrastructure.metrics.httpPort did, so retiring one spelling and leaving the other to
 // fail the load as unknown would leave the crash-loop this exists to prevent reachable by
 // capitalisation.
 //

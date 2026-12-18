@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/devicechain-io/dc-microservice/secrets/escrow"
 	"github.com/devicechain-io/dcctl/dcdir"
@@ -1190,16 +1189,16 @@ func deployedInstanceConfigVia(ctx context.Context, typed kubernetes.Interface, 
 				return nil, err
 			}
 			// The callout's seeds live in a Secret of their own now, so this view of the running
-			// instance overlays them from their dedicated Secret.
+			// instance overlays them: every caller that asks what the instance runs on (the
+			// reuse paths, the upgrade) gets the seeds from where they are, with the document's own
+			// copy as the fallback for an instance written before the split.
 			issuer, xkey, err := readCalloutSeeds(ctx, typed, candidate, instanceId)
 			if err != nil {
 				return nil, err
 			}
-			if cfg.Infrastructure.Nats.Auth.CalloutEnabled() && issuer == "" {
-				return nil, fmt.Errorf("the broker runs the device auth callout but Secret %s/%s is missing. Recover the original issuer seed before upgrading",
-					candidate, calloutSecretName(instanceId))
+			if issuer != "" {
+				cfg.Infrastructure.Nats.Auth.CalloutIssuerSeed = issuer
 			}
-			cfg.Infrastructure.Nats.Auth.CalloutIssuerSeed = issuer
 			cfg.Infrastructure.Nats.Auth.CalloutXKeySeed = xkey
 			// ...and the identity-account login, from the Secret only user-management mounts.
 			identity, err := readIdentityPassword(ctx, typed, candidate, instanceId)
@@ -1268,9 +1267,6 @@ func parseDeployedConfig(raw []byte, instanceId, secretName string) (*config.Ins
 	// repeated key, and a value the services cannot decode should be named as that rather
 	// than as a type error. Malformed JSON keeps the decode's own sentence.
 	if json.Valid(raw) {
-		if err := core.CheckRemovedConfigKeys(raw, (&config.InstanceConfiguration{}).RemovedConfigKeys()); err != nil {
-			return nil, fmt.Errorf("Secret %s/%s entry instance: %w", InstanceNamespace(instanceId), secretName, err)
-		}
 		if _, err := checkedFailedReplayDocument(raw, false); err != nil {
 			return nil, err
 		}

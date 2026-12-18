@@ -243,7 +243,7 @@ func (m *Manager) ClientCredentials(ctx context.Context, req ClientCredentialsRe
 	}
 	if unscopedRequest(req.Resources, req.Scope) {
 		rp.metrics.countUnscoped(auth.VerdictRejected)
-		return nil, errInvalidScope("specify an explicit scope when requesting a resource, or omit resource for an unbound token")
+		return nil, errInvalidScope("specify a scope when requesting a resource")
 	}
 	if !m.saMints.Allow(acct.ClientId) {
 		return nil, errSlowDown(serviceAccountMintLimits.Every)
