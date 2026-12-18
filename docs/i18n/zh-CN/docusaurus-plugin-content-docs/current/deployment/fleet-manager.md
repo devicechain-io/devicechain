@@ -77,7 +77,11 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 
 ## 再次运行 {#rerun}
 
-再次运行 `dcctl fleet-manager install` 会升级同一个 release。在做任何更改之前，它会拒绝：
+对于仅运行观察器的安装，请再次运行 `dcctl fleet-manager install` 来升级同一个 release。
+如果 release 启用了提供方，请运行 `helm upgrade` 并再次传入提供方的 values 文件，其中应包含
+`provider.enabled: true` 和目标版本的提供方镜像摘要。
+
+`dcctl fleet-manager install` 会在进行任何更改前拒绝以下情况：
 
 - 不属于 `devicechain-fleet` Helm release 的 `FleetManager`；
 - 安装在另一个命名空间中的舰队管理器（传入该 `--namespace`，或先将其卸载）；

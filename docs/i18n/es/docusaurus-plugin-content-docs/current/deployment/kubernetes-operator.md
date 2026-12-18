@@ -332,8 +332,6 @@ lugar de rechazarse.
 
 ### Estado de la instancia {#instance-status}
 
-El estado del despliegue basado en Pods y ReplicaSets que se describe a continuación forma parte de v1.12, actualmente en desarrollo. En v1.11 el operador deriva el estado de las cargas a partir de los Deployments.
-
 El operador escribe el `status` de una `Instance` a partir de sus Deployments, ReplicaSets y
 Pods. Al observar cambios en estas cargas, el estado sigue el despliegue mientras avanza.
 Un único operador descubre las instancias a medida que se crean sus espacios de nombres.
@@ -496,7 +494,7 @@ El CRD de Instance instalado sirve `core.devicechain.io/v1` y `v1beta1`, usa `v1
 
 ### Inventario del proveedor y planificación de adopción (Preview) {#provider-inventory}
 
-El proveedor de flota con alcance de proyecto ofrece inventario y planes de adopción de solo observación. Su contrato está en `/provider/v1/openapi.yaml`. Cada elemento del inventario indica `desiredGeneration`, `ready`, `stale` y, si existe una observación, `observedAt` y `observationAgeSeconds`. `ready` es `Unknown` cuando no hay una observación de disponibilidad vigente para la generación declarada, y el proveedor estándar considera obsoleta una observación de más de 45 segundos. La planificación de adopción entiende la versión registrada de la Instance cuando es la versión con la que se compiló el proveedor, y el catálogo de la versión anterior (`v1.14.0`). La Preview no expone acciones ejecutables.
+El proveedor de flota con alcance de proyecto ofrece inventario y planes de adopción de solo observación. Su contrato está en `/provider/v1/openapi.yaml`. Cada elemento del inventario indica `desiredGeneration`, `ready`, `stale` y, si existe una observación, `observedAt` y `observationAgeSeconds`. `ready` es `Unknown` cuando no hay una observación de disponibilidad vigente para la generación declarada, y el proveedor estándar considera obsoleta una observación de más de 45 segundos. Para planificar una adopción, el proveedor estándar admite instancias cuya versión registrada coincide con la versión estable del proveedor, `v1.14.0`, `v1.15.0` o `v1.16.0`. Si la versión registrada es otra, la planificación devuelve HTTP 422 con `ReleaseCatalogUnavailable`. La Preview no expone acciones ejecutables.
 
 A partir de v2.0, la versión preliminar se distribuye como la imagen firmada `fleet-provider`. Sigue los [pasos de instalación del chart de flota](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api) para habilitar la API HTTPS. Las imágenes de versiones preliminares sirven el inventario y mantienen deshabilitada la planificación de adopciones.
 
