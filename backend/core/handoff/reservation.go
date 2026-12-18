@@ -156,13 +156,14 @@ const (
 )
 
 // Outcome restricts settlement reports to the three possible observations.
-// Only definitive outcomes discharge an obligation.
+// AssumedHandoff is exclusive to Reconciliation, never a holder report.
 type Outcome string
 
 const (
 	DefinitiveNoSend Outcome = Outcome(NotSent)
 	ConfirmedHandoff Outcome = Outcome(HandedOff)
 	Indeterminate    Outcome = Outcome(Unknown)
+	AssumedHandoff   Outcome = "OPERATOR_ASSUMED"
 )
 
 // Settlement reports one attempt. NOT_SENT requires verified cancellation
@@ -176,8 +177,8 @@ const (
 // An indeterminate send, including lost ACK or partial HTTP write, is UNKNOWN
 // for every affected member. IN_FLIGHT and UNKNOWN block drainage indefinitely.
 // Expiry, cancellation, nonce rotation, silence, pod loss and command status
-// cannot discharge them. Independent authenticated reconciliation must prove
-// non-transmission or completed handoff and exclude further transmission.
+// cannot discharge them. Independent reconciliation requires quiescence and
+// either an exact receipt or a signed operator decision.
 // Only proven pre-send cancellation matching CD's saved image and nonce may
 // compensate an attempt. Never restore a usable old grant.
 //
@@ -208,9 +209,10 @@ func (s Settlement) Valid() bool {
 // Status is durable information only. No status grants a send. Nonce echoes
 // the AttemptQuery being answered and is empty in every other reply.
 type Status struct {
-	Attempt Attempt
-	State   AttemptState
-	Nonce   string
+	Attempt     Attempt
+	State       AttemptState
+	Nonce       string
+	Disposition Disposition
 }
 
 // AttemptQuery is the reconciler's read of an attempt it does not hold. Nonce
@@ -227,7 +229,7 @@ func (q AttemptQuery) Valid() bool {
 
 // Answers reports whether this status was made for exactly this read.
 func (s Status) Answers(q AttemptQuery) bool {
-	return q.Valid() && s.Nonce == q.Nonce && s.Attempt.Request.Binding == q.Binding
+	return s.Valid() && q.Valid() && s.Nonce == q.Nonce && s.Attempt.Request.Binding == q.Binding
 }
 
 // Proof is one record, kept exactly as its source returned it. ReadAt is the
@@ -244,32 +246,58 @@ func (p Proof) valid() bool {
 		len(p.Source)+len(p.Record) <= MaxProofBytes && !p.ReadAt.IsZero()
 }
 
-// Reconciliation resolves an attempt whose holder can no longer report it. It
-// carries the evidence itself, so the stored receipt can be judged later.
-// Delivery says what became of this winning nonce. HolderStopped shows that the
-// holding process, and any connection it wrote to, can no longer deliver it.
-// Rejected has the meaning it has in Settlement.
+// Reconciliation discharges a lost holder's attempt. For an exact receipt,
+// Delivery records the winning nonce's outcome and HolderStopped shows the
+// process and its connections can no longer deliver. Rejected follows Settlement.
+// For AssumedHandoff only the signed operator decision supplies the evidence.
+// Never count this as confirmation or use it for resend, re-pull or continuation.
 type Reconciliation struct {
 	Attempt       Attempt
 	Outcome       Outcome
 	Rejected      bool
 	Delivery      Proof
 	HolderStopped Proof
+	Disposition   Disposition
+	Decision      *SignedOperatorDecision
 }
 
-// Valid checks the report's own shape for its certified producer. CD must
-// still judge both proofs. A record of absence read while the holder could
-// still send proves nothing, so NOT_SENT needs the holder's end read first.
+// FinalState maps both forms of discharge at the handoff boundary to HANDED_OFF.
+// Use only after verification and persist Disposition alongside this state.
+func (r Reconciliation) FinalState() AttemptState {
+	switch r.Outcome {
+	case ConfirmedHandoff, AssumedHandoff:
+		return HandedOff
+	case DefinitiveNoSend:
+		return NotSent
+	}
+	return ""
+}
+
+// Valid checks shape only. Verify UM's signature, signed decision digest and
+// begin binding before acceptance. CD must judge the evidence under lock.
+// Absence read while the holder could still send proves nothing.
 func (r Reconciliation) Valid(by Producer) bool {
 	if by.Workload != WorkloadReconciler || r.Attempt.Holder.Workload == WorkloadReconciler ||
-		!r.Delivery.valid() || !r.HolderStopped.valid() {
+		!(Status{State: r.FinalState(), Disposition: r.Disposition}).Valid() {
+		return false
+	}
+	if r.Outcome == AssumedHandoff {
+		if r.Decision == nil || r.Decision.Signature == "" {
+			return false
+		}
+		d := r.Decision.Body
+		return !r.Rejected && r.Delivery == (Proof{}) && r.HolderStopped == (Proof{}) &&
+			r.Disposition.Kind == OperatorAssumed && d.Valid() && d.Attempt == r.Attempt &&
+			d.DecisionID == r.Disposition.DecisionID && d.Quiescence == r.Disposition.Quiescence
+	}
+	if r.Decision != nil || !r.Delivery.valid() || !r.HolderStopped.valid() {
 		return false
 	}
 	switch r.Outcome {
 	case DefinitiveNoSend:
 		return r.HolderStopped.ReadAt.Before(r.Delivery.ReadAt)
 	case ConfirmedHandoff:
-		return !r.Rejected
+		return !r.Rejected && r.Disposition.Kind == Confirmed
 	}
 	return false
 }
@@ -307,13 +335,20 @@ type Reservations interface {
 // Reconciler is CD's separate entry for attempts with a lost holder. Only
 // WorkloadReconciler may call it, and it is not part of the sender's client.
 type Reconciler interface {
+	// ListUnresolvedAttempts pages IN_FLIGHT and UNKNOWN across OPEN and SEALED
+	// gates, prioritizing blocked holds and pre-fence purges. Age schedules work
+	// only. Recheck state, binding and fence under lock before any transition.
+	ListUnresolvedAttempts(context.Context, Envelope[ListUnresolvedRequest]) (Envelope[ListUnresolvedReply], error)
+
 	// InspectAttempt returns a Status that echoes the nonce.
 	InspectAttempt(context.Context, Envelope[AttemptQuery]) (Envelope[Status], error)
 
 	// ReconcileAttempt accepts IN_FLIGHT or UNKNOWN and ends in NOT_SENT or
-	// HANDED_OFF. It checks Valid, judges both proofs and stores the signed
+	// HANDED_OFF. It verifies the evidence or UM decision and stores the signed
 	// envelope in one transaction with the transition, under the gate lock.
 	// It answers only identical replays after that, grants no send, and treats
-	// the command as Settlement does. Evidence it cannot judge changes nothing.
+	// a proven receipt as Settlement does. An assumption spends the nonce and
+	// pull attempt, preserves any answer and otherwise leaves SENT for timeout.
+	// Without quiescence refuse and identify the pod and boot to stop.
 	ReconcileAttempt(context.Context, Envelope[Reconciliation]) (Envelope[Status], error)
 }

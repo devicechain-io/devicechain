@@ -61,6 +61,7 @@ type Producer struct {
 // ReserveRequest, Send, Settlement and Binding to CD, which alone issues
 // Reservation, Authorization and Status to the corresponding holder. The
 // reconciler sends AttemptQuery and Reconciliation to CD and gets a Status.
+// Discovery uses OpInspect and OpStatus with distinct list bodies.
 type Operation string
 
 const (
@@ -114,7 +115,7 @@ type Certification struct {
 // idempotent. Missing, conflicting, stale or unknown evidence fails closed.
 type Envelope[T interface {
 	Intent | Drained | Decision | ReserveRequest | Reservation | Send | Authorization | Settlement | Binding | Status |
-		AttemptQuery | Reconciliation
+		AttemptQuery | Reconciliation | ListUnresolvedRequest | ListUnresolvedReply
 }] struct {
 	Certificate Certification
 	IssuedAt    time.Time

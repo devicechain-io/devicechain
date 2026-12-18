@@ -1,0 +1,223 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package identity
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+	h "github.com/devicechain-io/dc-microservice/handoff"
+)
+
+func operator() auth.Claims {
+	return auth.Claims{
+		TokenType: auth.TokenTypeIdentity, Username: "person", SessionID: "session",
+		RegisteredClaims: jwt.RegisteredClaims{Subject: "person"},
+	}
+}
+
+func TestOperatorDecision(t *testing.T) {
+	f := setup(t)
+	holder, _ := f.grant(t, lpwan, cd, h.OpBegin)
+	a := f.attempt(holder.Producer)
+	body := h.OperatorDecision{
+		DecisionID: "decision", Attempt: a, SendHash: h.Digest{1}, Quiescence: h.NodeOffOrIsolated,
+		Reason: "isolated node", Actor: "spoof", Incident: "INC-9", EvidenceChecked: "receipt unavailable",
+	}
+	allow := func(_ context.Context, d h.OperatorDecision) error {
+		require.Equal(t, "person", d.Actor)
+		return nil
+	}
+	for name, change := range map[string]func(*auth.Claims){
+		"service": func(c *auth.Claims) { c.TokenType = auth.TokenTypeService },
+		"tenant":  func(c *auth.Claims) { c.TokenType = auth.TokenTypeAccess },
+		"agent":   func(c *auth.Claims) { c.ClientId = "agent" },
+		"timer":   func(c *auth.Claims) { c.SessionID = "" },
+	} {
+		c := operator()
+		change(&c)
+		_, err := f.issuer.SignOperatorDecision(auth.WithClaims(t.Context(), &c), allow, body, f.now, f.now.Add(time.Second))
+		require.ErrorIs(t, err, auth.ErrForbidden, name)
+	}
+	c := operator()
+	admin := auth.WithClaims(t.Context(), &c)
+	c.Authorities = []string{"*"}
+	deny := func(_ context.Context, d h.OperatorDecision) error {
+		expected := body
+		expected.Actor = c.Subject
+		require.Equal(t, expected, d)
+		return auth.ErrForbidden
+	}
+	for _, check := range []OperatorAuthority{nil, deny} {
+		_, err := f.issuer.SignOperatorDecision(admin, check, body, f.now, f.now.Add(time.Second))
+		require.ErrorIs(t, err, auth.ErrForbidden)
+	}
+	c.Authorities = nil
+	ctx, _ := f.service(t, reconciler, auth.CommandClaim)
+	g, key := f.grant(t, reconciler, cd, h.OpReconcile)
+	cert, want := f.certify(t, g)
+	want.Attempts, want.SendHash = []h.Attempt{a}, body.SendHash
+	issue := func(d h.OperatorDecision) h.SignedOperatorDecision {
+		e, err := f.issuer.SignOperatorDecision(admin, allow, d, f.now, f.now.Add(time.Millisecond))
+		require.NoError(t, err)
+		require.Equal(t, c.Subject, e.Body.Actor)
+		return e
+	}
+	report := func(e h.SignedOperatorDecision) h.Reconciliation {
+		d, err := DecisionDisposition(e)
+		require.NoError(t, err)
+		data, err := json.Marshal(e)
+		require.NoError(t, err)
+		require.Equal(t, h.Digest(sha256.Sum256(data)), d.DecisionHash)
+		return h.Reconciliation{Attempt: a, Decision: &e, Disposition: d, Outcome: h.AssumedHandoff}
+	}
+	decision := issue(body)
+	r := report(decision)
+	envelope, prior := roundTrip(t, ctx, f, g, key, r, want)
+	// The outer window is still open when the decision expires.
+	_, err := Verify(ctx, envelope, want, decision.ValidUntil, nil)
+	require.ErrorIs(t, err, ErrEnvelope)
+	_, err = Verify(ctx, envelope, want, decision.ValidUntil, &prior)
+	require.ErrorIs(t, err, ErrReplay)
+	stored := want
+	stored.PriorDecision = &r.Disposition.DecisionHash
+	_, err = Verify(ctx, envelope, stored, f.now, nil)
+	require.ErrorIs(t, err, ErrReplay)
+	changed := body
+	changed.Reason = "different explanation"
+	conflict := envelope
+	conflict.Body = report(issue(changed))
+	_, err = Verify(ctx, resign(t, key, conflict), stored, f.now, nil)
+	require.ErrorIs(t, err, ErrConflict)
+	_, err = Verify(ctx, resign(t, key, conflict), want, f.now, &prior)
+	require.ErrorIs(t, err, ErrConflict)
+
+	for name, change := range map[string]func(*h.OperatorDecision){
+		"attempt":     func(d *h.OperatorDecision) { d.Attempt.WinningNonce = "other" },
+		"tenant":      func(d *h.OperatorDecision) { d.Attempt.Request.Binding.Activation.Tenant = "other" },
+		"incarnation": func(d *h.OperatorDecision) { d.Attempt.Request.Binding.Incarnation++ },
+		"boot":        func(d *h.OperatorDecision) { d.Attempt.Holder.BootID = "new" },
+		"pod":         func(d *h.OperatorDecision) { d.Attempt.Holder.PodUID = "other" },
+		"begin":       func(d *h.OperatorDecision) { d.SendHash[0]++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := body
+			change(&d)
+			bad := envelope
+			bad.Body = report(issue(d))
+			_, err := Verify(ctx, resign(t, key, bad), want, f.now, nil)
+			require.Error(t, err)
+		})
+	}
+	for name, change := range map[string]func(*h.SignedOperatorDecision){
+		"reason":   func(e *h.SignedOperatorDecision) { e.Body.Reason = "forged" },
+		"audience": func(e *h.SignedOperatorDecision) { e.Audience = dm },
+		"issuer":   func(e *h.SignedOperatorDecision) { e.Issuer = "other" },
+		"window":   func(e *h.SignedOperatorDecision) { e.ValidUntil = cert.ValidUntil },
+	} {
+		inner, bad := decision, envelope
+		change(&inner)
+		bad.Body = report(inner)
+		_, err := Verify(ctx, resign(t, key, bad), want, f.now, nil)
+		require.Error(t, err, name)
+	}
+	bad := envelope
+	bad.Body.Disposition.DecisionHash[0]++
+	_, err = Verify(ctx, resign(t, key, bad), want, f.now, nil)
+	require.ErrorIs(t, err, ErrBinding)
+	bad = envelope
+	bad.Body.Decision = nil
+	_, err = Verify(ctx, resign(t, key, bad), want, f.now, nil)
+	require.ErrorIs(t, err, ErrEnvelope)
+	body.Quiescence = h.NodeConfirmedTermination
+	body.Termination = h.Proof{Source: "kubernetes", Record: "node confirmed all containers terminated", ReadAt: f.now}
+	roundTrip(t, ctx, f, g, key, report(issue(body)), want)
+}
+
+func TestSignedAssumedStatus(t *testing.T) {
+	f := setup(t)
+	holder, _ := f.grant(t, lpwan, cd, h.OpBegin)
+	g, key := f.grant(t, cd, reconciler, h.OpStatus)
+	_, want := f.certify(t, g)
+	want.Query = &h.AttemptQuery{Binding: f.binding, Nonce: "2a3b1c6d-85fb-4b36-9d7a-0c5f3b1f9a11"}
+	s := h.Status{Attempt: f.attempt(holder.Producer), State: h.HandedOff, Nonce: want.Query.Nonce,
+		Disposition: h.Disposition{Kind: h.OperatorAssumed, DecisionID: "decision", DecisionHash: h.Digest{1}, Quiescence: h.NodeOffOrIsolated}}
+	reply, _ := roundTrip(t, f.ctx, f, g, key, s, want)
+	next := *want.Query
+	next.Nonce = "f0e1d2c3-85fb-4b36-9d7a-0c5f3b1f9a11"
+	later := want
+	later.Query = &next
+	_, err := Verify(f.ctx, reply, later, f.now, nil)
+	require.ErrorIs(t, err, ErrBinding)
+	reply.Body.Disposition = h.Disposition{}
+	_, err = Verify(f.ctx, resign(t, key, reply), want, f.now, nil)
+	require.ErrorIs(t, err, ErrEnvelope)
+}
+
+func TestSignedDiscovery(t *testing.T) {
+	f := setup(t)
+	ctx, _ := f.service(t, reconciler, auth.CommandClaim)
+	g, key := f.grant(t, reconciler, cd, h.OpInspect)
+	_, want := f.certify(t, g)
+	q := h.ListUnresolvedRequest{Binding: f.binding, Cursor: "first", Limit: 1}
+	request, _ := roundTrip(t, ctx, f, g, key, q, want)
+	sender, _ := f.service(t, lpwan, auth.CommandClaim)
+	_, err := Verify(sender, request, want, f.now, nil)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	request.Body.Limit = h.MaxUnresolvedAttempts + 1
+	_, err = Verify(ctx, resign(t, key, request), want, f.now, nil)
+	require.ErrorIs(t, err, ErrEnvelope)
+	gate, gateKey := f.grant(t, cd, reconciler, h.OpStatus)
+	_, expected := f.certify(t, gate)
+	expected.List = &q
+	ref := f.binding
+	ref.RequestID = "2a3b1c6d-85fb-4b36-9d7a-0c5f3b1f9a11"
+	ref.GateSequence--
+	p := h.ListUnresolvedReply{Request: q, References: []h.Binding{ref}, NextCursor: "next"}
+	reply, _ := roundTrip(t, f.ctx, f, gate, gateKey, p, expected)
+	next := q
+	next.Cursor = "next"
+	other := expected
+	other.List = &next
+	_, err = Verify(f.ctx, reply, other, f.now, nil)
+	require.ErrorIs(t, err, ErrBinding)
+	for _, change := range []func(*h.Binding){
+		func(b *h.Binding) { b.Activation.Tenant = "other" },
+		func(b *h.Binding) { b.Incarnation++ },
+		func(b *h.Binding) { b.RequestID = "invalid" },
+	} {
+		bad := reply
+		bad.Body.References = []h.Binding{ref}
+		change(&bad.Body.References[0])
+		_, err = Verify(f.ctx, resign(t, gateKey, bad), expected, f.now, nil)
+		require.ErrorIs(t, err, ErrEnvelope)
+	}
+	gate.Audience = lpwan
+	cert, _ := f.certify(t, gate)
+	_, err = Sign(gateKey, cert, p, f.now, cert.ValidUntil)
+	require.ErrorIs(t, err, ErrEnvelope)
+}
+
+// A valid projection for one pod cannot be used to mint the other role.
+func TestReconcilerCredentialSeparation(t *testing.T) {
+	f := setup(t)
+	g, _ := f.grant(t, reconciler, cd, h.OpReconcile)
+	for _, sender := range []string{cd, lwm, spark, lpwan, pull} {
+		holder, _ := f.grant(t, sender, cd, h.OpBegin)
+		for _, op := range []h.Operation{h.OpInspect, h.OpReconcile} {
+			g.Operation = op
+			_, err := f.issuer.Certify(f.projection(t, holder), g, f.now)
+			require.ErrorIs(t, err, ErrWorkload, sender)
+		}
+		_, err := f.issuer.Certify(f.projection(t, g), holder, f.now)
+		require.ErrorIs(t, err, ErrWorkload, sender)
+	}
+}

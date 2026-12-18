@@ -158,9 +158,9 @@ func TestReconcilerMessages(t *testing.T) {
 
 	g.Operation = h.OpReconcile
 	want.Attempts = []h.Attempt{a}
-	found := h.Reconciliation{Attempt: a, Outcome: h.DefinitiveNoSend, Rejected: true,
-		HolderStopped: h.Proof{Source: "pod", Record: "gone", ReadAt: f.now.Add(-time.Second)},
-		Delivery:      h.Proof{Source: "server", Record: "queue empty", ReadAt: f.now}}
+	found := h.Reconciliation{Attempt: a, Disposition: h.Disposition{Kind: h.NoHandoff}, Outcome: h.DefinitiveNoSend, Rejected: true,
+		HolderStopped: h.Proof{Source: "node", Record: "containers terminated", ReadAt: f.now.Add(-time.Second)},
+		Delivery:      h.Proof{Source: "receipt", Record: "enqueue refused", ReadAt: f.now}}
 	report, _ := roundTrip(t, ctx, f, g, key, found, want)
 	for name, spoil := range map[string]func(*h.Reconciliation){
 		"unknown":          func(r *h.Reconciliation) { r.Outcome = h.Indeterminate },
@@ -217,7 +217,7 @@ func TestStatusNonce(t *testing.T) {
 	_, want := f.certify(t, gate)
 	query := h.AttemptQuery{Binding: f.binding, Nonce: "2a3b1c6d-85fb-4b36-9d7a-0c5f3b1f9a11"}
 	want.Query = &query
-	status, _ := roundTrip(t, f.ctx, f, gate, key, h.Status{Attempt: a, State: h.Unknown, Nonce: query.Nonce}, want)
+	status, _ := roundTrip(t, f.ctx, f, gate, key, h.Status{Attempt: a, Disposition: h.Disposition{Kind: h.NoHandoff}, State: h.Unknown, Nonce: query.Nonce}, want)
 	for nonce, refusal := range map[string]error{
 		"":                                     ErrBinding,
 		"next":                                 ErrEnvelope,
@@ -237,7 +237,7 @@ func TestStatusNonce(t *testing.T) {
 	want.Query, want.Holder = nil, holder.Producer
 	_, err = Verify(f.ctx, status, want, f.now, nil)
 	require.ErrorIs(t, err, ErrBinding)
-	reply, _ := roundTrip(t, f.ctx, f, gate, key, h.Status{Attempt: a, State: h.NotSent}, want)
+	reply, _ := roundTrip(t, f.ctx, f, gate, key, h.Status{Attempt: a, Disposition: h.Disposition{Kind: h.NoHandoff}, State: h.NotSent}, want)
 	want.Holder.BootID = "other"
 	_, err = Verify(f.ctx, reply, want, f.now, nil)
 	require.ErrorIs(t, err, ErrBinding)
@@ -246,7 +246,7 @@ func TestStatusNonce(t *testing.T) {
 	gate, key = f.grant(t, cd, lpwan, h.OpStatus)
 	_, want = f.certify(t, gate)
 	want.Holder = holder.Producer
-	own, _ := roundTrip(t, f.ctx, f, gate, key, h.Status{Attempt: a, State: h.Unknown}, want)
+	own, _ := roundTrip(t, f.ctx, f, gate, key, h.Status{Attempt: a, Disposition: h.Disposition{Kind: h.NoHandoff}, State: h.Unknown}, want)
 	own.Body.Nonce = query.Nonce
 	want.Query = &query
 	_, err = Verify(f.ctx, resign(t, key, own), want, f.now, nil)

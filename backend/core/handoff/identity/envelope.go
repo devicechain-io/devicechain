@@ -29,7 +29,7 @@ var (
 type message interface {
 	h.Intent | h.Drained | h.Decision | h.ReserveRequest | h.Reservation |
 		h.Send | h.Authorization | h.Settlement | h.Binding | h.Status |
-		h.AttemptQuery | h.Reconciliation
+		h.AttemptQuery | h.Reconciliation | h.ListUnresolvedRequest | h.ListUnresolvedReply
 }
 
 // Expected comes from local trust, the addressed workload and locked owner
@@ -38,20 +38,25 @@ type message interface {
 // Replies must name the local Holder. Parent hashes are of signed envelopes.
 // Send is the local signed begin being answered by an Authorization. Query is
 // the local read being answered by a Status. Without one no nonce is accepted.
+// List pins the exact outstanding discovery request. For an assumption,
+// SendHash is the locked begin digest and PriorDecision is the signed decision
+// digest already stored for this attempt (nil only on confirmed absence).
 type Expected struct {
-	Issuer      string
-	Key         *rsa.PublicKey
-	Producer    h.Producer
-	Audience    string
-	Binding     h.Binding
-	Holder      h.Producer
-	Attempts    []h.Attempt
-	Intent      h.Intent
-	SealHash    h.Digest
-	DrainedHash h.Digest
-	SendHash    h.Digest
-	Send        *h.Envelope[h.Send]
-	Query       *h.AttemptQuery
+	Issuer        string
+	Key           *rsa.PublicKey
+	Producer      h.Producer
+	Audience      string
+	Binding       h.Binding
+	Holder        h.Producer
+	Attempts      []h.Attempt
+	Intent        h.Intent
+	SealHash      h.Digest
+	DrainedHash   h.Digest
+	SendHash      h.Digest
+	Send          *h.Envelope[h.Send]
+	Query         *h.AttemptQuery
+	List          *h.ListUnresolvedRequest
+	PriorDecision *h.Digest
 }
 
 // The v2 canonical form is compact Go JSON of the frozen structs, in declared
@@ -80,6 +85,10 @@ func signingInput[T message](e h.Envelope[T]) ([]byte, error) {
 
 // Digest includes both signatures. Computing it alone establishes no trust.
 func Digest[T message](e h.Envelope[T]) (h.Digest, error) {
+	return signedDigest(e)
+}
+
+func signedDigest[T any](e T) (h.Digest, error) {
 	data, err := canonical(e)
 	if err != nil {
 		return h.Digest{}, err
@@ -151,6 +160,11 @@ func Verify[T message](ctx context.Context, e h.Envelope[T], want Expected, now 
 	digest, err := Digest(e)
 	if err != nil {
 		return h.Digest{}, err
+	}
+	if r, ok := any(e.Body).(h.Reconciliation); ok {
+		if err := verifyDecision(r, want, now, prior != nil && *prior == digest); err != nil {
+			return h.Digest{}, err
+		}
 	}
 	// An identical replay of a stored receipt only reads status, so it is
 	// answered even after its window. A durable outbox or a long drain must
