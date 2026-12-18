@@ -196,7 +196,7 @@ func (f *fakeSource) SessionUp() bool {
 	return f.up
 }
 
-func (f *fakeSource) put(ctx context.Context, kind string, target host.CommandTarget, ref host.MetricRef, value any, before func(host.CommandWire) error) (host.CommandWire, error) {
+func (f *fakeSource) put(ctx context.Context, kind string, target host.CommandTarget, ref host.MetricRef, value any, before func(host.CommandWire) error, begin []host.CommandBegin) (host.CommandWire, error) {
 	f.mu.Lock()
 	up, br, perr, after := f.up, f.breaker, f.publishErr, f.afterHook
 	f.mu.Unlock()
@@ -220,6 +220,9 @@ func (f *fakeSource) put(ctx context.Context, kind string, target host.CommandTa
 	}
 	wire := host.CommandWire{Topic: target.Topic(), Alias: &alias, Datatype: ref.Datatype, Value: value, SHA256: "abc", Size: 3,
 		Epoch: 1, Gen: 1, BdSeq: bd, HasBdSeq: true, PublishedAt: at}
+	if len(begin) > 0 {
+		wire.SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	}
 	if kind == KindWrite {
 		wire.AtRequestedValue, wire.LastReportedAt = f.atValue, f.lastAt
 	}
@@ -235,7 +238,7 @@ func (f *fakeSource) put(ctx context.Context, kind string, target host.CommandTa
 		after()
 	}
 	var ind *host.PublishIndeterminateError
-	if errors.As(perr, &ind) {
+	if len(begin) == 0 && errors.As(perr, &ind) {
 		return wire, perr // the publish was attempted, whatever became of the term meanwhile
 	}
 	if ctx.Err() != nil {
@@ -254,26 +257,42 @@ func (f *fakeSource) put(ctx context.Context, kind string, target host.CommandTa
 	if moved {
 		return wire, host.ErrTableMoved
 	}
-	if perr != nil {
+	if len(begin) == 0 && perr != nil {
 		return wire, perr
 	}
-	f.mu.Lock()
-	f.pubs = append(f.pubs, pubRec{kind: kind, target: target, ref: ref, value: value, wire: wire})
-	f.mu.Unlock()
-	f.log.add("publish:%s:%s", kind, target)
-	return wire, nil
+	publish := func(time.Duration) error {
+		f.mu.Lock()
+		f.pubs = append(f.pubs, pubRec{kind: kind, target: target, ref: ref, value: value, wire: wire})
+		f.mu.Unlock()
+		f.log.add("publish:%s:%s", kind, target)
+		return perr
+	}
+	if len(begin) == 0 {
+		return wire, publish(time.Second)
+	}
+	permit, err := begin[0](wire)
+	if err != nil {
+		return wire, err
+	}
+	// As the Host does: a right that was refused before its callback ran is no authorization.
+	used := false
+	err = permit.Consume(func(remaining time.Duration) error { used = true; return publish(remaining) })
+	if err != nil && !used {
+		err = errors.Join(host.ErrCommandAuthorization, err)
+	}
+	return wire, err
 }
 
-func (f *fakeSource) PublishMetric(ctx context.Context, ref host.MetricRef, value any, before func(host.CommandWire) error) (host.CommandWire, error) {
+func (f *fakeSource) PublishMetric(ctx context.Context, ref host.MetricRef, value any, before func(host.CommandWire) error, begin ...host.CommandBegin) (host.CommandWire, error) {
 	kind := KindWrite
 	if ref.Name == nodeControlReboot {
 		kind = KindReboot
 	}
-	return f.put(ctx, kind, ref.Target, ref, value, before)
+	return f.put(ctx, kind, ref.Target, ref, value, before, begin)
 }
 
-func (f *fakeSource) PublishRebirth(ctx context.Context, target host.CommandTarget, before func(host.CommandWire) error) (host.CommandWire, error) {
-	return f.put(ctx, KindRebirth, host.CommandTarget{Group: target.Group, Node: target.Node}, host.MetricRef{Datatype: dtBoolean}, true, before)
+func (f *fakeSource) PublishRebirth(ctx context.Context, target host.CommandTarget, before func(host.CommandWire) error, begin ...host.CommandBegin) (host.CommandWire, error) {
+	return f.put(ctx, KindRebirth, host.CommandTarget{Group: target.Group, Node: target.Node}, host.MetricRef{Datatype: dtBoolean}, true, before, begin)
 }
 
 func (f *fakeSource) published() []pubRec {

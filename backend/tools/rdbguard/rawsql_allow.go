@@ -24,7 +24,16 @@ package rdbguard
 //   - metering: the usage rollup, which aggregates every tenant's events into per-tenant rows
 //     under a system context, grouping and keying by tenant_id at every step.
 //   - candidates: the automation reconciler's one cross-tenant READ, which returns hints only.
+//   - qualification: read-only, tenant-bound projections of the disposable handoff rig's owner databases.
 var rawSQLAllowList = []siteEntry{
+	// --- qualification ---
+	{
+		Path: "backend/core/test/handoffqual/durable.go", Func: "readProjection", Count: 1,
+		Why: "the offline and live handoff tests project owner-private rows independently of the serving code; " +
+			"the fixture controls the SQL, binds its test tenant and runs it in a read-only Postgres snapshot. " +
+			"The observer rejects projections with missing columns or rows belonging to another tenant",
+	},
+
 	// --- not-sql ---
 	{
 		Path: "backend/core/graphql/schema.go", Func: "Schema.Exec", Count: 1,

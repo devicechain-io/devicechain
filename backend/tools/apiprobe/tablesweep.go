@@ -416,6 +416,9 @@ var tableSweepExemptions = map[string]string{
 	"command-delivery.control_budget_scopes":  "Command effect reservations are dormant. Only isolated fixtures supply an interlock policy.",
 	"device-management.control_budget_scopes": "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
 
+	"command-delivery.control_activation_identities": "command activation is not served. The owner migration and purge drill cover this private tenant fence.",
+	"command-delivery.control_activation_releases":   "command activation is not served. The owner migration and purge drill cover this private release history.",
+
 	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",

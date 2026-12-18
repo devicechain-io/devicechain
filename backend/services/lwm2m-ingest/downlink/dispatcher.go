@@ -15,7 +15,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/messaging"
 )
 
@@ -298,14 +300,15 @@ const (
 // term's context is live, because the durable consumer is shared across replicas and a standby
 // pull (with no device conns) would ack-drop commands the leader needed.
 type Dispatcher struct {
-	reader    reader
-	responses responsePublisher
-	conns     connLookup
-	exec      executor
-	fetcher   drainFetcher
-	claimer   commandClaimer
-	parker    commandParker
-	metrics   Metrics
+	reader       reader
+	responses    responsePublisher
+	conns        connLookup
+	exec         executor
+	fetcher      drainFetcher
+	claimer      commandClaimer
+	parker       commandParker
+	metrics      Metrics
+	reservations *dispatchReservations
 	// readPacer bounds a run of failing reads and ends the process once they stop looking
 	// transient. See Options.ReadPacer for why this is not optional in production.
 	readPacer *core.ReadPacer
@@ -391,6 +394,9 @@ type Options struct {
 // site; if a third seam arrives, move all of them into Options together and make the
 // nil-claimer case loud some other way.
 func NewDispatcher(rdr reader, responses responsePublisher, conns connLookup, exec executor, fetcher drainFetcher, claimer commandClaimer, metrics Metrics, opts Options) *Dispatcher {
+	if control.Enforced {
+		panic("lwm2m-ingest: enforcement requires authenticated dispatch reservations and a single-datagram CoAP sender")
+	}
 	if opts.TenantDeleted == nil {
 		opts.TenantDeleted = func(string) bool { return false }
 	}
@@ -864,6 +870,14 @@ func (d *Dispatcher) dispatch(ctx context.Context, w work) {
 		d.dropNonLive(reach, w.msg)
 		return
 	}
+	var payload []byte
+	if w.env.Payload != nil {
+		payload = *w.env.Payload
+	}
+	if d.reservations != nil {
+		d.dispatchLiveReserved(ctx, w)
+		return
+	}
 	// Confirm the dispatch on its row BEFORE actuating: the live-path claim. See claimLive for
 	// why a live envelope cannot simply be trusted.
 	nonce, ok := d.claimLive(ctx, w)
@@ -879,10 +893,6 @@ func (d *Dispatcher) dispatch(ctx context.Context, w work) {
 		return
 	}
 
-	var payload []byte
-	if w.env.Payload != nil {
-		payload = *w.env.Payload
-	}
 	// executeAndReport issues the op and, unless the term was evicted mid-op, publishes the response.
 	// Either way the op is ISSUED, so the fate is sealed below: this message must NEVER redeliver
 	// (that would re-actuate a physical device). On a mid-op eviction the publish is skipped (the
@@ -898,6 +908,31 @@ func (d *Dispatcher) dispatch(ctx context.Context, w work) {
 	// could not land leaves the command to TIMEOUT, which is the correct terminal for a lost outcome
 	// and strictly safer than a second actuation.
 	ackDrop(w.msg)
+}
+
+// dispatchLiveReserved is dispatch's guarded half. A command that did not reach the wire is treated
+// like a failed confirmation in claimLive, and for the same reasons: its message stays unacked and
+// its device is gated, so no later command overtakes it. The broker's copy can never be sent again,
+// because the reservation moved the row onto another nonce; command-delivery publishes a new one.
+func (d *Dispatcher) dispatchLiveReserved(ctx context.Context, w work) {
+	if w.env.DispatchNonce == "" {
+		incr(d.metrics.LiveClaimErrors, 1)
+		log.Warn().Str("tenant", w.tenant).Str("command", w.env.Token).
+			Msg("Refusing an LwM2M command whose delivery names no dispatch; it cannot be reserved, so it is not actuated.")
+		ackDrop(w.msg)
+		return
+	}
+	if d.dispatchReserved(ctx, w.tenant, w.env.DeviceToken, w.env.Token, w.env.Name, w.env.DispatchNonce, handoff.SiteLwM2MLive) {
+		ackDrop(w.msg)
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	incr(d.metrics.LiveClaimErrors, 1)
+	if s := d.shardFor(w.env.DeviceToken); s != nil {
+		s.gateUnconfirmed(deviceKey{w.tenant, w.env.DeviceToken}, w.env.Token, d.clock.Now())
+	}
 }
 
 // claimLive confirms a live command's dispatch with command-delivery immediately before it is
@@ -1065,6 +1100,20 @@ func (d *Dispatcher) drain(ctx context.Context, job drainJob) turnResult {
 		if reach != ReachLive {
 			return turnResult{stopped: true} // the device dropped mid-turn: the remaining rows are untouched, for its next wake
 		}
+		if d.reservations != nil {
+			if !d.dispatchReserved(ctx, job.tenant, job.deviceToken, c.Token, c.Name, "", handoff.SiteLwM2MWake) {
+				if ctx.Err() != nil {
+					return turnResult{stopped: true}
+				}
+				// As for a failed claim: stop at this row and retry from it, so nothing newer
+				// overtakes it.
+				incr(d.metrics.DrainClaimErrors, 1)
+				return turnResult{fetched: len(cmds), failed: true}
+			}
+			won++
+			incr(d.metrics.Drained, 1)
+			continue
+		}
 		// A lost claim below usually does not cost this turn a delivery, even though the page is
 		// exactly drainTurnMax rows with no over-fetch: it normally means someone else has already
 		// moved the row out of the dispatchable set, so a skipped row is one that has left the
@@ -1210,6 +1259,10 @@ func (d *Dispatcher) executeAndReport(ctx context.Context, conn mux.Conn, tenant
 	if ctx.Err() != nil {
 		return // evicted mid-op: skip the publish (a spurious FAILED); the true outcome is unknown
 	}
+	d.reportResult(tenant, deviceToken, token, dispatchNonce, res)
+}
+
+func (d *Dispatcher) reportResult(tenant, deviceToken, token, dispatchNonce string, res OpResult) {
 	labelInc(d.metrics.Attempted, res.Op, 1)
 	if res.Success {
 		labelInc(d.metrics.Succeeded, res.Op, 1)
