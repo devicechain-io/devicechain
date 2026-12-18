@@ -1711,11 +1711,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      - &database-setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        id: setup-go
         with:
           go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+          cache: false
+
+      - &database-cache-path
+        name: GOCACHE is where the cache steps put it
+        run: test "$(go env GOCACHE)" = "$HOME/.cache/go-build" || { echo "::error::GOCACHE is $(go env GOCACHE), not ~/.cache/go-build; update the cache steps"; exit 1; }
+
+      # The database and verify part do not affect compilation. All parts use one
+      # cache for plain, integration and fleetpg builds, seeded by PG16 replay.
+      - &migration-go-cache
+        name: Restore the migration Go build cache
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-db-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-migrations-plain+integration+fleetpg-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum', 'hack/migration-diff.sh', 'hack/ci-select.py') }}
 
       # Prefetch the module graph with a bounded retry, then a different-infrastructure
       # fallback, so one dropped stream from the module proxy does not fail this job
@@ -1760,10 +1775,18 @@ jobs:
         name: migration-diff verify (PostgreSQL 16, the image the goldens came from)
         run: hack/migration-diff.sh verify "${{ matrix.part }}"
 
+      # The main push plan omits the DB jobs. The nightly or a full dispatch on
+      # main can seed the cache for subsequent pull requests and merge groups.
+      - name: Save the migration Go build cache
+        if: github.ref == 'refs/heads/main' && matrix.part == 'replay' && steps.go-cache.outputs.cache-primary-key != '' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &database-go-cache-save
+          path: ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
   # ---------------------------------------------------------------------------
-  # The PostgreSQL 17 half of what `migrations` used to run in series. It shares nothing with
-  # that job: its own runner and workspace, its own operand image (built here, used only here),
-  # and a container name no other job uses. Running beside it instead of after it takes the
+  # The PostgreSQL 17 half of what `migrations` used to run in series runs on its own
+  # runner with the operand image and a separate container. Running beside PG16 takes the
   # PG17 verify (about 12-15 minutes) off the longest path of every pull request. Every step
   # this half ran before it still runs, here; the checks that ran once (the selection watch,
   # the duplicate-index check) still run once, in `migrations`.
@@ -1779,11 +1802,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+      - *database-setup-go
+      - *database-cache-path
+      - *migration-go-cache
 
       # The same bounded-retry prefetch `migrations` does; see hack/go-mod-download.sh.
       - name: go mod download
@@ -1804,16 +1825,38 @@ jobs:
       # backend/services/**, nowhere near deploy/images/. Catching it at the
       # cutover instead would mean discovering it as a pile of unrelated PRs to
       # unpick.
-      # Retried with backoff, matching the image-smoke job below. This build
-      # reaches ghcr (the CNPG base), deb.debian.org and packagecloud.io, which
-      # puts three third-party hosts on the critical path of EVERY pull request
-      # in the monorepo — a packagecloud 5xx would otherwise red-line a PR that
-      # has nothing to do with any of them. The same failure class took out all
-      # 12 image-smoke jobs on 2026-07-16, which is why that job already does
-      # this. Only a transient network failure is retried (hack/ci-retry.sh); a verification failure
-      # or a real build error fails at once.
-      - name: Build the PostgreSQL 17 operand image
-        run: hack/ci-retry.sh deploy/images/timescaledb/build.sh operand:ci
+      # The main-branch writer binds the archive SHA-256 to the build inputs in
+      # the cache key. Check the matched key before handing any bytes to Docker.
+      - &restore-pg17-operand
+        name: Restore the PostgreSQL 17 operand archive
+        id: operand-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          OPERAND_CACHE_PREFIX: &pg17-operand-prefix pg17-operand-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/images/timescaledb/**') }}-
+        with:
+          path: ${{ runner.temp }}/pg17-operand.tar
+          key: ${{ env.OPERAND_CACHE_PREFIX }}lookup
+          restore-keys: ${{ env.OPERAND_CACHE_PREFIX }}
+
+      - &prepare-pg17-operand
+        name: Verify or rebuild the PostgreSQL 17 operand image
+        id: operand
+        env:
+          OPERAND_CACHE_PREFIX: *pg17-operand-prefix
+          OPERAND_MATCHED_KEY: ${{ steps.operand-cache.outputs.cache-matched-key }}
+        run: |
+          archive="$RUNNER_TEMP/pg17-operand.tar"
+          digest="${OPERAND_MATCHED_KEY#"$OPERAND_CACHE_PREFIX"}"
+          if [[ "$digest" != "$OPERAND_MATCHED_KEY" && "$digest" =~ ^[0-9a-f]{64}$ ]] &&
+             printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status &&
+             docker image load --input "$archive" && docker image inspect operand:ci >/dev/null; then
+            echo "Verified and loaded the PG17 operand archive in ${SECONDS}s"
+            exit 0
+          fi
+          echo "PG17 operand cache miss or verification failure; rebuilding"
+          hack/ci-retry.sh deploy/images/timescaledb/build.sh operand:ci
+          echo "rebuilt=true" >> "$GITHUB_OUTPUT"
+          echo "Prepared the PG17 operand by local build in ${SECONDS}s"
 
       - id: verify
         name: migration-diff verify (PostgreSQL 17 operand image)
@@ -1822,6 +1865,24 @@ jobs:
           MDIFF_LAUNCH: operand
           MDIFF_CONTAINER: dc-mdiff-operand
         run: hack/migration-diff.sh verify "${{ matrix.part }}"
+
+      - name: Archive the rebuilt PostgreSQL 17 operand
+        id: operand-archive
+        if: github.ref == 'refs/heads/main' && matrix.part == 'schema' && steps.operand.outputs.rebuilt == 'true'
+        run: |
+          archive="$RUNNER_TEMP/pg17-operand.tar"
+          docker image save --output "$archive" operand:ci
+          checksum="$(sha256sum "$archive")"
+          echo "digest=${checksum%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Save the verified PostgreSQL 17 operand archive
+        if: steps.operand-archive.outputs.digest != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          OPERAND_CACHE_PREFIX: *pg17-operand-prefix
+        with:
+          path: ${{ runner.temp }}/pg17-operand.tar
+          key: ${{ env.OPERAND_CACHE_PREFIX }}${{ steps.operand-archive.outputs.digest }}
 
   # ---------------------------------------------------------------------------
   # The SAME verify (goldens, coverage, replay, the integration suites it runs) on the
@@ -1852,11 +1913,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+      - *database-setup-go
+      - *database-cache-path
+      - *migration-go-cache
 
       - name: go mod download
         run: hack/go-mod-download.sh --workspace
@@ -1935,24 +1994,18 @@ jobs:
         with:
           fetch-tags: true
 
-      # Restore-only: the go job's entry for the cache group of this leg's first module (see the
-      # restore step there). Nothing here saves, so no integration leg competes for that key or
-      # writes an entry of its own; the integration build differs from the go job's only by a tag.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        id: setup-go
-        with:
-          go-version-file: go.work
-          cache: false
+      - *database-setup-go
+      - *database-cache-path
 
-      - name: GOCACHE is where the cache step puts it
-        run: test "$(go env GOCACHE)" = "$HOME/.cache/go-build" || { echo "::error::GOCACHE is $(go env GOCACHE), not ~/.cache/go-build; update the cache steps"; exit 1; }
-
-      - name: Restore the Go build cache
+      # Sharded legs use their module path because the display name includes the
+      # shard. The small leg keeps its name when selection narrows its module list.
+      - &integration-go-cache
+        name: Restore the integration Go build cache
+        id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.leg.cache_group }}]-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum') }}
-          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.leg.cache_group }}]-
+          key: go-build-db-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-integration-plain+integration-[${{ matrix.leg.shard && matrix.leg.modules || matrix.leg.name }}]-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum', 'hack/integration-tests.sh', 'hack/ci-test-inventory.py') }}
 
       # The first selected PG16 leg prefetches and audits the whole workspace in parallel
       # with its peers. Every other leg prefetches just its assigned modules.
@@ -1963,6 +2016,15 @@ jobs:
           DC_IT_SHARD: ${{ matrix.leg.shard }}
           LEG_MODULES: ${{ matrix.leg.modules }}
         run: hack/integration-tests.sh --modules "$LEG_MODULES"
+
+      # The compiled inventory covers all shard packages before the tests run.
+      # A single PG16 shard can seed the shared cache after its tests pass.
+      - name: Save the integration Go build cache
+        if: >-
+          github.ref == 'refs/heads/main' && (!matrix.leg.shard || matrix.leg.shard == 'rest') &&
+          steps.go-cache.outputs.cache-primary-key != '' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *database-go-cache-save
 
   integration-pg17:
     name: integration (${{ matrix.leg.name }} on PostgreSQL 17)
@@ -1984,21 +2046,11 @@ jobs:
         with:
           fetch-tags: true
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        id: setup-go
-        with:
-          go-version-file: go.work
-          cache: false
-
-      - name: Restore the Go build cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-build
-          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.leg.cache_group }}]-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum') }}
-          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.leg.cache_group }}]-
-
-      - name: Build the PostgreSQL 17 operand used by migration-diff verify
-        run: hack/ci-retry.sh deploy/images/timescaledb/build.sh operand:ci
+      - *database-setup-go
+      - *database-cache-path
+      - *integration-go-cache
+      - *restore-pg17-operand
+      - *prepare-pg17-operand
 
       - name: Integration tests against PostgreSQL 17
         env:
