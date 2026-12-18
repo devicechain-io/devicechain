@@ -13,14 +13,15 @@ function type(schema, indent = '') {
   if (schema.oneOf) return schema.oneOf.map(option => type(option, indent)).join(' | ');
   switch (schema.type) {
     case 'string':
-    case 'boolean': return schema.type;
+    case 'boolean':
+    case 'null': return schema.type;
     case 'integer': return 'number';
     case 'array': return schema.maxItems === 0 ? '[]' : `Array<${type(schema.items, indent)}>`;
     case 'object': {
       const fields = schema.properties ?? {};
       if (!Object.keys(fields).length) {
         if (!schema.additionalProperties) return 'Record<string, unknown>';
-        const keys = schema.required.map(key => JSON.stringify(key)).join(' | ');
+        const keys = schema.required?.map(key => JSON.stringify(key)).join(' | ') ?? 'string';
         return `Record<${keys}, ${type(schema.additionalProperties)}>`;
       }
       const lines = Object.entries(fields).map(([key, field]) => {
@@ -50,7 +51,8 @@ export function generate() {
   const json = body => body.content?.['application/json']?.schema;
   for (const [path, methods] of Object.entries(api.paths)) {
     for (const [method, op] of Object.entries(methods)) {
-      if (method === 'parameters' || !op.responses[200]) continue;
+      const response = json(op.responses?.[200] ?? {});
+      if (!response) continue;
       const name = op.operationId;
       const prefix = name[0].toUpperCase() + name.slice(1);
       lines.push(`export const ${name} = { method: '${method.toUpperCase()}', path: '${path}' } as const;`);
@@ -61,7 +63,7 @@ export function generate() {
         lines.push(`export type ${prefix}Query = ${type({ type: 'object', properties, required })};`);
       }
       if (op.requestBody) lines.push(`export type ${prefix}Request = ${type(json(op.requestBody))};`);
-      lines.push(`export type ${prefix}Response = ${type(json(op.responses[200]))};`, '');
+      lines.push(`export type ${prefix}Response = ${type(response)};`, '');
     }
   }
   return lines.join('\n');
