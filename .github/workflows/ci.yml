@@ -653,6 +653,13 @@ jobs:
       - name: docker-pull fallback self-test
         run: hack/docker-pull.sh --self-test
 
+      # The upgrade and race detector self-tests build and run Go. This cache
+      # is local to the job.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: false
+
       # The upgrade drill needs an hour and a kind cluster, so no part of it runs
       # on a PR -- which makes its string handling exactly the code that rots
       # unwatched, correct the day it was written and next exercised while a
@@ -681,13 +688,6 @@ jobs:
       # (PASS, FAIL, INCONCLUSIVE, too few runs) would otherwise be read by nothing between uses.
       - name: bulk-change P-1 harness self-test
         run: hack/bulk-change-p1.sh --self-test
-
-      # The race detector self-test below builds and runs Go; the build cache is off for the
-      # same reason as in discover (nothing compiled here is reused by another job).
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.work
-          cache: false
 
       # The race detector exits 0 when it finds nothing, which makes "no data
       # races" and "never instrumented" the same result. Dropping -race from the

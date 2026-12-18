@@ -125,6 +125,8 @@
 #                                 already ships automation enabled, so `DC_BASELINE_TAG=v1.11.0` runs WITHOUT
 #                                 DC_EXPECT_AUTOMATION. Its publish check (D5) skips by name only on a tree
 #                                 without the publish seam
+#   hack/upgrade-rig.sh v118 [ownership|oauth|command|keep|fleet]
+#                                 run the v1.18 rehearsal checks in hack/README-upgrade.md
 #   hack/upgrade-rig.sh all      up, then whichever drill `mode` names
 #   hack/upgrade-rig.sh down      dcctl destroy the instance (with the working tree's
 #                                 dcctl), then delete the cluster, dcctl's local state
@@ -472,7 +474,7 @@ superuser_password() {
 # `bootstrap` — see cmd_up),
 # and the kind config maps the ingress onto 18081 — high enough that a local
 # cluster's own 80/443 and the DR rig's 18080/18443 are both left alone.
-api_server="localhost:18081"
+api_server="${DC_UPGRADE_HOST:-localhost}:18081"
 api_scheme="http"
 
 # The local registry. The name is fixed by the containerd mirror in the kind
@@ -1278,6 +1280,10 @@ wait_for_api() {
 # baseline tree has the service at all. It stops filtering by itself the day a release that
 # ships the area becomes the baseline, which is when the entity starts being exercised.
 rig_areas() {
+  if [[ "${DC_V118_SNAPSHOT:-0}" == 1 ]]; then
+    printf '%s\n' user-management device-management event-sources
+    return
+  fi
   local area
   while read -r area; do
     [[ -n "$area" ]] || continue
@@ -1535,7 +1541,7 @@ image_census() {
 }
 
 cmd_up() {
-  local mode="${1:-}" host=localhost
+  local mode="${1:-}" host="${DC_UPGRADE_HOST:-localhost}"
   local area area_args=() baseline_cluster_flags=(--compact)
 
   if [[ "$mode" == --tokceil ]]; then
@@ -1585,10 +1591,14 @@ cmd_up() {
     # ingress that has nothing behind it, reported as though the API had declined
     # the request. Reading the list from apiprobe means the day the table gains
     # another opt-in area, this keeps working.
-    while read -r area; do
-      [[ -n "$area" ]] || continue
-      area_args+=(--enable-area "$area")
-    done < <(rig_areas)
+    if [[ "${DC_V118_SNAPSHOT:-0}" == 1 ]]; then
+      area_args=(--profile ingest-only)
+    else
+      while read -r area; do
+        [[ -n "$area" ]] || continue
+        area_args+=(--enable-area "$area")
+      done < <(rig_areas)
+    fi
     [[ ${#area_args[@]} -gt 0 ]] || fail "apiprobe named no functional areas; the seed would have nothing to write to"
 
     pin_baseline_charts
@@ -1597,6 +1607,13 @@ cmd_up() {
 
     say "installing $baseline_tag with its own dcctl"
     note "areas beyond the default profile are requested explicitly: ${area_args[*]}"
+  fi
+
+  if [[ "${DC_V118_SNAPSHOT:-0}" == 1 ]]; then
+    [[ "$baseline_tag" == v1.17.0 && "$bulkroll" == 0 && "$mode" != --tokceil ]] ||
+      fail "DC_V118_SNAPSHOT=1 requires a separate v1.17.0 run with the explicit-list phase off"
+    printf 'fleetSnapshotScalePreview:\n  enabled: true\nfunctionalAreas:\n  device-management:\n    replicas: 2\n' >"$work/v118-snapshot-values.yaml"
+    area_args+=(--values "$work/v118-snapshot-values.yaml")
   fi
 
   # --no-escrow is for a throwaway instance and keeps bootstrap non-interactive.
@@ -1633,6 +1650,10 @@ cmd_up() {
   [[ "$mode" != --tokceil ]] || return 0
 
   wait_for_every_api
+  if [[ "${DC_V118_SNAPSHOT:-0}" == 1 ]]; then
+    say "run v118-fleet-seed before upgrading the snapshot fixture"
+    return 0
+  fi
   # The seed signs the artifact it assigns wherever the baseline can, so only a baseline
   # older than the signer registry needs the rig-only edit (see allow_unverified_artifacts).
   if ! signer_baseline_supported; then
@@ -1801,7 +1822,16 @@ $baseline_tag will actually meet."
   # same instrument-reporting-on-itself shape this rig has already been bitten by.
   # Keeping the actions in `upgrade` and the assertion in `operator` is what makes the
   # assertion capable of failing.
-  build_target_dcctl
+  if [[ -n "${DC_V118_TARGET_DCCTL:-}" ]]; then
+    [[ "$baseline_tag" == v1.17.0 && "$target_tag" =~ ^v1\.18\.0-rc\.[0-9]+$ && -x "$DC_V118_TARGET_DCCTL" ]] ||
+      fail "DC_V118_TARGET_DCCTL requires an executable for the v1.18 candidate drill"
+    local stamped_version
+    stamped_version="$("$DC_V118_TARGET_DCCTL" version --short)"
+    [[ "${stamped_version#v}" == "${target_tag#v}" ]] || fail "stamped dcctl version disagrees with $target_tag"
+    target_dcctl="$DC_V118_TARGET_DCCTL"
+  else
+    build_target_dcctl
+  fi
 
   # What the broker and event store carry BEFORE anything moves, so `infra` can say
   # whether this run exercised their convergence or found them already there.
@@ -2392,6 +2422,7 @@ rdb_database() {
   mapfile -t dbs <<<"$all"
   for d in "${dbs[@]}"; do
     [[ -n "$d" ]] || continue
+    if [[ "${DC_UPGRADE_MULTIPLE_INSTANCES:-0}" == 1 && "$d" != "$instance" ]]; then continue; fi
     n="$(kubectl --context "$kube_context" -n dc-system exec -i "$pod" -- \
       psql -U postgres -d "$d" -Atqc \
       "SELECT count(*) FROM information_schema.tables WHERE table_name = '$table'")" || continue
@@ -4880,10 +4911,10 @@ bc_answer() {
 
 # bc_nats_setup finds the broker, the instance id and the forwarding area's login, and forwards to the broker.
 bc_nats_setup() {
-  local ns es secret doc nats ca
+  local ns es secret doc nats ca area="${1:-event-sources}"
   ns="$(instance_namespace)"
-  es="$(kubectl --context "$kube_context" -n "$ns" get deployments -l "devicechain.io/functional-area=event-sources" -o json)" ||
-    fail "could not read the event-sources Deployment"
+  es="$(kubectl --context "$kube_context" -n "$ns" get deployments -l "devicechain.io/functional-area=$area" -o json)" ||
+    fail "could not read the $area Deployment"
   bc_instance_id="$(jq -r '[.items[0].spec.template.spec.containers[].env[]? | select(.name == "DC_INSTANCE_ID") | .value // empty] | first // empty' <<<"$es" | tr -d '\r')"
   [[ -n "$bc_instance_id" ]] || bc_instance_id="$instance"
   secret="$(jq -r '[.items[0].spec.template.spec.containers[].env[]? | select(.name == "DC_NATS_USER") | .valueFrom.secretKeyRef.name // empty] | first // empty' <<<"$es" | tr -d '\r')"
@@ -4895,7 +4926,7 @@ bc_nats_setup() {
     bc_nats_user="$(jq -r '[.. | objects | select(has("calloutIssuerPublic")) | .user // empty] | first // empty' <<<"$doc")"
     bc_nats_pass="$(jq -r '[.. | objects | select(has("calloutIssuerPublic")) | .password // empty] | first // empty' <<<"$doc")"
   fi
-  [[ -n "$bc_nats_user" && -n "$bc_nats_pass" ]] || fail "found no broker login for event-sources (Secret '${secret:-none}', and no shared login in the document)"
+  [[ -n "$bc_nats_user" && -n "$bc_nats_pass" ]] || fail "found no broker login for $area (Secret '${secret:-none}', and no shared login in the document)"
   nats="$(jq -c '[.. | objects | select(has("streamReplicas") and has("hostname"))] | first // {}' <<<"$doc")"
   bc_nats_tls=()
   if [[ "$(jq -r '.tls.enabled // false' <<<"$nats")" == true ]]; then
@@ -10116,6 +10147,7 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_automation
   selftest_reviewroll
   selftest_bulkroll
+  selftest_v118
   selftest_drill_reads
 
   say "SELF-TEST PASSED"
@@ -10571,7 +10603,13 @@ cmd_down() {
   note "Remove it with 'docker rm -f $registry_container' to reclaim this run's images."
 }
 
-if [[ "${1:-}" != selftest || "${2:-}" != bulkroll ]]; then
+# shellcheck source=hack/lib/upgrade-v118.sh
+source "$repo_root/hack/lib/upgrade-v118.sh"
+
+if [[ "${1:-}" == --self-test ]]; then
+  set -- selftest "${@:2}"
+fi
+if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 ) ]]; then
   select_drill_clis
 fi
 case "${1:-all}" in
@@ -10602,6 +10640,7 @@ import-target)
 ranwhat)
   cmd_ranwhat "${2:-}"
   cmd_automation_ranwhat
+  v118_ranwhat
   ;;
 verify) cmd_verify ;;
 readsweep) cmd_readsweep ;;
@@ -10621,6 +10660,8 @@ reviewroll-seed) cmd_reviewroll_seed ;;
 reviewroll) cmd_reviewroll ;;
 evidence-qualification) cmd_evidence_qualification ;;
 automation) cmd_automation ;;
+v118) cmd_v118 "${2:-all}" ;;
+v118-fleet-seed) v118_fleet_prepare ;;
 selftest)
   # `selftest automation` runs the automation stage's part alone; plain `selftest` runs everything.
   case "${2:-}" in
@@ -10635,6 +10676,10 @@ selftest)
   reviewroll)
     selftest_reviewroll
     say "SELF-TEST PASSED (the reviewroll phase only)"
+    ;;
+  v118)
+    selftest_v118
+    say "SELF-TEST PASSED (v1.18 evidence)"
     ;;
   bulkroll)
     selftest_bulkroll
