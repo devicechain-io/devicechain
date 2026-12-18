@@ -44,6 +44,7 @@
 #   hack/check-upgrade-gate-paths.sh                  # claims 1 and 2
 #   hack/check-upgrade-gate-paths.sh --match-pr-files # gh api --paginate --slurp on stdin
 #   hack/check-upgrade-gate-paths.sh --match-changed  # paths on stdin -> run=true|false
+#   hack/check-upgrade-gate-paths.sh --match-merge-group BASE HEAD # whole batch
 #   hack/check-upgrade-gate-paths.sh --self-test      # prove all three can fail
 
 set -euo pipefail
@@ -205,6 +206,7 @@ GATE_PATHS=(
   'hack/**'
   'backend/tools/drdrill/cmd/upgradeverdict/**'
   '.github/workflows/upgrade-gate.yml'
+  '.github/actions/docker-mirror/**'
 )
 
 # Inside the paths above, files that can never reach a drill: the drill compiles no test
@@ -247,7 +249,7 @@ NOT_UPGRADE=(
 )
 
 usage() {
-  echo "usage: $0 [--match-changed | --match-pr-files | --self-test]" >&2
+  echo "usage: $0 [--match-changed | --match-pr-files | --match-merge-group BASE HEAD | --self-test]" >&2
   exit 2
 }
 
@@ -375,6 +377,12 @@ match_changed() {
 import json, os, re, sys
 
 def paths():
+    if sys.argv[1] == "--match-git":
+        entries = sys.stdin.buffer.read().decode("utf-8").split("\0")
+        if entries.pop() or any(name.splitlines() != [name] for name in entries):
+            sys.exit("::warning::invalid Git path list")
+        yield from entries
+        return
     if sys.argv[1] != "--match-pr-files":
         yield from (line.strip() for line in sys.stdin)
         return
@@ -438,7 +446,7 @@ for f in paths():
 
 err = lambda *a: print(*a, file=sys.stderr)
 if total == 0:
-    err("::warning::no changed files were supplied, which cannot be true of a pull request; running the drill rather than assuming there is nothing to drill")
+    err("::warning::no changed files were supplied; running the drill")
     print("run=true"); sys.exit(0)
 if gated:
     err("%d of %d changed file(s) can change what an existing instance holds, how it is read, or how it is upgraded:" % (len(gated), total))
@@ -488,6 +496,18 @@ check() {
 # to notice an absence, and a check for an absence that has never been seen to fire is
 # indistinguishable from one that always passes. Each defect is planted ALONE — a
 # self-test that plants all of them at once is satisfied by a checker that finds any one.
+match_merge_group() {
+  local base="${1:-}" head="${2:-}" verdict
+  if [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" =~ ^[0-9a-f]{40}$ ]] &&
+     git merge-base --is-ancestor "$base" "$head" &&
+     verdict="$(git diff --no-renames --ignore-submodules=none --name-only -z "$base" "$head" -- | match_changed --match-git)"; then
+    printf '%s\n' "$verdict"
+  else
+    echo "::warning::could not classify the complete merge group; running the drill" >&2
+    echo "run=true"
+  fi
+}
+
 self_test() {
   local tmp rc out
   tmp="$(mktemp -d)"
@@ -609,14 +629,18 @@ for event, payload, live, call, want in [
     ("pull_request", "true", "unknown", "", "true"),
     ("pull_request", "true", "true", "false", "true"),
     ("merge_group", "true", "true", "", "true"),
+    ("merge_group", "true", "true", "false", "true"),
+    ("workflow_dispatch", "true", "true", "", "true"),
+    ("push", "true", "true", "", "true"),
 ]:
     env = dict(os.environ, EVENT=event, PR="1", GITHUB_REPOSITORY="test/repo", LIVE=live,
                PAYLOAD_DRAFT=payload, CALL_BUILD=call, GITHUB_OUTPUT=str(out), RUNNER_TEMP=sys.argv[2],
+               MERGE_BASE="", MERGE_HEAD="",
                PATH=str(bindir) + os.pathsep + os.environ["PATH"])
     out.write_text("")
     subprocess.run([sys.argv[3], "-c", stub + decide["run"]], env=env, check=True,
                    stdin=subprocess.DEVNULL, timeout=30)
-    if out.read_text().strip() != "run=" + want:
+    if [line for line in out.read_text().splitlines() if line.startswith("run=")] != ["run=" + want]:
         sys.exit(f"wrong drill plan for {event}/{payload}/{live}/{call}: {out.read_text()}")
 
 # The claims runner's wait for the image handoff: one "<drill status> <artifacts>" answer a round.
@@ -716,7 +740,8 @@ JSON
 
   # Each added class must RUN as itself (one file per call, so nothing else can carry it).
   local f
-  for f in backend/services/mcp/go.mod go.work.sum backend/k8s/controllers/instance_controller.go \
+  for f in .github/workflows/upgrade-gate.yml .github/actions/docker-mirror/action.yml \
+           hack/check-upgrade-gate-paths.sh backend/services/mcp/go.mod go.work.sum backend/k8s/controllers/instance_controller.go \
            backend/core/config/instance.go backend/services/device-state/config/config.go \
            backend/core/kv/buckets.go backend/services/user-management/schema/seed.go \
            backend/core/secrets/escrow/escrow.go backend/core/natsauth/x.go \
@@ -749,12 +774,56 @@ JSON
   [ "$out" = "run=true" ] || { echo "SELF-TEST FAILED: a failed classifier did not fail safe (got '$out')" >&2; return 1; }
   echo "    a classifier that fails FAILS SAFE and runs the drill"
 
+  out="$(printf 'backend/services/mcp/odd\nname.go\0' | match_changed --match-git 2>/dev/null)"
+  [[ "$out" == run=true ]] || { echo "SELF-TEST FAILED: unusual Git filename skipped the drill" >&2; exit 1; }
+
+  # Two commits in the batch, with a gated deletion preceding a harmless edit.
+  # Exercise invalid endpoints, an empty diff and a partial diff that fails.
+  (
+    cd "$tmp"
+    git init -q
+    git config user.name self-test
+    git config user.email self-test@example.invalid
+    git config commit.gpgsign false
+    mkdir -p docs hack
+    touch hack/upgrade-rig.sh
+    git add hack
+    git commit -qm base
+    base="$(git rev-parse HEAD)"
+    git rm -q hack/upgrade-rig.sh
+    git commit -qm gated
+    middle="$(git rev-parse HEAD)"
+    touch docs/example.md
+    git add docs
+    git commit -qm inert
+    head="$(git rev-parse HEAD)"
+    [[ "$(match_merge_group "$base" "$head" 2>/dev/null)" == run=true ]] ||
+      { echo "SELF-TEST FAILED: gated file in an earlier batch commit was missed" >&2; exit 1; }
+    [[ "$(match_merge_group "$middle" "$head" 2>/dev/null)" == run=false ]] ||
+      { echo "SELF-TEST FAILED: docs-only merge group did not skip" >&2; exit 1; }
+    for invalid in "" 1111111111111111111111111111111111111111 "$head"; do
+      [[ "$(match_merge_group "$invalid" "$head" 2>/dev/null)" == run=true ]] ||
+        { echo "SELF-TEST FAILED: invalid or empty batch diff skipped" >&2; exit 1; }
+    done
+    # Return a plausible harmless path and then fail, as a partial diff can do.
+    git() {
+      if [[ "$1" == diff ]]; then
+        printf 'docs/example.md\0'
+        return 1
+      fi
+      command git "$@"
+    }
+    [[ "$(match_merge_group "$base" "$head" 2>/dev/null)" == run=true ]] ||
+      { echo "SELF-TEST FAILED: partial git diff skipped the drill" >&2; exit 1; }
+  )
+  echo "    whole merge groups use the same path list and fail toward running"
   echo "SELF-TEST PASSED"
 }
 
 case "${1:-}" in
   "")               check ;;
   --match-changed|--match-pr-files) match_changed "$1" ;;
+  --match-merge-group) match_merge_group "${2:-}" "${3:-}" ;;
   --self-test)      self_test ;;
   *)                usage ;;
 esac
