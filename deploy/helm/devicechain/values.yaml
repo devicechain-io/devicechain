@@ -1273,6 +1273,10 @@ serviceAccount:
 # Optional namespace pod inventory for control-admission readiness.
 claimReadinessCensus:
   enabled: false
+  # The candidate release's image catalogue, which the census uses to recognise the release's
+  # own pods by image digest. Written by dcctl from the release record it was built with; not
+  # an operator setting. Empty: the census recognises no pod by digest.
+  release: ""
 
 # Preview. Opt in to 100,000-target snapshot bulk changes on this instance. Off, every
 # device-management replica keeps the 256-target planner cap and snapshot activation stays
