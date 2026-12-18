@@ -80,6 +80,19 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
    with server identity verification. A project without observations has empty inventory.
    Use a login without `BYPASSRLS`, membership in a database owner role, or write
    access to `provider_adoption_keys`.
+
+   The `UPDATE (adopted)` grant on `provider_instances` applies across projects,
+   even after enabling adoption row-level security (RLS). The database login can
+   change another project's observe-only inventory marker and interfere with
+   legitimate adoption or management checks. Adoption receipts and management
+   authorizations still require their own checks and privileges.
+
+   The provider sends adoption keys as bind parameters. When logging fleet
+   database statements, set `log_parameter_max_length = 0` and
+   `log_parameter_max_length_on_error = 0` to keep those parameters out of
+   PostgreSQL logs. A multi-project provider pod holds all its configured keys,
+   so access to the pod can expose those keys. RLS limits misuse of the database
+   login without the matching project keys. See [PostgreSQL logging settings](https://www.postgresql.org/docs/16/runtime-config-logging.html).
 2. In the release namespace, create the three Secrets below from your credential
    store or files. The issuer must exactly match the `iss` claim of the provider's
    identity tokens. Use the provider identity issuer's RSA verification key and a
@@ -90,6 +103,10 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
    | `fleet-db` | `dsn` contains the PostgreSQL connection string. |
    | `fleet-auth` | `public.pem` contains the issuer's RS256 public key in PKIX PEM format. `adoption-keys.json` maps adoption-enabled project IDs to their keys. |
    | `fleet-tls` | `tls.crt` contains the HTTPS certificate chain and `tls.key` its private key. |
+
+   The provider logs a startup warning if `adoption-keys.json` is missing or
+   empty. Inventory remains available. After RLS activation, adoption requests
+   without a valid project key are refused.
 
    Generate a distinct key for each project using `openssl rand -hex 32`. Put
    the key in `adoption-keys.json` as a JSON string value under its project ID.
@@ -173,7 +190,7 @@ after replacing the DSN, verification key, adoption keys or serving certificate.
 | `provider.imageDigest` | `""` | Required when enabled. The `fleet-provider` image's release digest. The provider shares `image.registry`, `image.tag` and `image.pullPolicy` with the observer. |
 | `provider.issuer` | `""` | Required when enabled. Expected identity token issuer. |
 | `provider.databaseSecretName` | `""` | Required when enabled. Secret containing `dsn`. |
-| `provider.authSecretName` | `""` | Required when enabled. Secret containing `public.pem`. |
+| `provider.authSecretName` | `""` | Required when enabled. Secret containing `public.pem` and `adoption-keys.json` for adoption-enabled projects. |
 | `provider.tlsSecretName` | `""` | Required when enabled. Secret containing `tls.crt` and `tls.key`. |
 
 Every other part of the workload — its mode, arguments, replica count and
