@@ -297,12 +297,16 @@ func TestFleetChartProvider(t *testing.T) {
 	if c.Image != "mirror.example/devicechain/fleet-provider:v2.0.0-rc.1@"+digest || len(c.Args) != 0 || len(c.Command) != 0 {
 		t.Fatalf("unexpected provider image or entrypoint: %+v", c)
 	}
+	optionalKey := true
 	wantEnv := []corev1.EnvVar{
 		{Name: "DC_PROVIDER_LISTEN", Value: ":9443"},
 		{Name: "DC_PROVIDER_RELEASE", Value: "v2.0.0-rc.1"},
 		{Name: "DC_PROVIDER_ISSUER", Value: "https://identity.example/um"},
 		{Name: "DC_PROVIDER_DB_DSN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "fleet-db"}, Key: "dsn",
+		}}},
+		{Name: "DC_PROVIDER_ADOPTION_KEYS", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "fleet-auth"}, Key: "adoption-keys.json", Optional: &optionalKey,
 		}}},
 		{Name: "DC_PROVIDER_AUTH_PUBLIC_KEY", Value: "/etc/fleet-provider/auth/public.pem"},
 		{Name: "DC_PROVIDER_TLS_CERT", Value: "/etc/fleet-provider/tls/tls.crt"},

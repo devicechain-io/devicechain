@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { OpenBoardButton, useOpenBoard } from '../board-navigation';
+
 // latest-card — the current value of one measurement, big and legible.
 
 import { useMemo } from 'react';
@@ -49,6 +51,9 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
   const name = primaryMeasurementName(widget);
   const sample = pickSample(data.latest, name);
   const comparison = data.comparison;
+  const openBoard = useOpenBoard(widget);
+  const deviceToken = widget.datasource?.kind === 'device' ? widget.datasource.deviceToken : undefined;
+  const boardAction = openBoard && deviceToken ? <OpenBoardButton open={() => openBoard(deviceToken)} /> : null;
 
   const title = optString(widget.options, 'title') ?? name;
   const unit = optString(widget.options, 'unit');
@@ -79,7 +84,7 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
         // No reading: say why, rather than print a bare dash.
         if (sample?.value == null) {
           const empty = <NoReading unbound={widget.datasource?.kind === 'unbound'} measurement={name} />;
-          return comparison ? <div>{empty}<PeriodDelta comparison={comparison} /></div> : empty;
+          return <>{boardAction}{comparison ? <div>{empty}<PeriodDelta comparison={comparison} /></div> : empty}</>;
         }
         // Measured: the JS curve. Unmeasured (first frame): the SAME curve in cq units, resolved
         // by the browser against the frame's content column, so there is no fallback-size flash.
@@ -137,6 +142,7 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
               </div>
             ) : null}
             {comparison && <PeriodDelta comparison={comparison} precision={precision} unit={unit} />}
+            {boardAction}
           </div>
         );
       }}

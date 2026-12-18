@@ -63,7 +63,7 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
    ```sql
    GRANT USAGE ON SCHEMA fleet TO fleet_provider;
    GRANT SELECT ON fleet.provider_project_grants, fleet.provider_clusters,
-       fleet.provider_instances, fleet.provider_adoption_plans TO fleet_provider;
+       fleet.provider_instances, fleet.provider_adoption_plans, fleet.provider_adoption_keys TO fleet_provider;
    GRANT UPDATE (adoption_lock) ON fleet.provider_project_grants, fleet.provider_clusters TO fleet_provider;
    GRANT INSERT (digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at),
        UPDATE (consumed_at), DELETE ON fleet.provider_adoption_plans TO fleet_provider;
@@ -78,6 +78,21 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
    without editing their data. Plan issuance also deletes expired plan receipts.
    Set `search_path=fleet` in the connection string and configure PostgreSQL TLS
    with server identity verification. A project without observations has empty inventory.
+   Use a login without `BYPASSRLS`, membership in a database owner role, or write
+   access to `provider_adoption_keys`.
+
+   The `UPDATE (adopted)` grant on `provider_instances` applies across projects,
+   even after enabling adoption row-level security (RLS). The database login can
+   change another project's observe-only inventory marker and interfere with
+   legitimate adoption or management checks. Adoption receipts and management
+   authorizations still require their own checks and privileges.
+
+   The provider sends adoption keys as bind parameters. When logging fleet
+   database statements, set `log_parameter_max_length = 0` and
+   `log_parameter_max_length_on_error = 0` to keep those parameters out of
+   PostgreSQL logs. A multi-project provider pod holds all its configured keys,
+   so access to the pod can expose those keys. RLS limits misuse of the database
+   login without the matching project keys. See [PostgreSQL logging settings](https://www.postgresql.org/docs/16/runtime-config-logging.html).
 2. In the release namespace, create the three Secrets below from your credential
    store or files. The issuer must exactly match the `iss` claim of the provider's
    identity tokens. Use the provider identity issuer's RSA verification key and a
@@ -86,8 +101,27 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
    | Example Secret name | Required keys |
    | --- | --- |
    | `fleet-db` | `dsn` contains the PostgreSQL connection string. |
-   | `fleet-auth` | `public.pem` contains the issuer's RS256 public key in PKIX PEM format. |
+   | `fleet-auth` | `public.pem` contains the issuer's RS256 public key in PKIX PEM format. `adoption-keys.json` maps adoption-enabled project IDs to their keys. |
    | `fleet-tls` | `tls.crt` contains the HTTPS certificate chain and `tls.key` its private key. |
+
+   The provider logs a startup warning if `adoption-keys.json` is missing or
+   empty. Inventory remains available. After RLS activation, adoption requests
+   without a valid project key are refused.
+
+   Generate a distinct key for each project using `openssl rand -hex 32`. Put
+   the key in `adoption-keys.json` as a JSON string value under its project ID.
+   Keep these keys separate from the database login. Hash each exact key string
+   as UTF-8 with SHA-256, without a trailing newline. As database owner, insert
+   the project ID and hash using this statement with the two placeholders
+   replaced.
+
+   ```sql
+   INSERT INTO fleet.provider_adoption_keys (project_id, key_hash)
+       VALUES ('<project-id>', decode('<sha256-hex>', 'hex'));
+   ```
+
+   For rotation, insert the new hash first, update the Secret, and restart the
+   provider pods. Delete the old hash once all serving pods have the new key.
 
 3. Use the signed release manifest to obtain the `operator` and `fleet-provider`
    image digests. Save the tag, digests, issuer and Secret names in `fleet-values.yaml`.
@@ -115,6 +149,22 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
      --namespace dc-fleet --values fleet-values.yaml
    ```
 
+5. Enable the adoption policies as the table owner. On a fresh installation you
+   can do this as soon as the grants and keys are provisioned. On an upgrade,
+   apply the migration and grants first, provision the keys, and complete the
+   provider rollout before running this block. Check that every serving pod is
+   on the new image and has the keys. Until activation, both pod versions can
+   handle adoption under the previous database grants. Complete this step before
+   relying on PostgreSQL project isolation. Once enabled, planning and acceptance
+   require a valid key for the requested project.
+
+   ```sql
+   BEGIN;
+   ALTER TABLE fleet.provider_adoption_plans ENABLE ROW LEVEL SECURITY;
+   ALTER TABLE fleet.provider_adoptions ENABLE ROW LEVEL SECURITY;
+   COMMIT;
+   ```
+
 The API pod runs without a mounted Kubernetes API token or target cluster
 credentials. Use the private Service from the management cluster, or port-forward
 it for local access and verify TLS against the certificate's hostname. The OpenAPI
@@ -124,7 +174,7 @@ Adoption records a review and keeps the Instance observe-only. Capabilities list
 zero executable actions, and authorized instance-creation and operation requests
 return HTTP 501. Prerelease images serve
 inventory with release catalog resolution unavailable. Restart the provider pods
-after replacing the DSN, verification key or serving certificate.
+after replacing the DSN, verification key, adoption keys or serving certificate.
 
 ## Values
 
@@ -140,7 +190,7 @@ after replacing the DSN, verification key or serving certificate.
 | `provider.imageDigest` | `""` | Required when enabled. The `fleet-provider` image's release digest. The provider shares `image.registry`, `image.tag` and `image.pullPolicy` with the observer. |
 | `provider.issuer` | `""` | Required when enabled. Expected identity token issuer. |
 | `provider.databaseSecretName` | `""` | Required when enabled. Secret containing `dsn`. |
-| `provider.authSecretName` | `""` | Required when enabled. Secret containing `public.pem`. |
+| `provider.authSecretName` | `""` | Required when enabled. Secret containing `public.pem` and `adoption-keys.json` for adoption-enabled projects. |
 | `provider.tlsSecretName` | `""` | Required when enabled. Secret containing `tls.crt` and `tls.key`. |
 
 Every other part of the workload — its mode, arguments, replica count and

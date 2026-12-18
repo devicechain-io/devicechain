@@ -46,11 +46,6 @@ func newPostgresApi(t *testing.T) *Api {
 
 func newPostgresApiOn(t *testing.T, database string) *Api {
 	t.Helper()
-	return postgresApiThrough(t, database, len(Migrations))
-}
-
-func postgresApiThrough(t *testing.T, database string, end int) *Api {
-	t.Helper()
 	port, err := strconv.Atoi(itEnv("DC_IT_PGPORT", "5432"))
 	require.NoError(t, err, "DC_IT_PGPORT must be numeric")
 	host, user, pass := itEnv("DC_IT_PGHOST", "localhost"), itEnv("DC_IT_PGUSER", "postgres"),
@@ -58,7 +53,7 @@ func postgresApiThrough(t *testing.T, database string, end int) *Api {
 	require.NoError(t, rdbtest.EnsureDatabase(context.Background(), host, port, user, pass, database, ""))
 	mgr := &rdb.RdbManager{
 		Microservice: &core.Microservice{InstanceId: database, FunctionalArea: "command-delivery"},
-		Migrations:   Migrations[:end],
+		Migrations:   Migrations,
 		InstanceConfig: config.DatastoreConfiguration{
 			Type: "postgres95",
 			Configuration: map[string]interface{}{

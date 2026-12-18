@@ -27,6 +27,7 @@ type AuthorizeParams struct {
 	RedirectURI         string
 	Scope               string
 	State               string
+	Nonce               string `json:",omitempty"`
 	CodeChallenge       string
 	CodeChallengeMethod string
 	Resource            string // RFC 8707 resource indicator (optional) → aud
@@ -47,12 +48,17 @@ func (p AuthorizeParams) resourceCount() int {
 
 // ParseAuthorizeParams reads the authorize parameters from a query/form value set.
 func ParseAuthorizeParams(v url.Values) AuthorizeParams {
+	var nonce string
+	if strings.TrimSpace(v.Get("scope")) == openIDScope && len(v["nonce"]) == 1 && len(v["scope"]) == 1 {
+		nonce = v.Get("nonce")
+	}
 	return AuthorizeParams{
 		ResponseType:        v.Get("response_type"),
 		ClientID:            v.Get("client_id"),
 		RedirectURI:         v.Get("redirect_uri"),
 		Scope:               v.Get("scope"),
 		State:               v.Get("state"),
+		Nonce:               nonce,
 		CodeChallenge:       v.Get("code_challenge"),
 		CodeChallengeMethod: v.Get("code_challenge_method"),
 		Resource:            v.Get("resource"),
@@ -118,16 +124,8 @@ func ValidateAuthorizeRequest(client *iam.OAuthClient, p AuthorizeParams, rp *re
 // is actuation: with it on, the act:* scopes are supported too. Whether THIS tenant and THIS client
 // may receive them is decided once the tenant is chosen (IssueAuthorizationCode).
 func validateAuthorizeRequest(client *iam.OAuthClient, p AuthorizeParams, rp *resourcePolicy, actuation bool) (ResourceCheck, error) {
-	if p.ResponseType != "code" {
-		return ResourceCheck{}, &authorizeRedirectError{"unsupported_response_type", "only response_type=code is supported"}
-	}
-	if p.CodeChallenge == "" {
-		return ResourceCheck{}, &authorizeRedirectError{"invalid_request", "code_challenge is required (PKCE is mandatory)"}
-	}
-	// An absent method defaults to "plain" in RFC 7636, which we do not support, so
-	// require S256 explicitly.
-	if p.CodeChallengeMethod != "S256" {
-		return ResourceCheck{}, &authorizeRedirectError{"invalid_request", "code_challenge_method must be S256"}
+	if err := validateCodeRequest(p); err != nil {
+		return ResourceCheck{}, err
 	}
 	// Guard on the parsed token count, not the raw string, so a whitespace-only
 	// scope ("   ") is rejected here rather than passing to a code that can't be
@@ -148,6 +146,21 @@ func validateAuthorizeRequest(client *iam.OAuthClient, p AuthorizeParams, rp *re
 		return rc, err
 	}
 	return rc, nil
+}
+
+func validateCodeRequest(p AuthorizeParams) error {
+	if p.ResponseType != "code" {
+		return &authorizeRedirectError{"unsupported_response_type", "only response_type=code is supported"}
+	}
+	if p.CodeChallenge == "" {
+		return &authorizeRedirectError{"invalid_request", "code_challenge is required (PKCE is mandatory)"}
+	}
+	// An absent method defaults to "plain" in RFC 7636, which we do not support, so
+	// require S256 explicitly.
+	if p.CodeChallengeMethod != "S256" {
+		return &authorizeRedirectError{"invalid_request", "code_challenge_method must be S256"}
+	}
+	return nil
 }
 
 // checkAuthorizeResource is the ONE resource check of the authorization endpoint. The request
