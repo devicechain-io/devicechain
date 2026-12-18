@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -1469,17 +1470,38 @@ func (api *Api) ParkClaim(ctx context.Context, token, nonce string) (CommandStat
 // stopCancelledBatchCommand settles a still-owned SENT command when its batch
 // has been called off. The caller's predicate also applies to this terminal write.
 func (api *Api) stopCancelledBatchCommand(ctx context.Context, where string, args []any) (bool, error) {
-	q := api.RDB.DB(ctx).Model(&Command{}).
-		Where(where, args...).
-		Where("status = ? AND batch_id IN (?)", CommandSent.String(), api.cancelledBatchIds(ctx))
-	stopped := api.withoutOutstanding(ctx, q).
-		Updates(terminalUpdate(CommandCancelled, OutcomeNotDelivered, map[string]any{
-			"sent_time": sql.NullTime{},
-		}))
-	if stopped.Error != nil {
-		return false, stopped.Error
+	owned := func(db *gorm.DB) *gorm.DB {
+		return db.Model(&Command{}).
+			Where(where, args...).
+			Where("status = ? AND batch_id IN (?)", CommandSent.String(), api.cancelledBatchIds(ctx))
 	}
-	return stopped.RowsAffected == 1, nil
+	landing := terminalUpdate(CommandCancelled, OutcomeNotDelivered, map[string]any{"sent_time": sql.NullTime{}})
+	if !api.checksControl() {
+		stopped := owned(api.RDB.DB(ctx)).Updates(landing)
+		return stopped.RowsAffected == 1, stopped.Error
+	}
+	// NOT_DELIVERED is false while a hand-off is unresolved. A begin locks
+	// the command row, so take that lock first: the update's own snapshot could
+	// predate a begin it waited for.
+	var landed bool
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		// The pull names every command of its device here, not only one.
+		var held []uint
+		if err := owned(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Pluck("id", &held).Error; err != nil {
+			return err
+		}
+		var settled int64
+		for ids := range slices.Chunk(held, rdb.MaxLookupKeys) {
+			stopped := api.withoutOutstanding(ctx, owned(tx).Where("id IN ?", ids)).Updates(landing)
+			if stopped.Error != nil {
+				return stopped.Error
+			}
+			settled += stopped.RowsAffected
+		}
+		landed = settled == 1
+		return nil
+	})
+	return landed && err == nil, err
 }
 
 // cancelledBatchIds names the tenant's batches that an operator has called off.

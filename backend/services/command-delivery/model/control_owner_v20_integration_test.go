@@ -7,7 +7,9 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -287,6 +289,12 @@ func TestDispatchGatePostgresRejectedThenAnswered(t *testing.T) {
 // first: once the tenant enforces, the enqueue guard requires admission.
 func pgDispatchFixture(t *testing.T, database string, tokens ...string) (*dispatchFixture, *gorm.DB, []h.Envelope[h.ReserveRequest]) {
 	t.Helper()
+	return pgDispatchFixtureSeeded(t, database, nil, tokens...)
+}
+
+// pgDispatchFixtureSeeded also runs seed while the queued commands may still change.
+func pgDispatchFixtureSeeded(t *testing.T, database string, seed func(*dispatchFixture), tokens ...string) (*dispatchFixture, *gorm.DB, []h.Envelope[h.ReserveRequest]) {
+	t.Helper()
 	api := newPostgresApiOn(t, database)
 	sys := api.RDB.DB(core.WithSystemContext(t.Context()))
 	require.NoError(t, sys.Exec(`TRUNCATE command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts,
@@ -302,6 +310,9 @@ func pgDispatchFixture(t *testing.T, database string, tokens ...string) (*dispat
 		requests[n] = f.request
 		requests[n].Body.CommandToken = cmd.Token
 		requests[n].Body.Binding = f.gate.binding(uuid.NewString())
+	}
+	if seed != nil {
+		seed(f)
 	}
 	require.NoError(t, sys.Exec(`INSERT INTO control_admission_policies VALUES ('acme','ENFORCE','ENFORCE',3,now(),17)`).Error)
 	installReleasedCommandOwner(t, f.db, 17, 3)
@@ -512,6 +523,96 @@ func TestDispatchGatePostgresExpirySkipsLockedVerdicts(t *testing.T) {
 	var left []string
 	require.NoError(t, sys.Raw("SELECT token FROM command_control_verdicts").Scan(&left).Error)
 	require.Equal(t, []string{"held"}, left)
+}
+
+// batched puts the fixture's command in a batch that stop then calls off.
+func batched(t *testing.T, database string) (f *dispatchFixture, sys *gorm.DB, stop func()) {
+	t.Helper()
+	b := CommandBatch{OriginClass: sql.NullString{String: string(control.ClassManual), Valid: true}}
+	f, sys, requests := pgDispatchFixtureSeeded(t, database, func(f *dispatchFixture) {
+		b.Token, b.TenantId = uuid.NewString(), "acme"
+		require.NoError(t, f.db.Create(&b).Error)
+		require.NoError(t, f.db.Model(&Command{}).Where("token = ?", "cancelled").UpdateColumn("batch_id", b.ID).Error)
+	}, "cancelled")
+	f.request = requests[0]
+	return f, sys, func() {
+		require.NoError(t, f.db.Model(&CommandBatch{}).Where("id = ?", b.ID).UpdateColumn("cancelled_at", time.Now()).Error)
+	}
+}
+
+type batchStop struct {
+	stopped bool
+	err     error
+}
+
+func (f *dispatchFixture) stopBatch(id uint) chan batchStop {
+	done := make(chan batchStop, 1)
+	go func() {
+		stopped, err := f.API.stopCancelledBatchCommand(f.ctx, "id = ?", []any{id})
+		done <- batchStop{stopped, err}
+	}()
+	return done
+}
+
+func (f *dispatchFixture) notStopped(t *testing.T, done chan batchStop) {
+	t.Helper()
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		require.False(t, got.stopped, "recorded as never delivered over an unresolved attempt")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the cancel did not finish")
+	}
+	assertStatus(t, f.API, f.ctx, "cancelled", CommandSent)
+}
+
+// A cancel that waits for a concurrent begin must see the begin it waited for.
+func TestCancelledBatchWaitsForABeginOnPostgres(t *testing.T) {
+	f, sys, cancel := batched(t, "dcdispatchcancelbegin")
+	send := f.reserve(t)
+	id := send.Body.Attempts[0].CommandID
+	cancel()
+	begin := f.db.Begin()
+	require.NoError(t, begin.Error)
+	defer begin.Rollback()
+	require.NoError(t, begin.Exec("SELECT 1 FROM commands WHERE id = ? FOR UPDATE", id).Error)
+	var r dispatchReservation
+	require.NoError(t, begin.Where("command_id = ?", id).Take(&r).Error)
+	digest := testDigest(send)
+	require.NoError(t, transitionAttempt(begin, r, h.InFlight, map[string]any{"send_hash": digest[:]}))
+	done := f.stopBatch(id)
+	waitForLockWaiters(t, sys, 1)
+	require.NoError(t, begin.Commit().Error)
+	f.notStopped(t, done)
+	// Once CD has proof that nothing was sent, the command ends as cancelled.
+	f.settle(t, send, h.DefinitiveNoSend, digest)
+	assertStatus(t, f.API, f.ctx, "cancelled", CommandCancelled)
+}
+
+// The update's own snapshot can predate a reservation it waited for. Locking
+// the command first makes the check read the attempt that reservation stored.
+func TestCancelledBatchSeesTheReservationItWaitedFor(t *testing.T) {
+	f, sys, cancel := batched(t, "dcdispatchcancelreserve")
+	broker := f.reserve(t)
+	a := broker.Body.Attempts[0]
+	_, err := f.BeginSend(f.ctx, broker)
+	require.NoError(t, err)
+	f.settle(t, broker, h.ConfirmedHandoff, testDigest(broker))
+	f.at(h.LPWAN, h.SiteLPWAN)
+	f.request.Body.Binding.RequestID = uuid.NewString()
+	f.request.Body.PreviousNonce = a.WinningNonce
+	// The batch is called off after the reservation won, before it commits.
+	var done chan batchStop
+	var once atomic.Bool
+	require.NoError(t, f.db.Callback().Update().After("gorm:update").Register("test:won", func(tx *gorm.DB) {
+		if tx.Statement.Table == "commands" && once.CompareAndSwap(false, true) {
+			cancel()
+			done = f.stopBatch(a.CommandID)
+			waitForLockWaiters(t, sys, 1)
+		}
+	}))
+	f.reserve(t)
+	f.notStopped(t, done)
 }
 
 // The index that allows one unresolved attempt per command is only as good as
