@@ -30,6 +30,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter
 
 try:
     import yaml
@@ -43,6 +44,43 @@ with open(path, encoding="utf-8") as fh:
 # Reviewed job-level overrides only. Remove this exception and the override
 # after 10 consecutive green runs of the PG17 service integration job.
 advisory = {"integration-pg17"}
+
+
+def inspect_fleet_runner(jobs):
+    # This inventory comes from the unsplit job. Each go test command includes all tests in
+    # its package and checks the exact tagged top-level count (10 and 8, respectively).
+    suite = (
+        "go test -tags fleetpg -count=1 -timeout 20m -json {}"
+        " | ../../hack/check-fleetpg-count.sh TestFleetPG 1 {}"
+    )
+    expected = Counter({
+        ("fleet-runner", suite.format("./tofurun", 10)): 1,
+        ("fleet-runner", suite.format("./tofurun/slotfence", 8)): 1,
+        ("fleet-runner-image", "build and verify image"): 1,
+        ("fleet-runner-image", "docker run --pull never --rm fleet-runner:ci check"): 1,
+    })
+    actual = Counter()
+    for name in ("fleet-runner", "fleet-runner-image"):
+        job = jobs[name]
+        if job.get("needs") != "discover" or job.get("if") != "needs.discover.outputs.fleet_runner == 'true'":
+            raise ValueError(f"{name} must follow the fleet-runner plan")
+        for step in job["steps"]:
+            commands = [line.strip() for line in step.get("run", "").splitlines()
+                        if line.strip().startswith("go test ")
+                        or (line.strip().startswith("docker run ") and "fleet-runner:ci" in line)]
+            if step.get("uses", "").startswith("docker/build-push-action@"):
+                inputs = step.get("with", {})
+                if (inputs.get("file") != "${{ steps.context.outputs.path }}/backend/fleet/tofurun/image/Dockerfile"
+                        or inputs.get("no-cache-filters") != "verify" or inputs.get("load") is not True
+                        or inputs.get("tags") != "fleet-runner:ci" or "target" in inputs):
+                    raise ValueError("fleet-runner must build the final image and execute the verify stage")
+                commands.append("build and verify image")
+            if commands and ("if" in step or step.get("continue-on-error", False) is not False):
+                raise ValueError(f"{name} checks must execute and block ci-complete")
+            actual.update((name, command) for command in commands)
+    if actual != expected:
+        raise ValueError(f"fleet-runner inventory mismatch: missing {list((expected - actual).elements())}, "
+                         f"extra {list((actual - expected).elements())}")
 
 
 def inspect(jobs):
@@ -72,6 +110,7 @@ def inspect(jobs):
     for job in ("sim-traffic", "demo-platform", "demo-hud", "towerpulse-model", "harborpulse-model", "video-capture"):
         if jobs[job].get("needs") != "discover" or jobs[job].get("if") != "needs.discover.outputs.demo_checks != 'false'":
             raise ValueError(f"{job} must run unless explicitly excluded by discover")
+    inspect_fleet_runner(jobs)
     versions = {"migrations", "migrations-pg17", "migrations-timescaledb-next"}
     checker = jobs["migrations-complete"]
     if set(checker["needs"]) != versions | {"discover"}:
@@ -124,6 +163,10 @@ def exercise(script):
         ("cancellation", "go", "cancelled", {"draft": "false"}, False),
         ("unexpected skip", "go", "skipped", {"draft": "false", "go_legs": "[{}]"}, False),
         ("missing plan", "go", "skipped", {"draft": "false"}, False),
+        ("fleet tests planned skip", "fleet-runner", "skipped", {"draft": "false", "fleet_runner": "false"}, True),
+        ("fleet image planned skip", "fleet-runner-image", "skipped", {"draft": "false", "fleet_runner": "false"}, True),
+        ("fleet image unexpected skip", "fleet-runner-image", "skipped", {"draft": "false", "fleet_runner": "true"}, False),
+        ("fleet image missing plan", "fleet-runner-image", "skipped", {"draft": "false"}, False),
         ("demo planned", "towerpulse-model", "skipped", {"draft": "false", "demo_checks": "false"}, True),
         ("demo required", "towerpulse-model", "skipped", {"draft": "false", "demo_checks": "true"}, False),
         ("demo missing plan", "harborpulse-model", "skipped", {"draft": "false"}, False),
@@ -159,8 +202,22 @@ def exercise(script):
 
 def self_test():
     # Plant each defect alone in a fresh copy of the real workflow.
+    def suite_step(j):
+        return next(s for s in j["fleet-runner"]["steps"] if s.get("name", "").startswith("runner suite"))
+
     for label, mutate in [
         ("unguarded job", lambda j, g: g["needs"].remove("go")),
+        ("unguarded fleet image leg", lambda j, g: g["needs"].remove("fleet-runner-image")),
+        ("omitted fleet suite", lambda j, g: suite_step(j).update(run="\n".join(
+            line for line in suite_step(j)["run"].splitlines() if "./tofurun/slotfence" not in line))),
+        ("duplicated fleet suite", lambda j, g: suite_step(j).update(run=suite_step(j)["run"] + next(
+            line for line in suite_step(j)["run"].splitlines() if "./tofurun/slotfence" in line) + "\n")),
+        ("cached fleet image verification", lambda j, g: next(
+            s["with"] for s in j["fleet-runner-image"]["steps"] if "no-cache-filters" in s.get("with", {})
+        ).pop("no-cache-filters")),
+        ("fleet runtime check can pull a tag", lambda j, g: next(
+            s for s in j["fleet-runner-image"]["steps"] if s.get("name") == "Check the final runner image"
+        ).update(run="docker run --rm fleet-runner:ci check")),
         ("unguarded migration receipt check", lambda j, g: g["needs"].remove("migrations-complete")),
         ("duplicate migration part", lambda j, g: j["migrations"]["strategy"]["matrix"]["part"].append("replay")),
         ("no-op migration receipt check", lambda j, g: j["migrations-complete"]["steps"][-1].update(run="true")),

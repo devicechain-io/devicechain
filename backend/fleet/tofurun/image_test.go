@@ -13,10 +13,11 @@ import (
 )
 
 var (
-	argRe    = regexp.MustCompile(`(?m)^ARG ([A-Z0-9_]+)=(\S*)\s*$`)
-	fromRe   = regexp.MustCompile(`(?m)^FROM\s+(\S+)(?:\s+AS\s+\S+)?\s*$`)
-	sha64    = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	pinnedRe = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+	argRe       = regexp.MustCompile(`(?m)^ARG ([A-Z0-9_]+)=(\S*)\s*$`)
+	fromRe      = regexp.MustCompile(`(?mi)^FROM[ \t]+(\S+)(?:[ \t]+AS[ \t]+(\S+))?`)
+	sha64       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	pinnedRe    = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+	verifyRunRe = regexp.MustCompile(`(?m)^RUN[ \t]+.* /out/usr/local/bin/fleet-runner check[ \t]*$`)
 )
 
 // problems lists what is wrong with the runner image definition. The image cannot be built in a
@@ -43,9 +44,13 @@ func problems(df string) []string {
 	if len(froms) < 2 {
 		out = append(out, "expected a build stage and a final stage")
 	}
+	stages := map[string]bool{}
 	for _, f := range froms {
-		if !pinnedRe.MatchString(f[1]) {
+		if !stages[f[1]] && !pinnedRe.MatchString(f[1]) {
 			out = append(out, "base image "+f[1]+" is not pinned by digest")
+		}
+		if f[2] != "" {
+			stages[f[2]] = true
 		}
 	}
 	if len(froms) > 0 {
@@ -62,6 +67,9 @@ func problems(df string) []string {
 		if !strings.Contains(final, "gcr.io/distroless/static") {
 			out = append(out, "the final stage is not distroless static")
 		}
+		if !strings.Contains(final, "\nCOPY --from=verify /out/ /\n") {
+			out = append(out, "the final image does not depend on the verify stage")
+		}
 	}
 	for _, banned := range []string{"install terraform", "terraform_", "/terraform", "gcloud", "kubectl", "google-cloud-cli"} {
 		for _, line := range strings.Split(df, "\n") {
@@ -76,8 +84,10 @@ func problems(df string) []string {
 	if !strings.Contains(df, "-lockfile=readonly") || strings.Contains(df, "providers lock") {
 		out = append(out, "the build does not install under the committed lock files (init -lockfile=readonly)")
 	}
-	if !strings.Contains(df, "fleet-runner check") {
-		out = append(out, "the build does not run the layout check")
+	_, verify, found := strings.Cut(df, "\nFROM roots AS verify\n")
+	verify, _, _ = strings.Cut(verify, "\nFROM ")
+	if !found || len(verifyRunRe.FindAllString(verify, -1)) != 1 || len(verifyRunRe.FindAllString(df, -1)) != 1 {
+		out = append(out, "the build must run the layout check exactly once in verify")
 	}
 	return out
 }
@@ -99,6 +109,9 @@ func TestRunnerImageDefinition(t *testing.T) {
 		"a downloading final stage":            df + "\nRUN curl -fsSL https://example.invalid/x\n",
 		"a different entrypoint":               strings.Replace(df, `ENTRYPOINT ["/usr/local/bin/fleet-runner"]`, `ENTRYPOINT ["/usr/local/bin/tofu"]`, 1),
 		"a build that never checks":            strings.ReplaceAll(df, "fleet-runner check", "fleet-runner noop"),
+		"a build that checks twice":            verifyRunRe.ReplaceAllString(df, "$0\n$0"),
+		"verify stage is bypassed":             strings.Replace(df, "COPY --from=verify /out/ /", "COPY --from=roots /out/ /", 1),
+		"verify stage is renamed":              strings.Replace(df, "\nFROM roots AS verify\n", "\nFROM roots AS check\n", 1),
 		"a build that rewrites the lock files": strings.ReplaceAll(df, "-lockfile=readonly", "-upgrade"),
 		"a gcloud in the image":                df + "\nCOPY --from=x /gcloud /usr/bin/gcloud\n",
 		"a kubectl in the image":               df + "\nCOPY --from=x /kubectl /usr/bin/kubectl\n",
