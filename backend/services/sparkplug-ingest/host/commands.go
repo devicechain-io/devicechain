@@ -10,10 +10,14 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/rs/zerolog/log"
 
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-sparkplug-ingest/config"
 )
 
@@ -39,7 +43,13 @@ var (
 	// the command that was about to go out is stale. Nothing was published; the caller retracts
 	// its record and asks again against the new table.
 	ErrTableMoved = errors.New("the node's BIRTH table changed while the command was being recorded")
+	// ErrCommandAuthorization: a guarded command has no usable send right. Nothing was published.
+	ErrCommandAuthorization = errors.New("Sparkplug command has no fresh send authorization")
 )
+
+// CommandBegin obtains a fresh one-shot authorization for the recorded bytes.
+// The Host calls it after checking the current session, BIRTH table and breaker.
+type CommandBegin func(CommandWire) (handoff.SendOnce, error)
 
 // PublishIndeterminateError is a publish that failed in a way that does not say whether the bytes
 // reached the broker (a timeout waiting for the client library, a token error). The command may
@@ -319,7 +329,7 @@ func (c *Client) commandReady(ctx context.Context) error {
 // once with the command exactly as it will go out, after that last check and immediately before
 // the publish, and the publish does not happen if it returns an error. That is where the caller
 // records what it is about to send, so a record exists for every command that reaches the wire.
-func (c *Client) PublishMetric(ctx context.Context, ref MetricRef, value any, beforeWire func(CommandWire) error) (CommandWire, error) {
+func (c *Client) PublishMetric(ctx context.Context, ref MetricRef, value any, beforeWire func(CommandWire) error, begin ...CommandBegin) (CommandWire, error) {
 	if err := c.commandReady(ctx); err != nil {
 		return CommandWire{}, err
 	}
@@ -343,14 +353,14 @@ func (c *Client) PublishMetric(ctx context.Context, ref MetricRef, value any, be
 			}
 		}
 	}
-	return c.putOnWire(ctx, cur.Target, &cur, payload, wire, beforeWire)
+	return c.putOnWire(ctx, cur.Target, &cur, payload, wire, beforeWire, begin)
 }
 
 // PublishRebirth asks a node to rebirth (NCMD "Node Control/Rebirth"), addressed by name as the
 // protocol requires of this one command. The node of a device target is used. It marks the rebirth
 // as commanded (in putOnWire, immediately BEFORE the bytes go out), so the NBIRTH that answers it is
 // taken as the answer it is even when the node answers before the publish call returns.
-func (c *Client) PublishRebirth(ctx context.Context, target CommandTarget, beforeWire func(CommandWire) error) (CommandWire, error) {
+func (c *Client) PublishRebirth(ctx context.Context, target CommandTarget, beforeWire func(CommandWire) error, begin ...CommandBegin) (CommandWire, error) {
 	node := CommandTarget{Group: target.Group, Node: target.Node}
 	if err := c.commandReady(ctx); err != nil {
 		return CommandWire{}, err
@@ -362,12 +372,22 @@ func (c *Client) PublishRebirth(ctx context.Context, target CommandTarget, befor
 	}
 	ref := MetricRef{Target: node, Name: nodeControlRebirthMetric, Datatype: datatypeBoolean}
 	wire := wireOf(node.Topic(), payload, ref, true, at)
-	return c.putOnWire(ctx, node, nil, payload, wire, beforeWire)
+	return c.putOnWire(ctx, node, nil, payload, wire, beforeWire, begin)
 }
 
 // putOnWire is the shared tail of every command publish: the before-wire hook, the last checks, and
 // the publish itself.
-func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *MetricRef, payload []byte, wire CommandWire, beforeWire func(CommandWire) error) (CommandWire, error) {
+func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *MetricRef, payload []byte, wire CommandWire, beforeWire func(CommandWire) error, begin []CommandBegin) (CommandWire, error) {
+	guarded := len(begin) != 0
+	if guarded && (len(begin) != 1 || begin[0] == nil || beforeWire == nil) || !guarded && control.Enforced {
+		return wire, ErrCommandAuthorization
+	}
+	// Pin the connection across both the KV write and the begin RPC. Rebirth by
+	// name has no table reference that could detect a replacement session.
+	var client mqtt.Client
+	if guarded {
+		client = c.commandClient()
+	}
 	if beforeWire != nil {
 		if err := beforeWire(wire); err != nil {
 			return wire, &BeforeWireError{Err: err}
@@ -382,6 +402,9 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 	if !c.hostOnline.Load() {
 		return wire, ErrSessionDown
 	}
+	if guarded && (client == nil || client != c.commandClient() || !client.IsConnected()) {
+		return wire, ErrSessionDown
+	}
 	// And the table the alias came from must still be the node's current one: a rebirth can land
 	// while the record is written, and the check is taken under the tracker's lock, after the
 	// record and immediately before the publish. A rebirth is addressed by name and has no table.
@@ -391,6 +414,54 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 	if !c.breaker.Admit() {
 		return wire, ErrBreakerOpen
 	}
+	if guarded {
+		permit, err := begin[0](wire)
+		if err != nil || permit == nil {
+			c.breaker.Release()
+			return wire, errors.Join(ErrCommandAuthorization, err)
+		}
+		// Closed by the first call, or by Consume returning without one, so no
+		// second or late callback can publish.
+		var closed atomic.Bool
+		started := false
+		var publishErr error
+		err = permit.Consume(func(remaining time.Duration) error {
+			deadline := time.Now().Add(remaining)
+			if !closed.CompareAndSwap(false, true) || remaining <= 0 {
+				return ErrCommandAuthorization
+			}
+			if err := c.commandReady(ctx); err != nil {
+				return err
+			}
+			if client != c.commandClient() || !client.IsConnected() {
+				return ErrSessionDown
+			}
+			if ref != nil && !c.sessions.Current(*ref) {
+				return ErrTableMoved
+			}
+			if !time.Now().Before(deadline) {
+				return ErrCommandAuthorization
+			}
+			started = true
+			publishErr = c.sendCommand(target, ref, payload, client)
+			return publishErr
+		})
+		if closed.CompareAndSwap(false, true) {
+			err = errors.Join(ErrCommandAuthorization, err)
+		}
+		if started {
+			return wire, publishErr
+		}
+		c.breaker.Release()
+		if err == nil {
+			err = ErrCommandAuthorization
+		}
+		return wire, err
+	}
+	return wire, c.sendCommand(target, ref, payload, nil)
+}
+
+func (c *Client) sendCommand(target CommandTarget, ref *MetricRef, payload []byte, client mqtt.Client) error {
 	// A rebirth (the only command with no table ref) is marked as commanded BEFORE the publish: a
 	// node can answer with its same-bdSeq NBIRTH before the publish call returns, and an answer that
 	// finds no mark is dropped as a QoS-1 redelivery, so the rebirth would never confirm. It is
@@ -401,19 +472,25 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 	if rebirth {
 		prevPending = c.sessions.MarkCommandedRebirth(target.Group, target.Node)
 	}
-	if err := c.publishCommand(target, payload, c.breaker.Published); err != nil {
+	var err error
+	if client == nil {
+		err = c.publishCommand(target, payload, c.breaker.Published)
+	} else {
+		err = writeCommand(client, target, payload, c.breaker.Published)
+	}
+	if err != nil {
 		if errors.Is(err, errCommandNotConnected) {
 			if rebirth {
 				c.sessions.RestoreRebirthPending(target.Group, target.Node, prevPending)
 			}
 			c.breaker.Release()
-			return wire, ErrSessionDown
+			return ErrSessionDown
 		}
 		// Anything else leaves the outcome unknown: the bytes may have reached the broker. It
 		// counts as a publish for the breaker's watch, and a half-open probe slot stays taken.
-		return wire, &PublishIndeterminateError{Err: err}
+		return &PublishIndeterminateError{Err: err}
 	}
-	return wire, nil
+	return nil
 }
 
 // noteSessionLost is called when a Host session ends. A session that ends right after a command
