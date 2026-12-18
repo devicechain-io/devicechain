@@ -74,18 +74,20 @@ export function useChartBuckets(
   ds: WidgetInstance['datasource'],
   span: number,
   pausedAt: number | undefined,
-  spec: { selected: boolean; stat: BucketStat; interval?: number },
+  spec: { selected: boolean; stat: BucketStat; interval?: number; exactWindow?: boolean },
   reconnects: number,
 ): ReadingLoad | undefined {
   const interval = chartInterval(span, spec.interval);
   const tick = useReadingRefresh(spec.selected && pausedAt === undefined, Math.min(interval, 300) * 1000);
   const revision = pausedAt === undefined ? reconnects : 0;
-  const key = JSON.stringify([ds, span, pausedAt, spec.stat, interval, spec.selected]);
+  const key = JSON.stringify([ds, span, pausedAt, spec.stat, interval, spec.selected, spec.exactWindow]);
   const [answer, setAnswer] = useState<{ hub: WidgetDataSource; key: string; read: ReadingLoad }>();
   useEffect(() => {
     if (!spec.selected || !hub.bucketMeasurements || ds?.kind !== 'device') return;
     let cancelled = false;
-    const window = seedWindow(span, pausedAt ?? hub.now?.() ?? Date.now());
+    const window = spec.exactWindow && pausedAt !== undefined
+      ? historyWindowFor(span, pausedAt)
+      : seedWindow(span, pausedAt ?? hub.now?.() ?? Date.now());
     window.intervalSeconds = interval;
     void hub.bucketMeasurements(ds, window).then((buckets) =>
       buckets.map((b): MeasurementSample => ({

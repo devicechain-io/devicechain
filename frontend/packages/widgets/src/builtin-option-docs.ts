@@ -81,6 +81,7 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   previousPeriodDelta: 'Compare with the preceding period of the same length. Latest comparisons use exact readings.',
   bucketStatistic: 'Use a server statistic for each bucket. An explicit choice draws a bucket-only series.',
   bucketResolution: 'Choose the width of the history buckets. Leave unset to choose the width from the span.',
+  timeBrush: 'Select a range from a single-device chart that follows the board time range and apply it to the board.',
   sort: 'Order of the categories. Default: as the data source lists them.',
   columns: 'Heading, unit and precision per measurement column; a column with none shows its name.',
   'columns.measurement': 'The measurement column this entry applies to.',
