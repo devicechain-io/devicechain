@@ -1485,11 +1485,12 @@ func (api *Api) stopCancelledBatchCommand(ctx context.Context, where string, arg
 	// predate a begin it waited for.
 	var landed bool
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		var ids []uint
-		if err := owned(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
-			return err
+		var held Command
+		locked := owned(tx).Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Find(&held)
+		if locked.Error != nil || locked.RowsAffected == 0 {
+			return locked.Error
 		}
-		stopped := owned(tx).Where("id IN ?", ids).Where("NOT EXISTS (?)", begunCommand(tx)).Updates(landing)
+		stopped := owned(tx).Where("id = ?", held.ID).Where("NOT EXISTS (?)", begunCommand(tx)).Updates(landing)
 		landed = stopped.RowsAffected == 1
 		return stopped.Error
 	})
