@@ -313,6 +313,12 @@ func dispatchControlEffect(cmd Command) ControlEffect {
 	return effect
 }
 
+// DispatchEffect is the control effect a reservation for this command must name.
+func (c Command) DispatchEffect() control.Effect {
+	e := dispatchControlEffect(c)
+	return control.Effect{Stamp: control.Stamp{Class: e.Class, Writer: e.Writer}, Kind: e.Kind}
+}
+
 func (v commandControlVerdict) matchesActivation(active control.Activation) bool {
 	if !active.Verified {
 		return v.ActivationEpoch == nil && v.PolicyRevision == nil

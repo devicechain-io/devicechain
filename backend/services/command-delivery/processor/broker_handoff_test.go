@@ -80,6 +80,7 @@ func TestBrokerReservationCannotBeginTwice(t *testing.T) {
 	ctx := t.Context()
 	binding, err := proc.BrokerHandoff.Binding(ctx)
 	require.NoError(t, err)
+	binding.RequestID = "request"
 	reservation, err := proc.BrokerHandoff.Client.Reserve(ctx, handoff.ReserveRequest{
 		Binding: binding, CommandToken: cmd.Token, Transport: handoff.MQTT, Site: handoff.SiteMQTT,
 	})
@@ -112,6 +113,100 @@ func TestBrokerHandoffMissingDependenciesRefuse(t *testing.T) {
 	require.ErrorContains(t, dispatchWithReservations(t, proc, cmd), "reservation is unavailable")
 	require.Empty(t, gate.calls)
 	require.Zero(t, writer.publishes)
+}
+
+// What happened on the wire is recorded even when the caller has gone away.
+func TestBrokerHandoffSettlesAfterCallerCancels(t *testing.T) {
+	proc, cmd, gate, writer := brokerFixture(t)
+	ctx, cancel := context.WithCancel(core.WithTenant(t.Context(), cmd.TenantId))
+	writer.onPublish = cancel
+	_, err := proc.brokerDispatch(ctx, cmd, routing{})
+	require.NoError(t, err)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.Equal(t, handoff.HandedOff, gate.state)
+	require.Nil(t, gate.pending)
+}
+
+func TestBrokerHandoffErrorNeverConfirms(t *testing.T) {
+	proc, cmd, gate, writer := brokerFixture(t)
+	writer.confirmAnyway, writer.publishErr = true, errors.New("connection reset")
+	require.ErrorIs(t, dispatchWithReservations(t, proc, cmd), writer.publishErr)
+	require.Equal(t, handoff.Unknown, gate.state)
+}
+
+// A begun grant that never reaches the transport is provably unsent, and stays so.
+func TestBrokerHandoffUnusedGrantIsNotSent(t *testing.T) {
+	t.Run("callback never invoked", func(t *testing.T) {
+		proc, cmd, gate, writer := brokerFixture(t)
+		gate.grant = &brokerTestGrant{budget: time.Second, skip: true}
+		require.Error(t, dispatchWithReservations(t, proc, cmd))
+		require.Equal(t, handoff.NotSent, gate.state)
+		require.Equal(t, gate.sendHash, gate.settlement.Body.SendHash)
+		require.ErrorContains(t, gate.grant.late(time.Second), "already consumed")
+		require.Zero(t, writer.publishes)
+	})
+	t.Run("budget exhausted", func(t *testing.T) {
+		proc, cmd, gate, writer := brokerFixture(t)
+		gate.grant = &brokerTestGrant{}
+		require.ErrorContains(t, dispatchWithReservations(t, proc, cmd), "expired")
+		require.Equal(t, handoff.NotSent, gate.state)
+		require.Zero(t, writer.publishes)
+	})
+}
+
+func TestBrokerHandoffRefusesAnotherReservation(t *testing.T) {
+	for name, tamper := range map[string]func(*handoff.Reservation){
+		"no budget":         func(r *handoff.Reservation) { r.Remaining = 0 },
+		"request id reused": func(r *handoff.Reservation) { r.Attempt.ReservationID = r.Attempt.Request.Binding.RequestID },
+		"another effect":    func(r *handoff.Reservation) { r.Attempt.Effect.Kind = control.KindBulk },
+		"refused admission": func(r *handoff.Reservation) { r.Attempt.Admission.Result = control.OutcomeWouldRefuse },
+	} {
+		t.Run(name, func(t *testing.T) {
+			proc, cmd, gate, writer := brokerFixture(t)
+			gate.reservation = tamper
+			require.ErrorContains(t, dispatchWithReservations(t, proc, cmd), "reservation")
+			require.NotContains(t, gate.calls, "prepare", "refused before the wire image is built")
+			require.Zero(t, gate.begins)
+			require.Zero(t, writer.publishes)
+		})
+	}
+	t.Run("no holder identity", func(t *testing.T) {
+		proc, cmd, gate, _ := brokerFixture(t)
+		gate.attempt.Holder = handoff.Producer{}
+		require.ErrorContains(t, dispatchWithReservations(t, proc, cmd), "mismatched reservation")
+		require.Zero(t, gate.begins)
+	})
+	t.Run("no request identity", func(t *testing.T) {
+		proc, _, gate, _ := brokerFixture(t)
+		_, err := proc.BrokerHandoff.Client.Reserve(t.Context(), handoff.ReserveRequest{})
+		require.ErrorContains(t, err, "no request identity")
+		_, err = proc.BrokerHandoff.Client.GetAttempt(t.Context(), handoff.Binding{})
+		require.ErrorContains(t, err, "no request identity")
+		require.Empty(t, gate.calls)
+	})
+}
+
+func TestBrokerSettlementReplayAnswers(t *testing.T) {
+	proc, cmd, gate, writer := brokerFixture(t)
+	writer.publishErr = context.DeadlineExceeded
+	gate.loseSettlementReply = true
+	require.Error(t, dispatchWithReservations(t, proc, cmd))
+	receipt := *gate.pending
+	client := proc.BrokerHandoff.Client
+
+	forged := receipt
+	forged.Body.Outcome = handoff.Outcome(handoff.InFlight)
+	before := len(gate.calls)
+	require.ErrorContains(t, client.ReplaySettlement(t.Context(), forged), "not a dispatch settlement")
+	require.Len(t, gate.calls, before, "never sent to CD")
+
+	// CD still calls it in flight: keep the receipt. Reconciled since: retire it.
+	gate.resolved = handoff.InFlight
+	require.ErrorContains(t, client.ReplaySettlement(t.Context(), receipt), "did not confirm")
+	require.NotNil(t, gate.pending)
+	gate.resolved = handoff.HandedOff
+	require.NoError(t, client.ReplaySettlement(t.Context(), receipt))
+	require.Nil(t, gate.pending)
 }
 
 func TestBrokerHandoffBuildGateKeepsShadowPath(t *testing.T) {
@@ -157,6 +252,7 @@ func brokerFixture(t *testing.T) (*CommandDeliveryProcessor, *model.Command, *br
 			DeviceToken: cmd.DeviceToken, DeviceID: uint64(cmd.DeviceIncarnation.Int64),
 			Point: cmd.Name, PreviousStatus: cmd.Status, PayloadHash: sha256.Sum256(nil),
 			Holder: handoff.Producer{BootID: "boot"},
+			Effect: cmd.DispatchEffect(), Admission: handoff.Admission{Result: control.OutcomeAdmitted},
 		},
 	}
 	client, err := cmddownlink.NewReservationClient(gate, gate, gate)
@@ -188,6 +284,10 @@ type brokerTestGate struct {
 	begins              int
 	beginFailure        string
 	loseSettlementReply bool
+	reservation         func(*handoff.Reservation)
+	signedRequest       handoff.Envelope[handoff.ReserveRequest]
+	grant               *brokerTestGrant
+	resolved            handoff.AttemptState
 }
 
 func (g *brokerTestGate) ReserveDispatch(_ context.Context, req handoff.Envelope[handoff.ReserveRequest]) (handoff.Envelope[handoff.Reservation], error) {
@@ -197,9 +297,12 @@ func (g *brokerTestGate) ReserveDispatch(_ context.Context, req handoff.Envelope
 	}
 	g.attempt.Request = req.Body
 	g.state = handoff.Reserved
-	return handoff.Envelope[handoff.Reservation]{
-		Body: handoff.Reservation{Attempt: g.attempt, Remaining: time.Second},
-	}, nil
+	reply := handoff.Reservation{Attempt: g.attempt, Remaining: time.Second}
+	if g.reservation != nil {
+		g.reservation(&reply)
+		g.attempt = reply.Attempt
+	}
+	return handoff.Envelope[handoff.Reservation]{Body: reply}, nil
 }
 
 func (g *brokerTestGate) BeginSend(_ context.Context, req handoff.Envelope[handoff.Send]) (handoff.SendOnce, error) {
@@ -218,7 +321,10 @@ func (g *brokerTestGate) BeginSend(_ context.Context, req handoff.Envelope[hando
 		return nil, nil
 	}
 	g.state = handoff.InFlight
-	return &brokerTestGrant{}, nil
+	if g.grant == nil {
+		g.grant = &brokerTestGrant{budget: time.Second}
+	}
+	return g.grant, nil
 }
 
 func (g *brokerTestGate) SettleDispatch(_ context.Context, receipt handoff.Envelope[handoff.Settlement]) (handoff.Envelope[handoff.Status], error) {
@@ -231,6 +337,9 @@ func (g *brokerTestGate) SettleDispatch(_ context.Context, receipt handoff.Envel
 		g.loseSettlementReply = false
 		return handoff.Envelope[handoff.Status]{}, context.DeadlineExceeded
 	}
+	if g.resolved != "" {
+		g.state = g.resolved
+	}
 	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state}}, nil
 }
 
@@ -240,17 +349,22 @@ func (g *brokerTestGate) GetDispatchAttempt(_ context.Context, req handoff.Envel
 }
 
 func (g *brokerTestGate) SignReserve(_ context.Context, body handoff.ReserveRequest) (handoff.Envelope[handoff.ReserveRequest], error) {
-	return handoff.Envelope[handoff.ReserveRequest]{
-		Body: body, Certificate: handoff.Certification{Producer: g.attempt.Holder},
-	}, nil
+	g.signedRequest = handoff.Envelope[handoff.ReserveRequest]{
+		Body: body, Signature: "reserve signature", Certificate: handoff.Certification{Producer: g.attempt.Holder},
+	}
+	return g.signedRequest, nil
 }
-func (g *brokerTestGate) VerifyReservation(context.Context, handoff.Envelope[handoff.Reservation], handoff.ReserveRequest) error {
+func (g *brokerTestGate) VerifyReservation(_ context.Context, _ handoff.Envelope[handoff.Reservation], request handoff.Envelope[handoff.ReserveRequest]) error {
+	require.Equal(g.t, g.signedRequest, request)
 	return nil
 }
 func (g *brokerTestGate) SignBegin(_ context.Context, body handoff.Send) (handoff.Envelope[handoff.Send], handoff.Digest, error) {
 	return handoff.Envelope[handoff.Send]{Body: body}, g.sendHash, nil
 }
-func (g *brokerTestGate) SignSettlement(_ context.Context, body handoff.Settlement) (handoff.Envelope[handoff.Settlement], error) {
+func (g *brokerTestGate) SignSettlement(ctx context.Context, body handoff.Settlement) (handoff.Envelope[handoff.Settlement], error) {
+	if err := ctx.Err(); err != nil {
+		return handoff.Envelope[handoff.Settlement]{}, err
+	}
 	return handoff.Envelope[handoff.Settlement]{Body: body, Signature: "settlement signature"}, nil
 }
 func (g *brokerTestGate) SignStatusQuery(_ context.Context, body handoff.Binding) (handoff.Envelope[handoff.Binding], error) {
@@ -273,14 +387,23 @@ func (g *brokerTestGate) Complete(_ context.Context, receipt handoff.Envelope[ha
 	return nil
 }
 
-type brokerTestGrant struct{ consumed bool }
+type brokerTestGrant struct {
+	consumed bool
+	budget   time.Duration
+	skip     bool // return without invoking the send
+	late     func(time.Duration) error
+}
 
 func (g *brokerTestGrant) Consume(send func(time.Duration) error) error {
 	if g.consumed {
 		return errors.New("begin already consumed")
 	}
 	g.consumed = true
-	return send(time.Second)
+	if g.skip {
+		g.late = send
+		return nil
+	}
+	return send(g.budget)
 }
 
 type brokerTestWriter struct {
@@ -291,6 +414,8 @@ type brokerTestWriter struct {
 	ackHash         handoff.Digest
 	prepareErr      error
 	publishErr      error
+	confirmAnyway   bool
+	onPublish       func()
 	publishes       int
 	legacyPublishes int
 }
@@ -308,6 +433,12 @@ func (w *brokerTestWriter) PrepareDeviceSend(_ context.Context, device string, m
 		w.gate.calls = append(w.gate.calls, "publish")
 		w.publishes++
 		require.Positive(w.gate.t, budget)
+		if w.onPublish != nil {
+			w.onPublish()
+		}
+		if w.confirmAnyway {
+			return handoff.ConfirmedHandoff, w.ackHash, w.publishErr
+		}
 		if w.publishErr != nil {
 			return handoff.Indeterminate, handoff.Digest{}, w.publishErr
 		}

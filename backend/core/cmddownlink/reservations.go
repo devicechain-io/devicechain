@@ -20,7 +20,9 @@ import (
 // digest of the complete signed envelope used in settlement.
 type ReservationProofs interface {
 	SignReserve(context.Context, handoff.ReserveRequest) (handoff.Envelope[handoff.ReserveRequest], error)
-	VerifyReservation(context.Context, handoff.Envelope[handoff.Reservation], handoff.ReserveRequest) error
+	// VerifyReservation gets the signed request, so it can check which request
+	// the reservation answers.
+	VerifyReservation(context.Context, handoff.Envelope[handoff.Reservation], handoff.Envelope[handoff.ReserveRequest]) error
 	SignBegin(context.Context, handoff.Send) (handoff.Envelope[handoff.Send], handoff.Digest, error)
 	SignSettlement(context.Context, handoff.Settlement) (handoff.Envelope[handoff.Settlement], error)
 	SignStatusQuery(context.Context, handoff.Binding) (handoff.Envelope[handoff.Binding], error)
@@ -65,6 +67,9 @@ type ReservedDispatch struct {
 func (r *ReservedDispatch) Attempt() handoff.Attempt { return r.attempt }
 
 func (c *ReservationClient) Reserve(ctx context.Context, request handoff.ReserveRequest) (*ReservedDispatch, error) {
+	if request.Binding.RequestID == "" {
+		return nil, errors.New("cmddownlink: dispatch reservation has no request identity")
+	}
 	signed, err := c.proofs.SignReserve(ctx, request)
 	if err != nil {
 		return nil, err
@@ -74,12 +79,13 @@ func (c *ReservationClient) Reserve(ctx context.Context, request handoff.Reserve
 	if err != nil {
 		return nil, err
 	}
-	if err := c.proofs.VerifyReservation(ctx, reply, request); err != nil {
+	if err := c.proofs.VerifyReservation(ctx, reply, signed); err != nil {
 		return nil, err
 	}
 	attempt := reply.Body.Attempt
 	if attempt.Request != request || attempt.Holder != signed.Certificate.Producer ||
-		attempt.ReservationID == "" || attempt.WinningNonce == "" || attempt.WinningNonce == request.PreviousNonce {
+		attempt.Holder == (handoff.Producer{}) || reply.Body.Remaining <= 0 ||
+		attempt.ReservationID == "" || attempt.ReservationID == request.Binding.RequestID || attempt.WinningNonce == "" || attempt.WinningNonce == request.PreviousNonce {
 		return nil, errors.New("cmddownlink: CD returned a mismatched reservation")
 	}
 	// Count the whole round trip against the budget CD returned.
@@ -134,21 +140,31 @@ func (r *ReservedDispatch) Send(ctx context.Context, wireHash handoff.Digest,
 		return errors.New("cmddownlink: dispatch begin returned no authorization")
 	}
 
-	var called atomic.Bool
+	// idle becomes publishing for the one send, or closed if Consume returned
+	// without one. Closed also stops a late callback, so "never sent" holds.
+	const idle, publishing, closed = 0, 1, 2
+	var phase atomic.Int32
 	var observation handoff.Outcome
 	var evidence handoff.Digest
 	err = grant.Consume(func(remaining time.Duration) error {
-		if !called.CompareAndSwap(false, true) {
-			return errors.New("cmddownlink: dispatch authorization already consumed")
-		}
 		remaining = min(remaining, time.Until(r.deadline))
 		if remaining <= 0 {
 			return errors.New("cmddownlink: dispatch authorization expired")
 		}
+		if !phase.CompareAndSwap(idle, publishing) {
+			return errors.New("cmddownlink: dispatch authorization already consumed")
+		}
 		var err error
 		observation, evidence, err = publish(remaining)
+		if err != nil && observation == handoff.ConfirmedHandoff {
+			observation = handoff.Indeterminate // a failed send confirms nothing
+		}
 		return err
 	})
+	if phase.CompareAndSwap(idle, closed) {
+		observation = handoff.DefinitiveNoSend
+		evidence = sha256.Sum256([]byte("dispatch authorization never reached the transport"))
+	}
 	if evidence == (handoff.Digest{}) ||
 		(observation != handoff.ConfirmedHandoff && observation != handoff.DefinitiveNoSend) {
 		observation = handoff.Indeterminate
@@ -167,6 +183,9 @@ func (r *ReservedDispatch) Send(ctx context.Context, wireHash handoff.Digest,
 
 // GetAttempt is a recovery read. The result carries no authorization.
 func (c *ReservationClient) GetAttempt(ctx context.Context, binding handoff.Binding) (handoff.Status, error) {
+	if binding.RequestID == "" {
+		return handoff.Status{}, errors.New("cmddownlink: dispatch status has no request identity")
+	}
 	query, err := c.proofs.SignStatusQuery(ctx, binding)
 	if err != nil {
 		return handoff.Status{}, err
@@ -184,7 +203,13 @@ func (c *ReservationClient) GetAttempt(ctx context.Context, binding handoff.Bind
 	return reply.Body, nil
 }
 
+const settleTimeout = 5 * time.Second
+
+// settle records what already happened, so the caller's cancellation must not
+// lose it: an unrecorded outcome would hold the tenant's gate with no receipt.
 func (c *ReservationClient) settle(ctx context.Context, settlement handoff.Settlement) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
 	signed, err := c.proofs.SignSettlement(ctx, settlement)
 	if err != nil {
 		return err
@@ -198,6 +223,11 @@ func (c *ReservationClient) settle(ctx context.Context, settlement handoff.Settl
 // ReplaySettlement sends the exact signed receipt from the durable outbox.
 // It never begins a dispatch or regenerates a receipt.
 func (c *ReservationClient) ReplaySettlement(ctx context.Context, signed handoff.Envelope[handoff.Settlement]) error {
+	switch signed.Body.Outcome {
+	case handoff.ConfirmedHandoff, handoff.DefinitiveNoSend, handoff.Indeterminate:
+	default:
+		return fmt.Errorf("cmddownlink: %q is not a dispatch settlement", signed.Body.Outcome)
+	}
 	reply, err := c.reservations.SettleDispatch(ctx, signed)
 	if err != nil {
 		return err
@@ -206,8 +236,15 @@ func (c *ReservationClient) ReplaySettlement(ctx context.Context, signed handoff
 	if err := c.proofs.VerifyStatus(ctx, reply, attempt.Request.Binding); err != nil {
 		return err
 	}
-	if reply.Body.Attempt != attempt || reply.Body.State != handoff.AttemptState(signed.Body.Outcome) {
+	if reply.Body.Attempt != attempt || !settlementStands(signed.Body.Outcome, reply.Body.State) {
 		return errors.New("cmddownlink: CD did not confirm the dispatch settlement")
 	}
 	return c.outbox.Complete(ctx, signed)
+}
+
+// settlementStands reports that CD's state keeps this outcome. An UNKNOWN receipt
+// can be answered after reconciliation has already proved what happened.
+func settlementStands(outcome handoff.Outcome, state handoff.AttemptState) bool {
+	return state == handoff.AttemptState(outcome) ||
+		outcome == handoff.Indeterminate && (state == handoff.NotSent || state == handoff.HandedOff)
 }

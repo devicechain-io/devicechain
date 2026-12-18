@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/google/uuid"
@@ -74,7 +75,9 @@ func (cproc *CommandDeliveryProcessor) deliverReservedCommand(ctx context.Contex
 	if attempt.CommandID != cmd.ID || !attempt.CreatedAt.Equal(cmd.CreatedAt) ||
 		attempt.DeviceToken != cmd.DeviceToken || !cmd.DeviceIncarnation.Valid || cmd.DeviceIncarnation.Int64 <= 0 ||
 		attempt.DeviceID != uint64(cmd.DeviceIncarnation.Int64) || attempt.Point != cmd.Name ||
-		attempt.PreviousStatus != cmd.Status || attempt.PayloadHash != sha256.Sum256(payload) {
+		attempt.PreviousStatus != cmd.Status || attempt.PayloadHash != sha256.Sum256(payload) ||
+		attempt.Effect != cmd.DispatchEffect() ||
+		(attempt.Admission.Result != control.OutcomeAdmitted && attempt.Admission.Result != control.OutcomeManualOverHold) {
 		return errors.Join(errors.New("broker dispatch reservation names a different command image"), reservation.Cancel(ctx))
 	}
 	msg, err := cproc.commandMessage(cmd, attempt.WinningNonce, route)
