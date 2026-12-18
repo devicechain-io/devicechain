@@ -323,6 +323,10 @@ These items used to read as features and were not. Each has since been decided o
   column any more (it is dropped in the next major release), and `inactivityTimeout` on
   `DeviceState` now reports that constant. The presence page already told
   operators the window is not adjustable, so removal matched what was promised.
+- **`InactivityAlarmTime`** remains available in v2.0 as a deprecated GraphQL field. It reports
+  when the inactivity sweep marked the device inactive and returns null after it becomes active
+  again or if only the transport reported a disconnect. Queries and fragments can keep selecting
+  it through a rolling upgrade.
 - **`state_change_events`** now has a read surface: the `stateChangeEvents` query on the event store
   (event:read, customer-scope aware), shown as the presence timeline on the device page.
 - **`presenceTime` and `sessionId`** are now selected by the console and shown on the Connectivity

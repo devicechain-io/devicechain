@@ -313,9 +313,8 @@ func serviceSpec(onCreate projectionFactory) service.Spec {
 		Nats:      &service.NatsSpec{OnCreate: onCreate},
 		AfterNats: recoverOwnershipDeliveries,
 		GraphQL: &service.GraphQLSpec{
-			Schema:        graphql.SchemaContent,
-			SchemaOptions: graphql.SchemaOptions(),
-			Resolver:      func() interface{} { return &graphql.SchemaResolver{} },
+			Schema:   graphql.SchemaContent,
+			Resolver: func() interface{} { return &graphql.SchemaResolver{} },
 			Providers: func() map[gqlcore.ContextKey]interface{} {
 				return map[gqlcore.ContextKey]interface{}{
 					gqlcore.ContextRdbKey: RdbManager,
