@@ -103,9 +103,17 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 			continue
 		}
 		url := "http://" + net.JoinHostPort(writer.IP, strconv.FormatUint(uint64(endpoint.Port), 10)) + "/graphql"
-		probeCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
-		probe, err := readEvidence(probeCtx, client, url, tenant, token.Token, true)
-		cancel()
+		var probe *controljournal.ReadinessEvidence
+		// The capability query does no store I/O. Give a transient deadline
+		// miss one fresh attempt within the overall census budget.
+		for range 2 {
+			probeCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+			probe, err = readEvidence(probeCtx, client, url, tenant, token.Token, true)
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				break
+			}
+		}
 		switch {
 		case writer.ExpectedArea && oldWriter(err):
 			add("LIVE_OLD_WRITER", writer.Name)

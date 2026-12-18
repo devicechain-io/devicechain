@@ -111,6 +111,10 @@ def inspect(jobs):
 
 
 def exercise(script):
+    if os.name == "nt":
+        # Native jq writes CRLF to pipes by default. Bash reads the CR as
+        # part of the job name and never recognizes a planned skip for go.
+        script = 'jq() { command jq -b "$@"; }\n' + script
     # Use the same script for both directions so a missing jq, broken shell or
     # unconditional exit cannot satisfy the negative controls.
     for label, job, result, outputs, green in [

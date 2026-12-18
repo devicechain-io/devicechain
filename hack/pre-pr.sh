@@ -30,9 +30,10 @@
 # mcp-gate container mounts a worktree whose .git points at a host path) every check is
 # selected, without the guard self-tests, and the script says so.
 #
-# A check whose tool is missing (helm, node, shellcheck, PyYAML, release tags...) is SKIPPED
+# A check whose tool is missing (helm, node, shellcheck, release tags...) is SKIPPED
 # with the reason on its own line and named again in the summary as NOT verified. A skip is
 # not a pass: CI will still run it. Pass --require-all to make a skip fail the run.
+# A selected YAML check fails if no Python can import PyYAML.
 #
 # Platform notes: fleet-release-plans needs a Linux network namespace. The bare-table and
 # index-helper guards' --self-tests (run only when that guard or rdbguard changes, or under
@@ -92,25 +93,25 @@ reuse-helpers|http-routing: no re-invented duration / sleep-sync / IN-list helpe
 default-servemux|http-routing: no registration on http.DefaultServeMux (muxguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/muxguard/|^hack/check-default-servemux\.sh$
 redlines|http-routing: declarative-only and remediation red lines|go|^(backend|deploy)/.*\.go$|(^|/)go\.(mod|sum|work)$|^hack/check-redlines\.sh$
 mojibake|http-routing: no cp1252 mojibake in tracked text|git|\.(go|md|mdx|ts|tsx|js|mjs|json|ya?ml|sh|py|graphql|graphqls|cs|txt)$|^hack/check-mojibake\.sh$
-duplicate-indexes|migrations: no duplicate index in a golden schema|git|^backend/.*(golden|schema|migrat|baseline).*|^hack/check-duplicate-indexes\.sh$
+duplicate-indexes|migrations: no duplicate index in a golden schema|git python3|^backend/.*(golden|schema|migrat|baseline).*|^hack/check-duplicate-indexes\.sh$
 action-pins|actions: every action reference pinned to a SHA|git|^\.github/|^hack/check-action-pins\.sh$
-workflow-script-modes|actions: every hack/ script a workflow runs directly is executable|git|^\.github/|^hack/
-go-test-timeouts|actions: every go test has an explicit -timeout below its job's timeout-minutes|git|^\.github/workflows/|^hack/
-image-pins|actions: every image a script pulls pinned by digest|git|\.sh$|^\.github/|^hack/check-image-pins\.sh$
+workflow-script-modes|actions: every hack/ script a workflow runs directly is executable|git python3|^\.github/|^hack/
+go-test-timeouts|actions: every go test has an explicit -timeout below its job's timeout-minutes|git yaml|^\.github/workflows/|^hack/
+image-pins|actions: every image a script pulls pinned by digest|git yaml|\.sh$|^\.github/|^hack/check-image-pins\.sh$
 loadtest-l3-tenants|actions: load-test gate tenant count|git|^\.github/workflows/|^hack/check-loadtest-l3-tenants\.sh$
 osm-tile-policy|actions: the console keeps sending a Referer for map tiles|git|^frontend/|^hack/check-osm-tile-policy\.sh$
-ci-gate-complete|actions: ci-complete lists every other job|git|^\.github/workflows/ci\.yml$|^hack/check-ci-gate-complete\.sh$
-go-version-source|actions: every setup-go step takes its version from go.work|git|^\.github/|^go\.work$|^hack/check-go-version-source\.sh$
-upgrade-gate-paths|actions: the upgrade-drill path rule|git|^\.github/workflows/upgrade-gate\.yml$|^hack/check-upgrade-gate-paths\.sh$
+ci-gate-complete|actions: ci-complete lists every other job|git yaml|^\.github/workflows/ci\.yml$|^hack/check-ci-gate-complete\.sh$
+go-version-source|actions: every setup-go step takes its version from go.work|git yaml|^\.github/|^go\.work$|^hack/check-go-version-source\.sh$
+upgrade-gate-paths|actions: the upgrade-drill path rule|git yaml|^\.github/workflows/upgrade-gate\.yml$|^hack/check-upgrade-gate-paths\.sh$
 unity-metas|sim-traffic, demo-platform, demo-hud, towerpulse-model, harborpulse-model: committed .meta for every Unity asset|git|^(demos|sdks)/|^hack/check-unity-metas\.sh$
 docs-alert-coverage|docs: every shipped alert is named in every locale|git|^deploy/helm/|^docs/|^hack/check-docs-alert-coverage\.sh$
 transport-matrix|docs: transport capability matrix cells match the conformance results|git|^docs/|^hack/check-transport-matrix\.sh$
 dependabot-modules|self-tests: Dependabot covers every workspace module|git|^\.github/dependabot\.yml$|^go\.work$|/go\.mod$|^hack/check-dependabot-modules\.sh$
 evidence-pack-workflow|self-tests: evidence-pack workflow properties|git|^\.github/workflows/evidence-pack\.yml$|^hack/check-evidence-pack-workflow\.sh$
-oauth-discovery-routing|helm: OAuth discovery routing and issuer derivation|helm go|^deploy/helm/|^hack/check-oauth-discovery-routing\.sh$
+oauth-discovery-routing|helm: OAuth discovery routing and issuer derivation|helm go yaml|^deploy/helm/|^hack/check-oauth-discovery-routing\.sh$
 profile-workloads|helm: the workloads each profile renders|helm|^deploy/helm/|^hack/(check-profile-workloads\.sh|testdata/profile-workloads\.txt)$
 sparkplug-commands-chart|helm: Sparkplug command flag derivation|helm|^deploy/helm/|^hack/check-sparkplug-commands-chart\.sh$
-cnpg-chart-schema|helm: rendered CloudNativePG chart against the real CRD schemas|helm|^deploy/opentofu/modules/cnpg-cluster/|^hack/check-cnpg-chart-schema\.sh$
+cnpg-chart-schema|helm: rendered CloudNativePG chart against the real CRD schemas|helm yaml|^deploy/opentofu/modules/cnpg-cluster/|^hack/check-cnpg-chart-schema\.sh$
 broker-version-skew|opentofu: one nats-server version everywhere|go|^backend/broker/|^deploy/|/go\.mod$|^hack/check-broker-version-skew\.sh$
 chart-pins|opentofu: third-party charts pinned to an exact version|git|^deploy/opentofu/|^hack/check-chart-pins(-self-test)?\.sh$
 helm-release-history|opentofu: every helm_release bounds its history|git|^deploy/opentofu/|^hack/check-helm-release-history\.sh$
@@ -122,11 +123,11 @@ release-baselines|api-compat: release baseline refresh self-test|python3|^hack/(
 deprecation-window|api-compat: deprecation windows|go git-history|\.(graphql|graphqls)$|^hack/check-deprecation-window\.sh$
 csharp-api|api-compat: C# SDK public surface against the release baseline|dotnet git-history|^sdks/csharp/|^hack/check-csharp-api\.sh$
 unity-shared-sources|sim-traffic: Unity package source rules shared with the dotnet sidecar|git|^demos/shared/io\.devicechain\.sim-traffic/|^hack/check-unity-shared-sources\.sh$
-gke-extraction-plans|opentofu: GKE extraction no-op plan gate|tofu|^deploy/(gke|opentofu)/|^hack/check-gke-extraction-plans\.sh$
+gke-extraction-plans|opentofu: GKE extraction no-op plan gate|tofu python3|^deploy/(gke|opentofu)/|^hack/check-gke-extraction-plans\.sh$
 fleet-release-plans|opentofu: fleet prior-release no-op plans|linux tofu python3 go git|^deploy/(fleet/|opentofu/modules/gke-cluster/|internal/fleetrelease/)|^hack/(fixtures/fleet-release-state/|(check-fleet-release-plans|capture-fleet-release-state|api-baseline|changelog-base|tofu-roots)\.sh$)|^\.github/workflows/ci\.yml$
 perf-wallclock|perf and integration inventory guards|python3 git|_test\.go$|^\.github/workflows/(perf|ci|release)\.yml$|^hack/(check-no-untagged-wallclock\.(py|sh)|wallclock-allowlist\.txt|ci-test-inventory(-selftest)?\.py|check-perf-count\.sh|integration-tests\.sh|list-services\.sh)$
 pre-pr-coverage|self-tests: every CI guard runs here or is excluded with a reason|python3|^\.github/workflows/|^hack/(pre-pr\.sh|check-pre-pr-coverage\.py)$
-actionlint|actions: actionlint (with shellcheck)|actionlint shellcheck|^\.github/workflows/
+actionlint|actions: actionlint (with shellcheck)|actionlint|^\.github/workflows/
 EOF
 )
 # The two regexes above are spelled out inline in the table, which is what is matched; the
@@ -198,7 +199,7 @@ collect_changed() { # <base ref>; prints the file list, or fails when git cannot
 }
 
 # ---------------------------------------------------------------------------------------
-# Requirements. Prints the first unmet one with why; prints nothing when all are met.
+# Requirements. Prints the first skip reason and selects the tools each check needs.
 # ---------------------------------------------------------------------------------------
 ACTIONLINT=""
 find_actionlint() {
@@ -212,16 +213,43 @@ find_actionlint() {
   [ -n "$ACTIONLINT" ]
 }
 
-unmet() { # <needs...>
-  local n
+find_python() { # <module to import>
+  local probe="import $1" candidate
+  while IFS= read -r candidate; do
+    case "${candidate,,}" in */windowsapps/* | *\\windowsapps\\*) continue ;; esac
+    if "$candidate" -I -c "$probe" </dev/null >/dev/null 2>&1; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(
+    if [ -n "${PYTHON:-}" ]; then type -P -- "$PYTHON" || :; fi
+    if is_windows; then type -aP python3 python || :; else type -P python3 || :; fi
+  )
+  if is_windows && candidate="$(py -3 -I -c "$probe; import sys; print(sys.executable)" </dev/null 2>/dev/null)"; then
+    printf '%s\n' "${candidate%$'\r'}"
+    return 0
+  fi
+  return 1
+}
+
+unmet() { # <needs...>; stdout is the skip reason, a hard prerequisite failure goes to stderr
+  local n module interpreter
   for n in "$@"; do
     case "$n" in
       go | node | helm | shellcheck | openssl | jq | tofu | dotnet)
         command -v "$n" >/dev/null 2>&1 || { echo "$n is not on PATH"; return; } ;;
-      python3)
-        python3 -c 'import sys' >/dev/null 2>&1 || { echo "python3 is not runnable"; return; } ;;
-      yaml)
-        python3 -c 'import yaml' >/dev/null 2>&1 || { echo "python3 has no PyYAML (pip install pyyaml)"; return; } ;;
+      python3 | yaml)
+        module=sys
+        if [ "$n" = yaml ]; then module=yaml; fi
+        if ! interpreter="$(find_python "$module")"; then
+          if [ "$n" = yaml ]; then
+            echo "No Python 3 can import PyYAML. Run 'python -m pip install PyYAML' in your Python environment and set PYTHON to its executable." >&2
+            return 1
+          fi
+          echo "Python 3 is not runnable (set PYTHON to its executable)"
+          return 0
+        fi
+        export PYTHON="$interpreter" ;;
       git)
         git rev-parse --git-dir >/dev/null 2>&1 || { echo "no git metadata (the script enumerates tracked files)"; return; } ;;
       linux)
@@ -235,7 +263,12 @@ unmet() { # <needs...>
             || { echo "no release tag reachable (git fetch --tags, or set DC_BASELINE_TAG)"; return; }
         fi ;;
       actionlint)
-        find_actionlint || { echo "actionlint is not installed (go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12)"; return; } ;;
+        if is_windows; then
+          command -v docker >/dev/null 2>&1 || { echo "Docker with Linux containers is required for actionlint on Windows; CI runs this check"; return; }
+        else
+          find_actionlint || { echo "actionlint is not installed (go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12)"; return; }
+          command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck is not on PATH"; return; }
+        fi ;;
       *) echo "unknown requirement $n (a bug in this script)"; return ;;
     esac
   done
@@ -560,12 +593,9 @@ run_shellcheck() {
   hack/shellcheck.sh
 }
 
-# CI lints every workflow. Here only the changed ones, when the diff is known: an unchanged
-# workflow cannot start failing, and actionlint spawns shellcheck once per run: block, which
-# on Windows takes well over ten minutes for ci.yml alone.
+# CI lints every workflow. Here only the changed ones, when the diff is known.
 run_actionlint() {
   local files=() f sc
-  find_actionlint
   if [ "${PREPR_ALL:-0}" != 1 ] && [ -n "$CHANGED" ]; then
     while IFS= read -r f; do
       [ -f "$f" ] && files+=("$f")
@@ -573,13 +603,18 @@ run_actionlint() {
     [ "${#files[@]}" -gt 0 ] || { echo "no changed workflow file left to lint (deleted only)"; return 0; }
     echo "+ actionlint on the ${#files[@]} changed workflow file(s); CI lints them all"
   fi
-  sc="$(command -v shellcheck)"
-  # Git Bash can return an extensionless WinGet link. Give native actionlint
-  # the resolved executable, including its .exe suffix.
-  if is_windows && [ -f "$sc.exe" ]; then
-    sc="$(cygpath -am "$(readlink -f "$sc.exe")")"
+  if is_windows; then
+    # v1.7.12 writes each script into the pipe before starting ShellCheck (upstream #651).
+    # A large run: block fills the Windows pipe and stalls. Use the same release with
+    # bundled ShellCheck in a Linux container, as the Windows lane gate does.
+    local image='rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667'
+    MSYS2_ARG_CONV_EXCL='*' docker run --rm --network none \
+      -v "$(cygpath -am "$ROOT"):/repo:ro" -w /repo "$image" \
+      -shellcheck=/usr/local/bin/shellcheck "${files[@]}"
+  else
+    sc="$(command -v shellcheck)"
+    "$ACTIONLINT" -shellcheck="$sc" "${files[@]}"
   fi
-  "$ACTIONLINT" -shellcheck="$sc" "${files[@]}"
 }
 
 # ---------------------------------------------------------------------------------------
@@ -608,34 +643,48 @@ build_runner() {
 # instead. Its stdin is a private cancellation pipe, never the caller's stdin.
 # Keep stdout on the original file (fd 3), not the unread coprocess pipe.
 supervise() {
-  local pid fd rc=0
-  coproc { exec "$runner" "$BASH" hack/pre-pr.sh --exec-one "$@" >&3; }
+  local pid fd interrupted=0 rc=0
+  : >"$logs/skip" || return
+  rm -f "$logs/done" || return
+  coproc { exec "$runner" "$BASH" hack/pre-pr.sh --exec-one "$1" "$logs/skip" "$logs/done" >&3; }
   pid=$!
   # shellcheck disable=SC2034 # read by the trap, which closes the private cancellation pipe
   fd=${COPROC[1]}
-  trap 'exec {fd}>&-; wait "$pid" || :; exit 130' INT TERM HUP
+  trap 'exec {fd}>&-; wait "$pid" || :; interrupted=1' INT TERM HUP
   wait "$pid" || rc=$?
   trap - INT TERM HUP
+  if [ "$interrupted" = 1 ]; then return 130; fi
+  # A child can end before the check completes even when wait reports success.
+  if [ "$rc" = 0 ] && [ ! -e "$logs/done" ] && [ ! -s "$logs/skip" ]; then
+    echo "check exited before recording completion" >&2
+    return 1
+  fi
   return "$rc"
 } 3>&1
 
 # Internal: run one check's commands in a fresh bash, so set -e applies inside them (a
 # function invoked under `||` or `if` would run with -e silently off).
-run_one() { # <name> [skip reason file]
-  local fn="run_${1//-/_}" why
-  if [ -n "${2:-}" ]; then
-    # shellcheck disable=SC2046 # the needs field is a space-separated word list
-    why="$(unmet $(check_field "$1" 3))"
-    if [ -n "$why" ]; then
-      printf '%s\n' "$why" >"$2"
-      return 0
-    fi
-  fi
+run_one() { # <name> <skip reason file> <completion file>
+  local fn="run_${1//-/_}" needs=() shim
   CHANGED="${PREPR_CHANGED:-}"
   declare -F "$fn" >/dev/null || { echo "no such check: $1" >&2; exit 2; }
   # Windows Python reads files as cp1252 by default; CI (Linux) is UTF-8. Make the guards agree.
   export PYTHONUTF8=1
+  read -ra needs <<<"$(check_field "$1" 3)"
+  unmet "${needs[@]}" >"$2"
+  if [ -s "$2" ]; then return 0; fi
+  case " ${needs[*]} " in
+    *" python3 "* | *" yaml "*)
+      # Some guards exec python3. A shell function alone does not reach them.
+      if [ "$PYTHON" != "$(type -P python3 || :)" ]; then
+        shim="$(dirname "$2")"
+        printf '%s\n' '#!/usr/bin/env bash' 'exec "$PYTHON" "$@"' >"$shim/python3"
+        chmod +x "$shim/python3"
+        export PATH="$shim:$PATH"
+      fi ;;
+  esac
   "$fn"
+  : >"$3"
 }
 
 hint_for() { # <log>: one line of help for the failures that are about the machine, not the change
@@ -666,7 +715,10 @@ main() {
         build_runner
         rc=0
         supervise "$2" || rc=$?
-        if [ "$rc" = 124 ]; then echo "TIMED OUT  $2 (${DC_PREPR_TIMEOUT-10m})" >&2; fi
+        if [ "$rc" = 124 ]; then echo "FAIL  $2 (TIMED OUT after ${DC_PREPR_TIMEOUT-10m})" >&2
+        elif [ "$rc" != 0 ]; then echo "FAIL  $2 (exit $rc)" >&2
+        elif [ -s "$logs/skip" ]; then echo "SKIP  $2 NOT verified here: $(<"$logs/skip")"
+        fi
         exit "$rc" ;;
       -h | --help) usage ;;
       *) echo "unknown argument: $1" >&2; usage ;;
@@ -714,13 +766,12 @@ main() {
   [ "${#selected[@]}" -gt 0 ] || { echo "pre-pr: no check selected by this diff ($total available; --all runs them)"; exit 0; }
 
   build_runner
-  local start log status
+  local start log detail
   for n in "${selected[@]}"; do
     log="$logs/$n.log"
-    : >"$logs/skip"
     start=$SECONDS
     rc=0
-    supervise "$n" "$logs/skip" >"$log" 2>&1 || rc=$?
+    supervise "$n" >"$log" 2>&1 || rc=$?
     if [ "$rc" = 0 ] && [ -s "$logs/skip" ]; then
       printf 'SKIP  %-24s NOT verified here: %s\n' "$n" "$(<"$logs/skip")"
       skipped+=("$n")
@@ -728,9 +779,9 @@ main() {
       printf 'PASS  %-24s (%ss)\n' "$n" "$((SECONDS - start))"
       passed+=("$n")
     else
-      status=FAIL
-      if [ "$rc" = 124 ]; then status='TIMED OUT'; fi
-      printf '%s  %-24s (%ss, exit %s) -- %s; last 40 lines:\n' "$status" "$n" "$((SECONDS - start))" "$rc" "$(check_field "$n" 2)"
+      detail=""
+      if [ "$rc" = 124 ]; then detail=', TIMED OUT'; fi
+      printf 'FAIL  %-24s (%ss, exit %s%s) -- %s; last 40 lines:\n' "$n" "$((SECONDS - start))" "$rc" "$detail" "$(check_field "$n" 2)"
       tail -n 40 "$log" | sed 's/^/      | /'
       hint_for "$log"
       failed+=("$n")
@@ -739,6 +790,7 @@ main() {
       sed 's/^/      ! /' "$PREPR_NOTES"
       : >"$PREPR_NOTES"
     fi
+    if [ "$rc" = 130 ]; then return 130; fi
   done
 
   echo

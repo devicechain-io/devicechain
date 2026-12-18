@@ -58,9 +58,10 @@ between versions.
 
 ## Verifying a release
 
-From `v0.25.0`, every container image and the Helm chart a release publishes is signed (keyless, with
-Sigstore, bound to this repository's release workflow) and carries an SBOM and SLSA build
-provenance. To check a release, fetch the script from the tag you are verifying and run it:
+From `v0.25.0`, every container image and Helm chart a release publishes carries a keyless Sigstore
+signature bound to this repository's release workflow and SLSA build provenance. Each image also
+carries an SBOM. From `v1.18.0-rc.1`, the release publishes both the instance and fleet Helm charts.
+To check a release, fetch the script from its tag and run it.
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/devicechain-io/devicechain/v0.25.0/hack/verify-release-signatures.sh
