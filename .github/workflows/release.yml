@@ -960,6 +960,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      attestations: read # a ceiling only: the ordinary path runs no step that reads it
       actions: read # permission ceiling for the reusable claims job
     uses: ./.github/workflows/upgrade-gate.yml
     with:
@@ -988,6 +989,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      attestations: read # the claims job verifies both CLIs' provenance
       actions: read # permission ceiling for the reusable claims job
     uses: ./.github/workflows/upgrade-gate.yml
     with:

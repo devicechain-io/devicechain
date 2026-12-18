@@ -52,10 +52,37 @@ type ReadinessEvidence struct {
 // ReadinessProbe identifies the process addressed by the writer census. The
 // chart supplies the Pod UID through the downward API.
 func ReadinessProbe(tenant string) ReadinessEvidence {
-	// Neither owner yet implements enforcement at every effect boundary.
-	// Never infer support from a successful SHADOW read or an installed guard.
-	return ReadinessEvidence{Tenant: tenant, WriterUID: os.Getenv("DC_POD_UID"),
-		WriterProtocol: WriterProtocol, CanEnforce: false, Transports: []string{}, Paths: []string{}}
+	return writerProbe(tenant, "", WriterProtocol, false)
+}
+
+// OwnerReadinessProbe includes the capabilities of the authenticated owner.
+// An unscoped probe never advertises enforcement.
+func OwnerReadinessProbe(tenant, area string) ReadinessEvidence {
+	return writerProbe(tenant, area, WriterProtocol, control.Enforced)
+}
+
+// gatedTransports names the transports whose every send passes the command
+// dispatch gate. Add a transport in the change that connects its sender to the
+// gate, never before: an owner that lists one it does not gate would let a
+// tenant activate with a path that ignores its holds. None is connected yet, so
+// WriterBlocker refuses activation even with the build switch on.
+var gatedTransports = []string{}
+
+// Only the protocol-2 candidate can advertise enforcement. The build switch
+// is independent of policy, guard installation and the operator's request.
+func writerProbe(tenant, area string, protocol int32, enabled bool) ReadinessEvidence {
+	out := ReadinessEvidence{Tenant: tenant, WriterUID: os.Getenv("DC_POD_UID"),
+		WriterProtocol: protocol, Transports: []string{}, Paths: []string{}}
+	if enabled && protocol == 2 {
+		switch area {
+		case DeviceManagement:
+			out.CanEnforce = true
+		case CommandDelivery:
+			out.CanEnforce = true
+			out.Transports = append(out.Transports, gatedTransports...)
+		}
+	}
+	return out
 }
 
 // WriterBlocker checks one process, including replicas that supply no store
@@ -220,7 +247,7 @@ func (j *Journal) admitReadiness(now func() time.Time) (release func(), ok bool)
 func (j *Journal) ReadReadiness(ctx context.Context, tenant string, guard GuardContract,
 	owner func(*gorm.DB, time.Time, *ReadinessEvidence) error,
 ) (ReadinessEvidence, error) {
-	out := ReadinessProbe(tenant)
+	out := OwnerReadinessProbe(tenant, guard.Schema)
 	if routed, ok := core.TenantFromContext(ctx); !ok || tenant == "" || routed != tenant || core.IsSystemContext(ctx) {
 		return out, core.ErrNoTenant
 	}

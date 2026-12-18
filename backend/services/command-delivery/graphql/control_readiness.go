@@ -15,7 +15,7 @@ func (r *SchemaResolver) ControlAdmissionReadinessEvidence(ctx context.Context, 
 		return nil, err
 	}
 	if args.ProbeOnly {
-		return &controljournal.ReadinessEvidenceResolver{Evidence: controljournal.ReadinessProbe(tenant)}, nil
+		return &controljournal.ReadinessEvidenceResolver{Evidence: controljournal.OwnerReadinessProbe(tenant, controljournal.CommandDelivery)}, nil
 	}
 	evidence, err := r.GetApi(ctx).ControlReadiness(ctx, tenant)
 	return &controljournal.ReadinessEvidenceResolver{Evidence: evidence}, err

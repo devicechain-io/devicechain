@@ -12,6 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestNoOTAReaderKeepsShadow(t *testing.T) {
+	e := newUpdateEnv(t)
+	require.NoError(t, e.api.admitUpdate(tenantCtx("acme"), "device", "target"))
+}
+
 func TestUpdateControlGrantDrain(t *testing.T) {
 	e := newUpdateEnv(t)
 	ctx := tenantCtx("acme")
