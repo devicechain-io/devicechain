@@ -1,0 +1,100 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package iam
+
+import (
+	"context"
+	"errors"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"gorm.io/gorm"
+)
+
+func (c *Coordinator) Status(ctx context.Context, tenant string) (*ControlStatus, error) {
+	return c.status(ctx, journalKey{tenant: tenant})
+}
+
+func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatus, error) {
+	var out *ControlStatus
+	err := c.store.ReadSnapshot(ctx, func(ctx context.Context) error {
+		t, err := c.store.TenantByToken(ctx, key.tenant)
+		if err != nil {
+			return err
+		}
+		if t.PurgeState.Deleted() || key.incarnation != 0 && key.incarnation != t.ID {
+			return errActivationFenced
+		}
+		db := c.store.sys(ctx)
+		var row journalRequest
+		q := db.Where("tenant_id = ? AND incarnation = ?", key.tenant, t.ID)
+		if key.id != "" {
+			q = q.Where("request_id = ?", key.id)
+		}
+		err = q.Order("epoch DESC").Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) && key.id == "" {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if key.id == "" && row.Target == control.ModeEnforce && row.FinishedAt == nil {
+			pending, err := row.pending(db)
+			if err != nil {
+				return err
+			}
+			if pending.AfterEpoch != 0 {
+				out = &ControlStatus{Tenant: key.tenant, RequestID: pending.RequestID, Target: control.ModeShadow, Effective: control.ModeShadow, Phase: "QUEUED", Revision: row.Revision + 1, Fenced: true}
+				return nil
+			}
+		}
+		policy, err := c.store.ControlAdmissionPolicy(ctx, key.tenant)
+		if err != nil {
+			return err
+		}
+		status := &ControlStatus{Tenant: key.tenant, RequestID: row.RequestID, Phase: row.Phase, Target: row.Target,
+			Epoch: row.Epoch, Revision: row.Revision, Effective: control.ModeShadow, Fenced: row.Phase != completeActivation}
+		out = status
+		set, _, err := c.proofs(db, row)
+		if err != nil {
+			return err
+		}
+		status.DeviceAck = set.has(cj.DeviceManagement, cj.ReceiptAck)
+		status.CommandAck = set.has(cj.CommandDelivery, cj.ReceiptAck)
+		if row.Phase != completeActivation || row.Target != control.ModeEnforce {
+			return nil
+		}
+		status.Fenced = true
+		if !c.canEnforce || row.FinishedAt == nil || !t.Enabled || policy.Requested != control.ModeEnforce ||
+			policy.Revision != row.ExpectedRevision+1 || policy.InstanceRevision != row.Revision-policy.Revision ||
+			!status.DeviceAck || !status.CommandAck || !set.has(cj.UserManagement, cj.ReceiptRelease) ||
+			!set.has(cj.DeviceManagement, cj.ReceiptReleased) || !set.has(cj.CommandDelivery, cj.ReceiptReleased) {
+			return nil
+		}
+		var later int64
+		if err := db.Model(&journalRequest{}).Where("tenant_id = ? AND incarnation = ? AND epoch > ?", key.tenant, t.ID, row.Epoch).Count(&later).Error; err != nil {
+			return err
+		}
+		if later != 0 {
+			return nil
+		}
+		// A placement change invalidates even a complete set of old receipts.
+		// The repeatable read already fixes this snapshot, so avoid FOR SHARE.
+		if c.store.db.Microservice != nil {
+			var cfg PartitionConfig
+			if err := db.First(&cfg, partitionConfigID).Error; err != nil {
+				return err
+			}
+			if cfg.Generation != row.PlacementEpoch {
+				return nil
+			}
+		}
+		status.Active, status.Fenced, status.Effective = true, false, control.ModeEnforce
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

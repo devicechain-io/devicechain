@@ -85,6 +85,23 @@ var unservedDocuments = map[string]bool{
 	"sharedHistory":    true,
 }
 
+// pendingOwnerDocuments are client documents whose SERVER side has not shipped yet, keyed by
+// operation name. User management's claims activation coordinator defines the owner
+// contract (backend/services/user-management/internal/claimreadiness/activation.go) and
+// calls it on device-management and command-delivery, which do not serve it in this
+// build. The calls are unreachable here: they are made only for an unfinished
+// activation, and enforcement stays off (control.Enforced is false), so no request that
+// needs an owner can be created. The exemption retires itself: once any served schema
+// accepts one of these documents, the sweep fails until its entry is removed.
+//
+// The contract's ControlActivationReceipt mutation is not listed because it does not need
+// to be: a mutation is currently accepted by any served schema that declares no Mutation
+// type (event-management's and outbound-connectors' admin schemas), so this sweep cannot
+// tell it is unserved.
+var pendingOwnerDocuments = map[string]bool{
+	"ControlActivationIdentity": true,
+}
+
 // servedSchemaUnderTest is one served schema file, parsed as a service parses it.
 type servedSchemaUnderTest struct {
 	path   string
@@ -407,6 +424,12 @@ func measureClientDocuments(t *testing.T) (all []measured, unmatched []string, p
 			all = append(all, m)
 		}
 		if !found && unservedDocuments[opName(d.text)] {
+			continue
+		}
+		if pendingOwnerDocuments[opName(d.text)] {
+			if found {
+				unmatched = append(unmatched, fmt.Sprintf("%s: %s is now served; remove it from pendingOwnerDocuments", d.where, opName(d.text)))
+			}
 			continue
 		}
 		if !found {

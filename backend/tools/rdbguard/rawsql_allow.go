@@ -646,6 +646,10 @@ var rawSQLAllowList = []siteEntry{
 			"constant owned by tenantpurge; system path",
 	},
 	{
+		Path: "backend/services/user-management/iam/control_admission_policy.go", Func: "Store.SetInstanceControlAdmissionPolicy", Count: 1,
+		Why: "a fixed LOCK TABLE serializes instance policy writes with admissions before checking for open or enforcing tenants. It accesses no rows.",
+	},
+	{
 		Path: "backend/services/user-management/iam/control_activation.go", Func: "Store.advanceActivation", Count: 1,
 		Why: "a fixed LOCK TABLE in SHARE mode reads and writes no rows. It serializes activation with instance " +
 			"default inserts, including the first revision, which has no existing row to lock. Policy reads bind tenant_id.",

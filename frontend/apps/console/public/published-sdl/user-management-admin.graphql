@@ -1792,6 +1792,11 @@ type Query {
         """The tenant whose admission readiness to examine."""
         tenant: String!
     ): TenantControlAdmissionReadiness!
+    """Latest durable activation for this tenant, if any. Requires tenant:read."""
+    tenantControlActivation(
+        """Tenant token."""
+        tenant: String!
+    ): ControlActivationStatus
     """Read the instance default for control admission. Requires settings:read."""
     instanceControlAdmissionPolicy: ControlAdmissionInstancePolicy!
     """
@@ -1918,6 +1923,48 @@ type Query {
     first, for a superuser to approve or reject. Requires user:read.
     """
     ssoLinkRequests: [SsoLinkRequest!]!
+}
+
+"""An operator request bound to a single tenant and policy revision."""
+input ControlActivationRequest {
+    """Tenant token."""
+    tenant: String!
+    """Current decimal tenant policy revision."""
+    expectedRevision: String!
+    """Current decimal combined policy revision."""
+    expectedEffectiveRevision: String!
+    """Unique retry key for this tenant and request."""
+    requestId: String!
+    """Reason to include in the audit journal."""
+    reason: String!
+}
+
+"""Progress of one operator request. A blocked preflight allocates no epoch."""
+type ControlActivationStatus {
+    """Tenant token."""
+    tenant: String!
+    """Operator's retry key."""
+    requestId: String!
+    """Current barrier, COMPLETE or BLOCKED."""
+    phase: String!
+    """Mode requested by this operation."""
+    requestedMode: String!
+    """Last verified mode. Check fenced before relying on it."""
+    effectiveMode: String!
+    """Decimal operation epoch, absent when none was allocated."""
+    epoch: String
+    """Decimal effective revision for the operation."""
+    revision: String!
+    """Whether enforcement is verified and released."""
+    active: Boolean!
+    """Whether the operation still requires recovery or more evidence."""
+    fenced: Boolean!
+    """Whether device management acknowledged this epoch."""
+    deviceAcknowledged: Boolean!
+    """Whether command delivery acknowledged this epoch."""
+    commandAcknowledged: Boolean!
+    """Readiness failures that prevented admission."""
+    blockers: [ControlAdmissionReadinessBlocker!]!
 }
 
 """A read-only assessment of a tenant's claims admission prerequisites."""
@@ -2638,6 +2685,16 @@ type Mutation {
         """(Preview: may change in a minor release.) True to suspend agent actions in the tenant; false to restore its own policy."""
         suspended: Boolean!
     ): AdminTenantAgentActuation!
+    """Check prerequisites and request enforcement. Requires tenant:write."""
+    requestTenantControlEnforcement(
+        """Audited request with the current policy revisions."""
+        request: ControlActivationRequest!
+    ): ControlActivationStatus!
+    """Explicitly return to SHADOW without an activation preflight. Requires tenant:write."""
+    returnTenantControlToShadow(
+        """Audited request with the current policy revisions."""
+        request: ControlActivationRequest!
+    ): ControlActivationStatus!
     """Request INHERIT or SHADOW using the current decimal revision. Requires tenant:write."""
     setTenantControlAdmissionPolicy(
         """The tenant whose policy to update."""

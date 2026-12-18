@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
-	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-user-management/schema"
@@ -22,6 +22,8 @@ import (
 
 func TestControlAdmissionPolicyCASAndPurgeOnPostgres(t *testing.T) {
 	s := newPlacementPostgres(t)
+	_, initErr := s.EnsurePlacement(t.Context(), partition.DefaultP)
+	require.NoError(t, initErr)
 	ctx := context.Background()
 	db := s.sys(ctx)
 	tier := seedTier(t, s, "it-tier")
@@ -55,13 +57,10 @@ func TestControlAdmissionPolicyCASAndPurgeOnPostgres(t *testing.T) {
 	require.NoError(t, schema.NewControlActivationSchema().Migrate(db))
 	results = make(chan error, 2)
 	for _, token := range []string{"a", "b"} {
-		tenant, err := s.TenantByToken(ctx, token)
-		require.NoError(t, err)
-		req := activationRequest{PolicyStamp: control.PolicyStamp{Tenant: token, Revision: 1},
-			Incarnation: tenant.ID, Step: prepareActivation, Actor: "operator", Reason: "fixture"}
+		req := requested(token)
 		for range 2 {
 			wg.Go(func() {
-				_, err := s.advanceActivation(ctx, req)
+				_, err := testCoordinator(s).Request(ctx, req)
 				results <- err
 			})
 		}
@@ -90,70 +89,51 @@ func TestControlAdmissionPolicyCASAndPurgeOnPostgres(t *testing.T) {
 	// An instance default is appended without locking any tenant row. A prepare that overlaps an
 	// uncommitted first default must wait for it and then see the effective revision it moved,
 	// not prepare the revision that default is about to supersede.
-	tenant, err := s.TenantByToken(ctx, "b")
-	require.NoError(t, err)
-	req := activationRequest{PolicyStamp: control.PolicyStamp{Tenant: "b", Revision: 1},
-		Incarnation: tenant.ID, Step: prepareActivation, Actor: "operator", Reason: "fixture"}
-	_, err = s.advanceActivation(ctx, req)
-	require.NoError(t, err, "counterweight: the retry is accepted before the default moves")
-	checkActivationWaitsForInstanceWriter(t, s, req)
+	var row journalRequest
+	require.NoError(t, db.Where("tenant_id = ?", "b").Take(&row).Error)
+	checkActivationWaitsForInstanceWriter(t, s, row)
 }
 
-func finalAckFixture(t *testing.T) (*Store, activationRequest) {
-	t.Helper()
+func finalAckFixture(t *testing.T) (*Store, journalRequest) {
 	s := newPlacementPostgres(t)
 	ctx := t.Context()
-	tier := seedTier(t, s, "it-tier")
-	tenant := Tenant{Token: "acme", Enabled: true, TierID: tier.ID}
-	require.NoError(t, s.CreateTenant(ctx, &tenant))
-	_, err := s.SetControlAdmissionPolicy(ctx, tenant.Token, control.ModeShadow, 0, "operator", "fixture")
+	_, err := s.EnsurePlacement(ctx, partition.DefaultP)
 	require.NoError(t, err)
-	req := activationRequest{PolicyStamp: control.PolicyStamp{Tenant: tenant.Token, Revision: 1},
-		Incarnation: tenant.ID, Actor: "operator", Reason: "fixture", WritersIdle: true, GrantsClear: true}
-	for _, step := range []string{prepareActivation, quiesceActivation, commitActivation, controljournal.DeviceManagement} {
-		req.Step = step
-		p, err := s.advanceActivation(ctx, req)
-		require.NoError(t, err)
-		require.True(t, p.fenced())
-		req.Epoch = p.Epoch
+	tier := seedTier(t, s, "it-tier")
+	require.NoError(t, s.CreateTenant(ctx, &Tenant{Token: "acme", Enabled: true, TierID: tier.ID}))
+	_, err = s.SetControlAdmissionPolicy(ctx, "acme", control.ModeShadow, 0, "operator", "fixture")
+	require.NoError(t, err)
+	c := testCoordinator(s)
+	_, err = c.Request(ctx, requested("acme"))
+	require.NoError(t, err)
+	for range 3 {
+		require.NoError(t, c.Resume(ctx))
 	}
-	req.Step = controljournal.CommandDelivery
-	return s, req
+	var row journalRequest
+	require.NoError(t, s.sys(ctx).Take(&row).Error)
+	require.Equal(t, commitActivation, row.Phase)
+	return s, row
 }
 
 func TestFinalAckRejectsOuterTransactionOnPostgres(t *testing.T) {
-	s, req := finalAckFixture(t)
+	s, row := finalAckFixture(t)
 	ctx := t.Context()
 	require.NoError(t, s.InTransaction(ctx, func(tx *Store) error {
 		require.NoError(t, tx.sys(ctx).Exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").Error)
-		// Freeze the outer snapshot, then let an old pod supersede the revision
-		// on another connection before the coordinator takes its SHARE lock.
-		_, err := tx.TenantByToken(ctx, req.Tenant)
-		require.NoError(t, err)
-		_, err = s.SetInstanceControlAdmissionPolicy(ctx, control.ModeShadow, 0, "operator", "first default")
-		require.NoError(t, err)
-		p, err := tx.advanceActivation(ctx, req)
-		require.ErrorIs(t, err, errActivationFenced)
-		require.Zero(t, p)
+		require.ErrorIs(t, tx.advanceActivation(ctx, row.key(), nil), errActivationFenced)
 		return nil
 	}))
-	var receipts int64
-	require.NoError(t, s.sys(ctx).Model(&activationEvent{}).
-		Where("tenant_id = ? AND step = ?", req.Tenant, req.Step).Count(&receipts).Error)
-	require.Zero(t, receipts)
 }
 
 func TestFinalAckWaitsForInstanceWriterOnPostgres(t *testing.T) {
-	s, req := finalAckFixture(t)
-	ctx := t.Context()
-	checkActivationWaitsForInstanceWriter(t, s, req)
+	s, row := finalAckFixture(t)
+	checkActivationWaitsForInstanceWriter(t, s, row)
 	var receipts int64
-	require.NoError(t, s.sys(ctx).Model(&activationEvent{}).
-		Where("tenant_id = ? AND step = ?", req.Tenant, req.Step).Count(&receipts).Error)
+	require.NoError(t, s.sys(t.Context()).Model(&activationEvent{}).Where("tenant_id = ? AND step = ?", row.TenantId, "command-delivery").Count(&receipts).Error)
 	require.Zero(t, receipts, "the superseded final receipt must not be durable")
 }
 
-func checkActivationWaitsForInstanceWriter(t *testing.T, s *Store, req activationRequest) {
+func checkActivationWaitsForInstanceWriter(t *testing.T, s *Store, req journalRequest) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -171,12 +151,15 @@ func checkActivationWaitsForInstanceWriter(t *testing.T, s *Store, req activatio
 		var pid int
 		require.NoError(t, conn.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
 		reader := NewStore(&rdb.RdbManager{Database: conn})
-		var progress activationProgress
+
 		done := make(chan error, 1)
 		go func() {
-			var err error
-			progress, err = reader.advanceActivation(ctx, req)
-			done <- err
+			done <- reader.advanceActivation(ctx, req.key(), func(_ *gorm.DB, p ControlAdmissionPolicyRevision, _ rdb.EvidencePlacement) error {
+				if p.InstanceRevision != req.ExpectedEffectiveRevision-req.ExpectedRevision {
+					return ErrControlAdmissionPolicyRevision
+				}
+				return nil
+			})
 		}()
 		require.Eventually(t, func() bool {
 			var blocked bool
@@ -187,7 +170,7 @@ WHERE pid = ? AND relation = 'iam_control_admission_policy_revisions'::regclass
 		}, 10*time.Second, 10*time.Millisecond, "coordinator must block behind the instance insert")
 		require.NoError(t, writer.Commit().Error)
 		require.ErrorIs(t, <-done, ErrControlAdmissionPolicyRevision)
-		require.True(t, progress.fenced())
+
 		return nil
 	}))
 }

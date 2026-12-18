@@ -6,6 +6,8 @@ package graphql
 import (
 	"context"
 
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
@@ -15,6 +17,7 @@ const ContextClaimsReadinessKey = gqlcore.ContextKey("claims-readiness")
 
 type ControlAdmissionReadinessResolver struct {
 	tenant, mode string
+	active       bool
 	blockers     []controljournal.ReadinessBlocker
 }
 
@@ -25,9 +28,7 @@ func (r *ControlAdmissionReadinessResolver) Prepared() bool {
 	return r.blockers != nil && len(r.blockers) == 0
 }
 
-// No verified activation is served in this build. Even a clean census is
-// advisory and cannot establish a committed, acknowledged epoch.
-func (r *ControlAdmissionReadinessResolver) Active() bool { return false }
+func (r *ControlAdmissionReadinessResolver) Active() bool { return r.active }
 
 func (r *ControlAdmissionReadinessResolver) Blockers() []*ControlAdmissionBlockerResolver {
 	result := make([]*ControlAdmissionBlockerResolver, 0, len(r.blockers))
@@ -46,11 +47,25 @@ func (r *ControlAdmissionBlockerResolver) Code() string    { return r.blocker.Co
 func (r *ControlAdmissionBlockerResolver) Subject() string { return r.blocker.Subject }
 
 func (r *AdminResolver) TenantControlAdmissionReadiness(ctx context.Context, args struct{ Tenant string }) (*ControlAdmissionReadinessResolver, error) {
+	if _, err := controlOperator(ctx, auth.TenantRead); err != nil {
+		return nil, err
+	}
 	policy, err := r.TenantControlAdmissionPolicy(ctx, args)
 	if err != nil {
 		return nil, err
 	}
+	active := false
+	if policy.policy.Requested == control.ModeEnforce {
+		status, err := r.TenantControlActivation(ctx, args)
+		if err != nil {
+			return nil, err
+		}
+		active = status != nil && status.Active() && status.Revision() == policy.EffectiveRevision()
+	}
 	mode, err := policy.EffectiveMode()
+	if active {
+		mode, err = string(control.ModeEnforce), nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -63,5 +78,5 @@ func (r *AdminResolver) TenantControlAdmissionReadiness(ctx context.Context, arg
 		blockers = controljournal.AssessReadiness(args.Tenant, policy.EffectiveRevision(), nil,
 			[]controljournal.ReadinessBlocker{{Area: "user-management", Code: "READINESS_EVIDENCE_UNAVAILABLE"}})
 	}
-	return &ControlAdmissionReadinessResolver{tenant: args.Tenant, mode: mode, blockers: blockers}, nil
+	return &ControlAdmissionReadinessResolver{tenant: args.Tenant, mode: mode, blockers: blockers, active: active}, nil
 }
