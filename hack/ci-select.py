@@ -164,6 +164,8 @@ READERS = [
         # executor_apiserver_test.go and executor_absence_apiserver_test.go install the release
         # CRDs in envtest.
         "backend/k8s/config/crd/bases/**",
+        # chartdownload_test.go reads the cases the CI shim is pinned to.
+        "hack/testdata/chart-download-errors.json",
         # instance_coexistence_test.go installs the shared v1.15 Instance CRD.
         "backend/k8s/testdata/v1.15/core.devicechain.io_instances.yaml",
         "hack/harborpulse-rig.sh",  # valuesoverlay_test.go: the rig's --values heredoc
