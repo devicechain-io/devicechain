@@ -210,12 +210,21 @@ earlier release's `dcctl executor enroll` is refused at the enrollment, but it m
 pointed the executor at its own image, which then reports `ProtocolUnsupported`; run this
 release's `dcctl executor enroll` again to put it back.
 
-`bootstrap` and `upgrade` refuse an instance with a non-terminal InstanceOperation; `destroy`
-warns and proceeds so recovery stays possible. Wait for the executor's verdict, or use
-`dcctl executor unenroll --force`, which also closes pending requests when no executor is enrolled.
-The refusal names `kubectl delete instanceoperation <name>` for each request as another remedy.
-This is detection, not a lock. AB6 does not cover `dcctl install`: it prepares a cluster,
-and this Preview refuses Install requests anyway.
+`bootstrap`, `upgrade`, area changes, `destroy`, `instances release` and `instances reclaim`
+stop for conflicting InstanceOperations even without enrollment. Only `Refused`, `Failed` and
+`Succeeded` on protocols 1 and 2 count as terminal. Stop dispatch before unenrolling.
+`dcctl executor unenroll --force` can refuse only requests on those protocols with an empty
+or `Pending` phase. For a newer protocol or target-owned infrastructure state, use the matching release.
+
+If the executor is permanently gone, follow `dcctl executor unenroll --help`. Prevent restarts,
+verify all work has stopped and reconcile state before retiring an orphan. Archive the operation
+and require its UID and resourceVersion on deletion. Lease expiry alone cannot prove work stopped.
+
+These commands also read the `dcctl-infra-custody` ConfigMap in the operator namespace
+(`dc-k8s-system`). No release writes it yet. Its format is `version: "1"` plus one
+`instance.<name>: target` entry for each instance whose infrastructure state the target holds.
+An absent ConfigMap changes nothing. If it lists the instance, or names a version, key or owner
+this release does not know, or cannot be read, the command stops. Do not create or edit it by hand.
 
 ### Bootstrap requests {#executor-bootstrap-requests}
 

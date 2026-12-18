@@ -510,6 +510,9 @@ func takeSettledRemovalClaim(ctx context.Context, kubeContext string, st *State,
 		if err := requireOperatorFor(ctx, kubeContext, "an upgrade", InstallCommand(provider.Name(), binding)); err != nil {
 			return err
 		}
-		return precheckPendingRelease(st)
+		if err := precheckPendingRelease(st); err != nil {
+			return err
+		}
+		return refusePendingOperationFor(ctx, kubeContext, st.Instance, "an area removal")
 	})
 }

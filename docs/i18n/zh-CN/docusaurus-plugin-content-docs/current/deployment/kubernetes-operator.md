@@ -150,12 +150,20 @@ dcctl executor releases allow --kube-context prod
 会在注册处被拒绝，但它可能已经把执行器指向了自己的镜像，该镜像随后会报告 `ProtocolUnsupported`；
 请再次运行本版本的 `dcctl executor enroll` 予以恢复。
 
-存在非终态 InstanceOperation 时，`bootstrap` 和 `upgrade` 会拒绝操作对应实例；
-`destroy` 会警告并继续，以保证仍可恢复。请等待执行器裁决，或运行
-`dcctl executor unenroll --force`；即使执行器未注册，该命令也会关闭待处理请求。
-拒绝信息还会为每个请求列出 `kubectl delete instanceoperation <name>`，作为另一种恢复方法。
-这只是检测，不是互斥锁。AB6 不覆盖 `dcctl install`：该命令准备的是集群，
-而本 Preview 无论如何都会拒绝 Install 请求。
+即使执行器未注册，遇到冲突的 InstanceOperation 时，`bootstrap`、`upgrade`、功能区变更、
+`destroy`、`instances release` 和 `instances reclaim` 都会停止。只有协议 1 和 2 的
+`Refused`、`Failed` 和 `Succeeded` 才视为终态。注销前请先停止分发请求。
+`dcctl executor unenroll --force` 只能拒绝这两种协议中阶段为空或 `Pending` 的请求。
+如果协议更新或目标端托管基础设施状态，请使用对应版本。
+
+如果执行器已永久消失，请按照 `dcctl executor unenroll --help` 的说明操作。先阻止重启，
+确认所有工作均已停止并核对状态，再清理孤立操作。请先将操作归档，删除时要求 UID 和
+resourceVersion 均与归档一致。仅凭 Lease 过期无法确认工作已停止。
+
+这些命令还会读取 Operator 命名空间（`dc-k8s-system`）中的 `dcctl-infra-custody` ConfigMap。
+目前没有任何版本会写入它。其格式为 `version: "1"`，外加每个由目标端托管基础设施状态的实例
+一条 `instance.<名称>: target` 条目。该 ConfigMap 不存在时，行为不变。如果其中列出了该实例、
+包含本版本无法识别的版本、键或所有者，或者无法读取，命令就会停止。请勿手动创建或编辑它。
 
 ### Bootstrap 请求 {#executor-bootstrap-requests}
 

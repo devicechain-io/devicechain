@@ -725,7 +725,9 @@ func ReleaseInstanceDeclaration(ctx context.Context, kubeContext, id string) (re
 // releaseInstanceDeclaration is ReleaseInstanceDeclaration with the client supplied, so the
 // writes it makes can be watched by a test.
 func releaseInstanceDeclaration(ctx context.Context, dyn dynamic.Interface, id string) (released bool, err error) {
-	return releaseDeclaration(ctx, dyn, id, nil, func(context.Context) error { return nil })
+	return releaseDeclaration(ctx, dyn, id, nil, func(ctx context.Context) error {
+		return RefuseForPendingOperation(ctx, dyn, id, "a declaration release")
+	})
 }
 
 func releaseDeclaration(ctx context.Context, dyn dynamic.Interface, id string, original *dcv1beta1.Instance,

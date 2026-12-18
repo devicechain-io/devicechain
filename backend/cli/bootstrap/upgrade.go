@@ -349,6 +349,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 			if err := precheckPendingRelease(st); err != nil {
 				return err
 			}
+			if err := RefuseForPendingOperation(ctx, dyn, opts.Instance, "an upgrade"); err != nil {
+				return err
+			}
 			// 🔴 THE INSTALL RECORD WAS READ DURING HYDRATION, BEFORE THE LOCK. An install holds the same
 			// lock and rewrites it (applying, then installed), so what this upgrade was planned against
 			// is judged again now that nothing can move it.
