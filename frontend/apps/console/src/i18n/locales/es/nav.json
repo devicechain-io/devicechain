@@ -11,6 +11,7 @@
   "deviceProfiles": "Perfiles de dispositivo",
   "deviceGroups": "Grupos de dispositivos",
   "commandBatches": "Lotes de comandos",
+  "bulkChanges": "Cambios masivos",
   "ingestFailures": "Fallos de ingesta",
   "assets": "Activos",
   "assetTypes": "Tipos de activo",
