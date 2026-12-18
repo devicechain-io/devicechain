@@ -17,7 +17,7 @@ func (r *SchemaResolver) ControlAdmissionReadinessEvidence(ctx context.Context, 
 	}
 	if args.ProbeOnly {
 		probe := controljournal.ReadinessProbe(tenant)
-		probe.WriterProtocol, probe.CanEnforce = controljournal.DeviceWriterProtocol, control.Enforced
+		probe.CanEnforce = control.Enforced
 		return &controljournal.ReadinessEvidenceResolver{Evidence: probe}, nil
 	}
 	evidence, err := r.GetApi(ctx).ControlReadiness(ctx, tenant)

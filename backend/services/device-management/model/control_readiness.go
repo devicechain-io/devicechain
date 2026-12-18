@@ -22,7 +22,7 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	var incarnation rdb.TenantIncarnation
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
-			out.WriterProtocol, out.CanEnforce = controljournal.DeviceWriterProtocol, control.Enforced
+			out.CanEnforce = control.Enforced
 			out.Guard = controljournal.GuardIncorrect
 			if schema.CheckControlGuardV20(tx) == nil {
 				out.Guard = controljournal.GuardArmed

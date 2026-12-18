@@ -31,28 +31,9 @@ const (
 	GuardIncorrect = "INCORRECT"
 )
 
-// WriterProtocol is the first version with explicit enforcement capabilities.
-// It is independent of the ledger protocol and of a tenant's activation epoch.
-const WriterProtocol int32 = 1
-
-// DeviceWriterProtocol is independent of the command delivery handoff upgrade.
-const DeviceWriterProtocol int32 = 2
-
-// DeviceWriterBlocker is the v2 census. Leave the bridge probe and the
-// original transport capability contract intact for other owners.
-func (e ReadinessEvidence) DeviceWriterBlocker() string {
-	switch e.WriterProtocol {
-	case 1:
-		return "LIVE_OLD_WRITER"
-	case DeviceWriterProtocol:
-		if !e.CanEnforce {
-			return "WRITER_ENFORCEMENT_UNAVAILABLE"
-		}
-		return ""
-	default:
-		return "WRITER_PROTOCOL_UNSUPPORTED"
-	}
-}
+// WriterProtocol identifies the writer contract, independently of the ledger
+// protocol, tenant activation and qualification of the actual write paths.
+const WriterProtocol int32 = 2
 
 type ReadinessEvidence struct {
 	Tenant          string
@@ -81,6 +62,11 @@ func ReadinessProbe(tenant string) ReadinessEvidence {
 // evidence. Transport support covers final handoff, retries and outstanding
 // grants, including reconnect, HTTP re-pull and nonce rotation.
 func (e ReadinessEvidence) WriterBlocker(area string) string {
+	// The bridge understands the probe but cannot enforce, regardless of
+	// any capability fields in its reply.
+	if e.WriterProtocol == 1 {
+		return "LIVE_OLD_WRITER"
+	}
 	if e.WriterProtocol != WriterProtocol {
 		return "WRITER_PROTOCOL_UNSUPPORTED"
 	}

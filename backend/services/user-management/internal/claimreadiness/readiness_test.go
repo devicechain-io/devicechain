@@ -71,9 +71,12 @@ func TestDeviceManagementWriterBlockersStayWithTheirPods(t *testing.T) {
 							return tc.probeError
 						}
 					}
+					if uid == "cd" {
+						t.Error("probed the other store's writer")
+					}
 					// Simulate an unexpected successful reply from the other area's pod.
 					// Its tenant and UID match, so those checks alone accept it.
-					reply := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: uid, WriterProtocol: controljournal.DeviceWriterProtocol}
+					reply := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: uid, WriterProtocol: controljournal.WriterProtocol}
 					data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": reply})
 					require.NoError(t, err)
 					return json.Unmarshal(data, out)
@@ -104,9 +107,6 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 		evidence := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: url, Paths: []string{},
 			WriterProtocol: controljournal.WriterProtocol, CanEnforce: true,
 			Transports: []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}}
-		if !strings.Contains(url, "127.0.0.3") && !strings.Contains(url, "127.0.0.7") {
-			evidence.WriterProtocol = controljournal.DeviceWriterProtocol
-		}
 		if vars["probe"] != true {
 			if strings.Contains(url, "127.0.0.5") {
 				return context.DeadlineExceeded
@@ -126,14 +126,11 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 		return json.Unmarshal(data, out)
 	})
 	endpoint := config.ServiceEndpoint{Hostname: "area", Port: 8080}
-	for _, plant := range []string{"", "old", "bridge", "ambiguous credentials", "wrong UID", "full read fails", "full read wrong UID"} {
+	for _, plant := range []string{"", "old", "ambiguous credentials", "wrong UID", "full read fails", "full read wrong UID"} {
 		check := New(peer, issueTestToken, func(context.Context) (map[string][]Writer, error) {
 			dm := []Writer{{Name: "dm-new", IP: "127.0.0.1", UID: "http://127.0.0.1:8080/graphql", ExpectedArea: true, Trusted: true}}
 			if plant == "full read fails" {
 				dm = append([]Writer{{Name: "dm-slow", IP: "127.0.0.5", UID: "http://127.0.0.5:8080/graphql", ExpectedArea: true, Trusted: true}}, dm...)
-			}
-			if plant == "bridge" {
-				dm = append([]Writer{{Name: "dm-old", IP: "127.0.0.7", UID: "http://127.0.0.7:8080/graphql", ExpectedArea: true}}, dm...)
 			}
 			if plant == "old" || plant == "ambiguous credentials" {
 				dm = append(dm, Writer{Name: "dm-old", IP: "127.0.0.2", UID: "old-pod", ExpectedArea: plant == "old", Trusted: plant == "old"})
@@ -150,7 +147,7 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 			}, nil
 		}, endpoint, endpoint)
 		want := []controljournal.ReadinessBlocker{}
-		if plant == "old" || plant == "bridge" {
+		if plant == "old" {
 			want = append([]controljournal.ReadinessBlocker{{Area: controljournal.DeviceManagement, Code: "LIVE_OLD_WRITER", Subject: "dm-old"}}, want...)
 		}
 		if plant == "ambiguous credentials" {
@@ -177,6 +174,7 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 		fullOnly    bool
 	}{
 		{"v1.16", "LIVE_OLD_WRITER", false},
+		{"bridge", "LIVE_OLD_WRITER", false},
 		{"unknown protocol", "WRITER_PROTOCOL_UNSUPPORTED", false},
 		{"shadow only", "WRITER_ENFORCEMENT_UNAVAILABLE", false},
 		{"missing pull", "WRITER_TRANSPORT_UNSUPPORTED", false},
@@ -202,6 +200,8 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 					switch tc.plant {
 					case "v1.16":
 						return &svcclient.GraphQLError{Messages: []string{`Cannot query field "writerProtocol" on type "ControlAdmissionReadinessEvidence".`}}
+					case "bridge":
+						e.WriterProtocol, e.CanEnforce, e.Transports = 1, false, nil
 					case "unknown protocol":
 						e.WriterProtocol++
 					case "shadow only":
@@ -235,7 +235,7 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 			if !tc.fullOnly {
 				check("second", []Writer{other, candidate}, other.UID)
 			}
-			if tc.fullOnly || tc.plant == "v1.16" || tc.plant == "wrong tenant" {
+			if tc.fullOnly || tc.code == "LIVE_OLD_WRITER" || tc.plant == "wrong tenant" {
 				check("first", []Writer{candidate, other}, other.UID)
 				check("sole", []Writer{candidate}, "")
 			} else {
@@ -254,7 +254,7 @@ func TestTerminalPodRequiresUnambiguousWriterDeparture(t *testing.T) {
 	current.Status.Phase, current.Status.PodIP = "Running", "127.0.0.1"
 	peer := queryFunc(func(_ context.Context, _, tenant, _ string, _ map[string]any, out any) error {
 		evidence := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: current.Metadata.UID,
-			WriterProtocol: controljournal.DeviceWriterProtocol, CanEnforce: true,
+			WriterProtocol: controljournal.WriterProtocol, CanEnforce: true,
 			Transports: []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}}
 		data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": evidence})
 		require.NoError(t, err)
