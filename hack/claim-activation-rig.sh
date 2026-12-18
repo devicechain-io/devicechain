@@ -121,6 +121,24 @@ judge_readiness() {
       (.blockers | sort_by(.area,.code,.subject)) == ($expected | sort_by(.area,.code,.subject)))' >/dev/null
 }
 
+selftest_overlap() {
+  local tenant=east kind code expected reply
+  for kind in bridge relabeled wrong-uid isolated unreachable terminating; do
+    [[ -z "${1:-}" || "$kind" == "$1" ]] || continue
+    code=WRITER_UNVERIFIED
+    case "$kind" in bridge|relabeled) code=LIVE_OLD_WRITER ;; esac
+    expected="$(jq -nc --arg p "$kind" --arg c "$code" \
+      '[{area:"device-management",subject:$p,code:$c}]')"
+    reply="$(jq -nc --argjson b "$expected" '{data:{tenantControlAdmissionReadiness:{
+      tenant:"east",effectiveMode:"SHADOW",prepared:false,ready:false,active:false,blockers:$b}}}')"
+    judge_readiness "$expected" <<<"$reply" || die "$kind rejected its exact blocker"
+    if jq '.data.tenantControlAdmissionReadiness.blockers[0].subject="different-pod"' <<<"$reply" |
+      judge_readiness "$expected"; then
+      die "$kind accepted the wrong pod"
+    fi
+  done
+}
+
 # One failure list for the clean effects and both controls. The receipt is
 # joined to the committed generation/command ID, never merely to the device.
 shadow_failures() {
@@ -230,7 +248,7 @@ activation_failures() {
           any(.barriers[]; stamp != ($run|stamp) or .recovered != true or
             (.beforeUID|type!="string" or length==0) or (.afterUID|type!="string" or length==0) or
             .beforeUID == .afterUID) or
-          any(.barriers[:4][]; .fenced != true) or .activeCount != 1 or
+          any(.barriers[]; .fenced != true) or .activeCount != 1 or
           .active != true or .peer == .tenant or (.peer|type!="string" or length==0) or
           .peerMode != "SHADOW" or .peerEpoch != null or (has("peerEpoch")|not))
       then "barrier" else empty end,
@@ -273,6 +291,7 @@ CASES
 
 selftest() {
   selftest_evidence
+  selftest_overlap
   local tenant=east clean blocked extra sample change
   local actual
   actual="$(expected_writers dci-test-config <<'PODS'
@@ -335,6 +354,8 @@ PODS
       legacySQLState:"DCC01",legacyClaims:0,legacyHandoffs:0,returnedMode:"SHADOW",returnedActive:false,
       resumedPosts:1,resumedHandoffs:1}')"
   activation_controls "$sample"
+  [[ "$(jq '.barriers[-1].fenced=false' <<<"$sample" | activation_failures)" == '["barrier"]' ]] ||
+    die "release before the second owner ACK passed"
   # A stale path list is replaced, not merged: writers stay, paths come from the journals.
   [[ "$(with_paths '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"old"}]'       '[{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]')" ==     '[{"area":"a","code":"LIVE_OLD_WRITER","subject":"p"},{"area":"a","code":"PATH_OBSERVATION_MISSING","subject":"new"}]' ]] ||
     die "with_paths kept a stale path or dropped a writer"
@@ -564,11 +585,42 @@ selftest_stale() {
     esac
     [[ "$rc:$got" == "$want" ]] || die "$scenario: expected $want, got $rc:$got"
   done
+  selftest_pin_blockers
   selftest_undo
   selftest_pin_exit
   selftest_activation_exit
   echo "Stale controls passed: pinned, held through every read, and red when the blocker is absent"
 }
+
+# Only a pin on a table the v2.0 guard inspects adds the guard's blocker, only
+# where that guard is installed, and an unreadable store is never "not there".
+selftest_pin_blockers() (
+  local dm_db=dm cd_db="cd" installed area code want got rc
+  sql() {
+    [[ "$1 $2" == "dm SELECT to_regclass('\"$dm\".control_activation_identities') IS NOT NULL" ||
+       "$1 $2" == "cd SELECT to_regclass('\"$cd_area\".control_activation_identities') IS NOT NULL" ]] || return 1
+    [[ "$installed" != unreadable ]] || return 1
+    echo "$installed"
+  }
+  for installed in t f unreadable; do
+    while read -r area code; do
+      want='0:[]'
+      case "$code $installed" in
+        CLAIM_FLOOR_STALE*|DATABASE_GUARD_MISSING*|*" f") ;;
+        *" t") want="0:[{\"area\":\"$area\",\"code\":\"DATABASE_GUARD_INCORRECT\",\"subject\":\"\"}]" ;;
+        *) want="1:claim rig: could not read the $area guard version" ;;
+      esac
+      rc=0
+      got="$(pin_blockers "$area" "$code" 2>&1)" || rc=$?
+      [[ "$rc:$got" == "$want" ]] || die "pin on $area $code, guard $installed: expected $want, got $rc:$got"
+    done <<EOF
+$dm POLICY_FLOOR_STALE
+$cd_area COMMAND_VERDICT_STALE
+$cd_area CLAIM_FLOOR_STALE
+$dm DATABASE_GUARD_MISSING
+EOF
+  done
+)
 
 # Disconnect at each non-stale plant. The pending cleanup must already
 # point at the right database and be safe before or after a committed undo.
@@ -614,6 +666,7 @@ selftest_undo() (
 
 selftest_activation_exit() (
   local event expected rc got
+  CLAIM_BRIDGE_DEPLOYMENTS=/dev/null CLAIM_PG=fixture CLAIM_DM_DB=fixture
   judge_readiness() { cat >/dev/null; }
   clone() { kill -s "$event" "$BASHPID"; exit 77; }
   k() {
@@ -858,7 +911,7 @@ clone() {
     v*) image="$registry/$area:$kind"; name="${name//./-}" ;;
     relabeled) image="$registry/$area:${legacy_tag:-v1.16.0}" ;;
   esac
-  k get deployment "$area" -o json |
+  copy_template "$area" "$kind" |
     jq --arg n "$name" --arg run "$run" --arg kind "$kind" --arg image "$image" --arg secret "$config" '
     {apiVersion,kind,metadata:{name:$n,labels:{"claim-rig":$run}},
       spec:{replicas:1,selector:{matchLabels:{"claim-copy":$n}},template:.spec.template}} |
@@ -874,17 +927,31 @@ clone() {
           {configMap:{name:"kube-root-ca.crt"}},
           {downwardAPI:{items:[{path:"namespace",fieldRef:{fieldPath:"metadata.namespace"}}]}}]}}]
       elif $kind=="wrong-uid" then
-        .containers[0].env |= map(if .name=="DC_POD_UID" then {name:.name,value:"wrong-uid"} else . end)
+        .containers[0].env |= (
+          if any(.[]; .name=="DC_POD_UID") then
+            map(if .name=="DC_POD_UID" then {name:.name,value:"wrong-uid"} else . end)
+          else error("writer template has no pod UID binding") end)
       elif $kind=="unreachable" then
         .containers[0] |= (.image="registry.k8s.io/pause:3.10" | del(.args,.command,.readinessProbe,.livenessProbe,.startupProbe))
       elif $kind=="terminating" then
         .terminationGracePeriodSeconds=45 | .containers[0].lifecycle.preStop={sleep:{seconds:30}}
       else . end) |
-    if $kind=="relabeled" or $kind=="unreachable" then del(.spec.template.metadata.labels["devicechain.io/functional-area"]) else . end' |
+    if $kind=="relabeled" or $kind=="bridge-relabeled" or $kind=="unreachable"
+      then del(.spec.template.metadata.labels["devicechain.io/functional-area"]) else . end' |
     k create -f -
   k rollout status "deployment/$name" --timeout=240s
   pod="$(k get pods -l "claim-copy=$name" -o json | jq -er '.items|select(length==1)|.[0].metadata.name')"
   copy="$name"
+}
+
+copy_template() {
+  local area="$1" kind="$2"
+  if [[ "$kind" == bridge || "$kind" == bridge-relabeled ]]; then
+    jq -ce --arg a "$area" '[.items[] | select(.metadata.name==$a)] | select(length==1) | .[0]' \
+      "${CLAIM_BRIDGE_DEPLOYMENTS:?}"
+  else
+    k get deployment "$area" -o json
+  fi
 }
 
 snapshot() {
@@ -1247,8 +1314,29 @@ mixed() {
   done
 }
 
+# pin_blockers <area> <code> prints the blockers a stale control's own pin adds.
+# The v2.0 guard accepts only its exact trigger set on the tables it inspects,
+# and a pin is a trigger: on one of those tables the guard must report it too.
+# Earlier guards do not, and this rig also judges v1.18, so the store is asked:
+# the owner's identity table arrives with its v2.0 guard.
+pin_blockers() {
+  local area="$1" db="$cd_db" successor
+  if [[ "$area" == "$dm" ]]; then db="$dm_db"; fi
+  case "$area $2" in
+    "$dm POLICY_FLOOR_STALE"|"$cd_area COMMAND_VERDICT_STALE") ;;
+    *) echo '[]'; return ;;
+  esac
+  successor="$(sql "$db" "SELECT to_regclass('\"$area\".control_activation_identities') IS NOT NULL")" ||
+    die "could not read the $area guard version"
+  case "$successor" in
+    t) jq -nc --arg a "$area" '[{area:$a,code:"DATABASE_GUARD_INCORRECT",subject:""}]' ;;
+    f) echo '[]' ;;
+    *) die "unexpected $area guard version: $successor" ;;
+  esac
+}
+
 defect() {
-  local area="$1" code="$2" subject="$3" plant="$4" undo="$5" held="${6:-}" expected
+  local area="$1" code="$2" subject="$3" plant="$4" undo="$5" held="${6:-}" expected pinned
   begin_phase defect "$code" "$area"
   restore_db="$dm_db"
   if [[ "$area" == "$cd_area" ]]; then restore_db="$cd_db"; fi
@@ -1258,8 +1346,9 @@ defect() {
   # before the first read to after the last: retrying until one read happens
   # to land before the refresher does is a race, not a control.
   [[ "$code" != *_STALE || -n "$held" ]] || die "the planted $code is not pinned against its refresher"
-  expected="$(jq -c --arg a "$area" --arg c "$code" --arg s "$subject" \
-    '.+[{area:$a,code:$c,subject:$s}]' <<<"$base")"
+  pinned="$(pin_blockers "$area" "$code")" || die "could not tell what the $code pin adds"
+  expected="$(jq -c --arg a "$area" --arg c "$code" --arg s "$subject" --argjson pin "$pinned" \
+    '.+[{area:$a,code:$c,subject:$s}]+$pin' <<<"$base")"
   local blocker
   blocker="$(jq -nc --arg a "$area" --arg c "$code" --arg s "$subject" '{area:$a,code:$c,subject:$s}')"
   if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then
@@ -1468,67 +1557,138 @@ shadow() {
   echo "SHADOW mixed writers and independent controls passed"
 }
 
-# The v2 coordinator and grant APIs don't exist in the dormant release.
-# The RC adapter supplies those operations and raw observations. The rig
+# The RC driver supplies operations on the serving coordinator and owners. The rig
 # controls the pod lifecycle, barrier order, fault schedule and verdict.
+activation_sample() {
+  local operation="$1" sample
+  shift
+  sample="$("$driver" "$operation" "$@" | jq -cse 'select(length==1) | .[0] |
+    select(type=="object" and (has("skipped")|not))')" || return 1
+  if [[ -n "${CLAIM_EVIDENCE:-}" ]]; then
+    jq -nc --arg op "$operation" --argjson row "$sample" '{operation:$op,evidence:$row}' \
+      >>"$CLAIM_EVIDENCE/activation-steps.jsonl"
+  fi
+  printf '%s\n' "$sample"
+}
+
+activation_fixture() {
+  "${CLAIM_PYTHON:-python3}" "$(dirname "${BASH_SOURCE[0]}")/claim_fault_fixtures.py" "$@"
+}
+
+isolate_writer() {
+  local source dest owner
+  owner="$(k get pods -l "devicechain.io/functional-area=$um,!claim-rig" -o json |
+    jq -er '.items | select(length==1) | .[0].metadata.name')"
+  source="$(k get pod "$owner" -o json | jq -er '.status.podIP | select(test("^[0-9.]+$"))')"
+  dest="$(k get pod "$pod" -o json | jq -er '.status.podIP | select(test("^[0-9.]+$"))')"
+  firewall_node="$(k get pod "$pod" -o jsonpath='{.spec.nodeName}')"
+  [[ "$firewall_node" == "${context#kind-}-control-plane" ]] || die "writer is outside the disposable kind node"
+  firewall=(-s "$source" -d "$dest" -p tcp --dport 8080 -m comment --comment "$run" -j DROP)
+  docker exec "$firewall_node" iptables -w -I FORWARD "${firewall[@]}"
+}
+
+restore_writer_network() {
+  if (( ${#firewall[@]} )); then
+    docker exec "$firewall_node" iptables -w -D FORWARD "${firewall[@]}" || return 1
+    firewall=()
+  fi
+}
+
 activation() {
   local driver="$1" area kind expected step owner uid replacement ack facts barriers='[]' evidence
+  local held contention both ota drained additions waiter blocker pg
+  local firewall_node="" firewall=()
   context="$2"; ns="$3"; tenant="$4"; peer="$5"
   [[ -x "$driver" && "$context" == kind-* && "$ns" == dci-* && -n "$tenant" && -n "$peer" && "$peer" != "$tenant" ]] ||
     die "activation requires the RC adapter and two distinct tenants in a disposable kind instance"
+  [[ -r "${CLAIM_BRIDGE_DEPLOYMENTS:-}" ]] || die "activation requires the released bridge's pinned pod templates"
+  [[ -n "${CLAIM_PG:-}" && -n "${CLAIM_DM_DB:-}" ]] || die "activation requires access to the DM PostgreSQL store"
+  pg="$CLAIM_PG"
   export CLAIM_CONTEXT="$context" CLAIM_NAMESPACE="$ns" CLAIM_TENANT="$tenant" CLAIM_PEER="$peer"
   run="claims-$$-$RANDOM"
   config="$ns-config"
-  legacy_tag=v1.18.0
   registry=ghcr.io/devicechain-io
-  trap 'trap "" INT TERM HUP; k delete deployment -l "claim-rig=$run" --cascade=foreground --wait=true --timeout=120s' EXIT
+  trap 'trap "" INT TERM HUP; rc=0; restore_writer_network || rc=1
+    k delete deployment -l "claim-rig=$run" --cascade=foreground --wait=true --timeout=120s || rc=1
+    if (( rc )); then exit "$rc"; fi' EXIT
   trap_signals
-  "$driver" readiness | judge_readiness '[]'
+  activation_sample readiness | judge_readiness '[]'
   for area in "$dm" "$cd_area"; do
-    for kind in v1.18.0 relabeled wrong-uid unreachable terminating; do
+    for kind in bridge bridge-relabeled wrong-uid isolated unreachable terminating; do
       clone "$area" "$kind"
-      if [[ "$kind" == terminating ]]; then terminate_copy; fi
+      case "$kind" in
+        isolated)
+          activation_sample readiness | judge_readiness '[]'
+          isolate_writer ;;
+        terminating)
+          activation_sample readiness | judge_readiness '[]'
+          terminate_copy ;;
+      esac
       expected=WRITER_UNVERIFIED
-      case "$kind" in v*|relabeled) expected=LIVE_OLD_WRITER ;; esac
+      case "$kind" in bridge|bridge-relabeled) expected=LIVE_OLD_WRITER ;; esac
       sleep 2
-      "$driver" readiness | judge_readiness "$(jq -nc --arg a "$area" --arg c "$expected" --arg p "$pod" \
-        '[{area:$a,code:$c,subject:$p}]')"
-      "$driver" request-blocked | jq -e '.refused==true and .requests==0 and .events==0 and .stages==0 and .epochs==0 and .policyChanged==false' >/dev/null
+      additions="$(inventory | jq -ce --arg p "$pod" --arg a "$area" --arg c "$expected" '
+        [.[] | select(.subject==$p) | .code=(if .area==$a then $c else "WRITER_UNVERIFIED" end)] |
+        select(any(.[]; .area==$a and .code==$c))')"
+      activation_sample readiness | judge_readiness "$additions"
+      activation_sample request-blocked | activation_fixture blocked
+      restore_writer_network
       remove_copy
+      activation_sample readiness | judge_readiness '[]'
     done
   done
-  "$driver" readiness | judge_readiness '[]'
-  "$driver" hold-old-sql-and-grants
+  held="$(activation_sample hold-old-sql-and-grants)"
+  jq -e '.oldSQLPID | type=="number" and .>0 and floor==.' <<<"$held" >/dev/null
+  activation_fixture grants HELD sent ota <<<"$held"
   "$driver" request-enforce
-  "$driver" wait-prepare-contention
+  contention="$(activation_sample wait-prepare-contention)"
+  jq -e --argjson held "$held" '.blockedBy==$held.oldSQLPID and
+    (.preparePID | type=="number" and .>0 and floor==.) and .preparePID!=.blockedBy' <<<"$contention" >/dev/null
+  activation_fixture grants PREPARE sent ota <<<"$contention"
+  jq -e --argjson held "$held" '.outstanding==$held.outstanding' <<<"$contention" >/dev/null
+  waiter="$(jq -er .preparePID <<<"$contention")"
+  blocker="$(jq -er .blockedBy <<<"$contention")"
+  [[ "$waiter" =~ ^[0-9]+$ && "$blocker" =~ ^[0-9]+$ ]] || die "invalid PostgreSQL PID"
+  [[ "$(sql "$CLAIM_DM_DB" "SELECT $blocker = ANY(pg_blocking_pids($waiter))")" == t ]] ||
+    die "PostgreSQL did not observe PREPARE waiting for the held bridge transaction"
   "$driver" release-old-sql
   for step in PREPARE QUIESCE COMMIT "$dm" "$cd_area"; do
     owner="$("$driver" wait-barrier "$step")"
     uid="$(coordinator_uid "$owner")"
     k delete pod "$owner" --grace-period=0 --force --wait=true
     replacement="$("$driver" wait-recovery "$step")"
-    ack="$("$driver" read-barrier "$step" | jq -ce --arg s "$step" --arg old "$uid" \
-      --arg new "$(coordinator_uid "$replacement")" 'select(.step==$s) + {beforeUID:$old,afterUID:$new}')"
+    ack="$(activation_sample read-barrier "$step" | jq -ce --arg s "$step" --arg old "$uid" \
+      --arg new "$(coordinator_uid "$replacement")" \
+      'select(.step==$s and .workerUID==$new) + {beforeUID:$old,afterUID:$new}')"
     barriers="$(jq -ce --argjson row "$ack" '.+[$row]' <<<"$barriers")"
     "$driver" resume "$step"
     if [[ "$step" == PREPARE ]]; then
-      "$driver" wait-drain sent ota
+      both="$(activation_sample wait-drain sent ota)"
+      activation_fixture grants DRAIN sent ota <<<"$both"
+      jq -e --argjson held "$held" '.outstanding==$held.outstanding' <<<"$both" >/dev/null
       "$driver" release-sent
-      "$driver" wait-drain ota
+      ota="$(activation_sample wait-drain ota)"
+      activation_fixture grants DRAIN ota <<<"$ota"
+      jq -e --argjson held "$held" '.outstanding.ota==$held.outstanding.ota' <<<"$ota" >/dev/null
       "$driver" release-ota
+      drained="$(activation_sample wait-drain)"
+      activation_fixture grants DRAIN <<<"$drained"
+      jq -e --argjson held "$held" '.observedAt >= $held.otaExpiresAt' <<<"$drained" >/dev/null
     fi
   done
   "$driver" held-bulk-command-and-missing-evidence
   for area in "$dm" "$cd_area"; do
-    clone "$area" v1.18.0
-    "$driver" legacy-write "$area" "$pod"
+    clone "$area" bridge
+    activation_sample legacy-write "$area" "$pod" | activation_fixture legacy "$area" "$pod"
     remove_copy
   done
   "$driver" return-shadow-and-retry
-  facts="$("$driver" observations)"
+  facts="$(activation_sample observations)"
   evidence="$(jq -ce --arg t "$tenant" --arg p "$peer" --argjson b "$barriers" \
     'select(.tenant==$t and .peer==$p) + {barriers:$b}' <<<"$facts")"
   activation_controls "$evidence"
+  activation_fixture effects <<<"$evidence"
+  if [[ -n "${CLAIM_EVIDENCE:-}" ]]; then printf '%s\n' "$evidence" >"$CLAIM_EVIDENCE/activation.json"; fi
   echo "Activation, recovery and return to SHADOW passed"
 }
 
@@ -1539,6 +1699,11 @@ coordinator_uid() {
 
 case "${1:-}" in
   selftest) selftest ;;
+  selftest-overlap)
+    case "${2:-}" in
+      bridge|relabeled|wrong-uid|isolated|unreachable|terminating) selftest_overlap "$2" ;;
+      *) die "unknown overlap fixture" ;;
+    esac ;;
   shadow) shift; shadow "$@" ;;
   activation) shift; activation "$@" ;;
   *) die "usage: bash hack/claim-activation-rig.sh selftest | shadow (via upgrade-rig.sh claims) | activation ADAPTER CONTEXT NAMESPACE TENANT PEER" ;;

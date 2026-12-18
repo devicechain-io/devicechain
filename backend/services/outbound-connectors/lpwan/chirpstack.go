@@ -10,12 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
@@ -37,6 +34,9 @@ type SendError struct {
 	Text string
 	// Blocked is true when the egress guard refused the destination.
 	Blocked bool
+	// Rejected is true when the network server answered that it refused the downlink, which proves it
+	// queued nothing. A failure on this side of the wire is never a rejection.
+	Rejected bool
 }
 
 func (e *SendError) Error() string { return e.Text }
@@ -82,11 +82,19 @@ type csQueueItem struct {
 
 // Enqueue implements Enqueuer. ctx must carry the send's deadline.
 func (c *ChirpStack) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, devEUI string, p Params, expires time.Time) (string, error) {
+	request, err := c.prepareEnqueue(ctx, t, devEUI, p, expires)
+	if err != nil {
+		return "", err
+	}
+	return request.send(ctx, false)
+}
+
+func (c *ChirpStack) prepareEnqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, devEUI string, p Params, expires time.Time) (preparedEnqueue, error) {
 	if t.NetworkServer != connectorspec.NetworkServerChirpStackV4 || t.BaseURL == nil {
-		return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: fmt.Sprintf("the network server type %q has no downlink client in this build", t.NetworkServer)}
+		return preparedEnqueue{}, &SendError{Reach: cmddownlink.ReachUnsent, Text: fmt.Sprintf("the network server type %q has no downlink client in this build", t.NetworkServer)}
 	}
 	if !validDevEUI(devEUI) {
-		return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: "the device's DevEUI is not 16 hexadecimal digits"}
+		return preparedEnqueue{}, &SendError{Reach: cmddownlink.ReachUnsent, Text: "the device's DevEUI is not 16 hexadecimal digits"}
 	}
 	item := csQueueItem{
 		DevEui: devEUI, FPort: p.FPort, Confirmed: p.Confirmed,
@@ -97,7 +105,7 @@ func (c *ChirpStack) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlin
 	}
 	body, err := json.Marshal(map[string]csQueueItem{"queueItem": item})
 	if err != nil {
-		return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: "could not encode the downlink"}
+		return preparedEnqueue{}, &SendError{Reach: cmddownlink.ReachUnsent, Text: "could not encode the downlink"}
 	}
 	// The path is built from the validated DevEUI and the connector's own base URL only.
 	u := *t.BaseURL
@@ -105,34 +113,18 @@ func (c *ChirpStack) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlin
 	u.RawPath = ""
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
-		return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: "could not build the request"}
+		return preparedEnqueue{}, &SendError{Reach: cmddownlink.ReachUnsent, Text: "could not build the request"}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+t.APIKey)
 
-	// Whether the request reached the wire decides unsent versus unanswered when the exchange fails.
-	var wrote atomic.Bool
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-		// Any write attempt past the headers counts, successful or not: a request that failed
-		// part-way may still have reached the server whole, so only a failure BEFORE the headers
-		// went out proves nothing was sent.
-		WroteHeaders: func() { wrote.Store(true) },
-		WroteRequest: func(httptrace.WroteRequestInfo) { wrote.Store(true) },
-	}))
+	return preparedEnqueue{request: req, client: c.client, queueID: "", classify: classifyChirpStackResponse}, nil
+}
 
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return "", classifyTransport(err, wrote.Load())
-	}
-	defer resp.Body.Close()
-	data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if readErr == nil && len(data) > maxResponseBytes {
-		readErr = errors.New("response too large")
-	}
-
+func classifyChirpStackResponse(status int, data []byte, readErr error, _ string) (string, error) {
 	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+	case status >= 200 && status < 300:
 		if readErr != nil {
 			return "", &SendError{Reach: cmddownlink.ReachUnanswered, Text: "the network server accepted the downlink but its answer could not be read"}
 		}
@@ -143,16 +135,16 @@ func (c *ChirpStack) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlin
 			return "", &SendError{Reach: cmddownlink.ReachUnanswered, Text: "the network server answered success without a queue item id"}
 		}
 		return ok.ID, nil
-	case resp.StatusCode >= 500 || resp.StatusCode < 400 || resp.StatusCode == http.StatusRequestTimeout ||
-		resp.StatusCode == 499 || ambiguousCode(data, readErr):
+	case status >= 500 || status < 400 || status == http.StatusRequestTimeout ||
+		status == 499 || ambiguousCode(data, readErr):
 		// A server failure, a timeout, or a redirect we do not follow (a proxy in front answered):
 		// nothing proves it was not queued.
 		return "", &SendError{Reach: cmddownlink.ReachUnanswered,
-			Text: fmt.Sprintf("the network server did not accept the downlink cleanly (HTTP %d%s); it may have been queued", resp.StatusCode, grpcName(data, readErr))}
+			Text: fmt.Sprintf("the network server did not accept the downlink cleanly (HTTP %d%s); it may have been queued", status, grpcName(data, readErr))}
 	default:
 		// 4xx: a documented rejection, the server did not queue it.
-		return "", &SendError{Reach: cmddownlink.ReachUnsent,
-			Text: fmt.Sprintf("the network server refused the downlink (HTTP %d%s)", resp.StatusCode, grpcName(data, readErr))}
+		return "", &SendError{Reach: cmddownlink.ReachUnsent, Rejected: true,
+			Text: fmt.Sprintf("the network server refused the downlink (HTTP %d%s)", status, grpcName(data, readErr))}
 	}
 }
 

@@ -13,7 +13,6 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // Who owns a device, as the live view knows it (ADR-081). A member limited to some
@@ -181,27 +180,16 @@ func (api *Api) ApplyDeviceOwnership(ctx context.Context, deviceToken string, an
 func applyOwnership(tx *gorm.DB, deviceToken string, inc sql.NullInt64, owners rdb.Anchors, at time.Time) (bool, error) {
 	claim := blankDeviceState(deviceToken)
 	claim.Incarnation = inc
-	insert := tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "device_token"}},
-		DoNothing: true,
-	}).Create(claim)
-	if insert.Error != nil {
-		return false, insert.Error
+	row, parent, err := claimDeviceKey(tx, claim)
+	if err != nil {
+		return false, err
 	}
-	if insert.RowsAffected != 0 {
-		if err := tx.Unscoped().Where("id = ?", claim.ID).Delete(&DeviceState{}).Error; err != nil {
-			return false, err
-		}
+	if !parent {
 		if !inc.Valid {
 			return false, nil // names no device: nothing could later tell whose fact it was
 		}
 		n, err := stagePendingOwnership(tx, deviceToken, inc.Int64, owners, at)
 		return n != 0, err
-	}
-	var row DeviceState
-	if err := deviceStateQuery(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("device_token = ?", deviceToken).First(&row).Error; err != nil {
-		return false, err
 	}
 	if row.Incarnation != inc {
 		// The row is another incarnation's, or unstamped. The fact is never applied to it, so

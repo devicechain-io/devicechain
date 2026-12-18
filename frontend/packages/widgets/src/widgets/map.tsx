@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { openBoardLabel, useOpenBoard } from '../board-navigation';
+
 // map — the bound devices' last-known positions, on the location channel.
 //
 // Three rules shape everything here, and each of them is a state some other design
@@ -33,18 +35,25 @@
 // unreported heading is not due north. See describePosition.
 
 import { sharedStrings } from '../shared-strings';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { renderableBasemap, resolveBasemap } from '@devicechain/client';
 
 import { useTenantBasemap } from '../basemap-context';
 import { useMapRuntime, type MapRuntime } from '../map-runtime-context';
 import {
   css,
+  bandAt,
   fontVar,
+  formatValue,
   defineWidget,
+  levelColor,
   type LocationStreamState,
+  optBoolean,
   optString,
+  optThresholds,
+  useSeverityColors,
   useWidgetSelect,
+  viewerLocale,
   WidgetFrame,
   type WidgetProps,
 } from '@devicechain/widget-sdk';
@@ -52,12 +61,17 @@ import {
 import { builtinWidgetDescriptors } from '../builtin-descriptors';
 import {
   describePosition,
+  formatDegrees,
   loadLandStyle,
   placeable,
   projectToPanel,
   rasterStyleFor,
-  type PlaceableLocation,
 } from './map-geometry';
+import { useMapEntityLocations, useMarkerSignals, type MapColour } from './map-data';
+import { alarmStrings } from '../alarm-strings';
+import { presenceStrings } from '../presence-strings';
+import { statusGridStrings } from '../status-grid-strings';
+import { severityColor } from './severity';
 
 // The MapLibre pieces this widget drives. A TYPE-only import is erased at build time,
 // so naming them here creates no static dependency on the library — the value only ever
@@ -134,7 +148,23 @@ const SINGLE_DEVICE_ZOOM = 14;
 
 export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
   const title = optString(widget.options, 'title');
-  const positions = placeable(data.locations);
+  const positions = data.forbidden ? [] : placeable(data.locations);
+  const colorBy = optString(widget.options, 'colorBy');
+  const colour: MapColour = colorBy === 'measurement' || colorBy === 'alarmSeverity' || colorBy === 'presence'
+    ? colorBy : 'none';
+  const measurement = optString(widget.options, 'measurement') || widget.datasource?.measurements[0];
+  const labelMeasurement = optString(widget.options, 'labelMeasurement')?.trim() || undefined;
+  const heading = optBoolean(widget.options, 'rotateByHeading') === true;
+  const installed = optBoolean(widget.options, 'showInstalledLocations') === true;
+  const thresholds = optThresholds(widget.options, 'thresholds');
+  const signals = useMarkerSignals(widget.datasource, [...new Set(positions.map((p) => p.deviceToken))], colour, measurement, labelMeasurement);
+  const layer = useMapEntityLocations(installed);
+  const colors = useSeverityColors();
+  const words = mapWords();
+  const bandWords = statusGridStrings();
+  const presenceWords = presenceStrings();
+  const alarmWords = alarmStrings();
+  const styled = colour !== 'none' || heading || labelMeasurement !== undefined;
 
   // The host's bundler-produced MapLibre runtime. Read unconditionally, with the other
   // hooks, because a hook cannot live behind one of the early returns below.
@@ -146,10 +176,12 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
   // it neither looks nor behaves clickable. Hook order: read before the early returns below.
   const select = useWidgetSelect();
   const selectionTarget = optString(widget.options, 'selectionTarget');
-  const pick: PickDevice | undefined =
-    select && selectionTarget
+  const openBoard = useOpenBoard(widget);
+  const openAction = openBoard ? openBoardLabel() : undefined;
+  const pick: PickDevice | undefined = openBoard ??
+    (select && selectionTarget
       ? (deviceToken) => select({ slot: selectionTarget, binding: { kind: 'device', deviceToken } })
-      : undefined;
+      : undefined);
 
   // Precedence is per-widget override → tenant → no basemap (ADR-079 §9). The
   // per-widget options are kept, not replaced: they are how someone tries a provider
@@ -172,7 +204,7 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
   // The refusal is checked FIRST and unconditionally: it is a fact about the caller, so
   // it outranks anything about the data, and it must not be reachable only through some
   // "no positions" branch that a later edit could reorder past.
-  if (data.forbidden) {
+  if (data.forbidden && !installed) {
     return (
       <WidgetFrame title={title}>
         <MapNotice
@@ -204,7 +236,71 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
     );
   }
 
-  if (data.loading && positions.length === 0) {
+  const points: MapPoint[] = positions.map((position) => {
+    const reading = signals.readings?.get(position.deviceToken);
+    const bandSample = measurement ? reading?.get(measurement) : undefined;
+    const labelSample = labelMeasurement ? reading?.get(labelMeasurement) : undefined;
+    const value = bandSample?.value;
+    const labelValue = labelSample?.value;
+    const label = typeof labelValue === 'number' && Number.isFinite(labelValue)
+      ? `${labelSample?.bucketSeconds ? '≈' : ''}${formatValue(labelValue)}` : undefined;
+    const labelDetail = label === undefined ? undefined : [
+      labelMeasurement, label, labelSample?.bucketSeconds ? words.minuteAverage : undefined,
+    ].filter(Boolean).join(' ');
+    let color: string | undefined;
+    let detail: string | undefined;
+    let hollow = false;
+    if (colour === 'measurement') {
+      const band = bandAt(thresholds, typeof value === 'number' ? value : undefined);
+      color = levelColor(colors, band?.level);
+      detail = typeof value === 'number' && Number.isFinite(value)
+        ? [`${measurement} ${formatValue(value)}`, bandSample?.bucketSeconds ? words.minuteAverage : undefined,
+          band?.label, band && bandWords.levels[band.level]].filter(Boolean).join(' · ')
+        : bandWords.none;
+      hollow = typeof value !== 'number' || !Number.isFinite(value);
+    } else if (colour === 'alarmSeverity') {
+      const severity = signals.alarms?.get(position.deviceToken);
+      color = severity && severityColor(colors, severity);
+      detail = severity ? alarmWords.severity[severity] ?? alarmWords.severity.INDETERMINATE
+        : signals.alarms ? alarmWords.rows.empty : words.alarmUnknown;
+      hollow = !signals.alarms;
+    } else if (colour === 'presence') {
+      const presence = signals.presence?.get(position.deviceToken);
+      detail = presence ? (presence.active ? presenceWords.online : presenceWords.offline)
+        : signals.presence ? presenceWords.unknown : presenceWords.failed;
+      color = presence?.active ? css('primary') : css('muted-foreground');
+      hollow = presence?.active !== true;
+    }
+    return {
+      ...position,
+      key: `device:${position.deviceToken}`,
+      description: [openAction ? `${openAction} — ${describePosition(position)}` : describePosition(position), detail,
+        colour !== 'measurement' || labelMeasurement !== measurement ? labelDetail : undefined]
+        .filter(Boolean).join(' · '),
+      color,
+      hollow,
+      pointing: heading && position.heading != null && Number.isFinite(position.heading) ? position.heading : undefined,
+      label,
+      interactive: styled,
+    };
+  });
+  if (installed && layer && (layer.status === 'ready' || layer.status === 'partial')) {
+    for (const point of layer.locations) {
+      if (!Number.isFinite(point.latitude) || Math.abs(point.latitude) > 90 ||
+          !Number.isFinite(point.longitude) || Math.abs(point.longitude) > 180) continue;
+      const label = point.name || point.token;
+      points.push({
+        ...point,
+        key: `${point.kind}:${point.token}`,
+        description: `${label} · ${words[point.kind]} · ${formatDegrees(point.latitude)}, ${formatDegrees(point.longitude)}`,
+        color: css('foreground'),
+        label,
+        interactive: true,
+      });
+    }
+  }
+
+  if (!installed && data.loading && positions.length === 0) {
     return (
       <WidgetFrame title={title}>
         <MapNotice heading={sharedStrings().loading} />
@@ -212,7 +308,7 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
     );
   }
 
-  if (positions.length === 0) {
+  if (!installed && positions.length === 0) {
     // Two different empty states, because they call for two different actions: bind the
     // widget, or wait for a device to report.
     return (
@@ -229,9 +325,26 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
     );
   }
 
+  const notices = installed ? [
+    data.forbidden ? sharedStrings().locationPermission : data.error ? sharedStrings().dataUnavailable : undefined,
+    !layer ? sharedStrings().loading : layer.status === 'ready'
+      ? (points.some((point) => point.kind) ? undefined : words.empty)
+      : words[layer.status],
+  ].filter(Boolean).join(' · ') : undefined;
+  if (points.length === 0) {
+    return <WidgetFrame title={title}><MapNotice heading={notices || sharedStrings().noPositions} /></WidgetFrame>;
+  }
   return (
     <WidgetFrame title={title} flush>
-      <LiveMap basemap={basemap} positions={positions} runtime={runtime} pick={pick} />
+      <LiveMap
+        basemap={basemap}
+        positions={points}
+        runtime={runtime}
+        pick={pick}
+        heading={heading}
+        notice={notices}
+        cameraKey={JSON.stringify([widget.datasource, installed && layer !== undefined])}
+      />
     </WidgetFrame>
   );
 }
@@ -255,11 +368,15 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
 function PlainPanel({
   positions,
   note,
-  pick,
+  choose,
+  selectable,
+  selected,
 }: {
-  positions: PlaceableLocation[];
+  positions: MapPoint[];
   note: string;
-  pick: PickDevice | undefined;
+  choose: (key: string) => void;
+  selectable: boolean;
+  selected: string | undefined;
 }) {
   const points = projectToPanel(positions);
   return (
@@ -275,9 +392,11 @@ function PlainPanel({
     >
       {positions.map((position, i) => (
         <Marker
-          key={position.deviceToken}
+          key={position.key}
           position={position}
-          pick={pick}
+          choose={choose}
+          selectable={selectable}
+          selected={selected === position.key}
           style={{
             position: 'absolute',
             left: `${points[i].x * 100}%`,
@@ -328,21 +447,40 @@ function LiveMap({
   positions,
   runtime,
   pick,
+  heading,
+  notice,
+  cameraKey,
 }: {
   basemap: { tileUrl: string; attribution: string | null } | null;
-  positions: PlaceableLocation[];
+  positions: MapPoint[];
   runtime: MapRuntime;
   pick: PickDevice | undefined;
+  heading: boolean;
+  notice: string | undefined;
+  cameraKey: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<MapLibreMap | null>(null);
-  const markersRef = useRef<MapLibreMarker[]>([]);
+  const mapRef = useRef<{ map: MapLibreMap; renderer: MapLibreRuntime } | null>(null);
+  const markersRef = useRef(new Map<string, {
+    marker: MapLibreMarker;
+    element: HTMLElement;
+    latitude: number;
+    longitude: number;
+    appearance: string;
+  }>());
+  const fitted = useRef<string | undefined>(undefined);
   const [status, setStatus] = useState<MapStatus>('loading');
-  // The markers are rebuilt only when positions change, so the click handler they hold reads the
-  // CURRENT pick through a ref instead of closing over the one from the render that built them.
-  const pickRef = useRef(pick);
-  pickRef.current = pick;
+  const [selected, setSelected] = useState<string | undefined>();
   const selectable = pick !== undefined;
+  const detail = positions.find((point) => point.key === selected && point.interactive)?.description;
+  const choose = (key: string) => {
+    const point = positions.find((candidate) => candidate.key === key);
+    if (!point) return;
+    if (point.interactive) setSelected((previous) => previous === key ? undefined : key);
+    if (point.deviceToken !== undefined) pick?.(point.deviceToken);
+  };
+  const chooseRef = useRef(choose);
+  chooseRef.current = choose;
 
   const tileUrl = basemap?.tileUrl ?? null;
   const attribution = basemap?.attribution ?? null;
@@ -371,7 +509,7 @@ function LiveMap({
           center: [0, 0],
           zoom: 1,
         });
-        mapRef.current = map;
+        mapRef.current = { map, renderer: maplibre };
         setStatus('ready');
       })
       .catch(() => {
@@ -384,9 +522,10 @@ function LiveMap({
 
     return () => {
       cancelled = true;
-      for (const marker of markersRef.current) marker.remove();
-      markersRef.current = [];
-      mapRef.current?.remove();
+      for (const { marker } of markersRef.current.values()) marker.remove();
+      markersRef.current.clear();
+      fitted.current = undefined;
+      mapRef.current?.map.remove();
       mapRef.current = null;
     };
     // 🔴 Keyed on runtime.workerUrl, NOT on `runtime`. A host that builds the runtime
@@ -402,91 +541,101 @@ function LiveMap({
     // like the question had been settled by a linter.
   }, [tileUrl, attribution, landAttribution, runtime.workerUrl]);
 
-  // Sync the markers to the current positions. Rebuilt wholesale rather than diffed:
-  // a poll delivers a whole snapshot, the marker count is a dashboard's worth of
-  // devices, and a diff here would be state to get wrong for no measurable saving.
   useEffect(() => {
-    const map = mapRef.current;
-    if (status !== 'ready' || !map) return;
+    const map = mapRef.current?.map;
+    const container = containerRef.current;
+    if (status !== 'ready' || !heading || !map || !container) return;
+    const rotate = () => container.style.setProperty('--dc-map-bearing', `${map.getBearing()}deg`);
+    map.on('rotate', rotate);
+    rotate();
+    return () => { map.off('rotate', rotate); };
+  }, [status, heading, tileUrl, attribution, landAttribution, runtime.workerUrl]);
 
-    let live = true;
-    loadMapLibre(runtime).then((maplibre) => {
-      if (!live || mapRef.current !== map) return;
-      for (const marker of markersRef.current) marker.remove();
-      markersRef.current = positions.map((position) => {
-        const el = document.createElement('div');
-        el.setAttribute('data-testid', 'map-marker');
-        el.setAttribute('data-device', position.deviceToken);
-        el.setAttribute('title', describePosition(position));
-        el.setAttribute('aria-label', describePosition(position));
-        if (selectable) {
-          // A 24 px target around the 12 px dot: a fingertip on a phone-width board cannot hit the dot.
-          Object.assign(el.style, MARKER_HIT_STYLE);
-          el.setAttribute('role', 'button');
-          el.setAttribute('tabindex', '0');
-          const dot = document.createElement('div');
-          Object.assign(dot.style, MARKER_DOT_STYLE, { cursor: 'inherit' });
-          el.appendChild(dot);
-          const choose = () => pickRef.current?.(position.deviceToken);
-          el.addEventListener('click', choose);
-          el.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              choose();
-            }
-          });
-        } else {
-          Object.assign(el.style, MARKER_DOT_STYLE);
-        }
-        // 🔴 setLngLat takes [LONGITUDE, LATITUDE] — x before y, the opposite order
-        // from how a coordinate is spoken and written everywhere else on the platform.
-        // Swapping them puts a device reporting Atlanta into the Indian Ocean, which
-        // renders perfectly.
-        return new maplibre.Marker({ element: el })
-          .setLngLat([position.longitude, position.latitude])
-          .addTo(map);
-      });
-
-      if (positions.length === 1) {
-        map.jumpTo({ center: [positions[0].longitude, positions[0].latitude], zoom: SINGLE_DEVICE_ZOOM });
-      } else if (positions.length > 1) {
-        const bounds = new maplibre.LngLatBounds();
-        for (const p of positions) bounds.extend([p.longitude, p.latitude]);
-        map.fitBounds(bounds, { padding: 40, animate: false });
+  // Position and presentation can change independently. Keep each DOM element so a
+  // viewer focused on its marker remains there while either feed updates.
+  useLayoutEffect(() => {
+    const loaded = mapRef.current;
+    if (status !== 'ready' || !loaded) return;
+    const { map, renderer } = loaded;
+    const markers = markersRef.current;
+    const keys = new Set(positions.map((p) => p.key));
+    for (const [key, entry] of markers) {
+      if (!keys.has(key)) {
+        entry.marker.remove();
+        markers.delete(key);
       }
-    });
+    }
+    for (const position of positions) {
+      const { key, latitude, longitude } = position;
+      const appearance = JSON.stringify([position.description, position.color, position.hollow, position.pointing,
+        position.label, position.interactive, selectable, selected === key]);
+      const entry = markers.get(key);
+      if (entry) {
+        if (entry.appearance !== appearance) {
+          drawMarker(entry.element, position, selectable, selected === key);
+          entry.appearance = appearance;
+        }
+        if (entry.latitude !== latitude || entry.longitude !== longitude) {
+          entry.marker.setLngLat([longitude, latitude]);
+          Object.assign(entry, { latitude, longitude });
+        }
+        continue;
+      }
+      const element = document.createElement('div');
+      drawMarker(element, position, selectable, selected === key);
+      wireMarker(element, () => chooseRef.current(key));
+      const marker = new renderer.Marker({ element }).setLngLat([longitude, latitude]).addTo(map);
+      markers.set(key, { marker, element, latitude, longitude, appearance });
+    }
 
-    return () => {
-      live = false;
-    };
-    // Positions are compared by VALUE: a poll hands back a fresh array every tick, and
-    // rebuilding every marker 4 times a minute for an unchanged fleet would make the
-    // markers flicker.
-  }, [status, positionsKey(positions), selectable]);
+    if (fitted.current === cameraKey || positions.length === 0) return;
+    fitted.current = cameraKey;
+    if (positions.length === 1) {
+      map.jumpTo({ center: [positions[0].longitude, positions[0].latitude], zoom: SINGLE_DEVICE_ZOOM });
+    } else if (positions.length > 1) {
+      const bounds = new renderer.LngLatBounds();
+      for (const p of positions) bounds.extend([p.longitude, p.latitude]);
+      map.fitBounds(bounds, { padding: 40, animate: false });
+    }
+  }, [status, JSON.stringify(positions), selectable, selected, cameraKey, tileUrl, attribution, landAttribution, runtime.workerUrl]);
 
-  if (status === 'unavailable') {
-    return (
-      <PlainPanel
-        positions={positions}
-        note={sharedStrings().mapUnavailable}
-        pick={pick}
-      />
-    );
-  }
-
-  return <div ref={containerRef} data-testid="map-canvas" style={{ width: '100%', height: '100%' }} />;
-}
-
-// positionsKey is the value identity of a marker set: what is drawn, not which array
-// object carries it.
-function positionsKey(positions: PlaceableLocation[]): string {
-  return positions.map((p) => `${p.deviceToken}:${p.latitude}:${p.longitude}:${p.heading ?? ''}`).join('|');
+  const panel = status === 'unavailable'
+    ? <PlainPanel positions={positions} note={sharedStrings().mapUnavailable} choose={choose} selectable={selectable} selected={selected} />
+    : <div ref={containerRef} data-testid="map-canvas" style={{ width: '100%', height: '100%' }} />;
+  return (
+    <div style={{ position: 'relative', height: '100%' }}>
+      {panel}
+      {(notice || detail) && (
+        <div role="status" style={{
+          position: 'absolute', top: 0, left: 0, right: 0, padding: '4px 8px', fontSize: fontVar('sm'),
+          color: css('foreground'), background: css('card'), pointerEvents: 'none',
+        }}>
+          {notice && <div>{notice}</div>}
+          {detail && <div data-testid="map-marker-detail">{detail}</div>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 // ---- Shared bits ------------------------------------------------------------
 
 // What a marker click does: pick that device for the board's linked widgets. Absent = not selectable.
 type PickDevice = (deviceToken: string) => void;
+
+interface MapPoint {
+  key: string;
+  deviceToken?: string;
+  kind?: 'asset' | 'area';
+  latitude: number;
+  longitude: number;
+  description: string;
+  color?: string;
+  hollow?: boolean;
+  pointing?: number;
+  label?: string;
+  interactive: boolean;
+}
 
 // The clickable box around a selectable marker's dot (WCAG 2.5.8 asks for 24 px).
 const MARKER_HIT_STYLE = {
@@ -508,43 +657,126 @@ const MARKER_DOT_STYLE = {
   cursor: 'default',
 } as const;
 
-// Marker is the tile-less panel's dot. The tiled map builds an equivalent element
-// imperatively (MapLibre owns the DOM its markers live in), which is why the styling is
-// shared as an object rather than as a component.
+function drawMarker(el: HTMLElement, point: MapPoint, selectable: boolean, selected: boolean) {
+  const button = point.interactive || (selectable && point.deviceToken !== undefined);
+  el.dataset.testid = 'map-marker';
+  if (point.deviceToken !== undefined) el.dataset.device = point.deviceToken;
+  if (point.kind) el.dataset.mapEntity = point.kind;
+  el.title = point.description;
+  el.setAttribute('aria-label', point.description);
+  if (button) {
+    el.setAttribute('role', 'button');
+    el.tabIndex = 0;
+  } else {
+    el.removeAttribute('role');
+    el.removeAttribute('tabindex');
+  }
+  if (point.interactive) el.setAttribute('aria-pressed', String(selected));
+  else el.removeAttribute('aria-pressed');
+  el.replaceChildren();
+  if (!button) {
+    Object.assign(el.style, MARKER_DOT_STYLE, { display: '', alignItems: '', justifyContent: '' });
+    return;
+  }
+  Object.assign(el.style, MARKER_HIT_STYLE, { background: '', border: '', borderRadius: '', boxShadow: '' });
+  const dot = document.createElement('span');
+  const color = point.color ?? css('primary');
+  Object.assign(dot.style, MARKER_DOT_STYLE, { cursor: 'inherit' });
+  if (point.interactive) {
+    dot.style.background = point.hollow ? 'transparent' : color;
+    if (point.hollow) dot.style.border = `2px solid ${color}`;
+    if (point.kind) dot.style.borderRadius = point.kind === 'asset' ? '2px' : '0';
+    if (point.kind === 'area') dot.style.transform = 'rotate(45deg)';
+  }
+  el.appendChild(dot);
+  if (point.pointing !== undefined) {
+    const arrow = document.createElement('span');
+    arrow.dataset.testid = 'map-heading-arrow';
+    arrow.setAttribute('aria-hidden', 'true');
+    Object.assign(arrow.style, {
+      position: 'absolute', top: '-2px', left: '6px', width: '12px', height: '9px',
+      background: color, clipPath: 'polygon(50% 0, 100% 100%, 0 100%)',
+      transform: `rotate(calc(${point.pointing}deg - var(--dc-map-bearing, 0deg)))`,
+      transformOrigin: '6px 14px', pointerEvents: 'none',
+    });
+    el.appendChild(arrow);
+  }
+  if (point.label !== undefined) {
+    const label = document.createElement('span');
+    label.dataset.testid = 'map-marker-label';
+    label.setAttribute('aria-hidden', 'true');
+    label.textContent = point.label;
+    Object.assign(label.style, {
+      position: 'absolute', left: '100%', padding: '1px 4px', fontSize: fontVar('sm'),
+      borderRadius: '3px', color: css('foreground'), background: css('card'),
+      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '12em',
+      pointerEvents: 'none',
+    });
+    el.appendChild(label);
+  }
+}
+
+function wireMarker(el: HTMLElement, choose: () => void) {
+  const click = () => { if (el.tabIndex === 0) choose(); };
+  const keydown = (event: KeyboardEvent) => {
+    if (el.tabIndex === 0 && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      choose();
+    }
+  };
+  el.addEventListener('click', click);
+  el.addEventListener('keydown', keydown);
+  return () => {
+    el.removeEventListener('click', click);
+    el.removeEventListener('keydown', keydown);
+  };
+}
+
+// The plain panel has the same marker styling and interaction as the renderer.
 function Marker({
   position,
   style,
-  pick,
+  choose,
+  selectable,
+  selected,
 }: {
-  position: PlaceableLocation;
+  position: MapPoint;
   style: CSSProperties;
-  pick: PickDevice | undefined;
+  choose: (key: string) => void;
+  selectable: boolean;
+  selected: boolean;
 }) {
-  const label = describePosition(position);
-  if (pick) {
-    return (
-      <button
-        type="button"
-        data-testid="map-marker"
-        data-device={position.deviceToken}
-        title={label}
-        aria-label={label}
-        onClick={() => pick(position.deviceToken)}
-        style={{ ...MARKER_HIT_STYLE, padding: 0, border: 0, background: 'transparent', ...style }}
-      >
-        <span style={{ ...MARKER_DOT_STYLE, cursor: 'inherit', display: 'block' }} />
-      </button>
-    );
-  }
-  return (
-    <div
-      data-testid="map-marker"
-      data-device={position.deviceToken}
-      title={label}
-      aria-label={label}
-      style={{ ...MARKER_DOT_STYLE, ...style }}
-    />
-  );
+  const ref = useRef<HTMLDivElement>(null);
+  const chooseRef = useRef(choose);
+  chooseRef.current = choose;
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    return wireMarker(el, () => chooseRef.current(position.key));
+  }, [position.key]);
+  useLayoutEffect(() => drawMarker(ref.current!, position, selectable, selected), [position, selectable, selected]);
+  return <div ref={ref} style={style} />;
+}
+
+function mapWords() {
+  const language = viewerLocale()?.toLowerCase().split('-')[0];
+  if (language === 'es') return {
+    asset: 'Activo instalado', area: 'Límite de área', alarmUnknown: 'Gravedad de alarma no disponible',
+    minuteAverage: 'promedio de un minuto',
+    empty: 'No hay ubicaciones de activos ni áreas', partial: 'Solo se muestran algunas ubicaciones de activos y áreas',
+    forbidden: 'No tiene permiso para ver las ubicaciones instaladas', unavailable: 'Ubicaciones de activos y áreas no disponibles',
+  };
+  if (language === 'zh') return {
+    asset: '已安装资产', area: '区域边界', alarmUnknown: '告警严重程度不可用',
+    minuteAverage: '一分钟平均值',
+    empty: '没有资产或区域位置', partial: '仅显示部分资产和区域位置',
+    forbidden: '您无权查看安装位置', unavailable: '资产和区域位置不可用',
+  };
+  return {
+    asset: 'Installed asset', area: 'Area boundary', alarmUnknown: 'Alarm severity unavailable',
+    minuteAverage: 'one-minute average',
+    empty: 'No asset or area locations', partial: 'Only some asset and area locations are available',
+    forbidden: 'You do not have permission to view installed locations', unavailable: 'Asset and area locations unavailable',
+  };
 }
 
 // MapNotice is the widget's non-map state: permission, loading, empty. One component so

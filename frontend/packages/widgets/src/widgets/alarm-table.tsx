@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { openBoardLabel, useOpenBoard } from '../board-navigation';
+
 // alarm-table — the raised alarms in the widget's scope (ADR-041), newest first, with
 // a severity stripe per row. When the runtime supplies an action seam AND the viewer
 // holds alarm:write, each active row gets Acknowledge / Clear controls; otherwise the
@@ -25,7 +27,6 @@ import {
   useWidgetTimeZone,
   WidgetFrame,
   type WidgetProps,
-  type WidgetSelect,
 } from '@devicechain/widget-sdk';
 
 import { alarmStrings, type AlarmStrings } from '../alarm-strings';
@@ -277,10 +278,32 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
   // (ADR-039 selection amendment). Absent either, the originator is plain text.
   const select = useWidgetSelect();
   const selectionTarget = optString(widget.options, 'selectionTarget');
-  const drillTo = select && selectionTarget ? { select, slot: selectionTarget } : undefined;
+  const openBoard = useOpenBoard(widget);
+  const drillTo = openBoard ?? (select && selectionTarget
+    ? (deviceToken: string) => select({ slot: selectionTarget, binding: { kind: 'device', deviceToken } })
+    : undefined);
+  const title = optString(widget.options, 'title');
+  const tab = tabs.find(({ token }) => token === selectedType);
 
   return (
-    <WidgetFrame title={optString(widget.options, 'title')} flush>
+    <WidgetFrame title={title} flush boardExportRows={loading || dropped ? undefined : async () => {
+      const { roundTo } = await import('../history-model');
+      return {
+        name: [title || widget.id, tab?.name ?? tab?.token].filter(Boolean).join('-'),
+        columns: [
+          rowStrings.severity, rowStrings.status, rowStrings.originator,
+          ...(typeColumn ? [strings.deviceType] : []),
+          rowStrings.alarm, rowStrings.value, rowStrings.raised,
+        ],
+        rows: alarms.map((alarm) => [
+          strings.severity[alarm.severity] ?? severityLabel(alarm.severity),
+          statusLabel(alarm, rowStrings),
+          alarm.originatorToken ?? alarm.originatorType,
+          ...(typeColumn ? [alarm.deviceType?.name ?? alarm.deviceType?.token] : []),
+          alarm.alarmKey, alarm.lastValue === null ? null : roundTo(alarm.lastValue, precision), alarm.raisedTime,
+        ]),
+      };
+    }}>
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
         {stripShown && typeTabs ? (
           <AlarmTypeTabsStrip
@@ -369,7 +392,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                       </td>
                       {statusColumn ? <td style={{ ...cell, color: css('muted-foreground') }}>{statusLabel(alarm, rowStrings)}</td> : null}
                       <td style={text}>
-                        <OriginatorCell alarm={alarm} drillTo={drillTo} strings={rowStrings} />
+                        <OriginatorCell alarm={alarm} drillTo={drillTo} openBoard={!!openBoard} strings={rowStrings} />
                       </td>
                       {typeColumn ? (
                         <td style={{ ...cell, color: css('muted-foreground') }}>
@@ -430,10 +453,12 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
 function OriginatorCell({
   alarm,
   drillTo,
+  openBoard,
   strings,
 }: {
   alarm: AlarmRow;
-  drillTo: { select: WidgetSelect; slot: string } | undefined;
+  drillTo: ((deviceToken: string) => void) | undefined;
+  openBoard: boolean;
   strings: AlarmStrings['rows'];
 }) {
   if (drillTo && alarm.originatorType === 'device' && alarm.originatorToken) {
@@ -441,8 +466,8 @@ function OriginatorCell({
     return (
       <button
         type="button"
-        onClick={() => drillTo.select({ slot: drillTo.slot, binding: { kind: 'device', deviceToken: token } })}
-        title={strings.drill(token)}
+        onClick={() => drillTo(token)}
+        title={openBoard ? openBoardLabel() : strings.drill(token)}
         style={{
           padding: 0,
           border: 'none',

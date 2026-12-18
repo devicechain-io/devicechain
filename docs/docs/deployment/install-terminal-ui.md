@@ -5,22 +5,18 @@ description: Run dcctl install in a full-screen terminal UI that walks you throu
 
 # Install Terminal UI {#install-terminal-ui}
 
-`dcctl install local --ui=tui` runs the cluster install in a full-screen terminal UI. It shows
+`dcctl install local` opens a full-screen terminal UI on an interactive terminal. It shows
 what the install will do, runs the read-only preflight checks on screen, lets you change the
 cluster choices, and asks you to approve the exact plan before anything is installed. It then
 shows the install's stages as they run and ends with the result and the next command to run.
 
 ```bash
-dcctl install local --ui=tui
-dcctl install local --ui=tui --kube-context prod
+dcctl install local
+dcctl install local --kube-context prod
 ```
 
-The terminal UI is **opt-in** in this release: without `--ui`, `dcctl install` prints, prompts
-and exits exactly as it always has, on a terminal or off one. It installs the same thing either
-way, with the same flags, the same checks and the same exit status; see
-[Install the cluster](./bootstrap.md#install) for what the install does. An instance on the
-cluster has terminal UI of its own: see
-[The instance: `dcctl bootstrap --ui=tui`](#bootstrap-ui).
+As of v2.0, `dcctl install` defaults to `--ui=auto`. Both presenters install the same components
+and apply the same checks and flags. See [Install the cluster](./bootstrap.md#install).
 
 The screens on this page are rendered from the terminal UI's own test fixtures, so the names,
 versions and paths in them are examples.
@@ -37,9 +33,8 @@ Use the terminal UI when you are installing by hand and want to see the plan bef
 - **Building the command for a script.** The review shows the equivalent non-interactive command,
   which you can copy into a script or a runbook.
 
-Use the plain output (the default, or `--ui=plain`) in scripts, CI jobs and anything else that
-runs without a person at the keyboard, with a screen reader, and when you want the install's output
-in your terminal's scrollback or in a log file. Both install exactly the same thing.
+Use `--ui=plain` in scripts, with a screen reader, or to keep the install output in your
+terminal's scrollback or in a log file.
 
 ## When the terminal UI is used {#when-used}
 
@@ -47,9 +42,9 @@ in your terminal's scrollback or in a log file. Both install exactly the same th
 
 | Value | What you get |
 | --- | --- |
-| `plain` (the default) | The text output `dcctl install` has always printed. |
+| `plain` | The text output, prompts and exit statuses used by scripts. |
 | `tui` | The terminal UI when available, or plain output with a one-line notice on stderr. |
-| `auto` | The terminal UI on an interactive terminal, and plain output everywhere else, including with `--yes` or `--dev`. |
+| `auto` (install default) | The terminal UI on an interactive terminal, and plain output everywhere else, including with `--yes` or `--dev`. |
 
 Even with `--ui=tui`, you get plain output, with no escape sequences and no new prompts, when:
 
@@ -67,7 +62,7 @@ screens to choose or review, nothing waits for you, and it exits when the instal
 
 `--ui=tui` cannot be combined with `--output json`; that is refused before anything runs.
 
-When you run `dcctl install` or `dcctl bootstrap` at an interactive terminal without `--ui`, dcctl
+When you run `dcctl bootstrap` at an interactive terminal without `--ui`, dcctl
 prints one line to stderr before it starts:
 
 ```text
@@ -293,9 +288,7 @@ before the install ask you to make the window larger or to use `--ui=plain`; dur
 minimal status block is shown. Resizing the window never cancels or restarts anything.
 
 **For a screen reader, use `--ui=plain`.** The terminal UI redraws the whole screen, which screen
-readers do not follow well, and it is not designed for them. `--ui=plain`, the default, is the
-same install as ordinary lines of text and prompts, and it is permanent: it stays available
-whatever the default becomes.
+readers may struggle to follow. `--ui=plain` presents the same install as ordinary text and prompts.
 
 On Windows the terminal UI needs a console that processes virtual-terminal sequences: Windows
 Terminal, or the console host of current Windows 10 and 11, with PowerShell or `cmd`. It needs no
@@ -325,27 +318,24 @@ failed, was refused, or was stopped. Leaving a screen never changes it.
 
 ## Scripts and CI {#scripts-and-ci}
 
-Without `--ui`, or with `--ui=plain`, `dcctl install` and `dcctl bootstrap` behave exactly as they
-always have: the same output, the same prompts (a `y` piped to stdin still answers the question to
-create a kind cluster), and the same exit status. Keep scripts on the plain output and pass
-`--yes`:
+Pass `--ui=plain` to preserve the existing output, prompts and exit statuses even when a script
+runs in a terminal. A `y` piped to stdin still answers the kind cluster creation prompt.
+Use `--yes` to approve prompts in unattended installs.
 
 ```bash
 dcctl install local --ui=plain --yes
 ```
 
-`--ui=auto` is also safe in a script: it chooses the terminal UI only when stdin, stdout and stderr
-are all an interactive terminal, and never with `--yes` or `--dev`. `--ui=tui` with `--yes` shows the
+With the install default, a pipe or other redirection of stdin, stdout or stderr automatically
+selects plain output. `--ui=tui` with `--yes` shows the
 progress screen with nothing to answer, which is useful when you watch an unattended install by
 hand. `dcctl setup local` has no plain form; script its two steps with `dcctl install` and
 `dcctl bootstrap` instead.
 
 ## The instance: `dcctl bootstrap --ui=tui` {#bootstrap-ui}
 
-`dcctl bootstrap` takes the same `--ui` flag as `dcctl install`, with the same three values, the
-same default (`plain`) and the same rules for when the terminal UI is used. Without `--ui`, or
-off an interactive terminal, under CI, with `TERM=dumb` or with `--dry-run`, it prints, prompts
-and exits exactly as it always has. The escrow passphrase is taken from the same sources in the
+`dcctl bootstrap` defaults to `--ui=plain`. It accepts the same three `--ui` values and uses
+the same terminal checks as `dcctl install`. The escrow passphrase is taken from the same sources in the
 same order: `--escrow-passphrase-file`, then `DCCTL_ESCROW_PASSPHRASE`, then you.
 
 ```bash

@@ -48,6 +48,12 @@ spec:
                 secretKeyRef:
                   name: {{ $provider.databaseSecretName | quote }}
                   key: dsn
+            - name: DC_PROVIDER_ADOPTION_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $provider.authSecretName | quote }}
+                  key: adoption-keys.json
+                  optional: true
             - name: DC_PROVIDER_AUTH_PUBLIC_KEY
               value: /etc/fleet-provider/auth/public.pem
             - name: DC_PROVIDER_TLS_CERT

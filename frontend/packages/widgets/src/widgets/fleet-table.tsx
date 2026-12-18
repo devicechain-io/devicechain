@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { openBoardLabel, useOpenBoard } from '../board-navigation';
+
 // fleet-table -- one row per device of an anchor, one column per measurement. Each cell is that
 // DEVICE's own latest reading (the fleet feed keeps the device beside the value; the measurement
 // channel's name-only `latest` would collapse ten thermostats into one "temperature").
@@ -62,6 +64,10 @@ import {
   type SortKey,
 } from '../fleet-model';
 import { fleetExport } from '../export-rows';
+import { useDeviceInfo, useFleetPresence } from '../device-info-feed';
+import { deviceInfoCell, fleetPresenceCell, infoColumns, metadataCell, metadataObject, snapshotText, type InfoCell } from '../device-info-model';
+import { deviceInfoStrings } from '../device-info-strings';
+import { DeviceInfoValue } from '../device-info-value';
 import { fleetStrings, type FleetStrings } from '../fleet-strings';
 import { LevelEmpty } from '../level-readout';
 import { Explained } from '../no-reading';
@@ -180,9 +186,33 @@ function Table({
   const range = useWidgetTimeRange();
   const select = useWidgetSelect();
   const selectionTarget = optString(widget.options, 'selectionTarget');
-  const drillTo = select && selectionTarget ? { select, slot: selectionTarget } : undefined;
+  const openBoard = useOpenBoard(widget);
+  const drillTo = openBoard ?? (select && selectionTarget
+    ? (deviceToken: string) => select({ slot: selectionTarget, binding: { kind: 'device', deviceToken } })
+    : undefined);
 
   const columns = useMemo(() => columnNames(widget.datasource?.measurements ?? [], fleet.members), [widget.datasource, fleet.members]);
+  const words = deviceInfoStrings();
+  const details = useMemo(() => infoColumns(widget.options?.deviceColumns, words), [widget.options?.deviceColumns, words]);
+  const tokens = useMemo(() => fleet.members.map((member) => member.token).sort(), [fleet.members]);
+  const wantsPresence = details.some(({ source }) => source === 'presence' || source === 'lastSeen');
+  const wantsInfo = details.some(({ source }) => source !== 'presence' && source !== 'lastSeen');
+  const presence = useFleetPresence(wantsPresence ? tokens : []);
+  const info = useDeviceInfo(wantsInfo ? tokens : [], details.some(({ source }) => source === 'area'));
+  const detailCells = useMemo(() => new Map(wantsInfo || wantsPresence ? tokens.map((token) => {
+    const row = info.status === 'ready' ? info.rows.get(token) : undefined;
+    const metadata = row && details.some(({ source }) => source === 'metadata') ? metadataObject(row.metadata) : undefined;
+    const cells = new Map(details.map((column): [string, InfoCell] => {
+      const { source } = column;
+      if (source === 'presence' || source === 'lastSeen') {
+        return [column.id, fleetPresenceCell(presence, token, source, words)];
+      }
+      if (info.status !== 'ready') return [column.id, snapshotText(info.status, words)];
+      if (!row) return [column.id, { text: words.unavailable }];
+      return [column.id, source === 'metadata' ? metadataCell(metadata, column.key, words) : deviceInfoCell(row, source, words)];
+    }));
+    return [token, cells] as const;
+  }) : []), [wantsInfo, wantsPresence, tokens, info, details, presence, words]);
   const formats = useMemo(() => columnFormats(widget.options?.columns), [widget.options?.columns]);
   const bands = useMemo(() => columnBands(widget.options?.thresholds), [widget.options?.thresholds]);
   const staleAfter = resolveStaleAfterSeconds(widget.options);
@@ -193,8 +223,10 @@ function Table({
 
   // The author's order is the starting point; a click on a heading overrides it for this viewer.
   const authored: SortKey = { by: optString(widget.options, 'sortBy') || null, descending: optBoolean(widget.options, 'sortDescending') === true };
-  const [picked, setPicked] = useState<SortKey | undefined>(undefined);
+  const [picked, setPicked] = useState<(SortKey & { detail?: boolean }) | undefined>(undefined);
   const sort = picked ?? authored;
+  const detailSort = sort.by !== null && details.some(({ id }) => id === sort.by)
+    && (picked ? picked.detail === true : !columns.includes(sort.by));
   const [page, setPage] = useState(0);
 
   // Ages move with the clock, and stand still at the freeze instant while the board is paused.
@@ -205,18 +237,36 @@ function Table({
   }, []);
   const now = range?.paused ? range.pausedAt ?? tick : tick;
 
-  const sorted = useMemo(() => sortMembers(fleet.members, sort), [fleet.members, sort.by, sort.descending]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sorted = useMemo(() => {
+    if (!detailSort) return sortMembers(fleet.members, { by: sort.by, descending: sort.descending });
+    const rowsByDevice = sortMembers(fleet.members, { by: null, descending: false });
+    return rowsByDevice.sort((a, b) => {
+      const left = detailCells.get(a.token)?.get(sort.by!)?.sort;
+      const right = detailCells.get(b.token)?.get(sort.by!)?.sort;
+      if (left === undefined || right === undefined) return left === right ? 0 : left === undefined ? 1 : -1;
+      let cmp: number;
+      if (typeof left === 'number' && typeof right === 'number') cmp = left - right;
+      else if (typeof left === 'string' && typeof right === 'string') {
+        cmp = left.localeCompare(right, undefined, { numeric: true, sensitivity: 'base' });
+      } else cmp = typeof left === 'number' ? -1 : 1;
+      return sort.descending ? -cmp : cmp;
+    });
+  }, [fleet.members, sort.by, sort.descending, detailSort, detailCells]);
   const shownPage = clampPage(page, sorted.length, pageSize);
   const rows = sorted.slice(shownPage * pageSize, (shownPage + 1) * pageSize);
   const pages = pageCount(sorted.length, pageSize);
 
-  const sortOn = (by: string | null): void => {
-    setPicked({ by, descending: sort.by === by ? !sort.descending : false });
+  const isSortedBy = (by: string | null, detail = false): boolean => sort.by === by && detailSort === detail;
+  const sortOn = (by: string | null, detail = false): void => {
+    setPicked({ by, detail, descending: isSortedBy(by, detail) && !sort.descending });
     setPage(0);
   };
-  const ariaSort = (by: string | null): 'ascending' | 'descending' | 'none' =>
-    sort.by === by ? (sort.descending ? 'descending' : 'ascending') : 'none';
-  const arrow = (by: string | null): string => (sort.by === by ? (sort.descending ? ' ▼' : ' ▲') : '');
+  const ariaSort = (by: string | null, detail = false): 'ascending' | 'descending' | 'none' =>
+    isSortedBy(by, detail) ? (sort.descending ? 'descending' : 'ascending') : 'none';
+  const arrow = (by: string | null, detail = false): string => (isSortedBy(by, detail) ? (sort.descending ? ' ▼' : ' ▲') : '');
+  const detailValue = (member: FleetMember, id: string) => (
+    <DeviceInfoValue cell={detailCells.get(member.token)?.get(id) ?? { text: words.loading }} words={words} colors={colors} bands={bands.get(id)} />
+  );
 
   const wide = (
     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: fontVar('md'), color: css('foreground') }}>
@@ -240,6 +290,13 @@ function Table({
               </th>
             );
           })}
+          {details.map(({ id, heading }) => (
+            <th key={`detail:${id}`} scope="col" aria-sort={ariaSort(id, true)} style={headBox}>
+              <button type="button" style={plainButton} onClick={() => sortOn(id, true)} title={strings.sortBy(heading)}>
+                {heading}{arrow(id, true)}
+              </button>
+            </th>
+          ))}
         </tr>
       </thead>
       <tbody>
@@ -252,8 +309,8 @@ function Table({
                   <button
                     type="button"
                     style={{ ...plainButton, color: css('primary'), textDecoration: 'underline', textUnderlineOffset: 2 }}
-                    title={strings.drill(label)}
-                    onClick={() => drillTo.select({ slot: drillTo.slot, binding: { kind: 'device', deviceToken: member.token } })}
+                    title={openBoard ? openBoardLabel() : strings.drill(label)}
+                    onClick={() => drillTo(member.token)}
                   >
                     {label}
                   </button>
@@ -276,6 +333,11 @@ function Table({
                   />
                 </td>
               ))}
+              {details.map(({ id }) => (
+                <td key={`detail:${id}`} data-fleet-field={id} style={{ ...cellBox, whiteSpace: 'normal', minWidth: '8em' }}>
+                  {detailValue(member, id)}
+                </td>
+              ))}
             </tr>
           );
         })}
@@ -288,20 +350,21 @@ function Table({
   const narrow = (
     <div data-fleet-stacked="" style={{ color: css('foreground'), fontSize: fontVar('md') }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(2), padding: `${spaceVar(2)} ${spaceVar(3)}` }}>
-        {[null, ...columns].map((by) => {
-          const f = by === null ? undefined : formats.get(by);
-          const heading = by === null ? strings.device : (f?.label ?? by);
+        {[
+          ...[null, ...columns].map((by) => ({ by, heading: by === null ? strings.device : (formats.get(by)?.label ?? by), detail: false })),
+          ...details.map(({ id, heading }) => ({ by: id, heading, detail: true })),
+        ].map(({ by, heading, detail }) => {
           return (
             <button
-              key={by ?? ''}
+              key={detail ? `detail:${by}` : by ?? ''}
               type="button"
-              aria-pressed={sort.by === by}
+              aria-pressed={isSortedBy(by, detail)}
               style={{ ...plainButton, fontSize: fontVar('xs'), fontWeight: 600, color: css('muted-foreground'), overflowWrap: 'anywhere' }}
-              onClick={() => sortOn(by)}
+              onClick={() => sortOn(by, detail)}
               title={strings.sortBy(heading)}
             >
               {heading}
-              {arrow(by)}
+              {arrow(by, detail)}
             </button>
           );
         })}
@@ -315,8 +378,8 @@ function Table({
                 <button
                   type="button"
                   style={{ ...plainButton, color: css('primary'), textDecoration: 'underline', textUnderlineOffset: 2, overflowWrap: 'anywhere' }}
-                  title={strings.drill(label)}
-                  onClick={() => drillTo.select({ slot: drillTo.slot, binding: { kind: 'device', deviceToken: member.token } })}
+                  title={openBoard ? openBoardLabel() : strings.drill(label)}
+                  onClick={() => drillTo(member.token)}
                 >
                   {label}
                 </button>
@@ -346,6 +409,12 @@ function Table({
                 </div>
               );
             })}
+            {details.map(({ id, heading }) => (
+              <div key={`detail:${id}`} data-fleet-field={id} style={{ display: 'flex', justifyContent: 'space-between', gap: spaceVar(3), alignItems: 'baseline' }}>
+                <span style={{ color: css('muted-foreground'), fontSize: fontVar('sm'), overflowWrap: 'anywhere' }}>{heading}</span>
+                <span style={{ textAlign: 'right', minWidth: 0 }}>{detailValue(member, id)}</span>
+              </div>
+            ))}
           </div>
         );
       })}
@@ -366,6 +435,15 @@ function Table({
             return { name, heading: (f?.label ?? name) + (f?.unit ? ` (${f.unit})` : ''), precision: f?.precision };
           }),
           sort,
+          details: details.length ? {
+            orderedMembers: sorted,
+            headings: details.flatMap(({ heading, source }) => source === 'presence' ? [heading, words.since] : [heading]),
+            cells: (member) => details.flatMap(({ id, source }) => {
+              const cell = detailCells.get(member.token)?.get(id);
+              if (source === 'presence') return [cell?.text ?? null, cell?.since === undefined ? null : new Date(cell.since).toISOString()];
+              return [cell?.time === undefined ? cell?.text ?? null : new Date(cell.time).toISOString()];
+            }),
+          } : undefined,
         })
       }
     >

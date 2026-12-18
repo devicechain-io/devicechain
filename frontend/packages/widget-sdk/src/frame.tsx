@@ -18,8 +18,9 @@
 // a board gets the card.
 
 import { resolveFrame, sameLabel, type FrameRadius, type ResolvedFrame, type SpaceTokenName } from '@devicechain/dashboards';
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
+import { BoardExportContext } from './board-export';
 import {
   WidgetImageRegistrarProvider,
   useWidgetDensityScale,
@@ -95,6 +96,8 @@ export interface WidgetFrameProps {
   // none gets no CSV item (a widget drawing an <EChart> still gets "Download image"), and a frame
   // whose title bar is hidden (a board that hides headers, or a very short widget) draws no button.
   exportRows?: () => WidgetExportResult;
+  // Provides rows for a board download without adding a control inside the widget.
+  boardExportRows?: () => WidgetExportResult;
 }
 
 // The epoch-ms time of a sample timestamp, or undefined when it has none or is unparseable.
@@ -104,7 +107,7 @@ function parseSampleTime(time: string | null): number | undefined {
   return Number.isNaN(at) ? undefined : at;
 }
 
-export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampleTime, exportRows }: WidgetFrameProps) {
+export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampleTime, exportRows, boardExportRows }: WidgetFrameProps) {
   const subject = useWidgetSubject();
   // A subtitle that only repeats the title says nothing (a card titled by its device's
   // external id, under a subject line naming the same device).
@@ -120,6 +123,12 @@ export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampl
   // A chart inside registers a way to read its image (see WidgetImageRegistrarProvider); the frame
   // offers the export menu while there is a table to download or an image to save.
   const [image, setImage] = useState<{ source: WidgetImageSource }>();
+  const registerExport = useContext(BoardExportContext);
+  const boardRows = boardExportRows ?? exportRows;
+  useLayoutEffect(() => {
+    const element = rootRef.current;
+    if (element && (boardRows || image)) return registerExport?.({ element, title, rows: boardRows, image: image?.source });
+  }, [registerExport, rootRef, title, boardRows, image]);
   const registerImage = useCallback((source: WidgetImageSource | undefined) => setImage(source ? { source } : undefined), []);
   const [columnRef, columnSize] = useElementSize<HTMLDivElement>(BODY_SIZE_STEP);
   const scale = useWidgetDensityScale();

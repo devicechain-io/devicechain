@@ -10,6 +10,7 @@
 // was read (raw). Everything is keyed by device; nothing here looks a value up by name alone.
 
 import type { MeasurementBucket, MeasurementSample, MemberRef } from '@devicechain/dashboards';
+import type { ReadingLoad } from './reading-feeds';
 import { bucketValue, type BucketStat } from './reading-options';
 
 // The lines drawn when the author sets no limit: the chart palette's width, so no two lines share
@@ -87,8 +88,10 @@ export function bucketSamples(token: string, measurement: string, buckets: reado
 export interface MemberHistory {
   samples: MeasurementSample[];
   end: number;
-  exact?: MeasurementSample[];
+  exact?: ReadingLoad;
 }
+
+export type MemberHistoryResult = MemberHistory | 'failed' | 'unsupported';
 
 // Appends a live reading to a member's buffer: newest wins on a repeat id, and the buffer keeps the
 // newest LIVE_PER_MEMBER.
@@ -102,7 +105,7 @@ export interface ComposeInputs {
   shown: readonly MemberRef[];
   labels: ReadonlyMap<string, string>;
   measurement: string;
-  history: ReadonlyMap<string, MemberHistory | 'failed'>;
+  history: ReadonlyMap<string, MemberHistoryResult>;
   live: ReadonlyMap<string, readonly MeasurementSample[]>;
   // The span, epoch ms: nothing before `since` or after `until` is drawn (the board's freeze
   // instant while paused).
@@ -127,10 +130,11 @@ export function composeSeries(i: ComposeInputs): Composed {
     const label = i.labels.get(m.token) ?? m.token;
     const h = i.history.get(m.token);
     if (h === 'failed') historyFailed += 1;
-    const stored = h && h !== 'failed' ? h.samples : [];
+    const history = typeof h === 'object' ? h : undefined;
+    const stored = history?.samples ?? [];
     // Live readings count only after the stored history's read ended: before it, the history holds
     // them already (as an average), and drawing both would put two values on one instant.
-    const after = h && h !== 'failed' ? h.end : Number.NEGATIVE_INFINITY;
+    const after = history?.end ?? Number.NEGATIVE_INFINITY;
     const live = (i.live.get(m.token) ?? []).filter((s) => s.name === i.measurement && s.value != null && s.occurredTime != null && Date.parse(s.occurredTime) > after);
     const points = [...stored, ...live]
       .filter((s) => {

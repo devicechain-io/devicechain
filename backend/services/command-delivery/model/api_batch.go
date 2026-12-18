@@ -475,6 +475,9 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		// sanitized server error — an outage-shaped answer to what is really an ordinary
 		// idempotent retry. RowsAffected==0 means the other one won, and the answer is its
 		// batch, resolved after the transaction closes.
+		if err := markCommandEnqueue(tx, receipt, "batch", created.Token); err != nil {
+			return err
+		}
 		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(created)
 		if result.Error != nil {
 			return result.Error
@@ -496,7 +499,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		return nil, verdict
 	}
 	if err != nil {
-		return nil, err
+		return nil, retryableEnqueue(err)
 	}
 	if conflicted {
 		// A concurrent issue of the same batch token won the race. That batch is the

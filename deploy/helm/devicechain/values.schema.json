@@ -597,6 +597,11 @@
         "enabled": {
           "type": "boolean",
           "description": "Grant only user-management permission to list pods in the instance namespace for control-admission readiness."
+        },
+        "release": {
+          "type": "string",
+          "maxLength": 65536,
+          "description": "The candidate release's image catalogue (canonical JSON), written by dcctl from its stamped release record. Not an operator setting. Empty: the census recognises no pod by image digest."
         }
       }
     },

@@ -1,8 +1,10 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { historyWindowFor, type MeasurementSample, type WidgetDataSource, type WidgetInstance } from '@devicechain/dashboards';
-import { useEffect, useState } from 'react';
+import { isForbiddenError } from '@devicechain/client';
+import { historyWindowFor, type BoardRefresh, type MeasurementSample, type WidgetDataSource, type WidgetInstance } from '@devicechain/dashboards';
+import { viewerLocale } from '@devicechain/widget-sdk';
+import { useEffect, useRef, useState } from 'react';
 
 import { seedWindow } from './seed-window';
 import { bucketValue, chartInterval, type BucketStat } from './reading-options';
@@ -10,6 +12,33 @@ import { bucketValue, chartInterval, type BucketStat } from './reading-options';
 export type ReadingLoad = { status: 'loading' | 'unavailable' } | { status: 'failed'; error: unknown } | { status: 'ready'; samples: MeasurementSample[] };
 const LOADING: ReadingLoad = { status: 'loading' };
 const UNAVAILABLE: ReadingLoad = { status: 'unavailable' };
+
+const READING_STRINGS = {
+  en: { unsupported: 'This data source cannot provide exact readings', partial: 'Partial data: the latest reading search reached its page limit', rollups: 'This data source cannot provide comparison history' },
+  es: { unsupported: 'Esta fuente de datos no puede proporcionar lecturas exactas', partial: 'Datos parciales: la búsqueda de la última lectura alcanzó su límite de páginas', rollups: 'Esta fuente de datos no puede proporcionar historial para la comparación' },
+  zh: { unsupported: '此数据源无法提供精确读数', partial: '数据不完整：最新读数搜索已达到页数上限', rollups: '此数据源无法提供用于比较的历史数据' },
+  de: { unsupported: 'Diese Datenquelle kann keine exakten Messwerte liefern', partial: 'Unvollständige Daten: Die Suche nach dem neuesten Messwert hat das Seitenlimit erreicht', rollups: 'Diese Datenquelle kann keinen Messverlauf für den Vergleich liefern' },
+};
+
+export function readingStrings() {
+  const language = viewerLocale()?.toLowerCase().split('-')[0];
+  return language === 'es' || language === 'zh' || language === 'de' ? READING_STRINGS[language] : READING_STRINGS.en;
+}
+
+function useBoardRead(hub: WidgetDataSource, key: string, active: boolean) {
+  const [refresh, setRefresh] = useState(0);
+  const watch = useRef<ReturnType<BoardRefresh['watch']> | undefined>(undefined);
+  useEffect(() => {
+    if (!active) return;
+    const feed = hub.boardRefresh?.watch(() => setRefresh((n) => n + 1));
+    watch.current = feed;
+    return () => {
+      watch.current = undefined;
+      feed?.dispose();
+    };
+  }, [hub, key, active]);
+  return { refresh, watch };
+}
 
 export function useReadingRefresh(active: boolean, every: number): number {
   const [tick, setTick] = useState(0);
@@ -38,19 +67,28 @@ export function useExactSeed(
 ): ReadingLoad | undefined {
   const key = JSON.stringify([token, names, pausedAt, pausedAt === undefined ? null : span]);
   const revision = pausedAt === undefined ? reconnects : 0;
+  const { refresh, watch } = useBoardRead(hub, key, Boolean(token && hub.latestMeasurements));
   const [answer, setAnswer] = useState<{ hub: WidgetDataSource; key: string; read: ReadingLoad }>();
   useEffect(() => {
     if (!token || !hub.latestMeasurements) return;
     let cancelled = false;
     const bounds = pausedAt === undefined ? undefined : historyWindowFor(span, pausedAt);
     void hub.latestMeasurements(token, names, bounds && { startTime: bounds.startTime, endTime: bounds.endTime }).then(
-      (samples) => { if (!cancelled) setAnswer({ hub, key, read: { status: 'ready', samples } }); },
-      (error: unknown) => { if (!cancelled) setAnswer({ hub, key, read: { status: 'failed', error } }); },
+      (samples) => {
+        if (cancelled) return;
+        watch.current?.settle('ready');
+        setAnswer({ hub, key, read: { status: 'ready', samples } });
+      },
+      (error: unknown) => {
+        if (cancelled) return;
+        watch.current?.settle(isForbiddenError(error) ? 'unavailable' : 'failed');
+        setAnswer({ hub, key, read: { status: 'failed', error } });
+      },
     );
     return () => { cancelled = true; };
     // The key compares the names and the effective historical window by value.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hub, key, revision]);
+  }, [hub, key, revision, refresh, watch]);
   if (!token) return undefined;
   if (!hub.latestMeasurements) return UNAVAILABLE;
   return answer?.hub === hub && answer.key === key ? answer.read : LOADING;
@@ -61,18 +99,21 @@ export function useChartBuckets(
   ds: WidgetInstance['datasource'],
   span: number,
   pausedAt: number | undefined,
-  spec: { selected: boolean; stat: BucketStat; interval?: number },
+  spec: { selected: boolean; stat: BucketStat; interval?: number; exactWindow?: boolean },
   reconnects: number,
 ): ReadingLoad | undefined {
   const interval = chartInterval(span, spec.interval);
   const tick = useReadingRefresh(spec.selected && pausedAt === undefined, Math.min(interval, 300) * 1000);
   const revision = pausedAt === undefined ? reconnects : 0;
-  const key = JSON.stringify([ds, span, pausedAt, spec.stat, interval, spec.selected]);
+  const key = JSON.stringify([ds, span, pausedAt, spec.stat, interval, spec.selected, spec.exactWindow]);
+  const { refresh, watch } = useBoardRead(hub, key, spec.selected && Boolean(hub.bucketMeasurements) && ds?.kind === 'device');
   const [answer, setAnswer] = useState<{ hub: WidgetDataSource; key: string; read: ReadingLoad }>();
   useEffect(() => {
     if (!spec.selected || !hub.bucketMeasurements || ds?.kind !== 'device') return;
     let cancelled = false;
-    const window = seedWindow(span, pausedAt ?? hub.now?.() ?? Date.now());
+    const window = spec.exactWindow && pausedAt !== undefined
+      ? historyWindowFor(span, pausedAt)
+      : seedWindow(span, pausedAt ?? hub.now?.() ?? Date.now());
     window.intervalSeconds = interval;
     void hub.bucketMeasurements(ds, window).then((buckets) =>
       buckets.map((b): MeasurementSample => ({
@@ -86,13 +127,21 @@ export function useChartBuckets(
         bucketSeconds: interval,
       })),
     ).then(
-      (samples) => { if (!cancelled) setAnswer({ hub, key, read: { status: 'ready', samples } }); },
-      (error: unknown) => { if (!cancelled) setAnswer({ hub, key, read: { status: 'failed', error } }); },
+      (samples) => {
+        if (cancelled) return;
+        watch.current?.settle('ready');
+        setAnswer({ hub, key, read: { status: 'ready', samples } });
+      },
+      (error: unknown) => {
+        if (cancelled) return;
+        watch.current?.settle(isForbiddenError(error) ? 'unavailable' : 'failed');
+        setAnswer({ hub, key, read: { status: 'failed', error } });
+      },
     );
     return () => { cancelled = true; };
     // The key compares the selector and chart options by value.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hub, key, tick, revision]);
+  }, [hub, key, tick, revision, refresh, watch]);
   if (!spec.selected || ds?.kind !== 'device') return undefined;
   if (!hub.bucketMeasurements) return UNAVAILABLE;
   return answer?.hub === hub && answer.key === key ? answer.read : LOADING;

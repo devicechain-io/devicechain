@@ -416,6 +416,9 @@ var tableSweepExemptions = map[string]string{
 	"command-delivery.control_budget_scopes":  "Command effect reservations are dormant. Only isolated fixtures supply an interlock policy.",
 	"device-management.control_budget_scopes": "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
 
+	"command-delivery.control_activation_identities": "command activation is not served. The owner migration and purge drill cover this private tenant fence.",
+	"command-delivery.control_activation_releases":   "command activation is not served. The owner migration and purge drill cover this private release history.",
+
 	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",
@@ -425,6 +428,10 @@ var tableSweepExemptions = map[string]string{
 
 	"user-management.iam_control_activation_events": "the tenant activation audit trail. Only isolated " +
 		"fixtures drive the coordinator. No served policy change can prepare or acknowledge an epoch.",
+	"user-management.iam_control_activation_requests": "activation request identity and reconciliation leases. " +
+		"No served operation starts an activation. The purge drill seeds and erases these requests.",
+	"user-management.iam_control_activation_receipts": "owner proofs and release decisions for an activation. " +
+		"No served operation records proofs. The purge drill exercises a release for each tenant.",
 
 	// ---- written only by the instance operator ----------------------------------
 	"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +

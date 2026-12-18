@@ -115,6 +115,27 @@ func count(t *testing.T, db *gorm.DB, table, where string, args ...any) int64 {
 func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
 
+	mustExec(t, db, `INSERT INTO "user-management".iam_control_activation_requests
+		(tenant_id, incarnation, placement_group, placement_epoch, epoch, revision, request_id, target,
+		 expected_revision, expected_effective_revision, request_hash, actor, reason, phase, proof_round,
+		 lease_generation, created_at, updated_at, finished_at)
+		VALUES (?, ?, 0, 0, 1, 1, 'drill', 'SHADOW', 0, 0, sha256('request'), 'operator', 'purge drill',
+		        'COMPLETE', 1, 1, now(), now(), now())`, tenant, base)
+	mustExec(t, db, `INSERT INTO "user-management".iam_control_activation_receipts
+		(tenant_id, incarnation, placement_group, placement_epoch, epoch, revision, request_id, target,
+		 proof_round, owner, kind, subject, census_hash, evidence_hash, evidence, observed_at, created_at)
+		VALUES (?, ?, 0, 0, 1, 1, 'drill', 'SHADOW', 1, 'user-management', 'RELEASE', 'store',
+		        sha256('census'), sha256('decision'), 'decision', now(), now())`, tenant, base)
+
+	mustExec(t, db, `INSERT INTO "command-delivery".control_activation_identities
+		(tenant_id, incarnation, placement_group, placement_epoch, erasure_epoch, epoch, revision, request_id, target,
+		 binding_hash, state, prepared_at, committed_at, released_at)
+		VALUES (?, ?, 0, 0, 0, 1, 1, 'drill', 'SHADOW', sha256('binding'), 'RELEASED', now(), now(), now())`, tenant, base)
+	mustExec(t, db, `INSERT INTO "command-delivery".control_activation_releases
+		(tenant_id, incarnation, placement_group, placement_epoch, erasure_epoch, epoch, revision, request_id, target,
+		 binding_hash, release_hash, "authorization", released_at)
+		VALUES (?, ?, 0, 0, 0, 1, 1, 'drill', 'SHADOW', sha256('binding'), sha256('release'), 'release', now())`, tenant, base)
+
 	mustExec(t, db, `INSERT INTO "device-management".tenant_usage_inventory (tenant_id, day, count)
 		VALUES (?, '2026-11-01', 7)`, tenant)
 	mustExec(t, db, `INSERT INTO "command-delivery".tenant_usage_command_stripes (tenant_id, day, writer, count)
