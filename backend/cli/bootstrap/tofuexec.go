@@ -437,10 +437,19 @@ func (t *tofuExec) Apply(ctx context.Context, opts ...applyOption) error {
 	// stop from now on can never be reported as having changed nothing.
 	run := runFrom(ctx)
 	run.mayChange()
-	if p := run.tofuProgress(); p != nil && !t.parked {
-		err = t.applyObserved(ctx, p, opts)
+	attempt := func() error {
+		if p := run.tofuProgress(); p != nil && !t.parked {
+			return t.applyObserved(ctx, p, opts)
+		}
+		return t.streaming(ctx, func() error { return t.Terraform.Apply(ctx, plainApplyOptions(opts)...) })
+	}
+	if usesSavedPlan(opts) {
+		// A saved plan was made before the chart was read, so a chart download cannot fail
+		// inside its apply, and repeating one over a partly applied plan is refused anyway.
+		err = attempt()
 	} else {
-		err = t.streaming(ctx, func() error { return t.Terraform.Apply(ctx, plainApplyOptions(opts)...) })
+		err = retryChartDownload(ctx, attempt, func(line string) { out(ctx).printf("  %s\n", line) },
+			chartDownloadSleep, time.Now, run.chartDownloadAdvice)
 	}
 	if err == nil {
 		run.changeApplied()
