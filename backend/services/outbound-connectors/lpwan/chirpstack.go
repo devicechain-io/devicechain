@@ -34,6 +34,9 @@ type SendError struct {
 	Text string
 	// Blocked is true when the egress guard refused the destination.
 	Blocked bool
+	// Rejected is true when the network server answered that it refused the downlink, which proves it
+	// queued nothing. A failure on this side of the wire is never a rejection.
+	Rejected bool
 }
 
 func (e *SendError) Error() string { return e.Text }
@@ -140,7 +143,7 @@ func classifyChirpStackResponse(status int, data []byte, readErr error, _ string
 			Text: fmt.Sprintf("the network server did not accept the downlink cleanly (HTTP %d%s); it may have been queued", status, grpcName(data, readErr))}
 	default:
 		// 4xx: a documented rejection, the server did not queue it.
-		return "", &SendError{Reach: cmddownlink.ReachUnsent,
+		return "", &SendError{Reach: cmddownlink.ReachUnsent, Rejected: true,
 			Text: fmt.Sprintf("the network server refused the downlink (HTTP %d%s)", status, grpcName(data, readErr))}
 	}
 }

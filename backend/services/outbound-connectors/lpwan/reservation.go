@@ -26,6 +26,9 @@ import (
 type reservationProofs interface {
 	Reserve(context.Context, handoff.ReserveRequest) (handoff.Envelope[handoff.ReserveRequest], error)
 	Begin(context.Context, handoff.Send) (handoff.Envelope[handoff.Send], handoff.Digest, error)
+	// VerifyAuthorization checks the certificate, signature and window of CD's
+	// answer to this signed begin.
+	VerifyAuthorization(ctx context.Context, answer handoff.Envelope[handoff.Authorization], begin handoff.Envelope[handoff.Send]) error
 	Settle(context.Context, handoff.Settlement) (handoff.Envelope[handoff.Settlement], error)
 	Lookup(context.Context, handoff.Binding) (handoff.Envelope[handoff.Binding], error)
 }
@@ -119,6 +122,16 @@ func (a *Adapter) enqueueReserved(ctx context.Context, j *job, target connectors
 		if once == nil {
 			return "", nil, errors.New("lpwan: CD returned no fresh send authorization")
 		}
+		settlement.SendHash = sendHash
+		answer := once.Authorization()
+		if err := d.proofs.VerifyAuthorization(ctx, answer, begin); err != nil || !answer.Body.Grants(sendHash, attempt.Holder) {
+			// CD has committed the begin, so it still has to be settled. The right
+			// is not consumed and nothing else can use it.
+			log.Warn().Err(err).Str("reservation", attempt.ReservationID).
+				Msg("Refused an LPWAN send authorization that does not answer this begin.")
+			sendErr = a.notStarted(j)
+			break
+		}
 		// Closed by the first call, or by Consume returning without one, so no
 		// second or late callback can reach the network server.
 		var closed atomic.Bool
@@ -152,10 +165,9 @@ func (a *Adapter) enqueueReserved(ctx context.Context, j *job, target connectors
 				Msg("An LPWAN send authorization was refused before use.")
 			sendErr = a.notStarted(j)
 		}
-		settlement.SendHash = sendHash
 	}
 
-	settlement.Outcome, settlement.EvidenceHash = enqueueObservation(queueID, sendErr)
+	settlement.Outcome, settlement.Rejected, settlement.EvidenceHash = enqueueObservation(queueID, sendErr)
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.opts.SendTimeout)
 	defer cancel()
 	if err := d.settle(settleCtx, settlement); err != nil {
@@ -179,18 +191,21 @@ func admits(result control.Outcome) bool {
 	return result == control.OutcomeAdmitted || result == control.OutcomeManualOverHold
 }
 
-func enqueueObservation(queueID string, err error) (handoff.Outcome, handoff.Digest) {
+// enqueueObservation classifies one enqueue for CD. The second result is true
+// only when the network server itself refused the downlink. CD then leaves the
+// command for its failure answer instead of returning it to the queue.
+func enqueueObservation(queueID string, err error) (handoff.Outcome, bool, handoff.Digest) {
 	if err == nil {
-		return handoff.ConfirmedHandoff, sha256.Sum256([]byte(queueID))
+		return handoff.ConfirmedHandoff, false, sha256.Sum256([]byte(queueID))
 	}
 	var se *SendError
 	if errors.Is(err, errEnqueueExpired) || errors.Is(err, errSendForgone) || (errors.As(err, &se) && se.Reach == cmddownlink.ReachUnsent) {
-		return handoff.DefinitiveNoSend, sha256.Sum256([]byte(err.Error()))
+		return handoff.DefinitiveNoSend, se != nil && se.Rejected, sha256.Sum256([]byte(err.Error()))
 	}
 	if se != nil {
-		return handoff.Indeterminate, sha256.Sum256([]byte(se.Text))
+		return handoff.Indeterminate, false, sha256.Sum256([]byte(se.Text))
 	}
-	return handoff.Indeterminate, sha256.Sum256([]byte("unclassified enqueue error"))
+	return handoff.Indeterminate, false, sha256.Sum256([]byte("unclassified enqueue error"))
 }
 
 func (d *reservationDispatch) settle(ctx context.Context, settlement handoff.Settlement) error {
@@ -205,7 +220,8 @@ func (d *reservationDispatch) settle(ctx context.Context, settlement handoff.Set
 	if err != nil {
 		return err
 	}
-	if reply.Body.Attempt != settlement.Attempt || reply.Body.State != handoff.AttemptState(settlement.Outcome) {
+	if reply.Body.Attempt != settlement.Attempt || reply.Body.State != handoff.AttemptState(settlement.Outcome) ||
+		reply.Body.Nonce != "" {
 		return errors.New("lpwan: CD returned a mismatched settlement")
 	}
 	return nil
@@ -220,7 +236,7 @@ func (d *reservationDispatch) observe(ctx context.Context, binding handoff.Bindi
 		return
 	}
 	reply, err := d.client.GetDispatchAttempt(ctx, query)
-	if err == nil && reply.Body.Attempt.Request.Binding == binding {
+	if err == nil && reply.Body.Attempt.Request.Binding == binding && reply.Body.Nonce == "" {
 		log.Debug().Str("reservation", reply.Body.Attempt.ReservationID).Str("state", string(reply.Body.State)).
 			Msg("Read LPWAN dispatch attempt after an uncertain reservation RPC.")
 	}

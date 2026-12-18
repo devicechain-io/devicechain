@@ -100,7 +100,7 @@ func classifyWebhookResponse(status int, data []byte, readErr error, key string)
 		return "", &SendError{Reach: cmddownlink.ReachUnanswered,
 			Text: fmt.Sprintf("the network server did not accept the downlink cleanly (HTTP %d); it may have been queued", status)}
 	default:
-		return "", &SendError{Reach: cmddownlink.ReachUnsent,
+		return "", &SendError{Reach: cmddownlink.ReachUnsent, Rejected: true,
 			Text: fmt.Sprintf("the network server refused the downlink (HTTP %d)", status)}
 	}
 }

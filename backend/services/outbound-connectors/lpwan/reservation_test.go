@@ -19,6 +19,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/egress"
 	"github.com/devicechain-io/dc-microservice/handoff"
 
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
@@ -48,12 +49,17 @@ type reservationFixture struct {
 	loseBeginAck   bool
 	loseSettleAck  bool
 	refuseConsume  bool
+	consumes       int
+	verifyErr      error
+	verified       handoff.Send
 	callTwice      bool
 	result         control.Outcome
 	late           func(time.Duration) error
 	// Alter what CD answers, not what it holds.
 	alterReserved func(*handoff.Attempt)
 	alterSettled  func(*handoff.Attempt)
+	alterAnswer   func(*handoff.Authorization)
+	statusNonce   string
 }
 
 func guardedRig(t *testing.T, r *rig, serve http.HandlerFunc) (*reservationFixture, string) {
@@ -86,6 +92,22 @@ func (f *reservationFixture) Reserve(_ context.Context, req handoff.ReserveReque
 
 func (f *reservationFixture) Begin(_ context.Context, send handoff.Send) (handoff.Envelope[handoff.Send], handoff.Digest, error) {
 	return handoff.Envelope[handoff.Send]{Body: send}, f.sendHash, nil
+}
+
+func (f *reservationFixture) VerifyAuthorization(_ context.Context, answer handoff.Envelope[handoff.Authorization], begin handoff.Envelope[handoff.Send]) error {
+	require.Zero(f.t, f.consumes, "the authorization is checked before it is consumed")
+	require.Equal(f.t, "test signature", answer.Signature)
+	f.verified = begin.Body
+	return f.verifyErr
+}
+
+func (f *reservationFixture) Authorization() handoff.Envelope[handoff.Authorization] {
+	answer := handoff.Envelope[handoff.Authorization]{Signature: "test signature",
+		Body: handoff.Authorization{SendHash: f.sendHash, Holder: f.attempt.Holder, Remaining: 4 * time.Second}}
+	if f.alterAnswer != nil {
+		f.alterAnswer(&answer.Body)
+	}
+	return answer
 }
 
 func (f *reservationFixture) Settle(_ context.Context, s handoff.Settlement) (handoff.Envelope[handoff.Settlement], error) {
@@ -133,6 +155,8 @@ func (f *reservationFixture) BeginSend(_ context.Context, env handoff.Envelope[h
 }
 
 func (f *reservationFixture) Consume(send func(time.Duration) error) error {
+	f.consumes++
+	require.Equal(f.t, f.begin, f.verified, "the authorization is verified against the begin that was signed")
 	if f.consumed.Swap(true) {
 		return errors.New("already consumed")
 	}
@@ -153,7 +177,7 @@ func (f *reservationFixture) SettleDispatch(_ context.Context, env handoff.Envel
 	}
 	f.settlements = append(f.settlements, env.Body)
 	require.Equal(f.t, f.attempt, env.Body.Attempt)
-	require.NotEmpty(f.t, env.Body.EvidenceHash)
+	require.True(f.t, env.Body.Valid())
 	if f.state == handoff.InFlight {
 		require.Equal(f.t, f.sendHash, env.Body.SendHash)
 	} else {
@@ -179,7 +203,7 @@ func (f *reservationFixture) GetDispatchAttempt(_ context.Context, env handoff.E
 }
 
 func (f *reservationFixture) status() handoff.Envelope[handoff.Status] {
-	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: f.attempt, State: f.state}}
+	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: f.attempt, State: f.state, Nonce: f.statusNonce}}
 }
 
 func TestReservedEnqueueSettlesBeforeWaitingForDeviceAck(t *testing.T) {
@@ -270,6 +294,7 @@ func TestReservedEnqueueClassifiesNetworkOutcome(t *testing.T) {
 			require.True(t, r.handle(t, subject, envelope(t, goodParams), routed()).acked)
 			require.Equal(t, c.state, f.state)
 			require.Len(t, f.settlements, 1)
+			require.Equal(t, c.name == "documented rejection", f.settlements[0].Rejected)
 			require.Len(t, r.resp.envs, 1)
 			require.Equal(t, c.reach, r.resp.envs[0].Reach)
 			require.Equal(t, f.attempt.WinningNonce, r.resp.envs[0].DispatchNonce)
@@ -345,6 +370,7 @@ func TestReservedEnqueueRechecksExpiry(t *testing.T) {
 			require.Zero(t, f.transportCalls.Load())
 			require.Len(t, f.settlements, 1)
 			require.Equal(t, handoff.NotSent, f.state)
+			require.False(t, f.settlements[0].Rejected)
 			if !c.headers {
 				require.Empty(t, r.resp.envs, "a live command is not answered: that would fail it for good")
 				return
@@ -372,6 +398,7 @@ func TestReservedEnqueueReturnsALiveCommandItNeverStarted(t *testing.T) {
 			require.True(t, r.handle(t, subject, envelope(t, goodParams), routed()).acked)
 			require.Equal(t, handoff.NotSent, f.state, "an unused right must not hold the gate shut")
 			require.Len(t, f.settlements, 1)
+			require.False(t, f.settlements[0].Rejected)
 			require.Empty(t, r.resp.envs)
 			if f.late != nil {
 				require.Error(t, f.late(time.Second), "a callback after Consume returned")
@@ -379,6 +406,71 @@ func TestReservedEnqueueReturnsALiveCommandItNeverStarted(t *testing.T) {
 			require.Zero(t, f.transportCalls.Load())
 		})
 	}
+}
+
+// An authorization that does not answer this holder's own begin is never
+// consumed. The begin is committed, so the attempt is settled with its digest.
+func TestReservedEnqueueRefusesAnAuthorizationForAnotherSend(t *testing.T) {
+	for name, alter := range map[string]func(*reservationFixture){
+		"another begin": func(f *reservationFixture) {
+			f.alterAnswer = func(a *handoff.Authorization) { a.SendHash[0]++ }
+		},
+		"another holder": func(f *reservationFixture) {
+			f.alterAnswer = func(a *handoff.Authorization) { a.Holder.BootID = "another-boot" }
+		},
+		"no budget": func(f *reservationFixture) {
+			f.alterAnswer = func(a *handoff.Authorization) { a.Remaining = 0 }
+		},
+		"bad signature": func(f *reservationFixture) { f.verifyErr = errors.New("bad signature") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			f, _ := guardedRig(t, r, func(http.ResponseWriter, *http.Request) {})
+			alter(f)
+			require.True(t, r.handle(t, subject, envelope(t, goodParams), routed()).acked)
+			require.Zero(t, f.consumes)
+			require.Zero(t, f.transportCalls.Load())
+			require.Equal(t, handoff.NotSent, f.state)
+			require.Len(t, f.settlements, 1)
+			require.Equal(t, f.sendHash, f.settlements[0].SendHash)
+			require.False(t, f.settlements[0].Rejected)
+			require.Empty(t, r.resp.envs, "a live command is not answered: that would fail it for good")
+		})
+	}
+}
+
+// Only the network server's own refusal is a rejection, on every kind of link.
+func TestOnlyANetworkServerRefusalIsRejected(t *testing.T) {
+	for name, classify := range map[string]func(int, []byte, error, string) (string, error){
+		"ChirpStack": classifyChirpStackResponse, "The Things Stack": classifyTTSResponse, "webhook": classifyWebhookResponse,
+	} {
+		for status, want := range map[int]bool{400: true, 403: true, 404: true, 429: true, 302: false, 408: false, 499: false, 500: false, 503: false} {
+			_, err := classify(status, nil, nil, "key")
+			outcome, rejected, _ := enqueueObservation("", err)
+			require.Equal(t, want, rejected, "%s %d", name, status)
+			require.Equal(t, want, outcome == handoff.DefinitiveNoSend, "%s %d", name, status)
+		}
+		_, err := classify(400, []byte("{"), io.ErrUnexpectedEOF, "key")
+		_, rejected, _ := enqueueObservation("", err)
+		require.False(t, rejected, "%s: an answer that could not be read", name)
+	}
+	for _, err := range []error{
+		errEnqueueExpired, errSendForgone, unsupportedNetworkServer(connectorspec.LoRaWANDownlinkTarget{}),
+		classifyTransport(egress.ErrBlocked, false), classifyTransport(errors.New("dial"), false),
+	} {
+		outcome, rejected, _ := enqueueObservation("", err)
+		require.Equal(t, handoff.DefinitiveNoSend, outcome, err)
+		require.False(t, rejected, err)
+	}
+}
+
+func TestReservedEnqueueRefusesASettlementReplyWithANonce(t *testing.T) {
+	r := newRig(t, nil)
+	f, _ := guardedRig(t, r, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"id":"queue-id"}`) })
+	f.statusNonce = "someone else's read"
+	require.False(t, r.handle(t, subject, envelope(t, goodParams), routed()).acked)
+	require.Equal(t, int32(1), f.transportCalls.Load())
+	require.Empty(t, r.resp.envs)
 }
 
 func TestReservedEnqueueSendsOnceWhenTheAuthorizationCallsTwice(t *testing.T) {
