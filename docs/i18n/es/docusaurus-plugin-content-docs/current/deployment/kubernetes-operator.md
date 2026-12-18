@@ -223,12 +223,24 @@ rechazado en el registro, pero puede haber apuntado ya el ejecutor a su propia i
 marca `ProtocolUnsupported`; vuelve a ejecutar el `dcctl executor enroll` de esta versión para
 restaurarlo.
 
-`bootstrap` y `upgrade` rechazan una instancia con una InstanceOperation no terminal;
-`destroy` avisa y continúa para permitir la recuperación. Espere la decisión del ejecutor
-o use `dcctl executor unenroll --force`, que también cierra solicitudes pendientes si no hay un
-ejecutor registrado. El rechazo indica `kubectl delete instanceoperation <name>` para cada solicitud
-como otra solución. Es detección, no un bloqueo. AB6 no cubre `dcctl install`: prepara un clúster,
-y esta Preview rechaza las solicitudes Install de todos modos.
+`bootstrap`, `upgrade`, los cambios de área, `destroy`, `instances release` e `instances reclaim`
+se detienen ante operaciones InstanceOperation incompatibles, incluso sin registro. Solo `Refused`,
+`Failed` y `Succeeded` en los protocolos 1 y 2 son estados finales. Detén el envío de solicitudes
+antes de cancelar el registro. `dcctl executor unenroll --force` solo puede rechazar solicitudes
+de esos protocolos con fase vacía o `Pending`. Si el protocolo es más reciente o el destino
+controla el estado de la infraestructura, usa la versión correspondiente.
+
+Si el ejecutor ha desaparecido definitivamente, sigue las instrucciones de `dcctl executor unenroll --help`.
+Impide los reinicios, verifica que todo se haya detenido y concilia el estado antes de retirar una
+operación huérfana. Archívala y exige que coincidan su UID y resourceVersion al eliminarla.
+El vencimiento del Lease por sí solo no demuestra que se haya detenido el trabajo.
+
+Estos comandos también leen el ConfigMap `dcctl-infra-custody` del espacio de nombres del
+operador (`dc-k8s-system`). Ninguna versión lo escribe todavía. Su formato es `version: "1"` más
+una entrada `instance.<nombre>: target` por cada instancia cuyo estado de infraestructura controla
+el destino. Si el ConfigMap no existe, nada cambia. Si incluye la instancia, indica una versión,
+clave o propietario que esta versión no conoce, o no se puede leer, el comando se detiene. No lo
+crees ni lo edites a mano.
 
 ### Solicitudes Bootstrap {#executor-bootstrap-requests}
 
