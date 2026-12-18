@@ -36,6 +36,7 @@ import {
   type AbsoluteLinkRejection,
   type AbsoluteRange,
 } from '@devicechain/dashboards';
+import { useDashboardHub, useSlotCandidates, useViewerBindings } from '@devicechain/widget-sdk';
 import {
   AbsoluteIndicator,
   BoundDevicesNotice,
@@ -48,9 +49,6 @@ import {
   rejectedLinkNote,
   useBoardTimeRange,
   useBoundDevices,
-  useDashboardHub,
-  useViewerBindings,
-  useSlotCandidates,
   type AbsoluteLabels,
 } from '@devicechain/widgets';
 import { useEffect, useMemo, useRef, useState } from 'react';

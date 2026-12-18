@@ -27,11 +27,14 @@ const quiet: WidgetDataSource = {
   isDatasourceAvailable: async () => true,
 } satisfies WidgetDataSource;
 
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  useDashboardHub: () => quiet,
+  useSlotCandidates: () => undefined,
+}));
 vi.mock('@devicechain/widgets', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   DashboardRenderer: () => null,
-  useDashboardHub: () => quiet,
-  useSlotCandidates: () => undefined,
 }));
 vi.mock('./VersionHistorySheet', () => ({
   VersionHistorySheet: (props: { onRolledBack: typeof h.rolledBack }) => {

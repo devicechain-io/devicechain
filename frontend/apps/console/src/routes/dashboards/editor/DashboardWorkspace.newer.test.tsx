@@ -15,11 +15,14 @@ const h = vi.hoisted(() => ({
   rolledBack: undefined as ((r: { definition: string; updatedAt: string | null }) => void) | undefined,
 }));
 
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  useDashboardHub: () => ({}),
+  useSlotCandidates: () => undefined,
+}));
 vi.mock('@devicechain/widgets', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   DashboardRenderer: () => null,
-  useDashboardHub: () => ({}),
-  useSlotCandidates: () => undefined,
 }));
 vi.mock('./DashboardCanvas', () => ({ DashboardCanvas: () => null }));
 vi.mock('./VersionHistorySheet', () => ({
