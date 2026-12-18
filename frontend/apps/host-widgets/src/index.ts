@@ -17,6 +17,7 @@ import { createWidgetRegistry, type ErasedWidgetDefinition, type WidgetRegistry 
 // download -- the replay player's size gate checks it stays out.
 import {
   builtinWidgetDefinitionsWithoutDocs as builtinWidgetDefinitions,
+  eventLogWidget,
   markdownWidget,
 } from '@devicechain/widgets';
 import { calendarHeatmapWidget, histogramWidget } from '@devicechain/widgets/distribution';
@@ -36,7 +37,7 @@ let shared: WidgetRegistry | undefined;
 // hostWidgetRegistry is the deployment's registry, built on first use and then shared. A
 // registry is sealed, so sharing it carries no state.
 export function hostWidgetRegistry(): WidgetRegistry {
-  shared ??= createHostWidgetRegistry([markdownWidget, histogramWidget, calendarHeatmapWidget, ...extensionWidgets]);
+  shared ??= createHostWidgetRegistry([markdownWidget, eventLogWidget, histogramWidget, calendarHeatmapWidget, ...extensionWidgets]);
   return shared;
 }
 

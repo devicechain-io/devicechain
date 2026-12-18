@@ -137,6 +137,8 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
         history?: ConstBinding<true>;
         // Reads a single measurement over the board range using the selected distribution feed.
         distribution?: ConstBinding<'raw' | 'daily'>;
+        // Resolve the device binding, but leave reads to the widget's optional host capability.
+        hostRead?: ConstBinding<true>;
       }
     : C extends 'alarm'
       ? {

@@ -15,7 +15,7 @@ describe('the host composition', () => {
   it('holds every built-in and is one shared, sealed registry', () => {
     const registry = hostWidgetRegistry();
     expect(registry.list().map((d) => d.descriptor.id)).toEqual([
-      ...WIDGET_TYPES, 'devicechain/markdown', 'devicechain/histogram', 'devicechain/calendar-heatmap',
+      ...WIDGET_TYPES, 'devicechain/markdown', 'devicechain/event-log', 'devicechain/histogram', 'devicechain/calendar-heatmap',
     ]);
     expect(hostWidgetRegistry()).toBe(registry);
     expect(hostWidgetCatalog()).toBe(registry.catalog);

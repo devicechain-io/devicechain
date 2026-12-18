@@ -108,3 +108,55 @@ instance using dcctl before running `down` from the main fixture, which
 removes the shared cluster. The compact run qualifies rolling behavior of the
 tested fixtures. The production posting-rate target and zero downtime under
 load require separate evidence.
+
+## v1.18.0 to v2.0 candidate snapshot roll
+
+Run `bash hack/bulk-change-roll-rig.sh selftest` for the offline checks. A
+release run needs a disposable Linux kind host, Python 3.11 or later, and an
+unused `devicechain-upgrade` cluster name. Use a fresh private absolute
+`DC_UPGRADE_WORK`. Budget up to four hours for the live roll plus time for
+the race tests on both PostgreSQL majors.
+
+Use the release-verified Linux CLI archives, extracted binaries and chart
+packages. Set `DC_BASELINE_ARCHIVE`, `DC_BASELINE_CLI`, `DC_BASELINE_CHART`,
+`DC_TARGET_ARCHIVE`, `DC_TARGET_CLI`, `DC_TARGET_CHART` and `DC_UPGRADE_TAG`.
+Set `DC_BULK_ROLL_RELEASES` to the verified release manifest JSON. It has
+`Baseline` and `Candidate` records with `Tag`, `Commit`, `CLIArchive`,
+`CLIBinary`, `Chart`, `Image` and `ImageDigest` fields, and a numeric
+`PGMajor` for the instance database. Supply the platform-specific
+device-management image digest from the verified image evidence. The runner
+checks tag commits, file hashes and executable versions before installation
+and compares each answering writer with the manifest.
+
+Set `DC_BULK_ROLL_PG16_DSN` and `DC_BULK_ROLL_PG17_DSN` to separate
+throwaway test databases on `127.0.0.1`. Give each DSN a role that can create
+and drop fixture databases. Set the corresponding
+`DC_BULK_ROLL_PG16_IMAGE_ID` and `DC_BULK_ROLL_PG17_IMAGE_ID` from the
+pinned database containers. Use a checkout whose device-management and core
+sources match the candidate. The race suite uses the existing migrated
+PostgreSQL tests and source overlays alongside deterministic clock and
+authority tests.
+
+```bash
+bash hack/bulk-change-roll-rig.sh all
+bash hack/bulk-change-roll-rig.sh verdict
+```
+
+The live path seeds one 100,000-device snapshot and a separate 80-device
+control tenant. It starts a reviewed `config.set` on a pinned baseline pod
+and launches the real candidate upgrade after 10,000 to 30,000 committed
+posts. It observes inactive writers and continuing settlement in overlap,
+replaces an old writer with another old writer present, and exercises the
+old and new control doors. It removes the old writers, checks automatic
+continuation, replaces a candidate while posts are still committing, and
+repeats the closed read after another candidate replacement. The full
+checkpoints retain exact target identities, independent device revisions and
+report evidence. Read the phase and PostgreSQL control logs if a run fails.
+
+`DC_BULK_ROLL_REQUIRE_ALL` defaults to `1`. An explicit `0` permits an
+engineering run with missing PostgreSQL race inputs and produces a verdict
+with `Passed: false`. The verdict command replays the qualification bundle
+and its planted controls. Keep the checksummed verdict, bundle and race
+reports before running `bash hack/bulk-change-roll-rig.sh down`. Store
+`DC_UPGRADE_WORK` privately because it also contains administrator fixture
+receipts and broker configuration captures.
