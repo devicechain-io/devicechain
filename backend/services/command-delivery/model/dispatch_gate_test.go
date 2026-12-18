@@ -31,6 +31,9 @@ type dispatchFixture struct {
 	pending, deny, reconciled, failSign bool
 	reads                               int
 	duringRead                          func()
+	// observedAt, when set, is the primary's observation time for every
+	// read, as when concurrent reads are answered from one DM snapshot.
+	observedAt time.Time
 }
 
 func testDigest(x any) h.Digest {
@@ -77,6 +80,9 @@ func (f *dispatchFixture) ReadDispatch(ctx context.Context, r h.ReserveRequest, 
 		f.duringRead()
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
+	if !f.observedAt.IsZero() {
+		now = f.observedAt
+	}
 	v := commandControlVerdict{ReadAt: now, RefreshAfter: now.Add(2 * time.Second), Generation: 7, CoverageEpoch: 4, Decision: control.Decision{Result: control.OutcomeAdmitted, Reason: control.ReasonNone}}
 	stampReadinessDecision(&v)
 	return DispatchObservation{Binding: r.Binding, Clear: !f.pending, Floor: control.ClaimFloor{Tenant: "acme", Generation: 7, CoverageEpoch: 4, ObservedAt: now, Presence: control.FloorPresent}, Decision: v.Decision}, nil

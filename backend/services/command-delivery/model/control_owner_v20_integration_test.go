@@ -232,9 +232,10 @@ func TestDispatchGatePostgresWriterAndDrain(t *testing.T) {
 	}())
 }
 
-// pgDispatchFixture provisions an ENFORCE tenant whose dispatch gate is open
-// on its own database.
-func pgDispatchFixture(t *testing.T, database string) (*dispatchFixture, *gorm.DB) {
+// pgDispatchFixture queues one command per token, then provisions an ENFORCE
+// tenant whose dispatch gate is open, on its own database. Commands are queued
+// first: once the tenant enforces, the enqueue guard requires admission.
+func pgDispatchFixture(t *testing.T, database string, tokens ...string) (*dispatchFixture, *gorm.DB, []h.Envelope[h.ReserveRequest]) {
 	t.Helper()
 	api := newPostgresApiOn(t, database)
 	sys := api.RDB.DB(core.WithSystemContext(t.Context()))
@@ -245,19 +246,28 @@ func pgDispatchFixture(t *testing.T, database string) (*dispatchFixture, *gorm.D
 	api.commandBoundary = f.API.commandBoundary
 	f.API = api
 	f.db = api.RDB.DB(f.ctx)
+	requests := make([]h.Envelope[h.ReserveRequest], len(tokens))
+	for n, token := range tokens {
+		cmd := pgCommand(t, api, f.ctx, token, "pump", CommandQueued, time.Time{}, time.Time{}, "")
+		requests[n] = f.request
+		requests[n].Body.CommandToken = cmd.Token
+		requests[n].Body.Binding = f.gate.binding(uuid.NewString())
+	}
 	require.NoError(t, sys.Exec(`INSERT INTO control_admission_policies VALUES ('acme','ENFORCE','ENFORCE',3,now(),17)`).Error)
 	installReleasedCommandOwner(t, f.db, 17, 3)
 	require.NoError(t, f.db.Create(&f.gate).Error)
-	return f, sys
+	return f, sys, requests
 }
 
-func (f *dispatchFixture) pgRequest(t *testing.T, token string) h.Envelope[h.ReserveRequest] {
+// waitForLockWaiters returns once n sessions of this database wait on a
+// lock: the reservations under test have reached a serialization point.
+func waitForLockWaiters(t *testing.T, db *gorm.DB, n int64) {
 	t.Helper()
-	cmd := pgCommand(t, f.API, f.ctx, token, "pump", CommandQueued, time.Time{}, time.Time{}, "")
-	in := f.request
-	in.Body.CommandToken = cmd.Token
-	in.Body.Binding = f.gate.binding(uuid.NewString())
-	return in
+	require.Eventually(t, func() bool {
+		var waiting int64
+		err := db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting).Error
+		return err == nil && waiting >= n
+	}, 10*time.Second, 10*time.Millisecond)
 }
 
 // The gate row is the serialization point for the reservation caps. Two
@@ -265,20 +275,22 @@ func (f *dispatchFixture) pgRequest(t *testing.T, token string) h.Envelope[h.Res
 // lock, so only one of them can take the last per-device slot. Without the
 // lock both count the same fifteen rows and both commit.
 func TestDispatchGatePostgresLockSerializesDeviceCap(t *testing.T) {
-	f, sys := pgDispatchFixture(t, "dcdispatchcap")
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchcap", "cap-0", "cap-1")
 	for n := range h.MaxPerDevice - 1 {
 		require.NoError(t, sys.Exec(`INSERT INTO command_dispatch_reservations
  (tenant_id,incarnation,request_id,reservation_id,winning_nonce,sequence,command_id,device,attempt,original,state,start_before)
  VALUES ('acme',1,?,?,?,1,?,'pump','{}','{}','RESERVED',now()+interval '1 hour')`,
 			uuid.NewString(), uuid.NewString(), uuid.NewString(), 100000+n).Error)
 	}
-	requests := []h.Envelope[h.ReserveRequest]{f.pgRequest(t, "cap-0"), f.pgRequest(t, "cap-1")}
 	// Hold the gate as a concurrent transition would, then release both
 	// reservations against it at once.
 	blocker := sys.Begin()
 	require.NoError(t, blocker.Error)
 	defer blocker.Rollback()
 	require.NoError(t, blocker.Exec(`SELECT 1 FROM command_dispatch_gates WHERE tenant_id = 'acme' FOR UPDATE`).Error)
+	// Both reads observe one DM snapshot, so neither defers to the other's
+	// observation and only the gate can serialize the count.
+	f.observedAt = time.Now().UTC().Truncate(time.Microsecond)
 	results := make(chan error, len(requests))
 	for _, in := range requests {
 		go func() {
@@ -286,7 +298,7 @@ func TestDispatchGatePostgresLockSerializesDeviceCap(t *testing.T) {
 			results <- err
 		}()
 	}
-	time.Sleep(time.Second)
+	waitForLockWaiters(t, sys, int64(len(requests)))
 	require.NoError(t, blocker.Commit().Error)
 	won := 0
 	for range requests {
@@ -310,8 +322,8 @@ func TestDispatchGatePostgresLockSerializesDeviceCap(t *testing.T) {
 // A reservation must queue behind it rather than hold the gate while it
 // waits for that lock in the dispatch guard, which would deadlock.
 func TestDispatchGatePostgresActivationLockOrder(t *testing.T) {
-	f, sys := pgDispatchFixture(t, "dcdispatchorder")
-	in := f.pgRequest(t, "order")
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchorder", "order")
+	in := requests[0]
 	owner := sys.Begin()
 	require.NoError(t, owner.Error)
 	defer owner.Rollback()
@@ -321,7 +333,7 @@ func TestDispatchGatePostgresActivationLockOrder(t *testing.T) {
 		_, err := f.ReserveDispatch(f.ctx, in)
 		done <- err
 	}()
-	time.Sleep(time.Second)
+	waitForLockWaiters(t, sys, 1)
 	require.NoError(t, owner.Exec("SET LOCAL lock_timeout = '5s'").Error)
 	require.NoError(t, owner.Exec(`SELECT 1 FROM command_dispatch_gates WHERE tenant_id = 'acme' FOR UPDATE`).Error,
 		"the owner step waited on a reservation that holds the gate")
