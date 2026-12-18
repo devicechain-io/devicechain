@@ -136,7 +136,7 @@ kubeconfig="$(winpath "$state/kubeconfig")"
 export KUBECONFIG="$kubeconfig"
 exe=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe=.exe ;; esac
-dcctl="$root/backend/cli/build/dcctl$exe"
+dcctl="${DC_RIG_STAMPED_CLI:-$root/backend/cli/build/dcctl$exe}"
 rec="${HOME:?}/.devicechain/instances/$instance/instance.json"
 python_image="python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159"
 mosquitto_image="eclipse-mosquitto:2@sha256:860aeb5d63ce509508f6dcfb2bc8a1c1dd2bc60555b562b45ce90e52d8dabb0f"
@@ -340,11 +340,16 @@ cmd_up() {
     return
   fi
   [[ ! -e "$rec" ]] || fail "dcctl already has a record for $instance"
-  make -C "$(winpath "$root/backend/cli")" build >/dev/null
+  [[ -n "${DC_RIG_STAMPED_CLI:-}" ]] || make -C "$(winpath "$root/backend/cli")" build >/dev/null
+  local image_args=(--build)
   tag="tc-$(head_commit | cut -c1-8)-$(date -u +%Y%m%dT%H%M%SZ)"
+  if [[ -n "${DC_RIG_STAMPED_CLI:-}" ]]; then
+    tag="${DC_RIG_STAMPED_TAG:?}"
+    image_args=()
+  fi
   # A bootstrap that failed after the prerequisites went in is retried without reinstalling them.
   if [[ "$(cat "$state/installed" 2>/dev/null)" != "$(cat "$state/cluster-uid")" ]]; then
-    "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | scrub
+    "$dcctl" install local --yes --cluster "$cluster" --no-monitoring "${image_args[@]}" --version "$tag" 2>&1 | scrub
     cp "$state/cluster-uid" "$state/installed"
   fi
   stage_fixtures
@@ -353,7 +358,7 @@ cmd_up() {
   for attempt in 1 2; do
     rc=0
     "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$instance.devicechain.test" \
-      --build --version "$tag" --profile full --enable-area lwm2m-ingest,sparkplug-ingest,ai-inference,outbound-connectors \
+      "${image_args[@]}" --version "$tag" --profile full --enable-area lwm2m-ingest,sparkplug-ingest,ai-inference,outbound-connectors \
       --values "$(winpath "$state/values.yaml")" --sparkplug-source "$(winpath "$state/sparkplug.json")"       --lwm2m-identities "$(winpath "$state/lwm2m-identities.json")" \
       --dev-allow-egress "$ip" 2>&1 | scrub | tee "$state/bootstrap.log" || rc=$?
     (( rc != 0 )) || break

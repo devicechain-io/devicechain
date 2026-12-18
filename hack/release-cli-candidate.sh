@@ -166,6 +166,25 @@ handoff() {
   } >> "$GITHUB_ENV"
 }
 
+v117_control_cli() {
+  local ref=v1.17.0 dir="$RUNNER_TEMP/v117" archive commit want info
+  archive="$(linux_archive "$ref")"
+  commit="$(peel "$ref")"
+  mkdir "$dir"
+  gh release download "$ref" --repo "$GITHUB_REPOSITORY" --dir "$dir" --pattern "$archive" --pattern checksums.txt
+  want="$(awk -v name="$archive" '$2==name || $2=="*"name {print $1}' "$dir/checksums.txt")"
+  [[ "$want" =~ ^[0-9a-f]{64}$ && "$(sha "$dir/$archive")" == "$want" ]] || die "v1.17 checksum mismatch"
+  verify_archive "$dir/$archive" "$ref" "$commit"
+  unset GH_TOKEN
+  tar -xOzf "$dir/$archive" dcctl > "$dir/dcctl"
+  chmod 700 "$dir/dcctl"
+  info="$("$dir/dcctl" version)"
+  [[ "$(awk '$1=="dcctl" {print $2}' <<<"$info")" == "${ref#v}" &&
+     "$(awk '$1=="commit:" {print $2}' <<<"$info")" == "${commit:0:12}" &&
+     "$(awk '$1=="images:" {print $2}' <<<"$info")" == "$ref" ]] || die "v1.17 CLI stamp mismatch"
+  echo "DC_V117_REFUSAL_CLI=$dir/dcctl" >> "$GITHUB_ENV"
+}
+
 if [[ ${1:-} == --self-test ]]; then
   exec bash "$(dirname "$0")/release-cli-candidate-test.sh"
 fi
@@ -184,6 +203,7 @@ case "$1" in
   inventory) check_inventory ;;
   check) check_pair ;;
   handoff) handoff ;;
+  v117-control) v117_control_cli ;;
   publish)
     check_inventory
     [[ "$(peel "$tag")" == "$GITHUB_SHA" ]] || die "candidate tag moved"

@@ -10,6 +10,11 @@ on:
   schedule:
     - cron: '37 4 * * *'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      artifact_session:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -21,9 +26,11 @@ concurrency:
 jobs:
   controls:
     if: >-
-      github.repository == 'devicechain-io/devicechain' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'schedule' && vars.F6L_NIGHTLY == 'true'))
+      github.repository == 'devicechain-io/devicechain' &&
+      (inputs.artifact_session != '' ||
+       (github.ref == 'refs/heads/main' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'schedule' && vars.F6L_NIGHTLY == 'true'))))
     runs-on: dc-drill-perf
     timeout-minutes: 120
     env:
@@ -32,6 +39,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Check the candidate preflight before running nightly controls
+        if: inputs.artifact_session != ''
+        env:
+          ARTIFACT_SESSION: ${{ inputs.artifact_session }}
+        run: bash hack/stamped-candidate.sh preflight "$ARTIFACT_SESSION"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
@@ -49,19 +61,22 @@ jobs:
         if: always()
         with:
           name: planner-${{ github.sha }}
+          overwrite: ${{ inputs.artifact_session != '' }}
           path: pg1*/report.json
           if-no-files-found: error
 
   measure:
     needs: controls
     if: >-
-      github.repository == 'devicechain-io/devicechain' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      github.repository == 'devicechain-io/devicechain' &&
+      (inputs.artifact_session != '' ||
+       (github.ref == 'refs/heads/main' &&
+        (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')))
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        platform: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["kind","gke"]' || '["kind"]') }}
+        platform: ${{ fromJSON((inputs.artifact_session != '' || github.event_name == 'workflow_dispatch') && '["kind","gke"]' || '["kind"]') }}
     runs-on: dc-drill-perf
     timeout-minutes: 90
     steps:
@@ -74,9 +89,13 @@ jobs:
       - name: Measure previous-release overlap and converged dispatch
         env:
           PLATFORM: ${{ matrix.platform }}
+          ARTIFACT_SESSION: ${{ inputs.artifact_session }}
           F6L_SUPPORTED_MQTT: ${{ vars.F6L_SUPPORTED_MQTT }}
           F6L_SUPPORTED_HTTP: ${{ vars.F6L_SUPPORTED_HTTP }}
         run: |
+          if [[ -n "$ARTIFACT_SESSION" ]]; then
+            bash hack/stamped-candidate.sh preflight "$ARTIFACT_SESSION"
+          fi
           go build -buildvcs=true -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
           # Private runner fixtures contain kubeconfig and receipt paths.
           set -a
@@ -86,10 +105,22 @@ jobs:
           [[ "$F6L_IMAGE" == *":$GITHUB_SHA" ]]
           export F6L_COMMIT="$GITHUB_SHA"
           F6L_PROBE="$RUNNER_TEMP/apiprobe" bash hack/bulk-change-f6l.sh "$PLATFORM" evidence
+      - name: Record this candidate's completed measurement
+        if: inputs.artifact_session != ''
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: bash hack/stamped-candidate.sh record "bulk-nightly-$PLATFORM"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.artifact_session != ''
+        with:
+          name: rc-receipts-bulk-nightly-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc-receipts/*.receipt
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: bulk-change-${{ matrix.platform }}-${{ github.sha }}
+          overwrite: ${{ inputs.artifact_session != '' }}
           if-no-files-found: error
           path: |
             evidence.request.json

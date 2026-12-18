@@ -282,7 +282,7 @@ rel_sim=""
 host_os="$(go env GOHOSTOS)"
 host_arch="$(go env GOHOSTARCH)"
 if [[ -n "$release" ]]; then
-  dcctl="$release_dir/dcctl$([[ "$host_os" != windows ]] || printf .exe)"
+  dcctl="${DC_RIG_STAMPED_CLI:-$release_dir/dcctl$([[ "$host_os" != windows ]] || printf .exe)}"
   rel_sim="$release_dir/dc-simulator"
 fi
 release_fetched=""
@@ -294,7 +294,7 @@ release_fetched=""
 # binaries are always unpacked again from the archives just verified, then staged beside their
 # destinations before each is atomically renamed into place, so binaries on disk are never trusted.
 fetch_release() {
-  [[ -z "$release_fetched" ]] || return 0
+  [[ -z "$release_fetched${DC_RIG_STAMPED_CLI:-}" ]] || return 0
   need gh
   local v="${release#v}" base f sum want dcctl_archive
   base="https://github.com/devicechain-io/devicechain/releases/download/$release"
@@ -656,7 +656,7 @@ connz_count() {
 sim_bin=""
 build_sim() {
   sim_bin="$work/dc-simulator"
-  if [[ -n "$release" ]]; then
+  if [[ -n "$release" && -z "${DC_RIG_STAMPED_CLI:-}" ]]; then
     fetch_release
     say "using the PUBLISHED dc-simulator of $release"
     cp "$rel_sim" "$sim_bin"

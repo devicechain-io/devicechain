@@ -437,6 +437,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ref-${{ steps.ko.outputs.name }}
+          overwrite: ${{ needs.guard.outputs.candidate == 'true' }}
           path: ${{ runner.temp }}/ref/ref.txt
           if-no-files-found: error
 
@@ -495,6 +496,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: chart-package-${{ matrix.item.artifact }}
+          overwrite: ${{ needs.guard.outputs.candidate == 'true' }}
           path: ${{ runner.temp }}/chart
           if-no-files-found: error
 
@@ -556,6 +558,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ref-${{ matrix.item.artifact }}
+          overwrite: ${{ needs.guard.outputs.candidate == 'true' }}
           path: ${{ runner.temp }}/ref/ref.txt
           if-no-files-found: error
 
@@ -644,6 +647,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ref-frontend
+          overwrite: ${{ needs.guard.outputs.candidate == 'true' }}
           path: ${{ runner.temp }}/ref/ref.txt
           if-no-files-found: error
 
@@ -779,6 +783,8 @@ jobs:
   # ---------------------------------------------------------------------------
   verify-signatures:
     needs: [guard, sign]
+    outputs:
+      session: ${{ steps.session.outputs.session }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -814,6 +820,13 @@ jobs:
           cat "$RUNNER_TEMP"/pushed-refs/ref-*/ref.txt > "$RUNNER_TEMP/pushed-refs.txt"
           hack/verify-release-signatures.sh "$TAG" --source-digest "$GITHUB_SHA" --expect-refs "$RUNNER_TEMP/pushed-refs.txt"
 
+      - name: Record this attempt's OCI verification
+        id: session
+        if: needs.guard.outputs.candidate == 'true' && steps.verify.outcome == 'success'
+        run: |
+          session="$(bash hack/stamped-candidate.sh session)"
+          echo "session=$session" >> "$GITHUB_OUTPUT"
+
       - name: Signing was waived
         if: steps.verify.outcome == 'failure'
         run: |
@@ -848,6 +861,9 @@ jobs:
   # a post-release nuisance.
   loadtest-gate:
     needs: [guard, images, frontend]
+    # The ordinary path keeps its original needs: it must never wait for signing.
+    # A v2.0 candidate runs candidate-loadtest-gate instead, after candidate-intake.
+    if: needs.guard.outputs.candidate == 'false'
     permissions:
       contents: read
     uses: ./.github/workflows/loadtest-gate.yml
@@ -855,6 +871,25 @@ jobs:
       build: false
       version: ${{ needs.guard.outputs.version }}
       skip_preflight: true
+
+  # The candidate's copy of loadtest-gate. It starts only after the OCI charts, image
+  # digests and both CLI archives have verified (candidate-intake), so no cluster
+  # exists before they do. It is a separate job, not a condition on loadtest-gate,
+  # because a skipped job still waits for its needs: depending on candidate-intake
+  # (which waits for signing) from the ordinary job would hold every ordinary
+  # release's load gate behind signing.
+  candidate-loadtest-gate:
+    needs: [guard, images, frontend, candidate-intake, cli-check]
+    if: needs.guard.outputs.candidate == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/loadtest-gate.yml
+    with:
+      build: false
+      version: ${{ needs.guard.outputs.version }}
+      skip_preflight: true
+      artifact_session: ${{ needs.candidate-intake.outputs.session }}
+      stamped_cli: ${{ toJSON(needs.cli-check.outputs) }}
 
   # ---------------------------------------------------------------------------
   # The upgrade drill. Does an existing instance's DATA survive this release?
@@ -897,12 +932,13 @@ jobs:
   # than an unvalidated upgrade claim becoming an official release.
   upgrade-gate:
     needs: [guard, images, frontend, cli-check]
-    # A skipped candidate check is expected ONLY on the ordinary path.
+    # The ordinary path only, with its original needs: it must never wait for signing.
+    # A candidate runs candidate-upgrade-gate below, after candidate-intake. A skipped
+    # candidate check is expected here, and a candidate must never reach this job.
     if: >-
       !cancelled() && needs.guard.result == 'success' &&
       needs.images.result == 'success' && needs.frontend.result == 'success' &&
-      ((needs.guard.outputs.candidate == 'false' && needs.cli-check.result == 'skipped') ||
-       (needs.guard.outputs.candidate == 'true' && needs.cli-check.result == 'success'))
+      needs.guard.outputs.candidate == 'false' && needs.cli-check.result == 'skipped'
     # 🔴 `pull-requests: read` IS NOT DEAD WEIGHT ON THE RELEASE PATH -- REMOVING IT
     # BREAKS THE WHOLE RELEASE, and not in a way anything here would survive to
     # report. A called workflow can never hold MORE permission than its caller
@@ -930,6 +966,35 @@ jobs:
       build: false
       version: ${{ needs.guard.outputs.version }}
       candidate: ${{ needs.guard.outputs.candidate == 'true' }}
+      cli_pair_id: ${{ needs.cli-check.outputs.pair_id }}
+      bridge: ${{ needs.cli-check.outputs.bridge }}
+      bridge_commit: ${{ needs.cli-check.outputs.bridge_commit }}
+      bridge_sha: ${{ needs.cli-check.outputs.bridge_sha }}
+      candidate_sha: ${{ needs.cli-check.outputs.candidate_sha }}
+
+  # The candidate's copy of upgrade-gate. It starts only after candidate-intake has
+  # verified the OCI charts, image digests and both CLI archives, so no cluster exists
+  # before they have. A separate job rather than a condition on upgrade-gate: a
+  # skipped job still waits for its needs, and the ordinary drill must not wait for
+  # signing. Keep its permissions identical to upgrade-gate's (see the block there).
+  candidate-upgrade-gate:
+    needs: [guard, images, frontend, cli-check, candidate-intake]
+    if: >-
+      !cancelled() && needs.guard.result == 'success' &&
+      needs.images.result == 'success' && needs.frontend.result == 'success' &&
+      needs.guard.outputs.candidate == 'true' && needs.cli-check.result == 'success' &&
+      needs.candidate-intake.result == 'success'
+    # permissions: same ceiling as upgrade-gate, for the same reason (see there).
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read # permission ceiling for the reusable claims job
+    uses: ./.github/workflows/upgrade-gate.yml
+    with:
+      build: false
+      version: ${{ needs.guard.outputs.version }}
+      candidate: ${{ needs.guard.outputs.candidate == 'true' }}
+      artifact_session: ${{ needs.candidate-intake.outputs.session }}
       cli_pair_id: ${{ needs.cli-check.outputs.pair_id }}
       bridge: ${{ needs.cli-check.outputs.bridge }}
       bridge_commit: ${{ needs.cli-check.outputs.bridge_commit }}
@@ -1020,14 +1085,16 @@ jobs:
   # number permanently. So this runs after everything in the release that can still
   # say "no".
   npm-packages:
-    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures, release-indexes]
+    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures, release-indexes, candidate-verdict]
     # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
     # skips every job downstream of it that keeps the implicit success() check,
     # so this job names its own needs instead.
     if: >-
-      !cancelled() && needs.guard.result == 'success' && needs.loadtest-gate.result == 'success' &&
-      needs.upgrade-gate.result == 'success' && needs.verify-signatures.result == 'success' &&
-      needs.release-indexes.result == 'success'
+      !cancelled() && needs.guard.result == 'success' && needs.verify-signatures.result == 'success' &&
+      needs.release-indexes.result == 'success' &&
+      ((needs.guard.outputs.candidate == 'false' && needs.loadtest-gate.result == 'success' &&
+        needs.upgrade-gate.result == 'success' && needs.candidate-verdict.result == 'skipped') ||
+       (needs.guard.outputs.candidate == 'true' && needs.candidate-verdict.result == 'success'))
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1163,14 +1230,16 @@ jobs:
   # version is immutable too — unlisting hides a package from search, it does not free
   # the number.
   nuget:
-    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures, release-indexes]
+    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures, release-indexes, candidate-verdict]
     # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
     # skips every job downstream of it that keeps the implicit success() check,
     # so this job names its own needs instead.
     if: >-
-      !cancelled() && needs.guard.result == 'success' && needs.loadtest-gate.result == 'success' &&
-      needs.upgrade-gate.result == 'success' && needs.verify-signatures.result == 'success' &&
-      needs.release-indexes.result == 'success'
+      !cancelled() && needs.guard.result == 'success' && needs.verify-signatures.result == 'success' &&
+      needs.release-indexes.result == 'success' &&
+      ((needs.guard.outputs.candidate == 'false' && needs.loadtest-gate.result == 'success' &&
+        needs.upgrade-gate.result == 'success' && needs.candidate-verdict.result == 'skipped') ||
+       (needs.guard.outputs.candidate == 'true' && needs.candidate-verdict.result == 'success'))
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1518,7 +1587,7 @@ jobs:
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: cli-candidate
+          name: cli-candidate-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate
           if-no-files-found: error
 
@@ -1556,15 +1625,12 @@ jobs:
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: cli-candidate-provenance
+          name: cli-candidate-provenance-${{ github.run_attempt }}
           path: ${{ steps.attest.outputs.bundle-path }}
           if-no-files-found: error
 
-  # Not after verify-signatures: upgrade-gate needs this job on EVERY tag, and a job
-  # skipped by its `if` still waits for all of its needs first, so that dependency would
-  # hold every ordinary release's drill behind signing. The candidate's images still
-  # cannot be waived through: its sign steps refuse the warn waiver, and `cli` publishes
-  # only after verify-signatures succeeds.
+  # Archive verification and OCI verification run in parallel. Candidate intake
+  # requires both verdicts from this attempt before the cluster jobs start.
   cli-check:
     needs: [guard, cli-package, cli-attest]
     if: needs.guard.outputs.candidate == 'true'
@@ -1575,6 +1641,7 @@ jobs:
     env: *inventory
     outputs:
       pair_id: ${{ steps.upload.outputs.artifact-id }}
+      session: ${{ steps.session.outputs.session }}
       bridge: ${{ steps.check.outputs.bridge }}
       bridge_commit: ${{ steps.check.outputs.bridge_commit }}
       bridge_sha: ${{ steps.check.outputs.bridge_sha }}
@@ -1686,20 +1753,209 @@ jobs:
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: verified-drill-clis
+          name: verified-drill-clis-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pair
           if-no-files-found: error
+
+      - name: Record this attempt's attested CLI handoff
+        id: session
+        run: |
+          session="$(bash hack/stamped-candidate.sh session)"
+          echo "session=$session" >> "$GITHUB_OUTPUT"
+
+  candidate-intake:
+    needs: [guard, verify-signatures, cli-check]
+    if: needs.guard.outputs.candidate == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      session: ${{ steps.intake.outputs.session }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.3
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+        with:
+          version: 1.4.0
+      - name: Require both verifiers and verify the baseline artifacts
+        id: intake
+        env:
+          OCI_SESSION: ${{ needs.verify-signatures.outputs.session }}
+          CLI_SESSION: ${{ needs.cli-check.outputs.session }}
+          BRIDGE: ${{ needs.cli-check.outputs.bridge }}
+          BRIDGE_COMMIT: ${{ needs.cli-check.outputs.bridge_commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash hack/stamped-candidate.sh preflight "$OCI_SESSION"
+          bash hack/stamped-candidate.sh preflight "$CLI_SESSION"
+          hack/verify-release-signatures.sh "$BRIDGE" --source-digest "$BRIDGE_COMMIT"
+          v117_commit="$(git rev-parse --verify 'refs/tags/v1.17.0^{commit}')"
+          hack/verify-release-signatures.sh v1.17.0 --source-digest "$v117_commit"
+          bash hack/stamped-candidate.sh record oci
+          bash hack/stamped-candidate.sh record cli
+          session="$(bash hack/stamped-candidate.sh session)"
+          echo "session=$session" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rc-receipts-intake-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc-receipts/*.receipt
+          if-no-files-found: error
+
+  candidate-rigs:
+    needs: [guard, candidate-intake, cli-check]
+    if: needs.guard.outputs.candidate == 'true'
+    runs-on: ${{ vars.DC_STAMPED_RIG_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [v117-refusal, intent, dr, dr-automation, harborpulse, ota, x509, decoder, ha, sharelink, tokceil]
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/stamped-candidate-cli
+        with:
+          session: ${{ needs.candidate-intake.outputs.session }}
+          handoff: ${{ toJSON(needs.cli-check.outputs) }}
+      - &candidate-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: false
+      - uses: ./.github/actions/docker-mirror
+      - name: Install pinned kind and raise inotify limits
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kind" https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64
+          echo "a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b  $RUNNER_TEMP/kind" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+          sudo sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+        with:
+          tofu_version: 1.10.10
+          tofu_wrapper: false
+          checksums: 6c839b92be842e190083a1616226191f6d61bc4b7be5f5a30f09851b5318234c
+      - name: Install ko for rig controls
+        run: GOWORK=off hack/go-mod-download.sh --retry -- go install github.com/google/ko@v0.19.1
+      - name: Verify the v1.17 control CLI before fixture startup
+        if: matrix.phase == 'v117-refusal'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash hack/release-cli-candidate.sh v117-control
+      - name: Run the rig and record its receipt
+        env:
+          PHASE: ${{ matrix.phase }}
+          # These legs pull the platform. The developer defaults budget disk
+          # for building every platform image and keeping the build caches.
+          DC_INTENT_RIG_MIN_FREE_GB: 15
+          DC_HPRIG_MIN_FREE_GB: 15
+          DC_OTA_RIG_MIN_FREE_GB: 15
+          DC_X509_RIG_MIN_FREE_GB: 15
+          DC_SHARELINK_RIG_MIN_FREE_GB: 15
+        run: bash hack/stamped-candidate-rig.sh "$PHASE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rc-receipts-${{ matrix.phase }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc-receipts/*.receipt
+          if-no-files-found: error
+
+  candidate-migrations:
+    needs: guard
+    if: needs.guard.outputs.candidate == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [pg16, pg17]
+    env:
+      DC_IT_PGHOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *candidate-go
+      - uses: ./.github/actions/docker-mirror
+      - name: Verify and replay migrations
+        env:
+          PG: ${{ matrix.pg }}
+        run: |
+          if [[ "$PG" == pg17 ]]; then
+            bash hack/ci-retry.sh deploy/images/timescaledb/build.sh operand:ci
+            export MDIFF_IMAGE=operand:ci MDIFF_LAUNCH=operand MDIFF_CONTAINER=dc-mdiff-operand
+          fi
+          # verify's default plan includes schema, replay, replay-fleet and the planner.
+          bash hack/migration-diff.sh verify
+          bash hack/stamped-candidate.sh record "migrations-$PG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rc-receipts-migrations-${{ matrix.pg }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc-receipts/*.receipt
+          if-no-files-found: error
+
+  candidate-deprecation:
+    needs: [guard, cli-check]
+    if: needs.guard.outputs.candidate == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - *candidate-go
+      - name: Enforce the deprecation window against the approved bridge
+        env:
+          BRIDGE: ${{ needs.cli-check.outputs.bridge }}
+        run: |
+          bash hack/check-deprecation-window.sh --enforce "${BRIDGE:?}"
+          bash hack/stamped-candidate.sh record deprecation-window
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rc-receipts-deprecation-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc-receipts/*.receipt
+          if-no-files-found: error
+
+  candidate-bulk-nightly:
+    needs: [guard, candidate-intake]
+    if: needs.guard.outputs.candidate == 'true'
+    uses: ./.github/workflows/bulk-change-nightly.yml
+    with:
+      artifact_session: ${{ needs.candidate-intake.outputs.session }}
+
+  candidate-verdict:
+    needs: [guard, candidate-intake, candidate-rigs, candidate-migrations, candidate-deprecation, candidate-bulk-nightly, candidate-upgrade-gate, candidate-loadtest-gate]
+    if: "!cancelled() && needs.guard.outputs.candidate == 'true'"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *candidate-go
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rc-receipts-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-receipts
+      - name: Require every stamped candidate phase
+        env:
+          PHASE_JOBS: ${{ toJSON(needs) }}
+        run: |
+          echo "::notice::provider-console is pending implementation and is required by the verdict."
+          bash hack/stamped-candidate.sh verdict "$RUNNER_TEMP/candidate-receipts"
+          jq -e 'all(.[]; .result == "success")' <<<"$PHASE_JOBS"
 
   # No build, repackaging or signing in the RC publisher. Explicit success
   # checks keep the skipped ordinary-path dependencies from waiving a gate.
   cli:
-    needs: [guard, images, loadtest-gate, upgrade-gate, verify-signatures, release-indexes, cli-package, cli-check]
+    needs: [guard, images, loadtest-gate, upgrade-gate, verify-signatures, release-indexes, cli-package, cli-check, candidate-verdict]
     if: >-
       !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' &&
-      needs.loadtest-gate.result == 'success' && needs.upgrade-gate.result == 'success' &&
       needs.verify-signatures.result == 'success' && needs.release-indexes.result == 'success' &&
-      ((needs.guard.outputs.candidate == 'false' && needs.cli-package.result == 'skipped' && needs.cli-check.result == 'skipped') ||
-       (needs.guard.outputs.candidate == 'true' && needs.cli-package.result == 'success' && needs.cli-check.result == 'success'))
+      ((needs.guard.outputs.candidate == 'false' && needs.loadtest-gate.result == 'success' && needs.upgrade-gate.result == 'success' &&
+        needs.cli-package.result == 'skipped' && needs.cli-check.result == 'skipped' && needs.candidate-verdict.result == 'skipped') ||
+       (needs.guard.outputs.candidate == 'true' && needs.cli-package.result == 'success' && needs.cli-check.result == 'success' && needs.candidate-verdict.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1716,6 +1972,19 @@ jobs:
           artifact-ids: ${{ needs.cli-package.outputs.artifact_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/candidate
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: needs.guard.outputs.candidate == 'true'
+        with:
+          go-version-file: go.work
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.guard.outputs.candidate == 'true'
+        with:
+          pattern: rc-receipts-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-receipts
+      - name: Recheck every stamped candidate receipt before publishing
+        if: needs.guard.outputs.candidate == 'true'
+        run: bash hack/stamped-candidate.sh verdict "$RUNNER_TEMP/candidate-receipts"
       - name: Publish the verified candidate unchanged
         if: needs.guard.outputs.candidate == 'true'
         env:
@@ -1806,13 +2075,13 @@ jobs:
   # pushed it (v0.9.0-rc.1, verified by anonymous manifest GET), so there is no visibility
   # flip to perform -- see the header.
   edge-agent:
-    needs: [guard, images, loadtest-gate, cli]
+    needs: [guard, images, cli]
     # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
     # skips every job downstream of it that keeps the implicit success() check,
     # so this job names its own needs instead.
     if: >-
       !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' &&
-      needs.loadtest-gate.result == 'success' && needs.cli.result == 'success'
+      needs.cli.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write # gh release upload
@@ -1889,13 +2158,13 @@ jobs:
   # without any GitHub write; the upload step attaches them. The archives are then attested by
   # the `provenance` job along with the dcctl and edge-agent archives.
   simulator:
-    needs: [guard, images, loadtest-gate, cli]
+    needs: [guard, images, cli]
     # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
     # skips every job downstream of it that keeps the implicit success() check,
     # so this job names its own needs instead.
     if: >-
       !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' &&
-      needs.loadtest-gate.result == 'success' && needs.cli.result == 'success'
+      needs.cli.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write # gh release upload

@@ -569,7 +569,11 @@ for runner, phases in [
         sys.exit(f"{runner} must start directly after scope")
     selected = []
     for step in job["steps"]:
-        command = step.get("run", "").removeprefix("hack/upgrade-rig.sh ")
+        command = step.get("run", "")
+        # The workflow runs each phase through the stamped-candidate wrapper:
+        # `bash hack/stamped-candidate.sh upgrade <receipt phase> <rig command>`.
+        if command.startswith("bash hack/stamped-candidate.sh upgrade "):
+            command = command.removeprefix("bash hack/stamped-candidate.sh upgrade ").partition(" ")[2]
         if command not in common + ["claims", "control", "operator", "infra", "oldpods", "executor",
                                     "attrlock", "attrguard", "stringmetric", "bulkchange", "reviewroll"]:
             continue
