@@ -531,7 +531,7 @@ func (b snapshotBundle) provenance(want snapshotRun) bool {
 		if p.Session != want.Session || !p.after(prev) || p.ElapsedMS-prev.ElapsedMS > pollGap.Milliseconds() {
 			return false
 		}
-		prev = p.snapshotStamp
+		prev = p
 	}
 	for i, u := range b.Upgrade {
 		if u.Command != []string{"install", "upgrade"}[i] || u.CandidateCommit != want.Candidate.Commit || u.Exit == nil || *u.Exit != 0 {
