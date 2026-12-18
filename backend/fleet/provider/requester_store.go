@@ -5,9 +5,11 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/devicechain-io/dc-fleet/commitpoint"
 	"github.com/devicechain-io/dc-fleet/opjournal"
@@ -29,7 +31,7 @@ type requesterStore interface {
 	save(context.Context, opjournal.Operation, *delivery, *opjournal.Change) error
 	// reserve is save for the reservation before Create, refused with ErrStaleBinding
 	// when the locked instance is deleting or observe-only.
-	reserve(context.Context, opjournal.Operation, *delivery) error
+	reserve(context.Context, opjournal.Operation, *delivery, InventoryRecord) error
 }
 
 type deliveryStore struct {
@@ -57,26 +59,51 @@ func (s deliveryStore) load(ctx context.Context, project, id string) (opjournal.
 // reload, including after an uncertain database commit. No transaction spans
 // Kubernetes I/O. The last checkpoint and journal append commit together.
 func (s deliveryStore) save(ctx context.Context, op opjournal.Operation, d *delivery, terminal *opjournal.Change) error {
-	return s.write(ctx, op, d, terminal, false)
+	return s.write(ctx, op, d, terminal, nil)
 }
 
-type reservationFlags struct {
-	Deleting, Adopted bool
+func (t InventoryRecord) managed() bool {
+	return t.Adopted && t.managementDigest != "" && !t.Deleting && t.Connected &&
+		t.EnrollmentVerified && t.CurrentEnrollmentUID == t.Binding.EnrollmentUID
 }
 
-func (f reservationFlags) blocked() bool {
-	return f.Deleting || f.Adopted
+func (t InventoryRecord) stillManaged(before InventoryRecord) bool {
+	return t.managed() && t.managementDigest == before.managementDigest &&
+		t.Binding == before.Binding && t.Generation == before.Generation
 }
 
-// The eligibility read before reserve is unlocked. LockIn holds the instance
-// FOR UPDATE, so both flags stay fixed until this reservation commits.
-func (s deliveryStore) reserve(ctx context.Context, op opjournal.Operation, d *delivery) error {
-	return s.write(ctx, op, d, nil, true)
+func (s deliveryStore) Get(ctx context.Context, project, id string) (InventoryRecord, error) {
+	return s.managedTarget(ctx, project, id, false)
 }
 
-func (s deliveryStore) write(ctx context.Context, op opjournal.Operation, d *delivery, terminal *opjournal.Change, reserving bool) error {
+// A missing row on either side of the join denies submission. During
+// reservation hold both records against revocation through commit.
+func (s deliveryStore) managedTarget(ctx context.Context, project, id string, lock bool) (InventoryRecord, error) {
+	query := s.inventory(ctx, project).Select(inventorySelect+", m.plan_digest AS management_digest").
+		Joins(adoptionJoin).Joins("JOIN provider_management_authorizations m ON m.plan_digest = a.plan_digest").
+		Where("provider_instances.id = ?", id)
+	if lock {
+		query = query.Clauses(clause.Locking{Strength: "SHARE"})
+	}
+	target, err := oneRecord(query)
+	if errors.Is(err, ErrNotFound) {
+		return InventoryRecord{}, ErrStaleBinding
+	}
+	return target, err
+}
+
+func (s deliveryStore) reserve(ctx context.Context, op opjournal.Operation, d *delivery, target InventoryRecord) error {
+	return s.write(ctx, op, d, nil, &target)
+}
+
+func (s deliveryStore) write(ctx context.Context, op opjournal.Operation, d *delivery, terminal *opjournal.Change, reserving *InventoryRecord) error {
 	journal := opjournal.New(s.db)
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if reserving != nil {
+			if err := lockCluster(tx, op.Project, op.Cluster); err != nil {
+				return err
+			}
+		}
 		current, err := journal.LockIn(tx, op.Project, op.ID)
 		if err != nil {
 			return err
@@ -84,16 +111,12 @@ func (s deliveryStore) write(ctx context.Context, op opjournal.Operation, d *del
 		if current.State != opjournal.StateDispatched {
 			return opjournal.ErrStale
 		}
-		if reserving {
-			var flags []reservationFlags
-			if err := tx.Raw(`SELECT deleting, adopted FROM provider_instances WHERE project_id = ? AND id = ?`,
-				current.Project, current.Instance).Scan(&flags).Error; err != nil {
+		if reserving != nil {
+			target, err := (deliveryStore{NewPostgresStore(tx)}).managedTarget(ctx, current.Project, current.Instance, true)
+			if err != nil {
 				return err
 			}
-			if len(flags) != 1 {
-				return opjournal.ErrNotFound
-			}
-			if flags[0].blocked() {
+			if !target.stillManaged(*reserving) {
 				return ErrStaleBinding
 			}
 		}

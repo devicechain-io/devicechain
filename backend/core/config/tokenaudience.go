@@ -33,6 +33,10 @@ const (
 	TokenAudienceReleaseDefault = TokenAudienceEnforce
 )
 
+// UnscopedClientCredentialsValue is the Helm value that decides whether user-management refuses
+// a client_credentials request that names a resource without a scope.
+const UnscopedClientCredentialsValue = "functionalAreas.user-management.unscopedClientCredentials"
+
 // MaxTokenAudienceResources is the most entries either resource list may hold.
 const MaxTokenAudienceResources = 8
 
@@ -64,9 +68,13 @@ type TokenAudienceConfiguration struct {
 	// tokens through /oauth/jwks. The authorization server may issue for them; no platform
 	// plane accepts them.
 	ExternalResources []string
-	// UnscopedClientCredentials governs client_credentials requests that name a resource
-	// without a scope. "observe" (the v1.x default) counts and logs them. From v1.18,
-	// operators can opt in to "enforce" to refuse them with invalid_scope.
+	// UnscopedClientCredentials is "observe" or "" and decides nothing. Whether a
+	// client_credentials request that names a resource without a scope is refused is
+	// user-management's own setting, carried by its Deployment's environment.
+	//
+	// "enforce" must never be accepted here: every pod mounts this document, and a v1.17 pod
+	// refuses to start on that value, so one that restarted during a rolling upgrade would
+	// not come back.
 	UnscopedClientCredentials string
 }
 
@@ -108,16 +116,6 @@ func (c TokenAudienceConfiguration) EffectiveEnforcement() TokenAudienceMode {
 	return TokenAudienceMode(c.Enforcement)
 }
 
-// EffectiveUnscopedClientCredentials resolves UnscopedClientCredentials. Unlike
-// Enforcement, an empty value is observe through v1.x whatever the release default of the
-// resource rules is.
-func (c TokenAudienceConfiguration) EffectiveUnscopedClientCredentials() TokenAudienceMode {
-	if c.UnscopedClientCredentials == "" {
-		return TokenAudienceObserve
-	}
-	return TokenAudienceMode(c.UnscopedClientCredentials)
-}
-
 // Validate fails closed on anything that would make the policy mean something other than
 // what was written.
 func (c TokenAudienceConfiguration) Validate() error {
@@ -128,15 +126,15 @@ func (c TokenAudienceConfiguration) Validate() error {
 	default:
 		return fmt.Errorf("infrastructure.tokenAudience.enforcement is %q; it must be %q (or left unset)", c.Enforcement, TokenAudienceEnforce)
 	}
-	for _, f := range []struct{ key, val string }{
-		{"unscopedClientCredentials", c.UnscopedClientCredentials},
-	} {
-		switch f.val {
-		case "", string(TokenAudienceObserve), string(TokenAudienceEnforce):
-		default:
-			return fmt.Errorf("infrastructure.tokenAudience.%s is %q; it must be %q or %q (or left unset)",
-				f.key, f.val, TokenAudienceObserve, TokenAudienceEnforce)
-		}
+	switch c.UnscopedClientCredentials {
+	case "", string(TokenAudienceObserve):
+	case string(TokenAudienceEnforce):
+		return fmt.Errorf("infrastructure.tokenAudience.unscopedClientCredentials cannot be %q: every service reads this document, "+
+			"and a v1.17 service does not start on that value. Leave the key unset, and set %s to %q instead",
+			TokenAudienceEnforce, UnscopedClientCredentialsValue, TokenAudienceEnforce)
+	default:
+		return fmt.Errorf("infrastructure.tokenAudience.unscopedClientCredentials is %q; it must be %q (or left unset)",
+			c.UnscopedClientCredentials, TokenAudienceObserve)
 	}
 	if c.AreaBaseUrl != "" {
 		if err := ValidateResourceURL("infrastructure.tokenAudience.areaBaseUrl", c.AreaBaseUrl, true); err != nil {

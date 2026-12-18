@@ -5,19 +5,20 @@
 
   python3 -I hack/ci-go-batch.py regenerate /path/to/timings.jsonl > durations.new
   python3 -I hack/ci-go-batch.py bootstrap /path/to/timings.jsonl > bootstrap.new
-  # Review complete merge-group samples, then install bootstrap.new as hack/ci-bootstrap-ms.json.
+  # Review complete full-race samples, then install bootstrap.new as hack/ci-bootstrap-ms.json.
   python3 -I hack/ci-go-batch.py discover  # DISCOVERED_MODULES + WORKSPACE_MODULES -> partition
   python3 -I hack/ci-go-batch.py select    # GO_BATCHES + DISCOVERED_MODULES; selection JSON on stdin
   python3 -I hack/ci-go-batch.py estimate  # current full-run slot estimate
   python3 -I hack/ci-go-batch.py --self-test
 
-Concatenate go-timings-*/go-timings.jsonl from complete runs of the current workspace,
+Concatenate go-timings-*/go-timings.jsonl from successful nightly or dispatch runs of the current workspace,
 one attempt per run. Review durations.new before replacing hack/ci-go-durations.json.
 Main pushes measure only cache savers and never contribute to full-run weights.
 Pack by p90 into <=600s bins, within existing cache groups. Unknown timings, envtest,
 split modules and p90 >300s stay alone. New modules therefore keep their own job until measured.
 The duration table and sorted longest-first packing fix batch membership across runs;
-selection only removes members, never repacks them. Single-member cache groups stay alone.
+selection only removes members, never repacks them. Queue batches keep this layout and finish sooner
+without race. Single-member cache groups stay alone.
 """
 import collections
 import copy
@@ -179,9 +180,9 @@ def regenerate(path, bootstrap=False):
             key = r["module"], r["leg"]
             if key not in expected:
                 raise ValueError("line %d: unknown workspace module or leg %r" % (number, key))
-            if r["event"] in ("push", "pull_request"):
+            if r["event"] in ("push", "pull_request", "merge_group"):
                 continue
-            if r["event"] not in ("merge_group", "schedule", "workflow_dispatch"):
+            if r["event"] not in ("schedule", "workflow_dispatch"):
                 raise ValueError("line %d: unknown event" % number)
             run, phase, seconds = r["run_id"], r["phase"], r["seconds"]
             if (not all(isinstance(r[k], str) and r[k] for k in ("run_id", "attempt", "layout"))
@@ -196,7 +197,7 @@ def regenerate(path, bootstrap=False):
             if phase not in expected[key] or phase in phases:
                 raise ValueError("line %d: unexpected or duplicate phase" % number)
             phases[phase] = seconds
-            if (bootstrap and r["event"] == "merge_group" and phase == "race"
+            if (bootstrap and phase == "race"
                     and key[0] == "backend/cli" and key[1].startswith("bootstrap ")):
                 sample = r.get("bootstrap_ms")
                 if not isinstance(sample, dict) or not sample or observations[run].keys() & sample.keys():
@@ -219,7 +220,7 @@ def regenerate(path, bootstrap=False):
             times[key].append(math.fsum(phases.values()))
     if bootstrap:
         if not observations:
-            raise ValueError("no merge-group bootstrap timings")
+            raise ValueError("no full-race bootstrap timings")
         by_test = collections.defaultdict(list)
         for sample in observations.values():
             for test, ms in sample.items():
@@ -235,6 +236,47 @@ def regenerate(path, bootstrap=False):
                 observed_push_go_slots=sorted({len(s) for s in slots.values()}),
                 modules={m: row for (m, leg), row in rows.items() if not leg},
                 legs={"go (%s)" % (m + " / " + leg if leg else m): row for (m, leg), row in rows.items()})
+
+
+def verify_race(directory):
+    # --list owns the exemption policy. legs_for includes every shard and isolated test.
+    bash = os.environ.get("BASH_EXE") or shutil.which("bash")
+    listing = subprocess.check_output([bash, "hack/go-race.sh", "--list"], cwd=ROOT, text=True)
+    ci = selector()
+    expected = {}
+    for line in listing.splitlines():
+        fields = line.split()
+        if fields and fields[0] in ("race", "exempt") and line.startswith("  "):
+            kind, module = fields[:2]
+            for leg in ci.legs_for(module):
+                expected[module, leg["leg"]] = "COVERED" if kind == "race" else "EXEMPT"
+    if "COVERED" not in expected.values():
+        raise ValueError("no covered race legs in --list")
+
+    # A failed-jobs rerun reuses successful jobs. Take the latest complete artifact per
+    # matrix slot within THIS run, never fill holes within a slot from an older attempt.
+    run = os.environ["GITHUB_RUN_ID"]
+    latest = {}
+    for path in Path(directory).glob(f"go-timings-{run}-*"):
+        attempt, slot = map(int, path.name.rsplit("-", 2)[1:])
+        if slot not in latest or attempt > latest[slot][0]:
+            latest[slot] = attempt, path
+
+    seen = set()
+    for attempt, path in latest.values():
+        for line in (path / "go-timings.jsonl").read_text().splitlines():
+            row = json.loads(line)
+            if row["phase"] != "race":
+                continue
+            key = row["module"], row["leg"]
+            if (key not in expected or key in seen or row.get("race_verdict") != expected[key]
+                    or row["event"] != os.environ["GITHUB_EVENT_NAME"] or row["run_id"] != run
+                    or row["attempt"] != str(attempt)):
+                raise ValueError(f"unexpected race evidence for {key}: {row}")
+            seen.add(key)
+    if missing := expected.keys() - seen:
+        raise ValueError(f"missing race verdicts: {sorted(missing)}")
+    print(f"Verified {len(seen)} race verdicts against go-race.sh --list")
 
 
 def self_test():
@@ -301,6 +343,9 @@ def main(argv):
             raise ValueError("invalid bootstrap shard")
         shards = bootstrap_shards(sys.stdin.read().splitlines(), n, json.loads(Path(argv[3]).read_text()))
         print("\n".join(sorted(shards[i - 1])))
+        return
+    if len(argv) == 2 and argv[0] == "verify-race":
+        verify_race(argv[1])
         return
     if len(argv) == 2 and argv[0] in ("regenerate", "bootstrap"):
         print(json.dumps(regenerate(argv[1], argv[0] == "bootstrap"), indent=2) + "\n", end="")

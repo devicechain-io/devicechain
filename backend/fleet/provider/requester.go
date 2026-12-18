@@ -126,14 +126,15 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 	defer cancelReads()
 	spec := requested.spec
 	lookup := d.Attempted
+	var target InventoryRecord
 	// Eligibility applies only to submission. Settlement must still read a
 	// refusal caused by deletion, disconnection or replacement of the target.
 	if !lookup {
-		target, err := r.store.Get(ctx, project, op.Instance)
+		target, err = r.store.Get(ctx, project, op.Instance)
 		if err != nil {
 			return err
 		}
-		if target.Adopted || target.Deleting || !target.Connected || !target.EnrollmentVerified ||
+		if !target.managed() ||
 			!target.belongsTo(project) || target.Binding.ClusterID != r.cluster ||
 			(!target.PendingLaunch && !target.current(now, r.maxAge)) {
 			return ErrStaleBinding
@@ -159,7 +160,7 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 			until = deadline
 		}
 		d.Attempted, d.RetryAt = true, &until
-		if err := r.store.reserve(ctx, op, &d); err != nil {
+		if err := r.store.reserve(ctx, op, &d, target); err != nil {
 			return err
 		}
 		remaining := until.Sub(r.now()) - reservationMargin

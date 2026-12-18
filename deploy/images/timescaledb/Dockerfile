@@ -65,13 +65,14 @@ RUN set -eux; \
     . /etc/os-release; suite="${VERSION_CODENAME}"; \
     echo "base: ${PRETTY_NAME} (suite=${suite})"; \
     \
-    apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg; \
-    curl -fsSL https://packagecloud.io/timescale/timescaledb/gpgkey \
-      | gpg --dearmor -o /usr/share/keyrings/timescaledb.gpg; \
+    apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update; \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends ca-certificates curl gnupg; \
+    curl -fsSL --retry 3 --max-time 120 -o /tmp/timescaledb.asc https://packagecloud.io/timescale/timescaledb/gpgkey; \
+    gpg --dearmor -o /usr/share/keyrings/timescaledb.gpg /tmp/timescaledb.asc; \
+    rm /tmp/timescaledb.asc; \
     echo "deb [signed-by=/usr/share/keyrings/timescaledb.gpg] https://packagecloud.io/timescale/timescaledb/debian/ ${suite} main" \
       > /etc/apt/sources.list.d/timescaledb.list; \
-    apt-get update; \
+    apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update; \
     \
     # 🔴 THE LOADER IS PINNED, and this is the least obvious line in the file.
     #
@@ -105,7 +106,7 @@ RUN set -eux; \
       install_list="${install_list} ${pkg}=${ver}"; \
     done; \
     echo "installing: ${install_list}"; \
-    apt-get install -y --no-install-recommends ${install_list}; \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends ${install_list}; \
     set +f; \
     \
     # Ship the licence text we are obliged to pass downstream.
@@ -120,7 +121,7 @@ RUN set -eux; \
     install -d /usr/share/licenses/timescaledb; \
     cp "/usr/share/doc/timescaledb-2-${TIMESCALEDB_VERSION}-postgresql-${PG_MAJOR}/copyright" \
        /usr/share/licenses/timescaledb/copyright; \
-    curl -fsSL -o /usr/share/licenses/timescaledb/LICENSE-TIMESCALE \
+    curl -fsSL --retry 3 --max-time 120 -o /usr/share/licenses/timescaledb/LICENSE-TIMESCALE \
       "https://raw.githubusercontent.com/timescale/timescaledb/${TIMESCALEDB_VERSION}/tsl/LICENSE-TIMESCALE"; \
     \
     # Remove the apt source and its key. Left in place they are a loaded gun:

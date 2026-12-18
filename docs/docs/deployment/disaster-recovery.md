@@ -241,7 +241,14 @@ and the services in the same run. None of the old logins is carried over, and a 
 shared broker login: every area signs in with the login minted for it, and the destroyed instance's logins open nothing. Devices do not hold any of them: they sign in with their own
 credentials, which come back with the database.
 
-`dcctl bootstrap` refuses to do it any other way; this is the first of the two checks described
+The [values overlay](./tuning-an-instance.md) is not in the escrow or in a database backup either. It
+was recorded on the instance's declaration, which was lost with the cluster. Add `--values` with the
+file you keep it in to the command above. Without it the rebuilt instance runs on the defaults, and
+nothing says so. A security setting made there is lost the same way: with
+`functionalAreas.user-management.unscopedClientCredentials: enforce` missing, user-management issues
+the tokens it used to refuse. Keep a copy of the file off the cluster, beside the escrow artifact.
+
+`dcctl bootstrap` refuses to rebuild the instance without its root key; this is the first of the two checks described
 [above](#root-key). Before it writes anything, it asks the recovered store what it already holds
 under that instance's name, and a run with no `--restore-root-key` stops, naming the flag.
 
