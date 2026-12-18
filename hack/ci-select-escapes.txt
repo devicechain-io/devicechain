@@ -23,6 +23,7 @@ backend/cli/bootstrap/destroy_name_test.go
 backend/cli/bootstrap/diskbudget_test.go
 backend/cli/bootstrap/escrow.go
 backend/cli/bootstrap/escrow_test.go
+backend/cli/bootstrap/executor_absence_apiserver_test.go
 backend/cli/bootstrap/executor_apiserver_test.go
 backend/cli/bootstrap/fence_test.go
 backend/cli/bootstrap/install_progress_test.go

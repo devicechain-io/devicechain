@@ -152,7 +152,9 @@ dcctl executor releases allow --kube-context prod
 
 即使执行器未注册，遇到冲突的 InstanceOperation 时，`bootstrap`、`upgrade`、功能区变更、
 `destroy`、`instances release` 和 `instances reclaim` 都会停止。只有协议 1 和 2 的
-`Refused`、`Failed` 和 `Succeeded` 才视为终态。注销前请先停止分发请求。
+`Refused`、`Failed` 和 `Succeeded` 才视为终态，且判定上记录的执行器协议也必须是 1 或 2。
+`dcctl install` 也不例外：它会替换所有实例共享的前提组件，因此任何实例存在冲突的
+InstanceOperation，或任何实例的基础设施状态由目标端托管时，它都会停止。注销前请先停止分发请求。
 `dcctl executor unenroll --force` 只能拒绝这两种协议中阶段为空或 `Pending` 的请求。
 如果协议更新或目标端托管基础设施状态，请使用对应版本。
 
@@ -163,7 +165,12 @@ resourceVersion 均与归档一致。仅凭 Lease 过期无法确认工作已停
 这些命令还会读取 Operator 命名空间（`dc-k8s-system`）中的 `dcctl-infra-custody` ConfigMap。
 目前没有任何版本会写入它。其格式为 `version: "1"`，外加每个由目标端托管基础设施状态的实例
 一条 `instance.<名称>: target` 条目。该 ConfigMap 不存在时，行为不变。如果其中列出了该实例、
-包含本版本无法识别的版本、键或所有者，或者无法读取，命令就会停止。请勿手动创建或编辑它。
+包含本版本无法识别的版本、键或所有者，含有 `binaryData`，或者无法读取，命令就会停止。
+请勿手动创建或编辑它。
+
+集群中没有 `InstanceOperation` 定义时，只有在 dcctl 确认该定义不存在后才能通过这些检查，
+这需要对 `customresourcedefinitions` 的 `get` 权限。如果定义存在但不提供本 dcctl 的 API 版本，
+或者无法读取确认结果，命令就会停止。
 
 ### Bootstrap 请求 {#executor-bootstrap-requests}
 

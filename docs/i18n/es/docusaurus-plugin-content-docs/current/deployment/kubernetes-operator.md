@@ -225,8 +225,11 @@ restaurarlo.
 
 `bootstrap`, `upgrade`, los cambios de área, `destroy`, `instances release` e `instances reclaim`
 se detienen ante operaciones InstanceOperation incompatibles, incluso sin registro. Solo `Refused`,
-`Failed` y `Succeeded` en los protocolos 1 y 2 son estados finales. Detén el envío de solicitudes
-antes de cancelar el registro. `dcctl executor unenroll --force` solo puede rechazar solicitudes
+`Failed` y `Succeeded` en los protocolos 1 y 2 son estados finales, y solo cuando el protocolo del
+ejecutor registrado en la decisión también es 1 o 2. `dcctl install` no está exento: sustituye
+requisitos previos que comparten todas las instancias, así que se detiene ante una InstanceOperation
+incompatible en cualquier instancia y ante cualquier instancia cuyo estado de infraestructura
+controla el destino. Detén el envío de solicitudes antes de cancelar el registro. `dcctl executor unenroll --force` solo puede rechazar solicitudes
 de esos protocolos con fase vacía o `Pending`. Si el protocolo es más reciente o el destino
 controla el estado de la infraestructura, usa la versión correspondiente.
 
@@ -239,8 +242,13 @@ Estos comandos también leen el ConfigMap `dcctl-infra-custody` del espacio de n
 operador (`dc-k8s-system`). Ninguna versión lo escribe todavía. Su formato es `version: "1"` más
 una entrada `instance.<nombre>: target` por cada instancia cuyo estado de infraestructura controla
 el destino. Si el ConfigMap no existe, nada cambia. Si incluye la instancia, indica una versión,
-clave o propietario que esta versión no conoce, o no se puede leer, el comando se detiene. No lo
-crees ni lo edites a mano.
+clave o propietario que esta versión no conoce, contiene `binaryData` o no se puede leer, el
+comando se detiene. No lo crees ni lo edites a mano.
+
+Un clúster sin la definición `InstanceOperation` solo supera estas comprobaciones después de que
+dcctl confirme que la definición no existe, lo que requiere el permiso `get` sobre
+`customresourcedefinitions`. Si la definición existe pero no se sirve la versión de la API de este
+dcctl, o no se puede leer la confirmación, el comando se detiene.
 
 ### Solicitudes Bootstrap {#executor-bootstrap-requests}
 
