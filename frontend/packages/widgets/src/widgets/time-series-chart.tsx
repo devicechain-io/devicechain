@@ -6,7 +6,7 @@
 // history (via useMeasurementStream's initialSamples) and extended by the live tail. An
 // interruption of the live feed that history has not filled yet is drawn as a break in the line.
 
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
 
 import { DEFAULT_TIME_RANGE_SECONDS, isValidSpanSeconds, spanLabel } from '@devicechain/dashboards';
 import {
@@ -16,6 +16,7 @@ import {
   formatDateTime,
   formatValue,
   formatTimestamp,
+  optBoolean,
   optNumber,
   optString,
   optThresholds,
@@ -38,6 +39,14 @@ import type { EventMarkersView } from '../event-markers-types';
 import { aggregateStrings } from '../aggregate-strings';
 import { chartHistory, chartInterval } from '../reading-options';
 import type { ReadingLoad } from '../reading-feeds';
+import { IncidentContext } from '../incident-context';
+import type { ChartTimeBrushProps } from './chart-time-brush';
+import { lazyChunk } from './lazy-chunk';
+
+const brush = lazyChunk(() => import('./chart-time-brush'));
+const ChartTimeBrush = brush.component<never, ChartTimeBrushProps>(
+  'ChartTimeBrush', undefined, ({ option }) => <EChart option={option} />,
+);
 
 // `markers` is supplied by the event-marker feed (a chart with markAlarms / markCommands on) and by
 // nothing else; without it the chart is drawn exactly as it always was.
@@ -85,6 +94,11 @@ export function TimeSeriesChart({ widget, data: base, markers }: TimeSeriesProps
 function TimeSeriesBody({ widget, data, markers }: ChartProps) {
   const theme = useChartTheme();
   const { size, scale } = useWidgetScale();
+  const range = useWidgetTimeRange();
+  const { setAbsolute } = useContext(IncidentContext);
+  const device = widget.datasource?.kind === 'device' ? widget.datasource.deviceToken : undefined;
+  const brushEnabled = optBoolean(widget.options, 'timeBrush') && device &&
+    !isValidSpanSeconds(optNumber(widget.options, 'windowSeconds'));
 
   const measurements = widget.datasource?.measurements;
   const count = chartHistory(widget).stat === 'count';
@@ -125,7 +139,9 @@ function TimeSeriesBody({ widget, data, markers }: ChartProps) {
 
   const chart = (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
-      <EChart option={option} />
+      {brushEnabled && range && setAbsolute
+        ? <ChartTimeBrush key={JSON.stringify([device, range.spanSeconds, range.pausedAt])} option={option} range={range} apply={setAbsolute} />
+        : <EChart option={option} />}
       <SpanBadge widget={widget} data={data} />
     </div>
   );

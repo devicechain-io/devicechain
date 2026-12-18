@@ -515,6 +515,7 @@ export const builtinWidgetDescriptors = {
       exactSeed: EXACT_SEED,
       bucketStatistic: BUCKET_STATISTIC,
       bucketResolution: BUCKET_RESOLUTION,
+      timeBrush: { kind: 'boolean', labelId: 'widgetLabelTimeBrush', helpId: 'widgetHintTimeBrush' },
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
     defaults: { title: 'Timeseries chart', markAlarmsScope: 'series' },

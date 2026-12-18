@@ -28,6 +28,7 @@ import {
 } from '@devicechain/dashboards';
 import {
   newestSampleTime,
+  optBoolean,
   resolveStaleAfterSeconds,
   WidgetCandidatesProvider,
   WidgetDeclaredMetricsProvider,
@@ -41,7 +42,7 @@ import {
 import { isForbiddenError } from '@devicechain/client';
 import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 
-import { alarmSubscription, commandSubscription, groupsAlarmsByDeviceType, historyMode, measurementSpan, measurementIsMembersOnly, measurementWindow, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
+import { alarmSubscription, commandSubscription, groupsAlarmsByDeviceType, historyMode, hostReadsDatasource, measurementSpan, measurementIsMembersOnly, measurementWindow, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
 import { useHeld } from './use-held';
 import { accessStrings } from './access-strings';
 import { defaultWidgetRegistry } from './default-registry';
@@ -354,6 +355,10 @@ const PresenceFeed = lazyChunk<typeof import('./widgets/presence-widgets')>(() =
 const HistoryFeed = lazyChunk<typeof import('./widgets/history-widgets')>(() => import('./widgets/history-widgets')).component<never, HistoryFeedProps>('HistoryFeed');
 
 function MeasurementConnectedWidget(props: ChannelProps) {
+  if (hostReadsDatasource(props.descriptor)) {
+    const { widget, Component, actions } = props;
+    return <Component widget={widget} data={{ latest: {}, samples: [], error: null }} actions={actions} />;
+  }
   // A presence widget reads device-state, not readings: its own feed, whatever it is bound to (the
   // widget itself says so when a card meant for one device is bound to a group).
   if (presenceMode(props.descriptor)) {
@@ -400,7 +405,8 @@ function StreamConnectedWidget({ widget, hub, descriptor, Component, actions, in
   const exactSeed = useExactSeed(hub, exact && ds?.kind === 'device' ? ds.deviceToken : undefined, seedNames(descriptor, widget),
     span ?? range?.spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS, pausedAt, reconnects);
   const buckets = useChartBuckets(hub, ds, span ?? DEFAULT_TIME_RANGE_SECONDS, pausedAt,
-    { ...spec, selected: chart && spec.selected }, reconnects);
+    { ...spec, selected: chart && spec.selected,
+      exactWindow: range?.absolute !== undefined && optBoolean(widget.options, 'timeBrush') === true }, reconnects);
   const seed = useMemo(() => {
     if (!exact) return initialSamples;
     const readings = exactSeed?.status === 'ready' ? exactSeed.samples : [];
