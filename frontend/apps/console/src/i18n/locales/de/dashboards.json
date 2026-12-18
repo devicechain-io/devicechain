@@ -1,4 +1,6 @@
 {
+  "widgetTypeAlarmTimeline": "Alarm-Zeitachse",
+  "widgetTypePresenceTransitions": "Verbindungswechsel",
   "widgetLabelCommandConfirmation": "Vor dem Senden bestätigen",
   "widgetHintCommandConfirmation": "Zeigt Gerät, Befehl und Werte vor dem Senden zur Prüfung an.",
   "widgetLabelCommandActualMeasurement": "Messgröße für den Istzustand",

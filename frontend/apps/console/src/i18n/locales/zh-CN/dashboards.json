@@ -1,4 +1,6 @@
 {
+  "widgetTypeAlarmTimeline": "告警时间线",
+  "widgetTypePresenceTransitions": "连接状态变化",
   "widgetLabelCommandConfirmation": "发送前确认",
   "widgetHintCommandConfirmation": "发送前显示设备、命令和参数值供审核。",
   "widgetLabelCommandActualMeasurement": "实际状态指标",

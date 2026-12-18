@@ -1,4 +1,6 @@
 {
+  "widgetTypeAlarmTimeline": "Cronología de alarmas",
+  "widgetTypePresenceTransitions": "Transiciones de presencia",
   "widgetLabelCommandConfirmation": "Confirmar antes de enviar",
   "widgetHintCommandConfirmation": "Muestra el dispositivo, el comando y los valores para revisarlos antes de enviar.",
   "widgetLabelCommandActualMeasurement": "Medición del estado real",

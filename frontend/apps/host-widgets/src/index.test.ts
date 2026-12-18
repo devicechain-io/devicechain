@@ -16,6 +16,7 @@ describe('the host composition', () => {
     const registry = hostWidgetRegistry();
     expect(registry.list().map((d) => d.descriptor.id)).toEqual([
       ...WIDGET_TYPES, 'devicechain/markdown', 'devicechain/event-log', 'devicechain/histogram', 'devicechain/calendar-heatmap',
+      'devicechain/alarm-timeline', 'devicechain/presence-transitions',
     ]);
     expect(hostWidgetRegistry()).toBe(registry);
     expect(hostWidgetCatalog()).toBe(registry.catalog);
