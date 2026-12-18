@@ -67,6 +67,7 @@ import type { FleetFeedProps } from './fleet-feed';
 import type { HistoryFeedProps } from './history-feed';
 import type { PresenceFeedProps } from './presence-feed';
 import { narrowActions, narrowCandidates, narrowSelect } from './widget-host';
+import { ImageHotspotSource } from './widgets/image-hotspots';
 
 export interface ConnectedWidgetProps {
   widget: WidgetInstance;
@@ -316,10 +317,14 @@ function ChannelBody(props: ChannelProps) {
   }
 }
 
-// A selection widget (entity-selector) consumes no hub data — it reads the ambient candidate
-// provider + selection callback; a `none` widget is static. Neither subscribes anything.
-function StaticConnectedWidget({ widget, Component, actions }: ChannelProps) {
-  return <Component widget={widget} data={null} actions={actions} />;
+// Static widgets receive no widget-level subscription. An image with hotspots can
+// ask the same source for the explicit device/measurement pairs it displays.
+function StaticConnectedWidget({ widget, hub, Component, actions }: ChannelProps) {
+  return (
+    <ImageHotspotSource.Provider value={hub}>
+      <Component widget={widget} data={null} actions={actions} />
+    </ImageHotspotSource.Provider>
+  );
 }
 
 // The fleet feed is its own chunk (fleet-feed.tsx), like the aggregate feed: a board without a fleet

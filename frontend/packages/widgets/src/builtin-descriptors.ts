@@ -25,6 +25,8 @@ import {
   type WidgetOptionSpecs,
 } from '@devicechain/dashboards';
 
+export const IMAGE_HOTSPOT_LIMIT = 32;
+
 // ---- The doc-free runtime form ----------------------------------------------
 // These descriptors carry no option `doc` (it lives in builtin-option-docs.ts; see there for
 // why). The public `OptionSpec` keeps `doc: string` -- an extension author must write one, and a
@@ -523,8 +525,8 @@ export const builtinWidgetDescriptors = {
     layout: { defaultSpan: { cols: 6, rows: 3 }, minSpan: { cols: 4, rows: 2 } },
   }),
 
-  // label and image are static: the `none` channel, no datasource, no subscription and no
-  // history seed.
+  // Label and image keep the static channel and ignore a legacy widget-level datasource.
+  // Image hotspots can opt in to their own individual live readings.
   label: defineRuntimeDescriptor({
     id: 'label',
     version: VERSION,
@@ -586,6 +588,30 @@ export const builtinWidgetDescriptors = {
         labelId: 'widgetLabelFit',
         valueLabelIds: { contain: 'widgetFitContain', cover: 'widgetFitCover', fill: 'widgetFitFill' },
         placeholderId: 'widgetPlaceholderDefault',
+      },
+      hotspots: {
+        kind: 'list',
+        labelId: 'widgetLabelHotspots',
+        helpId: 'widgetHintHotspots',
+        control: 'stacked-list',
+        maxItems: IMAGE_HOTSPOT_LIMIT,
+        ordered: true,
+        item: {
+          x: { kind: 'number', min: 0, max: 1, required: true, labelId: 'widgetHotspotX' },
+          y: { kind: 'number', min: 0, max: 1, required: true, labelId: 'widgetHotspotY' },
+          label: { kind: 'string', labelId: 'widgetHotspotLabel' },
+          deviceToken: { kind: 'string', labelId: 'widgetHotspotDeviceToken' },
+          measurement: { kind: 'string', labelId: 'widgetHotspotMeasurement' },
+          warningAt: { kind: 'number', labelId: 'widgetHotspotWarningAt' },
+          warningState: { kind: 'string', labelId: 'widgetHotspotWarningState' },
+          action: {
+            kind: 'enum',
+            values: ['device', 'board'],
+            labelId: 'widgetHotspotAction',
+            valueLabelIds: { device: 'widgetGroupByDevice', board: 'widgetHotspotOpenBoard' },
+          },
+          boardToken: { kind: 'string', labelId: 'widgetHotspotBoardToken' },
+        },
       },
     },
     defaults: { title: 'Image' },

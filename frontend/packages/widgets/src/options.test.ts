@@ -24,6 +24,7 @@ import {
 } from './options';
 import { builtinWidgetCatalog } from './builtin-descriptors';
 import { WIDGET_BINDS_DATASOURCE, WIDGET_CHANNEL } from './registry';
+import { markdownWidget } from './widgets/markdown-registration';
 
 const SRC = dirname(fileURLToPath(import.meta.url));
 // The dashboards package reads a widget's options too (slots.ts), so the gate spans both.
@@ -249,8 +250,12 @@ describe('the option-read scan', () => {
     const found = sourceFiles()
       .filter((file) => optionKeysIn(relative(SRC, file)).length > 0)
       .map((file) => relative(SRC, file).split('\\').join('/'));
-    const listed = [...Object.values(WIDGET_SOURCES), ...SHARED_SOURCES];
+    const listed = [...Object.values(WIDGET_SOURCES), ...SHARED_SOURCES, 'widgets/markdown.tsx'];
     expect(sorted(found)).toEqual(sorted(listed));
+  });
+
+  it('declares the options the namespaced Markdown widget reads', () => {
+    expect(sorted(optionKeysIn('widgets/markdown.tsx'))).toEqual(sorted(Object.keys(markdownWidget.descriptor.options)));
   });
 });
 
