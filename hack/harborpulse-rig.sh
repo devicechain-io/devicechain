@@ -201,7 +201,7 @@ batch_size="${DC_HPRIG_BATCH:-12}"
 min_free_gb="${DC_HPRIG_MIN_FREE_GB:-60}"
 exe=""
 case "${1:-}" in up|run|all|down) exe="$(go env GOEXE 2>/dev/null || true)" ;; esac
-dcctl="$repo_root/backend/cli/build/dcctl$exe"
+dcctl="${DC_RIG_STAMPED_CLI:-$repo_root/backend/cli/build/dcctl$exe}"
 simulator="$state_dir/bin/dc-simulator$exe"
 verifier="$state_dir/bin/scenario-verify$exe"
 
@@ -727,7 +727,7 @@ nodes:
 EOF
     kind create cluster --name "$cluster" --kubeconfig "$kubeconfig" --config "$(winpath "$state_dir/kind.yaml")" --wait 120s
   fi
-  make -C "$(winpath "$repo_root")/backend/cli" build >/dev/null
+  [[ -n "${DC_RIG_STAMPED_CLI:-}" ]] || make -C "$(winpath "$repo_root")/backend/cli" build >/dev/null
   local images=(--build --version "hprig-$(git -C "$repo_root" rev-parse --short=8 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)")
   [[ -z "$version" ]] || images=(--version "$version")
   say "installing prerequisites (${images[*]})"

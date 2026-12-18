@@ -135,6 +135,10 @@ on:
         type: string
         required: false
         default: 'v0.8.5'
+      artifact_session:
+        type: string
+      stamped_cli:
+        type: string
       skip_preflight:
         description: 'Skip dcctl preflight doctor checks.'
         type: boolean
@@ -201,6 +205,24 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Require the verified candidate before bringing up the cluster
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" =~ ^v2\.0\.0-rc\.(0|[1-9][0-9]*)$ ]]; then
+            bash hack/stamped-candidate.sh preflight "$ARTIFACT_SESSION"
+            [[ "$BUILD" == false && "$VERSION" == "$GITHUB_REF_NAME" ]]
+          fi
+        env:
+          ARTIFACT_SESSION: ${{ inputs.artifact_session }}
+          BUILD: ${{ inputs.build }}
+          VERSION: ${{ inputs.version }}
+      - uses: ./.github/actions/stamped-candidate-cli
+        if: inputs.artifact_session != ''
+        with:
+          session: ${{ inputs.artifact_session }}
+          handoff: ${{ inputs.stamped_cli }}
 
       # Build dcctl (and later the driver) from the checked-out ref. With the default
       # --build image source, the server images are ALSO built from this same ref, so
@@ -266,7 +288,12 @@ jobs:
 
       - name: Build dcctl
         working-directory: backend/cli
-        run: go build -o "$RUNNER_TEMP/dcctl" .
+        run: |
+          if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]]; then
+            install -m 0755 "$DC_TARGET_CLI" "$RUNNER_TEMP/dcctl"
+          else
+            go build -o "$RUNNER_TEMP/dcctl" .
+          fi
 
       # The one number the spike could not measure: cold `--compact` bring-up
       # wall-clock on a real 2-core hosted runner. A bring-up is now TWO commands --
@@ -1453,3 +1480,13 @@ jobs:
           cat "$RUNNER_TEMP/pf-eventsources.log" 2>/dev/null || echo "(no shared port-forward log)"
           echo "=== device-plane port-forward log (post-rollout, L3-positive) ==="
           cat "$RUNNER_TEMP/pf-eventsources-2.log" 2>/dev/null || echo "(no post-rollout port-forward log)"
+
+      - name: Record load test receipt
+        if: inputs.artifact_session != ''
+        run: bash hack/stamped-candidate.sh record loadtest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.artifact_session != ''
+        with:
+          name: rc-receipts-loadtest-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc-receipts/loadtest.receipt
+          if-no-files-found: error

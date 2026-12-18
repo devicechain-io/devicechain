@@ -676,6 +676,10 @@ jobs:
           go-version-file: go.work
           cache: false
 
+      - name: Stamped candidate receipt self-test (no cluster)
+        working-directory: backend/cli
+        run: go test -count=1 ./internal/candidateverdict
+
       # The upgrade drill needs an hour and a kind cluster, so no part of it runs
       # on a PR -- which makes its string handling exactly the code that rots
       # unwatched, correct the day it was written and next exercised while a

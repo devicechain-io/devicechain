@@ -1136,14 +1136,14 @@ base_dcctl=""
 target_dcctl=""
 target_registry=""
 target_tag=""
-ensure_base_dcctl() { [[ -n "$base_dcctl" ]] || base_dcctl="$(fetch_dcctl "$baseline")"; }
+ensure_base_dcctl() { [[ -n "$base_dcctl" ]] || base_dcctl="${DC_BASELINE_CLI:-$(fetch_dcctl "$baseline")}"; }
 
 # ensure_target: the dcctl, registry and tag the upgrade moves to. A published release is downloaded and
 # verified; this tree is built (dcctl, and every image under a unique tag, pushed to the local registry).
 ensure_target() {
   [[ -z "$target_dcctl" ]] || return 0
   if [[ -n "$release" ]]; then
-    target_dcctl="$(fetch_dcctl "$release")"
+    target_dcctl="${DC_RIG_STAMPED_CLI:-$(fetch_dcctl "$release")}"
     target_registry="$published_registry"
     target_tag="$release"
     return

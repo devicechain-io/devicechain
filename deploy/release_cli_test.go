@@ -74,46 +74,105 @@ func TestCandidateRouting(t *testing.T) {
 			t.Fatalf("%s: %q, %v", tag, got, err)
 		}
 	}
-	for name, needs := range map[string][]string{
-		"cli-package":   {"guard", "images", "frontend", "chart", "release-indexes"},
-		"cli-attest":    {"guard", "cli-package"},
-		"cli-check":     {"guard", "cli-package", "cli-attest"},
-		"loadtest-gate": {"guard", "images", "frontend"},
-		"upgrade-gate":  {"guard", "images", "frontend", "cli-check"},
-		"cli":           {"guard", "images", "loadtest-gate", "upgrade-gate", "verify-signatures", "release-indexes", "cli-package", "cli-check"},
-		"npm-packages":  {"guard", "loadtest-gate", "upgrade-gate", "verify-signatures", "release-indexes"},
-		"nuget":         {"guard", "loadtest-gate", "upgrade-gate", "verify-signatures", "release-indexes"},
+	// Each of these jobs routes the ordinary and candidate paths in an
+	// expression of its own, written out whole so a stray OR, a dropped
+	// parenthesis or a waived skip fails here.
+	const (
+		base    = "!cancelled() && needs.guard.result == 'success' && needs.images.result == 'success'"
+		ordGate = "needs.loadtest-gate.result == 'success' && needs.upgrade-gate.result == 'success'"
+		ordSkip = "needs.cli-package.result == 'skipped' && needs.cli-check.result == 'skipped' && needs.candidate-verdict.result == 'skipped'"
+		candOK  = "needs.cli-package.result == 'success' && needs.cli-check.result == 'success' && needs.candidate-verdict.result == 'success'"
+		ordPub  = "!cancelled() && needs.guard.result == 'success' && needs.verify-signatures.result == 'success' && needs.release-indexes.result == 'success' && " +
+			"((needs.guard.outputs.candidate == 'false' && needs.loadtest-gate.result == 'success' && needs.upgrade-gate.result == 'success' && needs.candidate-verdict.result == 'skipped') || " +
+			"(needs.guard.outputs.candidate == 'true' && needs.candidate-verdict.result == 'success'))"
+	)
+	for name, route := range map[string]struct {
+		needs []string
+		cond  string
+	}{
+		"cli-package": {[]string{"guard", "images", "frontend", "chart", "release-indexes"}, ""},
+		"cli-attest":  {[]string{"guard", "cli-package"}, ""},
+		"cli-check":   {[]string{"guard", "cli-package", "cli-attest"}, ""},
+		// The ordinary gates keep their original needs: a skipped job still
+		// waits for everything it needs, so nothing here may reach signing.
+		"loadtest-gate": {[]string{"guard", "images", "frontend"}, "needs.guard.outputs.candidate == 'false'"},
+		"upgrade-gate": {[]string{"guard", "images", "frontend", "cli-check"},
+			base + " && needs.frontend.result == 'success' && needs.guard.outputs.candidate == 'false' && needs.cli-check.result == 'skipped'"},
+		"candidate-loadtest-gate": {[]string{"guard", "images", "frontend", "candidate-intake", "cli-check"}, "needs.guard.outputs.candidate == 'true'"},
+		"candidate-upgrade-gate": {[]string{"guard", "images", "frontend", "cli-check", "candidate-intake"},
+			base + " && needs.frontend.result == 'success' && needs.guard.outputs.candidate == 'true' && needs.cli-check.result == 'success' && needs.candidate-intake.result == 'success'"},
+		"cli": {[]string{"guard", "images", "loadtest-gate", "upgrade-gate", "verify-signatures", "release-indexes", "cli-package", "cli-check", "candidate-verdict"},
+			base + " && needs.verify-signatures.result == 'success' && needs.release-indexes.result == 'success' && " +
+				"((needs.guard.outputs.candidate == 'false' && " + ordGate + " && " + ordSkip + ") || " +
+				"(needs.guard.outputs.candidate == 'true' && " + candOK + "))"},
+		"npm-packages": {[]string{"guard", "loadtest-gate", "upgrade-gate", "verify-signatures", "release-indexes", "candidate-verdict"}, ordPub},
+		"nuget":        {[]string{"guard", "loadtest-gate", "upgrade-gate", "verify-signatures", "release-indexes", "candidate-verdict"}, ordPub},
 	} {
 		job := jobs[name]
 		var deps []string
-		if job.Needs.Decode(&deps) != nil || !slices.Equal(deps, needs) || job.Waiver != "" {
-			t.Errorf("%s needs %v without a waiver, got %v", name, needs, deps)
+		if job.Needs.Decode(&deps) != nil || !slices.Equal(deps, route.needs) || job.Waiver != "" {
+			t.Errorf("%s needs %v without a waiver, got %v", name, route.needs, deps)
 		}
-		if name == "cli" || name == "upgrade-gate" {
-			// Check the entire expression, including parentheses. A bare OR
-			// could let a skipped or failed check bypass the other gates.
-			want := "!cancelled()"
-			var ordinary, candidate []string
-			for _, dep := range needs {
-				if strings.HasPrefix(dep, "cli-") {
-					ordinary = append(ordinary, "needs."+dep+".result == 'skipped'")
-					candidate = append(candidate, "needs."+dep+".result == 'success'")
-				} else {
-					want += " && needs." + dep + ".result == 'success'"
+		if route.cond != "" {
+			if got := strings.Join(strings.Fields(job.If), " "); got != route.cond {
+				t.Errorf("%s unsafe skip/failure handling:\n got: %s\nwant: %s", name, got, route.cond)
+			}
+		} else if strings.HasPrefix(name, "cli-") && job.If != "needs.guard.outputs.candidate == 'true'" {
+			t.Errorf("%s is not candidate-only", name)
+		}
+		// The conditions of the other jobs downstream of cli-check are checked by
+		// TestCandidateSkipDoesNotSkipTheRelease.
+	}
+}
+
+// A tag that is not a v2.0 candidate (v1.18.0-rc.N, v1.18.0, every ordinary
+// release) must schedule exactly the gates it always did, and they must not
+// wait for signing or for any candidate-only job: a job skipped by its `if`
+// still waits for every job it needs, so one extra need on the ordinary gates
+// delays their start behind the whole signing chain.
+func TestOrdinaryGatesDoNotWaitForCandidateWork(t *testing.T) {
+	jobs := releaseJobs(t, "release")
+	closure := func(root string) map[string]bool {
+		seen := map[string]bool{}
+		var walk func(string)
+		walk = func(name string) {
+			for _, dep := range jobNeeds(t, name, jobs[name]) {
+				if !seen[dep] {
+					seen[dep] = true
+					walk(dep)
 				}
 			}
-			want += " && ((needs.guard.outputs.candidate == 'false' && " + strings.Join(ordinary, " && ") +
-				") || (needs.guard.outputs.candidate == 'true' && " + strings.Join(candidate, " && ") + "))"
-			if strings.Join(strings.Fields(job.If), " ") != want {
-				t.Errorf("%s unsafe skip/failure handling: %s", name, job.If)
-			}
-		} else if strings.HasPrefix(name, "cli-") {
-			if job.If != "needs.guard.outputs.candidate == 'true'" {
-				t.Errorf("%s is not candidate-only", name)
+		}
+		walk(root)
+		return seen
+	}
+	for _, gate := range []string{"loadtest-gate", "upgrade-gate"} {
+		seen := closure(gate)
+		for dep := range seen {
+			if dep == "verify-signatures" || dep == "sign" || strings.HasPrefix(dep, "candidate-") {
+				t.Errorf("%s transitively waits for %s on an ordinary tag", gate, dep)
 			}
 		}
-		// The conditions of the jobs downstream of cli-check are checked by
-		// TestCandidateSkipDoesNotSkipTheRelease.
+		for _, dep := range []string{"guard", "images", "frontend"} {
+			if !seen[dep] {
+				t.Errorf("%s lost its need on %s", gate, dep)
+			}
+		}
+		if _, ok := jobs[gate].With["artifact_session"]; ok {
+			t.Errorf("%s passes a candidate session on the ordinary path", gate)
+		}
+	}
+	// The candidate gates are the ones that wait for intake, and only they get a session.
+	for _, gate := range []string{"candidate-loadtest-gate", "candidate-upgrade-gate"} {
+		if !closure(gate)["candidate-intake"] || jobs[gate].With["artifact_session"] != "${{ needs.candidate-intake.outputs.session }}" {
+			t.Errorf("%s must wait for candidate-intake and carry its session", gate)
+		}
+	}
+	// Every candidate-* job is candidate-only.
+	for name, job := range jobs {
+		if strings.HasPrefix(name, "candidate-") && !strings.Contains(job.If, "needs.guard.outputs.candidate == 'true'") {
+			t.Errorf("%s is not candidate-only: %q", name, job.If)
+		}
 	}
 }
 
@@ -174,8 +233,12 @@ func TestCandidateSkipDoesNotSkipTheRelease(t *testing.T) {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(downstream)) {
-		if name == "cli" || name == "upgrade-gate" {
+		switch name {
+		case "cli", "upgrade-gate", "npm-packages", "nuget":
 			continue // their candidate routing is checked in full by TestCandidateRouting
+		}
+		if strings.HasPrefix(name, "candidate-") {
+			continue // candidate-only by TestOrdinaryGatesDoNotWaitForCandidateWork
 		}
 		want := "!cancelled()"
 		for _, dep := range jobNeeds(t, name, jobs[name]) {
@@ -190,11 +253,12 @@ func TestCandidateSkipDoesNotSkipTheRelease(t *testing.T) {
 func TestCandidateHandoff(t *testing.T) {
 	jobs := releaseJobs(t, "release")
 	for id, want := range map[string]map[string]string{
-		"cli-package":  {"contents": "read"},
-		"cli-attest":   {"contents": "read", "id-token": "write", "attestations": "write"},
-		"cli-check":    {"contents": "read", "attestations": "read"},
-		"upgrade-gate": {"contents": "read", "pull-requests": "read", "actions": "read"},
-		"cli":          {"contents": "write"},
+		"cli-package":            {"contents": "read"},
+		"cli-attest":             {"contents": "read", "id-token": "write", "attestations": "write"},
+		"cli-check":              {"contents": "read", "attestations": "read"},
+		"upgrade-gate":           {"contents": "read", "pull-requests": "read", "actions": "read"},
+		"candidate-upgrade-gate": {"contents": "read", "pull-requests": "read", "actions": "read"},
+		"cli":                    {"contents": "write"},
 	} {
 		if !maps.Equal(jobs[id].Permissions, want) {
 			t.Errorf("%s permissions changed", id)
@@ -252,10 +316,10 @@ func TestCandidateHandoff(t *testing.T) {
 				}
 				phases = append(phases, s.Run)
 			}
-			if strings.Contains(s.Run, "hack/upgrade-rig.sh up\n") {
+			if strings.Contains(s.Run, "hack/stamped-candidate.sh upgrade up up\n") {
 				phases = append(phases, "up")
 			}
-			if strings.Contains(s.Run, "hack/upgrade-rig.sh ranwhat\n") {
+			if strings.Contains(s.Run, "hack/stamped-candidate.sh upgrade claims-complete ranwhat\n") {
 				if s.If != "" {
 					t.Errorf("%s can skip its verdict", job)
 				}

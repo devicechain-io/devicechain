@@ -109,6 +109,28 @@ removes the shared cluster. The compact run qualifies rolling behavior of the
 tested fixtures. The production posting-rate target and zero downtime under
 load require separate evidence.
 
+## Stamped v2.0 candidate acceptance
+
+`release.yml` waits for OCI verification against the pushed image and chart
+digests and checks the attested Linux/amd64 CLI archives before starting the
+candidate's cluster jobs. The drill uses the newest approved stable v1.18
+bridge. A separate fixture uses v1.17.0 and checks fresh v1 storage proof, the
+live bridge image refusal, and unchanged workloads, Helm revisions and seeded
+reads.
+
+The upgrade starts a bulk operation on the bridge and requires it to close on
+the candidate. A continuously enabled SHADOW intent and a peer tenant's draft
+are checked across the same upgrade. The release also requires strict intent,
+DR with and without automation, HarborPulse, OTA, X.509, decoder, HA, sharelink,
+token ceilings, both bulk-change nightly platforms, the deprecation window,
+and migration verify and replay on PG16 and PG17. The bulk-change jobs use
+the provisioned `dc-drill-perf` fixtures at the candidate SHA.
+
+The `rc-receipts-*` artifacts contain phase, verdict, tag, commit, run ID and
+run attempt. Re-run all jobs for a fresh acceptance session after a failure.
+The provider-console phase is pending and blocks publication. The no-cluster
+receipt controls run in CI's self-tests.
+
 ## v1.18.0 to v2.0 candidate snapshot roll
 
 Run `bash hack/bulk-change-roll-rig.sh selftest` for the offline checks. A
