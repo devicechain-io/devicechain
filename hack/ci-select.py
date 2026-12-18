@@ -161,7 +161,8 @@ READERS = [
         "backend/core/rdb/postgres.go",
         "backend/broker/dc-nats-server/main.go",
         "backend/broker/dc-nats-server/go.mod",
-        # executor_apiserver_test.go installs the release CRDs in envtest.
+        # executor_apiserver_test.go and executor_absence_apiserver_test.go install the release
+        # CRDs in envtest.
         "backend/k8s/config/crd/bases/**",
         # instance_coexistence_test.go installs the shared v1.15 Instance CRD.
         "backend/k8s/testdata/v1.15/core.devicechain.io_instances.yaml",

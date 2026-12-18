@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dcctl/operator"
+	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -115,6 +116,86 @@ func TestForceProtectsLiveWork(t *testing.T) {
 	}
 }
 
+func TestExecutorProtocolOnOlderRequest(t *testing.T) {
+	for _, phase := range []string{"", "Pending", "Refused", "Succeeded", "Failed"} {
+		for _, version := range []any{int64(3), int64(0), "2"} {
+			op := executorTestOperation("old-request", "prod", phase)
+			require.NoError(t, unstructured.SetNestedField(op.Object, version, "status", "executorProtocolVersion"))
+			dyn := executorTestDynamic(&op)
+			err := RefuseForPendingOperation(t.Context(), dyn, "prod", "an upgrade")
+			require.ErrorContains(t, err, "matching dcctl")
+			require.ErrorContains(t, err, "executor protocol")
+			require.NotContains(t, err.Error(), "--force")
+			require.Error(t, prepareExecutorUnenroll(t.Context(), dyn, true))
+			require.Zero(t, countUpdates(dyn))
+		}
+	}
+	op := executorTestOperation("old-request", "prod", "Succeeded")
+	require.NoError(t, unstructured.SetNestedField(op.Object, int64(1), "spec", "protocolVersion"))
+	require.NoError(t, unstructured.SetNestedField(op.Object, int64(2), "status", "executorProtocolVersion"))
+	require.Equal(t, operationTerminal, classifyOperation(op))
+}
+
+func TestExecutorUnavailableAPI(t *testing.T) {
+	for _, resource := range []schema.GroupVersionResource{operationGVR, enrollmentGVR} {
+		for _, scenario := range []string{"v1 only", "forbidden", "ambiguous 404"} {
+			t.Run(resource.Resource+"/"+scenario, func(t *testing.T) {
+				dyn := executorTestDynamic(ownedExecutorNamespace())
+				stubExecutorClients(t, dyn, kubefake.NewSimpleClientset(), nil)
+				dyn.PrependReactor("*", resource.Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, apierrors.NewNotFound(resource.GroupResource(), "")
+				})
+				name := resource.GroupResource().String()
+				dyn.PrependReactor("get", "customresourcedefinitions", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					require.Equal(t, name, a.(k8stesting.GetAction).GetName())
+					switch scenario {
+					case "forbidden":
+						return true, nil, errors.New("forbidden")
+					case "ambiguous 404":
+						return true, nil, apierrors.NewNotFound(instanceCRDResource.GroupResource(), "")
+					}
+					return true, &unstructured.Unstructured{Object: map[string]any{
+						"metadata": map[string]any{"name": name},
+						"spec":     map[string]any{"versions": []any{map[string]any{"name": "v1", "served": true}}},
+					}}, nil
+				})
+				if resource == operationGVR {
+					require.ErrorContains(t, RefuseForPendingOperation(t.Context(), dyn, "prod", "a destroy"), name)
+				}
+				require.ErrorContains(t, UnenrollExecutor(t.Context(), "", true, &bytes.Buffer{}), name)
+				require.ErrorContains(t, ExecutorStatus(t.Context(), "", &bytes.Buffer{}), name)
+				assertV2EntryReadOnly(t, dyn.Actions())
+			})
+		}
+	}
+}
+
+func TestExecutorUnservedAfterInitialRead(t *testing.T) {
+	t.Run("operation reread", func(t *testing.T) {
+		op := executorTestOperation("pending", "prod", "Pending")
+		dyn := executorTestDynamic(&op)
+		dyn.PrependReactor("get", "instanceoperations", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewNotFound(operationGVR.GroupResource(), "")
+		})
+		require.Error(t, prepareExecutorUnenroll(t.Context(), dyn, true))
+		assertV2EntryReadOnly(t, dyn.Actions())
+	})
+	t.Run("second page", func(t *testing.T) {
+		dyn := executorTestDynamic()
+		first := true
+		dyn.PrependReactor("list", "instanceoperations", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if first {
+				first = false
+				page := &unstructured.UnstructuredList{}
+				page.SetContinue("more")
+				return true, page, nil
+			}
+			return true, nil, apierrors.NewNotFound(operationGVR.GroupResource(), "")
+		})
+		require.ErrorContains(t, RefuseForPendingOperation(t.Context(), dyn, "", "an install"), "incomplete")
+	})
+}
+
 func TestForceRechecksAfterConflict(t *testing.T) {
 	op := executorTestOperation("request", "prod", "Pending")
 	dyn := executorTestDynamic(&op)
@@ -170,6 +251,27 @@ func TestExecutorStateCustody(t *testing.T) {
 	})
 	if RefuseForPendingOperation(t.Context(), dyn, "prod", "a destroy") == nil {
 		t.Fatal("unreadable custody passed")
+	}
+}
+
+func TestExecutorCustodyBinaryData(t *testing.T) {
+	ns, err := operator.Namespace()
+	require.NoError(t, err)
+	for _, binary := range []any{map[string]any{"instance.prod": "dGFyZ2V0"}, "invalid", map[string]any{}} {
+		record := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata":   map[string]any{"name": custodyRecord, "namespace": ns},
+			"data":       map[string]any{"version": "1"},
+			"binaryData": binary,
+		}}
+		dyn := executorTestDynamic(record)
+		err := RefuseForPendingOperation(t.Context(), dyn, "prod", "an upgrade")
+		if data, ok := binary.(map[string]any); ok && len(data) == 0 {
+			require.NoError(t, err)
+			continue
+		}
+		require.ErrorContains(t, err, "binaryData")
+		require.Error(t, prepareExecutorUnenroll(t.Context(), dyn, true))
 	}
 }
 

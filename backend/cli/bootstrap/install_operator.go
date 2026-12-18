@@ -54,6 +54,10 @@ func claimForInstall(ctx context.Context, st *State) error {
 		return reportExistingClaim(ctx, st)
 	}
 
+	// ClaimCluster itself can create the operator namespace.
+	if err := CheckPendingOperation(ctx, st.KubeContext, "", "an install"); err != nil {
+		return err
+	}
 	c.doing("claiming the cluster")
 	claim, ns, err := ClaimCluster(ctx, st.KubeContext, st.Instance)
 	// Recorded even when the claim was refused: the namespace is resolved before

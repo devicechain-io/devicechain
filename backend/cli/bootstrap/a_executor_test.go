@@ -155,8 +155,15 @@ func TestPendingOperationJudge(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, err := range []error{apierrors.NewNotFound(operationGVR.GroupResource(), ""), &meta.NoResourceMatchError{PartialResource: operationGVR}} {
-		if got := judgePendingOperations(nil, err, "prod", "an upgrade", time.Now()); got != nil {
-			t.Fatal(got)
+		if got := judgePendingOperations(nil, err, "prod", "an upgrade", time.Now()); got == nil {
+			t.Fatalf("unverified missing API passed: %v", err)
+		}
+		dyn := executorTestDynamic()
+		dyn.PrependReactor("list", "instanceoperations", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, err
+		})
+		if err := RefuseForPendingOperation(t.Context(), dyn, "prod", "an upgrade"); err != nil {
+			t.Fatalf("absent CRD blocked maintenance: %v", err)
 		}
 	}
 	if judgePendingOperations(nil, errors.New("forbidden"), "prod", "an upgrade", time.Now()) == nil {
