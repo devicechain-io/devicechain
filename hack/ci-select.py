@@ -279,6 +279,8 @@ READERS = [
     # executor_security_test.go walks every Helm manifest for requester bindings
     # and the chart templates for accidental executor installation.
     ("backend/k8s", "config", ["deploy/helm/**"], [], "config/executor_security_test.go; config/fleetmanager_chart_test.go"),
+    # The fleetpg chart-login test applies the provider grants from the chart README's sql block.
+    ("backend/fleet", "provider", ["deploy/helm/devicechain-fleet/README.md"], [], "provider/adoption_fleetpg_test.go"),
     # Both tests copy/read the current CLI refusal probe; git baseline trees are
     # mocked temporary fixtures, not additional current-tree dependencies.
     ("backend/k8s", "executor", ["backend/cli/bootstrap/foundation_probe_test.go"], [], "executor/foundation_test.go, executor/foundation_execution_test.go"),
@@ -935,10 +937,12 @@ MIGRATION_ROOTS = [
 ]
 # Other inputs: the operand image the jobs build and launch, and the fleet module, whose tagged
 # real-Postgres suite runs outside MIGRATION_ROOTS. That suite exercises core/approval through
-# fleet/commitpoint. hack/** (migration-diff.sh,
+# fleet/commitpoint, and fleet/provider's chart-login test applies the grants in the fleet chart
+# README. hack/** (migration-diff.sh,
 # check-duplicate-indexes.sh, docker-pull.sh, go-mod-download.sh), .github/**, go.work and every
 # go.mod/go.sum already run everything, so they need no row here.
-MIGRATION_INPUTS = ["deploy/images/timescaledb/**", "backend/fleet/**", "backend/core/approval/**"]
+MIGRATION_INPUTS = ["deploy/images/timescaledb/**", "backend/fleet/**", "backend/core/approval/**",
+                    "deploy/helm/devicechain-fleet/README.md"]
 
 # ---------------------------------------------------------------------------------------------
 # The `image-smoke` legs: one ko build per image module, so what can change one.
@@ -2076,6 +2080,7 @@ def self_test():
                 expect(mig("backend/core/rdb/testdata/fixture.sql"), "a fixture under a root package runs them")
                 expect(mig("deploy/images/timescaledb/build.sh"), "the operand image runs them")
                 expect(mig("backend/core/approval/evaluate.go"), "an approval change runs the fleet Postgres suite in migrations")
+                expect(mig("deploy/helm/devicechain-fleet/README.md"), "the fleet chart README holds the grants the fleet Postgres suite applies")
                 expect(mig("hack/migration-diff.sh"), "a full selection runs them")
                 expect(mig("backend/core/messaging/m.go", "backend/core/rdb/rdb.go"), "any one reaching file is enough")
                 # THE COUNTERWEIGHTS: "always run" passes every case above.
