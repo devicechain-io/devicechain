@@ -32,6 +32,7 @@ import {
   CREATE_COMMAND,
 } from './internal/command-doc';
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
+import { readLatestMeasurements } from './internal/latest-measurements';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
 import { createLimiter, MEMBER_SEED_CONCURRENCY, SEED_CANCELLED } from './members';
 import type { MemberBucketCriteria, MemberRef, MemberRoster, MemberSeed, MemberSeedPlan, MemberSink, PresenceSink, SeedFailure } from './members';
@@ -411,6 +412,12 @@ export interface WidgetDataSource {
   // Optional: a source that cannot produce them omits it, and the widget then says so instead of
   // showing a number. Rejects when the read fails.
   bucketMeasurements?(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
+  /** Actual latest readings per name. Bounds select stored events in a historical window. */
+  latestMeasurements?(
+    deviceToken: string,
+    measurements: readonly string[],
+    bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>,
+  ): Promise<MeasurementSample[]>;
   // A fleet widget's roster and live feed: the members the selector resolves to (delivered once),
   // then every member's samples, each tagged with its device. ONE subscription per widget, however
   // many members; the hub shares each member's upstream stream with every other widget on it.
@@ -679,6 +686,14 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // that ask the same question while a read is in flight share it: stat cards on one measurement
   // and span read on the same minute boundaries, so a board of them costs one read per question.
   private readonly bucketReads = new Map<string, Promise<MeasurementBucket[]>>();
+
+  latestMeasurements(
+    deviceToken: string,
+    measurements: readonly string[],
+    bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>,
+  ): Promise<MeasurementSample[]> {
+    return this.seedLimiter(() => readLatestMeasurements(deviceToken, measurements, bounds));
+  }
 
   bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]> {
     const key = JSON.stringify([datasource, window]);

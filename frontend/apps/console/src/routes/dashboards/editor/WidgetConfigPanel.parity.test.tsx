@@ -44,6 +44,10 @@ afterEach(cleanup);
 // ---- The legacy tables, as the console held them ------------------------------
 
 const LEGACY_LABEL: Record<string, string> = {
+  exactSeed: 'widgetLabelExactSeed',
+  previousPeriodDelta: 'widgetLabelPreviousPeriod',
+  bucketStatistic: 'widgetLabelBucketStatistic',
+  bucketResolution: 'widgetLabelBucketResolution',
   title: 'widgetLabelTitle',
   text: 'widgetLabelText',
   url: 'widgetLabelImageUrl',
@@ -108,6 +112,10 @@ const LEGACY_LABEL: Record<string, string> = {
 };
 
 const LEGACY_HINT: Record<string, string | null> = {
+  exactSeed: 'widgetHintExactSeed',
+  previousPeriodDelta: 'widgetHintPreviousPeriod',
+  bucketStatistic: 'widgetHintBucketStatistic',
+  bucketResolution: 'widgetHintBucketResolution',
   title: null,
   text: null,
   url: null,
@@ -172,6 +180,17 @@ const LEGACY_HINT_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>>
 };
 
 const LEGACY_ENUM_VALUE: Record<string, string> = {
+  'bucketStatistic:avg': 'widgetStatAvg',
+  'bucketStatistic:min': 'widgetStatMin',
+  'bucketStatistic:max': 'widgetStatMax',
+  'bucketStatistic:sum': 'widgetStatSum',
+  'bucketStatistic:count': 'widgetStatCount',
+  'bucketResolution:60': 'widgetBucketOneMinute',
+  'bucketResolution:300': 'widgetBucketFiveMinutes',
+  'bucketResolution:900': 'widgetBucketFifteenMinutes',
+  'bucketResolution:3600': 'widgetBucketOneHour',
+  'bucketResolution:21600': 'widgetBucketSixHours',
+  'bucketResolution:86400': 'widgetBucketOneDay',
   'state:ACTIVE': 'widgetAlarmStateActive',
   'state:CLEARED': 'widgetAlarmStateCleared',
   'severity:CRITICAL': 'widgetAlarmSeverityCritical',
@@ -222,6 +241,8 @@ const LEGACY_ENUM_VALUE: Record<string, string> = {
 };
 
 const LEGACY_ENUM_PLACEHOLDER: Record<string, string> = {
+  bucketStatistic: 'widgetPlaceholderDefault',
+  bucketResolution: 'widgetBucketAuto',
   state: 'widgetPlaceholderAny',
   severity: 'widgetPlaceholderAny',
   acknowledged: 'widgetPlaceholderAny',

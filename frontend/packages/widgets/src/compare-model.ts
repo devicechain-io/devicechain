@@ -10,6 +10,7 @@
 // was read (raw). Everything is keyed by device; nothing here looks a value up by name alone.
 
 import type { MeasurementBucket, MeasurementSample, MemberRef } from '@devicechain/dashboards';
+import { bucketValue, type BucketStat } from './reading-options';
 
 // The lines drawn when the author sets no limit: the chart palette's width, so no two lines share
 // a colour. The most an author may ask for: a comparison past this is a table, not a chart.
@@ -64,16 +65,16 @@ export function memberLabels(members: readonly MemberRef[]): Map<string, string>
 
 // One member's stored history as samples: a point per bucket that has an average, stamped at the
 // bucket's start, oldest first. A bucket with no readings has no average and no point.
-export function bucketSamples(token: string, measurement: string, buckets: readonly MeasurementBucket[], bucketSeconds?: number): MeasurementSample[] {
+export function bucketSamples(token: string, measurement: string, buckets: readonly MeasurementBucket[], bucketSeconds?: number, stat?: BucketStat, start?: string): MeasurementSample[] {
   return buckets
-    .filter((b) => b.name === measurement && b.avg != null)
+    .filter((b) => b.name === measurement && (stat !== undefined || b.avg != null))
     .map((b) => ({
       id: `cmp-${token}-${b.name}-${b.bucketStart}`,
       deviceToken: token,
       eventType: 0,
-      occurredTime: b.bucketStart,
+      occurredTime: start && b.bucketStart < start ? start : b.bucketStart,
       name: b.name,
-      value: b.avg,
+      value: stat === undefined ? b.avg : bucketValue(b, stat),
       classifier: null,
       // A stored point is a bucket's average, and says how wide the bucket was (the export tells it from a reading).
       ...(bucketSeconds !== undefined ? { bucketSeconds } : {}),
@@ -86,6 +87,7 @@ export function bucketSamples(token: string, measurement: string, buckets: reado
 export interface MemberHistory {
   samples: MeasurementSample[];
   end: number;
+  exact?: MeasurementSample[];
 }
 
 // Appends a live reading to a member's buffer: newest wins on a repeat id, and the buffer keeps the

@@ -156,6 +156,20 @@ describe('while the feed chunks load', () => {
 });
 
 describe('one line per device', () => {
+  it('draws the chosen rollup and resolution while keeping exact readings in a separate readout', async () => {
+    const f = fakeHub(() => [{ bucketStart: at(30), name: 'flow', avg: 10, max: 87 }]);
+    f.hub.latestMeasurements = vi.fn(async () => [live('p1', 2, 55)]);
+    mount(chart({ bucketStatistic: 'max', bucketResolution: '300', exactSeed: true }), f.hub);
+    await vi.waitFor(() => expect(f.asked).toHaveBeenCalled());
+    act(() => f.sink().roster(roster(1)));
+    await screen.findByText('Maximum · 5m');
+    expect(f.reads[0].criteria).toMatchObject({ intervalSeconds: 300, name: 'flow' });
+    expect(await screen.findByText('Latest · Pump 1: 55')).toBeDefined();
+    act(() => f.sink().next(live('p1', 1, 62)));
+    expect(await screen.findByText('Latest · Pump 1: 62')).toBeDefined();
+    expect(lastOption().series[0].data).toEqual([[at(30), 87]]);
+  });
+
   it('draws a line per member, named by the device, from history and the live tail', async () => {
     const f = fakeHub((token) => [{ bucketStart: at(30), name: 'flow', avg: token === 'p1' ? 10 : 20 }]);
     mount(chart(), f.hub);
