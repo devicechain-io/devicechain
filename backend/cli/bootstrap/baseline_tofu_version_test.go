@@ -61,14 +61,14 @@ func TestOpenTofuVersionPolicy(t *testing.T) {
 	setups := 0
 	for _, path := range workflows {
 		source := read(filepath.ToSlash(filepath.Join(".github", "workflows", filepath.Base(path))))
-		count := strings.Count(source, "uses: opentofu/setup-opentofu@")
+		count := strings.Count(source, "uses: opentofu/setup-opentofu@") + strings.Count(source, "uses: ./.github/actions/setup-tofu")
 		if count == 0 {
 			continue
 		}
 		setups += count
 		matches := pin.FindAllStringSubmatch(source, -1)
 		if len(matches) != count {
-			t.Errorf("%s: %d setup-opentofu actions but %d explicit pins", path, count, len(matches))
+			t.Errorf("%s: %d OpenTofu setup steps but %d explicit pins", path, count, len(matches))
 		}
 		for _, match := range matches {
 			if match[1] != "1.10.10" {
