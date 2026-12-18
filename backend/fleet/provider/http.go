@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,7 +21,6 @@ import (
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/auth"
-	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/version"
 )
@@ -119,6 +119,10 @@ type handler struct {
 	now    func() time.Time
 }
 
+// releaseTag is a release tag with a leading v and no leading zeros. It is spelled here
+// rather than borrowed from the rollout fence, which the provider does not consume.
+var releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$`)
+
 // NewReleaseHandler serves the released fleet-provider binary. Prereleases can serve
 // inventory, but they cannot resolve declarations against the stable release catalog.
 func NewReleaseHandler(store Store, validate func(token string) (*auth.Claims, error),
@@ -127,7 +131,7 @@ func NewReleaseHandler(store Store, validate func(token string) (*auth.Claims, e
 	if !prerelease {
 		return NewStockHandler(store, validate, issuer, release, maxAge)
 	}
-	if _, err := version.ParseSemantic(release); err != nil || !rolloutfence.ReleaseTagValid(release) {
+	if _, err := version.ParseSemantic(release); err != nil || !releaseTag.MatchString(release) {
 		return nil, errors.New("invalid provider prerelease tag")
 	}
 	if err := checkBuildRelease(base); err != nil {
