@@ -4531,8 +4531,9 @@ jobs:
           set -o pipefail
           DC_FLEET_TOFU="$(command -v tofu)"
           export DC_FLEET_TOFU
-          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun | ../../hack/check-fleetpg-count.sh TestFleetPG 1 10
-          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun/slotfence | ../../hack/check-fleetpg-count.sh TestFleetPG 1 8
+          timings() { jq -r 'select(.Action=="pass" and .Test != null and (.Test|contains("/")|not)) | "\(.Elapsed)s \(.Package) \(.Test)"'; }
+          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun | tee >(timings >&2) | ../../hack/check-fleetpg-count.sh TestFleetPG 1 10
+          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun/slotfence | tee >(timings >&2) | ../../hack/check-fleetpg-count.sh TestFleetPG 1 8
 
       - name: remove PostgreSQL
         if: always()
