@@ -334,13 +334,18 @@ func handleAuthorizeMfa(w http.ResponseWriter, r *http.Request, svc AuthorizeSer
 func handleAuthorizeConsent(w http.ResponseWriter, r *http.Request, svc AuthorizeService, client *iam.OAuthClient, p AuthorizeParams) {
 	var subject IdentitySubject
 	var err error
-	if op, ok := svc.(*providerIssuer); ok {
+	op, provider := svc.(*providerIssuer)
+	if provider {
 		subject, err = op.consumeConsent(r, p)
 	} else if r.PostFormValue("action") == "allow" {
 		subject, err = svc.IdentitySubject(r.PostFormValue("identity_token"))
 	}
 	if r.PostFormValue("action") != "allow" {
 		redirectAuthorizeError(w, r, p.RedirectURI, "access_denied", "the user denied the request", p.State)
+		return
+	}
+	if provider && err != nil && !errors.Is(err, ErrInvalidToken) {
+		renderSignInUnavailable(w)
 		return
 	}
 	if err != nil {
@@ -374,6 +379,11 @@ func handleAuthorizeConsent(w http.ResponseWriter, r *http.Request, svc Authoriz
 	if errors.Is(err, errMfaRequired) {
 		renderAuthorizeError(w, http.StatusForbidden, "Two-factor authentication required",
 			"This tenant requires a second factor for this sign-in. Start the authorization again and enter your code.")
+		return
+	}
+	if provider && err != nil && !errors.Is(err, ErrAuthorizeClientUnknown) {
+		// No tenant is involved here, so what is left is a store or key that did not answer.
+		redirectAuthorizeError(w, r, p.RedirectURI, "server_error", "sign-in is temporarily unavailable", p.State)
 		return
 	}
 	if err != nil {

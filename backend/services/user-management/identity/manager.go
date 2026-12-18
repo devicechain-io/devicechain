@@ -275,6 +275,10 @@ func NewManager(ms *core.Microservice, db *rdb.RdbManager, locker *messaging.Dis
 // instance bootstrap authority. The realm is fixed before initialization and does not
 // depend on whether an issuer URL was supplied.
 func NewProviderManager(ms *core.Microservice, db *rdb.RdbManager, locker *messaging.DistributedLock, store secrets.SecretStore, accessTTL, refreshTTL time.Duration, issuer string, credentials *credential.Checker) *Manager {
+	if accessTTL <= 0 {
+		// Sign-in tokens are bounded by this value directly, not only through the issuer.
+		accessTTL = auth.DefaultAccessTTL
+	}
 	m := NewManager(ms, db, locker, store, accessTTL, refreshTTL, issuer, BootstrapConfig{}, credentials)
 	m.providerOnly = true
 	return m
