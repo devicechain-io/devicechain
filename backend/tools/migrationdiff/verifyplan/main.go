@@ -33,6 +33,7 @@ var manifest = []stage{
 	{"replay", "bulk_change"},
 	{"planner", "snapshot_planner"},
 	{"schema", "rollout_fence"},
+	{"replay", "claims_journal"},
 	{"replay", "effect_permit"},
 	{"replay", "protocol_storage"},
 	{"schema", "instance_logins"},

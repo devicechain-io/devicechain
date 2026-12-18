@@ -49,7 +49,7 @@ func TestCompletedParts(t *testing.T) {
 	for _, version := range []string{"migrations", "migrations-pg17", "migrations-timescaledb-next"} {
 		outputs := map[string]string{
 			"schema":             "goldens coverage migration_tests guest rollout_fence instance_logins",
-			"replay":             "replay bulk_change effect_permit protocol_storage",
+			"replay":             "replay bulk_change claims_journal effect_permit protocol_storage",
 			"replay-fleet":       "replay_remaining fleetpg",
 			"planner":            "snapshot_planner",
 			"replay-count":       "bulk_change=15",
