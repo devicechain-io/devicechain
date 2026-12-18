@@ -21,7 +21,11 @@ import type {
   WidgetInstance,
   WidgetStreamSink,
 } from '@devicechain/dashboards';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { useState } from 'react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parseDashboardDefinition, UNKNOWN_WIDGET_TYPE } from '@devicechain/dashboards';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -56,6 +60,8 @@ vi.mock('@devicechain/widget-sdk/echarts', async (importOriginal) => {
 });
 
 import { DashboardRenderer } from './dashboard-renderer';
+import { defaultWidgetRegistry } from './default-registry';
+import { preloadWidgets } from './preload';
 
 afterEach(cleanup);
 
@@ -187,6 +193,53 @@ beforeEach(() => {
 const CHANNELS: Channel[] = ['measurement', 'alarm', 'command', 'location'];
 
 describe('a selection on a board whose data source stays the same', () => {
+  it('renders the stored Device detail template identically with navigation enabled', async () => {
+    const fixture = resolve('../../apps/console/src/routes/dashboards/import/templates/device-detail.json');
+    const definition = parseDashboardDefinition(JSON.parse(readFileSync(fixture, 'utf8')));
+    await preloadWidgets(defaultWidgetRegistry(), definition.widgets.map(({ type }) => type));
+    const props = { definition, hub: new RecordingSource(), seedHistory: false, bindings: { device: dev('pump-1') } };
+    const { container, rerender } = render(<DashboardRenderer {...props} />);
+    await screen.findAllByText('Temperature');
+    await flush();
+    const before = container.innerHTML;
+    rerender(<DashboardRenderer {...props} openBoard={vi.fn()} select={vi.fn()} candidates={async () => []} />);
+    expect(container.innerHTML).toBe(before);
+  });
+
+  it('uses the board picker to rebind every follower and opens a card with that device', async () => {
+    const source = new RecordingSource();
+    const openBoard = vi.fn();
+    const board: DashboardDefinition = {
+      ...definition,
+      slots: { ...definition.slots, machine: { type: 'device', label: 'Hauler', boardPicker: true, candidates: { deviceType: 'hauler' } } },
+      widgets: definition.widgets.map((widget) => widget.type !== UNKNOWN_WIDGET_TYPE && widget.id === 'm-card'
+        ? { ...widget, options: { ...widget.options, openBoard: 'hauler-detail', openBoardSlot: 'device' } }
+        : widget),
+    };
+    function View() {
+      const [bindings, setBindings] = useState({ machine: dev('hauler-1'), plant: dev('plant-1') });
+      return <DashboardRenderer definition={board} hub={source} seedHistory={false} bindings={bindings}
+        select={({ slot, binding }) => setBindings((old) => ({ ...old, [slot]: binding }))}
+        candidates={async () => ['hauler-1', 'hauler-2'].map((token) => ({
+          label: token, binding: dev(token), selected: bindings.machine.kind === 'device' && token === bindings.machine.deviceToken,
+        }))}
+        openBoard={openBoard} timeRange={{ spanSeconds: 21600, paused: false }} />;
+    }
+    render(<View />);
+    const picker = screen.getByRole('combobox', { name: 'Hauler' });
+    await within(picker).findByRole('option', { name: 'hauler-2' });
+    fireEvent.change(picker, { target: { value: 'hauler-2' } });
+    await flush();
+    for (const channel of CHANNELS) {
+      expect(source.live(channel, 'hauler-1')).toHaveLength(0);
+      expect(source.live(channel, 'hauler-2')).toHaveLength(1);
+      expect(source.ever(channel, 'plant-1')).toHaveLength(1);
+    }
+    fireEvent.click(await screen.findByRole('button', { name: 'Open board' }));
+    expect(openBoard).toHaveBeenCalledWith({ boardToken: 'hauler-detail', slot: 'device', deviceToken: 'hauler-2' },
+      { spanSeconds: 21600, paused: false });
+  });
+
   it('re-subscribes only the widgets bound to the re-pointed slot, on every channel', async () => {
     const source = new RecordingSource();
     const { rerender } = render(

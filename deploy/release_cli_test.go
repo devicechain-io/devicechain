@@ -275,7 +275,7 @@ func TestCandidateOffline(t *testing.T) {
 	}
 	for _, name := range []string{
 		"release-cli-candidate.sh", "release-cli-candidate-test.sh", "upgrade-rig.sh",
-		"lib/sso-stub-idp.sh", "lib/instance-storage-receipt.sh", "lib/upgrade-v118.sh",
+		"lib/sso-stub-idp.sh", "lib/instance-storage-receipt.sh", "lib/upgrade-v118.sh", "lib/bulk-change-roll.sh",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(releaseSource(t, "hack/"+name)), 0o600); err != nil {
 			t.Fatal(err)

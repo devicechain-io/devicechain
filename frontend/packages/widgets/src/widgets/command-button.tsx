@@ -24,6 +24,7 @@ import {
   css,
   fontVar,
   formatDateTime,
+  optBoolean,
   optString,
   useWidgetTimeZone,
   WidgetFrame,
@@ -32,6 +33,8 @@ import {
 
 import { commandStatusInk, commandStatusLabel } from './command-status';
 import { commandStrings } from '../command-strings';
+import { useCommandReview } from '../command-review';
+import { CommandActualState } from '../command-actual-state';
 import {
   buildPayload,
   defaultValues,
@@ -94,15 +97,8 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
     setSendError(null);
   };
 
-  const send = () => {
-    if (!deviceToken || !commandName || !actions?.sendCommand) return;
-    const found = validateParams(params, values);
-    const active = Object.fromEntries(Object.entries(found).filter(([, v]) => v));
-    if (Object.keys(active).length > 0) {
-      setErrors(active);
-      return;
-    }
-    const payload = buildPayload(params, values);
+  const dispatchCommand = ({ payload }: { payload: string | undefined }) => {
+    if (!deviceToken || !commandName || !actions?.sendCommand) return false;
     const gen = sendGen.current; // capture: drop the result if the command is repointed mid-flight
     setPending(true);
     setSendError(null);
@@ -114,7 +110,7 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
     } catch {
       setSendError(strings.sendFailed);
       setPending(false);
-      return;
+      return true;
     }
     promise
       .then((dispatch) => {
@@ -137,6 +133,21 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
       .finally(() => {
         if (gen === sendGen.current) setPending(false);
       });
+    return true;
+  };
+  const review = useCommandReview({
+    enabled: optBoolean(widget.options, 'confirmBeforeSend'),
+    widget, deviceToken, commandName, commandLabel, actions, canSend, parameters: params, dispatch: dispatchCommand,
+  });
+  const send = () => {
+    if (!canSend) return;
+    const found = validateParams(params, values);
+    const active = Object.fromEntries(Object.entries(found).filter(([, v]) => v));
+    if (Object.keys(active).length > 0) {
+      setErrors(active);
+      return;
+    }
+    review.submit({ payload: buildPayload(params, values) });
   };
 
   return (
@@ -144,6 +155,8 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
       {/* A short widget (its minimum is two rows, and a cell on a phone is ~56 px) scrolls the
           form down rather than cutting off the send button or the line explaining why it is off. */}
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 10, overflowY: 'auto' }}>
+        <CommandActualState />
+        {review.dialog}
         {!commandName ? (
           <div style={{ ...hint, margin: 'auto' }}>{strings.noCommand}</div>
         ) : denied ? (

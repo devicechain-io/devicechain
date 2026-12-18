@@ -1010,6 +1010,14 @@ func helmValues(st *State) map[string]interface{} {
 		}
 	}
 
+	// The writer census's release catalogue: written only from this run's own stamped record,
+	// and absent (so the census clears no pod by its digest) whenever the run has none.
+	if st.releaseCatalogue != "" {
+		mergeOverlay(vals, map[string]interface{}{claimReadinessReleaseValue[0]: map[string]interface{}{
+			claimReadinessReleaseValue[1]: st.releaseCatalogue,
+		}})
+	}
+
 	// The size preset sits BELOW everything above (size.go, precedence layer 2): it is merged
 	// as the base and what dcctl computed is merged over it, so an HA replica count or the
 	// envelope switch beats a preset and the --values overlay (authoringValues) beats both. Base

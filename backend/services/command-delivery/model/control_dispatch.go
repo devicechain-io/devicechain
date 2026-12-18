@@ -350,8 +350,6 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			if err != nil {
 				return err
 			}
-			// Slice 4 will reserve the CD-owned handoff here, alongside
-			// the winning CAS. DM admission evidence remains read-only.
 			// Bind this transaction's authorization to the exact next nonce.
 			// Legacy writers cannot claim using another pod's durable verdict.
 			if tx.Dialector.Name() == "postgres" {

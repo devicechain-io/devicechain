@@ -29,6 +29,7 @@ import {
   fitValueFont,
   fitValueFontCss,
   fontVar,
+  optBoolean,
   optNumber,
   optString,
   spaceVar,
@@ -47,6 +48,9 @@ import {
   type Binding,
 } from '../command-control-core';
 import { StepperBody } from './command-stepper';
+import { CommandActualState } from '../command-actual-state';
+import { useCommandReview } from '../command-review';
+import { commandReviewStrings } from '../command-review-strings';
 import {
   ControlEmpty,
   ControlNotes,
@@ -72,6 +76,7 @@ export function CommandSlider({ widget, data, actions }: WidgetProps<CommandStre
   const step = optNumber(widget.options, 'step');
   // Additive: absent, or anything but 'stepper', is the slider as before.
   const stepper = optString(widget.options, 'mode') === 'stepper';
+  const confirmation = optBoolean(widget.options, 'confirmBeforeSend');
 
   const binding = useMemo(
     () => bindControl('number', { commandName, parameterSchema, parameter, min, max, step }),
@@ -83,6 +88,21 @@ export function CommandSlider({ widget, data, actions }: WidgetProps<CommandStre
     commandName,
     `${commandName ?? ''}::${parameterSchema ?? ''}::${parameter ?? ''}`,
   );
+  const review = useCommandReview({
+    enabled: confirmation, widget, deviceToken: data.deviceToken, commandName, commandLabel, actions,
+    canSend: binding.ok && sender.canSend && !sender.pending,
+    parameters: binding.ok ? binding.sent : [],
+    dispatch: ({ payload, value }: { payload: string; value: number }) => sender.send(payload, value),
+  });
+  const reviewStrings = commandReviewStrings();
+  const sliderStrings = confirmation ? {
+    ...sender.strings,
+    sliderHint: reviewStrings.sliderHint,
+    stepperHint: reviewStrings.stepperHint,
+    unsent: reviewStrings.unsent,
+    stepperUnsent: reviewStrings.stepperUnsent,
+    send: reviewStrings.review,
+  } : sender.strings;
 
   const last =
     binding.ok && commandName
@@ -141,7 +161,7 @@ export function CommandSlider({ widget, data, actions }: WidgetProps<CommandStre
     if (!binding.ok) return;
     const staged = draftRef.current;
     if (staged === null || !sender.canSend) return;
-    if (sender.send(payloadFor(binding, staged), staged)) setDraft(null);
+    if (review.submit({ payload: payloadFor(binding, staged), value: staged })) setDraft(null);
   };
   const release = () => {
     pressed.current = false;
@@ -151,22 +171,20 @@ export function CommandSlider({ widget, data, actions }: WidgetProps<CommandStre
   };
 
   const caption = binding.ok ? (
-    <LastSentCaption
-      id={captionId}
-      last={last}
-      strings={sender.strings}
-      truncated={data.total > data.commands.length}
-      format={(v) => (typeof v === 'number' ? withUnit(v, binding.param.unit) : sender.strings.noValue)}
-      override={
-        draft !== null
-          ? stepper
-            ? sender.strings.stepperUnsent
-            : sender.strings.unsent
-          : sender.pending
-            ? sender.strings.sending
-            : undefined
-      }
-    />
+    <>
+      <LastSentCaption
+        id={captionId}
+        last={last}
+        strings={sliderStrings}
+        truncated={data.total > data.commands.length}
+        format={(v) => (typeof v === 'number' ? withUnit(v, binding.param.unit) : sliderStrings.noValue)}
+        override={draft !== null
+          ? (stepper ? sliderStrings.stepperUnsent : sliderStrings.unsent)
+          : (sender.pending ? sliderStrings.sending : undefined)}
+      />
+      <CommandActualState />
+      {review.dialog}
+    </>
   ) : null;
   const onStage = (v: number) => {
     // A value moved while a send is in flight is not staged: the control is aria-disabled.
@@ -182,7 +200,7 @@ export function CommandSlider({ widget, data, actions }: WidgetProps<CommandStre
           label: commandLabel ?? binding.param.name,
           draft,
           lastValue: typeof last?.value === 'number' ? last.value : undefined,
-          sender,
+          sender: confirmation ? { ...sender, strings: sliderStrings } : sender,
           captionId,
           hintId,
           caption,

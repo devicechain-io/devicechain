@@ -557,6 +557,21 @@ func (c *UserManagementConfiguration) OAuthEnabled() bool {
 	return c.Auth.IssuerUrl != ""
 }
 
+// ValidateProviderLogin checks the one public client supplied by provider startup.
+// Instance seed clients and their scope vocabulary are deliberately separate.
+func ValidateProviderLogin(issuer, clientID, callback string) error {
+	if err := validateIssuerUrl(issuer); err != nil {
+		return err
+	}
+	if err := validateClientId(clientID); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(issuer, "https://") || !strings.HasPrefix(callback, "https://") {
+		return fmt.Errorf("provider login requires HTTPS")
+	}
+	return auth.ValidateRedirectURI(callback)
+}
+
 // validateIssuerUrl enforces the RFC 8414 issuer-identifier shape: an absolute
 // URL, https (http tolerated only for a localhost issuer during local dev), with
 // no query or fragment. A trailing slash is rejected so the stored issuer and the

@@ -7,7 +7,8 @@
 // because it needs a server.
 
 import { GraphQLRequestError } from '@devicechain/client';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { BoardTarget, SlotBinding, TimeRangeState } from '@devicechain/dashboards';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -15,7 +16,11 @@ const h = vi.hoisted(() => ({
   load: vi.fn(),
   getter: null as null | (() => Promise<string | null>),
   // The props the board renderer was last mounted with.
-  rendered: null as null | { timeRange?: { spanSeconds: number; paused: boolean; pausedAt?: number } },
+  rendered: null as null | {
+    timeRange?: TimeRangeState;
+    openBoard?: (target: BoardTarget, range: TimeRangeState) => void;
+    bindings?: Record<string, SlotBinding>;
+  },
   // What the hub says of its socket.
   connection: 'live' as 'live' | 'reconnecting' | 'offline',
 }));
@@ -37,7 +42,7 @@ vi.mock('@devicechain/widgets', async (orig) => {
   const React = await import('react');
   return {
     ...(await orig<Record<string, unknown>>()),
-    DashboardRenderer: (props: { timeRange?: { spanSeconds: number; paused: boolean; pausedAt?: number } }) => {
+    DashboardRenderer: (props: NonNullable<typeof h.rendered>) => {
       h.rendered = props;
       return React.createElement('div', { 'data-testid': 'board' });
     },
@@ -45,7 +50,7 @@ vi.mock('@devicechain/widgets', async (orig) => {
 });
 vi.mock('@devicechain/dashboards', async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
-  createDeviceResolver: () => ({}),
+  createDeviceResolver: () => ({ deviceExists: async () => true }),
   createEntityLister: () => ({}),
 }));
 vi.mock('./load', async (orig) => ({
@@ -123,6 +128,39 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   landOn('');
+});
+
+it('loads the published board opened by a widget, binds the device, and returns to the source', async () => {
+  landOn('?dashboard=fleet');
+  serve();
+  h.load.mockResolvedValueOnce(board).mockResolvedValueOnce({
+    loaded: { ...board.loaded, definition: { ...board.loaded.definition, title: 'Device detail', slots: { device: { type: 'device' } } } },
+  });
+  render(<App />);
+  await signIn();
+  expect(screen.getByText('Wall board')).toBeTruthy();
+  expect(h.rendered?.openBoard).toBeDefined();
+  await act(async () => {
+    h.rendered?.openBoard?.({ boardToken: 'detail', slot: 'device', deviceToken: 'pump-2' }, { spanSeconds: 21600, paused: false });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(h.load).toHaveBeenLastCalledWith('detail', '');
+  expect(screen.getByText('Device detail')).toBeTruthy();
+  expect(h.rendered?.bindings).toEqual({ device: { kind: 'device', deviceToken: 'pump-2' } });
+  expect(h.rendered?.timeRange?.spanSeconds).toBe(21600);
+
+  vi.useRealTimers();
+  fireEvent.click(screen.getByRole('button', { name: t('view:boardBack') }));
+  await waitFor(() => expect(screen.getByText('Wall board')).toBeTruthy());
+});
+
+it('opens the dashboard at the current URL after sign-in', async () => {
+  landOn('?dashboard=fleet');
+  serve();
+  render(<App />);
+  landOn('?dashboard=detail');
+  await signIn();
+  expect(h.load).toHaveBeenCalledExactlyOnceWith('detail', '');
 });
 
 describe('kiosk mode', () => {
