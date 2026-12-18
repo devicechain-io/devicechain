@@ -218,7 +218,11 @@ func judge(f fixture, base journal, c checkpoint, final, candidate bool) failure
 		s.TargetCount != n || s.Dispatch != db.Dispatch || s.Evidence != db.Evidence {
 		bad["OPERATION_IDENTITY"] = true
 	}
-	if s.PauseReason != "" || s.HoldCode != "" || s.LastErrorCode != "" {
+	// RATE_LIMIT is pacing, not an error: with two pods driving one operation, the pod that finds the
+	// second's permits already spent reports it until the next pass that posts. The fence can freeze
+	// either reading. A closed operation has nothing left to pace, so there it is an error again.
+	paced := !final && s.HoldCode == "RATE_LIMIT"
+	if s.PauseReason != "" || (s.HoldCode != "" && !paced) || s.LastErrorCode != "" {
 		bad["WRITE_ERROR"] = true
 	}
 	if final {

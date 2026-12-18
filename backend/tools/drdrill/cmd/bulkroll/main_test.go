@@ -157,6 +157,16 @@ func TestBulkroll(t *testing.T) {
 			c.DB.Rows[0].EvidenceRevision--
 		}},
 		{"write error", false, "WRITE_ERROR", func(c *checkpoint) { c.Status.LastErrorCode = "ERROR" }},
+		{"paced", false, "", func(c *checkpoint) { c.Status.HoldCode = "RATE_LIMIT" }},
+		{"paced with an error", false, "WRITE_ERROR", func(c *checkpoint) {
+			c.Status.HoldCode, c.Status.LastErrorCode = "RATE_LIMIT", "ERROR"
+		}},
+		{"post error hold", false, "WRITE_ERROR", func(c *checkpoint) { c.Status.HoldCode = "POST_ERROR" }},
+		{"any other hold", false, "WRITE_ERROR", func(c *checkpoint) { c.Status.HoldCode = "CONTROL_PENDING" }},
+		{"paced and paused", false, "WRITE_ERROR", func(c *checkpoint) {
+			c.Status.HoldCode, c.Status.PauseReason = "RATE_LIMIT", "USER"
+		}},
+		{"paced after closing", true, "WRITE_ERROR", func(c *checkpoint) { c.Status.HoldCode = "RATE_LIMIT" }},
 		{"still open", true, "NOT_CLOSED", func(c *checkpoint) { c.DB.Evidence, c.Status.Evidence = "OPEN", "OPEN" }},
 		{"lost", true, "CARDINALITY", func(c *checkpoint) { c.Lines = c.Lines[:1] }},
 		{"N09", true, "ORDINAL_COVERAGE", func(c *checkpoint) { c.Lines[1].Ordinal, c.DB.Rows[1].Ordinal = 1, 1 }},

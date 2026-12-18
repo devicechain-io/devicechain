@@ -229,6 +229,16 @@
 # shellcheck disable=SC2030,SC2031 # the self-tests set globals inside their own subshell on purpose
 set -euo pipefail
 
+# The self-tests are offline, and their cases set what they need themselves. A DC_* setting left over
+# from a real drill must not reach them: with DC_V118_TARGET_DCCTL exported, `selftest bulkroll`
+# replaced its stub with that binary and ran a real `dcctl install`. Cleared here, before anything
+# below reads one. selftest_environment proves it.
+case "${1:-}" in
+selftest | --self-test)
+  while IFS= read -r inherited; do unset "$inherited"; done < <(compgen -e DC_)
+  ;;
+esac
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # The release this drill upgrades FROM.
@@ -9647,8 +9657,37 @@ BUILD
   [[ -e "$tmp/stopped" ]] || fail "seed failure left the build running"
 )
 
+# Run a self-test as its own process with a real drill's settings exported, every dcctl among them a
+# program that records being called. It must pass, and the record must stay empty.
+selftest_environment() (
+  local tmp program
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  program="$tmp/dcctl"
+  cat >"$program" <<'DCCTL'
+#!/usr/bin/env bash
+echo "$*" >>"${0%/*}/called"
+if [[ "$1" == version ]]; then echo 1.18.0-rc.1; fi
+DCCTL
+  chmod +x "$program"
+  "$program" version --short >/dev/null
+  [[ -s "$tmp/called" ]] || fail "the recording dcctl does not record, so this control proves nothing"
+  rm "$tmp/called"
+  local rc=0
+  DC_V118_TARGET_DCCTL="$program" DC_BASELINE_CLI="$program" DC_TARGET_CLI="$program" \
+    DC_BASELINE_TAG=v1.17.0 DC_UPGRADE_IMAGES=pull DC_UPGRADE_TAG=v1.18.0-rc.1 DC_UPGRADE_RIG_BULKROLL=1 \
+    DC_UPGRADE_WORK="$tmp/work" bash "$repo_root/hack/upgrade-rig.sh" selftest bulkroll >"$tmp/log" 2>&1 || rc=$?
+  [[ ! -e "$tmp/called" ]] || fail "SELF-TEST FAILED: an offline self-test ran the exported dcctl: $(<"$tmp/called")"
+  if [[ "$rc" != 0 ]]; then
+    cat "$tmp/log" >&2
+    fail "SELF-TEST FAILED: a drill's exported settings changed an offline self-test (above)"
+  fi
+  note "self-tests ignore a drill's exported settings and never run its dcctl"
+)
+
 selftest() {
   local bulkroll=0 # Each recorded scenario chooses its own opt-ins.
+  selftest_environment
   selftest_images
   selftest_prebuild
   selftest_drill_clis
