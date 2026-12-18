@@ -60,6 +60,9 @@ var RuntimeGrants = []rdb.Grant{
 	{Table: "intent_evaluation_events", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}, Sequences: true},
 	{Table: "intent_prune_queue", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate}},
 	{Table: "intent_configuration_counts", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate}},
+	{Table: "intent_actuation_policies", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate}},
+	{Table: "intent_promotions", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert},
+		Columns: map[rdb.Priv][]string{rdb.PrivUpdate: {"reviews", "revoked_at", "revoked_by"}}},
 }
 
 // ManifestCoverage compares the area schema's tables with the manifest in both directions: the

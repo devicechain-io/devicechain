@@ -1,0 +1,262 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/approval"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+type promotionStandingFunc func(context.Context, []PromotionSession) error
+
+func (f promotionStandingFunc) CheckIntentReviewers(ctx context.Context, sessions []PromotionSession) error {
+	return f(ctx, sessions)
+}
+
+func reviewContext(tenant, username string, at time.Time) context.Context {
+	return auth.WithClaims(tenantCtx(tenant), &auth.Claims{
+		Tenant: tenant, Username: username, TokenType: auth.TokenTypeAccess, SessionID: auth.SessionID(username + "-session"),
+		Amr: []string{auth.AmrOTP}, MfaTime: jwt.NewNumericDate(at),
+	})
+}
+
+func qualifyPromotion(t *testing.T, r *rig) time.Time {
+	t.Helper()
+	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+	plan := r.plans()[0]
+	start := plan.EvaluatedAt.Add(-25 * time.Hour)
+	require.NoError(t, r.st.raw("UPDATE intents SET created_at = ?, shadow_since = ? WHERE id = ?", start, start, r.id))
+	require.NoError(t, r.st.raw("UPDATE intent_plans SET evaluated_at = ? WHERE id = ?", start.Add(time.Minute), plan.ID))
+	return r.runtime().ObservedAt.Time
+}
+
+func promotionWorkflow(t *testing.T, st storage) {
+	const requester = "requester@example.test"
+	const reviewer = "reviewer@example.test"
+	const reviewer2 = "reviewer2@example.test"
+	r := newRig(t, st, newFleet(lampsFrom(1, approval.RolloutTwoPersonOver+1, "10")...), "review", spec{})
+	api, token, ctx := r.api, r.in.Token, tenantCtx(tenantA)
+	installation := "first-installation"
+	api.PromotionInstallation = func() (string, error) { return installation, nil }
+	policy, err := api.IntentActuationPolicy(ctx)
+	require.NoError(t, err)
+	require.False(t, policy.Enabled)
+	_, err = api.PreviewIntentActivation(ctx, token, 1)
+	wantCode(t, err, CodeActuationOff)
+	_, err = api.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	_, err = api.PreviewIntentActivation(ctx, token, 1)
+	wantCode(t, err, CodeShadowDwell)
+	observed := qualifyPromotion(t, r)
+	// Everything below must use only stored observations and the reviewer standing reader.
+	deviceCalls := len(r.fleet.calls)
+
+	_, err = api.PreviewIntentActivation(ctx, token, 2)
+	wantCode(t, err, CodeVersionMismatch)
+	_, err = api.PreviewIntentActivation(tenantCtx(tenantB), token, 1)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.NoError(t, st.raw("UPDATE intent_runtime SET observed_at = ? WHERE intent_id = ?", observed.Add(-10*time.Minute), r.id))
+	_, err = api.PreviewIntentActivation(ctx, token, 1)
+	wantCode(t, err, CodeStaleEvidence)
+	require.NoError(t, st.raw("UPDATE intent_runtime SET observed_at = ?, status_epoch = NULL WHERE intent_id = ?", observed, r.id))
+	_, err = api.PreviewIntentActivation(ctx, token, 1)
+	wantCode(t, err, CodeStaleEvidence)
+	require.NoError(t, st.raw("UPDATE intent_runtime SET status_epoch = ? WHERE intent_id = ?", r.in.Epoch, r.id))
+	require.NoError(t, st.raw("UPDATE intent_runtime SET observed_at = ?, owner_qualifies = NULL WHERE intent_id = ?", observed, r.id))
+	_, err = api.PreviewIntentActivation(ctx, token, 1)
+	wantCode(t, err, CodeInvalidStanding)
+	require.NoError(t, st.raw("UPDATE intent_runtime SET owner_qualifies = ? WHERE intent_id = ?", true, r.id))
+	require.NoError(t, st.raw("UPDATE intent_prune_queue SET journal_from = ? WHERE intent_id = ?", observed, r.id))
+	_, err = api.PreviewIntentActivation(ctx, token, 1)
+	wantCode(t, err, CodeStaleEvidence)
+	require.NoError(t, st.raw("UPDATE intent_prune_queue SET journal_from = NULL WHERE intent_id = ?", r.id))
+
+	preview, err := api.PreviewIntentActivation(ctx, token, 1)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), preview.Evidence.Subject.RequiredApprovals)
+	require.Equal(t, int32(approval.RolloutTwoPersonOver+1), preview.Evidence.Subject.CohortSize)
+	require.Equal(t, 24*time.Hour, preview.Evidence.Report.To.Sub(preview.Evidence.Report.From))
+	_, err = api.RequestIntentActivation(ctx, token, 1, promotionDigest([]byte("different report")), requester, false)
+	wantCode(t, err, CodePromotionDigestMismatch)
+	request, err := api.RequestIntentActivation(ctx, token, 1, preview.Digest, requester, false)
+	require.NoError(t, err)
+	require.Equal(t, "REQUESTED", request.State)
+	read, err := api.IntentApproval(ctx, token, 1, request.Digest)
+	require.NoError(t, err)
+	require.Equal(t, preview.Evidence, read.Evidence)
+	_, err = api.IntentApproval(tenantCtx(tenantB), token, 1, request.Digest)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = api.RevokeIntentApproval(tenantCtx(tenantB), token, request.Digest, person)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = api.IntentApproval(ctx, "other-intent", 1, request.Digest)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	rc := reviewContext(tenantA, reviewer, observed)
+	_, err = api.ApproveIntentActivation(ctx, token, 1, request.Digest, 1)
+	wantCode(t, err, CodeInvalidStanding)
+	_, err = api.ApproveIntentActivation(rc, token, 1, request.Digest, 1)
+	wantCode(t, err, CodeInvalidStanding)
+	checked := 0
+	api.PromotionStanding = promotionStandingFunc(func(_ context.Context, sessions []PromotionSession) error {
+		checked = len(sessions)
+		return nil
+	})
+	_, err = api.ApproveIntentActivation(reviewContext(tenantA, reviewer, observed.Add(-2*time.Hour)), token, 1, request.Digest, 1)
+	wantCode(t, err, CodeInvalidStanding)
+	require.Zero(t, checked, "stale step-up must be refused before calling user-management")
+	_, err = api.ApproveIntentActivation(reviewContext(tenantB, reviewer, observed), token, 1, request.Digest, 1)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = api.ApproveIntentActivation(rc, token, 2, request.Digest, 1)
+	wantCode(t, err, CodeVersionMismatch)
+	_, err = api.ApproveIntentActivation(rc, token, 1, request.Digest, 2)
+	wantCode(t, err, CodeReviewRoundMismatch)
+	_, err = api.ApproveIntentActivation(reviewContext(tenantA, requester, observed), token, 1, request.Digest, 1)
+	wantCode(t, err, CodeIndependentReview)
+	_, err = api.ApproveIntentActivation(reviewContext(tenantA, person, observed), token, 1, request.Digest, 1)
+	wantCode(t, err, CodeIndependentReview)
+	_, err = api.SetIntentActuationPolicy(ctx, false, person)
+	require.NoError(t, err)
+	_, err = api.ApproveIntentActivation(rc, token, 1, request.Digest, 1)
+	wantCode(t, err, CodeActuationOff)
+
+	_, err = api.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	_, err = api.ApproveIntentActivation(rc, token, 1, request.Digest, 1)
+	wantCode(t, err, CodeStaleEvidence)
+	preview, err = api.PreviewIntentActivation(ctx, token, 1)
+	require.NoError(t, err)
+	require.NotEqual(t, request.Digest, preview.Digest)
+	request, err = api.RequestIntentActivation(ctx, token, 1, preview.Digest, requester, false)
+	require.NoError(t, err)
+
+	first, err := api.ApproveIntentActivation(rc, token, 1, request.Digest, 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, checked)
+	require.Equal(t, "REQUESTED", first.State)
+	require.Nil(t, first.ExpiresAt)
+	require.Equal(t, []string{reviewer}, first.Reviewers)
+	_, err = api.ApproveIntentActivation(rc, token, 1, request.Digest, 1)
+	wantCode(t, err, CodeIndependentReview)
+
+	api.PromotionStanding = promotionStandingFunc(func(_ context.Context, sessions []PromotionSession) error {
+		require.Len(t, sessions, 2)
+		return errors.New("the first reviewer has lost standing")
+	})
+	rc2 := reviewContext(tenantA, reviewer2, observed)
+	_, err = api.ApproveIntentActivation(rc2, token, 1, request.Digest, 1)
+	wantCode(t, err, CodeInvalidStanding)
+	api.PromotionStanding = promotionStandingFunc(func(_ context.Context, sessions []PromotionSession) error {
+		require.Equal(t, []PromotionSession{{Principal: reviewer2, Sid: reviewer2 + "-session"}, {Principal: reviewer, Sid: reviewer + "-session"}}, sessions)
+		return nil
+	})
+	approved, err := api.ApproveIntentActivation(rc2, token, 1, request.Digest, 1)
+	require.NoError(t, err)
+	require.Equal(t, "APPROVED", approved.State)
+	require.NotNil(t, approved.ExpiresAt)
+	require.WithinDuration(t, time.Now().Add(7*24*time.Hour), *approved.ExpiresAt, time.Minute)
+	installation = "re-enabled-installation"
+	policy, err = api.IntentActuationPolicy(ctx)
+	require.NoError(t, err)
+	require.False(t, policy.Enabled, "a re-enabled automation area needs a new tenant opt-in")
+	_, err = api.PreviewIntentActivation(ctx, token, 1)
+	wantCode(t, err, CodeActuationOff)
+	revoked, err := api.RevokeIntentApproval(ctx, token, request.Digest, person)
+	require.NoError(t, err)
+	require.Equal(t, "REVOKED", revoked.State)
+	_, err = api.ApproveIntentActivation(rc2, token, 1, request.Digest, 1)
+	wantCode(t, err, CodeReviewClosed)
+	_, err = api.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	_, err = api.RequestIntentActivation(ctx, token, 1, request.Digest, requester, true)
+	wantCode(t, err, CodeStaleEvidence)
+
+	fresh, err := api.PreviewIntentActivation(ctx, token, 1)
+	require.NoError(t, err)
+	pending, err := api.RequestIntentActivation(ctx, token, 1, fresh.Digest, requester, false)
+	require.NoError(t, err)
+	_, err = api.RevokeIntentApproval(ctx, token, pending.Digest, person)
+	require.NoError(t, err)
+	_, err = api.ApproveIntentActivation(rc, token, 1, pending.Digest, 1)
+	wantCode(t, err, CodeReviewClosed)
+
+	current := reread(t, api, tenantA, token)
+	require.Equal(t, string(intent.LifecycleShadow), current.Lifecycle)
+	require.Equal(t, r.in.PublishedVersion, current.PublishedVersion)
+	require.Equal(t, r.in.Epoch, current.Epoch)
+	require.Len(t, r.fleet.calls, deviceCalls, "promotion must never call any device seam")
+	require.Len(t, r.plans(), 1, "review never queues or changes an evaluation")
+}
+
+func TestPromotionRenewsOnlyTheSameSubject(t *testing.T) {
+	st := sqliteStorage(t)
+	r := newRig(t, st, mixedFleet(), "renew", spec{})
+	at := qualifyPromotion(t, r)
+	api, ctx := r.api, tenantCtx(tenantA)
+	api.Now = func() time.Time { return at }
+	api.PromotionInstallation = func() (string, error) { return "installation", nil }
+	api.PromotionStanding = promotionStandingFunc(func(context.Context, []PromotionSession) error { return nil })
+	_, err := api.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	preview, err := api.PreviewIntentActivation(ctx, r.in.Token, 1)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), preview.Evidence.Subject.RequiredApprovals)
+	const requester = "requester@example.test"
+	const reviewer = "reviewer@example.test"
+	request, err := api.RequestIntentActivation(ctx, r.in.Token, 1, preview.Digest, requester, false)
+	require.NoError(t, err)
+	approved, err := api.ApproveIntentActivation(reviewContext(tenantA, reviewer, at), r.in.Token, 1, request.Digest, 1)
+	require.NoError(t, err)
+	require.Equal(t, "APPROVED", approved.State)
+	require.Equal(t, at.Add(7*24*time.Hour), *approved.ExpiresAt)
+	_, err = api.RequestIntentActivation(ctx, r.in.Token, 1, request.Digest, requester, true)
+	wantCode(t, err, CodeReviewClosed)
+
+	at = at.Add(7 * 24 * time.Hour)
+	require.NoError(t, st.raw("UPDATE intent_runtime SET observed_at = ? WHERE intent_id = ?", at, r.id))
+	read, err := api.IntentApproval(ctx, r.in.Token, 1, request.Digest)
+	require.NoError(t, err)
+	require.Equal(t, "EXPIRED", read.State)
+	renewed, err := api.RequestIntentActivation(ctx, r.in.Token, 1, request.Digest, requester, true)
+	require.NoError(t, err)
+	require.Equal(t, request.Digest, renewed.Digest)
+	require.Equal(t, int32(2), renewed.Round)
+	require.Empty(t, renewed.Reviewers)
+	require.Nil(t, renewed.ExpiresAt)
+	_, err = api.ApproveIntentActivation(reviewContext(tenantA, reviewer, at), r.in.Token, 1, request.Digest, 1)
+	wantCode(t, err, CodeReviewRoundMismatch)
+	_, err = api.ApproveIntentActivation(reviewContext(tenantA, reviewer, at), r.in.Token, 1, request.Digest, 2)
+	require.NoError(t, err)
+
+	// A successfully completed observation with a changed cohort cannot renew the old digest.
+	at = at.Add(7 * 24 * time.Hour)
+	plan := r.plans()[0]
+	members, err := intent.EncodeMemberSet([]int64{1, 2, 3, 4, 9})
+	require.NoError(t, err)
+	require.NoError(t, st.raw("UPDATE intent_runtime SET observed_at = ?, last_member_ids = ? WHERE intent_id = ?", at, members, r.id))
+	_, err = api.RequestIntentActivation(ctx, r.in.Token, 1, request.Digest, requester, true)
+	wantCode(t, err, CodeStaleEvidence)
+
+	// Keep the original evidence current and move to the absolute lifetime ceiling.
+	at = at.Add(71 * 24 * time.Hour)
+	require.NoError(t, st.raw("UPDATE intent_runtime SET observed_at = ?, last_member_ids = ?, last_plan_id = ? WHERE intent_id = ?",
+		at, preview.Evidence.Subject.Members, plan.ID, r.id))
+	_, err = api.RequestIntentActivation(ctx, r.in.Token, 1, request.Digest, requester, true)
+	wantCode(t, err, CodeReviewClosed)
+
+	var row promotionRow
+	require.NoError(t, api.RDB.DB(ctx).Where("tenant_id = ? AND digest = ?", tenantA, request.Digest).Take(&row).Error)
+	var rounds []promotionRound
+	require.NoError(t, json.Unmarshal([]byte(row.Reviews), &rounds))
+	require.Len(t, rounds, 2)
+	require.Equal(t, approved.Reviewers[0], rounds[1].Votes[0].Principal)
+}

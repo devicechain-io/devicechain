@@ -536,7 +536,80 @@ type IntentPreview {
     oversizeCount: Int
 }
 
+"""Preview. A tenant's intent promotion policy."""
+type IntentActuationPolicy {
+  """Whether this tenant allows requests and human reviews. Defaults to false."""
+  enabled: Boolean!
+  """Whether this release serves activation. Always false in this slice."""
+  activationServed: Boolean!
+}
+
+"""Preview. The exact shadow evidence available for human review."""
+type IntentActivationPreview {
+  """Digest of the pinned evidence and publication. Pass it when opening a review."""
+  digest: String!
+  """The published version covered by the evidence."""
+  version: Int!
+  """The lifecycle epoch covered by the evidence, in decimal."""
+  epoch: String!
+  """Digest of the compiled spec, including the key, typed value and intent limits."""
+  specDigest: String!
+  """The compiler build that produced the evidence."""
+  compilerBuild: String!
+  """Digest of the observed cohort and desired configuration."""
+  observationDigest: String!
+  """Members of the pinned shadow cohort."""
+  cohortSize: Int!
+  """Distinct qualified reviewers required for this cohort."""
+  requiredApprovals: Int!
+  """Maximum devices per future wave covered by this review."""
+  maxDevicesPerWave: Int!
+  """Maximum future wave starts per rolling hour covered by this review."""
+  maxWavesPerHour: Int!
+  """Maximum concurrent future waves covered by this review."""
+  maxOpenWaves: Int!
+  """The pinned 24-hour shadow report."""
+  shadowReport: IntentShadowReport!
+  """The saved review receipt, present when an approval digest was supplied."""
+  approval: IntentApproval
+}
+
+"""Preview. A human review receipt for a pinned intent publication."""
+type IntentApproval {
+  """The reviewed evidence digest, shared by all renewal rounds."""
+  digest: String!
+  """The exact published version."""
+  version: Int!
+  """The round to include when voting, starting at one."""
+  round: Int!
+  """REQUESTED, APPROVED, EXPIRED, or REVOKED."""
+  state: String!
+  """The person who requested the current review round."""
+  requestedBy: String!
+  """When the current round started."""
+  requestedAt: String!
+  """When the current round stops accepting votes."""
+  reviewBy: String!
+  """When the current round's approval expires. Set once it has quorum."""
+  expiresAt: String
+  """When the approval was revoked, if applicable."""
+  revokedAt: String
+  """The distinct reviewers who voted in this round."""
+  reviewers: [String!]!
+}
+
 type Query {
+  """Preview. Reads the caller's tenant policy. Requires tenant-wide intent:read."""
+  intentActuationPolicy: IntentActuationPolicy!
+  """Preview. Reads current qualifying evidence, or a pinned review by digest. Requires tenant-wide intent:read and device:read."""
+  previewIntentActivation(
+    """The intent's token."""
+    token: String!
+    """The exact published version to review."""
+    version: Int!
+    """The saved approval digest, when reopening a pinned review."""
+    approvalDigest: String
+  ): IntentActivationPreview!
   """Preview. Observe desired records and last accepted configuration reports for a published intent's frozen group, optionally filtered by current profile. Requires tenant-wide intent:read and device:read."""
   intentConfigurationCounts(
     """The token of the published intent."""
@@ -801,6 +874,40 @@ automation area cannot show that the message broker refuses an anonymous client,
 except suspendIntent and retireIntent is refused BOUNDARY_NOT_HELD.
 """
 type Mutation {
+    """Preview. Records tenant opt-in for promotion review. Requires tenant-wide intent:actuation-policy and a person's own session."""
+    setIntentActuationPolicy(
+        """Whether the tenant allows new reviews. Disabling invalidates prior approvals for future use."""
+        enabled: Boolean!
+    ): IntentActuationPolicy!
+    """Preview. Opens a review against a pinned shadow report. Requires a person with tenant-wide intent:write and device:read."""
+    requestIntentActivation(
+        """The intent's token."""
+        token: String!
+        """The exact current published version."""
+        version: Int!
+        """The preview digest for a new request, or the existing approval digest for renewal."""
+        evidenceDigest: String!
+        """Open a new review round on the same digest."""
+        renew: Boolean! = false
+    ): IntentApproval!
+    """Preview. Records a qualified human vote. Requires tenant-wide intent:read, device:read, device:write and fleet:operate, and recent TOTP."""
+    approveIntentActivation(
+        """The intent's token."""
+        token: String!
+        """The exact current published version."""
+        version: Int!
+        """The digest of the pinned evidence reviewed by the caller."""
+        approvalDigest: String!
+        """The review round the caller read."""
+        round: Int!
+    ): IntentApproval!
+    """Preview. Revokes a review and all of its rounds. Requires a person with tenant-wide intent:write."""
+    revokeIntentApproval(
+        """The intent's token."""
+        token: String!
+        """The digest of the approval to revoke."""
+        approvalDigest: String!
+    ): IntentApproval!
     """
     Preview. Creates a DRAFT intent owned by the caller. Requires intent:write. A token the tenant has
     ever used is CONFLICT, and more intents that are not retired than the limit is QUOTA_EXCEEDED.

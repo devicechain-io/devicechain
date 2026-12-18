@@ -497,6 +497,10 @@ const (
 	// unrelated to it.
 	IntentRead  Authority = "intent:read"
 	IntentWrite Authority = "intent:write"
+
+	// IntentActuationPolicy permits a tenant administrator to opt into intent promotion.
+	// It is human-only at the resolver and carries no device or service-token authority.
+	IntentActuationPolicy Authority = "intent:actuation-policy"
 )
 
 // vocabulary maps every known authority to its tier. A Role may only grant
@@ -612,8 +616,9 @@ var vocabulary = map[Authority]Tiers{
 	// The agent policy is a tenant's own governance of its own agents.
 	AgentAdmin: tenant,
 	// The intent layer's; the reasons are on the constants.
-	IntentRead:  tenant,
-	IntentWrite: tenant,
+	IntentRead:            tenant,
+	IntentWrite:           tenant,
+	IntentActuationPolicy: tenant,
 }
 
 // ValidAuthority reports whether s belongs to the ordinary role vocabulary (including the

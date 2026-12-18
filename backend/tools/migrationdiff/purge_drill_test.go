@@ -213,6 +213,11 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "automation".intent_configuration_counts
 	               (tenant_id, intent_id, requested_at, next_eligible_at, epoch, version)
 	             VALUES (?, ?, now(), now(), 1, 1)`, tenant, base+30)
+	mustExec(t, db, `INSERT INTO "automation".intent_actuation_policies
+	               (tenant_id, enabled, generation, installation, changed_at, changed_by)
+	             VALUES (?, true, 1, 'drill', now(), 'policy@example.test')`, tenant)
+	mustExec(t, db, `INSERT INTO "automation".intent_promotions (tenant_id, digest, evidence, reviews)
+	             VALUES (?, 'sha256:promotion-drill', '{}', '[]')`, tenant)
 
 	// 🔴 THE JOURNAL HAS TO BE SEEDED BY HAND, and until it was, this drill certified
 	// the ADR-077 retention without a single row to retain. Every other row here is
