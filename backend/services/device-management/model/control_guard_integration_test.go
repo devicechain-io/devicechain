@@ -7,6 +7,10 @@ package model
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -193,6 +198,65 @@ func TestClaimsV20DMExactPredecessorAndReplay(t *testing.T) {
 		require.NoError(t, tx.Exec(plant).Error)
 		require.Error(t, schema.NewControlGuardV20Schema().Migrate(tx))
 		require.NoError(t, tx.Rollback().Error)
+	}
+}
+
+// The successor guard refuses any SHARED write outside READ COMMITTED, for a
+// SHADOW tenant too. A server whose default is raised must therefore stop the
+// upgrade, naming the setting, while the previous guard and its writers go on.
+func TestClaimsV20DMRequiresReadCommitted(t *testing.T) {
+	guard := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270405000105" })
+	require.Positive(t, guard)
+	name := fmt.Sprintf("dcclaimsiso%d", time.Now().UnixNano())
+	ctx := core.WithSystemContext(context.Background())
+	db := postgresRdbManagerWithMigrations(t, name, schema.Migrations[:guard]).DB(ctx)
+	require.NoError(t, db.Exec(`CREATE ROLE `+name+`_rt LOGIN`).Error)
+	t.Cleanup(func() {
+		require.NoError(t, db.Exec(`DROP OWNED BY `+name+`_rt`).Error)
+		require.NoError(t, db.Exec(`DROP ROLE `+name+`_rt`).Error)
+	})
+	entity := 0
+	write := func(level sql.IsolationLevel) error {
+		entity++
+		tx := db.Begin(&sql.TxOptions{Isolation: level})
+		require.NoError(t, tx.Error)
+		defer tx.Rollback()
+		return protocolTx(t, tx, true, func(tx *gorm.DB) error {
+			return tx.Exec(protocolInsert, "shadow", "device", entity, "SHARED", "fixture").Error
+		})
+	}
+	source := func() string {
+		var src string
+		require.NoError(t, db.Raw(`SELECT prosrc FROM pg_catalog.pg_proc WHERE oid='"device-management".dc_require_control_write()'::regprocedure`).Scan(&src).Error)
+		return src
+	}
+	for _, tc := range []struct{ name, raise, reset, login string }{
+		{"database", `ALTER DATABASE ` + name + ` SET default_transaction_isolation='repeatable read'`,
+			`ALTER DATABASE ` + name + ` RESET default_transaction_isolation`, "postgres"},
+		{"service login", `GRANT USAGE ON SCHEMA "device-management" TO ` + name + `_rt;
+ GRANT INSERT ON "device-management".entity_attributes TO ` + name + `_rt;
+ ALTER ROLE ` + name + `_rt SET default_transaction_isolation='repeatable read'`,
+			`ALTER ROLE ` + name + `_rt RESET default_transaction_isolation`, name + "_rt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, db.Exec(tc.raise).Error)
+			err := postgresRdbManagerUnstarted(t, name, schema.Migrations).ExecuteInitialize(context.Background())
+			require.ErrorContains(t, err, `default_transaction_isolation is "repeatable read" for login "`+tc.login+`"`)
+			require.ErrorContains(t, err, `need "read committed"`)
+			require.Equal(t, schema.DeviceControlGuardArmSource, source())
+			require.Error(t, schema.CheckControlGuardV20(db))
+			// The previous release's writers keep working on the raised default.
+			require.NoError(t, write(sql.LevelRepeatableRead))
+			require.NoError(t, db.Exec(tc.reset).Error)
+		})
+	}
+	require.NoError(t, postgresRdbManagerUnstarted(t, name, schema.Migrations).ExecuteInitialize(context.Background()))
+	assertDeviceControlGuardCatalog(t, db)
+	require.NoError(t, write(sql.LevelReadCommitted))
+	for _, level := range []sql.IsolationLevel{sql.LevelRepeatableRead, sql.LevelSerializable} {
+		err := write(level)
+		require.Equal(t, "DCC01", rdb.SQLState(err))
+		require.ErrorContains(t, err, "need READ COMMITTED transactions, this one is "+strings.ToUpper(level.String()))
 	}
 }
 

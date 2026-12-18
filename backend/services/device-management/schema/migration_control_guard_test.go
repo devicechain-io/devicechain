@@ -154,6 +154,7 @@ func TestDeviceV20Guard(t *testing.T) {
 	require.Contains(t, deviceGuardV20Source, "OLD.scope = 'SHARED'")
 	require.Contains(t, deviceGuardV20Source, "NEW.scope = 'SHARED'")
 	require.Contains(t, deviceGuardV20Source, "CONTINUE WHEN TG_OP = 'DELETE' AND current_setting('devicechain.attr_purge_tenant', true) = who;")
+	require.Contains(t, deviceGuardV20Source, "IF current_setting('transaction_isolation') <> 'read committed' THEN")
 	require.Contains(t, deviceGuardV20Source, "pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || who, 0))")
 	_, tail, ok := strings.Cut(deviceGuardV20Source, "IF EXISTS (")
 	require.True(t, ok)

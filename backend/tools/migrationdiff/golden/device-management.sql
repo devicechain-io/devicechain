@@ -877,8 +877,12 @@ BEGIN
  FOREACH who IN ARRAY ARRAY[old_tenant, new_tenant] LOOP
  CONTINUE WHEN who IS NULL;
  CONTINUE WHEN TG_OP = 'DELETE' AND current_setting('devicechain.attr_purge_tenant', true) = who;
- IF current_setting('transaction_isolation') <> 'read committed'
- OR NOT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || who, 0)) THEN
+ IF current_setting('transaction_isolation') <> 'read committed' THEN
+ RAISE EXCEPTION 'device SHARED attribute writes need READ COMMITTED transactions, this one is %',
+ upper(current_setting('transaction_isolation'))
+ USING ERRCODE = 'DCC01', HINT = 'Reset default_transaction_isolation to read committed for this database and its logins, then restart the service.';
+ END IF;
+ IF NOT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || who, 0)) THEN
  RAISE EXCEPTION 'control transition busy' USING ERRCODE = 'DCC01';
  END IF;
  IF EXISTS (SELECT FROM "device-management".control_activation_stages WHERE tenant_id = who)

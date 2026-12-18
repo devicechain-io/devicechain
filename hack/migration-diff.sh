@@ -497,7 +497,7 @@ stage_claims_journal() {
   fi
   printf '%s\n' "$claims_out"
   for witness in ClaimsV20DMExactPredecessorAndReplay ClaimsV20DMWarmPolicyAndLegacyWriter ClaimsV20DMStageOldAndNewTenant \
-      ClaimsV20DMReleaseProofAndProjectionLoss ClaimsV20DMFirstPrepareContentionAndPurge \
+      ClaimsV20DMReleaseProofAndProjectionLoss ClaimsV20DMFirstPrepareContentionAndPurge ClaimsV20DMRequiresReadCommitted \
       ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres; do
     if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for Test$witness" >&2

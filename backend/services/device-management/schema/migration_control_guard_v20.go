@@ -53,8 +53,12 @@ BEGIN
   FOREACH who IN ARRAY ARRAY[old_tenant, new_tenant] LOOP
     CONTINUE WHEN who IS NULL;
     CONTINUE WHEN TG_OP = 'DELETE' AND current_setting('devicechain.attr_purge_tenant', true) = who;
-    IF current_setting('transaction_isolation') <> 'read committed'
-       OR NOT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || who, 0)) THEN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+      RAISE EXCEPTION 'device SHARED attribute writes need READ COMMITTED transactions, this one is %',
+        upper(current_setting('transaction_isolation'))
+        USING ERRCODE = 'DCC01', HINT = 'Reset default_transaction_isolation to read committed for this database and its logins, then restart the service.';
+    END IF;
+    IF NOT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || who, 0)) THEN
       RAISE EXCEPTION 'control transition busy' USING ERRCODE = 'DCC01';
     END IF;
     IF EXISTS (SELECT FROM "device-management".control_activation_stages WHERE tenant_id = who)
@@ -89,8 +93,40 @@ END;
 const installGuardV20 = `CREATE OR REPLACE FUNCTION "device-management".dc_require_control_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER AS $control$` + deviceGuardV20Source + `$control$`
 
+// requireReadCommittedDefault refuses to install the guard where it would then
+// refuse every SHARED write. No service connection names an isolation level, so
+// each one takes this default from the server, the database or its login. The
+// migration may run under a different login from the service, so a raised
+// default on any other role that can write attributes counts too. Stopping here
+// leaves the previous guard in place and the previous release serving, and the
+// next start tries again.
+func requireReadCommittedDefault(tx *gorm.DB) error {
+	var raised []struct{ Login, Level string }
+	if err := tx.Raw(`SELECT current_user::text AS login, current_setting('default_transaction_isolation') AS level
+ WHERE current_setting('default_transaction_isolation') <> 'read committed'
+ UNION ALL
+ SELECT r.rolname::text, split_part(setting,'=',2) FROM pg_catalog.pg_db_role_setting s
+ JOIN pg_catalog.pg_roles r ON r.oid=s.setrole, unnest(s.setconfig) setting
+ WHERE (s.setdatabase=0 OR s.setdatabase=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()))
+ AND r.rolname<>current_user AND r.rolcanlogin AND NOT r.rolsuper
+ AND has_table_privilege(r.oid,'"device-management".entity_attributes','INSERT,UPDATE,DELETE')
+ AND lower(split_part(setting,'=',1))='default_transaction_isolation' AND lower(split_part(setting,'=',2))<>'read committed'
+ ORDER BY 1 LIMIT 1`).Scan(&raised).Error; err != nil {
+		return err
+	}
+	if len(raised) != 0 {
+		return fmt.Errorf("PostgreSQL setting default_transaction_isolation is %q for login %q, and device attribute writes need "+
+			"\"read committed\": reset it in the server configuration, with ALTER DATABASE or with ALTER ROLE, then restart "+
+			"device-management to finish the upgrade", raised[0].Level, raised[0].Login)
+	}
+	return nil
+}
+
 func NewControlGuardV20Schema() *gormigrate.Migration {
 	return ownerMigration("20270405000105", func(tx *gorm.DB) error {
+		if err := requireReadCommittedDefault(tx); err != nil {
+			return err
+		}
 		for _, q := range []string{
 			`LOCK TABLE "device-management".entity_attributes IN SHARE ROW EXCLUSIVE MODE`,
 			`LOCK TABLE "device-management".control_activation_stages, "device-management".control_admission_policies IN SHARE ROW EXCLUSIVE MODE`, ownerLock} {
