@@ -55,7 +55,9 @@ Set `providerIdentity.enabled` to `true` independently of the API. Supply
 release registry and tag. The runtime starts without managed instances, tenants
 or accounts. Only the fleet provider can reach its HTTPS Service on port 9443
 under the supplied NetworkPolicy. This Preview exposes `GET /oauth/jwks` only.
-Browser login, account bootstrap and fleet grants are separate work.
+Browser login, account bootstrap and fleet grants are separate work. The realm's
+accounts are its own: each signs in with its own password and second factor, and
+a link to an external identity provider neither replaces nor blocks that.
 
 Prepare an empty PostgreSQL database with its own owner and a token-safe name
 such as `identity`. The owner runs the user-management migrations. Set a database
