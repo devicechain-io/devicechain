@@ -6,11 +6,12 @@
 package model
 
 import (
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // Use the real device lock, shared operation fence and counter triggers.
@@ -24,13 +25,34 @@ func TestFleetPGSnapshotPlanConcurrentPosters(t *testing.T) {
 		require.NoError(t, f.db.Model(e.op).Update("dispatch", FleetDispatchAborted).Error)
 	})
 	replica := stalePostingReplica(t, e)
-	first := startBlockedPoster(t, f, e)
-	other, err := replica.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
-	first.release()
-	require.NoError(t, <-first.done)
-	require.NoError(t, err)
-	require.Equal(t, FleetPostBusy, other.Outcome)
-	require.Equal(t, FleetPosted, first.result.Outcome)
+	// The competing call only needs the device key held. Hold it in a fixture
+	// transaction so the successful poster spends no time waiting for the replica.
+	require.NoError(t, f.api.runDeviceAttributeTx(f.ctx, "fleet", func(tx *gorm.DB) error {
+		require.NoError(t, lockDeviceAttributes(tx.Statement.Context, tx, e.dev.ID))
+		other, err := replica.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
+		require.NoError(t, err)
+		require.Equal(t, FleetPostBusy, other.Outcome)
+		return nil
+	}))
+
+	// Verify the real poster still owns the same key when applying the effect.
+	// A separate session's nonblocking probe must fail even before the attribute
+	// writer reacquires the key.
+	probed := false
+	require.NoError(t, f.db.Connection(func(observer *gorm.DB) error {
+		fleetEffectHook = func() {
+			var got bool
+			require.NoError(t, observer.Raw(`SELECT "device-management".dc_entity_attr_try_lock('device', ?)`, e.dev.ID).Scan(&got).Error)
+			require.False(t, got, "the poster must own the device key at the effect boundary")
+			probed = true
+		}
+		defer func() { fleetEffectHook = nil }()
+		first, err := f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
+		require.NoError(t, err)
+		require.True(t, probed)
+		require.Equal(t, FleetPosted, first.Outcome)
+		return nil
+	}))
 	replay, err := replica.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
 	require.NoError(t, err)
 	require.Equal(t, FleetPostLostRace, replay.Outcome)
@@ -70,22 +92,39 @@ func TestFleetPGSnapshotPlanPostRacesPublish(t *testing.T) {
 	_, v1, err := activeConfigurationDeclaration(f.db, e.dev.ID)
 	require.NoError(t, err)
 
-	poster := startBlockedPoster(t, f, e)
 	_, err = f.api.SetDeviceProfileConfigurationDeclaration(f.ctx, "prof", []ConfigurationKey{
 		{Key: "z", ValueType: "LONG"}, {Key: "k", ValueType: "STRING"}, {Key: "x", ValueType: "STRING"}})
 	require.NoError(t, err)
-	_, err = f.api.PublishDeviceProfile(f.ctx, "prof", nil, nil, "tester")
+
+	// Stage the real publish and sync in one transaction. The poster still reads
+	// v1, and committing at the effect boundary makes v2 and its revision visible
+	// before the poster takes the configuration lock.
+	publish := f.db.Begin()
+	require.NoError(t, publish.Error)
+	defer publish.Rollback()
+	publisher := NewApi(&rdb.RdbManager{Database: publish})
+	_, err = publisher.PublishDeviceProfile(f.ctx, "prof", nil, nil, "tester")
 	require.NoError(t, err)
-	_, v2, err := activeConfigurationDeclaration(f.db, e.dev.ID)
+	_, v2, err := activeConfigurationDeclaration(publish, e.dev.ID)
 	require.NoError(t, err)
 	require.NotEqual(t, *v1, *v2)
-	synced, err := f.api.SyncDeviceConfiguration(f.ctx, e.dev.Token, 0)
+	synced, err := publisher.SyncDeviceConfiguration(f.ctx, e.dev.Token, 0)
 	require.NoError(t, err)
 	require.NotNil(t, synced)
 	require.Equal(t, *v2, *synced.ProfileVersionId)
-	poster.release()
-	require.NoError(t, <-poster.done)
-	require.Equal(t, FleetPosted, poster.result.Outcome)
+
+	committed := false
+	fleetEffectHook = func() {
+		if !committed {
+			require.NoError(t, publish.Commit().Error)
+			committed = true
+		}
+	}
+	defer func() { fleetEffectHook = nil }()
+	posted, err := f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
+	require.NoError(t, err)
+	require.True(t, committed)
+	require.Equal(t, FleetPosted, posted.Outcome)
 
 	var revs []DeviceConfigurationRevision
 	require.NoError(t, f.db.Where("device_id = ?", e.dev.ID).Order("revision").Find(&revs).Error)
@@ -112,25 +151,43 @@ func TestFleetPGSnapshotPlanPostDeclarationKeepsMoving(t *testing.T) {
 		{{Key: "z", ValueType: "LONG"}, {Key: "k", ValueType: "STRING"}, {Key: "x", ValueType: "STRING"}},
 		{{Key: "z", ValueType: "LONG"}, {Key: "k", ValueType: "STRING"}},
 	}
-	// The hook runs after the attempt read its declaration and before the
-	// configuration lock re-reads it, so every attempt sees the version move.
-	moves := 0
-	fleetEffectHook = func() {
-		_, err := f.api.SetDeviceProfileConfigurationDeclaration(f.ctx, "prof", declarations[moves%2])
+	profile, err := f.api.deviceProfileByToken(f.ctx, "prof")
+	require.NoError(t, err)
+	require.True(t, profile.ActiveVersion.Valid)
+	versions := make([]int32, attributeWriteAttempts)
+	for i := range versions {
+		_, err := f.api.SetDeviceProfileConfigurationDeclaration(f.ctx, "prof", declarations[i%2])
 		require.NoError(t, err)
-		_, err = f.api.PublishDeviceProfile(f.ctx, "prof", nil, nil, "tester")
+		version, err := f.api.PublishDeviceProfile(f.ctx, "prof", nil, nil, "tester")
 		require.NoError(t, err)
-		moves++
+		versions[i] = version.Version
 	}
-	t.Cleanup(func() { fleetEffectHook = nil })
-
 	// The backoff is stamped on the database's clock, so compare with that clock.
 	before, err := fleetDBNow(f.db)
 	require.NoError(t, err)
-	result, err := f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
-	require.NoError(t, err)
-	require.Equal(t, FleetPostResult{Outcome: FleetPostRetry, Code: "DECLARATION_MOVED"}, result)
-	require.Equal(t, attributeWriteAttempts, moves, "every attempt must reach the patch and be moved")
+	require.NoError(t, f.db.Connection(func(publisher *gorm.DB) error {
+		// These frozen versions carry no scoped rules. Only the active pointer
+		// needs to move while the poster's transaction is open.
+		activate := func(version int32) {
+			t.Helper()
+			changed := publisher.Model(&DeviceProfile{}).Where("id = ?", profile.ID).UpdateColumn("active_version", version)
+			require.NoError(t, changed.Error)
+			require.EqualValues(t, 1, changed.RowsAffected)
+		}
+		activate(profile.ActiveVersion.Int32)
+		moves := 0
+		fleetEffectHook = func() {
+			require.Less(t, moves, len(versions))
+			activate(versions[moves])
+			moves++
+		}
+		defer func() { fleetEffectHook = nil }()
+		result, err := f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
+		require.NoError(t, err)
+		require.Equal(t, FleetPostResult{Outcome: FleetPostRetry, Code: "DECLARATION_MOVED"}, result)
+		require.Equal(t, attributeWriteAttempts, moves, "every attempt must reach the patch and be moved")
+		return nil
+	}))
 
 	line := e.reload(t)
 	require.Equal(t, FleetPostingPlanned, line.Posting)
@@ -149,52 +206,4 @@ func TestFleetPGSnapshotPlanPostDeclarationKeepsMoving(t *testing.T) {
 	require.Zero(t, written)
 	require.Equal(t, revisions, countRevisions(t, e.api, e.ctx))
 	require.Empty(t, e.api.controlObserver().queue)
-}
-
-type blockedPoster struct {
-	release func()
-	done    chan error
-	result  FleetPostResult
-}
-
-// startBlockedPoster posts the line in the background and holds it at its first
-// effect until released. Release is idempotent and also runs at cleanup, which then
-// joins the poster before the shared hook is restored, so a failed assertion never
-// leaves the poster blocked; the wait also ends with the fixture's context.
-func startBlockedPoster(t *testing.T, f snapshotPlannerFixture, e *postEnv) *blockedPoster {
-	t.Helper()
-	entered, gate, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	b := &blockedPoster{done: make(chan error, 1)}
-	var released, first sync.Once
-	b.release = func() { released.Do(func() { close(gate) }) }
-	// Once only picks the first caller; the wait is outside it, so a second
-	// caller (an exclusion regression) proceeds at once and the test reports it
-	// instead of stalling behind the first.
-	fleetEffectHook = func() {
-		mine := false
-		first.Do(func() { mine = true; close(entered) })
-		if !mine {
-			return
-		}
-		select {
-		case <-gate:
-		case <-f.ctx.Done():
-		}
-	}
-	t.Cleanup(func() { fleetEffectHook = nil })
-	t.Cleanup(func() { b.release(); <-finished })
-	go func() {
-		defer close(finished)
-		var err error
-		b.result, err = f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
-		b.done <- err
-	}()
-	select {
-	case <-entered:
-	case err := <-b.done:
-		t.Fatalf("the poster did not reach the patch: %v, %v", b.result, err)
-	case <-f.ctx.Done():
-		t.Fatal(f.ctx.Err())
-	}
-	return b
 }

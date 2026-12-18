@@ -168,6 +168,7 @@ type Journal struct {
 	done         chan struct{}
 	cancel       context.CancelFunc
 	maxRows      int64
+	writeTimeout time.Duration
 	jobs         chan func(context.Context, func(Row))
 	dispatch     chan func(context.Context, func(Row))
 	expanded     chan []Row
@@ -187,9 +188,13 @@ type Journal struct {
 }
 
 func New(ms *core.Microservice, db *rdb.RdbManager, stage Stage, source PolicySource) *Journal {
+	return newJournal(ms, db, stage, source, dbTimeout)
+}
+
+func newJournal(ms *core.Microservice, db *rdb.RdbManager, stage Stage, source PolicySource, writeTimeout time.Duration) *Journal {
 	ctx, cancel := context.WithCancel(context.Background())
 	j := &Journal{live: db, stores: make(map[int]*gorm.DB), floorStores: make(map[int]*gorm.DB), source: source, metrics: newMetrics(ms, stage), queue: make(chan Row, queueSize),
-		done: make(chan struct{}), cancel: cancel, maxRows: durableLimit, jobs: make(chan func(context.Context, func(Row)), 16),
+		done: make(chan struct{}), cancel: cancel, maxRows: durableLimit, writeTimeout: writeTimeout, jobs: make(chan func(context.Context, func(Row)), 16),
 		dispatch: make(chan func(context.Context, func(Row)), queueSize), expanded: make(chan []Row, 1), dispatchRows: make(chan Row, queueSize),
 		policySlots: make(chan struct{}, 4), policyNext: make(map[policyCapture]time.Time)}
 	go j.run(ctx)
@@ -406,7 +411,7 @@ func (j *Journal) persistTurn(ctx context.Context, rows []Row) []pendingGroup {
 			j.dropGroup(g.rows)
 			continue
 		}
-		deadline := time.Now().Add(dbTimeout)
+		deadline := time.Now().Add(max(dbTimeout, j.writeTimeout))
 		groupCtx, cancel := context.WithDeadline(ctx, deadline)
 		j.schedulePolicy(core.WithTenant(ctx, g.tenant), g.rows[0])
 		contended := j.persist(groupCtx, g.tenant, g.rows)
@@ -750,7 +755,7 @@ func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) (conte
 // write appends rows already stamped by persist. It reports a contended capacity lock to the
 // caller and drops the rows on any other failure.
 func (j *Journal) write(ctx context.Context, tenant string, rows []Row) (contended bool) {
-	err := retryAppend(core.WithTenant(ctx, tenant), func(writeCtx context.Context) error {
+	err := retryAppend(core.WithTenant(ctx, tenant), max(dbTimeout, j.writeTimeout), func(writeCtx context.Context) error {
 		return j.append(writeCtx, tenant, rows)
 	})
 	if errors.Is(err, errCapacityBusy) {
@@ -967,9 +972,9 @@ func EvidenceIncarnation(db *gorm.DB, tenant string, at time.Time) (rdb.TenantIn
 	return rdb.TenantIncarnation{Known: true, Epoch: latest.Epoch}, nil
 }
 
-func retryAppend(ctx context.Context, appendRow func(context.Context) error) error {
+func retryAppend(ctx context.Context, timeout time.Duration, appendRow func(context.Context) error) error {
 	attempt := func() error {
-		writeCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+		writeCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		return appendRow(writeCtx)
 	}

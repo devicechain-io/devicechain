@@ -59,7 +59,7 @@ func serve() error {
 		return errors.New("opening the fleet database failed")
 	}
 	store := provider.NewPostgresStore(db)
-	handler, err := provider.NewStockHandler(store, validator.ValidateIdentity, issuer, release, 3*pollInterval)
+	handler, err := provider.NewReleaseHandler(store, validator.ValidateIdentity, issuer, release, 3*pollInterval)
 	if err != nil {
 		return err
 	}

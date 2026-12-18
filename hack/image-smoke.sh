@@ -51,7 +51,7 @@ check_broker() {
 # smoke_module <module>: the checks for one image, run from the repository root. Stops at its own
 # first failure (set -e inside the subshell), never at another image's.
 smoke_module() {
-  local module="$1"
+  local module="$1" package=./
   (
     set -euo pipefail
     cd "$ROOT"
@@ -61,7 +61,10 @@ smoke_module() {
     if [ "$module" = backend/broker/dc-nats-server ]; then
       export GOWORK=off GOFLAGS=-buildvcs=false
     fi
-    "$ROOT/hack/ko-build.sh" --local --base-import-paths ./
+    if [ "$module" = backend/fleet ]; then
+      package=./provider/cmd/fleet-provider
+    fi
+    "$ROOT/hack/ko-build.sh" --local --base-import-paths "$package"
     case "$module" in
       backend/services/user-management)
         echo "::group::break-glass subcommand exists at the path dcctl execs"
@@ -117,12 +120,18 @@ make_stubs() {
   local d="$1"
   mkdir -p "$d/hack" "$d/bin" "$d/backend/cli/bootstrap" "$d/good" "$d/bad"
   local m
-  for m in backend/services/user-management backend/k8s backend/broker/dc-nats-server backend/services/plain; do
+  for m in backend/services/user-management backend/k8s backend/broker/dc-nats-server backend/services/plain backend/fleet; do
     mkdir -p "$d/$m"
   done
   echo 'userManagementBinary = "/dc-user-management"' > "$d/backend/cli/bootstrap/breakglass.go"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$d/hack/go-mod-download.sh"
-  printf '#!/usr/bin/env bash\n[ "${STUB_FAIL:-}" = "ko:$(basename "$PWD")" ] && exit 1\necho ko.local/image\n' > "$d/hack/ko-build.sh"
+  cat > "$d/hack/ko-build.sh" <<'EOF'
+#!/usr/bin/env bash
+module="$(basename "$PWD")"
+[ "${STUB_FAIL:-}" = "ko:$module" ] && exit 1
+if [ "$module" = fleet ] && [ "${!#}" != ./provider/cmd/fleet-provider ]; then exit 1; fi
+echo ko.local/image
+EOF
   printf '#!/usr/bin/env bash\n[ "${STUB_FAIL:-}" = base ] && exit 1\nexit 0\n' > "$d/hack/check-ko-base-used.sh"
   printf '#!/usr/bin/env bash\n[ "${STUB_FAIL:-}" = broker ] && exit 1\nexit 0\n' > "$d/hack/broker-image-smoke.sh"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$d/hack/broker-image-reproducible.sh"
@@ -146,6 +155,7 @@ self_test() {
   }
   expect "a clean batch" "" 0 backend/services/plain backend/services/user-management backend/k8s backend/broker/dc-nats-server
   grep -q '^PASS backend/k8s$' <<<"$out" || { echo "self-test: no PASS line"; exit 1; }
+  expect "the provider builds from its command package" "" 0 backend/fleet
   local u=backend/services/user-management
   expect "a failed ko build" "ko:plain" 1 backend/services/plain
   grep -q '^FAIL backend/services/plain$' <<<"$out" || { echo "self-test: a failed ko build did not name its image"; echo "$out"; exit 1; }

@@ -16,6 +16,11 @@ const h = vi.hoisted(() => ({
   select: undefined as ((t: SelectionTarget) => void) | undefined,
 }));
 
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  useDashboardHub: () => ({}),
+  useSlotCandidates: () => undefined,
+}));
 vi.mock('@devicechain/widgets', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   DashboardRenderer: (props: { bindings?: Record<string, SlotBinding>; select?: (t: SelectionTarget) => void }) => {
@@ -23,8 +28,6 @@ vi.mock('@devicechain/widgets', async (importOriginal) => ({
     h.select = props.select;
     return <div data-testid="renderer" />;
   },
-  useDashboardHub: () => ({}),
-  useSlotCandidates: () => undefined,
 }));
 vi.mock('./DashboardCanvas', () => ({ DashboardCanvas: () => null }));
 vi.mock('./VersionHistorySheet', () => ({ VersionHistorySheet: () => null }));

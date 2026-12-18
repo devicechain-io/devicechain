@@ -31,3 +31,14 @@ resources:
   limits:
     cpu: 200m
     memory: 128Mi
+
+# Optional HTTPS provider inventory API. Uses image.registry, image.tag and
+# image.pullPolicy, with its own signed image digest. Secret names refer to
+# existing Secrets in the release namespace.
+provider:
+  enabled: false
+  imageDigest: ""
+  issuer: ""
+  databaseSecretName: "" # dsn
+  authSecretName: "" # public.pem
+  tlsSecretName: "" # tls.crt and tls.key

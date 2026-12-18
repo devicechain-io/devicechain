@@ -52,7 +52,7 @@
 #   --skip-provenance       do not run `gh attestation verify` (explicit, never implicit)
 #   --with-chart            with --image, verify the release's charts too
 #   --skip-chart            do not verify charts (not with --with-chart)
-#   --list-images           print the release image names, one per line, and exit (the evidence
+#   --list-images [TAG]     print the release image names, one per line, and exit (the evidence
 #                           pack builds its per-image SBOM list from this, so there is one list)
 #
 # Needs: cosign >= 3, jq, oras, sha256sum and (unless --skip-provenance) an authenticated gh.
@@ -91,7 +91,7 @@ ONLY=()
 
 # Keep in step with the release: every backend/services/<dir> with a main.go, the operator
 # (backend/k8s), the edge agent (backend/edge/dc-edge-agent), the broker administrator and the
-# broker (backend/admin/dc-broker-admin, backend/broker/dc-nats-server) and the console. The release
+# broker (backend/admin/dc-broker-admin, backend/broker/dc-nats-server), the fleet provider and the console. The release
 # contract test (backend/k8s/functionalarea) fails the build if this array and release.yml
 # disagree. Helm charts are separate OCI artifacts with no image SBOM.
 RELEASE_IMAGES=(
@@ -99,7 +99,7 @@ RELEASE_IMAGES=(
   event-management event-processing event-sources lwm2m-ingest mcp
   notification-management outbound-connectors sparkplug-ingest update-management
   user-management
-  operator dc-edge-agent dc-broker-admin dc-nats-server frontend
+  operator dc-edge-agent dc-broker-admin dc-nats-server fleet-provider frontend
 )
 RELEASE_CHARTS=(charts/devicechain charts/devicechain-fleet)
 # Semantic versioning with a leading v: no leading zeros, no empty prerelease part. The
@@ -356,6 +356,14 @@ recheck_tags() { # <tag>
 
 charts_wanted() { [ "$SKIP_CHART" -eq 0 ] && { [ "${#ONLY[@]}" -eq 0 ] || [ "$WITH_CHART" -eq 1 ]; }; }
 
+release_images() { # [tag]
+  local name
+  for name in "${RELEASE_IMAGES[@]}"; do
+    if [[ "$name" == fleet-provider && "${1:-}" =~ ^v[01]\. ]]; then continue; fi
+    printf '%s\n' "$name"
+  done
+}
+
 run_checks() { # <tag>
   local tag="$1" re="$IDENTITY_RE" name ref digest pinned charts=()
   [ -n "$re" ] || re="$(derive_identity_re "$tag")"
@@ -365,8 +373,12 @@ run_checks() { # <tag>
   if [ "$SKIP_PROV" -eq 0 ]; then echo "commit   : ${SOURCE_DIGEST:-not checked (pass --source-digest)}"; fi
   echo
 
-  local images=("${RELEASE_IMAGES[@]}")
-  [ "${#ONLY[@]}" -eq 0 ] || images=("${ONLY[@]}")
+  local images=()
+  if [ "${#ONLY[@]}" -eq 0 ]; then
+    mapfile -t images < <(release_images "$tag")
+  else
+    images=("${ONLY[@]}")
+  fi
 
   for name in "${images[@]}"; do
     ref="$REGISTRY/$name:$tag"
@@ -460,8 +472,11 @@ tag=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --self-test) self_test; exit $? ;;
-    --list-images) printf '%s
-' "${RELEASE_IMAGES[@]}"; exit 0 ;;
+    --list-images)
+      [ "$#" -le 2 ] && { [ "$#" -eq 1 ] || [[ "$2" =~ $RELEASE_TAG_RE ]]; } || die "usage: $SELF --list-images [tag]"
+      release_images "${2:-}"
+      exit 0
+      ;;
     --registry) REGISTRY="${2:?}"; shift 2 ;;
     --repo) REPO="${2:?}"; shift 2 ;;
     --workflow) WORKFLOW="${2:?}"; shift 2 ;;

@@ -63,13 +63,15 @@ func TestTokenAudienceCountersAreBuiltFromTheMicroservice(t *testing.T) {
 // it. The document cannot turn it on: it is mounted by pods that would not start on "enforce".
 func TestTheScopeRuleComesFromTheEnvironment(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		value *string
-		want  mscfg.TokenAudienceMode
+		name   string
+		value  *string
+		shared string
+		want   mscfg.TokenAudienceMode
 	}{
-		{"unset, as on a Deployment rendered before the setting existed", nil, mscfg.TokenAudienceObserve},
-		{"observe", ptr("observe"), mscfg.TokenAudienceObserve},
-		{"enforce", ptr("enforce"), mscfg.TokenAudienceEnforce},
+		{"empty shared setting and unset environment", nil, "", mscfg.TokenAudienceObserve},
+		{"legacy observe and unset environment", nil, "observe", mscfg.TokenAudienceObserve},
+		{"explicit observe", ptr("observe"), "", mscfg.TokenAudienceObserve},
+		{"explicit enforce with legacy observe", ptr("enforce"), "observe", mscfg.TokenAudienceEnforce},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(envUnscopedClientCredentials, "")
@@ -78,9 +80,8 @@ func TestTheScopeRuleComesFromTheEnvironment(t *testing.T) {
 			} else {
 				t.Setenv(envUnscopedClientCredentials, *tc.value)
 			}
-			// The document a v1.17 install wrote: the old key at the only value it took.
 			m, err := newIdentityManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
-				mscfg.InfrastructureConfiguration{TokenAudience: mscfg.TokenAudienceConfiguration{UnscopedClientCredentials: "observe"}})
+				mscfg.InfrastructureConfiguration{TokenAudience: mscfg.TokenAudienceConfiguration{UnscopedClientCredentials: tc.shared}})
 			require.NoError(t, err)
 			require.Equal(t, tc.want, m.UnscopedClientCredentials())
 		})

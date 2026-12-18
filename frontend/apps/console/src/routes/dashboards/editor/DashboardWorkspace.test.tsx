@@ -24,6 +24,12 @@ const h = vi.hoisted(() => ({
   definition: undefined as DashboardDefinition | undefined,
 }));
 
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  // No live backend: a hub nothing subscribes to, and no candidate lookups.
+  useDashboardHub: () => ({}),
+  useSlotCandidates: () => undefined,
+}));
 vi.mock('@devicechain/widgets', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   DashboardRenderer: (props: { bindings?: Record<string, SlotBinding>; select?: (t: SelectionTarget) => void }) => {
@@ -31,9 +37,6 @@ vi.mock('@devicechain/widgets', async (importOriginal) => ({
     h.select = props.select;
     return null;
   },
-  // No live backend: a hub nothing subscribes to, and no candidate lookups.
-  useDashboardHub: () => ({}),
-  useSlotCandidates: () => undefined,
 }));
 
 vi.mock('./DashboardCanvas', () => ({

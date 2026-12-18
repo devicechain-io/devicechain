@@ -13,13 +13,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/auth"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/version"
 )
 
 //go:embed openapi.yaml
@@ -116,17 +119,44 @@ type handler struct {
 	now    func() time.Time
 }
 
-// NewStockHandler is the handler the stock fleet-provider command serves: identity tokens
-// verified by validate are admitted through ActorFromIdentity, and declarations resolve
-// against StockCatalog for the build's release.
+// releaseTag is a release tag with a leading v and no leading zeros. It is spelled here
+// rather than borrowed from the rollout fence, which the provider does not consume.
+var releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$`)
+
+// NewReleaseHandler serves the released fleet-provider binary. Prereleases can serve
+// inventory, but they cannot resolve declarations against the stable release catalog.
+func NewReleaseHandler(store Store, validate func(token string) (*auth.Claims, error),
+	issuer, release string, maxAge time.Duration) (http.Handler, error) {
+	base, _, prerelease := strings.Cut(release, "-")
+	if !prerelease {
+		return NewStockHandler(store, validate, issuer, release, maxAge)
+	}
+	if _, err := version.ParseSemantic(release); err != nil || !releaseTag.MatchString(release) {
+		return nil, errors.New("invalid provider prerelease tag")
+	}
+	if err := checkBuildRelease(base); err != nil {
+		return nil, err
+	}
+	return newIdentityHandler(store, validate, issuer, func(string, string, []string) ([]string, error) {
+		return nil, ErrUnknownRelease
+	}, maxAge)
+}
+
+// NewStockHandler admits identity tokens and resolves declarations against StockCatalog
+// for the build's stable release.
 func NewStockHandler(store Store, validate func(token string) (*auth.Claims, error),
 	issuer, release string, maxAge time.Duration) (http.Handler, error) {
-	if validate == nil || issuer == "" {
-		return nil, errors.New("provider requires a token validator and issuer")
-	}
 	areas, err := StockCatalog(release)
 	if err != nil {
 		return nil, err
+	}
+	return newIdentityHandler(store, validate, issuer, areas, maxAge)
+}
+
+func newIdentityHandler(store Store, validate func(token string) (*auth.Claims, error),
+	issuer string, areas ResolveAreas, maxAge time.Duration) (http.Handler, error) {
+	if validate == nil || issuer == "" {
+		return nil, errors.New("provider requires a token validator and issuer")
 	}
 	verify := func(_ context.Context, token string) (Actor, error) {
 		claims, err := validate(token)

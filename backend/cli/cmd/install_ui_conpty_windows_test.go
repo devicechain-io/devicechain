@@ -5,9 +5,9 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -40,9 +40,8 @@ import (
 // not assumed: a child that cleared line input and exited passed every case until the
 // holder was added, and fails every case with it.
 //
-// The child is this test binary, so nothing is built and nothing outside the repository
-// is needed. Its PATH holds only the system directory: no docker, kind, kubectl or tofu
-// can be found, so nothing here can reach a cluster.
+// The child is this test binary and its PATH holds only the system directory.
+// The dry-run child uses synthetic preflight results for a host with no tools or cluster.
 func TestInstallOnAConPTY(t *testing.T) {
 	if os.Getenv(conptyChildEnv) != "" {
 		return
@@ -67,7 +66,7 @@ func TestInstallOnAConPTY(t *testing.T) {
 		{name: "help", args: []string{"install", "local", "--ui=tui", "--help"}, exit: 0, shows: "--no-splash"},
 		{name: "plain-help", args: []string{"install", "local", "--ui=plain", "--help"}, exit: 0, shows: "--no-splash"},
 		{name: "dry-run", args: []string{"install", "local", "--ui=tui", "--dry-run", "--version", "v1.12.0"}, exit: 1,
-			shows: "Preflight:"},
+			shows: "Preflight: 5 failure(s)"},
 		{name: "tui-ctrl-c", args: []string{"install", "local", "--ui=tui", "--no-splash", "--version", "v1.12.0"}, tui: true, keys: "\x03",
 			ready: "No changes have been made", exit: 1, shows: "No changes have been made"},
 		{name: "tui-ctrl-c-splash", args: []string{"install", "local", "--ui=tui", "--version", "v1.12.0"}, tui: true, keys: "\x03", exit: 1},
@@ -82,8 +81,16 @@ func TestInstallOnAConPTY(t *testing.T) {
 					b, err := os.ReadFile(trace)
 					if t.Failed() {
 						t.Logf("preflight trace (read error %v):\n%s", err, b)
-					} else if !bytes.Contains(b, []byte("end kubectl version")) || !bytes.Contains(b, []byte("end install command")) {
-						t.Errorf("dry run did not finish the final probe and return from the install command: %v\n%s", err, b)
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, step := range []string{"stub lookup docker", "stub system and host disk", "stub port 80",
+						"stub kubeconfig", "stub command kubectl version", "install command"} {
+						if !bytes.Contains(b, []byte("end "+step)) {
+							t.Errorf("dry run did not complete %q; preflight trace:\n%s", step, b)
+						}
 					}
 				})
 			}
@@ -140,7 +147,7 @@ func TestConPTYChild(t *testing.T) {
 		os.Exit(probeConsoleModes(os.Getenv(conptyOutEnv)))
 	case "dcctl":
 		if path := os.Getenv(conptyTraceEnv); path != "" {
-			traceConPTYPreflight(t, path)
+			stubConPTYPreflight(t, path)
 		}
 		var args []string
 		for i := 0; ; i++ {
@@ -157,9 +164,10 @@ func TestConPTYChild(t *testing.T) {
 	os.Exit(3)
 }
 
-// The console can lag behind the checks. Record progress independently and
-// capture stacks before the parent's 60s limit, including a blocked output pump.
-func traceConPTYPreflight(t *testing.T, path string) {
+// Stub host probes only for the dry-run child. The console can lag behind the
+// checks, so record progress independently and capture stacks before the parent's
+// 60s limit, including a blocked output pump.
+func stubConPTYPreflight(t *testing.T, path string) {
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
@@ -182,26 +190,24 @@ func traceConPTYPreflight(t *testing.T, path string) {
 		defer trace("install command")()
 		return install(cmd, args)
 	}
-	lookup, run, system, port, load := lookPath, hostCommand, systemCheck, portInUse, loadKubeContexts
 	lookPath = func(name string) (string, error) {
-		defer trace("lookup " + name)()
-		return lookup(name)
+		defer trace("stub lookup " + name)()
+		return "", exec.ErrNotFound
 	}
-	hostCommand = func(ctx context.Context, name string, args ...string) string {
-		defer trace(name + " " + strings.Join(args, " "))()
-		return run(ctx, name, args...)
+	runCmd = func(name string, args ...string) string {
+		defer trace("stub command " + name + " " + strings.Join(args, " "))()
+		return ""
 	}
-	systemCheck = func(d *doctor, root string, kind bool) {
-		defer trace("system and host disk")()
-		system(d, root, kind)
+	systemCheck = func(*doctor, string, bool) {
+		trace("stub system and host disk")()
 	}
 	portInUse = func(p int) bool {
-		defer trace(fmt.Sprintf("port %d", p))()
-		return port(p)
+		defer trace(fmt.Sprintf("stub port %d", p))()
+		return false
 	}
 	loadKubeContexts = func() (kubeContexts, error) {
-		defer trace("kubeconfig")()
-		return load()
+		defer trace("stub kubeconfig")()
+		return kubeContexts{}, nil
 	}
 }
 
