@@ -29,8 +29,10 @@ func NewPostgresStore(db *gorm.DB) *PostgresStore {
 }
 
 // WithAdoptionKeys returns a store that binds an adoption transaction to the
-// configured key for the authorized project. Use a connection with SQL bind
-// parameters so keys stay out of statement text visible to other sessions.
+// configured key for the authorized project. Use a non-transactional pool
+// with SQL bind parameters to keep keys out of statement text. Each request
+// must open a top-level transaction because releasing a savepoint leaves the
+// key set until the outer transaction ends.
 func (s *PostgresStore) WithAdoptionKeys(keys map[string]string) *PostgresStore {
 	return &PostgresStore{db: s.db, adoptionKeys: maps.Clone(keys)}
 }

@@ -57,18 +57,13 @@ func serve() error {
 	if err != nil {
 		return errors.New("invalid provider token verification key")
 	}
-	adoptionKeys, err := parseAdoptionKeys(os.Getenv("DC_PROVIDER_ADOPTION_KEYS"))
+	adoptionKeys, err := loadAdoptionKeys()
 	if err != nil {
 		return err
 	}
-	connConfig, err := pgx.ParseConfig(dsn)
+	connConfig, err := parseFleetDBConfig(dsn)
 	if err != nil {
-		return errors.New("invalid fleet database connection string")
-	}
-	// Keep the adoption keys in bind parameters even if the DSN asks pgx
-	// to interpolate parameters into the SQL visible to other sessions.
-	if connConfig.DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol {
-		connConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+		return err
 	}
 	pool := stdlib.OpenDB(*connConfig)
 	defer pool.Close()
@@ -99,6 +94,30 @@ func serve() error {
 		ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
 	}
 	return server.ListenAndServeTLS(cert, key)
+}
+
+func parseFleetDBConfig(dsn string) (*pgx.ConnConfig, error) {
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, errors.New("invalid fleet database connection string")
+	}
+	// Keep the adoption keys in bind parameters even if the DSN asks pgx
+	// to interpolate parameters into the SQL visible to other sessions.
+	if config.DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol {
+		config.DefaultQueryExecMode = pgx.QueryExecModeExec
+	}
+	return config, nil
+}
+
+func loadAdoptionKeys() (map[string]string, error) {
+	keys, err := parseAdoptionKeys(os.Getenv("DC_PROVIDER_ADOPTION_KEYS"))
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		log.Print("WARNING: adoption-keys.json is missing or empty. Adoption requests will be refused once database row-level security is enabled.")
+	}
+	return keys, nil
 }
 
 func parseAdoptionKeys(raw string) (map[string]string, error) {

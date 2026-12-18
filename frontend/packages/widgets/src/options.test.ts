@@ -154,6 +154,7 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   previousPeriodDelta: ['latest-card', 'stat-card'],
   bucketStatistic: ['timeseries-chart'],
   bucketResolution: ['timeseries-chart', 'stat-card'],
+  actualMeasurement: ['command-button', 'command-slider', 'command-toggle'],
   timeBrush: ['timeseries-chart'],
   // binding-policy.ts: a stat card showing the latest reading takes the stored history as a seed.
   stat: ['stat-card'],
