@@ -251,6 +251,7 @@ func TestOAuthRoutesAcrossEveryConfigurationShape(t *testing.T) {
 		ms := newUserManagementForRoutes(t, issuer)
 		require.True(t, Configuration.OAuthEnabled())
 		registerOAuthHandlers()
+		require.Empty(t, registeredPattern(ms, identity.OpenIDPath))
 
 		for _, p := range oauthPaths {
 			require.Equal(t, p, registeredPattern(ms, p), "%s is not on the owned mux", p)
@@ -266,6 +267,7 @@ func TestOAuthRoutesAcrossEveryConfigurationShape(t *testing.T) {
 		ms := newUserManagementForRoutes(t, issuer)
 		require.True(t, Configuration.OAuthEnabled())
 		registerOAuthHandlers()
+		require.Empty(t, registeredPattern(ms, identity.OpenIDPath))
 
 		for _, p := range oauthPaths {
 			require.Equal(t, p, registeredPattern(ms, p), "%s is not on the owned mux", p)

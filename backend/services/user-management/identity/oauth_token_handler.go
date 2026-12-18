@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 )
 
@@ -23,6 +24,7 @@ type tokenResponse struct {
 	ExpiresIn    int    `json:"expires_in"`
 	RefreshToken string `json:"refresh_token,omitempty"`
 	Scope        string `json:"scope,omitempty"`
+	IDToken      string `json:"id_token,omitempty"`
 }
 
 // tokenErrorResponse is the RFC 6749 §5.2 error body.
@@ -98,6 +100,28 @@ func TokenHandler(
 			writeTokenError(w, cerr)
 			return
 		}
+
+		// A login-only issuer supplies neither tenant grant. Refuse ambiguous
+		// parameters, additional scopes and client secrets before redemption.
+		if refreshGrant == nil {
+			if r.PostForm.Get("grant_type") != "authorization_code" {
+				writeTokenError(w, &oauthError{Code: "unsupported_grant_type", Desc: "authorization_code required", Status: http.StatusBadRequest})
+				return
+			}
+			for _, values := range r.PostForm {
+				if len(values) != 1 {
+					writeTokenError(w, errInvalidRequest("duplicate parameter"))
+					return
+				}
+			}
+			_, bearer := auth.BearerToken(r.Header)
+			if bearer || creds.presented || r.PostForm.Has("client_secret") ||
+				(r.PostForm.Has("scope") && r.PostForm.Get("scope") != openIDScope) {
+				writeTokenError(w, errInvalidRequest("public sign-in client required"))
+				return
+			}
+		}
+
 		if r.PostForm.Get("grant_type") == "client_credentials" {
 			if clientCredentials == nil {
 				writeTokenError(w, &oauthError{Code: "unsupported_grant_type", Desc: "unsupported grant_type client_credentials", Status: http.StatusBadRequest})
@@ -193,6 +217,7 @@ func writeTokenSuccess(w http.ResponseWriter, t *OAuthTokens) {
 		ExpiresIn:    t.ExpiresIn,
 		RefreshToken: t.RefreshToken,
 		Scope:        t.Scope,
+		IDToken:      t.IDToken,
 	})
 }
 

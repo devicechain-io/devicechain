@@ -118,8 +118,11 @@ func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
 	const keyA = "9ce95c84fda34937d8b6fd56439b3fb9c10345d5143e9a460c726cb0f3c79185"
 	const keyB = "f2b6cb1f539774a8c6cdfa417f19829ccd5575deead2527b5d9657d7f4983550"
 	hashA, hashB := sha256.Sum256([]byte(keyA)), sha256.Sum256([]byte(keyB))
-	require.NoError(t, env.Gorm.Exec("INSERT INTO provider_adoption_keys (project_id, key_hash) VALUES ('project-a', ?), ('project-b', ?)",
-		hashA[:], hashB[:]).Error)
+	// Even if the owner stores the empty string's hash, an empty or reset
+	// setting must never resolve to a project.
+	emptyHash := sha256.Sum256(nil)
+	require.NoError(t, env.Gorm.Exec("INSERT INTO provider_adoption_keys (project_id, key_hash) VALUES ('project-a', ?), ('project-b', ?), ('project-b', ?)",
+		hashA[:], hashB[:], emptyHash[:]).Error)
 	require.NoError(t, env.Gorm.Exec(`INSERT INTO provider_clusters (id, project_id, registered_enrollment_uid)
 		VALUES ('cluster-b', 'project-b', 'enrollment-b')`).Error)
 	require.NoError(t, env.Gorm.Exec(`INSERT INTO provider_instances (id, project_id, cluster_id, enrollment_uid, instance_name, instance_uid)
@@ -167,17 +170,28 @@ func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
 	}
 	require.True(t, replayed, "the scope migration is registered")
 
-	for _, tc := range []struct{ name, value string }{
-		{"absent", ""},
-		{"project-id", "project-b"},
-		{"hash", hex.EncodeToString(hashB[:])},
-		{"project-a", keyA},
+	for _, tc := range []struct {
+		name, value string
+		reset       bool
+	}{
+		{name: "absent"},
+		{name: "empty"},
+		{name: "reset", value: keyB, reset: true},
+		{name: "project-id", value: "project-b"},
+		{name: "hash", value: hex.EncodeToString(hashB[:])},
+		{name: "project-a", value: keyA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := db.Transaction(func(tx *gorm.DB) error {
-				if tc.value != "" {
-					require.NoError(t, tx.Exec("SELECT set_config('devicechain.adoption_key', ?, true)", tc.value).Error)
+				if tc.name != "absent" {
+					require.NoError(t, tx.Exec("SELECT pg_catalog.set_config('devicechain.adoption_key', ?, true)", tc.value).Error)
 				}
+				if tc.reset {
+					require.NoError(t, tx.Exec("RESET devicechain.adoption_key").Error)
+				}
+				var digests []string
+				require.NoError(t, tx.Raw("SELECT digest FROM provider_adoption_plans WHERE digest = 'foreign-plan'").Scan(&digests).Error)
+				require.Empty(t, digests, "the foreign plan must be invisible")
 				for _, stmt := range []string{
 					"DELETE FROM provider_adoption_plans WHERE digest = 'foreign-plan'",
 					"UPDATE provider_adoption_plans SET consumed_at = now() WHERE digest = 'foreign-plan'",
@@ -186,11 +200,39 @@ func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
 					require.NoError(t, result.Error, stmt)
 					require.Zero(t, result.RowsAffected, stmt)
 				}
+				require.NoError(t, tx.SavePoint("denied_plan").Error)
+				insert := tx.Exec(`INSERT INTO provider_adoption_plans
+					(digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at)
+					VALUES ('denied-plan', 'project-b', 'cluster-b', 'instance-b', 'inc1.test', now())`)
+				require.Equal(t, "42501", rdb.SQLState(insert.Error), "foreign plan insert must be refused by RLS")
+				require.NoError(t, tx.RollbackTo("denied_plan").Error)
 				return tx.Exec(foreignAdoption).Error
 			})
 			require.Equal(t, "42501", rdb.SQLState(err), "foreign adoption must be refused by RLS")
 		})
 	}
+
+	t.Run("search-path-shadowing", func(t *testing.T) {
+		// pg_temp can shadow the key table. PostgreSQL only searches ordinary
+		// schemas for functions, so put a decoy set_config in a separate schema.
+		require.NoError(t, env.Gorm.Exec("CREATE SCHEMA adoption_shadow AUTHORIZATION "+role).Error)
+		probeRollback := errors.New("rollback search path probe")
+		require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+			require.NoError(t, tx.Exec(`CREATE TEMP TABLE provider_adoption_keys (project_id text, key_hash bytea)`).Error)
+			require.NoError(t, tx.Exec(`INSERT INTO pg_temp.provider_adoption_keys VALUES ('project-b', ?)`, hashA[:]).Error)
+			require.NoError(t, tx.Exec(`CREATE FUNCTION adoption_shadow.set_config(text, text, boolean)
+				RETURNS text LANGUAGE sql AS 'SELECT $2'`).Error)
+			require.NoError(t, tx.Exec(`SET LOCAL search_path = pg_temp, adoption_shadow, pg_catalog, fleet`).Error)
+
+			keys := map[string]string{"project-a": keyA}
+			require.NoError(t, NewPostgresStore(db).WithAdoptionKeys(keys).bindAdoptionProject(tx, "project-a"))
+			var digests []string
+			require.NoError(t, tx.Raw("SELECT digest FROM fleet.provider_adoption_plans").Scan(&digests).Error)
+			require.Equal(t, []string{"expired-local"}, digests, "the real key must expose only its own plan")
+			return probeRollback
+		}), probeRollback)
+	})
+
 	// Pin the same session across two transactions to detect a leaked key.
 	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
 		require.NoError(t, conn.Transaction(func(tx *gorm.DB) error {
@@ -242,19 +284,40 @@ func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
 	// The actor holds no planning grant on project-b, so its key is never bound.
 	foreignTarget := f.record
 	foreignTarget.Project = "project-b"
-	taken()
-	_, err = scoped.RecordPlan(t.Context(), foreignTarget, f.actor, BuildCatalog(f.record.Spec.ImageVersion))
-	require.ErrorIs(t, err, ErrNotFound)
-	for _, s := range taken() {
-		require.NotContains(t, s, "devicechain.adoption_key", "a refused actor must not bind a project key")
+	checkRefusal := func(t *testing.T, run func() error) {
+		t.Helper()
+		taken()
+		require.ErrorIs(t, run(), ErrNotFound)
+		stmts := taken()
+		require.Contains(t, strings.Join(stmts, "\n"), "FROM provider_project_grants", "the grant must be checked")
+		for _, s := range stmts {
+			require.NotContains(t, s, "devicechain.adoption_key", "a refused actor must not bind a project key")
+		}
 	}
+	areas := BuildCatalog(f.record.Spec.ImageVersion)
+	checkRefusal(t, func() error {
+		_, err := scoped.RecordPlan(t.Context(), foreignTarget, f.actor, areas)
+		return err
+	})
 
-	f.h, err = NewHandler(NewPostgresStore(db).WithAdoptionKeys(map[string]string{"project-a": keyA}), previewActor, BuildCatalog(f.record.Spec.ImageVersion), time.Minute)
+	f.h, err = NewHandler(scoped, previewActor, areas, time.Minute)
 	require.NoError(t, err)
 	digest := f.plan(t)
 	bindsAfterGrant(t, taken())
+	t.Run("refused-acceptance", func(t *testing.T) {
+		refused := f.actor
+		refused.Subject = "actor-without-grant"
+		checkRefusal(t, func() error {
+			return scoped.AcceptPlan(t.Context(), "project-a", refused, digest, areas, time.Minute)
+		})
+	})
 	previewRequest(t, f.h, http.MethodPost, "/instance-adoptions", map[string]string{"digest": digest}, http.StatusNoContent)
 	bindsAfterGrant(t, taken())
+	t.Run("refused-management", func(t *testing.T) {
+		checkRefusal(t, func() error {
+			return scoped.AuthorizeManagement(t.Context(), "project-a", f.record.ID, digest, f.actor)
+		})
+	})
 	var accepted bool
 	require.NoError(t, env.Gorm.Raw(`SELECT p.consumed_at IS NOT NULL AND i.adopted AND a.actor_sid = ?
 		FROM provider_adoption_plans p JOIN provider_adoptions a ON a.plan_digest = p.digest

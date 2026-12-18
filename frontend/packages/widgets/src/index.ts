@@ -133,6 +133,7 @@ export { ImageHotspotActionsProvider, type ImageHotspotAction } from './widgets/
 export { markdownWidget } from './widgets/markdown-registration';
 export { eventLogWidget } from './widgets/event-log-registration';
 export { readDeviceEventPage, type DeviceEventPage, type DeviceEventRow, type EventPageReader } from './event-page';
+export { alarmTimelineWidget, presenceTransitionsWidget } from './widgets/incident-registration';
 export { AlarmTable } from './widgets/alarm-table';
 export { AlarmCount } from './widgets/alarm-count';
 export { AlarmSeverity } from './widgets/alarm-severity';

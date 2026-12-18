@@ -58,6 +58,22 @@ func plan(part string, implemented []string) ([]string, error) {
 	return selected, nil
 }
 
+func replayComplete(replayStatus, witnessStatus, replayStages, witnessStages string) error {
+	if replayStatus != "0" || witnessStatus != "0" {
+		return fmt.Errorf("verify workers failed: replay exit %s, witnesses exit %s", replayStatus, witnessStatus)
+	}
+	var witnesses []string
+	for _, s := range manifest {
+		if s.part == "replay" && s.name != "replay" {
+			witnesses = append(witnesses, s.name)
+		}
+	}
+	if replayStages != "replay" || !slices.Equal(strings.Fields(witnessStages), witnesses) {
+		return fmt.Errorf("incomplete verify workers: replay reported %q, witnesses reported %q", replayStages, witnessStages)
+	}
+	return nil
+}
+
 type job struct {
 	Result  string
 	Outputs map[string]string
@@ -124,6 +140,14 @@ func run(args []string) error {
 		}
 		return err
 	}
+	if len(args) == 5 && args[0] == "replay-complete" {
+		if err := replayComplete(args[1], args[2], args[3], args[4]); err != nil {
+			return err
+		}
+		fmt.Println(args[3])
+		fmt.Println(args[4])
+		return nil
+	}
 	if slices.Equal(args, []string{"complete"}) {
 		var jobs map[string]job
 		if err := json.Unmarshal([]byte(os.Getenv("NEEDS")), &jobs); err != nil {
@@ -131,7 +155,7 @@ func run(args []string) error {
 		}
 		return complete(jobs)
 	}
-	return fmt.Errorf("usage: verifyplan plan PART STAGE_FUNCTION... | complete")
+	return fmt.Errorf("usage: verifyplan plan PART STAGE_FUNCTION... | replay-complete REPLAY_STATUS WITNESS_STATUS REPLAY_STAGES WITNESS_STAGES | complete")
 }
 
 func main() {

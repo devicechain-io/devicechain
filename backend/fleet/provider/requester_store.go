@@ -34,6 +34,9 @@ type requesterStore interface {
 	reserve(context.Context, opjournal.Operation, *delivery, InventoryRecord) error
 }
 
+// Before enabling delivery under a non-owner login with adoption RLS, bind the
+// authorized project's key inside a top-level transaction for Get and reservation.
+// The store used in write needs to carry the configured adoption keys into that transaction.
 type deliveryStore struct {
 	*PostgresStore
 }

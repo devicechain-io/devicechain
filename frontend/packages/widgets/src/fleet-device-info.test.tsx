@@ -141,7 +141,7 @@ describe('fleet device columns', () => {
     fireEvent.click(button);
     expect(header.getAttribute('aria-sort')).toBe('descending');
     expect(devices(container)).toEqual(['a', 'b', 'c']);
-    fireEvent.click(screen.getByRole('button', { name: 'Export data' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Export data' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Download CSV' }));
     await vi.waitFor(() => expect(saved).toHaveLength(1));
     const csv = new TextDecoder().decode(await saved[0].arrayBuffer()).trimEnd().split('\r\n');

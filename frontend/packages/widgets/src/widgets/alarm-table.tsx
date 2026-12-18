@@ -282,9 +282,28 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
   const drillTo = openBoard ?? (select && selectionTarget
     ? (deviceToken: string) => select({ slot: selectionTarget, binding: { kind: 'device', deviceToken } })
     : undefined);
+  const title = optString(widget.options, 'title');
+  const tab = tabs.find(({ token }) => token === selectedType);
 
   return (
-    <WidgetFrame title={optString(widget.options, 'title')} flush>
+    <WidgetFrame title={title} flush boardExportRows={loading || dropped ? undefined : async () => {
+      const { roundTo } = await import('../history-model');
+      return {
+        name: [title || widget.id, tab?.name ?? tab?.token].filter(Boolean).join('-'),
+        columns: [
+          rowStrings.severity, rowStrings.status, rowStrings.originator,
+          ...(typeColumn ? [strings.deviceType] : []),
+          rowStrings.alarm, rowStrings.value, rowStrings.raised,
+        ],
+        rows: alarms.map((alarm) => [
+          strings.severity[alarm.severity] ?? severityLabel(alarm.severity),
+          statusLabel(alarm, rowStrings),
+          alarm.originatorToken ?? alarm.originatorType,
+          ...(typeColumn ? [alarm.deviceType?.name ?? alarm.deviceType?.token] : []),
+          alarm.alarmKey, alarm.lastValue === null ? null : roundTo(alarm.lastValue, precision), alarm.raisedTime,
+        ]),
+      };
+    }}>
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
         {stripShown && typeTabs ? (
           <AlarmTypeTabsStrip

@@ -215,7 +215,7 @@ flags: 41
 
 --ui
   type: string
-  default: "plain"
+  default: "auto"
   usage: how the install presents itself: plain (the text output dcctl has always printed), tui (a full-screen terminal UI, when stdin, stdout and stderr are all an interactive terminal; otherwise plain, unchanged), or auto (the terminal UI on an interactive terminal, and plain everywhere else, including with --yes or --dev). --dry-run is always plain
 
 --version
