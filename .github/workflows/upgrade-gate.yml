@@ -322,11 +322,9 @@ jobs:
 
       # dcctl's infrastructure step shells out to `tofu`. tofu_wrapper off so
       # exec.LookPath finds the real binary rather than the action's shim.
-      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+      - uses: ./.github/actions/setup-tofu
         with:
           tofu_version: 1.10.10
-          tofu_wrapper: false
-          checksums: 6c839b92be842e190083a1616226191f6d61bc4b7be5f5a30f09851b5318234c
 
       # Both CLIs resolve tofu on PATH. Only init fetches providers. All stateful
       # commands exec the installed binary directly on their first invocation.
