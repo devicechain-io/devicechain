@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -33,7 +36,11 @@ type adoptionFixture struct {
 
 func newAdoptionFixture(t *testing.T) adoptionFixture {
 	t.Helper()
-	db := pgtest.OpenArea(t, "fleet").Gorm
+	return seedAdoptionFixture(t, pgtest.OpenArea(t, "fleet").Gorm)
+}
+
+func seedAdoptionFixture(t *testing.T, db *gorm.DB) adoptionFixture {
+	t.Helper()
 	require.NoError(t, gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).Migrate())
 	require.NoError(t, db.Exec(`INSERT INTO provider_projects (id) VALUES ('project-a'), ('project-b')`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO provider_clusters (id, project_id, registered_enrollment_uid)
@@ -64,6 +71,64 @@ func (f adoptionFixture) plan(t *testing.T) string {
 	require.NoError(t, json.Unmarshal(body, &p))
 	require.NotEmpty(t, p.Digest)
 	return p.Digest
+}
+
+func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
+	env := pgtest.OpenArea(t, "fleet")
+	f := seedAdoptionFixture(t, env.Gorm)
+	role := env.Name + "_provider"
+	const password = "fleetpg-chart-test"
+	require.NoError(t, env.Gorm.Exec("CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'").Error)
+	t.Cleanup(func() {
+		require.NoError(t, env.Gorm.Exec("DROP OWNED BY "+role).Error)
+		require.NoError(t, env.Gorm.Exec("DROP ROLE "+role).Error)
+	})
+
+	readme, err := os.ReadFile("../../../deploy/helm/devicechain-fleet/README.md")
+	require.NoError(t, err)
+	_, block, found := strings.Cut(strings.ReplaceAll(string(readme), "\r\n", "\n"), "```sql\n")
+	require.True(t, found, "chart README must supply the provider grants")
+	grants, _, found := strings.Cut(block, "```")
+	require.True(t, found, "chart README must close its provider grant block")
+	grants = strings.TrimSuffix(strings.TrimSpace(grants), ";")
+	for grant := range strings.SplitSeq(grants, ";") {
+		require.NoError(t, env.Gorm.Exec(strings.ReplaceAll(grant, "TO fleet_provider", "TO "+role)).Error)
+	}
+
+	dsn, err := url.Parse(env.DSN)
+	require.NoError(t, err)
+	dsn.User = url.UserPassword(role, password)
+	params := dsn.Query()
+	params.Set("search_path", "fleet")
+	dsn.RawQuery = params.Encode()
+	db, err := gorm.Open(postgres.Open(dsn.String()), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	var loggedIn bool
+	require.NoError(t, db.Raw("SELECT current_user = ? AND session_user = ? AND NOT rolsuper FROM pg_roles WHERE rolname = current_user",
+		role, role).Scan(&loggedIn).Error)
+	require.True(t, loggedIn, "adoption must run through the non-superuser chart login")
+
+	f.h, err = NewHandler(NewPostgresStore(db), previewActor, BuildCatalog(f.record.Spec.ImageVersion), time.Minute)
+	require.NoError(t, err)
+	digest := f.plan(t)
+	previewRequest(t, f.h, http.MethodPost, "/instance-adoptions", map[string]string{"digest": digest}, http.StatusNoContent)
+	var accepted bool
+	require.NoError(t, env.Gorm.Raw(`SELECT p.consumed_at IS NOT NULL AND i.adopted AND a.actor_sid = ?
+		FROM provider_adoption_plans p JOIN provider_adoptions a ON a.plan_digest = p.digest
+		JOIN provider_instances i ON i.id = p.instance_id WHERE p.digest = ?`, f.actor.Sid, digest).Scan(&accepted).Error)
+	require.True(t, accepted, "acceptance must persist the review, its sign-in and the observe-only marker")
+
+	for _, statement := range []string{
+		"UPDATE provider_project_grants SET permission = permission WHERE false",
+		"UPDATE provider_clusters SET registered_enrollment_uid = registered_enrollment_uid WHERE false",
+		"UPDATE provider_instances SET spec = spec WHERE false",
+		"INSERT INTO provider_management_authorizations DEFAULT VALUES",
+	} {
+		require.Equal(t, "42501", rdb.SQLState(db.Exec(statement).Error), statement)
+	}
 }
 
 func TestFleetPGAcceptOnceAcrossDiscovery(t *testing.T) {

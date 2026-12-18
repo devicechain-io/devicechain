@@ -272,7 +272,7 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 23 12 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 24 13 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 41 22 &&

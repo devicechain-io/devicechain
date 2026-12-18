@@ -462,7 +462,8 @@ CREATE TABLE fleet.provider_clusters (
  current_enrollment_uid text DEFAULT ''::text NOT NULL,
  enrollment_verified boolean DEFAULT false NOT NULL,
  connected boolean DEFAULT false NOT NULL,
- checked_at timestamp with time zone
+ checked_at timestamp with time zone,
+ adoption_lock boolean GENERATED ALWAYS AS (true) STORED
 );
 CREATE TABLE fleet.provider_instance_operation_approvals (
  operation_id text NOT NULL,
@@ -569,7 +570,8 @@ CREATE TABLE fleet.provider_project_grants (
  issuer text NOT NULL,
  subject text NOT NULL,
  incarnation text NOT NULL,
- permission text NOT NULL
+ permission text NOT NULL,
+ adoption_lock boolean GENERATED ALWAYS AS (true) STORED
 );
 CREATE TABLE fleet.provider_projects (
  id text NOT NULL
