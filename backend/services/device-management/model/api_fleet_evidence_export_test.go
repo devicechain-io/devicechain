@@ -30,6 +30,22 @@ func TestFleetEvidenceRequiresTenant(t *testing.T) {
 	require.ErrorIs(t, err, ErrFleetEvidenceUnavailable)
 }
 
+func TestFleetEvidenceExportRefusesImportKind(t *testing.T) {
+	s := newFleetEvidenceTestSnapshot(t)
+	api, ctx, _ := fleetEvidenceTestApi(t, s)
+	var raw bytes.Buffer
+	_, err := api.WriteFleetEvidenceBody(ctx, s.operation.Token, fleetEvidenceTestIssuer, &raw)
+	require.NoError(t, err)
+	require.NotEmpty(t, raw.Bytes())
+	raw.Reset()
+
+	// Keep an otherwise exportable tuple to exercise the kind gate independently of protocol and target.
+	require.NoError(t, s.tx.Model(&FleetOperation{}).Where("id = ?", s.operation.ID).Update("kind", "devices.import").Error)
+	_, err = api.WriteFleetEvidenceBody(ctx, s.operation.Token, fleetEvidenceTestIssuer, &raw)
+	require.Equal(t, ErrFleetEvidenceUnavailable, err)
+	require.Empty(t, raw.Bytes())
+}
+
 type fleetEvidenceTestPostgres struct{ gorm.Dialector }
 
 func (fleetEvidenceTestPostgres) Name() string { return "postgres" }
