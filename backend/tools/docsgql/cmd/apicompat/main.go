@@ -3,14 +3,16 @@
 
 // Command apicompat is the API-stability gate for the surfaces beyond GraphQL (which
 // cmd/sdlcompat covers): the dcctl command tree, the device wire contract, the device
-// topic layout, and - report only - the Helm values schema and the Instance CRDs.
+// topic layout, the Instance v1 CRD, and report-only schemas.
 //
 //	apicompat cli      -baseline vX.Y.Z (-base <tree> | -base-json <file>) [-head <tree> | -head-json <file>]
 //	apicompat topics   -baseline vX.Y.Z (-base <tree> | -base-json <file>) [-head <tree> | -head-json <file>]
 //	apicompat contract -baseline vX.Y.Z -base <tree> [-head <tree>]
+//	apicompat instance-v1 -base <snapshot> [-head <tree>] [-source <tree>]
 //	apicompat reports  -base <tree> [-head <tree>]
 //	apicompat export-cli    -tree <tree> -out <file>
 //	apicompat export-topics -tree <tree> -out <file>
+//	apicompat export-instance-v1 -tree <tree> -out <file>
 //
 // A <tree> is a directory laid out like the repository (hack/check-cli-compat.sh and
 // hack/check-schema-compat.sh extract the baseline release into one with git archive);
@@ -44,7 +46,7 @@ const (
 
 func main() {
 	if len(os.Args) < 2 {
-		fail(fmt.Errorf("usage: apicompat cli|topics|contract|reports|export-cli|export-topics ..."))
+		fail(fmt.Errorf("usage: apicompat cli|topics|contract|instance-v1|reports|export-cli|export-topics|export-instance-v1 ..."))
 	}
 	sub, args := os.Args[1], os.Args[2:]
 	switch sub {
@@ -76,9 +78,11 @@ func main() {
 			})
 	case "contract":
 		runContract(args)
+	case "instance-v1":
+		runInstanceV1(args)
 	case "reports":
 		runReports(args)
-	case "export-cli", "export-topics":
+	case "export-cli", "export-topics", "export-instance-v1":
 		fs := flag.NewFlagSet(sub, flag.ExitOnError)
 		tree := fs.String("tree", "", "repository tree to export from")
 		out := fs.String("out", "", "file to write")
@@ -87,8 +91,11 @@ func main() {
 			fail(fmt.Errorf("-tree and -out are both required"))
 		}
 		fn := export.CommandTree
-		if sub == "export-topics" {
+		switch sub {
+		case "export-topics":
 			fn = export.DeviceTopics
+		case "export-instance-v1":
+			fn = exportInstanceV1
 		}
 		if err := fn(*tree, *out); err != nil {
 			fail(err)
@@ -273,7 +280,7 @@ func runReports(args []string) {
 		show("Helm values schema", jsonschema.Compare("values.schema.json", bv, hv))
 	}
 
-	// Instance CRDs, one report per file and version.
+	// CRD versions outside the Instance v1 guard.
 	bfiles, _ := filepath.Glob(filepath.Join(*base, filepath.FromSlash(crdDir), "*.yaml"))
 	hfiles, _ := filepath.Glob(filepath.Join(*head, filepath.FromSlash(crdDir), "*.yaml"))
 	if len(hfiles) == 0 {
@@ -299,6 +306,9 @@ func runReports(args []string) {
 			fail(fmt.Errorf("working tree: %w", err))
 		}
 		for _, ver := range jsonschema.SortedVersions(bcrd) {
+			if name == jsonschema.InstanceCRD && ver == "v1" {
+				continue
+			}
 			h, ok := hcrd[ver]
 			if !ok {
 				fmt.Printf("REPORT breaking  %s: version %s is gone\n", name, ver)

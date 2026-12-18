@@ -251,6 +251,8 @@ backend/tools/apiprobe/tenant_admin_rows_test.go
 backend/tools/docsgql/apicompat/export/export.go
 backend/tools/docsgql/apicompat/export/export_test.go
 backend/tools/docsgql/apicompat/jsonschema/jsonschema_test.go
+backend/tools/docsgql/cmd/apicompat/instance.go
+backend/tools/docsgql/cmd/apicompat/instance_test.go
 backend/tools/docsgql/cmd/apicompat/main.go
 backend/tools/docsgql/cmd/decoderfuncs/main.go
 backend/tools/docsgql/cmd/sdlcompat/main.go

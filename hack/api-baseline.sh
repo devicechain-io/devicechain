@@ -198,7 +198,7 @@ verdict() {
   case "$3" in
     0) return 0 ;;
     1)
-      echo "::error::the $1 no longer matches $2, or a declaration is invalid. The FAIL lines above name each element and the line that would declare it." >&2
+      echo "::error::the $1 no longer matches $2. See the FAIL lines above for the changed elements or declaration errors." >&2
       return 1
       ;;
     *)
