@@ -77,7 +77,7 @@ conoce la versión rechaza el archivo en lugar de adivinar.
 **Instance v1 está en vista previa en v1.10; queda cubierta desde v2.0.** Este compromiso es prospectivo.
 La promesa existente sobre status continúa: todos sus campos son opcionales, los cambios solo añaden
 elementos y los lectores tratan los tipos y motivos de condiciones desconocidos como Unknown.
-Instance `v1beta1` seguirá ofreciéndose durante toda la serie v2.x y se declarará obsoleta en v2.0.
+La versión `v1beta1` de Instance está obsoleta desde v2.0 y sigue disponible durante toda la serie v2.x. Usa `core.devicechain.io/v1` en los manifiestos de Instance.
 `spec.grafanaSSO`, `spec.compact` y el tipo `InstanceConfiguration` no se eliminan en v2.0.
 Siguen disponibles mientras están obsoletos; su eliminación es un proyecto de v3 y debe respetar las
 dos versiones menores de obsolescencia descritas en [Obsolescencia](#deprecation).

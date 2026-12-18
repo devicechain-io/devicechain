@@ -60,7 +60,7 @@ v1.0.0 之前，本页内容均不适用。v1.0.0 之前的发布可能改变什
 
 **Instance v1 在 v1.10 中为预览；从 v2.0 起受保障。** 这是一项面向未来的承诺。
 现有的 status 承诺继续有效：所有 status 字段均可选，只允许添加内容，读取方将未知的条件类型和原因视为 Unknown。
-Instance `v1beta1` 将在整个 v2.x 系列继续提供服务，并计划在 v2.0 中弃用。
+Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供服务。请在 Instance 清单中使用 `core.devicechain.io/v1`。
 v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration` 类型。
 它们在弃用期间仍然可用；移除属于 v3 的工作，且必须满足[弃用](#deprecation)章节规定的两个次版本的弃用期。
 自 v1.16 起，`dcctl install` 会以 `v1` 存储 Instance 的新写入；现有 Instance 会在下一次写入时转为 `v1` 存储，两个版本均继续提供服务。
