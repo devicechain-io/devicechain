@@ -3074,6 +3074,39 @@ type Device implements Model & TokenReference & NamedEntity & MetadataEntity & E
     so it does not reveal whether a position exists.
     """
     positionWithheld: Boolean!
+    """
+    The eSIM inventory last recorded for the unit in service. Null when none is recorded, which
+    includes after replaceDevice until the new unit is observed. Also null to a caller without
+    device:read.
+    """
+    esim: ESIMInventory
+}
+
+"""Origin of an eSIM inventory observation."""
+enum ESIMInventorySource {
+    """Inventory seeded by an operator."""
+    OPERATOR_SEED
+    """Inventory observed by the device."""
+    DEVICE_REPORT
+}
+
+"""
+The eUICC and active profile from a single observation. A value the observation did not include
+is null; it is never carried over from an earlier one.
+"""
+type ESIMInventory {
+    """The eUICC identifier. Masked to its last four digits unless the caller holds device:esim:identifiers:read."""
+    eid: String
+    """The identifier (ICCID) of the active profile. Masked to its last four digits unless the caller holds device:esim:identifiers:read."""
+    iccid: String
+    """The active profile label, if supplied."""
+    activeProfile: String
+    """The connectivity provider label, if supplied."""
+    connectivityProvider: String
+    """The source of the observation."""
+    source: ESIMInventorySource!
+    """The observation time as an RFC 3339 timestamp."""
+    observedAt: String!
 }
 
 """Where an installed position came from."""
@@ -3418,6 +3451,14 @@ input DeviceSearchCriteria {
     INVALID_VALUE, and a caller limited to part of the tenant is refused.
     """
     alias: DeviceAliasInput
+    """Filter by whether eSIM inventory has been recorded."""
+    hasEsim: Boolean
+    """Match the observed connectivity provider label exactly."""
+    esimProvider: String
+    """Match a full eUICC identifier of 32 digits. Requires device:esim:identifiers:read."""
+    eid: String
+    """Match a full active profile identifier of 18 to 20 digits. Requires device:esim:identifiers:read."""
+    iccid: String
 }
 
 """Which customer's devices to return, and the page."""
@@ -9774,7 +9815,8 @@ type Mutation {
     the outgoing unit could authenticate with, mints one for the incoming unit and writes an append-
     only replacement record, all in one transaction. The device's history, alarms, relationships,
     group membership and command vocabulary carry forward because none of them are touched. The new
-    credential's secret material is readable only in this response. Requires device:write.
+    credential's secret material is readable only in this response. The outgoing unit's eSIM
+    inventory is cleared. Requires device:write.
     """
     replaceDevice(
         """The surviving device and the credential for the incoming unit."""

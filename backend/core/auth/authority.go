@@ -133,6 +133,9 @@ const (
 	DeviceRead  Authority = "device:read"
 	DeviceWrite Authority = "device:write"
 
+	// DeviceESIMIdentifiersRead permits full EID and ICCID reads and exact matching.
+	DeviceESIMIdentifiersRead Authority = "device:esim:identifiers:read"
+
 	// FleetOperate is reserved for starting, pausing, resuming and aborting fleet
 	// operations over a tenant's devices, in addition to each effect's own authority.
 	//
@@ -565,6 +568,9 @@ var vocabulary = map[Authority]Tiers{
 	DeviceWrite: tenant,
 	EventRead:   tenant,
 	StateRead:   tenant,
+
+	DeviceESIMIdentifiersRead: tenant,
+
 	// A demotion writes one tenant's own projection rows. Tenant-tier is what makes
 	// it reachable at all from the data plane the mutation is served on; the reason
 	// it is not simply state:read is on the constant.

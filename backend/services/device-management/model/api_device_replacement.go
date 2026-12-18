@@ -146,9 +146,9 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 		// sees the credential the first one minted, so it retires that too. Exactly one
 		// live credential, both swaps journalled.
 		//
-		// It is a LOCK, not a write: the devices row is read FOR UPDATE and never
-		// modified, so this does not violate the promise that a replacement leaves the
-		// identity untouched.
+		// The only write to the devices row in this transaction forgets the outgoing unit's
+		// eSIM inventory below. That describes the hardware and is no part of the identity
+		// this operation promises to leave untouched.
 		//
 		// 🔴 THE SQLITE HARNESS CANNOT MEASURE THIS, and that is a property of locks
 		// rather than a gap to be closed here. glebarez/sqlite registers a "FOR" clause
@@ -161,6 +161,13 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ?", device.ID).First(&locked).Error; err != nil {
 			return err
+		}
+
+		// An unrecorded inventory is left alone, so an ordinary replacement writes nothing here.
+		if locked.ESIM.ObservedAt != nil {
+			if err := clearESIMOnTx(tx, device.ID); err != nil {
+				return err
+			}
 		}
 
 		// Every live, enabled credential this device holds, with no page. This is a raw
@@ -219,6 +226,10 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 	// The unit taken out of service held a session on its old credentials: end it, so the
 	// replacement hardware is the only thing that is that device.
 	kickErr := api.endDeviceSessions(ctx, device.TenantId, messaging.SessionKickDeviceReplaced, device.Token)
+
+	// The device was read before the transaction cleared this; the caller must not be shown the
+	// retired unit's inventory as the replacement's.
+	device.ESIM = ESIMInventory{}
 
 	// Attach the device the record points at, AFTER the transaction so no write can
 	// go through the association. The row is created with the association omitted —
