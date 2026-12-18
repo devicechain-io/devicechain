@@ -102,6 +102,14 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
 };
 
 export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  map: {
+    colorBy: 'Colour device markers by a measurement band, the most severe active device alarm, or online/offline status. Unset keeps the default marker.',
+    measurement: 'The measurement used for bands. Unset uses the first measurement on the datasource.',
+    thresholds: 'Bands for marker colour by measurement. Each threshold starts a band at its value.',
+    rotateByHeading: 'Draw an arrow pointing in the direction reported by the device fix. A fix without heading stays a dot.',
+    labelMeasurement: 'The measurement whose value is printed beside each device marker. A one-minute average from stored history is prefixed with ≈ until a live reading arrives. Blank hides the label.',
+    showInstalledLocations: 'Add visible installed asset positions and area boundary markers. Requires installed location access and a data source that supports the layer.',
+  },
   'fleet-table': {
     'thresholds.measurement': 'The measurement or numeric metadata column to colour. Use metadata:<key> for metadata.',
     sortBy: 'Measurement name, presence, lastSeen, deviceType, location, area, or metadata:<key>. Blank orders by device name.',

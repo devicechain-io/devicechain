@@ -827,6 +827,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     subscribeCommands(subscription: CommandSubscription, sink: CommandStreamSink): () => void;
     private resolveCommandScope;
     private queryCommands;
+    readMapEntityLocations(): Promise<MapEntityLocations>;
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
     private resolveLocationScope;
     private queryLocations;
@@ -1496,6 +1497,27 @@ export declare const MIN_ABSOLUTE_SPAN_SECONDS = 60;
 
 ```ts
 export declare const MIN_TIME_RANGE_SECONDS = 60;
+```
+
+## `.:MapEntityLocation`
+
+```ts
+export interface MapEntityLocation {
+    kind: 'asset' | 'area';
+    token: string;
+    name: string | null;
+    latitude: number;
+    longitude: number;
+}
+```
+
+## `.:MapEntityLocations`
+
+```ts
+export interface MapEntityLocations {
+    locations: readonly MapEntityLocation[];
+    status: 'ready' | 'partial' | 'forbidden' | 'unavailable';
+}
 ```
 
 ## `.:MeasurementAggregate`
@@ -2758,6 +2780,7 @@ export interface WidgetDataSource {
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;
     subscribeCommands(subscription: CommandSubscription, sink: CommandStreamSink): () => void;
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
+    readMapEntityLocations?(): Promise<MapEntityLocations>;
     isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
     isDatasourceSupported?(datasource: DatasourceSelector | undefined): Promise<boolean>;
     now?(): number;

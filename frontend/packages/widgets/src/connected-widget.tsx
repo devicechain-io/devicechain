@@ -74,6 +74,7 @@ import type { HistoryFeedProps } from './history-feed';
 import type { PresenceFeedProps } from './presence-feed';
 import { narrowActions, narrowCandidates, narrowSelect } from './widget-host';
 import { ImageHotspotSource } from './widgets/image-hotspots';
+import { MapDataSourceContext } from './map-runtime-context';
 import { DeviceInfoSource } from './device-info-source';
 
 export interface ConnectedWidgetProps {
@@ -530,7 +531,8 @@ function LocationConnectedWidget({ widget, hub, Component, actions }: ChannelPro
   // part of what the widget asks the platform for.
   const range = useWidgetTimeRange();
   const live = useLocationStream(hub, { datasource: widget.datasource });
-  const data = useHeld(live, range?.paused === true, (s) => !s.loading);
+  const held = useHeld(live, range?.paused === true, (s) => !s.loading && !s.forbidden);
+  const data = live.forbidden ? live : held;
 
   // Same rule as the alarm channel: show the error pane ONLY when there is nothing to
   // display. Once a snapshot has loaded, a later transient poll error keeps the last
@@ -544,7 +546,11 @@ function LocationConnectedWidget({ widget, hub, Component, actions }: ChannelPro
   if (data.error && data.locations.length === 0) {
     return <WidgetErrorFrame widget={widget} error={data.error} />;
   }
-  return <Component widget={widget} data={data} actions={actions} />;
+  return (
+    <MapDataSourceContext.Provider value={hub}>
+      <Component widget={widget} data={data} actions={actions} />
+    </MapDataSourceContext.Provider>
+  );
 }
 
 // The body of every state pane below: a centered, muted column.
