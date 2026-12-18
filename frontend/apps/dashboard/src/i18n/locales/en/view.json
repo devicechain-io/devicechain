@@ -1,5 +1,12 @@
 {
   "boardBack": "Back to previous board",
+  "boardRefresh": "Refresh data",
+  "boardLastUpdated": "Last updated {{time}}",
+  "boardStale": "Data is stale. A refresh failed.",
+  "boardDownload": "Download board data",
+  "boardDownloading": "Preparing download…",
+  "boardDownloadEmpty": "No visible widget data is ready to download.",
+  "boardDownloadFailed": "The board download failed. Try again.",
   "shareTitle": "Shared dashboard",
   "shareUnavailable": "This share link is unavailable.",
   "shareReadFailed": "Could not load the dashboard. Try refreshing.",

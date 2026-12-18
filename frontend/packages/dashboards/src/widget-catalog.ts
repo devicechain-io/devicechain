@@ -58,7 +58,7 @@ const SELECTOR_KINDS = ['device', 'anchor', 'slot'];
 
 // The keys each channel's binding policy may carry, mirroring ChannelBindingPolicy.
 const BINDING_KEYS: Record<WidgetChannel, readonly string[]> = {
-  measurement: ['window', 'windowSeconds', 'members', 'presence', 'history', 'hostRead'],
+  measurement: ['window', 'windowSeconds', 'members', 'presence', 'history', 'distribution', 'hostRead'],
   alarm: ['pageSize', 'state', 'severity', 'acknowledged', 'groupBy', 'countBySeverity', 'deviceType'],
   control: ['pageSize'],
   location: [],
@@ -468,6 +468,11 @@ function checkBinding(binding: unknown, channel: WidgetChannel, specs: WidgetOpt
     if (flag !== undefined && !(isRecord(flag) && flag.const === true && Object.keys(flag).length === 1)) {
       add(`binding.${key}`, 'must be { const: true }');
     }
+  }
+  const distribution = binding.distribution;
+  if (distribution !== undefined &&
+      !(isRecord(distribution) && (distribution.const === 'raw' || distribution.const === 'daily') && Object.keys(distribution).length === 1)) {
+    add('binding.distribution', 'must be { const: "raw" } or { const: "daily" }');
   }
   modeBinding('members');
   modeBinding('groupBy');

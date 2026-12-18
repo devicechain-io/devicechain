@@ -300,6 +300,16 @@ export type BindParamIssue = {
 };
 ```
 
+## `.:BoardFreshness`
+
+```ts
+export interface BoardFreshness {
+    lastUpdated: number | null;
+    stale: boolean;
+    canRefresh: boolean;
+}
+```
+
 ## `.:BoardRecording`
 
 ```ts
@@ -342,6 +352,24 @@ export interface BoardRecording {
         events: RecordedAlarmEvent[];
     };
     locations: RecordedLocationColumns;
+}
+```
+
+## `.:BoardRefresh`
+
+```ts
+export declare class BoardRefresh {
+    private readonly feeds;
+    private readonly listeners;
+    private state;
+    readonly snapshot: () => BoardFreshness;
+    readonly subscribe: (listener: () => void) => (() => void);
+    refresh(): void;
+    watch(reload?: () => void): {
+        settle: (outcome: 'ready' | 'failed' | 'unavailable') => void;
+        dispose: () => void;
+    };
+    private publish;
 }
 ```
 
@@ -510,6 +538,7 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
     });
     presence?: ConstBinding<true>;
     history?: ConstBinding<true>;
+    distribution?: ConstBinding<'raw' | 'daily'>;
     hostRead?: ConstBinding<true>;
 } : C extends 'alarm' ? {
     pageSize: PageSize<S>;
@@ -790,6 +819,9 @@ export declare class DashboardDefinitionError extends Error {
 
 ```ts
 export declare class DashboardHub implements WidgetDataSource, WidgetActions {
+    private refreshTracker?;
+    get boardRefresh(): BoardRefresh | undefined;
+    enableBoardRefresh(): BoardRefresh;
     private readonly resolver;
     private readonly authorities;
     private readonly alarmReconcilers;
@@ -818,6 +850,10 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private memberBuckets;
     private readonly bucketReads;
     latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
+    rawMeasurementValues(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
+        values: number[];
+        truncated: boolean;
+    }>;
     bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     private readBuckets;
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;
@@ -1915,6 +1951,12 @@ export interface PresenceSink {
 }
 ```
 
+## `.:RAW_MEASUREMENT_ROW_LIMIT`
+
+```ts
+export declare const RAW_MEASUREMENT_ROW_LIMIT = 1000;
+```
+
 ## `.:RECORDED_HISTORY_WINDOW_MS`
 
 ```ts
@@ -2471,6 +2513,10 @@ export declare class SyntheticDataSource implements WidgetDataSource, WidgetActi
     acknowledgeAlarm(): Promise<void>;
     clearAlarm(): Promise<void>;
     sendCommand(): Promise<CommandDispatch>;
+    rawMeasurementValues(_deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
+        values: number[];
+        truncated: boolean;
+    }>;
     bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     private previewMembers;
     subscribeMembers(datasource: DatasourceSelector, sink: MemberSink): () => void;
@@ -2777,6 +2823,7 @@ export interface WidgetClipboard {
 
 ```ts
 export interface WidgetDataSource {
+    readonly boardRefresh?: BoardRefresh;
     subscribeWidget(datasource: DatasourceSelector, sink: WidgetStreamSink): () => void;
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;
     subscribeCommands(subscription: CommandSubscription, sink: CommandStreamSink): () => void;
@@ -2787,6 +2834,10 @@ export interface WidgetDataSource {
     now?(): number;
     bucketMeasurements?(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     latestMeasurements?(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
+    rawMeasurementValues?(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
+        values: number[];
+        truncated: boolean;
+    }>;
     subscribeMembers?(datasource: DatasourceSelector, sink: MemberSink): () => void;
     readMemberSeeds?(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
     declaredMetrics?(deviceType: string): Promise<readonly string[] | null>;

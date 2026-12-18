@@ -184,6 +184,7 @@ export { sameLabel } from './same-label';
 
 export { ConnectionTracker, OFFLINE_AFTER_MS, type ConnectionHandle, type HubConnectionState } from './connection';
 export type { MapEntityLocation, MapEntityLocations } from './map-entities';
+export { BoardRefresh, type BoardFreshness } from './board-refresh';
 
 export {
   DashboardHub,
@@ -352,6 +353,7 @@ export type {
   SeedFailure,
 } from './members';
 export { defaultHistoryWindow, fetchWidgetHistory, historyWindowFor, type HistoryWindow } from './history';
+export { RAW_MEASUREMENT_ROW_LIMIT } from './internal/latest-measurements';
 
 // The board's time range: a span, the presets a viewer picks from, pause, and the deep link.
 export {
