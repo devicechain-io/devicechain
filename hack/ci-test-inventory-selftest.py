@@ -64,6 +64,23 @@ class Inventory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"empty=\['rest'\]"):
             check(expected, shards | {"rest": [], "processor": shards["processor"] + [rest]})
 
+    def test_dm_model_moves(self):
+        model, processor = guard["DM_MODEL"], guard["DM_PROCESSOR"]
+        driver = (model, "TestFleetDriverPostgresThreeReplicasExactlyOnce2000")
+        suppression = (model, "TestSuppressionPostgresStampTransactionAndTimestampPrecision")
+        expected = {driver, suppression, (processor, "TestProcessor"),
+                    (guard["DM_MODULE"] + "/schema", "TestSchema")}
+        expected.update((model, f"Test{i}") for i in range(6))
+        shards = guard["dm_shards"](expected, {"Test1": 9000, "Test2": 8000, "Test3": 7000})
+        self.assertIn(driver, shards["processor"])
+        self.assertIn(suppression, shards["model-1"])
+
+        check = guard["check_partition"]
+        with self.assertRaisesRegex(ValueError, r"unassigned=\[.*" + driver[1]):
+            check(expected, shards | {"processor": [pair for pair in shards["processor"] if pair != driver]})
+        with self.assertRaisesRegex(ValueError, r"duplicate=\[.*" + driver[1]):
+            check(expected, shards | {"model-3": shards["model-3"] + [driver]})
+
     def test_perf(self):
         plain = listing("TestUnit")
         with patch("subprocess.check_output", side_effect=[listing("TestPerf", "TestUnit"), plain]):

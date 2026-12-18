@@ -80,6 +80,12 @@ def integration(packages, selected):
 DM_MODULE = "github.com/devicechain-io/dc-device-management"
 DM_MODEL = DM_MODULE + "/model"
 DM_PROCESSOR = DM_MODULE + "/processor"
+# The two slowest measured tests from model-3. Use the slower of the archived
+# PG16 and PG17 samples when choosing destinations (see dm-integration-timings.txt).
+DM_MODEL_MOVES = {
+    "TestFleetDriverPostgresThreeReplicasExactlyOnce2000": "processor",
+    "TestSuppressionPostgresStampTransactionAndTimestampPrecision": "model-1",
+}
 
 
 def integration_matches(tagged, required):
@@ -102,12 +108,16 @@ def check_partition(expected, shards):
 def dm_shards(expected, weights):
     timed_shards = runpy.run_path(str(Path(__file__).with_name("ci-go-batch.py")))["bootstrap_shards"]
     models = [name for pkg, name in expected if pkg == DM_MODEL]
+    model_shards = timed_shards(models, 3, weights)
     shards = {
         "rest": sorted(pair for pair in expected if pair[0] not in {DM_MODEL, DM_PROCESSOR}),
         "processor": sorted(pair for pair in expected if pair[0] == DM_PROCESSOR),
+        **{f"model-{index}": [] for index in range(1, len(model_shards) + 1)},
     }
-    for index, names in enumerate(timed_shards(models, 3, weights), 1):
-        shards[f"model-{index}"] = [(DM_MODEL, name) for name in sorted(names)]
+    # Apply the moves after dealing the model tests so they do not reshuffle the remainder.
+    for index, names in enumerate(model_shards, 1):
+        for name in sorted(names):
+            shards[DM_MODEL_MOVES.get(name, f"model-{index}")].append((DM_MODEL, name))
     check_partition(expected, shards)
     return shards
 
