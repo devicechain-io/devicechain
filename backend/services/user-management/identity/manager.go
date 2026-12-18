@@ -161,6 +161,10 @@ type SeedOAuthClient struct {
 // Manager owns native auth for the instance. Build it with NewManager, then
 // call Initialize once the database and NATS KV are available.
 type Manager struct {
+	// providerOnly marks the dedicated provider realm. It is fixed by the constructor,
+	// and an ordinary instance never sets it.
+	providerOnly bool
+
 	killPublisher KillPublisher
 	ms            *core.Microservice
 	db            *rdb.RdbManager
@@ -267,6 +271,15 @@ func NewManager(ms *core.Microservice, db *rdb.RdbManager, locker *messaging.Dis
 	return m
 }
 
+// NewProviderManager builds the manager of the dedicated provider realm, which has no
+// instance bootstrap authority. The realm is fixed before initialization and does not
+// depend on whether an issuer URL was supplied.
+func NewProviderManager(ms *core.Microservice, db *rdb.RdbManager, locker *messaging.DistributedLock, store secrets.SecretStore, accessTTL, refreshTTL time.Duration, issuer string, credentials *credential.Checker) *Manager {
+	m := NewManager(ms, db, locker, store, accessTTL, refreshTTL, issuer, BootstrapConfig{}, credentials)
+	m.providerOnly = true
+	return m
+}
+
 // initLimiters builds the in-process source limiters (sso_limiter.go, client_credentials.go).
 // A Manager built without them refuses every begin and every token request rather than
 // allowing them unmetered: the limiters' zero value is the refusing one.
@@ -357,6 +370,11 @@ func (m *Manager) Initialize(ctx context.Context, refreshKV, codesKV nats.KeyVal
 		return errNoCredentialChecker
 	}
 
+	// The provider realm starts empty. Only a separate operator bootstrap provisions its
+	// accounts; a viewer role or a wildcard administrator is never seeded.
+	if m.providerOnly {
+		return nil
+	}
 	return m.seed(ctx)
 }
 
