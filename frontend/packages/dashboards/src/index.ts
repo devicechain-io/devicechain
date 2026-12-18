@@ -352,6 +352,7 @@ export type {
   SeedFailure,
 } from './members';
 export { defaultHistoryWindow, fetchWidgetHistory, historyWindowFor, type HistoryWindow } from './history';
+export { RAW_MEASUREMENT_ROW_LIMIT } from './internal/latest-measurements';
 
 // The board's time range: a span, the presets a viewer picks from, pause, and the deep link.
 export {

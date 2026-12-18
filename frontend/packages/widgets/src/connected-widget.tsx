@@ -41,7 +41,7 @@ import {
 import { isForbiddenError } from '@devicechain/client';
 import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 
-import { alarmSubscription, commandSubscription, groupsAlarmsByDeviceType, historyMode, measurementSpan, measurementIsMembersOnly, measurementWindow, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
+import { alarmSubscription, commandSubscription, distributionMode, groupsAlarmsByDeviceType, historyMode, measurementSpan, measurementIsMembersOnly, measurementWindow, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
 import { useHeld } from './use-held';
 import { accessStrings } from './access-strings';
 import { defaultWidgetRegistry } from './default-registry';
@@ -352,7 +352,20 @@ const PresenceFeed = lazyChunk<typeof import('./widgets/presence-widgets')>(() =
 // never downloads it.
 const HistoryFeed = lazyChunk<typeof import('./widgets/history-widgets')>(() => import('./widgets/history-widgets')).component<never, HistoryFeedProps>('HistoryFeed');
 
+function DistributionConnectedWidget({ hub, widget, Component, mode }: ChannelProps & { mode: 'raw' | 'daily' }) {
+  const source = useMemo(() => ({
+    now: hub.now?.bind(hub),
+    rawMeasurementValues: hub.rawMeasurementValues?.bind(hub),
+    bucketMeasurements: hub.bucketMeasurements?.bind(hub),
+  }), [hub]);
+  return <Component widget={widget} data={{ latest: {}, samples: [], error: null }} source={source} mode={mode} />;
+}
+
 function MeasurementConnectedWidget(props: ChannelProps) {
+  const distribution = distributionMode(props.descriptor);
+  if (distribution) {
+    return <DistributionConnectedWidget {...props} mode={distribution} />;
+  }
   // A presence widget reads device-state, not readings: its own feed, whatever it is bound to (the
   // widget itself says so when a card meant for one device is bound to a group).
   if (presenceMode(props.descriptor)) {

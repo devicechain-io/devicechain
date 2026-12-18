@@ -135,6 +135,8 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
         // Makes the widget a HISTORY widget: it reads one device's stored history in time buckets over
         // its span (never the live feed), and is handed the buckets. `{ const: true }` only.
         history?: ConstBinding<true>;
+        // Reads a single measurement over the board range using the selected distribution feed.
+        distribution?: ConstBinding<'raw' | 'daily'>;
       }
     : C extends 'alarm'
       ? {

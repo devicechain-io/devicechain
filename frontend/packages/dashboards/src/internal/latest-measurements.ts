@@ -4,6 +4,7 @@
 import { gql, type TypedDocument } from '@devicechain/client';
 
 import type { HistoryWindow } from '../history';
+import { MAX_ABSOLUTE_SPAN_SECONDS } from '../time-range';
 import type { MeasurementSample } from '../types';
 
 const PROJECTED = `
@@ -38,6 +39,31 @@ const STORED = `
   { measurementEvents: { results: MeasurementSample[]; pagination: { hasMore: boolean } } },
   { criteria: Bounds & { deviceToken: string; pageNumber: number; pageSize: number; includeTotal: boolean } }
 >;
+
+export const RAW_MEASUREMENT_ROW_LIMIT = 1000;
+
+// The stored endpoint cannot filter by measurement name. A single newest-first page
+// bounds the entire read, and its hasMore flag covers even rows for other names.
+export async function readRawMeasurementValues(deviceToken: string, name: string, bounds: Bounds) {
+  const start = Date.parse(bounds.startTime);
+  const end = Date.parse(bounds.endTime);
+  if (!deviceToken.trim() || !name.trim() || !(end > start && end - start <= MAX_ABSOLUTE_SPAN_SECONDS * 1000)) {
+    throw new RangeError('A bounded raw measurement read requires a device, a name and a range of up to 31 days');
+  }
+  const { measurementEvents } = await gql('event-management', STORED, {
+    criteria: { ...bounds, deviceToken, pageNumber: 1, pageSize: RAW_MEASUREMENT_ROW_LIMIT, includeTotal: false },
+  });
+  const { results, pagination } = measurementEvents;
+  if (typeof pagination.hasMore !== 'boolean' || results.length > RAW_MEASUREMENT_ROW_LIMIT) {
+    throw new Error('Invalid raw measurement page');
+  }
+  const values = results.flatMap((row) => {
+    const at = Date.parse(row.occurredTime ?? '');
+    return row.deviceToken === deviceToken && row.name === name && at >= start && at <= end &&
+      typeof row.value === 'number' && Number.isFinite(row.value) ? [row.value] : [];
+  });
+  return { values, truncated: pagination.hasMore };
+}
 
 export async function readLatestMeasurements(
   deviceToken: string,

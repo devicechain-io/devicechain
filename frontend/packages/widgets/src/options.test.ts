@@ -24,6 +24,7 @@ import {
 } from './options';
 import { builtinWidgetCatalog } from './builtin-descriptors';
 import { WIDGET_BINDS_DATASOURCE, WIDGET_CHANNEL } from './registry';
+import { calendarHeatmapWidget, histogramWidget } from './widgets/distribution-registration';
 import { markdownWidget } from './widgets/markdown-registration';
 import { entityInfoWidget } from './widgets/entity-info-registration';
 
@@ -230,6 +231,8 @@ function optionKeysIn(relativePath: string): string[] {
 
 const sorted = (keys: Iterable<string>): string[] => [...new Set(keys)].sort();
 
+const distributionOptionSources = ['widgets/distribution-feed.tsx', 'widgets/distribution-views.tsx'];
+
 describe('the option-read scan', () => {
   // Negative control. If the pattern stops matching, every assertion below passes for the
   // wrong reason — so pin that each widget source yields reads, and that the pattern still
@@ -267,12 +270,20 @@ describe('the option-read scan', () => {
       ...SHARED_SOURCES,
       'widgets/markdown.tsx',
       ENTITY_INFO_SOURCE,
+      ...distributionOptionSources,
     ];
     expect(sorted(found)).toEqual(sorted(listed));
   });
 
   it('declares the options the namespaced Markdown widget reads', () => {
     expect(sorted(optionKeysIn('widgets/markdown.tsx'))).toEqual(sorted(Object.keys(markdownWidget.descriptor.options)));
+  });
+
+  it('declares the options that each distribution widget reads', () => {
+    const keys = sorted(distributionOptionSources.flatMap(optionKeysIn));
+    for (const { descriptor } of [histogramWidget, calendarHeatmapWidget]) {
+      expect(sorted(Object.keys(descriptor.options))).toEqual(keys);
+    }
   });
 });
 

@@ -32,7 +32,7 @@ import {
   CREATE_COMMAND,
 } from './internal/command-doc';
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
-import { readLatestMeasurements } from './internal/latest-measurements';
+import { readLatestMeasurements, readRawMeasurementValues } from './internal/latest-measurements';
 import { fetchMapEntityLocations, type MapEntityLocations } from './map-entities';
 import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
@@ -423,6 +423,12 @@ export interface WidgetDataSource {
     measurements: readonly string[],
     bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>,
   ): Promise<MeasurementSample[]>;
+  /** Numeric raw readings for one device and name in a bounded time range. Truncation includes unscanned rows of other names. */
+  rawMeasurementValues?(
+    deviceToken: string,
+    name: string,
+    bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>,
+  ): Promise<{ values: number[]; truncated: boolean }>;
   // A fleet widget's roster and live feed: the members the selector resolves to (delivered once),
   // then every member's samples, each tagged with its device. ONE subscription per widget, however
   // many members; the hub shares each member's upstream stream with every other widget on it.
@@ -702,6 +708,14 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>,
   ): Promise<MeasurementSample[]> {
     return this.seedLimiter(() => readLatestMeasurements(deviceToken, measurements, bounds));
+  }
+
+  rawMeasurementValues(
+    deviceToken: string,
+    name: string,
+    bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>,
+  ): Promise<{ values: number[]; truncated: boolean }> {
+    return this.seedLimiter(() => readRawMeasurementValues(deviceToken, name, bounds));
   }
 
   bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]> {

@@ -510,6 +510,7 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
     });
     presence?: ConstBinding<true>;
     history?: ConstBinding<true>;
+    distribution?: ConstBinding<'raw' | 'daily'>;
 } : C extends 'alarm' ? {
     pageSize: PageSize<S>;
     state?: StringOptionRef<S>;
@@ -817,6 +818,10 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private memberBuckets;
     private readonly bucketReads;
     latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
+    rawMeasurementValues(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
+        values: number[];
+        truncated: boolean;
+    }>;
     bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     private readBuckets;
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;
@@ -1914,6 +1919,12 @@ export interface PresenceSink {
 }
 ```
 
+## `.:RAW_MEASUREMENT_ROW_LIMIT`
+
+```ts
+export declare const RAW_MEASUREMENT_ROW_LIMIT = 1000;
+```
+
 ## `.:RECORDED_HISTORY_WINDOW_MS`
 
 ```ts
@@ -2470,6 +2481,10 @@ export declare class SyntheticDataSource implements WidgetDataSource, WidgetActi
     acknowledgeAlarm(): Promise<void>;
     clearAlarm(): Promise<void>;
     sendCommand(): Promise<CommandDispatch>;
+    rawMeasurementValues(_deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
+        values: number[];
+        truncated: boolean;
+    }>;
     bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     private previewMembers;
     subscribeMembers(datasource: DatasourceSelector, sink: MemberSink): () => void;
@@ -2786,6 +2801,10 @@ export interface WidgetDataSource {
     now?(): number;
     bucketMeasurements?(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     latestMeasurements?(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
+    rawMeasurementValues?(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
+        values: number[];
+        truncated: boolean;
+    }>;
     subscribeMembers?(datasource: DatasourceSelector, sink: MemberSink): () => void;
     readMemberSeeds?(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
     declaredMetrics?(deviceType: string): Promise<readonly string[] | null>;
