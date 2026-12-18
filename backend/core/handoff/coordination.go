@@ -10,7 +10,10 @@
 // device:read access to device-management (DM) is strictly read-only. DM
 // alone owns hold intents and decisions. No owner holds SQL locks over RPC.
 //
-// Pattern-exempt: protocol declarations only, with no shared helper.
+// Every field is always encoded, also when it is empty or false. A receiver
+// refuses an unused field that carries a value.
+//
+// Pattern-exempt: protocol declarations and the body rules all owners share.
 package handoff
 
 import (
@@ -56,7 +59,8 @@ type Producer struct {
 // Operation scopes a certificate to one message type and direction. DM
 // sends Intent and Decision to CD. CD returns Drained to DM. Holders send
 // ReserveRequest, Send, Settlement and Binding to CD, which alone issues
-// Reservation, Authorization and Status to the corresponding holder.
+// Reservation, Authorization and Status to the corresponding holder. The
+// reconciler sends AttemptQuery and Reconciliation to CD and gets a Status.
 type Operation string
 
 const (
@@ -70,11 +74,24 @@ const (
 	OpSettle     Operation = "SETTLE_DISPATCH"
 	OpGetAttempt Operation = "GET_DISPATCH_ATTEMPT"
 	OpStatus     Operation = "ATTEMPT_STATUS"
+	OpInspect    Operation = "INSPECT_ATTEMPT"
+	OpReconcile  Operation = "RECONCILE_ATTEMPT"
 )
+
+// WorkloadReconciler is the only workload certified for OpInspect and
+// OpReconcile, and is certified for nothing else. It never sends a command.
+// No sender, CD or DM process may hold it, nor a replacement of the holder.
+const WorkloadReconciler = "dispatch-reconciler"
 
 // Certification is signed by user-management's local issuer after verifying
 // audience-restricted workload credentials, pod, release and tenant lifecycle.
 // Neither a shared-secret subject nor a caller-supplied UID proves identity.
+//
+// A tenant being purged still needs its drain (see Gate). Until its fence is
+// planted UM certifies the operations that close and settle: SEAL, DRAINED,
+// DECISION (to finish a pending intent), SETTLE, both lookups, RECONCILE and
+// STATUS. It certifies no RESERVE, BEGIN or AUTHORIZE for that tenant. Under a
+// standing fence it certifies nothing.
 type Certification struct {
 	Issuer      string
 	IssuerKeyID string
@@ -96,7 +113,8 @@ type Certification struct {
 // by operation, sequence, phase and producer. Only identical replay is
 // idempotent. Missing, conflicting, stale or unknown evidence fails closed.
 type Envelope[T interface {
-	Intent | Drained | Decision | ReserveRequest | Reservation | Send | Authorization | Settlement | Binding | Status
+	Intent | Drained | Decision | ReserveRequest | Reservation | Send | Authorization | Settlement | Binding | Status |
+		AttemptQuery | Reconciliation
 }] struct {
 	Certificate Certification
 	IssuedAt    time.Time
@@ -125,6 +143,10 @@ const (
 // per tenant may be pending. RequestHash binds the canonical operation, scope
 // (including group version), points and lease. Bind the authenticated actor and
 // scope separately for retries. Pending is never a successful hold.
+//
+// DM stores the whole signed seal envelope with the pending intent, before it
+// first sends it. Any DM pod resumes by replaying exactly those bytes. A seal
+// signed afresh for the same intent is a different seal, and CD refuses it.
 type Intent struct {
 	Binding           Binding
 	OperationSequence int64
@@ -136,6 +158,11 @@ type Intent struct {
 
 // Drained is CD's durable receipt for the exact signed seal. Only DRAINED
 // with zero outstanding under the gate lock permits DM final validation.
+//
+// CD signs one Drained per seal and never signs it again. If every copy is
+// lost until its window has passed, DM cannot accept it as a first receipt.
+// DM then records CANCELLED, which needs no drain, and the hold is retried as
+// a new intent.
 type Drained struct {
 	Intent      Intent
 	SealHash    Digest
@@ -151,9 +178,12 @@ const (
 	Cancelled DecisionKind = "CANCELLED"
 )
 
-// Decision is DM's durable answer. COMMITTED includes the resulting claim
-// token for placement, generation and coverage epoch, and binds DrainedHash.
-// CANCELLED binds the same intent and seal even if drainage never completed.
+// Decision is DM's durable answer. COMMITTED includes the resulting
+// generation and coverage epoch, and binds DrainedHash. ClaimToken names the
+// placed claim and is empty for any other change. Generation and CoverageEpoch
+// must not decrease and at least one must increase (see Advances). CANCELLED
+// binds the same intent and seal even if drainage never completed, and has no
+// token or coordinates.
 type Decision struct {
 	Intent        Intent
 	SealHash      Digest
@@ -163,6 +193,16 @@ type Decision struct {
 	Generation    int64
 	CoverageEpoch int64
 }
+
+// Advances reports whether a COMMITTED decision moves past the coordinates of
+// the previous one. CD refuses a decision that does not.
+func (d Decision) Advances(generation, coverageEpoch int64) bool {
+	return d.Kind == Committed && d.Generation >= generation && d.CoverageEpoch >= coverageEpoch &&
+		(d.Generation > generation || d.CoverageEpoch > coverageEpoch)
+}
+
+// PurgeHeldReason is what a purge reports while an attempt is unresolved.
+const PurgeHeldReason = "DISPATCH_ATTEMPT_UNRESOLVED"
 
 // Gate is implemented by CD. Seal and BeginSend serialize at commit on the
 // same tenant row locked FOR UPDATE by every gate and reservation transition.
@@ -177,6 +217,13 @@ type Decision struct {
 // may also reopen SEALED and preserves every unresolved obligation for the
 // next seal. Atomically record the decision hash, invalidate old evidence,
 // advance the sequence once and reopen. Require a fresh primary observation.
+//
+// A tenant purge drains first. DM seals with an ordinary Intent, and only
+// after CD is DRAINED may any owner plant its fence. The purge sends no
+// Decision: CD removes the DRAINED gate with the tenant. While an attempt is
+// IN_FLIGHT or UNKNOWN the purge waits and reports PurgeHeldReason with that
+// attempt. It is never skipped. Nothing settles under a standing fence. A
+// tenant that never had a gate has nothing to drain.
 type Gate interface {
 	Seal(context.Context, Envelope[Intent]) (Envelope[Drained], error)
 	Reopen(context.Context, Envelope[Decision]) error
@@ -196,6 +243,9 @@ type Gate interface {
 // return an error and recover the durable outcome. Apply this barrier also
 // to lease extensions, holder loss and membership changes that can block a
 // send. Retry preparation if the affected scopes changed under lock.
+//
+// A placement must return its claim token. DM enforces this: RequestHash is
+// opaque, so CD cannot tell a placement from any other change.
 type Finalizer interface {
 	FinalizeHold(context.Context, Envelope[Drained]) (Envelope[Decision], error)
 }
