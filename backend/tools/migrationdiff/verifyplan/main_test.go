@@ -82,6 +82,30 @@ func TestCompletedParts(t *testing.T) {
 	}
 }
 
+func TestReplayCompletion(t *testing.T) {
+	const witnesses = "bulk_change\nclaims_journal\neffect_permit\nprotocol_storage"
+	for _, tc := range []struct {
+		name, replayStatus, witnessStatus, replayStages, witnessStages string
+		ok                                                             bool
+	}{
+		{"both workers complete", "0", "0", "replay", witnesses, true},
+		{"replay failed", "1", "0", "replay", witnesses, false},
+		{"witness failed", "0", "1", "replay", witnesses, false},
+		{"witness status missing", "0", "", "replay", witnesses, false},
+		{"replay receipt missing", "0", "0", "", witnesses, false},
+		{"witness receipt missing", "0", "0", "replay", "", false},
+		{"incomplete witnesses", "0", "0", "replay", "bulk_change claims_journal effect_permit", false},
+		{"duplicate witness", "0", "0", "replay", witnesses + "\neffect_permit", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := replayComplete(tc.replayStatus, tc.witnessStatus, tc.replayStages, tc.witnessStages)
+			if (err == nil) != tc.ok {
+				t.Fatalf("replay completion error = %v, success expected: %t", err, tc.ok)
+			}
+		})
+	}
+}
+
 func TestFleetPGTotal(t *testing.T) {
 	for _, tc := range []struct {
 		name, replay, fleet, want string

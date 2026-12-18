@@ -62,6 +62,21 @@ beforeEach(() => {
   vi.useFakeTimers();
   document.documentElement.lang = 'en';
 });
+
+it('recovers without operator input when the playlist opens during a connection loss', async () => {
+  const results: Record<string, Result | Error> = { a: new Error('network'), b: new Error('network') };
+  setup({ tokens: ['a', 'b'], results });
+  await flush();
+  expect(document.querySelector('[data-rotate-failed]')).not.toBeNull();
+
+  results.a = { loaded: boardOf('Board A') };
+  results.b = { loaded: boardOf('Board B') };
+  act(() => window.dispatchEvent(new Event('online')));
+  await flush();
+  expect(shownToken()).toBe('a');
+  await advance(30_000);
+  expect(shownToken()).toBe('b');
+});
 afterEach(() => {
   cleanup();
   vi.useRealTimers();

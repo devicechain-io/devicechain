@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { readFileSync } from 'node:fs';
+import { buildSchema, parse, validate } from 'graphql';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DashboardHub, type DeviceResolver, type LocationSnapshot } from './hub';
@@ -87,6 +89,45 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('installed entity locations', () => {
+  it('does not query without installed or reported location authority', async () => {
+    const hub = new DashboardHub({ resolver: newResolver(), authorities: ['device:read'] });
+    await expect(hub.readMapEntityLocations()).resolves.toEqual({ locations: [], status: 'forbidden' });
+    expect(h.gql).not.toHaveBeenCalled();
+  });
+
+  it('uses only served, readable locations and flags a truncated page', async () => {
+    const schema = buildSchema(readFileSync(
+      new URL('../../../../backend/services/device-management/graphql/schema.graphql', import.meta.url),
+      'utf8',
+    ));
+    h.gql.mockResolvedValueOnce({
+      assets: { results: [
+        { token: 'store', name: 'Store', positionWithheld: false, installedPosition: { latitude: 0, longitude: 42 } },
+        { token: 'hidden', name: 'Hidden', positionWithheld: true, installedPosition: { latitude: 10, longitude: 20 } },
+        { token: 'unlocated', name: null, positionWithheld: false, installedPosition: null },
+      ], pagination: { totalRecords: 4 } },
+    }).mockResolvedValueOnce({
+      areas: { results: [
+        { token: 'yard', name: 'Yard', boundaryFence: { geometry: JSON.stringify({
+          kind: 'POLYGON_2D', geometry: { type: 'Polygon', coordinates: [[[179, 0], [-179, 5], [-179, -5], [179, 0]]] },
+        }) } },
+        { token: 'scoped-out-fence', name: null, boundaryFence: null },
+      ], pagination: { totalRecords: 2 } },
+    });
+    const hub = new DashboardHub({ resolver: newResolver(), authorities: ['device:read', 'location:installed:read'] });
+    await expect(hub.readMapEntityLocations()).resolves.toEqual({ locations: [
+      { kind: 'asset', token: 'store', name: 'Store', latitude: 0, longitude: 42 },
+      { kind: 'area', token: 'yard', name: 'Yard', latitude: 0, longitude: 179 },
+    ], status: 'partial' });
+    expect(h.gql).toHaveBeenCalledTimes(2);
+    for (const [area, document] of h.gql.mock.calls) {
+      expect(area).toBe('device-management');
+      expect(validate(schema, parse(document))).toEqual([]);
+    }
+  });
 });
 
 describe('DashboardHub location channel', () => {

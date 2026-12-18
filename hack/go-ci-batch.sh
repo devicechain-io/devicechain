@@ -4,6 +4,7 @@
 # Small-module executor. ci-go-batch.py passes ci-select's ORIGINAL leg payloads unchanged.
 # Shared go-ci-test/race helpers are also used by standalone legs in ci.yml.
 set -euo pipefail
+export GO_TIMING_BATCH_START=$EPOCHREALTIME
 cd "$GITHUB_WORKSPACE"
 root="$PWD"
 entries="${BATCH_ENTRIES:?BATCH_ENTRIES is required}"
@@ -22,6 +23,7 @@ jq -c '.[]' <<<"$entries" > "$RUNNER_TEMP/go-batch.jsonl"
 rc=0
 index=0
 while IFS= read -r entry; do
+  setup_started=$EPOCHREALTIME
   index=$((index + 1))
   module="$(jq -r .module <<<"$entry")"
   static="$(jq -r .static <<<"$entry")"
@@ -42,15 +44,18 @@ while IFS= read -r entry; do
       rc=1
     fi
   }
-  export LEG_PKGS LEG_EXCLUDE LEG_SHARD DC_GOMOD_TIDY DC_GOMOD_EXTRA_GOOS
+  export LEG_PKGS LEG_EXCLUDE LEG_SHARD DC_GOMOD_TIDY DC_GOMOD_EXTRA_GOOS GO_TIMING_LEG GO_TIMING_RACE_SCOPE
   LEG_PKGS="$(jq -r .pkgs <<<"$entry")"
   LEG_EXCLUDE=""
   LEG_SHARD=""
+  GO_TIMING_LEG="$(jq -r '.leg // ""' <<<"$entry")"
+  GO_TIMING_RACE_SCOPE="$(jq -r .race_scope <<<"$entry")"
   DC_GOMOD_EXTRA_GOOS=""
   DC_GOMOD_TIDY=""
   if [ "$static" = true ]; then DC_GOMOD_TIDY=1; fi
   check "go mod download" bash "$root/hack/go-mod-download.sh" "$module"
   check "resolve packages" bash "$root/hack/go-leg.sh" "$module" "$dir/leg-args"
+  check "record setup time" bash "$root/hack/go-ci-time.sh" "$module" setup "$setup_started"
   cd "$root/$module"
   if [ "$static" = true ]; then
     check gofmt bash -euo pipefail -c 'out="$(gofmt -l .)"; if [ -n "$out" ]; then echo "These files are not gofmt-clean:"; echo "$out"; exit 1; fi'
@@ -63,7 +68,7 @@ while IFS= read -r entry; do
   if [ -s "$dir/leg-args" ]; then
     check "go test / silent-skip gate" bash "$root/hack/go-ci-test.sh" "$module" "$dir/leg-args" "$dir"
     export DC_RACE_SCOPE RACE_PKGS
-    DC_RACE_SCOPE="$(jq -r .race_scope <<<"$entry")"
+    DC_RACE_SCOPE="$GO_TIMING_RACE_SCOPE"
     RACE_PKGS="$(jq -r .race_pkgs <<<"$entry")"
     check "race detector" bash "$root/hack/go-ci-race.sh" "$module" "$dir/leg-args" "$dir"
   else

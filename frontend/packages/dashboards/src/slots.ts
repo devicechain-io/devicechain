@@ -260,8 +260,17 @@ export function setSlotScope(
     return { ...def, slots };
   }
   if (!canScopeSlot(slots, slotName, scope.parent)) return def;
-  slots[slotName] = { ...current, scope: { parent: scope.parent, strategy: scope.strategy } };
+  const { boardPicker: _drop, ...rest } = current;
+  slots[slotName] = { ...rest, scope: { parent: scope.parent, strategy: scope.strategy } };
   return { ...def, slots };
+}
+
+export function setBoardPicker(def: DashboardDefinition, slotName: string, enabled: boolean): DashboardDefinition {
+  const current = def.slots && Object.prototype.hasOwnProperty.call(def.slots, slotName) ? def.slots[slotName] : undefined;
+  if (!current || current.type !== 'device' || current.scope || !!current.boardPicker === enabled) return def;
+  const { boardPicker: _drop, ...rest } = current;
+  const slot = enabled ? { ...rest, boardPicker: true } : rest;
+  return { ...def, slots: { ...def.slots, [slotName]: slot } };
 }
 
 // setSlotCandidates sets (or, with undefined/empty, clears) the picker type filter of a ROOT

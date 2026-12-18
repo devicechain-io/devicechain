@@ -92,6 +92,7 @@ export {
 // hook: a widget reads them through useWidgetScale, and only the renderer provides density.
 export { SIZE_CLASS_BREAKS, useStickyChars, useWidgetScale, type SizeClass, type WidgetScale } from './scale';
 export { HubConnectionBadge, type HubConnectionBadgeProps } from './connection-badge';
+export { createBoardExport } from './board-export';
 export { Freshness, FreshnessReadout, StaleBadge, useFreshness, useNow, type FreshnessProps, type FreshnessReading } from './freshness-readout';
 export {
   ageSeconds,

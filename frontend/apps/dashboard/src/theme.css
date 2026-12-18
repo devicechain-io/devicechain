@@ -82,3 +82,35 @@ body {
   font-family:
     ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 }
+.board-evidence-control,
+.board-evidence-time,
+.board-evidence-stale {
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  background: hsl(var(--card));
+  color: hsl(var(--card-foreground));
+  border: 1px solid hsl(var(--border));
+}
+
+.board-evidence-control {
+  cursor: pointer;
+  border-color: hsl(var(--input));
+}
+
+.board-evidence-control:disabled {
+  cursor: wait;
+}
+
+.board-evidence-control:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+.board-evidence-stale {
+  font-weight: 600;
+  border-color: currentColor;
+}

@@ -44,6 +44,7 @@ import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { EntityPicker, type EntityKind } from './EntityPicker';
+import { Checkbox } from '@/components/ui/checkbox';
 import { MetricChoices } from './MetricChoices';
 import { commandChoicesService } from './editorServices';
 import { resolveText, useMessageLookup } from './optionWording';
@@ -168,6 +169,7 @@ export interface WidgetConfigPanelProps {
   // Set (or, with undefined, clear) the picker type filter of the selected widget's ROOT anchor
   // slot. Undefined when the widget has no slot to filter.
   onCandidates?: (candidates: SlotCandidates | undefined) => void;
+  onBoardPicker?: (enabled: boolean) => void;
   onClose: () => void;
 }
 
@@ -178,6 +180,7 @@ export function WidgetConfigPanel({
   slotScoped,
   slots,
   onCandidates,
+  onBoardPicker,
   onChange,
   onDatasource,
   onScope,
@@ -356,7 +359,7 @@ export function WidgetConfigPanel({
             )}
 
             {onCandidates && slotName && slots && (
-              <SlotCandidatesFields slot={slots[slotName]} onCandidates={onCandidates} />
+              <SlotCandidatesFields slot={slots[slotName]} onCandidates={onCandidates} onBoardPicker={onBoardPicker} />
             )}
 
             {slotScoped ? (
@@ -398,9 +401,8 @@ export function WidgetConfigPanel({
                   // A map reads a LOCATION series, not named scalar series, so it hides
                   // the measurements field for the same reason the alarm widgets do —
                   // measurement names on a map selector would be read by nothing. A presence
-                  // widget (device status, online doughnut) reads device-state, not readings, so
-                  // it hides them for the same reason.
-                  showMeasurements={(channel === 'measurement' && !('presence' in descriptor.binding)) || channel === 'aggregate'}
+                  // widget, a host-read widget or an incident timeline reads a device without naming measurements.
+                  showMeasurements={(channel === 'measurement' && !('presence' in descriptor.binding) && !('hostRead' in descriptor.binding) && !('incidentHistory' in descriptor.binding)) || channel === 'aggregate'}
                   // The kinds the descriptor accepts: a widget that does not accept an
                   // anchor offers only the device kind.
                   deviceOnly={!(policy.selectors as readonly string[]).includes('anchor')}
@@ -658,13 +660,34 @@ function SlotScopeFields({
 function SlotCandidatesFields({
   slot,
   onCandidates,
+  onBoardPicker,
 }: {
   slot: SlotDefinition | undefined;
   onCandidates: (candidates: SlotCandidates | undefined) => void;
+  onBoardPicker?: (enabled: boolean) => void;
 }) {
   const { t } = useTranslation('dashboards');
+  if (!slot || slot.scope) return null;
+  if (slot.type === 'device') {
+    if (!onBoardPicker) return null;
+    const kind: EntityKind = 'deviceType';
+    return (
+      <>
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={!!slot.boardPicker} onCheckedChange={(checked) => onBoardPicker(checked === true)} />
+          {t('widgetBoardPicker')}
+        </label>
+        {slot.boardPicker && (
+          <FormField label={t('widgetLabelPickerDeviceType')}>
+            <EntityPicker kind={kind} value={slot.candidates?.deviceType ?? ''}
+              onChange={(token) => onCandidates(token ? { deviceType: token } : undefined)} />
+          </FormField>
+        )}
+      </>
+    );
+  }
   const binding = slot?.defaultBinding;
-  if (!slot || slot.type !== 'anchor' || slot.scope || binding?.kind !== 'anchor') return null;
+  if (binding?.kind !== 'anchor') return null;
   const kind = binding.anchor.targetType;
   if (kind !== 'area' && kind !== 'asset') return null;
   const value = (kind === 'area' ? slot.candidates?.areaType : slot.candidates?.assetType) ?? '';
