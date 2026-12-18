@@ -94,8 +94,14 @@ DB="dcmigrationdiff"
 
 export DC_IT_PGHOST=127.0.0.1
 
+# A UTC start and end line around each phase, so a job that hangs or dies names where.
+phase() {
+  printf '%s migration-diff %s %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$1" "$2"
+}
+
+phase start "PostgreSQL setup"
 cleanup() { docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
-trap cleanup EXIT
+trap 'phase start "PostgreSQL cleanup"; cleanup; phase end "PostgreSQL cleanup"' EXIT
 cleanup
 
 if [ -n "$PORT" ]; then
@@ -170,11 +176,14 @@ case "$LAUNCH" in
     exit 2
     ;;
 esac
+phase end "PostgreSQL setup"
 
 migrationdiff() {
   echo "==> Running migrationdiff (mode=$1)"
+  phase start "migrationdiff $1"
   go run . -mode "$1" -container "$CONTAINER" -host "$HOST" -port "$HOST_PORT" \
     -user postgres -password "$PASSWORD" -db "$DB" -golden-dir "$GOLDEN_DIR"
+  phase end "migrationdiff $1"
 }
 
 stage_goldens() { migrationdiff verify; }
@@ -475,11 +484,13 @@ if [[ "$MODE" == verify ]]; then
   completed=()
   for stage in "${stages[@]}"; do
     echo "==> Starting verify stage $stage"
+    phase start "verify stage $stage"
     if [[ "$stage" == replay ]]; then
       "stage_$stage" | require_replay_summary
     else
       "stage_$stage"
     fi
+    phase end "verify stage $stage"
     completed+=("$stage")
   done
   if [[ "$PART" != all && -n "${GITHUB_OUTPUT:-}" ]]; then

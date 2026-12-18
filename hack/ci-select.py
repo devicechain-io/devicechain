@@ -115,6 +115,14 @@ DOCS_DEPLOY = [
     "docs/i18n/*/docusaurus-plugin-content-docs/current/deployment/**",
 ]
 READERS = [
+    # integration_test.go copies the integration runner and its helpers into a fixture workspace and
+    # plants a failing, a hanging and a green integration test under it.
+    ("backend/core", "test/cidiagnostics", [
+        "hack/integration-tests.sh",
+        "hack/list-workspace-modules.sh",
+        "hack/ci-test-inventory.py",
+        "hack/silent-skip-allowlist.txt",
+    ], [], "integration_test.go"),
     # Evaluate the shipped lease queries whenever either the board or its PromQL fixtures change.
     ("backend/tools/promqlguard", ".", [
         "deploy/helm/devicechain/dashboards/messaging.json",

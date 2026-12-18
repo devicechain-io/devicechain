@@ -146,8 +146,11 @@ func runReplay(ctx context.Context, container, host string, port int, user, pass
 	checked, confirmed, failures := 0, 0, 0
 	attempts := make(map[string]int)
 	for _, a := range selected {
+		endArea := migrationProgress("replay", a.name, "area")
 		adb := a.database(replayDB)
+		end := migrationProgress("replay", a.name, "connect to replay database")
 		admin, aerr := adminFor(adb)
+		end()
 		if aerr != nil {
 			return aerr
 		}
@@ -175,6 +178,7 @@ func runReplay(ctx context.Context, container, host string, port int, user, pass
 				fmt.Printf("ok       %-24s %s replays cleanly\n", a.name, id)
 			}
 		}
+		endArea()
 	}
 
 	// A filtered run (-only) is expected to replay exactly the areas it selected; an
@@ -279,6 +283,10 @@ func (e *harnessError) Unwrap() error { return e.err }
 // replayOne runs one (area, migration) pair: fresh schema, chain prefix, forget the last
 // migration's bookkeeping, run again, and require success plus an unchanged database.
 func replayOne(ctx context.Context, admin *gorm.DB, a area, k int, container, host string, port int, user, password, db string) error {
+	id := a.migrations[k-1].ID
+	progress := func(phase string) func() {
+		return migrationProgress("replay", a.name, id+" "+phase)
+	}
 	// Fresh every time. Without this, migration k+1 would replay onto a schema already
 	// carrying the effects of the previous iteration's replay, and a failure could no
 	// longer be attributed to one migration.
@@ -286,20 +294,28 @@ func replayOne(ctx context.Context, admin *gorm.DB, a area, k int, container, ho
 	// Every schema the chain builds, not just the area's own: an object left behind in
 	// an extra schema would carry into the next iteration and show up in a snapshot as
 	// state no migration in that prefix created.
+	end := progress("reset schemas")
 	for _, s := range a.schemas() {
 		if err := dropSchemaWithRetry(func(q string) error { return admin.Exec(q).Error }, s, time.Sleep, logRetry); err != nil {
+			end()
 			return &harnessError{fmt.Errorf("dropping schema %s: %w", s, err)}
 		}
 	}
+	end()
 
 	prefix := a.migrations[:k]
-	if err := migrateSome(ctx, a.name, prefix, host, port, user, password, db); err != nil {
+	end = progress("apply migrations")
+	err := migrateSome(ctx, a.name, prefix, host, port, user, password, db)
+	end()
+	if err != nil {
 		// Not a replay failure — the chain does not even build forward. Say which, or
 		// this gate takes the blame for a broken forward migration.
 		return &harnessError{fmt.Errorf("the FIRST run of this prefix failed, so the replay was "+
 			"never reached (a forward-migration defect, not a replay one): %w", err)}
 	}
+	end = progress("snapshot before replay")
 	before, err := snapshotFor(admin, container, user, db, a)
+	end()
 	if err != nil {
 		return err
 	}
@@ -309,8 +325,9 @@ func replayOne(ctx context.Context, admin *gorm.DB, a area, k int, container, ho
 	// Assert exactly one row went: a silent zero-row DELETE (a renamed table, a changed
 	// ID column) would make the "replay" a no-op that passes vacuously.
 	mtable := rdb.MigrationTableName(a.name)
-	id := a.migrations[k-1].ID
+	end = progress("clear migration record")
 	res := admin.Exec(fmt.Sprintf("DELETE FROM %q.%q WHERE id = ?", a.name, mtable), id)
+	end()
 	if res.Error != nil {
 		return &harnessError{fmt.Errorf("forgetting %s in %s.%s: %w", id, a.name, mtable, res.Error)}
 	}
@@ -319,14 +336,22 @@ func replayOne(ctx context.Context, admin *gorm.DB, a area, k int, container, ho
 			"replay would have been a no-op and passed vacuously", id, res.RowsAffected)
 	}
 
-	if err := migrateSome(ctx, a.name, prefix, host, port, user, password, db); err != nil {
-		return err
-	}
-	after, err := snapshotFor(admin, container, user, db, a)
+	end = progress("reapply migration")
+	err = migrateSome(ctx, a.name, prefix, host, port, user, password, db)
+	end()
 	if err != nil {
 		return err
 	}
-	return before.diff(after)
+	end = progress("snapshot after replay")
+	after, err := snapshotFor(admin, container, user, db, a)
+	end()
+	if err != nil {
+		return err
+	}
+	end = progress("compare snapshots")
+	err = before.diff(after)
+	end()
+	return err
 }
 
 // dropAttempts bounds the total number of attempts to reset a schema.
