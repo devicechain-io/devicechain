@@ -5,6 +5,7 @@ package handoff
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -36,6 +37,9 @@ const (
 	MaxPerDevice = 16
 	MaxPullBatch = 16
 	MaxPullBytes = 768 * 1024
+
+	// MaxProofBytes bounds each Proof record. CD stores the whole envelope.
+	MaxProofBytes = 16 * 1024
 )
 
 // ReserveRequest identifies the candidate. PreviousNonce is empty only
@@ -70,6 +74,10 @@ type Admission struct {
 // ReservationID and RequestID are distinct UUIDs. Enforce uniqueness per
 // tenant incarnation on request and winning command nonce, with at most one
 // unresolved final attempt per command. A retry cannot extend StartBefore.
+//
+// DeviceID is the device incarnation. If the command row has none, CD resolves
+// it at reservation and signs it here. Every holder uses the signed value. It
+// never resolves a missing one itself, and refuses one that differs from its row.
 type Attempt struct {
 	Request        ReserveRequest
 	ReservationID  string
@@ -116,12 +124,23 @@ type Authorization struct {
 	Remaining time.Duration
 }
 
+// Grants reports whether this answers the holder's own signed begin with time
+// left. It does not replace verification of the signed envelope.
+func (a Authorization) Grants(begin Digest, holder Producer) bool {
+	return begin != (Digest{}) && a.SendHash == begin &&
+		holder != (Producer{}) && a.Holder == holder && a.Remaining > 0
+}
+
 // SendOnce is the local transport client's one-shot wrapper around a
 // verified Envelope[Authorization]. Consume must reject reuse and expiry
 // before invoking the wire operation with its remaining start budget.
 // Disable automatic retries. Check the budget before each nested CoAP
 // operation and keep the attempt outstanding through the last one.
 type SendOnce interface {
+	// Authorization returns CD's signed answer and grants nothing. The holder
+	// verifies the envelope and Grants before Consume. If either fails it does
+	// not send, and settles NOT_SENT with the digest of its begin.
+	Authorization() Envelope[Authorization]
 	Consume(send func(time.Duration) error) error
 }
 
@@ -147,7 +166,9 @@ const (
 )
 
 // Settlement reports one attempt. NOT_SENT requires verified cancellation
-// before begin or definitive pre-wire failure. HANDED_OFF requires confirmed
+// before begin, definitive pre-wire failure, or a documented refusal by the
+// receiving server that proves nothing was queued. Only that last case sets
+// Rejected, and a device's own answer never does. HANDED_OFF requires confirmed
 // completion at the transport boundary with no sender-side retry remaining
 // (broker PubAck, CoAP completion, Sparkplug publish, network-server enqueue
 // or complete HTTP write and flush). Device acknowledgement is separate.
@@ -159,17 +180,98 @@ const (
 // non-transmission or completed handoff and exclude further transmission.
 // Only proven pre-send cancellation matching CD's saved image and nonce may
 // compensate an attempt. Never restore a usable old grant.
+//
+// Only a NOT_SENT proven before the wire returns the command to the queue. A
+// Rejected one discharges the attempt and leaves the command for its failure
+// answer. If that never comes, the command's own timeout ends it.
 type Settlement struct {
 	Attempt      Attempt
 	SendHash     Digest
 	Outcome      Outcome
+	Rejected     bool
 	EvidenceHash Digest
 }
 
-// Status is durable information only. No status grants a send.
+// Valid checks the report's own shape. CD must still prove it. Only a
+// cancellation before begin has no signed send to name.
+func (s Settlement) Valid() bool {
+	begun := s.SendHash != (Digest{})
+	switch s.Outcome {
+	case DefinitiveNoSend:
+		return s.EvidenceHash != (Digest{}) && (begun || !s.Rejected)
+	case ConfirmedHandoff, Indeterminate:
+		return s.EvidenceHash != (Digest{}) && begun && !s.Rejected
+	}
+	return false
+}
+
+// Status is durable information only. No status grants a send. Nonce echoes
+// the AttemptQuery being answered and is empty in every other reply.
 type Status struct {
 	Attempt Attempt
 	State   AttemptState
+	Nonce   string
+}
+
+// AttemptQuery is the reconciler's read of an attempt it does not hold. Nonce
+// is a fresh UUID for each read, distinct from the attempt's own RequestID.
+type AttemptQuery struct {
+	Binding Binding
+	Nonce   string
+}
+
+// Valid requires the nonce which separates this answer from an older one.
+func (q AttemptQuery) Valid() bool {
+	return q.Binding.RequestID != "" && q.Nonce != "" && q.Nonce != q.Binding.RequestID
+}
+
+// Answers reports whether this status was made for exactly this read.
+func (s Status) Answers(q AttemptQuery) bool {
+	return q.Valid() && s.Nonce == q.Nonce && s.Attempt.Request.Binding == q.Binding
+}
+
+// Proof is one record, kept exactly as its source returned it. ReadAt is the
+// reconciler's own clock when it read the record. Time passing is not a Proof,
+// and neither are silence, an expiry or a lost pod.
+type Proof struct {
+	Source string
+	Record string
+	ReadAt time.Time
+}
+
+func (p Proof) valid() bool {
+	return strings.TrimSpace(p.Source) != "" && strings.TrimSpace(p.Record) != "" &&
+		len(p.Source)+len(p.Record) <= MaxProofBytes && !p.ReadAt.IsZero()
+}
+
+// Reconciliation resolves an attempt whose holder can no longer report it. It
+// carries the evidence itself, so the stored receipt can be judged later.
+// Delivery says what became of this winning nonce. HolderStopped shows that the
+// holding process, and any connection it wrote to, can no longer deliver it.
+// Rejected has the meaning it has in Settlement.
+type Reconciliation struct {
+	Attempt       Attempt
+	Outcome       Outcome
+	Rejected      bool
+	Delivery      Proof
+	HolderStopped Proof
+}
+
+// Valid checks the report's own shape for its certified producer. CD must
+// still judge both proofs. A record of absence read while the holder could
+// still send proves nothing, so NOT_SENT needs the holder's end read first.
+func (r Reconciliation) Valid(by Producer) bool {
+	if by.Workload != WorkloadReconciler || r.Attempt.Holder.Workload == WorkloadReconciler ||
+		!r.Delivery.valid() || !r.HolderStopped.valid() {
+		return false
+	}
+	switch r.Outcome {
+	case DefinitiveNoSend:
+		return r.HolderStopped.ReadAt.Before(r.Delivery.ReadAt)
+	case ConfirmedHandoff:
+		return !r.Rejected
+	}
+	return false
 }
 
 // Reservations is the common CD client contract for all seven sites, MQTT
@@ -189,7 +291,8 @@ type Reservations interface {
 	// Require OPEN, same sequence, holder, winning nonce, valid command and
 	// fresh admission under lock. Commit RESERVED -> IN_FLIGHT before reply.
 	// Replays return no right (read status only). An unanswered begin is
-	// uncertain and never permission to send or retry.
+	// uncertain and never permission to send or retry. The returned SendOnce
+	// is always unused, so a right whose callback never ran sent nothing.
 	BeginSend(context.Context, Envelope[Send]) (SendOnce, error)
 
 	// SettleDispatch persists the signed evidence before success. Retry
@@ -199,4 +302,18 @@ type Reservations interface {
 
 	// GetDispatchAttempt looks up the original request even after a lost reply.
 	GetDispatchAttempt(context.Context, Envelope[Binding]) (Envelope[Status], error)
+}
+
+// Reconciler is CD's separate entry for attempts with a lost holder. Only
+// WorkloadReconciler may call it, and it is not part of the sender's client.
+type Reconciler interface {
+	// InspectAttempt returns a Status that echoes the nonce.
+	InspectAttempt(context.Context, Envelope[AttemptQuery]) (Envelope[Status], error)
+
+	// ReconcileAttempt accepts IN_FLIGHT or UNKNOWN and ends in NOT_SENT or
+	// HANDED_OFF. It checks Valid, judges both proofs and stores the signed
+	// envelope in one transaction with the transition, under the gate lock.
+	// It answers only identical replays after that, grants no send, and treats
+	// the command as Settlement does. Evidence it cannot judge changes nothing.
+	ReconcileAttempt(context.Context, Envelope[Reconciliation]) (Envelope[Status], error)
 }
