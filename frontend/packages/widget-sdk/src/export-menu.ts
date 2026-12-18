@@ -17,6 +17,7 @@
 // way freshness.ts does, and names theme colours as the `hsl(var(--token))` that theme.ts's css() writes.
 
 import { downloadCsv, safeFileStem } from './export-csv';
+import { opaqueBackground } from './export-background';
 import type { WidgetImageSource } from './context';
 import type { WidgetExportResult } from './widget-export';
 
@@ -36,16 +37,6 @@ export interface ExportMenuOptions {
   // The menu has closed. `refocus` when the focus belongs back on the button (an item was picked,
   // Escape was pressed); not when the viewer clicked somewhere else.
   onClose: (refocus: boolean) => void;
-}
-
-// The first opaque background at or above `el`: what the card is drawn on. White when nothing in the
-// page sets one.
-export function opaqueBackground(el: Element | null): string {
-  for (let node: Element | null = el; node; node = node.parentElement) {
-    const color = getComputedStyle(node).backgroundColor;
-    if (color && color !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(color) && !/\/\s*0\)$/.test(color)) return color;
-  }
-  return '#ffffff';
 }
 
 // `2026-10-22T14:05:09.123Z` -> `20261022T1405Z`: a file name's time, to the minute, in UTC.

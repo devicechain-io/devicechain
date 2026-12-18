@@ -14,6 +14,7 @@ import { windowCriteria, type EventWindow } from './event-window';
 import { gql, isForbiddenError, isScopeUnsupportedError, subscribe, type Area, type SubscriptionSink } from '@devicechain/client';
 
 import { ConnectionTracker, type HubConnectionState } from './connection';
+import { BoardRefresh } from './board-refresh';
 import type { HistoryWindow } from './history';
 import {
   ACKNOWLEDGE_ALARM,
@@ -33,7 +34,7 @@ import {
 } from './internal/command-doc';
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
 import { readAlarmCycles, readPresenceTransitions, type IncidentPage, type PresenceTransition } from './internal/incident-reads';
-import { readLatestMeasurements } from './internal/latest-measurements';
+import { readLatestMeasurements, readRawMeasurementValues } from './internal/latest-measurements';
 import { fetchMapEntityLocations, type MapEntityLocations } from './map-entities';
 import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
@@ -380,6 +381,8 @@ export interface WidgetDataSource {
   /** Bounded reads for incident review. A source without history can omit them. */
   readAlarmCycles?(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>>;
   readPresenceTransitions?(deviceToken: string, window: RangeWindow): Promise<IncidentPage<PresenceTransition>>;
+  /** Optional board refresh and read health for hosts that surface freshness. */
+  readonly boardRefresh?: BoardRefresh;
   subscribeWidget(datasource: DatasourceSelector, sink: WidgetStreamSink): () => void;
   // Bind an alarm widget's scope+filters to a sink; returns a disposer. Delivers
   // whole snapshots (query-then-reconcile), not incremental events. Implemented by
@@ -428,6 +431,12 @@ export interface WidgetDataSource {
     measurements: readonly string[],
     bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>,
   ): Promise<MeasurementSample[]>;
+  /** Numeric raw readings for one device and name in a bounded time range. Truncation includes unscanned rows of other names. */
+  rawMeasurementValues?(
+    deviceToken: string,
+    name: string,
+    bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>,
+  ): Promise<{ values: number[]; truncated: boolean }>;
   // A fleet widget's roster and live feed: the members the selector resolves to (delivered once),
   // then every member's samples, each tagged with its device. ONE subscription per widget, however
   // many members; the hub shares each member's upstream stream with every other widget on it.
@@ -494,6 +503,16 @@ function refusesDeviceTokens(err: unknown): boolean {
 }
 
 export class DashboardHub implements WidgetDataSource, WidgetActions {
+  private refreshTracker?: BoardRefresh;
+
+  get boardRefresh(): BoardRefresh | undefined {
+    return this.refreshTracker;
+  }
+
+  /** Enable read health before mounting this hub's widgets. */
+  enableBoardRefresh(): BoardRefresh {
+    return this.refreshTracker ??= new BoardRefresh();
+  }
   private readonly resolver: DeviceResolver;
   // The viewer's authorities (for can()); '*' is the superuser wildcard.
   private readonly authorities: ReadonlySet<string>;
@@ -709,6 +728,14 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     return this.seedLimiter(() => readLatestMeasurements(deviceToken, measurements, bounds));
   }
 
+  rawMeasurementValues(
+    deviceToken: string,
+    name: string,
+    bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>,
+  ): Promise<{ values: number[]; truncated: boolean }> {
+    return this.seedLimiter(() => readRawMeasurementValues(deviceToken, name, bounds));
+  }
+
   bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]> {
     const key = JSON.stringify([datasource, window]);
     let read = this.bucketReads.get(key);
@@ -756,9 +783,11 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     // Monotonic generation: only the newest reconcile's result may be emitted, so a
     // slow query that resolves after a newer one can't overwrite fresher rows.
     let generation = 0;
+    let freshness: ReturnType<BoardRefresh['watch']> | undefined;
 
     const dispose = (): void => {
       disposed = true;
+      freshness?.dispose();
       if (debounce) clearTimeout(debounce);
       if (poll) clearInterval(poll);
       unsubscribe?.();
@@ -771,10 +800,14 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       const gen = ++generation;
       this.queryAlarms(subscription, scope)
         .then((snapshot) => {
-          if (!disposed && gen === generation) sink.next(snapshot);
+          if (disposed || gen !== generation) return;
+          freshness?.settle('ready');
+          sink.next(snapshot);
         })
         .catch((err) => {
-          if (!disposed && gen === generation) sink.error?.(err);
+          if (disposed || gen !== generation) return;
+          freshness?.settle(isForbiddenError(err) ? 'unavailable' : 'failed');
+          sink.error?.(err);
         });
     };
 
@@ -816,6 +849,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
           handle.release();
           closeSocket();
         };
+        freshness = this.boardRefresh?.watch(() => reconcile(scope));
         poll = setInterval(() => reconcile(scope), ALARM_POLL_MS);
         // Register a reconcile trigger so an ack/clear (via the action seam) refreshes
         // this widget immediately, not on the next poll tick.
@@ -967,9 +1001,11 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     // Monotonic generation: a slow poll that resolves after a newer one can't overwrite
     // fresher rows.
     let generation = 0;
+    let freshness: ReturnType<BoardRefresh['watch']> | undefined;
 
     const dispose = (): void => {
       disposed = true;
+      freshness?.dispose();
       if (poll) clearInterval(poll);
       if (reconciler) this.commandReconcilers.delete(reconciler);
       this.commandDisposers.delete(dispose);
@@ -980,10 +1016,14 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       const gen = ++generation;
       this.queryCommands(subscription, deviceToken)
         .then((snapshot) => {
-          if (!disposed && gen === generation) sink.next(snapshot);
+          if (disposed || gen !== generation) return;
+          freshness?.settle('ready');
+          sink.next(snapshot);
         })
         .catch((err) => {
-          if (!disposed && gen === generation) sink.error?.(err);
+          if (disposed || gen !== generation) return;
+          freshness?.settle(isForbiddenError(err) ? 'unavailable' : 'failed');
+          sink.error?.(err);
         });
     };
 
@@ -998,6 +1038,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
           sink.next({ deviceToken: null, commands: [], total: 0 });
           return;
         }
+        freshness = this.boardRefresh?.watch(reconcile);
         poll = setInterval(reconcile, COMMAND_POLL_MS);
         reconciler = reconcile;
         this.commandReconcilers.add(reconciler);
@@ -1061,9 +1102,11 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     // Monotonic generation: a slow poll that resolves after a newer one can't overwrite
     // fresher positions.
     let generation = 0;
+    let freshness: ReturnType<BoardRefresh['watch']> | undefined;
 
     const dispose = (): void => {
       disposed = true;
+      freshness?.dispose();
       if (poll) clearInterval(poll);
       this.locationDisposers.delete(dispose);
     };
@@ -1073,10 +1116,14 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       const gen = ++generation;
       this.queryLocations(deviceTokens)
         .then((snapshot) => {
-          if (!disposed && gen === generation) sink.next(snapshot);
+          if (disposed || gen !== generation) return;
+          freshness?.settle(snapshot.kind === 'forbidden' ? 'unavailable' : 'ready');
+          sink.next(snapshot);
         })
         .catch((err) => {
-          if (!disposed && gen === generation) sink.error?.(err);
+          if (disposed || gen !== generation) return;
+          freshness?.settle('failed');
+          sink.error?.(err);
         });
     };
 
@@ -1092,6 +1139,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
           sink.next({ kind: 'positions', deviceTokens: [], locations: [] });
           return;
         }
+        freshness = this.boardRefresh?.watch(reconcile);
         poll = setInterval(reconcile, LOCATION_POLL_MS);
         reconcile(); // initial load
       })
@@ -1156,8 +1204,10 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     let poll: ReturnType<typeof setInterval> | undefined;
     let shown: (() => void) | undefined;
     let generation = 0;
+    let freshness: ReturnType<BoardRefresh['watch']> | undefined;
     const dispose = (): void => {
       disposed = true;
+      freshness?.dispose();
       if (poll) clearInterval(poll);
       if (shown) document.removeEventListener('visibilitychange', shown);
       this.presenceDisposers.delete(dispose);
@@ -1168,10 +1218,13 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       const gen = ++generation;
       this.queryPresence(tokens).then(
         (states) => {
-          if (!disposed && gen === generation) sink.next(states);
+          if (disposed || gen !== generation) return;
+          freshness?.settle('ready');
+          sink.next(states);
         },
         (err) => {
           if (disposed || gen !== generation) return;
+          freshness?.settle(isForbiddenError(err) ? 'unavailable' : 'failed');
           if (isForbiddenError(err)) sink.forbidden?.();
           else sink.error?.(err);
         },
@@ -1190,6 +1243,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
         // A hidden tab reads nothing: nobody is looking, and a board left open in a background tab
         // would otherwise poll device-state for as long as the browser lives. Shown again, it reads at
         // once rather than drawing the snapshot it last had until the next tick.
+        freshness = this.boardRefresh?.watch(() => reconcile(tokens));
         const hidden = (): boolean => typeof document !== 'undefined' && document.hidden;
         poll = setInterval(() => {
           if (!hidden()) reconcile(tokens);

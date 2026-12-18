@@ -16,8 +16,13 @@ import { createWidgetRegistry, type ErasedWidgetDefinition, type WidgetRegistry 
 // panel reads its own message catalog), and the prose would otherwise ride in every host's first
 // download -- the replay player's size gate checks it stays out.
 import {
-  alarmTimelineWidget, builtinWidgetDefinitionsWithoutDocs as builtinWidgetDefinitions, eventLogWidget, markdownWidget, presenceTransitionsWidget,
+  alarmTimelineWidget,
+  builtinWidgetDefinitionsWithoutDocs as builtinWidgetDefinitions,
+  eventLogWidget,
+  markdownWidget,
+  presenceTransitionsWidget,
 } from '@devicechain/widgets';
+import { calendarHeatmapWidget, histogramWidget } from '@devicechain/widgets/distribution';
 
 import { extensionWidgets } from './extensions';
 
@@ -34,7 +39,7 @@ let shared: WidgetRegistry | undefined;
 // hostWidgetRegistry is the deployment's registry, built on first use and then shared. A
 // registry is sealed, so sharing it carries no state.
 export function hostWidgetRegistry(): WidgetRegistry {
-  shared ??= createHostWidgetRegistry([markdownWidget, eventLogWidget, alarmTimelineWidget, presenceTransitionsWidget, ...extensionWidgets]);
+  shared ??= createHostWidgetRegistry([markdownWidget, eventLogWidget, histogramWidget, calendarHeatmapWidget, alarmTimelineWidget, presenceTransitionsWidget, ...extensionWidgets]);
   return shared;
 }
 
