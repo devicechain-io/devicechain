@@ -184,6 +184,19 @@ const SCALE_MAX = {
 // The command a control sends. The three keys are the command-vocabulary triple the console's
 // command picker writes at once (the command button declares the same three), so picking a
 // command in the editor bakes its key, label and parameter schema here too.
+const COMMAND_CONFIRMATION = {
+  kind: 'boolean',
+  labelId: 'widgetLabelCommandConfirmation',
+  helpId: 'widgetHintCommandConfirmation',
+} as const;
+
+const COMMAND_ACTUAL_MEASUREMENT = {
+  kind: 'string',
+  control: 'command-actual-measurement',
+  labelId: 'widgetLabelCommandActualMeasurement',
+  helpId: 'widgetHintCommandActualMeasurement',
+} as const;
+
 const CONTROL_COMMAND_NAME = {
   kind: 'string',
   required: true,
@@ -851,6 +864,8 @@ export const builtinWidgetDescriptors = {
         labelId: 'widgetLabelMaxRows',
         helpId: 'widgetMaxRowsCommandHint',
       },
+      confirmBeforeSend: COMMAND_CONFIRMATION,
+      actualMeasurement: COMMAND_ACTUAL_MEASUREMENT,
     },
     defaults: { title: 'Command button' },
     interactions: { commandSend: true },
@@ -1228,6 +1243,8 @@ export const builtinWidgetDescriptors = {
         valueLabelIds: { slider: 'widgetControlModeSlider', stepper: 'widgetControlModeStepper' },
         placeholderId: 'widgetPlaceholderDefault',
       },
+      confirmBeforeSend: COMMAND_CONFIRMATION,
+      actualMeasurement: COMMAND_ACTUAL_MEASUREMENT,
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
     defaults: { title: 'Command slider' },
@@ -1250,6 +1267,8 @@ export const builtinWidgetDescriptors = {
       commandLabel: CONTROL_COMMAND_LABEL,
       parameterSchema: CONTROL_PARAMETER_SCHEMA,
       parameter: CONTROL_PARAMETER,
+      confirmBeforeSend: COMMAND_CONFIRMATION,
+      actualMeasurement: COMMAND_ACTUAL_MEASUREMENT,
     },
     defaults: { title: 'Command toggle' },
     interactions: { commandSend: true },

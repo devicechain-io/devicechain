@@ -77,6 +77,7 @@ import { narrowActions, narrowCandidates, narrowSelect } from './widget-host';
 import { ImageHotspotSource } from './widgets/image-hotspots';
 import { MapDataSourceContext } from './map-runtime-context';
 import { DeviceInfoSource } from './device-info-source';
+import { CommandActualStateFeed } from './command-actual-state';
 
 export interface ConnectedWidgetProps {
   widget: WidgetInstance;
@@ -542,7 +543,20 @@ function ControlConnectedWidget({ widget, hub, descriptor, Component, actions }:
   // its primary control is the send form (a separate authority from reading history), so
   // a history poll error must not tear the form down. The widget surfaces the error
   // inline instead.
-  return <Component widget={widget} data={data} actions={actions} />;
+  const control = <Component widget={widget} data={data} actions={actions} />;
+  const measurement = descriptor.options['actualMeasurement']?.control === 'command-actual-measurement'
+    ? optString(widget.options, 'actualMeasurement')?.trim()
+    : undefined;
+  if (!measurement) return control;
+  return (
+    <CommandActualStateFeed
+      hub={hub}
+      deviceToken={widget.datasource?.kind === 'device' ? widget.datasource.deviceToken : undefined}
+      measurement={measurement}
+    >
+      {control}
+    </CommandActualStateFeed>
+  );
 }
 
 function LocationConnectedWidget({ widget, hub, Component, actions }: ChannelProps) {

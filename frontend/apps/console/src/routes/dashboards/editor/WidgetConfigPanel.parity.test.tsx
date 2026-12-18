@@ -116,10 +116,15 @@ const LEGACY_LABEL: Record<string, string> = {
   worstFirst: 'widgetLabelWorstFirst',
   openBoard: 'widgetLabelOpenBoard',
   openBoardSlot: 'widgetLabelOpenBoardSlot',
+  // Appended with command review.
+  confirmBeforeSend: 'widgetLabelCommandConfirmation',
+  actualMeasurement: 'widgetLabelCommandActualMeasurement',
 };
 
 const LEGACY_HINT: Record<string, string | null> = {
   exactSeed: 'widgetHintExactSeed',
+  confirmBeforeSend: 'widgetHintCommandConfirmation',
+  actualMeasurement: 'widgetHintCommandActualMeasurement',
   previousPeriodDelta: 'widgetHintPreviousPeriod',
   bucketStatistic: 'widgetHintBucketStatistic',
   bucketResolution: 'widgetHintBucketResolution',
