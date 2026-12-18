@@ -7,12 +7,33 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+func TestParseAdoptionKeys(t *testing.T) {
+	keys, err := parseAdoptionKeys("")
+	require.NoError(t, err, "an overlapping deployment may omit the keys")
+	require.Empty(t, keys)
+	key := strings.Repeat("AB", 32)
+	keys, err = parseAdoptionKeys(`{"project-a":"` + key + `"}`)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"project-a": key}, keys, "the verifier hashes the exact secret spelling")
+	for _, raw := range []string{
+		`null`,
+		`{"project-a":"abcd"}`,
+		`{"project-a":"` + key + `x"}`,
+		`{" ":"` + key + `"}`,
+		`{"project-a":"` + key + `","project-a":"` + key + `"}`,
+	} {
+		_, err := parseAdoptionKeys(raw)
+		require.Error(t, err)
+	}
+}
 
 func TestStartReadersRejectsInvalidConfigurationAtomically(t *testing.T) {
 	const valid = `{"project":"p","clusterId":"a","kubeconfig":"one"}`

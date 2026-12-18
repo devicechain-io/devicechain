@@ -6,12 +6,15 @@
 package provider
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,7 +89,8 @@ func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
 
 	readme, err := os.ReadFile("../../../deploy/helm/devicechain-fleet/README.md")
 	require.NoError(t, err)
-	_, block, found := strings.Cut(strings.ReplaceAll(string(readme), "\r\n", "\n"), "```sql\n")
+	chart := strings.ReplaceAll(string(readme), "\r\n", "\n")
+	_, block, found := strings.Cut(chart, "```sql\n")
 	require.True(t, found, "chart README must supply the provider grants")
 	grants, _, found := strings.Cut(block, "```")
 	require.True(t, found, "chart README must close its provider grant block")
@@ -107,24 +111,172 @@ func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	var loggedIn bool
-	require.NoError(t, db.Raw("SELECT current_user = ? AND session_user = ? AND NOT rolsuper FROM pg_roles WHERE rolname = current_user",
+	require.NoError(t, db.Raw("SELECT current_user = ? AND session_user = ? AND NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname = current_user",
 		role, role).Scan(&loggedIn).Error)
 	require.True(t, loggedIn, "adoption must run through the non-superuser chart login")
 
-	f.h, err = NewHandler(NewPostgresStore(db), previewActor, BuildCatalog(f.record.Spec.ImageVersion), time.Minute)
+	const keyA = "9ce95c84fda34937d8b6fd56439b3fb9c10345d5143e9a460c726cb0f3c79185"
+	const keyB = "f2b6cb1f539774a8c6cdfa417f19829ccd5575deead2527b5d9657d7f4983550"
+	hashA, hashB := sha256.Sum256([]byte(keyA)), sha256.Sum256([]byte(keyB))
+	require.NoError(t, env.Gorm.Exec("INSERT INTO provider_adoption_keys (project_id, key_hash) VALUES ('project-a', ?), ('project-b', ?)",
+		hashA[:], hashB[:]).Error)
+	require.NoError(t, env.Gorm.Exec(`INSERT INTO provider_clusters (id, project_id, registered_enrollment_uid)
+		VALUES ('cluster-b', 'project-b', 'enrollment-b')`).Error)
+	require.NoError(t, env.Gorm.Exec(`INSERT INTO provider_instances (id, project_id, cluster_id, enrollment_uid, instance_name, instance_uid)
+		VALUES ('instance-b', 'project-b', 'cluster-b', 'enrollment-b', 'test', 'uid-b')`).Error)
+	const foreignAdoption = `INSERT INTO provider_adoptions
+		(plan_digest, project_id, cluster_id, enrollment_uid, instance_id, instance_name, instance_uid,
+		 generation, actor_issuer, actor_subject, actor_incarnation, actor_sid, accepted_at)
+		VALUES ('foreign-plan', 'project-b', 'cluster-b', 'enrollment-b', 'instance-b', 'test', 'uid-b',
+		 4, 'issuer', 'actor', 'inc1.test', 'sid', now())`
+	// No request setting exists on this connection. The migration must still let
+	// an old pod use the current grants until the separate activation step.
+	legacyRollback := errors.New("rollback legacy adoption probe")
+	require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, tx.Exec(foreignAdoption).Error)
+		require.NoError(t, tx.Exec(`INSERT INTO provider_adoption_plans
+			(digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at)
+			VALUES ('old-pod', 'project-b', 'cluster-b', 'instance-b', 'inc1.test', now())`).Error)
+		consumed := tx.Exec("UPDATE provider_adoption_plans SET consumed_at = now() WHERE digest = 'old-pod'")
+		require.NoError(t, consumed.Error)
+		require.EqualValues(t, 1, consumed.RowsAffected)
+		deleted := tx.Exec("DELETE FROM provider_adoption_plans WHERE digest = 'old-pod'")
+		require.NoError(t, deleted.Error)
+		require.EqualValues(t, 1, deleted.RowsAffected)
+		return legacyRollback
+	}), legacyRollback)
+	require.NoError(t, env.Gorm.Exec(`INSERT INTO provider_adoption_plans
+		(digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at)
+		VALUES ('foreign-plan', 'project-b', 'cluster-b', 'instance-b', 'inc1.test', now()),
+		       ('expired-local', 'project-a', 'cluster-1', ?, 'inc1.test', now())`, f.record.ID).Error)
+	_, activation, found := strings.Cut(chart, "```sql\n   BEGIN;\n")
+	require.True(t, found, "chart README must supply a separate policy activation block")
+	activation, _, found = strings.Cut(activation, "   COMMIT;\n   ```")
+	require.True(t, found, "chart README must commit both policy activations together")
+	require.NoError(t, env.Gorm.Transaction(func(tx *gorm.DB) error {
+		return tx.Exec(strings.TrimSpace(activation)).Error
+	}))
+	// Replaying the migration on an activated database must retain the keys and
+	// both policies. The checks below exercise the resulting schema.
+	replayed := false
+	for _, migration := range schema.Migrations {
+		if migration.ID == "20270405000000" {
+			require.NoError(t, migration.Migrate(env.Gorm))
+			replayed = true
+		}
+	}
+	require.True(t, replayed, "the scope migration is registered")
+
+	for _, tc := range []struct{ name, value string }{
+		{"absent", ""},
+		{"project-id", "project-b"},
+		{"hash", hex.EncodeToString(hashB[:])},
+		{"project-a", keyA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := db.Transaction(func(tx *gorm.DB) error {
+				if tc.value != "" {
+					require.NoError(t, tx.Exec("SELECT set_config('devicechain.adoption_key', ?, true)", tc.value).Error)
+				}
+				for _, stmt := range []string{
+					"DELETE FROM provider_adoption_plans WHERE digest = 'foreign-plan'",
+					"UPDATE provider_adoption_plans SET consumed_at = now() WHERE digest = 'foreign-plan'",
+				} {
+					result := tx.Exec(stmt)
+					require.NoError(t, result.Error, stmt)
+					require.Zero(t, result.RowsAffected, stmt)
+				}
+				return tx.Exec(foreignAdoption).Error
+			})
+			require.Equal(t, "42501", rdb.SQLState(err), "foreign adoption must be refused by RLS")
+		})
+	}
+	// Pin the same session across two transactions to detect a leaked key.
+	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+		require.NoError(t, conn.Transaction(func(tx *gorm.DB) error {
+			store := NewPostgresStore(tx).WithAdoptionKeys(map[string]string{"project-b": keyB})
+			require.NoError(t, store.bindAdoptionProject(tx, "project-b"))
+			return tx.Exec(foreignAdoption).Error
+		}))
+		deleted := conn.Exec("DELETE FROM provider_adoption_plans WHERE digest = 'foreign-plan'")
+		require.NoError(t, deleted.Error)
+		require.Zero(t, deleted.RowsAffected)
+		return nil
+	}))
+
+	// Record the order of the login's statements: a key is bound only once the
+	// actor's grant for that project has been read and found.
+	var (
+		mu         sync.Mutex
+		statements []string
+	)
+	record := func(tx *gorm.DB) {
+		mu.Lock()
+		defer mu.Unlock()
+		statements = append(statements, tx.Statement.SQL.String())
+	}
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("record-scope-order", record))
+	require.NoError(t, db.Callback().Row().After("gorm:row").Register("record-scope-order", record))
+	taken := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := statements
+		statements = nil
+		return out
+	}
+	bindsAfterGrant := func(t *testing.T, stmts []string) {
+		t.Helper()
+		grant, bound := -1, -1
+		for i, s := range stmts {
+			if grant < 0 && strings.Contains(s, "FROM provider_project_grants") {
+				grant = i
+			}
+			if bound < 0 && strings.Contains(s, "devicechain.adoption_key") {
+				bound = i
+			}
+		}
+		require.GreaterOrEqual(t, grant, 0, "the grant is checked: %q", stmts)
+		require.Greater(t, bound, grant, "the key is bound after the grant check: %q", stmts)
+	}
+	scoped := NewPostgresStore(db).WithAdoptionKeys(map[string]string{"project-a": keyA, "project-b": keyB})
+	// The actor holds no planning grant on project-b, so its key is never bound.
+	foreignTarget := f.record
+	foreignTarget.Project = "project-b"
+	taken()
+	_, err = scoped.RecordPlan(t.Context(), foreignTarget, f.actor, BuildCatalog(f.record.Spec.ImageVersion))
+	require.ErrorIs(t, err, ErrNotFound)
+	for _, s := range taken() {
+		require.NotContains(t, s, "devicechain.adoption_key", "a refused actor must not bind a project key")
+	}
+
+	f.h, err = NewHandler(NewPostgresStore(db).WithAdoptionKeys(map[string]string{"project-a": keyA}), previewActor, BuildCatalog(f.record.Spec.ImageVersion), time.Minute)
 	require.NoError(t, err)
 	digest := f.plan(t)
+	bindsAfterGrant(t, taken())
 	previewRequest(t, f.h, http.MethodPost, "/instance-adoptions", map[string]string{"digest": digest}, http.StatusNoContent)
+	bindsAfterGrant(t, taken())
 	var accepted bool
 	require.NoError(t, env.Gorm.Raw(`SELECT p.consumed_at IS NOT NULL AND i.adopted AND a.actor_sid = ?
 		FROM provider_adoption_plans p JOIN provider_adoptions a ON a.plan_digest = p.digest
 		JOIN provider_instances i ON i.id = p.instance_id WHERE p.digest = ?`, f.actor.Sid, digest).Scan(&accepted).Error)
 	require.True(t, accepted, "acceptance must persist the review, its sign-in and the observe-only marker")
+	var ownerSeesBoth bool
+	require.NoError(t, env.Gorm.Raw(`SELECT
+		EXISTS (SELECT FROM provider_adoption_plans WHERE digest = 'foreign-plan' AND consumed_at IS NULL)
+		AND NOT EXISTS (SELECT FROM provider_adoption_plans WHERE digest = 'expired-local')
+		AND (SELECT count(*) = 2 FROM provider_adoptions)`).Scan(&ownerSeesBoth).Error)
+	require.True(t, ownerSeesBoth, "the foreign receipt survived and planning swept only its own expired receipt")
+	var forced int64
+	require.NoError(t, env.Gorm.Raw(`SELECT count(*) FROM pg_class
+		WHERE oid IN ('provider_adoptions'::regclass, 'provider_adoption_plans'::regclass)
+		AND relforcerowsecurity`).Scan(&forced).Error)
+	require.Zero(t, forced, "the table owner must bypass both policies")
 
 	for _, statement := range []string{
 		"UPDATE provider_project_grants SET permission = permission WHERE false",
 		"UPDATE provider_clusters SET registered_enrollment_uid = registered_enrollment_uid WHERE false",
 		"UPDATE provider_instances SET spec = spec WHERE false",
+		"UPDATE provider_adoption_keys SET project_id = project_id WHERE false",
 		"INSERT INTO provider_management_authorizations DEFAULT VALUES",
 	} {
 		require.Equal(t, "42501", rdb.SQLState(db.Exec(statement).Error), statement)
