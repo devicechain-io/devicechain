@@ -225,8 +225,11 @@ func TestDispatchGatePostgresWriterAndDrain(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.Seal(f.ctx, f.seal)
 	require.ErrorIs(t, err, ErrDrainPending)
-	require.ErrorContains(t, sys.Exec("DELETE FROM command_dispatch_reservations WHERE tenant_id='acme'").Error, "unsettled dispatch")
-	require.ErrorContains(t, sys.Exec("DELETE FROM command_dispatch_gates WHERE tenant_id='acme'").Error, "dispatch gate is busy")
+	// An erasure is held, and says by which attempt.
+	for _, table := range []string{"command_dispatch_reservations", "command_dispatch_gates"} {
+		require.ErrorContains(t, sys.Exec("DELETE FROM "+table+" WHERE tenant_id='acme'").Error,
+			h.PurgeHeldReason+": request "+send.Body.Attempts[0].Request.Binding.RequestID)
+	}
 	rearm := sys.Exec("UPDATE commands SET status='QUEUED' WHERE id=?", cmd.ID)
 	require.NoError(t, rearm.Error)
 	require.Zero(t, rearm.RowsAffected, "an unresolved command returned to the queue")
@@ -236,6 +239,47 @@ func TestDispatchGatePostgresWriterAndDrain(t *testing.T) {
 		require.NoError(t, f.db.Take(&r).Error)
 		return r.State
 	}())
+	// Once drained, the purge may take the closed gate. It sends no decision.
+	f.settle(t, send, h.ConfirmedHandoff, testDigest(send))
+	_, err = f.Seal(f.ctx, f.seal)
+	require.NoError(t, err)
+	plan, err := tenantpurge.Classify(core.WithSystemContext(t.Context()), sys)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(core.WithSystemContext(t.Context()), sys, plan, "acme", time.Now().UTC(), nil)
+	require.NoError(t, err)
+	var left int64
+	require.NoError(t, sys.Model(&dispatchGate{}).Count(&left).Error)
+	require.Zero(t, left)
+}
+
+// The store, not only the model, keeps a refused command out of the queue.
+func TestDispatchGatePostgresRejectedStaysSent(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchrejected", "refused")
+	f.request = requests[0]
+	send := f.adapterSend(t, h.LPWAN, h.SiteLPWAN)
+	a := send.Body.Attempts[0]
+	require.ErrorContains(t, sys.Exec("UPDATE command_dispatch_reservations SET state='HANDED_OFF', rejected=true WHERE winning_nonce=?", a.WinningNonce).Error,
+		"dispatch_rejected_send")
+	f.refuse(t, send)
+	for _, status := range []CommandStatus{CommandQueued, CommandHeld, CommandParked} {
+		rearm := sys.Exec("UPDATE commands SET status=? WHERE id=?", status.String(), a.CommandID)
+		require.NoError(t, rearm.Error)
+		require.Zero(t, rearm.RowsAffected, "a refused command became %s", status)
+	}
+	_, err := f.API.MarkResponse(f.ctx, a.Request.CommandToken, "pump", a.WinningNonce, false, ReachUnsent, nil, new("refused"))
+	require.NoError(t, err)
+	require.Equal(t, CommandFailed.String(), loadOrFail(t, f.API, f.ctx, a.CommandID).Status)
+}
+
+func TestDispatchGatePostgresRejectedThenAnswered(t *testing.T) {
+	for _, answerFirst := range []bool{false, true} {
+		database := map[bool]string{false: "dcdispatchsettled", true: "dcdispatchanswered"}[answerFirst]
+		t.Run(database, func(t *testing.T) {
+			f, _, requests := pgDispatchFixture(t, database, "refused")
+			f.request = requests[0]
+			f.rejectedAndAnswered(t, h.LPWAN, h.SiteLPWAN, answerFirst)
+		})
+	}
 }
 
 // pgDispatchFixture queues one command per token, then provisions an ENFORCE
@@ -372,7 +416,7 @@ func TestDispatchGatePostgresSentPaths(t *testing.T) {
 	_, err := f.BeginSend(f.ctx, broker)
 	require.NoError(t, err)
 	f.settle(t, broker, h.ConfirmedHandoff, testDigest(broker))
-	f.request.Body.Transport, f.request.Body.Site = h.LPWAN, h.SiteLPWAN
+	f.at(h.LPWAN, h.SiteLPWAN)
 	f.request.Body.Binding.RequestID = uuid.NewString()
 	f.request.Body.PreviousNonce = broker.Body.Attempts[0].WinningNonce
 	confirm := f.reserve(t)
@@ -410,7 +454,7 @@ func TestDispatchGatePostgresBeginLockOrder(t *testing.T) {
 	var send h.Envelope[h.Send]
 	for _, in := range requests {
 		f.request = in
-		f.request.Body.Transport, f.request.Body.Site = h.HTTPPull, h.SiteHTTPPull
+		f.at(h.HTTPPull, h.SiteHTTPPull)
 		one := f.reserve(t)
 		attempts := append(one.Body.Attempts, send.Body.Attempts...)
 		send = one
@@ -478,10 +522,18 @@ CREATE UNIQUE INDEX dispatch_unresolved_command ON "command-delivery".command_di
 func TestDispatchGatePostgresBusyGateIsNotReady(t *testing.T) {
 	f, _, requests := pgDispatchFixture(t, "dcdispatchready", "busy")
 	scaleJournal(t, f.API)
-	_, err := f.API.ControlReadiness(f.ctx, "acme")
-	require.NoError(t, err)
+	// Reads are throttled. A busy answer says nothing about the gate.
+	read := func() (err error) {
+		require.Eventually(t, func() bool {
+			_, err = f.API.ControlReadiness(f.ctx, "acme")
+			return !errors.Is(err, controljournal.ErrReadinessBusy)
+		}, 30*time.Second, 50*time.Millisecond)
+		return err
+	}
+	require.NoError(t, read())
 	f.request = requests[0]
-	f.reserve(t)
-	_, err = f.API.ControlReadiness(f.ctx, "acme")
-	require.Error(t, err)
+	send := f.reserve(t)
+	require.ErrorIs(t, read(), errControlDeferred)
+	f.settle(t, send, h.DefinitiveNoSend, h.Digest{})
+	require.NoError(t, read(), "only the open attempt held readiness back")
 }

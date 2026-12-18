@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,14 +26,18 @@ import (
 
 type dispatchFixture struct {
 	*DispatchStore
-	ctx                                 context.Context
-	db                                  *gorm.DB
-	gate                                dispatchGate
-	request                             h.Envelope[h.ReserveRequest]
-	seal                                h.Envelope[h.Intent]
-	pending, deny, reconciled, failSign bool
-	reads                               atomic.Int64
-	duringRead                          func()
+	ctx                     context.Context
+	db                      *gorm.DB
+	gate                    dispatchGate
+	request                 h.Envelope[h.ReserveRequest]
+	seal                    h.Envelope[h.Intent]
+	pending, deny, failSign bool
+	reads                   atomic.Int64
+	duringRead              func()
+	// proof is the authority's verdict on any evidence. wants and signedTo
+	// record its last expectation and addressee per operation.
+	proof           error
+	wants, signedTo sync.Map
 	// lapse ages a hand-out past PullAckWait.
 	lapse func(*testing.T, uint)
 	// observedAt, when set, is the primary's observation time for every
@@ -46,31 +52,35 @@ func testDigest(x any) h.Digest {
 	}
 	return sha256.Sum256(b)
 }
-func (f *dispatchFixture) Verify(_ context.Context, op h.Operation, env any, prior h.Digest) (h.Digest, error) {
-	if f.deny {
+
+// Verify enforces what the production authority must: the expected workload and
+// exact process, and a window for anything but an exact replay.
+func (f *dispatchFixture) Verify(_ context.Context, op h.Operation, env any, want DispatchExpected, now time.Time) (h.Digest, error) {
+	f.wants.Store(op, want)
+	v := reflect.ValueOf(env)
+	from := v.FieldByName("Certificate").Interface().(h.Certification).Producer
+	until := v.FieldByName("ValidUntil").Interface().(time.Time)
+	if f.deny || from.Workload == "" || from.Workload != want.Workload || want.Producer != (h.Producer{}) && from != want.Producer {
 		return h.Digest{}, errControlDeferred
 	}
-	// As in production: only a fresh envelope needs its window.
-	var until time.Time
-	switch v := env.(type) {
-	case h.Envelope[h.Intent]:
-		until = v.ValidUntil
-	case h.Envelope[h.Decision]:
-		until = v.ValidUntil
-	case h.Envelope[h.Settlement]:
-		until = v.ValidUntil
-	}
 	d := testDigest(env)
-	if d != prior && !until.IsZero() && !until.After(time.Now()) {
+	if (want.Prior == nil || d != *want.Prior) && !until.IsZero() && !until.After(now) {
 		return h.Digest{}, errControlDeferred
 	}
 	return d, nil
+}
+func (f *dispatchFixture) wanted(t *testing.T, op h.Operation) DispatchExpected {
+	t.Helper()
+	want, ok := f.wants.Load(op)
+	require.True(t, ok, "%s was never verified", op)
+	return want.(DispatchExpected)
 }
 func (f *dispatchFixture) Sign(_ context.Context, op h.Operation, to h.Producer, env any) (h.Digest, error) {
 	if f.failSign {
 		return h.Digest{}, errControlDeferred
 	}
-	cert := h.Certification{Operation: op, Producer: h.Producer{BootID: "CD"}}
+	f.signedTo.Store(op, to)
+	cert := h.Certification{Operation: op, Producer: h.Producer{Workload: "command-delivery", BootID: "CD"}, Audience: to.Workload}
 	switch v := env.(type) {
 	case *h.Envelope[h.Drained]:
 		v.Certificate = cert
@@ -85,11 +95,17 @@ func (f *dispatchFixture) Sign(_ context.Context, op h.Operation, to h.Producer,
 	}
 	return testDigest(env), nil
 }
-func (f *dispatchFixture) ProveSettlement(_ context.Context, in h.Envelope[h.Settlement], state h.AttemptState) error {
-	if (state == h.Unknown || in.Certificate.Producer != in.Body.Attempt.Holder) && !f.reconciled {
-		return errControlDeferred
-	}
-	return nil
+func (f *dispatchFixture) ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error {
+	return f.proof
+}
+func (f *dispatchFixture) ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.AttemptState) error {
+	return f.proof
+}
+
+// at moves the next request to another site, held by that site's workload.
+func (f *dispatchFixture) at(transport h.Transport, site h.Site) {
+	f.request.Body.Transport, f.request.Body.Site = transport, site
+	f.request.Certificate.Producer.Workload = siteWorkload(site)
 }
 func (f *dispatchFixture) ReadDispatch(ctx context.Context, r h.ReserveRequest, c Command) (DispatchObservation, error) {
 	f.reads.Add(1)
@@ -117,10 +133,10 @@ func newDispatchFixture(t *testing.T) *dispatchFixture {
 		t.Helper()
 		require.NoError(t, f.db.Model(&Command{}).Where("id = ?", id).UpdateColumn("sent_time", time.Now().Add(-2*PullAckWait)).Error)
 	}
-	f.request.Certificate.Producer = h.Producer{BootID: "holder"}
+	f.request.Certificate.Producer = h.Producer{Workload: "command-delivery", BootID: "holder"}
 	f.request.ValidUntil = time.Now().Add(time.Minute)
 	f.request.Body = h.ReserveRequest{Binding: f.gate.binding(uuid.NewString()), CommandToken: c.Token, Transport: h.MQTT, Site: h.SiteMQTT}
-	f.seal.Certificate.Producer = h.Producer{BootID: "DM"}
+	f.seal.Certificate.Producer = h.Producer{Workload: "device-management", BootID: "DM"}
 	f.seal.Body = h.Intent{Binding: f.gate.binding(uuid.NewString()), OperationSequence: 1, RequestHash: h.Digest{1}, ActorHash: h.Digest{2}, ScopeHash: h.Digest{3}}
 	return f
 }
@@ -239,16 +255,16 @@ func TestDispatchLostBeginSurvivesExpiryAndCancellation(t *testing.T) {
 	require.ErrorIs(t, err, ErrDrainPending)
 	report.Body.Outcome = h.ConfirmedHandoff
 	_, err = f.SettleDispatch(f.ctx, report)
-	require.Error(t, err)
-	f.reconciled = true
+	require.ErrorIs(t, err, errControlDeferred, "a holder that did not know cannot know later")
+	found := reconciled(a, h.ConfirmedHandoff)
 	for range 2 {
-		status, err = f.SettleDispatch(f.ctx, report)
+		status, err = f.ReconcileAttempt(f.ctx, found)
 		require.NoError(t, err)
 		require.Equal(t, h.HandedOff, status.Body.State)
 	}
-	report.Body.EvidenceHash[1]++
-	_, err = f.SettleDispatch(f.ctx, report)
-	require.Error(t, err)
+	found.Body.Delivery.Record += "!"
+	_, err = f.ReconcileAttempt(f.ctx, found)
+	require.ErrorIs(t, err, errControlDeferred)
 	_, err = f.Seal(f.ctx, f.seal)
 	require.NoError(t, err)
 }
@@ -292,7 +308,7 @@ func TestDispatchGrantInspection(t *testing.T) {
 func TestDispatchGuardRejectsOldWriter(t *testing.T) {
 	require.Contains(t, handoffSource(), "AND a.xmin = pg_current_xact_id()::xid")
 	require.Contains(t, handoffSource(), "AND a.winning_nonce = NEW.dispatch_nonce")
-	require.Equal(t, "0181e5c546366db74ec7fca2f410db32d6852858590ad1e8e26190afece3dacd", fmt.Sprintf("%x", sha256.Sum256([]byte(handoffSource()))))
+	require.Equal(t, "2afdb8ea7ade5cf87c9c9720b9d0aa508bc277a9b362c914a7275336a9c6d818", fmt.Sprintf("%x", sha256.Sum256([]byte(handoffSource()))))
 }
 
 func TestDispatchAuthenticationAndRollback(t *testing.T) {
@@ -339,8 +355,7 @@ func TestDispatchAuthenticationAndRollback(t *testing.T) {
 func TestDispatchPullAtomicBegin(t *testing.T) {
 	f := newDispatchFixture(t)
 	enqueueFor(t, f.API, f.ctx, "second", "pump")
-	f.request.Body.Transport = h.HTTPPull
-	f.request.Body.Site = h.SiteHTTPPull
+	f.at(h.HTTPPull, h.SiteHTTPPull)
 	send := f.reserve(t)
 	f.request.Body.Binding.RequestID = uuid.NewString()
 	f.request.Body.CommandToken = "second"
@@ -365,8 +380,7 @@ func TestDispatchBrokerBeforeConfirmation(t *testing.T) {
 	broker := send.Body.Attempts[0]
 	f.request.Body.PreviousNonce = broker.WinningNonce
 	f.request.Body.Binding.RequestID = uuid.NewString()
-	f.request.Body.Site = h.SiteLwM2MLive
-	f.request.Body.Transport = h.LwM2M
+	f.at(h.LwM2M, h.SiteLwM2MLive)
 	_, err := f.ReserveDispatch(f.ctx, f.request)
 	require.Error(t, err)
 	right, err := f.BeginSend(f.ctx, send)
@@ -455,7 +469,7 @@ func (f *dispatchFixture) settle(t *testing.T, send h.Envelope[h.Send], outcome 
 // lapse, and reserves the re-pull.
 func (f *dispatchFixture) repull(t *testing.T) (Command, h.Envelope[h.Send]) {
 	t.Helper()
-	f.request.Body.Transport, f.request.Body.Site = h.HTTPPull, h.SiteHTTPPull
+	f.at(h.HTTPPull, h.SiteHTTPPull)
 	first := f.reserve(t)
 	_, err := f.BeginSend(f.ctx, first)
 	require.NoError(t, err)
@@ -627,7 +641,7 @@ func TestDispatchSettleAfterRevocation(t *testing.T) {
 // transmission is still unresolved.
 func TestDispatchOutstandingCommandIsLeftAlone(t *testing.T) {
 	f := newDispatchFixture(t)
-	f.request.Body.Transport, f.request.Body.Site = h.HTTPPull, h.SiteHTTPPull
+	f.at(h.HTTPPull, h.SiteHTTPPull)
 	batch := f.inBatch(t, "command")
 	send := f.reserve(t)
 	a := send.Body.Attempts[0]
@@ -673,7 +687,7 @@ func TestDispatchAdapterForgoneSendRequeues(t *testing.T) {
 			_, err := f.BeginSend(f.ctx, broker)
 			require.NoError(t, err)
 			f.settle(t, broker, h.ConfirmedHandoff, testDigest(broker))
-			f.request.Body.Transport, f.request.Body.Site = h.LPWAN, h.SiteLPWAN
+			f.at(h.LPWAN, h.SiteLPWAN)
 			f.request.Body.Binding.RequestID = uuid.NewString()
 			f.request.Body.PreviousNonce = broker.Body.Attempts[0].WinningNonce
 			send := f.reserve(t)
@@ -689,7 +703,8 @@ func TestDispatchAdapterForgoneSendRequeues(t *testing.T) {
 			require.Equal(t, CommandQueued.String(), got.Status)
 			require.False(t, got.SentTime.Valid)
 			f.request.Body = h.ReserveRequest{Binding: f.gate.binding(uuid.NewString()), CommandToken: "command",
-				PreviousNonce: a.WinningNonce, Transport: h.MQTT, Site: h.SiteMQTT}
+				PreviousNonce: a.WinningNonce}
+			f.at(h.MQTT, h.SiteMQTT)
 			_, err = f.BeginSend(f.ctx, f.reserve(t))
 			require.NoError(t, err)
 		})
