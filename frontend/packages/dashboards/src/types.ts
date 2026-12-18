@@ -763,8 +763,24 @@ export interface DevicePresence {
   deviceToken: string;
   active: boolean;
   lastActivityTime: string | null;
+  lastConnectTime?: string | null;
+  lastDisconnectTime?: string | null;
   // Seconds without activity after which an INFERRED device is marked inactive.
   inactivityTimeout: number;
+}
+
+// The device-management fields used by the fleet table and identity card.
+export interface DeviceInfo {
+  token: string;
+  name: string | null;
+  description: string | null;
+  externalId: string | null;
+  deviceType: { token: string; name: string | null };
+  metadata: string | null;
+  installedPosition: { latitude: number; longitude: number } | null;
+  positionWithheld: boolean;
+  // Tracked area and customer references are available only to unscoped readers.
+  anchors?: { status: 'ready'; values: readonly string[] } | { status: 'forbidden' | 'failed' };
 }
 
 // How many matching alarms are at one severity (a severity-count read).
