@@ -1785,7 +1785,18 @@ jobs:
       # area's pg_dump against backend/tools/migrationdiff/golden/.
       - id: verify
         name: migration-diff verify (PostgreSQL 16, the image the goldens came from)
+        env:
+          MDIFF_REPORT_DIR: ${{ runner.temp }}/migration-diff
         run: hack/migration-diff.sh verify "${{ matrix.part }}"
+
+      - &migration-timing-artifact
+        name: Upload migration timings and worker logs
+        if: always() && steps.verify.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: migration-timings-${{ github.job }}-${{ matrix.part }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/migration-diff/
+          if-no-files-found: error
 
       # The main push plan omits the DB jobs. The nightly or a full dispatch on
       # main can seed the cache for subsequent pull requests and merge groups.
@@ -1883,7 +1894,10 @@ jobs:
           MDIFF_IMAGE: operand:ci
           MDIFF_LAUNCH: operand
           MDIFF_CONTAINER: dc-mdiff-operand
+          MDIFF_REPORT_DIR: ${{ runner.temp }}/migration-diff
         run: hack/migration-diff.sh verify "${{ matrix.part }}"
+
+      - *migration-timing-artifact
 
       - name: Archive the rebuilt PostgreSQL 17 operand
         id: operand-archive
@@ -1944,7 +1958,10 @@ jobs:
         env:
           MDIFF_IMAGE: timescale/timescaledb:latest-pg16@sha256:6f139d56042989bd35f50ba5986e492cd32e35cc6778c50be2659add298dc09f
           MDIFF_CONTAINER: dc-mdiff-next
+          MDIFF_REPORT_DIR: ${{ runner.temp }}/migration-diff
         run: hack/migration-diff.sh verify "${{ matrix.part }}"
+
+      - *migration-timing-artifact
 
       # NOT run here yet: the services' integration suites (hack/integration-tests.sh).
       # On 2.30 two of event-management's plan-shape tests fail. 2.30 plans a device
