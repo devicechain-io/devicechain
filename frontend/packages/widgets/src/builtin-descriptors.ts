@@ -426,6 +426,32 @@ const FLEET_COLUMNS = {
   },
 } as const satisfies RuntimeOptionSpec;
 
+const FLEET_DEVICE_COLUMNS = {
+  kind: 'list',
+  maxItems: 24,
+  ordered: true,
+  labelId: 'widgetLabelFleetDeviceColumns',
+  helpId: 'widgetHintFleetDeviceColumns',
+  item: {
+    source: {
+      kind: 'enum',
+      required: true,
+      values: ['presence', 'lastSeen', 'deviceType', 'location', 'area', 'metadata'],
+      labelId: 'widgetLabelFleetColumnSource',
+      valueLabelIds: {
+        presence: 'widgetColumnSourcePresence',
+        lastSeen: 'widgetColumnSourceLastSeen',
+        deviceType: 'widgetColumnSourceDeviceType',
+        location: 'widgetColumnSourceLocation',
+        area: 'widgetColumnSourceArea',
+        metadata: 'widgetColumnSourceMetadata',
+      },
+    },
+    label: FLEET_COLUMNS.item.label,
+    key: { kind: 'string', labelId: 'widgetLabelMetadataKey' },
+  },
+} as const satisfies RuntimeOptionSpec;
+
 const FLEET_THRESHOLDS = {
   ...THRESHOLDS,
   item: {
@@ -1289,6 +1315,7 @@ export const builtinWidgetDescriptors = {
     options: {
       title: TITLE,
       columns: FLEET_COLUMNS,
+      deviceColumns: FLEET_DEVICE_COLUMNS,
       thresholds: FLEET_THRESHOLDS,
       staleAfterSeconds: STALE_AFTER_SECONDS,
       ageLagSeconds: {

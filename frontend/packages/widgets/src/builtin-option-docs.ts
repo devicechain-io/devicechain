@@ -85,6 +85,10 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   'columns.label': 'Column heading. Defaults to the measurement name.',
   'columns.unit': 'Unit suffix shown beside the value.',
   'columns.precision': 'Decimal places to round displayed values to. Unset rounds to at most 3 decimals (4 significant digits under 1).',
+  deviceColumns: 'Device fields to append after the measurement columns, in order.',
+  'deviceColumns.source': 'Which device field to show. Presence and last seen report current state.',
+  'deviceColumns.key': 'Exact top-level key in the device metadata JSON object. Required when the source is metadata.',
+  'deviceColumns.label': 'Column heading. Defaults to the metadata key or translated device field name.',
   'thresholds.measurement': 'The measurement column this entry applies to.',
   ageLagSeconds: "Show a reading's age under it only when the reading is at least this many seconds older than the newest reading in the table (or stale). Unset shows every reading's age.",
   sortBy: 'The measurement the table is ordered by. Blank orders by device name.',
@@ -96,6 +100,10 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
 };
 
 export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'fleet-table': {
+    'thresholds.measurement': 'The measurement or numeric metadata column to colour. Use metadata:<key> for metadata.',
+    sortBy: 'Measurement name, presence, lastSeen, deviceType, location, area, or metadata:<key>. Blank orders by device name.',
+  },
   'latest-card': {
     title: 'Heading shown in the widget frame. Defaults to the displayed measurement name.',
   },

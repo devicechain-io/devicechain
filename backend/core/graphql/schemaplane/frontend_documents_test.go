@@ -28,6 +28,7 @@ var frontendDocumentGroups = []struct {
 	{"packages/dashboards/src/queries.ts", "event-management", "BUCKETED_MEASUREMENTS"},
 	{"packages/dashboards/src/internal/alarm-doc.ts", "device-management", "ALARMS_QUERY ALARM_DEVICE_TYPES ALARM_TYPE_COUNTS ALARM_SEVERITY_COUNTS ALARM_STREAM ACKNOWLEDGE_ALARM CLEAR_ALARM"},
 	{"packages/dashboards/src/internal/command-doc.ts", "command-delivery", "COMMANDS_QUERY CREATE_COMMAND"},
+	{"packages/dashboards/src/internal/device-info-doc.ts", "device-management", "DEVICE_INFO_QUERY DEVICE_INFO_ANCHORS_QUERY"},
 	{"packages/dashboards/src/internal/location-doc.ts", "device-state", "LATEST_LOCATIONS_QUERY"},
 	{"packages/dashboards/src/internal/presence-doc.ts", "device-state", "DEVICE_PRESENCE_QUERY"},
 	{"packages/dashboards/src/internal/measurement-doc.ts", "event-management", "MEASUREMENT_STREAM MEASUREMENT_STREAM_MULTI"},
