@@ -17,6 +17,8 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -78,7 +80,7 @@ func newASEnv(t *testing.T, mode string) *asEnv {
 // setConfig replaces the allowlist, as a config roll does, keeping the same counters.
 func (e *asEnv) setConfig(t *testing.T, cfg config.TokenAudienceConfiguration) {
 	t.Helper()
-	require.NoError(t, e.m.SetTokenAudience(cfg, e.met))
+	require.NoError(t, e.m.SetTokenAudience(cfg, config.TokenAudienceObserve, e.met))
 }
 
 func gatherSeries(t *testing.T, reg *prometheus.Registry, name string) map[string]float64 {
@@ -890,9 +892,14 @@ type ccAS struct {
 
 func newCCAS(t *testing.T, cfg config.TokenAudienceConfiguration) *ccAS {
 	t.Helper()
+	return newCCASWith(t, cfg, config.TokenAudienceObserve)
+}
+
+func newCCASWith(t *testing.T, cfg config.TokenAudienceConfiguration, unscoped config.TokenAudienceMode) *ccAS {
+	t.Helper()
 	e := &ccAS{ccEnv: newCCEnv(t), reg: prometheus.NewRegistry()}
 	e.met = NewOAuthResourceMetrics(e.reg, "usermanagement")
-	require.NoError(t, e.m.SetTokenAudience(cfg, e.met))
+	require.NoError(t, e.m.SetTokenAudience(cfg, unscoped, e.met))
 	return e
 }
 
@@ -967,7 +974,7 @@ func TestClientCredentialsKeepsItsExistingRefusalsInEveryMode(t *testing.T) {
 func TestClientCredentialsPreAuthCountsNothing(t *testing.T) {
 	for _, mode := range []string{"observe", "enforce"} {
 		t.Run(mode, func(t *testing.T) {
-			e := newCCAS(t, rCfg(mode))
+			e := newCCASWith(t, rCfg(mode), config.TokenAudienceMode(mode))
 			id, secret := e.account(t, "acme", "ci", nil, "device:read")
 			logs := logSink.Capture(t)
 
@@ -996,37 +1003,138 @@ func TestClientCredentialsPreAuthCountsNothing(t *testing.T) {
 	}
 }
 
-// Rule 3 is DEPRECATED, not enforced, in this release: a resource with no scope is counted and
-// warned about, and served exactly as before in EVERY mode, with the account's full authorities.
-func TestRule3IsCountedAndNeverRefused(t *testing.T) {
+func TestClientCredentialsUnscopedPolicy(t *testing.T) {
 	for _, mode := range []string{"observe", "enforce"} {
-		for _, rule3 := range []string{"", "observe"} {
-			t.Run(mode+"/unscopedClientCredentials="+rule3, func(t *testing.T) {
-				cfg := rCfg(mode)
-				cfg.UnscopedClientCredentials = rule3
-				e := newCCAS(t, cfg)
-				id, secret := e.account(t, "acme", "ci", nil, "device:read", "command:write")
-				logs := logSink.Capture(t)
-
-				for _, scope := range []string{"", "   "} {
-					rec := e.grant(t, id, secret, "resource", rMCP, "scope", scope)
-					require.Equal(t, http.StatusOK, rec.Code, "scope %q: %s", scope, rec.Body.String())
-					c := mustClaims(t, e.ccEnv, rec)
-					require.ElementsMatch(t, []string{"device:read", "command:write"}, c.Authorities,
-						"an unscoped, resource-bound token still carries the account's full authorities in this release")
+		for _, tc := range []struct {
+			name     string
+			params   []string
+			unscoped bool
+		}{
+			{"resource and scope", []string{"resource", rMCP, "scope", auth.ScopeReadOnly}, false},
+			{"resource only", []string{"resource", rMCP}, true},
+			{"resource and blank scope", []string{"resource", rMCP, "scope", "   "}, true},
+			{"no resource", nil, false},
+		} {
+			t.Run("mode="+mode+"/"+tc.name, func(t *testing.T) {
+				e := newCCASWith(t, rCfg("enforce"), config.TokenAudienceMode(mode))
+				id, secret := e.account(t, "acme", "ci", nil, "device:read")
+				refuse := mode == "enforce" && tc.unscoped
+				if refuse {
+					// A late refusal could hide a signed token. Any call to the issuer must fail this test.
+					e.m.issuer = nil
 				}
-				require.Equal(t, map[string]float64{"would_reject": 2}, e.unscoped(t))
-				require.Contains(t, logs.String(), warnUnscoped)
-
-				// Counterweights: a scope, or no resource, is not counted.
-				before := e.unscoped(t)
-				require.Equal(t, http.StatusOK, e.grant(t, id, secret, "resource", rMCP, "scope", auth.ScopeReadOnly).Code)
-				require.Equal(t, http.StatusOK, e.grant(t, id, secret).Code, "no resource and no scope: today's behaviour")
-				require.Equal(t, http.StatusOK, e.grant(t, id, secret, "scope", "   ").Code)
-				require.Equal(t, before, e.unscoped(t))
+				logs := logSink.Capture(t)
+				rec := e.grant(t, id, secret, tc.params...)
+				ctx := t.Context()
+				acct, err := e.store.ServiceAccountByClientId(ctx, id)
+				require.NoError(t, err)
+				var audits int64
+				require.NoError(t, e.m.db.Database.WithContext(core.WithSystemContext(ctx)).
+					Model(&rdb.AuditEvent{}).Where("operation = ?", rdb.AuditOpServiceAccountToken).Count(&audits).Error)
+				if refuse {
+					errorOf(t, rec, http.StatusBadRequest, "invalid_scope")
+					var body tokenErrorResponse
+					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+					require.Contains(t, body.ErrorDescription, "scope")
+					require.Contains(t, body.ErrorDescription, "resource")
+					require.Empty(t, decode(t, rec).AccessToken)
+					// Neither the refusal nor anything logged for it echoes the client secret.
+					require.NotContains(t, rec.Body.String(), secret)
+					require.NotContains(t, logs.String(), secret)
+					require.Nil(t, acct.Secrets[0].LastUsedAt)
+					require.Zero(t, audits)
+					require.Equal(t, map[string]float64{"rejected": 1}, e.unscoped(t))
+					return
+				}
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.NotEmpty(t, decode(t, rec).AccessToken)
+				require.NotNil(t, acct.Secrets[0].LastUsedAt)
+				require.EqualValues(t, 1, audits)
+				if tc.unscoped {
+					require.Equal(t, map[string]float64{"would_reject": 1}, e.unscoped(t))
+				} else {
+					require.Empty(t, e.unscoped(t))
+				}
 			})
 		}
 	}
+}
+
+// Observing the scope rule preserves the account's full authorities in either allowlist mode.
+func TestClientCredentialsObserveUnscoped(t *testing.T) {
+	for _, mode := range []string{"observe", "enforce"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newCCAS(t, rCfg(mode))
+			id, secret := e.account(t, "acme", "ci", nil, "device:read", "command:write")
+			logs := logSink.Capture(t)
+
+			var tokens []string
+			for _, scope := range []string{"", "   "} {
+				rec := e.grant(t, id, secret, "resource", rMCP, "scope", scope)
+				require.Equal(t, http.StatusOK, rec.Code, "scope %q: %s", scope, rec.Body.String())
+				c := mustClaims(t, e.ccEnv, rec)
+				require.ElementsMatch(t, []string{"device:read", "command:write"}, c.Authorities,
+					"an observed request still carries the account's full authorities")
+				tokens = append(tokens, decode(t, rec).AccessToken)
+			}
+			require.Equal(t, map[string]float64{"would_reject": 2}, e.unscoped(t))
+			require.Equal(t, 1, lineCount(logs.String(), warnUnscoped))
+			// The warning names the client, never its secret or the token it was issued.
+			require.NotContains(t, logs.String(), secret)
+			for _, tok := range tokens {
+				require.NotEmpty(t, tok)
+				require.NotContains(t, logs.String(), tok)
+			}
+
+			// Counterweights: a scope, or no resource, is not counted.
+			before := e.unscoped(t)
+			require.Equal(t, http.StatusOK, e.grant(t, id, secret, "resource", rMCP, "scope", auth.ScopeReadOnly).Code)
+			require.Equal(t, http.StatusOK, e.grant(t, id, secret).Code, "no resource and no scope: today's behaviour")
+			require.Equal(t, http.StatusOK, e.grant(t, id, secret, "scope", "   ").Code)
+			require.Equal(t, before, e.unscoped(t))
+		})
+	}
+}
+
+// v1.17 always observed this request. Model that policy on one endpoint while the
+// replacement endpoint enforces over the same accounts, document and signing key.
+func TestClientCredentialsDuringScopeRuleRollout(t *testing.T) {
+	cfg := rCfg("enforce")
+	cfg.UnscopedClientCredentials = "observe"
+	old := newCCAS(t, cfg)
+	id, secret := old.account(t, "acme", "ci", nil, "device:read", "command:write")
+	before := old.grant(t, id, secret, "resource", rMCP)
+	require.Equal(t, http.StatusOK, before.Code, before.Body.String())
+
+	replacement := NewManager(nil, old.m.db, nil, nil, time.Minute, time.Hour, "", BootstrapConfig{}, old.m.credentials)
+	replacement.issuer, replacement.validator = old.m.issuer, old.m.validator
+	reg := prometheus.NewRegistry()
+	require.NoError(t, replacement.SetTokenAudience(cfg, config.TokenAudienceEnforce, NewOAuthResourceMetrics(reg, "usermanagement")))
+	newPod := &ccEnv{
+		h: TokenHandler(replacement.AuthenticateClient, replacement.RedeemAuthorizationCode, replacement.RefreshOAuth, replacement.ClientCredentials),
+	}
+
+	refused := newPod.grant(t, id, secret, "resource", rMCP)
+	errorOf(t, refused, http.StatusBadRequest, "invalid_scope")
+	require.Empty(t, decode(t, refused).AccessToken)
+
+	// The legacy endpoint still issues during the overlap, and its tokens remain
+	// usable on the replacement. A scoped request also works on the replacement.
+	during := old.grant(t, id, secret, "resource", rMCP)
+	require.Equal(t, http.StatusOK, during.Code, during.Body.String())
+	for _, rec := range []*httptest.ResponseRecorder{before, during} {
+		claims, err := replacement.Validator().Validate(decode(t, rec).AccessToken)
+		require.NoError(t, err)
+		require.Equal(t, []string{rMCP}, []string(claims.Audience))
+		require.ElementsMatch(t, []string{"device:read", "command:write"}, claims.Authorities)
+	}
+	scoped := newPod.grant(t, id, secret, "resource", rMCP, "scope", auth.ScopeReadOnly)
+	require.Equal(t, http.StatusOK, scoped.Code, scoped.Body.String())
+	// And the replacement's scoped token is accepted by the endpoint still observing.
+	_, err := old.m.Validator().Validate(decode(t, scoped).AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, map[string]float64{"would_reject": 2}, old.unscoped(t))
+	require.Equal(t, map[string]float64{"rejected": 1}, gatherSeries(t, reg, unscopedMetric))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1039,7 +1147,7 @@ func (c *testClock) now() time.Time { return c.t }
 
 func newClockedPolicy(t *testing.T, cfg config.TokenAudienceConfiguration) (*resourcePolicy, *testClock) {
 	t.Helper()
-	p, err := newResourcePolicy(cfg, NewOAuthResourceMetrics(prometheus.NewRegistry(), "usermanagement"))
+	p, err := newResourcePolicy(cfg, config.TokenAudienceObserve, NewOAuthResourceMetrics(prometheus.NewRegistry(), "usermanagement"))
 	require.NoError(t, err)
 	c := &testClock{t: time.Unix(1_800_000_000, 0)}
 	p.lim = auth.NewWarnLimiter(c.now)
@@ -1150,7 +1258,7 @@ func TestMetricLabelsStayInTheClosedSets(t *testing.T) {
 
 func TestResourcePolicyCheck(t *testing.T) {
 	for _, mode := range []string{"observe", "enforce"} {
-		p, err := newResourcePolicy(rCfg(mode), nil)
+		p, err := newResourcePolicy(rCfg(mode), config.TokenAudienceObserve, nil)
 		require.NoError(t, err)
 		bad := auth.VerdictWouldReject
 		if mode == "enforce" {
@@ -1192,7 +1300,7 @@ func TestACountedParameterIsNotAnEmptyOne(t *testing.T) {
 }
 
 func TestABoundAudienceWithAnEmptyMemberIsNotNone(t *testing.T) {
-	p, err := newResourcePolicy(rCfg("enforce"), nil)
+	p, err := newResourcePolicy(rCfg("enforce"), config.TokenAudienceObserve, nil)
 	require.NoError(t, err)
 	rc := p.checkBound([]string{""})
 	require.Equal(t, auth.ResMalformed, rc.Class)
@@ -1205,9 +1313,12 @@ func TestSetTokenAudienceRefusesAnInvalidBlock(t *testing.T) {
 	m := &Manager{}
 	bad := rCfg("enforce")
 	bad.Enforcement = "sometimes"
-	require.Error(t, m.SetTokenAudience(bad, nil))
+	require.Error(t, m.SetTokenAudience(bad, config.TokenAudienceObserve, nil))
+	for _, mode := range []config.TokenAudienceMode{"", "sometimes"} {
+		require.Error(t, m.SetTokenAudience(rCfg("enforce"), mode, nil))
+	}
 	require.Nil(t, m.resources, "a refused block must not install a policy")
-	require.NoError(t, m.SetTokenAudience(rCfg("enforce"), nil))
+	require.NoError(t, m.SetTokenAudience(rCfg("enforce"), config.TokenAudienceObserve, nil))
 	require.True(t, m.resourcePolicy().enforcing())
 	// An unconfigured manager runs the release default, enforce, over an EMPTY allowlist: it
 	// fails closed, refusing every resource, rather than issuing for anything.
@@ -1216,7 +1327,7 @@ func TestSetTokenAudienceRefusesAnInvalidBlock(t *testing.T) {
 	require.True(t, unconfigured.check(rMCP, 1).Refused(), "an unconfigured manager issues for no resource")
 	require.False(t, unconfigured.check("", 0).Refused(), "a request naming no resource is still served")
 	// The opt-out: an explicit observe restores the v1.2 behaviour.
-	require.NoError(t, m.SetTokenAudience(rCfg("observe"), nil))
+	require.NoError(t, m.SetTokenAudience(rCfg("observe"), config.TokenAudienceObserve, nil))
 	require.False(t, m.resourcePolicy().enforcing())
 	require.False(t, m.resourcePolicy().check(rEvil, 1).Refused(), "observe counts an unlisted resource and serves it")
 }

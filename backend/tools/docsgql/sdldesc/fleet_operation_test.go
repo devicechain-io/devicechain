@@ -12,15 +12,15 @@ import (
 	"github.com/devicechain-io/dc-docsgql/sdldesc"
 )
 
-func TestFleetOperationReadinessIsPreviewAndAdditive(t *testing.T) {
+func TestFleetOperationReadinessIsCoveredAndAdditive(t *testing.T) {
 	sdl := preServeSDL(t)
-	base, _, found := strings.Cut(sdl, "# Fleet operation readiness (Preview)")
+	base, _, found := strings.Cut(sdl, "# Fleet operation readiness (deprecated)")
 	if !found {
 		t.Fatal("readiness types missing")
 	}
 	// The query field lives in the Query type; the "before" schema has neither it nor its
 	// description.
-	const description = "    \"\"\"Preview. Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it.\"\"\"\n"
+	const description = "    \"\"\"Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it.\"\"\"\n"
 	const field = description + "    fleetOperationReadiness: FleetOperationReadiness! @deprecated(reason: \"Use bulkChangeReadiness.\")\n"
 	const bulkField = description + "    bulkChangeReadiness: BulkChangeReadiness!\n"
 	if !strings.Contains(base, field) {
@@ -36,8 +36,8 @@ func TestFleetOperationReadinessIsPreviewAndAdditive(t *testing.T) {
 	for _, e := range elements {
 		if strings.HasPrefix(e.Coord, "FleetOperation") || strings.HasPrefix(e.Coord, "BulkChange") || e.Coord == "Query.fleetOperationReadiness" || e.Coord == "Query.bulkChangeReadiness" {
 			count++
-			if !strings.HasPrefix(e.Desc, "Preview.") {
-				t.Errorf("%s description does not begin Preview.", e.Coord)
+			if strings.HasPrefix(e.Desc, "Preview.") {
+				t.Errorf("%s description says Preview, but readiness is covered", e.Coord)
 			}
 		}
 	}
@@ -65,7 +65,7 @@ func TestFleetOperationReadinessIsPreviewAndAdditive(t *testing.T) {
 
 func TestBulkChangeRenamePreservesV19Contract(t *testing.T) {
 	sdl := preServeSDL(t)
-	base, _, found := strings.Cut(sdl, "# Bulk change readiness (Preview)")
+	base, _, found := strings.Cut(sdl, "# Bulk change readiness")
 	if !found {
 		t.Fatal("bulk change types missing")
 	}
@@ -113,7 +113,29 @@ var intentSeamOperations = []string{
 // preServeDroppedOperations are the fields preServeSDL takes out.
 var preServeDroppedOperations = append(append([]string{}, servedBulkChangeOperations...), intentSeamOperations...)
 
-const bulkChangeSectionMarker = "\n# Bulk changes (Preview)\n"
+const bulkChangeSectionMarker = "\n# Bulk changes\n"
+
+// previewBulkChangeCoordinate names what remains Preview inside the bulk-change surface: the kinds
+// facets.set, devices.setEnabled and groups.membership, and running a config.set change against a
+// fleet target snapshot.
+func previewBulkChangeCoordinate(coord string) bool {
+	for _, op := range intentSeamOperations {
+		if strings.HasPrefix(coord, "Query."+op) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"ConfigurationKey", "GroupTargetsIntersection", "IntentSeamTargetInput", "IntentBulkChangeReadiness", "BulkChangeGranteeStanding", "BulkChangeFacetsSetInput", "BulkChangeDevicesSetEnabledInput", "BulkChangeGroupsMembershipInput", "BulkChangeSnapshotWaveInput"} {
+		if strings.HasPrefix(coord, prefix) {
+			return true
+		}
+	}
+	switch coord {
+	case "BulkChangeCreateRequest.facetsSet", "BulkChangeCreateRequest.devicesSetEnabled", "BulkChangeCreateRequest.groupsMembership",
+		"BulkChangeCreateRequest.snapshotToken", "BulkChangeCreateRequest.snapshotKeys", "BulkChangeCreateRequest.snapshotWaves":
+		return true
+	}
+	return false
+}
 
 func servedSDL(t *testing.T) string {
 	t.Helper()
@@ -181,8 +203,9 @@ func preServeSDL(t *testing.T) string {
 }
 
 // Serving bulk changes is additive: against the schema without them, every difference is an added
-// type or field, the served operations are among them, and every added description begins Preview.
-func TestServedBulkChangesArePreviewAndAdditive(t *testing.T) {
+// type or field, the served operations are among them, and every added description is Preview only for the
+// kinds and snapshot targets that remain Preview.
+func TestServedBulkChangesAreCoveredAndAdditive(t *testing.T) {
 	before, after := preServeSDL(t), servedSDL(t)
 	old, err := sdlcompat.Parse(before)
 	if err != nil {
@@ -225,8 +248,12 @@ func TestServedBulkChangesArePreviewAndAdditive(t *testing.T) {
 			continue
 		}
 		count++
-		if !strings.HasPrefix(e.Desc, "Preview.") {
-			t.Errorf("%s description does not begin Preview.", e.Coord)
+		if previewBulkChangeCoordinate(e.Coord) {
+			if !strings.HasPrefix(e.Desc, "Preview.") {
+				t.Errorf("%s remains Preview and its description must begin Preview.", e.Coord)
+			}
+		} else if strings.HasPrefix(e.Desc, "Preview.") {
+			t.Errorf("%s is covered and its description must not begin Preview.", e.Coord)
 		}
 	}
 	if count < 100 {

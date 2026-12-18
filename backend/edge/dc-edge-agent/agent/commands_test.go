@@ -115,7 +115,7 @@ func (r *cmdRig) subscribeResponses() {
 func (r *cmdRig) boot(adapter ChildAdapter, tweak func(*config.Configuration)) {
 	r.t.Helper()
 	cfg := cmdConfig(r.cloudAddr, r.storeDir)
-	cfg.Local.ListenPort = freePort(r.t)
+	cfg.Local.ListenPort = -1
 	if tweak != nil {
 		tweak(&cfg)
 	}
@@ -132,7 +132,7 @@ func (r *cmdRig) boot(adapter ChildAdapter, tweak func(*config.Configuration)) {
 	var once sync.Once
 	r.stop = func() { once.Do(stop) } // a restart stops the old agent; Cleanup must not stop it again
 	r.t.Cleanup(r.stop)
-	r.agentAddr = fmt.Sprintf("127.0.0.1:%d", cfg.Local.ListenPort)
+	r.agentAddr = r.a.mqttAddr(r.t)
 	waitUntil(r.t, 15*time.Second, r.a.uplink.Connected)
 }
 
@@ -617,7 +617,7 @@ func TestDisabledDownlinkChangesNothing(t *testing.T) {
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", cloudPort)
 	cfg := cmdConfig(cloudAddr, dctest.JetStreamStoreDir(t))
 	cfg.Commands = config.CommandsConfiguration{}
-	cfg.Local.ListenPort = freePort(t)
+	cfg.Local.ListenPort = -1
 	a := startAgent(t, cfg)
 	waitUntil(t, 15*time.Second, a.uplink.Connected)
 

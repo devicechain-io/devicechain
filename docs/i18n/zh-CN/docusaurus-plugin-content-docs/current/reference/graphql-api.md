@@ -77,7 +77,7 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `/api/ai-inference/admin/graphql` | 运维人员注册的推理提供商和每日接纳的推理请求数（`tenantInferenceUsage`，Preview） |
 | `/api/outbound-connectors/admin/graphql` | 连接器每日尝试发送的次数（`tenantConnectorUsage`，Preview） |
 | `/api/event-management/admin/graphql` | 每个租户的事件用量（`tenantEventUsage`），只读，供运维人员使用 |
-| `/api/device-management/admin/graphql` | 批量变更证据签发者：初始化它并发布其公开信任文档（Preview） |
+| `/api/device-management/admin/graphql` | 初始化批量变更证据签发者并发布其公开信任文档 |
 
 这两项预览用量查询都需要 `usage:read` 权限。传入 `tenant`、`from` 和 `to`，最多查询 366 个 UTC 日，包含起止日期（`YYYY-MM-DD`）。每个 `count` 都是按回执日期统计的下限（`quality` 为 `LOWER_BOUND`）。计数为零也可能是因为回执缺失。
 
@@ -1049,7 +1049,7 @@ DeviceChain 提供的每个客户端每次请求只发送一次登录，所以�
 
 `SECRET_RESUPPLY_REQUIRED` 表示更新会改变已存储凭据的目标或发送方式。使用 `updateConnector`、`updateNotificationChannel` 或 `updateAiProvider` 时，请在同一请求中重新发送 `secret`，或使用 `secret: null` 删除凭据。若连接器回滚的目标不同，请改用 `updateConnector` 并提供目标配置和凭据。
 
-## 批量变更就绪检查（Preview） {#fleet-operation-readiness}
+## 批量变更就绪检查 {#fleet-operation-readiness}
 
 从 v1.10 起，设备群操作称为**批量变更**。
 请使用 `bulkChangeReadiness: BulkChangeReadiness!` 和 `BulkChangeEnforcement`。
@@ -1057,30 +1057,30 @@ DeviceChain 提供的每个客户端每次请求只发送一次登录，所以�
 `FleetOperationEnforcement` 类型仍可供 v1.9 客户端使用。
 `dcctl fleet-op readiness` 也仍可使用，并向 stderr 输出一行弃用提示。
 
-Preview. device-management 租户数据平面提供 `bulkChangeReadiness` 查询，需要
+device-management 租户数据平面提供 `bulkChangeReadiness` 查询，需要
 `fleet:operate` 权限；具有受限范围的成员无法使用。查询返回构建遵循的写入协议版本、
 数据库当前的强制执行状态、可执行的操作类型，以及调用者租户中设备属性和代际孤立行的
 实时计数（包括软删除属性）。在 v1.9 中，状态为 `NOT_INSTALLED`，且没有可执行类型；
 这是安装强制执行机制的版本发布之前的预期结果；该版本即 v1.10，实例升级完成后状态即为 `ENFORCED`。目录读取失败时返回 `UNREADABLE`，
 并保留其余信息。只有启用 `ALWAYS` 的触发器才算 `ENFORCED`；普通启用、仅副本启用和
 禁用状态均返回 `DISABLED`。缺少或不匹配的强制执行机制返回 `NOT_INSTALLED`。
-该查询会统计行数，因此应将其视为需要答案时才运行的诊断，而不是用于轮询。预览期限从 v1.9 开始。
+该查询会统计行数，因此应将其视为需要答案时才运行的诊断，而不是用于轮询。就绪检查在 v1.9 进入预览阶段，自 v1.11 起受兼容性保障。
 
 自 v1.10 起，当强制执行状态为 `ENFORCED` 且孤立行计数为零时，`executableKinds` 会列出
-`config.set`，这正是 `startBulkChange` 和 `resumeBulkChange` 检查的两项；否则为空。批量变更的查询和
-变更操作本身（`planBulkChange`、`createBulkChange`、`startBulkChange` 等）自 v1.10 起为 Preview；
+`config.set`，这正是 `startBulkChange` 和 `resumeBulkChange` 检查的两项；否则为空。最初提供的批量变更查询和
+变更操作（包括 `planBulkChange`、`createBulkChange` 和 `startBulkChange`）自 v1.12 起受兼容性保障。
 参见[设备批量变更](../guides/bulk-changes.md)。
 
-Preview 命令显示相同的四项信息，仅在状态为 `ENFORCED` 且孤立行数为零时成功退出。
+就绪检查命令显示这些信息，仅在状态为 `ENFORCED` 且孤立行数为零时成功退出。
 v1.9 中非零退出码是预期行为。登录及实例选项与 `dcctl attr` 相同：
 
 ```bash
 dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
 ```
 
-## 设备群目标快照（Preview） {#fleet-target-snapshots}
+## 设备群目标快照 {#fleet-target-snapshots}
 
-自 v1.11 起为 Preview。设备群目标快照是某个设备组中设备的冻结列表。即使源设备组之后发生变化，快照也会保留它所捕获的设备身份。
+自 v1.13 起受兼容性保障。设备群目标快照是某个设备组中设备的冻结列表。即使源设备组之后发生变化，快照也会保留它所捕获的设备身份。
 可读取整个租户的读取方看到的是已存储的列表；带范围的读取方只会看到该列表中仍然存在、
 且当前在其范围内可读的设备。device-management 租户数据平面为它提供三个操作，
 每个操作都需要 `device:read`：
@@ -1111,11 +1111,11 @@ dcctl bulk-change readiness --tenant acme --email ops@example.com --password <pa
 当前可以读取的设备，`deviceCount` 统计的也是这些设备。快照由个人使用自己的访问令牌创建：
 代理或服务身份可以读取快照，但不能创建快照（`AGENT_NOT_PERMITTED`）。
 
-快照目前还不能被指定为批量变更、命令批次或更新发布的目标。
+通过 `bulkChangeSnapshotCapabilities` 发现快照能力的功能自 v1.18 起受兼容性保障。针对快照执行 `config.set` 批量变更仍是需要显式启用的预览功能。创建、启动或恢复变更前，请检查 `startActivated`。命令批次和更新发布不能以快照为目标。
 
-## 设备群状态汇总（Preview） {#fleet-state-summaries}
+## 设备群状态汇总 {#fleet-state-summaries}
 
-自 v1.12 起为 Preview。`fleetStateSummary` 按一个维度统计某个目标中的设备，让你在变更一批设备之前和之后
+自 v1.14 起受兼容性保障。`fleetStateSummary` 按一个维度统计某个目标中的设备，让你在变更一批设备之前和之后
 都能看到它们的状况。它由 device-management 租户数据平面提供，需要 `device:read`，并且不写入任何内容。
 
 目标必须恰好是以下之一：

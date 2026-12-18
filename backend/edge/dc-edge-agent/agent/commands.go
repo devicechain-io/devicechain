@@ -392,8 +392,12 @@ func (a *Agent) localDialHost() string {
 // connectLocalClient dials the agent's own device listener on loopback, honouring the local
 // shared secret. Auto-reconnect is on: this is a loopback link inside one process's care.
 func (a *Agent) connectLocalClient(ctx context.Context) (mqtt.Client, error) {
+	vz, err := a.srv.Varz(nil)
+	if err != nil {
+		return nil, fmt.Errorf("read local MQTT listener: %w", err)
+	}
 	opts := mqtt.NewClientOptions().
-		AddBroker(fmt.Sprintf("tcp://%s:%d", a.localDialHost(), a.cfg.Local.ListenPort)).
+		AddBroker(fmt.Sprintf("tcp://%s:%d", a.localDialHost(), vz.MQTT.Port)).
 		SetClientID("dc-edge-agent-cmd-" + a.installId).
 		SetCleanSession(true).
 		SetAutoReconnect(true).

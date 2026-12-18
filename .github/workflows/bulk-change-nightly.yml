@@ -38,7 +38,7 @@ jobs:
       - name: Prove the judges independently
         run: |
           go test -count=1 -timeout 10m -run '^TestF6L' ./backend/tools/apiprobe
-          go build -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
+          go build -buildvcs=true -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
           F6L_PROBE="$RUNNER_TEMP/apiprobe" bash hack/bulk-change-f6l.sh --self-test
       - name: Require both pinned PostgreSQL suites
         run: |
@@ -77,18 +77,23 @@ jobs:
           F6L_SUPPORTED_MQTT: ${{ vars.F6L_SUPPORTED_MQTT }}
           F6L_SUPPORTED_HTTP: ${{ vars.F6L_SUPPORTED_HTTP }}
         run: |
-          go build -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
+          go build -buildvcs=true -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
           # Private runner fixtures contain kubeconfig and receipt paths.
           set -a
           # shellcheck source=/dev/null
           source "$HOME/.devicechain/f6l/$PLATFORM.env"
           set +a
           [[ "$F6L_IMAGE" == *":$GITHUB_SHA" ]]
+          export F6L_COMMIT="$GITHUB_SHA"
           F6L_PROBE="$RUNNER_TEMP/apiprobe" bash hack/bulk-change-f6l.sh "$PLATFORM" evidence
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
         with:
           name: bulk-change-${{ matrix.platform }}-${{ github.sha }}
           if-no-files-found: error
           path: |
+            evidence.request.json
             evidence/*.json
+            evidence/judge.log
             evidence/*/summary.json
+            evidence/*/raw/report-*.json

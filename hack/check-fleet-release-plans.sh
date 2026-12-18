@@ -14,6 +14,7 @@ case "$#" in
   0) ;;
   1) [[ "$1" == --capture ]] || exit 2; mode=capture ;;
   2) [[ "$1" == --capture ]] || exit 2; mode=capture ;;
+  5) [[ "$1" == --capture && "$2" == --from-commit && "$4" =~ $API_STABLE_TAG_RE ]] || exit 2; mode=capture ;;
   *) exit 2 ;;
 esac
 if [[ "$(uname -s)" != Linux ]]; then
@@ -21,9 +22,20 @@ if [[ "$(uname -s)" != Linux ]]; then
   exit 1
 fi
 
-tag="$(resolve_baseline)"
-commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
-roots_list="$(bash hack/tofu-roots.sh --all)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+work="$(cd "$work" && pwd)"
+if [[ $# == 5 ]]; then
+  commit="$(git rev-parse --verify --end-of-options "$3^{commit}")"
+  tag="$4"
+  set -- --capture "$5"
+  git archive "$commit" hack/tofu-roots.sh deploy/fleet | tar -x -C "$work"
+  roots_list="$(bash "$work/hack/tofu-roots.sh" --all)"
+else
+  tag="$(resolve_baseline)"
+  commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+  roots_list="$(bash hack/tofu-roots.sh --all)"
+fi
 roots=()
 while IFS= read -r path; do
   if [[ "$path" =~ ^deploy/fleet/([a-z0-9-]+)$ ]]; then
@@ -51,9 +63,6 @@ for name in "${roots[@]}"; do
   google="$pin"
 done
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-work="$(cd "$work" && pwd)"
 judge="$work/judge"
 (cd deploy && GOWORK=off go build -o "$judge" ./internal/fleetrelease)
 baseline="$fixtures/$tag"

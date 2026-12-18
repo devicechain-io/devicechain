@@ -245,6 +245,89 @@ func TestFleetChartPinsDigest(t *testing.T) {
 	}
 }
 
+func TestFleetChartProvider(t *testing.T) {
+	const (
+		name    = "devicechain-fleet-provider"
+		image   = "image:\n  registry: mirror.example/devicechain\n  tag: v2.0.0-rc.1\n  digest: " + fleetDigest + "\n"
+		enabled = "provider:\n  enabled: true\n"
+		digest  = "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+		config  = "  imageDigest: " + digest + "\n  issuer: https://identity.example/um\n" +
+			"  databaseSecretName: fleet-db\n  authSecretName: fleet-auth\n  tlsSecretName: fleet-tls\n"
+	)
+	off, err := renderFleet(t, image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := renderFleet(t, image+enabled); err == nil {
+		t.Fatal("provider rendered without its digest, issuer and Secret names")
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(config, "\n"), "\n") {
+		if _, err := renderFleet(t, image+enabled+strings.Replace(config, line+"\n", "", 1)); err == nil {
+			t.Errorf("provider rendered without %s", strings.TrimSpace(line))
+		}
+	}
+	if _, err := renderFleet(t, image+enabled+config+"  args: [--executor]\n"); err == nil {
+		t.Fatal("provider accepted extra command arguments")
+	}
+	on, err := renderFleet(t, image+enabled+config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, installed := fleetObjects(t, off), fleetObjects(t, on)
+	if len(installed) != len(baseline)+2 {
+		t.Fatalf("provider changed inventory by %d objects, want two", len(installed)-len(baseline))
+	}
+	for key, old := range baseline {
+		if !reflect.DeepEqual(installed[key], old) {
+			t.Errorf("provider changed observer object %s", key)
+		}
+	}
+	dep := convert[appsv1.Deployment](t, installed["Deployment/"+name])
+	svc := convert[corev1.Service](t, installed["Service/"+name])
+	pod := dep.Spec.Template.Spec
+	if dep.Namespace != fleetNamespace || svc.Namespace != fleetNamespace || pod.AutomountServiceAccountToken == nil ||
+		*pod.AutomountServiceAccountToken || pod.ServiceAccountName != "" || len(pod.Containers) != 1 || len(pod.InitContainers) != 0 {
+		t.Fatalf("provider needs one container and no Kubernetes API credentials: %+v", pod)
+	}
+	if svc.Spec.Type != corev1.ServiceTypeClusterIP || len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].Port != 9443 ||
+		svc.Spec.Ports[0].TargetPort.StrVal != "https" || !reflect.DeepEqual(svc.Spec.Selector, dep.Spec.Template.Labels) {
+		t.Fatalf("expected private HTTPS Service targeting the provider pod: %+v", svc.Spec)
+	}
+	c := pod.Containers[0]
+	if c.Image != "mirror.example/devicechain/fleet-provider:v2.0.0-rc.1@"+digest || len(c.Args) != 0 || len(c.Command) != 0 {
+		t.Fatalf("unexpected provider image or entrypoint: %+v", c)
+	}
+	wantEnv := []corev1.EnvVar{
+		{Name: "DC_PROVIDER_LISTEN", Value: ":9443"},
+		{Name: "DC_PROVIDER_RELEASE", Value: "v2.0.0-rc.1"},
+		{Name: "DC_PROVIDER_ISSUER", Value: "https://identity.example/um"},
+		{Name: "DC_PROVIDER_DB_DSN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "fleet-db"}, Key: "dsn",
+		}}},
+		{Name: "DC_PROVIDER_AUTH_PUBLIC_KEY", Value: "/etc/fleet-provider/auth/public.pem"},
+		{Name: "DC_PROVIDER_TLS_CERT", Value: "/etc/fleet-provider/tls/tls.crt"},
+		{Name: "DC_PROVIDER_TLS_KEY", Value: "/etc/fleet-provider/tls/tls.key"},
+	}
+	if !reflect.DeepEqual(c.Env, wantEnv) || len(c.EnvFrom) != 0 {
+		t.Fatalf("unexpected provider environment: %+v", c.Env)
+	}
+	wantMounts := []corev1.VolumeMount{
+		{Name: "auth", MountPath: "/etc/fleet-provider/auth", ReadOnly: true},
+		{Name: "tls", MountPath: "/etc/fleet-provider/tls", ReadOnly: true},
+	}
+	wantVolumes := []corev1.Volume{
+		{Name: "auth", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: "fleet-auth", Items: []corev1.KeyToPath{{Key: "public.pem", Path: "public.pem"}},
+		}}},
+		{Name: "tls", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: "fleet-tls", Items: []corev1.KeyToPath{{Key: "tls.crt", Path: "tls.crt"}, {Key: "tls.key", Path: "tls.key"}},
+		}}},
+	}
+	if !reflect.DeepEqual(c.VolumeMounts, wantMounts) || !reflect.DeepEqual(pod.Volumes, wantVolumes) {
+		t.Fatalf("unexpected provider Secret mounts: %+v, %+v", c.VolumeMounts, pod.Volumes)
+	}
+}
+
 func TestFleetChartRefusals(t *testing.T) {
 	const tag = "image:\n  tag: v1.17.0\n"
 	for _, tc := range []struct{ name, values, want string }{

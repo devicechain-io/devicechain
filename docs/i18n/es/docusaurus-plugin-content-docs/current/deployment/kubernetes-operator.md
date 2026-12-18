@@ -223,12 +223,32 @@ rechazado en el registro, pero puede haber apuntado ya el ejecutor a su propia i
 marca `ProtocolUnsupported`; vuelve a ejecutar el `dcctl executor enroll` de esta versión para
 restaurarlo.
 
-`bootstrap` y `upgrade` rechazan una instancia con una InstanceOperation no terminal;
-`destroy` avisa y continúa para permitir la recuperación. Espere la decisión del ejecutor
-o use `dcctl executor unenroll --force`, que también cierra solicitudes pendientes si no hay un
-ejecutor registrado. El rechazo indica `kubectl delete instanceoperation <name>` para cada solicitud
-como otra solución. Es detección, no un bloqueo. AB6 no cubre `dcctl install`: prepara un clúster,
-y esta Preview rechaza las solicitudes Install de todos modos.
+`bootstrap`, `upgrade`, los cambios de área, `destroy`, `instances release` e `instances reclaim`
+se detienen ante operaciones InstanceOperation incompatibles, incluso sin registro. Solo `Refused`,
+`Failed` y `Succeeded` en los protocolos 1 y 2 son estados finales, y solo cuando el protocolo del
+ejecutor registrado en la decisión también es 1 o 2. `dcctl install` no está exento: sustituye
+requisitos previos que comparten todas las instancias, así que se detiene ante una InstanceOperation
+incompatible en cualquier instancia y ante cualquier instancia cuyo estado de infraestructura
+controla el destino. Detén el envío de solicitudes antes de cancelar el registro. `dcctl executor unenroll --force` solo puede rechazar solicitudes
+de esos protocolos con fase vacía o `Pending`. Si el protocolo es más reciente o el destino
+controla el estado de la infraestructura, usa la versión correspondiente.
+
+Si el ejecutor ha desaparecido definitivamente, sigue las instrucciones de `dcctl executor unenroll --help`.
+Impide los reinicios, verifica que todo se haya detenido y concilia el estado antes de retirar una
+operación huérfana. Archívala y exige que coincidan su UID y resourceVersion al eliminarla.
+El vencimiento del Lease por sí solo no demuestra que se haya detenido el trabajo.
+
+Estos comandos también leen el ConfigMap `dcctl-infra-custody` del espacio de nombres del
+operador (`dc-k8s-system`). Ninguna versión lo escribe todavía. Su formato es `version: "1"` más
+una entrada `instance.<nombre>: target` por cada instancia cuyo estado de infraestructura controla
+el destino. Si el ConfigMap no existe, nada cambia. Si incluye la instancia, indica una versión,
+clave o propietario que esta versión no conoce, contiene `binaryData` o no se puede leer, el
+comando se detiene. No lo crees ni lo edites a mano.
+
+Un clúster sin la definición `InstanceOperation` solo supera estas comprobaciones después de que
+dcctl confirme que la definición no existe, lo que requiere el permiso `get` sobre
+`customresourcedefinitions`. Si la definición existe pero no se sirve la versión de la API de este
+dcctl, o no se puede leer la confirmación, el comando se detiene.
 
 ### Solicitudes Bootstrap {#executor-bootstrap-requests}
 
@@ -478,7 +498,7 @@ El CRD de Instance instalado sirve `core.devicechain.io/v1` y `v1beta1`, usa `v1
 
 El proveedor de flota con alcance de proyecto ofrece inventario y planes de adopción de solo observación. Su contrato está en `/provider/v1/openapi.yaml`. Cada elemento del inventario indica `desiredGeneration`, `ready`, `stale` y, si existe una observación, `observedAt` y `observationAgeSeconds`. `ready` es `Unknown` cuando no hay una observación de disponibilidad vigente para la generación declarada, y el proveedor estándar considera obsoleta una observación de más de 45 segundos. La planificación de adopción entiende la versión registrada de la Instance cuando es la versión con la que se compiló el proveedor, y el catálogo de la versión anterior (`v1.14.0`). La Preview no expone acciones ejecutables.
 
-Para probar la Preview, compila el comando independiente `fleet-provider` desde el árbol de código fuente y sigue el README que lo acompaña. No forma parte de los artefactos de la versión y todavía no está empaquetado para su instalación.
+A partir de v2.0, la versión preliminar se distribuye como la imagen firmada `fleet-provider`. Sigue los [pasos de instalación del chart de flota](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api) para habilitar la API HTTPS. Las imágenes de versiones preliminares sirven el inventario y mantienen deshabilitada la planificación de adopciones.
 
 Una solicitud lleva un token de identidad del emisor configurado del proveedor, y la identidad necesita un permiso de proyecto como `inventory:read` o `adoption:plan`. Un token sin la reclamación `sid` se rechaza con HTTP 401, también cuando el actor de un verificador personalizado la omite. Un permiso indica la encarnación actual de la identidad, así que vuelve a conceder el acceso después de que la cuenta se elimine y se vuelva a crear, se deshabilite y se rehabilite, se cierren todas sus sesiones o se establezca o restablezca su contraseña o su segundo factor. Un token emitido antes del cambio conserva su encarnación anterior y funciona hasta que caduca.
 

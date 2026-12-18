@@ -116,7 +116,7 @@ func TestReleasePatchesOnlyTheFinalizers(t *testing.T) {
 		inst.UID = "uid-1"
 		inst.ResourceVersion = "7"
 	}), "kept", "spec", "futureSetting")
-	dyn := declarationClient(obj)
+	dyn := executorTestDynamic(obj)
 
 	released, err := releaseInstanceDeclaration(t.Context(), dyn, "prod")
 	if err != nil || !released {

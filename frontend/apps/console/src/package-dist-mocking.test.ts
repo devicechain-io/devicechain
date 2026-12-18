@@ -38,23 +38,19 @@ vi.mock('@devicechain/client', async (importOriginal) => {
   return { ...actual, gql: (...args: unknown[]) => gqlMock(...args) };
 });
 
-// Hop 2: this app's mock -> @devicechain/widgets' dist -> `isTerminalCommandStatus`.
+// Hop 2: this app's mock -> @devicechain/widgets' dist -> `absoluteToParams`.
 //
-// The double is deliberately INVERTED rather than merely different: it calls a
-// nonsense status terminal and a real terminal status not. Either answer is
-// unreachable from the real implementation, so neither assertion below can pass by
-// accident if the interception stops at this app's own module graph.
-const NOT_A_STATUS = 'definitely-not-a-command-status';
+// The double returns strings that the real UTC formatter cannot produce.
 vi.mock('@devicechain/dashboards', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@devicechain/dashboards')>();
   return {
     ...actual,
-    isTerminalCommandStatus: (status: string) => status === NOT_A_STATUS,
+    absoluteToParams: () => ({ from: 'sentinel-from', to: 'sentinel-to' }),
   };
 });
 
 import { createEntityLister } from '@devicechain/dashboards';
-import { isTerminalStatus } from '@devicechain/widgets';
+import { absoluteLinkFor } from '@devicechain/widgets';
 
 describe('mocking a package boundary reaches inside the built package', () => {
   it('intercepts the SDK call that @devicechain/dashboards makes from its dist', async () => {
@@ -72,9 +68,7 @@ describe('mocking a package boundary reaches inside the built package', () => {
   });
 
   it('intercepts the call @devicechain/widgets makes from its dist into dashboards', () => {
-    // widgets' `isTerminalStatus` is a thin alias over dashboards'
-    // `isTerminalCommandStatus`, so this is that cross-package call and nothing else.
-    expect(isTerminalStatus(NOT_A_STATUS)).toBe(true);
-    expect(isTerminalStatus('SUCCESSFUL')).toBe(false);
+    const link = absoluteLinkFor('https://board.example/', { fromMs: 0, toMs: 60_000 });
+    expect(link).toBe('https://board.example/?from=sentinel-from&to=sentinel-to');
   });
 });

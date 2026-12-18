@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/devicechain-io/dcctl/operator"
@@ -169,12 +170,16 @@ func (e *ClaimHeldError) Error() string {
 		what = fmt.Sprintf("this cluster (working on instance %q)", e.Instance)
 	}
 	if e.LooksStale {
+		reclaim := "`dcctl instances reclaim` (pass --kube-context explicitly for context " + operatorValue(e.KubeContext) + ")"
+		if pasteSafeWord(e.KubeContext) {
+			reclaim = "`dcctl instances reclaim --kube-context " + e.KubeContext + "`"
+		}
 		msg := fmt.Sprintf(
 			"%s is claimed by %s, which last renewed %s — by this machine's clock that looks stale, "+
 				"but a clock that disagrees looks the same. If that process is genuinely gone, "+
-				"take the claim with `dcctl instances reclaim --kube-context %s`, which checks properly "+
+				"take the claim with %s, which checks properly "+
 				"before it steals",
-			what, e.Holder, ago, e.KubeContext)
+			what, operatorValue(e.Holder), ago, reclaim)
 		// What THIS machine can add: a holder that is a process here which is no longer
 		// running is the killed-run case, and worth saying. Evidence only — the claim is
 		// still taken by the explicit reclaim, never implicitly, and the reclaim still
@@ -182,14 +187,14 @@ func (e *ClaimHeldError) Error() string {
 		if pid, gone := holderIsGoneFromThisMachine(e.Holder); gone {
 			msg += fmt.Sprintf(".\n  The holder is process %d on this machine, which is no longer running."+
 				"\n  Reclaim asks for the holder identity to be typed back; it is:\n\n    %s",
-				pid, e.Holder)
+				pid, operatorValue(e.Holder))
 		}
 		return msg
 	}
 	return fmt.Sprintf(
 		"%s is being worked on by %s, which renewed %s; wait for it to finish rather than "+
 			"running a second apply against the same cluster",
-		what, e.Holder, ago)
+		what, operatorValue(e.Holder), ago)
 }
 
 // AcquireClaim takes the cluster lock for the duration of this run.
@@ -723,7 +728,11 @@ const releaseAttempts = 5
 // else before the window was watched is refused, however abandoned it then looks,
 // because nobody confirmed its holder was gone.
 func Reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext string, confirmed *coordinationv1.Lease) (*Claim, error) {
-	return reclaim(ctx, client, ns, kubeContext, confirmed, sleepCtx)
+	dyn, _, _, err := executorClients(kubeContext)
+	if err != nil {
+		return nil, err
+	}
+	return reclaim(ctx, client, dyn, ns, kubeContext, confirmed, sleepCtx)
 }
 
 // reclaim is Reclaim with its wait injected.
@@ -737,8 +746,12 @@ func Reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext s
 //
 // A parameter rather than a package var: a var is mutable global state that one
 // test can leave pointing somewhere the next test does not expect.
-func reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext string, confirmed *coordinationv1.Lease,
+func reclaim(ctx context.Context, client kubernetes.Interface, dyn dynamic.Interface, ns, kubeContext string, confirmed *coordinationv1.Lease,
 	sleep func(context.Context, time.Duration) error) (*Claim, error) {
+	// The Lease is cluster-wide. Its instance annotation cannot narrow the scan.
+	if err := RefuseForPendingOperation(ctx, dyn, "", "a lock reclaim"); err != nil {
+		return nil, err
+	}
 	abandoned, existing, err := confirmAbandoned(ctx, client, ns, sleep)
 	if err != nil {
 		return nil, fmt.Errorf("checking the cluster lock: %w", err)
@@ -775,6 +788,9 @@ func reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext s
 	}
 	*existing.Spec.LeaseTransitions++
 
+	if err := RefuseForPendingOperation(ctx, dyn, "", "a lock reclaim"); err != nil {
+		return nil, err
+	}
 	if _, err := client.CoordinationV1().Leases(ns).Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
 		if apierrors.IsConflict(err) {
 			return nil, errors.New("the cluster lock changed while we were confirming it was abandoned, " +

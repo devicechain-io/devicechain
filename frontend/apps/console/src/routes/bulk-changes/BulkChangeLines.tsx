@@ -1,0 +1,91 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  DataTable,
+  DataTableBody,
+  DataTableCell,
+  DataTableHead,
+  DataTableHeaderCell,
+  DataTableRow,
+} from '@/components/ui/data-table';
+import { EmptyState } from '@/components/ui/empty-state';
+import { ErrorState } from '@/components/ui/error-state';
+import { LoadingState } from '@/components/ui/loading-state';
+import { Pagination } from '@/components/ui/pagination';
+import { listBulkChangeLines } from '@/lib/api/bulk-changes';
+import { formatNumber } from '@/lib/format';
+import { useQuery } from '@/lib/hooks/use-query';
+
+const PAGE_SIZE = 20;
+const COLUMNS = ['ordinal', 'target', 'posting', 'settlement', 'lineDiagnostic'] as const;
+
+export function BulkChangeLines({ token, refresh }: { token: string; refresh: number }) {
+  const { t } = useTranslation('bulkChanges');
+  const [cursors, setCursors] = useState<number[]>([]);
+  const afterOrdinal = cursors[cursors.length - 1];
+  const { data, loading, error, refetch } = useQuery(
+    () => listBulkChangeLines(token, { pageNumber: 1, pageSize: PAGE_SIZE, afterOrdinal }),
+    [refresh],
+    [token, afterOrdinal],
+  );
+  const results = data?.results ?? [];
+  const first = results[0]?.ordinal ?? null;
+  const last = results[results.length - 1]?.ordinal ?? null;
+  const { pageEnd, totalRecords } = data?.pagination ?? {};
+  const hasMore = !loading && !error && last != null && pageEnd != null && totalRecords != null && pageEnd < totalRecords;
+
+  return (
+    <section className="space-y-3" aria-label={t('lines')}>
+      <h2 className="text-base font-semibold">{t('lines')}</h2>
+      {error ? (
+        <ErrorState description={t('linesError')} onRetry={refetch} />
+      ) : loading && !data ? (
+        <LoadingState description={t('loadingLines')} />
+      ) : results.length ? (
+        <DataTable className="overflow-x-auto">
+          <DataTableHead>
+            {COLUMNS.map((column) => (
+              <DataTableHeaderCell key={column}>{t(column)}</DataTableHeaderCell>
+            ))}
+          </DataTableHead>
+          <DataTableBody>
+            {results.map((line) => (
+              <DataTableRow key={line.ordinal}>
+                <DataTableCell>{formatNumber(line.ordinal)}</DataTableCell>
+                <DataTableCell>
+                  {line.redacted ? t('redacted') : line.targetToken ?? t('noTarget')}
+                </DataTableCell>
+                <DataTableCell>{t(`posting_${line.posting}`)}</DataTableCell>
+                <DataTableCell>
+                  {line.settlement ? t(`settlement_${line.settlement}`) : t('noSettlement')}
+                </DataTableCell>
+                <DataTableCell className="whitespace-normal break-words">
+                  {line.code && <div className="font-mono">{line.code}</div>}
+                  {line.detail && <div>{line.detail}</div>}
+                  {line.lastErrorCode && <div>{t('lineLastError', { code: line.lastErrorCode })}</div>}
+                  {!line.code && !line.detail && !line.lastErrorCode && t('noDiagnostic')}
+                </DataTableCell>
+              </DataTableRow>
+            ))}
+          </DataTableBody>
+        </DataTable>
+      ) : (
+        <EmptyState description={t('emptyLines')} />
+      )}
+      {(data || cursors.length > 0) && (
+        <Pagination
+          pageNumber={cursors.length + 1}
+          pageSize={PAGE_SIZE}
+          pagination={{ pageStart: first, pageEnd: last, totalRecords: null, hasMore }}
+          onPageChange={(page) => {
+            if (page <= cursors.length) setCursors(cursors.slice(0, -1));
+            else if (hasMore && last != null) setCursors([...cursors, last]);
+          }}
+        />
+      )}
+    </section>
+  );
+}

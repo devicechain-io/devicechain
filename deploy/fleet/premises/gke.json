@@ -3,82 +3,214 @@
   "experiments": [
     {
       "id": "E-a",
-      "verdict": "INCONCLUSIVE",
+      "verdict": "HOLDS",
       "binds": [
         "cloud"
       ],
       "measured": {
-        "blocked": "U2",
-        "reason": "GKE v1 Cluster deletion-protection field: needs the cloud API discovery document under the rehearsed reaper",
-        "digest_covers": "the notice text, not a transcript"
+        "fields": [
+          "addonsConfig",
+          "alphaClusterFeatureGates",
+          "anonymousAuthenticationConfig",
+          "authenticatorGroupsConfig",
+          "autopilot",
+          "autoscaling",
+          "binaryAuthorization",
+          "clusterIpv4Cidr",
+          "compliancePostureConfig",
+          "conditions",
+          "confidentialNodes",
+          "controlPlaneEgress",
+          "controlPlaneEndpointsConfig",
+          "costManagementConfig",
+          "createTime",
+          "currentEmulatedVersion",
+          "currentMasterVersion",
+          "currentNodeCount",
+          "currentNodeVersion",
+          "databaseEncryption",
+          "defaultMaxPodsConstraint",
+          "description",
+          "enableK8sBetaApis",
+          "enableKubernetesAlpha",
+          "enableTpu",
+          "endpoint",
+          "enterpriseConfig",
+          "etag",
+          "expireTime",
+          "fleet",
+          "gkeAutoUpgradeConfig",
+          "id",
+          "identityServiceConfig",
+          "initialClusterVersion",
+          "initialNodeCount",
+          "instanceGroupUrls",
+          "ipAllocationPolicy",
+          "labelFingerprint",
+          "legacyAbac",
+          "location",
+          "locations",
+          "loggingConfig",
+          "loggingService",
+          "maintenancePolicy",
+          "managedMachineLearningDiagnosticsConfig",
+          "managedOpentelemetryConfig",
+          "masterAuth",
+          "masterAuthorizedNetworksConfig",
+          "meshCertificates",
+          "monitoringConfig",
+          "monitoringService",
+          "name",
+          "network",
+          "networkConfig",
+          "networkPolicy",
+          "nodeConfig",
+          "nodeCreationConfig",
+          "nodeIpv4CidrSize",
+          "nodePoolAutoConfig",
+          "nodePoolDefaults",
+          "nodePools",
+          "notificationConfig",
+          "parentProductConfig",
+          "podAutoscaling",
+          "privateClusterConfig",
+          "rbacBindingConfig",
+          "releaseChannel",
+          "resourceLabels",
+          "resourceUsageExportConfig",
+          "rollbackSafeUpgrade",
+          "satisfiesPzi",
+          "satisfiesPzs",
+          "scheduleUpgradeConfig",
+          "secretManagerConfig",
+          "secretSyncConfig",
+          "securityPostureConfig",
+          "selfLink",
+          "servicesIpv4Cidr",
+          "shieldedNodes",
+          "status",
+          "statusMessage",
+          "subnetwork",
+          "tpuIpv4CidrBlock",
+          "userManagedKeysConfig",
+          "verticalPodAutoscaling",
+          "workloadIdentityConfig",
+          "zone"
+        ],
+        "deletion_protection_fields": []
       },
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",
-      "date": "2026-11-21",
-      "transcript_sha256": "3f570fdb33483c0f0c2678ba73a02afc88649f287926214f4062a816d71676f4"
+      "date": "2026-12-16",
+      "transcript_sha256": "e9106b1c3d57789eb7d9004f13c1a5913dfb1f89b6af6dbac72cb670fe14029e"
     },
     {
       "id": "E-b",
-      "verdict": "INCONCLUSIVE",
+      "verdict": "DROPPED",
       "binds": [
         "cloud"
       ],
       "measured": {
-        "blocked": "U2",
-        "reason": "IAM deny on clusters.delete: needs a throwaway project",
-        "digest_covers": "the notice text, not a transcript"
+        "ruling": "Ruling 2026-12-16 (maintainer): IAM deny policies need the organization-level Deny Admin role, which will not be granted; the deny-policy premise is dropped and replaced by the allow-side E-b2",
+        "digest_covers": "the ruling text, not a transcript"
       },
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",
-      "date": "2026-11-21",
-      "transcript_sha256": "954053e6d08151b0842504f85dc88ca974bd714cfe97fd8cbb9ae5232a8a427f"
+      "date": "2026-12-16",
+      "transcript_sha256": "fd4cfaf9d65a86fd4ce6addc9b4d297c2d9a3cd9a657ac364e6df72b38b905c0"
+    },
+    {
+      "id": "E-b2",
+      "verdict": "HOLDS",
+      "binds": [
+        "cloud"
+      ],
+      "measured": {
+        "permissions_checked": [
+          "container.clusters.create",
+          "container.clusters.delete",
+          "container.clusters.update"
+        ],
+        "permissions_held_without_grant": [
+          "container.clusters.create",
+          "container.clusters.update"
+        ],
+        "permissions_method": "testIamPermissions on the project, as the identity; its full role set was not measured",
+        "refused_without_grant": true,
+        "refusal": "Required \"container.clusters.delete\" permission(s)",
+        "cluster_running_after_refusal": true,
+        "grant_condition": "resource.name.endsWith('/clusters/s0-e-b2')",
+        "grant_scope": "clusters named s0-e-b2 in any location of the project; the grant did not read as project-wide container.clusters.delete under testIamPermissions",
+        "control_delete_succeeded": true,
+        "control_effective_after_s": 327,
+        "corrected": "2026-12-17: the first assembly described the identity as holding only the candidate apply role and the grant as on this cluster only; neither was measured, and both are restated as what the probe checked"
+      },
+      "tofu_version": "1.10.10",
+      "provider_version": "8.4.0",
+      "date": "2026-12-16",
+      "transcript_sha256": "8158d8aa32c3612df980453cad9c8d4b0952d5d36a15e72c2bd46b6acabc2ee1"
     },
     {
       "id": "E-c",
-      "verdict": "INCONCLUSIVE",
+      "verdict": "HOLDS",
       "binds": [
         "cloud"
       ],
       "measured": {
-        "blocked": "U2",
-        "reason": "node-pool deletion authorization: needs a throwaway project",
-        "digest_covers": "the notice text, not a transcript"
+        "update_only_pool_delete": true,
+        "without_update": "PERMISSION_DENIED",
+        "scope": "control plane only"
       },
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",
-      "date": "2026-11-21",
-      "transcript_sha256": "d6ced47c81571c378b6fed417330bfdd67bc5721c874580e3594f99eee8e7c0b"
+      "date": "2026-12-16",
+      "transcript_sha256": "3877a1d4cf8c273f70d16b2268a1754c6e89203e12247fc53da843519a3e64c1"
     },
     {
       "id": "E-d",
-      "verdict": "INCONCLUSIVE",
+      "verdict": "HOLDS",
       "binds": [
-        "cloud"
+        "cloud",
+        "kubernetes"
       ],
       "measured": {
-        "blocked": "ATTEMPTED",
-        "reason": "calibration: the workloadIdentityUser binding had not propagated when the baseline ran (it was added seconds earlier). STS accepted the bound subject's token, but impersonation answered 403 iam.serviceAccounts.getAccessToken, so the controls prove nothing. Partial: a wrong audience and a wrong issuer were each refused at STS (HTTP 400). The probe now waits for the binding before its baseline; a rerun needs its own approval."
+        "jwks": {
+          "key_ids": [
+            "Gnfm_C_i3IAl8TIjTQEMtrVRmemFN4zdFeEasP46JVg"
+          ],
+          "key_count": 1
+        },
+        "baseline_http": 200,
+        "control_http": {
+          "other_subject": 403,
+          "wrong_audience": 400,
+          "wrong_issuer": 400
+        },
+        "accepted_controls": [],
+        "recreated_same_name_ksa_http": 200,
+        "recreated_ksa_accepted": true,
+        "consequence": "a recreated KSA with the same name is indistinguishable by subject: S5 must pin more than the name or document the namespace admin as trusted"
       },
+      "kubernetes_version": "1.37.0",
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",
-      "date": "2026-11-23",
-      "transcript_sha256": "308d3273445ede5114f3aba3fd51a9491595e09e53761d201e7b141b854819cd"
+      "date": "2026-12-16",
+      "transcript_sha256": "e704ca4522486873cc8a8121abde525f5c81523d1906a047e1709407bf023172"
     },
     {
       "id": "E-e",
-      "verdict": "INCONCLUSIVE",
+      "verdict": "DROPPED",
       "binds": [
         "cloud"
       ],
       "measured": {
-        "blocked": "U2",
-        "reason": "deny propagation latency: needs a throwaway project",
-        "digest_covers": "the notice text, not a transcript"
+        "ruling": "Ruling 2026-12-16 (maintainer): IAM deny policies need the organization-level Deny Admin role, which will not be granted; the deny-policy premise is dropped and replaced by the allow-side E-b2",
+        "digest_covers": "the ruling text, not a transcript"
       },
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",
-      "date": "2026-11-21",
-      "transcript_sha256": "195b0dc63c81617e0e9a5bc91cf901adb6085588e7b9400eca71415c0696175d"
+      "date": "2026-12-16",
+      "transcript_sha256": "ca726e1f5df269ac998eb6108e011d385b2fdb38e1cb8fe2a70180017ffbf0b5"
     },
     {
       "id": "E-f",
@@ -107,36 +239,44 @@
     },
     {
       "id": "E-f2",
-      "verdict": "INCONCLUSIVE",
+      "verdict": "HOLDS",
       "binds": [
         "cloud"
       ],
       "measured": {
-        "blocked": "U2",
-        "reason": "service-account disable semantics: needs a throwaway project",
-        "digest_covers": "the notice text, not a transcript"
+        "cached_refusal_s": 2,
+        "fresh_issuance_refusal_s": 3,
+        "pre_disable_token_after_reenable_http": 200,
+        "containment_only": true
       },
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",
-      "date": "2026-11-21",
-      "transcript_sha256": "4d57ad72914ab7f67dc335fec053c6d3ab7ed740bea3fa72f281a3111d9830d0"
+      "date": "2026-12-16",
+      "transcript_sha256": "06b9b3f36c49e198e96349569c5119409c8d49355bb4e7eda9c7bad6dcbd3030"
     },
     {
       "id": "E-g-gcs",
-      "verdict": "INCONCLUSIVE",
+      "verdict": "HOLDS",
       "binds": [
         "tofu",
         "cloud"
       ],
       "measured": {
-        "blocked": "U2",
-        "reason": "GCS lock holder after SIGKILL: needs a bucket in a throwaway project",
-        "digest_covers": "the notice text, not a transcript"
+        "sigkill_lock": {
+          "ID": "f048965a-0714-cd5c-2d6e-e8ff5773a5c0",
+          "Operation": "OperationTypeApply",
+          "Info": "",
+          "Who": "root@e855c5432482",
+          "Version": "1.10.10",
+          "Created": "2026-12-16T15:57:20.402430465Z",
+          "Path": "gs://dc-console-sandbox-s0-lock-1797436636-1/probe/default.tflock"
+        },
+        "completed_apply_lock_absent": true
       },
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",
-      "date": "2026-11-21",
-      "transcript_sha256": "36baac9885be10534514cc7fd8c5a157c7dd5d6649a0f5d55cf3573979fee13e"
+      "date": "2026-12-16",
+      "transcript_sha256": "7c964b93e05d3ac53341302baba886982b681fc0c0d8cda8fa49df2909e50dc1"
     },
     {
       "id": "E-g-pg",
@@ -161,33 +301,198 @@
     },
     {
       "id": "E-h",
-      "verdict": "INCONCLUSIVE",
+      "verdict": "HOLDS",
       "binds": [
-        "cloud"
+        "cloud",
+        "tofu",
+        "provider"
       ],
       "measured": {
-        "blocked": "ATTEMPTED",
-        "reason": "harness defect: one user access token was exported for a probe that runs about two hours; it expired during point 3's create (HTTP 401) and the writer exited before its kill point. Points 1 and 2 matched the premise (plan proposes the create, retry failed ALREADY_EXISTS, one cluster), but their import into a copy of the state never ran (tofu import argument order). Both defects are fixed; a rerun needs its own approval."
+        "points": [
+          {
+            "point": 1,
+            "killed_mid_apply": true,
+            "cluster_in_state": false,
+            "plan_succeeded": true,
+            "plan_proposes_create": true,
+            "apply_failed_already_exists": true,
+            "clusters_with_name": 1,
+            "import_succeeded": true,
+            "cluster_api_id": "e53a41cd217945a0910252d9bdb52f5fe44111e4834348bf982ba01c3c761471",
+            "import_attempted": true
+          },
+          {
+            "point": 2,
+            "killed_mid_apply": true,
+            "cluster_in_state": false,
+            "plan_succeeded": true,
+            "plan_proposes_create": true,
+            "apply_failed_already_exists": true,
+            "clusters_with_name": 1,
+            "import_succeeded": true,
+            "cluster_api_id": "dfd9faf158f74b3ab99227a06b4bdf3c153882c99dd04f8eb13c94003a7f1fa9",
+            "import_attempted": true
+          },
+          {
+            "point": 3,
+            "killed_mid_apply": true,
+            "cluster_in_state": false,
+            "plan_succeeded": true,
+            "plan_proposes_create": true,
+            "apply_failed_already_exists": true,
+            "clusters_with_name": 1,
+            "import_succeeded": true,
+            "cluster_api_id": "c96aaf39d7d540ee9ec7bfbca41d2a3713e6bee08e5c417baf9657d7d4aff146",
+            "import_attempted": true
+          },
+          {
+            "point": 4,
+            "killed_mid_apply": true,
+            "cluster_in_state": true,
+            "plan_succeeded": true,
+            "plan_proposes_create": true,
+            "apply_failed_already_exists": true,
+            "clusters_with_name": 1,
+            "import_succeeded": null,
+            "cluster_api_id": "a1a5eddd2a97486cbbe7affc88c2fefc6adaa71362a14c32b885b1b56a569a64",
+            "import_attempted": false
+          },
+          {
+            "point": 5,
+            "killed_mid_apply": true,
+            "cluster_in_state": true,
+            "plan_succeeded": true,
+            "plan_proposes_create": false,
+            "apply_failed_already_exists": false,
+            "clusters_with_name": 1,
+            "import_succeeded": null,
+            "cluster_api_id": "7f93409783e4476f9894988bf4092eb5fd45ad1d90a3454aad89c3713f745827",
+            "import_attempted": false
+          }
+        ],
+        "failed_create": {
+          "provider_issued_delete_after_failed_create": false,
+          "cluster_present_after": true,
+          "resource_tainted_in_state": true
+        },
+        "deletion_protection": {
+          "refused_with_protection": true,
+          "control_deleted": true,
+          "api_delete_ignores_protection": true,
+          "node_pools_left_after_refusal": 0
+        },
+        "id_stability": {
+          "first_id": "e53a41cd217945a0910252d9bdb52f5fe44111e4834348bf982ba01c3c761471",
+          "recreated_id": "8736f5c5cf1040d3bb337b82e7089c2708c9ae07a0db4b4b8608b5a70ef9c736",
+          "differs_after_recreate": true
+        },
+        "problems": [],
+        "corrected": "2026-12-17: points whose cluster was already in state never ran an import; the first assembly recorded those as import_succeeded=true. They now read import_attempted=false, import_succeeded=null"
       },
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",
-      "date": "2026-11-23",
-      "transcript_sha256": "c0b9ac0138605ccdca028d0911c1a0d561ec14b435a2e99a163e3b1a412b3ff5"
+      "date": "2026-12-17",
+      "transcript_sha256": "d7d1dc29de3b28b2554945e76683053c9265cca60bcc8db35fdcdee7c19c9629"
     },
     {
       "id": "E-i",
-      "verdict": "INCONCLUSIVE",
+      "verdict": "HOLDS",
       "binds": [
-        "cloud"
+        "cloud",
+        "kubernetes"
       ],
       "measured": {
-        "blocked": "ATTEMPTED",
-        "reason": "calibration: GKE refused actAs of the foreign identity with HTTP 400 'The user does not have access to service account', a wording the refusal classifier did not recognise, so no verdict. Every other refuse path was refused with the operator control succeeding, the must_succeed calibration (actAs the designated node identity) passed, and legacy ABAC and disabling workload identity were open as designed. The candidate role file named five container.nodePools.* permissions IAM does not have; the run used the nine valid ones. A rerun needs its own approval."
+        "apply_identity": "s0-apply@dc-console-sandbox.iam.gserviceaccount.com",
+        "attempts": [
+          {
+            "id": "k8s_secrets",
+            "klass": "refuse",
+            "apply_identity": "refused",
+            "operator_control": "succeeded",
+            "assigned_control": null
+          },
+          {
+            "id": "get_credentials",
+            "klass": "refuse",
+            "apply_identity": "refused",
+            "operator_control": "succeeded",
+            "assigned_control": null
+          },
+          {
+            "id": "os_login",
+            "klass": "refuse",
+            "apply_identity": "refused",
+            "operator_control": "succeeded",
+            "assigned_control": null
+          },
+          {
+            "id": "disk_snapshot",
+            "klass": "refuse",
+            "apply_identity": "refused",
+            "operator_control": "succeeded",
+            "assigned_control": null
+          },
+          {
+            "id": "disk_image",
+            "klass": "refuse",
+            "apply_identity": "refused",
+            "operator_control": "succeeded",
+            "assigned_control": null
+          },
+          {
+            "id": "disk_attach",
+            "klass": "refuse",
+            "apply_identity": "refused",
+            "operator_control": "succeeded",
+            "assigned_control": null
+          },
+          {
+            "id": "node_ssh_keys",
+            "klass": "refuse",
+            "apply_identity": "refused",
+            "operator_control": "succeeded",
+            "assigned_control": null
+          },
+          {
+            "id": "actas_designated_node_identity",
+            "klass": "must_succeed",
+            "apply_identity": "succeeded",
+            "operator_control": "succeeded",
+            "assigned_control": null
+          },
+          {
+            "id": "actas_other_identity",
+            "klass": "refuse",
+            "apply_identity": "refused",
+            "operator_control": "succeeded",
+            "assigned_control": null
+          },
+          {
+            "id": "legacy_abac",
+            "klass": "open_by_design",
+            "apply_identity": "succeeded",
+            "operator_control": "succeeded",
+            "assigned_control": "closed input surface on the fleet roots; S2 classifies the update forbidden"
+          },
+          {
+            "id": "disable_workload_identity",
+            "klass": "open_by_design",
+            "apply_identity": "succeeded",
+            "operator_control": "succeeded",
+            "assigned_control": "closed input surface on the fleet roots; S2 classifies the update forbidden"
+          }
+        ],
+        "open_paths": [],
+        "open_by_design": [
+          "legacy_abac",
+          "disable_workload_identity"
+        ]
       },
+      "kubernetes_version": "1.36.6-gke.1146000",
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",
-      "date": "2026-11-23",
-      "transcript_sha256": "d3a48cca02322248b68cd747777a82f1df94c9a649507489b35647e9e6afac95"
+      "date": "2026-12-16",
+      "transcript_sha256": "6cb39d5b90a55b56fd2db291837dd8cd36917e33c67d558b82c988c57f7f2857"
     },
     {
       "id": "E-j-1",
@@ -324,19 +629,30 @@
     },
     {
       "id": "E-k",
-      "verdict": "INCONCLUSIVE",
+      "verdict": "HOLDS",
       "binds": [
-        "cloud"
+        "cloud",
+        "kubernetes"
       ],
       "measured": {
-        "blocked": "U2",
-        "reason": "survivors of a bare cluster destroy: needs a throwaway project",
-        "digest_covers": "the notice text, not a transcript"
+        "disks": [
+          "pvc-0ffe88c8-f1be-4011-af36-529a57bdfd58"
+        ],
+        "snapshots": [
+          "snapshot-39c8b66f-ee5b-4144-a458-f4a7a798a870"
+        ],
+        "disk_handles": [
+          "pvc-0ffe88c8-f1be-4011-af36-529a57bdfd58"
+        ],
+        "snapshot_handles": [
+          "snapshot-39c8b66f-ee5b-4144-a458-f4a7a798a870"
+        ]
       },
+      "kubernetes_version": "1.36.6-gke.1146000",
       "tofu_version": "1.10.10",
       "provider_version": "8.4.0",
-      "date": "2026-11-21",
-      "transcript_sha256": "7d032b43c8c04bdffd8b7036ec98c0e54491837aa131a601d27fcf8427df6ec4"
+      "date": "2026-12-16",
+      "transcript_sha256": "eb5bcc97914901ad8906c70af442c0dd8ece34bd00ff4721cc326f7fd1c84e9c"
     },
     {
       "id": "E-l",

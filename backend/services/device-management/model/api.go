@@ -107,7 +107,8 @@ type Api struct {
 	fleetSnapshots *fleetSnapshotActivation
 	// snapshotScale is the opted-in census (fleet_snapshot_scale_preview.go); nil unless
 	// DC_FLEET_SNAPSHOT_SCALE_PREVIEW=true.
-	snapshotScale *snapshotScaleCensus
+	snapshotScale  *snapshotScaleCensus
+	stripeNewPlans bool
 	// fleetErasureCursor is where each tenant's next erasure repair pass resumes.
 	fleetErasureCursor fleetErasureCursor
 	// controlClaimSweepCursor is where the next lapsed-claim pass resumes its tenant discovery.

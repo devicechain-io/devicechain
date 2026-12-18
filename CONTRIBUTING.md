@@ -295,9 +295,8 @@ no longer needed.
 
 ## Changing dcctl, the device contract or the device topics
 
-The same check runs for the other surfaces a deployment is written against. Each compares
-the working tree with the last release and fails on a break that is not declared; each
-declares an intended break in its own file, in the same line format as the GraphQL one
+The compatibility checks below compare the working tree with a release baseline. For
+surfaces with a declarations file, record an intended break in the same format as GraphQL
 (`<baseline-tag> <surface> <coordinate> <kind> <reason>`), and the failure prints the exact
 line to add. Declarations expire when the next release is tagged, a declaration that matches
 no change fails, and a break always ships with a `"breaking": true` line in the release
@@ -308,7 +307,16 @@ highlights.
 | **dcctl** commands and flags | `hack/check-cli-compat.sh` | a removed command, alias or flag; a changed flag type; a changed or dropped shorthand; a flag that becomes required or joins a flag group. A changed default or usage line, or a newly hidden or deprecated command or flag, is reported and does not fail | [`apicompat/clitree/breaks.txt`](backend/tools/docsgql/apicompat/clitree/breaks.txt) |
 | **Device wire contract** (`backend/services/*/contract/*.schema.json`) | `hack/check-schema-compat.sh contract` | a removed property or file; a property that becomes required; a narrowed type or enum; an object that stops accepting unlisted properties; a tightened bound (`multipleOf` and `uniqueItems` included); a new or changed pattern or format. Inside `allOf`/`anyOf`/`oneOf` and `then`/`else` the same rules apply where the entries can be paired; what the check cannot decide fails until declared: a changed `if` or `not`, entries it cannot pair, an external `$ref` that points elsewhere, any validation keyword it does not model. A new enum value or a relaxed requirement is reported | [`apicompat/jsonschema/breaks.txt`](backend/tools/docsgql/apicompat/jsonschema/breaks.txt) |
 | **Device topic layout** | `hack/check-schema-compat.sh topics` | a topic a device could publish or subscribe to that it no longer can (a renamed topic is one removal and one addition) | [`apicompat/topics/breaks.txt`](backend/tools/docsgql/apicompat/topics/breaks.txt) |
-| **Helm values** and the **Instance CRDs** | `hack/check-schema-compat.sh reports` | not covered by the versioning policy: changes are printed, never fail, and belong in the release highlights | nothing to declare |
+| **Instance v1 CRD** | `hack/check-schema-compat.sh instance-v1` | removals, renames, type changes, newly required fields, narrowed enums, tightened validation, and changes to the CRD identity, printer columns, subresources or existing condition and metadata vocabulary. Optional field additions pass | — |
+| **Helm values** and **other CRD versions** | `hack/check-schema-compat.sh reports` | changes are printed for the release highlights | — |
+
+Instance v1 starts from a checked-in snapshot derived from `v1.17.0`. The guard
+verifies the snapshot against the stable tag it records and checks additions from the
+selected v2 or later predecessor directly. Optional additions pass without a snapshot
+update. After an intended addition ships, refresh the snapshot from its stable release
+with `hack/check-schema-compat.sh --refresh-instance-v1 vX.Y.Z` and include the
+updated snapshot. Run `hack/check-schema-compat.sh --self-test instance-v1` to
+exercise the planted controls.
 
 ```text
 v0.24.0 dcctl install:--dev flag-removed Replaced by --profile=dev, which also sets the placement.
@@ -371,6 +379,9 @@ The pull request cannot know which version ships it, so two rules apply at relea
   report-only while the baseline is below 1.0.0, and enforced from then on. A removal declared on
   another surface is printed as `window-unchecked`: the same rule applies and a reviewer checks it.
 
+- Prepare the baseline PR from a clean checkout with `bash hack/refresh-release-baselines.sh <commit> <version>`
+  before the final tag exists. Exit 3 lists frozen writers to review. Add `--capture-fleet` on Linux
+  to include fleet state, or run the capture separately before merging.
 - **The previous-release schema snapshot.** The frontend check above reads a copy of the served
   schemas of the release being upgraded from. It is derived, never edited:
   `hack/previous-release-sdl.sh` rewrites it from the branch's baseline (or from the tag given), and
@@ -379,6 +390,20 @@ The pull request cannot know which version ships it, so two rules apply at relea
   commit the result. Pull-request CI only warns while it is stale; the release workflow's first job
   runs `hack/previous-release-sdl.sh --check --strict` and refuses a release whose snapshot is not
   of its own baseline.
+
+## Re-running a release whose chart is already published
+
+Use GitHub's "Re-run failed jobs". The release packages each chart once, in the `chart-package` job,
+and keeps the package with the run. A `chart` job that failed after it published its chart pushes the
+same package again, finds its digest already on the tag, and succeeds.
+
+Do not use "Re-run all jobs". Packaging a chart records the time, so packaging it again builds
+different bytes. A published chart version is never replaced, and `hack/push-chart.sh` refuses them with
+`already names sha256:...; refusing to replace it`.
+
+If the run's kept package is gone, that version cannot be finished: tag a new one, the next release
+candidate, or the next patch for a stable tag. Do not delete or move the published tag to get around
+the refusal.
 
 ## Commit & PR conventions
 
@@ -427,6 +452,13 @@ cd docs && npm ci && npm run build
 hack/check-docs-adr-refs.sh
 hack/check-docs-locale-parity.sh
 ```
+
+### Before tagging a release
+
+For both release candidates and final tags, wait for a successful nightly CI run on the exact
+commit or dispatch CI on a branch pointing at it with `gh workflow run ci.yml --ref <branch>`.
+Check the run's head SHA and wait for `ci-complete` to verify full race coverage before pushing
+the tag. A green merge queue run covers plain tests for every package.
 
 ### Release notes
 

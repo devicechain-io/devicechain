@@ -234,7 +234,13 @@ func classifyPods(instance, configSecret, self string, catalogue *releasecatalog
 			}
 			writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isOwner,
 				Trusted: isOwner && (catalogue == nil || (assessments[i].attested && assessments[i].origins[area]))}
-			if p.Status.Phase == "Running" && p.Metadata.DeletionTimestamp == nil {
+			// An uncleared writer for the other store still blocks through shared
+			// credentials. Never send it this area's evidence token.
+			ownerArea := p.Metadata.Labels["devicechain.io/functional-area"]
+			otherOwner := !isOwner && p.Metadata.Labels["devicechain.io/instance"] == instance &&
+				(ownerArea == controljournal.DeviceManagement || ownerArea == controljournal.CommandDelivery) &&
+				slices.ContainsFunc(p.Spec.Containers, func(c container) bool { return c.Name == ownerArea })
+			if !otherOwner && p.Status.Phase == "Running" && p.Metadata.DeletionTimestamp == nil {
 				writer.IP = p.Status.PodIP
 			}
 			if writer.ExpectedArea {

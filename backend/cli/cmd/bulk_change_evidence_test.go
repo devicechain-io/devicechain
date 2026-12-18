@@ -61,8 +61,8 @@ func TestBulkChangeEvidenceFlagsAreFrozen(t *testing.T) {
 				t.Errorf("%s does not inherit --%s", c.Name(), inherited)
 			}
 		}
-		if !strings.HasPrefix(c.Short, "Preview.") {
-			t.Errorf("%s: help does not say Preview", c.Name())
+		if strings.HasPrefix(c.Short, "Preview.") {
+			t.Errorf("%s: help says Preview but evidence is covered", c.Name())
 		}
 	}
 	slices.Sort(got)

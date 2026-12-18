@@ -5,6 +5,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"sync"
 	"testing"
@@ -336,18 +337,23 @@ func pionClient(t *testing.T, server *net.UDPAddr, cidLen int) (*piondtls.Conn, 
 	return conn, rc
 }
 
-// exchange writes a probe and reads the echo under a deadline, returning whether the
-// round-trip completed.
-func exchange(t *testing.T, conn *piondtls.Conn, msg string) bool {
+// exchange writes a probe and reads the echo under a deadline. Keep the details
+// for both positive and negative assertions on the round trip.
+func exchange(t *testing.T, conn *piondtls.Conn, phase, msg string) (bool, string) {
 	t.Helper()
 	require.NoError(t, conn.SetWriteDeadline(time.Now().Add(2*time.Second)))
-	if _, err := conn.Write([]byte(msg)); err != nil {
-		return false
+	_, writeErr := conn.Write([]byte(msg))
+	var readErr error
+	var echo string
+	if writeErr == nil {
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+		buf := make([]byte, len(msg))
+		var n int
+		n, readErr = conn.Read(buf)
+		echo = string(buf[:n])
 	}
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
-	buf := make([]byte, len(msg))
-	n, err := conn.Read(buf)
-	return err == nil && string(buf[:n]) == msg
+	return writeErr == nil && readErr == nil && echo == msg,
+		fmt.Sprintf("phase=%s writeErr=%v readErr=%v echo=%q", phase, writeErr, readErr, echo)
 }
 
 // TestCidRoamingSurvivesAddressChange is the headline Gate-2 proof and its negative
@@ -365,13 +371,15 @@ func TestCidRoamingSurvivesAddressChange(t *testing.T) {
 		conn, rc := pionClient(t, addr, 8)
 		defer conn.Close()
 
-		require.True(t, exchange(t, conn, "hello"), "pre-roam exchange should work")
+		ok, detail := exchange(t, conn, "pre-roam", "hello")
+		require.True(t, ok, "pre-roam exchange should work: %s", detail)
 		require.Eventually(t, func() bool { return accepts() == 1 }, 2*time.Second, 20*time.Millisecond)
 		before := serverRemote()
 
 		rc.roam(t)
 
-		require.True(t, exchange(t, conn, "after-roam"), "post-roam exchange should work over the same session")
+		ok, detail = exchange(t, conn, "post-roam", "after-roam")
+		require.True(t, ok, "post-roam exchange should work over the same session: %s", detail)
 		assert.Equal(t, 1, accepts(), "no new handshake — the session was routed by Connection ID")
 		assert.NotEqual(t, before.String(), serverRemote().String(), "server should have rebound to the new source address")
 	})
@@ -382,12 +390,14 @@ func TestCidRoamingSurvivesAddressChange(t *testing.T) {
 		conn, rc := pionClient(t, addr, 0)
 		defer conn.Close()
 
-		require.True(t, exchange(t, conn, "hello"), "pre-roam exchange should work")
+		ok, detail := exchange(t, conn, "pre-roam", "hello")
+		require.True(t, ok, "pre-roam exchange should work: %s", detail)
 		require.Eventually(t, func() bool { return accepts() == 1 }, 2*time.Second, 20*time.Millisecond)
 
 		rc.roam(t)
 
-		assert.False(t, exchange(t, conn, "after-roam"), "without CID the roamed record must not reach the session")
+		ok, detail = exchange(t, conn, "post-roam", "after-roam")
+		assert.False(t, ok, "without CID the roamed record must not reach the session: %s", detail)
 	})
 }
 
@@ -411,7 +421,8 @@ func TestUnvalidatedRecordDoesNotRedirect(t *testing.T) {
 	conn, rc := pionClient(t, addr, 8)
 	defer conn.Close()
 
-	require.True(t, exchange(t, conn, "establish"), "session should establish")
+	ok, detail := exchange(t, conn, "establish", "establish")
+	require.True(t, ok, "session should establish: %s", detail)
 	require.Eventually(t, func() bool { return serverRemote() != nil }, 2*time.Second, 20*time.Millisecond)
 	legit := serverRemote().String()
 
@@ -436,5 +447,6 @@ func TestUnvalidatedRecordDoesNotRedirect(t *testing.T) {
 	// The legit session's peer address must be unchanged, and the legit client must
 	// still round-trip — neither the replay nor the forgery redirected or wedged it.
 	assert.Equal(t, legit, serverRemote().String(), "a replayed/forged record must not rebind the peer address")
-	assert.True(t, exchange(t, conn, "still-alive"), "the legit session must remain usable")
+	ok, detail = exchange(t, conn, "still-alive", "still-alive")
+	assert.True(t, ok, "the legit session must remain usable: %s", detail)
 }

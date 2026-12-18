@@ -56,6 +56,7 @@ func bridgeTestDynamic(t *testing.T, crd *apiextensionsv1.CustomResourceDefiniti
 	objects = append(objects, &unstructured.Unstructured{Object: raw})
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		instanceGVR: "InstanceList", instanceV1Resource: "InstanceList",
+		operationGVR: "InstanceOperationList",
 	}, objects...)
 }
 

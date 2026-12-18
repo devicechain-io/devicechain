@@ -305,7 +305,7 @@ func snapshotCluster(noAPI bool, classes []*unstructured.Unstructured, objects .
 		objs = append(objs, c)
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{volumeSnapshotClassGVR: "VolumeSnapshotClassList"}, objs...)
+		map[schema.GroupVersionResource]string{volumeSnapshotClassGVR: "VolumeSnapshotClassList", operationGVR: "InstanceOperationList"}, objs...)
 	typed := fake.NewSimpleClientset(objects...)
 	if !noAPI {
 		typed.Discovery().(*fakediscovery.FakeDiscovery).Resources = []*metav1.APIResourceList{{

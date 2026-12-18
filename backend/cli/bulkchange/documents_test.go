@@ -58,7 +58,7 @@ var unservedDroppedOperations = append(append([]string{}, bulkChangeOperations..
 // still declares one.
 func unservedSDL(t *testing.T) string {
 	t.Helper()
-	sdl, _, found := strings.Cut(bulkChangeTestSDL(t), "\n# Bulk changes (Preview)\n")
+	sdl, _, found := strings.Cut(bulkChangeTestSDL(t), "\n# Bulk changes\n")
 	if !found {
 		t.Fatal("the bulk-change section marker is missing from the served schema")
 	}

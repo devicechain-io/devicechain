@@ -11,7 +11,6 @@ import (
 	"github.com/devicechain-io/dcctl/bulkchange"
 	"github.com/devicechain-io/dcctl/sim"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 )
 
 var bulkChangeCmd, bulkChangeReadinessCmd = newBulkChangeCommand("bulk-change")
@@ -20,15 +19,15 @@ var fleetOpCmd, fleetOpReadinessCmd = newBulkChangeCommand("fleet-op")
 func newBulkChangeCommand(name string) (*cobra.Command, *cobra.Command) {
 	parent := &cobra.Command{
 		Use:   name,
-		Short: "Preview. Plan, run and inspect device bulk changes",
-		Long: "Preview. Plan, run and inspect device bulk changes. Commands that sign in as a tenant member require --tenant, --email and --password. " +
+		Short: "Plan, run and inspect device bulk changes",
+		Long: "Plan, run and inspect device bulk changes. Commands that sign in as a tenant member require --tenant, --email and --password. " +
 			"See each evidence command for offline verification and the instance operator's sign-in.\n\n" +
 			"The commands probe this instance for support. The deprecated dcctl fleet-op readiness alias keeps working and prints a one-line deprecation notice to stderr.",
 	}
 	readiness := &cobra.Command{
 		Use:   "readiness",
-		Short: "Preview. Report whether this instance can run bulk changes",
-		Long: `Preview. Report the writer protocol version, fresh database enforcement state,
+		Short: "Report whether this instance can run bulk changes",
+		Long: `Report the writer protocol version, fresh database enforcement state,
 executable operation kinds and orphaned device attribute and generation rows in your tenant.
 Requires fleet:operate; scoped members are refused.
 
@@ -39,15 +38,18 @@ config.set as executable. In v1.9 enforcement is not installed and no kind is ex
 the command exits non-zero.
 If the orphan count cannot be read the command reports the error and exits non-zero. The query
 is an expensive diagnostic (it counts rows); run it when you need the answer, do not poll it.
-Use -o json for the four facts as JSON.`,
+Use -o json for JSON output. The bulk-change command includes driverProtocol and
+kindAvailability when the server provides them. The deprecated dcctl fleet-op readiness
+alias uses the original readiness query and reports only protocolVersion, enforcement,
+executableKinds and orphanedAttributeRows.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE:         runFleetOpReadiness,
 	}
 	if name == "fleet-op" {
 		parent.Deprecated = "Use dcctl bulk-change."
-		parent.Short = "Preview. Inspect bulk change capabilities"
-		parent.Long = "Preview. Inspect bulk change capabilities. This deprecated alias keeps readiness alone; use dcctl bulk-change for new commands."
+		parent.Short = "Inspect bulk change capabilities"
+		parent.Long = "Inspect bulk change capabilities. This deprecated alias keeps readiness alone; use dcctl bulk-change for new commands."
 	}
 	// The readiness alias signs in as a tenant member and needs all three. Under bulk-change,
 	// evidence verify reads only local files and the operator evidence commands select no
@@ -69,8 +71,7 @@ Use -o json for the four facts as JSON.`,
 	flags.String("password", "", passwordUsage)
 	flags.String("otp", "", otpFlagHelp)
 	flags.BoolP("help", "h", false, "help for bulk changes")
-	flags.VisitAll(func(f *pflag.Flag) { f.Usage = "Preview. " + f.Usage })
-	readiness.Flags().StringP("output", "o", "table", "Preview. Output format: table or json")
+	readiness.Flags().StringP("output", "o", "table", "Output format: table or json")
 	parent.AddCommand(readiness)
 	if name == "bulk-change" {
 		addBulkChangeCommands(parent)

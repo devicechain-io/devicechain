@@ -7,15 +7,18 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/sys/windows"
 )
 
@@ -37,9 +40,8 @@ import (
 // not assumed: a child that cleared line input and exited passed every case until the
 // holder was added, and fails every case with it.
 //
-// The child is this test binary, so nothing is built and nothing outside the repository
-// is needed. Its PATH holds only the system directory: no docker, kind, kubectl or tofu
-// can be found, so nothing here can reach a cluster.
+// The child is this test binary and its PATH holds only the system directory.
+// The dry-run child uses synthetic preflight results for a host with no tools or cluster.
 func TestInstallOnAConPTY(t *testing.T) {
 	if os.Getenv(conptyChildEnv) != "" {
 		return
@@ -64,7 +66,7 @@ func TestInstallOnAConPTY(t *testing.T) {
 		{name: "help", args: []string{"install", "local", "--ui=tui", "--help"}, exit: 0, shows: "--no-splash"},
 		{name: "plain-help", args: []string{"install", "local", "--ui=plain", "--help"}, exit: 0, shows: "--no-splash"},
 		{name: "dry-run", args: []string{"install", "local", "--ui=tui", "--dry-run", "--version", "v1.12.0"}, exit: 1,
-			shows: "Preflight:"},
+			shows: "Preflight: 5 failure(s)"},
 		{name: "tui-ctrl-c", args: []string{"install", "local", "--ui=tui", "--no-splash", "--version", "v1.12.0"}, tui: true, keys: "\x03",
 			ready: "No changes have been made", exit: 1, shows: "No changes have been made"},
 		{name: "tui-ctrl-c-splash", args: []string{"install", "local", "--ui=tui", "--version", "v1.12.0"}, tui: true, keys: "\x03", exit: 1},
@@ -72,6 +74,26 @@ func TestInstallOnAConPTY(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pc := newConPTY(t, 120, 40)
 			env := conptyEnv(t)
+			if tc.name == "dry-run" {
+				trace := filepath.Join(t.TempDir(), "preflight")
+				env = append(env, conptyTraceEnv+"="+trace)
+				t.Cleanup(func() {
+					b, err := os.ReadFile(trace)
+					if t.Failed() {
+						t.Logf("preflight trace (read error %v):\n%s", err, b)
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, step := range []string{"stub lookup docker", "stub system and host disk", "stub port 80",
+						"stub kubeconfig", "stub command kubectl version", "install command"} {
+						if !bytes.Contains(b, []byte("end "+step)) {
+							t.Errorf("dry run did not complete %q; preflight trace:\n%s", step, b)
+						}
+					}
+				})
+			}
 			pc.start(t, env, "hold")
 			before := pc.probe(t, env)
 
@@ -106,6 +128,7 @@ func TestInstallOnAConPTY(t *testing.T) {
 const (
 	conptyChildEnv = "DCCTL_CONPTY_CHILD"
 	conptyOutEnv   = "DCCTL_CONPTY_OUT"
+	conptyTraceEnv = "DCCTL_CONPTY_TRACE"
 )
 
 // TestConPTYChild is the child half: a console-mode probe, or dcctl with the arguments
@@ -123,6 +146,9 @@ func TestConPTYChild(t *testing.T) {
 	case "probe":
 		os.Exit(probeConsoleModes(os.Getenv(conptyOutEnv)))
 	case "dcctl":
+		if path := os.Getenv(conptyTraceEnv); path != "" {
+			stubConPTYPreflight(t, path)
+		}
 		var args []string
 		for i := 0; ; i++ {
 			a, ok := os.LookupEnv(fmt.Sprintf("%s_%d", conptyChildEnv, i))
@@ -136,6 +162,53 @@ func TestConPTYChild(t *testing.T) {
 		os.Exit(0)
 	}
 	os.Exit(3)
+}
+
+// Stub host probes only for the dry-run child. The console can lag behind the
+// checks, so record progress independently and capture stacks before the parent's
+// 60s limit, including a blocked output pump.
+func stubConPTYPreflight(t *testing.T, path string) {
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	trace := func(label string) func() {
+		fmt.Fprintf(f, "%v start %s\n", time.Since(start), label)
+		return func() { fmt.Fprintf(f, "%v end %s\n", time.Since(start), label) }
+	}
+	time.AfterFunc(50*time.Second, func() {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		_, _ = f.Write(buf[:n])
+	})
+	// RunE returns after the plain presenter has drained its output. This
+	// distinguishes a child stuck returning to Cobra or exiting from one
+	// still running preflight, even when ConPTY lags the last rendered line.
+	install := installCmd.RunE
+	installCmd.RunE = func(cmd *cobra.Command, args []string) error {
+		defer trace("install command")()
+		return install(cmd, args)
+	}
+	lookPath = func(name string) (string, error) {
+		defer trace("stub lookup " + name)()
+		return "", exec.ErrNotFound
+	}
+	runCmd = func(name string, args ...string) string {
+		defer trace("stub command " + name + " " + strings.Join(args, " "))()
+		return ""
+	}
+	systemCheck = func(*doctor, string, bool) {
+		trace("stub system and host disk")()
+	}
+	portInUse = func(p int) bool {
+		defer trace(fmt.Sprintf("stub port %d", p))()
+		return false
+	}
+	loadKubeContexts = func() (kubeContexts, error) {
+		defer trace("stub kubeconfig")()
+		return kubeContexts{}, nil
+	}
 }
 
 // probeConsoleModes writes the modes of the console's input buffer and active screen

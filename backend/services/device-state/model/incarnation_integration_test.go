@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -112,91 +113,120 @@ func TestIncarnationResetAndOrdinaryBatchDoNotDeadlock(t *testing.T) {
 	}
 }
 
-// A writer of the previous release, frozen here as its conflict arms and default-scoped
-// fallback reduced to one device, meets a device whose ownership fact arrived before its first
-// report. Neither of its paths knows about anything but visible rows, so the fact must leave
-// none behind: the locked (presence) path errors when its lock read finds fewer parents than it
-// upserted, and the heartbeat path writes readings under a parent nobody can see. The fact is
-// left to the orphan sweep, whose answer from the authority restamps the owners.
+// THE ROLLING UPGRADE. An ownership fact reaches an upgraded pod before the device's first
+// report, and a pod of the previous release (v1.17) folds that report. The two writers of
+// v1.17, whose statements are v1.16's, are replayed here frozen, reduced to one device:
+//
+//   - presence: the locked path. Its lockOrCreate upsert takes the device's key (inserting a
+//     blank row, or locking the existing one and changing nothing), then reads the row back
+//     FOR UPDATE through the default scope and refuses a short read.
+//   - heartbeat: the data path. Its upsert inserts the device's row, or updates it unless the
+//     guard excludes it; an excluded row is read back through the default scope, with no
+//     cardinality check, and the readings are written either way.
+//
+// Against a pending fact kept as a hidden device_states row (deleted_at = epoch), the
+// presence path collides with it, reads 0 of 1 parents and fails its batch (H1), and the
+// heartbeat path's guard excludes it, so the report is acknowledged with its reading written
+// under a parent nobody can see (H2). Kept in pending_ownerships, the fact is invisible to
+// both: each inserts the device's row as it would for any first report, and the upgraded
+// orphan sweep then hands the pending stamp to that row.
 func TestPreviousReleaseWriterInheritsPendingOwnership(t *testing.T) {
 	api := newPostgresProjectionApi(t, "legacywriter")
 	ctx := core.WithTenant(t.Context(), "a")
 	at := time.Now().UTC().Truncate(time.Second)
-	const insert = `INSERT INTO "device-state".device_states AS t
+	report := at.Add(-time.Minute)
+	const upsert = `INSERT INTO "device-state".device_states AS t
 		(tenant_id, device_token, incarnation, active, last_activity_time, scope_anchors, scope_anchors_at)
-		VALUES ('a', ?, ?, ?, ?, '{customer:old}', ?)
+		VALUES ('a', ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (tenant_id, device_token) DO UPDATE SET `
-	const lock = `updated_at = t.updated_at WHERE 1 = 0 AND t.tenant_id = 'a'`
-	const heartbeat = `last_activity_time = excluded.last_activity_time
+	const lockArm = `updated_at = t.updated_at WHERE 1 = 0 AND t.tenant_id = 'a'`
+	const heartbeatArm = `last_activity_time = excluded.last_activity_time
 		WHERE NOT (t.presence_source <> 'ASSERTED' AND NOT t.active AND
 		(t.last_activity_time IS NULL OR excluded.last_activity_time >= t.last_activity_time))
 		AND (t.incarnation IS NULL OR excluded.incarnation = t.incarnation) AND t.tenant_id = 'a'`
-	for _, path := range []string{"heartbeat", "presence"} {
-		t.Run(path, func(t *testing.T) {
-			_, err := api.ApplyDeviceOwnership(ctx, path, []string{"customer:new"}, at, 23)
-			require.NoError(t, err)
-			report := at.Add(-time.Minute)
-			write := func(id int64) error {
-				return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-					arm, active, activity := lock, false, any(nil)
-					if path == "heartbeat" {
-						arm, active, activity = heartbeat, true, report
-					}
-					res := tx.Exec(insert+arm, path, id, active, activity, report)
-					if res.Error != nil {
-						return res.Error
-					}
-					// The locked path always reads what it upserted; the heartbeat path falls
-					// back to that read only for a row its guard excluded.
+	child := func(tx *gorm.DB, token string) error {
+		return tx.Exec(`INSERT INTO "device-state".latest_measurements
+			(tenant_id, device_token, name, value, occurred_time) VALUES ('a', ?, 'temperature', 23, ?)`, token, report).Error
+	}
+	// The v1.17 fold of a first report into the row it read: its stamp (the event's, received
+	// before the fact) replaces the stored one only when strictly later.
+	fold := func(tx *gorm.DB, row DeviceState, active bool) error {
+		var presenceAt any
+		if !active {
+			presenceAt = report
+		}
+		anchors, anchorsAt := row.ScopeAnchors, row.ScopeAnchorsAt
+		if !anchorsAt.Valid || anchorsAt.Time.Before(report) {
+			anchors, anchorsAt = ownerSet([]string{"customer:old"}), sql.NullTime{Time: report, Valid: true}
+		}
+		return tx.Exec(`UPDATE "device-state".device_states SET active = ?, last_activity_time = ?, presence_time = ?,
+			scope_anchors = ?, scope_anchors_at = ? WHERE id = ?`, active, report, presenceAt, anchors, anchorsAt, row.ID).Error
+	}
+	writers := map[string]func(token string) error{
+		"presence": func(token string) error {
+			return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+				if err := tx.Exec(upsert+lockArm, token, 23, false, nil, nil, nil).Error; err != nil {
+					return err
+				}
+				var rows []DeviceState
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", token).Find(&rows).Error; err != nil {
+					return err
+				}
+				if len(rows) != 1 {
+					return fmt.Errorf("v1.17 lock read found %d of 1 parents", len(rows))
+				}
+				if err := fold(tx, rows[0], false); err != nil {
+					return err
+				}
+				return child(tx, token)
+			})
+		},
+		"heartbeat": func(token string) error {
+			return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+				res := tx.Exec(upsert+heartbeatArm, token, 23, true, report, ownerSet([]string{"customer:old"}), report)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
 					var rows []DeviceState
-					if !active || res.RowsAffected == 0 {
-						if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-							Where("device_token = ?", path).Find(&rows).Error; err != nil {
-							return err
-						}
-						if !active && len(rows) != 1 {
-							return fmt.Errorf("v1.16 lock read found %d of 1 parents", len(rows))
-						}
+					if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", token).Find(&rows).Error; err != nil {
+						return err
 					}
 					for _, row := range rows {
-						if row.Incarnation.Valid && id < row.Incarnation.Int64 {
-							return nil
-						}
-						var presenceAt any
-						if !active {
-							presenceAt = report
-						}
-						if err := tx.Exec(insert+`active = excluded.active, last_activity_time = excluded.last_activity_time,
-							presence_time = ?, scope_anchors = ?, scope_anchors_at = ? WHERE t.tenant_id = 'a'`,
-							path, id, active, activity, report, presenceAt, row.ScopeAnchors, row.ScopeAnchorsAt).Error; err != nil {
+						if err := fold(tx, row, true); err != nil {
 							return err
 						}
 					}
-					return tx.Exec(`INSERT INTO "device-state".latest_measurements
-						(tenant_id, device_token, name, value, occurred_time) VALUES ('a', ?, 'temperature', ?, ?)`, path, id, report).Error
-				})
-			}
-			require.NoError(t, write(23), "the v1.16 %s path", path)
+				}
+				return child(tx, token)
+			})
+		},
+	}
+	for _, path := range []string{"presence", "heartbeat"} {
+		t.Run(path, func(t *testing.T) {
+			applied, err := api.ApplyDeviceOwnership(ctx, path, []string{"customer:new"}, at, 23)
+			require.NoError(t, err)
+			require.True(t, applied)
+
+			require.NoError(t, writers[path](path), "the v1.17 writer's batch failed (H1)")
 			rows := visibleLegacyStates(t, api, ctx, path)
-			require.Len(t, rows, 1, "the device is not visible after its v1.16 %s report", path)
+			require.Len(t, rows, 1, "the v1.17 writer acknowledged a report whose device is not visible (H2)")
 			require.Equal(t, eventIncarnation(23), rows[0].Incarnation)
-			require.Equal(t, path == "heartbeat", rows[0].LastActivityTime.Valid)
+			require.True(t, rows[0].LastActivityTime.Valid)
 			require.Equal(t, path == "presence", rows[0].PresenceTime.Valid)
-			var all int64
-			require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(&DeviceState{}).Where("device_token = ?", path).Count(&all).Error)
-			require.EqualValues(t, 1, all, "a hidden row shares the device's key")
 			var readings []LatestMeasurement
 			require.NoError(t, api.RDB.DB(ctx).Where("device_token = ?", path).Find(&readings).Error)
 			require.Len(t, readings, 1)
-			require.Equal(t, float64(23), readings[0].Value.Float64)
+			requirePendingOwnership(t, api, ctx, path, 1)
 
-			// The orphan sweep's answer from the authority stamps the fact's owners.
-			_, _, err = api.ReconcileDeviceStateAndOwners(ctx, rows[0], 23, at.Add(-time.Hour),
-				Owners{Anchors: []string{"customer:new"}, At: at})
+			// The upgraded sweep hands the fact to the row the old writer created.
+			_, err = api.SettlePendingOwnership(ctx)
 			require.NoError(t, err)
 			rows = visibleLegacyStates(t, api, ctx, path)
 			require.Len(t, rows, 1)
 			require.Equal(t, ownerSet([]string{"customer:new"}), rows[0].ScopeAnchors)
+			require.True(t, rows[0].ScopeAnchorsAt.Time.Equal(at.Add(ownershipSettle)))
+			requirePendingOwnership(t, api, ctx, path, 0)
 		})
 	}
 }
@@ -206,4 +236,15 @@ func visibleLegacyStates(t *testing.T, api *Api, ctx context.Context, token stri
 	var rows []DeviceState
 	require.NoError(t, api.RDB.DB(ctx).Where("device_token = ?", token).Find(&rows).Error)
 	return rows
+}
+
+func requirePendingOwnership(t *testing.T, api *Api, ctx context.Context, token string, want int64) {
+	t.Helper()
+	var n int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&PendingOwnership{}).Where("device_token = ?", token).Count(&n).Error)
+	require.Equal(t, want, n, "pending ownership rows for %s", token)
+	var hidden int64
+	require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(&DeviceState{}).
+		Where("device_token = ? AND deleted_at IS NOT NULL", token).Count(&hidden).Error)
+	require.Zero(t, hidden, "a hidden device_states row for %s", token)
 }

@@ -10,6 +10,7 @@
   "deviceProfiles": "Geräteprofile",
   "deviceGroups": "Gerätegruppen",
   "commandBatches": "Befehlsstapel",
+  "bulkChanges": "Massenänderungen",
   "ingestFailures": "Aufnahmefehler",
   "assets": "Assets",
   "assetTypes": "Asset-Typen",

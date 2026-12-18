@@ -1,0 +1,35 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+schema {
+    query: Query
+}
+
+"""Preview. One tenant's recorded attempted connector dispatches for a UTC day."""
+type TenantConnectorUsageDay {
+    """Preview. Tenant token."""
+    tenant: String!
+    """Preview. UTC day of the first receipt write, as YYYY-MM-DD."""
+    day: String!
+    """Preview. Number of attempted connector dispatches recorded that day, as a whole number."""
+    count: Float!
+    """Preview. Always LOWER_BOUND. Receipts can be delayed or lost, even when the count is zero."""
+    quality: String!
+}
+
+type Query {
+    """
+    Preview. Returns daily attempted connector dispatches for one tenant, oldest first.
+    Includes both dates and zeroes for days without receipts, up to 366 days.
+    A retried dispatch counts once, on its first recorded day. Local refusals are excluded.
+    Requires usage:read.
+    """
+    tenantConnectorUsage(
+        """Preview. Tenant token."""
+        tenant: String!
+        """Preview. First UTC day, as YYYY-MM-DD."""
+        from: String!
+        """Preview. Last UTC day, as YYYY-MM-DD."""
+        to: String!
+    ): [TenantConnectorUsageDay!]!
+}

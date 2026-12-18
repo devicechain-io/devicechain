@@ -96,15 +96,22 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 					}
 					return fleetDeleteTombstone(tx, &op, counts)
 				}
+				// A due expiry may also owe the warning. Queue both until
+				// the chunk has acquired line and accounting locks.
+				var journal []FleetOperationEvent
+				flush := func() error {
+					if len(journal) == 0 {
+						return nil
+					}
+					return tx.Create(&journal).Error
+				}
 				if op.Evidence == "OPEN" && !now.Before(op.CreatedAt.Add(fleetOpenRetention-fleetRetentionWarning)) {
 					var n int64
 					if err := tx.Model(&FleetOperationEvent{}).Where("operation_id = ? AND kind = 'RETENTION_WARNING'", op.ID).Count(&n).Error; err != nil {
 						return err
 					}
 					if n == 0 {
-						if err := tx.Create(&FleetOperationEvent{OperationId: int64(op.ID), At: now, Kind: "RETENTION_WARNING"}).Error; err != nil {
-							return err
-						}
+						journal = append(journal, FleetOperationEvent{OperationId: int64(op.ID), At: now, Kind: "RETENTION_WARNING"})
 					}
 				}
 				var posted int64
@@ -118,7 +125,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 				// that must not restart a 90-day wait for remaining line events.
 				openDue := op.PauseReason == fleetRetentionExpired || (op.Evidence == "OPEN" && !now.Before(op.CreatedAt.Add(fleetOpenRetention)))
 				if !neverPosted && !closedDue && !openDue {
-					return nil
+					return flush()
 				}
 				// Fence off a still-dispatching operation before removing its work.
 				if openDue && op.PauseReason != fleetRetentionExpired {
@@ -134,11 +141,12 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 					if err := tx.Model(&op).Updates(changes).Error; err != nil {
 						return err
 					}
-					if err := tx.Create(&FleetOperationEvent{OperationId: int64(op.ID), At: now, Kind: "EXPIRE", Reason: fleetRetentionExpired}).Error; err != nil {
-						return err
-					}
+					journal = append(journal, FleetOperationEvent{OperationId: int64(op.ID), At: now, Kind: "EXPIRE", Reason: fleetRetentionExpired})
 				}
 				if err := fleetPurgeEvidenceChunk(tx, &op, counts); err != nil {
+					return err
+				}
+				if err := flush(); err != nil {
 					return err
 				}
 				var remaining int64
@@ -191,14 +199,20 @@ func fleetPurgeEvidenceChunk(tx *gorm.DB, op *FleetOperation, counts fleetRowCou
 		Limit(fleetRetentionChunk).Pluck("id", &lines).Error; err != nil {
 		return err
 	}
-	// The chunk's lines are locked, in id order; the REVERSED journal rows for its contras are new rows,
-	// inserted after the line locks as the global order requires (lines by id, then events).
-	if err := fleetRecordPurgedContrasOnTx(tx, op, lines); err != nil {
+	// Capture contra identities before deletion, journal them only after
+	// the DELETE statement trigger has applied all accounting deltas.
+	eventsToRecord, err := fleetPurgedContras(tx, op, lines)
+	if err != nil {
 		return err
 	}
 	res := tx.Where("id IN ?", lines).Delete(&FleetOperationLine{})
 	if res.Error != nil {
 		return res.Error
+	}
+	if len(eventsToRecord) != 0 {
+		if err := tx.CreateInBatches(&eventsToRecord, fleetLinesPerInsert).Error; err != nil {
+			return err
+		}
 	}
 	counts.add("lines", res.RowsAffected)
 	// In the same transaction as the delete: admission reads the lines an operation still holds as

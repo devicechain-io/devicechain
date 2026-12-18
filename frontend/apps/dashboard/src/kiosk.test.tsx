@@ -27,6 +27,12 @@ vi.mock('@devicechain/client', async (orig) => ({
     h.getter = g;
   },
 }));
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  useDashboardHub: () => ({}),
+  useHubConnectionState: () => h.connection,
+  useSlotCandidates: () => undefined,
+}));
 vi.mock('@devicechain/widgets', async (orig) => {
   const React = await import('react');
   return {
@@ -35,9 +41,6 @@ vi.mock('@devicechain/widgets', async (orig) => {
       h.rendered = props;
       return React.createElement('div', { 'data-testid': 'board' });
     },
-    useDashboardHub: () => ({}),
-    useHubConnectionState: () => h.connection,
-    useSlotCandidates: () => undefined,
   };
 });
 vi.mock('@devicechain/dashboards', async (orig) => ({

@@ -263,7 +263,7 @@ func TestAuditQueueSaturationAndRetryAreBounded(t *testing.T) {
 	require.Equal(t, "first", (<-queue).EffectID)
 
 	attempts := 0
-	err := retryAppend(context.Background(), func(context.Context) error {
+	err := retryAppend(context.Background(), dbTimeout, func(context.Context) error {
 		attempts++
 		return errors.New("offline")
 	})

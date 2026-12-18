@@ -10,8 +10,6 @@ import (
 	"io"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -23,12 +21,12 @@ func ExecutorStatus(ctx context.Context, kubeContext string, out io.Writer) erro
 	if err != nil {
 		return err
 	}
-	enrollment, err := dyn.Resource(enrollmentGVR).Get(ctx, "cluster", metav1.GetOptions{})
-	if err != nil && !executorResourceAbsent(err) {
+	enrollment, err := readExecutorEnrollment(ctx, dyn)
+	if err != nil {
 		return fmt.Errorf("reading executor enrollment: %w", err)
 	}
 	fmt.Fprintln(out, executorPreview)
-	if apierrors.IsNotFound(err) || executorResourceAbsent(err) {
+	if enrollment == nil {
 		fmt.Fprintln(out, "Executor is not enrolled.")
 	} else {
 		view := map[string]interface{}{}
@@ -48,7 +46,7 @@ func ExecutorStatus(ctx context.Context, kubeContext string, out io.Writer) erro
 		fmt.Fprintln(out, string(raw))
 	}
 	operations, err := listExecutorResource(ctx, dyn, operationGVR)
-	if err != nil && !executorResourceAbsent(err) {
+	if err != nil {
 		return fmt.Errorf("reading non-terminal InstanceOperations: %w", err)
 	}
 	pending := pendingExecutorOperations(operations, "")

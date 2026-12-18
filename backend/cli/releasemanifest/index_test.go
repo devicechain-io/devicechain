@@ -42,7 +42,10 @@ func TestGenerateWithIndexesRoundTripsEveryImage(t *testing.T) {
 		"frontend":          registryIndex(dockerList, child(dockerManifest, dg('c'), "amd64"), child(dockerManifest, dg('d'), "arm64")),
 		"operator":          registryIndex(ociIndex, child(ociManifest, dg('e'), "amd64"), child(ociManifest, dg('f'), "arm64")),
 	}
+	// The release fetches indexes only for images. Both charts have just ref.txt.
+	sign := append(testSign, SignItem{Artifact: "fleet-chart", Path: "charts/devicechain-fleet", Kind: KindChart})
 	refs := goodRefs()
+	refs["fleet-chart"] = testRegistry + "/charts/devicechain-fleet@" + dg('f')
 	for name, raw := range indexes {
 		refs[name] = testRegistry + "/" + name + "@" + indexDigest(raw)
 	}
@@ -52,7 +55,7 @@ func TestGenerateWithIndexesRoundTripsEveryImage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m, err := GenerateWithIndexes(testRelease, testRegistry, testSign, dir)
+	m, err := GenerateWithIndexes(testRelease, testRegistry, sign, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +70,9 @@ func TestGenerateWithIndexesRoundTripsEveryImage(t *testing.T) {
 	if got.Schema != IndexSchema || len(got.Images()) != len(indexes) || got.Chart().Index != nil || got.Chart().Digest != dg('d') {
 		t.Fatalf("indexed manifest did not round-trip: %+v", got)
 	}
+	if fleet, err := got.FleetChart(); err != nil || fleet.Index != nil || fleet.Digest != dg('f') {
+		t.Fatalf("fleet chart = %+v, err = %v", fleet, err)
+	}
 	for _, image := range got.Images() {
 		raw := indexes[image.Name]
 		if image.Repository != image.Name || image.Digest != indexDigest(raw) || !bytes.Equal(image.Index, raw) {
@@ -80,7 +86,7 @@ func TestGenerateWithIndexesRoundTripsEveryImage(t *testing.T) {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := GenerateWithIndexes(testRelease, testRegistry, testSign, dir); err == nil ||
+			if _, err := GenerateWithIndexes(testRelease, testRegistry, sign, dir); err == nil ||
 				!strings.Contains(err.Error(), fmt.Sprintf("artifact %q: read image index", name)) {
 				t.Errorf("missing index for %s: %v", name, err)
 			}

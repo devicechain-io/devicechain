@@ -23,6 +23,7 @@ backend/cli/bootstrap/destroy_name_test.go
 backend/cli/bootstrap/diskbudget_test.go
 backend/cli/bootstrap/escrow.go
 backend/cli/bootstrap/escrow_test.go
+backend/cli/bootstrap/executor_absence_apiserver_test.go
 backend/cli/bootstrap/executor_apiserver_test.go
 backend/cli/bootstrap/fence_test.go
 backend/cli/bootstrap/install_progress_test.go
@@ -68,6 +69,7 @@ backend/cli/internal/installtui/audit_test.go
 backend/cli/internal/installtui/audit_prefetch_test.go
 backend/cli/internal/installtui/brand/brand_test.go
 backend/cli/internal/installtui/dependency_policy_test.go
+backend/cli/internal/prepr/main_test.go
 backend/cli/product/bundle.go
 backend/cli/product/documents_test.go
 backend/cli/replaymanifest/workflows_test.go
@@ -105,6 +107,7 @@ backend/core/secrets/selftest_rig_message_test.go
 backend/core/semantic/semantic_test.go
 backend/core/test/authendpoints_repo_test.go
 backend/core/test/bearerparse_repo_test.go
+backend/core/test/cidiagnostics/integration_test.go
 backend/core/test/frontend/state_test.go
 backend/core/test/globallogger_repo_test.go
 backend/core/test/servicemint_skew_repo_test.go
@@ -115,6 +118,7 @@ backend/core/webhooksig/keys.go
 backend/edge/dc-edge-agent/agent/dashboard_test.go
 backend/edge/dc-edge-agent/agent/gateway_test.go
 backend/fleet/internal/tofutest/tofutest.go
+backend/fleet/provider/adoption_fleetpg_test.go
 backend/fleet/tofurun/module.go
 backend/fleet/tofurun/tofurun_test.go
 backend/k8s/api/v1/schema_identity_test.go
@@ -210,6 +214,7 @@ backend/sims/dc-simulator/loadtest/authored_rules_fixture_test.go
 backend/sims/dc-simulator/loadtest/documents_test.go
 backend/sims/dc-simulator/scenariosink/sink.go
 backend/sims/dc-simulator/scenarioverify/documents_test.go
+backend/sims/dc-simulator/scenarioverify/reader_preview_test.go
 backend/sims/dc-simulator/scenarioverify/rig_s7_test.go
 backend/sims/dc-simulator/sim/command_widget_types_test.go
 backend/sims/dc-simulator/sim/customeruser_ownership_test.go
@@ -247,6 +252,8 @@ backend/tools/apiprobe/tenant_admin_rows_test.go
 backend/tools/docsgql/apicompat/export/export.go
 backend/tools/docsgql/apicompat/export/export_test.go
 backend/tools/docsgql/apicompat/jsonschema/jsonschema_test.go
+backend/tools/docsgql/cmd/apicompat/instance.go
+backend/tools/docsgql/cmd/apicompat/instance_test.go
 backend/tools/docsgql/cmd/apicompat/main.go
 backend/tools/docsgql/cmd/decoderfuncs/main.go
 backend/tools/docsgql/cmd/sdlcompat/main.go
@@ -279,6 +286,7 @@ examples/ota-device/internal/verify/verify_test.go
 examples/ota-device/internal/wire/conformance_test.go
 deploy/charttest/fleet_test.go
 deploy/charttest/root_key_lookup_test.go
+deploy/charttest/scope_rule_test.go
 backend/core/cmd/release-baseline-tag/main_test.go
 backend/core/cmd/release-baseline-tag/workflow_test.go
 backend/core/test/kobase/ko_base_pin_test.go

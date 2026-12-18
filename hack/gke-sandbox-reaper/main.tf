@@ -4,8 +4,9 @@
 # GKE SANDBOX REAPER — the cleanup that cannot be forgotten.
 #
 # Every GKE cluster in the throwaway sandbox project is deleted by a scheduled job, not by the
-# person or probe that created it, once it is older than max_age_seconds (default 4 hours) or
-# carries no valid `ttl` label (epoch seconds; see reaper.py for the full rule). Probes still tear
+# person or probe that created it, once its `ttl` label (epoch seconds) has passed, or when it carries
+# no valid one. A ttl granting more than max_ttl_seconds (default 8 hours) past the cluster's creation
+# is not valid; no cluster is deleted for its age alone (see reaper.py for the full rule). Probes still tear
 # down their own clusters straight after measuring; this is the backstop for a crashed probe, a
 # lost terminal, or an agent that ended its turn.
 #
@@ -54,13 +55,13 @@ variable "schedule" {
   default     = "*/30 * * * *"
 }
 
-variable "max_age_seconds" {
-  description = "Hard age ceiling: older clusters are deleted whatever their ttl says."
+variable "max_ttl_seconds" {
+  description = "Longest life a ttl label may grant, counted from the cluster's creation; a ttl beyond it is invalid and the cluster is deleted."
   type        = number
-  default     = 14400
+  default     = 28800
   validation {
-    condition     = var.max_age_seconds >= 3600 && var.max_age_seconds <= 14400
-    error_message = "max_age_seconds must be between 1 and 4 hours."
+    condition     = var.max_ttl_seconds >= 3600 && var.max_ttl_seconds <= 28800
+    error_message = "max_ttl_seconds must be between 1 and 8 hours."
   }
 }
 
@@ -97,8 +98,8 @@ resource "google_cloud_run_v2_job" "reaper" {
           value = var.project
         }
         env {
-          name  = "REAPER_MAX_AGE_SECONDS"
-          value = tostring(var.max_age_seconds)
+          name  = "REAPER_MAX_TTL_SECONDS"
+          value = tostring(var.max_ttl_seconds)
         }
         resources {
           limits = { cpu = "1", memory = "512Mi" }
@@ -122,7 +123,7 @@ resource "google_cloud_scheduler_job" "reaper" {
   project     = var.project
   region      = var.region
   name        = "gke-reaper"
-  description = "Deletes every GKE cluster in ${var.project} older than ${var.max_age_seconds}s or without a valid ttl label."
+  description = "Deletes every GKE cluster in ${var.project} whose ttl label is missing, invalid, past, or grants more than ${var.max_ttl_seconds}s."
   schedule    = var.schedule
   time_zone   = "Etc/UTC"
   paused      = false

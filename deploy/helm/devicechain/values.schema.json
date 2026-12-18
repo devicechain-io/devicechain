@@ -67,7 +67,7 @@
         },
         "additionalProperties": false
       },
-      "description": "Extra Opaque Secrets an operator wants rendered into the instance namespace (templates/extra-secrets.yaml), projected into a functional area via its extraEnv secretKeyRef. Values are held by the Helm release, so prefer a Secret managed outside the chart for anything sensitive. dcctl does not use this."
+      "description": "Extra Opaque Secrets an operator wants rendered into the instance namespace (templates/extra-secrets.yaml), projected into a functional area via its extraEnv secretKeyRef. Values are held by the Helm release, so prefer a Secret managed outside the chart for anything sensitive. The chart refuses the name of a Secret that holds the instance's configuration or root key, or an enabled area's configuration. dcctl does not use this."
     },
     "instance": {
       "type": "object",
@@ -298,7 +298,7 @@
                         "",
                         "observe"
                       ],
-                      "description": "What happens to a client_credentials request that names a resource but no scope. observe counts and logs it and serves it as before. Refusing it arrives in the next major release, so enforce is not accepted yet. Unset means observe."
+                      "description": "Accepts observe only and has no effect. To refuse client_credentials requests that name a resource without a scope, set functionalAreas.user-management.unscopedClientCredentials to enforce."
                     },
                     "externalResources": {
                       "type": "array",
@@ -1083,6 +1083,15 @@
             ],
             "default": "enforce",
             "description": "user-management only. Startup mode for shared-secret service-token mints: observe counts all verdicts and preserves issuance; enforce refuses requests outside the caller's authority ceiling before signing."
+          },
+          "unscopedClientCredentials": {
+            "type": "string",
+            "enum": [
+              "observe",
+              "enforce"
+            ],
+            "default": "observe",
+            "description": "user-management only, from v1.18. For client_credentials requests that name a resource without a scope, observe counts and logs them, and enforce refuses them with invalid_scope. In v2.0, refusal becomes the default."
           },
           "evidenceSpoolMiB": {
             "type": "integer",
