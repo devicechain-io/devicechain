@@ -69,6 +69,8 @@ func TestInstallOnAConPTY(t *testing.T) {
 			shows: "Preflight: 5 failure(s)"},
 		{name: "tui-ctrl-c", args: []string{"install", "local", "--ui=tui", "--no-splash", "--version", "v1.12.0"}, tui: true, keys: "\x03",
 			ready: "No changes have been made", exit: 1, shows: "No changes have been made"},
+		{name: "default-ctrl-c", args: []string{"install", "local", "--no-splash", "--version", "v1.12.0"}, tui: true, keys: "\x03",
+			ready: "No changes have been made", exit: 1, shows: "No changes have been made"},
 		{name: "tui-ctrl-c-splash", args: []string{"install", "local", "--ui=tui", "--version", "v1.12.0"}, tui: true, keys: "\x03", exit: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -58,7 +58,7 @@ const SELECTOR_KINDS = ['device', 'anchor', 'slot'];
 
 // The keys each channel's binding policy may carry, mirroring ChannelBindingPolicy.
 const BINDING_KEYS: Record<WidgetChannel, readonly string[]> = {
-  measurement: ['window', 'windowSeconds', 'members', 'presence', 'history'],
+  measurement: ['window', 'windowSeconds', 'members', 'presence', 'history', 'distribution', 'hostRead', 'incidentHistory'],
   alarm: ['pageSize', 'state', 'severity', 'acknowledged', 'groupBy', 'countBySeverity', 'deviceType'],
   control: ['pageSize'],
   location: [],
@@ -463,11 +463,16 @@ function checkBinding(binding: unknown, channel: WidgetChannel, specs: WidgetOpt
   // `presence` and `history` are constant switches and nothing else: `{ const: true }`. `presence` makes a
   // measurement widget read its devices' connectivity (online or offline, last seen) in place of their
   // readings; `history` makes it read one device's stored history in time buckets, not the live feed.
-  for (const key of ['presence', 'history'] as const) {
+  for (const key of ['presence', 'history', 'hostRead', 'incidentHistory'] as const) {
     const flag = binding[key];
     if (flag !== undefined && !(isRecord(flag) && flag.const === true && Object.keys(flag).length === 1)) {
       add(`binding.${key}`, 'must be { const: true }');
     }
+  }
+  const distribution = binding.distribution;
+  if (distribution !== undefined &&
+      !(isRecord(distribution) && (distribution.const === 'raw' || distribution.const === 'daily') && Object.keys(distribution).length === 1)) {
+    add('binding.distribution', 'must be { const: "raw" } or { const: "daily" }');
   }
   modeBinding('members');
   modeBinding('groupBy');

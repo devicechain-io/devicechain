@@ -1,0 +1,37 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+name: Install the pinned OpenTofu
+description: >-
+  Installs OpenTofu (no wrapper) from the Actions cache or a bounded download, verified against the
+  SHA-256 pinned beside the fleet image. Replaces opentofu/setup-opentofu, which has no time bound.
+  Needs the repository checked out. Linux x64 only.
+inputs:
+  tofu_version:
+    description: The OpenTofu version; must equal the pin in backend/fleet/tofurun/image/Dockerfile.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Read the OpenTofu pin
+      id: pin
+      shell: bash
+      env:
+        WANT: ${{ inputs.tofu_version }}
+      run: bash "${GITHUB_ACTION_PATH}/../../../hack/ci-setup-tofu.sh" pin "$WANT" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the OpenTofu archive
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tofu-archive.zip
+        key: tofu-archive-linux-amd64-${{ steps.pin.outputs.version }}-${{ steps.pin.outputs.sha256 }}
+
+    - name: Install OpenTofu
+      shell: bash
+      env:
+        TOFU_VERSION: ${{ steps.pin.outputs.version }}
+        TOFU_SHA256: ${{ steps.pin.outputs.sha256 }}
+        TOFU_ARCHIVE: ${{ runner.temp }}/tofu-archive.zip
+        TOFU_BIN_DIR: ${{ runner.temp }}/tofu-bin
+      # Composite steps take no timeout-minutes, so the bound is `timeout`: a hang fails this step in
+      # minutes, not the whole job at its ceiling. 290s covers the 255s worst-case download.
+      run: timeout 290 bash "${GITHUB_ACTION_PATH}/../../../hack/ci-setup-tofu.sh" install

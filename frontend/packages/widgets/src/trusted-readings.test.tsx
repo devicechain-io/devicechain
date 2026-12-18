@@ -77,6 +77,18 @@ it('uses the fixed-window bounds for an exact stat-card reading', async () => {
   });
 });
 
+it.each([
+  { type: 'latest-card', options: { exactSeed: true } },
+  { type: 'gauge', options: { exactSeed: true } },
+  { type: 'stat-card', options: { exactSeed: true, stat: 'last' } },
+] as const)('explains unsupported exact readings on $type', async ({ type, options }) => {
+  const hub = source();
+  delete hub.latestMeasurements;
+  render(<DashboardRenderer definition={board(type, options)} hub={hub} />);
+  const message = await screen.findByText('This data source cannot provide exact readings');
+  expect(message.closest('[data-empty-state="error"]')).not.toBeNull();
+});
+
 it('plots the exact seed at the reading time alongside legacy average history', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(now);
   const hub = source();
@@ -143,4 +155,20 @@ it('compares a latest-value KPI with an exact previous reading', async () => {
   expect(await screen.findByText('73')).toBeDefined();
   expect(await screen.findByText('↑ +13 (+21.7%)')).toBeDefined();
   expect(gql).not.toHaveBeenCalled();
+});
+
+it.each([
+  { type: 'latest-card', at: now },
+  { type: 'stat-card', at: now + 15_000, stat: 'last' },
+] as const)('includes the first minute of the live comparison window on $type', async ({ type, at, ...options }) => {
+  const hub = source();
+  hub.now = () => at;
+  hub.latestMeasurements = vi.fn(async (_token, _names, bounds) => bounds
+    ? [reading(60, '2026-11-02T10:50:00Z')]
+    : [reading(73, '2026-11-02T11:00:20Z')]);
+  render(<DashboardRenderer definition={board(type, { ...options, previousPeriodDelta: true })} hub={hub} />);
+  expect(await screen.findByText('↑ +13 (+21.7%)')).toBeDefined();
+  expect(hub.latestMeasurements).toHaveBeenCalledWith('tank', ['fuel'], {
+    startTime: '2026-11-02T10:00:00.000Z', endTime: '2026-11-02T10:59:59.999999999Z',
+  });
 });

@@ -20,7 +20,7 @@ import type {
 } from '@devicechain/dashboards';
 import { effectiveBindings } from '@devicechain/dashboards';
 import { useResolvedBindings } from '@devicechain/widget-sdk';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { useMemo, useState } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -265,6 +265,23 @@ describe('a map marker click', () => {
 });
 
 describe('a deep link', () => {
+  it('refuses a visible device of the wrong type before rendering a typed detail board', async () => {
+    const deviceType = vi.fn(async () => 'valve');
+    const board: DashboardDefinition = {
+      ...definition,
+      slots: { machine: { type: 'device', boardPicker: true, candidates: { deviceType: 'pump' } } },
+    };
+    const resolver = { deviceExists: async () => true, deviceType };
+    const { result } = renderHook(() => useBoundDevices({
+      definition: board,
+      resolver,
+      address: { search: 'bind.machine=valve-2', replaceSearch: vi.fn() },
+    }));
+    await waitFor(() => expect(result.current.phase).toBe('refused'));
+    expect(deviceType).toHaveBeenCalledExactlyOnceWith('valve-2');
+    expect(result.current.selection).toEqual({});
+  });
+
   it('binds a valid device, and the board never paints the default one first', async () => {
     const { source, replaces } = mount({ initialSearch: 'kiosk=1&bind.machine=hauler-2' });
     await settle();
