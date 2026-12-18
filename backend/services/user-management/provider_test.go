@@ -205,6 +205,24 @@ func newProviderRealm(t *testing.T, ctx context.Context) (*providerRuntime, *rdb
 	return &providerRuntime{ms: ms, inputs: in, issuer: "https://login.example"}, &rdb.RdbManager{Database: db}, srv
 }
 
+// The realm has no way to create a link to an external identity provider, so finding one at
+// startup means the database holds an instance's data, whatever the linked account is.
+func TestProviderStartupRefusesALinkedAccount(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	p, db, _ := newProviderRealm(t, ctx)
+	store := iam.NewStore(db)
+	require.NoError(t, store.CreateIdentity(ctx, &iam.Identity{Email: "person@example.org", Enabled: true}))
+	id, err := store.IdentityByEmail(ctx, "person@example.org")
+	require.NoError(t, err)
+	sys := db.Database.WithContext(core.WithSystemContext(ctx))
+	require.NoError(t, store.CreateIdentityLink(ctx, &iam.IdentityLink{IdentityID: id.ID, ConnectionID: 1, Subject: "external"}))
+	require.ErrorContains(t, p.initializeIdentity(ctx, db), "instance data in provider identity database")
+	require.Nil(t, p.https)
+	require.NoError(t, sys.Unscoped().Where("1 = 1").Delete(&iam.IdentityLink{}).Error)
+	require.NoError(t, p.initializeIdentity(ctx, db), "the link was the only obstacle")
+}
+
 // Exercise the runtime from key creation through shutdown with no accounts and no client.
 func TestProviderEmptyRealm(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

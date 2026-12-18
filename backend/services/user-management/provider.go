@@ -132,11 +132,7 @@ func (p *providerRuntime) initializeIdentity(ctx context.Context, db *rdb.RdbMan
 	if err != nil {
 		return err
 	}
-	codesBucket, err := broker.KeyValueStore(identity.AuthCodeBucket, identity.AuthCodeBucket, identity.AuthCodeTTL)
-	if err != nil {
-		return err
-	}
-	codes, err := broker.KeyValueLeaderReads(identity.AuthCodeBucket, codesBucket)
+	codes, err := broker.KeyValueStore(identity.AuthCodeBucket, identity.AuthCodeBucket, identity.AuthCodeTTL)
 	if err != nil {
 		return err
 	}

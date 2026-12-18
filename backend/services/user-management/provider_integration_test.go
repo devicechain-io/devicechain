@@ -7,18 +7,21 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-user-management/config"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,8 +73,28 @@ func TestProviderRuntimePostgres(t *testing.T) {
 	}
 	require.NoError(t, sys.Exec(fmt.Sprintf("COMMENT ON DATABASE %s IS 'devicechain-provider-identity:v1:https://login.example'", database)).Error)
 
-	first := realm()
-	require.NoError(t, first.initialize(ctx))
+	// Two replicas open the empty database together. They share the broker and the root key,
+	// and must agree on one schema and one signing key.
+	first, peer := realm(), &providerRuntime{}
+	*peer = *first
+	peer.ms = &core.Microservice{
+		InstanceId: database, FunctionalArea: first.ms.FunctionalArea, Deployed: true,
+		InstanceConfiguration: first.ms.InstanceConfiguration, Readiness: core.NewReadinessGate(),
+	}
+	peer.ms.UseMetricsRegistry(prometheus.NewRegistry())
+	started := make(chan error, 2)
+	for _, p := range []*providerRuntime{first, peer} {
+		go func() { started <- p.initialize(ctx) }()
+	}
+	require.NoError(t, errors.Join(<-started, <-started))
+	keys, err := first.manager.JWKS(ctx)
+	require.NoError(t, err)
+	peerKeys, err := peer.manager.JWKS(ctx)
+	require.NoError(t, err)
+	require.JSONEq(t, string(keys), string(peerKeys))
+	parsed, err := auth.ParseJWKS(keys)
+	require.NoError(t, err)
+	require.Len(t, parsed.Keys, 1)
 	store := iam.NewStore(first.components[0].(*rdb.RdbManager))
 
 	// Each realm above has its own root key. Another one cannot open this database's

@@ -340,12 +340,12 @@ func handleAuthorizeConsent(w http.ResponseWriter, r *http.Request, svc Authoriz
 	} else if r.PostFormValue("action") == "allow" {
 		subject, err = svc.IdentitySubject(r.PostFormValue("identity_token"))
 	}
-	if r.PostFormValue("action") != "allow" {
-		redirectAuthorizeError(w, r, p.RedirectURI, "access_denied", "the user denied the request", p.State)
-		return
-	}
 	if provider && err != nil && !errors.Is(err, ErrInvalidToken) {
 		renderSignInUnavailable(w)
+		return
+	}
+	if r.PostFormValue("action") != "allow" {
+		redirectAuthorizeError(w, r, p.RedirectURI, "access_denied", "the user denied the request", p.State)
 		return
 	}
 	if err != nil {

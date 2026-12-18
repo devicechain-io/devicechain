@@ -151,9 +151,20 @@ func TestOpenIDStoreFailures(t *testing.T) {
 	})
 	t.Run("consent lookup", func(t *testing.T) {
 		s := newProviderSignIn(t)
-		w := s.approve(t, "lookup", func(url.Values) { s.m.codesKV = &hookKV{KeyValue: s.m.codesKV, failGet: down} })
-		require.Equal(t, http.StatusServiceUnavailable, w.Code)
-		require.Empty(t, w.Header().Get("Location"))
+		codes := s.m.codesKV
+		for _, action := range []string{"allow", "deny"} {
+			s.m.codesKV = codes
+			w := s.approve(t, "lookup-"+action, func(v url.Values) {
+				v.Set("action", action)
+				s.m.codesKV = &hookKV{KeyValue: codes, failGet: down}
+			})
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, action)
+			require.Empty(t, w.Header().Get("Location"), action)
+		}
+		s.m.codesKV = codes
+		u, err := s.approve(t, "denied", func(v url.Values) { v.Set("action", "deny") }).Result().Location()
+		require.NoError(t, err)
+		require.Equal(t, "access_denied", u.Query().Get("error"))
 	})
 	t.Run("session lookup", func(t *testing.T) {
 		s := newProviderSignIn(t)
@@ -259,32 +270,4 @@ func TestOpenIDConsentTakesNoBearer(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.Empty(t, w.Header().Get("Location"))
 	require.Equal(t, http.StatusFound, s.approve(t, "plain", nil).Code)
-}
-
-// The realm's accounts are its own. A link to an external identity provider does not stop
-// a person signing in with their own password and second factor, while a session that came
-// through that provider is still refused.
-func TestOpenIDLinkedAccount(t *testing.T) {
-	s := newProviderSignIn(t)
-	id := s.identity(t)
-	conn := &iam.IdpConnection{Token: "external", Name: "External", Issuer: "https://idp.example", ClientID: "dc", Enabled: true}
-	require.NoError(t, s.m.db.DB(t.Context()).Create(conn).Error)
-	require.NoError(t, s.store.CreateIdentityLink(t.Context(), &iam.IdentityLink{
-		IdentityID: id.ID, ConnectionID: conn.ID, Subject: "external-subject",
-	}))
-	links, err := s.store.LinksForIdentity(t.Context(), id.ID)
-	require.NoError(t, err)
-	require.Len(t, links, 1)
-	code, err := s.issue(t, "linked")
-	require.NoError(t, err)
-	_, err = s.redeemCode(t, code)
-	require.NoError(t, err)
-
-	at := s.m.clock()
-	s.subject.SessionID, err = s.m.putSession(sessionRecord{
-		Email: pwMember, Epoch: string(s.subject.SessionEpoch), Method: SessionMethodSso, Anchor: at, Amr: auth.AmrPasswordOTP(), MfaAt: &at,
-	})
-	require.NoError(t, err)
-	_, err = s.issue(t, "through the link")
-	require.ErrorIs(t, err, ErrInvalidToken)
 }

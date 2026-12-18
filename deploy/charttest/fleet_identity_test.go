@@ -48,6 +48,18 @@ func TestFleetIdentityRequiresIndependentSecrets(t *testing.T) {
 	}
 }
 
+// The runtime refuses these issuers at startup, so the chart refuses them at install.
+func TestFleetIdentityIssuerPort(t *testing.T) {
+	for port, want := range map[string]bool{
+		"": true, ":8443": true, ":1443": true, ":65535": true, ":443": false, ":0443": false, ":0": false, ":65536": false,
+	} {
+		_, err := renderFleet(t, strings.Replace(identityValues, "login.example.org", "login.example.org"+port, 1))
+		if (err == nil) != want {
+			t.Errorf("port %q: accepted = %v, want %v (%v)", port, err == nil, want, err)
+		}
+	}
+}
+
 func TestFleetIdentityAlone(t *testing.T) {
 	const um = "devicechain-fleet-identity"
 	const broker = um + "-nats"

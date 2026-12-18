@@ -157,9 +157,8 @@ func validNonce(s string) bool {
 // A tenant's IdP and a tenant-issued invitation password can vouch only for
 // their own tenants. Neither may authenticate a tenant-free console session.
 //
-// What counts is how this session signed in, not what else the account has. An account
-// linked to an external identity provider may still use its own password and second factor:
-// the realm's accounts are its own, and the link vouches for nothing here.
+// What counts is how this session signed in. Links to an external identity provider are not
+// consulted: a realm that holds one does not start (iam.CheckProviderRealm).
 func (m *providerIssuer) openIDIdentity(ctx context.Context, subject IdentitySubject) (*iam.Identity, *sessionRecord, error) {
 	sid, err := uuid.Parse(string(subject.SessionID))
 	if err != nil || sid.String() != string(subject.SessionID) {
