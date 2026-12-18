@@ -28,6 +28,7 @@ esac
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -46,16 +47,27 @@ with open(path, encoding="utf-8") as fh:
 advisory = {"integration-pg17"}
 
 
+def fleet_tests():
+    """Every top-level Test function in the two packages the legs cover, read from the sources."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(path)))
+    found = []
+    for pkg in ("tofurun", "tofurun/slotfence"):
+        directory = os.path.join(root, "backend", "fleet", pkg)
+        for name in sorted(os.listdir(directory)):
+            if name.endswith("_test.go"):
+                with open(os.path.join(directory, name), encoding="utf-8") as fh:
+                    found += [(pkg, m) for m in re.findall(r"^func (Test\w+)\(t \*testing\.T\)", fh.read(), re.M)]
+    return found
+
+
 def inspect_fleet_runner(jobs):
-    # This inventory comes from the unsplit job. Each go test command includes all tests in
-    # its package and checks the exact tagged top-level count (10 and 8, respectively).
-    suite = (
-        "go test -tags fleetpg -count=1 -timeout 20m -json {}"
-        " | ../../hack/check-fleetpg-count.sh TestFleetPG 1 {}"
-    )
+    # The unsplit job ran every test in ./tofurun and ./tofurun/slotfence once (10 + 8 tagged tests).
+    # It is now a matrix: legs that run named tests plus one that skips those same names. Prove from
+    # the sources that every test is executed by exactly one leg, and that each leg's exact count is
+    # what the sources say it passes.
+    template = 'go test -tags fleetpg -count=1 -timeout 20m -json "-$MODE" "^($NAMES)\\$" ./tofurun ./tofurun/slotfence'
     expected = Counter({
-        ("fleet-runner", suite.format("./tofurun", 10)): 1,
-        ("fleet-runner", suite.format("./tofurun/slotfence", 8)): 1,
+        ("fleet-runner", "suite"): 1,
         ("fleet-runner-image", "build and verify image"): 1,
         ("fleet-runner-image", "docker run --pull never --rm fleet-runner:ci check"): 1,
     })
@@ -68,6 +80,14 @@ def inspect_fleet_runner(jobs):
             commands = [line.strip() for line in step.get("run", "").splitlines()
                         if line.strip().startswith("go test ")
                         or (line.strip().startswith("docker run ") and "fleet-runner:ci" in line)]
+            if name == "fleet-runner" and commands:
+                if len(commands) != 1 or not commands[0].startswith(template) \
+                        or "| ../../hack/check-fleetpg-count.sh TestFleetPG 1 \"$TOP\"" not in commands[0]:
+                    raise ValueError(f"fleet-runner suite command changed: {commands}")
+                if step.get("env", {}).get("MODE") != "${{ matrix.mode }}" \
+                        or step["env"].get("NAMES") != "${{ matrix.names }}" or step["env"].get("TOP") != "${{ matrix.top }}":
+                    raise ValueError("fleet-runner suite must take its mode, names and count from the matrix")
+                commands = ["suite"]
             if step.get("uses", "").startswith("docker/build-push-action@"):
                 inputs = step.get("with", {})
                 if (inputs.get("file") != "${{ steps.context.outputs.path }}/backend/fleet/tofurun/image/Dockerfile"
@@ -81,6 +101,28 @@ def inspect_fleet_runner(jobs):
     if actual != expected:
         raise ValueError(f"fleet-runner inventory mismatch: missing {list((expected - actual).elements())}, "
                          f"extra {list((actual - expected).elements())}")
+    legs = jobs["fleet-runner"].get("strategy", {}).get("matrix", {}).get("include", [])
+    if jobs["fleet-runner"]["strategy"].get("fail-fast") is not False or "exclude" in jobs["fleet-runner"]["strategy"]["matrix"]:
+        raise ValueError("fleet-runner legs must all run and none may be excluded")
+    if [leg.get("leg") for leg in legs] != sorted({leg.get("leg") for leg in legs}) or len(legs) < 2:
+        raise ValueError("fleet-runner legs must be uniquely named")
+    tests = fleet_tests()
+    known = {name for _, name in tests}
+    runs = Counter()
+    for leg in legs:
+        names = leg.get("names", "").split("|")
+        if leg.get("mode") not in ("run", "skip") or "" in names or len(set(names)) != len(names):
+            raise ValueError(f"fleet-runner leg {leg.get('leg')} has a malformed mode or name list")
+        if set(names) - known:
+            raise ValueError(f"fleet-runner leg {leg['leg']} names tests that do not exist: {sorted(set(names) - known)}")
+        executed = [name for name in known if (name in names) == (leg["mode"] == "run")]
+        runs.update(executed)
+        want = sum(1 for name in executed if name.startswith("TestFleetPG"))
+        if leg.get("top") != want:
+            raise ValueError(f"fleet-runner leg {leg['leg']} expects {leg.get('top')} tagged tests but the sources give {want}")
+    bad = {name: runs[name] for name in known if runs[name] != 1}
+    if bad:
+        raise ValueError(f"fleet-runner tests not executed exactly once across the legs: {bad}")
 
 
 def inspect(jobs):
@@ -202,16 +244,22 @@ def exercise(script):
 
 def self_test():
     # Plant each defect alone in a fresh copy of the real workflow.
+    def fleet_leg(j, leg):
+        return next(x for x in j["fleet-runner"]["strategy"]["matrix"]["include"] if x["leg"] == leg)
+
     def suite_step(j):
         return next(s for s in j["fleet-runner"]["steps"] if s.get("name", "").startswith("runner suite"))
 
     for label, mutate in [
         ("unguarded job", lambda j, g: g["needs"].remove("go")),
         ("unguarded fleet image leg", lambda j, g: g["needs"].remove("fleet-runner-image")),
-        ("omitted fleet suite", lambda j, g: suite_step(j).update(run="\n".join(
-            line for line in suite_step(j)["run"].splitlines() if "./tofurun/slotfence" not in line))),
-        ("duplicated fleet suite", lambda j, g: suite_step(j).update(run=suite_step(j)["run"] + next(
-            line for line in suite_step(j)["run"].splitlines() if "./tofurun/slotfence" in line) + "\n")),
+        ("omitted fleet test", lambda j, g: fleet_leg(j, "a").update(
+            names="|".join(fleet_leg(j, "a")["names"].split("|")[1:]))),
+        ("duplicated fleet test", lambda j, g: fleet_leg(j, "b").update(
+            names=fleet_leg(j, "b")["names"] + "|" + fleet_leg(j, "a")["names"].split("|")[0])),
+        ("dropped fleet leg", lambda j, g: j["fleet-runner"]["strategy"]["matrix"]["include"].pop(0)),
+        ("fleet leg count unchecked", lambda j, g: fleet_leg(j, "c").update(top=1)),
+        ("fleet leg tolerated", lambda j, g: j["fleet-runner"]["strategy"].update({"fail-fast": True})),
         ("cached fleet image verification", lambda j, g: next(
             s["with"] for s in j["fleet-runner-image"]["steps"] if "no-cache-filters" in s.get("with", {})
         ).pop("no-cache-filters")),

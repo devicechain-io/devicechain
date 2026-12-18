@@ -4452,8 +4452,29 @@ jobs:
     # Skipped when the diff reaches nothing the runner builds from or runs against (hack/ci-select.py
     # FLEET_RUNNER_INPUTS); ci-complete accepts the skip only with a successful discover that said so.
     if: needs.discover.outputs.fleet_runner == 'true'
+    name: fleet-runner (${{ matrix.leg }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Three legs balanced by measured time (about 3.5 minutes of tests each). Legs a and b run the
+    # named tests; leg c runs everything else in both packages by skipping exactly those names, so
+    # a test is in exactly one leg. hack/check-ci-gate-complete.sh proves that against the sources,
+    # and `top` is the exact number of top-level TestFleetPG tests each leg must pass.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: a
+            mode: run
+            top: 5
+            names: TestFleetPGDestroyFailedAttempts|TestFleetPGTofuIdentityClasses|TestFleetPGTofuRefusals|TestFleetPGTofuFenceRefusalStartsNothing|TestFleetPGSlotFenceConcurrentOpensAdmitExactlyOne
+          - leg: b
+            mode: run
+            top: 6
+            names: TestFleetPGDestroyRecovery|TestFleetPGTofuStalePlanIsRefused|TestFleetPGTofuGateRefusalRetainsNothing|TestFleetPGSlotFenceSecondWriterIsRefused|TestFleetPGSlotFenceDestroyFailsLoudly|TestFleetPGTofuLargeOutputDoesNotFailASuccessfulRun
+          - leg: c
+            mode: skip
+            top: 7
+            names: TestFleetPGDestroyFailedAttempts|TestFleetPGTofuIdentityClasses|TestFleetPGTofuRefusals|TestFleetPGTofuFenceRefusalStartsNothing|TestFleetPGSlotFenceConcurrentOpensAdmitExactlyOne|TestFleetPGDestroyRecovery|TestFleetPGTofuStalePlanIsRefused|TestFleetPGTofuGateRefusalRetainsNothing|TestFleetPGSlotFenceSecondWriterIsRefused|TestFleetPGSlotFenceDestroyFailsLoudly|TestFleetPGTofuLargeOutputDoesNotFailASuccessfulRun
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -4527,13 +4548,15 @@ jobs:
         working-directory: backend/fleet
         env:
           DC_FLEET_PG_DSN: postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable
+          MODE: ${{ matrix.mode }}
+          NAMES: ${{ matrix.names }}
+          TOP: ${{ matrix.top }}
         run: |
           set -o pipefail
           DC_FLEET_TOFU="$(command -v tofu)"
           export DC_FLEET_TOFU
           timings() { jq -r 'select(.Action=="pass" and .Test != null and (.Test|contains("/")|not)) | "\(.Elapsed)s \(.Package) \(.Test)"'; }
-          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun | tee >(timings >&2) | ../../hack/check-fleetpg-count.sh TestFleetPG 1 10
-          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun/slotfence | tee >(timings >&2) | ../../hack/check-fleetpg-count.sh TestFleetPG 1 8
+          go test -tags fleetpg -count=1 -timeout 20m -json "-$MODE" "^($NAMES)\$" ./tofurun ./tofurun/slotfence | tee >(timings >&2) | ../../hack/check-fleetpg-count.sh TestFleetPG 1 "$TOP"
 
       - name: remove PostgreSQL
         if: always()
@@ -4541,14 +4564,14 @@ jobs:
 
       # Main seeds cross-run caches. PR and merge-queue runs only restore them.
       - name: Save the OpenTofu archive
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tofu-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tofu-cache.outputs.cache-hit != 'true' && matrix.leg == 'a'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/fleet-tofu.zip
           key: ${{ steps.tofu-cache.outputs.cache-primary-key }}
 
       - name: Save fleet-runner Go caches
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true' && matrix.leg == 'a'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.go-paths.outputs.paths }}
