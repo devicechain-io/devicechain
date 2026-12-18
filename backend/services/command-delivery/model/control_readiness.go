@@ -18,7 +18,13 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
-			// The guard contract's companion already checked the v1.16 trigger.
+			// The shared reader still inspects the frozen bridge. Only the
+			// complete successor qualifies this owner in the same snapshot.
+			out.Guard = controljournal.GuardIncorrect
+			if err := inspectCommandGuard(tx, true); err != nil {
+				return err
+			}
+			out.Guard = controljournal.GuardArmed
 			for _, path := range []struct {
 				stage    controljournal.Stage
 				baseline string

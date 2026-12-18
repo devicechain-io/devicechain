@@ -670,6 +670,9 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		if err := api.admitEnqueue(tx, receipt, request.Name, []string{request.DeviceToken}, nil); err != nil {
 			return err
 		}
+		if err := markCommandEnqueue(tx, receipt, "direct", created.Token); err != nil {
+			return err
+		}
 		stampControlEvidence(created, evidence)
 		result := insert.Create(created)
 		if result.Error != nil {

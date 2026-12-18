@@ -22,10 +22,14 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 	ctx := as(tenantCtx(), personClaims())
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
-		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}))
+		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}, &commandIdentity{}, &commandRelease{}))
+	// ActivationBinding also supplies the composite release key. The
+	// identity has a stronger, tenant-only conflict key in PostgreSQL.
+	require.NoError(t, db.Exec("CREATE UNIQUE INDEX identity_tenant ON control_activation_identities (tenant_id)").Error)
 	require.NoError(t, db.Exec("ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint").Error)
-	require.NoError(t, db.Create(&controljournal.Policy{TenantId: "acme", Requested: control.ModeShadow, Effective: control.ModeEnforce, Revision: 3}).Error)
+	require.NoError(t, db.Create(&controljournal.Policy{TenantId: "acme", Requested: control.ModeEnforce, Effective: control.ModeEnforce, Revision: 3}).Error)
 	require.NoError(t, db.Model(&controljournal.Policy{}).Where("tenant_id = ?", "acme").UpdateColumn("activation_epoch", 17).Error)
+	installReleasedCommandOwner(t, db, 17, 3)
 	now := time.Now().UTC()
 	require.NoError(t, db.Create(&commandControlFloor{TenantId: "acme", Generation: 7, CoverageEpoch: 4,
 		Presence: control.FloorPresent, ObservedAt: now, SyncedAt: &now}).Error)
@@ -295,11 +299,13 @@ func TestStampedDispatchClaims(t *testing.T) {
 	require.NoError(t, db.Where("command_id = ?", peer.CommandId).Delete(&commandControlVerdict{}).Error)
 	policy := db.Model(&controljournal.Policy{}).Where("tenant_id = ?", "acme")
 	require.NoError(t, policy.UpdateColumn("activation_epoch", 18).Error)
+	installReleasedCommandOwner(t, db, 18, 3)
 	_, won, err = api.MarkSent(ctx, cmd.ID)
 	require.ErrorIs(t, err, errControlDeferred)
 	require.False(t, won)
 	refresh(18, 3)
 	require.NoError(t, policy.UpdateColumn("revision", 4).Error)
+	installReleasedCommandOwner(t, db, 18, 4)
 	_, won, err = api.MarkSentByToken(ctx, cmd.Token)
 	require.ErrorIs(t, err, errControlDeferred)
 	require.False(t, won)
