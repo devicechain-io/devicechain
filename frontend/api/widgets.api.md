@@ -367,9 +367,7 @@ export declare function Label(props: WidgetProps<null>): import("react").JSX.Ele
 ## `.:LatestCard`
 
 ```ts
-export declare function LatestCard(props: WidgetProps<WidgetProps['data'] & {
-    comparison?: Comparison;
-}>): import("react").JSX.Element;
+export declare function LatestCard(props: WidgetProps): import("react").JSX.Element;
 ```
 
 ## `.:LineChartOptions`
@@ -12330,32 +12328,6 @@ type OptionsById = {
 export declare const WIDGET_OPTIONS: OptionsById;
 ```
 
-## `~period-delta:Comparison`
-
-```ts
-export type Comparison = {
-    status: 'loading' | 'missing' | 'failed';
-} | {
-    status: 'ready';
-    change: number;
-    percent: number | undefined;
-};
-```
-
-## `~reading-feeds:ReadingLoad`
-
-```ts
-export type ReadingLoad = {
-    status: 'loading' | 'unavailable';
-} | {
-    status: 'failed';
-    error: unknown;
-} | {
-    status: 'ready';
-    samples: MeasurementSample[];
-};
-```
-
 ## `~registry:Descriptors`
 
 ```ts
@@ -12365,10 +12337,7 @@ type Descriptors = typeof builtinWidgetDescriptors;
 ## `~widgets/time-series-chart:TimeSeriesProps`
 
 ```ts
-type TimeSeriesProps = WidgetProps<MeasurementStreamState & {
-    buckets?: ReadingLoad;
-    exactSeed?: ReadingLoad;
-}> & {
+type TimeSeriesProps = WidgetProps & {
     markers?: EventMarkersView;
 };
 ```

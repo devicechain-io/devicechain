@@ -41,9 +41,12 @@ import type { ReadingLoad } from '../reading-feeds';
 
 // `markers` is supplied by the event-marker feed (a chart with markAlarms / markCommands on) and by
 // nothing else; without it the chart is drawn exactly as it always was.
-type TimeSeriesProps = WidgetProps<MeasurementStreamState & { buckets?: ReadingLoad; exactSeed?: ReadingLoad }> & { markers?: EventMarkersView };
+type ChartData = MeasurementStreamState & { buckets?: ReadingLoad; exactSeed?: ReadingLoad };
+type TimeSeriesProps = WidgetProps & { markers?: EventMarkersView };
+type ChartProps = Omit<TimeSeriesProps, 'data'> & { data: ChartData };
 
-export function TimeSeriesChart({ widget, data, markers }: TimeSeriesProps) {
+export function TimeSeriesChart({ widget, data: base, markers }: TimeSeriesProps) {
+  const data = base as ChartData;
   const range = useWidgetTimeRange();
   const pinned = optNumber(widget.options, 'windowSeconds');
   const spanSeconds = isValidSpanSeconds(pinned) ? pinned : range?.spanSeconds;
@@ -79,7 +82,7 @@ export function TimeSeriesChart({ widget, data, markers }: TimeSeriesProps) {
 
 // Rendered INSIDE the frame: the widget scale is the frame's content column, which is only in
 // context below the frame.
-function TimeSeriesBody({ widget, data, markers }: TimeSeriesProps) {
+function TimeSeriesBody({ widget, data, markers }: ChartProps) {
   const theme = useChartTheme();
   const { size, scale } = useWidgetScale();
 
@@ -136,7 +139,7 @@ function TimeSeriesBody({ widget, data, markers }: TimeSeriesProps) {
   );
 }
 
-function ReadingNotes({ widget, data, span }: Pick<TimeSeriesProps, 'widget' | 'data'> & { span: number }) {
+function ReadingNotes({ widget, data, span }: Pick<ChartProps, 'widget' | 'data'> & { span: number }) {
   const spec = chartHistory(widget);
   const words = aggregateStrings();
   const unit = optString(widget.options, 'unit');

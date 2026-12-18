@@ -40,7 +40,10 @@ import { PeriodDelta, type Comparison } from '../period-delta';
 // widget scale reports) is already net of the frame's padding.
 const TIMESTAMP_ROOM_PX = 18;
 
-export function LatestCard({ widget, data }: WidgetProps<WidgetProps['data'] & { comparison?: Comparison }>) {
+export function LatestCard({ widget, data: base }: WidgetProps) {
+  // The period comparison rides on the feed's data beside the fields every widget gets; the exported
+  // signature stays `WidgetProps`.
+  const data = base as WidgetProps['data'] & { comparison?: Comparison };
   const severity = useSeverityColors();
   const timeZone = useWidgetTimeZone();
   const name = primaryMeasurementName(widget);
