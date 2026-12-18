@@ -6,7 +6,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "${1:-}" in
   selftest|--self-test)
-    (cd "$root/backend/tools/drdrill" && go test -count=1 -run 'TestSnapshot(Roll|Recorded|Incomplete|Qualification)' ./cmd/bulkroll)
+    (cd "$root/backend/tools/drdrill" && go test -count=1 -timeout 10m -run 'TestSnapshot(Roll|Recorded|Incomplete|Qualification)' ./cmd/bulkroll)
     python3 -B "$root/hack/lib/bulk-change-roll.py" selftest
     ;;
   all)
