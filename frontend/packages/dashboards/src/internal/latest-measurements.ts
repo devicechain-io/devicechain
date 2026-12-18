@@ -18,6 +18,15 @@ const PROJECTED = `
 >;
 
 type Bounds = Pick<HistoryWindow, 'startTime' | 'endTime'>;
+
+/** The bounded historical search ended before it could find every requested reading. */
+export class LatestMeasurementPageLimitError extends Error {
+  constructor() {
+    super('Latest measurement search exceeded its page limit');
+    this.name = 'LatestMeasurementPageLimitError';
+  }
+}
+
 const STORED = `
   query DashboardLatestInPeriod($criteria: EventSearchCriteria!) {
     measurementEvents(criteria: $criteria) {
@@ -58,5 +67,5 @@ export async function readLatestMeasurements(
     }
     if (!measurementEvents.pagination.hasMore || (names.size > 0 && found.size === names.size)) return [...found.values()];
   }
-  throw new Error('Latest measurement search exceeded its page limit');
+  throw new LatestMeasurementPageLimitError();
 }

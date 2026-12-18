@@ -204,6 +204,8 @@ export {
   type WidgetActions,
 } from './hub';
 
+export { LatestMeasurementPageLimitError } from './internal/latest-measurements';
+
 export {
   SyntheticDataSource,
   SYNTHETIC_GENERATORS,
