@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -138,13 +139,24 @@ func TestFleetPGSnapshotPlanHoldsSourceLockThroughChunk(t *testing.T) {
 
 func TestFleetPGSnapshotPlanExpiryRace(t *testing.T) {
 	openTheEngine(t)
+	// Both queue orders must hold, but the planted-control harness reads exactly one evidence line
+	// per run: the first order only fails the test (with an F6S line), the last one reports.
 	for _, resumeFirst := range []bool{false, true} {
 		t.Logf("F6S operation fence queue order: resume first=%t", resumeFirst)
-		checkSnapshotExpiryRace(t, resumeFirst)
+		judge := snapshotPlannerJudge(func(t *testing.T, assertion string, expected, observed any) {
+			t.Helper()
+			if !reflect.DeepEqual(expected, observed) {
+				t.Errorf("F6S order-check %s (resume first=%t)", assertion, resumeFirst)
+			}
+		})
+		if resumeFirst {
+			judge = f6sResult
+		}
+		checkSnapshotExpiryRace(t, resumeFirst, judge)
 	}
 }
 
-func checkSnapshotExpiryRace(t *testing.T, resumeFirst bool) {
+func checkSnapshotExpiryRace(t *testing.T, resumeFirst bool, judge snapshotPlannerJudge) {
 	t.Helper()
 	f := newSnapshotPlannerPG(t, fleetSnapshotPlanChunk+3, true)
 	dev := seedConfiguredDevice(t, f.api, f.ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
@@ -245,7 +257,7 @@ func checkSnapshotExpiryRace(t *testing.T, resumeFirst bool) {
 	}))
 	workers.Wait()
 	require.NoError(t, expire.err)
-	snapshotPlannerCheckExpiry(f, f6sResult, resume.err, baseline)
+	snapshotPlannerCheckExpiry(f, judge, resume.err, baseline)
 }
 
 func waitForSnapshotFence(ctx context.Context, observer *sql.Conn, key int64, pid int) error {
