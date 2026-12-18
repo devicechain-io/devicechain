@@ -2,6 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Top-level PASS durations (ms), December 10 PG16 integration sample.
 # Unmeasured model tests use the median weight and the live binary supplies the roster.
+# Two overrides in ci-test-inventory.py keep the rest of this distribution intact.
+# Their top-level PASS times come from November 25 m3171-pg16.log and m3171-pg17.log
+# (local integration transcripts). Placement uses the larger time in each row.
+# Test                                                     PG16 ms  PG17 ms  Destination
+# TestFleetDriverPostgresThreeReplicasExactlyOnce2000        174590   216830   processor
+# TestSuppressionPostgresStampTransactionAndTimestampPrecision 90770  90730   model-1
 TestFleetPGBulkChangeEvidenceClose 2180
 TestFleetPGBulkChangeGroupLock 2200
 TestFleetPGBulkChangeGroupPage 11310
