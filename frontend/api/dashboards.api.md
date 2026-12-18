@@ -345,6 +345,16 @@ export interface BoardRecording {
 }
 ```
 
+## `.:BoardTarget`
+
+```ts
+export interface BoardTarget {
+    boardToken: string;
+    slot: string;
+    deviceToken: string;
+}
+```
+
 ## `.:BoardTimeRange`
 
 ```ts
@@ -2343,6 +2353,7 @@ export interface SlotCandidates {
 ```ts
 export interface SlotDefinition {
     type: 'device' | 'anchor';
+    boardPicker?: boolean;
     label?: string;
     defaultBinding?: SlotBinding;
     scope?: SlotScope;
@@ -3010,6 +3021,18 @@ export declare function bindsToSelection(binds: Record<string, string>): Record<
 
 ```ts
 export declare function blockingLayoutFindings(findings: readonly LayoutFinding[]): LayoutFinding[];
+```
+
+## `.:boardSpanFromSearch`
+
+```ts
+export declare function boardSpanFromSearch(search: string): number | undefined;
+```
+
+## `.:boardTargetParams`
+
+```ts
+export declare function boardTargetParams(search: string, target: BoardTarget, range: TimeRangeState): URLSearchParams;
 ```
 
 ## `.:breakpointColumns`
@@ -3754,6 +3777,12 @@ export declare function serializeDefinition(def: DashboardDefinition): string;
 export declare function serializeWidgetClipboard(clip: WidgetClipboard): string;
 ```
 
+## `.:setBoardPicker`
+
+```ts
+export declare function setBoardPicker(def: DashboardDefinition, slotName: string, enabled: boolean): DashboardDefinition;
+```
+
 ## `.:setBoardTimeRange`
 
 ```ts
@@ -3917,6 +3946,7 @@ export declare function updateWidget(def: DashboardDefinition, id: string, next:
 
 ```ts
 export declare function validateBinds(binds: Record<string, string>, resolver: Pick<DeviceResolver, 'deviceExists'>): Promise<BindCheck>;
+export declare function validateBinds(binds: Record<string, string>, resolver: Pick<DeviceResolver, 'deviceExists'> & Pick<DeviceResolver, 'deviceType'>, definition: DashboardDefinition): Promise<BindCheck>;
 ```
 
 ## `.:validateOptions`
@@ -3953,6 +3983,12 @@ export declare function widgetVersionNotice(id: string, ref: WidgetImplementatio
 
 ```ts
 export declare function withBindParams(search: string, binds: Record<string, string>): string;
+```
+
+## `.:withBoardRange`
+
+```ts
+export declare function withBoardRange(search: string, range: TimeRangeState): URLSearchParams;
 ```
 
 ## `.:withSpan`

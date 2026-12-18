@@ -87,6 +87,7 @@ import { css, SEVERITY_TOKENS, type LocationStreamState, WidgetSelectProvider } 
 import { TenantBasemapProvider } from '../basemap-context';
 import { ConnectedWidget } from '../connected-widget';
 import { MapDataSourceContext, MapRuntimeProvider, type MapRuntime } from '../map-runtime-context';
+import { OpenBoardContext } from '../board-navigation';
 import { MapWidget } from './map';
 import { BUNDLED_BASEMAP_ATTRIBUTION, landStyleFrom, rasterStyleFor } from './map-geometry';
 
@@ -838,6 +839,20 @@ describe('the bundled-geometry lazy boundary', () => {
 // at that device, so the widgets bound to the slot follow. Only when the author named a slot AND
 // the host wires selection; otherwise a marker is only a mark.
 describe('MapWidget — marker click selects the device', () => {
+  it('opens the linked board with Enter on the selected marker', async () => {
+    const openBoard = vi.fn();
+    render(
+      <OpenBoardContext.Provider value={openBoard}>
+        <MapWidget widget={widget({ tileUrl: TILE_URL, openBoard: 'machine-detail', openBoardSlot: 'device' })} data={twoDevices()} />
+      </OpenBoardContext.Provider>,
+    );
+    await waitFor(() => expect(m.markers).toHaveLength(2));
+    const marker = m.markers[1].element;
+    expect(marker.getAttribute('aria-label')).toMatch(/Open board.*truck-4/i);
+    fireEvent.keyDown(marker, { key: 'Enter' });
+    expect(openBoard).toHaveBeenCalledWith({ boardToken: 'machine-detail', slot: 'device', deviceToken: 'truck-4' });
+  });
+
   const picked = () => {
     const select = vi.fn();
     return select;

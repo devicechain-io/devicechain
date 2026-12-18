@@ -31,10 +31,13 @@ import {
 import {
   createDeviceResolver,
   createEntityLister,
+  boardSpanFromSearch,
   effectiveBindings,
   withBindParams,
   type AbsoluteLinkRejection,
   type AbsoluteRange,
+  type BoardTarget,
+  type TimeRangeState,
 } from '@devicechain/dashboards';
 import { useDashboardHub, useSlotCandidates, useViewerBindings } from '@devicechain/widget-sdk';
 import {
@@ -79,6 +82,7 @@ import {
   takeSsoSession,
 } from './sso';
 import { useTheme } from './theme';
+import { useBoardNavigation } from './useBoardNavigation';
 
 // The provider-side failure classes the server names on a refused return.
 const SSO_PROVIDER_ERROR_KEYS: Record<string, string> = {
@@ -89,6 +93,7 @@ const SSO_PROVIDER_ERROR_KEYS: Record<string, string> = {
 };
 
 export default function App() {
+  const { t } = useTranslation();
   // The tenant access token, once signed in. Kept in state (to drive the UI) AND a
   // ref (so the token getter, registered once, always reads the latest value).
   // A single sign-on hands its session over from the return page (sso.ts, leaveWithSession);
@@ -108,15 +113,17 @@ export default function App() {
   // overlay: a board that quietly stops updating is the worst failure a wall display has.
   const [sessionEnded, setSessionEnded] = useState(false);
 
-  // The URL parameters this page was opened with (a deep link). Parsed once: the address
-  // is not rewritten, so the parameters survive the sign-in and a "sign in again".
-  const [params] = useState(() => parseDashParams(window.location.search));
+  // Keep the session's starting URL settings. A new sign-in opens the current URL,
+  // which may now point to a detail board after a drill.
+  const sessionSearch = useRef(window.location.search);
+  const [params, setParams] = useState(() => parseDashParams(sessionSearch.current));
   const [theme, toggleTheme] = useTheme(params.theme);
   // The deep link's dashboard is loaded once per sign-in; "Change" must be able to leave it.
   const deepLinkUsed = useRef(false);
 
   // The parsed dashboard to view, once loaded. Null shows the load form (Step 2).
   const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const navigation = useBoardNavigation(!!token && !params.playlist);
 
   // The refresh lifecycle (skew, one shared in-flight refresh, dropping a stale result) is
   // the SDK's; this supplies where the pair lives and what ending the session means here.
@@ -192,6 +199,12 @@ export default function App() {
   };
 
   const onAuthed = (accessToken: string, refreshToken: string) => {
+    navigation.reset();
+    const search = window.location.search;
+    if (search !== sessionSearch.current) {
+      sessionSearch.current = search;
+      setParams(parseDashParams(search));
+    }
     pairRef.current = { accessToken, refreshToken };
     deepLinkUsed.current = false;
     setSignOutFailed(false);
@@ -263,17 +276,34 @@ export default function App() {
   // The viewer's authorities gate action controls (alarm ack/clear); the server enforces
   // them regardless. Decoded from the access token this reference viewer holds.
   const authorities = decodeToken(token)?.authorities ?? [];
+  const visit = navigation.result;
+  const viewParams = navigation.params ?? params;
+  const back = navigation.id ? () => window.history.back() : undefined;
+  if (navigation.id && (!visit || 'error' in visit)) {
+    return (
+      <main>
+        <HeaderButton onClick={back}>{t('view:boardBack')}</HeaderButton>
+        {visit && 'error' in visit
+          ? <p role="alert">{loadErrorMessage(visit.error, t)}</p>
+          : <p role="status">{t('load:loading')}</p>}
+      </main>
+    );
+  }
   return (
     <>
     {linkNotes}
     <View
-      loaded={loaded}
+      key={navigation.id}
+      loaded={visit && 'loaded' in visit ? visit.loaded : loaded}
       authorities={authorities}
+      onOpenBoard={navigation.open}
+      onBoardBack={back}
       onChange={() => {
         // Leaving this board for another: the devices a link bound belong to THIS board's slots.
         const { pathname, search, hash } = window.location;
         const kept = withBindParams(search, {});
-        window.history.replaceState(window.history.state, '', `${pathname}${kept ? `?${kept}` : ''}${hash}`);
+        window.history.replaceState(back ? null : window.history.state, '', `${pathname}${kept ? `?${kept}` : ''}${hash}`);
+        navigation.reset();
         setLoaded(null);
       }}
       onSignOut={signOut}
@@ -281,10 +311,10 @@ export default function App() {
       kioskChrome={params.kioskChrome}
       density={params.density}
       palette={params.palette}
-      range={params.range}
-      paused={params.paused}
-      absolute={params.absolute}
-      rejectedWindow={params.rejected}
+      range={viewParams.range ?? boardSpanFromSearch(navigation.search ?? window.location.search)}
+      paused={viewParams.paused}
+      absolute={viewParams.absolute}
+      rejectedWindow={viewParams.rejected}
       theme={theme}
       onToggleTheme={toggleTheme}
     />
@@ -1021,6 +1051,8 @@ export function View({
   authorities,
   onChange,
   onSignOut,
+  onOpenBoard,
+  onBoardBack,
   kiosk = false,
   kioskChrome = true,
   density = null,
@@ -1037,6 +1069,8 @@ export function View({
   authorities: string[];
   onChange: () => void;
   onSignOut: () => void;
+  onOpenBoard?: (target: BoardTarget, range: TimeRangeState) => void;
+  onBoardBack?: () => void;
   /** Hide the chrome (header and its controls) and offer fullscreen instead. */
   kiosk?: boolean;
   /**
@@ -1173,6 +1207,7 @@ export function View({
             ) : (
               timeRange.paused && <PausedIndicator pausedAt={timeRange.pausedAt} labels={timeLabels} />
             )}
+            {onBoardBack && <HeaderButton onClick={onBoardBack}>{t('view:boardBack')}</HeaderButton>}
           </div>
           {kioskChrome && <FullscreenButton />}
         </>
@@ -1201,6 +1236,7 @@ export function View({
             </HeaderButton>
           )}
           <HeaderButton onClick={onChange}>{t('view:change')}</HeaderButton>
+          {onBoardBack && <HeaderButton onClick={onBoardBack}>{t('view:boardBack')}</HeaderButton>}
           <HeaderButton onClick={onSignOut}>{t('common:signOut')}</HeaderButton>
         </header>
       )}
@@ -1243,6 +1279,7 @@ export function View({
               bindings={bindings}
               select={select}
               candidates={candidates}
+              openBoard={onOpenBoard}
               density={density ?? undefined}
               palette={palette ?? undefined}
               timeRange={timeRange}

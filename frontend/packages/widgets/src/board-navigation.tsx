@@ -1,0 +1,70 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { isValidToken } from '@devicechain/client';
+import type { BoardTarget, SlotDefinition, WidgetInstance } from '@devicechain/dashboards';
+import { css, fontVar, optString, spaceVar, useCandidates, useWidgetSelect, viewerLocale } from '@devicechain/widget-sdk';
+import { createContext, useContext } from 'react';
+
+
+export const OpenBoardContext = createContext<((target: BoardTarget) => void) | undefined>(undefined);
+
+export function useOpenBoard(widget: WidgetInstance): ((deviceToken: string) => void) | undefined {
+  const open = useContext(OpenBoardContext);
+  const boardToken = optString(widget.options, 'openBoard');
+  const slot = optString(widget.options, 'openBoardSlot')?.trim();
+  if (!open || !boardToken || !isValidToken(boardToken) || !slot) return undefined;
+  return (deviceToken) => {
+    if (isValidToken(deviceToken)) open({ boardToken, slot, deviceToken });
+  };
+}
+
+export function openBoardLabel() {
+  switch (viewerLocale()?.toLowerCase().split('-')[0]) {
+    case 'es': return 'Abrir panel';
+    case 'zh': return '打开仪表板';
+    case 'de': return 'Dashboard öffnen';
+    default: return 'Open board';
+  }
+}
+
+// The picker's own words: the entity selector's catalog stays with that lazy widget, so this eager
+// component does not pull it into the first download.
+function pickerWords() {
+  switch (viewerLocale()?.toLowerCase().split('-')[0]) {
+    case 'es': return { loading: 'Cargando…', noOptions: 'No hay opciones', select: 'Seleccionar…', optionsFailed: 'No se pudieron cargar las opciones.' };
+    case 'zh': return { loading: '正在加载…', noOptions: '暂无选项', select: '请选择…', optionsFailed: '无法加载选项。' };
+    case 'de': return { loading: 'Wird geladen…', noOptions: 'Keine Optionen', select: 'Auswählen…', optionsFailed: 'Optionen konnten nicht geladen werden.' };
+    default: return { loading: 'Loading…', noOptions: 'No options', select: 'Select…', optionsFailed: 'Couldn’t load options.' };
+  }
+}
+
+export function OpenBoardButton({ open }: { open: () => void }) {
+  return <button type="button" onClick={open}>{openBoardLabel()}</button>;
+}
+
+export function BoardDevicePicker({ name, slot }: { name: string; slot: SlotDefinition }) {
+  const select = useWidgetSelect();
+  const { candidates, loading, error } = useCandidates(name);
+  const devices = candidates.flatMap(({ binding, label, selected }) =>
+    binding.kind === 'device' ? [{ token: binding.deviceToken, label, selected }] : []);
+  const words = pickerWords();
+  return (
+    <label style={{ display: 'inline-flex', alignItems: 'center', gap: spaceVar(2), fontSize: fontVar('sm') }}>
+      {slot.label || name}
+      <select
+        style={{ color: css('foreground'), background: css('background') }}
+        disabled={loading || devices.length === 0}
+        value={devices.find((device) => device.selected)?.token ?? ''}
+        onChange={(event) => {
+          const device = devices.find(({ token }) => token === event.target.value);
+          if (device) select?.({ slot: name, binding: { kind: 'device', deviceToken: device.token } });
+        }}
+      >
+        <option value="" disabled>{loading ? words.loading : devices.length === 0 ? words.noOptions : words.select}</option>
+        {devices.map(({ token, label }) => <option key={token} value={token}>{label}</option>)}
+      </select>
+      {error ? <span role="status">{words.optionsFailed}</span> : null}
+    </label>
+  );
+}

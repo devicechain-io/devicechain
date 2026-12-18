@@ -129,6 +129,8 @@ export {
   type ParsedBinds,
 } from './deep-link';
 
+export { boardSpanFromSearch, boardTargetParams, withBoardRange, type BoardTarget } from './board-navigation';
+
 export {
   migrateToSlots,
   bindWidgetSlot,
@@ -139,6 +141,7 @@ export {
   sameBinding,
   resolveConcrete,
   setSlotScope,
+  setBoardPicker,
   setSlotCandidates,
   anchorSlotNames,
   type ConcreteSelector,

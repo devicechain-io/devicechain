@@ -258,6 +258,7 @@ export interface DashboardRendererProps {
     sizing?: CanvasSizing;
     select?: WidgetSelect;
     candidates?: WidgetCandidates;
+    openBoard?: (target: BoardTarget, range: TimeRangeState) => void;
     timeZone?: string;
     themeRoot?: Element;
     density?: CanvasDensity;
@@ -788,6 +789,14 @@ export declare const WIDGET_OPTIONS: {
         };
     }>;
     readonly 'latest-card': import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -969,6 +978,14 @@ export declare const WIDGET_OPTIONS: {
         };
     }>;
     readonly table: import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -1124,6 +1141,14 @@ export declare const WIDGET_OPTIONS: {
         };
     }>;
     readonly 'alarm-table': import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -1372,6 +1397,14 @@ export declare const WIDGET_OPTIONS: {
         };
     }>;
     readonly map: import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -2411,6 +2444,14 @@ export declare const WIDGET_OPTIONS: {
         };
     }>;
     readonly 'fleet-table': import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -3316,6 +3357,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -3497,6 +3546,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -3652,6 +3709,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -3900,6 +3965,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"location", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -4939,6 +5012,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -5731,6 +5812,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -5912,6 +6001,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -6067,6 +6164,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -6315,6 +6420,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"location", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -7354,6 +7467,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -8145,6 +8266,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'latest-card': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -8326,6 +8455,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly table: WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -8481,6 +8618,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'alarm-table': WidgetDescriptor<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -8729,6 +8874,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly map: WidgetDescriptor<"location", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -9768,6 +9921,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'fleet-table': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -11059,6 +11220,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'latest-card': WidgetDescriptor<"measurement", DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -11240,6 +11409,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly table: WidgetDescriptor<"measurement", DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -11395,6 +11572,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'alarm-table': WidgetDescriptor<"alarm", DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -11643,6 +11828,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly map: WidgetDescriptor<"location", DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -12682,6 +12875,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'fleet-table': WidgetDescriptor<"measurement", DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
