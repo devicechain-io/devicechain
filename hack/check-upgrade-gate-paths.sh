@@ -207,6 +207,10 @@ GATE_PATHS=(
   'backend/tools/drdrill/cmd/upgradeverdict/**'
   '.github/workflows/upgrade-gate.yml'
   '.github/actions/docker-mirror/**'
+  # The drill's OpenTofu: the action that installs it, and the Dockerfile that is the one place its
+  # version and SHA-256 are pinned (the action reads both from there).
+  '.github/actions/setup-tofu/**'
+  'backend/fleet/tofurun/image/Dockerfile'
 )
 
 # Inside the paths above, files that can never reach a drill: the drill compiles no test
@@ -757,6 +761,7 @@ JSON
   # Each added class must RUN as itself (one file per call, so nothing else can carry it).
   local f
   for f in .github/workflows/upgrade-gate.yml .github/actions/docker-mirror/action.yml \
+           .github/actions/setup-tofu/action.yml backend/fleet/tofurun/image/Dockerfile hack/ci-setup-tofu.sh \
            hack/check-upgrade-gate-paths.sh backend/services/mcp/go.mod go.work.sum backend/k8s/controllers/instance_controller.go \
            backend/core/config/instance.go backend/services/device-state/config/config.go \
            backend/core/kv/buckets.go backend/services/user-management/schema/seed.go \
