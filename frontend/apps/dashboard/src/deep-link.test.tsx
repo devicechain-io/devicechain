@@ -50,6 +50,11 @@ class RecordingSource implements WidgetDataSource {
   }
 }
 
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  useDashboardHub: () => (h.source ??= new RecordingSource()),
+  useSlotCandidates: () => undefined,
+}));
 vi.mock('@devicechain/widgets', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@devicechain/widgets')>();
   return {
@@ -59,8 +64,6 @@ vi.mock('@devicechain/widgets', async (importOriginal) => {
     h.select = props.select;
     return <actual.DashboardRenderer {...props} />;
   },
-  useDashboardHub: () => (h.source ??= new RecordingSource()),
-  useSlotCandidates: () => undefined,
   };
 });
 vi.mock('@devicechain/dashboards', async (importOriginal) => ({
