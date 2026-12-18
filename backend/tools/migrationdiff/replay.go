@@ -93,14 +93,7 @@ func checkReplayAttempts(attempts map[string]int, expected []area) error {
 // this pass drops and rebuilds schemas repeatedly, which destroys the very artefact
 // `verify` just finished asserting against the goldens, and a check added after it would
 // then be silently running against a rebuilt database.
-func runReplay(ctx context.Context, container, host string, port int, user, password, db string, selected []area, filtered bool) error {
-	// A filtered run exercises a subset and reports the same "ok" as a full one. The
-	// coverage gate refuses a filter for the same reason; so does this.
-	if filtered {
-		return fmt.Errorf("replay must run over every area: a filtered run reports the areas it " +
-			"never exercised as clean")
-	}
-
+func runReplay(ctx context.Context, container, host string, port int, user, password, db string, selected, expected []area) error {
 	// An exemption that matches no live migration is a claim about a defect that may no
 	// longer exist. Check the registry against the chains before anything runs.
 	if err := assertExemptionsResolve(areas); err != nil {
@@ -181,12 +174,7 @@ func runReplay(ctx context.Context, container, host string, port int, user, pass
 		endArea()
 	}
 
-	// A filtered run (-only) is expected to replay exactly the areas it selected; an
-	// unfiltered one is held to the whole registry, whatever slice it visited.
-	expected := allAreas()
-	if filtered {
-		expected = selected
-	}
+	// Hold each area to its full chain, even when this runner owns only one part.
 	if err := checkReplayAttempts(attempts, expected); err != nil {
 		return err
 	}

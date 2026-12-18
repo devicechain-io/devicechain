@@ -114,7 +114,7 @@ jobs:
       go_legs: ${{ steps.select.outputs.go_legs }}
       frontend: ${{ steps.select.outputs.frontend }}
       baseline_tag: ${{ steps.baseline.outputs.tag }}
-      # Whether the three `migrations` jobs run: true unless no changed file reaches a package
+      # Whether the three `migrations` matrices run: true unless no changed file reaches a package
       # hack/migration-diff.sh compiles (or its operand image). Always true off a pull request,
       # except on a push to main (a cache warm-up), where it is always false.
       migrations: ${{ steps.select.outputs.migrations }}
@@ -1690,7 +1690,7 @@ jobs:
   # (hack/migration-diff.sh snapshot) so the diff shows a human what moved.
   # ---------------------------------------------------------------------------
   #
-  # 🔴 SKIPPED ON A PULL REQUEST THAT CANNOT REACH THEM, and only then. All three migrations jobs run
+  # 🔴 All parts inherit discover's migrations verdict on every event. The three migrations matrices run
   # hack/migration-diff.sh verify, which compiles the Go roots in hack/ci-select.py and builds
   # the operand image. discover's `migrations` output is false only
   # when no changed file reaches a package those roots compile, nor deploy/images/timescaledb
@@ -1703,10 +1703,13 @@ jobs:
     strategy: &migration-strategy
       fail-fast: false
       matrix:
-        part: [schema, replay, planner]
+        part: [schema, replay, replay-fleet, planner]
     outputs: &migration-outputs
       schema: ${{ steps.verify.outputs.schema }}
       replay: ${{ steps.verify.outputs.replay }}
+      replay-fleet: ${{ steps.verify.outputs.replay-fleet }}
+      replay-count: ${{ steps.verify.outputs.replay-count }}
+      replay-fleet-count: ${{ steps.verify.outputs.replay-fleet-count }}
       planner: ${{ steps.verify.outputs.planner }}
     needs: discover
     if: needs.discover.outputs.migrations == 'true'
@@ -1726,15 +1729,15 @@ jobs:
         name: GOCACHE is where the cache steps put it
         run: test "$(go env GOCACHE)" = "$HOME/.cache/go-build" || { echo "::error::GOCACHE is $(go env GOCACHE), not ~/.cache/go-build; update the cache steps"; exit 1; }
 
-      # The database and verify part do not affect compilation. All parts use one
-      # cache for plain, integration and fleetpg builds, seeded by PG16 replay.
+      # Reuse the cache across images. replay-fleet builds a different set of
+      # packages, so the two PG16 replay parts seed separate keys.
       - &migration-go-cache
         name: Restore the migration Go build cache
         id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: go-build-db-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-migrations-plain+integration+fleetpg-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum', 'hack/migration-diff.sh', 'hack/ci-select.py') }}
+          key: go-build-db-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-migrations-plain+integration+fleetpg-${{ matrix.part == 'replay-fleet' && 'fleet-' || '' }}${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum', 'hack/migration-diff.sh', 'hack/ci-select.py') }}
 
       # Prefetch the module graph with a bounded retry, then a different-infrastructure
       # fallback, so one dropped stream from the module proxy does not fail this job
@@ -1782,7 +1785,7 @@ jobs:
       # The main push plan omits the DB jobs. The nightly or a full dispatch on
       # main can seed the cache for subsequent pull requests and merge groups.
       - name: Save the migration Go build cache
-        if: github.ref == 'refs/heads/main' && matrix.part == 'replay' && steps.go-cache.outputs.cache-primary-key != '' && steps.go-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (matrix.part == 'replay' || matrix.part == 'replay-fleet') && steps.go-cache.outputs.cache-primary-key != '' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &database-go-cache-save
           path: ~/.cache/go-build
@@ -1947,14 +1950,15 @@ jobs:
       # is settled.
 
   # A matrix result alone cannot distinguish all parts passing from a leg
-  # omitted by the matrix. Each runner reports the stages it actually finished.
+  # omitted by the matrix. Each runner reports the stages it actually finished
+  # and each replay runner also reports its validated FleetPG test counts.
   migrations-complete:
     needs: [discover, migrations, migrations-pg17, migrations-timescaledb-next]
     if: needs.discover.outputs.migrations == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: every database completed every verify part
+      - name: every database completed every verify part and counted FleetPG tests
         working-directory: backend/tools/migrationdiff/verifyplan
         env:
           NEEDS: ${{ toJSON(needs) }}

@@ -913,9 +913,10 @@ def tui_windows_verdict(s, files, graph):
 
 
 # ---------------------------------------------------------------------------------------------
-# The `migrations` and `migrations-timescaledb-next` jobs: what they run, so what can change them.
+# The three `migrations` matrices and their replay parts share one verdict. PRs use
+# these roots, full plans run every part, and the push-to-main cache plan skips them.
 # ---------------------------------------------------------------------------------------------
-# Both jobs run hack/migration-diff.sh verify, and that script runs exactly these Go roots
+# All parts run hack/migration-diff.sh verify. The script runs these Go roots
 # against a real TimescaleDB (see the script for each):
 #   - backend/tools/migrationdiff: `go run .` (verify, coverage, replay) and
 #     `go test -tags integration ./...` (the tenant-purge drill);
@@ -938,7 +939,7 @@ MIGRATION_ROOTS = [
     (F6S_MIGRATION_ROOT, False, False),
 ]
 # Other inputs: the operand image the jobs build and launch, and the fleet module, whose tagged
-# real-Postgres suite runs outside MIGRATION_ROOTS. That suite exercises core/approval through
+# real-Postgres suite runs in replay-fleet outside MIGRATION_ROOTS. That suite exercises core/approval through
 # fleet/commitpoint, and fleet/provider's chart-login test applies the grants in the fleet chart
 # README. hack/** (migration-diff.sh,
 # check-duplicate-indexes.sh, docker-pull.sh, go-mod-download.sh), .github/**, go.work and every
@@ -2083,6 +2084,7 @@ def self_test():
                 expect(mig("deploy/images/timescaledb/build.sh"), "the operand image runs them")
                 expect(mig("backend/core/approval/evaluate.go"), "an approval change runs the fleet Postgres suite in migrations")
                 expect(mig("deploy/helm/devicechain-fleet/README.md"), "the fleet chart README holds the grants the fleet Postgres suite applies")
+                expect(mig("backend/fleet/provider/postgres_test.go"), "a fleet package change selects the matrices, including replay-fleet")
                 expect(mig("hack/migration-diff.sh"), "a full selection runs them")
                 expect(mig("backend/core/messaging/m.go", "backend/core/rdb/rdb.go"), "any one reaching file is enough")
                 # THE COUNTERWEIGHTS: "always run" passes every case above.

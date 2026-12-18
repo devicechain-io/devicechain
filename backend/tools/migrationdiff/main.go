@@ -57,7 +57,11 @@ func main() {
 	db := flag.String("db", "dcmigrationdiff", "database created + migrated into (schema-per-area, mirroring an instance)")
 	goldenDir := flag.String("golden-dir", "golden", "directory of <area>.sql golden snapshots")
 	only := flag.String("only", "", "comma-separated area filter (default: all)")
+	replayPart := flag.String("replay-part", "", "verified CI replay partition: replay or replay-fleet (default: all areas)")
 	flag.Parse()
+	if *replayPart != "" && (*mode != "replay" || *only != "") {
+		fatalf("-replay-part requires -mode replay and cannot be combined with -only")
+	}
 
 	switch *mode {
 	case "snapshot", "verify", "replay":
@@ -99,7 +103,18 @@ func main() {
 	}
 
 	if *mode == "replay" {
-		if err := runReplay(context.Background(), *container, *host, *port, *user, *password, *db, selected, *only != ""); err != nil {
+		if *only != "" {
+			fatalf("replay must run over every area or use a checked -replay-part")
+		}
+		expected := allAreas()
+		if *replayPart != "" {
+			expected, err = selectReplayPart(*replayPart, expected, replayParts)
+			if err != nil {
+				fatalf("%v", err)
+			}
+			selected = expected
+		}
+		if err := runReplay(context.Background(), *container, *host, *port, *user, *password, *db, selected, expected); err != nil {
 			fatalf("%v", err)
 		}
 		return

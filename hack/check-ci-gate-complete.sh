@@ -84,9 +84,11 @@ def inspect(jobs):
     for name in versions:
         matrix = jobs[name]["strategy"]["matrix"]
         parts = matrix.get("part", [])
-        if set(matrix) != {"part"} or not parts or len(set(parts)) != len(parts):
+        if set(matrix) != {"part"} or sorted(parts) != ["planner", "replay", "replay-fleet", "schema"]:
             raise ValueError(f"{name} must schedule each part exactly once")
         outputs = {part: "${{ steps.verify.outputs." + part + " }}" for part in parts}
+        outputs.update({part + "-count": "${{ steps.verify.outputs." + part + "-count }}"
+                        for part in ("replay", "replay-fleet")})
         if jobs[name].get("outputs") != outputs:
             raise ValueError(f"{name} must publish a separate verdict for every matrix part")
     verdict = checker["steps"][-1]
@@ -162,7 +164,9 @@ def self_test():
     for label, mutate in [
         ("unguarded job", lambda j, g: g["needs"].remove("go")),
         ("unguarded migration receipt check", lambda j, g: g["needs"].remove("migrations-complete")),
-        ("duplicate migration part", lambda j, g: j["migrations"]["strategy"]["matrix"]["part"].append("replay")),
+        ("omitted replay shard", lambda j, g: j["migrations"]["strategy"]["matrix"]["part"].remove("replay-fleet")),
+        ("duplicate replay shard", lambda j, g: j["migrations"]["strategy"]["matrix"]["part"].append("replay-fleet")),
+        ("missing replay shard count", lambda j, g: j["migrations"]["outputs"].pop("replay-fleet-count")),
         ("no-op migration receipt check", lambda j, g: j["migrations-complete"]["steps"][-1].update(run="true")),
         ("unguarded PostgreSQL 17 migrations job", lambda j, g: g["needs"].remove("migrations-pg17")),
         ("unguarded PostgreSQL 16 migrations job", lambda j, g: g["needs"].remove("migrations")),
