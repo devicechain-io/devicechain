@@ -74,7 +74,7 @@ const receiptDecisionV20 = `CREATE UNIQUE INDEX ux_control_epoch_decision
 	WHERE owner = 'user-management' AND kind IN ('RELEASE','ABORT')`
 
 func NewControlReceiptsV20() *gormigrate.Migration {
-	return journalMigrationV20("20270401000102", func(tx *gorm.DB) error {
+	return journalMigrationV20("20270405000102", func(tx *gorm.DB) error {
 		parent := controlReceiptParentV20Snapshot{}.TableName()
 		if err := tx.Exec("LOCK TABLE " + parent + " IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
 			return err

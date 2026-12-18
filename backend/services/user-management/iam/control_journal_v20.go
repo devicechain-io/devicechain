@@ -6,11 +6,13 @@ package iam
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"math"
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -59,11 +61,20 @@ func (k journalKey) lockTenant(tx *gorm.DB) error {
 // revision, which may have been advanced by this very operation.
 func replayJournalRequest(db *gorm.DB, key journalKey, hash []byte) (int64, error) {
 	var row journalRequest
-	if err := key.request(db).Select("epoch, request_hash").Take(&row).Error; err != nil {
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := key.lockTenant(tx); err != nil {
+			return err
+		}
+		if err := key.request(tx).Select("epoch, request_hash").Take(&row).Error; err != nil {
+			return err
+		}
+		if len(hash) != sha256.Size || !bytes.Equal(row.RequestHash, hash) {
+			return errActivationFenced
+		}
+		return nil
+	})
+	if err != nil {
 		return 0, err
-	}
-	if len(hash) != 32 || !bytes.Equal(row.RequestHash, hash) {
-		return 0, errActivationFenced
 	}
 	return row.Epoch, nil
 }
@@ -72,6 +83,10 @@ func replayJournalRequest(db *gorm.DB, key journalKey, hash []byte) (int64, erro
 // present the live generation even if a pod has reacquired its own lease.
 func claimJournalLease(db *gorm.DB, key journalKey, owner string, generation int64, ttl time.Duration) (int64, error) {
 	if strings.TrimSpace(owner) == "" || generation < 0 || ttl < time.Microsecond {
+		return 0, errActivationFenced
+	}
+	// A savepoint can roll back after returning the generation to a worker.
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
 		return 0, errActivationFenced
 	}
 	var next int64
@@ -116,21 +131,9 @@ func claimJournalLease(db *gorm.DB, key journalKey, owner string, generation int
 }
 
 type journalReceipt struct {
-	TenantId                           string `gorm:"primaryKey"`
-	Incarnation                        uint   `gorm:"primaryKey;autoIncrement:false"`
-	Epoch                              int64  `gorm:"primaryKey;autoIncrement:false"`
-	ProofRound                         int64  `gorm:"primaryKey;autoIncrement:false"`
-	Owner                              string `gorm:"primaryKey"`
-	Kind                               string `gorm:"primaryKey"`
-	Subject                            string `gorm:"primaryKey"`
-	PlacementGroup                     int32
-	PlacementEpoch, Revision           int64
-	RequestID, Target                  string
-	ErasureEpoch                       *int64
-	CensusHash, EvidenceHash, Evidence []byte
-	ObservedAt                         time.Time
-	ValidUntil                         *time.Time
-	CreatedAt                          time.Time `gorm:"autoCreateTime:false"`
+	controljournal.ActivationReceipt
+	EvidenceHash []byte
+	CreatedAt    time.Time `gorm:"autoCreateTime:false"`
 }
 
 func (journalReceipt) TableName() string { return "iam_control_activation_receipts" }
@@ -138,9 +141,18 @@ func (journalReceipt) TableName() string { return "iam_control_activation_receip
 // Persist an already verified envelope. Never rewrite evidence on retry.
 // Signature verification and deciding whether a proof set authorizes release
 // belong to the future coordinator. No served path calls this primitive.
-func appendJournalReceipt(db *gorm.DB, worker string, generation int64, proof journalReceipt) error {
-	if generation <= 0 || worker == "" || len(proof.Evidence) == 0 || len(proof.Evidence) > 65536 {
+func appendJournalReceipt(db *gorm.DB, worker string, generation int64, proof controljournal.ActivationReceipt) error {
+	if generation <= 0 || worker == "" || !proof.ValidShape() {
 		return errActivationFenced
+	}
+	// At repeatable read the snapshot can predate a lock wait and hide the
+	// preceding writer's first receipt. A savepoint ignores isolation options.
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return errActivationFenced
+	}
+	var opts *sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
 	key := journalKey{proof.TenantId, proof.Incarnation, proof.RequestID}
 	return db.Transaction(func(tx *gorm.DB) error {
@@ -166,20 +178,37 @@ func appendJournalReceipt(db *gorm.DB, worker string, generation int64, proof jo
 		if row.LeaseUntil == nil || !row.LeaseUntil.After(now) || (proof.ValidUntil != nil && !proof.ValidUntil.After(now)) {
 			return errActivationFenced
 		}
+		// The request lock serializes the first receipt, regardless of producer.
+		// Refuse even an identical retry if the round already has mixed evidence.
+		var conflicts int64
+		err = tx.Model(&journalReceipt{}).
+			Where("tenant_id = ? AND incarnation = ? AND epoch = ? AND proof_round = ?", proof.TenantId, proof.Incarnation, proof.Epoch, proof.ProofRound).
+			Where("census_hash <> ?", proof.CensusHash).Count(&conflicts).Error
+		if err != nil {
+			return err
+		}
+		if conflicts != 0 {
+			return errActivationFenced
+		}
 		digest := sha256.Sum256(proof.Evidence)
-		proof.EvidenceHash, proof.CreatedAt = digest[:], now
-		out := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&proof)
+		receipt := journalReceipt{ActivationReceipt: proof, EvidenceHash: digest[:], CreatedAt: now}
+		out := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&receipt)
 		if out.Error != nil || out.RowsAffected == 1 {
 			return out.Error
 		}
-		// Include zero placement and NULL erasure/expiry explicitly. Only
-		// the local insertion time may differ from a previous delivery.
+		// Compare every immutable column. Struct predicates omit zero values.
 		var count int64
-		proof.CreatedAt = time.Time{}
-		err = tx.Model(&journalReceipt{}).Where(&proof).Where(map[string]any{
-			"placement_group": proof.PlacementGroup, "placement_epoch": proof.PlacementEpoch,
-			"erasure_epoch": proof.ErasureEpoch, "valid_until": proof.ValidUntil,
-		}).Count(&count).Error
+		// Bind binary values as scalars. GORM expands slices in map filters
+		// into IN lists, so only use the map for nullable columns.
+		err = tx.Model(&journalReceipt{}).
+			Where("tenant_id = ? AND incarnation = ? AND request_id = ?", proof.TenantId, proof.Incarnation, proof.RequestID).
+			Where("epoch = ? AND revision = ? AND target = ? AND proof_round = ?", proof.Epoch, proof.Revision, proof.Target, proof.ProofRound).
+			Where("placement_group = ? AND placement_epoch = ?", proof.PlacementGroup, proof.PlacementEpoch).
+			Where("owner = ? AND kind = ? AND subject = ?", proof.Owner, proof.Kind, proof.Subject).
+			Where("census_hash = ? AND evidence_hash = ? AND evidence = ?", proof.CensusHash, digest[:], proof.Evidence).
+			Where("observed_at = ?", proof.ObservedAt).
+			Where(map[string]any{"erasure_epoch": proof.ErasureEpoch, "valid_until": proof.ValidUntil}).
+			Count(&count).Error
 		if err != nil {
 			return err
 		}
@@ -187,5 +216,5 @@ func appendJournalReceipt(db *gorm.DB, worker string, generation int64, proof jo
 			return errActivationFenced
 		}
 		return nil
-	})
+	}, opts)
 }

@@ -71,7 +71,7 @@ const requestResumeV20 = `CREATE INDEX ix_control_request_resume
 	ON iam_control_activation_requests (lease_until NULLS FIRST, updated_at, tenant_id) WHERE finished_at IS NULL`
 
 func NewControlRequestsV20() *gormigrate.Migration {
-	return journalMigrationV20("20270401000101", func(tx *gorm.DB) error {
+	return journalMigrationV20("20270405000101", func(tx *gorm.DB) error {
 		return installJournalTable(tx, controlRequestV20Snapshot{}, requestTableV20, requestOpenV20, requestResumeV20)
 	})
 }

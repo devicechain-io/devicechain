@@ -5,10 +5,12 @@ package iam
 
 import (
 	"bytes"
+	"database/sql"
 	"math"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
@@ -27,7 +29,7 @@ func TestJournalStorageV20(t *testing.T) {
 	s, req := activationFixture(t)
 	db := s.sys(t.Context())
 	// The constraint suite runs the migration literals. Here isolate the
-	// storage predicates, including the same worker reacquiring its own lease.
+	// storage predicates, including ownership after another worker takes over.
 	require.NoError(t, db.Exec(`CREATE TABLE iam_control_activation_requests (
 		tenant_id text, incarnation bigint, placement_group integer, placement_epoch bigint,
 		epoch bigint, revision bigint, request_id text, target text, expected_revision bigint,
@@ -41,6 +43,32 @@ func TestJournalStorageV20(t *testing.T) {
 	require.ErrorIs(t, err, core.ErrNoTenant)
 	require.NoError(t, db.AutoMigrate(&journalReceipt{}))
 	checkLeaseTakeover(t, db, key)
+	checkPurgeReplay(t, db, key)
+}
+
+// A Connection callback gets a pinned handle. Each statement needs its own
+// GORM error state while sharing the underlying SQL connection.
+func pinnedJournalExec(conn *gorm.DB, query string, args ...any) error {
+	return conn.Session(&gorm.Session{NewDB: true}).Exec(query, args...).Error
+}
+
+func TestJournalPinnedErrorIsolation(t *testing.T) {
+	s, _ := activationFixture(t)
+	require.NoError(t, s.sys(t.Context()).Connection(func(conn *gorm.DB) error {
+		require.NoError(t, pinnedJournalExec(conn, "CREATE TEMP TABLE witness (n int UNIQUE CHECK (n > 0))"))
+		require.ErrorContains(t, pinnedJournalExec(conn, "INSERT INTO witness VALUES (0)"), "CHECK")
+		require.NoError(t, pinnedJournalExec(conn, "INSERT INTO witness VALUES (1)"))
+		require.ErrorContains(t, pinnedJournalExec(conn, "INSERT INTO witness VALUES (1)"), "UNIQUE")
+		return pinnedJournalExec(conn, "DROP TABLE witness")
+	}))
+}
+
+func checkPurgeReplay(t *testing.T, db *gorm.DB, key journalKey) {
+	t.Helper()
+	require.NoError(t, db.Model(&Tenant{}).Where("token = ?", key.tenant).Update("purge_state", PurgePurging).Error)
+	epoch, err := replayJournalRequest(db, key, fixtureHash)
+	require.ErrorIs(t, err, ErrTenantPurging)
+	require.Zero(t, epoch)
 }
 
 func checkJournalReplay(t *testing.T, db *gorm.DB, key journalKey) {
@@ -53,57 +81,130 @@ func checkJournalReplay(t *testing.T, db *gorm.DB, key journalKey) {
 	require.Zero(t, epoch)
 	key.incarnation++
 	_, err = replayJournalRequest(db, key, fixtureHash)
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.ErrorIs(t, err, errActivationFenced)
 }
 
 func checkLeaseTakeover(t *testing.T, db *gorm.DB, key journalKey) {
 	t.Helper()
-	lease := func(generation int64) (int64, error) {
-		return claimJournalLease(db, key, "worker", generation, time.Minute)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := claimJournalLease(tx, key, "old", 0, time.Minute)
+		require.ErrorIs(t, err, errActivationFenced, "uncommitted lease")
+		return nil
+	}))
+	lease := func(worker string, generation int64) (int64, error) {
+		return claimJournalLease(db, key, worker, generation, time.Minute)
 	}
-	first, err := lease(0)
+	first, err := lease("old", 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, first)
-	_, err = lease(0)
+	now, err := rdb.WallNow(db, time.Now)
+	require.NoError(t, err)
+	proof := censusReceipt(key, now)
+	_, err = lease("new", 0)
 	require.ErrorIs(t, err, errActivationFenced)
+	_, err = lease("new", first)
+	require.ErrorIs(t, err, errActivationFenced, "foreign renewal")
+	require.ErrorIs(t, appendJournalReceipt(db, "new", first, proof), errActivationFenced, "foreign writer")
 	require.NoError(t, db.Exec("UPDATE iam_control_activation_requests SET lease_until=created_at WHERE tenant_id=?", key.tenant).Error)
-	_, err = lease(first)
+	_, err = lease("old", first)
 	require.ErrorIs(t, err, errActivationFenced, "expired renewal")
-	second, err := lease(0)
+	require.ErrorIs(t, appendJournalReceipt(db, "old", first, proof), errActivationFenced, "expired writer")
+	second, err := lease("new", 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, second)
-	checkReceiptReplay(t, db, key, first, second)
-	_, err = lease(first)
+	_, err = lease("old", second)
+	require.ErrorIs(t, err, errActivationFenced, "previous owner with live generation")
+	require.ErrorIs(t, appendJournalReceipt(db, "old", second, proof), errActivationFenced)
+	_, err = lease("new", first)
 	require.ErrorIs(t, err, errActivationFenced, "stale generation after takeover")
-	generation, err := lease(second)
+	require.ErrorIs(t, appendJournalReceipt(db, "new", first, proof), errActivationFenced)
+	generation, err := lease("new", second)
 	require.NoError(t, err)
 	require.Equal(t, second, generation)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		require.ErrorIs(t, appendJournalReceipt(tx, "new", second, proof), errActivationFenced, "inherited snapshot")
+		return nil
+	}))
+	checkReceiptReplay(t, db, proof, generation)
 	require.NoError(t, db.Exec("UPDATE iam_control_activation_requests SET lease_generation=?, lease_until=created_at WHERE tenant_id=?", int64(math.MaxInt64), key.tenant).Error)
-	_, err = lease(0)
+	_, err = lease("new", 0)
 	require.ErrorIs(t, err, errActivationFenced)
 	checkJournalReplay(t, db, key)
 }
 
-func checkReceiptReplay(t *testing.T, db *gorm.DB, key journalKey, stale, live int64) {
+func checkReceiptReplay(t *testing.T, db *gorm.DB, proof controljournal.ActivationReceipt, live int64) {
 	t.Helper()
-	now, err := rdb.WallNow(db, time.Now)
-	require.NoError(t, err)
-	proof := journalReceipt{
-		TenantId: key.tenant, Incarnation: key.incarnation, RequestID: key.id,
-		Epoch: 1, Revision: 2, Target: "SHADOW", ProofRound: 1,
-		Owner: "user-management", Kind: "CENSUS", Subject: "store",
-		CensusHash: fixtureHash, Evidence: []byte("census"), ObservedAt: now,
+	add := func(p controljournal.ActivationReceipt) error { return appendJournalReceipt(db, "new", live, p) }
+	require.NoError(t, add(proof))
+	require.NoError(t, add(proof))
+	for name, change := range map[string]func(*controljournal.ActivationReceipt){
+		"zero observation": func(p *controljournal.ActivationReceipt) { p.ObservedAt = time.Time{} },
+		"observation":      func(p *controljournal.ActivationReceipt) { p.ObservedAt = p.ObservedAt.Add(-time.Second) },
+		"expiry":           func(p *controljournal.ActivationReceipt) { until := p.ObservedAt.Add(time.Hour); p.ValidUntil = &until },
+		"evidence":         func(p *controljournal.ActivationReceipt) { p.Evidence = []byte("different") },
+		"round":            func(p *controljournal.ActivationReceipt) { p.ProofRound++ },
+	} {
+		conflict := proof
+		change(&conflict)
+		require.ErrorIs(t, add(conflict), errActivationFenced, name)
 	}
-	require.ErrorIs(t, appendJournalReceipt(db, "worker", stale, proof), errActivationFenced)
-	require.NoError(t, appendJournalReceipt(db, "worker", live, proof))
-	require.NoError(t, appendJournalReceipt(db, "worker", live, proof))
-	proof.ProofRound++
-	require.ErrorIs(t, appendJournalReceipt(db, "worker", live, proof), errActivationFenced)
-	proof.ProofRound--
-	proof.Evidence = []byte("different")
-	require.ErrorIs(t, appendJournalReceipt(db, "worker", live, proof), errActivationFenced)
 	var stored []journalReceipt
 	require.NoError(t, db.Find(&stored).Error)
 	require.Len(t, stored, 1)
 	require.Equal(t, []byte("census"), stored[0].Evidence)
+
+	zero := int64(0)
+	stage := proof
+	stage.Owner, stage.Kind, stage.ErasureEpoch = "device-management", "STAGED", &zero
+	stage.Evidence = []byte("stage")
+	bad := stage
+	bad.ObservedAt = time.Time{}
+	require.ErrorIs(t, add(bad), errActivationFenced, "zero first observation")
+	bad = stage
+	bad.PlacementEpoch++
+	require.ErrorIs(t, add(bad), errActivationFenced, "wrong placement")
+	bad = stage
+	bad.ObservedAt = stage.ObservedAt.Add(-time.Minute)
+	bad.ValidUntil = &stage.ObservedAt
+	require.ErrorIs(t, add(bad), errActivationFenced, "expired proof")
+	stage.CensusHash = bytes.Repeat([]byte{2}, 32)
+	require.ErrorIs(t, add(stage), errActivationFenced, "mixed census in one round")
+	require.NoError(t, add(proof))
+	require.NoError(t, db.Exec("UPDATE iam_control_activation_requests SET proof_round=2 WHERE tenant_id=?", proof.TenantId).Error)
+	stage.ProofRound++
+	require.NoError(t, add(stage), "new round may change census")
+	require.ErrorIs(t, add(proof), errActivationFenced, "old round replay")
+	proof.ProofRound++
+	require.ErrorIs(t, add(proof), errActivationFenced, "late census must match the first receipt")
+	proof.CensusHash = stage.CensusHash
+	require.NoError(t, add(proof))
+}
+
+func censusReceipt(key journalKey, now time.Time) controljournal.ActivationReceipt {
+	return controljournal.ActivationReceipt{
+		ActivationProof: controljournal.ActivationProof{
+			ActivationBinding: controljournal.ActivationBinding{
+				TenantId: key.tenant, Incarnation: key.incarnation, RequestID: key.id,
+				Epoch: 1, Revision: 2, Target: "SHADOW",
+			},
+			ProofRound: 1, CensusHash: fixtureHash,
+		},
+		Owner: controljournal.UserManagement, Kind: controljournal.ReceiptCensus, Subject: controljournal.StoreSubject,
+		Evidence: []byte("census"), ObservedAt: now,
+	}
+}
+
+// Use the same transaction probe as the legacy activation tests. An absent
+// request stops the append after the isolation level has been recorded.
+func TestJournalReceiptSnapshot(t *testing.T) {
+	s, req := activationFixture(t)
+	db := s.db.Database
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	pool := &activationPool{DB: sqlDB}
+	db.Dialector = activationPostgres{db.Dialector}
+	db.ConnPool, db.Statement.ConnPool = pool, pool
+	proof := censusReceipt(journalKey{req.Tenant, req.Incarnation, "first"}, time.Now())
+	require.Error(t, appendJournalReceipt(s.sys(t.Context()), "new", 1, proof))
+	require.Equal(t, sql.LevelReadCommitted, pool.isolation)
 }

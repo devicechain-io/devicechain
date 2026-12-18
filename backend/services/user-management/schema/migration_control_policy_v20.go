@@ -40,7 +40,7 @@ const policyTableV20 = `CREATE TABLE iam_control_admission_policy_revisions (
 // Only the storage vocabulary changes. The generic policy writer still
 // accepts SHADOW at the instance and INHERIT or SHADOW at the tenant.
 func NewControlPolicyV20() *gormigrate.Migration {
-	return journalMigrationV20("20270401000103", func(tx *gorm.DB) error {
+	return journalMigrationV20("20270405000103", func(tx *gorm.DB) error {
 		table := controlPolicyRevisionV20Snapshot{}.TableName()
 		if err := tx.Exec("LOCK TABLE " + table + " IN ACCESS EXCLUSIVE MODE").Error; err != nil {
 			return err

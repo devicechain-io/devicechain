@@ -28,7 +28,7 @@ func claimsStore(t *testing.T, predecessor bool) (*Store, *gorm.DB, journalKey) 
 	t.Helper()
 	end := len(schema.Migrations)
 	if predecessor {
-		end = slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270401000101" })
+		end = slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270405000101" })
 		require.Positive(t, end)
 	}
 	s := newPlacementPostgresThrough(t, end)
@@ -67,6 +67,7 @@ func TestClaimsV20RequestReplayAndConflict(t *testing.T) {
 		SET expected_effective_revision=?`, int64(math.MaxInt64)).Error))
 	require.Equal(t, "22003", rdb.SQLState(db.Exec(`UPDATE iam_control_activation_requests
 		SET revision=?::bigint + 1`, int64(math.MaxInt64)).Error))
+	checkPurgeReplay(t, db, key)
 }
 
 func TestClaimsV20OneOpenOperationAndLeaseTakeover(t *testing.T) {
@@ -129,32 +130,32 @@ func TestClaimsV20PolicyRevisionConstraintsAndOldWriter(t *testing.T) {
 	ctx := t.Context()
 	require.NoError(t, db.Connection(func(old *gorm.DB) error {
 		for _, table := range []string{"iam_control_activation_events", "iam_control_admission_policy_revisions"} {
-			require.NoError(t, old.Exec("PREPARE read_"+table+" AS SELECT * FROM "+table).Error)
-			require.NoError(t, old.Exec("EXECUTE read_"+table).Error)
+			require.NoError(t, pinnedJournalExec(old, "PREPARE read_"+table+" AS SELECT * FROM "+table))
+			require.NoError(t, pinnedJournalExec(old, "EXECUTE read_"+table))
 		}
-		require.NoError(t, old.Exec(`PREPARE write_policy AS INSERT INTO iam_control_admission_policy_revisions
-			VALUES ($1,$2,$3,'operator','legacy',clock_timestamp())`).Error)
-		require.NoError(t, old.Exec("EXECUTE write_policy('',1,'SHADOW')").Error)
+		require.NoError(t, pinnedJournalExec(old, `PREPARE write_policy AS INSERT INTO iam_control_admission_policy_revisions
+			VALUES ($1,$2,$3,'operator','legacy',clock_timestamp())`))
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE write_policy('',1,'SHADOW')"))
 		require.NoError(t, gormigrate.New(db, rdb.MigrationOptions("user-management"), schema.Migrations).Migrate())
-		require.NoError(t, old.Exec("EXECUTE write_policy('',2,'SHADOW')").Error)
-		require.NoError(t, old.Exec("EXECUTE write_policy('acme',2,'INHERIT')").Error)
-		require.NoError(t, old.Exec("EXECUTE write_policy('peer',2,'SHADOW')").Error)
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE write_policy('',2,'SHADOW')"))
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE write_policy('acme',2,'INHERIT')"))
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE write_policy('peer',2,'SHADOW')"))
 		for _, step := range []string{"PREPARE", "QUIESCE", "COMMIT", "command-delivery", "device-management", "DRAIN"} {
-			err := old.Exec(`INSERT INTO iam_control_activation_events VALUES ('acme',1,?,?,4,'a','r',clock_timestamp())`, step, key.incarnation).Error
+			err := pinnedJournalExec(old, `INSERT INTO iam_control_activation_events VALUES ('acme',1,?,?,4,'a','r',clock_timestamp())`, step, key.incarnation)
 			if step == "DRAIN" {
 				require.Equal(t, "23514", rdb.SQLState(err))
 			} else {
 				require.NoError(t, err)
 			}
 		}
-		require.NoError(t, old.Exec("EXECUTE read_iam_control_activation_events").Error)
-		require.NoError(t, old.Exec("EXECUTE read_iam_control_admission_policy_revisions").Error)
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE read_iam_control_activation_events"))
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE read_iam_control_admission_policy_revisions"))
 		for _, mode := range []string{"ENFORCE", "INHERIT"} {
-			require.Equal(t, "23514", rdb.SQLState(old.Exec("EXECUTE write_policy('',3,'"+mode+"')").Error))
+			require.Equal(t, "23514", rdb.SQLState(pinnedJournalExec(old, "EXECUTE write_policy('',3,'"+mode+"')")))
 		}
 		_, err := s.SetControlAdmissionPolicy(ctx, key.tenant, control.ModeEnforce, 2, "a", "r")
 		require.ErrorIs(t, err, control.ErrInvalidPolicyMode)
-		require.NoError(t, old.Exec("EXECUTE write_policy('acme',3,'ENFORCE')").Error)
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE write_policy('acme',3,'ENFORCE')"))
 		return nil
 	}))
 	peer, err := s.ControlAdmissionPolicy(ctx, "peer")
@@ -166,7 +167,7 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	s, db, key := claimsStore(t, true)
 	ctx := t.Context()
 	for n, prefix := range []string{"CREATE TABLE iam_control_activation_requests", "CREATE TABLE iam_control_activation_receipts", "ALTER TABLE iam_control_admission_policy_revisions"} {
-		id := fmt.Sprintf("2027040100010%d", n+1)
+		id := fmt.Sprintf("2027040500010%d", n+1)
 		i := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
 		require.Positive(t, i)
 		m := schema.Migrations[i]
@@ -232,6 +233,6 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	require.NotEqual(t, key.incarnation, fresh.ID)
 	require.NoError(t, db.Exec(insertRequestV20, key.tenant, fresh.ID, 1, key.id, fixtureHash).Error)
 	_, err = replayJournalRequest(db, key, fixtureHash)
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.ErrorIs(t, err, errActivationFenced)
 	require.Equal(t, "23503", rdb.SQLState(db.Exec(insertReceiptV20, key.tenant, key.incarnation, 1, key.id, 1, "user-management", "store", "RELEASE", nil, fixtureHash, fixtureHash, []byte("stale")).Error))
 }
