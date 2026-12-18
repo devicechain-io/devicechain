@@ -27,7 +27,9 @@ const insertRequestV20 = `INSERT INTO iam_control_activation_requests
 
 func TestJournalStorageV20(t *testing.T) {
 	s, req := activationFixture(t)
+	require.NoError(t, rdb.RegisterTenantFence(s.db.Database))
 	db := s.sys(t.Context())
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
 	// The constraint suite runs the migration literals. Here isolate the
 	// storage predicates, including ownership after another worker takes over.
 	require.NoError(t, db.Exec(`CREATE TABLE iam_control_activation_requests (
@@ -38,11 +40,27 @@ func TestJournalStorageV20(t *testing.T) {
 		created_at datetime, updated_at datetime, finished_at datetime)`).Error)
 	key := journalKey{"acme", req.Incarnation, "first"}
 	require.NoError(t, db.Exec(insertRequestV20, key.tenant, key.incarnation, 1, key.id, fixtureHash).Error)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		// A hash mismatch also returns errActivationFenced without the guard.
+		// A fresh observation is populated only on an actual fence read.
+		_, err := replayJournalRequest(tx, key, bytes.Repeat([]byte{2}, 32))
+		require.ErrorIs(t, err, errActivationFenced)
+		ctx, observed := rdb.ObserveFreshTenantIncarnation(tx.Statement.Context)
+		require.NoError(t, rdb.ReadFenceIfEnforced(ctx, tx, key.tenant))
+		require.True(t, observed.Known, "nested replay left a clear fence memo")
+		return nil
+	}))
 	checkJournalReplay(t, db, key)
 	_, err := replayJournalRequest(s.db.Database.WithContext(t.Context()), key, fixtureHash)
 	require.ErrorIs(t, err, core.ErrNoTenant)
 	require.NoError(t, db.AutoMigrate(&journalReceipt{}))
 	checkLeaseTakeover(t, db, key)
+	require.NoError(t, key.request(db).UpdateColumns(map[string]any{
+		"finished_at": time.Now(), "phase": "COMPLETE", "lease_generation": 1, "lease_owner": nil, "lease_until": nil,
+	}).Error)
+	generation, err := claimJournalLease(db, key, "new", 0, time.Minute)
+	require.ErrorIs(t, err, errActivationFenced)
+	require.Zero(t, generation)
 	checkPurgeReplay(t, db, key)
 }
 
@@ -73,6 +91,12 @@ func checkPurgeReplay(t *testing.T, db *gorm.DB, key journalKey) {
 
 func checkJournalReplay(t *testing.T, db *gorm.DB, key journalKey) {
 	t.Helper()
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		epoch, err := replayJournalRequest(tx, key, fixtureHash)
+		require.ErrorIs(t, err, errActivationFenced, "nested replay")
+		require.Zero(t, epoch)
+		return nil
+	}))
 	epoch, err := replayJournalRequest(db, key, fixtureHash)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, epoch)
@@ -153,7 +177,15 @@ func checkReceiptReplay(t *testing.T, db *gorm.DB, proof controljournal.Activati
 	require.Len(t, stored, 1)
 	require.Equal(t, []byte("census"), stored[0].Evidence)
 
-	zero := int64(0)
+	// A valid UM envelope always has a nil erasure epoch. Only the SQLite
+	// fixture permits a corrupt stored value to exercise the IS NULL predicate.
+	if db.Dialector.Name() == "sqlite" {
+		require.NoError(t, db.Model(&journalReceipt{}).Where("tenant_id = ?", proof.TenantId).UpdateColumn("erasure_epoch", 0).Error)
+		require.ErrorIs(t, add(proof), errActivationFenced, "stored zero replayed as NULL")
+		require.NoError(t, db.Model(&journalReceipt{}).Where("tenant_id = ?", proof.TenantId).UpdateColumn("erasure_epoch", nil).Error)
+	}
+
+	zero, one := int64(0), int64(1)
 	stage := proof
 	stage.Owner, stage.Kind, stage.ErasureEpoch = "device-management", "STAGED", &zero
 	stage.Evidence = []byte("stage")
@@ -173,6 +205,26 @@ func checkReceiptReplay(t *testing.T, db *gorm.DB, proof controljournal.Activati
 	require.NoError(t, db.Exec("UPDATE iam_control_activation_requests SET proof_round=2 WHERE tenant_id=?", proof.TenantId).Error)
 	stage.ProofRound++
 	require.NoError(t, add(stage), "new round may change census")
+	require.NoError(t, add(stage))
+	bad = stage
+	bad.ErasureEpoch = &one
+	require.True(t, bad.ValidShape())
+	require.ErrorIs(t, add(bad), errActivationFenced, "stored zero replayed as one")
+	bad.ErasureEpoch = nil
+	require.ErrorIs(t, add(bad), errActivationFenced, "missing owner erasure epoch")
+
+	until := stage.ObservedAt.Add(time.Hour)
+	stage.Owner, stage.ErasureEpoch, stage.ValidUntil = "command-delivery", &one, &until
+	require.NoError(t, add(stage))
+	require.NoError(t, add(stage))
+	bad = stage
+	bad.ErasureEpoch = &zero
+	require.True(t, bad.ValidShape())
+	require.ErrorIs(t, add(bad), errActivationFenced, "stored one replayed as zero")
+	bad = stage
+	bad.ValidUntil = nil
+	require.True(t, bad.ValidShape())
+	require.ErrorIs(t, add(bad), errActivationFenced, "stored expiry replayed as NULL")
 	require.ErrorIs(t, add(proof), errActivationFenced, "old round replay")
 	proof.ProofRound++
 	require.ErrorIs(t, add(proof), errActivationFenced, "late census must match the first receipt")
@@ -190,13 +242,12 @@ func censusReceipt(key journalKey, now time.Time) controljournal.ActivationRecei
 			ProofRound: 1, CensusHash: fixtureHash,
 		},
 		Owner: controljournal.UserManagement, Kind: controljournal.ReceiptCensus, Subject: controljournal.StoreSubject,
-		Evidence: []byte("census"), ObservedAt: now,
+		Evidence: []byte("census"), ObservedAt: now.Truncate(time.Microsecond),
 	}
 }
 
-// Use the same transaction probe as the legacy activation tests. An absent
-// request stops the append after the isolation level has been recorded.
-func TestJournalReceiptSnapshot(t *testing.T) {
+// Record isolation before the missing request table stops each operation.
+func TestJournalSnapshot(t *testing.T) {
 	s, req := activationFixture(t)
 	db := s.db.Database
 	sqlDB, err := db.DB()
@@ -204,7 +255,16 @@ func TestJournalReceiptSnapshot(t *testing.T) {
 	pool := &activationPool{DB: sqlDB}
 	db.Dialector = activationPostgres{db.Dialector}
 	db.ConnPool, db.Statement.ConnPool = pool, pool
-	proof := censusReceipt(journalKey{req.Tenant, req.Incarnation, "first"}, time.Now())
+	key := journalKey{req.Tenant, req.Incarnation, "first"}
+	_, err = replayJournalRequest(s.sys(t.Context()), key, fixtureHash)
+	require.Error(t, err)
+	require.Equal(t, sql.LevelReadCommitted, pool.isolation)
+	pool.isolation = sql.LevelDefault
+	_, err = claimJournalLease(s.sys(t.Context()), key, "new", 0, time.Minute)
+	require.Error(t, err)
+	require.Equal(t, sql.LevelReadCommitted, pool.isolation)
+	pool.isolation = sql.LevelDefault
+	proof := censusReceipt(key, time.Now())
 	require.Error(t, appendJournalReceipt(s.sys(t.Context()), "new", 1, proof))
 	require.Equal(t, sql.LevelReadCommitted, pool.isolation)
 }

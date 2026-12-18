@@ -77,12 +77,13 @@ func (r ActivationReceipt) ValidShape() bool {
 		r.PlacementGroup < 0 || r.PlacementEpoch < 0 || r.Epoch <= 0 || r.Revision <= 0 ||
 		strings.TrimSpace(r.RequestID) == "" || (r.Target != control.ModeShadow && r.Target != control.ModeEnforce) ||
 		r.ProofRound <= 0 || len(r.CensusHash) != sha256.Size || len(r.Evidence) == 0 || len(r.Evidence) > 65536 ||
-		r.ObservedAt.IsZero() || (r.ValidUntil != nil && !r.ValidUntil.After(r.ObservedAt)) ||
+		r.ObservedAt.IsZero() || r.ObservedAt.Nanosecond()%1000 != 0 ||
+		(r.ValidUntil != nil && (r.ValidUntil.Nanosecond()%1000 != 0 || !r.ValidUntil.After(r.ObservedAt))) ||
 		(r.Owner == UserManagement) != (r.ErasureEpoch == nil) || (r.ErasureEpoch != nil && *r.ErasureEpoch < 0) {
 		return false
 	}
 	pod := r.Kind == ReceiptHandoffsClear || r.Kind == ReceiptIssuerIdle
-	if strings.TrimSpace(r.Subject) == "" || pod == (r.Subject == StoreSubject) {
+	if r.Subject == "" || strings.TrimSpace(r.Subject) != r.Subject || pod == (r.Subject == StoreSubject) {
 		return false
 	}
 	switch r.Owner {

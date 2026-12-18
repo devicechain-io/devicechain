@@ -44,13 +44,13 @@ func TestActivationProofContract(t *testing.T) {
 		r.Owner = tc.owner
 		for _, kind := range kinds {
 			r.Kind = kind
-			for _, subject := range []string{"store", "pod-uid", ""} {
+			for _, subject := range []string{"store", "pod-uid", "", " store ", "pod-uid "} {
 				r.Subject = subject
 				for _, epoch := range []*int64{nil, new(int64)} {
 					r.ErasureEpoch = epoch
 					pod := kind == "HANDOFFS_CLEAR" || kind == "ISSUER_IDLE"
 					want := slices.Contains(strings.Fields(tc.kinds), string(kind)) &&
-						(tc.owner == "user-management") == (epoch == nil) && subject != "" && pod == (subject != "store")
+						(tc.owner == "user-management") == (epoch == nil) && ((pod && subject == "pod-uid") || (!pod && subject == "store"))
 					require.Equal(t, want, r.ValidShape(), "%s %s %s erasure %v", tc.owner, kind, subject, epoch)
 				}
 			}
@@ -58,6 +58,15 @@ func TestActivationProofContract(t *testing.T) {
 	}
 	r.Owner, r.Kind, r.Subject, r.ErasureEpoch = UserManagement, ReceiptCensus, StoreSubject, nil
 	require.True(t, r.ValidShape())
+	r.ObservedAt = time.Unix(1, 123456000)
+	until := r.ObservedAt.Add(time.Microsecond)
+	r.ValidUntil = &until
+	require.True(t, r.ValidShape())
+	until = until.Add(time.Nanosecond)
+	require.False(t, r.ValidShape(), "sub-microsecond expiry")
+	r.ValidUntil = nil
+	r.ObservedAt = r.ObservedAt.Add(time.Nanosecond)
+	require.False(t, r.ValidShape(), "sub-microsecond observation")
 	r.ObservedAt = time.Time{}
 	require.False(t, r.ValidShape())
 	r.ObservedAt = time.Unix(1, 0)
