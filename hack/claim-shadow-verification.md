@@ -296,7 +296,11 @@ lifetime threshold to this verdict.
    The command witnesses require settled handoffs for MQTT, LwM2M, HTTP
    pull, Sparkplug and LPWAN. Docker builds the Leshan and Tahu test
    clients from the conformance fixtures. The bridge templates are used
-   again for the routed legacy-write probes. An explicit SHADOW return
+   again for the routed legacy-write probes. A downlink the network server
+   refuses must leave its command SENT for the failure answer, with one
+   attempt and no new dispatch. Purging a separate tenant that has an
+   unsettled attempt must wait with `DISPATCH_ATTEMPT_UNRESOLVED`, keep the
+   attempt, and go on once it is settled. An explicit SHADOW return
    and successful retries precede the separate load controls.
 5. [The control table](claim_fault_fixtures.py) names every required
    green, damaged and restored measurement. The DM stage and CD dispatch

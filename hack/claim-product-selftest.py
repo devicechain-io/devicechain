@@ -39,6 +39,8 @@ GOOD = dict(**STAMP, guards=dict(dm="A", cd="A", coverage="A"), oldWriteAcrossPr
             heldBulk="CONTROL_HOLD", heldCommand="CONTROL_HOLD", missingEvidence="DEFER",
             heldWrites=0, heldHandoffs=0, legacySQLState="DCC01", legacyClaims=0, legacyHandoffs=0,
             returnedMode="SHADOW", returnedActive=False, resumedPosts=1, resumedHandoffs=1,
+            refusedRejected=True, refusedRequeued=False,
+            purgeHeld="DISPATCH_ATTEMPT_UNRESOLVED", purgeLost=False, purgeResumed=True,
             effects=records.EFFECTS["effects"], holderAfterRemoval="TENANT",
             peerTraffic=[dict(row, tenant=PEER) for row in records.EFFECTS["peerTraffic"]])
 
@@ -69,6 +71,54 @@ class ProductTests(unittest.TestCase):
                 req = send.call_args.args[0]
                 self.assertEqual(req.selector, route)
                 self.assertEqual(req.get_header("Authorization"), "Bearer " + product.auth[tenant])
+
+    def test_refused_downlink(self):
+        clean = dict(status="SENT", held=True, attempts=1, rejected=True)
+        cases = ((clean, clean, False), (clean, dict(clean, status="FAILED"), False),
+                 (clean, dict(clean, status="QUEUED"), True), (clean, dict(clean, status="PARKED"), True),
+                 (clean, dict(clean, attempts=2), True), (clean, dict(clean, held=False), True),
+                 (dict(clean, status="QUEUED"), clean, True), (clean, None, True))
+        for first, last, requeued in cases:
+            product = object.__new__(adapter.Product)
+            product.tenant, product.facts = TENANT, {}
+            product.transport_command = Mock(return_value=("batch", dict(batch=dict(accepted=1))))
+            product.sql = Mock(side_effect=[json.dumps(r) if r else "" for r in (first, last)])
+            with self.subTest(last=last), patch.object(adapter.time, "sleep"):
+                product.refused_downlink()
+            product.transport_command.assert_called_once_with("lpwan", refuse=True)
+            self.assertEqual(product.facts, dict(refusedRejected=True, refusedRequeued=requeued))
+
+    def purge(self, held, rows="1", after=()):
+        product = object.__new__(adapter.Product)
+        product.tenant, product.facts = TENANT, {}
+        product.query = Mock(return_value=dict(deleteTenant=True))
+        settled = []
+
+        def sql(area, statement):
+            if statement.startswith("UPDATE"):
+                settled.append(statement)
+            return rows if "count(*)" in statement else "7"
+        product.sql = sql
+        product.deletion = lambda tenant: after if settled else held
+        with patch.object(adapter.time, "sleep"):
+            product.purge_unresolved()
+        return product.facts
+
+    def test_purge_waits_for_an_unresolved_attempt(self):
+        waiting = dict(erased=False, blockedBy=["command-delivery: DISPATCH_ATTEMPT_UNRESOLVED (attempt)"])
+        going = dict(erased=False, blockedBy=["rdb: 3 rows left"])
+        good = dict(purgeHeld=adapter.PURGE_HELD, purgeLost=False, purgeResumed=True)
+        for after in (going, None):
+            self.assertEqual(self.purge(waiting, after=after), good)
+        self.assertEqual(self.purge(waiting, rows="0", after=going), dict(good, purgeLost=True))
+        self.assertEqual(self.purge(dict(waiting, erased=True), after=going), dict(good, purgeLost=True))
+        with self.assertRaisesRegex(ValueError, "over an unresolved attempt"):
+            self.purge(None)
+        clock = iter(range(0, 10**6, 100))
+        with patch.object(adapter.time, "monotonic", lambda: next(clock)):
+            for held, after in ((going, going), (waiting, waiting)):
+                with self.assertRaisesRegex(ValueError, "no live evidence"):
+                    self.purge(held, after=after)
 
     def test_candidate_only(self):
         adapter.check_switch(RC, True, READY)
@@ -184,7 +234,8 @@ class ProductTests(unittest.TestCase):
             self.assertIs(passed["enforced"], True)
             self.assertEqual(passed["commit"], release["commit"])
             for key, value in (("sentAcrossDrain", False), ("heldCommand", "SENT"), ("heldWrites", 1),
-                               ("active", False), ("returnedActive", True), ("barriers", GOOD["barriers"][:-1])):
+                               ("active", False), ("returnedActive", True), ("refusedRequeued", True), ("purgeHeld", None),
+                               ("barriers", GOOD["barriers"][:-1])):
                 bridge.write_json(root / "activation.json", dict(GOOD, **{key: value}))
                 with self.subTest(field=key), self.assertRaises(subprocess.CalledProcessError):
                     verdict()

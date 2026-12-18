@@ -258,7 +258,10 @@ activation_failures() {
       if .legacySQLState != "DCC01" or .legacyClaims != 0 or .legacyHandoffs != 0
       then "legacy" else empty end,
       if .returnedMode != "SHADOW" or .returnedActive != false or .resumedPosts != 1 or
-         .resumedHandoffs != 1 then "return" else empty end
+         .resumedHandoffs != 1 then "return" else empty end,
+      if .refusedRejected != true or .refusedRequeued != false then "refusal" else empty end,
+      if .purgeHeld != "DISPATCH_ATTEMPT_UNRESOLVED" or .purgeLost != false or .purgeResumed != true
+      then "purge" else empty end
     ]'
 }
 
@@ -286,6 +289,13 @@ admission .heldBulk="POSTED"
 admission .heldCommand="SENT"
 admission .missingEvidence="CONTINUE"
 return .resumedHandoffs=0
+refusal .refusedRequeued=true
+refusal .refusedRejected=false
+refusal del(.refusedRequeued)
+purge .purgeHeld=null
+purge .purgeLost=true
+purge .purgeResumed=false
+purge del(.purgeLost)
 CASES
 }
 
@@ -352,7 +362,8 @@ PODS
       activeCount:1,active:true,peer:"west",peerMode:"SHADOW",peerEpoch:null,
       heldBulk:"CONTROL_HOLD",heldCommand:"CONTROL_HOLD",missingEvidence:"DEFER",heldWrites:0,heldHandoffs:0,
       legacySQLState:"DCC01",legacyClaims:0,legacyHandoffs:0,returnedMode:"SHADOW",returnedActive:false,
-      resumedPosts:1,resumedHandoffs:1}')"
+      resumedPosts:1,resumedHandoffs:1,refusedRejected:true,refusedRequeued:false,
+      purgeHeld:"DISPATCH_ATTEMPT_UNRESOLVED",purgeLost:false,purgeResumed:true}')"
   activation_controls "$sample"
   [[ "$(jq '.barriers[-1].fenced=false' <<<"$sample" | activation_failures)" == '["barrier"]' ]] ||
     die "release before the second owner ACK passed"

@@ -70,6 +70,12 @@ spec:
                           self.send_response(500)
                           self.end_headers()
                           return
+                      if self.path.startswith("/refuse/"):
+                          # ChirpStack's INVALID_ARGUMENT: refused, nothing queued.
+                          self.send_response(400)
+                          self.end_headers()
+                          self.wfile.write(b'{"code":3,"message":"refused"}')
+                          return
                       print(json.dumps({"method": self.command, "path": self.path,
                                         "body": body.decode(errors="replace")}))
                       self.send_response(200)

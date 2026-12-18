@@ -32,6 +32,7 @@ DEVICE = "apiprobe-device"
 KEY = "apiprobe-config-mode"
 STATUS = """tenant requestId requestedMode effectiveMode revision epoch phase active fenced
             deviceAcknowledged commandAcknowledged blockers{area code subject}"""
+PURGE_HELD = "DISPATCH_ATTEMPT_UNRESOLVED"
 CLOSED = "candidate enforcement switch is closed (canEnforce=false)"
 READINESS = """query($t:String!){tenantControlAdmissionReadiness(tenant:$t){
  tenant effectiveMode prepared ready active blockers{area code subject}}}"""
@@ -267,12 +268,14 @@ class Product:
         with urllib.request.urlopen(request, timeout=20) as response:
             return response.read()
 
-    def transport_command(self, transport):
+    def transport_command(self, transport, refuse=False):
         if transport == "mqtt":
             return self.batch()
         t = self.tenant
         client = {"lwm2m": "leshan", "sparkplug": "tahu"}.get(transport, transport)
-        typ = "s7-" + client
+        # A refusing network server needs a device type, link and connector of its own.
+        suffix = "-refused" if refuse else ""
+        typ = "s7-" + client + suffix
         req = dict(token=typ)
         if transport == "http":
             req["commandChannel"] = "HTTP_PULL"
@@ -304,14 +307,15 @@ class Product:
             check(command and command.encode() in body, "wrong pulled command")
             return name, result
         issued = self.query(DM, "mutation($r:IntegrationCreateRequest!){createIntegration(request:$r){issuedToken}}",
-                            {"r": dict(token="s7-lora", type="CHIRPSTACK_V4", enabled=True, deviceTypeTokens=[typ])}, t)
-        self.device_http(f"/integrations/{t}/s7-lora?event=up", issued["createIntegration"]["issuedToken"],
+                            {"r": dict(token="s7-lora" + suffix, type="CHIRPSTACK_V4", enabled=True, deviceTypeTokens=[typ])}, t)
+        self.device_http(f"/integrations/{t}/s7-lora{suffix}?event=up", issued["createIntegration"]["issuedToken"],
                          dict(deduplicationId=str(uuid.uuid4()), deviceInfo=dict(devEui=eui), object=dict(temperature=1)))
-        config = dict(networkServer="chirpstack_v4", baseUrl="http://echo.tokceil-sink.svc.cluster.local:8080/ns",
-                      integration="s7-lora")
+        base = "http://echo.tokceil-sink.svc.cluster.local:8080/" + ("refuse" if refuse else "ns")
+        config = dict(networkServer="chirpstack_v4", baseUrl=base, integration="s7-lora" + suffix)
         self.query("outbound-connectors", "mutation($r:ConnectorCreateRequest!){createConnector(request:$r){token}}",
-                   {"r": dict(token="s7-down", type="lorawan_downlink", secret=token(), config=json.dumps(config))}, t)
-        self.query("outbound-connectors", 'mutation{publishConnector(token:"s7-down"){__typename}}', tenant=t)
+                   {"r": dict(token="s7-down" + suffix, type="lorawan_downlink", secret=token(), config=json.dumps(config))}, t)
+        self.query("outbound-connectors", "mutation($t:String!){publishConnector(token:$t){__typename}}",
+                   {"t": "s7-down" + suffix}, t)
         return self.batch(device=device, command="dl", payload='{"fPort":10,"hex":"01"}')
 
     def batch(self, pod=None, device=DEVICE, command="reboot", payload='{"delaySeconds":5}'):
@@ -635,6 +639,77 @@ class Product:
               WHERE a.tenant_id='{t}' AND c.batch_token='{name}' AND a.incarnation={row["incarnation"]}
               AND a.attempt::jsonb #>> '{{Request,Transport}}'='{wire}' AND a.state='HANDED_OFF'
               AND a.send_hash IS NOT NULL AND a.winning_nonce=c.dispatch_nonce"""))
+        self.refused_downlink()
+
+    # A network server's documented refusal ends the attempt, not the command:
+    # it stays SENT for its failure answer and is never dispatched again.
+    def refused_downlink(self):
+        name, result = self.transport_command("lpwan", refuse=True)
+        check(result["batch"]["accepted"] == 1, "refused downlink was not accepted as a command")
+
+        def read():
+            raw = self.sql(CD, f"""SELECT row_to_json(x) FROM (
+              SELECT c.status, c.dispatch_nonce=a.winning_nonce AS held,
+                (SELECT count(*) FROM command_dispatch_reservations r
+                  WHERE r.tenant_id=c.tenant_id AND r.command_id=c.id) AS attempts,
+                EXISTS(SELECT FROM control_handoff_receipts s WHERE s.tenant_id=a.tenant_id
+                  AND s.incarnation=a.incarnation AND s.request_id=a.request_id
+                  AND s.envelope::jsonb #>> '{{Body,Rejected}}'='true') AS rejected
+              FROM commands c JOIN command_dispatch_reservations a ON a.tenant_id=c.tenant_id AND a.command_id=c.id
+              WHERE c.tenant_id='{self.tenant}' AND c.batch_token='{name}' AND a.state='NOT_SENT'
+              ORDER BY a.request_id LIMIT 1) x""")
+            return json.loads(raw) if raw else None
+
+        def requeued(row):
+            return (row is None or row["status"] not in ("SENT", "FAILED") or row["held"] is not True
+                    or row["attempts"] != 1)
+        first = until("refused downlink settlement", read)
+        time.sleep(90)  # past the sender's 60 second acknowledgement horizon
+        last = read()
+        self.facts.update(refusedRejected=first["rejected"], refusedRequeued=requeued(first) or requeued(last))
+
+    def deletion(self, tenant):
+        return self.query(UM, """query($t:String!){tenantDeletion(token:$t){erased blockedBy}}""",
+                          {"t": tenant})["tenantDeletion"]
+
+    # A tenant purge waits for an attempt nobody has settled, names it, and goes
+    # on once it is settled. The tenant and its attempt exist only for this.
+    def purge_unresolved(self):
+        tenant = "s7-purge"
+        tier = self.sql(UM, f"""SELECT b.token FROM iam_tenants a JOIN iam_tenant_tiers b ON a.tier_id=b.id
+            WHERE a.token='{self.tenant}'""")
+        self.query(UM, "mutation($r:AdminTenantCreateRequest!){createTenant(request:$r){token}}",
+                   {"r": dict(token=tenant, name=tenant, tierToken=tier)})
+        incarnation = int(self.sql(UM, f"SELECT id FROM iam_tenants WHERE token='{tenant}'"))
+        self.sql(CD, f"""BEGIN;
+          INSERT INTO commands(tenant_id,token,name,status,device_token,created_at)
+            VALUES ('{tenant}','unresolved','ping','PARKED','pump',now());
+          INSERT INTO command_dispatch_gates VALUES ('{tenant}',{incarnation},0,0,0,0,1,1,1,'OPEN','',0,0,0,NULL)
+            ON CONFLICT DO NOTHING;
+          INSERT INTO command_dispatch_reservations SELECT tenant_id,{incarnation},'{uuid.uuid4()}','{uuid.uuid4()}',
+            'unresolved',1,id,'pump','{{}}','{{}}','IN_FLIGHT',now(),sha256('send') FROM commands WHERE tenant_id='{tenant}';
+          COMMIT""")
+        check(self.query(UM, "mutation($t:String!){deleteTenant(token:$t)}", {"t": tenant})["deleteTenant"] is True,
+              "purge did not start")
+
+        def held():
+            row = self.deletion(tenant)
+            check(row is not None, "purge finished over an unresolved attempt")
+            return any(PURGE_HELD in reason for reason in row["blockedBy"])
+
+        def kept():
+            row = self.deletion(tenant)
+            return row is not None and row["erased"] is False and self.sql(CD, f"""SELECT count(*)
+              FROM command_dispatch_reservations WHERE tenant_id='{tenant}' AND state IN ('IN_FLIGHT','UNKNOWN')""") == "1"
+        until("purge held by the unresolved attempt", held, 600)
+        time.sleep(60)  # further passes must keep waiting
+        self.facts.update(purgeHeld=PURGE_HELD if held() else None, purgeLost=not kept())
+        self.sql(CD, f"UPDATE command_dispatch_reservations SET state='HANDED_OFF' WHERE tenant_id='{tenant}'")
+
+        def resumed():
+            row = self.deletion(tenant)
+            return row is None or not any(PURGE_HELD in reason for reason in row["blockedBy"])
+        self.facts["purgeResumed"] = until("purge after the attempt settled", resumed, 600)
 
     def legacy_write(self, area, pod):
         t = self.tenant
@@ -676,6 +751,7 @@ class Product:
            AND dispatch_nonce IS NOT NULL AND sent_time IS NOT NULL""")))
         self.facts.update(returnedMode=status["effectiveMode"], returnedActive=status["active"],
                           resumedPosts=posts, resumedHandoffs=sent)
+        self.purge_unresolved()
         self.peer_write("returned")
 
     def observations(self):
