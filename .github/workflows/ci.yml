@@ -504,6 +504,9 @@ jobs:
       - name: workspace-sum check self-test
         run: hack/check-go-work-sum.sh --self-test
 
+      - name: PostgreSQL 17 operand cache key self-test
+        run: bash hack/pg17-operand-cache-key.sh --self-test
+
       # The silent-skip gate runs after `go test` in every go leg; prove once, here, that it
       # can fail (an unlisted skip is red, a listed one green, empty or malformed output exit 2).
       - name: silent-skip gate self-test
@@ -1828,12 +1831,19 @@ jobs:
       # unpick.
       # The main-branch writer binds the archive SHA-256 to the build inputs in
       # the cache key. Check the matched key before handing any bytes to Docker.
+      - &pg17-operand-inputs
+        name: Hash the tracked PostgreSQL 17 operand inputs
+        id: operand-inputs
+        run: |
+          checksum="$(bash hack/pg17-operand-cache-key.sh)"
+          echo "digest=$checksum" >> "$GITHUB_OUTPUT"
+
       - &restore-pg17-operand
         name: Restore the PostgreSQL 17 operand archive
         id: operand-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         env:
-          OPERAND_CACHE_PREFIX: &pg17-operand-prefix pg17-operand-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/images/timescaledb/**') }}-
+          OPERAND_CACHE_PREFIX: &pg17-operand-prefix pg17-operand-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.operand-inputs.outputs.digest }}-
         with:
           path: ${{ runner.temp }}/pg17-operand.tar
           key: ${{ env.OPERAND_CACHE_PREFIX }}lookup
@@ -2050,6 +2060,7 @@ jobs:
       - *database-setup-go
       - *database-cache-path
       - *integration-go-cache
+      - *pg17-operand-inputs
       - *restore-pg17-operand
       - *prepare-pg17-operand
 
