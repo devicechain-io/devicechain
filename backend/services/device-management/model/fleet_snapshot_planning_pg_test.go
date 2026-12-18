@@ -139,7 +139,7 @@ func TestFleetPGSnapshotPlanHoldsSourceLockThroughChunk(t *testing.T) {
 func TestFleetPGSnapshotPlanExpiryRace(t *testing.T) {
 	openTheEngine(t)
 	for _, resumeFirst := range []bool{false, true} {
-		t.Logf("operation fence queue order: resume first=%t", resumeFirst)
+		t.Logf("F6S operation fence queue order: resume first=%t", resumeFirst)
 		checkSnapshotExpiryRace(t, resumeFirst)
 	}
 }

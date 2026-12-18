@@ -26,7 +26,7 @@ func fleetTestStep(t *testing.T, parent context.Context, name string, run func(c
 	ctx, cancel := context.WithTimeout(parent, fleetTestStepBudget)
 	defer cancel()
 	// Deferred so a fatal assertion still reports the phase and its duration.
-	defer func() { t.Logf("%s took %s", name, time.Since(start)) }()
+	defer func() { t.Logf("F6S step %s took %s", name, time.Since(start)) }()
 	run(ctx)
 }
 
