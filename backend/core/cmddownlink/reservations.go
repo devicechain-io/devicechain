@@ -24,6 +24,8 @@ type ReservationProofs interface {
 	// the reservation answers.
 	VerifyReservation(context.Context, handoff.Envelope[handoff.Reservation], handoff.Envelope[handoff.ReserveRequest]) error
 	SignBegin(context.Context, handoff.Send) (handoff.Envelope[handoff.Send], handoff.Digest, error)
+	// VerifyAuthorization authenticates CD's answer to this signed begin.
+	VerifyAuthorization(context.Context, handoff.Envelope[handoff.Authorization], handoff.Envelope[handoff.Send]) error
 	SignSettlement(context.Context, handoff.Settlement) (handoff.Envelope[handoff.Settlement], error)
 	SignStatusQuery(context.Context, handoff.Binding) (handoff.Envelope[handoff.Binding], error)
 	VerifyStatus(context.Context, handoff.Envelope[handoff.Status], handoff.Binding) error
@@ -38,8 +40,9 @@ type SettlementOutbox interface {
 }
 
 // ReservationClient takes a local or remote CD Reservations implementation.
-// Its RPC transport must issue BeginSend once per call and authenticate the
-// resulting SendOnce before returning it. Legacy Claim and ClaimDispatch are
+// Its RPC transport must issue BeginSend once per call. Send authenticates the
+// Authorization itself. This client never reports Rejected: a broker that
+// refuses a command produces no failure answer for it to wait for. Legacy Claim and ClaimDispatch are
 // separate SHADOW entry points.
 type ReservationClient struct {
 	reservations handoff.Reservations
@@ -140,6 +143,19 @@ func (r *ReservedDispatch) Send(ctx context.Context, wireHash handoff.Digest,
 		return errors.New("cmddownlink: dispatch begin returned no authorization")
 	}
 
+	auth := grant.Authorization()
+	err = r.client.proofs.VerifyAuthorization(ctx, auth, signed)
+	if err == nil && !auth.Body.Grants(sendHash, r.attempt.Holder) {
+		err = errors.New("cmddownlink: dispatch authorization answers another begin")
+	}
+	if err != nil {
+		// The right is always unused when it is returned and stays unused here.
+		return errors.Join(err, r.client.settle(ctx, handoff.Settlement{
+			Attempt: r.attempt, SendHash: sendHash, Outcome: handoff.DefinitiveNoSend,
+			EvidenceHash: sha256.Sum256([]byte("dispatch authorization refused before use")),
+		}))
+	}
+
 	// idle becomes publishing for the one send, or closed if Consume returned
 	// without one. Closed also stops a late callback, so "never sent" holds.
 	const idle, publishing, closed = 0, 1, 2
@@ -197,7 +213,7 @@ func (c *ReservationClient) GetAttempt(ctx context.Context, binding handoff.Bind
 	if err := c.proofs.VerifyStatus(ctx, reply, binding); err != nil {
 		return handoff.Status{}, err
 	}
-	if reply.Body.Attempt.Request.Binding != binding || reply.Body.Attempt.Holder != query.Certificate.Producer {
+	if reply.Body.Nonce != "" || reply.Body.Attempt.Request.Binding != binding || reply.Body.Attempt.Holder != query.Certificate.Producer {
 		return handoff.Status{}, errors.New("cmddownlink: CD returned a mismatched dispatch status")
 	}
 	return reply.Body, nil
@@ -223,9 +239,7 @@ func (c *ReservationClient) settle(ctx context.Context, settlement handoff.Settl
 // ReplaySettlement sends the exact signed receipt from the durable outbox.
 // It never begins a dispatch or regenerates a receipt.
 func (c *ReservationClient) ReplaySettlement(ctx context.Context, signed handoff.Envelope[handoff.Settlement]) error {
-	switch signed.Body.Outcome {
-	case handoff.ConfirmedHandoff, handoff.DefinitiveNoSend, handoff.Indeterminate:
-	default:
+	if !signed.Body.Valid() {
 		return fmt.Errorf("cmddownlink: %q is not a dispatch settlement", signed.Body.Outcome)
 	}
 	reply, err := c.reservations.SettleDispatch(ctx, signed)
@@ -236,7 +250,7 @@ func (c *ReservationClient) ReplaySettlement(ctx context.Context, signed handoff
 	if err := c.proofs.VerifyStatus(ctx, reply, attempt.Request.Binding); err != nil {
 		return err
 	}
-	if reply.Body.Attempt != attempt || !settlementStands(signed.Body.Outcome, reply.Body.State) {
+	if reply.Body.Nonce != "" || reply.Body.Attempt != attempt || !settlementStands(signed.Body.Outcome, reply.Body.State) {
 		return errors.New("cmddownlink: CD did not confirm the dispatch settlement")
 	}
 	return c.outbox.Complete(ctx, signed)

@@ -70,11 +70,13 @@ func (cproc *CommandDeliveryProcessor) deliverReservedCommand(ctx context.Contex
 	if cmd.Payload != nil {
 		payload = *cmd.Payload
 	}
+	// CD resolves the incarnation of a row that has none and signs it. This
+	// process never resolves one itself, and a recorded one must match.
 	// PayloadHash covers the stored payload bytes (empty when absent). The
 	// prepared broker writer separately binds the nonce, routing and envelope.
 	if attempt.CommandID != cmd.ID || !attempt.CreatedAt.Equal(cmd.CreatedAt) ||
-		attempt.DeviceToken != cmd.DeviceToken || !cmd.DeviceIncarnation.Valid || cmd.DeviceIncarnation.Int64 <= 0 ||
-		attempt.DeviceID != uint64(cmd.DeviceIncarnation.Int64) || attempt.Point != cmd.Name ||
+		attempt.DeviceToken != cmd.DeviceToken || attempt.DeviceID == 0 ||
+		(cmd.DeviceIncarnation.Valid && attempt.DeviceID != uint64(cmd.DeviceIncarnation.Int64)) || attempt.Point != cmd.Name ||
 		attempt.PreviousStatus != cmd.Status || attempt.PayloadHash != sha256.Sum256(payload) ||
 		attempt.Effect != cmd.DispatchEffect() ||
 		(attempt.Admission.Result != control.OutcomeAdmitted && attempt.Admission.Result != control.OutcomeManualOverHold) {

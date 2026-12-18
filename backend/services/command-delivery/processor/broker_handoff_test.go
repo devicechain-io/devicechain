@@ -209,6 +209,55 @@ func TestBrokerSettlementReplayAnswers(t *testing.T) {
 	require.Nil(t, gate.pending)
 }
 
+// A grant is used only if CD signed it for this begin and this process.
+func TestBrokerHandoffChecksAuthorizationBeforeUse(t *testing.T) {
+	for name, tamper := range map[string]func(*handoff.Envelope[handoff.Authorization]){
+		"another begin":  func(a *handoff.Envelope[handoff.Authorization]) { a.Body.SendHash[0]++ },
+		"another holder": func(a *handoff.Envelope[handoff.Authorization]) { a.Body.Holder.BootID = "restart" },
+		"bad signature":  func(a *handoff.Envelope[handoff.Authorization]) { a.Signature = "forged" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			proc, cmd, gate, writer := brokerFixture(t)
+			gate.authorization = tamper
+			require.ErrorContains(t, dispatchWithReservations(t, proc, cmd), "authorization")
+			require.Zero(t, writer.publishes)
+			require.False(t, gate.grant.consumed)
+			require.Equal(t, handoff.NotSent, gate.state)
+			require.Equal(t, gate.sendHash, gate.settlement.Body.SendHash)
+			require.False(t, gate.settlement.Body.Rejected, "no server refused it")
+		})
+	}
+}
+
+func TestBrokerHandoffUsesTheSignedIncarnation(t *testing.T) {
+	proc, cmd, gate, writer := brokerFixture(t)
+	cmd.DeviceIncarnation = sql.NullInt64{}
+	require.NoError(t, dispatchWithReservations(t, proc, cmd))
+	require.Equal(t, 1, writer.publishes)
+	require.False(t, cmd.DeviceIncarnation.Valid, "the row is not resolved here")
+
+	proc, cmd, gate, writer = brokerFixture(t)
+	cmd.DeviceIncarnation = sql.NullInt64{}
+	gate.attempt.DeviceID = 0
+	require.ErrorContains(t, dispatchWithReservations(t, proc, cmd), "different command image")
+	require.Zero(t, writer.publishes)
+
+	proc, cmd, gate, writer = brokerFixture(t)
+	gate.attempt.DeviceID++
+	require.ErrorContains(t, dispatchWithReservations(t, proc, cmd), "different command image")
+	require.Zero(t, writer.publishes)
+}
+
+// Only an answer to the reconciler's own read carries a nonce.
+func TestBrokerStatusWithANonceIsNotForTheHolder(t *testing.T) {
+	proc, cmd, gate, _ := brokerFixture(t)
+	gate.nonce = "read"
+	require.ErrorContains(t, dispatchWithReservations(t, proc, cmd), "did not confirm")
+	require.NotNil(t, gate.pending)
+	_, err := proc.BrokerHandoff.Client.GetAttempt(t.Context(), gate.attempt.Request.Binding)
+	require.ErrorContains(t, err, "mismatched dispatch status")
+}
+
 func TestBrokerHandoffBuildGateKeepsShadowPath(t *testing.T) {
 	proc, cmd, gate, writer := brokerFixture(t)
 	require.NoError(t, proc.deliverCommand(t.Context(), cmd, dispatchPath("sweep"), routing{}))
@@ -288,6 +337,8 @@ type brokerTestGate struct {
 	signedRequest       handoff.Envelope[handoff.ReserveRequest]
 	grant               *brokerTestGrant
 	resolved            handoff.AttemptState
+	authorization       func(*handoff.Envelope[handoff.Authorization])
+	nonce               string
 }
 
 func (g *brokerTestGate) ReserveDispatch(_ context.Context, req handoff.Envelope[handoff.ReserveRequest]) (handoff.Envelope[handoff.Reservation], error) {
@@ -324,6 +375,11 @@ func (g *brokerTestGate) BeginSend(_ context.Context, req handoff.Envelope[hando
 	if g.grant == nil {
 		g.grant = &brokerTestGrant{budget: time.Second}
 	}
+	g.grant.auth = handoff.Envelope[handoff.Authorization]{Signature: "cd", Body: handoff.Authorization{
+		SendHash: g.sendHash, Holder: g.attempt.Holder, Remaining: time.Second}}
+	if g.authorization != nil {
+		g.authorization(&g.grant.auth)
+	}
 	return g.grant, nil
 }
 
@@ -340,12 +396,12 @@ func (g *brokerTestGate) SettleDispatch(_ context.Context, receipt handoff.Envel
 	if g.resolved != "" {
 		g.state = g.resolved
 	}
-	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state}}, nil
+	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state, Nonce: g.nonce}}, nil
 }
 
 func (g *brokerTestGate) GetDispatchAttempt(_ context.Context, req handoff.Envelope[handoff.Binding]) (handoff.Envelope[handoff.Status], error) {
 	require.Equal(g.t, g.attempt.Request.Binding, req.Body)
-	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state}}, nil
+	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state, Nonce: g.nonce}}, nil
 }
 
 func (g *brokerTestGate) SignReserve(_ context.Context, body handoff.ReserveRequest) (handoff.Envelope[handoff.ReserveRequest], error) {
@@ -360,6 +416,13 @@ func (g *brokerTestGate) VerifyReservation(_ context.Context, _ handoff.Envelope
 }
 func (g *brokerTestGate) SignBegin(_ context.Context, body handoff.Send) (handoff.Envelope[handoff.Send], handoff.Digest, error) {
 	return handoff.Envelope[handoff.Send]{Body: body}, g.sendHash, nil
+}
+func (g *brokerTestGate) VerifyAuthorization(_ context.Context, reply handoff.Envelope[handoff.Authorization], begin handoff.Envelope[handoff.Send]) error {
+	require.Equal(g.t, g.begun, begin)
+	if reply.Signature != "cd" {
+		return errors.New("authorization signature is not CD's")
+	}
+	return nil
 }
 func (g *brokerTestGate) SignSettlement(ctx context.Context, body handoff.Settlement) (handoff.Envelope[handoff.Settlement], error) {
 	if err := ctx.Err(); err != nil {
@@ -392,7 +455,10 @@ type brokerTestGrant struct {
 	budget   time.Duration
 	skip     bool // return without invoking the send
 	late     func(time.Duration) error
+	auth     handoff.Envelope[handoff.Authorization]
 }
+
+func (g *brokerTestGrant) Authorization() handoff.Envelope[handoff.Authorization] { return g.auth }
 
 func (g *brokerTestGrant) Consume(send func(time.Duration) error) error {
 	if g.consumed {
