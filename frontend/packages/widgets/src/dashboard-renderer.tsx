@@ -67,6 +67,7 @@ import {
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 
 import { measurementSpan, takesHistorySeed } from './binding-policy';
+import { chartHistory, wantsExactSeed } from './reading-options';
 import { ConnectedWidget } from './connected-widget';
 import {
   type WidgetCandidates,
@@ -524,6 +525,11 @@ function seedKey(widget: WidgetInstance, registry: WidgetRegistry): string | und
   // other channel take none.
   const descriptor = widget.type === UNKNOWN_WIDGET_TYPE ? undefined : registry.descriptor(widget.type);
   if (!descriptor || !takesHistorySeed(descriptor, widget)) {
+    return undefined;
+  }
+  if ('bucketStatistic' in descriptor.options) {
+    if (chartHistory(widget).selected) return undefined;
+  } else if (wantsExactSeed(descriptor, widget)) {
     return undefined;
   }
   return JSON.stringify(widget.datasource ?? null);

@@ -110,6 +110,7 @@ const SHARED_SOURCES = [
   'fleet-feed.tsx',
   // The aggregate feed reads the stat card's `sparkline`, to ask for the trend's buckets.
   'aggregate-feed.tsx',
+  'reading-options.ts',
   // The chart's event markers: binding-policy decides whether they are wanted, and the feed reads
   // which channels (alarms, commands) to draw.
   'binding-policy.ts',
@@ -139,6 +140,10 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   selectionTarget: ['alarm-table', 'entity-selector'],
   // aggregate-feed.tsx asks for the trend's buckets when the stat card is set to draw one.
   sparkline: ['stat-card'],
+  exactSeed: ['timeseries-chart', 'latest-card', 'gauge', 'stat-card'],
+  previousPeriodDelta: ['latest-card', 'stat-card'],
+  bucketStatistic: ['timeseries-chart'],
+  bucketResolution: ['timeseries-chart', 'stat-card'],
   // binding-policy.ts: a stat card showing the latest reading takes the stored history as a seed.
   stat: ['stat-card'],
   // binding-policy.ts and event-markers-feed.tsx read which markers the timeseries chart draws.

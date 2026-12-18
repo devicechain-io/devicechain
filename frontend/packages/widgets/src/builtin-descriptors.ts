@@ -15,6 +15,7 @@
 // platform release does not make every board look "authored with an older widget".
 
 import { SEVERITY_LEVELS } from '@devicechain/widget-sdk';
+import { BUCKET_RESOLUTIONS, BUCKET_RESOLUTION_LABELS, BUCKET_STATS } from './reading-options';
 import {
   createWidgetCatalog,
   defineWidgetDescriptor,
@@ -351,6 +352,45 @@ const WINDOW_SECONDS = {
   helpId: 'widgetHintWindowSeconds',
 } as const satisfies RuntimeOptionSpec;
 
+const EXACT_SEED = {
+  kind: 'boolean',
+  labelId: 'widgetLabelExactSeed',
+  helpId: 'widgetHintExactSeed',
+} as const satisfies RuntimeOptionSpec;
+
+const PREVIOUS_PERIOD = {
+  kind: 'boolean',
+  labelId: 'widgetLabelPreviousPeriod',
+  helpId: 'widgetHintPreviousPeriod',
+} as const satisfies RuntimeOptionSpec;
+
+const BUCKET_STATISTIC = {
+  kind: 'enum',
+  values: BUCKET_STATS,
+  labelId: 'widgetLabelBucketStatistic',
+  helpId: 'widgetHintBucketStatistic',
+  valueLabelIds: { avg: 'widgetStatAvg', min: 'widgetStatMin', max: 'widgetStatMax', sum: 'widgetStatSum', count: 'widgetStatCount' },
+  placeholderId: 'widgetPlaceholderDefault',
+} as const satisfies RuntimeOptionSpec;
+
+const BUCKET_RESOLUTION = {
+  kind: 'enum',
+  values: BUCKET_RESOLUTIONS,
+  labelId: 'widgetLabelBucketResolution',
+  helpId: 'widgetHintBucketResolution',
+  valueLabels: BUCKET_RESOLUTION_LABELS,
+  valueLabelIds: {
+    '60': 'widgetBucketOneMinute',
+    '300': 'widgetBucketFiveMinutes',
+    '900': 'widgetBucketFifteenMinutes',
+    '3600': 'widgetBucketOneHour',
+    '21600': 'widgetBucketSixHours',
+    '86400': 'widgetBucketOneDay',
+  },
+  placeholderId: 'widgetBucketAuto',
+  placeholder: 'Automatic',
+} as const satisfies RuntimeOptionSpec;
+
 // The categorical charts' shared options. Both draw the latest reading of each measurement the
 // datasource names: the order is the datasource's own unless a sort is set.
 const CATEGORY_SORT = {
@@ -426,6 +466,9 @@ export const builtinWidgetDescriptors = {
       markCommands: MARK_COMMANDS,
       min: CHART_AXIS_MIN,
       max: CHART_AXIS_MAX,
+      exactSeed: EXACT_SEED,
+      bucketStatistic: BUCKET_STATISTIC,
+      bucketResolution: BUCKET_RESOLUTION,
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
     defaults: { title: 'Timeseries chart', markAlarmsScope: 'series' },
@@ -456,6 +499,8 @@ export const builtinWidgetDescriptors = {
       flashOnChange: FLASH_ON_CHANGE,
       staleAfterSeconds: STALE_AFTER_SECONDS,
       window: WINDOW,
+      exactSeed: EXACT_SEED,
+      previousPeriodDelta: PREVIOUS_PERIOD,
     },
     defaults: { title: 'Latest card' },
     interactions: {},
@@ -493,6 +538,7 @@ export const builtinWidgetDescriptors = {
       flashOnChange: FLASH_ON_CHANGE,
       staleAfterSeconds: STALE_AFTER_SECONDS,
       window: WINDOW,
+      exactSeed: EXACT_SEED,
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
     defaults: { title: 'Gauge' },
@@ -1148,6 +1194,9 @@ export const builtinWidgetDescriptors = {
         helpId: 'widgetHintSparkline',
       },
       windowSeconds: WINDOW_SECONDS,
+      exactSeed: EXACT_SEED,
+      previousPeriodDelta: PREVIOUS_PERIOD,
+      bucketResolution: BUCKET_RESOLUTION,
     },
     defaults: { title: 'Stat card' },
     interactions: {},
