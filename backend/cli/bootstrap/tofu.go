@@ -6,11 +6,13 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -163,8 +165,9 @@ func instanceRootVarsIn(st *State, rootdir string) ([]string, error) {
 
 // instanceRoot is the instance root, extracted, initialised and fenced — ready to apply.
 type openedInstanceRoot struct {
-	tf      *tofuExec
-	rootdir string
+	tf        *tofuExec
+	rootdir   string
+	rehearsal string
 }
 
 // openInstanceRoot extracts the instance root, initialises it, and runs every refusal
@@ -176,16 +179,28 @@ type openedInstanceRoot struct {
 // across runs, and is what makes the apply idempotent.
 //
 // The caller owns hardening the state files under rootdir, and must register that
-// the moment this returns successfully; on an error return this hardens them itself.
-func openInstanceRoot(ctx context.Context, st *State) (_ openedInstanceRoot, err error) {
+// the moment this returns successfully. On failure this hardens them itself.
+// A rehearsal caller also owns removing the temporary tree, even on failure.
+func openInstanceRoot(ctx context.Context, st *State) (opened openedInstanceRoot, err error) {
 	tofuBin, err := findTofu()
 	if err != nil {
 		return openedInstanceRoot{}, err
 	}
 
-	workdir, err := instanceStateDir(st.Instance, "infra")
-	if err != nil {
-		return openedInstanceRoot{}, err
+	var workdir, rehearsal string
+	if st.DryRun {
+		// No claim protects a rehearsal. Extract, migrate and initialise only
+		// inside its private directory, never over another run's state.
+		rehearsal, err = os.MkdirTemp("", "dcctl-infra-")
+		if err != nil {
+			return openedInstanceRoot{}, err
+		}
+		workdir = rehearsal
+	} else {
+		workdir, err = instanceStateDir(st.Instance, "infra")
+		if err != nil {
+			return openedInstanceRoot{}, err
+		}
 	}
 	// The tree extracted below holds this root plus the shared modules, and a root
 	// reaches those as "../modules/<x>". So tofu runs one level down, in the root's
@@ -194,15 +209,21 @@ func openInstanceRoot(ctx context.Context, st *State) (_ openedInstanceRoot, err
 	// Deferred, and registered the moment the directory exists, because a FAILED
 	// apply writes state too — a partial apply is exactly the run that leaves
 	// resource attributes on disk, and the path that returns early is the one a
-	// call placed after the apply would skip. A chmod error only surfaces when
-	// nothing else went wrong; the apply's own error is always the better one to
-	// hand back.
+	// call placed after the apply would skip. Keep the original error as well.
 	defer func() {
 		if err == nil {
 			return // the caller hardens from here on, after the apply writes state
 		}
-		_ = hardenStateFiles(rootdir)
+		// Tell the upgrade caller which directory may have changed even
+		// when extraction or init failed before we could return a runner.
+		opened.rootdir, opened.rehearsal = rootdir, rehearsal
+		err = errors.Join(err, hardenStateFiles(rootdir))
 	}()
+	if st.DryRun {
+		if err := copyRehearsalInputs(st.Instance, workdir); err != nil {
+			return openedInstanceRoot{}, err
+		}
+	}
 	if err := extractRoot(assets.OpenTofu(), assets.InstanceRootDir, workdir); err != nil {
 		return openedInstanceRoot{}, fmt.Errorf("extracting infrastructure config: %w", err)
 	}
@@ -313,7 +334,46 @@ func openInstanceRoot(ctx context.Context, st *State) (_ openedInstanceRoot, err
 			return openedInstanceRoot{}, err
 		}
 	}
-	return openedInstanceRoot{tf: tf, rootdir: rootdir}, nil
+	return openedInstanceRoot{tf: tf, rootdir: rootdir, rehearsal: rehearsal}, nil
+}
+
+// copyRehearsalInputs keeps both possible state locations so the same
+// duplicate-state fence runs. Providers and other runs' plans stay behind.
+func copyRehearsalInputs(instance, dest string) error {
+	base, err := instanceRoot(instance)
+	if err != nil {
+		return err
+	}
+	for _, sub := range []string{"", assets.InstanceRootDir} {
+		from := filepath.Join(base, "infra", sub)
+		entries, err := os.ReadDir(from)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		to := filepath.Join(dest, sub)
+		if err := os.MkdirAll(to, stateDirMode); err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			ext := filepath.Ext(strings.TrimSuffix(strings.ToLower(name), ".json"))
+			config := sub != "" && (ext == ".tf" || ext == ".tofu" || ext == ".tfvars" || name == ".terraform.lock.hcl")
+			if !config && !slices.Contains(stateFileNames, name) {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(from, name))
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(to, name), b, stateFileMode); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // applyInstanceInfra applies the instance root openInstanceRoot prepared, and records

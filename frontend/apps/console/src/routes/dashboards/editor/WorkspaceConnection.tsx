@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { DashboardHub } from '@devicechain/dashboards';
-import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widgets';
+import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widget-sdk';
 import { useTranslation } from 'react-i18next';
 import '@/i18n/lazy/dashboards';
 

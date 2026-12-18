@@ -5,19 +5,20 @@
 
   python3 -I hack/ci-go-batch.py regenerate /path/to/timings.jsonl > durations.new
   python3 -I hack/ci-go-batch.py bootstrap /path/to/timings.jsonl > bootstrap.new
-  # Review complete merge-group samples, then install bootstrap.new as hack/ci-bootstrap-ms.json.
+  # Review complete full-race samples, then install bootstrap.new as hack/ci-bootstrap-ms.json.
   python3 -I hack/ci-go-batch.py discover  # DISCOVERED_MODULES + WORKSPACE_MODULES -> partition
-  python3 -I hack/ci-go-batch.py select    # GO_BATCHES + DISCOVERED_MODULES; selection JSON on stdin
+  python3 -I hack/ci-go-batch.py select    # GO_BATCHES + DISCOVERED_MODULES + GITHUB_EVENT_NAME; selection JSON on stdin
   python3 -I hack/ci-go-batch.py estimate  # current full-run slot estimate
   python3 -I hack/ci-go-batch.py --self-test
 
-Concatenate go-timings-*/go-timings.jsonl from complete runs of the current workspace,
+Concatenate go-timings-*/go-timings.jsonl from successful nightly or dispatch runs of the current workspace,
 one attempt per run. Review durations.new before replacing hack/ci-go-durations.json.
 Main pushes measure only cache savers and never contribute to full-run weights.
 Pack by p90 into <=600s bins, within existing cache groups. Unknown timings, envtest,
 split modules and p90 >300s stay alone. New modules therefore keep their own job until measured.
 The duration table and sorted longest-first packing fix batch membership across runs;
-selection only removes members, never repacks them. Single-member cache groups stay alone.
+selection only removes members, never repacks them. Queue batches keep this layout and finish sooner
+without race. Single-member cache groups stay alone.
 """
 import collections
 import copy
@@ -38,6 +39,16 @@ TABLE = ROOT / "hack/ci-go-durations.json"
 sys.dont_write_bytecode = True
 ENVTEST = {"backend/cli", "backend/k8s"}
 LIMIT = 600
+# PR legs over 15 minutes in the December 18 capture. Keep the other legs and
+# small-module batches on the same runner to avoid duplicating their setup.
+PR_PARALLEL_RACE = {
+    "backend/cli": {"bootstrap"},
+    "backend/core": {"messaging"},
+    "backend/services/device-management": {"model", "readers", "rest"},
+    "backend/services/event-processing": {"rest"},
+    "backend/services/event-sources": {"", "readers"},
+    "backend/services/user-management": {"identity"},
+}
 
 
 def selector():
@@ -140,6 +151,67 @@ def batch_selection(legs, modules, batches):
     return out
 
 
+def parallel_race(legs, event):
+    """Move only execution, preserving every field in the original D23 entry."""
+    keys = [(leg["module"], leg["leg"]) for leg in legs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate Go leg in selection")
+    race = []
+    for leg in legs:
+        separate = (event == "pull_request" and "batch" not in leg
+                    and leg["race_scope"] in ("all", "changed")
+                    and leg["leg"].partition(" ")[0] in PR_PARALLEL_RACE.get(leg["module"], ()))
+        if separate:
+            race.append(dict(leg))
+        leg["parallel_race"] = separate
+    return race
+
+
+def check_bootstrap_legs(legs, ci):
+    cli = [g for g in legs if g["module"] == "backend/cli"]
+    shards = [g for g in cli if g["pkgs"] == "./bootstrap/"]
+    if not any(g["static"] or "./bootstrap/" in g["pkgs"].split() for g in cli):
+        return  # A reader-only selection can legitimately have no bootstrap tests.
+    count = ci.SPLITS["backend/cli"]["bootstrap"]
+    alone = ci.ALONE.get("backend/cli", {}).get("bootstrap", {})
+    skipped = " ".join(sorted(alone.values()))
+    want = collections.Counter((f"bootstrap {i}/{count}", f"{i}/{count}", "", skipped) for i in range(1, count + 1))
+    want.update((f"bootstrap {label}", "", test, "") for label, test in alone.items())
+    actual = collections.Counter((g["leg"], g["shard"], g["tests"], g["skip_tests"]) for g in shards)
+    if actual != want or any(g["exclude"] or g["static"] for g in shards):
+        raise ValueError("bootstrap plan must select each shard exactly once")
+    for g in cli:
+        if g["static"] and "./bootstrap/" not in g["exclude"].split():
+            raise ValueError("bootstrap must be excluded from the catch-all")
+        if g not in shards and "./bootstrap/" in g["pkgs"].split():
+            raise ValueError("bootstrap must run only in its shard legs")
+    scopes = {g["race_scope"] for g in shards if "race_scope" in g}
+    if len(scopes) > 1 or scopes - {"all", "none"} or any(g.get("race_pkgs") for g in shards):
+        raise ValueError("D23 must select all bootstrap shards or none for race")
+
+
+def check_event_coverage(selection, modules, ci, event):
+    """A run that is not a pull request plans a known set of legs: every leg of every module, or on a
+    push to main only each cache group's saver. Compare the selection with that set BEFORE batching,
+    which only sees the (possibly already shortened) input and so cannot notice an omitted shard."""
+    if event == "pull_request":
+        return
+    every = [g for m in modules for g in ci.legs_for(m)]
+    if event == "push":
+        every = [g for g in every if g["cache_save"]]
+    elif event not in ("merge_group", "schedule", "workflow_dispatch"):
+        raise ValueError("unknown event " + event)
+    key = lambda g: (g["module"], g["leg"])
+    if collections.Counter(map(key, selection)) != collections.Counter(map(key, every)):
+        missing = sorted(set(map(key, every)) - set(map(key, selection)))
+        raise ValueError("a %s plan must select its complete leg set; missing or extra: %s" % (event, missing or "duplicates/extra"))
+
+
+def check_test_partition(names, shards):
+    if not all(shards) or collections.Counter(t for shard in shards for t in shard) != collections.Counter(names):
+        raise ValueError("invalid bootstrap partition: omitted or duplicate test")
+
+
 def bootstrap_shards(names, count, weights):
     """Deal the current non-isolated inventory, never the historical test list."""
     if not isinstance(weights, dict) or not weights or any(type(ms) is not int or ms <= 0 for ms in weights.values()):
@@ -153,8 +225,7 @@ def bootstrap_shards(names, count, weights):
         i = min(range(count), key=loads.__getitem__)
         shards[i].append(name)
         loads[i] += weights.get(name, fallback)
-    if not all(shards) or sorted(t for shard in shards for t in shard) != sorted(names):
-        raise ValueError("invalid bootstrap partition")
+    check_test_partition(names, shards)
     return shards
 
 
@@ -168,6 +239,9 @@ def regenerate(path, bootstrap=False):
     for module in workspace.splitlines():
         for g in ci.legs_for(module.removeprefix("./")):
             expected[g["module"], g["leg"]] = {"build", "vet", "test", "race"} if g["static"] else {"test", "race"}
+    current_bootstrap = {key for key in expected if key[0] == "backend/cli" and key[1].startswith("bootstrap ")}
+    # A complete pre-change full run is useful to seed the six-way partition.
+    previous_bootstrap = {("backend/cli", f"bootstrap {i}/3") for i in range(1, 4)} if current_bootstrap else set()
 
     runs, metadata, slots, starts = {}, {}, collections.defaultdict(set), []
     observations = collections.defaultdict(dict)
@@ -177,13 +251,18 @@ def regenerate(path, bootstrap=False):
             if not isinstance(r, dict) or "module" not in r:
                 raise ValueError("line %d: expected a module phase record, not Actions jobs" % number)
             key = r["module"], r["leg"]
-            if key not in expected:
+            required = expected.get(key)
+            if bootstrap and key in previous_bootstrap:
+                required = {"test", "race"}
+            if required is None:
                 raise ValueError("line %d: unknown workspace module or leg %r" % (number, key))
-            if r["event"] in ("push", "pull_request"):
+            if r["event"] in ("push", "pull_request", "merge_group"):
                 continue
-            if r["event"] not in ("merge_group", "schedule", "workflow_dispatch"):
+            if r["event"] not in ("schedule", "workflow_dispatch"):
                 raise ValueError("line %d: unknown event" % number)
             run, phase, seconds = r["run_id"], r["phase"], r["seconds"]
+            if phase == "setup":
+                continue  # Setup and per-member shared setup are not part of execution weights.
             if (not all(isinstance(r[k], str) and r[k] for k in ("run_id", "attempt", "layout"))
                     or r["cache"] not in ("hit", "partial", "miss")):
                 raise ValueError("line %d: invalid timing metadata" % number)
@@ -193,10 +272,10 @@ def regenerate(path, bootstrap=False):
             if metadata.setdefault(run, identity) != identity:
                 raise ValueError("mixed events or attempts for run " + run)
             phases = runs.setdefault(run, {}).setdefault(key, {})
-            if phase not in expected[key] or phase in phases:
+            if phase not in required or phase in phases:
                 raise ValueError("line %d: unexpected or duplicate phase" % number)
             phases[phase] = seconds
-            if (bootstrap and r["event"] == "merge_group" and phase == "race"
+            if (bootstrap and phase == "race"
                     and key[0] == "backend/cli" and key[1].startswith("bootstrap ")):
                 sample = r.get("bootstrap_ms")
                 if not isinstance(sample, dict) or not sample or observations[run].keys() & sample.keys():
@@ -212,14 +291,20 @@ def regenerate(path, bootstrap=False):
         raise ValueError("no full-run Go phase records")
     times = collections.defaultdict(list)
     for run, legs in runs.items():
-        for key, required in expected.items():
+        wanted = expected
+        if bootstrap and legs.keys() & previous_bootstrap:
+            if legs.keys() & current_bootstrap:
+                raise ValueError("run %s mixes bootstrap shard layouts" % run)
+            wanted = {key: phases for key, phases in expected.items() if key not in current_bootstrap}
+            wanted.update((key, {"test", "race"}) for key in previous_bootstrap)
+        for key, required in wanted.items():
             phases = legs.get(key, {})
             if phases.keys() != required:
                 raise ValueError("run %s missing %s for %s" % (run, sorted(required - phases.keys()), key))
             times[key].append(math.fsum(phases.values()))
     if bootstrap:
         if not observations:
-            raise ValueError("no merge-group bootstrap timings")
+            raise ValueError("no full-race bootstrap timings")
         by_test = collections.defaultdict(list)
         for sample in observations.values():
             for test, ms in sample.items():
@@ -235,6 +320,93 @@ def regenerate(path, bootstrap=False):
                 observed_push_go_slots=sorted({len(s) for s in slots.values()}),
                 modules={m: row for (m, leg), row in rows.items() if not leg},
                 legs={"go (%s)" % (m + " / " + leg if leg else m): row for (m, leg), row in rows.items()})
+
+
+def verify_race(directory):
+    # --list owns the exemption policy. legs_for includes every shard and isolated test.
+    bash = os.environ.get("BASH_EXE") or shutil.which("bash")
+    listing = subprocess.check_output([bash, "hack/go-race.sh", "--list"], cwd=ROOT, text=True)
+    ci = selector()
+    expected = {}
+    for line in listing.splitlines():
+        fields = line.split()
+        if fields and fields[0] in ("race", "exempt") and line.startswith("  "):
+            kind, module = fields[:2]
+            for leg in ci.legs_for(module):
+                expected[module, leg["leg"]] = "COVERED" if kind == "race" else "EXEMPT"
+    if "COVERED" not in expected.values():
+        raise ValueError("no covered race legs in --list")
+
+    # A failed-jobs rerun reuses successful jobs. Take the latest complete artifact per
+    # matrix slot within THIS run, never fill holes within a slot from an older attempt.
+    run = os.environ["GITHUB_RUN_ID"]
+    latest = {}
+    for path in Path(directory).glob(f"go-timings-{run}-*"):
+        attempt, slot = map(int, path.name.rsplit("-", 2)[1:])
+        if slot not in latest or attempt > latest[slot][0]:
+            latest[slot] = attempt, path
+
+    seen = set()
+    for attempt, path in latest.values():
+        for line in (path / "go-timings.jsonl").read_text().splitlines():
+            row = json.loads(line)
+            if row["phase"] != "race":
+                continue
+            key = row["module"], row["leg"]
+            if (key not in expected or key in seen or row.get("race_verdict") != expected[key]
+                    or row["event"] != os.environ["GITHUB_EVENT_NAME"] or row["run_id"] != run
+                    or row["attempt"] != str(attempt)):
+                raise ValueError(f"unexpected race evidence for {key}: {row}")
+            seen.add(key)
+    if missing := expected.keys() - seen:
+        raise ValueError(f"missing race verdicts: {sorted(missing)}")
+    print(f"Verified {len(seen)} race verdicts against go-race.sh --list")
+
+
+def verify_pr_race(directory):
+    plan = json.loads(os.environ["GO_RACE_LEGS"])
+    if os.environ["GITHUB_EVENT_NAME"] != "pull_request" or not isinstance(plan, list) or not plan:
+        raise ValueError("expected a nonempty PR race plan")
+    scopes = {(leg["module"], leg["leg"]): leg["race_scope"] for leg in plan}
+    if len(scopes) != len(plan) or set(scopes.values()) - {"all", "changed"}:
+        raise ValueError("duplicate PR race leg or invalid scope")
+    run = os.environ["GITHUB_RUN_ID"]
+    prefix = f"go-timings-{run}-"
+    latest = {}
+    for path in Path(directory).glob(prefix + "*"):
+        suffix = path.name.removeprefix(prefix)
+        runner = "race" if suffix.endswith("-race") else "go"
+        attempt, slot = map(int, suffix.removesuffix("-race").split("-"))
+        if (runner, slot) not in latest or attempt > latest[runner, slot][0]:
+            latest[runner, slot] = attempt, path
+
+    expected = {(key, "go", phase) for key in scopes for phase in ("setup", "test")}
+    expected.update((key, "race", phase) for key in scopes for phase in ("setup", "race"))
+    seen = set()
+    for (runner, _), (attempt, path) in latest.items():
+        for line in (path / "go-timings.jsonl").read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            key, phase = (row["module"], row["leg"]), row["phase"]
+            if runner == "go" and (key not in scopes or phase in ("build", "vet")):
+                continue  # Normal Go jobs also publish timings.
+            receipt = key, runner, phase
+            seconds = row.get("seconds")
+            if (receipt not in expected or receipt in seen or row["runner"] != runner
+                    or row["event"] != "pull_request" or row["run_id"] != run
+                    or row["attempt"] != str(attempt) or row["race_scope"] != scopes[key]
+                    or row.get("cache") not in ("hit", "partial", "miss")
+                    or type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0):
+                raise ValueError(f"unexpected or duplicate PR Go receipt: {receipt}")
+            if phase == "race":
+                effective, verdict = row["effective_race_scope"], row["race_verdict"]
+                outcomes = {"all": "COVERED", "changed": "PARTIAL", "none": "SKIPPED"}
+                if ((scopes[key] == "all" and effective != "all") or effective not in outcomes
+                        or verdict not in (outcomes[effective], "EXEMPT")):
+                    raise ValueError(f"invalid D23 race verdict for {key}: {effective}/{verdict}")
+            seen.add(receipt)
+    if missing := expected - seen:
+        raise ValueError(f"missing PR Go receipts: {sorted(missing)}")
+    print(f"Verified separate plain and D23 race results for {len(scopes)} Go legs")
 
 
 def self_test():
@@ -288,6 +460,71 @@ def self_test():
     # A same-count substitution passes the old count-only guard, but must fail the new guard.
     substituted = modules[:-1] + ["foreign/module"]
     refuses("same-count substitution", substituted, [[m] for m in substituted], modules)
+    for label, reported in (("discovery omission", modules[:-1]), ("discovery duplicate", modules + modules[:1]),
+                            ("discovery substitution", substituted)):
+        result = subprocess.run([sys.executable, "-I", str(Path(__file__)), "discover"],
+                                text=True, capture_output=True, env=dict(os.environ,
+                                DISCOVERED_MODULES=json.dumps(reported), WORKSPACE_MODULES="\n".join(modules)))
+        assert result.returncode == 1 and not result.stdout and "module discovery" in result.stderr, result.stderr
+        print(f"ok: real discover command refused {label}")
+
+    names = [f"Test{i:02d}" for i in range(18)]
+    heaviest = names[::3]
+    weights = dict.fromkeys(names, 5)
+    weights.update(zip(heaviest, (100, 90, 80, 70, 60, 50)))
+    shards = bootstrap_shards(names, 6, weights)
+    assert shards == bootstrap_shards(names[::-1], 6, weights)
+    assert [shard[0] for shard in shards] == heaviest
+    assert max(sum(weights[t] for t in shard) for shard in shards) < max(
+        sum(weights[t] for t in names[i::6]) for i in range(6))
+    assert collections.Counter(t for shard in shards for t in shard) == collections.Counter(names)
+    for label, bad in (("omitted test", [shards[0][1:], *shards[1:]]),
+                       ("duplicated test", [shards[0] + shards[1][:1], *shards[1:]])):
+        try:
+            check_test_partition(names, bad)
+        except ValueError:
+            print(f"ok: bootstrap partition refused {label}")
+        else:
+            raise AssertionError(f"bootstrap partition accepted {label}")
+
+    cli_legs = ci.legs_for("backend/cli")
+    check_bootstrap_legs(cli_legs, ci)
+    for label, bad in (("omitted shard", cli_legs[1:]), ("duplicated shard", cli_legs + cli_legs[:1]),
+                       ("bootstrap in catch-all", cli_legs[:-1] + [dict(cli_legs[-1], exclude="")]),
+                       ("bootstrap in reader catch-all", [dict(cli_legs[0], pkgs="./bootstrap/ ./cmd/")]),
+                       ("race ignores shard filter", [dict(leg, race_scope="changed") for leg in cli_legs])):
+        try:
+            check_bootstrap_legs(bad, ci)
+        except ValueError:
+            print(f"ok: discovery refused {label}")
+        else:
+            raise AssertionError(f"discovery accepted {label}")
+    # Event coverage: a full plan missing one shard, and a push that is not exactly the savers, are refused.
+    ws_modules = [m for m in ("backend/core", "backend/cli")]
+    full = [g for m in ws_modules for g in ci.legs_for(m)]
+    check_event_coverage(full, ws_modules, ci, "merge_group")
+    check_event_coverage([g for g in full if g["cache_save"]], ws_modules, ci, "push")
+    check_event_coverage(full[1:], ws_modules, ci, "pull_request")  # a PR plan is a subset by design
+    for label, bad, event in (("omitted shard on the queue", full[1:], "merge_group"),
+                              ("duplicated leg on the nightly", full + full[:1], "schedule"),
+                              ("push with a shard", full, "push"),
+                              ("push with no saver", [], "push")):
+        try:
+            check_event_coverage(bad, ws_modules, ci, event)
+        except ValueError:
+            print(f"ok: event coverage refused {label}")
+        else:
+            raise AssertionError(f"event coverage accepted {label}")
+    reader = dict(ci.legs_for("backend/services/device-management", ["repo"])[0], race_scope="changed", race_pkgs="./repo/")
+    cli_legs = [dict(leg, race_scope="all", race_pkgs="") for leg in cli_legs]
+    pr = cli_legs + [reader]
+    for event in ("merge_group", "schedule", "workflow_dispatch", "push"):
+        assert parallel_race(copy.deepcopy(pr), event) == []
+    assert parallel_race([dict(leg, race_scope="none") for leg in pr], "pull_request") == []
+    planned = copy.deepcopy(pr)
+    assert parallel_race(planned, "pull_request") == cli_legs[:-1] + [reader]
+    assert [{k: v for k, v in leg.items() if k != "parallel_race"} for leg in planned] == pr
+    print("ok: PR bootstrap shards and narrowed reader go to a separate runner with original D23 flags")
     print("ci-go-batch self-test passed")
 
 
@@ -302,6 +539,12 @@ def main(argv):
         shards = bootstrap_shards(sys.stdin.read().splitlines(), n, json.loads(Path(argv[3]).read_text()))
         print("\n".join(sorted(shards[i - 1])))
         return
+    if len(argv) == 2 and argv[0] == "verify-race":
+        verify_race(argv[1])
+        return
+    if len(argv) == 2 and argv[0] == "verify-pr-race":
+        verify_pr_race(argv[1])
+        return
     if len(argv) == 2 and argv[0] in ("regenerate", "bootstrap"):
         print(json.dumps(regenerate(argv[1], argv[0] == "bootstrap"), indent=2) + "\n", end="")
         return
@@ -314,13 +557,20 @@ def main(argv):
         independent = [m.removeprefix("./") for m in os.environ["WORKSPACE_MODULES"].splitlines() if m]
         check_partition(modules, batches, independent)
         validate_layout(modules, batches, durations, ci.SPLITS, ci.cache_group)
+        if "backend/cli" in modules:
+            check_bootstrap_legs(ci.legs_for("backend/cli"), ci)
         print(json.dumps(batches, separators=(",", ":")))
     elif argv == ["select"]:
         batches = json.loads(os.environ["GO_BATCHES"])
         validate_layout(modules, batches, durations, ci.SPLITS, ci.cache_group)
         selection = json.load(sys.stdin)
         before = len(selection["go"])
+        event = os.environ["GITHUB_EVENT_NAME"]
+        check_event_coverage(selection["go"], modules, ci, event)
+        if event != "push":  # a push plans only each cache group's saver (its static leg, no shards)
+            check_bootstrap_legs(selection["go"], ci)
         selection["go"] = batch_selection(selection["go"], modules, batches)
+        selection["go_race"] = parallel_race(selection["go"], os.environ["GITHUB_EVENT_NAME"])
         print("Go batching: %d selected legs -> %d jobs" % (before, len(selection["go"])), file=sys.stderr)
         for job in selection["go"]:
             if "batch" in job:

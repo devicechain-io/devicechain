@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"maps"
 	"time"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
@@ -19,11 +20,21 @@ import (
 )
 
 type PostgresStore struct {
-	db *gorm.DB
+	db           *gorm.DB
+	adoptionKeys map[string]string
 }
 
 func NewPostgresStore(db *gorm.DB) *PostgresStore {
 	return &PostgresStore{db: db}
+}
+
+// WithAdoptionKeys returns a store that binds an adoption transaction to the
+// configured key for the authorized project. Use a non-transactional pool
+// with SQL bind parameters to keep keys out of statement text. Each request
+// must open a top-level transaction because releasing a savepoint leaves the
+// key set until the outer transaction ends.
+func (s *PostgresStore) WithAdoptionKeys(keys map[string]string) *PostgresStore {
+	return &PostgresStore{db: s.db, adoptionKeys: maps.Clone(keys)}
 }
 
 // providerInstance binds the inventory query to the stored model. inventoryRow
@@ -43,6 +54,7 @@ type inventoryRow struct {
 	Generation                                          int64
 	ObservedAt                                          time.Time
 	Spec, Status                                        datatypes.JSON
+	ManagementDigest                                    string
 }
 
 const inventorySelect = `provider_instances.id, provider_instances.project_id AS project,
@@ -126,6 +138,7 @@ func (r inventoryRow) record() (InventoryRecord, error) {
 		CurrentEnrollmentUID: r.CurrentEnrollmentUID, EnrollmentVerified: r.EnrollmentVerified,
 		Connected: r.Connected, Adopted: r.Adopted, PendingLaunch: r.PendingLaunch, Deleting: r.Deleting,
 		Generation: r.Generation, ObservedAt: r.ObservedAt,
+		managementDigest: r.ManagementDigest,
 	}
 	if len(r.Spec) > 0 {
 		if err := json.Unmarshal(r.Spec, &out.Spec); err != nil {

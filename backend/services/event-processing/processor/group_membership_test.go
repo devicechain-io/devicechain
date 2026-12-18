@@ -27,6 +27,11 @@ import (
 	"gorm.io/gorm"
 )
 
+// noSyncDSN turns fsync off for a throwaway test database: one INSERT on a slow runner disk took 5 s and
+// outlasted the 5 s wait on the membership update it fed. The database is deleted with the test, so nothing
+// is lost by not syncing.
+const noSyncDSN = "?_pragma=synchronous(OFF)&_pragma=journal_mode(MEMORY)"
+
 func membershipFixture(t *testing.T, r *groupRig) (*ResolvedEventsProcessor, *ResolvedEventsProcessor) {
 	t.Helper()
 	p0, p1 := routedRuleFixture(t, r)
@@ -34,12 +39,15 @@ func membershipFixture(t *testing.T, r *groupRig) (*ResolvedEventsProcessor, *Re
 		p.armUpdates = make(chan armUpdate, 16)
 		p.seriesDrops = make(chan seriesDrop, 16)
 	}
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "membership.db")), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "membership.db")+noSyncDSN), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
+	var synchronous int
+	require.NoError(t, db.Raw("PRAGMA synchronous").Scan(&synchronous).Error)
+	require.Zero(t, synchronous, "the fixture database must not fsync")
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, db.AutoMigrate(&model.DeviceRoster{}, &model.ProfileActive{}, &model.DetectRule{}))
 	rm := &rdb.RdbManager{Database: db}

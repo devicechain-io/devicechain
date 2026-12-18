@@ -66,6 +66,11 @@ func stepClaimCluster(ctx context.Context, st *State) error {
 	if err != nil {
 		return err
 	}
+	if err := CheckPendingOperation(ctx, st.KubeContext, st.Instance, "a bootstrap"); err != nil {
+		// Nothing started. Give back the lock without recording a failed run.
+		giveBackUpgradeClaim(ctx, claim)
+		return err
+	}
 	st.Claim = claim
 	out(ctx).done()
 	return nil

@@ -235,20 +235,36 @@ func (api *Api) MergeDeviceState(ctx context.Context, deviceToken string, occurr
 				// and errors out (redelivered), rather than producing a duplicate.
 				found = newDeviceState(deviceToken, occurredAt, pt, id)
 				found.Incarnation = eventIncarnation(id.Incarnation)
-				return tx.Create(found).Error
+				if err := tx.Create(found).Error; err != nil {
+					return err
+				}
+				if _, err := settlePendingOwnership(tx, map[string]sql.NullInt64{deviceToken: found.Incarnation}); err != nil {
+					return err
+				}
+				// The settled stamp, if any, is the row's now, not the one Create wrote.
+				return deviceStateQuery(tx).Where("id = ?", found.ID).First(found).Error
 			}
 			return result.Error
 		}
 		devices := map[string][]int{deviceToken: {0}}
 		updates := []ProjectionUpdate{{Incarnation: id.Incarnation, OccurredAt: occurredAt, Presence: pt, Identity: id}}
-		changed, err := foldIncarnations(tx, found, devices, updates)
+		changed, reset, err := foldIncarnations(tx, found, devices, updates)
 		if err != nil {
 			return err
 		}
-		if !changed {
+		if changed {
+			if err := tx.Save(found).Error; err != nil {
+				return err
+			}
+		}
+		if !reset {
 			return nil
 		}
-		return tx.Save(found).Error
+		if _, err := settlePendingOwnership(tx, map[string]sql.NullInt64{deviceToken: found.Incarnation}); err != nil {
+			return err
+		}
+		// Save wrote the stamp the fold held; the settled one, if any, is the row's now.
+		return deviceStateQuery(tx).Where("id = ?", found.ID).First(found).Error
 	})
 	if err != nil {
 		return nil, err

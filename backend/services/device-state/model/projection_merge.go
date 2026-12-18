@@ -41,7 +41,10 @@ import (
 //
 // Soft delete: the upsert would update a soft-deleted row and leave it deleted. Nothing
 // soft-deletes these rows (the tenant purge hard-deletes with raw SQL), so that state is not
-// reachable today.
+// reachable today. An ownership fact that precedes the first report is kept in a table of its
+// own (PendingOwnership), never as a row here, so that no writer — of this release or the one
+// before it — can collide with it; the transaction that creates a device's row takes it over
+// (settlePendingOwnership), and only that transaction pays for it.
 
 // upsertChunk is the most rows one dropped_measurements insert carries (the column-array
 // upserts bind arrays and need no chunking). 500 rows of the widest row
@@ -544,7 +547,8 @@ func writeLatest(tdb *gorm.DB, tokens []string, devices map[string][]int, update
 // mergeWithLocks is mergeTenantBatch's locked path (steps 1-4 above), for a tenant batch that
 // carries a presence claim. tokens is sorted.
 func mergeWithLocks(tdb *gorm.DB, tokens []string, devices map[string][]int, updates []ProjectionUpdate) error {
-	if err := lockOrCreateInputs(tdb, tokens, devices, updates); err != nil {
+	fresh, err := lockOrCreateInputs(tdb, tokens, devices, updates)
+	if err != nil {
 		return err
 	}
 	sel, err := foldSelect(tdb)
@@ -562,7 +566,11 @@ func mergeWithLocks(tdb *gorm.DB, tokens []string, devices map[string][]int, upd
 		return fmt.Errorf("the batch's lock read found %d device rows of the %d it had just locked or created",
 			len(rows), len(tokens))
 	}
-	if err := writeLockedStates(tdb, rows, devices, updates); err != nil {
+	began, err := writeLockedStates(tdb, rows, devices, updates, fresh)
+	if err != nil {
+		return err
+	}
+	if _, err := settlePendingOwnership(tdb, began); err != nil {
 		return err
 	}
 	return writeLatest(tdb, tokens, devices, updates)
@@ -584,17 +592,21 @@ func lockOrCreate(tdb *gorm.DB, tokens []string) error {
 	for i, tok := range tokens {
 		devices[tok] = []int{i}
 	}
-	return lockOrCreateInputs(tdb, tokens, devices, updates)
+	// The blank rows it creates stay unstamped, and an unstamped row takes no pending fact.
+	_, err := lockOrCreateInputs(tdb, tokens, devices, updates)
+	return err
 }
 
-func lockOrCreateInputs(tdb *gorm.DB, tokens []string, devices map[string][]int, updates []ProjectionUpdate) error {
+// lockOrCreateInputs is lockOrCreate's statement, each new row stamped with its device's
+// first incarnation. It returns the devices whose rows it CREATED.
+func lockOrCreateInputs(tdb *gorm.DB, tokens []string, devices map[string][]int, updates []ProjectionUpdate) (map[string]bool, error) {
 	rows := make([]DeviceState, len(tokens))
 	for i, tok := range tokens {
 		rows[i] = *blankDeviceState(tok)
 		rows[i].Incarnation = eventIncarnation(updates[devices[tok][0]].Incarnation)
 	}
-	_, err := upsertDeviceStates(tdb, deviceStateLock, rows)
-	return err
+	_, fresh, err := upsertDeviceStatesFresh(tdb, deviceStateLock, rows)
+	return fresh, err
 }
 
 // foldInto folds a device's updates into row, in arrival order.
@@ -627,7 +639,10 @@ func staleIncarnation(stored sql.NullInt64, incoming uint64) bool {
 // foldIncarnations runs only after ALL parent locks have been acquired. Filter the
 // child inputs too: a stale event must leave no reading, fix or drop record behind.
 // Report parent changes separately, since an event may only contribute children.
-func foldIncarnations(tdb *gorm.DB, row *DeviceState, devices map[string][]int, updates []ProjectionUpdate) (bool, error) {
+//
+// reset reports whether the row was reset to a new incarnation: the reset begins a live view
+// as a first insert does, and its caller settles the device's pending ownership.
+func foldIncarnations(tdb *gorm.DB, row *DeviceState, devices map[string][]int, updates []ProjectionUpdate) (dirty, reset bool, err error) {
 	before := *row
 	var accepted []int
 	for _, i := range devices[row.DeviceToken] {
@@ -641,7 +656,7 @@ func foldIncarnations(tdb *gorm.DB, row *DeviceState, devices map[string][]int, 
 			// not commit-ordered; the sweep repairs any mismatch, including
 			// when the live device has a smaller ID whose events are dropped.
 			if _, err := deleteProjectionChildren(tdb, row.DeviceToken, true, time.Time{}); err != nil {
-				return false, err
+				return false, false, err
 			}
 			blank := blankDeviceState(row.DeviceToken)
 			blank.Model, blank.TenantId = row.Model, row.TenantId
@@ -652,30 +667,42 @@ func foldIncarnations(tdb *gorm.DB, row *DeviceState, devices map[string][]int, 
 			result := tdb.Model(&DeviceState{}).Where("device_token = ?", row.DeviceToken).
 				UpdateColumn("incarnation", row.Incarnation)
 			if result.Error != nil {
-				return false, result.Error
+				return false, false, result.Error
 			}
 			noteProjectionParentWrites(tdb.Statement.Context, result.RowsAffected)
+			reset = true
 			accepted = nil // earlier updates in this batch belonged to the old row
 		}
 		applyEvent(row, storedTime(u.OccurredAt), storedTransition(u.Presence), u.Identity)
 		accepted = append(accepted, i)
 	}
 	devices[row.DeviceToken] = accepted
-	return !reflect.DeepEqual(before, *row), nil
+	return !reflect.DeepEqual(before, *row), reset, nil
 }
 
-func writeLockedStates(tdb *gorm.DB, rows []DeviceState, devices map[string][]int, updates []ProjectionUpdate) error {
+// writeLockedStates folds and writes back the locked rows, and returns the devices whose live
+// view this transaction began — fresh names the rows it created — with the incarnation each
+// row commits with (settlePendingOwnership).
+func writeLockedStates(tdb *gorm.DB, rows []DeviceState, devices map[string][]int, updates []ProjectionUpdate,
+	fresh map[string]bool) (map[string]sql.NullInt64, error) {
+	var began map[string]sql.NullInt64
 	changed := rows[:0]
 	for i := range rows {
-		dirty, err := foldIncarnations(tdb, &rows[i], devices, updates)
+		dirty, reset, err := foldIncarnations(tdb, &rows[i], devices, updates)
 		if err != nil {
-			return err
+			return nil, err
+		}
+		if reset || fresh[rows[i].DeviceToken] {
+			if began == nil {
+				began = map[string]sql.NullInt64{}
+			}
+			began[rows[i].DeviceToken] = rows[i].Incarnation
 		}
 		if dirty {
 			changed = append(changed, rows[i])
 		}
 	}
-	return writeFoldedStates(tdb, changed)
+	return began, writeFoldedStates(tdb, changed)
 }
 
 // foldNew is the row a device with no row ends up with: its first update creates it
@@ -721,14 +748,25 @@ func mergeHeartbeats(tdb *gorm.DB, tokens []string, devices map[string][]int, up
 	for i, tok := range tokens {
 		rows[i] = *foldNew(tok, devices[tok], updates)
 	}
-	written, err := upsertDeviceStates(tdb, deviceStateHeartbeat, rows)
+	written, fresh, err := upsertDeviceStatesFresh(tdb, deviceStateHeartbeat, rows)
 	if err != nil {
 		return err
 	}
+	var began map[string]sql.NullInt64
 	if written < int64(len(rows)) {
-		if err := foldSkipped(tdb, tokens, devices, updates); err != nil {
+		if began, err = foldSkipped(tdb, tokens, devices, updates, fresh); err != nil {
 			return err
 		}
+	} else if len(fresh) != 0 {
+		// Every device of a heartbeat batch has one incarnation, so a row it created
+		// commits with its first update's.
+		began = make(map[string]sql.NullInt64, len(fresh))
+		for tok := range fresh {
+			began[tok] = eventIncarnation(updates[devices[tok][0]].Incarnation)
+		}
+	}
+	if _, err := settlePendingOwnership(tdb, began); err != nil {
+		return err
 	}
 	return writeLatest(tdb, tokens, devices, updates)
 }
@@ -736,16 +774,17 @@ func mergeHeartbeats(tdb *gorm.DB, tokens []string, devices map[string][]int, up
 // foldSkipped is mergeHeartbeats' fallback for resurrection and incarnation mismatches.
 // Read all batch parents, already held by the upsert, so this acquires no new locks.
 // The filtered device indexes also govern writeLatest: stale events write no children.
-func foldSkipped(tdb *gorm.DB, tokens []string, devices map[string][]int, updates []ProjectionUpdate) error {
+func foldSkipped(tdb *gorm.DB, tokens []string, devices map[string][]int, updates []ProjectionUpdate,
+	fresh map[string]bool) (map[string]sql.NullInt64, error) {
 	sel, err := foldSelect(tdb)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var skipped []DeviceState
 	if err := tdb.Clauses(clause.Locking{Strength: "UPDATE"}).Select(sel).
 		Where("device_token IN ?", tokens).
 		Order("device_token").Find(&skipped).Error; err != nil {
-		return err
+		return nil, err
 	}
-	return writeLockedStates(tdb, skipped, devices, updates)
+	return writeLockedStates(tdb, skipped, devices, updates, fresh)
 }

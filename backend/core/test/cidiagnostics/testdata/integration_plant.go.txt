@@ -1,0 +1,35 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package fixture
+
+import (
+	"flag"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if os.Getenv("DC_DIAGNOSTICS_PLANT") == "hang" {
+		if err := flag.Set("test.timeout", "200ms"); err != nil {
+			panic(err)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func TestPlanted(t *testing.T) {
+	t.Run("failure", func(t *testing.T) {
+		if os.Getenv("DC_DIAGNOSTICS_PLANT") == "failure" {
+			t.Fatal("planted assertion")
+		}
+	})
+	t.Run("hang", func(t *testing.T) {
+		if os.Getenv("DC_DIAGNOSTICS_PLANT") == "hang" {
+			<-make(chan struct{})
+		}
+	})
+}

@@ -233,7 +233,7 @@ YAML
 }
 chain_log() { # node pod-uid
   local cid
-  cid="$(docker exec "$1" crictl ps -o json | python3 -c 'import json,sys; p=[x["id"] for x in json.load(sys.stdin)["containers"] if x.get("labels",{}).get("io.kubernetes.pod.uid")==sys.argv[1]]; assert len(p)==1; print(p[0])' "$2")"
+  cid="$(docker exec "$1" crictl ps -o json | python3 -c 'import json,sys; p=[x["id"] for x in json.load(sys.stdin)["containers"] if x.get("labels",{}).get("io.kubernetes.pod.uid")==sys.argv[1]]; len(p)==1 or sys.exit("expected exactly one container for the pod"); print(p[0])' "$2")"
   docker exec "$1" crictl exec "$cid" cat /tmp/chain.log | tr -d '\r'
 }
 chain_authorized() { local l; l="$(chain_log "$1" "$2")" || return 1; grep -Eq '^[0-9]+ 200$' <<<"$l"; }
@@ -347,6 +347,11 @@ variable "ttl" {
   type    = string
   default = ""
 }
+# The run's ownership mark: the harness's own cleanup deletes only clusters carrying it.
+variable "run" {
+  type    = string
+  default = ""
+}
 # Point 5 ("after the last pool") needs a writer still alive once p2 is complete: without this the
 # apply exits the moment p2 lands and the kill can only race it (the first sandbox run lost that race).
 variable "hold" {
@@ -360,7 +365,7 @@ resource "google_container_cluster" "c" {
   remove_default_node_pool = true
   initial_node_count       = 1
   deletion_protection      = var.protect
-  resource_labels          = merge({ fleet-s0 = "e-h" }, var.ttl == "" ? {} : { ttl = var.ttl })
+  resource_labels          = merge({ fleet-s0 = "e-h" }, var.ttl == "" ? {} : { ttl = var.ttl }, var.run == "" ? {} : { s0run = var.run })
   node_config {
     machine_type = var.machine_type
     disk_size_gb = var.disk_gb
@@ -402,7 +407,7 @@ resource "google_container_node_pool" "p2" {
 HCL
 }
 # The run's ttl is fixed at preflight, so it never shows up as a label change between a plan and its retry.
-h_vars() { H_VARS=(-var="project=$FLEET_S0_PROJECT" -var="location=$FLEET_S0_LOCATION" -var="machine_type=$S0_MACHINE_TYPE" -var="disk_gb=$S0_DISK_GB" -var="ttl=${S0_TTL:-}"); }
+h_vars() { H_VARS=(-var="project=$FLEET_S0_PROJECT" -var="location=$FLEET_S0_LOCATION" -var="machine_type=$S0_MACHINE_TYPE" -var="disk_gb=$S0_DISK_GB" -var="ttl=${S0_TTL:-}" -var="run=${S0_RUN:-}"); }
 # The provider takes a STATIC user access token, and the probe outlives one (a token gcloud hands back
 # may already be half spent): mint it for every tofu invocation, or a later point dies on a 401.
 h_token() { export GOOGLE_OAUTH_ACCESS_TOKEN; GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)"; }
@@ -487,19 +492,22 @@ h_point() { # N -> writes $S0_OUT/h/pN/record.json
   # A verified import into a COPY of the state: what recovery would do, without disturbing the evidence.
   mkdir -p "$d-import" && cp "$d/main.tf" "$d-import/" && { [[ ! -f $d/terraform.tfstate ]] || cp "$d/terraform.tfstate" "$d-import/"; }
   h_tofu "$d-import" init -no-color >/dev/null
+  # An import runs only when the cluster is missing from state; otherwise there is nothing to import, and
+  # the record says so (import_attempted=false, import_succeeded=null) rather than claiming a success.
+  local imp_tried=false
   if ! state_has_cluster "$d-import"; then
+    imp_tried=true
     h_tofu "$d-import" import -var="names=[\"$name\"]" "google_container_cluster.c[\"$name\"]" "projects/$FLEET_S0_PROJECT/locations/$FLEET_S0_LOCATION/clusters/$name" >"$d/import.log" 2>&1 && imp=true
-  else
-    imp=true
   fi
-  python3 - "$d/record.json" "$n" "$in_state" "$plan_ok" "$plan_create" "$dup" "$(h_count "$name")" "$imp" "$id" <<'PY'
+  python3 - "$d/record.json" "$n" "$in_state" "$plan_ok" "$plan_create" "$dup" "$(h_count "$name")" "$imp" "$id" "$imp_tried" <<'PY'
 import json,sys
-o,n,st,pl,pc,dup,cnt,imp,cid=sys.argv[1:]
+o,n,st,pl,pc,dup,cnt,imp,cid,tried=sys.argv[1:]
 b=lambda s: s=="true"
 json.dump(dict(point=int(n),killed_mid_apply=True,cluster_in_state=b(st),plan_succeeded=b(pl),plan_proposes_create=b(pc),
-  apply_failed_already_exists=b(dup),clusters_with_name=int(cnt),import_succeeded=b(imp),cluster_api_id=cid),open(o,"w"))
+  apply_failed_already_exists=b(dup),clusters_with_name=int(cnt),import_attempted=b(tried),
+  import_succeeded=b(imp) if b(tried) else None,cluster_api_id=cid),open(o,"w"))
 PY
-  cluster_gc delete "$name"
+  owned_cluster_delete "$name"
 }
 h_failed_create() {
   local name=s0-e-h-fc d="$S0_OUT/h/pfc" rc=0 deleted=false present=false
@@ -523,7 +531,7 @@ o,d,p,t=sys.argv[1:]
 b=lambda s: s=="true"
 json.dump(dict(provider_issued_delete_after_failed_create=b(d),cluster_present_after=b(p),resource_tainted_in_state=b(t)),open(o,"w"))
 PY
-  if [[ $present == true ]]; then h_wait_settled "$name"; cluster_gc delete "$name"; fi
+  if [[ $present == true ]]; then h_wait_settled "$name"; owned_cluster_delete "$name"; fi
 }
 h_protection() {
   local name=s0-e-h-dp d="$S0_OUT/h/pdp" refused=false control=false api_deleted=false rc=0 pools=-1
@@ -533,11 +541,13 @@ h_protection() {
   h_tofu "$d" apply -auto-approve -var="names=[\"$name\"]" -var=protect=true >"$d/create.log" 2>&1 ||
     die "could not create the protected cluster $name"
   # An ORPHAN: the address leaves the configuration, so the plan is a delete of a protected cluster.
+  s0_require_owned "$name"
   h_tofu "$d" apply -auto-approve -var='names=[]' -var=protect=true >"$d/orphan.log" 2>&1 || rc=$?
   if (( rc != 0 )) && grep -qi 'deletion_protection' "$d/orphan.log" && (( $(h_count "$name") == 1 )); then refused=true; fi
   # The flag guards the cluster resource only: the node pools are separate resources, destroyed first.
   pools="$(gcloud container node-pools list --cluster="$name" --project="$FLEET_S0_PROJECT"     --location="$FLEET_S0_LOCATION" --format='value(name)' | grep -c . || true)"
   # The flag lives in provider state, not in the API: a direct API delete of the same cluster succeeds.
+  s0_owns_cluster "$name" || die "cluster $name does not carry this run's s0run label: not deleting it"
   cluster_gc delete "$name" >"$d/api-delete.log" 2>&1 || true
   (( $(h_count "$name") == 0 )) && api_deleted=true
   # Control: the same orphan destroy of a cluster created with protection OFF must actually delete it.
@@ -547,6 +557,7 @@ h_protection() {
   h_tofu "$cd" init -no-color >/dev/null
   h_tofu "$cd" apply -auto-approve -var="names=[\"$cname\"]" -var=protect=false >"$cd/create.log" 2>&1 ||
     die "could not create the unprotected control cluster $cname"
+  s0_require_owned "$cname"
   h_tofu "$cd" apply -auto-approve -var='names=[]' -var=protect=false >"$cd/control.log" 2>&1 || true
   (( $(h_count "$cname") == 0 )) && control=true
   python3 - "$d/record.json" "$refused" "$control" "$api_deleted" "$pools" <<'PY'
@@ -555,8 +566,8 @@ o,r,c,a,p=sys.argv[1:]
 json.dump(dict(refused_with_protection=r=="true",control_deleted=c=="true",api_delete_ignores_protection=a=="true",
   node_pools_left_after_refusal=int(p)),open(o,"w"))
 PY
-  (( $(h_count "$name") == 0 )) || cluster_gc delete "$name" || s0_leaked "cluster $name"
-  (( $(h_count "$cname") == 0 )) || cluster_gc delete "$cname" || s0_leaked "cluster $cname"
+  (( $(h_count "$name") == 0 )) || owned_cluster_delete "$name" || s0_leaked "cluster $name"
+  (( $(h_count "$cname") == 0 )) || owned_cluster_delete "$cname" || s0_leaked "cluster $cname"
 }
 probe_h() {
   require_preflight
@@ -574,7 +585,7 @@ probe_h() {
   h_tofu "$d" apply -auto-approve -var='names=["s0-e-h-1"]' >"$d/apply.log" 2>&1
   id2="$(gcloud container clusters describe s0-e-h-1 --project="$FLEET_S0_PROJECT" --location="$FLEET_S0_LOCATION" --format='value(id)')"
   id1="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cluster_api_id"])' "$S0_OUT/h/p1/record.json")"
-  cluster_gc delete s0-e-h-1
+  owned_cluster_delete s0-e-h-1
   python3 - "$S0_OUT" "$id1" "$id2" <<'PY'
 import json,pathlib,sys
 d=pathlib.Path(sys.argv[1])/"h"
@@ -583,7 +594,7 @@ json.dump(dict(points=[rec("p%d"%i) for i in range(1,6)],failed_create=rec("pfc"
   id_stability=dict(first_id=sys.argv[2],recreated_id=sys.argv[3],differs_after_recreate=sys.argv[2]!=sys.argv[3])),
   open(d/"e-h-cfg.json","w"))
 PY
-  emit_verdict E-h '["cloud","tofu"]' crash-verdict "$S0_OUT/h/e-h-cfg.json"
+  emit_verdict E-h '["cloud","tofu","provider"]' crash-verdict "$S0_OUT/h/e-h-cfg.json"
 }
 # ---- E-i: what the candidate apply role can reach ------------------------------------------------------------
 # Each attempt runs twice: as the apply identity (subject) and as the invoking operator (control). The control
@@ -739,7 +750,7 @@ import json,sys
 o,a,ident=sys.argv[1:]
 json.dump(dict(identity=ident,attempts=[json.loads(l) for l in open(a)]),open(o,"w"))
 PY
-  cluster_gc delete s0-e-i
+  owned_cluster_delete s0-e-i
   gcloud compute disks delete s0-i-spare --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet >/dev/null 2>&1 || true
   # A cluster delete leaves its dynamically provisioned disk behind (E-k), and that bills.
   timeout 600 gcloud compute disks delete "$S0_I_DISK" --zone="$FLEET_S0_LOCATION" --project="$FLEET_S0_PROJECT" --quiet >/dev/null 2>&1 ||

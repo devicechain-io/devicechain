@@ -17,9 +17,11 @@
 
 import { sharedStrings, unresolvedWidgetDetail } from './shared-strings';
 import {
+  DEFAULT_TIME_RANGE_SECONDS,
   UNKNOWN_WIDGET_TYPE,
   type MeasurementSample,
   type UnresolvedWidgetReason,
+  type MeasurementStreamState,
   type WidgetActions,
   type WidgetDataSource,
   type WidgetDescriptor,
@@ -27,6 +29,7 @@ import {
 } from '@devicechain/dashboards';
 import {
   newestSampleTime,
+  optBoolean,
   resolveStaleAfterSeconds,
   WidgetCandidatesProvider,
   WidgetDeclaredMetricsProvider,
@@ -40,7 +43,7 @@ import {
 import { isForbiddenError } from '@devicechain/client';
 import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 
-import { alarmSubscription, commandSubscription, groupsAlarmsByDeviceType, historyMode, measurementSpan, measurementIsMembersOnly, measurementWindow, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
+import { alarmSubscription, commandSubscription, distributionMode, groupsAlarmsByDeviceType, historyMode, hostReadsDatasource, incidentHistoryMode, measurementSpan, measurementIsMembersOnly, measurementWindow, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
 import { useHeld } from './use-held';
 import { accessStrings } from './access-strings';
 import { defaultWidgetRegistry } from './default-registry';
@@ -48,6 +51,8 @@ import {
   css,
   fontVar,
   optString,
+  pickSample,
+  primaryMeasurementName,
   spaceVar,
   useAlarmStream,
   useCommandStream,
@@ -61,12 +66,19 @@ import {
 import { WidgetContainment, useReportRejection } from './widget-containment';
 import { ChunkLoadingFrame, lazyChunk } from './widgets/lazy-chunk';
 import type { AggregateFeedProps } from './aggregate-feed';
+import { newestActual, readingStrings, useChartBuckets, useExactSeed } from './reading-feeds';
+import { chartHistory, comparesPeriods, seedNames, wantsExactSeed } from './reading-options';
+import { usePeriodDelta } from './period-delta';
 import type { GroupedAlarmProps } from './widgets/alarm-grouped';
 import type { EventMarkersFeedProps } from './event-markers-feed';
 import type { FleetFeedProps } from './fleet-feed';
 import type { HistoryFeedProps } from './history-feed';
 import type { PresenceFeedProps } from './presence-feed';
 import { narrowActions, narrowCandidates, narrowSelect } from './widget-host';
+import { MapDataSourceContext } from './map-runtime-context';
+import { DeviceInfoSource } from './device-info-source';
+import { WidgetDataSourceContext } from './widget-data-source';
+import { CommandActualStateFeed } from './command-actual-state';
 
 export interface ConnectedWidgetProps {
   widget: WidgetInstance;
@@ -162,7 +174,11 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
     </HostScope>
     </DeclaredScope>
   );
-  return range?.absolute !== undefined && showsCurrentStateOnly(descriptor) ? <CurrentStateBadge>{body}</CurrentStateBadge> : body;
+  return (
+    <DeviceInfoSource.Provider value={hub}>
+      {range?.absolute !== undefined && showsCurrentStateOnly(descriptor) ? <CurrentStateBadge>{body}</CurrentStateBadge> : body}
+    </DeviceInfoSource.Provider>
+  );
 }
 
 // The widgets that read CURRENT state, with no history to read for a past window: alarms (the
@@ -316,10 +332,13 @@ function ChannelBody(props: ChannelProps) {
   }
 }
 
-// A selection widget (entity-selector) consumes no hub data — it reads the ambient candidate
-// provider + selection callback; a `none` widget is static. Neither subscribes anything.
-function StaticConnectedWidget({ widget, Component, actions }: ChannelProps) {
-  return <Component widget={widget} data={null} actions={actions} />;
+// Widgets that manage their own reads use the same source as the board.
+function StaticConnectedWidget({ widget, hub, Component, actions, data = null }: ChannelProps & { data?: MeasurementStreamState | null }) {
+  return (
+    <WidgetDataSourceContext.Provider value={hub}>
+      <Component widget={widget} data={data} actions={actions} />
+    </WidgetDataSourceContext.Provider>
+  );
 }
 
 // The fleet feed is its own chunk (fleet-feed.tsx), like the aggregate feed: a board without a fleet
@@ -335,7 +354,26 @@ const PresenceFeed = lazyChunk<typeof import('./widgets/presence-widgets')>(() =
 // never downloads it.
 const HistoryFeed = lazyChunk<typeof import('./widgets/history-widgets')>(() => import('./widgets/history-widgets')).component<never, HistoryFeedProps>('HistoryFeed');
 
+const EMPTY_READINGS: MeasurementStreamState = { latest: {}, samples: [], error: null };
+function DistributionConnectedWidget({ hub, widget, Component, mode }: ChannelProps & { mode: 'raw' | 'daily' }) {
+  const source = useMemo(() => ({
+    now: hub.now?.bind(hub),
+    rawMeasurementValues: hub.rawMeasurementValues?.bind(hub),
+    bucketMeasurements: hub.bucketMeasurements?.bind(hub),
+  }), [hub]);
+  return <Component widget={widget} data={{ latest: {}, samples: [], error: null }} source={source} mode={mode} />;
+}
+
 function MeasurementConnectedWidget(props: ChannelProps) {
+  const distribution = distributionMode(props.descriptor);
+  if (distribution) {
+    return <DistributionConnectedWidget {...props} mode={distribution} />;
+  }
+  if (hostReadsDatasource(props.descriptor)) {
+    const { widget, Component, actions } = props;
+    return <Component widget={widget} data={{ latest: {}, samples: [], error: null }} actions={actions} />;
+  }
+  if (incidentHistoryMode(props.descriptor)) return <StaticConnectedWidget {...props} data={EMPTY_READINGS} />;
   // A presence widget reads device-state, not readings: its own feed, whatever it is bound to (the
   // widget itself says so when a card meant for one device is bound to a group).
   if (presenceMode(props.descriptor)) {
@@ -372,15 +410,46 @@ function StreamConnectedWidget({ widget, hub, descriptor, Component, actions, in
   const range = useWidgetTimeRange();
   // The source's own clock (a recorded run is dated by the run), else the wall clock.
   const now = useMemo(() => (hub.now ? () => hub.now!() : Date.now), [hub]);
-  const data = useMeasurementStream(hub, widget.datasource, {
+  const span = measurementSpan(descriptor, widget, range?.spanSeconds);
+  const pausedAt = range?.paused ? range.pausedAt : undefined;
+  const ds = widget.datasource;
+  const chart = 'bucketStatistic' in descriptor.options;
+  const spec = chartHistory(widget);
+  const exact = wantsExactSeed(descriptor, widget);
+  const [reconnects, setReconnects] = useState(0);
+  const exactSeed = useExactSeed(hub, exact && ds?.kind === 'device' ? ds.deviceToken : undefined, seedNames(descriptor, widget),
+    span ?? range?.spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS, pausedAt, reconnects);
+  const buckets = useChartBuckets(hub, ds, span ?? DEFAULT_TIME_RANGE_SECONDS, pausedAt,
+    { ...spec, selected: chart && spec.selected,
+      exactWindow: range?.absolute !== undefined && optBoolean(widget.options, 'timeBrush') === true }, reconnects);
+  const seed = useMemo(() => {
+    if (!exact) return initialSamples;
+    const readings = exactSeed?.status === 'ready' ? exactSeed.samples : [];
+    return chart && !spec.selected ? [...(initialSamples ?? []), ...readings] : readings;
+  }, [exact, exactSeed, initialSamples, chart, spec.selected]);
+  const stream = useMeasurementStream(hub, ds, {
     window: measurementWindow(descriptor, widget),
-    windowSeconds: measurementSpan(descriptor, widget, range?.spanSeconds),
-    pausedAt: range?.paused ? range.pausedAt : undefined,
+    windowSeconds: span,
+    pausedAt,
     now,
-    initialSamples,
+    initialSamples: seed,
     initialSamplesAsOf,
-    onReconnect,
+    onReconnect: () => {
+      if (exact || (chart && spec.selected)) setReconnects((n) => n + 1);
+      onReconnect?.();
+    },
   });
+  const latest = useMemo(() => exact
+    ? newestActual(pausedAt, stream.samples, Object.values(stream.latest), seed ?? [])
+    : stream.latest, [exact, stream, seed, pausedAt]);
+  const sample = pickSample(latest, primaryMeasurementName(widget));
+  const comparison = usePeriodDelta(hub, comparesPeriods(descriptor, widget), ds,
+    range?.spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS, pausedAt, 'last',
+    sample?.value == null ? undefined : { name: sample.name, value: sample.value, time: sample.occurredTime });
+  const data = exact || buckets || comparison ? {
+    ...stream, latest, comparison, exactSeed, buckets,
+    ...(buckets ? { samples: buckets.status === 'ready' ? buckets.samples : [], gaps: undefined, truncatedBefore: undefined } : {}),
+  } : stream;
 
   // Opt-in through the descriptor. The age is of the newest sample among the measurements this
   // widget shows (its pinned one, else its datasource's, else whatever has arrived) -- right for
@@ -400,6 +469,9 @@ function StreamConnectedWidget({ widget, hub, descriptor, Component, actions, in
   }, [descriptor, widget.options, widget.datasource, data.latest]);
 
   if (data.error) return <WidgetErrorFrame widget={widget} error={data.error} />;
+  if (!chart && exactSeed?.status === 'unavailable') return <WidgetErrorFrame widget={widget} error={readingStrings().unsupported} />;
+  if (!chart && !sample && exactSeed?.status === 'failed') return <WidgetErrorFrame widget={widget} error={exactSeed.error} />;
+  if (!chart && !sample && exactSeed?.status === 'loading') return <ChunkLoadingFrame widget={widget} />;
   return (
     <WidgetFreshnessProvider freshness={freshness}>
       {wantsEventMarkers(descriptor, widget) ? (
@@ -473,7 +545,20 @@ function ControlConnectedWidget({ widget, hub, descriptor, Component, actions }:
   // its primary control is the send form (a separate authority from reading history), so
   // a history poll error must not tear the form down. The widget surfaces the error
   // inline instead.
-  return <Component widget={widget} data={data} actions={actions} />;
+  const control = <Component widget={widget} data={data} actions={actions} />;
+  const measurement = descriptor.options['actualMeasurement']?.control === 'command-actual-measurement'
+    ? optString(widget.options, 'actualMeasurement')?.trim()
+    : undefined;
+  if (!measurement) return control;
+  return (
+    <CommandActualStateFeed
+      hub={hub}
+      deviceToken={widget.datasource?.kind === 'device' ? widget.datasource.deviceToken : undefined}
+      measurement={measurement}
+    >
+      {control}
+    </CommandActualStateFeed>
+  );
 }
 
 function LocationConnectedWidget({ widget, hub, Component, actions }: ChannelProps) {
@@ -481,7 +566,8 @@ function LocationConnectedWidget({ widget, hub, Component, actions }: ChannelPro
   // part of what the widget asks the platform for.
   const range = useWidgetTimeRange();
   const live = useLocationStream(hub, { datasource: widget.datasource });
-  const data = useHeld(live, range?.paused === true, (s) => !s.loading);
+  const held = useHeld(live, range?.paused === true, (s) => !s.loading && !s.forbidden);
+  const data = live.forbidden ? live : held;
 
   // Same rule as the alarm channel: show the error pane ONLY when there is nothing to
   // display. Once a snapshot has loaded, a later transient poll error keeps the last
@@ -495,7 +581,11 @@ function LocationConnectedWidget({ widget, hub, Component, actions }: ChannelPro
   if (data.error && data.locations.length === 0) {
     return <WidgetErrorFrame widget={widget} error={data.error} />;
   }
-  return <Component widget={widget} data={data} actions={actions} />;
+  return (
+    <MapDataSourceContext.Provider value={hub}>
+      <Component widget={widget} data={data} actions={actions} />
+    </MapDataSourceContext.Provider>
+  );
 }
 
 // The body of every state pane below: a centered, muted column.

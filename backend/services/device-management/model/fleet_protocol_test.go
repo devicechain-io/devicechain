@@ -228,6 +228,10 @@ func TestFleetDriverRequiresImplementedCombination(t *testing.T) {
 		{"config.set", 2, fleetTargetKindDeviceList},
 		{FleetKindFacetsSet, 1, fleetTargetKindDeviceList},
 		{"config.set", 1, fleetTargetKindSnapshot},
+		// A newer kind must be skipped even with protocol and target values this build drives.
+		{"devices.import", 1, fleetTargetKindDeviceList},
+		{"devices.import", 2, fleetTargetKindDeviceList},
+		{"unknown.kind", 2, fleetTargetKindDeviceList},
 	} {
 		token := tc.kind + "-" + tc.target + "-" + fmt.Sprint(tc.protocol)
 		op := seedExpiryOperation(t, e.api, e.ctx, token, FleetDispatchRunning, now)
@@ -235,10 +239,15 @@ func TestFleetDriverRequiresImplementedCombination(t *testing.T) {
 			"kind": tc.kind, "driver_protocol": tc.protocol, "target_kind": tc.target,
 		}).Error)
 		before := protocolLinesForTest(t, db, op)
+		runtimeBefore, err := e.api.FleetOperationRuntimeOf(e.ctx, op)
+		require.NoError(t, err)
 		res, err := e.api.DriveFleetOperation(e.ctx, token, DefaultFleetCaps)
 		require.NoError(t, err)
-		require.Equal(t, &FleetDriveResult{}, res)
-		require.Equal(t, before, protocolLinesForTest(t, db, op))
+		require.Equal(t, &FleetDriveResult{}, res, token)
+		require.Equal(t, before, protocolLinesForTest(t, db, op), token)
+		runtimeAfter, err := e.api.FleetOperationRuntimeOf(e.ctx, op)
+		require.NoError(t, err)
+		require.Equal(t, runtimeBefore, runtimeAfter, "driver touched %s", token)
 	}
 	candidates, err := e.api.fleetDriverCandidates(e.ctx)
 	require.NoError(t, err)
@@ -317,6 +326,27 @@ func TestFleetUnsupportedKindCannotPostOrControlButCanPauseAndErase(t *testing.T
 	require.Equal(t, string(ledger.PostingSkipped), erased.Posting)
 }
 
+func TestFleetPostingFenceRefusesImportKind(t *testing.T) {
+	e := postFixture(t, "v1", false)
+	db := e.api.RDB.DB(e.ctx)
+	// Change only the kind on a valid, leased operation to exercise the fence after discovery.
+	require.NoError(t, db.Model(e.op).Update("kind", "devices.import").Error)
+	before := protocolLinesForTest(t, db, e.op)
+	result, err := e.api.PostFleetLine(e.ctx, e.op.ID, e.line.ID, e.lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostFenceRefused, result.Outcome)
+	result, err = e.api.recordFleetRefusal(e.ctx, e.op.TenantId, e.op.ID, e.line.ID, e.lease,
+		fleetDecision{FleetPostingRefused, FleetLineKeyUndeclared, "undeclared"})
+	require.NoError(t, err)
+	require.Equal(t, FleetPostFenceRefused, result.Outcome)
+	require.Equal(t, before, protocolLinesForTest(t, db, e.op))
+	_, present := attrOf(t, e)
+	require.False(t, present)
+
+	require.NoError(t, db.Model(e.op).Update("kind", FleetKindConfigSet).Error)
+	require.Equal(t, FleetPosted, e.post(t).Outcome)
+}
+
 func TestFleetSettlementRequiresImplementedCombination(t *testing.T) {
 	api, ctx, _ := settlementFixture(t)
 	db := api.RDB.DB(ctx)
@@ -325,6 +355,13 @@ func TestFleetSettlementRequiresImplementedCombination(t *testing.T) {
 	membership := settlementRawOp(t, api, ctx, 900004, FleetDispatchDispatched, settlementGoodValue)
 	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", membership.OperationId).Updates(map[string]any{"kind": FleetKindGroupsMembership, "driver_protocol": 2}).Error)
 	badTarget := settlementRawOp(t, api, ctx, 900003, FleetDispatchDispatched, settlementGoodValue)
+	importLine := settlementRawOp(t, api, ctx, 900005, FleetDispatchDispatched, settlementGoodValue)
+	// Keep a complete candidate to model a verdict reaching the write boundary.
+	importRows, err := fleetSettlementRead(db, importLine.TenantId, importLine.ID-1, 1, false, false)
+	require.NoError(t, err)
+	require.Len(t, importRows, 1)
+	importOp := db.Model(&FleetOperation{}).Where("id = ?", importLine.OperationId)
+	require.NoError(t, importOp.Update("kind", "devices.import").Error)
 	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", badKind.OperationId).Updates(map[string]any{"kind": FleetKindFacetsSet, "driver_protocol": 2}).Error)
 	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", badTarget.OperationId).Update("target_kind", fleetTargetKindSnapshot).Error)
 	for _, pass := range []struct{ fast, due bool }{{true, false}, {false, false}, {false, true}} {
@@ -333,13 +370,13 @@ func TestFleetSettlementRequiresImplementedCombination(t *testing.T) {
 		require.Len(t, rows, 1)
 		require.Equal(t, legacy.ID, rows[0].ID)
 	}
-	_, err := api.ReconcileFleetLines(ctx, false)
+	_, err = api.ReconcileFleetLines(ctx, false)
 	require.NoError(t, err)
 	require.NoError(t, db.First(legacy, legacy.ID).Error)
 	require.Equal(t, "CONFIRMED", legacy.Settlement.String)
+	verdict := ledger.Verdict{Decided: true, Settlement: ledger.SettlementConfirmed, Revision: 5, Basis: "REPORT_LOG"}
 	for _, line := range []*FleetOperationLine{badKind, membership, badTarget} {
 		// Recheck at the write even if the candidate was selected earlier.
-		verdict := ledger.Verdict{Decided: true, Settlement: ledger.SettlementConfirmed, Revision: 5, Basis: "REPORT_LOG"}
 		n, err := applyFleetSettlement(db, &fleetSettlementRow{FleetOperationLine: *line}, verdict, false)
 		require.NoError(t, err)
 		require.Zero(t, n)
@@ -347,6 +384,15 @@ func TestFleetSettlementRequiresImplementedCombination(t *testing.T) {
 		require.False(t, line.Settlement.Valid)
 		require.False(t, line.EvidenceRevision.Valid)
 	}
+	n, err := applyFleetSettlement(db, &importRows[0], verdict, false)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.NoError(t, db.First(importLine, importLine.ID).Error)
+	require.False(t, importLine.EvidenceRevision.Valid)
+	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", importLine.OperationId).Update("kind", FleetKindConfigSet).Error)
+	n, err = applyFleetSettlement(db, &importRows[0], verdict, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
 }
 
 func TestFleetMaintenanceOnlyTouchesImplementedPlanShapes(t *testing.T) {
@@ -354,6 +400,8 @@ func TestFleetMaintenanceOnlyTouchesImplementedPlanShapes(t *testing.T) {
 	db := api.RDB.DB(ctx)
 	now := time.Now()
 	legacy := seedExpiryOperation(t, api, ctx, "legacy", FleetDispatchReady, now)
+	importOp := seedExpiryOperation(t, api, ctx, "import", FleetDispatchReady, now)
+	require.NoError(t, db.Model(importOp).Updates(map[string]any{"kind": "devices.import", "driver_protocol": 2}).Error)
 	newKind := seedExpiryOperation(t, api, ctx, "new-kind", FleetDispatchReady, now)
 	future := seedExpiryOperation(t, api, ctx, "future", FleetDispatchReady, now)
 	require.NoError(t, db.Model(future).Updates(map[string]any{"kind": FleetKindGroupsMembership, "driver_protocol": 3}).Error)
@@ -364,11 +412,22 @@ func TestFleetMaintenanceOnlyTouchesImplementedPlanShapes(t *testing.T) {
 	}).Error)
 	_, _, err := api.fleetSnapshotPlanStep(ctx, foreignPlan.TenantId, foreignPlan.ID, nil, nil)
 	requireFleetCode(t, err, FleetCodeConflict)
+	var expiryIDs []uint
+	require.NoError(t, fleetExpiryCandidates(db.Model(&FleetOperation{}), now).Pluck("id", &expiryIDs).Error)
+	require.Contains(t, expiryIDs, legacy.ID)
+	require.NotContains(t, expiryIDs, importOp.ID)
 	count, err := api.ExpireFleetOperations(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
 	require.NoError(t, db.First(legacy, legacy.ID).Error)
 	require.Equal(t, FleetDispatchAborted, legacy.Dispatch)
+	require.NoError(t, db.First(importOp, importOp.ID).Error)
+	require.Equal(t, FleetDispatchReady, importOp.Dispatch)
+	_, err = api.AbortFleetOperation(ctx, importOp.Token, alice.Name)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
+	require.NoError(t, db.Model(importOp).Updates(map[string]any{
+		"dispatch": FleetDispatchAborted, "lines_purged_at": now.Add(-2 * fleetTombstoneRetention),
+	}).Error)
 	_, err = api.AbortFleetOperation(ctx, future.Token, alice.Name)
 	requireFleetCode(t, err, FleetCodeNewerThanServer)
 	require.NoError(t, db.Model(future).Update("dispatch", FleetDispatchAborted).Error)
@@ -376,8 +435,12 @@ func TestFleetMaintenanceOnlyTouchesImplementedPlanShapes(t *testing.T) {
 	require.NoError(t, db.Model(foreignPlan).Updates(map[string]any{
 		"dispatch": FleetDispatchAborted, "lines_purged_at": now.Add(-2 * fleetTombstoneRetention),
 	}).Error)
+	var retentionIDs []uint
+	require.NoError(t, fleetRetentionProtocol(db.Model(&FleetOperation{})).Pluck("id", &retentionIDs).Error)
+	require.Contains(t, retentionIDs, legacy.ID)
+	require.NotContains(t, retentionIDs, importOp.ID)
 	require.NoError(t, api.RetainFleetOperations(ctx, now))
-	for _, op := range []*FleetOperation{newKind, future, foreignPlan} {
+	for _, op := range []*FleetOperation{newKind, future, foreignPlan, importOp} {
 		require.NoError(t, db.First(op, op.ID).Error)
 		var line FleetOperationLine
 		require.NoError(t, db.Where("operation_id = ?", op.ID).First(&line).Error)

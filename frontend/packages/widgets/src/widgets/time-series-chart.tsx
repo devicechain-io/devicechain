@@ -6,15 +6,17 @@
 // history (via useMeasurementStream's initialSamples) and extended by the live tail. An
 // interruption of the live feed that history has not filled yet is drawn as a break in the line.
 
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
 
-import { isValidSpanSeconds, spanLabel } from '@devicechain/dashboards';
+import { DEFAULT_TIME_RANGE_SECONDS, isValidSpanSeconds, spanLabel } from '@devicechain/dashboards';
 import {
   css,
   defineWidget,
   fontVar,
   formatDateTime,
+  formatValue,
   formatTimestamp,
+  optBoolean,
   optNumber,
   optString,
   optThresholds,
@@ -34,15 +36,30 @@ import { buildLineOption, EChart, loadChartEngine, useChartTheme } from '@device
 import { builtinWidgetDescriptors } from '../builtin-descriptors';
 import { NoReading, useSettledEmpty } from './no-reading-lazy';
 import type { EventMarkersView } from '../event-markers-types';
+import { aggregateStrings } from '../aggregate-strings';
+import { chartHistory, chartInterval } from '../reading-options';
+import type { ReadingLoad } from '../reading-feeds';
+import { IncidentContext } from '../incident-context';
+import type { ChartTimeBrushProps } from './chart-time-brush';
+import { lazyChunk } from './lazy-chunk';
+
+const brush = lazyChunk(() => import('./chart-time-brush'));
+const ChartTimeBrush = brush.component<never, ChartTimeBrushProps>(
+  'ChartTimeBrush', undefined, ({ option }) => <EChart option={option} />,
+);
 
 // `markers` is supplied by the event-marker feed (a chart with markAlarms / markCommands on) and by
 // nothing else; without it the chart is drawn exactly as it always was.
+type ChartData = MeasurementStreamState & { buckets?: ReadingLoad; exactSeed?: ReadingLoad };
 type TimeSeriesProps = WidgetProps & { markers?: EventMarkersView };
+type ChartProps = Omit<TimeSeriesProps, 'data'> & { data: ChartData };
 
-export function TimeSeriesChart({ widget, data, markers }: TimeSeriesProps) {
+export function TimeSeriesChart({ widget, data: base, markers }: TimeSeriesProps) {
+  const data = base as ChartData;
   const range = useWidgetTimeRange();
   const pinned = optNumber(widget.options, 'windowSeconds');
   const spanSeconds = isValidSpanSeconds(pinned) ? pinned : range?.spanSeconds;
+  const spec = chartHistory(widget);
   // The frame's "Download CSV": the samples on screen, nothing re-read. The builder is its own chunk, so
   // the chart carries only this closure.
   const exportRows = () => {
@@ -51,30 +68,43 @@ export function TimeSeriesChart({ widget, data, markers }: TimeSeriesProps) {
       m.samplesExport({
         subject: optString(widget.options, 'title') ?? device ?? 'chart',
         samples: data.samples,
-        unit: optString(widget.options, 'unit'),
-        precision: optNumber(widget.options, 'precision'),
+        unit: spec.stat === 'count' ? undefined : optString(widget.options, 'unit'),
+        precision: spec.stat === 'count' ? 0 : optNumber(widget.options, 'precision'),
+        statistic: spec.selected ? spec.stat : undefined,
         seriesIs: 'measurement',
         spanSeconds,
       }),
     );
   };
+  const notes = (data.buckets || data.exactSeed) && <ReadingNotes widget={widget} data={data} span={spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS} />;
   return (
     <WidgetFrame title={optString(widget.options, 'title')} flush exportRows={exportRows}>
-      <TimeSeriesBody widget={widget} data={data} markers={markers} />
+      {notes ? (
+        <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+          <div style={{ flex: 1, minHeight: 0 }}><TimeSeriesBody widget={widget} data={data} markers={markers} /></div>
+          {notes}
+        </div>
+      ) : <TimeSeriesBody widget={widget} data={data} markers={markers} />}
     </WidgetFrame>
   );
 }
 
 // Rendered INSIDE the frame: the widget scale is the frame's content column, which is only in
 // context below the frame.
-function TimeSeriesBody({ widget, data, markers }: TimeSeriesProps) {
+function TimeSeriesBody({ widget, data, markers }: ChartProps) {
   const theme = useChartTheme();
   const { size, scale } = useWidgetScale();
+  const range = useWidgetTimeRange();
+  const { setAbsolute } = useContext(IncidentContext);
+  const device = widget.datasource?.kind === 'device' ? widget.datasource.deviceToken : undefined;
+  const brushEnabled = optBoolean(widget.options, 'timeBrush') && device &&
+    !isValidSpanSeconds(optNumber(widget.options, 'windowSeconds'));
 
   const measurements = widget.datasource?.measurements;
-  const unit = optString(widget.options, 'unit');
-  const precision = optNumber(widget.options, 'precision');
-  const thresholds = useMemo(() => optThresholds(widget.options, 'thresholds'), [widget.options]);
+  const count = chartHistory(widget).stat === 'count';
+  const unit = count ? undefined : optString(widget.options, 'unit');
+  const precision = count ? 0 : optNumber(widget.options, 'precision');
+  const thresholds = useMemo(() => count ? [] : optThresholds(widget.options, 'thresholds'), [count, widget.options]);
   // The value axis's ends, when the author set them (each widens for a reading beyond it).
   const min = optNumber(widget.options, 'min');
   const max = optNumber(widget.options, 'max');
@@ -89,6 +119,11 @@ function TimeSeriesBody({ widget, data, markers }: TimeSeriesProps) {
   // about the others, so it is "no data", never "not reported".
   const name = measurements && measurements.length > 1 ? undefined : primaryMeasurementName(widget);
   const explain = useSettledEmpty(data.samples.length === 0);
+  if (data.buckets && data.buckets.status !== 'ready') {
+    const words = aggregateStrings();
+    const status = data.buckets.status;
+    return <div role="status">{status === 'loading' ? words.loading : status === 'unavailable' ? words.unsupported : words.failed(undefined)}</div>;
+  }
   if (explain) {
     return (
       <NoReading
@@ -104,7 +139,9 @@ function TimeSeriesBody({ widget, data, markers }: TimeSeriesProps) {
 
   const chart = (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
-      <EChart option={option} />
+      {brushEnabled && range && setAbsolute
+        ? <ChartTimeBrush key={JSON.stringify([device, range.spanSeconds, range.pausedAt])} option={option} range={range} apply={setAbsolute} />
+        : <EChart option={option} />}
       <SpanBadge widget={widget} data={data} />
     </div>
   );
@@ -114,6 +151,22 @@ function TimeSeriesBody({ widget, data, markers }: TimeSeriesProps) {
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}>
       <div style={{ flex: 1, minHeight: 0 }}>{chart}</div>
       {markers.footer}
+    </div>
+  );
+}
+
+function ReadingNotes({ widget, data, span }: Pick<ChartProps, 'widget' | 'data'> & { span: number }) {
+  const spec = chartHistory(widget);
+  const words = aggregateStrings();
+  const unit = optString(widget.options, 'unit');
+  const precision = optNumber(widget.options, 'precision');
+  const latest = Object.values(data.latest).filter((sample) => sample.value !== null);
+  return (
+    <div style={{ flexShrink: 0, padding: `0 ${spaceVar(2)}`, fontSize: fontVar('xs'), color: css('muted-foreground') }}>
+      {data.buckets && <div>{words.stats[spec.stat]} · {spanLabel(chartInterval(span, spec.interval))}</div>}
+      {data.exactSeed && (latest.length > 0
+        ? <div>{words.stats.last} · {latest.map((sample) => `${sample.name}: ${formatValue(sample.value, precision)}${unit ? ` ${unit}` : ''}`).join(' · ')}</div>
+        : <div role="status">{words.stats.last} · {data.exactSeed.status === 'loading' ? words.loading : data.exactSeed.status === 'ready' ? words.noData : words.failed(undefined)}</div>)}
     </div>
   );
 }

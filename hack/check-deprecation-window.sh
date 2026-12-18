@@ -66,19 +66,20 @@ stable_tags_upto() {
   git -C "$1" tag --list 'v[0-9]*.[0-9]*.[0-9]*' | grep -v -- '-' | sort -V | awk -v b="$2" 'done == 0 { print } $0 == b { done = 1 }' | sort -rV
 }
 
-# deprecated_at <data-root> <tag> <out>: every `schema coordinate` deprecated in the tag's schemas.
+# deprecated_at <data-root> <tag> <baseline> <out>: every `schema coordinate` deprecated in the tag's schemas.
 deprecated_at() {
-  local root="$1" tag="$2" out="$3" dir files
-  dir="$(mktemp -d)"
-  files="$(git -C "$root" ls-tree -r --name-only "$tag" backend/services | grep -E '^backend/services/[^/]+/graphql/[^/]+$' || true)"
-  if [ -z "$files" ]; then
+  local root="$1" tag="$2" baseline="$3" out="$4" dir has_files
+  has_files="$(git -C "$root" ls-tree -r --name-only "$tag" backend/services |
+    awk '/^backend\/services\/[^/]+\/graphql\/[^/]+$/ { found = 1 } END { if (found) print 1 }')" || return 1
+  if [ -z "$has_files" ]; then
+    [ "$tag" != "$baseline" ] || return 1
     : >"$out"
-    rm -rf "$dir"
-    return 0
+    return
   fi
-  # shellcheck disable=SC2086 # one path per word is the point
-  git -C "$root" archive --format=tar "$tag" $files | tar -x -C "$dir"
-  if ! "$SDLCOMPAT" -list-deprecated "$dir" >"$out"; then
+  dir="$(mktemp -d)" || return 1
+  # Let Git expand the pathspec. Passing every file exceeds the Windows command-line limit.
+  if ! git -C "$root" archive --format=tar "$tag" -- ':(glob)backend/services/*/graphql/*' | tar -x -C "$dir" ||
+     ! "$SDLCOMPAT" -list-deprecated "$dir" >"$out"; then
     rm -rf "$dir"
     return 1
   fi
@@ -88,17 +89,21 @@ deprecated_at() {
 # deprecated_since <data-root> <baseline> <schema> <coord> <cache-dir>: the earliest tag from which
 # the element is deprecated continuously up to the baseline; empty when it is not deprecated at it.
 deprecated_since() {
-  local root="$1" baseline="$2" schema="$3" coord="$4" cache="$5" tag since=""
+  local root="$1" baseline="$2" schema="$3" coord="$4" cache="$5" tag tags since=""
+  if ! tags="$(stable_tags_upto "$root" "$baseline")" || [ "${tags%%$'\n'*}" != "$baseline" ]; then
+    echo "ERROR cannot list the stable release tags starting at $baseline"
+    return 1
+  fi
   while read -r tag; do
     if [ ! -f "$cache/$tag.txt" ]; then
-      deprecated_at "$root" "$tag" "$cache/$tag.txt" || { echo "ERROR cannot read the schemas of $tag"; return 1; }
+      deprecated_at "$root" "$tag" "$baseline" "$cache/$tag.txt" || { echo "ERROR cannot read the schemas of $tag"; return 1; }
     fi
     if grep -qxF -- "$schema $coord" "$cache/$tag.txt"; then
       since="$tag"
     else
       break
     fi
-  done < <(stable_tags_upto "$root" "$baseline")
+  done <<<"$tags"
   echo "$since"
 }
 
@@ -156,7 +161,7 @@ build_sdlcompat() {
 }
 
 self_test() {
-  local tmp out rc f
+  local tmp out rc f i blob
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"; trap - RETURN' RETURN
   (
@@ -164,6 +169,7 @@ self_test() {
     git init -q .
     git config user.email t@example.com
     git config user.name t
+    git config gc.auto 0
     mkdir -p backend/services/foo/graphql sdks/csharp/src/DeviceChain.Sdk frontend/api \
       backend/tools/docsgql/sdlcompat backend/tools/docsgql/apicompat/clitree \
       backend/tools/docsgql/apicompat/jsonschema backend/tools/docsgql/apicompat/topics
@@ -179,8 +185,24 @@ self_test() {
     }
     # 1.x: a deprecated in 1.1.0 and kept; b never deprecated.
     cut v1.0.0 "$plain"; cut v1.1.0 "$dep"; cut v1.2.0 "$dep"; cut v1.3.0 "$dep"
+    # A v1.10 deprecation has its own window, independent of the v1.6 widget cohort.
+    policy='type Query { policy: NotificationPolicy } type NotificationPolicy { deviceTypeToken: String }'
+    policy_dep='type Query { policy: NotificationPolicy } type NotificationPolicy { deviceTypeToken: String @deprecated(reason: "Tenant-wide policies.") }'
+    cut v1.9.0 "$policy"; cut v1.10.0 "$policy_dep"; cut v1.11.0 "$policy_dep"
     # 0.x: the same shape, before the rule is armed.
     cut v0.1.0 "$plain"; cut v0.2.0 "$dep"; cut v0.3.0 "$dep"
+
+    git checkout -q v1.3.0
+    # The old archive command would pass over 40 KiB of paths in one invocation.
+    for ((i = 0; i < 450; i++)); do
+      printf -v f 'backend/services/foo/graphql/windows-command-line-limit-fixture-with-a-long-filename-%04d_test.go' "$i"
+      : >"$f"
+    done
+    cut v1.3.1 "$dep"
+    cut v1.3.2 "$dep # unique schema blob"
+    # Leave the baseline commit and tree readable, but remove the schema blob.
+    blob="$(git rev-parse v1.3.2:backend/services/foo/graphql/schema.graphql)"
+    rm ".git/objects/${blob:0:2}/${blob:2}"
   )
   declare_break() { # <baseline> <coord>
     printf '%s foo %s field-removed self-test\n' "$1" "$2" >>"$tmp/backend/tools/docsgql/sdlcompat/breaks.txt"
@@ -221,7 +243,102 @@ self_test() {
   window_ok v1.1.0 v1.3.0 || { echo "self-test: 2 minors is inside the window" >&2; return 1; }
   ! window_ok v1.2.0 v1.3.0 || { echo "self-test: 1 minor is outside the window" >&2; return 1; }
   window_ok v1.9.0 v2.0.0 || { echo "self-test: an earlier major satisfies the window" >&2; return 1; }
+  # 7. A v1.10 deprecation removed against v1.11 is refused on its own history.
+  declare_break v1.11.0 NotificationPolicy.deviceTypeToken
+  run v1.11.0 --root "$tmp"
+  check_rc "a v1.10 deprecation after one minor" 1 "$rc" "$out" || return 1
+  check_has "a v1.10 deprecation after one minor" "NotificationPolicy.deviceTypeToken field-removed: deprecated since v1.10.0, only 1 minor(s) before v1.11.0" "$out" || return 1
+
+  # 8. A wide tree is readable on Windows. Pin the pathspec on platforms with a higher limit.
+  declare_break v1.3.1 Query.a
+  GIT_TRACE=1 run v1.3.1 --root "$tmp"
+  check_rc "a baseline with many GraphQL directory entries" 0 "$rc" "$out" || return 1
+  check_has "the archive uses a single Git pathspec" ':(glob)backend/services/*/graphql/*' "$out" || return 1
+  check_has "the wide baseline checked Query.a" "ok window foo Query.a: deprecated since v1.1.0" "$out" || return 1
+  # 9. A baseline with a missing schema blob cannot pass the check.
+  declare_break v1.3.2 Query.a
+  run v1.3.2 --root "$tmp"
+  check_rc "a baseline with an unreadable schema" 1 "$rc" "$out" || return 1
+  check_has "a baseline with an unreadable schema" "ERROR cannot read the schemas of v1.3.2" "$out" || return 1
+
+  # 10. Pin the v2.0 widget inventory to the v1.6 release. This is a fixture, independent
+  # of live breaks declarations. The four retained npm exports (client resolveAuthToken,
+  # widgets BuiltinOptionIssue and DefinitionOptionIssue, dashboards OptionIssue), the
+  # Instance v1beta1 API, spec.grafanaSSO, spec.compact and InstanceConfiguration are outside
+  # this set. So are later deprecations, including the v1.10 notification-policy fields.
+  local widget_src=frontend/packages/widgets/src shipped
+  {
+    git -C "$TOOL_ROOT" show "v1.6.0:$widget_src/index.ts" |
+      sed -nE '/@deprecated/{n;s/^[[:blank:]]+(type )?([[:alnum:]_]+),[[:space:]]*$/\2/p;}' &&
+    git -C "$TOOL_ROOT" show "v1.6.0:$widget_src/registry.ts" "v1.6.0:$widget_src/widgets/command-status.ts" |
+      sed -nE '/@deprecated/{n;s/^export (const|function) ([[:alnum:]_]+).*/\2/p;}'
+  } >"$tmp/widgets-v1.6.txt" || { echo "self-test: could not read the v1.6 widget exports" >&2; return 1; }
+  shipped="$(LC_ALL=C sort "$tmp/widgets-v1.6.txt")"
+  diff -u - <(printf '%s\n' "$shipped") <<'WIDGETS_V2' || {
+AlarmStreamState
+CandidatesState
+ChartTheme
+CommandStreamState
+DatasourceAvailability
+EChart
+EChartOption
+FlashDirection
+FlashValue
+GaugeChartOptions
+HubConnectionBadge
+HubConnectionBadgeProps
+LineChartOptions
+LocationStreamState
+MeasurementStreamState
+OptionIssue
+ThemeVar
+WIDGET_BINDS_DATASOURCE
+WIDGET_CHANNEL
+WidgetCandidates
+WidgetCandidatesProvider
+WidgetComponent
+WidgetFrame
+WidgetFrameProps
+WidgetProps
+WidgetSelect
+WidgetSelectProvider
+WidgetSubjectProvider
+WidgetThemeRootProvider
+WidgetTimeZoneProvider
+buildGaugeOption
+buildLineOption
+css
+fitValueFont
+flashBackgroundStyle
+flashTextStyle
+isTerminalStatus
+optBoolean
+pickSample
+resolveChartTheme
+useAlarmStream
+useCandidates
+useChartTheme
+useCommandStream
+useDashboardHub
+useDatasourceAvailability
+useFlashOnChange
+useHubConnectionState
+useLocationStream
+useMeasurementStream
+useResolvedBindings
+useSlotCandidates
+useViewerBindings
+useWidgetCandidates
+useWidgetSelect
+useWidgetThemeRoot
+useWidgetTimeZone
+WIDGETS_V2
+    echo "self-test: v2.0 widget inventory differs from the 57 v1.6 deprecations" >&2
+    return 1
+  }
   echo "deprecation-window self-test: two minors pass; one minor and never-deprecated fail naming the element; pre-1.0 reports; --enforce arms it; other surfaces are listed as unchecked"
+  echo "deprecation-window self-test: read a wide baseline with one pathspec and rejected an unreadable baseline"
+  echo "deprecation-window self-test: v1.10 deprecation refused after one minor; v2.0 widget inventory matches v1.6"
 }
 
 MODE=check ENFORCE=0 ROOT_ARG="" BASE=""
@@ -254,6 +371,6 @@ rc=0
 check "$baseline" "$DATA_ROOT" "$ENFORCE" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
 summarize "Deprecation window (${baseline})" "$log"
 if [ "$rc" -ne 0 ]; then
-  echo "::error::a declared removal falls outside the deprecation window. The FAIL lines above name each element." >&2
+  echo "::error::the deprecation-window check failed. See the diagnostics above." >&2
   exit 1
 fi

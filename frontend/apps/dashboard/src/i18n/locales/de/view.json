@@ -1,4 +1,12 @@
 {
+  "boardBack": "Zurück zum vorherigen Dashboard",
+  "boardRefresh": "Daten aktualisieren",
+  "boardLastUpdated": "Zuletzt aktualisiert {{time}}",
+  "boardStale": "Die Daten sind veraltet. Die Aktualisierung ist fehlgeschlagen.",
+  "boardDownload": "Dashboard-Daten herunterladen",
+  "boardDownloading": "Download wird vorbereitet…",
+  "boardDownloadEmpty": "Für die sichtbaren Widgets stehen keine Daten zum Download bereit.",
+  "boardDownloadFailed": "Der Dashboard-Download ist fehlgeschlagen. Versuchen Sie es erneut.",
   "shareTitle": "Geteiltes Dashboard",
   "shareUnavailable": "Dieser Freigabelink ist nicht verfügbar.",
   "shareReadFailed": "Das Dashboard konnte nicht geladen werden. Versuchen Sie, es zu aktualisieren.",

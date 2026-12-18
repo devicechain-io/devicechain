@@ -59,8 +59,8 @@ vi.mock('@devicechain/host-widgets', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@devicechain/host-widgets')>();
   return { ...actual, hostWidgetRegistry: () => h.registry };
 });
-vi.mock('@devicechain/widgets', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
   useDashboardHub: () => (h.source ??= new RecordingSource()),
   useSlotCandidates: () => undefined,
 }));

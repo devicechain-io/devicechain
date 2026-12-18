@@ -155,6 +155,7 @@ export const NAV: NavNode[] = [
         hintKey: 'deviceProfilesHint',
       },
       { labelKey: 'deviceGroups', href: '/device-groups', icon: Layers, requires: 'device:read' },
+      { labelKey: 'bulkChanges', href: '/bulk-changes', icon: ScrollText, requires: 'device:read' },
       // A command batch is a fleet WRITE — one command fanned out to many devices —
       // so it belongs under the construct it acts on rather than in a group of one.
       // command:read is command-delivery's own authority, not device:read: an
@@ -481,6 +482,9 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
             </span>
           ) : (
             <span>{t(leaf.labelKey)}</span>
+          )}
+          {leaf.labelKey === 'bulkChanges' && (
+            <Badge variant="secondary" className="text-[0.625rem]">{t('bulkChanges:preview')}</Badge>
           )}
           {leaf.labelKey === 'approvals' && (
             <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>

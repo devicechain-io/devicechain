@@ -58,14 +58,15 @@
     "site is a separate repository and nothing here reads its prose. Answering \"no site",
     "impact\" is a fine answer; not asking is not."
   ],
-  "version": "v1.16.0",
-  "theme": "Instance storage moves to v1 under a guarded rollout",
+  "version": "v1.18.0",
+  "theme": "The bridge to v2.0, bulk changes in the Console, richer dashboards",
   "breaking": false,
   "highlights": [
-    "Upgrade in place from v1.15. Run this release's dcctl install before upgrading instances. Switching Instance storage from v1beta1 to v1 requires a verified control-plane snapshot. Both API versions stay served, and dcctl instances rewrite-storage migrates older records.",
-    "dcctl upgrade takes the cluster lock before writing, stops if it loses the lock, and refuses a pending Helm release before applying changes.",
-    "Bulk changes can set one declared shared facet on an explicit device list with facets.set. This requires writer enforcement and a verified zero orphan count. During a rolling upgrade, use upgraded endpoints to inspect facet progress.",
-    "Once device-management finishes rolling out, new events use current customer assignments and access-group memberships for live and historical visibility. Previously recorded events keep their original access.",
-    "The admin GraphQL API reports blockers to tenant claims enforcement. Claims continue in SHADOW throughout v1.16."
+    "Upgrade in place from v1.17 with v1.18's own dcctl. Executor requests now stop dcctl install, destroy, upgrade and area changes, so pause them and grant the listed read permissions first.",
+    "dcctl upgrade warns, without blocking, about what v2.0 will require: ingress-nginx, OAuth client_credentials requests that send a resource without a scope, and Instance v1 storage that cannot be verified. user-management can already refuse those requests with unscopedClientCredentials set to enforce.",
+    "An interrupted dcctl upgrade keeps the version and settings you gave it, install stops for a pending Helm release and explains how to recover forward, and a timed-out install check no longer hides the rest of the summary.",
+    "Bulk changes are browsable in the Console, read-only. On installations that opted in to 100k snapshot bulk changes, replicas share posting by target range; striped counters are off by default and need every device-management replica on v1.18.",
+    "Dashboards gain detail-board navigation, exact readings with period changes, confirm-before-send on command widgets, distribution views, incident review, richer maps, floor plans and wallboard download.",
+    "The devicechain-fleet Helm chart is published as a Preview, and release verification now checks the signature and provenance of both charts."
   ]
 }

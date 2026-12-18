@@ -141,15 +141,17 @@ In **v1.10** the device-side surface is called bulk changes: the `bulkChangeRead
 and `dcctl bulk-change readiness`. The deprecated `fleetOperationReadiness`,
 `FleetOperationReadiness`, `FleetOperationEnforcement` and `dcctl fleet-op readiness` keep
 working for compatibility, including v1.9 clients. The rename does not restart the preview
-clock. Promotion: **two minors after it joined (default)**. They require `fleet:operate`; scoped members are refused.
+clock.
+Covered since **v1.11** under the default two-minor rule. They require `fleet:operate`; scoped members are refused.
 
-In **v1.10** bulk changes themselves join the preview tier: the queries `bulkChange`,
+In **v1.10** the original bulk-change operations joined the preview tier: the queries `bulkChange`,
 `bulkChanges`, `bulkChangeLines`, `planBulkChange`, `previewBulkChangeResume` and
 `previewBulkChangeReversal`, the mutations `createBulkChange`, `startBulkChange`,
 `pauseBulkChange`, `resumeBulkChange`, `abortBulkChange`, `reverseBulkChange` and
 `resolveAmbiguousBulkChangeLines`, with their dedicated types, inputs, enum values and error codes,
-and the `dcctl bulk-change` commands other than `readiness` and `evidence`. Promotion: **two minors after they
-joined (default)**. Planning, creating, starting, resuming, reversing and resolving require
+and the original `dcctl bulk-change` commands, excluding `readiness`, `state` and `evidence`.
+Covered since **v1.12** under the default two-minor rule.
+Planning, creating, starting, resuming, reversing and resolving require
 `device:write` and `fleet:operate`; pausing and aborting require `device:write`; reads require
 `device:read`. Agent and service identities and scoped members are refused.
 
@@ -176,17 +178,19 @@ In **v1.11** `dcctl doctor` joins the preview tier: the command, its flags (`--i
 `broker-anonymous`), their statuses and its exit statuses (0, 1 and 2). It adds no served interface
 of the platform: it reads the cluster. Promotion: **two minors after it joined (default)**.
 
-In **v1.11** fleet target snapshots join the preview tier: the queries `fleetTargetSnapshot` and
+In **v1.11** fleet target snapshots joined the preview tier: the queries `fleetTargetSnapshot` and
 `fleetTargetSnapshotMembers` and the mutation `createFleetTargetSnapshot`, with their dedicated
 types, input and error codes (see
-[Fleet target snapshots](../reference/graphql-api.md#fleet-target-snapshots)). Promotion: **two
-minors after they joined (default)**. All three require `device:read`; a scoped member is limited
+[Fleet target snapshots](../reference/graphql-api.md#fleet-target-snapshots)).
+Covered since **v1.13** under the default two-minor rule.
+All three require `device:read`; a scoped member is limited
 to a group its access names, and agent and service identities cannot create a snapshot.
 
-In **v1.12** fleet state summaries join the preview tier: the query `fleetStateSummary` with its
+In **v1.12** fleet state summaries joined the preview tier: the query `fleetStateSummary` with its
 dedicated types, input and enum, and the `dcctl bulk-change state` command with its flags and
-output (see [Fleet state summaries](../reference/graphql-api.md#fleet-state-summaries)). Promotion:
-**two minors after they joined (default)**. The query requires `device:read`; a scoped member is
+output (see [Fleet state summaries](../reference/graphql-api.md#fleet-state-summaries)).
+Covered since **v1.14** under the default two-minor rule.
+The query requires `device:read`; a scoped member is
 counted only the devices it can read.
 
 In **v1.10** `dcctl setup local` joins the preview tier: the `dcctl setup` and `dcctl setup local`
@@ -200,11 +204,11 @@ The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands
 
 In **v1.11** control holds join the preview tier: device-management's `controlClaim` and `controlClaims` queries and its `placeControlHold`, `renewControlHold` and `releaseControlHold` mutations, with their dedicated types, inputs and enum values, and the `control:hold` authority that every one of them requires. The read-only `controlAdmission` query, which needs `device:read` instead, joins with them: it answers what control admission would say about an effect, as evidence only. A hold records and refuses nothing in this release (`enforced` is always false). Only a person signed in directly places, renews or releases one; a scoped member acts on the holds inside its scope. Promotion: **two minors after they joined (default)**. See [control holds](../guides/control-holds.md).
 
-In **v1.14** signed bulk-change evidence joins the preview tier: device-management's
+In **v1.14** signed bulk-change evidence joined the preview tier: device-management's
 `bulkChangeEvidenceExport` query with its dedicated type and codes, the evidence download route and
 the evidence file format, the admin API's `initializeBulkChangeEvidenceIssuer` and
 `bulkChangeEvidenceTrust`, and `dcctl bulk-change evidence` with its subcommands, flags and output.
-Promotion: **two minors after they joined (default)**. See
+Covered since **v1.16** under the default two-minor rule. See
 [signed evidence](../guides/bulk-changes.md#signed-evidence).
 
 In **v1.14** public dashboard share links join the preview tier: dashboard-management's
@@ -214,11 +218,24 @@ In **v1.14** public dashboard share links join the preview tier: dashboard-manag
 operations. Promotion: **two minors after they joined (default)**. See
 [public dashboard share links](../user-guide/dashboards.md#public-dashboard-share-links).
 
-In **v1.16** snapshot bulk-change capability discovery joins the preview tier: device-management's
+In **v1.16** snapshot bulk-change capability discovery joined the preview tier: device-management's
 `bulkChangeSnapshotCapabilities` query with its `BulkChangeSnapshotCapabilities` type. It reports the
 review contract version, driver protocol, supported kinds and limits separately from whether snapshot
-start is activated. It requires `fleet:operate`; scoped members are refused. Promotion: **two minors
-after it joined (default)**.
+start is activated. It requires `fleet:operate`. Scoped members are refused. Discovery was in
+Preview in v1.17 and is covered from **v1.18** under the default two-minor rule.
+
+The following additions to [bulk changes](../guides/bulk-changes.md) are in Preview and have no promotion date yet.
+Existing operations and flags keep their original guarantees.
+
+| Addition | Entered Preview |
+| --- | --- |
+| `facets.set` on explicit device lists, including `dcctl bulk-change` support | v1.16 |
+| `devices.setEnabled` and `groups.membership` on explicit device lists, including their `devicesSetEnabled` and `groupsMembership` inputs | v1.17 |
+| Opt-in `config.set` execution against a snapshot using `snapshotToken`, `snapshotKeys` and `snapshotWaves` on `createBulkChange` | v1.17 |
+| Snapshot tier limits on `tenantGovernance` (`fleetTargetsPerOperation`, `fleetUnpostedLines`, `fleetEvidenceOpenLines`, `fleetRetainedLines` and `fleetAttemptsPerSecond`) | v1.17 |
+
+The default two-minor rule has an exception for these additions. Coverage starts when a release
+note announces their promotion.
 
 In **v1.17**, two admin queries enter Preview. The ai-inference query `tenantInferenceUsage` reports
 inference admissions. The outbound-connectors query `tenantConnectorUsage` reports attempted dispatches.
@@ -261,6 +278,7 @@ In this release the fleet manager is observation-only. Promotion: **two minors a
   the current release's dcctl.
   If an upgrade goes wrong, roll forward to a fixed release, or restore from backup using the
   [disaster recovery](./disaster-recovery.md) procedure. Do not use `helm rollback` to go back.
+  For a stalled Helm upgrade at any version, follow the [pending release recovery procedure](./releases-and-upgrades.md#v1170-before-upgrade).
 
 Read the upgrade section for the release you are moving to before you run the upgrade. It lists what
 the upgrade checks, what it refuses and anything you must do first.

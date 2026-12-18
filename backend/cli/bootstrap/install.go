@@ -340,6 +340,10 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := buildOperatorImageForInstall(ctx, st); err != nil {
 		return err
 	}
+	// Image preparation can take minutes. The Lease does not stop dispatch.
+	if err := RefuseForPendingOperation(ctx, dyn, "", "an install"); err != nil {
+		return err
+	}
 	if err := stillHoldsTheCluster(ctx, st, "preparing the infrastructure namespace"); err != nil {
 		return err
 	}
@@ -716,7 +720,7 @@ func rehearseInstallRefusals(ctx context.Context, st *State, settings InstallSet
 		if errors.Is(ctx.Err(), context.Canceled) || errors.As(err, &status) {
 			return false, identityReadError(st.Binding.Describe(), err)
 		}
-		notRehearsed := "an install from another machine, changed settings under running instances"
+		notRehearsed := "an install from another machine, changed settings under running instances, executor operations and infrastructure state custody"
 		if backupSnapshotClass(st) != "" {
 			notRehearsed += ", an unusable VolumeSnapshotClass"
 		}
@@ -749,6 +753,9 @@ func connectAndRefuse(ctx context.Context, st *State, settings InstallSettings,
 	if err != nil {
 		return nil, nil, fmt.Errorf("connecting to cluster %s: %w", st.Binding.Describe(), err)
 	}
+	if err := precheckInstallReleases(typed, st); err != nil {
+		return nil, nil, err
+	}
 	prev, err := previousInstall(ctx, typed)
 	if err != nil {
 		return nil, nil, err
@@ -767,6 +774,11 @@ func connectAndRefuse(ctx context.Context, st *State, settings InstallSettings,
 		}
 	}
 	if err := refuseAReinstallThatWouldHurt(ctx, st, prev, settings, stateExists); err != nil {
+		return nil, nil, err
+	}
+	// Install replaces shared prerequisites. Recheck every instance under
+	// the claim, and make the same check on a connected dry run.
+	if err := RefuseForPendingOperation(ctx, dyn, "", "an install"); err != nil {
 		return nil, nil, err
 	}
 	// 🔴 BEFORE THE FIRST WRITE. A class that is missing, keeps the provider's
@@ -1000,8 +1012,8 @@ func InstallCommand(provider string, b ClusterBinding) string {
 // reportInstall prints what the install left in place.
 func reportInstall(c console, st *State, provider string) {
 	c.println(color.HiGreenString("\nDeviceChain prerequisites installed"))
-	c.printf("  %s %s\n", color.WhiteString("Cluster:"), color.GreenString(st.Binding.Describe()))
-	c.printf("  %s %s\n", color.WhiteString("Kube context:"), color.GreenString(st.KubeContext))
+	c.printf("  %s %s\n", color.WhiteString("Cluster:"), color.GreenString("%s", st.Binding.Describe()))
+	c.printf("  %s %s\n", color.WhiteString("Kube context:"), color.GreenString("%s", operatorValue(st.KubeContext)))
 	c.printf("  %s %s\n", color.WhiteString("Connection budget:"),
 		color.GreenString("%d (each instance reserves its own share when it is bootstrapped)", st.MaxConnections))
 	printBackups(c, "instances on this cluster", databaseBackupsEnabled(st), backupsAreExternal(st))
@@ -1095,7 +1107,7 @@ func describeInstances(names []string) string {
 func upgradeTargetFlags(st *State) string {
 	var f string
 	if !st.Binding.Managed && st.Binding.KubeContext != "" {
-		f += " --kube-context " + st.Binding.KubeContext
+		f += " --kube-context " + operatorValue(st.Binding.KubeContext)
 	}
 	if st.ImageRegistry != "" {
 		f += " --registry " + installflow.RedactURL(st.ImageRegistry)
@@ -1114,7 +1126,7 @@ func upgradeTargetFlags(st *State) string {
 func clusterTargetFlag(b ClusterBinding) string {
 	switch {
 	case !b.Managed:
-		return " --kube-context " + b.KubeContext
+		return " --kube-context " + operatorValue(b.KubeContext)
 	case b.Cluster != "" && b.Cluster != DefaultClusterName:
 		return " --cluster " + b.Cluster
 	}

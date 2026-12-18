@@ -3,13 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The public dashboard SHARE-LINK rig: what only a real cluster can show about share links, judged by
-# the platform's own logs, response headers and pods, with six planted defects (N1-N6), each of which
+# the platform's own logs, response headers and pods, with seven planted defects (N1-N7), each of which
 # must turn its own judge red. A check that has never gone red counts for nothing.
 #
 # STATUS. The judges, the tables binding stages to controls, the defect patches and the verdict are
-# proven by `selftest` (no cluster). The cluster stages had NOT been run when this rig landed: the first
-# run on a drill VM is what earns their marks, and a stage that has to change re-earns them, since every
-# mark is tied to HEAD and to the release under test.
+# proven by `selftest` (no cluster). The cluster stages are proven only by a run: every mark is tied to
+# HEAD and to the release under test, so a stage that changes re-earns its marks on the next one.
 #
 # WHAT THIS GATES
 #
@@ -45,24 +44,35 @@
 #             N4  a dashboard-management build that sets the security headers only after the
 #                 credential parses: the 400 and the 405 judges each go red, naming the missing
 #                 headers and the status
-#   S-ROLL  a live v1.13 -> v1.14 rollout with sharing off, then on. `up` installs v1.13.0 (its own
-#           published dcctl) and saves a dashboard shared with customer acme. A copy of the v1.13
-#           dashboard-management pod (the old pod) is kept serving while `dcctl install` + `dcctl
-#           upgrade` move the instance to the release under test with sharing OFF: it must stay
-#           Ready through the rollout and save an existing audience (shareDashboard through it
-#           answers 200) while a new pod has run the migration, and again after it is restarted under
-#           the new release's instance document. Then a second `dcctl upgrade --values` enables
-#           share links for the tenant; a link issued through GraphQL reads the board, latest values
-#           and history through the ingress with real device-management and event-management
-#           answers (readings a device published over MQTT).
-#           NEGATIVE CONTROL, the documented hazard: with sharing on and an old pod serving, a link is
-#           issued, the audience is re-saved through the old pod, and the link must now answer 404
-#           (the share instant it pinned moved). This proves the rig can see what the release notes
-#           warn about.
-#             N5  the opt-in is put in the shared instance config document (a key v1.13 does not
-#                 know): the restarted old pod must crash-loop, and the old-pod readiness judge go red
-#             N6  OpenShareLink without its ShareSince comparison: the negative control goes red,
-#                 because the link survives the old pod's re-save
+#   S-ROLL  a live rollout from the previous minor release to the release under test (v1.16 -> v1.17)
+#           with sharing off, then on. `up` installs the previous minor (its own published dcctl) and
+#           saves a dashboard shared with customer acme. A copy of its dashboard-management pod (the old
+#           pod) is kept serving while `dcctl install` + `dcctl upgrade` move the instance to the
+#           release under test with sharing OFF: it must stay Ready through the rollout and save an
+#           existing audience (shareDashboard through it answers 200) while a new pod has run the
+#           migration, and again after it is restarted under the new release's instance document. Then a
+#           second `dcctl upgrade --values` enables share links for the tenant; a link issued through
+#           GraphQL reads the board, latest values and history through the ingress with real
+#           device-management and event-management answers (readings a device published over MQTT).
+#           Last, with sharing on and the old pod serving, a link is issued and the unchanged audience
+#           is re-saved through the old pod: the link must still open the board, since a customer kept
+#           in the audience keeps the share instant the link pinned.
+#             N5  a key the old release does not know is put in the shared instance config document
+#                 (dashboardShareLinks, which no release reads from there: the opt-in is an environment
+#                 setting for exactly this reason): the restarted old pod must crash-loop, and the
+#                 old-pod readiness judge go red
+#             N7  the old pod runs its own release's source with the audience REPLACED on every save
+#                 instead of changed by difference (what v1.13 did): the link must be gone (404) after
+#                 the re-save, and the judge that wants it open go red. The same 404 is required of the
+#                 release under test: a link whose share instant moved opens nothing
+#             N6  OpenShareLink without its ShareSince comparison, after the same N7 re-save: the judge
+#                 that wants the 404 goes red, because the link survives
+#
+# WHY THE PREVIOUS MINOR. dcctl refuses an upgrade that skips a minor, and a pod two minors old beside
+# the release under test is a combination no supported upgrade makes, so a red there would say nothing
+# about the release. Not claimed, as a result: anything about a published v1.13 pod or a v1.13 instance
+# beside this release (the rig's first run, against v1.14, judged that), and nothing about a link
+# ISSUED on the previous minor and opened after the upgrade, since sharing is off until the upgrade ends.
 #
 # Every judge is a plain function of plain evidence strings (the j_* functions below), and the SAME
 # function judges a clean run and its planted control: the comparator is never flipped to make a control.
@@ -71,7 +81,7 @@
 # with nginx's stock config put back); no shipped code is changed.
 #
 #   hack/sharelink-rig.sh up        kind cluster dc-sharelinkrig (its own kubeconfig and host port),
-#                                   v1.13.0 installed by v1.13.0's own published dcctl, and the seed:
+#                                   the previous minor installed by its own published dcctl, and the seed:
 #                                   a tenant, customer acme, a device it owns, a dashboard shared with it
 #   hack/sharelink-rig.sh run       S-ROLL, S-LOG, S-HDR, each clean run followed by its planted controls
 #   hack/sharelink-rig.sh verdict   refuses unless every stage passed and every expectation of every
@@ -82,14 +92,16 @@
 #                                   tables are checked, and each defect patch is shown to apply exactly
 #                                   once to this tree's source
 #
-# THE RELEASE UNDER TEST. DC_SHARELINK_RIG_RELEASE=v1.14.0-rc.1 runs S-ROLL's upgrade onto the PUBLISHED
+# THE RELEASE UNDER TEST. DC_SHARELINK_RIG_RELEASE=v1.17.0-rc.1 runs S-ROLL's upgrade onto the PUBLISHED
 # images of that tag (ghcr.io/devicechain-io/*:<tag>), with that release's own dcctl downloaded and
 # checked against the release's checksums and build provenance (`gh attestation verify`). Unset, the
 # target is this tree: every image is built (deploy/local/build-images.sh) and pushed to the local
-# registry under a unique tag, and this tree's dcctl drives it. The baseline is DC_SHARELINK_RIG_BASELINE
-# (v1.13.0), always its published images and its published dcctl.
+# registry under a unique tag, and this tree's dcctl drives it. The baseline is DERIVED from this clone's
+# tags: the newest final release of the minor before the release under test (of all, for this tree), always
+# its published images and its published dcctl. DC_SHARELINK_RIG_BASELINE names another one; `up` refuses
+# one that skips a minor before it builds anything, as dcctl would after half an hour.
 #
-# S-ROLL CAN RUN ONCE PER INSTANCE: its first half is the upgrade from v1.13. A second `run` on an
+# S-ROLL CAN RUN ONCE PER INSTANCE: its first half is the upgrade from the baseline. A second `run` on an
 # upgraded instance refuses S-ROLL by name; `down` + `up` starts again. DC_SHARELINK_RIG_STAGES (e.g.
 # "S-LOG S-HDR") runs a subset while a stage is being worked on; `verdict` still needs every stage.
 #
@@ -135,7 +147,7 @@ is_num() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
 STAGES=(S-ROLL S-LOG S-HDR)
 
 declare -A STAGE_CONTROLS=(
-  [S-ROLL]="N5 N6"
+  [S-ROLL]="N5 N6 N7"
   [S-LOG]="N1 N2"
   [S-HDR]="N3 N4"
 )
@@ -148,6 +160,7 @@ declare -A CONTROL_JUDGES=(
   [N4]="j_headers"
   [N5]="j_pod_ready"
   [N6]="j_http"
+  [N7]="j_http"
 )
 
 # The expectations of each control, one mark each (control-<N>-<key>). `verdict` needs ALL of them.
@@ -158,6 +171,7 @@ declare -A CONTROL_EXPECT=(
   [N4]="status400 status405"
   [N5]="ready"
   [N6]="survives"
+  [N7]="ended"
 )
 
 # Every judge. `selftest` requires each to have at least one recorded pass and one recorded fail.
@@ -494,6 +508,46 @@ plant_n6() {
     "$1/model/share_links.go"
 }
 
+# N7: ShareDashboard replaces a kept customer's share row instead of keeping it, as v1.13 did, so the
+# share instant moves and the link is not revoked. Planted in the OLD pod's release, not the new one's.
+plant_n7() {
+  perl -0777 -i -pe '
+    $n = s/(\t\t\tif wanted\[a\] \{\n)\t\t\t\tkept\[a\] = true\n(\t\t\t\tcontinue\n\t\t\t\}\n)/$1\t\t\t\tif err := tx.Where("dashboard_id = ? AND anchor_kind = ? AND anchor_token = ?",\n\t\t\t\t\tlocked.ID, row.AnchorKind, row.AnchorToken).Delete(&DashboardShare{}).Error; err != nil {\n\t\t\t\t\treturn err\n\t\t\t\t}\n$2/g;
+    die "N7 did not plant: $n kept-share branches changed (wanted 1)\n" unless $n == 1;' \
+    "$1/model/api_shares.go"
+}
+
+# ---------------------------------------------------------------------------
+# The baseline: one minor below the release under test
+# ---------------------------------------------------------------------------
+
+# previous_minor <target or empty>: from the tags on stdin, the newest final release of a minor below the
+# target's; with no target, the newest final release of all.
+previous_minor() {
+  local M="" m=""
+  if [[ "${1:-}" =~ ^v([0-9]+)\.([0-9]+)\. ]]; then M="${BASH_REMATCH[1]}" m="${BASH_REMATCH[2]}"; fi
+  tr -d '\r' | awk -F'[v.]' -v M="$M" -v m="$m" '
+    /^v[0-9]+[.][0-9]+[.][0-9]+$/ && (M == "" || $2 + 0 < M + 0 || ($2 + 0 == M + 0 && $3 + 0 < m + 0))' | sort -V | tail -1
+}
+# skips_minor <from> <to>: whether the move skips a minor, by the rule dcctl refuses on. A <to> that is not
+# a release tag (this tree) is outside the release order, so nothing is skipped.
+skips_minor() {
+  local fM fm tM tm
+  [[ "${1:-}" =~ ^v([0-9]+)\.([0-9]+)\. ]] || return 1
+  fM="${BASH_REMATCH[1]}" fm="${BASH_REMATCH[2]}"
+  [[ "${2:-}" =~ ^v([0-9]+)\.([0-9]+)\. ]] || return 1
+  tM="${BASH_REMATCH[1]}" tm="${BASH_REMATCH[2]}"
+  if ((tM < fM || (tM == fM && tm <= fm + 1) || (tM == fM + 1 && tm == 0))); then return 1; fi
+}
+
+# image_tag <image>: its tag. From v1.16 dcctl pins each image as <name>:<tag>@sha256:<digest>, so the
+# reference does not end in the tag.
+image_tag() {
+  local i="${1%%@*}"
+  i="${i##*/}"
+  [[ "$i" != *:* ]] || printf '%s' "${i##*:}"
+}
+
 # ---------------------------------------------------------------------------
 # Marks, verdict plumbing and the control guards
 # ---------------------------------------------------------------------------
@@ -538,9 +592,9 @@ need_http() { [[ "${2:-}" =~ ^[1-9][0-9]{2}$ && ( -z "${3:-}" || "$2" == "${3:-}
 need_eq() { [[ -n "${3:-}" && "${2:-}" == "${3:-}" ]] || fail "control premise '$1' is '${2:-}', wanted '${3:-}'"; }
 
 # N5's premises. j_pod_ready goes red for ANY unready pod: missing, pulling, pending, or crash-looping
-# for an unrelated reason. N5 plants an instance-document key the baseline does not know, so its red
+# for an unrelated reason. N5 plants an instance-document key the old release does not know, so its red
 # counts only when the pod exists, has restarted at least once, and its log carries the baseline
-# config loader's own refusal of THAT key (backend/core/core/config_load.go at v1.13.0:
+# config loader's own refusal of THAT key (backend/core/core/config_load.go:
 # `config: decode failed: json: unknown field "dashboardShareLinks"`). The service logs through zerolog's
 # JSON writer, so in the container log the quotes arrive escaped (\"dashboardShareLinks\"): both spellings
 # are the refusal; any other key is not.
@@ -550,6 +604,10 @@ n5_crash_ok() { [[ "${1:-}" =~ ^ready=false\ restarts=([0-9]+)\ phase=Running ]]
 n5_refusal_ok() { grep -qE -- "$N5_REFUSAL_RE" <<<"${1:-}"; }
 need_n5_crash() { n5_crash_ok "${1:-}" || fail "control premise 'N5: the old pod started and exited' is '${1:-}': a missing, pending or never-started pod is unready for some other reason, so the red above proves nothing"; }
 need_n5_refusal() { n5_refusal_ok "${1:-}" || fail "control premise 'N5: the old pod refused the planted key' not met: its log does not carry '$N5_REFUSAL', so it failed for some other reason"; }
+
+# N7's premise: the re-save must END the link with the endpoint's own 404. Any other non-200 (000, a 500, a
+# 429) also turns the judge that wants 200 red and says nothing about the share instant.
+need_n7_ended() { need_http "N7: the link is refused as unavailable after the replacing re-save" "${1:-}" 404; }
 
 # N6's premise: with ShareSince unchecked the link must SURVIVE, i.e. answer 200 with the board. Any other
 # non-404 (a timeout read as 000, a 500, a 401) also turns j_http red and says nothing about N6.
@@ -632,6 +690,8 @@ selftest_judges() {
 
   st_pass "404 wanted" j_http "link after the old pod's re-save" 404 404
   st_fail "N6: the link survived" j_http "link after the old pod's re-save" 200 404
+  st_pass "a kept share keeps the link" j_http "link after the old pod's re-save" 200 200
+  st_fail "N7: the link ended" j_http "link after the old pod's re-save" 404 200
   st_fail "nothing answered" j_http "board" 000 200
   st_fail "empty" j_http "board" "" 200
 
@@ -719,11 +779,12 @@ selftest_judges() {
   st_fail "no marks" j_marks_current abc v1.14.0-rc.1 ""
   st_fail "unknown HEAD" j_marks_current unknown v1.14.0-rc.1 'stage-S-LOG unknown v1.14.0-rc.1'
 
-  local allreds="N1:credential N2:credential N3:html N4:status400 N4:status405 N5:ready N6:survives"
+  local allreds="N1:credential N2:credential N3:html N4:status400 N4:status405 N5:ready N6:survives N7:ended"
   st_pass "everything" j_verdict "S-ROLL S-LOG S-HDR" "$allreds"
   st_fail_says "a stage that did not run" "S-HDR did not pass" j_verdict "S-ROLL S-LOG" "$allreds"
   st_fail_says "half of N4" "control N4 expectation status405 never went red" j_verdict "S-ROLL S-LOG S-HDR" "${allreds/ N4:status405/}"
   st_fail_says "N6 stayed green" "control N6 expectation survives never went red" j_verdict "S-ROLL S-LOG S-HDR" "${allreds/ N6:survives/}"
+  st_fail_says "N7 stayed green" "control N7 expectation ended never went red" j_verdict "S-ROLL S-LOG S-HDR" "${allreds/ N7:ended/}"
   st_fail "nothing" j_verdict "" ""
 }
 
@@ -790,12 +851,13 @@ selftest_pf() {
 selftest_plants() {
   local t n dm="$repo_root/backend/services/dashboard-management"
   t="$(mktemp -d "${TMPDIR:-/tmp}/sharelink-rig-plants.XXXXXX")"
-  for n in n2 n4 n6; do
+  for n in n2 n4 n6 n7; do
     rm -rf "${t:?}/model"
     mkdir -p "$t/model"
-    cp "$dm/model/public_share.go" "$dm/model/share_links.go" "$t/model/"
+    cp "$dm/model/public_share.go" "$dm/model/share_links.go" "$dm/model/api_shares.go" "$t/model/"
     "plant_$n" "$t" 2>/dev/null || { rm -rf "$t"; fail "selftest: the ${n^^} defect does not apply to this tree's dashboard-management; the source moved"; }
-    if cmp -s "$dm/model/public_share.go" "$t/model/public_share.go" && cmp -s "$dm/model/share_links.go" "$t/model/share_links.go"; then
+    if cmp -s "$dm/model/public_share.go" "$t/model/public_share.go" && cmp -s "$dm/model/share_links.go" "$t/model/share_links.go" &&
+      cmp -s "$dm/model/api_shares.go" "$t/model/api_shares.go"; then
       rm -rf "$t"
       fail "selftest: ${n^^} planted without changing anything"
     fi
@@ -812,6 +874,9 @@ selftest_plants() {
   cp "$dm/model/share_links.go" "$t/model/"
   plant_n6 "$t"
   ! grep -q 'ShareSince) {' "$t/model/share_links.go" || { rm -rf "$t"; fail "selftest: N6 left the ShareSince comparison in OpenShareLink"; }
+  cp "$dm/model/api_shares.go" "$t/model/"
+  plant_n7 "$t"
+  ! grep -q 'kept\[a\] = true' "$t/model/api_shares.go" || { rm -rf "$t"; fail "selftest: N7 still keeps a kept customer's share row"; }
   rm -rf "$t"
 }
 
@@ -829,7 +894,7 @@ selftest_tables() {
   for c in "${!CONTROL_JUDGES[@]}"; do
     [[ " ${STAGE_CONTROLS[*]} " == *" $c "* ]] || fail "selftest: control $c is bound to no stage"
   done
-  [[ "${#CONTROL_JUDGES[@]}" == 6 && "${#CONTROL_EXPECT[@]}" == 6 ]] || fail "selftest: the tables do not hold exactly N1-N6"
+  [[ "${#CONTROL_JUDGES[@]}" == 7 && "${#CONTROL_EXPECT[@]}" == 7 ]] || fail "selftest: the tables do not hold exactly N1-N7"
   for j in "${JUDGES[@]}"; do
     [[ "$(type -t "$j")" == function ]] || fail "selftest: judge $j is not defined"
     ((${SELFTEST_PASS[$j]:-0} >= 1)) || fail "selftest: judge $j has no recorded pass"
@@ -843,7 +908,30 @@ selftest_file() {
   [[ "$(head -c 19 "$self")" == '#!/usr/bin/env bash' ]] || fail "selftest: $self has no working shebang"
 }
 
-# selftest_premises: N5 and N6 count only on their own evidence. Each premise accepts the planted state
+# selftest_baseline: the derived baseline is the newest final release of the minor below, and a baseline that
+# skips a minor is named as one (v1.13.0 under v1.17.0-rc.1 is what dcctl refused). Tags are read from image
+# references with and without a digest.
+selftest_baseline() {
+  local tags=$'v1.9.0\nv1.13.0\nv1.15.0\nv1.16.0-rc.2\nv1.16.0\nv1.16.2\nv1.16.10\nv1.17.0-rc.1\nv1.17.0\nsdk-v9.0.0' got c
+  for c in v1.17.0-rc.1=v1.16.10 v1.17.1=v1.16.10 v1.16.0=v1.15.0 v2.0.0-rc.1=v1.17.0 =v1.17.0 v1.9.0=; do
+    got="$(previous_minor "${c%%=*}" <<<"$tags")"
+    [[ "$got" == "${c#*=}" ]] || fail "selftest: the baseline derived for '${c%%=*}' is '$got', wanted '${c#*=}'"
+  done
+  for c in "ghcr.io/x/dm:v1.15.0=v1.15.0" "ghcr.io/x/dm:v1.16.0@sha256:ab12=v1.16.0" "localhost:5000/dm:sl-1=sl-1" "localhost:5000/dm=" "ghcr.io/x/dm@sha256:ab12="; do
+    got="$(image_tag "${c%=*}")"
+    [[ "$got" == "${c##*=}" ]] || fail "selftest: the tag read from '${c%=*}' is '$got', wanted '${c##*=}'"
+  done
+  for c in "v1.13.0 v1.17.0-rc.1" "v1.15.0 v1.17.0" "v1.17.0 v2.1.0"; do
+    # shellcheck disable=SC2086 # two words on purpose
+    skips_minor $c || fail "selftest: $c was not read as skipping a minor"
+  done
+  for c in "v1.16.0 v1.17.0-rc.1" "v1.16.0 v1.16.1" "v1.18.0 v2.0.0" "v1.13.0 tree"; do
+    # shellcheck disable=SC2086 # two words on purpose
+    ! skips_minor $c || fail "selftest: $c was read as skipping a minor"
+  done
+}
+
+# selftest_premises: N5, N6 and N7 count only on their own evidence. Each premise accepts the planted state
 # and refuses every unrelated way the same judge goes red.
 selftest_premises() {
   n5_crash_ok "ready=false restarts=2 phase=Running" || fail "selftest: N5 refused a pod that started and exited twice"
@@ -861,7 +949,11 @@ selftest_premises() {
   ! n5_refusal_ok 'config: decode failed: json: unknown field "somethingElse"' || fail "selftest: N5 accepted the refusal of another key"
   ! n5_refusal_ok "" || fail "selftest: N5 accepted an empty log"
   (need_n6_survived 200 "Board" "Board") >/dev/null 2>&1 || fail "selftest: N6 refused a link that survived with its board"
+  (need_n7_ended 404) >/dev/null 2>&1 || fail "selftest: N7 refused the endpoint's own 404"
   local code
+  for code in "" 000 500 429 200; do
+    if (need_n7_ended "$code") >/dev/null 2>&1; then fail "selftest: N7 accepted HTTP '$code' as an ended link"; fi
+  done
   for code in 000 500 401 404; do
     if (need_n6_survived "$code" "Board" "Board") >/dev/null 2>&1; then fail "selftest: N6 accepted HTTP $code as a surviving link"; fi
   done
@@ -877,13 +969,14 @@ cmd_selftest() {
   selftest_tables
   selftest_file
   selftest_premises
+  selftest_baseline
   local j total_p=0 total_f=0
   for j in "${JUDGES[@]}"; do
     total_p=$((total_p + ${SELFTEST_PASS[$j]:-0}))
     total_f=$((total_f + ${SELFTEST_FAIL[$j]:-0}))
     note "$j: ${SELFTEST_PASS[$j]:-0} recorded pass, ${SELFTEST_FAIL[$j]:-0} recorded fail"
   done
-  pass "selftest: ${#JUDGES[@]} judges, $total_p recorded passes accepted, $total_f recorded fails refused; N2, N4 and N6 apply exactly once to this tree; a port-forward orphan is refused and a direct one released; ${#CONTROL_JUDGES[@]} planted defects, each bound to a stage, an expectation set and a registered judge"
+  pass "selftest: ${#JUDGES[@]} judges, $total_p recorded passes accepted, $total_f recorded fails refused; N2, N4, N6 and N7 apply exactly once to this tree; a port-forward orphan is refused and a direct one released; ${#CONTROL_JUDGES[@]} planted defects, each bound to a stage, an expectation set and a registered judge"
 }
 
 case "${1:-}" in
@@ -914,7 +1007,7 @@ host="${DC_SHARELINK_RIG_HOST:-$instance.devicechain.test}"
 https_port="${DC_SHARELINK_RIG_HTTPS_PORT:-18743}"
 pf_port="${DC_SHARELINK_RIG_PF_PORT:-18790}"
 min_free_gb="${DC_SHARELINK_RIG_MIN_FREE_GB:-80}"
-baseline="${DC_SHARELINK_RIG_BASELINE:-v1.13.0}"
+baseline="${DC_SHARELINK_RIG_BASELINE:-$(git -C "$repo_root" tag -l 'v*' | previous_minor "$release")}"
 tenant="${DC_SHARELINK_RIG_TENANT:-slrig}"
 customer="acme"
 member_email="sharelink-rig@$tenant.test"
@@ -937,10 +1030,11 @@ registry="localhost:5000"
 registry_container="kind-registry"
 registry_image="registry:3.1.2@sha256:01cd312e67026f06f5d89c3e133a4a9adc7cb9eeb9b1194e0b2954dfd770efd2"
 published_registry="ghcr.io/devicechain-io"
-old_pod="sl-dm-v113"
+old_pod="sl-dm-old"
 
 [[ "$cluster" != devicechain ]] || { echo "refusing: DC_SHARELINK_RIG_CLUSTER=devicechain is the shared developer cluster" >&2; exit 2; }
 [[ "$instance" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || fail "DC_SHARELINK_RIG_INSTANCE must be a DNS label, got '$instance'"
+[[ "$baseline" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "no baseline: this clone has no final release tag below $target_id (git fetch --tags), and DC_SHARELINK_RIG_BASELINE is '${DC_SHARELINK_RIG_BASELINE:-}'"
 
 winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 umask 077
@@ -1129,6 +1223,7 @@ EOF
 
 cmd_up() {
   need kind; need kubectl; need docker; need jq; need curl; need openssl; need gh
+  ! skips_minor "$baseline" "$target_id" || fail "$baseline -> $target_id skips a minor release, which dcctl refuses: unset DC_SHARELINK_RIG_BASELINE or name a release of the minor before"
   disk_guard
   create_cluster
   ensure_registry
@@ -1380,12 +1475,14 @@ save_old_pod_spec() {
        | .volumes |= map(select(.name | startswith("kube-api-access-") | not))
        | .containers |= map(.volumeMounts |= ((. // []) | map(select(.name | startswith("kube-api-access-") | not))))
        | .restartPolicy = "Always")}' >"$state_dir/old-dm-pod.json"
-  [[ "$(jq -r '.spec.containers[0].image' "$state_dir/old-dm-pod.json")" == *":$baseline" ]] ||
+  [[ "$(image_tag "$(jq -r '.spec.containers[0].image' "$state_dir/old-dm-pod.json")")" == "$baseline" ]] ||
     fail "the dashboard-management pod copied is not on $baseline: $(jq -r '.spec.containers[0].image' "$state_dir/old-dm-pod.json")"
 }
+# old_pod_start [image]: the old pod started afresh, on the baseline's published image or (N7) on another.
 old_pod_start() {
   k -n "$namespace" delete pod "$old_pod" --ignore-not-found --wait=true >/dev/null
-  k -n "$namespace" create -f "$(winpath "$state_dir/old-dm-pod.json")" >/dev/null
+  jq --arg i "${1:-}" 'if $i == "" then . else .spec.containers[0].image = $i end' "$state_dir/old-dm-pod.json" |
+    k -n "$namespace" create -f - >/dev/null
 }
 old_pod_state() {
   k -n "$namespace" get pod "$old_pod" -o json 2>/dev/null |
@@ -1574,37 +1671,38 @@ flood() {
 # Images for the planted defects, built in the work directory
 # ---------------------------------------------------------------------------
 
-# source_tree: the source of the release under test, extracted fresh under $state_dir/src (the
-# published tag, or HEAD with this tree's uncommitted backend changes: the images under test were built
+# source_tree [tag]: the source of that release, or of the release under test, extracted fresh under
+# $state_dir/src (the published tag, or HEAD with this tree's uncommitted backend changes: the images under test were built
 # from the working tree). Every directory go.work names comes with it, so the workspace resolves.
 source_tree() {
-  local ref="${release:-HEAD}" src="$state_dir/src" dirs
+  local tag="${1:-$release}" src="$state_dir/src" dirs ref
+  ref="${tag:-HEAD}"
   rm -rf "$src"
   mkdir -p "$src"
-  if [[ -n "$release" ]]; then
-    git -C "$repo_root" rev-parse -q --verify "refs/tags/$release" >/dev/null ||
-      git -C "$repo_root" fetch -q origin "refs/tags/$release:refs/tags/$release" || fail "cannot fetch tag $release to build its planted images"
+  if [[ -n "$tag" ]]; then
+    git -C "$repo_root" rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
+      git -C "$repo_root" fetch -q origin "refs/tags/$tag:refs/tags/$tag" || fail "cannot fetch tag $tag to build its planted images"
   fi
   mapfile -t dirs < <(git -C "$repo_root" show "$ref:go.work" | awk '/^use[[:space:]]*\(/ { u = 1; next } u && /^\)/ { u = 0 } u { print } /^use[[:space:]]+[^(]/ { print $2 }' |
     sed -E 's#^[[:space:]]*\./##; s#/.*##; s#[[:space:]]*$##' | sort -u)
   ((${#dirs[@]} > 0)) || fail "go.work at $ref names no module"
   git -C "$repo_root" archive "$ref" -- "${dirs[@]}" go.work go.work.sum .ko.yaml | tar -x -C "$src"
-  if [[ -z "$release" ]] && ! git -C "$repo_root" diff --quiet HEAD -- backend; then
+  if [[ -z "$tag" ]] && ! git -C "$repo_root" diff --quiet HEAD -- backend; then
     git -C "$repo_root" diff HEAD -- backend | (cd "$src" && git apply) || fail "could not carry the working tree's changes into the planted source"
   fi
   printf '%s' "$src"
 }
 
-# build_planted_dm <N>: dashboard-management with defect N planted, pushed to the local registry; prints
-# the image.
+# build_planted_dm <N> [tag]: that release's dashboard-management (default: the one under test) with defect
+# N planted, pushed to the local registry; prints the image.
 build_planted_dm() {
-  local n="$1" src mod tag
-  src="$(source_tree)"
+  local n="$1" of="${2:-$target_id}" src mod tag
+  src="$(source_tree "${2:-}")"
   mod="$src/backend/services/dashboard-management"
-  "plant_${n,,}" "$mod" || fail "$n could not be planted into $target_id's dashboard-management (the source moved)"
+  "plant_${n,,}" "$mod" || fail "$n could not be planted into $of's dashboard-management (the source moved)"
   tag="sl-${n,,}-$(date -u +%Y%m%dT%H%M%SZ)"
   ensure_registry
-  say "building dashboard-management of $target_id with $n planted, as $registry/sharelink-rig-dm:$tag" >&2
+  say "building dashboard-management of $of with $n planted, as $registry/sharelink-rig-dm:$tag" >&2
   (cd "$mod" && go build ./... && KO_DOCKER_REPO="$registry/sharelink-rig-dm" \
     "$repo_root/hack/ko-build.sh" --bare --tags "$tag" --platform linux/amd64 ./ >/dev/null) >&2 || fail "the planted dashboard-management ($n) did not build"
   rm -rf "${src:?}"
@@ -1783,26 +1881,26 @@ restore_instance_secret() {
 
 dm_logs_since() { k -n "$namespace" logs -l "$(selector_of "$namespace" dashboard-management)" --all-containers --tail=-1 --since-time="$1" 2>/dev/null || true; }
 
-# hazard <label>: a link is issued and opens (200), the OLD pod re-saves the same audience, and HZ is the
+# resave <label>: a link is issued and opens (200), the OLD pod re-saves the same audience, and HZ is the
 # link's status afterwards. Run in the main shell: a premise that fails must end the rig, never read as a
 # red judge.
 HZ=""
-hazard() {
+resave() {
   local l="$1" code
-  issue_link "hazard-$l"
-  code="$(pub "hz-$l-before" POST "hazard-$l" "$(body_for dashboard)")"
+  issue_link "resave-$l"
+  code="$(pub "hz-$l-before" POST "resave-$l" "$(body_for dashboard)")"
   need_http "$l: the link opens before the re-save" "$code" 200
   refresh_token
   old_pod_share
   need_eq "$l: the old pod re-saves the audience" "$OPS" "200 $board"
-  HZ="$(pub "hz-$l-after" POST "hazard-$l" "$(body_for dashboard)")"
+  HZ="$(pub "hz-$l-after" POST "resave-$l" "$(body_for dashboard)")"
 }
 
 s_roll() {
   stage_begin S-ROLL "a live $baseline -> $target_id rollout with sharing off, then on"
   local tag sel rc out ev_s samples=0 notready=0 overlap=0 during="" upid s
   tag="$(image_of dashboard-management)"
-  [[ "$tag" == *":$baseline" ]] || fail "S-ROLL needs the instance on $baseline, and its dashboard-management runs $tag: run 'down' then 'up' (S-ROLL's first half is the upgrade itself)"
+  [[ "$(image_tag "$tag")" == "$baseline" ]] || fail "S-ROLL needs the instance on $baseline, and its dashboard-management runs $tag: run 'down' then 'up' (S-ROLL's first half is the upgrade itself)"
   [[ -s "$state_dir/seeded" ]] || fail "the seed is missing: run 'up'"
   ensure_target
 
@@ -1828,7 +1926,7 @@ s_roll() {
     samples=$((samples + 1))
     [[ "$s" == "ready=true restarts=0"* ]] || notready=$((notready + 1))
     if ((overlap == 0)) && [[ -n "$(k -n "$namespace" get pods -l "$sel" -o json 2>/dev/null | jq -r --arg t ":$target_tag" \
-      '.items[] | select(.spec.containers[0].image | endswith($t)) | select(any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .metadata.name')" ]]; then
+      '.items[] | select(.spec.containers[0].image | sub("@.*$"; "") | endswith($t)) | select(any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .metadata.name')" ]]; then
       overlap=1
       refresh_token
       old_pod_share
@@ -1841,6 +1939,9 @@ s_roll() {
   wait "$upid" || rc=$?
   redact <"$state_dir/upgrade.log" | tail -25 | sed 's/^/    | /'
   green "the upgrade" j_rc "dcctl install + upgrade to $target_id" "$rc" 0
+  green "the release under test is running" j_same "dashboard-management tag" "$(image_tag "$(image_of dashboard-management)")" "$target_tag"
+  note "dashboard-management: $(image_of dashboard-management)"
+  note "frontend: $(image_of frontend)"
   green "the overlap happened" j_same "a $target_id pod Ready while the old pod served" "overlap=$overlap" "overlap=1"
   green "the old pod was watched" j_count_ge "old-pod readiness samples during the rollout" "$samples" 3
   green "the old pod stayed Ready" j_count_eq "old-pod samples not Ready during the rollout" "$notready" 0
@@ -1916,20 +2017,30 @@ s_roll() {
   green "history holds buckets for both series" j_count_eq "series with at least one bucket" \
     "$(jq '[.data.sharedHistory[] | select((.buckets | length) >= 1)] | length' "$ev/history.b")" 2
 
-  say "the documented hazard: an old pod re-saves the audience while sharing is on"
+  say "the $baseline pod re-saves an unchanged audience while sharing is on"
   old_pod_start
-  green "old pod for the hazard" j_pod_ready "old pod (sharing on)" "$(old_pod_settle 240)"
-  hazard clean
-  green "THE HAZARD IS VISIBLE" j_http "the link after the old pod re-saved the audience" "$HZ" 404
+  green "old pod with sharing on" j_pod_ready "old pod (sharing on)" "$(old_pod_settle 240)"
+  resave clean
+  green "the link outlives the old pod's re-save" j_http "the link after the old pod re-saved the audience" "$HZ" 200
+  green "and still serves the board" j_same "payload title" "$(jq -r '.data.sharedDashboard.payload.title // empty' "$ev/hz-clean-after.b" 2>/dev/null)" "$board_title"
 
-  say "N6: OpenShareLink without its ShareSince comparison"
+  say "N7: the old pod replaces the audience instead of keeping it (what v1.13 did)"
   local planted_img
+  planted_img="$(build_planted_dm N7 "$baseline")"
+  old_pod_start "$planted_img"
+  green "old pod with N7 planted" j_pod_ready "old pod (N7)" "$(old_pod_settle 240)"
+  resave n7
+  expect_red N7 ended "the link after an old pod replaced the audience" j_http "the link after the old pod re-saved the audience" "$HZ" 200
+  need_n7_ended "$HZ"
+  green "A MOVED SHARE INSTANT ENDS THE LINK" j_http "the link after its share instant moved" "$HZ" 404
+
+  say "N6: OpenShareLink without its ShareSince comparison, under the same N7 re-save"
   planted_img="$(build_planted_dm N6)"
   dm_restore_to="$(image_of dashboard-management)"
   set_image dashboard-management "$planted_img"
   refresh_token
-  hazard n6
-  expect_red N6 survives "the link after the old pod re-saved the audience, ShareSince unchecked" j_http "the link after the old pod re-saved the audience" "$HZ" 404
+  resave n6
+  expect_red N6 survives "the link after its share instant moved, ShareSince unchecked" j_http "the link after its share instant moved" "$HZ" 404
   need_n6_survived "$HZ" "$(jq -r '.data.sharedDashboard.payload.title // empty' "$ev/hz-n6-after.b" 2>/dev/null)" "$board_title"
   set_image dashboard-management "$dm_restore_to"
   dm_restore_to=""

@@ -315,34 +315,79 @@ func forceDispatchReceiptOverlap(t *testing.T, first, second *gorm.DB) (awaitCon
 }
 
 func TestLockedControlJournalCannotDelayEffectsOnPostgres(t *testing.T) {
-	api := newPostgresApi(t)
+	const watchdog = 15 * time.Second
+	api := newPostgresApiOn(t, "dccmdlockedjournal")
 	live, err := api.RDB.Database.DB()
 	require.NoError(t, err)
 	live.SetMaxOpenConns(1)
+
+	// The lock stays in place through both effects. The writer's watchdog must outlast theirs.
+	lockCtx, cancelLock := context.WithTimeout(core.WithSystemContext(t.Context()), 2*time.Minute)
+	defer cancelLock()
+	ctx := as(core.WithTenant(t.Context(), "blocked-audit"), personClaims())
+	api.ControlJournal = controljournal.NewForLockTest(api.RDB, controljournal.StageCommandEnqueue, 2*time.Minute)
+	t.Cleanup(func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), watchdog)
+		defer cancel()
+		require.NoError(t, api.ControlJournal.Close(closeCtx))
+	})
+
+	setupCtx, cancelSetup := context.WithTimeout(lockCtx, watchdog)
+	defer cancelSetup()
+	writer := api.ControlJournal.EvidenceDB(core.WithTenant(setupCtx, "blocked-audit"))
+	require.NotNil(t, writer)
+	var writerPID int
+	require.NoError(t, writer.Raw("SELECT pg_backend_pid()").Row().Scan(&writerPID), "warm the journal writer connection")
 	locker, pool, err := rdb.OpenAuxiliaryPostgres(api.RDB.Database, 1)
 	require.NoError(t, err)
 	defer pool.Close()
-	tx := locker.WithContext(core.WithSystemContext(context.Background())).Begin()
+	tx := locker.WithContext(lockCtx).Begin()
+	require.NoError(t, tx.Error, "begin the journal locker transaction")
 	defer tx.Rollback()
-	require.NoError(t, tx.Exec(`LOCK TABLE "command-delivery".control_admission_journal IN ACCESS EXCLUSIVE MODE`).Error)
-	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
-	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	require.NoError(t, tx.WithContext(setupCtx).Exec(`LOCK TABLE "command-delivery".control_admission_journal IN ACCESS EXCLUSIVE MODE`).Error,
+		"lock the journal table")
+	cancelSetup()
+
+	// The wait start distinguishes one continuous wait from a later query on the same connection.
+	waitStart := func(probeCtx context.Context) sql.NullTime {
+		t.Helper()
+		var start sql.NullTime
+		err := tx.WithContext(probeCtx).Raw(`SELECT (SELECT waitstart FROM pg_catalog.pg_locks
+			WHERE pid = ? AND relation = '"command-delivery".control_admission_journal'::regclass
+			  AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`, writerPID).Row().Scan(&start)
+		require.NoError(t, err, "probe SQL for journal writer PID %d", writerPID)
+		return start
+	}
 	require.True(t, api.ControlJournal.Try(controljournal.Row{
 		TenantId: "blocked-audit", Stage: controljournal.StageCommandEnqueue, EffectID: "blocked",
 	}))
-	require.Eventually(t, func() bool {
-		var waiting bool
-		return tx.Raw(`SELECT EXISTS (SELECT 1 FROM pg_locks
-			WHERE relation = '"command-delivery".control_admission_journal'::regclass AND NOT granted)`).Scan(&waiting).Error == nil && waiting
-	}, 2*time.Second, 10*time.Millisecond)
-	ctx := as(core.WithTenant(context.Background(), "blocked-audit"), personClaims())
-	ctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
-	defer cancel()
-	cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "with-locked-journal", DeviceToken: "pump", Name: "reboot"})
-	require.NoError(t, err)
-	_, won, err := api.MarkSent(ctx, cmd.ID)
-	require.NoError(t, err)
-	require.True(t, won)
+	probeCtx, cancelProbe := context.WithTimeout(lockCtx, watchdog)
+	defer cancelProbe()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	var blockedSince sql.NullTime
+	for !blockedSince.Valid {
+		select {
+		case <-probeCtx.Done():
+			t.Fatalf("journal writer PID %d never waited on the journal locker: %v", writerPID, probeCtx.Err())
+		case <-poll.C:
+			blockedSince = waitStart(probeCtx)
+		}
+	}
+	poll.Stop()
+
+	createCtx, cancelCreate := context.WithTimeout(ctx, watchdog)
+	defer cancelCreate()
+	cmd, err := api.CreateCommand(createCtx, &CommandCreateRequest{Token: "with-locked-journal", DeviceToken: "pump", Name: "reboot"})
+	require.NoError(t, err, "CreateCommand while journal writer PID %d waits", writerPID)
+	require.Equal(t, blockedSince, waitStart(lockCtx), "journal writer's wait changed during CreateCommand")
+
+	markCtx, cancelMark := context.WithTimeout(ctx, watchdog)
+	defer cancelMark()
+	_, won, err := api.MarkSent(markCtx, cmd.ID)
+	require.NoError(t, err, "MarkSent while journal writer PID %d waits", writerPID)
+	require.True(t, won, "MarkSent did not win the dispatch claim")
+	require.Equal(t, blockedSince, waitStart(lockCtx), "journal writer's wait changed during MarkSent")
 }
 
 func TestQueuedControlReceiptCannotSurviveTenantReuseOnPostgres(t *testing.T) {

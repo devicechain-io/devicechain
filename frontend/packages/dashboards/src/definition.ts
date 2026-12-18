@@ -241,6 +241,7 @@ function parseSlots(raw: unknown): Record<string, SlotDefinition> | undefined {
     // erase the hierarchy on every load.
     const scope = parseScope(spec.scope);
     if (scope) slot.scope = scope;
+    if (type === 'device' && !scope && spec.boardPicker === true) slot.boardPicker = true;
     const candidates = parseCandidates(spec.candidates);
     if (candidates) slot.candidates = candidates;
     slots[name] = slot;

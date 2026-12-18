@@ -28,9 +28,10 @@ package that has no row and no written reason, so a new reader cannot be added s
 
 FAIL SAFE, NOT FAIL QUIET
 -------------------------
-Everything runs when: the event is not a pull_request (merge_group, schedule, workflow_dispatch;
-a push to main is the one exception, see CACHE WARM-UP), go.work, go.work.sum, any go.mod or go.sum, .github or hack changed, a changed file sits outside
-every module and matches neither a READERS row nor an INERT glob, the diff cannot be computed or
+All modules run on merge_group (plain tests), schedule and workflow_dispatch (full race).
+A push to main warms caches. A pull request selects all modules when workspace or module metadata,
+.github or hack changed, a file sits outside every module and matches neither a READERS row nor an
+INERT glob, the diff cannot be computed or
 is empty, or the selection raises. Each of those prints the reason it ran everything. A module that
 is skipped is printed with the reason it was skipped. Nothing is capped.
 
@@ -46,9 +47,9 @@ without it, and it runs by name in a leg of its own, so it still runs exactly on
 
 CACHE WARM-UP
 -------------
-A push to main plans only the cache-saving legs (the `cache_save` leg of each cache group) and the
-frontend job: every commit on main arrived through the merge queue, whose merge_group run ran
-everything on the identical tree, and what the push run still owes pull requests is the caches
+A push to main plans the `cache_save` leg of each Go cache group and the frontend and fleet-runner
+jobs: every commit on main arrived through the merge queue, whose merge_group run tested
+every package on the identical tree, and what the push run still owes pull requests is the caches
 they restore, which only a run on main can save. See plan_mode and cache_warm.
 """
 import fnmatch
@@ -114,6 +115,14 @@ DOCS_DEPLOY = [
     "docs/i18n/*/docusaurus-plugin-content-docs/current/deployment/**",
 ]
 READERS = [
+    # integration_test.go copies the integration runner and its helpers into a fixture workspace and
+    # plants a failing, a hanging and a green integration test under it.
+    ("backend/core", "test/cidiagnostics", [
+        "hack/integration-tests.sh",
+        "hack/list-workspace-modules.sh",
+        "hack/ci-test-inventory.py",
+        "hack/silent-skip-allowlist.txt",
+    ], [], "integration_test.go"),
     # Evaluate the shipped lease queries whenever either the board or its PromQL fixtures change.
     ("backend/tools/promqlguard", ".", [
         "deploy/helm/devicechain/dashboards/messaging.json",
@@ -152,7 +161,8 @@ READERS = [
         "backend/core/rdb/postgres.go",
         "backend/broker/dc-nats-server/main.go",
         "backend/broker/dc-nats-server/go.mod",
-        # executor_apiserver_test.go installs the release CRDs in envtest.
+        # executor_apiserver_test.go and executor_absence_apiserver_test.go install the release
+        # CRDs in envtest.
         "backend/k8s/config/crd/bases/**",
         # instance_coexistence_test.go installs the shared v1.15 Instance CRD.
         "backend/k8s/testdata/v1.15/core.devicechain.io_instances.yaml",
@@ -201,6 +211,7 @@ READERS = [
     ("backend/cli", "failedevents", ["backend/services/event-management/graphql/**"], [], "failedevents/*_test.go"),
     ("backend/cli", "intent", ["backend/services/automation/graphql/**"], [], "intent/client_test.go, preview_test.go, read_test.go, watch_test.go, write_test.go: the served automation SDL"),
     ("backend/cli", "sim", ["backend/sims/dc-simulator/sim/handshake.go"], [], "sim/handshake_lockstep_test.go:30"),
+    ("backend/cli", "internal/prepr", ["hack/pre-pr.sh"], [], "internal/prepr/main_test.go:25"),
     # core/test walks every .go file in the repository (logsink, defaultorder, sharedcache, ...).
     ("backend/core", "test", ["**/*.go", "go.work"], [], "test/*_repo_test.go"),
     # The fence's live-suite gate and its no-consumer guard: the CI script and allow-list it
@@ -260,6 +271,7 @@ READERS = [
         "backend/cli/bootstrap/brokerimage.go",
         "deploy/helm/devicechain/templates/_helpers.tpl",
         "deploy/helm/devicechain/Chart.yaml",
+        "deploy/helm/devicechain-fleet/templates/provider.yaml",
         "deploy/local/build-images.sh",
         "deploy/opentofu/modules/nats/main.tf",
         "**/RUNBOOK.md",
@@ -268,6 +280,8 @@ READERS = [
     # executor_security_test.go walks every Helm manifest for requester bindings
     # and the chart templates for accidental executor installation.
     ("backend/k8s", "config", ["deploy/helm/**"], [], "config/executor_security_test.go; config/fleetmanager_chart_test.go"),
+    # The fleetpg chart-login test applies the provider grants from the chart README's sql block.
+    ("backend/fleet", "provider", ["deploy/helm/devicechain-fleet/README.md"], [], "provider/adoption_fleetpg_test.go"),
     # Both tests copy/read the current CLI refusal probe; git baseline trees are
     # mocked temporary fixtures, not additional current-tree dependencies.
     ("backend/k8s", "executor", ["backend/cli/bootstrap/foundation_probe_test.go"], [], "executor/foundation_test.go, executor/foundation_execution_test.go"),
@@ -367,7 +381,7 @@ READERS = [
         "backend/services/outbound-connectors/graphql/**",
         "backend/services/notification-management/graphql/**",
         "backend/services/update-management/graphql/**",
-    ], [], "scenarioverify/documents_test.go:21"),
+    ], [], "scenarioverify/documents_test.go:21; scenarioverify/reader_preview_test.go:34"),
     # scenarioverify/rig_s7_test.go:17 extracts the rig's OAuth-client cleanup from hack/harborpulse-rig.sh and runs it.
     ("backend/sims/dc-simulator", "scenarioverify", ["hack/harborpulse-rig.sh"], [], "scenarioverify/rig_s7_test.go:17"),
     ("backend/sims/dc-simulator", "updater", ["backend/core/ota/testdata/**"], [], "updater/*_test.go"),
@@ -384,6 +398,7 @@ READERS = [
     ("backend/tools/docsgql", "sdlcompat", [SDL], [], "sdlcompat/sdlcompat_test.go:17"),
     ("backend/tools/docsgql", "sdldesc", [SDL, "backend/services/**/*.go", "docs/**"], [], "sdldesc/sdldesc_test.go:18,241, sdldesc/preview_test.go (versioning-policy and graphql-api pages, all locales)"),
     ("backend/tools/docsgql", "apicompat/jsonschema", ["backend/k8s/config/crd/bases/**"], [], "apicompat/jsonschema/jsonschema_test.go:239"),
+    ("backend/tools/docsgql", "cmd/apicompat", ["backend/k8s/config/crd/bases/**", "backend/k8s/api/**"], [], "cmd/apicompat/instance_test.go (the Instance CRD and its Go types)"),
     # export runs `go test` in backend/core/natsauth through go.work.
     ("backend/tools/docsgql", "apicompat/export", ["backend/core/**", "go.work"], [], "apicompat/export/export.go:46"),
     ("backend/tools/playground", ".", [
@@ -461,12 +476,9 @@ IN_MODULE = {
 SPLITS = {
     "backend/core": {"messaging": 3},
     "backend/services/device-management": {"processor": 3, "model": 2},
-    # 3, not 2: on run 43972121210 the two bootstrap shards took 20.5 and 18.9 min (2.8 min of each is
-    # the `go test -list` compile), the longest legs of the run. A third shard costs one more setup
-    # (~3 min) and brings each to ~13-16 min, under integration (core) at 20.1. device-management's
-    # processor stays at 3: the one test of it that round-robin cannot split runs in a leg of its
-    # own (ALONE below), which a fourth shard could not have done.
-    "backend/cli": {"bootstrap": 3},
+    # The three bootstrap PR legs took 26.7, 20.1 and 23.6 minutes at p50. With
+    # 2–4 minutes of setup per runner, six evenly loaded legs model at 13–14 minutes.
+    "backend/cli": {"bootstrap": 6},
     "backend/services/user-management": {"identity": 2},
     "backend/services/event-processing": {"internal/detect/core": 2},
 }
@@ -772,6 +784,7 @@ FRONTEND_INPUTS = [
     "backend/services/user-management/basemap/**",       # basemap/placeholders.test.ts:50
     "backend/services/user-management/iam/tierconfig.go",  # admin/tiers/tierConfig.test.ts:191
     "backend/core/governance/**",                        # admin/tiers/tierConfig.test.ts:190-225
+    "backend/fleet/provider/openapi.yaml",                # apps/fleet/scripts/generate.mjs reads it
     "docs/src/**",                                       # packages/brand/tools/verify.mjs:107
     "deploy/helm/**",
     "deploy/nginx.conf",
@@ -782,9 +795,8 @@ FRONTEND_INPUTS = [
     "package.json",
     "package-lock.json",
 ]
-# The `fleet-runner` job (backend/fleet/tofurun against a real OpenTofu and PostgreSQL, then the runner
-# image built for real): what it builds from or runs against. The image copies backend/fleet, backend/core's
-# go.mod and go.sum, the fleet roots and the shared gke-cluster module; the count check is its gate.
+# Both fleet-runner legs share a plan, so changes to any input run the real OpenTofu/PostgreSQL tests
+# and the image checks. Main also runs both legs to seed the caches that later queue runs restore.
 FLEET_RUNNER_INPUTS = [
     "backend/fleet/**",
     "backend/core/go.mod",
@@ -792,6 +804,9 @@ FLEET_RUNNER_INPUTS = [
     "deploy/fleet/**",
     "deploy/opentofu/modules/gke-cluster/**",
     "hack/check-fleetpg-count.sh",
+    "hack/go-mod-download.sh",
+    "hack/list-workspace-modules.sh",
+    "hack/ci-docker-mirror.sh",
     "go.work",
     "go.work.sum",
     ".gitignore",
@@ -897,9 +912,10 @@ def tui_windows_verdict(s, files, graph):
 
 
 # ---------------------------------------------------------------------------------------------
-# The `migrations` and `migrations-timescaledb-next` jobs: what they run, so what can change them.
+# The three `migrations` matrices and their replay parts share one verdict. PRs use
+# these roots, full plans run every part, and the push-to-main cache plan skips them.
 # ---------------------------------------------------------------------------------------------
-# Both jobs run hack/migration-diff.sh verify, and that script runs exactly these Go roots
+# All parts run hack/migration-diff.sh verify. The script runs these Go roots
 # against a real TimescaleDB (see the script for each):
 #   - backend/tools/migrationdiff: `go run .` (verify, coverage, replay) and
 #     `go test -tags integration ./...` (the tenant-purge drill);
@@ -922,11 +938,13 @@ MIGRATION_ROOTS = [
     (F6S_MIGRATION_ROOT, False, False),
 ]
 # Other inputs: the operand image the jobs build and launch, and the fleet module, whose tagged
-# real-Postgres suite runs outside MIGRATION_ROOTS. That suite exercises core/approval through
-# fleet/commitpoint. hack/** (migration-diff.sh,
+# real-Postgres suite runs in replay-fleet outside MIGRATION_ROOTS. That suite exercises core/approval through
+# fleet/commitpoint, and fleet/provider's chart-login test applies the grants in the fleet chart
+# README. hack/** (migration-diff.sh,
 # check-duplicate-indexes.sh, docker-pull.sh, go-mod-download.sh), .github/**, go.work and every
 # go.mod/go.sum already run everything, so they need no row here.
-MIGRATION_INPUTS = ["deploy/images/timescaledb/**", "backend/fleet/**", "backend/core/approval/**"]
+MIGRATION_INPUTS = ["deploy/images/timescaledb/**", "backend/fleet/**", "backend/core/approval/**",
+                    "deploy/helm/devicechain-fleet/README.md"]
 
 # ---------------------------------------------------------------------------------------------
 # The `image-smoke` legs: one ko build per image module, so what can change one.
@@ -1060,8 +1078,8 @@ def migrations_verdict(s, files, graph):
 # requires it, whole, on every pull request. On a pull request the race step therefore covers
 # only the packages that hold a changed file and the packages that DIRECTLY import one of them
 # (through their code or their tests), across modules. The plain `go test` step is untouched: it
-# still runs every package of every selected leg. Every other event races everything, and the
-# merge queue's full run is the net for a race this narrower scope does not reach.
+# still runs every package of every selected leg. The queue skips race. Scheduled and dispatched runs cover
+# every eligible module, including races a pull request's narrower scope does not reach.
 #
 # 🔴 WHY ONE LEVEL OF IMPORTERS AND NOT THE CLOSURE. Replayed over 80 merged pull requests (70
 # of them narrowable) with the measured per-leg race minutes, direct importers cut the race minutes
@@ -1070,7 +1088,7 @@ def migrations_verdict(s, files, graph):
 # most of the workspace. A race lives in code that runs
 # concurrently, and the tests most likely to drive a changed package's code concurrently are its
 # own and those of the packages written against its API, its direct importers. A race reachable
-# only through a deeper chain surfaces on the merge queue's full run instead: that is the tradeoff the
+# only through a deeper chain surfaces on a full scheduled or dispatched run: that is the tradeoff the
 # maintainer accepted, for this step only. Widening to the closure is a change to race_select's
 # importer loop alone.
 #
@@ -1134,10 +1152,13 @@ def race_select(ws, s, files, graph):
         s.race_why = "full: the race selection failed (%s: %s)" % (type(e).__name__, e)
 
 
-def apply_race(s, go):
+def apply_race(s, go, event):
     """Annotate each go leg with race_scope (all | changed | none) and race_pkgs."""
     for leg in go:
         leg["race_scope"], leg["race_pkgs"] = "all", ""
+        if event == "merge_group":
+            leg["race_scope"] = "none"
+            continue
         if s.race is None or s.full:
             continue
         m = leg["module"]
@@ -1452,7 +1473,7 @@ def has_integration(module, pkg):
     return False
 
 
-def plan(ws, s, integration_plan, smoke_all=(), files=()):
+def plan(ws, s, integration_plan, smoke_all=(), files=(), event="pull_request"):
     """(go legs, integration legs, smoke legs). A draft pull request plans none of the three: they
     run when it is marked ready for review, and ci-complete fails a draft run (see ci.yml)."""
     if s.draft:
@@ -1464,7 +1485,7 @@ def plan(ws, s, integration_plan, smoke_all=(), files=()):
             go.extend(legs_for(m))
         elif m in s.readers:
             go.extend(legs_for(m, list(s.readers[m])))
-    apply_race(s, go)
+    apply_race(s, go, event)
     integ_modules = set(s.modules)
     for m, pkgs in s.readers.items():
         if any(has_integration(m, p) for p in pkgs):
@@ -1540,7 +1561,7 @@ def full_selection(ws, why):
 # A push to main is a CACHE WARM-UP, not a test run.
 # ---------------------------------------------------------------------------------------------
 # Every commit on main arrives through the merge queue, and the merge_group run that let it in
-# ran everything (below) on exactly the tree that lands: the queue tests each entry on a temporary
+# tested every package on exactly the tree that lands: the queue tests each entry on a temporary
 # commit of main plus the entries ahead of it plus itself, and with ALLGREEN grouping main only
 # advances to commits whose run passed. Running the whole suite again on the push (~460
 # job-minutes) tests an identical tree a second time and takes runners from the queue and from
@@ -1572,7 +1593,7 @@ def plan_mode(event, ref):
 
 def cache_warm(s, go, integ, smoke):
     """Trim a FULL plan to its cache-saving legs: the `cache_save` leg of each cache group, plus the
-    frontend job (the npm and Playwright caches). Refuses anything but exactly one saver per group."""
+    frontend and fleet-runner jobs. Refuses anything but exactly one Go saver per group."""
     groups = {g["cache_group"] for g in go}
     kept = [g for g in go if g["cache_save"]]
     if not kept:
@@ -1584,27 +1605,27 @@ def cache_warm(s, go, integ, smoke):
         raise RuntimeError("a cache-saving leg must be its module's full static leg, raced in full")
     s.full = False
     s.cache_warm = True
-    s.reasons = ["a push to main: the merge queue's merge_group run already ran the full suite on this exact tree, "
+    s.reasons = ["a push to main: the merge queue's merge_group run already tested every package on this exact tree, "
                  "so this run only saves the caches pull requests restore (dispatch the workflow for a full run)"]
     s.frontend, s.frontend_why = True, "runs: a push to main saves the npm and Playwright caches, and only this job saves them"
     s.migrations, s.migrations_why = False, "skipped: a push to main only warms caches (the merge queue ran them on this tree)"
-    s.fleet_runner, s.fleet_runner_why = False, "skipped: a push to main only warms caches (the merge queue ran it on this tree)"
+    s.fleet_runner, s.fleet_runner_why = True, "runs: a push to main saves the fleet-runner Go, OpenTofu and image caches"
     s.tui_windows, s.tui_windows_why = False, "skipped: a push to main only warms caches (the merge queue ran it on this tree)"
     s.race_why = "full on every cache-saving leg"
     s.smoke_why = {m: "skipped: a push to main only warms caches" for m in getattr(s, "smoke_why", {})}
     return kept, [], []
 
 
-def check_full(ws, s, go, integ, integration_plan, smoke, smoke_all):
-    """A full, non-draft plan runs every module, integration leg, image, migrations and tui-windows, raced in full."""
+def check_full(ws, s, go, integ, integration_plan, smoke, smoke_all, event):
+    """A full, non-draft plan runs every module, integration leg, image, migrations and tui-windows, with the event's race scope."""
     if len({g["module"] for g in go}) != len(ws.dirs):
         raise RuntimeError("a full run planned %d modules of %d" % (len({g["module"] for g in go}), len(ws.dirs)))
     if len(integ) != len(integration_plan):
         raise RuntimeError("a full run planned %d integration legs of %d" % (len(integ), len(integration_plan)))
     if smoke != smoke_all:
         raise RuntimeError("a full run planned %d image-smoke legs of %d" % (len(smoke), len(smoke_all)))
-    if any(g["race_scope"] != "all" for g in go):
-        raise RuntimeError("a full run narrowed the race step")
+    if any(g["race_scope"] != ("none" if event == "merge_group" else "all") for g in go):
+        raise RuntimeError("wrong race scope for " + event)
     if not s.migrations:
         raise RuntimeError("a full run skipped the migrations jobs")
     if not s.tui_windows:
@@ -1617,9 +1638,11 @@ def event_plan(ws, event, mode, integration_plan, smoke_all):
     warm-up can only ever be a subset of a plan that was shown to be whole."""
     if mode == "pull_request":
         raise RuntimeError("event_plan is not for a pull request")
-    s = full_selection(ws, "the event is %r, not a pull_request: merge_group, schedule and dispatch always run everything" % event)
-    go, integ, smoke = plan(ws, s, integration_plan, smoke_all, [])
-    check_full(ws, s, go, integ, integration_plan, smoke, smoke_all)
+    s = full_selection(ws, "the event is %r, not a pull_request: select every module" % event)
+    go, integ, smoke = plan(ws, s, integration_plan, smoke_all, [], event=event)
+    check_full(ws, s, go, integ, integration_plan, smoke, smoke_all, event)
+    if event == "merge_group":
+        s.race_why = "skipped on the merge queue; the nightly and pre-tag dispatch race every covered module"
     if mode == "cache-warm":
         go, integ, smoke = cache_warm(s, go, integ, smoke)
     if s.draft:
@@ -1670,7 +1693,7 @@ def cmd_plan():
             mark_draft(s)
         go, integ, smoke = plan(ws, s, integration_plan, smoke_all, files)
         if s.full and not s.draft:
-            check_full(ws, s, go, integ, integration_plan, smoke, smoke_all)
+            check_full(ws, s, go, integ, integration_plan, smoke, smoke_all, event)
     report(ws, s, go, integ, integration_plan, smoke, smoke_all)
     print(json.dumps({"go": go, "integration": integ, "smoke": smoke, "frontend": s.frontend, "migrations": s.migrations, "fleet_runner": s.fleet_runner,
                       "tui_windows": s.tui_windows,
@@ -1850,7 +1873,7 @@ def cmd_replay(shas):
     # The image list as discover builds it: every service with a main.go, plus the four fixed images.
     smoke_all = sorted("backend/services/" + d for d in os.listdir(os.path.join(ROOT, "backend", "services"))
                        if os.path.exists(os.path.join(ROOT, "backend", "services", d, "main.go")))
-    smoke_all += ["backend/k8s", "backend/edge/dc-edge-agent", "backend/admin/dc-broker-admin", "backend/broker/dc-nats-server"]
+    smoke_all += ["backend/k8s", "backend/edge/dc-edge-agent", "backend/admin/dc-broker-admin", "backend/broker/dc-nats-server", "backend/fleet"]
     for sha in shas:
         title = subprocess.check_output(["git", "log", "-1", "--format=%h %s", sha], cwd=ROOT, text=True).strip()
         files = changed_files(sha + "^", sha)
@@ -1990,6 +2013,7 @@ def self_test():
         expect(not select(ws, ["backend/core/x.go"]).fleet_runner, "a core Go change that is not go.mod/go.sum skips the fleet runner")
         expect(select(ws, ["backend/core/go.mod"]).fleet_runner, "the image copies core's go.mod: it runs the fleet runner")
         expect(select(ws, ["deploy/fleet/gke-pg/main.tf"]).fleet_runner, "a fleet root change runs the fleet runner")
+        expect(select(ws, ["hack/ci-docker-mirror.sh"]).fleet_runner, "a registry mirror change runs both fleet runner legs")
         print("==> tui-windows (no package graph)")
         expect(select(ws, ["backend/cli/cmd/install_ui.go"]).tui_windows, "the install command's own file runs tui-windows")
         expect(select(ws, ["backend/cli/cmd/testdata/install_golden/help-install.txt"]).tui_windows, "an install golden runs tui-windows")
@@ -2059,6 +2083,8 @@ def self_test():
                 expect(mig("backend/core/rdb/testdata/fixture.sql"), "a fixture under a root package runs them")
                 expect(mig("deploy/images/timescaledb/build.sh"), "the operand image runs them")
                 expect(mig("backend/core/approval/evaluate.go"), "an approval change runs the fleet Postgres suite in migrations")
+                expect(mig("deploy/helm/devicechain-fleet/README.md"), "the fleet chart README holds the grants the fleet Postgres suite applies")
+                expect(mig("backend/fleet/provider/postgres_test.go"), "a fleet package change selects the matrices, including replay-fleet")
                 expect(mig("hack/migration-diff.sh"), "a full selection runs them")
                 expect(mig("backend/core/messaging/m.go", "backend/core/rdb/rdb.go"), "any one reaching file is enough")
                 # THE COUNTERWEIGHTS: "always run" passes every case above.
@@ -2183,7 +2209,7 @@ def self_test():
                 sc = {k: v for k, v in scopes("hack/x.sh").items()}
                 expect(sc and all(v == ("all", "") for v in sc.values()), "a full selection races every leg in full")
                 s_full = full_selection(ws, "push")
-                expect(all(x["race_scope"] == "all" for x in plan(ws, s_full, [])[0]), "a non-pull-request plan races every leg in full")
+                expect(all(x["race_scope"] == "all" for x in plan(ws, s_full, [])[0]), "a full race plan races every leg in full")
                 SPLITS = {"backend/core": {"messaging": 3}}
                 # A deleted package that a root still imports: unknown, so they run.
                 with open(os.path.join(tmp, "backend/core/leaf/l2.go"), "w", encoding="utf-8") as fh:
@@ -2287,13 +2313,13 @@ def self_test():
             expect(not any(g["cache_save"] for g in go if g["module"] == "backend/core" and not g["static"]), "a split shard never saves")
             expect([l["cache_group"] for l in integ] == ["core", "services"], "an integration leg restores its first module's group")
 
-            print("==> event plans: a push to main warms the caches, everything else off a pull request runs everything")
+            print("==> event plans: a push to main warms the caches, the queue skips race and schedule/dispatch run full race")
             expect(plan_mode("pull_request", "refs/pull/1/merge") == "pull_request", "a pull request selects from its diff")
             expect(plan_mode("push", "refs/heads/main") == "cache-warm", "a push to main is a cache warm-up")
             for ev, ref in [("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"), ("workflow_dispatch", "refs/heads/main"),
                             ("workflow_dispatch", "refs/heads/ci/bisect"), ("schedule", "refs/heads/main"),
                             ("push", "refs/heads/release-1.0"), ("push", "refs/tags/v1.0.0"), ("", "")]:
-                expect(plan_mode(ev, ref) == "full", "%s on %s runs everything" % (ev or "(no event)", ref or "(no ref)"))
+                expect(plan_mode(ev, ref) == "full", "%s on %s selects all modules" % (ev or "(no event)", ref or "(no ref)"))
             full_go, full_integ, full_smoke = plan(ws, full_selection(ws, "t"), integ_plan, smoke_all)
 
             def ev_plan(ev, ref):
@@ -2306,14 +2332,16 @@ def self_test():
             expect(go and all(g["cache_save"] and g["static"] and g["race_scope"] == "all" for g in go),
                    "...each one saves, carries the static checks and races in full")
             expect(go == [g for g in full_go if g["cache_save"]], "...and each is the full run's leg, unchanged")
-            expect(integ == [] and sk == [] and not s.migrations and not s.fleet_runner and not s.tui_windows,
-                   "a push to main plans no integration, image-smoke, migrations, fleet-runner or tui-windows job")
+            expect(integ == [] and sk == [] and not s.migrations and not s.tui_windows,
+                   "a push to main plans no integration, image-smoke, migrations or tui-windows job")
+            expect(s.fleet_runner, "a push to main keeps both fleet runner cache writers")
             expect(s.frontend, "a push to main keeps the frontend job (the npm and Playwright caches are saved only there)")
             expect(s.cache_warm and not s.full and not s.draft, "a push to main is reported as a warm-up, not a full run")
             for ev, ref in [("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"), ("workflow_dispatch", "refs/heads/ci/bisect"),
                             ("workflow_dispatch", "refs/heads/main"), ("schedule", "refs/heads/main"), ("push", "refs/heads/release-1.0")]:
                 s, go, integ, sk = ev_plan(ev, ref)
-                expect(go == full_go and integ == full_integ and sk == full_smoke == smoke_all
+                expected_go = [dict(g, race_scope="none") for g in full_go] if ev == "merge_group" else full_go
+                expect(go == expected_go and integ == full_integ and sk == full_smoke == smoke_all
                        and s.full and not s.cache_warm and s.migrations and s.fleet_runner and s.tui_windows and s.frontend and not s.draft,
                        "%s on %s selects everything: %d of %d go legs, %d of %d integration, %d of %d smoke"
                        % (ev, ref, len(go), len(full_go), len(integ), len(full_integ), len(sk), len(smoke_all)))

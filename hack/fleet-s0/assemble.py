@@ -64,20 +64,20 @@ def main(argv):
                 versions.add((p["tofu_version"], p["provider_version"]))
     for run in runs:
         for p in json.load(open(pathlib.Path(run) / "gke.json"))["experiments"]:
-            assert p["id"] not in exps, "duplicate " + p["id"]
+            if not (p["id"] not in exps): raise SystemExit("duplicate " + p["id"])
             exps[p["id"]] = p
             versions.add((p["tofu_version"], p["provider_version"]))
-    assert len(versions) == 1, "runs disagree on tool versions: %s" % versions
+    if not (len(versions) == 1): raise SystemExit("runs disagree on tool versions: %s" % versions)
     tofu, provider = next(iter(versions))
     for id_, run, why in attempted:
-        assert id_ in BLOCKED and id_ not in exps, id_ + ": attempted must be a Tier C id with no verdict"
+        if not (id_ in BLOCKED and id_ not in exps): raise SystemExit(id_ + ": attempted must be a Tier C id with no verdict")
         transcript = (pathlib.Path(run) / "transcript.log").read_bytes()
         when = datetime.datetime.fromtimestamp((pathlib.Path(run) / "transcript.log").stat().st_mtime, datetime.timezone.utc)
         exps[id_] = dict(id=id_, verdict="INCONCLUSIVE", binds=BLOCKED[id_][0],
                          measured=dict(blocked="ATTEMPTED", reason=why), tofu_version=tofu, provider_version=provider,
                          date=when.date().isoformat(), transcript_sha256=hashlib.sha256(transcript).hexdigest())
     for id_, when, ruling in dropped:
-        assert id_ in BLOCKED and id_ not in exps, id_ + ": dropped must be a Tier C id with no verdict"
+        if not (id_ in BLOCKED and id_ not in exps): raise SystemExit(id_ + ": dropped must be a Tier C id with no verdict")
         notice = "DROPPED %s: %s" % (id_, ruling)
         exps[id_] = dict(id=id_, verdict="DROPPED", binds=BLOCKED[id_][0], measured=dict(ruling=ruling,
                          digest_covers="the ruling text, not a transcript"), tofu_version=tofu, provider_version=provider,

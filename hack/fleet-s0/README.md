@@ -37,14 +37,25 @@ after independently verifying that their target projects have been deleted.
 
 **Sandbox mode** (`FLEET_S0_REAPER=sandbox`) replaces the admin project, the canary and the per-name
 deletes with ONE dedicated project swept by the scheduled reaper of `hack/gke-sandbox-reaper`, which
-deletes every cluster older than four hours or without a valid `ttl` label, whoever created it. It
+deletes every cluster whose `ttl` label is missing, invalid or past, whoever created it (a ttl may
+grant at most the reaper's ceiling, eight hours by default, past the cluster's creation; no cluster is
+deleted for its age alone). The project is throwaway BY DESIGN: everything in it is in scope. It
 needs only `FLEET_S0_PROJECT`, `FLEET_S0_LOCATION`, `FLEET_S0_SCHEDULER_LOCATION` (the reaper's region)
 and `FLEET_S0_TEST_IDENTITY`. The preflight refuses to create anything unless that project carries
 `fleet-s0=throwaway` and no lien, the Scheduler job is ENABLED, aimed at this project's reaper job and
 acting as the reaper identity, and both its last scheduled attempt and the job's last execution
-succeeded within `FLEET_S0_REAPER_FRESH_SECONDS` (default 2700). Every cluster the run creates is
-labelled `ttl=<run start + FLEET_S0_RUN_TTL_SECONDS>` (default six hours; the reaper's four-hour age
-ceiling applies regardless). `FLEET_S0_MACHINE_TYPE` and `FLEET_S0_DISK_GB` size every cluster and
+succeeded within `FLEET_S0_REAPER_FRESH_SECONDS` (default 2700), the job is live (not dry-run) with a
+ttl ceiling between one and eight hours, and the run's own ttl is at least 300 seconds and fits under
+that ceiling. Every cluster the run creates is labelled `ttl=<run start + FLEET_S0_RUN_TTL_SECONDS>`
+(default six hours) and `s0run=<run id>`, where the run id is the start second and 48 random bits (a
+pid is no identity in a container, where every run is pid 1). Every delete of a cluster, by a probe or
+on exit, first reads that label back from the cloud and deletes only a cluster carrying this run's id
+(the deletes a probe measures and its tofu destroys included, each retry read again);
+on exit the run lists its own labelled clusters in `FLEET_S0_LOCATION` (never across all locations,
+which answer an unreachable zone with a partial view and exit 0) and deletes only names its own
+experiments create. `FLEET_S0_LOCATION` must name one zone or region (never `-`). No safety check is an
+`assert`, and `PYTHONOPTIMIZE` is unset, so `python -O` strips none of them. A refused run owns nothing, and a same-named cluster of another run is never
+deleted by name. `FLEET_S0_MACHINE_TYPE` and `FLEET_S0_DISK_GB` size every cluster and
 pool (default `e2-standard-2`, 20 GB; `e2-small`, 16 GB is the smallest GKE accepts). Inside a
 container, a short-lived user token handed in through `CLOUDSDK_AUTH_ACCESS_TOKEN_FILE` is accepted
 once `tokeninfo` names a user, never a service account.
@@ -58,16 +69,17 @@ are zonal, one-node fixtures; keep the spike below the spec's 25 USD budget.
 The outer project reaper remains armed on every error.
 
 E-d, E-f, E-h and E-i are instrumented (`instrument.sh`, with their verdict functions in
-`instrument.py`), and each has been run ONCE against a throwaway project under the grants of the IAM
-request. A run that produced no verdict is recorded INCONCLUSIVE with `blocked: "ATTEMPTED"` and its own
-cause; it is rerun only on a new approval. Every other Tier C record stays `blocked: "U2"`. Their
+`instrument.py`). Since 2026-12-16 every Tier C experiment runs in the sandbox project, and the record
+carries a measured verdict for each (E-b and E-e are DROPPED by ruling, replaced by E-b2). A run that
+produced no verdict is recorded INCONCLUSIVE with `blocked: "ATTEMPTED"` and its own cause; `blocked:
+"U2"` no longer applies. Their
 self-tests use scripted CLIs and make no cloud calls; each one shows the probe recording HOLDS, then
 recording FAILS under each scripted defect, then recording NO verdict when its negative control cannot
 fail (exit non-zero, nothing written to `results.jsonl`: INCONCLUSIVE is an absent entry, never a pass).
 
 | Probe | Measures | Negative control (a scripted run must turn it FAILS or void) |
 | --- | --- | --- |
-| E-b2 | Replaces E-b and E-e, DROPPED on 2026-12-16 (an IAM deny policy needs an organization-level role that will not be granted). The allow side instead: `FLEET_S0_CONSOLE_IDENTITY`, holding only the console's intended roles (cluster create/update, no delete), deletes a cluster it does not own and must be refused with a missing-permission error while the cluster stays RUNNING. | The same identity is granted `container.clusters.delete` on THAT cluster only (an IAM condition on `resource.name`), which must not read as project-wide; the same delete must then succeed within `FLEET_S0_IAM_PROPAGATION_SECONDS`, or there is no verdict. An identity that already holds delete gives no verdict; a delete that succeeds without the grant gives FAILS. |
+| E-b2 | Replaces E-b and E-e, DROPPED on 2026-12-16 (an IAM deny policy needs an organization-level role that will not be granted). The allow side instead: `FLEET_S0_CONSOLE_IDENTITY`, which testIamPermissions shows holds cluster create and update but not delete at project level (its whole role set is not measured), deletes a cluster it does not own and must be refused with a missing-permission error while the cluster stays RUNNING. | The same identity is granted `container.clusters.delete` through an IAM condition on the cluster NAME (`resource.name.endsWith('/clusters/s0-e-b2')`, so any location), which must not read as project-wide; the same delete must then succeed within `FLEET_S0_IAM_PROPAGATION_SECONDS`, or there is no verdict. An identity that already holds delete gives no verdict; a delete that succeeds without the grant gives FAILS. |
 | E-d | A kind pod (apiserver pinned to a known issuer, its public JWKS read from `/openid/v1/jwks`, checked to hold no private member, and uploaded with the provider) exchanges its projected token through STS and impersonation. Another KSA subject, a wrong audience and a token forged under a wrong issuer must each be refused. A deleted and recreated same-name KSA is RECORDED, never judged. | Any refused-control accepted gives FAILS. A baseline exchange that is itself refused gives no verdict. |
 | E-f | A runner on a 3-node kind cluster refreshes the full chain (KSA token, STS, access token) and calls the cloud every 5 s. Its node is partitioned both ways, the node deleted, the pod force-deleted (E-l shows the process survives). The three lifetimes are recorded separately with the first 401/403 after the cut. Mode `kind_jwks` only. | The bound `ksa + sts + access + skew` is COMPUTED. A refusal after it, or none, gives FAILS. An uncut runner must still be authorized at or after the bound or there is no verdict. |
 | E-h | Five kill points of a first create (cluster accepted, default pool removal, between cluster and first pool, between pools, after the last pool), each followed by the next plain plan, the next plain apply (must fail ALREADY_EXISTS, no duplicate), and a verified import into a copy of the state. Also: whether the provider deletes after a failed create (30 s create timeout), whether the API id is stable across delete and recreate, and whether `deletion_protection = true` in state makes an orphan cluster delete fail. | A second cluster, a retry that did not fail ALREADY_EXISTS, or an orphan delete not refused gives FAILS. The same orphan delete with protection off must really delete the cluster, or there is no verdict. |

@@ -7,24 +7,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
 func TestMigrationDiffHarnessHost(t *testing.T) {
-	script, err := os.ReadFile("../../../hack/migration-diff.sh")
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
 	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	for _, dir := range []string{"hack", "backend/tools/migrationdiff"} {
-		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	scriptPath := filepath.Join(root, "hack", "migration-diff.sh")
-	if err := os.WriteFile(scriptPath, script, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -45,11 +36,193 @@ func TestMigrationDiffHarnessHost(t *testing.T) {
 					hosts = append(hosts, host)
 				}
 			}
-			want := []string{tc.want, tc.want, tc.want} // verify, coverage, replay
+			want := []string{tc.want, tc.want, tc.want, tc.want} // verify, coverage, both replay parts
 			if !slices.Equal(hosts, want) {
 				t.Errorf("migrationdiff hosts = %q, want %q", hosts, want)
 			}
+			markers := regexp.MustCompile(`(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ migration-diff (start .+|end .+)$`)
+			var phases []string
+			for _, match := range markers.FindAllStringSubmatch(string(out), -1) {
+				phases = append(phases, match[1])
+			}
+			wantPhases := []string{
+				"start verify wall time", "start PostgreSQL setup", "start PostgreSQL readiness", "end PostgreSQL readiness", "end PostgreSQL setup",
+				"start verify stage goldens", "start migrationdiff verify", "end migrationdiff verify", "end verify stage goldens",
+				"start verify stage coverage", "start migrationdiff coverage", "end migrationdiff coverage", "end verify stage coverage",
+				"start verify stage replay", "start migrationdiff replay", "end migrationdiff replay", "end verify stage replay",
+				"start verify stage replay_remaining", "start migrationdiff replay", "end migrationdiff replay", "end verify stage replay_remaining",
+				"start verify stage migration_tests",
+				"start PostgreSQL cleanup", "end PostgreSQL cleanup",
+			}
+			if !slices.Equal(phases, wantPhases) {
+				t.Errorf("phase markers = %q, want %q\n%s", phases, wantPhases, out)
+			}
 		})
+	}
+}
+
+// A zero-exit replay command that produced no database verdict must never
+// publish a completion output for the matrix.
+func TestReplayPartRequiresLiveSummary(t *testing.T) {
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, part, nextStage, suppress, status string }{
+		{"completed", "replay", "bulk_change", "", "0"},
+		{"fleet-completed", "replay-fleet", "fleetpg", "", "0"},
+		{"zero-exit-no-replay", "replay", "bulk_change", "1", "0"},
+		{"fleet-zero-exit-no-replay", "replay-fleet", "fleetpg", "1", "0"},
+		{"nonzero-exit-with-summary", "replay", "bulk_change", "", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "outputs")
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", migrationDiffHostFixture, "bash", filepath.ToSlash(scriptPath), "", tc.part)
+			cmd.Env = append(cmd.Environ(), "NO_REPLAY_SUMMARY="+tc.suppress, "REPLAY_STATUS="+tc.status, "GITHUB_OUTPUT="+output)
+			log, err := cmd.CombinedOutput()
+			data, readErr := os.ReadFile(output)
+			if err == nil || !os.IsNotExist(readErr) {
+				t.Fatalf("unfinished verify part: exit %v, output %q, log\n%s", err, data, log)
+			}
+			if missing := strings.Contains(string(log), "missing or duplicate replay verdict"); missing != (tc.suppress != "") {
+				t.Errorf("unexpected summary verdict for %s:\n%s", tc.part, log)
+			}
+			// The witnesses on replay start independently. FleetPG remains serial.
+			wantNext := tc.part == "replay" || (tc.suppress == "" && tc.status == "0")
+			if reached := strings.Contains(string(log), "Starting verify stage "+tc.nextStage); reached != wantNext {
+				t.Errorf("unexpected next stage for %s:\n%s", tc.part, log)
+			}
+		})
+	}
+}
+
+func TestReplayWorkers(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq is required for the real FleetPG count check")
+	}
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, plant, want string }{
+		{"clean", "", ""},
+		{"replay fails with a verdict", "replay", "verify workers failed: replay exit 1, witnesses exit 0"},
+		{"witness fails with named passes", "permit", "verify workers failed: replay exit 0, witnesses exit 1"},
+		{"missing named witness", "storage", "did not pass OldPurgePlannerRace"},
+		{"missing FleetPG pass", "count", "14 top-level TestFleetPGBulkChange* test(s) passed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			output := filepath.Join(dir, "outputs")
+			summary := filepath.Join(dir, "summary")
+			report := filepath.Join(dir, "reports")
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", migrationDiffHostFixture, "bash", filepath.ToSlash(scriptPath), "", "replay")
+			cmd.Env = append(cmd.Environ(), "WORKER_FIXTURE="+filepath.ToSlash(dir), "WORKER_PLANT="+tc.plant,
+				"GITHUB_OUTPUT="+filepath.ToSlash(output), "GITHUB_STEP_SUMMARY="+filepath.ToSlash(summary),
+				"MDIFF_REPORT_DIR="+filepath.ToSlash(report))
+			log, err := cmd.CombinedOutput()
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("clean run failed: %v\n%s", err, log)
+				}
+				const want = "replay=replay bulk_change effect_permit protocol_storage\nreplay-count=bulk_change=15\n"
+				if data, err := os.ReadFile(output); err != nil || string(data) != want {
+					t.Fatalf("completion = %q, %v; want %q", data, err, want)
+				}
+			} else {
+				if err == nil || !strings.Contains(string(log), tc.want) {
+					t.Fatalf("planted failure: %v; want %q\n%s", err, tc.want, log)
+				}
+				if _, err := os.Stat(output); !os.IsNotExist(err) {
+					t.Fatalf("planted failure wrote completion: %v", err)
+				}
+			}
+
+			for file, markers := range map[string][]string{
+				filepath.Join(report, "replay.log"):    {"replay met witnesses"},
+				filepath.Join(report, "witnesses.log"): {"witnesses met replay"},
+				filepath.Join(report, "timings.tsv"): {
+					"phase\telapsed_ms\tstatus", "image pull", "PostgreSQL readiness", "replay area device-management",
+					"replay compare device-management 123\t125\tcomplete",
+					"verify stage bulk_change", "replay and witnesses",
+				},
+				summary: {"| replay compare device-management | 0.375 | complete |", "| verify stage bulk_change |"},
+			} {
+				data, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, marker := range markers {
+					if !strings.Contains(string(data), marker) {
+						t.Errorf("%s missing %q\n%s", file, marker, data)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMigrationTimingEvents(t *testing.T) {
+	events := filepath.Join(t.TempDir(), "events")
+	if err := os.WriteFile(events, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MDIFF_TIMING_EVENTS", events)
+	migrationProgress("replay", "device-management", "area")()
+	migrationProgress("replay", "device-management", "123 compare snapshots")()
+	migrationProgress("verify", "device-management", "compare golden")()
+	migrationProgress("replay", "device-management", "123 reset schemas")()
+
+	data, err := os.ReadFile(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		_, event, ok := strings.Cut(line, "\t")
+		if !ok {
+			t.Fatalf("invalid timing event %q", line)
+		}
+		got = append(got, event)
+	}
+	want := []string{
+		"start\treplay area device-management", "end\treplay area device-management",
+		"start\treplay compare device-management 123", "end\treplay compare device-management 123",
+		"start\tcompare golden device-management", "end\tcompare golden device-management",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("timing events = %q, want %q", got, want)
+	}
+}
+
+func TestMigrationProgressWritesBeforeThePhaseEnds(t *testing.T) {
+	log, err := os.CreateTemp(t.TempDir(), "migration-progress")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	stderr := os.Stderr
+	os.Stderr = log
+	defer func() { os.Stderr = stderr }()
+
+	end := migrationProgress("replay", "device-management", "123 reapply migration")
+	out, err := os.ReadFile(log.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const timestamp = `\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`
+	const label = ` migrationdiff replay area=device-management `
+	start := timestamp + label + "start 123 reapply migration\n"
+	if !regexp.MustCompile("^" + start + "$").Match(out) {
+		t.Errorf("during the phase, got %q, want a timestamped start", out)
+	}
+	end()
+	out, err = os.ReadFile(log.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile("^" + start + timestamp + label + "end 123 reapply migration\n$").Match(out) {
+		t.Errorf("after the phase, got %q, want timestamped start and end markers", out)
 	}
 }
 
@@ -57,23 +230,99 @@ const migrationDiffHostFixture = `
 unset MDIFF_HOST
 if [[ -n "$2" ]]; then export MDIFF_HOST="$2"; fi
 export MDIFF_IMAGE=fixture MDIFF_LAUNCH=entrypoint
+unset DC_F6S_REPORT_DIR
+if [[ -z "${WORKER_FIXTURE:-}" ]]; then unset GITHUB_STEP_SUMMARY MDIFF_REPORT_DIR; fi
 
 docker() {
   case "$1" in
-    run|rm|exec) return 0 ;;
+    pull|run|rm|exec) return 0 ;;
     port) printf '127.0.0.1:49153\n' ;;
     *) return 1 ;;
   esac
 }
 
+if [[ -n "${WORKER_FIXTURE:-}" ]]; then
+  # Exercise the pinned pull branch without reaching a registry. The pull
+  # helper calls timeout in its own shell, so export both fixture functions.
+  MDIFF_IMAGE=fixture@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  timeout() { shift; "$@"; }
+  export -f docker timeout
+fi
+
 go() {
-  if [[ "$1" == test ]]; then return 99; fi
+  if [[ "$2" == ./verifyplan ]]; then command go "$@"; return; fi
+  local status=0
+  if [[ "$*" == *"-mode replay "* ]]; then
+    status="${REPLAY_STATUS:-0}"
+    if [[ -n "${WORKER_FIXTURE:-}" ]]; then
+      meet_worker replay witnesses || return
+      printf '%s\n' \
+        $'1.0\tstart\treplay area device-management' \
+        $'1.0\tstart\treplay compare device-management 123' \
+        $'1.125\tend\treplay compare device-management 123' \
+        $'1.125\tstart\treplay compare device-management 456' \
+        $'1.375\tend\treplay compare device-management 456' \
+        $'1.375\tend\treplay area device-management' >> "$MDIFF_TIMING_EVENTS"
+      if [[ "$WORKER_PLANT" == replay ]]; then status=1; fi
+    fi
+    if [[ -z "${NO_REPLAY_SUMMARY:-}" ]]; then echo "replay   1 migration(s) replay cleanly across 1 area(s); 0 known-bad confirmed still bad; 0 failing"; fi
+  fi
+  if [[ "$1" == test && -n "${WORKER_FIXTURE:-}" ]]; then
+    witness_test "$@"
+    return
+  fi
+  if [[ "$1" == test || "$1" == build ]]; then return 99; fi
   while (( $# )); do
-    if [[ "$1" == -host ]]; then printf 'host=%s\n' "$2"; return; fi
+    if [[ "$1" == -host ]]; then printf 'host=%s\n' "$2"; return "$status"; fi
     shift
   done
   return 1
 }
 
-source "$1" verify
+meet_worker() {
+  local attempt
+  : > "$WORKER_FIXTURE/$1.started"
+  for (( attempt = 0; attempt < 100; attempt++ )); do
+    if [[ -f "$WORKER_FIXTURE/$2.started" ]]; then
+      echo "$1 met $2"
+      return 0
+    fi
+    sleep .05
+  done
+  echo "$1 could not find $2 running" >&2
+  return 1
+}
+
+witness_test() {
+  local n suffix count=15
+  case "$*" in
+    *'^TestFleetPGBulkChange'*)
+      meet_worker witnesses replay >&2 || return
+      if [[ "$WORKER_PLANT" == count ]]; then count=14; fi
+      for (( n = 1; n <= count; n++ )); do
+        printf '{"Action":"pass","Test":"TestFleetPGBulkChange%d"}\n' "$n"
+      done
+      ;;
+    *'^TestEffectPermitPostgres'*)
+      for suffix in Contention Recovery EffectIdentityRace IdentityStorageAndPurge ConcurrentConsumeSucceedsOnce HandoffClaimWaitsForRelease HandoffFence ReplayAfterDeviceChange; do
+        echo "--- PASS: TestEffectPermitPostgres$suffix (0.01s)"
+      done
+      if [[ "$WORKER_PLANT" == permit ]]; then return 97; fi
+      ;;
+    *'^TestFleetExecutionV2Postgres'*)
+      for suffix in ReplayAndOldShape Counters PurgeLineWriter ErasureChunks ScalePlanning ScalePlanningCachedRead PartitionedDueGenericPlan StripedAccounting StripedPromotion StripedMigrationTakesNoLineLock PurgeLocksLinesInOrder PurgeRetriesForPlanners PurgePlannerRace OldPurgePlannerRace; do
+        if [[ "$WORKER_PLANT" == storage && "$suffix" == OldPurgePlannerRace ]]; then continue; fi
+        echo "--- PASS: TestFleetExecutionV2Postgres$suffix (0.01s)"
+      done
+      ;;
+    *) return 99 ;;
+  esac
+}
+
+python3() {
+  if [[ -n "${WORKER_FIXTURE:-}" ]]; then return 0; fi
+  return 99
+}
+
+if [[ -n "${3:-}" ]]; then source "$1" verify "$3"; else source "$1" verify; fi
 `

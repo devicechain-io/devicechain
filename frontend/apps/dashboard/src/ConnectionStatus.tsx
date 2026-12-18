@@ -5,7 +5,7 @@
 // header gains one element and nothing else.
 
 import type { DashboardHub } from '@devicechain/dashboards';
-import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widgets';
+import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widget-sdk';
 import { useTranslation } from 'react-i18next';
 
 // `onlyWhenDown` (a kiosk with ?chrome=0) leaves the badge out while the board is LIVE, and

@@ -8,6 +8,13 @@ args_file="$2"
 output_dir="$3"
 mkdir -p "$output_dir"
 cd "$GITHUB_WORKSPACE"
+# Validate the requested scope before a PR package-resolution fallback can change it.
+case "$GITHUB_EVENT_NAME/$DC_RACE_SCOPE" in
+  merge_group/none|pull_request/changed|pull_request/none|pull_request/all) ;;
+  merge_group/*) echo "::error::merge queue must skip race for $MODULE"; exit 1 ;;
+  */all) ;;
+  *) echo "::error::$GITHUB_EVENT_NAME refuses $DC_RACE_SCOPE race scope for $MODULE"; exit 1 ;;
+esac
 case "$DC_RACE_SCOPE" in
   all) mapfile -t args < "$args_file" ;;
   changed)
@@ -31,39 +38,40 @@ case "$DC_RACE_SCOPE" in
   none) args=() ;;
   *) echo "::error::race_scope is '$DC_RACE_SCOPE', not all, changed or none"; exit 1 ;;
 esac
-# Collect weights only from complete merge-queue bootstrap shards. Leave
-# narrowed PR race arguments and all other packages alone.
-timed=false
-if [[ "$GITHUB_EVENT_NAME" == merge_group && "$MODULE" == backend/cli && "$DC_RACE_SCOPE" == all &&
-      "${args[0]:-}" == -run && "${args[2]:-}" == ./bootstrap/ ]]; then
+# A named partition needs the same exact-name check on both runners.
+named=false
+if [[ "${args[0]:-}" == -run && ( "${GO_TIMING_RUNNER:-go}" == race ||
+      ( "$MODULE" == backend/cli && "${args[2]}" == ./bootstrap/ ) ) ]]; then
+  named=true
+  package=${args[2]}
   args=(-json "${args[@]}")
-  timed=true
 fi
 started=$EPOCHREALTIME
 hack/go-race.sh "$MODULE" "${args[@]}" 2>&1 | tee "$output_dir/go-race.log"
-if [[ "$timed" == true ]]; then
+# Capture exactly one verdict from the successful command, including its module.
+race_verdict="$(awk -v module="$MODULE" '
+  $1 == "race:" && $3 == module && $4 == "--" {print $2}
+  $1 == "race:" && $2 == "NOT" && $3 == "COVERED" && $4 == module && $5 == "--" {print "EXEMPT"}
+' "$output_dir/go-race.log")"
+case "$GITHUB_EVENT_NAME/$race_verdict" in
+  */EXEMPT|merge_group/SKIPPED|pull_request/PARTIAL|pull_request/SKIPPED) ;;
+  merge_group/*) echo "::error::expected SKIPPED for $MODULE, got $race_verdict"; exit 1 ;;
+  */COVERED) ;;
+  *) echo "::error::unexpected race verdict '$race_verdict' for $MODULE on $GITHUB_EVENT_NAME"; exit 1 ;;
+esac
+if [[ "$named" == true && "$race_verdict" == COVERED ]]; then
   # The wrapper prints its verdict alongside the JSON stream.
   sed -n '/^{/p' "$output_dir/go-race.log" > "$output_dir/go-race.json"
   bash hack/check-no-silent-skips.sh "$output_dir/go-race.json" --expected "$args_file.expected"
-  # Both streams have passed exact-name checks. Omit reviewed skips. Keep
-  # only terminal test records in memory, however verbose the bootstrap log.
-  test_ms="$(jq -c 'select(.Action == "pass" and .Test != null and (.Test | contains("/") | not)) |
-      [.Test, .Elapsed]' "$output_dir/go-test.json" "$output_dir/go-race.json" |
-    jq -sc 'group_by(.[0]) | map(select(length == 2) |
-      {(.[0][0]): ([1, ((map(.[1]) | add) * 1000 | ceil)] | max)}) | add')"
-  export test_ms
+  if [[ ( "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ) &&
+        "$MODULE" == backend/cli && "$package" == ./bootstrap/ ]]; then
+    # Both streams have passed exact-name checks. Omit reviewed skips.
+    test_ms="$(jq -c 'select(.Action == "pass" and .Test != null and (.Test | contains("/") | not)) |
+        [.Test, .Elapsed]' "$output_dir/go-test.json" "$output_dir/go-race.json" |
+      jq -sc 'group_by(.[0]) | map(select(length == 2) |
+        {(.[0][0]): ([1, ((map(.[1]) | add) * 1000 | ceil)] | max)}) | add')"
+    export test_ms
+  fi
 fi
-# Fixed strings, not a pattern: the module path is data, and a regex
-# here would only be one metacharacter away from matching the wrong
-# module or nothing at all.
-if grep -qF "race: COVERED $MODULE " "$output_dir/go-race.log" \
-   || grep -qF "race: NOT COVERED $MODULE " "$output_dir/go-race.log"; then
-  :
-elif [ "$GITHUB_EVENT_NAME" = pull_request ] \
-   && { grep -qF "race: PARTIAL $MODULE " "$output_dir/go-race.log" || grep -qF "race: SKIPPED $MODULE " "$output_dir/go-race.log"; }; then
-  :
-else
-  echo "::error::the race step reached the end without recording a verdict this $GITHUB_EVENT_NAME run may accept for $MODULE. Its green tick would mean nothing, so it fails instead."
-  exit 1
-fi
+export race_verdict
 bash "$GITHUB_WORKSPACE/hack/go-ci-time.sh" "$MODULE" race "$started"

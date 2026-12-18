@@ -63,8 +63,8 @@ func overlayCalls(t *testing.T, file, fn string) (calls map[string][]token.Pos, 
 }
 
 func TestUpgradeChecksReportsAndRecordsTheOverlayBeforeItMovesAnything(t *testing.T) {
-	calls, gated := overlayCalls(t, "upgrade.go", "Upgrade")
-	for _, want := range []string{"precheckValuesOverlay", "sayValuesOverlay", "recordValuesOverlay", "recordUpgradedVersion", "precheckUpgradeLogin"} {
+	calls, _ := overlayCalls(t, "upgrade.go", "Upgrade")
+	for _, want := range []string{"precheckValuesOverlay", "sayValuesOverlay", "recordUpgradedVersion", "precheckUpgradeLogin"} {
 		if len(calls[want]) == 0 {
 			t.Errorf("Upgrade no longer calls %s", want)
 		}
@@ -72,17 +72,13 @@ func TestUpgradeChecksReportsAndRecordsTheOverlayBeforeItMovesAnything(t *testin
 	if t.Failed() {
 		return
 	}
-	// The render check comes before the first write (the version record) and before the
+	// The render check comes before the first write (the version and the overlay) and before the
 	// connection-budget check that reads the same overlay.
 	pre := calls["precheckValuesOverlay"][0]
-	for _, later := range []string{"recordUpgradedVersion", "recordValuesOverlay", "precheckUpgradeLogin"} {
+	for _, later := range []string{"recordUpgradedVersion", "precheckUpgradeLogin"} {
 		if pre > calls[later][0] {
 			t.Errorf("Upgrade checks the overlay after %s: a refusal would come after something moved", later)
 		}
-	}
-	if !gated["recordValuesOverlay"] {
-		t.Error("Upgrade does not record the overlay under `if valuesOverlayChanges(st)`: either every upgrade " +
-			"rewrites the declaration, or none records the operator's change")
 	}
 }
 

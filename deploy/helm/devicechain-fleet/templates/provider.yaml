@@ -1,0 +1,116 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- if .Values.provider.enabled }}
+{{- $name := "devicechain-fleet-provider" }}
+{{- $provider := .Values.provider }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: provider
+          image: {{ printf "%s/fleet-provider:%s@%s" .Values.image.registry .Values.image.tag $provider.imageDigest | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: https
+              containerPort: 9443
+          env:
+            - name: DC_PROVIDER_LISTEN
+              value: ":9443"
+            - name: DC_PROVIDER_RELEASE
+              value: {{ .Values.image.tag | quote }}
+            - name: DC_PROVIDER_ISSUER
+              value: {{ $provider.issuer | quote }}
+            - name: DC_PROVIDER_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $provider.databaseSecretName | quote }}
+                  key: dsn
+            - name: DC_PROVIDER_ADOPTION_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $provider.authSecretName | quote }}
+                  key: adoption-keys.json
+                  optional: true
+            - name: DC_PROVIDER_AUTH_PUBLIC_KEY
+              value: /etc/fleet-provider/auth/public.pem
+            - name: DC_PROVIDER_TLS_CERT
+              value: /etc/fleet-provider/tls/tls.crt
+            - name: DC_PROVIDER_TLS_KEY
+              value: /etc/fleet-provider/tls/tls.key
+          volumeMounts:
+            - name: auth
+              mountPath: /etc/fleet-provider/auth
+              readOnly: true
+            - name: tls
+              mountPath: /etc/fleet-provider/tls
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              scheme: HTTPS
+              path: /provider/v1/openapi.yaml
+              port: https
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+      volumes:
+        - name: auth
+          secret:
+            secretName: {{ $provider.authSecretName | quote }}
+            items:
+              - key: public.pem
+                path: public.pem
+        - name: tls
+          secret:
+            secretName: {{ $provider.tlsSecretName | quote }}
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - name: https
+      port: 9443
+      targetPort: https
+{{- end }}

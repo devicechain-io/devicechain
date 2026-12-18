@@ -28,7 +28,7 @@ import {
   type KnownWidgetInstance,
   type WidgetType,
 } from '@devicechain/dashboards';
-import { WIDGET_BINDS_DATASOURCE, WIDGET_CHANNEL, WIDGET_OPTIONS } from '@devicechain/widgets';
+import { builtinWidgetDescriptors, WIDGET_OPTIONS } from '@devicechain/widgets';
 
 import { WidgetConfigPanel } from './WidgetConfigPanel';
 import { enumChoiceLabel, enumPlaceholder, type MessageLookup } from './optionWording';
@@ -44,6 +44,11 @@ afterEach(cleanup);
 // ---- The legacy tables, as the console held them ------------------------------
 
 const LEGACY_LABEL: Record<string, string> = {
+  exactSeed: 'widgetLabelExactSeed',
+  previousPeriodDelta: 'widgetLabelPreviousPeriod',
+  bucketStatistic: 'widgetLabelBucketStatistic',
+  bucketResolution: 'widgetLabelBucketResolution',
+  timeBrush: 'widgetLabelTimeBrush',
   title: 'widgetLabelTitle',
   text: 'widgetLabelText',
   url: 'widgetLabelImageUrl',
@@ -56,6 +61,10 @@ const LEGACY_LABEL: Record<string, string> = {
   max: 'widgetLabelMax',
   precision: 'widgetLabelPrecision',
   measurement: 'widgetLabelMeasurement',
+  colorBy: 'widgetMapColour',
+  rotateByHeading: 'widgetMapHeading',
+  labelMeasurement: 'widgetMapLabelMeasurement',
+  showInstalledLocations: 'widgetMapInstalledLocations',
   window: 'widgetLabelWindow',
   windowSeconds: 'widgetLabelWindowSeconds',
   staleAfterSeconds: 'widgetLabelStaleAfter',
@@ -105,9 +114,21 @@ const LEGACY_LABEL: Record<string, string> = {
   symbol: 'widgetLabelScadaSymbol',
   // Appended with the status grid.
   worstFirst: 'widgetLabelWorstFirst',
+  openBoard: 'widgetLabelOpenBoard',
+  openBoardSlot: 'widgetLabelOpenBoardSlot',
+  // Appended with command review.
+  confirmBeforeSend: 'widgetLabelCommandConfirmation',
+  actualMeasurement: 'widgetLabelCommandActualMeasurement',
 };
 
 const LEGACY_HINT: Record<string, string | null> = {
+  exactSeed: 'widgetHintExactSeed',
+  confirmBeforeSend: 'widgetHintCommandConfirmation',
+  actualMeasurement: 'widgetHintCommandActualMeasurement',
+  previousPeriodDelta: 'widgetHintPreviousPeriod',
+  bucketStatistic: 'widgetHintBucketStatistic',
+  bucketResolution: 'widgetHintBucketResolution',
+  timeBrush: 'widgetHintTimeBrush',
   title: null,
   text: null,
   url: null,
@@ -120,6 +141,9 @@ const LEGACY_HINT: Record<string, string | null> = {
   max: null,
   precision: 'widgetHintPrecision',
   measurement: 'widgetHintMeasurement',
+  rotateByHeading: 'widgetMapHeadingHint',
+  labelMeasurement: 'widgetMapLabelMeasurementHint',
+  showInstalledLocations: 'widgetMapInstalledLocationsHint',
   window: 'widgetHintWindow',
   windowSeconds: 'widgetHintWindowSeconds',
   staleAfterSeconds: 'widgetHintStaleAfter',
@@ -172,6 +196,21 @@ const LEGACY_HINT_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>>
 };
 
 const LEGACY_ENUM_VALUE: Record<string, string> = {
+  'bucketStatistic:avg': 'widgetStatAvg',
+  'bucketStatistic:min': 'widgetStatMin',
+  'bucketStatistic:max': 'widgetStatMax',
+  'bucketStatistic:sum': 'widgetStatSum',
+  'bucketStatistic:count': 'widgetStatCount',
+  'bucketResolution:60': 'widgetBucketOneMinute',
+  'bucketResolution:300': 'widgetBucketFiveMinutes',
+  'bucketResolution:900': 'widgetBucketFifteenMinutes',
+  'bucketResolution:3600': 'widgetBucketOneHour',
+  'bucketResolution:21600': 'widgetBucketSixHours',
+  'bucketResolution:86400': 'widgetBucketOneDay',
+  'colorBy:none': 'widgetMapColourNone',
+  'colorBy:measurement': 'widgetMapColourMeasurement',
+  'colorBy:alarmSeverity': 'widgetMapColourAlarmSeverity',
+  'colorBy:presence': 'widgetMapColourPresence',
   'state:ACTIVE': 'widgetAlarmStateActive',
   'state:CLEARED': 'widgetAlarmStateCleared',
   'severity:CRITICAL': 'widgetAlarmSeverityCritical',
@@ -222,6 +261,9 @@ const LEGACY_ENUM_VALUE: Record<string, string> = {
 };
 
 const LEGACY_ENUM_PLACEHOLDER: Record<string, string> = {
+  bucketStatistic: 'widgetPlaceholderDefault',
+  bucketResolution: 'widgetBucketAuto',
+  colorBy: 'widgetPlaceholderDefault',
   state: 'widgetPlaceholderAny',
   severity: 'widgetPlaceholderAny',
   acknowledged: 'widgetPlaceholderAny',
@@ -360,12 +402,11 @@ describe.each([...WIDGET_TYPES])('the %s settings panel matches the pre-registry
     }
   });
 
-  // The old panel's sets: a datasource block for the types WIDGET_BINDS_DATASOURCE marked,
-  // labelled by channel; measurements hidden on alarm/control/location; device kind only on control.
+  // The datasource block follows the built-in descriptor's binding mode and channel.
   it('offers the same data-source block', () => {
-    const channel = WIDGET_CHANNEL[type];
+    const { channel, datasource } = builtinWidgetDescriptors[type];
     renderPanel(type, { kind: 'device', deviceToken: '', measurements: [] });
-    if (!WIDGET_BINDS_DATASOURCE[type]) {
+    if (datasource.mode === 'none') {
       expect(screen.queryByText(tr('widgetLabelKind'))).toBeNull();
       return;
     }

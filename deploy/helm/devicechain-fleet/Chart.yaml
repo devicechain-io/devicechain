@@ -2,9 +2,8 @@ apiVersion: v2
 name: devicechain-fleet
 description: >-
   Preview: the DeviceChain fleet manager for a management cluster. Installs the
-  FleetManager resource and runs the operator in its fleet-manager mode, which
-  observes that resource and nothing else. It is observation-only: it holds no
-  credentials, writes nothing and manages no instance.
+  FleetManager resource and its observer. Optionally serves the provider inventory
+  over HTTPS using a separately provisioned fleet database and identity issuer.
 type: application
 version: 0.1.0
 appVersion: "0.0.1"
@@ -19,3 +18,5 @@ keywords:
 maintainers:
   - name: The DeviceChain Authors
     url: https://github.com/devicechain-io/devicechain
+annotations:
+  artifacthub.io/license: Apache-2.0

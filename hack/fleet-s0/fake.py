@@ -47,8 +47,13 @@ def drop_line(name, value):
     keep = [x for x in lines(name) if x != value]
     (directory / name).write_text("".join(x + "\n" for x in keep))
 
-def create_cloud_cluster(name):
+def create_cloud_cluster(name, run=""):
     add_line("clusters", name)
+    if case == "foreign-label" or (case == "foreign-dp" and name == "s0-e-h-dp") or (case == "foreign-dq" and name == "s0-e-h-dq"):
+        # Between this run's create and its delete, a concurrent run took the name.
+        run = "another-run"
+    # The s0run label the cluster was created with: the harness's ownership mark.
+    mark("run-" + name, run)
     seq = int(lines("idseq")[0]) + 1 if exists("idseq") else 1
     mark("idseq", str(seq))
     mark("id-" + name, "id-%d" % seq)
@@ -125,6 +130,9 @@ if tool == "gcloud":
     if args[:2] == ["auth", "list"]:
         emit("operator@example.invalid")
     if args[:2] == ["auth", "print-access-token"]:
+        if case in ("step-dies", "step-dies-foreign", "step-dies-unreachable", "run-collision", "step-dies-relabel") and "--lifetime=3600" in args:
+            print("planted: the step dies after its cluster exists", file=sys.stderr)
+            sys.exit(1)
         if exists("disabled"):
             print("PERMISSION_DENIED: identity disabled", file=sys.stderr)
             sys.exit(1)
@@ -163,7 +171,9 @@ if tool == "gcloud":
                                       oauthToken=dict(serviceAccountEmail="other@x.iam.gserviceaccount.com" if case == "reaper-wrong-identity" else reaper))))
         if args[2] == "describe":
             env = [dict(name="REAPER_PROJECT", value="elsewhere" if case == "reaper-other-project" else project),
-                   dict(name="REAPER_MAX_AGE_SECONDS", value="14400")]
+                   dict(name="REAPER_MAX_TTL_SECONDS", value={"reaper-huge-ceiling": "999999", "reaper-short-ceiling": "7200"}.get(case, "28800"))]
+            if case == "reaper-dry-run":
+                env.append(dict(name="REAPER_DRY_RUN", value="1"))
             emit({"spec": {"template": {"spec": {"template": {"spec": {"serviceAccountName": reaper,
                   "containers": [{"env": env}]}}}}}})
         # Newest first, as the list returns it: a tick still running, then the last finished one.
@@ -198,12 +208,50 @@ if tool == "gcloud":
         emit("")
     if args[:2] == ["container", "clusters"]:
         if args[2] == "create":
-            create_cloud_cluster(args[3])
+            labels = dict(kv.split("=", 1) for a in args if a.startswith("--labels=") for kv in a.split("=", 1)[1].split(","))
+            # step-dies-foreign: a concurrent run of the same experiment owns the cluster of this name.
+            create_cloud_cluster(args[3], "another-run" if case == "step-dies-foreign" else labels.get("s0run", ""))
             emit("")
         if args[2] == "get-credentials":
             emit("")
+        owner = [a.split("=", 2)[2] for a in args if a.startswith("--filter=resourceLabels.s0run=")]
+        scoped = any(a.startswith("--location=") or a.startswith("--zone=") for a in args)
+        if args[2] == "list" and (case == "zone-unreachable" or (case == "step-dies-unreachable" and owner)):
+            # The zone does not answer. GKE's all-locations list still exits 0 with a partial view
+            # (missingZones); a location-scoped list fails.
+            if scoped:
+                print("ERROR: (gcloud.container.clusters.list) ResponseError: code=503, message=zone unavailable", file=sys.stderr)
+                sys.exit(1)
+            print("WARNING: The following zones did not respond: us-central1-a. List results may be incomplete.", file=sys.stderr)
+            emit("")
+        if args[2] == "list" and owner:
+            # An EMPTY owner is answered pessimistically, as matching every cluster with no s0run
+            # mark (the refused run's planted cluster among them): an unset run id must never be asked.
+            unmarked = ["s0-e-f2"] if case == "cluster-exists-own" and not owner[0] else []
+            mine = [n for n in lines("clusters") if exists("run-" + n) and (directory / ("run-" + n)).read_text() == owner[0]]
+            if case == "run-collision" and owner[0]:
+                # Another experiment's live cluster carries the same run id (two runs that drew one id):
+                # it exists, and its label reads as this run's, so only the name says it is not.
+                if "s0-e-b" not in lines("clusters"):
+                    add_line("clusters", "s0-e-b")
+                mark("run-s0-e-b", owner[0])
+                mine.append("s0-e-b")
+            emit("\n".join(unmarked + mine))
         if args[2] == "list":
-            emit("s0-e-b" if case == "cluster-exists" else "s0-e-f2" if case == "cluster-exists-own" else "")
+            planted = ["s0-e-b"] if case == "cluster-exists" else ["s0-e-f2"] if case == "cluster-exists-own" else []
+            emit("\n".join(planted + [n for n in lines("clusters") if n not in planted]))
+        if args[2] == "describe" and "resourceLabels.s0run" in joined:
+            if args[3] not in lines("clusters"):
+                print("ERROR: NOT_FOUND", file=sys.stderr)
+                sys.exit(1)
+            if case == "b2-relabel" and exists("b2-grant"):
+                # E-b2's cluster changes hands while its grant propagates (for good): the retried delete,
+                # and the cleanup after it, must leave it.
+                mark("run-" + args[3], "another-run")
+            if case == "step-dies-relabel":
+                # Listed as this run's, but by the time cleanup reaches it another run holds the name.
+                emit("another-run")
+            emit((directory / ("run-" + args[3])).read_text() if exists("run-" + args[3]) else "")
         if args[2] == "describe":
             emit("RUNNING")
         if args[2] == "delete" and args[3] == "s0-e-b2" and impersonated(args):
@@ -238,10 +286,16 @@ if tool == "gcloud":
             emit({"ID":"lock-id","Who":"test@runner","Operation":"OperationTypeApply","Created":"2026-11-21T00:00:00Z"})
         print("404 not found", file=sys.stderr)
         sys.exit(1)
+    # k-foreign: what survives is a SAME-NAMED disk and snapshot in another project, not the probe's own.
+    owner = "elsewhere" if case == "k-foreign" else os.environ["FLEET_S0_PROJECT"]
+    api = "https://www.googleapis.com/compute/v1/projects/%s/" % owner
     if args[:3] == ["compute", "disks", "list"]:
-        emit([{"name":"s0-disk"}])
+        names = ["s0-disk", "other-disk"] if case == "k-mixed" else ["s0-disk"]
+        emit([{"name": name, "selfLink": api + "zones/%s/disks/%s" % (os.environ["FLEET_S0_LOCATION"], name)}
+              for name in names])
     if args[:3] == ["compute", "snapshots", "list"]:
-        emit([{"name":"s0-snapshot"}])
+        names = ["s0-snapshot", "other-snapshot"] if case == "k-mixed" else ["s0-snapshot"]
+        emit([{"name": name, "selfLink": api + "global/snapshots/" + name} for name in names])
 if tool == "curl":
     if any("discovery/rest" in arg for arg in args):
         emit({"schemas":{"Cluster":{"properties":
@@ -286,6 +340,7 @@ if tool == "tofu" and args and args[0].startswith("-chdir=") and portable(args[0
     for a in args:
         if a.startswith("-var=names="):
             names = json.loads(a.split("=", 2)[2])
+    run_label = next((a.split("=", 2)[2] for a in args if a.startswith("-var=run=")), "")
     if names:
         name = names[0]
     state = d / "terraform.tfstate"
@@ -319,7 +374,7 @@ if tool == "tofu" and args and args[0].startswith("-chdir=") and portable(args[0
             owned = "s0-e-h-dp" if d.name == "pdp" else "s0-e-h-dq"
             flag = "protect-" + d.name
             if name and name not in lines("clusters"):
-                create_cloud_cluster(name)
+                create_cloud_cluster(name, run_label)
             if name:
                 mark(flag, "true" if protect else "false")
                 emit("")
@@ -330,21 +385,21 @@ if tool == "tofu" and args and args[0].startswith("-chdir=") and portable(args[0
             drop_line("clusters", owned)
             emit("")
         if d.name == "pfc":
-            create_cloud_cluster(name)
+            create_cloud_cluster(name, run_label)
             if case == "provider-deletes":
                 add_line("ops", "DELETE_CLUSTER|%s|%s" % (name, now_iso()))
                 drop_line("clusters", name)
             print("Error: timeout while waiting for state to become DONE", file=sys.stderr)
             sys.exit(1)
         if d.name == "p1b":
-            create_cloud_cluster(name)
+            create_cloud_cluster(name, run_label)
             write_state(["google_container_cluster.c"])
             emit("")
         first = not (d / "applies").exists()
         (d / "applies").write_text("1")
         if first:
             point = int(d.name[1:])
-            create_cloud_cluster(name)
+            create_cloud_cluster(name, run_label)
             print(json.dumps({"type": "apply_start", "hook": {"resource": {"addr": 'google_container_cluster.c["%s"]' % name}}}))
             sys.stdout.flush()
             add_line("ops", "CREATE_CLUSTER|%s|%s" % (name, now_iso()))
@@ -364,7 +419,7 @@ if tool == "tofu" and args and args[0].startswith("-chdir=") and portable(args[0
             write_state(["google_container_cluster.c", "google_container_node_pool.p1", "google_container_node_pool.p2"])
             emit("")
         if case == "dup-create":
-            create_cloud_cluster(name)
+            create_cloud_cluster(name, run_label)
             emit("")
         print("Error: googleapi: Error 409: Already exists: cluster " + name, file=sys.stderr)
         sys.exit(1)
@@ -508,8 +563,8 @@ if tool == "kubectl":
         emit({"metadata":metadata,"status":{"phase":"Failed" if terminated else "Running",
             "conditions":[],"containerStatuses":[{"state":{"terminated":{}} if terminated else {"running":{}}}]}})
     if args[:2] == ["get","pv"]:
-        emit({"items":[] if case=="no-disk" else [{"spec":{"csi":{"volumeHandle":"projects/s0/zones/z/disks/s0-disk"}}}]})
+        emit({"items":[] if case=="no-disk" else [{"spec":{"csi":{"volumeHandle":"projects/%s/zones/%s/disks/s0-disk" % (os.environ["FLEET_S0_PROJECT"], os.environ["FLEET_S0_LOCATION"])}}}]})
     if args[:2] == ["get","volumesnapshotcontent"]:
-        emit({"items":[{"status":{"snapshotHandle":"projects/s0/global/snapshots/s0-snapshot"}}]})
+        emit({"items":[{"status":{"snapshotHandle":"projects/%s/global/snapshots/s0-snapshot" % os.environ["FLEET_S0_PROJECT"]}}]})
 print("scripted fake: unexpected command: " + tool + " " + " ".join(args), file=sys.stderr)
 sys.exit(97)

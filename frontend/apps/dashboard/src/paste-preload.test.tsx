@@ -26,13 +26,16 @@ vi.mock('@devicechain/client', async (orig) => ({
   gql: (...a: unknown[]) => h.gql(...a),
   setAuthTokenGetter: () => {},
 }));
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  useDashboardHub: () => ({}),
+  useSlotCandidates: () => undefined,
+}));
 vi.mock('@devicechain/widgets', async (orig) => {
   const React = await import('react');
   return {
     ...(await orig<Record<string, unknown>>()),
     DashboardRenderer: () => React.createElement('div', { 'data-testid': 'board' }),
-    useDashboardHub: () => ({}),
-    useSlotCandidates: () => undefined,
     preloadWidgets: (...a: unknown[]) => h.preload(...a),
   };
 });

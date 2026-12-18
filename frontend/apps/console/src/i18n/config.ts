@@ -21,6 +21,7 @@ import LanguageDetector from 'i18next-browser-languagedetector';
 import { LOADERS } from './catalogLoaders';
 
 import enCommon from './locales/en/common.json';
+import enBulkChanges from './locales/en/bulkChanges.json';
 import enLogin from './locales/en/login.json';
 import enNav from './locales/en/nav.json';
 import enUserMenu from './locales/en/userMenu.json';
@@ -80,7 +81,7 @@ export const SUPPORTED_LOCALES: Locale[] = [
   { code: 'en', label: 'English', badge: 'EN' },
   { code: 'es', label: 'Español', badge: 'ES' },
   { code: 'de', label: 'Deutsch', badge: 'DE' },
-  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'audit', 'automationReview', 'basemap', 'branding', 'browse', 'commandBatches', 'common', 'connectors', 'dashboards', 'deviceProfiles', 'devices', 'entities', 'facets', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'provisioning', 'roles', 'security', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions'] },
+  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'audit', 'automationReview', 'basemap', 'branding', 'browse', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'dashboards', 'deviceProfiles', 'devices', 'entities', 'facets', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'provisioning', 'roles', 'security', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions'] },
 ];
 
 export const DEFAULT_LOCALE = 'en';
@@ -100,6 +101,7 @@ export const LOCALE_STORAGE_KEY = 'dc.locale';
 // list one namespace per remaining screen.
 export const NAMESPACES = [
   'alarmMaintenance',
+  'bulkChanges',
   'common',
   'login',
   'nav',
@@ -166,6 +168,7 @@ export const NAMESPACES = [
 const enResources = {
   en: {
     common: enCommon,
+    bulkChanges: enBulkChanges,
     login: enLogin,
     nav: enNav,
     userMenu: enUserMenu,

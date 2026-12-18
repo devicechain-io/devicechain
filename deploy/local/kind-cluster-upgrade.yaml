@@ -41,6 +41,12 @@ containerdConfigPatches:
   - |-
     [plugins."io.containerd.grpc.v1.cri".registry.mirrors."localhost:5000"]
       endpoint = ["http://kind-registry:5000"]
+    # Docker Hub images the cluster pulls itself (traefik, ...) go through mirror.gcr.io first.
+    # The host daemon's mirror (hack/ci-docker-mirror.sh) does not reach containerd inside the
+    # node, and Docker Hub rate-limits the hosted runners. The second endpoint is the fallback.
+    # Rig-only: deploy/local/kind-cluster.yaml, which users get, is deliberately left alone.
+    [plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]
+      endpoint = ["https://mirror.gcr.io", "https://registry-1.docker.io"]
 
 nodes:
   - role: control-plane

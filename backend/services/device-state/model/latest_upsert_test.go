@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/presence"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -249,15 +250,13 @@ func TestABatchFoldsIntoARowAnotherWriterCreatedMeanwhile(t *testing.T) {
 	db := api.RDB.Database
 	t0 := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 	armed := true
-	if err := db.Callback().Raw().Before("gorm:raw").Register("test:create_meanwhile", func(tx *gorm.DB) {
-		if !armed || !writesDeviceStates(tx) {
+	beforeDeviceStatesWrite(t, db, "test:create_meanwhile", func(tx *gorm.DB) {
+		if !armed {
 			return
 		}
 		armed = false
 		theirRow(t, tx, t0)
-	}); err != nil {
-		t.Fatalf("register callback: %v", err)
-	}
+	})
 	err := api.MergeProjectionBatch(context.Background(), []ProjectionUpdate{
 		{Tenant: "acme", DeviceToken: "race-1", OccurredAt: t0.Add(time.Minute), Identity: DeviceIdentity{Source: "mqtt1"},
 			Presence: &PresenceTransition{Claim: presence.ClaimConnected, SessionId: 1, OccurredAt: t0.Add(time.Minute)}},
@@ -298,15 +297,13 @@ func TestAHeartbeatBatchFoldsIntoARowAnotherWriterCreatedMeanwhile(t *testing.T)
 	db := api.RDB.Database
 	t0 := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 	armed := true
-	if err := db.Callback().Raw().Before("gorm:raw").Register("test:create_meanwhile", func(tx *gorm.DB) {
-		if !armed || !writesDeviceStates(tx) {
+	beforeDeviceStatesWrite(t, db, "test:create_meanwhile", func(tx *gorm.DB) {
+		if !armed {
 			return
 		}
 		armed = false
 		theirRow(t, tx, t0)
-	}); err != nil {
-		t.Fatalf("register callback: %v", err)
-	}
+	})
 	err := api.MergeProjectionBatch(context.Background(), []ProjectionUpdate{
 		{Tenant: "acme", DeviceToken: "race-1", OccurredAt: t0.Add(time.Minute), Identity: DeviceIdentity{Source: "mqtt1"}},
 		{Tenant: "acme", DeviceToken: "race-1", OccurredAt: t0.Add(2 * time.Minute)},
@@ -339,5 +336,27 @@ func writesDeviceStates(tx *gorm.DB) bool {
 }
 
 // writesDeviceStatesSQL matches the INSERT into device_states on either dialect: SQLite quotes
-// the bare table, PostgreSQL the area's schema as well.
-var writesDeviceStatesSQL = regexp.MustCompile("^INSERT INTO [`\"]?[^ ]*device_states")
+// the bare table, PostgreSQL the area's schema as well. A write that reports the rows it
+// inserted (rdb.ColumnTable.UpsertFresh) is the same INSERT, wrapped in a CTE on PostgreSQL.
+var writesDeviceStatesSQL = regexp.MustCompile("^(WITH w AS [(])?INSERT INTO [`\"]?[^ ]*device_states")
+
+// beforeDeviceStatesWrite runs fn right before every INSERT into device_states, whichever way
+// gorm issues it: Exec (the raw callbacks) or a write that reads rows back (the row callbacks).
+func beforeDeviceStatesWrite(t testing.TB, db *gorm.DB, name string, fn func(*gorm.DB)) {
+	t.Helper()
+	hook := func(tx *gorm.DB) {
+		if writesDeviceStates(tx) {
+			fn(tx)
+		}
+	}
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register(name, hook))
+	require.NoError(t, db.Callback().Row().Before("gorm:row").Register(name, hook))
+}
+
+// afterDeviceStatesWrite runs fn right after every statement fn accepts that gorm issues
+// through Exec or as a write that reads rows back.
+func afterDeviceStatesWrite(t testing.TB, db *gorm.DB, name string, fn func(*gorm.DB)) {
+	t.Helper()
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register(name, fn))
+	require.NoError(t, db.Callback().Row().After("gorm:row").Register(name, fn))
+}

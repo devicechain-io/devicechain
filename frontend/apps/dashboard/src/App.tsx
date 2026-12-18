@@ -31,11 +31,15 @@ import {
 import {
   createDeviceResolver,
   createEntityLister,
+  boardSpanFromSearch,
   effectiveBindings,
   withBindParams,
   type AbsoluteLinkRejection,
   type AbsoluteRange,
+  type BoardTarget,
+  type TimeRangeState,
 } from '@devicechain/dashboards';
+import { createBoardExport, useDashboardHub, useSlotCandidates, useViewerBindings } from '@devicechain/widget-sdk';
 import {
   AbsoluteIndicator,
   BoundDevicesNotice,
@@ -45,12 +49,10 @@ import {
   TenantBasemapProvider,
   TimeRangeBar,
   describeBoundDevicesProblems,
+  readDeviceEventPage,
   rejectedLinkNote,
   useBoardTimeRange,
   useBoundDevices,
-  useDashboardHub,
-  useViewerBindings,
-  useSlotCandidates,
   type AbsoluteLabels,
 } from '@devicechain/widgets';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -60,6 +62,7 @@ import { useTranslation } from 'react-i18next';
 import type { Basemap } from '@devicechain/client';
 
 import { ConnectionStatus } from './ConnectionStatus';
+import { BoardEvidence } from './BoardEvidence';
 import { LinkNotes } from './LinkNotes';
 import { Playlist } from './Playlist';
 import { SUPPORTED_LOCALES, setUserLocale } from './i18n/config';
@@ -81,6 +84,7 @@ import {
   takeSsoSession,
 } from './sso';
 import { useTheme } from './theme';
+import { useBoardNavigation } from './useBoardNavigation';
 
 // The provider-side failure classes the server names on a refused return.
 const SSO_PROVIDER_ERROR_KEYS: Record<string, string> = {
@@ -91,6 +95,7 @@ const SSO_PROVIDER_ERROR_KEYS: Record<string, string> = {
 };
 
 export default function App() {
+  const { t } = useTranslation();
   // The tenant access token, once signed in. Kept in state (to drive the UI) AND a
   // ref (so the token getter, registered once, always reads the latest value).
   // A single sign-on hands its session over from the return page (sso.ts, leaveWithSession);
@@ -110,15 +115,17 @@ export default function App() {
   // overlay: a board that quietly stops updating is the worst failure a wall display has.
   const [sessionEnded, setSessionEnded] = useState(false);
 
-  // The URL parameters this page was opened with (a deep link). Parsed once: the address
-  // is not rewritten, so the parameters survive the sign-in and a "sign in again".
-  const [params] = useState(() => parseDashParams(window.location.search));
+  // Keep the session's starting URL settings. A new sign-in opens the current URL,
+  // which may now point to a detail board after a drill.
+  const sessionSearch = useRef(window.location.search);
+  const [params, setParams] = useState(() => parseDashParams(sessionSearch.current));
   const [theme, toggleTheme] = useTheme(params.theme);
   // The deep link's dashboard is loaded once per sign-in; "Change" must be able to leave it.
   const deepLinkUsed = useRef(false);
 
   // The parsed dashboard to view, once loaded. Null shows the load form (Step 2).
   const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const navigation = useBoardNavigation(!!token && !params.playlist);
 
   // The refresh lifecycle (skew, one shared in-flight refresh, dropping a stale result) is
   // the SDK's; this supplies where the pair lives and what ending the session means here.
@@ -194,6 +201,12 @@ export default function App() {
   };
 
   const onAuthed = (accessToken: string, refreshToken: string) => {
+    navigation.reset();
+    const search = window.location.search;
+    if (search !== sessionSearch.current) {
+      sessionSearch.current = search;
+      setParams(parseDashParams(search));
+    }
     pairRef.current = { accessToken, refreshToken };
     deepLinkUsed.current = false;
     setSignOutFailed(false);
@@ -265,17 +278,34 @@ export default function App() {
   // The viewer's authorities gate action controls (alarm ack/clear); the server enforces
   // them regardless. Decoded from the access token this reference viewer holds.
   const authorities = decodeToken(token)?.authorities ?? [];
+  const visit = navigation.result;
+  const viewParams = navigation.params ?? params;
+  const back = navigation.id ? () => window.history.back() : undefined;
+  if (navigation.id && (!visit || 'error' in visit)) {
+    return (
+      <main>
+        <HeaderButton onClick={back}>{t('view:boardBack')}</HeaderButton>
+        {visit && 'error' in visit
+          ? <p role="alert">{loadErrorMessage(visit.error, t)}</p>
+          : <p role="status">{t('load:loading')}</p>}
+      </main>
+    );
+  }
   return (
     <>
     {linkNotes}
     <View
-      loaded={loaded}
+      key={navigation.id}
+      loaded={visit && 'loaded' in visit ? visit.loaded : loaded}
       authorities={authorities}
+      onOpenBoard={navigation.open}
+      onBoardBack={back}
       onChange={() => {
         // Leaving this board for another: the devices a link bound belong to THIS board's slots.
         const { pathname, search, hash } = window.location;
         const kept = withBindParams(search, {});
-        window.history.replaceState(window.history.state, '', `${pathname}${kept ? `?${kept}` : ''}${hash}`);
+        window.history.replaceState(back ? null : window.history.state, '', `${pathname}${kept ? `?${kept}` : ''}${hash}`);
+        navigation.reset();
         setLoaded(null);
       }}
       onSignOut={signOut}
@@ -283,10 +313,10 @@ export default function App() {
       kioskChrome={params.kioskChrome}
       density={params.density}
       palette={params.palette}
-      range={params.range}
-      paused={params.paused}
-      absolute={params.absolute}
-      rejectedWindow={params.rejected}
+      range={viewParams.range ?? boardSpanFromSearch(navigation.search ?? window.location.search)}
+      paused={viewParams.paused}
+      absolute={viewParams.absolute}
+      rejectedWindow={viewParams.rejected}
       theme={theme}
       onToggleTheme={toggleTheme}
     />
@@ -1023,6 +1053,8 @@ export function View({
   authorities,
   onChange,
   onSignOut,
+  onOpenBoard,
+  onBoardBack,
   kiosk = false,
   kioskChrome = true,
   density = null,
@@ -1039,11 +1071,13 @@ export function View({
   authorities: string[];
   onChange: () => void;
   onSignOut: () => void;
+  onOpenBoard?: (target: BoardTarget, range: TimeRangeState) => void;
+  onBoardBack?: () => void;
   /** Hide the chrome (header and its controls) and offer fullscreen instead. */
   kiosk?: boolean;
   /**
-   * With kiosk: show its floating connection badge and fullscreen button. ?chrome=0 hides the
-   * button, and the badge while the board is live; never a paused or disconnected state.
+   * With kiosk: show its floating controls. ?chrome=0 keeps only the paused, disconnected,
+   * and stale indicators when those states apply.
    */
   kioskChrome?: boolean;
   /**
@@ -1121,6 +1155,8 @@ export function View({
   // It holds no bindings: a selection reaches the renderer as new `bindings`, and only the
   // widgets bound to the re-pointed slot re-subscribe.
   const hub = useDashboardHub(resolver, authorities);
+  const refresh = useMemo(() => hub.enableBoardRefresh?.(), [hub]);
+  const [evidence] = useState(createBoardExport);
 
   // The viewer's time range and pause. The link wins over the board's own default for the span;
   // it is read once, so a viewer's later pick is never undone by a re-render.
@@ -1169,12 +1205,14 @@ export function View({
           >
             {/* chrome=0 hides it only while the board is live: a dropped board still says so. */}
             <ConnectionStatus hub={hub} onlyWhenDown={!kioskChrome} />
+            <BoardEvidence title={title} evidence={evidence} refresh={refresh} quiet={!kioskChrome} controls={kioskChrome} />
             {/* A wall board has no controls, but it must never be frozen without saying so. */}
             {timeRange.absolute ? (
               <AbsoluteIndicator absolute={timeRange.absolute} labels={timeLabels} />
             ) : (
               timeRange.paused && <PausedIndicator pausedAt={timeRange.pausedAt} labels={timeLabels} />
             )}
+            {onBoardBack && <HeaderButton onClick={onBoardBack}>{t('view:boardBack')}</HeaderButton>}
           </div>
           {kioskChrome && <FullscreenButton />}
         </>
@@ -1196,6 +1234,7 @@ export function View({
           <div style={{ flex: '1 1 auto', fontWeight: 600 }}>{title}</div>
           <TimeRangeBar state={timeRange} controls={timeRangeControls} labels={timeLabels} notice={rangeNotice} />
           <ConnectionStatus hub={hub} />
+          <BoardEvidence title={title} evidence={evidence} refresh={refresh} />
           <LocaleSwitcher />
           {onToggleTheme && (
             <HeaderButton onClick={onToggleTheme} data-shot="dash-theme-toggle">
@@ -1203,6 +1242,7 @@ export function View({
             </HeaderButton>
           )}
           <HeaderButton onClick={onChange}>{t('view:change')}</HeaderButton>
+          {onBoardBack && <HeaderButton onClick={onBoardBack}>{t('view:boardBack')}</HeaderButton>}
           <HeaderButton onClick={onSignOut}>{t('common:signOut')}</HeaderButton>
         </header>
       )}
@@ -1237,18 +1277,23 @@ export function View({
                 onRetry={bound.retry}
               />
             ) : (
-            <DashboardRenderer
-              definition={definition}
-              hub={hub}
-              registry={registry}
-              actions={hub}
-              bindings={bindings}
-              select={select}
-              candidates={candidates}
-              density={density ?? undefined}
-              palette={palette ?? undefined}
-              timeRange={timeRange}
-            />
+              <evidence.Provider>
+                <DashboardRenderer
+                  definition={definition}
+                  hub={hub}
+                  registry={registry}
+                  actions={hub}
+                  bindings={bindings}
+                  select={select}
+                  candidates={candidates}
+                  openBoard={onOpenBoard}
+                  density={density ?? undefined}
+                  palette={palette ?? undefined}
+                  timeRange={timeRange}
+                  setAbsoluteTimeRange={timeRangeControls.setAbsolute}
+                  readEventPage={readDeviceEventPage}
+                />
+              </evidence.Provider>
             )}
           </MapRuntimeProvider>
         </TenantBasemapProvider>

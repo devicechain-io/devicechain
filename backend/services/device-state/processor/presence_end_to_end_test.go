@@ -41,7 +41,7 @@ func newProjection(t *testing.T) *model.Api {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("failed to register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&model.DeviceState{}); err != nil {
+	if err := db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}
 	return model.NewApi(&rdb.RdbManager{Database: db})

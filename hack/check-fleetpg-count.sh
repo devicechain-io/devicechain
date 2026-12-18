@@ -12,8 +12,10 @@
 #
 # Usage:
 #   go test -tags fleetpg -count=1 -json ./... | hack/check-fleetpg-count.sh [PREFIX [MIN]]
+#   hack/check-fleetpg-count.sh --count-only [PREFIX [MIN [EXACT_TOP]]]  # print the checked count
 #   hack/check-fleetpg-count.sh --self-test
 set -euo pipefail
+count_only=false
 
 check() {
 	local prefix="${1:-TestFleetPG}" min="${2:-1}" exact_top="${3:-}" input passed failed skipped top
@@ -49,7 +51,11 @@ check() {
 		echo "FAIL: only $passed $prefix* test(s) passed, want at least $min: the tagged suite did not run (a mistyped build tag?)" >&2
 		return 1
 	fi
-	echo "ok: $passed $prefix* test(s) executed and passed"
+	if "$count_only"; then
+		echo "$passed"
+	else
+		echo "ok: $passed $prefix* test(s) executed and passed"
+	fi
 }
 
 self_test() {
@@ -79,11 +85,18 @@ self_test() {
 	if ! printf '%s\n%s\n' "$good" "$sub" | check TestFleetPG 1 1 >/dev/null 2>&1; then echo "SELF-TEST FAIL: a subtest was counted as a top-level test" >&2; rc=1; fi
 	if printf '%s\n' "$good" | check TestFleetPG 1 2 >/dev/null 2>&1; then echo "SELF-TEST FAIL: exact=2 accepted one top-level test" >&2; rc=1; fi
 	if printf '%s\n%s\n' "$good" '{"Action":"pass","Test":"TestFleetPGTwo"}' | check TestFleetPG 1 1 >/dev/null 2>&1; then echo "SELF-TEST FAIL: exact=1 accepted two top-level tests" >&2; rc=1; fi
+	if [ "$(count_only=true; printf '%s\n%s\n' "$good" "$sub" | check TestFleetPG 1 1)" != 2 ]; then
+		echo "SELF-TEST FAIL: expected a numeric receipt counting both the test and its subtest" >&2; rc=1
+	fi
+	if (count_only=true; printf '%s\n' "$bad" | check) >/dev/null 2>&1; then
+		echo "SELF-TEST FAIL: count-only accepted zero tests" >&2; rc=1
+	fi
 	[ "$rc" -eq 0 ] && echo "SELF-TEST PASS: the count check refuses zero, skipped, failed, foreign-prefix and non-JSON runs"
 	return "$rc"
 }
 
 case "${1:-}" in
 --self-test) self_test ;;
+--count-only) count_only=true; shift; check "$@" ;;
 *) check "$@" ;;
 esac

@@ -103,17 +103,15 @@ const definition = parseDashboardDefinition(json);
 The renderer draws the board over its own default time range, live, with no control. To give
 viewers the time-range picker and pause, hold the range with `useBoardTimeRange` and pass it as
 `timeRange`, and put `TimeRangeBar` wherever your header is. To show whether live data is arriving,
-render `HubConnectionBadge` with the state from `useHubConnectionState(hub)`. All of them come from
-`@devicechain/widgets`. The badge takes its words from you, as `labels`, and so does the bar (it
+render `HubConnectionBadge` with the state from `useHubConnectionState(hub)`. Both come from
+`@devicechain/widget-sdk`. The badge takes its words from you, as `labels`, and so does the bar (it
 falls back to English), so both can follow your application's language. `density` overrides the density the board was authored with, and `palette` the palette (`operator` draws the board in the
 operator palette, scoped to the board's own element; `@devicechain/widget-sdk` exports its tokens as
 `OPERATOR_THEME_TOKENS` and its class as `OPERATOR_THEME_CLASS` for a host that styles its own chrome to match).
 
 ```tsx
-import {
-  DashboardRenderer, HubConnectionBadge, TimeRangeBar,
-  useBoardTimeRange, useHubConnectionState,
-} from '@devicechain/widgets';
+import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widget-sdk';
+import { DashboardRenderer, TimeRangeBar, useBoardTimeRange } from '@devicechain/widgets';
 
 function BoardWithControls() {
   const [range, controls] = useBoardTimeRange(definition.timeRange?.defaultSeconds);

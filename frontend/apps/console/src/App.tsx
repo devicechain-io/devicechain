@@ -3,7 +3,7 @@
 
 import { lazy } from 'react';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
-import { isScoped } from '@devicechain/client';
+import { hasAuthority, isScoped } from '@devicechain/client';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthProvider';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -24,6 +24,8 @@ const SecurityPage = lazy(() => import('@/routes/SecurityPage'));
 const TenantSecurityPage = lazy(() => import('@/routes/TenantSecurityPage'));
 const DevicesPage = lazy(() => import('@/routes/devices/DevicesPage'));
 const DeviceDetailPage = lazy(() => import('@/routes/devices/DeviceDetailPage'));
+const BulkChangesPage = lazy(() => import('@/routes/bulk-changes/BulkChangesPage'));
+const BulkChangeDetailPage = lazy(() => import('@/routes/bulk-changes/BulkChangeDetailPage'));
 const ProvisioningProfilesPage = lazy(() => import('@/routes/provisioning/ProvisioningProfilesPage'));
 const ProvisioningProfileDetailPage = lazy(() => import('@/routes/provisioning/ProvisioningProfileDetailPage'));
 const TrustAnchorsPage = lazy(() => import('@/routes/trust-anchors/TrustAnchorsPage'));
@@ -112,6 +114,11 @@ function ProtectedRoute() {
   return <Outlet />;
 }
 
+function BulkChangesGate() {
+  const { claims } = useAuth();
+  return hasAuthority(claims, 'device:read') ? <Outlet /> : <Navigate to="/" replace />;
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
@@ -133,6 +140,10 @@ export default function App() {
           <Route index element={<Home />} />
           <Route path="devices" element={<DevicesPage />} />
           <Route path="devices/:token" element={<DeviceDetailPage />} />
+          <Route element={<BulkChangesGate />}>
+            <Route path="bulk-changes" element={<BulkChangesPage />} />
+            <Route path="bulk-changes/:token" element={<BulkChangeDetailPage />} />
+          </Route>
           <Route path="provisioning-profiles" element={<ProvisioningProfilesPage />} />
           <Route path="provisioning-profiles/:token" element={<ProvisioningProfileDetailPage />} />
           <Route path="trust-anchors" element={<TrustAnchorsPage />} />

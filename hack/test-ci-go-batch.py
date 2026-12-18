@@ -40,6 +40,7 @@ def test_regenerate(root, records):
         regenerate([dict(r, module=fake) if r["module"] == first else r for r in records], "unknown workspace module")
     warm = [dict(r, event="push", run_id="999", seconds=999) for r in records if r["module"] == first]
     regenerate(warm, "no full-run")
+    regenerate([dict(r, event="merge_group") for r in records], "no full-run")
     regenerate([dict(r, event="pull_request") for r in records], "no full-run")
     regenerate(records[:-1], "missing")
     regenerate([r for r in records if r["module"] == second], "missing")
@@ -48,7 +49,7 @@ def test_regenerate(root, records):
                           (dict(run_id=""), "invalid timing metadata"), (dict(leg="readers"), "unknown workspace module"),
                           (dict(cache=""), "invalid timing metadata"), (dict(layout=""), "invalid timing metadata"),
                           (dict(event="unknown"), "unknown event"), (dict(attempt="2"), "mixed events or attempts"),
-                          (dict(phase="setup"), "unexpected or duplicate phase")):
+                          (dict(phase="unrecognized"), "unexpected or duplicate phase")):
         regenerate([dict(records[0], **change)] + records[1:], error)
 
     # Totals 4..13 and 20 per run. A saver-only push outlier must not move
@@ -56,7 +57,8 @@ def test_regenerate(root, records):
     rows = [dict(r, run_id=str(i), started=f"2026-01-{i:02d}T00:00:00Z",
                  seconds=(i + 3) / 4 if r["module"] == first else 5)
             for i in range(1, 11) for r in records]
-    table = regenerate(warm + rows[::-1])
+    setup = dict(rows[0], phase="setup", seconds=999)
+    table = regenerate(warm + [setup] + rows[::-1])
     assert table.keys() == json.loads((HACK / "ci-go-durations.json").read_text()).keys()
     assert table["modules"] == {first: dict(samples=10, median_seconds=9, p90_seconds=13),
                                 second: dict(samples=10, median_seconds=20, p90_seconds=20)}, table
@@ -65,18 +67,86 @@ def test_regenerate(root, records):
     assert table["first_started"] == "2026-01-01T00:00:00Z" and table["last_started"] == "2026-01-10T00:00:00Z"
     print("ok: per-module run totals, median/p90, schema and full-run isolation")
 
+    # The tag evidence comes from both members of the batch. A later partial attempt
+    # cannot borrow a missing race verdict from the completed first attempt.
+    fixture = root / "hack/go-race.sh"
+    executor_stub = fixture.read_bytes()
+    (root / "hack/list-workspace-modules.sh").chmod(0o755)
+    shutil.copyfile(HACK / "go-race.sh", fixture)
+    proof = root / "go-timings-123-1-0"
+    proof.mkdir()
+    (proof / "go-timings.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    cmd = [sys.executable, "-I", str(root / "hack/ci-go-batch.py"), "verify-race", str(root)]
+    env = dict(os.environ, GITHUB_RUN_ID="123", GITHUB_EVENT_NAME="schedule")
+    subprocess.run(cmd, env=env, check=True)
+    retry = root / "go-timings-123-2-0"
+    retry.mkdir()
+    for verdict in ("SKIPPED", "PARTIAL", "EXEMPT", None):
+        rows = [dict(r, attempt="2") for r in records if r["module"] != second or r["phase"] != "race"]
+        if verdict:
+            rows.append(dict(records[-1], attempt="2", race_verdict=verdict))
+        (retry / "go-timings.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        bad = subprocess.run(cmd, env=env, text=True, capture_output=True)
+        assert bad.returncode == 1 and second in bad.stderr, bad.stderr
+        print("ok: nightly rejects batch member with race verdict", verdict)
+
+    fixture.write_bytes(executor_stub)
+
     # The same full-run validation applies when deriving bootstrap weights.
     (root / "go.work").write_text("use ./backend/cli\n", newline="\n")
     cli = [dict(row, module="backend/cli", leg="rest") for row in records if row["module"] == first]
-    for i in range(1, 4):
-        cli.extend(dict(row, leg=f"bootstrap {i}/3", bootstrap_ms={f"Test{i}": i}) for row in cli[:4]
-                   if row["phase"] in ("test", "race"))
-    other = [dict(row, run_id="456", bootstrap_ms={k: v + 10 for k, v in row.get("bootstrap_ms", {}).items()})
-             for row in cli]
-    assert regenerate(cli + other, command="bootstrap") == {"Test1": 6, "Test2": 7, "Test3": 8}
-    regenerate(cli[:-1], "missing", "bootstrap")
-    regenerate(cli[:-1] + [dict(cli[-1], bootstrap_ms={"Test1": 1})], "duplicate bootstrap", "bootstrap")
-    regenerate(cli[:-1] + [dict(cli[-1], bootstrap_ms={})], "missing", "bootstrap")
+    for count in (3, 6):
+        shards = [dict(row, leg=f"bootstrap {i}/{count}", bootstrap_ms={f"Test{i}": i})
+                  for i in range(1, count + 1) for row in cli if row["phase"] in ("test", "race")]
+        sample = cli + shards
+        other = [dict(row, run_id="456", bootstrap_ms={k: v + 10 for k, v in row.get("bootstrap_ms", {}).items()})
+                 for row in sample]
+        assert regenerate(sample + other, command="bootstrap") == {f"Test{i}": i + 5 for i in range(1, count + 1)}
+        regenerate(sample[:-1], "missing", "bootstrap")
+        regenerate(sample[:-1] + [dict(sample[-1], bootstrap_ms={"Test1": 1})], "duplicate bootstrap", "bootstrap")
+        regenerate(sample[:-1] + [dict(sample[-1], bootstrap_ms={})], "missing", "bootstrap")
+    regenerate(sample + [dict(sample[-1], leg="bootstrap 1/3", bootstrap_ms={"TestOther": 1})],
+               "mixes bootstrap shard layouts", "bootstrap")
+
+
+def test_pr_receipts(root, records):
+    path = root / "pr-receipts"
+    path.mkdir()
+    plan = [dict(module=records[0]["module"], leg="readers", race_scope="changed")]
+    cmd = [sys.executable, "-I", str(root / "hack/ci-go-batch.py"), "verify-pr-race", str(path)]
+    env = dict(os.environ, GITHUB_RUN_ID="456", GITHUB_EVENT_NAME="pull_request", GO_RACE_LEGS=json.dumps(plan))
+
+    plain_setup = {
+        **records[0], **plan[0], "phase": "setup", "runner": "go", "event": "pull_request", "run_id": "456",
+    }
+    plain_test = dict(plain_setup, phase="test")
+    race_setup = dict(plain_setup, runner="race")
+    race = dict(race_setup, phase="race", effective_race_scope="changed", race_verdict="PARTIAL")
+
+    def write(slot, rows):
+        directory = path / f"go-timings-456-{slot}"
+        directory.mkdir(exist_ok=True)
+        (directory / "go-timings.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    write("1-0", [plain_setup, plain_test])
+    write("1-0-race", [race_setup, race])
+    subprocess.run(cmd, env=env, check=True)
+    for slot, rows, label, error in [
+        ("1-0", [plain_setup], "omitted plain test", "missing PR Go receipts"),
+        ("1-0-race", [race_setup], "omitted race test", "missing PR Go receipts"),
+        ("1-0-race", [race_setup, race, race], "duplicated race test", "duplicate PR Go receipt"),
+        ("1-0-race", [dict(race_setup, seconds=None), race], "missing setup time", "unexpected or duplicate PR Go receipt"),
+        ("1-0-race", [dict(race_setup, cache=""), race], "missing cache outcome", "unexpected or duplicate PR Go receipt"),
+        ("1-0-race", [race_setup, dict(race, race_verdict="SKIPPED")], "unplanned race skip", "invalid D23 race verdict"),
+        ("1-0", [plain_setup, plain_test, dict(race, runner="go")], "race also ran inline", "unexpected or duplicate PR Go receipt"),
+        ("2-0-race", [dict(race_setup, attempt="2")], "partial retry borrowed old result", "missing PR Go receipts"),
+    ]:
+        write(slot, rows)
+        bad = subprocess.run(cmd, env=env, text=True, capture_output=True)
+        assert bad.returncode == 1 and error in bad.stderr, (label, bad.stderr)
+        print("ok: PR verification refuses", label)
+        write("1-0", [plain_setup, plain_test])
+        write("1-0-race", [race_setup, race])
 
 
 def main():
@@ -151,15 +221,17 @@ esac
                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             return proc, log.read_text(), summary.read_text()
 
-        proc, calls, report = run(event="merge_group")
+        proc, calls, report = run(event="schedule")
         assert proc.returncode == 0, proc.stdout
         records = [json.loads(line) for line in timings.read_text().splitlines()]
         assert [(r["module"], r["phase"]) for r in records] == [
-            (m, phase) for m in (first, second) for phase in ("build", "vet", "test", "race")], records
+            (m, phase) for m in (first, second) for phase in ("setup", "build", "vet", "test", "race")], records
         for r in records:
-            assert r["seconds"] > 0 and r["event"] == "merge_group" and r["run_id"] == "123", r
+            assert r["seconds"] > 0 and r["event"] == "schedule" and r["run_id"] == "123", r
             assert r["layout"] == "batch-01" and r["cache"] == "partial" and r["leg"] == "", r
-        test_regenerate(root, records)
+            assert r["runner"] == "go" and r["race_scope"] == "all", r
+        test_regenerate(root, [row for row in records if row["phase"] != "setup"])
+        test_pr_receipts(root, records)
         for module in (first, second):
             short = module.rsplit("/", 1)[-1]
             for command in ("gofmt -l .", "go build ./...", "go vet ./...", "go vet -tags integration interop ./...",
@@ -183,11 +255,22 @@ esac
                 assert all((r["module"], r["phase"]) != (first, phase)
                            for r in map(json.loads, timings.read_text().splitlines()))
             print("ok: planted %s failure is red, names its module in log/summary, runs tidy and later members" % failure)
-        reader = dict(legs[0], static=False, pkgs="./reader/", race_scope="changed", race_pkgs="./reader/")
+        queue = [dict(g, race_scope="none") for g in legs]
+        proc, calls, _ = run(entries=queue, event="merge_group")
+        assert proc.returncode == 0 and calls.count("scope=none") == len(queue), proc.stdout
+        assert calls.count("go test -json -count=1") == len(queue), calls
+        for event in ("schedule", "workflow_dispatch", "push"):
+            proc, _, _ = run(entries=[legs[0], queue[1]], event=event)
+            assert proc.returncode != 0 and second in proc.stdout, (event, proc.stdout)
+        print("ok: queue batch skips race only; a skipped member turns every full-race event red")
+        reader = dict(legs[0], leg="readers", static=False, pkgs="./reader/", race_scope="changed", race_pkgs="./reader/")
         proc, calls, report = run(entries=[reader], event="pull_request")
         assert proc.returncode == 0 and "go test -json -count=1 -timeout 20m ./reader/" in calls, proc.stdout
         assert "scope=changed" in calls and "go build" not in calls and "tidy.sh" not in calls, calls
         assert second not in calls, calls
+        reader_timings = [json.loads(line) for line in timings.read_text().splitlines()]
+        assert [r["phase"] for r in reader_timings] == ["setup", "test", "race"], reader_timings
+        assert all(r["leg"] == "readers" and r["race_scope"] == "changed" for r in reader_timings), reader_timings
         print("ok: reader-only batch preserves selected packages, static=false and narrowed PR race scope")
         proc, _, _ = run(entries=[reader])
         assert proc.returncode != 0, proc.stdout
@@ -216,17 +299,18 @@ printf '%s\\n' $LISTING
 printf 'ok\\texample/bootstrap\\t0.1s\\n'
 ''')
         weights = root / "hack/ci-bootstrap-ms.json"
-        weights.write_text('{"TestA":90,"TestB":10,"TestC":20,"TestOld":1}')
-        inventory = ["TestA", "TestB", "TestC", "TestNew", "TestSolo", "TestOther"]
+        weights.write_text(json.dumps({**dict(zip(("TestA", "TestB", "TestC", "TestD", "TestE"), (90, 80, 70, 60, 50))),
+                                      **{f"TestOld{i}": 1 for i in range(6)}}))
+        inventory = ["TestA", "TestB", "TestC", "TestD", "TestE", "TestNew", "TestSolo", "TestOther"]
         args = root / "temp/args"
         env = dict(base, LEG_PKGS="./bootstrap/", LEG_SKIP_TESTS="TestSolo TestOther",
-                   GO_TIMING_LEG="bootstrap 1/3", DC_RACE_SCOPE="all", GITHUB_EVENT_NAME="merge_group")
+                   GO_TIMING_LEG="bootstrap 6/6", DC_RACE_SCOPE="all", GITHUB_EVENT_NAME="workflow_dispatch")
         shards = []
-        for i in range(3):
-            env.update(LEG_SHARD=f"{i+1}/3", LISTING=" ".join(inventory[i:] + inventory[:i]))
+        for i in range(6):
+            env.update(LEG_SHARD=f"{i+1}/6", LISTING=" ".join(inventory[i:] + inventory[:i]))
             subprocess.run([bash, "hack/go-leg.sh", "backend/cli", args.as_posix()], cwd=root, env=env, check=True)
             shards.append(args.with_suffix(".expected").read_text().splitlines()[1:])
-        assert shards == [["TestA"], ["TestB", "TestC"], ["TestNew"]], shards
+        assert shards == [[name] for name in inventory[:6]], shards
 
         def complete(parts):
             return sorted(sum(parts, []) + env["LEG_SKIP_TESTS"].split()) == sorted(inventory)
@@ -244,19 +328,27 @@ printf 'ok\\texample/bootstrap\\t0.1s\\n'
         (root / "temp/go-test.json").write_text(stream, newline="\n")
         script("hack/go-race.sh", '''[[ "$2" == -json ]]
 echo "race: COVERED $1 -- fixture"
+if [[ "$LINES_TO_KEEP" == duplicate ]]; then
+  head -n 2 "$RUNNER_TEMP/go-test.json"
+  LINES_TO_KEEP=3
+fi
 tail -n "$LINES_TO_KEEP" "$RUNNER_TEMP/go-test.json"
 ''')
-        for keep in ("3", "1"):
-            timings.write_text("")
-            proc = subprocess.run([bash, "hack/go-ci-race.sh", "backend/cli", args.as_posix(), base["RUNNER_TEMP"]],
-                                  cwd=root, env=dict(env, LINES_TO_KEEP=keep), text=True,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            if keep == "3":
-                assert proc.returncode == 0, proc.stdout
-                assert json.loads(timings.read_text())["bootstrap_ms"] == {"TestNew": 250}
-            else:
-                assert proc.returncode != 0 and "TestNew" in proc.stdout and not timings.read_text(), proc.stdout
-        print("ok: race evidence required before recording bootstrap timings")
+        for event, runner in (("workflow_dispatch", "go"), ("pull_request", "race")):
+            for keep in ("3", "1", "duplicate"):
+                timings.write_text("")
+                proc = subprocess.run([bash, "hack/go-ci-race.sh", "backend/cli", args.as_posix(), base["RUNNER_TEMP"]],
+                                      cwd=root, env=dict(env, LINES_TO_KEEP=keep, GITHUB_EVENT_NAME=event,
+                                                         GO_TIMING_RUNNER=runner), text=True,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                if keep == "3":
+                    assert proc.returncode == 0, proc.stdout
+                    row = json.loads(timings.read_text())
+                    assert row["runner"] == runner and row["race_verdict"] == "COVERED", row
+                    assert row.get("bootstrap_ms") == ({"TestNew": 250} if runner == "go" else None), row
+                else:
+                    assert proc.returncode != 0 and "TestNew" in proc.stdout and not timings.read_text(), proc.stdout
+                    print(f"ok: {event} refuses {'omitted' if keep == '1' else 'duplicated'} race test")
     print("go-ci-batch executor self-test passed")
 
 

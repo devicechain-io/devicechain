@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 
@@ -35,6 +36,40 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 )
+
+// migrationProgress writes directly to stderr so a hung operation still leaves its start line.
+func migrationProgress(mode, area, phase string) func() {
+	events := os.Getenv("MDIFF_TIMING_EVENTS")
+	var timing string
+	switch {
+	case mode == "replay" && phase == "area":
+		timing = "replay area " + area
+	case mode == "verify" && phase == "compare golden":
+		timing = "compare golden " + area
+	default:
+		if id, step, _ := strings.Cut(phase, " "); mode == "replay" && step == "compare snapshots" {
+			timing = "replay compare " + area + " " + id
+		}
+	}
+	write := func(state string) {
+		now := time.Now()
+		fmt.Fprintf(os.Stderr, "%s migrationdiff %s area=%s %s %s\n",
+			now.UTC().Format(time.RFC3339), mode, area, state, phase)
+		if events != "" && timing != "" {
+			f, err := os.OpenFile(events, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				fatalf("opening timing events: %v", err)
+			}
+			_, err = fmt.Fprintf(f, "%d.%06d\t%s\t%s\n", now.Unix(), now.Nanosecond()/1000, state, timing)
+			closeErr := f.Close()
+			if err != nil || closeErr != nil {
+				fatalf("writing timing events: write %v, close %v", err, closeErr)
+			}
+		}
+	}
+	write("start")
+	return func() { write("end") }
+}
 
 func main() {
 	mode := flag.String("mode", "verify", "snapshot (write goldens) | verify (diff against goldens) | coverage (assert the tenant purge accounts for every table) | replay (assert every migration is individually re-runnable)")
@@ -46,7 +81,11 @@ func main() {
 	db := flag.String("db", "dcmigrationdiff", "database created + migrated into (schema-per-area, mirroring an instance)")
 	goldenDir := flag.String("golden-dir", "golden", "directory of <area>.sql golden snapshots")
 	only := flag.String("only", "", "comma-separated area filter (default: all)")
+	replayPart := flag.String("replay-part", "", "verified CI replay partition: replay or replay-fleet (default: all areas)")
 	flag.Parse()
+	if *replayPart != "" && (*mode != "replay" || *only != "") {
+		fatalf("-replay-part requires -mode replay and cannot be combined with -only")
+	}
 
 	switch *mode {
 	case "snapshot", "verify", "replay":
@@ -88,7 +127,18 @@ func main() {
 	}
 
 	if *mode == "replay" {
-		if err := runReplay(context.Background(), *container, *host, *port, *user, *password, *db, selected, *only != ""); err != nil {
+		if *only != "" {
+			fatalf("replay must run over every area or use a checked -replay-part")
+		}
+		expected := allAreas()
+		if *replayPart != "" {
+			expected, err = selectReplayPart(*replayPart, expected, replayParts)
+			if err != nil {
+				fatalf("%v", err)
+			}
+			selected = expected
+		}
+		if err := runReplay(context.Background(), *container, *host, *port, *user, *password, *db, selected, expected); err != nil {
 			fatalf("%v", err)
 		}
 		return
@@ -117,26 +167,38 @@ func run(mode, container, host string, port int, user, password, db, goldenDir s
 	failures := 0
 
 	for _, a := range selected {
+		endArea := migrationProgress(mode, a.name, "area")
 		adb := a.database(db)
-		if err := migrateChain(ctx, a, host, port, user, password, adb); err != nil {
+		end := migrationProgress(mode, a.name, "apply migrations")
+		err := migrateChain(ctx, a, host, port, user, password, adb)
+		end()
+		if err != nil {
 			return fmt.Errorf("running %s migrations: %w", a.name, err)
 		}
 		if isFleetArea(a) {
-			if err := assertNoTenantColumns(ctx, host, port, user, password, adb, a.schemas()); err != nil {
+			end = migrationProgress(mode, a.name, "check tenant columns")
+			err := assertNoTenantColumns(ctx, host, port, user, password, adb, a.schemas())
+			end()
+			if err != nil {
 				return err
 			}
 		}
+		end = migrationProgress(mode, a.name, "dump schema")
 		dump, err := dumpSchema(container, user, adb, a.schemas()...)
+		end()
 		if err != nil {
 			return fmt.Errorf("dumping %s schema: %w", a.name, err)
 		}
 		// Appended BEFORE normalization so the probe's lines are scrubbed and sorted
 		// with everything else — Timescale's internal materialization-hypertable number
 		// appears in both the dumped view and the probed catalog row.
+		end = migrationProgress(mode, a.name, "probe Timescale objects")
 		probe, err := probeTimescale(container, user, adb, a.name)
+		end()
 		if err != nil {
 			return fmt.Errorf("probing %s timescale objects: %w", a.name, err)
 		}
+		end = migrationProgress(mode, a.name, "process schema snapshot")
 		normalized := normalizeDump(dump + "\n" + probe)
 		// Parsed back out of the joined form rather than kept as a list, so the live
 		// side and the golden side go through the identical parser — see splitNormalized.
@@ -157,8 +219,11 @@ func run(mode, container, host string, port int, user, password, db, goldenDir s
 			if err != nil {
 				return fmt.Errorf("reading golden for %s (run -mode snapshot first?): %w", a.name, err)
 			}
+			endCompare := migrationProgress(mode, a.name, "compare golden")
 			wantStmts := splitNormalized(strings.TrimRight(string(raw), "\n"))
-			if diff := statementDiff(wantStmts, gotStmts); diff != "" {
+			diff := statementDiff(wantStmts, gotStmts)
+			endCompare()
+			if diff != "" {
 				failures++
 				fmt.Printf("DIFF     %-24s schema differs from golden (golden %d statements, got %d):\n%s\n",
 					a.name, len(wantStmts), len(gotStmts), indent(diff))
@@ -166,6 +231,8 @@ func run(mode, container, host string, port int, user, password, db, goldenDir s
 				fmt.Printf("ok       %-24s matches golden (%d statements)\n", a.name, len(gotStmts))
 			}
 		}
+		end()
+		endArea()
 	}
 
 	if failures > 0 {

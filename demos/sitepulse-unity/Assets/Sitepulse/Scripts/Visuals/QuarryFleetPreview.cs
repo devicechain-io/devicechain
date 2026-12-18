@@ -32,6 +32,10 @@ namespace DeviceChain.Sitepulse.Visuals
                  + "copies of it carrying its own glTF colours, so that its dust can follow its own ground. "
                  + "None: the imported materials, clean.")]
         public Material machineMaterial;
+        [Tooltip("The fleet_digits model (Art/Models/Props): each machine's fleet number is painted from it at "
+                 + "the model's FleetNumber* anchors. None: the imported model at its usual path in the Editor, "
+                 + "no numbers in a player.")]
+        public GameObject fleetDigits;
         [Tooltip("Seconds into the choreography (Edit mode pose; the start time in Play mode).")]
         public float time;
         public float timeScale = 1f;
@@ -94,6 +98,9 @@ namespace DeviceChain.Sitepulse.Visuals
                 {
                     var src = mats[i];
                     if (src == null) continue;
+                    // see-through cab glazing keeps its imported (blended) material: this one is opaque
+                    if (src.renderQueue >= (int)UnityEngine.Rendering.RenderQueue.Transparent
+                        || src.name.StartsWith("M_Glass_Cab", StringComparison.Ordinal)) continue;
                     if (!copies.TryGetValue(src, out var m))
                     {
                         m = new Material(machineMaterial) { name = src.name + " (dust)", hideFlags = HideFlags.DontSave };
@@ -121,6 +128,17 @@ namespace DeviceChain.Sitepulse.Visuals
 
         readonly List<Unit> units = new List<Unit>();
         Choreography data;
+
+        GameObject Digits
+        {
+            get
+            {
+#if UNITY_EDITOR
+                if (fleetDigits == null) return UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(FleetNumbers.DigitsAssetPath);
+#endif
+                return fleetDigits;
+            }
+        }
 
         public int Count => units.Count;
 
@@ -167,6 +185,7 @@ namespace DeviceChain.Sitepulse.Visuals
                     Debug.LogError($"[quarry-fleet] {m.id}: {error}");
                     continue;
                 }
+                FleetNumbers.Paint(go, Digits, FleetNumbers.NumberOf(m.id));
                 foreach (var t in go.GetComponentsInChildren<Transform>(true))
                     t.gameObject.hideFlags = HideFlags.DontSave;
                 go.transform.SetParent(transform, false);

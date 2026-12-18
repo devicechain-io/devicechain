@@ -4,15 +4,73 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+func TestParseFleetDBConfigRewritesSimpleProtocol(t *testing.T) {
+	const dsn = "postgres://fleet_provider@localhost/fleet?default_query_exec_mode="
+	config, err := parseFleetDBConfig(dsn + "simple_protocol")
+	require.NoError(t, err)
+	require.Equal(t, pgx.QueryExecModeExec, config.DefaultQueryExecMode)
+
+	config, err = parseFleetDBConfig(dsn + "cache_statement")
+	require.NoError(t, err)
+	require.Equal(t, pgx.QueryExecModeCacheStatement, config.DefaultQueryExecMode)
+}
+
+func TestLoadAdoptionKeysWarnsWhenEmpty(t *testing.T) {
+	var logs bytes.Buffer
+	writer := log.Writer()
+	t.Cleanup(func() { log.SetOutput(writer) })
+	log.SetOutput(&logs)
+
+	for _, raw := range []string{"", "{}"} {
+		t.Setenv("DC_PROVIDER_ADOPTION_KEYS", raw)
+		logs.Reset()
+		keys, err := loadAdoptionKeys()
+		require.NoError(t, err)
+		require.Empty(t, keys)
+		require.Contains(t, logs.String(), "WARNING: adoption-keys.json is missing or empty")
+	}
+
+	t.Setenv("DC_PROVIDER_ADOPTION_KEYS", `{"project-a":"`+strings.Repeat("AB", 32)+`"}`)
+	logs.Reset()
+	keys, err := loadAdoptionKeys()
+	require.NoError(t, err)
+	require.Contains(t, keys, "project-a")
+	require.Empty(t, logs.String())
+}
+
+func TestParseAdoptionKeys(t *testing.T) {
+	keys, err := parseAdoptionKeys("")
+	require.NoError(t, err, "an overlapping deployment may omit the keys")
+	require.Empty(t, keys)
+	key := strings.Repeat("AB", 32)
+	keys, err = parseAdoptionKeys(`{"project-a":"` + key + `"}`)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"project-a": key}, keys, "the verifier hashes the exact secret spelling")
+	for _, raw := range []string{
+		`null`,
+		`{"project-a":"abcd"}`,
+		`{"project-a":"` + key + `x"}`,
+		`{" ":"` + key + `"}`,
+		`{"project-a":"` + key + `","project-a":"` + key + `"}`,
+	} {
+		_, err := parseAdoptionKeys(raw)
+		require.Error(t, err)
+	}
+}
 
 func TestStartReadersRejectsInvalidConfigurationAtomically(t *testing.T) {
 	const valid = `{"project":"p","clusterId":"a","kubeconfig":"one"}`

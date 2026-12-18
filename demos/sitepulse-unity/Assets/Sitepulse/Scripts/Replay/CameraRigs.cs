@@ -102,6 +102,14 @@ namespace DeviceChain.Sitepulse.Replay
 
         static Vector3 V(float[] a) => new Vector3(a[0], a[1], a[2]);
 
+        /// <summary>The share of a zoom's distance still to go at eased progress <paramref name="w"/>: 1 at 0, 0 at 1, falling by the same factor in
+        /// every equal step between (the last 3 % closed linearly, so it lands).</summary>
+        public static float ZoomLeft(float w)
+        {
+            const float R = 0.03f;
+            return (Mathf.Pow(R, w) - R) / (1f - R);
+        }
+
         static Vector3 Where(MachineSample s) => new Vector3(s.X, s.Y, s.Z);
 
         /// <param name="poseOf">The recorded machine's sample at the shot's current moment.</param>
@@ -118,7 +126,7 @@ namespace DeviceChain.Sitepulse.Replay
                     var pos = V(c.Pos);
                     var look = c.LookAtTarget != null ? Where(poseOf(c.LookAtTarget)) + Vector3.up * c.LookHeight : V(c.LookAt);
                     var fov = c.Fov;
-                    if (c.ToPos != null) pos = Vector3.Lerp(pos, V(c.ToPos), w);
+                    if (c.ToPos != null) pos = c.Ease == "zoom" ? Vector3.LerpUnclamped(V(c.ToPos), pos, ZoomLeft(w)) : Vector3.Lerp(pos, V(c.ToPos), w);
                     if (c.ToLookAt != null) look = Vector3.Lerp(look, V(c.ToLookAt), w);
                     if (c.ToFov.HasValue) fov = Mathf.Lerp(fov, c.ToFov.Value, w);
                     return new CameraPose(pos, look, fov);

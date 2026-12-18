@@ -260,7 +260,7 @@ func abandonedFact(t *testing.T) messaging.MaxDelivery {
 func TestDelayedOwnershipCannotReplaceSmallerLiveIncarnation(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	ctx := core.WithTenant(t.Context(), "a")
 	at := time.Now().UTC().Truncate(time.Millisecond)
@@ -273,7 +273,7 @@ func TestDelayedOwnershipCannotReplaceSmallerLiveIncarnation(t *testing.T) {
 func TestDelayedOwnershipRecoveryAfterTransfer(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.PendingOwnership{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	assertRecoveredTransfer(t, api)
 }

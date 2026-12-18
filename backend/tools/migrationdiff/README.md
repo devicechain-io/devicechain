@@ -16,6 +16,18 @@ hypertable / continuous-aggregate DDL.
 
 ## How it works
 
+Run `hack/migration-diff.sh verify` for the full check. The optional second argument
+selects a CI part (`schema`, `replay`, `replay-fleet` or `planner`). Each invocation
+starts one container. `replay` runs the device-management and device-state chains,
+bulk-change checks, effect permits and protocol storage. `replay-fleet` runs the
+other chains and the fleet module's tagged suite. Both parts check their combined
+area inventory against the live registry before replaying any chain.
+
+Add a verification stage as a `stage_*` function in the script and assign it to one
+part in `verifyplan/main.go`. CI verifies the completed stages and combines the
+validated FleetPG counts from both replay parts for each database image. The
+planner leg still runs its own planted controls and checks its own test count.
+
 For each area (`registry.go`), the tool:
 
 1. Constructs the production `rdb.RdbManager` and calls `ExecuteInitialize` — the same

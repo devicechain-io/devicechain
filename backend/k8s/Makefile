@@ -160,17 +160,18 @@ kustomize: ## Download kustomize locally if necessary.
 ENVTEST = $(shell pwd)/bin/setup-envtest
 .PHONY: envtest
 envtest: ## Download envtest-setup locally if necessary.
-	$(call go-get-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest@latest)
+	$(call go-get-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3)
 
 # go-get-tool installs binary $(2) to $(1). It uses `go install` (the old temp-dir
 # `go get` form stopped installing binaries years ago) and GOWORK=off so the
 # monorepo go.work does not interfere with installing a pinned tool version.
 PROJECT_DIR := $(shell dirname $(abspath $(lastword $(MAKEFILE_LIST))))
+GO_INSTALL ?= go install
 define go-get-tool
 @[ -f $(1) ] || { \
 set -e ;\
 echo "Installing $(2)" ;\
-GOWORK=off GOBIN=$(PROJECT_DIR)/bin go install $(2) ;\
+GOWORK=off GOBIN=$(PROJECT_DIR)/bin $(GO_INSTALL) $(2) ;\
 }
 endef
 

@@ -99,6 +99,82 @@ func TestASecondUpgradeInheritsTheVersionTheFirstOneMovedTo(t *testing.T) {
 	}
 }
 
+// 🔴 ONE WRITE, SO THERE IS NO "BETWEEN". The overlay and the other annotation choices used to be
+// written after the version. A run killed in between left the new version beside the old
+// overlay, and the flagless re-run deployed that pair: the operator's setting was gone.
+func TestAnUpgradeRecordsEveryChoiceInOneWrite(t *testing.T) {
+	overlay := func(envelopes bool) map[string]interface{} {
+		return map[string]interface{}{"instance": map[string]interface{}{"config": map[string]interface{}{"infrastructure": map[string]interface{}{
+			"messaging": map[string]interface{}{"envelopes": map[string]interface{}{"resolved": envelopes}}}}}}
+	}
+	before := atVersion(t, "ghcr.io/devicechain-io", "v1.17.0")
+	old, err := encodeValuesOverlay(overlay(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Annotations[AnnotationValuesOverlay] = old
+	before.Annotations[AnnotationIngressController] = frontEndNginx
+	before.Annotations["someone.example.com/note"] = "mine"
+	obj, err := instanceToUnstructured(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned := func(version string) *State {
+		st := upgradingFrom(before, "ghcr.io/devicechain-io", version)
+		st.upgradeInputs.annotations = planAnnotationsOf(before.Annotations)
+		st.ValuesOverlayRecorded = overlay(false)
+		return st
+	}
+	for _, version := range []string{"v1.18.0", "v1.17.0"} {
+		t.Run("to "+version, func(t *testing.T) {
+			dyn := declarationClient(obj.DeepCopy())
+			st := planned(version)
+			st.ValuesOverlay = overlay(true)
+			st.DevAllowEgress, st.DevAllowEgressChange = []string{"10.0.0.0/8"}, true
+			st.IngressControllerChange = true // back to the default: the record is removed
+			if err := recordUpgradedVersion(t.Context(), dyn, "prod", st); err != nil {
+				t.Fatal(err)
+			}
+			if n := countVerb(dyn, "update"); n != 1 {
+				t.Errorf("the declaration was written %d times; a run can die between two writes", n)
+			}
+
+			// The flagless re-run of a run that died right here.
+			inst := readBack(t, dyn, "prod")
+			again := &State{Instance: "prod", Values: map[string]string{}}
+			if err := applyUpgradeDeclaration(again, inst, UpgradeOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := applyUpgradeValuesOverlay(again, inst, UpgradeOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if again.ImageVersion != version || !overlayEnvelopesOn(again.ValuesOverlay) {
+				t.Errorf("the re-run would deploy %s with overlay %v", again.ImageVersion, again.ValuesOverlay)
+			}
+			if got := DevAllowEgressOf(inst); !slices.Equal(got, st.DevAllowEgress) {
+				t.Errorf("egress allowance = %v", got)
+			}
+			if got, has := inst.Annotations[AnnotationIngressController]; has {
+				t.Errorf("the front-end choice was not cleared: %q", got)
+			}
+			if inst.Annotations[AnnotationEnvelopesEnabledAt] == "" {
+				t.Error("turning envelopes on left no record")
+			}
+			if inst.Annotations["someone.example.com/note"] != "mine" || inst.Annotations[dcv1beta1.AnnotationPhase] != dcv1beta1.PhaseUpgrading {
+				t.Errorf("annotations = %v", inst.Annotations)
+			}
+		})
+	}
+
+	// An overlay too large to record is refused with nothing written.
+	dyn := declarationClient(obj.DeepCopy())
+	st := planned("v1.18.0")
+	st.ValuesOverlay = map[string]interface{}{"metrics": strings.Repeat("x", maxValuesOverlayBytes)}
+	if err := recordUpgradedVersion(t.Context(), dyn, "prod", st); err == nil || countVerb(dyn, "update") != 0 {
+		t.Errorf("an oversized overlay: err %v, %d writes", err, countVerb(dyn, "update"))
+	}
+}
+
 // The counterweight: recording the new version must not disturb anything else in
 // the declaration. An upgrade moves a version, not an instance's shape — and the
 // immutable half of the spec would refuse the write outright, which is a failure

@@ -15,6 +15,9 @@ const (
 	FleetKindGroupsMembership  = "groups.membership"
 )
 
+// fleetKnownKinds lists the operation kinds this build understands, including dormant Preview kinds.
+var fleetKnownKinds = [...]string{FleetKindConfigSet, FleetKindDevicesSetEnabled, FleetKindFacetsSet, FleetKindGroupsMembership}
+
 // FleetKindAvailability describes explicit-device execution on the answering build.
 type FleetKindAvailability struct {
 	Kind                   string
@@ -24,9 +27,8 @@ type FleetKindAvailability struct {
 
 // FleetOperationKindAvailability includes planned kinds even while their drivers are dormant.
 func FleetOperationKindAvailability(executable []string) []FleetKindAvailability {
-	kinds := []string{FleetKindConfigSet, FleetKindDevicesSetEnabled, FleetKindFacetsSet, FleetKindGroupsMembership}
-	out := make([]FleetKindAvailability, 0, len(kinds))
-	for _, kind := range kinds {
+	out := make([]FleetKindAvailability, 0, len(fleetKnownKinds))
+	for _, kind := range fleetKnownKinds {
 		protocol := fleetRequiredProtocol(kind, fleetTargetKindDeviceList)
 		available := fleetCanDrive(kind, protocol, fleetTargetKindDeviceList) && slices.Contains(executable, kind)
 		out = append(out, FleetKindAvailability{kind, int32(protocol), available})

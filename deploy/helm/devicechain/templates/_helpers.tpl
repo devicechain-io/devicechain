@@ -2249,6 +2249,60 @@ so a restarting v1.11 pod can still read them during the roll. */}}
 {{- end -}}
 {{- end -}}
 
+{{/* Refuse an instance document that asks for the OAuth scope rule. Every pod mounts the
+document, and a v1.17 pod refuses to start on tokenAudience.unscopedClientCredentials=enforce. The
+decoder folds case at every level, so every spelling of the path is checked. The schema refuses the
+exact spelling only, and not at all when schema validation is skipped. Called with config (the
+document) and where (what holds it). */}}
+{{- define "devicechain.refuseScopeRuleInDocument" -}}
+{{- $where := .where -}}
+{{- range $infraKey, $infra := .config | default dict -}}
+  {{- if and (regexMatch "(?i)^infrastructure$" $infraKey) (kindIs "map" $infra) -}}
+    {{- range $taKey, $ta := $infra -}}
+      {{- if and (regexMatch "(?i)^tokenAudience$" $taKey) (kindIs "map" $ta) -}}
+        {{- range $key, $value := $ta -}}
+          {{- if and (regexMatch "(?i)^unscopedClientCredentials$" $key) (not (has (toJson $value) (list "null" "\"\"" "\"observe\""))) -}}
+            {{- fail (printf "%s sets %s.%s.%s to %s. Every pod reads that document, and a v1.17 pod does not start on any value but observe. Remove it, and set functionalAreas.user-management.unscopedClientCredentials to enforce instead." $where $infraKey $taKey $key (toJson $value)) -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The OAuth scope rule, functionalAreas.user-management.unscopedClientCredentials. Anywhere else
+it would leave the rule off and say nothing: under another area, under a misspelled one, in another
+case, inside an area's config, in instance.config (which instance.existingSecret leaves unrendered),
+or as a null. An absent key is the default: a values file reused from an earlier release does
+not have it. values.yaml sets no default for it on purpose, because Helm drops a null that has a
+chart default before this template could see it. */}}
+{{- define "devicechain.validateScopeRule" -}}
+{{- $path := "functionalAreas.user-management.unscopedClientCredentials" -}}
+{{- include "devicechain.refuseScopeRuleInDocument" (dict "config" .Values.instance.config "where" "instance.config") -}}
+{{- range $area, $cfg := .Values.functionalAreas | default dict -}}
+  {{- if kindIs "map" $cfg -}}
+    {{- range $key, $value := $cfg -}}
+      {{- if and (regexMatch "(?i)^config$" $key) (kindIs "map" $value) -}}
+        {{- range $inner, $_ := $value -}}
+          {{- if regexMatch "(?i)^unscopedClientCredentials$" $inner -}}
+            {{- fail (printf "functionalAreas.%s.%s.%s is not a setting: no area's configuration has it. Set %s and remove this one." $area $key $inner $path) -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+      {{- if regexMatch "(?i)^unscopedClientCredentials$" $key -}}
+        {{- if or (ne $area "user-management") (ne $key "unscopedClientCredentials") -}}
+          {{- fail (printf "functionalAreas.%s.%s has no effect. Only user-management reads this setting: set %s and remove this one." $area $key $path) -}}
+        {{- end -}}
+        {{- if not (has (toJson $value) (list "\"observe\"" "\"enforce\"")) -}}
+          {{- fail (printf "%s must be observe or enforce, not %s. Remove the key for the default, observe." $path (toJson $value)) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "devicechain.instanceConfigDocument" -}}
 {{- $runtime := .runtime -}}
 {{- with .root -}}

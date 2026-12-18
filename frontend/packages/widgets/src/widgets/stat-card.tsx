@@ -41,6 +41,9 @@ import { aggregateStrings } from '../aggregate-strings';
 import { LevelEmpty, LevelReadout } from '../level-readout';
 import { NoReading } from '../no-reading';
 import { Sparkline, trendPoints } from '../sparkline';
+import { PeriodDelta, type Comparison } from '../period-delta';
+import { chartHistory } from '../reading-options';
+import type { ReadingLoad } from '../reading-feeds';
 
 // The room the caption under the figure needs, before the density scale.
 const CAPTION_ROOM_PX = 22;
@@ -53,7 +56,7 @@ const BESIDE_FIGURE_SHARE = 0.6;
 // no threshold of its own it is never called stale -- only its age is shown.
 const AGE_ONLY: WidgetFreshness = { at: undefined, staleAfterSeconds: undefined };
 
-export function StatCard({ widget, data }: WidgetProps<AggregateStreamState>) {
+export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { comparison?: Comparison; exactSeed?: ReadingLoad }>) {
   const severity = useSeverityColors();
   const strings = aggregateStrings();
   const stat = parseStat(optString(widget.options, 'stat'));
@@ -68,10 +71,11 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState>) {
     <WidgetFrame title={title} sampleTime={stat === 'last' ? (reading.kind === 'value' ? reading.time ?? null : null) : undefined}>
       {({ size, scale }) => {
         if (reading.kind === 'empty') {
+          if (data.exactSeed?.status === 'loading') return <LevelEmpty message={strings.loading} />;
           // Loading, unsupported and failed say what the source is doing; the rest is the absence of a
           // reading, explained once for every widget (NoReading).
           if (reading.reason === 'unbound' || reading.reason === 'noData' || reading.reason === 'noReadings') {
-            return (
+            const empty = (
               <NoReading
                 unbound={reading.reason === 'unbound'}
                 measurement={reading.name}
@@ -84,13 +88,14 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState>) {
                 waitMs={reading.reason === 'noReadings' ? 0 : undefined}
               />
             );
+            return data.comparison ? <div>{empty}<PeriodDelta comparison={data.comparison} /></div> : empty;
           }
           return <LevelEmpty message={emptyMessage(reading, strings)} />;
         }
         // A count is a number of readings: it has no unit, and no decimals.
         const isCount = reading.stat === 'count';
         const band = bandAt(thresholds, reading.value);
-        const room = Math.round(CAPTION_ROOM_PX * scale);
+        const room = Math.round(CAPTION_ROOM_PX * scale * (data.comparison ? 3 : 1));
         // The trend strip, when asked for and when it fits. It takes room from the figure only while
         // that leaves the figure two lines of the smallest readable size; otherwise it is left out
         // and the card is exactly the card without it.
@@ -101,7 +106,7 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState>) {
         // The caption goes UNDER the figure while that leaves the figure two lines of the smallest
         // readable size; below that (the 2-row minimum with a subject line and a freshness footer,
         // at the smallest cell) it goes BESIDE it, so the declared minimum holds the whole card.
-        const beside = size.height > 0 && size.height - room < 2 * Math.round(FIT_MIN_FONT_PX * scale);
+        const beside = !data.comparison && size.height > 0 && size.height - room < 2 * Math.round(FIT_MIN_FONT_PX * scale);
         const figure = beside
           ? { width: Math.round(size.width * BESIDE_FIGURE_SHARE), height: size.height }
           : { width: size.width, height: Math.max(0, size.height - room - (showTrend ? sparkHeight : 0)) };
@@ -120,14 +125,14 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState>) {
               justifyContent: 'safe center',
               gap: beside ? spaceVar(2) : undefined,
               height: '100%',
-              overflow: 'hidden',
+              overflow: data.comparison ? 'auto' : 'hidden',
             }}
           >
             <div
               style={
                 beside
                   ? { flex: '0 1 auto', minWidth: 0, display: 'flex', alignItems: 'center' }
-                  : { flex: '1 1 0', minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }
+                  : { flex: '1 1 0', minHeight: data.comparison ? floor2 : 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }
               }
             >
               <LevelReadout
@@ -142,7 +147,7 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState>) {
               <Sparkline
                 points={points}
                 height={sparkHeight}
-                bucketSeconds={bucketSecondsFor(data.aggregates.spanSeconds)}
+                bucketSeconds={chartHistory(widget).interval ?? bucketSecondsFor(data.aggregates.spanSeconds)}
                 // The latest reading has no per-bucket counterpart; its strip is the bucket averages.
                 label={strings.trend(strings.stats[reading.stat === 'last' ? 'avg' : reading.stat], spanLabel(data.aggregates.spanSeconds))}
               />
@@ -163,6 +168,7 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState>) {
             >
               {caption(reading, strings.stats)}
             </div>
+            {data.comparison && <PeriodDelta comparison={data.comparison} precision={isCount ? 0 : precision} unit={isCount ? undefined : unit} />}
           </div>
         );
       }}
