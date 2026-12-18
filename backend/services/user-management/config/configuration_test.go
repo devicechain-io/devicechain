@@ -339,6 +339,9 @@ func TestValidateSeedClients(t *testing.T) {
 		Scopes: []string{"read-only"}, SecretHash: aBcryptHash(t),
 	}
 	assert.NoError(t, base(ok).Validate(), "a well-formed confidential seed client is valid")
+	console := ok
+	console.Scopes = []string{"openid"}
+	assert.NoError(t, base(console).Validate())
 
 	pub := ok
 	pub.SecretHash = ""

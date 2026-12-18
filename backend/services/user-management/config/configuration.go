@@ -18,6 +18,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// ScopeOpenID is a login-only client scope, outside the tenant authority catalog.
+const ScopeOpenID = "openid"
+
 // MaxSigningKeyDays is the largest day count main.go's time.Duration(days) * 24 *
 // time.Hour conversion can hold. Above it the product overflows and wraps, which
 // for the max age reads as rotation disabled or an arbitrary age.
@@ -506,7 +509,7 @@ func validateSeedClient(sc SeedOAuthClientConfig) error {
 		// A seeded client is a standing operator registration: an act:* scope on one is refused
 		// here whatever the instance flag says, so agent access is always a deliberate admin-plane
 		// registration rather than a line in a deployment file.
-		if !auth.IsSupportedScope(s) {
+		if s != ScopeOpenID && !auth.IsSupportedScope(s) {
 			return fmt.Errorf("unknown scope %q (supported: %s)", s, strings.Join(auth.SupportedScopes, ", "))
 		}
 	}

@@ -69,11 +69,13 @@ type AuthorizationCode struct {
 	Tenant        string            `json:"tenant"`         // the tenant pinned at authorize time
 	Scope         string            `json:"scope"`          // granted scope (space-delimited)
 	Audience      []string          `json:"audience,omitempty"`
+	Nonce         string            `json:"nonce,omitempty"`
 }
 
 // OAuthTokens is the result of a successful OAuth grant — the RFC 6749 §5.1 token
 // response fields the endpoint renders.
 type OAuthTokens struct {
+	IDToken      string
 	AccessToken  string
 	RefreshToken string
 	Scope        string
@@ -227,6 +229,9 @@ func (m *Manager) SaveAuthorizationCode(code string, rec AuthorizationCode) erro
 		return errors.New("authorization-code store not configured")
 	}
 	rec.Kind = authCodeKind
+	if rec.Scope == openIDScope {
+		rec.Kind = openIDCodeKind
+	}
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -263,7 +268,7 @@ func (m *Manager) RedeemAuthorizationCode(ctx context.Context, code, clientId, r
 	if err := json.Unmarshal(entry.Value(), &rec); err != nil {
 		return nil, errServer("corrupt authorization code")
 	}
-	if rec.Kind != authCodeKind {
+	if rec.Kind != authCodeKind && rec.Kind != openIDCodeKind {
 		return nil, errInvalidGrant("authorization code is invalid or expired")
 	}
 
@@ -282,6 +287,9 @@ func (m *Manager) RedeemAuthorizationCode(ctx context.Context, code, clientId, r
 	}
 	if !verifyPKCE(codeVerifier, rec.CodeChallenge) {
 		return nil, errInvalidGrant("PKCE verification failed")
+	}
+	if rec.Kind == openIDCodeKind {
+		return m.redeemOpenIDCode(ctx, rec, resources)
 	}
 
 	// The holder has now proved itself (client, redirect URI, PKCE), so what follows may be

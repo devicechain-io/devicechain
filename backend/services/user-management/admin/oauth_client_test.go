@@ -73,6 +73,7 @@ func TestValidateRedirectURIs(t *testing.T) {
 
 // At least one scope is required, and every scope must be one the AS grants.
 func TestValidateClientScopes(t *testing.T) {
+	assert.NoError(t, validateClientScopes([]string{"openid"}))
 	assert.Error(t, validateClientScopes(nil), "empty list rejected")
 	assert.NoError(t, validateClientScopes([]string{auth.ScopeReadOnly}))
 	assert.Error(t, validateClientScopes([]string{auth.ScopeReadOnly, "write"}), "unknown scope rejected")

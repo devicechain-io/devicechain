@@ -23,6 +23,7 @@ type tokenResponse struct {
 	ExpiresIn    int    `json:"expires_in"`
 	RefreshToken string `json:"refresh_token,omitempty"`
 	Scope        string `json:"scope,omitempty"`
+	IDToken      string `json:"id_token,omitempty"`
 }
 
 // tokenErrorResponse is the RFC 6749 §5.2 error body.
@@ -193,6 +194,7 @@ func writeTokenSuccess(w http.ResponseWriter, t *OAuthTokens) {
 		ExpiresIn:    t.ExpiresIn,
 		RefreshToken: t.RefreshToken,
 		Scope:        t.Scope,
+		IDToken:      t.IDToken,
 	})
 }
 

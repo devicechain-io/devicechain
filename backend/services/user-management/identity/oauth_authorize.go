@@ -27,6 +27,7 @@ type AuthorizeParams struct {
 	RedirectURI         string
 	Scope               string
 	State               string
+	Nonce               string `json:",omitempty"`
 	CodeChallenge       string
 	CodeChallengeMethod string
 	Resource            string // RFC 8707 resource indicator (optional) → aud
@@ -47,12 +48,17 @@ func (p AuthorizeParams) resourceCount() int {
 
 // ParseAuthorizeParams reads the authorize parameters from a query/form value set.
 func ParseAuthorizeParams(v url.Values) AuthorizeParams {
+	var nonce string
+	if strings.TrimSpace(v.Get("scope")) == openIDScope && len(v["nonce"]) == 1 && len(v["scope"]) == 1 {
+		nonce = v.Get("nonce")
+	}
 	return AuthorizeParams{
 		ResponseType:        v.Get("response_type"),
 		ClientID:            v.Get("client_id"),
 		RedirectURI:         v.Get("redirect_uri"),
 		Scope:               v.Get("scope"),
 		State:               v.Get("state"),
+		Nonce:               nonce,
 		CodeChallenge:       v.Get("code_challenge"),
 		CodeChallengeMethod: v.Get("code_challenge_method"),
 		Resource:            v.Get("resource"),
@@ -135,7 +141,14 @@ func validateAuthorizeRequest(client *iam.OAuthClient, p AuthorizeParams, rp *re
 	if len(auth.ParseScope(p.Scope)) == 0 {
 		return ResourceCheck{}, &authorizeRedirectError{"invalid_scope", "scope is required"}
 	}
-	if !auth.ScopeSupportedFor(p.Scope, actuation) {
+	if p.OpenID() {
+		if !validNonce(p.Nonce) {
+			return ResourceCheck{}, &authorizeRedirectError{"invalid_request", "a single non-empty nonce is required"}
+		}
+		if p.resourceCount() != 0 {
+			return ResourceCheck{}, &authorizeRedirectError{"invalid_target", "openid is for sign-in only"}
+		}
+	} else if !auth.ScopeSupportedFor(p.Scope, actuation) {
 		return ResourceCheck{}, &authorizeRedirectError{"invalid_scope", "requested scope is not supported"}
 	}
 	if !scopesRegistered(client.Scopes, p.Scope) {
@@ -209,6 +222,9 @@ func (m *Manager) IssueAuthorizationCode(ctx context.Context, client *iam.OAuthC
 	// the (separate) resolve step.
 	if client == nil || !redirectURIRegistered(client.RedirectURIs, p.RedirectURI) {
 		return "", ErrAuthorizeRedirectUnregistered
+	}
+	if p.OpenID() {
+		return m.issueOpenIDCode(ctx, client, p, subject)
 	}
 	// Likewise the resource: the same check the request went through, run again at the mint so
 	// no code is stored for a resource the authorization endpoint would have refused. It

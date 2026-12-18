@@ -130,6 +130,10 @@ func AuthorizeHandler(svc AuthorizeService) http.Handler {
 		case "mfa":
 			handleAuthorizeMfa(w, r, svc, client, p)
 		case "sso":
+			if p.OpenID() {
+				renderAuthorizeLogin(w, p, "", false)
+				return
+			}
 			handleAuthorizeSsoBegin(w, r, svc, p)
 		default:
 			renderAuthorizeLogin(w, p, "", svc.SsoReady())
@@ -504,7 +508,7 @@ func authorizePageHeaders(w http.ResponseWriter) {
 
 func renderAuthorizeLogin(w http.ResponseWriter, p AuthorizeParams, errMsg string, sso bool) {
 	authorizePageHeaders(w)
-	_ = authorizeLoginTmpl.Execute(w, authorizeFormData{Params: p, Error: errMsg, Sso: sso})
+	_ = authorizeLoginTmpl.Execute(w, authorizeFormData{Params: p, Error: errMsg, Sso: sso && !p.OpenID()})
 }
 
 func renderAuthorizeMfa(w http.ResponseWriter, p AuthorizeParams, challenge, errMsg string) {
@@ -553,7 +557,8 @@ const hiddenParamsPartial = `
 <input type="hidden" name="client_id" value="{{.ClientID}}">
 <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
 <input type="hidden" name="scope" value="{{.Scope}}">
-<input type="hidden" name="state" value="{{.State}}">
+<input type="hidden" name="state" value="{{.State}}">{{if .Nonce}}
+<input type="hidden" name="nonce" value="{{.Nonce}}">{{end}}
 <input type="hidden" name="code_challenge" value="{{.CodeChallenge}}">
 <input type="hidden" name="code_challenge_method" value="{{.CodeChallengeMethod}}">
 {{if .Resource}}<input type="hidden" name="resource" value="{{.Resource}}">{{end}}
@@ -619,13 +624,13 @@ var authorizeConsentTmpl = template.Must(template.New("consent").Parse(hiddenPar
 {{template "hidden" .Params}}
 <input type="hidden" name="step" value="consent">
 <input type="hidden" name="identity_token" value="{{.IdentityToken}}">
-<div class="scopes"><strong>This will grant:</strong><ul>{{range .Scopes}}<li>{{.Description}}</li>{{end}}</ul></div>
+{{if .Params.OpenID}}<p>Sign in and share your account identifier and authentication methods. No tenant access will be granted.</p>{{else}}<div class="scopes"><strong>This will grant:</strong><ul>{{range .Scopes}}<li>{{.Description}}</li>{{end}}</ul></div>
 <label>Tenant</label>
 {{if .Memberships}}
 <select name="tenant" required>{{range .Memberships}}<option value="{{.Tenant}}">{{.Tenant}}</option>{{end}}</select>
 {{else}}
 <input type="text" name="tenant" placeholder="tenant" required>
-{{end}}
+{{end}}{{end}}
 <div class="row">
 <button type="submit" name="action" value="allow">Allow</button>
 <button type="submit" name="action" value="deny" class="secondary">Deny</button>

@@ -15,6 +15,7 @@ import (
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-user-management/config"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
@@ -319,7 +320,7 @@ func validateClientScopesFor(scopes []string, actuation bool) error {
 			"have, or omit the field to leave them alone")
 	}
 	for _, sc := range scopes {
-		if !auth.IsSupportedScopeFor(sc, actuation) {
+		if sc != config.ScopeOpenID && !auth.IsSupportedScopeFor(sc, actuation) {
 			return fmt.Errorf("unknown scope %q (supported: %s)", sc, strings.Join(auth.SupportedScopesFor(actuation), ", "))
 		}
 	}

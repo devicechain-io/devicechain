@@ -223,6 +223,7 @@ func TestAdminAndBrandingRoutesAreOnTheOwnedMux(t *testing.T) {
 func TestOAuthRoutesAcrossEveryConfigurationShape(t *testing.T) {
 	oauthPaths := []string{
 		identity.MetadataPath,
+		identity.OpenIDPath,
 		identity.TokenPath,
 		identity.AuthorizePath,
 		identity.UserinfoPath,

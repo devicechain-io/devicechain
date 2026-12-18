@@ -753,10 +753,9 @@ func registerOAuthHandlers() {
 	// The userinfo endpoint (ADR-047 SSO): a login client (Grafana) that treats the
 	// access token as opaque calls it with the token as a Bearer credential to read
 	// the subject's identity + the operator-tier `sudo` claim. Validation goes
-	// through the access-token validator (signature + type + tenant).
-	Microservice.Mux().Handle(identity.UserinfoPath, identity.UserinfoHandler(func(t string) (*auth.Claims, error) {
-		return IdentityManager.Validator().Validate(t)
-	}, func() *auth.PlanePolicy { return Microservice.Readiness.AudiencePolicy() }))
+	// through the tenant access or dedicated OpenID UserInfo credential check.
+	Microservice.Mux().Handle(identity.UserinfoPath, identity.UserinfoHandler(IdentityManager.ValidateUserinfo,
+		func() *auth.PlanePolicy { return Microservice.Readiness.AudiencePolicy() }))
 
 	// Public JWKS mirror for external OAuth token validators (see OAuthJwksPath).
 	// Serves the same retained key set as /auth/jwks.
