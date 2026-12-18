@@ -174,9 +174,9 @@ The observed response never defines the expected baseline.
 
 | Writer or defect | Expected evidence |
 | --- | --- |
-| Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 1 and cannot enforce. |
-| Another service with the shared instance document | `WRITER_UNVERIFIED` for each owner it cannot prove. |
-| v1.15.0 (no probe), v1.16.0 (no capability fields), relabeled old credential holder | `LIVE_OLD_WRITER` with the actual pod name for its owner. Keep the container name and the volume. |
+| Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 2 and cannot enforce. |
+| Another service with the shared instance document and no release attestation | `WRITER_UNVERIFIED` for each owner it cannot prove. |
+| v1.15.0 (no probe), v1.16.0 (no capability fields), protocol-1 bridge owner, relabeled old credential holder | `LIVE_OLD_WRITER` with the actual pod name for its owner. Keep the container name and the volume. |
 | Wrong downward UID, no listener, terminating | `WRITER_UNVERIFIED` with the actual pod name, even with a healthy candidate beside it. |
 | Remove DIRECT or enqueue receipts | `PATH_OBSERVATION_MISSING` for `shared_attribute` or `command_enqueue`. |
 | Age the policy projection, floor or active command verdict | `POLICY_FLOOR_STALE`, `CLAIM_FLOOR_STALE` or `COMMAND_VERDICT_STALE` respectively. |

@@ -468,6 +468,90 @@ func TestCensusRequiresATrustedOwnerReplica(t *testing.T) {
 		full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", controljournal.DeviceManagement,
 			config.ServiceEndpoint{Port: 8080}, []Writer{stranger})
 		require.Nil(t, full, "%s supplied the owner's store evidence", stranger.Name)
-		require.Equal(t, []controljournal.ReadinessBlocker{{Area: controljournal.DeviceManagement, Code: "WRITER_INVENTORY_UNAVAILABLE"}}, blockers)
+		require.Equal(t, []controljournal.ReadinessBlocker{
+			{Area: controljournal.DeviceManagement, Code: "WRITER_INVENTORY_UNAVAILABLE"},
+			{Area: controljournal.DeviceManagement, Code: "WRITER_UNVERIFIED", Subject: stranger.Name},
+		}, blockers)
+	}
+}
+
+// A healthy owner supplies the store read. No store blocker can mask a
+// missing writer blocker, even if the extra pod claims every capability.
+func TestPinnedWriterCensus(t *testing.T) {
+	c := testCatalogue("v2.0.0")
+	bridge := testCatalogue("v1.18.0")
+	for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery} {
+		for _, tc := range []struct{ plant, code string }{
+			{"upgraded", ""},
+			{"bridge", "LIVE_OLD_WRITER"},
+			{"relabeled bridge", "LIVE_OLD_WRITER"},
+			{"bridge wrong UID", "WRITER_UNVERIFIED"},
+			{"unknown owner digest", "WRITER_UNVERIFIED"},
+			{"unknown holder", "WRITER_UNVERIFIED"},
+			{"ambiguous bridge", "WRITER_UNVERIFIED"},
+			{"wrong UID", "WRITER_UNVERIFIED"},
+			{"unreachable", "WRITER_UNVERIFIED"},
+			{"terminating", "WRITER_UNVERIFIED"},
+		} {
+			t.Run(area+"/"+tc.plant, func(t *testing.T) {
+				extra := releasePod(c, "extra", area)
+				switch tc.plant {
+				case "bridge", "relabeled bridge", "bridge wrong UID":
+					extra = releasePod(bridge, "extra", area)
+					if tc.plant == "relabeled bridge" {
+						extra.Metadata.Labels = nil
+						extra.Spec.Containers[0].Name = "main"
+						extra.Status.ContainerStatuses[0].Name = "main"
+					}
+				case "unknown owner digest":
+					extra.Status.ContainerStatuses[0].ImageID = testDigest("unknown")
+				case "unknown holder", "ambiguous bridge":
+					extra = releasePod(c, "extra", "event-management")
+					extra.Status.ContainerStatuses[0].ImageID = testDigest("unknown")
+				case "terminating":
+					deleted := "2026-12-16T12:00:00Z"
+					extra.Metadata.DeletionTimestamp = &deleted
+				}
+				extra.Status.PodIP = "10.0.0.2"
+				pods := release(c, releasePod(c, "em", "event-management"), extra)
+				writers := classifyPods("acme", "", selfUID, c, pods)[area]
+				owner := "dm"
+				if area == controljournal.CommandDelivery {
+					owner = "cd"
+				}
+				require.Equal(t, []string{owner, "extra"}, writerNames(writers))
+				probed := false
+				peer := queryFunc(func(_ context.Context, url, tenant, _ string, vars map[string]any, out any) error {
+					e := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: owner + "-uid", WriterProtocol: 2,
+						CanEnforce: true, Transports: []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}}
+					if strings.Contains(url, extra.Status.PodIP) {
+						probed = true
+						require.Equal(t, true, vars["probe"])
+						e.WriterUID = extra.Metadata.UID
+						if strings.Contains(tc.plant, "bridge") {
+							e.WriterProtocol, e.CanEnforce, e.Transports = 1, false, nil
+						}
+						if strings.Contains(tc.plant, "wrong UID") {
+							e.WriterUID = "replacement"
+						}
+						if tc.plant == "unreachable" {
+							return fmt.Errorf("connection refused")
+						}
+					}
+					data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": e})
+					require.NoError(t, err)
+					return json.Unmarshal(data, out)
+				})
+				full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", area, config.ServiceEndpoint{Port: 8080}, writers)
+				require.NotNil(t, full)
+				require.Equal(t, owner+"-uid", full.WriterUID)
+				require.Equal(t, tc.plant != "terminating", probed)
+				if tc.code == "" {
+					require.Empty(t, blockers)
+				} else {
+					require.Equal(t, []controljournal.ReadinessBlocker{{Area: area, Code: tc.code, Subject: "extra"}}, blockers)
+				}
+			})
+		}
 	}
 }
