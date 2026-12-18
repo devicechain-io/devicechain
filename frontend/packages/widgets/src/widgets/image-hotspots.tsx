@@ -16,6 +16,7 @@ import {
 
 import { IMAGE_HOTSPOT_LIMIT } from '../builtin-descriptors';
 import { levelStrings } from '../level-strings';
+import { WidgetDataSourceContext } from '../widget-data-source';
 
 export type ImageHotspotAction =
   | { kind: 'device'; deviceToken: string }
@@ -25,7 +26,6 @@ const ActionContext = createContext<((action: ImageHotspotAction) => void) | und
 
 /** Supply a handler to make configured hotspot actions available. The host owns routing and access checks. */
 export const ImageHotspotActionsProvider = ActionContext.Provider;
-export const ImageHotspotSource = createContext<WidgetDataSource | undefined>(undefined);
 
 export interface ImageHotspot {
   x: number;
@@ -73,7 +73,7 @@ interface MarkerProps {
 }
 
 export function HotspotMarker(props: MarkerProps) {
-  const hub = useContext(ImageHotspotSource);
+  const hub = useContext(WidgetDataSourceContext);
   const { deviceToken, measurement } = props.hotspot;
   return hub && deviceToken && measurement
     ? <LiveMarker {...props} hub={hub} deviceToken={deviceToken} measurement={measurement} />

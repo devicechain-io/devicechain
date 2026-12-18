@@ -33,6 +33,7 @@ import {
   CREATE_COMMAND,
 } from './internal/command-doc';
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
+import { readAlarmCycles, readPresenceTransitions, type IncidentPage, type PresenceTransition } from './internal/incident-reads';
 import { readLatestMeasurements, readRawMeasurementValues } from './internal/latest-measurements';
 import { fetchMapEntityLocations, type MapEntityLocations } from './map-entities';
 import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
@@ -60,6 +61,7 @@ import type {
   MeasurementSample,
   SlotBinding,
 } from './types';
+import type { RangeWindow } from './time-range';
 
 const EVENT_AREA: Area = 'event-management';
 const DEVICE_AREA: Area = 'device-management';
@@ -376,6 +378,9 @@ export interface DashboardHubConfig {
 // is the offline preview implementation. The widget layer depends on THIS interface,
 // not the concrete class, so a host can feed either without widgets knowing which.
 export interface WidgetDataSource {
+  /** Bounded reads for incident review. A source without history can omit them. */
+  readAlarmCycles?(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>>;
+  readPresenceTransitions?(deviceToken: string, window: RangeWindow): Promise<IncidentPage<PresenceTransition>>;
   /** Optional board refresh and read health for hosts that surface freshness. */
   readonly boardRefresh?: BoardRefresh;
   subscribeWidget(datasource: DatasourceSelector, sink: WidgetStreamSink): () => void;
@@ -751,6 +756,14 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       ),
     );
     return (await Promise.all(reads)).flatMap((r) => r.bucketedMeasurements);
+  }
+
+  readAlarmCycles(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>> {
+    return readAlarmCycles(deviceToken, window);
+  }
+
+  readPresenceTransitions(deviceToken: string, window: RangeWindow): Promise<IncidentPage<PresenceTransition>> {
+    return readPresenceTransitions(deviceToken, window);
   }
 
   // subscribeAlarms binds an alarm widget's scope+filters to a sink and returns a

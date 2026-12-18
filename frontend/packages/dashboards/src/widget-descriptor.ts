@@ -139,6 +139,8 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
         distribution?: ConstBinding<'raw' | 'daily'>;
         // Resolve the device binding, but leave reads to the widget's optional host capability.
         hostRead?: ConstBinding<true>;
+        // The widget reads bounded incident history from the source instead of opening a measurement feed.
+        incidentHistory?: ConstBinding<true>;
       }
     : C extends 'alarm'
       ? {

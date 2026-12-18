@@ -401,8 +401,8 @@ export function WidgetConfigPanel({
                   // A map reads a LOCATION series, not named scalar series, so it hides
                   // the measurements field for the same reason the alarm widgets do —
                   // measurement names on a map selector would be read by nothing. A presence
-                  // widget or a host-read widget also binds a device without specifying measurements.
-                  showMeasurements={(channel === 'measurement' && !('presence' in descriptor.binding) && !('hostRead' in descriptor.binding)) || channel === 'aggregate'}
+                  // widget, a host-read widget or an incident timeline reads a device without naming measurements.
+                  showMeasurements={(channel === 'measurement' && !('presence' in descriptor.binding) && !('hostRead' in descriptor.binding) && !('incidentHistory' in descriptor.binding)) || channel === 'aggregate'}
                   // The kinds the descriptor accepts: a widget that does not accept an
                   // anchor offers only the device kind.
                   deviceOnly={!(policy.selectors as readonly string[]).includes('anchor')}

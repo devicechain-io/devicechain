@@ -1,4 +1,6 @@
 {
+  "widgetTypeAlarmTimeline": "Alarm timeline",
+  "widgetTypePresenceTransitions": "Presence transitions",
   "widgetLabelCommandConfirmation": "Confirm before sending",
   "widgetHintCommandConfirmation": "Show the device, command, and values for review before sending.",
   "widgetLabelCommandActualMeasurement": "Actual state measurement",

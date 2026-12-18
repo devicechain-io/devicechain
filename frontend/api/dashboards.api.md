@@ -540,6 +540,7 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
     history?: ConstBinding<true>;
     distribution?: ConstBinding<'raw' | 'daily'>;
     hostRead?: ConstBinding<true>;
+    incidentHistory?: ConstBinding<true>;
 } : C extends 'alarm' ? {
     pageSize: PageSize<S>;
     state?: StringOptionRef<S>;
@@ -856,6 +857,8 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     }>;
     bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     private readBuckets;
+    readAlarmCycles(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>>;
+    readPresenceTransitions(deviceToken: string, window: RangeWindow): Promise<IncidentPage<PresenceTransition>>;
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;
     private resolveAlarmScope;
     private queryAlarms;
@@ -1318,6 +1321,15 @@ export type HostOptionControl = (typeof HOST_OPTION_CONTROLS)[number];
 
 ```ts
 export type HubConnectionState = 'live' | 'reconnecting' | 'offline';
+```
+
+## `.:IncidentPage`
+
+```ts
+export interface IncidentPage<Row> {
+    rows: Row[];
+    truncated: boolean;
+}
 ```
 
 ## `.:Insets`
@@ -1948,6 +1960,15 @@ export interface PresenceSink {
     next(states: readonly DevicePresence[]): void;
     forbidden?(): void;
     error?(err: unknown): void;
+}
+```
+
+## `.:PresenceTransition`
+
+```ts
+export interface PresenceTransition {
+    occurredTime: string;
+    state: 'CONNECTED' | 'DISCONNECTED';
 }
 ```
 
@@ -2823,6 +2844,8 @@ export interface WidgetClipboard {
 
 ```ts
 export interface WidgetDataSource {
+    readAlarmCycles?(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>>;
+    readPresenceTransitions?(deviceToken: string, window: RangeWindow): Promise<IncidentPage<PresenceTransition>>;
     readonly boardRefresh?: BoardRefresh;
     subscribeWidget(datasource: DatasourceSelector, sink: WidgetStreamSink): () => void;
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;

@@ -275,6 +275,7 @@ describe('the option-read scan', () => {
       ENTITY_INFO_SOURCE,
       ...distributionOptionSources,
       'widgets/event-log.tsx',
+      'widgets/incident-widgets.tsx',
     ];
     expect(sorted(found)).toEqual(sorted(listed));
   });
