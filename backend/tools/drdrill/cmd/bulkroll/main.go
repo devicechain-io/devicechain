@@ -46,6 +46,8 @@ type entry struct {
 	Device                        device
 	PostedEpoch, EvidenceRevision int64
 	PostedUS                      int64
+	Attempts                      int    // retries recorded before the post; a post keeps both fields
+	LastErrorCode                 string // the last retryable error, kept after the line is applied
 }
 
 type identity struct {
@@ -60,6 +62,7 @@ type journal struct {
 	Epoch                             int64
 	Targets, Creates, Starts, Resumes int
 	Rows                              []entry
+	LastErrorAt                       string // when the operation met Status.LastErrorCode
 	ActiveWave                        json.RawMessage
 	Controls                          []control
 	Owner                             fence
@@ -189,6 +192,40 @@ func key(tenant string, id int64) int64 {
 	return rdb.AdvisoryLockKey(tenant + "\x00fleet-op\x00" + strconv.FormatInt(id, 10))
 }
 
+// retryable are the codes the posting engine retries a line under (RecordFleetLineRetry and its
+// callers in device-management/model). Any other code is one this judge cannot vouch for.
+var retryable = []string{"DEVICE_BUSY", "ATTRIBUTE_ROW_BUSY", "CONNECTION_LOST", "DEADLOCK", "SERIALIZATION",
+	"LOCK_TIMEOUT", "STATEMENT_TIMEOUT", "POST_DEADLINE", "POST_ERROR", "CONTROL_DEFERRED", "DECLARATION_MOVED"}
+
+// recovered reports whether the operation's last error is history. The engine never clears that field,
+// so the lines decide: the code must be a retryable one, a line must carry it, and every line that met
+// an error must have been applied since. judge checks separately that each was applied exactly once.
+func (c checkpoint) recovered() bool {
+	if !slices.Contains(retryable, c.Status.LastErrorCode) || c.DB.LastErrorAt == "" {
+		return false
+	}
+	carried := false
+	for _, row := range c.DB.Rows {
+		if row.LastErrorCode == "" {
+			continue
+		}
+		if row.Posting != "POSTED" || !slices.Contains(retryable, row.LastErrorCode) {
+			return false
+		}
+		carried = carried || row.LastErrorCode == c.Status.LastErrorCode
+	}
+	return carried
+}
+
+// note says what a passing checkpoint's sticky last error was.
+func (c checkpoint) note(stage string) string {
+	if c.Status.LastErrorCode == "" {
+		return ""
+	}
+	return fmt.Sprintf("BULKROLL NOTE %s last error %s at %s: every line that met an error was applied exactly once since\n",
+		stage, c.Status.LastErrorCode, c.DB.LastErrorAt)
+}
+
 func header(f fixture, base, db journal, final, candidate bool) failures {
 	bad := failures{}
 	n, id := len(f.Devices), db.Identity
@@ -222,7 +259,7 @@ func judge(f fixture, base journal, c checkpoint, final, candidate bool) failure
 	// second's permits already spent reports it until the next pass that posts. The fence can freeze
 	// either reading. A closed operation has nothing left to pace, so there it is an error again.
 	paced := !final && s.HoldCode == "RATE_LIMIT"
-	if s.PauseReason != "" || (s.HoldCode != "" && !paced) || s.LastErrorCode != "" {
+	if s.PauseReason != "" || (s.HoldCode != "" && !paced) || (s.LastErrorCode != "" && !c.recovered()) {
 		bad["WRITE_ERROR"] = true
 	}
 	if final {
@@ -262,6 +299,9 @@ func judge(f fixture, base journal, c checkpoint, final, candidate bool) failure
 		before := base.Rows[i]
 		if !final && row != before {
 			bad["HELD_PROGRESS"] = true
+		}
+		if l.Posting == "PLANNED" && (row.Attempts != 0 || row.LastErrorCode != "") {
+			bad["LINE_ERROR"] = true
 		}
 		if l.Posting == "PLANNED" && !final {
 			if d != seed || l.PostedRevision != 0 || l.Prior != "" || l.PostedValue != "" ||
@@ -462,6 +502,7 @@ func check(dir, stage string, candidate bool) (failures, error) {
 		}
 		if name == stage {
 			if len(bad) == 0 {
+				fmt.Print(c.note(name))
 				fmt.Printf("BULKROLL %s %s/%s posted=%d planned=%d confirmed=%d\n",
 					name, c.Status.Dispatch, c.Status.Evidence, c.Status.Progress["posted"], c.Status.Progress["planned"], c.Status.Progress["confirmed"])
 			}

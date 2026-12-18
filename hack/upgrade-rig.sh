@@ -5375,13 +5375,15 @@ bulkroll_journal() {
         'planDigest',o.plan_digest,'contractDigest',o.contract_digest,'contractVersion',o.contract_version),
       'dispatch',o.dispatch,'evidence',o.evidence,'epoch',o.execution_epoch,'targets',o.target_count,
       'creates',e.creates,'starts',e.starts,'resumes',e.resumes,
+      'lastErrorAt',(SELECT last_error_at FROM fleet_operation_runtime WHERE operation_id=o.id),
       $fields
       'rows',(SELECT json_agg(json_build_object(
         $posted
         'ordinal',l.ordinal,'targetToken',l.target_key,'posting',l.posting,'settlement',l.settlement,
         'code',l.code,'prior',l.prior,'postedValue',l.posted_value,'postedRevision',l.posted_revision,
         'redacted',l.redacted_at IS NOT NULL,'postedEpoch',l.posted_epoch,'evidenceBasis',l.evidence_basis,
-        'evidenceRevision',l.evidence_revision,'device',dev.state) ORDER BY l.ordinal)
+        'evidenceRevision',l.evidence_revision,'attempts',l.attempts,'lastErrorCode',l.last_error_code,
+        'device',dev.state) ORDER BY l.ordinal)
         FROM fleet_operation_lines l LEFT JOIN ($br_devices) dev ON dev.id=l.target_id
         WHERE l.operation_id=o.id AND l.tenant_id=o.tenant_id $row_filter))
     FROM fleet_operations o CROSS JOIN LATERAL (
