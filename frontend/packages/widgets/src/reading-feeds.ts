@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { historyWindowFor, type MeasurementSample, type WidgetDataSource, type WidgetInstance } from '@devicechain/dashboards';
+import { viewerLocale } from '@devicechain/widget-sdk';
 import { useEffect, useState } from 'react';
 
 import { seedWindow } from './seed-window';
@@ -10,6 +11,18 @@ import { bucketValue, chartInterval, type BucketStat } from './reading-options';
 export type ReadingLoad = { status: 'loading' | 'unavailable' } | { status: 'failed'; error: unknown } | { status: 'ready'; samples: MeasurementSample[] };
 const LOADING: ReadingLoad = { status: 'loading' };
 const UNAVAILABLE: ReadingLoad = { status: 'unavailable' };
+
+const READING_STRINGS = {
+  en: { unsupported: 'This data source cannot provide exact readings', partial: 'Partial data: the latest reading search reached its page limit', rollups: 'This data source cannot provide comparison history' },
+  es: { unsupported: 'Esta fuente de datos no puede proporcionar lecturas exactas', partial: 'Datos parciales: la búsqueda de la última lectura alcanzó su límite de páginas', rollups: 'Esta fuente de datos no puede proporcionar historial para la comparación' },
+  zh: { unsupported: '此数据源无法提供精确读数', partial: '数据不完整：最新读数搜索已达到页数上限', rollups: '此数据源无法提供用于比较的历史数据' },
+  de: { unsupported: 'Diese Datenquelle kann keine exakten Messwerte liefern', partial: 'Unvollständige Daten: Die Suche nach dem neuesten Messwert hat das Seitenlimit erreicht', rollups: 'Diese Datenquelle kann keinen Messverlauf für den Vergleich liefern' },
+};
+
+export function readingStrings() {
+  const language = viewerLocale()?.toLowerCase().split('-')[0];
+  return language === 'es' || language === 'zh' || language === 'de' ? READING_STRINGS[language] : READING_STRINGS.en;
+}
 
 export function useReadingRefresh(active: boolean, every: number): number {
   const [tick, setTick] = useState(0);

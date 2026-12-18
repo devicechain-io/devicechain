@@ -1286,6 +1286,14 @@ export interface KnownWidgetInstance {
 export declare const LEGACY_REFERENCE_WIDTH = 1366;
 ```
 
+## `.:LatestMeasurementPageLimitError`
+
+```ts
+export declare class LatestMeasurementPageLimitError extends Error {
+    constructor();
+}
+```
+
 ## `.:LayoutFinding`
 
 ```ts
