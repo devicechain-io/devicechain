@@ -129,7 +129,9 @@ export function lazyBoundaries() {
     { what: 'the Spanish catalog', chunk: 'chrome', markers: [catalogBadge('es')] },
     { what: 'the Chinese catalog', chunk: 'chrome', markers: [catalogBadge('zh-CN')] },
     // Widget components the sitepulse board may not need on its first frame.
-    { what: 'the alarm table and alarm count', chunk: 'alarm-widgets', markers: ['Action failed', 'worst severity'] },
+    // The map's marker words read the alarm catalogue too, so the bundler hoists that catalogue out of
+    // alarm-widgets into a chunk both lazy widgets share (named `dist-<hash>`). It is still not in the first download.
+    { what: 'the alarm table and alarm count', chunk: 'dist', markers: ['Action failed', 'worst severity'] },
     { what: 'the entity selector', chunk: 'entity-selector', markers: ['No target slot configured.'] },
     { what: 'the measurement table', chunk: 'table', markers: ['0.04em'] },
     // The explained empty states' words: fetched by the first widget with nothing to draw. They sit in
