@@ -172,25 +172,25 @@ func NewHandler(store Store, verify VerifyToken, areas ResolveAreas, maxAge time
 	if store == nil || verify == nil || areas == nil || maxAge <= 0 {
 		return nil, errors.New("provider requires a store, token verifier, release catalog and observation lifetime")
 	}
-	return (&handler{store: store, verify: verify, areas: areas, maxAge: maxAge, now: time.Now}).routes(), nil
+	mux := http.NewServeMux()
+	(&handler{store: store, verify: verify, areas: areas, maxAge: maxAge, now: time.Now}).registerRoutes(mux.HandleFunc)
+	return mux, nil
 }
 
-func (h *handler) routes() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /provider/v1/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
+func (h *handler) registerRoutes(handle func(string, func(http.ResponseWriter, *http.Request))) {
+	handle("GET /provider/v1/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/yaml")
 		_, _ = w.Write(openAPI)
 	})
 	const project = "/provider/v1/projects/{project}"
-	mux.HandleFunc("GET "+project+"/instances", h.require(PermissionRead, h.list))
-	mux.HandleFunc("GET "+project+"/instances/{id}", h.require(PermissionRead, h.get))
-	mux.HandleFunc("GET "+project+"/instances/{id}/capabilities", h.require(PermissionRead, h.capabilities))
-	mux.HandleFunc("GET "+project+"/releases/{release}/profiles", h.require(PermissionRead, h.profiles))
-	mux.HandleFunc("POST "+project+"/instance-plans", h.require(PermissionPlan, h.plan))
-	mux.HandleFunc("POST "+project+"/instance-adoptions", h.require(PermissionAccept, h.accept))
-	mux.HandleFunc("POST "+project+"/instances", h.require(PermissionPlan, unavailable))
-	mux.HandleFunc("POST "+project+"/instances/{id}/operations", h.require(PermissionPlan, unavailable))
-	return mux
+	handle("GET "+project+"/instances", h.require(PermissionRead, h.list))
+	handle("GET "+project+"/instances/{id}", h.require(PermissionRead, h.get))
+	handle("GET "+project+"/instances/{id}/capabilities", h.require(PermissionRead, h.capabilities))
+	handle("GET "+project+"/releases/{release}/profiles", h.require(PermissionRead, h.profiles))
+	handle("POST "+project+"/instance-plans", h.require(PermissionPlan, h.plan))
+	handle("POST "+project+"/instance-adoptions", h.require(PermissionAccept, h.accept))
+	handle("POST "+project+"/instances", h.require(PermissionPlan, unavailable))
+	handle("POST "+project+"/instances/{id}/operations", h.require(PermissionPlan, unavailable))
 }
 
 type projectHandler func(http.ResponseWriter, *http.Request, string, Actor)

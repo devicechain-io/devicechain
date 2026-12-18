@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -25,9 +26,10 @@ var manifest = []stage{
 	{"schema", "goldens"},
 	{"schema", "coverage"},
 	{"replay", "replay"},
+	{"replay-fleet", "replay_remaining"},
 	{"schema", "migration_tests"},
 	{"schema", "guest"},
-	{"replay", "fleetpg"},
+	{"replay-fleet", "fleetpg"},
 	{"replay", "bulk_change"},
 	{"planner", "snapshot_planner"},
 	{"schema", "rollout_fence"},
@@ -76,8 +78,42 @@ func complete(jobs map[string]job) error {
 				return fmt.Errorf("%s/%s reported %q, expected %v", version, part, got, stages)
 			}
 		}
+		total, err := fleetPGTotal(j.Outputs)
+		if err != nil {
+			return fmt.Errorf("%s: %w", version, err)
+		}
+		fmt.Printf("%s: %d TestFleetPG* passes across replay parts\n", version, total)
 	}
 	return nil
+}
+
+func fleetPGTotal(outputs map[string]string) (uint64, error) {
+	// Each count comes from the existing package/prefix check after its floor and
+	// any exact top-level count pass. Require every source once across both jobs.
+	want := map[string]string{
+		"bulk_change": "replay-count",
+		"schema":      "replay-fleet-count",
+		"provider":    "replay-fleet-count",
+		"writerslot":  "replay-fleet-count",
+		"opjournal":   "replay-fleet-count",
+		"commitpoint": "replay-fleet-count",
+	}
+	var total uint64
+	for _, key := range []string{"replay-count", "replay-fleet-count"} {
+		for _, item := range strings.Fields(outputs[key]) {
+			suite, count, _ := strings.Cut(item, "=")
+			passed, err := strconv.ParseUint(count, 10, 32)
+			if want[suite] != key || err != nil || passed == 0 {
+				return 0, fmt.Errorf("unexpected or invalid FleetPG count %q in %s", item, key)
+			}
+			delete(want, suite)
+			total += passed
+		}
+	}
+	if len(want) != 0 {
+		return 0, fmt.Errorf("missing FleetPG counts for %v", want)
+	}
+	return total, nil
 }
 
 func run(args []string) error {

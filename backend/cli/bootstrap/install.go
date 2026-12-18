@@ -336,6 +336,10 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := buildOperatorImageForInstall(ctx, st); err != nil {
 		return err
 	}
+	// Image preparation can take minutes. The Lease does not stop dispatch.
+	if err := RefuseForPendingOperation(ctx, dyn, "", "an install"); err != nil {
+		return err
+	}
 	if err := stillHoldsTheCluster(ctx, st, "preparing the infrastructure namespace"); err != nil {
 		return err
 	}
@@ -712,7 +716,7 @@ func rehearseInstallRefusals(ctx context.Context, st *State, settings InstallSet
 		if errors.Is(ctx.Err(), context.Canceled) || errors.As(err, &status) {
 			return false, identityReadError(st.Binding.Describe(), err)
 		}
-		notRehearsed := "an install from another machine, changed settings under running instances"
+		notRehearsed := "an install from another machine, changed settings under running instances, executor operations and infrastructure state custody"
 		if backupSnapshotClass(st) != "" {
 			notRehearsed += ", an unusable VolumeSnapshotClass"
 		}
@@ -766,6 +770,11 @@ func connectAndRefuse(ctx context.Context, st *State, settings InstallSettings,
 		}
 	}
 	if err := refuseAReinstallThatWouldHurt(ctx, st, prev, settings, stateExists); err != nil {
+		return nil, nil, err
+	}
+	// Install replaces shared prerequisites. Recheck every instance under
+	// the claim, and make the same check on a connected dry run.
+	if err := RefuseForPendingOperation(ctx, dyn, "", "an install"); err != nil {
 		return nil, nil, err
 	}
 	// 🔴 BEFORE THE FIRST WRITE. A class that is missing, keeps the provider's

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 3,
+  "title": "Fuel dashboard",
+  "canvas": {
+    "grid": { "columns": 12, "minCellSize": 56, "gutter": 8, "padding": 0 },
+    "sizing": "fill",
+    "breakpoints": { "base": 0 }
+  },
+  "widgets": [
+    {
+      "id": "stored-fuel",
+      "type": "latest-card",
+      "layout": { "base": { "mode": "grid", "col": 0, "row": 0, "cols": 4, "rows": 2 } },
+      "options": { "title": "Fuel", "precision": 0 },
+      "datasource": { "kind": "device", "deviceToken": "tank-1", "measurements": ["fuel"] }
+    }
+  ]
+}

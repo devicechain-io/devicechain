@@ -27,8 +27,32 @@ var enrollmentGVR = schema.GroupVersionResource{Group: "core.devicechain.io", Ve
 var refusePendingOperationFor = CheckPendingOperation
 var pendingOperationForDestroy = CheckPendingOperation
 
-func executorResourceAbsent(err error) bool {
-	return meta.IsNoMatchError(err) || apierrors.IsNotFound(err)
+// An unserved version and a missing CRD both give a 404. Only a named
+// NotFound from the CRD API proves a pre-executor cluster has no ledger.
+func checkExecutorAPI(ctx context.Context, dyn dynamic.Interface, resource schema.GroupVersionResource, err error) error {
+	if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return err
+	}
+	name := resource.GroupResource().String()
+	_, crdErr := dyn.Resource(instanceCRDResource).Get(ctx, name, metav1.GetOptions{})
+	if isNamedObjectNotFound(crdErr, instanceCRDResource.Group, name) {
+		return nil
+	}
+	if crdErr != nil {
+		return fmt.Errorf("cannot verify absence of CRD %s: %w. Check CRD read access", name, crdErr)
+	}
+	return fmt.Errorf("CRD %s exists but its %s API is unavailable: %w. Check served versions and use a matching dcctl", name, resource.Version, err)
+}
+
+func readExecutorEnrollment(ctx context.Context, dyn dynamic.Interface) (*unstructured.Unstructured, error) {
+	enrollment, err := dyn.Resource(enrollmentGVR).Get(ctx, "cluster", metav1.GetOptions{})
+	if isNamedObjectNotFound(err, enrollmentGVR.Group, "cluster") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, checkExecutorAPI(ctx, dyn, enrollmentGVR, err)
+	}
+	return enrollment, nil
 }
 
 func listExecutorResource(ctx context.Context, dyn dynamic.Interface, resource schema.GroupVersionResource) ([]unstructured.Unstructured, error) {
@@ -39,7 +63,10 @@ func listExecutorResource(ctx context.Context, dyn dynamic.Interface, resource s
 		if err != nil {
 			if options.Continue != "" {
 				// Even a 404 here means a partial ledger, not an absent definition.
-				return nil, fmt.Errorf("incomplete %s list: %v", resource.Resource, err)
+				return nil, fmt.Errorf("incomplete %s list: %w", resource.Resource, err)
+			}
+			if resource == operationGVR {
+				return nil, checkExecutorAPI(ctx, dyn, resource, err)
 			}
 			return nil, err
 		}
@@ -63,6 +90,10 @@ const (
 // client understands. A future protocol may reuse even a terminal phase name.
 func classifyOperation(op unstructured.Unstructured) operationState {
 	protocol, _, _ := unstructured.NestedInt64(op.Object, "spec", "protocolVersion")
+	executor, stamped, stampErr := unstructured.NestedInt64(op.Object, "status", "executorProtocolVersion")
+	if stampErr != nil || (stamped && (executor < 1 || executor > 2)) {
+		return operationProtected
+	}
 	phase, _, err := unstructured.NestedString(op.Object, "status", "phase")
 	if protocol < 1 || protocol > 2 || err != nil {
 		return operationProtected
@@ -101,18 +132,21 @@ func executorOperationSummary(op unstructured.Unstructured, now time.Time) strin
 		age = duration.HumanDuration(now.Sub(created.Time))
 	}
 	protocol, _, _ := unstructured.NestedInt64(op.Object, "spec", "protocolVersion")
-	return fmt.Sprintf("%s: instance %s, action %s, phase %s, age %s, protocol %d", op.GetName(), instance, action, phase, age, protocol)
+	summary := fmt.Sprintf("%s: instance %s, action %s, phase %s, age %s, protocol %d", op.GetName(), instance, action, phase, age, protocol)
+	if executor, stamped, err := unstructured.NestedInt64(op.Object, "status", "executorProtocolVersion"); err != nil {
+		summary += ", invalid executor protocol"
+	} else if stamped {
+		summary += fmt.Sprintf(", executor protocol %d", executor)
+	}
+	return summary
 }
 
-const operationRecovery = "Stop new requests and wait for a verdict. For a newer protocol, use a matching dcctl. If the executor is gone, follow the fenced recovery steps in 'dcctl executor unenroll --help'."
+const operationRecovery = "Stop new requests. For an unknown request or executor protocol, use a matching dcctl even if the phase looks terminal. Wait for active work to finish. If the executor is gone, follow the fenced recovery steps in 'dcctl executor unenroll --help'."
 
 // judgePendingOperations is deliberately independent of Kubernetes reads.
 func judgePendingOperations(ops []unstructured.Unstructured, readErr error, instance, verb string, now time.Time) error {
 	if readErr != nil {
-		if executorResourceAbsent(readErr) {
-			return nil
-		}
-		return fmt.Errorf("refusing %s for instance %q: cannot read InstanceOperations: %w. This is detection, not a lock; restore read access and retry", verb, instance, readErr)
+		return fmt.Errorf("refusing %s: cannot read InstanceOperations: %w. Verify API availability and read access before retrying", verb, readErr)
 	}
 	pending := pendingExecutorOperations(ops, instance)
 	if len(pending) == 0 {
@@ -130,7 +164,7 @@ func judgePendingOperations(ops []unstructured.Unstructured, readErr error, inst
 }
 
 // RefuseForPendingOperation checks both records independently of enrollment.
-// An empty instance selects the whole cluster for reclaim and unenrollment.
+// An empty instance selects the whole cluster for install, reclaim and unenrollment.
 func RefuseForPendingOperation(ctx context.Context, dyn dynamic.Interface, instance, verb string) error {
 	ops, err := listExecutorResource(ctx, dyn, operationGVR)
 	if err := judgePendingOperations(ops, err, instance, verb, time.Now()); err != nil {
@@ -164,6 +198,10 @@ func checkStateCustody(ctx context.Context, dyn dynamic.Interface, instance stri
 	}
 	if err != nil {
 		return fmt.Errorf("cannot verify infrastructure state custody in %s/%s: %w", ns, custodyRecord, err)
+	}
+	binary, _, err := unstructured.NestedStringMap(record.Object, "binaryData")
+	if err != nil || len(binary) != 0 {
+		return fmt.Errorf("unsupported binaryData in infrastructure state custody record %s/%s; verify the record with the dcctl that wrote it", ns, custodyRecord)
 	}
 	data, _, err := unstructured.NestedStringMap(record.Object, "data")
 	if err != nil || data["version"] != "1" {

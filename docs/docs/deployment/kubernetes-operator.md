@@ -212,7 +212,10 @@ release's `dcctl executor enroll` again to put it back.
 
 `bootstrap`, `upgrade`, area changes, `destroy`, `instances release` and `instances reclaim`
 stop for conflicting InstanceOperations even without enrollment. Only `Refused`, `Failed` and
-`Succeeded` on protocols 1 and 2 count as terminal. Stop dispatch before unenrolling.
+`Succeeded` on protocols 1 and 2 count as terminal, and only when the executor protocol stamped
+on the verdict is also 1 or 2. `dcctl install` is not exempt: it replaces prerequisites that
+every instance shares, so it stops for a conflicting InstanceOperation on any instance and for
+any instance whose infrastructure state the target holds. Stop dispatch before unenrolling.
 `dcctl executor unenroll --force` can refuse only requests on those protocols with an empty
 or `Pending` phase. For a newer protocol or target-owned infrastructure state, use the matching release.
 
@@ -224,7 +227,13 @@ These commands also read the `dcctl-infra-custody` ConfigMap in the operator nam
 (`dc-k8s-system`). No release writes it yet. Its format is `version: "1"` plus one
 `instance.<name>: target` entry for each instance whose infrastructure state the target holds.
 An absent ConfigMap changes nothing. If it lists the instance, or names a version, key or owner
-this release does not know, or cannot be read, the command stops. Do not create or edit it by hand.
+this release does not know, carries `binaryData`, or cannot be read, the command stops. Do not
+create or edit it by hand.
+
+A cluster with no `InstanceOperation` definition passes these checks only once dcctl has
+confirmed the definition is absent, which needs `get` on `customresourcedefinitions`. If the
+definition exists but this dcctl's API version is not served, or the confirmation cannot be
+read, the command stops.
 
 ### Bootstrap requests {#executor-bootstrap-requests}
 
@@ -305,8 +314,6 @@ to run. Definitions installed by hand carry no record of which release put them 
 are let through with a note naming the same command rather than refused.
 
 ### Instance status {#instance-status}
-
-The Pod- and ReplicaSet-based rollout status below is part of v1.12, currently in development. In v1.11 the operator derives workload status from Deployments.
 
 The operator writes an `Instance`'s `status` from its Deployments, ReplicaSets and Pods. Watches
 on these workloads let the status follow a rollout as it happens. One operator discovers
@@ -463,7 +470,7 @@ The installed Instance CRD serves `core.devicechain.io/v1` and `v1beta1`, uses `
 
 ### Provider inventory and adoption planning (Preview) {#provider-inventory}
 
-The project-scoped fleet provider serves inventory and observe-only adoption plans. Its contract is at `/provider/v1/openapi.yaml`. Each inventory item reports `desiredGeneration`, `ready`, `stale` and, when an observation exists, `observedAt` and `observationAgeSeconds`. `ready` is `Unknown` when there is no current readiness observation for the declared generation, and the stock provider treats an observation older than 45 seconds as stale. Adoption planning understands the Instance's recorded release when it is the release the provider was built from, and the previous release's catalog (`v1.14.0`). The Preview exposes no executable actions.
+The project-scoped fleet provider serves inventory and observe-only adoption plans. Its contract is at `/provider/v1/openapi.yaml`. Each inventory item reports `desiredGeneration`, `ready`, `stale` and, when an observation exists, `observedAt` and `observationAgeSeconds`. `ready` is `Unknown` when there is no current readiness observation for the declared generation, and the stock provider treats an observation older than 45 seconds as stale. For adoption planning, the stock provider supports Instances whose recorded release matches the provider's own stable release, `v1.14.0`, `v1.15.0` or `v1.16.0`. Planning for any other release returns HTTP 422 with `ReleaseCatalogUnavailable`. The Preview exposes no executable actions.
 
 Starting with v2.0, the Preview ships as the signed `fleet-provider` image. Follow the [fleet chart installation steps](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api) to enable the HTTPS API. Prerelease images serve inventory with adoption planning unavailable.
 

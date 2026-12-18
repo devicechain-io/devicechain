@@ -6,10 +6,8 @@
 // way the rest of the API-stability gate classifies a GraphQL or command-line change:
 // breaking, dangerous, or safe, for something written against the OLD schema.
 //
-// The same engine serves three callers. The device wire contract fails the build on a
-// breaking change; the Helm values schema and the Instance CRD schema are best-effort
-// surfaces whose changes are printed and never fail (the versioning policy lists them
-// as not covered). The engine does not know which it is serving.
+// The device wire and Instance v1 guards fail the build on breaking changes.
+// Helm values and other CRD versions use the same engine for compatibility reports.
 //
 // Direction. A contract schema describes a document that one side writes and another
 // reads, and for a device the platform is the reader of some (an event) and the writer
@@ -26,8 +24,8 @@
 // WHAT THE TOOL CANNOT DECIDE, IT FAILS. It does not evaluate a schema, so a change whose
 // direction depends on the expressions - a changed pattern or format, an `if` or `not`
 // that changed, composition entries that cannot be paired, an external $ref that points
-// elsewhere, any validation keyword it does not model - is BREAKING and takes a
-// declaration. Reporting such a change instead would let a narrowing written inside an
+// elsewhere, any validation keyword it does not model - is BREAKING. Reporting such a
+// change instead would let a narrowing written inside an
 // `allOf` or a `then` pass a gate whose job is to catch narrowings. Entries of
 // allOf/anyOf/oneOf and `then`/`else` that CAN be paired are compared like any other
 // subschema, so a property newly required inside a conditional is found where it is.
@@ -532,7 +530,7 @@ func (d *differ) composition(path string, bm, hm map[string]any, bSeen, hSeen ma
 	}
 	for _, k := range []string{"if", "not", "dependentRequired", "dependentSchemas", "dependencies"} {
 		if !reflect.DeepEqual(bm[k], hm[k]) {
-			d.add(path+"("+k+")", "composition-changed", k+" differs; the tool cannot tell whether that narrows, so it is breaking until declared")
+			d.add(path+"("+k+")", "composition-changed", k+" differs and could narrow accepted values")
 		}
 	}
 }
@@ -573,7 +571,7 @@ func (d *differ) otherKeywords(path string, bm, hm map[string]any) {
 			continue
 		}
 		if !reflect.DeepEqual(bm[k], hm[k]) {
-			d.add(path+"{"+k+"}", "keyword-changed", fmt.Sprintf("%s -> %s; the tool does not model %s, so it is breaking until declared", brief(bm[k]), brief(hm[k]), k))
+			d.add(path+"{"+k+"}", "keyword-changed", fmt.Sprintf("%s -> %s may change validation for %s", brief(bm[k]), brief(hm[k]), k))
 		}
 	}
 }

@@ -52,13 +52,13 @@ func v1StorageCRD(storedVersions ...string) *apiextensionsv1.CustomResourceDefin
 func storagePreflightDynamic(t *testing.T, crd *apiextensionsv1.CustomResourceDefinition) *dynamicfake.FakeDynamicClient {
 	t.Helper()
 	if crd == nil {
-		return dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+		return executorTestDynamic()
 	}
 	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(crd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), &unstructured.Unstructured{Object: obj})
+	return executorTestDynamic(&unstructured.Unstructured{Object: obj})
 }
 
 func storageSnapshotReceipt() *corev1.ConfigMap {

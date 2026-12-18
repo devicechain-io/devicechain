@@ -29,7 +29,7 @@ on:
   # pull requests restore -- a cache saved on a gh-readonly-queue ref is visible to no
   # pull request, so it has to be saved from main. hack/ci-select.py therefore plans,
   # on a push to main, only the cache-saving leg of each Go cache group (and the
-  # frontend job, the only saver of the npm and Playwright caches); the jobs it does
+  # frontend and fleet-runner jobs, which save their own caches); the jobs it does
   # not plan run as before. See "CACHE WARM-UP" in hack/ci-select.py.
   push:
     branches: [main]
@@ -114,11 +114,11 @@ jobs:
       go_legs: ${{ steps.select.outputs.go_legs }}
       frontend: ${{ steps.select.outputs.frontend }}
       baseline_tag: ${{ steps.baseline.outputs.tag }}
-      # Whether the three `migrations` jobs run: true unless no changed file reaches a package
+      # Whether the three `migrations` matrices run: true unless no changed file reaches a package
       # hack/migration-diff.sh compiles (or its operand image). Always true off a pull request,
       # except on a push to main (a cache warm-up), where it is always false.
       migrations: ${{ steps.select.outputs.migrations }}
-      # Whether the fleet-runner job runs: true unless the diff reaches nothing it builds or runs against.
+      # Both fleet-runner legs use this selection. A push to main saves their caches.
       fleet_runner: ${{ steps.select.outputs.fleet_runner }}
       # Whether the tui-windows job runs: true unless the diff reaches nothing in backend/cli that the
       # install terminal UI compiles, none of the install command's own files or its preflight, and
@@ -421,15 +421,15 @@ jobs:
           cache_warm="$(jq -r '.cache_warm' <<<"$sel")"
           case "$cache_warm" in true|false) ;; *) echo "::error::cache_warm verdict is '$cache_warm'"; exit 1 ;; esac
           # A push to main is a cache warm-up (see the push trigger): it plans only cache-saving Go
-          # legs, at least one, each its module's static leg raced in full, and no integration,
-          # image-smoke, migrations, fleet-runner or tui-windows job. Nothing but a push to main may
-          # be one. Any other run that is not a pull request must plan every module. The script
+          # legs, at least one, each its module's static leg raced in full, plus the fleet-runner
+          # cache writers. It plans no integration, image-smoke, migrations or tui-windows job.
+          # Every other run that is not a pull request must plan every module. The script
           # asserts both; this re-reads its output so that neither rests on the script alone.
           expected_scope=all
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then expected_scope=none; fi
           if [ "$cache_warm" = true ]; then
             if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ] || [ "$(jq -r '.full' <<<"$sel")" != false ] \
-               || [ "$integ" != "[]" ] || [ "$smoke" != "[]" ] || [ "$migrations" != false ] || [ "$fleet_runner" != false ] || [ "$tui_windows" != false ] || [ "$draft" != false ] \
+               || [ "$integ" != "[]" ] || [ "$smoke" != "[]" ] || [ "$migrations" != false ] || [ "$fleet_runner" != true ] || [ "$tui_windows" != false ] || [ "$draft" != false ] \
                || ! jq -e '[.go[] | (.batch // [.])[]] | length > 0 and all(.cache_save == true and .static == true and .race_scope == "all")' <<<"$sel" >/dev/null; then
               echo "::error::a cache warm-up on a $GITHUB_EVENT_NAME run of $GITHUB_REF planned something other than the cache-saving legs"
               exit 1
@@ -503,6 +503,9 @@ jobs:
       # it can fail.
       - name: workspace-sum check self-test
         run: hack/check-go-work-sum.sh --self-test
+
+      - name: PostgreSQL 17 operand cache key self-test
+        run: bash hack/pg17-operand-cache-key.sh --self-test
 
       # The silent-skip gate runs after `go test` in every go leg; prove once, here, that it
       # can fail (an unlisted skip is red, a listed one green, empty or malformed output exit 2).
@@ -680,6 +683,11 @@ jobs:
       # release candidate's cluster run. Needs no cluster.
       - name: sharelink-rig self-test
         run: hack/sharelink-rig.sh selftest
+
+      # The claims released-bridge qualification's judges against recorded evidence, each with a
+      # source mutant that must turn its judge red. Needs no cluster.
+      - name: claims bridge qualification self-test
+        run: python3 -I hack/claim-bridge-selftest.py
 
       - name: service-token ceiling offline record controls
         run: python3 -I hack/tokceil/test_judge.py
@@ -1687,7 +1695,7 @@ jobs:
   # (hack/migration-diff.sh snapshot) so the diff shows a human what moved.
   # ---------------------------------------------------------------------------
   #
-  # 🔴 SKIPPED ON A PULL REQUEST THAT CANNOT REACH THEM, and only then. All three migrations jobs run
+  # 🔴 All parts inherit discover's migrations verdict on every event. The three migrations matrices run
   # hack/migration-diff.sh verify, which compiles the Go roots in hack/ci-select.py and builds
   # the operand image. discover's `migrations` output is false only
   # when no changed file reaches a package those roots compile, nor deploy/images/timescaledb
@@ -1700,10 +1708,13 @@ jobs:
     strategy: &migration-strategy
       fail-fast: false
       matrix:
-        part: [schema, replay, planner]
+        part: [schema, replay, replay-fleet, planner]
     outputs: &migration-outputs
       schema: ${{ steps.verify.outputs.schema }}
       replay: ${{ steps.verify.outputs.replay }}
+      replay-fleet: ${{ steps.verify.outputs.replay-fleet }}
+      replay-count: ${{ steps.verify.outputs.replay-count }}
+      replay-fleet-count: ${{ steps.verify.outputs.replay-fleet-count }}
       planner: ${{ steps.verify.outputs.planner }}
     needs: discover
     if: needs.discover.outputs.migrations == 'true'
@@ -1723,15 +1734,15 @@ jobs:
         name: GOCACHE is where the cache steps put it
         run: test "$(go env GOCACHE)" = "$HOME/.cache/go-build" || { echo "::error::GOCACHE is $(go env GOCACHE), not ~/.cache/go-build; update the cache steps"; exit 1; }
 
-      # The database and verify part do not affect compilation. All parts use one
-      # cache for plain, integration and fleetpg builds, seeded by PG16 replay.
+      # Reuse the cache across images. replay-fleet builds a different set of
+      # packages, so the two PG16 replay parts seed separate keys.
       - &migration-go-cache
         name: Restore the migration Go build cache
         id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: go-build-db-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-migrations-plain+integration+fleetpg-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum', 'hack/migration-diff.sh', 'hack/ci-select.py') }}
+          key: go-build-db-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-migrations-plain+integration+fleetpg-${{ matrix.part == 'replay-fleet' && 'fleet-' || '' }}${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum', 'hack/migration-diff.sh', 'hack/ci-select.py') }}
 
       # Prefetch the module graph with a bounded retry, then a different-infrastructure
       # fallback, so one dropped stream from the module proxy does not fail this job
@@ -1779,7 +1790,7 @@ jobs:
       # The main push plan omits the DB jobs. The nightly or a full dispatch on
       # main can seed the cache for subsequent pull requests and merge groups.
       - name: Save the migration Go build cache
-        if: github.ref == 'refs/heads/main' && matrix.part == 'replay' && steps.go-cache.outputs.cache-primary-key != '' && steps.go-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (matrix.part == 'replay' || matrix.part == 'replay-fleet') && steps.go-cache.outputs.cache-primary-key != '' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &database-go-cache-save
           path: ~/.cache/go-build
@@ -1828,12 +1839,19 @@ jobs:
       # unpick.
       # The main-branch writer binds the archive SHA-256 to the build inputs in
       # the cache key. Check the matched key before handing any bytes to Docker.
+      - &pg17-operand-inputs
+        name: Hash the tracked PostgreSQL 17 operand inputs
+        id: operand-inputs
+        run: |
+          checksum="$(bash hack/pg17-operand-cache-key.sh)"
+          echo "digest=$checksum" >> "$GITHUB_OUTPUT"
+
       - &restore-pg17-operand
         name: Restore the PostgreSQL 17 operand archive
         id: operand-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         env:
-          OPERAND_CACHE_PREFIX: &pg17-operand-prefix pg17-operand-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/images/timescaledb/**') }}-
+          OPERAND_CACHE_PREFIX: &pg17-operand-prefix pg17-operand-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.operand-inputs.outputs.digest }}-
         with:
           path: ${{ runner.temp }}/pg17-operand.tar
           key: ${{ env.OPERAND_CACHE_PREFIX }}lookup
@@ -1937,14 +1955,15 @@ jobs:
       # is settled.
 
   # A matrix result alone cannot distinguish all parts passing from a leg
-  # omitted by the matrix. Each runner reports the stages it actually finished.
+  # omitted by the matrix. Each runner reports the stages it actually finished
+  # and each replay runner also reports its validated FleetPG test counts.
   migrations-complete:
     needs: [discover, migrations, migrations-pg17, migrations-timescaledb-next]
     if: needs.discover.outputs.migrations == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: every database completed every verify part
+      - name: every database completed every verify part and counted FleetPG tests
         working-directory: backend/tools/migrationdiff/verifyplan
         env:
           NEEDS: ${{ toJSON(needs) }}
@@ -2050,6 +2069,7 @@ jobs:
       - *database-setup-go
       - *database-cache-path
       - *integration-go-cache
+      - *pg17-operand-inputs
       - *restore-pg17-operand
       - *prepare-pg17-operand
 
@@ -4275,9 +4295,11 @@ jobs:
       - name: Device topic layout is compatible with the last release
         run: hack/check-schema-compat.sh topics
 
-      # Report only: Helm values and the Instance CRDs are not covered by the versioning
-      # policy. A change prints here and never fails; it belongs in the release highlights.
-      - name: Helm values schema and Instance CRD changes (report only)
+      - name: Instance v1 CRD is compatible with its baseline
+        run: hack/check-schema-compat.sh instance-v1
+
+      # Helm values and other CRD versions are reported for the release highlights.
+      - name: Helm values schema and other CRD changes (report only)
         run: hack/check-schema-compat.sh reports
 
       # The C# SDK. The analyzer is the mechanism (a public symbol in neither PublicAPI file
@@ -4439,23 +4461,82 @@ jobs:
     # Skipped when the diff reaches nothing the runner builds from or runs against (hack/ci-select.py
     # FLEET_RUNNER_INPUTS); ci-complete accepts the skip only with a successful discover that said so.
     if: needs.discover.outputs.fleet_runner == 'true'
+    name: fleet-runner (${{ matrix.leg }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Three legs balanced by measured time (about 3.5 minutes of tests each). Legs a and b run the
+    # named tests; leg c runs everything else in both packages by skipping exactly those names, so
+    # a test is in exactly one leg. hack/check-ci-gate-complete.sh proves that against the sources,
+    # and `top` is the exact number of top-level TestFleetPG tests each leg must pass.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: a
+            mode: run
+            top: 5
+            names: TestFleetPGDestroyFailedAttempts|TestFleetPGTofuIdentityClasses|TestFleetPGTofuRefusals|TestFleetPGTofuFenceRefusalStartsNothing|TestFleetPGSlotFenceConcurrentOpensAdmitExactlyOne
+          - leg: b
+            mode: run
+            top: 6
+            names: TestFleetPGDestroyRecovery|TestFleetPGTofuStalePlanIsRefused|TestFleetPGTofuGateRefusalRetainsNothing|TestFleetPGSlotFenceSecondWriterIsRefused|TestFleetPGSlotFenceDestroyFailsLoudly|TestFleetPGTofuLargeOutputDoesNotFailASuccessfulRun
+          - leg: c
+            mode: skip
+            top: 7
+            names: TestFleetPGDestroyFailedAttempts|TestFleetPGTofuIdentityClasses|TestFleetPGTofuRefusals|TestFleetPGTofuFenceRefusalStartsNothing|TestFleetPGSlotFenceConcurrentOpensAdmitExactlyOne|TestFleetPGDestroyRecovery|TestFleetPGTofuStalePlanIsRefused|TestFleetPGTofuGateRefusalRetainsNothing|TestFleetPGSlotFenceSecondWriterIsRefused|TestFleetPGSlotFenceDestroyFailsLoudly|TestFleetPGTofuLargeOutputDoesNotFailASuccessfulRun
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        id: setup-go
         with:
           go-version-file: go.work
           cache: false
 
-      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+      - name: Locate Go caches
+        id: go-paths
+        run: |
+          {
+            printf 'paths<<EOF\n'
+            go env GOMODCACHE GOCACHE
+            printf 'EOF\n'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore fleet-runner Go caches
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # The action's default Node wrapper sits ahead of the real binary on PATH and breaks
-          # stdin handling; the runner library execs the binary itself.
-          tofu_wrapper: false
-          # The premise record's version, and tofurun.PinnedVersion.
-          tofu_version: 1.10.10
+          path: ${{ steps.go-paths.outputs.paths }}
+          key: fleet-runner-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum') }}
+
+      - name: Read the pinned OpenTofu version and checksum
+        id: tofu-pin
+        run: |
+          # Use the same pins as the image. The Dockerfile guard compares the version to PinnedVersion.
+          version="$(sed -n 's/^ARG TOFU_VERSION=//p' backend/fleet/tofurun/image/Dockerfile)"
+          sha256="$(sed -n 's/^ARG TOFU_SHA256_AMD64=//p' backend/fleet/tofurun/image/Dockerfile)"
+          [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha256" =~ ^[0-9a-f]{64}$ ]]
+          printf 'version=%s\nsha256=%s\n' "$version" "$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the OpenTofu archive
+        id: tofu-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/fleet-tofu.zip
+          key: fleet-runner-tofu-linux-amd64-${{ steps.tofu-pin.outputs.version }}-${{ steps.tofu-pin.outputs.sha256 }}
+
+      - name: Install verified OpenTofu
+        env:
+          TOFU_VERSION: ${{ steps.tofu-pin.outputs.version }}
+          TOFU_SHA256: ${{ steps.tofu-pin.outputs.sha256 }}
+        run: |
+          archive="$RUNNER_TEMP/fleet-tofu.zip"
+          if [ ! -f "$archive" ]; then
+            curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 -o "$archive" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.zip"
+          fi
+          printf '%s  %s\n' "$TOFU_SHA256" "$archive" | sha256sum -c -
+          unzip -q "$archive" tofu -d "$RUNNER_TEMP/fleet-bin"
+          echo "$RUNNER_TEMP/fleet-bin" >> "$GITHUB_PATH"
 
       - name: go mod download
         run: hack/go-mod-download.sh --workspace
@@ -4476,17 +4557,56 @@ jobs:
         working-directory: backend/fleet
         env:
           DC_FLEET_PG_DSN: postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable
+          MODE: ${{ matrix.mode }}
+          NAMES: ${{ matrix.names }}
+          TOP: ${{ matrix.top }}
         run: |
           set -o pipefail
           DC_FLEET_TOFU="$(command -v tofu)"
           export DC_FLEET_TOFU
-          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun | ../../hack/check-fleetpg-count.sh TestFleetPG 1 10
-          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun/slotfence | ../../hack/check-fleetpg-count.sh TestFleetPG 1 8
+          timings() { jq -r 'select(.Action=="pass" and .Test != null and (.Test|contains("/")|not)) | "\(.Elapsed)s \(.Package) \(.Test)"'; }
+          go test -tags fleetpg -count=1 -timeout 20m -json "-$MODE" "^($NAMES)\$" ./tofurun ./tofurun/slotfence | tee >(timings >&2) | ../../hack/check-fleetpg-count.sh TestFleetPG 1 "$TOP"
 
-      # The image itself, built for real: the pinned tofu verified against its checksum, the roots
-      # baked with their lock files and providers mirrored, the runner's own layout check run in
-      # the build. The context is only what the Dockerfile copies.
-      - name: runner image builds and checks itself
+      - name: remove PostgreSQL
+        if: always()
+        run: docker rm -f fleet-runner-pg
+
+      # Main seeds cross-run caches. PR and merge-queue runs only restore them.
+      - name: Save the OpenTofu archive
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tofu-cache.outputs.cache-hit != 'true' && matrix.leg == 'a'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/fleet-tofu.zip
+          key: ${{ steps.tofu-cache.outputs.cache-primary-key }}
+
+      - name: Save fleet-runner Go caches
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true' && matrix.leg == 'a'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-paths.outputs.paths }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # The image build and its offline checks run alongside the real-Postgres suites.
+  fleet-runner-image:
+    needs: discover
+    if: needs.discover.outputs.fleet_runner == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read  # BuildKit's GitHub cache lookups
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/docker-mirror
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          driver-opts: image=moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c # buildx-stable-1 (v0.35.2)
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Stage the runner image build context
+        id: context
         run: |
           ctx="$(mktemp -d)"
           mkdir -p "$ctx/backend/core" "$ctx/deploy/opentofu/modules"
@@ -4494,12 +4614,26 @@ jobs:
           cp -r backend/fleet "$ctx/backend/fleet"
           cp -r deploy/fleet "$ctx/deploy/fleet"
           cp -r deploy/opentofu/modules/gke-cluster "$ctx/deploy/opentofu/modules/gke-cluster"
-          docker build -f "$ctx/backend/fleet/tofurun/image/Dockerfile" -t fleet-runner:ci "$ctx"
-          docker run --rm fleet-runner:ci check
+          echo "path=$ctx" >> "$GITHUB_OUTPUT"
 
-      - name: remove PostgreSQL
-        if: always()
-        run: docker rm -f fleet-runner-pg
+      # BuildKit keys its layers by the instruction, build arguments, base and copied inputs.
+      # The verify stage must execute on every build, including exact-cache hits.
+      - name: Build the runner image and verify its layout
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        with:
+          context: ${{ steps.context.outputs.path }}
+          file: ${{ steps.context.outputs.path }}/backend/fleet/tofurun/image/Dockerfile
+          platforms: linux/amd64
+          tags: fleet-runner:ci
+          load: true
+          no-cache-filters: verify
+          cache-from: type=gha,scope=fleet-runner-linux-amd64
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=fleet-runner-linux-amd64' || '' }}
+
+      - name: Check the final runner image
+        run: docker run --pull never --rm fleet-runner:ci check
 
   # ---------------------------------------------------------------------------
   # The install terminal UI on a real Windows console. Its packages and the cmd package run
@@ -4626,6 +4760,7 @@ jobs:
       - opentofu-premise-self-tests
       - opentofu-prior-release-plans
       - fleet-runner
+      - fleet-runner-image
       - tui-windows
       - image-smoke
       - api-compat
@@ -4642,9 +4777,9 @@ jobs:
       # any other reason (an upstream failed, the run was cancelled, discover failed
       # and so produced no plan) still blocks: the exception reads the plan, never the
       # absence of one. A push to main (a cache warm-up) passes through exactly these
-      # exceptions: discover plans its cache-saving Go legs and the frontend job, and
-      # says zero integration and image-smoke legs and migrations, fleet-runner and
-      # tui-windows false. The migration-chain check always has to succeed.
+      # exceptions: discover plans its cache-saving Go legs, the frontend job and both
+      # fleet-runner jobs. It plans zero integration and image-smoke legs and sets
+      # migrations and tui-windows false. The migration-chain check always has to succeed.
       #
       # 🔴 AND A DRAFT RUN FAILS, whatever else passed. A draft plans none of the heavy
       # jobs, so every skip above is "planned" — and a green gate on that head would
@@ -4678,7 +4813,7 @@ jobs:
                 elif $job == "integration-pg17" and $d.outputs.integration_device_pg17 == "[]" then "discover planned no PostgreSQL 17 integration legs"
                 elif $job == "image-smoke" and $d.outputs.smoke == "[]" then "discover planned no image-smoke legs"
                 elif $job == "frontend" and $d.outputs.frontend == "false" then "the diff reaches nothing the frontend reads"
-                elif $job == "fleet-runner" and $d.outputs.fleet_runner == "false" then "the diff reaches nothing the fleet runner builds from or runs against"
+                elif (["fleet-runner","fleet-runner-image"] | index($job)) != null and $d.outputs.fleet_runner == "false" then "the diff reaches nothing the fleet runner builds from or runs against"
                 elif $d.outputs.demo_checks == "false" and
                      (["sim-traffic","demo-platform","demo-hud","towerpulse-model","harborpulse-model","video-capture"] | index($job)) != null
                 then "discover found only unrelated Markdown or Go files"

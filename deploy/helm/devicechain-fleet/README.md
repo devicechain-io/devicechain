@@ -57,11 +57,27 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
    [fleet migration chain](https://github.com/devicechain-io/devicechain/blob/main/backend/fleet/schema/migrations.go)
    applied by your database administrator. Provision the project and identity grants
    using the [provider setup notes](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider).
-   Use a dedicated, non-owner login with `USAGE` on the `fleet` schema and `SELECT`
-   on `fleet.provider_project_grants`, `fleet.provider_clusters`, and
-   `fleet.provider_instances`. Set `search_path=fleet` in the connection string and
-   configure PostgreSQL TLS with server identity verification. The API reads the
-   observations in this database. A project without observations has empty inventory.
+   Use a dedicated, non-owner login. After running the migrations, apply these grants
+   as the database administrator, replacing `fleet_provider` with the provider login.
+
+   ```sql
+   GRANT USAGE ON SCHEMA fleet TO fleet_provider;
+   GRANT SELECT ON fleet.provider_project_grants, fleet.provider_clusters,
+       fleet.provider_instances, fleet.provider_adoption_plans TO fleet_provider;
+   GRANT UPDATE (adoption_lock) ON fleet.provider_project_grants, fleet.provider_clusters TO fleet_provider;
+   GRANT INSERT (digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at),
+       UPDATE (consumed_at), DELETE ON fleet.provider_adoption_plans TO fleet_provider;
+   GRANT INSERT (plan_digest, project_id, cluster_id, enrollment_uid, instance_id, instance_name,
+       instance_uid, generation, actor_issuer, actor_subject, actor_incarnation, actor_sid, accepted_at)
+       ON fleet.provider_adoptions TO fleet_provider;
+   GRANT UPDATE (adopted) ON fleet.provider_instances TO fleet_provider;
+   ```
+
+   PostgreSQL requires an UPDATE privilege for row locks. The two `adoption_lock`
+   columns are generated constants so the role can lock grant and cluster rows
+   without editing their data. Plan issuance also deletes expired plan receipts.
+   Set `search_path=fleet` in the connection string and configure PostgreSQL TLS
+   with server identity verification. A project without observations has empty inventory.
 2. In the release namespace, create the three Secrets below from your credential
    store or files. The issuer must exactly match the `iss` claim of the provider's
    identity tokens. Use the provider identity issuer's RSA verification key and a
@@ -102,9 +118,11 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
 The API pod runs without a mounted Kubernetes API token or target cluster
 credentials. Use the private Service from the management cluster, or port-forward
 it for local access and verify TLS against the certificate's hostname. The OpenAPI
-contract is at `/provider/v1/openapi.yaml`. Inventory requests need an identity token
-and a project grant. Capabilities list zero executable actions, and authorized
-instance-creation and operation requests return HTTP 501. Prerelease images serve
+contract is at `/provider/v1/openapi.yaml`. Project requests need a console identity
+token with a session epoch and sign-in ID, and a grant for the requested action.
+Adoption records a review and keeps the Instance observe-only. Capabilities list
+zero executable actions, and authorized instance-creation and operation requests
+return HTTP 501. Prerelease images serve
 inventory with release catalog resolution unavailable. Restart the provider pods
 after replacing the DSN, verification key or serving certificate.
 

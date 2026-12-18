@@ -345,6 +345,16 @@ export interface BoardRecording {
 }
 ```
 
+## `.:BoardTarget`
+
+```ts
+export interface BoardTarget {
+    boardToken: string;
+    slot: string;
+    deviceToken: string;
+}
+```
+
 ## `.:BoardTimeRange`
 
 ```ts
@@ -806,6 +816,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     readMemberSeeds(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
     private memberBuckets;
     private readonly bucketReads;
+    latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
     bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     private readBuckets;
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;
@@ -820,7 +831,10 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private resolveLocationScope;
     private queryLocations;
     subscribePresence(datasource: DatasourceSelector, sink: PresenceSink): () => void;
+    subscribeDevicePresence(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void;
+    private pollPresence;
     private queryPresence;
+    readDeviceInfo(tokens: readonly string[], includeAnchors?: boolean): Promise<DeviceInfo[]>;
     can(authority: string): boolean;
     acknowledgeAlarm(alarmToken: string): Promise<void>;
     clearAlarm(alarmToken: string): Promise<void>;
@@ -901,6 +915,33 @@ export interface DescriptorIssue {
 }
 ```
 
+## `.:DeviceInfo`
+
+```ts
+export interface DeviceInfo {
+    token: string;
+    name: string | null;
+    description: string | null;
+    externalId: string | null;
+    deviceType: {
+        token: string;
+        name: string | null;
+    };
+    metadata: string | null;
+    installedPosition: {
+        latitude: number;
+        longitude: number;
+    } | null;
+    positionWithheld: boolean;
+    anchors?: {
+        status: 'ready';
+        values: readonly string[];
+    } | {
+        status: 'forbidden' | 'failed';
+    };
+}
+```
+
 ## `.:DevicePresence`
 
 ```ts
@@ -908,6 +949,8 @@ export interface DevicePresence {
     deviceToken: string;
     active: boolean;
     lastActivityTime: string | null;
+    lastConnectTime?: string | null;
+    lastDisconnectTime?: string | null;
     inactivityTimeout: number;
 }
 ```
@@ -1283,6 +1326,14 @@ export interface KnownWidgetInstance {
 
 ```ts
 export declare const LEGACY_REFERENCE_WIDTH = 1366;
+```
+
+## `.:LatestMeasurementPageLimitError`
+
+```ts
+export declare class LatestMeasurementPageLimitError extends Error {
+    constructor();
+}
 ```
 
 ## `.:LayoutFinding`
@@ -2288,6 +2339,7 @@ export interface SlotCandidates {
 ```ts
 export interface SlotDefinition {
     type: 'device' | 'anchor';
+    boardPicker?: boolean;
     label?: string;
     defaultBinding?: SlotBinding;
     scope?: SlotScope;
@@ -2710,11 +2762,14 @@ export interface WidgetDataSource {
     isDatasourceSupported?(datasource: DatasourceSelector | undefined): Promise<boolean>;
     now?(): number;
     bucketMeasurements?(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
+    latestMeasurements?(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
     subscribeMembers?(datasource: DatasourceSelector, sink: MemberSink): () => void;
     readMemberSeeds?(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
     declaredMetrics?(deviceType: string): Promise<readonly string[] | null>;
     declaredMetricsForDevice?(deviceToken: string): Promise<readonly string[] | null>;
     subscribePresence?(datasource: DatasourceSelector, sink: PresenceSink): () => void;
+    subscribeDevicePresence?(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void;
+    readDeviceInfo?(tokens: readonly string[], includeAnchors?: boolean): Promise<DeviceInfo[]>;
 }
 ```
 
@@ -2951,6 +3006,18 @@ export declare function bindsToSelection(binds: Record<string, string>): Record<
 
 ```ts
 export declare function blockingLayoutFindings(findings: readonly LayoutFinding[]): LayoutFinding[];
+```
+
+## `.:boardSpanFromSearch`
+
+```ts
+export declare function boardSpanFromSearch(search: string): number | undefined;
+```
+
+## `.:boardTargetParams`
+
+```ts
+export declare function boardTargetParams(search: string, target: BoardTarget, range: TimeRangeState): URLSearchParams;
 ```
 
 ## `.:breakpointColumns`
@@ -3695,6 +3762,12 @@ export declare function serializeDefinition(def: DashboardDefinition): string;
 export declare function serializeWidgetClipboard(clip: WidgetClipboard): string;
 ```
 
+## `.:setBoardPicker`
+
+```ts
+export declare function setBoardPicker(def: DashboardDefinition, slotName: string, enabled: boolean): DashboardDefinition;
+```
+
 ## `.:setBoardTimeRange`
 
 ```ts
@@ -3858,6 +3931,7 @@ export declare function updateWidget(def: DashboardDefinition, id: string, next:
 
 ```ts
 export declare function validateBinds(binds: Record<string, string>, resolver: Pick<DeviceResolver, 'deviceExists'>): Promise<BindCheck>;
+export declare function validateBinds(binds: Record<string, string>, resolver: Pick<DeviceResolver, 'deviceExists'> & Pick<DeviceResolver, 'deviceType'>, definition: DashboardDefinition): Promise<BindCheck>;
 ```
 
 ## `.:validateOptions`
@@ -3894,6 +3968,12 @@ export declare function widgetVersionNotice(id: string, ref: WidgetImplementatio
 
 ```ts
 export declare function withBindParams(search: string, binds: Record<string, string>): string;
+```
+
+## `.:withBoardRange`
+
+```ts
+export declare function withBoardRange(search: string, range: TimeRangeState): URLSearchParams;
 ```
 
 ## `.:withSpan`

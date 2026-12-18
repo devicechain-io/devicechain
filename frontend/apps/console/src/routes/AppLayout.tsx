@@ -39,6 +39,7 @@ export const NAV_SECTION_KEY: Record<string, string> = {
   integrations: 'integrations',
   'trust-anchors': 'trustAnchors',
   'device-groups': 'deviceGroups',
+  'bulk-changes': 'bulkChanges',
   'maintenance-windows': 'maintenanceWindows',
   dashboards: 'dashboards',
   alarms: 'alarms',

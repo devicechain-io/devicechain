@@ -17,6 +17,7 @@ import basemap from './basemap.json';
 import branding from './branding.json';
 import browse from './browse.json';
 import commandBatches from './commandBatches.json';
+import bulkChanges from './bulkChanges.json';
 import common from './common.json';
 import connectors from './connectors.json';
 import dashboards from './dashboards.json';
@@ -60,6 +61,7 @@ export default {
   branding,
   browse,
   commandBatches,
+  bulkChanges,
   common,
   connectors,
   dashboards,

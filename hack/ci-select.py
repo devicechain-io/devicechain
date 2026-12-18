@@ -47,8 +47,8 @@ without it, and it runs by name in a leg of its own, so it still runs exactly on
 
 CACHE WARM-UP
 -------------
-A push to main plans only the cache-saving legs (the `cache_save` leg of each cache group) and the
-frontend job: every commit on main arrived through the merge queue, whose merge_group run tested
+A push to main plans the `cache_save` leg of each Go cache group and the frontend and fleet-runner
+jobs: every commit on main arrived through the merge queue, whose merge_group run tested
 every package on the identical tree, and what the push run still owes pull requests is the caches
 they restore, which only a run on main can save. See plan_mode and cache_warm.
 """
@@ -161,7 +161,8 @@ READERS = [
         "backend/core/rdb/postgres.go",
         "backend/broker/dc-nats-server/main.go",
         "backend/broker/dc-nats-server/go.mod",
-        # executor_apiserver_test.go installs the release CRDs in envtest.
+        # executor_apiserver_test.go and executor_absence_apiserver_test.go install the release
+        # CRDs in envtest.
         "backend/k8s/config/crd/bases/**",
         # instance_coexistence_test.go installs the shared v1.15 Instance CRD.
         "backend/k8s/testdata/v1.15/core.devicechain.io_instances.yaml",
@@ -279,6 +280,8 @@ READERS = [
     # executor_security_test.go walks every Helm manifest for requester bindings
     # and the chart templates for accidental executor installation.
     ("backend/k8s", "config", ["deploy/helm/**"], [], "config/executor_security_test.go; config/fleetmanager_chart_test.go"),
+    # The fleetpg chart-login test applies the provider grants from the chart README's sql block.
+    ("backend/fleet", "provider", ["deploy/helm/devicechain-fleet/README.md"], [], "provider/adoption_fleetpg_test.go"),
     # Both tests copy/read the current CLI refusal probe; git baseline trees are
     # mocked temporary fixtures, not additional current-tree dependencies.
     ("backend/k8s", "executor", ["backend/cli/bootstrap/foundation_probe_test.go"], [], "executor/foundation_test.go, executor/foundation_execution_test.go"),
@@ -395,6 +398,7 @@ READERS = [
     ("backend/tools/docsgql", "sdlcompat", [SDL], [], "sdlcompat/sdlcompat_test.go:17"),
     ("backend/tools/docsgql", "sdldesc", [SDL, "backend/services/**/*.go", "docs/**"], [], "sdldesc/sdldesc_test.go:18,241, sdldesc/preview_test.go (versioning-policy and graphql-api pages, all locales)"),
     ("backend/tools/docsgql", "apicompat/jsonschema", ["backend/k8s/config/crd/bases/**"], [], "apicompat/jsonschema/jsonschema_test.go:239"),
+    ("backend/tools/docsgql", "cmd/apicompat", ["backend/k8s/config/crd/bases/**", "backend/k8s/api/**"], [], "cmd/apicompat/instance_test.go (the Instance CRD and its Go types)"),
     # export runs `go test` in backend/core/natsauth through go.work.
     ("backend/tools/docsgql", "apicompat/export", ["backend/core/**", "go.work"], [], "apicompat/export/export.go:46"),
     ("backend/tools/playground", ".", [
@@ -794,9 +798,8 @@ FRONTEND_INPUTS = [
     "package.json",
     "package-lock.json",
 ]
-# The `fleet-runner` job (backend/fleet/tofurun against a real OpenTofu and PostgreSQL, then the runner
-# image built for real): what it builds from or runs against. The image copies backend/fleet, backend/core's
-# go.mod and go.sum, the fleet roots and the shared gke-cluster module; the count check is its gate.
+# Both fleet-runner legs share a plan, so changes to any input run the real OpenTofu/PostgreSQL tests
+# and the image checks. Main also runs both legs to seed the caches that later queue runs restore.
 FLEET_RUNNER_INPUTS = [
     "backend/fleet/**",
     "backend/core/go.mod",
@@ -804,6 +807,9 @@ FLEET_RUNNER_INPUTS = [
     "deploy/fleet/**",
     "deploy/opentofu/modules/gke-cluster/**",
     "hack/check-fleetpg-count.sh",
+    "hack/go-mod-download.sh",
+    "hack/list-workspace-modules.sh",
+    "hack/ci-docker-mirror.sh",
     "go.work",
     "go.work.sum",
     ".gitignore",
@@ -909,9 +915,10 @@ def tui_windows_verdict(s, files, graph):
 
 
 # ---------------------------------------------------------------------------------------------
-# The `migrations` and `migrations-timescaledb-next` jobs: what they run, so what can change them.
+# The three `migrations` matrices and their replay parts share one verdict. PRs use
+# these roots, full plans run every part, and the push-to-main cache plan skips them.
 # ---------------------------------------------------------------------------------------------
-# Both jobs run hack/migration-diff.sh verify, and that script runs exactly these Go roots
+# All parts run hack/migration-diff.sh verify. The script runs these Go roots
 # against a real TimescaleDB (see the script for each):
 #   - backend/tools/migrationdiff: `go run .` (verify, coverage, replay) and
 #     `go test -tags integration ./...` (the tenant-purge drill);
@@ -934,11 +941,13 @@ MIGRATION_ROOTS = [
     (F6S_MIGRATION_ROOT, False, False),
 ]
 # Other inputs: the operand image the jobs build and launch, and the fleet module, whose tagged
-# real-Postgres suite runs outside MIGRATION_ROOTS. That suite exercises core/approval through
-# fleet/commitpoint. hack/** (migration-diff.sh,
+# real-Postgres suite runs in replay-fleet outside MIGRATION_ROOTS. That suite exercises core/approval through
+# fleet/commitpoint, and fleet/provider's chart-login test applies the grants in the fleet chart
+# README. hack/** (migration-diff.sh,
 # check-duplicate-indexes.sh, docker-pull.sh, go-mod-download.sh), .github/**, go.work and every
 # go.mod/go.sum already run everything, so they need no row here.
-MIGRATION_INPUTS = ["deploy/images/timescaledb/**", "backend/fleet/**", "backend/core/approval/**"]
+MIGRATION_INPUTS = ["deploy/images/timescaledb/**", "backend/fleet/**", "backend/core/approval/**",
+                    "deploy/helm/devicechain-fleet/README.md"]
 
 # ---------------------------------------------------------------------------------------------
 # The `image-smoke` legs: one ko build per image module, so what can change one.
@@ -1587,7 +1596,7 @@ def plan_mode(event, ref):
 
 def cache_warm(s, go, integ, smoke):
     """Trim a FULL plan to its cache-saving legs: the `cache_save` leg of each cache group, plus the
-    frontend job (the npm and Playwright caches). Refuses anything but exactly one saver per group."""
+    frontend and fleet-runner jobs. Refuses anything but exactly one Go saver per group."""
     groups = {g["cache_group"] for g in go}
     kept = [g for g in go if g["cache_save"]]
     if not kept:
@@ -1603,7 +1612,7 @@ def cache_warm(s, go, integ, smoke):
                  "so this run only saves the caches pull requests restore (dispatch the workflow for a full run)"]
     s.frontend, s.frontend_why = True, "runs: a push to main saves the npm and Playwright caches, and only this job saves them"
     s.migrations, s.migrations_why = False, "skipped: a push to main only warms caches (the merge queue ran them on this tree)"
-    s.fleet_runner, s.fleet_runner_why = False, "skipped: a push to main only warms caches (the merge queue ran it on this tree)"
+    s.fleet_runner, s.fleet_runner_why = True, "runs: a push to main saves the fleet-runner Go, OpenTofu and image caches"
     s.tui_windows, s.tui_windows_why = False, "skipped: a push to main only warms caches (the merge queue ran it on this tree)"
     s.race_why = "full on every cache-saving leg"
     s.smoke_why = {m: "skipped: a push to main only warms caches" for m in getattr(s, "smoke_why", {})}
@@ -2007,6 +2016,7 @@ def self_test():
         expect(not select(ws, ["backend/core/x.go"]).fleet_runner, "a core Go change that is not go.mod/go.sum skips the fleet runner")
         expect(select(ws, ["backend/core/go.mod"]).fleet_runner, "the image copies core's go.mod: it runs the fleet runner")
         expect(select(ws, ["deploy/fleet/gke-pg/main.tf"]).fleet_runner, "a fleet root change runs the fleet runner")
+        expect(select(ws, ["hack/ci-docker-mirror.sh"]).fleet_runner, "a registry mirror change runs both fleet runner legs")
         print("==> tui-windows (no package graph)")
         expect(select(ws, ["backend/cli/cmd/install_ui.go"]).tui_windows, "the install command's own file runs tui-windows")
         expect(select(ws, ["backend/cli/cmd/testdata/install_golden/help-install.txt"]).tui_windows, "an install golden runs tui-windows")
@@ -2076,6 +2086,8 @@ def self_test():
                 expect(mig("backend/core/rdb/testdata/fixture.sql"), "a fixture under a root package runs them")
                 expect(mig("deploy/images/timescaledb/build.sh"), "the operand image runs them")
                 expect(mig("backend/core/approval/evaluate.go"), "an approval change runs the fleet Postgres suite in migrations")
+                expect(mig("deploy/helm/devicechain-fleet/README.md"), "the fleet chart README holds the grants the fleet Postgres suite applies")
+                expect(mig("backend/fleet/provider/postgres_test.go"), "a fleet package change selects the matrices, including replay-fleet")
                 expect(mig("hack/migration-diff.sh"), "a full selection runs them")
                 expect(mig("backend/core/messaging/m.go", "backend/core/rdb/rdb.go"), "any one reaching file is enough")
                 # THE COUNTERWEIGHTS: "always run" passes every case above.
@@ -2323,8 +2335,9 @@ def self_test():
             expect(go and all(g["cache_save"] and g["static"] and g["race_scope"] == "all" for g in go),
                    "...each one saves, carries the static checks and races in full")
             expect(go == [g for g in full_go if g["cache_save"]], "...and each is the full run's leg, unchanged")
-            expect(integ == [] and sk == [] and not s.migrations and not s.fleet_runner and not s.tui_windows,
-                   "a push to main plans no integration, image-smoke, migrations, fleet-runner or tui-windows job")
+            expect(integ == [] and sk == [] and not s.migrations and not s.tui_windows,
+                   "a push to main plans no integration, image-smoke, migrations or tui-windows job")
+            expect(s.fleet_runner, "a push to main keeps both fleet runner cache writers")
             expect(s.frontend, "a push to main keeps the frontend job (the npm and Playwright caches are saved only there)")
             expect(s.cache_warm and not s.full and not s.draft, "a push to main is reported as a warm-up, not a full run")
             for ev, ref in [("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"), ("workflow_dispatch", "refs/heads/ci/bisect"),

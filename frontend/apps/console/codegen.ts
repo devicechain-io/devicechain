@@ -39,6 +39,7 @@ const config: CodegenConfig = {
         'src/lib/api/provisioning.ts',
         'src/lib/api/integrations.ts',
         'src/lib/api/payload-decoder.ts',
+        'src/lib/api/bulk-changes.ts',
       ],
       preset: 'client',
       presetConfig: { fragmentMasking: false },

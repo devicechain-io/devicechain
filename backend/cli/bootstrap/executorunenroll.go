@@ -29,9 +29,6 @@ func closeExecutorOperations(ctx context.Context, dyn dynamic.Interface, force b
 	}
 	operations, err := listExecutorResource(ctx, dyn, operationGVR)
 	if err != nil {
-		if executorResourceAbsent(err) {
-			return 0, nil
-		}
 		return 0, fmt.Errorf("refusing executor unenrollment: cannot read InstanceOperations: %w", err)
 	}
 	pending := pendingExecutorOperations(operations, "")
@@ -61,7 +58,7 @@ func refuseOperationOnUnenroll(ctx context.Context, dyn dynamic.Interface, name 
 	changed := false
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		op, err := dyn.Resource(operationGVR).Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if isNamedObjectNotFound(err, operationGVR.Group, name) {
 			return nil
 		}
 		if err != nil {
@@ -115,9 +112,9 @@ func UnenrollExecutor(ctx context.Context, kubeContext string, force bool, out i
 	if err != nil {
 		return err
 	}
-	_, enrollmentErr := dyn.Resource(enrollmentGVR).Get(ctx, "cluster", metav1.GetOptions{})
-	if enrollmentErr != nil && !executorResourceAbsent(enrollmentErr) {
-		return fmt.Errorf("refusing executor unenrollment: cannot read ExecutorEnrollment/cluster: %w", enrollmentErr)
+	enrollment, err := readExecutorEnrollment(ctx, dyn)
+	if err != nil {
+		return fmt.Errorf("refusing executor unenrollment: cannot read ExecutorEnrollment/cluster: %w", err)
 	}
 	if ns != nil && ns.GetUID() == "" {
 		return fmt.Errorf("refusing executor unenrollment: Namespace/%s has no UID; no resources were changed", executorNamespace)
@@ -126,7 +123,7 @@ func UnenrollExecutor(ctx context.Context, kubeContext string, force bool, out i
 	if err != nil {
 		return err
 	}
-	if ns == nil && executorResourceAbsent(enrollmentErr) {
+	if ns == nil && enrollment == nil {
 		if force {
 			fmt.Fprintf(out, "Executor not enrolled; marked %d non-terminal InstanceOperations Refused/Unenrolled. No resources were deleted.\n", closed)
 		} else {
@@ -187,7 +184,11 @@ func UnenrollExecutor(ctx context.Context, kubeContext string, force bool, out i
 			options.Preconditions = &metav1.Preconditions{UID: &uid}
 		}
 		err := resource.Delete(ctx, target.name, options)
-		if err != nil && !apierrors.IsNotFound(err) {
+		if target.resource == enrollmentGVR && err != nil && !isNamedObjectNotFound(err, enrollmentGVR.Group, target.name) {
+			if err := checkExecutorAPI(ctx, dyn, enrollmentGVR, err); err != nil {
+				return fmt.Errorf("executor removal stopped deleting ExecutorEnrollment/cluster: %w", err)
+			}
+		} else if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("executor removal stopped deleting %s/%s/%s: %w; earlier deletions have already completed", target.resource.Resource, target.namespace, target.name, err)
 		}
 		fmt.Fprintf(out, "removed %s/%s/%s\n", target.resource.Resource, target.namespace, target.name)

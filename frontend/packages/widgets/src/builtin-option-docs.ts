@@ -19,6 +19,8 @@
 // validateWidgetDescriptor applies to extensions is enforced for the built-ins.
 
 export const OPTION_DOCS: Readonly<Record<string, string>> = {
+  openBoard: 'Token of the published dashboard to open for this device. Leave blank to keep the existing widget interaction.',
+  openBoardSlot: 'Name of the device slot on the destination dashboard. Both the dashboard token and slot are required.',
   title: 'Heading shown in the widget frame. Blank hides the frame heading.',
   unit: 'Unit suffix shown beside the value.',
   precision: 'Decimal places to round displayed values to. Unset rounds to at most 3 decimals (4 significant digits under 1).',
@@ -39,6 +41,16 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   url: 'Source URL of the image.',
   alt: 'Alternative text describing the image for assistive technology.',
   fit: 'How the image fills its box. Default contain.',
+  hotspots: 'Markers positioned on the source image. Each can show a live reading and request navigation from the host.',
+  'hotspots.x': 'Horizontal fraction of the image, from 0 at the left edge to 1 at the right edge.',
+  'hotspots.y': 'Vertical fraction of the image, from 0 at the top edge to 1 at the bottom edge.',
+  'hotspots.label': 'Equipment name shown with its reading.',
+  'hotspots.deviceToken': 'Device token used to read live measurements and pass device context on activation.',
+  'hotspots.measurement': 'Exact key of the numeric measurement or text state reported by the device.',
+  'hotspots.warningAt': 'A numeric reading at or above this boundary uses the theme warning color.',
+  'hotspots.warningState': 'A text reading exactly matching this state uses the theme warning color.',
+  'hotspots.action': 'Optional device or board action. The viewer must supply a hotspot action handler.',
+  'hotspots.boardToken': 'Published board token for the board action.',
   state: 'Show only alarms in this state. Unset shows every state.',
   severity: 'Show only alarms at this severity. Unset shows every severity.',
   acknowledged: "Show only acknowledged ('true') or unacknowledged ('false') alarms. Unset shows both.",
@@ -65,12 +77,20 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   mode: 'Slider (default) or stepper: − / + and Send.',
   stat: 'Which figure to show. Default average.',
   sparkline: 'Draw the measurement’s trend over the span under the figure. Default off.',
+  exactSeed: 'Start with the latest recorded reading. For a fixed range, use the latest reading within that range. On a stat card this applies to Latest.',
+  previousPeriodDelta: 'Compare with the preceding period of the same length. Latest comparisons use exact readings.',
+  bucketStatistic: 'Use a server statistic for each bucket. An explicit choice draws a bucket-only series.',
+  bucketResolution: 'Choose the width of the history buckets. Leave unset to choose the width from the span.',
   sort: 'Order of the categories. Default: as the data source lists them.',
   columns: 'Heading, unit and precision per measurement column; a column with none shows its name.',
   'columns.measurement': 'The measurement column this entry applies to.',
   'columns.label': 'Column heading. Defaults to the measurement name.',
   'columns.unit': 'Unit suffix shown beside the value.',
   'columns.precision': 'Decimal places to round displayed values to. Unset rounds to at most 3 decimals (4 significant digits under 1).',
+  deviceColumns: 'Device fields to append after the measurement columns, in order.',
+  'deviceColumns.source': 'Which device field to show. Presence and last seen report current state.',
+  'deviceColumns.key': 'Exact top-level key in the device metadata JSON object. Required when the source is metadata.',
+  'deviceColumns.label': 'Column heading. Defaults to the metadata key or translated device field name.',
   'thresholds.measurement': 'The measurement column this entry applies to.',
   ageLagSeconds: "Show a reading's age under it only when the reading is at least this many seconds older than the newest reading in the table (or stale). Unset shows every reading's age.",
   sortBy: 'The measurement the table is ordered by. Blank orders by device name.',
@@ -82,6 +102,10 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
 };
 
 export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'fleet-table': {
+    'thresholds.measurement': 'The measurement or numeric metadata column to colour. Use metadata:<key> for metadata.',
+    sortBy: 'Measurement name, presence, lastSeen, deviceType, location, area, or metadata:<key>. Blank orders by device name.',
+  },
   'latest-card': {
     title: 'Heading shown in the widget frame. Defaults to the displayed measurement name.',
   },

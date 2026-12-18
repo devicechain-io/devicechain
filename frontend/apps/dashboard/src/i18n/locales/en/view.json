@@ -1,4 +1,5 @@
 {
+  "boardBack": "Back to previous board",
   "shareTitle": "Shared dashboard",
   "shareUnavailable": "This share link is unavailable.",
   "shareReadFailed": "Could not load the dashboard. Try refreshing.",

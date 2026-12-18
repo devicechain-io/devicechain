@@ -65,6 +65,7 @@ export type {
   MeasurementSample,
   LocationSample,
   DevicePresence,
+  DeviceInfo,
   LocationSeries,
   LocationSelection,
   AlarmRow,
@@ -128,6 +129,8 @@ export {
   type ParsedBinds,
 } from './deep-link';
 
+export { boardSpanFromSearch, boardTargetParams, withBoardRange, type BoardTarget } from './board-navigation';
+
 export {
   migrateToSlots,
   bindWidgetSlot,
@@ -138,6 +141,7 @@ export {
   sameBinding,
   resolveConcrete,
   setSlotScope,
+  setBoardPicker,
   setSlotCandidates,
   anchorSlotNames,
   type ConcreteSelector,
@@ -198,6 +202,8 @@ export {
   type LocationStreamSink,
   type WidgetActions,
 } from './hub';
+
+export { LatestMeasurementPageLimitError } from './internal/latest-measurements';
 
 export {
   SyntheticDataSource,

@@ -21,6 +21,35 @@ DOCKERFILE = ROOT / "backend/fleet/tofurun/image/Dockerfile"
 
 
 class Downloads(unittest.TestCase):
+    def test_fleet_ci_tofu_cache(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        step = workflow.split("      - name: Install verified OpenTofu\n", 1)[1]
+        step = step.split("        run: |\n", 1)[1].split("\n\n", 1)[0]
+        stubs = '''
+curl() { echo fetch >>calls; printf %s "$BODY" >"$RUNNER_TEMP/fleet-tofu.zip"; }
+unzip() { echo unzip >>calls; }
+'''
+        for cached, body, calls, ok in [
+            (None, "good", ["fetch", "unzip"], True),
+            ("good", "", ["unzip"], True),
+            ("bad", "good", [], False),
+            (None, "bad", ["fetch"], False),
+        ]:
+            with self.subTest(cached=cached, body=body), tempfile.TemporaryDirectory() as work:
+                cache = Path(work, "fleet-tofu.zip")
+                if cached is not None:
+                    cache.write_bytes(cached.encode())
+                log = Path(work, "calls")
+                log.touch()
+                path_file = Path(work, "github-path")
+                env = dict(os.environ, RUNNER_TEMP=Path(work).as_posix(), GITHUB_PATH=path_file.as_posix(),
+                           TOFU_VERSION="fixture", TOFU_SHA256=hashlib.sha256(b"good").hexdigest(), BODY=body)
+                result = subprocess.run([BASH, "-ec", stubs + step], cwd=work, env=env,
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                self.assertEqual(log.read_text().splitlines(), calls)
+                self.assertEqual(path_file.exists(), ok)
+
     def test_kind_cache(self):
         workflow = (ROOT / ".github/workflows/upgrade-gate.yml").read_text(encoding="utf-8")
         step = workflow.split("      - name: Install kind\n        run: |\n", 1)[1].split("\n\n", 1)[0]
