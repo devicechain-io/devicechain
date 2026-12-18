@@ -77,11 +77,13 @@ func serviceDirsWithMain(t *testing.T) []string {
 	return out
 }
 
-// moduleName maps a ko image module path to the image name the release publishes it under:
-// backend/k8s is the operator; every other module is its directory basename.
+// moduleName maps a ko image module path to the image name the release publishes it under.
 func moduleName(module string) string {
-	if module == "backend/k8s" {
+	switch module {
+	case "backend/k8s":
 		return "operator"
+	case "backend/fleet":
+		return "fleet-provider"
 	}
 	return module[strings.LastIndex(module, "/")+1:]
 }
@@ -268,13 +270,18 @@ func TestReleaseImageSetMatchesDeployAndVerifier(t *testing.T) {
 		t.Error("the chart's default console image is no longer {registry}/frontend -- update the release and this test together")
 	}
 	expected = append(expected, "frontend")
+	provider := readRepoFile(t, "deploy/helm/devicechain-fleet/templates/provider.yaml")
+	if !strings.Contains(provider, `printf "%s/fleet-provider:%s@%s" .Values.image.registry`) {
+		t.Error("the fleet chart no longer pulls the released fleet-provider image by digest")
+	}
+	expected = append(expected, "fleet-provider")
 	// The edge agent is a standalone image no chart area renders. What an operator pulls is
 	// the image its RUNBOOK tells them to run, so each by-hand module other than the operator
 	// joins the expected side from its RUNBOOK's `ghcr.io/devicechain-io/<name>:<version>`
 	// line -- not from the release's own module name, which would compare the release to itself.
 	runbookImage := regexp.MustCompile(`ghcr\.io/devicechain-io/([a-z0-9-]+):<version>`)
 	for _, mod := range modules {
-		if mod == "backend/k8s" {
+		if mod == "backend/k8s" || mod == "backend/fleet" {
 			continue
 		}
 		if mod == "backend/admin/dc-broker-admin" {
@@ -330,6 +337,51 @@ func TestReleaseImageSetMatchesDeployAndVerifier(t *testing.T) {
 	vimages := verifierArray(t, vscript, "RELEASE_IMAGES")
 	if msgs := diffSets("release.yml", published, "hack/verify-release-signatures.sh", vimages); len(msgs) > 0 {
 		t.Errorf("an image is released without being verified (or verified without being released):\n  %s", strings.Join(msgs, "\n  "))
+	}
+}
+
+func TestFleetProviderReleaseInventory(t *testing.T) {
+	requireTools(t)
+	inventory := guardStep(t, "smoke")
+	verifier := readRepoFile(t, "hack/verify-release-signatures.sh")
+	for _, tc := range []struct {
+		tag  string
+		want bool
+	}{
+		{"v1.18.0", false},
+		{"v2.0.0-rc.1", true},
+		{"v2.0.0", true},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			outputs, log, err := runStep(t, inventory, "GITHUB_REF_NAME="+tc.tag)
+			if err != nil {
+				t.Fatalf("the signing inventory step failed: %v\n%s", err, log)
+			}
+			var modules []string
+			if err := json.Unmarshal([]byte(outputs["smoke"]), &modules); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(modules, "backend/fleet") != tc.want {
+				t.Errorf("fleet build entry for %s = %v, want present = %v", tc.tag, modules, tc.want)
+			}
+			type item struct{ Artifact, Path, Kind string }
+			var sign []item
+			if err := json.Unmarshal([]byte(outputs["sign"]), &sign); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(sign, item{"fleet-provider", "fleet-provider", "image"}) != tc.want {
+				t.Errorf("provider signing entry for %s = %v, want present = %v", tc.tag, sign, tc.want)
+			}
+			cmd := exec.Command("bash", "-s", "--", "--list-images", tc.tag)
+			cmd.Stdin = strings.NewReader(verifier)
+			listed, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("listing verified images: %v\n%s", err, listed)
+			}
+			if slices.Contains(strings.Fields(string(listed)), "fleet-provider") != tc.want {
+				t.Errorf("verifier's image list for %s = %s, want provider present = %v", tc.tag, listed, tc.want)
+			}
+		})
 	}
 }
 

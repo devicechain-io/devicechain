@@ -243,8 +243,8 @@ jobs:
         run: |
           # ko-buildable image modules = each discovered service (mapped to its
           # backend/services/<name> dir) PLUS the operator at backend/k8s PLUS the Tier-1
-          # edge agent at backend/edge/dc-edge-agent. Keep this list in step with ci.yml's
-          # discover job -- they are two textual copies of the same set.
+          # edge agent, broker, broker administrator and fleet provider. Keep this list
+          # in step with ci.yml's discover job.
           #
           # pipefail, and the service list in its OWN statement: `$( { a | b; echo x; } | c )`
           # has the exit status of `c`, so a failing list-services.sh used to shrink this
@@ -265,14 +265,18 @@ jobs:
               echo "backend/edge/dc-edge-agent"
               echo "backend/admin/dc-broker-admin"
               echo "backend/broker/dc-nats-server"
+              # The provider runtime first ships in v2.0, including prereleases.
+              if [[ "${GITHUB_REF_NAME:-}" =~ ^v([2-9]|[1-9][0-9]+)\. ]]; then
+                echo "backend/fleet"
+              fi
             } | jq -R . | jq -s -c .
           )"
           echo "smoke=$smoke" >> "$GITHUB_OUTPUT"
           echo "Image modules: $smoke"
 
           # The SIGN matrix: every artifact this release publishes to the registry, named
-          # the way the registry names it (backend/k8s publishes as "operator"; the other
-          # modules by directory basename), plus the console image and both charts, which
+          # the way the registry names it (backend/k8s publishes as "operator" and
+          # backend/fleet as "fleet-provider"), plus the console image and both charts, which
           # their own jobs publish. `artifact` is the name of the digest file those jobs
           # upload; `path` is the repository under $REGISTRY. The functionalarea
           # contract compares every chart path here with RELEASE_CHARTS in
@@ -280,7 +284,8 @@ jobs:
           # The chart job's matrix is derived from this same inventory, so every chart
           # it pushes has a matching signing job.
           sign="$(jq -c '
-            [ .[] | (if . == "backend/k8s" then "operator" else (split("/") | last) end)
+            [ .[] | (if . == "backend/k8s" then "operator" else
+                (if . == "backend/fleet" then "fleet-provider" else (split("/") | last) end) end)
               | {artifact: ., path: ., kind: "image"} ]
             + [ {artifact: "frontend", path: "frontend", kind: "image"},
                 {artifact: "chart", path: "charts/devicechain", kind: "chart"},
@@ -301,8 +306,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Discovered services (backend/services/<name>) plus the operator
-        # (backend/k8s) -- assembled by the guard job.
+        # Services and standalone images assembled by the guard job.
         module: ${{ fromJson(needs.guard.outputs.smoke) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -356,6 +360,8 @@ jobs:
           # which the chart does not deploy, yielding an un-deployable release.
           if [ "$MODULE" = "backend/k8s" ]; then
             name=operator
+          elif [ "$MODULE" = "backend/fleet" ]; then
+            name=fleet-provider
           else
             name="$(basename "$MODULE")"
           fi
@@ -373,6 +379,7 @@ jobs:
         working-directory: ${{ matrix.module }}
         env:
           KO_DOCKER_REPO: ${{ steps.ko.outputs.repo }}
+          KO_PACKAGE: ${{ matrix.module == 'backend/fleet' && './provider/cmd/fleet-provider' || './' }}
           # Built through hack/ko-build.sh, which points ko at the repo's .ko.yaml: ko reads
           # it from its working directory only, and this step runs in the module directory.
           # 🔴 THE BROKER IS BUILT REPRODUCIBLY, so a release that did not change it publishes the
@@ -396,7 +403,7 @@ jobs:
           ref="$("$GITHUB_WORKSPACE/hack/ko-build.sh" --bare \
             --platform="$IMAGE_PLATFORMS" \
             --tags="${{ steps.ko.outputs.tags }}" \
-            ./ | tail -n1)"
+            "$KO_PACKAGE" | tail -n1)"
           if ! [[ "$ref" =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::ko did not print a digest reference (got '$ref')"
             exit 1

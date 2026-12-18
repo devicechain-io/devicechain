@@ -130,7 +130,7 @@ jobs:
             n="$(jq '.components | length' "work/sbom/$img.cdx.json")"
             [ "${n:-0}" -gt 0 ] || { echo "::error::SBOM for $ref has no components"; exit 1; }
             echo "$img: $n components"
-          done < <(hack/verify-release-signatures.sh --list-images)
+          done < <(hack/verify-release-signatures.sh --list-images "$TAG")
 
       - name: govulncheck every module, then OpenVEX
         run: |
@@ -159,7 +159,7 @@ jobs:
           # What to verify is the tag's: its image list and its commit. A release older than the fleet
           # chart has one chart, and the verifier says the other was not part of it.
           images=()
-          while IFS= read -r img; do images+=(--image "$img"); done < <(hack/verify-release-signatures.sh --list-images)
+          while IFS= read -r img; do images+=(--image "$img"); done < <(hack/verify-release-signatures.sh --list-images "$TAG")
           [ "${#images[@]}" -gt 0 ] || { echo "::error::$TAG lists no images"; exit 1; }
           # Fail-open here would turn a verification failure into a pack without the evidence of it.
           workflow-revision/hack/verify-release-signatures.sh "$TAG" "${images[@]}" --with-chart \

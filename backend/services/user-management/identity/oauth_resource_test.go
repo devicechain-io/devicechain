@@ -1096,6 +1096,47 @@ func TestClientCredentialsObserveUnscoped(t *testing.T) {
 	}
 }
 
+// v1.17 always observed this request. Model that policy on one endpoint while the
+// replacement endpoint enforces over the same accounts, document and signing key.
+func TestClientCredentialsDuringScopeRuleRollout(t *testing.T) {
+	cfg := rCfg("enforce")
+	cfg.UnscopedClientCredentials = "observe"
+	old := newCCAS(t, cfg)
+	id, secret := old.account(t, "acme", "ci", nil, "device:read", "command:write")
+	before := old.grant(t, id, secret, "resource", rMCP)
+	require.Equal(t, http.StatusOK, before.Code, before.Body.String())
+
+	replacement := NewManager(nil, old.m.db, nil, nil, time.Minute, time.Hour, "", BootstrapConfig{}, old.m.credentials)
+	replacement.issuer, replacement.validator = old.m.issuer, old.m.validator
+	reg := prometheus.NewRegistry()
+	require.NoError(t, replacement.SetTokenAudience(cfg, config.TokenAudienceEnforce, NewOAuthResourceMetrics(reg, "usermanagement")))
+	newPod := &ccEnv{
+		h: TokenHandler(replacement.AuthenticateClient, replacement.RedeemAuthorizationCode, replacement.RefreshOAuth, replacement.ClientCredentials),
+	}
+
+	refused := newPod.grant(t, id, secret, "resource", rMCP)
+	errorOf(t, refused, http.StatusBadRequest, "invalid_scope")
+	require.Empty(t, decode(t, refused).AccessToken)
+
+	// The legacy endpoint still issues during the overlap, and its tokens remain
+	// usable on the replacement. A scoped request also works on the replacement.
+	during := old.grant(t, id, secret, "resource", rMCP)
+	require.Equal(t, http.StatusOK, during.Code, during.Body.String())
+	for _, rec := range []*httptest.ResponseRecorder{before, during} {
+		claims, err := replacement.Validator().Validate(decode(t, rec).AccessToken)
+		require.NoError(t, err)
+		require.Equal(t, []string{rMCP}, []string(claims.Audience))
+		require.ElementsMatch(t, []string{"device:read", "command:write"}, claims.Authorities)
+	}
+	scoped := newPod.grant(t, id, secret, "resource", rMCP, "scope", auth.ScopeReadOnly)
+	require.Equal(t, http.StatusOK, scoped.Code, scoped.Body.String())
+	// And the replacement's scoped token is accepted by the endpoint still observing.
+	_, err := old.m.Validator().Validate(decode(t, scoped).AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, map[string]float64{"would_reject": 2}, old.unscoped(t))
+	require.Equal(t, map[string]float64{"rejected": 1}, gatherSeries(t, reg, unscopedMetric))
+}
+
 // ---------------------------------------------------------------------------------------------
 // the log warning
 // ---------------------------------------------------------------------------------------------
