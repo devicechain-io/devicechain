@@ -128,6 +128,8 @@ export { TimeSeriesChart } from './widgets/time-series-chart';
 export { Table } from './widgets/table';
 export { Label } from './widgets/label';
 export { Image } from './widgets/image';
+export { ImageHotspotActionsProvider, type ImageHotspotAction } from './widgets/image-hotspots';
+export { markdownWidget } from './widgets/markdown-registration';
 export { AlarmTable } from './widgets/alarm-table';
 export { AlarmCount } from './widgets/alarm-count';
 export { AlarmSeverity } from './widgets/alarm-severity';

@@ -7,13 +7,14 @@
 // explicitly -- and these tests drive them through exactly that, with no API module mocked.
 
 import '@/i18n/config';
-import type { OptionSpec, OptionsOf, ResolvedWidgetInstance, SlotDefinition, WidgetOptionSpecs } from '@devicechain/dashboards';
+import { addWidget, parseDashboardDefinition, type OptionSpec, type OptionsOf, type ResolvedWidgetInstance, type SlotDefinition, type WidgetOptionSpecs } from '@devicechain/dashboards';
 import { createWidgetRegistry, defineWidget, type EditorCommandChoices, type WidgetEditorProps } from '@devicechain/widget-sdk';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { hostControl, type ControlEditorProps } from './controlEditors';
 import { WidgetConfigPanel } from './WidgetConfigPanel';
+import { defaultWidgetRegistry } from './widgetRegistry';
 
 vi.mock('./EntityPicker', () => ({
   EntityPicker: () => null,
@@ -31,6 +32,28 @@ vi.mock('@/lib/api/device-management', () => ({
 }));
 
 afterEach(cleanup);
+
+it('authors multiline Markdown through the installed widget descriptor', () => {
+  const registry = defaultWidgetRegistry();
+  const descriptor = registry.descriptor('devicechain/markdown')!;
+  const { definition } = addWidget(parseDashboardDefinition({ widgets: [] }), descriptor);
+  const onChange = vi.fn();
+  render(
+    <WidgetConfigPanel
+      widget={definition.widgets[0] as ResolvedWidgetInstance}
+      registry={registry}
+      datasource={undefined}
+      onChange={onChange}
+      onDatasource={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  const input = screen.getByRole('textbox', { name: 'Markdown text' });
+  expect(input.tagName).toBe('TEXTAREA');
+  const text = '# Shift handover\n\n- Check **HVAC**';
+  fireEvent.change(input, { target: { value: text } });
+  expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ options: { text } }));
+});
 
 const COMMANDS: EditorCommandChoices = {
   constrained: true,
