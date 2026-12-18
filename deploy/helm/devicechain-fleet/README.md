@@ -168,13 +168,44 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
 The API pod runs without a mounted Kubernetes API token or target cluster
 credentials. Use the private Service from the management cluster, or port-forward
 it for local access and verify TLS against the certificate's hostname. The OpenAPI
-contract is at `/provider/v1/openapi.yaml`. Project requests need a console identity
-token with a session epoch and sign-in ID, and a grant for the requested action.
+contract is at `/provider/v1/openapi.yaml`. Project requests need a grant for the requested action and either a browser
+session or a console identity token with a session epoch and sign-in ID.
 Adoption records a review and keeps the Instance observe-only. Capabilities list
 zero executable actions, and authorized instance-creation and operation requests
-return HTTP 501. Prerelease images serve
-inventory with release catalog resolution unavailable. Restart the provider pods
-after replacing the DSN, verification key, adoption keys or serving certificate.
+return HTTP 501. A candidate can plan for its exact release and frozen earlier
+releases through v1.17.0. It cannot stand in for the final or a sibling candidate.
+Restart the provider pods after replacing any Secret.
+
+### Browser sign-in
+
+With `provider.enabled: true`, add the following fields under `provider` in
+the same values file. Omitting `console` keeps an API-only installation.
+Use the matching signed `frontend` digest. The init container copies only
+the fleet bundle, and the provider serves it at the root of its HTTPS Service.
+
+```yaml
+  console:
+    origin: https://fleet.example.com
+    issuer: https://identity.example.com
+    clientId: fleet-console
+    frontendDigest: <frontend-sha256-digest>
+```
+
+1. Use a dedicated HTTPS origin that routes all paths to the provider. Keep
+   callback query strings out of proxy logs. Add `session.key` to the existing
+   `fleet-auth` Secret with 32 random bytes, for example from `openssl rand 32`.
+2. Register a public OIDC client with the exact redirect URI
+   `https://fleet.example.com/auth/callback`, code flow, S256 PKCE and `openid`.
+   The provider needs HTTPS access to discovery, the token endpoint and JWKS.
+   The browser issuer must offer OIDC discovery and RS256 ID tokens. DeviceChain's
+   own user-management does not issue ID tokens yet, so in this Preview its
+   accounts reach the provider through the bearer API only, with a console
+   identity token. Keep `provider.issuer` and `public.pem` configured for that API.
+3. Provision [browser project grants](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider#browser-sessions)
+   for the issuer, immutable subject and `oidc1.fleet-console` incarnation.
+   Open the origin, sign in and enter the project ID. Choose a fresh instance,
+   review its enrollment and plan, and accept it for observation. The console
+   reloads the saved mode. Management approval is separate.
 
 ## Values
 
@@ -192,6 +223,10 @@ after replacing the DSN, verification key, adoption keys or serving certificate.
 | `provider.databaseSecretName` | `""` | Required when enabled. Secret containing `dsn`. |
 | `provider.authSecretName` | `""` | Required when enabled. Secret containing `public.pem` and `adoption-keys.json` for adoption-enabled projects. |
 | `provider.tlsSecretName` | `""` | Required when enabled. Secret containing `tls.crt` and `tls.key`. |
+| `provider.console.origin` | omitted | Dedicated console HTTPS origin without a trailing slash. |
+| `provider.console.issuer` | omitted | Exact browser OIDC issuer URL. |
+| `provider.console.clientId` | omitted | Public OIDC client ID. |
+| `provider.console.frontendDigest` | omitted | Digest of the release's frontend image. |
 
 Every other part of the workload — its mode, arguments, replica count and
 permissions — is fixed by the chart. Unknown values are refused.

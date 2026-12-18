@@ -8,9 +8,12 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import { routes } from './App';
-import { MemorySession } from './provider';
+import { browserSession } from './provider';
 
-const router = createBrowserRouter(routes(new MemorySession()));
+const result = new URLSearchParams(location.search).get('signin');
+if (result) history.replaceState(null, '', location.pathname);
+const session = await browserSession(result);
+const router = createBrowserRouter(routes(session));
 createRoot(document.getElementById('root')!).render(
   <StrictMode><RouterProvider router={router} /></StrictMode>,
 );

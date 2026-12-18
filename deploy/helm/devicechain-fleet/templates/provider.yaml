@@ -29,6 +29,22 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      {{- with $provider.console }}
+      initContainers:
+        - name: fleet-console
+          image: {{ printf "%s/frontend:%s@%s" $.Values.image.registry $.Values.image.tag .frontendDigest | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["cp", "-R", "/opt/devicechain/fleet/.", "/srv/fleet/"]
+          securityContext:
+            runAsUser: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: console
+              mountPath: /srv/fleet
+      {{- end }}
       containers:
         - name: provider
           image: {{ printf "%s/fleet-provider:%s@%s" .Values.image.registry .Values.image.tag $provider.imageDigest | quote }}
@@ -60,7 +76,22 @@ spec:
               value: /etc/fleet-provider/tls/tls.crt
             - name: DC_PROVIDER_TLS_KEY
               value: /etc/fleet-provider/tls/tls.key
+            {{- with $provider.console }}
+            - name: DC_PROVIDER_ORIGIN
+              value: {{ .origin | quote }}
+            - name: DC_PROVIDER_OIDC_ISSUER
+              value: {{ .issuer | quote }}
+            - name: DC_PROVIDER_OIDC_CLIENT_ID
+              value: {{ .clientId | quote }}
+            - name: DC_PROVIDER_SESSION_KEY
+              value: /etc/fleet-provider/auth/session.key
+            {{- end }}
           volumeMounts:
+            {{- if $provider.console }}
+            - name: console
+              mountPath: /srv/fleet
+              readOnly: true
+            {{- end }}
             - name: auth
               mountPath: /etc/fleet-provider/auth
               readOnly: true
@@ -85,12 +116,20 @@ spec:
               cpu: 200m
               memory: 128Mi
       volumes:
+        {{- if $provider.console }}
+        - name: console
+          emptyDir: {}
+        {{- end }}
         - name: auth
           secret:
             secretName: {{ $provider.authSecretName | quote }}
             items:
               - key: public.pem
                 path: public.pem
+              {{- if $provider.console }}
+              - key: session.key
+                path: session.key
+              {{- end }}
         - name: tls
           secret:
             secretName: {{ $provider.tlsSecretName | quote }}

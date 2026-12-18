@@ -164,7 +164,7 @@ func TestOpenAPIMatchesProviderRoutes(t *testing.T) {
 			if anonymous.Code == http.StatusUnauthorized {
 				require.Equal(t, "Bearer", anonymous.Header().Get("WWW-Authenticate"))
 				require.Empty(t, store.permission, "anonymous request looked up a grant")
-				require.Equal(t, []map[string][]string{{"bearer": {}}}, security)
+				require.Equal(t, []map[string][]string{{"bearer": {}}, {"fleetCookie": {}, "fleetSession": {}}}, security)
 				var rejectedWithout []string
 				for claim := range omitClaim {
 					if request(claim, path, "").Code == http.StatusUnauthorized {

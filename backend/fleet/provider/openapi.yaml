@@ -13,6 +13,8 @@ servers:
         description: Provider project ID.
 security:
   - bearer: []
+  - fleetCookie: []
+    fleetSession: []
 paths:
   /openapi.yaml:
     get:
@@ -199,6 +201,7 @@ paths:
                     required: [code, release]
                     properties:
                       code: {const: ReleaseCatalogUnavailable}
+                      reason: {const: PrereleaseCatalogMismatch, description: A candidate cannot supply the final or another candidate's catalog.}
                       release: {type: string, description: "The Instance's recorded spec.imageVersion."}
                   - type: object
                     required: [code]
@@ -208,6 +211,16 @@ paths:
         '503': {$ref: '#/components/responses/Unavailable'}
 components:
   securitySchemes:
+    fleetCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-fleet
+      description: Optional browser console session issued after OIDC code redemption.
+    fleetSession:
+      type: apiKey
+      in: header
+      name: X-Fleet-Session
+      description: Session binding from the same-origin console. Required with the browser cookie.
     bearer:
       type: http
       scheme: bearer

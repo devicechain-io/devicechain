@@ -3,14 +3,14 @@
   "language": "语言",
   "dark": "使用深色主题",
   "light": "使用浅色主题",
-  "signedOut": "暂时无法登录",
-  "access": "查看项目及其实例需要提供商账号。登录功能仍在开发中。",
+  "signedOut": "登录提供商控制台",
+  "access": "使用提供商账号查看项目中的实例。",
   "projects": "项目",
   "selectProject": "选择项目",
   "projectId": "项目 ID",
   "open": "查看实例",
   "loading": "正在加载…",
-  "instances": "实例",
+  "instances": "已注册实例",
   "instance": "实例名称",
   "readiness": "就绪状态",
   "cluster": "集群 ID",
@@ -36,7 +36,7 @@
   "mode": "模式",
   "review": "查看纳管计划",
   "plan": "纳管计划",
-  "observeOnly": "此计划仅供审阅。查看计划不会纳管实例或更改其配置。",
+  "observeOnly": "接受此计划后，仅可观测该实例。配置不会更改，也不会授予管理权限。",
   "expired": "此计划已过期。",
   "expires": "到期时间",
   "digest": "SHA-256 摘要",
@@ -65,6 +65,11 @@
     "declaration": "提供商无法解析实例配置。",
     "disabled": "此版本无法执行实例操作。",
     "unavailable": "无法加载提供商数据。请稍后重试。",
-    "invalidId": "请输入有效的项目或实例 ID。"
-  }
+    "invalidId": "请输入有效的项目或实例 ID。",
+    "signIn": "登录失败，请重试。",
+    "candidate": "此预发布版本无法解析正式版本或其他候选版本。请使用具有精确匹配版本目录的提供商。"
+  },
+  "signIn": "登录",
+  "signOut": "退出登录",
+  "accept": "接受并仅观测"
 }

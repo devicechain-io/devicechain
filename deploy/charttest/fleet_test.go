@@ -332,6 +332,49 @@ func TestFleetChartProvider(t *testing.T) {
 	}
 }
 
+func TestFleetBrowserConsole(t *testing.T) {
+	const settings = `
+image:
+  tag: v2.0.0-rc.1
+provider:
+  enabled: true
+  issuer: https://legacy.example
+  databaseSecretName: fleet-db
+  authSecretName: fleet-auth
+  tlsSecretName: fleet-tls
+  imageDigest: ` + fleetDigest + `
+  console:
+    origin: https://provider.example
+    issuer: https://identity.example/um
+    clientId: console
+    frontendDigest: ` + fleetDigest
+	files, err := renderFleet(t, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "Deployment/devicechain-fleet-provider"
+	pod := convert[appsv1.Deployment](t, fleetObjects(t, files)[name]).Spec.Template.Spec
+	if len(pod.InitContainers) != 1 || pod.InitContainers[0].Image != "ghcr.io/devicechain-io/frontend:v2.0.0-rc.1@"+fleetDigest ||
+		len(pod.InitContainers[0].VolumeMounts) != 1 || pod.InitContainers[0].VolumeMounts[0].Name != "console" ||
+		pod.Volumes[0].EmptyDir == nil || !pod.Containers[0].VolumeMounts[0].ReadOnly ||
+		pod.Volumes[1].Secret.Items[1].Key != "session.key" {
+		t.Fatalf("unexpected console installation: %+v", pod)
+	}
+	off, err := renderFleet(t, strings.Replace(settings, "enabled: true", "enabled: false", 1))
+	if err != nil || fleetObjects(t, off)[name] != nil {
+		t.Fatal("console escaped provider switch")
+	}
+	for _, bad := range []string{
+		strings.Replace(settings, "https://provider", "http://provider", 1),
+		strings.Replace(settings, "frontendDigest: "+fleetDigest, "", 1),
+		strings.Replace(settings, "clientId: console", "", 1),
+	} {
+		if _, err := renderFleet(t, bad); err == nil {
+			t.Fatal("incomplete or insecure console settings accepted")
+		}
+	}
+}
+
 func TestFleetChartRefusals(t *testing.T) {
 	const tag = "image:\n  tag: v1.17.0\n"
 	for _, tc := range []struct{ name, values, want string }{

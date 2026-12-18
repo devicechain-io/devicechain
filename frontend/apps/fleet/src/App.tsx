@@ -13,13 +13,14 @@ import { inventoryRoutes } from './inventory';
 import { Button } from './ui';
 
 export function routes(session: ProviderSession): RouteObject[] {
+  const signedIn = Boolean(session.identityToken() || session.binding);
   return [{
-    element: <Shell />,
-    children: session.identityToken() ? [
+    element: <Shell session={session} />,
+    children: signedIn ? [
       { index: true, element: <ProjectPicker /> },
       ...inventoryRoutes(session),
       { path: '*', element: <ProjectPicker /> },
-    ] : [{ path: '*', element: <SignedOut /> }],
+    ] : [{ path: '*', element: <SignedOut error={session.error} /> }],
   }];
 }
 
@@ -48,10 +49,17 @@ function Preferences() {
   );
 }
 
-function Shell() {
+function Shell({ session }: { session: ProviderSession }) {
   const { t } = useTranslation();
   const { project, id } = useParams();
   const navigation = useNavigation();
+  const expiryError: ProviderSession['error'] = 'unauthorized';
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    if (!session.expires) return;
+    const timer = window.setTimeout(() => setExpired(true), Math.max(0, session.expires - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [session.expires]);
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="border-b">
@@ -62,11 +70,19 @@ function Shell() {
             <span className="hidden border-l pl-4 text-sm font-medium text-muted-foreground sm:inline">{t('title')}</span>
           </Link>
           <Preferences />
+          {session.subject && !expired && (
+            <span className="max-w-48 truncate text-sm" title={session.subject}>{session.subject}</span>
+          )}
+          {session.binding && !expired && (
+            <form method="post" action="/auth/logout">
+              <Button variant="outline">{t('signOut')}</Button>
+            </form>
+          )}
         </div>
       </header>
       <main className="app-gradient flex-1">
         <div className="mx-auto max-w-6xl space-y-6 px-5 py-8">
-          {project && (
+          {project && !expired && (
             <nav className="flex flex-wrap items-center gap-2 text-sm wrap-anywhere">
               <Link className="link" to="/">{t('projects')}</Link>
               <ChevronRight size={14} />
@@ -76,14 +92,15 @@ function Shell() {
               {id && <><ChevronRight size={14} />{id}</>}
             </nav>
           )}
-          {navigation.state === 'loading' ? <p role="status">{t('loading')}</p> : <Outlet />}
+          {expired ? <SignedOut error={expiryError} /> :
+            navigation.state === 'loading' ? <p role="status">{t('loading')}</p> : <Outlet />}
         </div>
       </main>
     </div>
   );
 }
 
-function SignedOut() {
+function SignedOut({ error }: { error?: ProviderSession['error'] }) {
   const { t } = useTranslation();
   return (
     <section className="panel mx-auto mt-[12vh] grid max-w-3xl overflow-hidden sm:grid-cols-[3fr_2fr]">
@@ -92,7 +109,11 @@ function SignedOut() {
           <LockKeyhole size={16} />{t('title')}
         </div>
         <h1>{t('signedOut')}</h1>
+        {error && <p role="alert" className="text-destructive">{t('error.' + error)}</p>}
         <p className="leading-relaxed text-muted-foreground">{t('access')}</p>
+        <form method="post" action="/auth/login">
+          <Button>{t('signIn')}<ArrowRight size={16} /></Button>
+        </form>
       </div>
       <div className="relative hidden items-center justify-center bg-primary/5 sm:flex" aria-hidden>
         <div className="grid-art absolute inset-0" />

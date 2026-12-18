@@ -52,7 +52,7 @@ export function generate() {
   for (const [path, methods] of Object.entries(api.paths)) {
     for (const [method, op] of Object.entries(methods)) {
       const response = json(op.responses?.[200] ?? {});
-      if (!response) continue;
+      if (!response && !op.responses?.[204]) continue;
       const name = op.operationId;
       const prefix = name[0].toUpperCase() + name.slice(1);
       lines.push(`export const ${name} = { method: '${method.toUpperCase()}', path: '${path}' } as const;`);
@@ -63,7 +63,7 @@ export function generate() {
         lines.push(`export type ${prefix}Query = ${type({ type: 'object', properties, required })};`);
       }
       if (op.requestBody) lines.push(`export type ${prefix}Request = ${type(json(op.requestBody))};`);
-      lines.push(`export type ${prefix}Response = ${type(response)};`, '');
+      lines.push(`export type ${prefix}Response = ${response ? type(response) : 'void'};`, '');
     }
   }
   return lines.join('\n');

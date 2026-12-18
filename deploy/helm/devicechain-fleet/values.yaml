@@ -42,3 +42,10 @@ provider:
   databaseSecretName: "" # dsn
   authSecretName: "" # public.pem
   tlsSecretName: "" # tls.crt and tls.key
+  # Optional when enabled. Supply all four fields and a raw 32-byte
+  # session.key in authSecretName to serve the browser console.
+  # console:
+  #   origin: https://fleet.example.com
+  #   issuer: https://identity.example.com
+  #   clientId: fleet-console
+  #   frontendDigest: sha256:...
