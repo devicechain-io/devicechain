@@ -98,6 +98,7 @@ for job, audit in [("integration", "${{ strategy.job-index == 0 }}"), ("integrat
     runner, = [s for s in steps if "hack/integration-tests.sh" in s.get("run", "")]
     env = runner["env"]
     if (env["DC_IT_AUDIT"] != audit or env["DC_IT_PLAN"] != "${{ needs.discover.outputs.integration_all }}"
+            or env["DC_IT_SHARD"] != "${{ matrix.leg.shard }}"
             or env["LEG_MODULES"] != "${{ matrix.leg.modules }}" or '--modules "$LEG_MODULES"' not in runner["run"]):
         sys.exit("wrong audit or assignment in " + job)
     for step in steps:
@@ -116,7 +117,8 @@ done
 gate() { bash "$tmp/hack/check-ci-gate-complete.sh"; }
 cp "$workflow" "$tmp/$workflow"
 gate
-for mutation in '/^      - integration$/d' '/^  integration:$/a\    continue-on-error: true'; do
+for mutation in '/^      - integration$/d' '/^      - integration-pg17$/d' \
+  '/^  integration:$/a\    continue-on-error: true'; do
   sed "$mutation" "$workflow" > "$tmp/$workflow"
   if gate > "$tmp/out" 2>&1; then fail "gate accepted $mutation"; fi
   grep -q 'integration' "$tmp/out" || fail "wrong gate error"

@@ -81,7 +81,7 @@ func TestBothEmbeddedJetStreamClientsUseTheAgentWait(t *testing.T) {
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", startCloudBroker(t))
 	startAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: "tcp://" + cloudAddr},
 	})
 	mu.Lock()

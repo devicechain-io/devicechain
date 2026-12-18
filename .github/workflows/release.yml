@@ -7,7 +7,7 @@
 # A release is therefore a deliberate, auditable act -- `main` never publishes.
 #
 # On a tag this workflow:
-#   - guard:  validates the tag is strict semver, computes version + prerelease,
+#   - guard:  requires full-race CI on the tagged commit, validates semver, computes version + prerelease,
 #             and enumerates the image build matrix (hack/list-services.sh).
 #   - images: ko-builds + pushes every service image and the operator image to
 #             ghcr.io/devicechain-io, multi-arch (amd64 + arm64).
@@ -51,13 +51,13 @@ on:
 #
 # The difference is blast radius, not paperwork. A top-level `contents: write` +
 # `packages: write` is handed to EVERY job in the workflow, so a compromised
-# action anywhere in the release — in `guard`, which only reads a tag, or in the
+# action anywhere in the release — in `guard`, which reads the tag and CI results, or in the
 # manifest publisher — gets a token that can push images and rewrite releases.
 # Declaring the grant on the job that actually publishes means a step can only
 # abuse what its own job was already trusted with.
 #
 # Derived from what each job does, not from what looked safe:
-#   guard             — reads the tag                       -> contents: read
+#   guard             — reads the tag and CI run/step verdict -> contents + actions: read
 #   images/chart/     — ko / helm / docker push to ghcr      -> packages: write
 #     frontend
 #   npm-packages      — npm trusted publishing (OIDC)        -> id-token: write
@@ -108,6 +108,9 @@ jobs:
 
   guard:
     needs: perf
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.semver.outputs.version }}
@@ -129,6 +132,26 @@ jobs:
           # stable tag) and lists the breaks declared against it. A shallow clone sees no tag,
           # and the guard refuses to compare against nothing.
           fetch-depth: 0
+
+      - name: Require a green full race verdict for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The checker uses only the standard library and the runner's installed Go.
+          GOWORK: 'off'
+          GO111MODULE: 'off'
+        run: |
+          sha="$(git rev-parse "$GITHUB_SHA^{commit}")"
+          if ! go run ./backend/core/cmd/release-race-check/main.go "$sha"; then
+            branch="$(git for-each-ref --points-at="$sha" --format='%(refname:lstrip=3)' refs/remotes/origin | awk '$0 != "HEAD" && !found {print; found=1}')"
+            if [ -z "$branch" ]; then
+              branch="ci/full-race-$sha"
+              echo "First create a branch at the tagged commit:"
+              printf 'git push origin %s:refs/heads/%s\n' "$sha" "$branch"
+            fi
+            echo "Run CI on the exact tagged commit, wait for success, then rerun this release:"
+            printf 'gh workflow run ci.yml --ref %q\n' "$branch"
+            exit 1
+          fi
 
       # The release highlights are the one part of the published manifest a machine cannot
       # derive: generated from commit subjects they would read as `fix(events): give payload

@@ -19,4 +19,7 @@ root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 KO_CONFIG_PATH="$root/.ko.yaml"
 [ -f "$KO_CONFIG_PATH" ] || { echo "::error::$KO_CONFIG_PATH not found" >&2; exit 1; }
 export KO_CONFIG_PATH
+if [[ "${DC_CI_KO_RETRY:-}" == 1 ]]; then
+  exec "$root/hack/ci-retry.sh" ko build "$@"
+fi
 exec ko build "$@"

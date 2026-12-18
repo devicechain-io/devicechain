@@ -5,8 +5,10 @@
 
 import json
 import re
+import runpy
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 
@@ -72,6 +74,54 @@ def integration(packages, selected):
         unit = inventory("", sorted({p for p, _ in omitted}))
         if omitted - unit:
             raise ValueError(f"neither selected nor in unit binaries: {sorted(omitted - unit)}")
+    return tagged
+
+
+DM_MODULE = "github.com/devicechain-io/dc-device-management"
+DM_MODEL = DM_MODULE + "/model"
+DM_PROCESSOR = DM_MODULE + "/processor"
+
+
+def integration_matches(tagged, required):
+    # The old -run expression matched top-level names across all selected packages.
+    names = {name for _, name in required}
+    return {(pkg, name) for pkg, name in tagged if name in names}
+
+
+def check_partition(expected, shards):
+    counts = Counter(pair for shard in shards.values() for pair in shard)
+    missing = sorted(expected - counts.keys())
+    extra = sorted(counts.keys() - expected)
+    duplicates = sorted(pair for pair, count in counts.items() if count > 1)
+    empty = sorted(name for name, pairs in shards.items() if not pairs)
+    if missing or extra or duplicates or empty:
+        raise ValueError(f"integration shard coverage: unassigned={missing}, extra={extra}, "
+                         f"duplicate={duplicates}, empty={empty}")
+
+
+def dm_shards(expected, weights):
+    timed_shards = runpy.run_path(str(Path(__file__).with_name("ci-go-batch.py")))["bootstrap_shards"]
+    models = [name for pkg, name in expected if pkg == DM_MODEL]
+    shards = {
+        "rest": sorted(pair for pair in expected if pair[0] not in {DM_MODEL, DM_PROCESSOR}),
+        "processor": sorted(pair for pair in expected if pair[0] == DM_PROCESSOR),
+    }
+    for index, names in enumerate(timed_shards(models, 3, weights), 1):
+        shards[f"model-{index}"] = [(DM_MODEL, name) for name in sorted(names)]
+    check_partition(expected, shards)
+    return shards
+
+
+def dm_shard(shard, packages, required):
+    tagged = integration(packages, required)
+    expected = integration_matches(tagged, required)
+    timings = Path(__file__).with_name("dm-integration-timings.txt")
+    weights = {name: int(ms) for name, ms in
+               (line.split() for line in timings.read_text(encoding="utf-8").splitlines()
+                if line and not line.startswith("#"))}
+    shards = dm_shards(expected, weights)
+    for pkg, name in shards[shard]:
+        print(pkg, name)
 
 
 def perf(package, base, expected):
@@ -121,7 +171,9 @@ if __name__ == "__main__":
         check_routes()
     elif sys.argv[1] == "integration":
         integration(sys.argv[2:], {tuple(line.split()) for line in sys.stdin})
+    elif sys.argv[1] == "dm-shard":
+        dm_shard(sys.argv[2], sys.argv[3:], {tuple(line.split()) for line in sys.stdin})
     elif sys.argv[1] == "perf":
         perf(sys.argv[2], sys.argv[3], sys.argv[4:])
     else:
-        sys.exit("expected integration or perf")
+        sys.exit("expected integration, dm-shard, perf, passes or routes")

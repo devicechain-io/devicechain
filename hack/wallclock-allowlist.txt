@@ -279,7 +279,6 @@ backend/services/user-management/identity/http_bounds_test.go:TestStalledBodyIsA
 backend/services/user-management/purge/detect_test.go:TestACheckpointedPartitionWithNoEngineRunningIsDeferredAndNamed # grandfathered: bounded-wait/deadline behaviour
 backend/services/user-management/purge/detect_test.go:TestAnAnsweringPartitionIsCleanAndItsEvictionsReachTheLedger # grandfathered: bounded-wait/deadline behaviour
 backend/sims/dc-simulator/loadtest/multi_test.go:TestAwaitStart # grandfathered: bounded-wait/deadline behaviour
-backend/sims/dc-simulator/mqttload/fleet_test.go:TestAResumedPublishIsAckedOnlyByItsPuback # grandfathered: bounded-wait/deadline behaviour
 backend/sims/dc-simulator/mqttload/fleet_test.go:TestFleetReconnectsAfterTheBrokerDropsEveryConnection # grandfathered: bounded-wait/deadline behaviour
 backend/sims/dc-simulator/scenarioverify/replacement_test.go:TestS5ReplacementProbeClassificationAndRetry # grandfathered: bounded-wait/deadline behaviour
 backend/sims/dc-simulator/sim/harborpulse_maint_test.go:TestHarborLampMaintenanceTiming # grandfathered: bounded-wait/deadline behaviour

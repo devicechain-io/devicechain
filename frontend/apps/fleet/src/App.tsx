@@ -1,0 +1,129 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { useEffect, useState } from 'react';
+import { ArrowRight, ChevronRight, Globe, LockKeyhole, Moon, Network, Sun } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import {
+  Link, Outlet, useNavigate, useNavigation, useParams, type RouteObject,
+} from 'react-router-dom';
+import { locales, setLocale } from './i18n/config';
+import { type ProviderSession, segment } from './provider';
+import { inventoryRoutes } from './inventory';
+import { Button } from './ui';
+
+export function routes(session: ProviderSession): RouteObject[] {
+  return [{
+    element: <Shell />,
+    children: session.identityToken() ? [
+      { index: true, element: <ProjectPicker /> },
+      ...inventoryRoutes(session),
+      { path: '*', element: <ProjectPicker /> },
+    ] : [{ path: '*', element: <SignedOut /> }],
+  }];
+}
+
+function Preferences() {
+  const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage === 'zh' ? 'zh-CN' : i18n.resolvedLanguage;
+  const [dark, setDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false);
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark);
+  }, [dark]);
+  return (
+    <div className="ml-auto flex items-center gap-2">
+      <label className="flex items-center gap-1">
+        <Globe size={16} aria-hidden />
+        <span className="sr-only">{t('language')}</span>
+        <select className="bg-background py-2" value={language}
+          onChange={event => setLocale(event.target.value)}>
+          {Object.entries(locales).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+        </select>
+      </label>
+      <button className="rounded-md p-2 hover:bg-muted" aria-label={t(dark ? 'light' : 'dark')}
+        onClick={() => setDark(!dark)}>
+        {dark ? <Sun size={18} /> : <Moon size={18} />}
+      </button>
+    </div>
+  );
+}
+
+function Shell() {
+  const { t } = useTranslation();
+  const { project, id } = useParams();
+  const navigation = useNavigation();
+  return (
+    <div className="flex min-h-dvh flex-col">
+      <header className="border-b">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-2 px-5 py-3 sm:gap-4">
+          <Link to="/" className="flex items-center gap-2 font-semibold tracking-tight">
+            <img src="/favicon.svg" alt="" className="size-9" />
+            DeviceChain
+            <span className="hidden border-l pl-4 text-sm font-medium text-muted-foreground sm:inline">{t('title')}</span>
+          </Link>
+          <Preferences />
+        </div>
+      </header>
+      <main className="app-gradient flex-1">
+        <div className="mx-auto max-w-6xl space-y-6 px-5 py-8">
+          {project && (
+            <nav className="flex flex-wrap items-center gap-2 text-sm wrap-anywhere">
+              <Link className="link" to="/">{t('projects')}</Link>
+              <ChevronRight size={14} />
+              <Link className="link" to={`/projects/${encodeURIComponent(project)}/instances`}>{project}</Link>
+              <ChevronRight size={14} />
+              {t('instances')}
+              {id && <><ChevronRight size={14} />{id}</>}
+            </nav>
+          )}
+          {navigation.state === 'loading' ? <p role="status">{t('loading')}</p> : <Outlet />}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function SignedOut() {
+  const { t } = useTranslation();
+  return (
+    <section className="panel mx-auto mt-[12vh] grid max-w-3xl overflow-hidden sm:grid-cols-[3fr_2fr]">
+      <div className="space-y-4 p-8 sm:py-14 sm:pl-12">
+        <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+          <LockKeyhole size={16} />{t('title')}
+        </div>
+        <h1>{t('signedOut')}</h1>
+        <p className="leading-relaxed text-muted-foreground">{t('access')}</p>
+      </div>
+      <div className="relative hidden items-center justify-center bg-primary/5 sm:flex" aria-hidden>
+        <div className="grid-art absolute inset-0" />
+        <div className="relative rounded-3xl border border-primary/25 bg-card p-6 text-primary shadow-lg shadow-primary/10">
+          <Network size={64} strokeWidth={1.4} />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ProjectPicker() {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const [invalid, setInvalid] = useState(false);
+  return (
+    <section className="panel mx-auto mt-[10vh] max-w-md space-y-5 p-8">
+      <h1>{t('selectProject')}</h1>
+      <form className="space-y-5" onSubmit={event => {
+        event.preventDefault();
+        const project = String(new FormData(event.currentTarget).get('project')).trim();
+        try {
+          void navigate('/projects/' + segment(project) + '/instances');
+        } catch {
+          setInvalid(true);
+        }
+      }}>
+        <label>{t('projectId')}<input name="project" className="field" required aria-invalid={invalid} /></label>
+        {invalid && <p role="alert">{t('error.invalidId')}</p>}
+        <Button type="submit">{t('open')}<ArrowRight size={16} /></Button>
+      </form>
+    </section>
+  );
+}

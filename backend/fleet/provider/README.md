@@ -14,4 +14,16 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 Planning against a binding whose enrollment has since been replaced returns HTTP 409 `StaleBinding`.
 
+To accept a plan, grant the same identity `adoption:accept` in that project and POST
+`{"digest":"<plan digest>"}` to `/provider/v1/projects/{project}/instance-adoptions` within 15 minutes.
+Plans issued by older pods have no stored receipt. Request a fresh plan if the receipt is missing.
+Success returns 204 and inventory shows `observeOnly`.
+
+A plan is accepted once, even if its adoption is removed before the plan would expire; adopting again needs a new plan.
+Repeated acceptance returns 409 `StaleBinding` while the plan's receipt is stored. The first plan issued
+in the project after the receipt expires removes it, and repeated acceptance then returns 404 `NotFound`,
+the same answer as for a digest that was never issued or belongs to another project.
+
+Management authorization is separate and has no HTTP endpoint.
+
 Fetch the contract at `/provider/v1/openapi.yaml`. Capabilities report an empty executable action list, and execution requests return `NotExecutableInThisBuild`.

@@ -442,6 +442,13 @@ hack/check-docs-adr-refs.sh
 hack/check-docs-locale-parity.sh
 ```
 
+### Before tagging a release
+
+For both release candidates and final tags, wait for a successful nightly CI run on the exact
+commit or dispatch CI on a branch pointing at it with `gh workflow run ci.yml --ref <branch>`.
+Check the run's head SHA and wait for `ci-complete` to verify full race coverage before pushing
+the tag. A green merge queue run covers plain tests for every package.
+
 ### Release notes
 
 The in-development version's notes are not written into the release-notes page by each pull

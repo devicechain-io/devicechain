@@ -56,8 +56,11 @@ func startFleet(t *testing.T, cfg Config, n int) *Fleet {
 	return f
 }
 
-// awaitConnectsFinished isolates the PUBACK tests from the initial CONNECT by waiting for its
-// semaphore slot to be released.
+// awaitConnectsFinished returns once no CONNECT is in progress. startFleet returns when the
+// sessions are up, which paho reports BEFORE a persistent session re-sends what its store holds: a
+// publish made in between is in the store already, so it is sent twice on the first connection,
+// with no connection lost. A connect keeps its slot of the semaphore until that re-send is over,
+// so taking every slot waits for it.
 func awaitConnectsFinished(f *Fleet) {
 	for range cap(f.sem) {
 		f.sem <- struct{}{}

@@ -14,6 +14,7 @@
 #   DC_IT_PGPORT=5432 hack/integration-tests.sh --no-container   # against a server you started
 #   hack/integration-tests.sh --matrix     # print CI legs using cheap discovery only
 #   hack/integration-tests.sh --modules "backend/core"  # run only these discovered modules
+#   DC_IT_SHARD=model-1 hack/integration-tests.sh --modules backend/services/device-management
 #   hack/integration-tests.sh --self-test  # prove the test and plan guards (no docker or go)
 # --modules and --no-container can be combined in either order.
 #
@@ -39,6 +40,8 @@ set -uo pipefail
 # These modules each take minutes, so each gets its own CI leg; everything else shares one
 # "small" leg. This list decides GROUPING, never coverage: an unlisted module still runs there.
 HEAVY=(backend/core backend/services/device-management backend/services/event-management backend/services/user-management backend/services/event-processing)
+DM_MODULE=backend/services/device-management
+DM_SHARDS=(rest processor model-1 model-2 model-3)
 
 # Compare independently derived newline lists and name every coverage difference.
 check_plan_covers() {
@@ -54,7 +57,7 @@ check_plan_covers() {
 
 # Pure grouping of discovered workspace-relative modules; coverage is checked before JSON leaves.
 build_plan() {
-  local h m found heavy name cache plan planned discovered
+  local h m found heavy name shard cache plan planned discovered
   local legs=() small=()
   [ $# -gt 0 ] || { echo "no discovered integration modules; refusing an empty plan" >&2; return 1; }
   discovered=$(printf '%s\n' "$@")
@@ -63,7 +66,16 @@ build_plan() {
     for m in "$@"; do [ "$m" != "$h" ] || found=1; done
     [ "$found" = 1 ] || { echo "stale HEAVY entry: $h lost its tagged tests or moved; edit HEAVY" >&2; return 1; }
     cache=$(printf '%s/go.mod\n%s/go.sum' "$h" "$h")
-    legs+=("$(jq -cn --arg name "${h##*/}" --arg modules "$h" --arg cache "$cache" '{name:$name,modules:$modules,cache:$cache}')") || return 1
+    if [ "$h" = "$DM_MODULE" ]; then
+      for shard in "${DM_SHARDS[@]}"; do
+        name=device-management
+        # Keep the original PG16 and PG17 check names on the remaining packages.
+        if [ "$shard" != rest ]; then name+=" $shard"; fi
+        legs+=("$(jq -cn --arg name "$name" --arg modules "$h" --arg cache "$cache" --arg shard "$shard" '{ $name, $modules, $cache, $shard }')") || return 1
+      done
+    else
+      legs+=("$(jq -cn --arg name "${h##*/}" --arg modules "$h" --arg cache "$cache" '{name:$name,modules:$modules,cache:$cache}')") || return 1
+    fi
   done
   for m in "$@"; do
     heavy=0
@@ -221,6 +233,16 @@ by_package() {
   awk '{ buf[n++] = $0 }
     /^(ok|FAIL|\?)[ \t]+[^ \t]/ { for (i = 0; i < n; i++) print $2 "\t" buf[i]; n = 0 }
     END { for (i = 0; i < n; i++) print "?\t" buf[i] }'
+}
+
+# Shards must actually start every assigned top-level test once, including
+# same-name matches in other packages that the old module-wide filter ran.
+check_shard_run() {
+  local started
+  started=$(by_package | awk -F '\t' '$2 ~ /^=== RUN +Test[^ /]+$/ {
+    split($2, fields, " "); print $1 " " fields[3]
+  }' | LC_ALL=C sort) || return 1
+  diff -u --label assigned --label started <(LC_ALL=C sort <<<"$1") <(printf '%s\n' "$started")
 }
 
 # Require a start and a PASS in the same package. A passing parent cannot
@@ -402,8 +424,8 @@ allowed_skips_here() {
 # 🔴 ONLY THE PACKAGES THE TAG CHANGES, AND THAT IS NOT A CUT. The tag is a build constraint and
 # nothing else: a package whose test binary links no file the tag adds or removes (in itself, its
 # tests, or any package it links) compiles to the SAME binary with `-tags integration` as without
-# it, and the `go` job already runs that binary for every package of every module, under -race as
-# well. Running it here again only bought time: integration (core) spent ~19 of its 21 minutes
+# it, and the `go` job already runs that binary for every package of every module (and under
+# -race on the nightly and dispatched runs). Running it here again only bought time: integration (core) spent ~19 of its 21 minutes
 # re-running untagged packages (core/messaging alone ~17) and was the last job of the run to finish.
 # The only environment this script adds is the DC_IT_PG*
 # server. The run below also includes packages of required untagged PostgreSQL tests.
@@ -593,12 +615,24 @@ if [ "$MODE" = "self-test" ]; then
   done
   # Plan counterweights prove grouping, ordering and cache inputs, not merely rejection.
   plan=$(build_plan "${HEAVY[@]}" backend/other-one backend/other-two) || exit 1
-  jq -e 'length == 6 and (map(.name) == ["core","device-management","event-management","user-management","event-processing","small"]) and (.[5].modules == "backend/other-one backend/other-two") and (.[5].cache == "backend/other-one/go.mod\nbackend/other-one/go.sum\nbackend/other-two/go.mod\nbackend/other-two/go.sum")' <<<"$plan" >/dev/null || { echo "self-test FAILED: mixed plan"; exit 1; }
+  jq -e 'length == 10
+    and (map(select(.shard) | .shard) == ["rest","processor","model-1","model-2","model-3"])
+    and .[1].name == "device-management" and .[-1].name == "small"
+    and .[-1].modules == "backend/other-one backend/other-two"
+    and .[-1].cache == "backend/other-one/go.mod\nbackend/other-one/go.sum\nbackend/other-two/go.mod\nbackend/other-two/go.sum"
+  ' <<<"$plan" >/dev/null || { echo "self-test FAILED: mixed plan"; exit 1; }
   plan=$(build_plan "${HEAVY[@]}") || exit 1
-  jq -e 'length == 5 and all(.name != "small")' <<<"$plan" >/dev/null || { echo "self-test FAILED: heavy-only plan"; exit 1; }
+  jq -e 'length == 9 and all(.name != "small")' <<<"$plan" >/dev/null || { echo "self-test FAILED: heavy-only plan"; exit 1; }
   if out=$(build_plan "${HEAVY[@]:1}" 2>&1); then echo "self-test FAILED: stale HEAVY accepted"; exit 1; fi
   [[ "$out" == *"${HEAVY[0]}"* ]] || { echo "self-test FAILED: stale entry not named"; exit 1; }
   if build_plan >/dev/null 2>&1; then echo "self-test FAILED: empty plan accepted"; exit 1; fi
+  ok_run=$(printf '=== RUN   TestShared\n=== RUN   TestShared/child\nok  example/a\n')
+  check_shard_run 'example/a TestShared' <<<"$ok_run" || exit 1
+  if check_shard_run 'example/b TestShared' <<<"$ok_run" >/dev/null ||
+     check_shard_run 'example/a TestShared' <<<"$ok_run"$'\n'"$ok_run" >/dev/null; then
+    echo "self-test FAILED: shard transcript accepted the wrong package or a duplicate start"
+    exit 1
+  fi
   out=$(check_plan_covers $'one\ntwo' $'two\none') || { echo "self-test FAILED: identical coverage rejected"; exit 1; }
   [ -z "$out" ] || { echo "self-test FAILED: identical coverage noisy"; exit 1; }
   if out=$(check_plan_covers one $'one\nmissing'); then echo "self-test FAILED: missing module accepted"; exit 1; fi
@@ -819,6 +853,17 @@ fi
 
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
+shard=${DC_IT_SHARD:-}
+if [ -n "$shard" ]; then
+  if [[ "${requested[*]}" != "$DM_MODULE" || " ${DM_SHARDS[*]} " != *" $shard "* ||
+        "${DC_IT_RUN_ALL:-}" == 1 ]]; then
+    echo "invalid device-management shard or module selection: $shard" >&2
+    exit 1
+  fi
+elif [[ "${DC_IT_PLAN+x}" == x && "${requested[*]}" == "$DM_MODULE" ]]; then
+  echo "CI requires a device-management shard" >&2
+  exit 1
+fi
 # Only CI provides a plan. Validate assignments before invoking the downloader, whose
 # zero-argument default is the current directory. Local runs still audit the workspace.
 audit=true
@@ -974,14 +1019,22 @@ for m in "${modules[@]}"; do
   sel=$(printf '%s\n%s\n' "$sel" "$expected" | cut -d' ' -f1 | sort -u) || exit 1
   mapfile -t pkgs <<<"$sel"
   echo "  packages: ${pkgs[*]}"
-  if ! (cd "$m" && "${PYTHON:-python3}" "$root/hack/ci-test-inventory.py" integration "${pkgs[@]}" <<<"$expected"); then
+  assigned=$expected
+  if [ -n "$shard" ]; then
+    assigned=$(cd "$m" && "${PYTHON:-python3}" "$root/hack/ci-test-inventory.py" dm-shard "$shard" "${pkgs[@]}" <<<"$expected") || exit 1
+    assigned=${assigned//$'\r'/}
+    [ -n "$assigned" ] || { echo "empty integration shard: $shard" >&2; exit 1; }
+    shard_packages=$(cut -d' ' -f1 <<<"$assigned" | sort -u) || exit 1
+    mapfile -t pkgs <<<"$shard_packages"
+    printf '  shard %s: %s\n' "$shard" "${pkgs[*]}"
+  elif ! (cd "$m" && "${PYTHON:-python3}" "$root/hack/ci-test-inventory.py" integration "${pkgs[@]}" <<<"$expected"); then
     echo "  FAILED: $name integration inventory disagrees with the test binaries"
     rc=1
     continue
   fi
   runre=""
   if [ "${DC_IT_RUN_ALL:-}" != 1 ]; then
-    runre=$(cut -d' ' -f2 <<<"$expected" | run_regexp) || exit 1
+    runre=$(cut -d' ' -f2 <<<"$assigned" | run_regexp) || exit 1
   fi
   # -timeout: go test's default of 10 minutes is per PACKAGE, and event-management's model
   # package builds tables of hundreds of chunks to test the chunk ceiling of its startup
@@ -1022,7 +1075,16 @@ for m in "${modules[@]}"; do
     rc=1
   fi
   [ $status -eq 0 ] || { echo "  FAILED: $name"; rc=1; }
-  mapfile -t names <<<"$expected"
+  if [ -n "$shard" ]; then
+    if ! check_shard_run "$assigned" <<<"$out"; then
+      echo "  FAILED: $name $shard ran a different test inventory" >&2
+      rc=1
+    fi
+    # Preserve the previous required passes and skip rules within this shard.
+    expected=$(LC_ALL=C comm -12 <(LC_ALL=C sort <<<"$expected") <(LC_ALL=C sort <<<"$assigned")) || exit 1
+  fi
+  names=()
+  if [ -n "$expected" ]; then mapfile -t names <<<"$expected"; fi
   skip_ok=$(cd "$m" && allowed_skips_here "${files[@]}") || exit 1
   gone=$(SKIP_OK="$skip_ok" never_started "${names[@]}" <<<"$out") || exit 1
   echo "  integration tests expected=${#names[@]}"
