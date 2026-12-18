@@ -33,6 +33,8 @@ type PullHandoffProofs interface {
 	SignReserve(context.Context, handoff.ReserveRequest) (handoff.Envelope[handoff.ReserveRequest], error)
 	VerifyReservation(context.Context, handoff.Envelope[handoff.ReserveRequest], handoff.Envelope[handoff.Reservation], []byte) error
 	SignBegin(context.Context, handoff.Send) (handoff.Envelope[handoff.Send], handoff.Digest, error)
+	// VerifyAuthorization authenticates CD's answer to this signed begin.
+	VerifyAuthorization(context.Context, handoff.Envelope[handoff.Authorization], handoff.Envelope[handoff.Send]) error
 	SignSettlement(context.Context, handoff.Settlement, PullHandoffEvidence) (handoff.Envelope[handoff.Settlement], error)
 	SignLookup(context.Context, handoff.Binding) (handoff.Envelope[handoff.Binding], error)
 	// VerifyStatus authenticates CD's reply for exactly this binding.
@@ -151,7 +153,7 @@ func (api *Api) serveReservedPull(ctx context.Context, w http.ResponseWriter, de
 func pullAttemptMatches(a handoff.Attempt, c *Command) bool {
 	return a.ReservationID != "" && a.ReservationID != a.Request.Binding.RequestID && a.Number > 0 &&
 		a.CommandID == c.ID && a.CreatedAt.UnixMicro() == c.CreatedAt.UnixMicro() &&
-		// An old row can lack its device's incarnation. CD resolves it then.
+		// CD resolves the incarnation of a row that has none and signs it.
 		a.DeviceID != 0 && (!c.DeviceIncarnation.Valid || a.DeviceID == uint64(c.DeviceIncarnation.Int64)) &&
 		a.DeviceToken == c.DeviceToken && a.Point == c.Name && a.Effect == commandEffect(*c) &&
 		a.PayloadHash == payloadHash(*c) && a.PreviousStatus == c.Status &&
@@ -246,6 +248,17 @@ func (client PullHandoffClient) sendPull(ctx context.Context, w http.ResponseWri
 			return false, errors.Join(cleanupErr, err, errors.New("HTTP pull begin returned no usable authorization"),
 				client.lookupPull(ctx, attempts))
 		}
+		auth := once.Authorization()
+		err = client.Proofs.VerifyAuthorization(bounded, auth, begin)
+		if err == nil && !auth.Body.Grants(hash, attempts[0].Holder) {
+			err = errors.New("HTTP pull authorization answers another begin")
+		}
+		if err != nil {
+			cancel()
+			// The right is always unused when it is returned and stays unused here.
+			return false, errors.Join(cleanupErr, err,
+				client.settlePull(ctx, attempts, hash, handoff.DefinitiveNoSend, PullHandoffEvidence{}))
+		}
 		evidence := PullHandoffEvidence{Size: len(body)}
 		var called atomic.Bool
 		err = once.Consume(func(remaining time.Duration) error {
@@ -338,7 +351,7 @@ func (client PullHandoffClient) submitSettlement(ctx context.Context, receipt ha
 	if err := client.Proofs.VerifyStatus(ctx, reply, attempt.Request.Binding); err != nil {
 		return err
 	}
-	if reply.Body.Attempt != attempt || !settlementStands(receipt.Body.Outcome, reply.Body.State) {
+	if reply.Body.Nonce != "" || reply.Body.Attempt != attempt || !settlementStands(receipt.Body.Outcome, reply.Body.State) {
 		return errors.New("CD did not confirm the settlement")
 	}
 	return client.Outbox.Complete(ctx, receipt)
@@ -355,7 +368,7 @@ func (client PullHandoffClient) lookupPull(ctx context.Context, attempts []hando
 			if reply, err = client.Reservations.GetDispatchAttempt(ctx, request); err == nil {
 				err = client.Proofs.VerifyStatus(ctx, reply, a.Request.Binding)
 			}
-			if err == nil && reply.Body.Attempt != a {
+			if err == nil && (reply.Body.Nonce != "" || reply.Body.Attempt != a) {
 				err = errors.New("CD returned another attempt's status")
 			}
 		}

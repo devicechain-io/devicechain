@@ -46,6 +46,8 @@ type pullHandoffFake struct {
 	tamperStatus  func(*handoff.Status)
 	zeroSendHash  bool
 	consumeTwice  bool
+	grant         *pullFakeOnce
+	authorization func(*handoff.Envelope[handoff.Authorization])
 }
 
 func pullHandoffFixture(t *testing.T) (*Api, context.Context, PullHandoffClient, *pullHandoffFake) {
@@ -142,10 +144,28 @@ func (f *pullHandoffFake) BeginSend(ctx context.Context, send handoff.Envelope[h
 	if f.beginErr != nil {
 		return nil, f.beginErr
 	}
-	return &pullFakeOnce{twice: f.consumeTwice}, nil
+	f.grant = &pullFakeOnce{twice: f.consumeTwice, auth: handoff.Envelope[handoff.Authorization]{Signature: "cd", Body: handoff.Authorization{
+		SendHash: f.beginHash(send.Body), Holder: send.Body.Attempts[0].Holder, Remaining: time.Minute}}}
+	if f.authorization != nil {
+		f.authorization(&f.grant.auth)
+	}
+	return f.grant, nil
 }
 
-type pullFakeOnce struct{ used, twice bool }
+type pullFakeOnce struct {
+	used, twice bool
+	auth        handoff.Envelope[handoff.Authorization]
+}
+
+func (p *pullFakeOnce) Authorization() handoff.Envelope[handoff.Authorization] { return p.auth }
+
+func (f *pullHandoffFake) VerifyAuthorization(_ context.Context, reply handoff.Envelope[handoff.Authorization], begin handoff.Envelope[handoff.Send]) error {
+	require.Equal(f.t, f.beginCalls[len(f.beginCalls)-1], begin.Body)
+	if reply.Signature != "cd" {
+		return errors.New("authorization signature is not CD's")
+	}
+	return nil
+}
 
 func (p *pullFakeOnce) Consume(send func(time.Duration) error) error {
 	if p.used {

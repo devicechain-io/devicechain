@@ -7,6 +7,7 @@ package model
 
 import (
 	"database/sql"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -69,4 +70,21 @@ func TestCancelledBatchWaitsForABeginOnPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, stopped)
 	assertStatus(t, f.API, f.ctx, "cancelled", CommandCancelled)
+}
+
+// The same exchange against stored Postgres rows: times read back from the
+// database must still name the attempt the holder was given.
+func TestReservedPullThroughTheDispatchStoreOnPostgres(t *testing.T) {
+	f, sys, _ := pgDispatchFixture(t, "dcpullstore", "stored")
+	fake := &pullHandoffFake{t: t, api: f.API}
+	client := PullHandoffClient{Reservations: f.DispatchStore, Proofs: storePullProofs{fake}, Outbox: fake, Binding: f.gate.binding("")}
+	w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
+	started, err := f.API.ServeReservedPull(f.ctx, w, "pump", 0, client)
+	require.NoError(t, err)
+	require.True(t, started)
+	require.Contains(t, w.Body.String(), `"token":"stored"`)
+	require.Equal(t, 1, fake.completed)
+	var r dispatchReservation
+	require.NoError(t, sys.Where("tenant_id = 'acme'").Take(&r).Error)
+	require.Equal(t, handoff.HandedOff, r.State)
 }

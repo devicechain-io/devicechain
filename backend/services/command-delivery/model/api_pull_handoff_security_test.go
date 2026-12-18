@@ -64,6 +64,46 @@ func TestReservedPullWritesOnceWhenTheGrantIsReused(t *testing.T) {
 	require.Equal(t, handoff.Indeterminate, fake.settled[0].Outcome)
 }
 
+// A grant is used only if CD signed it for this begin and this process.
+func TestReservedPullChecksAuthorizationBeforeUse(t *testing.T) {
+	for name, tamper := range map[string]func(*handoff.Envelope[handoff.Authorization]){
+		"another begin":  func(a *handoff.Envelope[handoff.Authorization]) { a.Body.SendHash[0]++ },
+		"another holder": func(a *handoff.Envelope[handoff.Authorization]) { a.Body.Holder.BootID = "restart" },
+		"bad signature":  func(a *handoff.Envelope[handoff.Authorization]) { a.Signature = "forged" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, ctx, client, fake := pullHandoffFixture(t)
+			for _, token := range []string{"one", "two"} {
+				enqueuePull(t, api, ctx, token, nil, nil)
+			}
+			fake.authorization = tamper
+			w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
+			started, err := api.serveReservedPull(ctx, w, "d", 0, client)
+			require.ErrorContains(t, err, "authorization")
+			require.False(t, started)
+			require.Zero(t, w.writes)
+			require.False(t, fake.grant.used)
+			require.Len(t, fake.settled, 2, "every member is released")
+			for _, s := range fake.settled {
+				require.Equal(t, handoff.DefinitiveNoSend, s.Outcome)
+				require.Equal(t, fake.beginHash(fake.beginCalls[0]), s.SendHash)
+				require.False(t, s.Rejected, "no server refused it")
+			}
+		})
+	}
+}
+
+func TestReservedPullUsesTheSignedIncarnation(t *testing.T) {
+	api, ctx, client, fake := pullHandoffFixture(t)
+	enqueuePull(t, api, ctx, "one", nil, nil)
+	require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Where("token = ?", "one").Update("device_incarnation", nil).Error)
+	w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
+	started, err := api.serveReservedPull(ctx, w, "d", 0, client)
+	require.NoError(t, err)
+	require.True(t, started)
+	require.EqualValues(t, 1, fake.settled[0].Attempt.DeviceID, "the incarnation CD signed")
+}
+
 func TestReservedPullNeverStartsWithoutASendDigest(t *testing.T) {
 	api, ctx, client, fake := pullHandoffFixture(t)
 	enqueuePull(t, api, ctx, "one", nil, nil)
@@ -82,6 +122,7 @@ func TestReservedPullKeepsAnUnconfirmedReceipt(t *testing.T) {
 	for name, tamper := range map[string]func(*handoff.Status){
 		"empty reply":     func(s *handoff.Status) { *s = handoff.Status{} },
 		"still in flight": func(s *handoff.Status) { s.State = handoff.InFlight },
+		"not its nonce":   func(s *handoff.Status) { s.Nonce = "read" },
 		"other attempt":   func(s *handoff.Status) { s.Attempt.CommandID++ },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -122,6 +163,10 @@ func (p storePullProofs) SignBegin(_ context.Context, send handoff.Send) (handof
 	e := handoff.Envelope[handoff.Send]{Body: send, ValidUntil: time.Now().Add(time.Minute),
 		Certificate: handoff.Certification{Producer: send.Attempts[0].Holder}}
 	return e, testDigest(e), nil
+}
+
+func (storePullProofs) VerifyAuthorization(context.Context, handoff.Envelope[handoff.Authorization], handoff.Envelope[handoff.Send]) error {
+	return nil // the store fixture signs nothing real; Grants is still checked
 }
 
 func (p storePullProofs) SignSettlement(ctx context.Context, s handoff.Settlement, ev PullHandoffEvidence) (handoff.Envelope[handoff.Settlement], error) {
