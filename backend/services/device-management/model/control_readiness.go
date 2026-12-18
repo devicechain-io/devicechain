@@ -16,6 +16,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// deviceGuardTriggers are the triggers schema.CheckControlGuardV20 requires.
+var deviceGuardTriggers = []string{"dc_enforce_control_write", "dc_enforce_attr_protocol", "dc_enforce_attr_protocol_origin"}
+
 func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljournal.ReadinessEvidence, error) {
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	guard := schema.DeviceGuardV118()
@@ -23,11 +26,12 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
 			out.CanEnforce = control.Enforced
-			out.Guard = controljournal.GuardIncorrect
-			if schema.CheckControlGuardV20(tx) == nil {
-				out.Guard = controljournal.GuardArmed
-			}
 			var err error
+			out.Guard, err = controljournal.SuccessorGuardState(tx, controljournal.DeviceManagement,
+				deviceGuardTriggers, schema.CheckControlGuardV20(tx))
+			if err != nil {
+				return err
+			}
 			incarnation, err = controljournal.EvidenceIncarnation(tx, tenant, now)
 			if err != nil {
 				return err

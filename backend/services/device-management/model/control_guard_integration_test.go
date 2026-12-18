@@ -386,3 +386,80 @@ func assertDeviceControlGuardCatalog(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	require.NoError(t, schema.CheckControlGuardV20(db))
 }
+
+// Readiness reports a damaged guard as a state beside the rest of the owner's
+// evidence, and an absent trigger as MISSING. The activation rig plants the
+// first two defects in a live instance.
+func TestClaimsV20DMReadinessNamesTheGuard(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	const table = `"device-management".entity_attributes`
+	var installed []string
+	require.NoError(t, db.Raw(`SELECT tgname FROM pg_catalog.pg_trigger WHERE tgrelid='`+table+`'::regclass AND NOT tgisinternal`).Scan(&installed).Error)
+	require.ElementsMatch(t, installed, deviceGuardTriggers)
+	for _, tc := range []struct{ plant, restore, want string }{
+		{"", "", controljournal.GuardArmed},
+		{`ALTER TRIGGER dc_enforce_control_write ON ` + table + ` RENAME TO renamed`,
+			`ALTER TRIGGER renamed ON ` + table + ` RENAME TO dc_enforce_control_write`, controljournal.GuardMissing},
+		{`ALTER TABLE ` + table + ` ENABLE TRIGGER dc_enforce_control_write`,
+			`ALTER TABLE ` + table + ` ENABLE ALWAYS TRIGGER dc_enforce_control_write`, controljournal.GuardIncorrect},
+		{`ALTER TABLE "device-management".control_activation_releases ALTER COLUMN binding_hash DROP NOT NULL`,
+			`ALTER TABLE "device-management".control_activation_releases ALTER COLUMN binding_hash SET NOT NULL`, controljournal.GuardIncorrect},
+	} {
+		if tc.plant != "" {
+			require.NoError(t, db.Exec(tc.plant).Error)
+		}
+		// A new journal carries no spacing from the previous read.
+		api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+		got, err := api.ControlReadiness(ctx, tenant)
+		if tc.restore != "" {
+			require.NoError(t, db.Exec(tc.restore).Error)
+		}
+		require.NoError(t, err, tc.plant)
+		require.Equal(t, tc.want, got.Guard, tc.plant)
+		require.NotEmpty(t, got.Floor, "the evidence read after the guard is kept")
+	}
+}
+
+// A database failure during the inspection stays an error, which the census
+// reports as unavailable store evidence. It must never read as a damaged guard.
+func TestClaimsV20DMReadinessKeepsDatabaseFailures(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	role := fmt.Sprintf("dcready%d", time.Now().UnixNano())
+	require.NoError(t, db.Exec(`CREATE ROLE `+role).Error)
+	t.Cleanup(func() { require.NoError(t, db.Exec(`DROP ROLE `+role).Error) })
+	for _, tc := range []struct {
+		name, state string
+		plant       func(*gorm.DB) error
+	}{
+		{"permission denied", "42501", func(tx *gorm.DB) error {
+			require.NoError(t, tx.Exec(`SET LOCAL ROLE `+role).Error)
+			return schema.CheckControlGuardV20(tx)
+		}},
+		{"statement timeout", "57014", func(tx *gorm.DB) error {
+			require.NoError(t, tx.Exec(`SET LOCAL statement_timeout = 20`).Error)
+			return tx.Exec(`SELECT pg_sleep(5)`).Error
+		}},
+		{"connection lost", "", func(tx *gorm.DB) error {
+			var pid int
+			require.NoError(t, tx.Raw(`SELECT pg_backend_pid()`).Scan(&pid).Error)
+			require.NoError(t, db.Exec(`SELECT pg_terminate_backend(?, 5000)`, pid).Error)
+			return schema.CheckControlGuardV20(tx)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			defer tx.Rollback()
+			failed := tc.plant(tx)
+			require.Error(t, failed)
+			if tc.state != "" {
+				require.Equal(t, tc.state, rdb.SQLState(failed))
+			}
+			state, err := controljournal.SuccessorGuardState(tx, controljournal.DeviceManagement, deviceGuardTriggers, failed)
+			require.ErrorIs(t, err, failed)
+			require.Empty(t, state)
+		})
+	}
+}
