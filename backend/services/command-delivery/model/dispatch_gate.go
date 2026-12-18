@@ -82,11 +82,17 @@ func (g dispatchGate) binding(request string) h.Binding {
 		DMErasureEpoch: g.DMErasureEpoch, CDErasureEpoch: g.CDErasureEpoch, GateSequence: g.Sequence, RequestID: request}
 }
 
-// sameIntent and sameAttempt compare instants, not the clock reading or zone
+// sameIntent, sameDecision and sameAttempt compare instants, not the clock reading or zone
 // pointer a caller's copy happens to carry.
 func sameIntent(a, b h.Intent) bool {
 	a.LeaseUntil, b.LeaseUntil = a.LeaseUntil.UTC(), b.LeaseUntil.UTC()
 	return a == b
+}
+
+func sameDecision(a, b h.Decision) bool {
+	same := sameIntent(a.Intent, b.Intent)
+	a.Intent, b.Intent = h.Intent{}, h.Intent{}
+	return same && a == b
 }
 
 func sameAttempt(a, b h.Attempt) bool {
@@ -294,6 +300,27 @@ func (s *DispatchStore) Seal(ctx context.Context, in h.Envelope[h.Intent]) (h.En
 	return out, nil
 }
 
+// decisionReplay reports whether a decision is already stored for this intent,
+// and the receipt phase its verification must name. DM may sign the same body
+// again after the stored envelope expired. That envelope is a new one, so it
+// names no receipt and needs its own window. Any other body is refused.
+func decisionReplay(tx *gorm.DB, in h.Envelope[h.Decision]) (bool, string, error) {
+	phase := string(h.OpDecision)
+	r, err := receiptAt(tx, in.Body.Intent.Binding, phase)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, phase, nil
+	}
+	var prior h.Envelope[h.Decision]
+	if err != nil || json.Unmarshal([]byte(r.Envelope), &prior) != nil || !sameDecision(prior.Body, in.Body) {
+		return false, "", errors.Join(errControlDeferred, err)
+	}
+	if prior.Signature != in.Signature || prior.Certificate.Producer != in.Certificate.Producer ||
+		!prior.IssuedAt.Equal(in.IssuedAt) || !prior.ValidUntil.Equal(in.ValidUntil) {
+		phase = ""
+	}
+	return true, phase, nil
+}
+
 func (s *DispatchStore) Reopen(ctx context.Context, in h.Envelope[h.Decision]) error {
 	d := in.Body
 	b := d.Intent.Binding
@@ -311,15 +338,16 @@ func (s *DispatchStore) Reopen(ctx context.Context, in h.Envelope[h.Decision]) e
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		hash, err := s.verify(tx, h.OpDecision, string(h.OpDecision), in, want)
+		stored, phase, err := decisionReplay(tx, in)
 		if err != nil {
 			return err
 		}
+		hash, err := s.verify(tx, h.OpDecision, phase, in, want)
+		if err != nil || stored {
+			return err // The stored decision has already moved the gate.
+		}
 		if g.Sequence != b.GateSequence {
-			// The stored decision moved the gate, so only its replay is
-			// answered.
-			_, err := receiptAt(tx, b, string(h.OpDecision))
-			return err
+			return errControlDeferred
 		}
 		if g.IntentID != b.RequestID || want.SealHash != d.SealHash || !sameIntent(intent.Body, d.Intent) {
 			return errControlDeferred

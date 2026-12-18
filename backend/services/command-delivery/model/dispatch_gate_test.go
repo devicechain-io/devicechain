@@ -54,7 +54,8 @@ func testDigest(x any) h.Digest {
 }
 
 // Verify enforces what the production authority must: the expected workload and
-// exact process, and a window for anything but an exact replay.
+// exact process, no other envelope where one is stored, and a window for anything
+// but an exact replay.
 func (f *dispatchFixture) Verify(_ context.Context, op h.Operation, env any, want DispatchExpected, now time.Time) (h.Digest, error) {
 	f.wants.Store(op, want)
 	v := reflect.ValueOf(env)
@@ -64,7 +65,7 @@ func (f *dispatchFixture) Verify(_ context.Context, op h.Operation, env any, wan
 		return h.Digest{}, errControlDeferred
 	}
 	d := testDigest(env)
-	if (want.Prior == nil || d != *want.Prior) && !until.IsZero() && !until.After(now) {
+	if want.Prior != nil && d != *want.Prior || want.Prior == nil && !until.IsZero() && !until.After(now) {
 		return h.Digest{}, errControlDeferred
 	}
 	return d, nil
@@ -604,6 +605,76 @@ func TestDispatchExpiredSealResumes(t *testing.T) {
 	drain, err := f.Seal(f.ctx, f.seal)
 	require.NoError(t, err)
 	require.Equal(t, testDigest(f.seal), drain.Body.SealHash)
+}
+
+// DM may sign a stored decision again once its envelope has expired, from any
+// pod. Only the identical body is a replay, and it moves nothing twice.
+func TestDispatchDecisionSignedAgain(t *testing.T) {
+	for _, kind := range []h.DecisionKind{h.Committed, h.Cancelled} {
+		t.Run(string(kind), func(t *testing.T) {
+			f := newDispatchFixture(t)
+			drain, err := f.Seal(f.ctx, f.seal)
+			require.NoError(t, err)
+			first := f.decision(kind)
+			if kind == h.Committed {
+				first.Body.DrainedHash, first.Body.Generation = testDigest(drain), f.gate.Generation+1
+			}
+			first.ValidUntil = time.Now().Add(300 * time.Millisecond)
+			require.NoError(t, f.Reopen(f.ctx, first))
+			type state struct {
+				Gate     dispatchGate
+				Receipts []handoffReceipt
+			}
+			read := func() (s state) {
+				require.NoError(t, f.db.Where("tenant_id = ?", "acme").Take(&s.Gate).Error)
+				require.NoError(t, f.db.Where("tenant_id = ?", "acme").Order("request_id, phase").Find(&s.Receipts).Error)
+				return s
+			}
+			before := read()
+			require.Equal(t, h.GateOpen, before.Gate.State)
+			require.Eventually(t, func() bool { return !first.ValidUntil.After(time.Now()) }, 5*time.Second, 10*time.Millisecond)
+
+			again := first
+			again.ValidUntil, again.Certificate.Producer.BootID = time.Now().Add(time.Minute), "another DM pod"
+			require.NoError(t, f.Reopen(f.ctx, again))
+			require.Nil(t, f.wanted(t, h.OpDecision).Prior, "a new envelope needs its own window")
+			require.NoError(t, f.Reopen(f.ctx, first), "the stored envelope itself")
+
+			late := again
+			late.ValidUntil = time.Now().Add(-time.Second)
+			require.ErrorIs(t, f.Reopen(f.ctx, late), errControlDeferred, "signed again, and expired again")
+			for name, change := range map[string]func(*h.Decision){
+				"kind": func(d *h.Decision) {
+					d.Kind = h.Committed
+					if kind == h.Committed {
+						d.Kind = h.Cancelled
+					}
+				},
+				"generation": func(d *h.Decision) { d.Generation++ },
+				"coverage":   func(d *h.Decision) { d.CoverageEpoch++ },
+				"token":      func(d *h.Decision) { d.ClaimToken += "x" },
+				"drain":      func(d *h.Decision) { d.DrainedHash[0]++ },
+				"seal":       func(d *h.Decision) { d.SealHash[0]++ },
+				"scope":      func(d *h.Decision) { d.Intent.ScopeHash[0]++ },
+				"lease":      func(d *h.Decision) { d.Intent.LeaseUntil = d.Intent.LeaseUntil.Add(time.Microsecond) },
+			} {
+				other := again
+				change(&other.Body)
+				require.ErrorIs(t, f.Reopen(f.ctx, other), errControlDeferred, name)
+			}
+			require.Equal(t, before, read())
+
+			// The same body is still only a replay while a later intent holds the gate.
+			next := f.seal
+			next.Body.Binding.GateSequence, next.Body.Binding.RequestID = before.Gate.Sequence, uuid.NewString()
+			next.Body.OperationSequence++
+			_, err = f.Seal(f.ctx, next)
+			require.NoError(t, err)
+			sealed := read()
+			require.NoError(t, f.Reopen(f.ctx, again))
+			require.Equal(t, sealed, read())
+		})
+	}
 }
 
 func TestDispatchReserveReplayCountsDown(t *testing.T) {
