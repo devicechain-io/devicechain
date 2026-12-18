@@ -47,6 +47,44 @@ func TestStockCatalogRollingUpgradePreservesPreviousRelease(t *testing.T) {
 	}
 }
 
+func TestReleasedProviderServesObservation(t *testing.T) {
+	const issuer = "https://fleet.example/um"
+	validate := func(string) (*auth.Claims, error) {
+		return identityClaims(issuer, "pat", "epoch-1"), nil
+	}
+	record := observedInstance(time.Now())
+	for _, tc := range []struct {
+		release string
+		catalog int
+		plan    int
+	}{
+		{"v2.0.0", http.StatusOK, http.StatusOK},
+		{"v2.0.0-rc.1", http.StatusNotFound, http.StatusUnprocessableEntity},
+	} {
+		t.Run(tc.release, func(t *testing.T) {
+			h, err := NewReleaseHandler(oneInstanceStore{record}, validate, issuer, tc.release, time.Minute)
+			require.NoError(t, err)
+			previewRequest(t, h, http.MethodGet, "/instances", nil, http.StatusOK)
+			previewRequest(t, h, http.MethodGet, "/releases/"+tc.release+"/profiles", nil, tc.catalog)
+			previewRequest(t, h, http.MethodPost, "/instance-plans", planRequest{Action: "adopt", Binding: record.Binding}, tc.plan)
+			body := previewRequest(t, h, http.MethodGet, "/instances/instance-1/capabilities", nil, http.StatusOK)
+			require.JSONEq(t, `{"mode":"discovered","executableActions":[],"reason":"NotExecutableInThisBuild"}`, string(body))
+			for _, path := range []string{"/instances", "/instances/instance-1/operations"} {
+				body := previewRequest(t, h, http.MethodPost, path, nil, http.StatusNotImplemented)
+				require.JSONEq(t, `{"code":"NotExecutableInThisBuild"}`, string(body))
+			}
+		})
+	}
+	for _, invalid := range []string{"", "latest", "v2.0.0-", "2.0.0-rc.1", "v1.14.0-rc.1", "v2.0.0-rc.1+build"} {
+		_, err := NewReleaseHandler(oneInstanceStore{record}, validate, issuer, invalid, time.Minute)
+		require.Error(t, err, "invalid tag %q", invalid)
+	}
+	_, err := NewReleaseHandler(oneInstanceStore{record}, nil, issuer, "v2.0.0-rc.1", time.Minute)
+	require.Error(t, err)
+	_, err = NewReleaseHandler(oneInstanceStore{record}, validate, "", "v2.0.0-rc.1", time.Minute)
+	require.Error(t, err)
+}
+
 // A build cannot use a shared snapshot to plan a future release.
 func TestStockCatalogRefusesNewerReleaseWithSameAreas(t *testing.T) {
 	_, err := mustStock(t, "v1.15.0")("v1.16.0", "default", nil)
