@@ -19,6 +19,9 @@ import (
 
 const commandEvidenceSlots = 2
 
+// One floor wave can run even when dispatch and enqueue reads fill their pool.
+const commandFloorSlots = 8
+
 // commandEvidenceSlotWait is the longest an enqueue-time read waits for a slot, whatever its context allows.
 // A slot is held for one transaction, so this is a turn or two of the line, and it is a small part of the
 // campaign allowance a write spends on evidence (500ms for all its reads).
@@ -45,21 +48,29 @@ type commandEvidenceStore struct {
 }
 
 type commandEvidencePools struct {
-	once   sync.Once
-	slots  chan struct{}
-	turn   chan struct{} // one waiting read at a time may take a slot by waiting; the other slot stays free for readers that never wait
-	queued atomic.Int32
-	mu     sync.Mutex
-	stores map[int]commandEvidenceStore
-	closed bool
+	capacity int
+	once     sync.Once
+	slots    chan struct{}
+	turn     chan struct{} // one waiting read at a time may take a slot by waiting; the other slot stays free for readers that never wait
+	queued   atomic.Int32
+	mu       sync.Mutex
+	stores   map[int]commandEvidenceStore
+	closed   bool
 }
 
 func (p *commandEvidencePools) line() chan struct{} {
 	p.once.Do(func() {
-		p.slots = make(chan struct{}, commandEvidenceSlots)
+		p.slots = make(chan struct{}, p.connections())
 		p.turn = make(chan struct{}, 1)
 	})
 	return p.slots
+}
+
+func (p *commandEvidencePools) connections() int {
+	if p.capacity != 0 {
+		return p.capacity
+	}
+	return commandEvidenceSlots
 }
 
 // withSlot refuses at once when both slots are taken: the readiness probe, the relay and the writers use
@@ -159,7 +170,7 @@ func (p *commandEvidencePools) store(group int, base *gorm.DB) (*gorm.DB, error)
 	if s, ok := p.stores[group]; ok {
 		return s.db, nil
 	}
-	db, pool, err := rdb.OpenAuxiliaryPostgres(base, commandEvidenceSlots)
+	db, pool, err := rdb.OpenAuxiliaryPostgres(base, p.connections())
 	if err != nil {
 		return nil, err
 	}
@@ -186,6 +197,10 @@ func (api *Api) commandControlReadOnStore(ctx context.Context, read func(*gorm.D
 }
 
 func (api *Api) controlReadOnPlacement(ctx context.Context, placement rdb.EvidencePlacement, read func(*gorm.DB) error) error {
+	return api.controlReadOnPool(ctx, placement, &api.commandEvidence, read)
+}
+
+func (api *Api) controlReadOnPool(ctx context.Context, placement rdb.EvidencePlacement, pools *commandEvidencePools, read func(*gorm.DB) error) error {
 	base := api.RDB.EvidenceStores()[placement.Group]
 	if base == nil {
 		return errors.New("command evidence tenant placement is unavailable")
@@ -193,7 +208,7 @@ func (api *Api) controlReadOnPlacement(ctx context.Context, placement rdb.Eviden
 	if base.Dialector.Name() != "postgres" {
 		return api.controlReadTx(ctx, read)
 	}
-	db, err := api.commandEvidence.store(placement.Group, base)
+	db, err := pools.store(placement.Group, base)
 	if err != nil {
 		return err
 	}
@@ -212,7 +227,10 @@ func (api *Api) controlReadOnPlacement(ctx context.Context, placement rdb.Eviden
 
 // CloseCommandEvidence closes the replica's dedicated command evidence pools.
 func (api *Api) CloseCommandEvidence() error {
-	p := &api.commandEvidence
+	return errors.Join(api.commandEvidence.close(), api.commandFloors.close())
+}
+
+func (p *commandEvidencePools) close() error {
 	p.mu.Lock()
 	p.closed = true
 	stores := p.stores

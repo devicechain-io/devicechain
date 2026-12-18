@@ -106,7 +106,7 @@ func TestAStandingHoldIsRefusedAcrossAMultiPageScan(t *testing.T) {
 func requireHeldTicks(t *testing.T, api *Api, commands []*Command, keys []dispatchFloorKey, clock *time.Time, latency *time.Duration) {
 	t.Helper()
 	start := *clock
-	var floorCursor string
+	var floorCursor controlFloorScan
 	var cursor uint
 	observe := func(tick int, at time.Time) {
 		t.Helper()
@@ -146,7 +146,7 @@ func TestADeviceCoverageBumpDoesNotLapseAStandingHold(t *testing.T) {
 	reader.coverage = &coverage
 	api.ControlEvidence = reader
 	start := *clock
-	var floorCursor string
+	var floorCursor controlFloorScan
 	var cursor uint
 	*latency = 100 * time.Millisecond
 	tick := func(n int) {
@@ -183,7 +183,7 @@ func (r slowHeldReader) ReadControlEvidence(ctx context.Context, devices []strin
 func TestAScanThatOverrunsHalfATickResumesOnTheNext(t *testing.T) {
 	api, commands, _, _, _, reads := heldDispatchFixture(t, 2*dispatchFloorPage+3)
 	api.ControlEvidence = slowHeldReader{api.ControlEvidence.(heldClockReader)}
-	var floorCursor string
+	var floorCursor controlFloorScan
 	_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
 	require.True(t, ok)
 	var cursor uint
@@ -224,7 +224,7 @@ func TestAStalledQuestionCannotStarveTheTenantsOtherQuestions(t *testing.T) {
 	}
 	var asked []string
 	api.ControlEvidence = pointStallReader{api.ControlEvidence.(heldClockReader), "setDim", &asked}
-	var floorCursor string
+	var floorCursor controlFloorScan
 	_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
 	require.True(t, ok)
 	var cursor uint

@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -64,7 +66,7 @@ func TestEnforcingFloorsFitOneTick(t *testing.T) {
 			writes.Add(1)
 		}
 	}))
-	var cursor string
+	var cursor controlFloorScan
 	populated, complete, ok := api.syncControlFloors(context.Background(), 0, &cursor)
 	// Every ENFORCE tenant is current after one tick, although 200 SHADOW
 	// tenants sort ahead of them in the general scan.
@@ -100,12 +102,6 @@ func TestShadowBacklogCannotSpendEnforcingVerdictTick(t *testing.T) {
 	shadow.TenantId = "shadow"
 	require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), "shadow")).Create(&shadow).Error)
 	scaleJournal(t, api)
-	// Model one page consuming the half-tick budget, without sleeping.
-	now := time.Now()
-	api.dispatchNow = func() time.Time {
-		now = now.Add(dispatchFloorInterval / 4)
-		return now
-	}
 	reader := api.ControlEvidence
 	var asked []string
 	api.ControlEvidence = readerFunc(func(ctx context.Context, devices []string) (ControlEvidenceAnswer, error) {
@@ -178,4 +174,83 @@ func TestEnforcingBuildStillRefreshesShadowVerdicts(t *testing.T) {
 	require.Contains(t, asked, "shadow")
 	var verdict commandControlVerdict
 	require.NoError(t, api.RDB.DB(shadowCtx).Where("command_id = ?", shadow.ID).Take(&verdict).Error)
+}
+
+func TestParkedEnqueueRepairDoesNotRefreshVerdict(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	scaleJournal(t, api)
+	parked := scaleCommands(t, api, "acme", 2, CommandParked)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Model(&Command{}).Where("id = ?", parked[0].ID).UpdateColumn("control_kind", nil).Error)
+	var asked int
+	api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
+		asked++
+		return ControlEvidenceAnswer{}, nil
+	})
+	var verdictCursor, legacyCursor uint
+	api.syncDispatchEvidence(t.Context(), 0, &verdictCursor)
+	api.repairLegacyEnqueues(t.Context(), 0, &legacyCursor)
+	api.syncDispatchEvidence(t.Context(), 0, &verdictCursor)
+	require.Zero(t, asked, "legacy and current PARKED rows must never reach the verdict reader")
+	require.NoError(t, api.ControlJournal.Close(t.Context()))
+	var receipts []controljournal.Row
+	require.NoError(t, db.Where("stage = ?", controljournal.StageCommandEnqueue).Find(&receipts).Error)
+	require.Len(t, receipts, 1)
+	require.Equal(t, parked[0].Token, receipts[0].EffectID)
+	var floor commandControlFloor
+	require.NoError(t, db.Take(&floor).Error)
+	key := dispatchEpoch("acme", api.RDB.EvidencePlacementOf(ctx), rdb.TenantIncarnation{Known: true})
+	ready, err := readinessVerdicts(db, key, floor, time.Now())
+	require.NoError(t, err)
+	require.True(t, ready, "PARKED commands need no continuously maintained verdict")
+	for _, cmd := range parked {
+		require.True(t, dispatchClaimableStatus(cmd.Status), "a wake can still claim PARKED work")
+	}
+}
+
+// A full tick of slow priority reads must leave the general lane time to run.
+func TestEnforcingFloorPassHasOneBudget(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	for i := range 130 {
+		require.NoError(t, db.Exec("INSERT INTO control_admission_policies (tenant_id, effective, revision, activation_epoch) VALUES (?, 'ENFORCE', 3, 17)",
+			fmt.Sprintf("B-active-%03d", i)).Error)
+	}
+	scaleCommands(t, api, "A-shadow", 1, CommandQueued)
+	scaleJournal(t, api)
+	var mu sync.Mutex
+	var lastDeadline time.Time
+	api.ControlEvidence = floorScaleReader{api.ControlEvidence, func(ctx context.Context) (control.ClaimFloor, error) {
+		tenant, _ := core.TenantFromContext(ctx)
+		if tenant == "A-shadow" {
+			return control.ClaimFloor{Tenant: tenant, Presence: control.FloorAbsent, ObservedAt: time.Now()}, nil
+		}
+		deadline, _ := ctx.Deadline()
+		mu.Lock()
+		if deadline.After(lastDeadline) {
+			lastDeadline = deadline
+		}
+		mu.Unlock()
+		<-ctx.Done()
+		return control.ClaimFloor{}, ctx.Err()
+	}}
+	var scan controlFloorScan
+	budgetEnd := time.Now().Add(dispatchFloorInterval / 2)
+	api.syncControlFloors(t.Context(), 0, &scan)
+	// Blocked reads on every page share the pass deadline, at half the tick.
+	require.False(t, lastDeadline.IsZero())
+	require.False(t, lastDeadline.After(budgetEnd), "a priority read was allowed past the pass budget")
+	var floor commandControlFloor
+	require.NoError(t, db.Where("tenant_id = ?", "A-shadow").Take(&floor).Error)
+	require.True(t, readinessFloorCurrent(floor, time.Now()))
+	require.NotEmpty(t, scan.failed, "the next priority pass can put blocked tenants behind healthy peers")
+}
+
+type floorScaleReader struct {
+	ControlEvidenceReader
+	read func(context.Context) (control.ClaimFloor, error)
+}
+
+func (r floorScaleReader) ReadControlFloor(ctx context.Context) (control.ClaimFloor, error) {
+	return r.read(ctx)
 }

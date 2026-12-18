@@ -623,7 +623,7 @@ func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
 	api.ControlEvidence = dispatchTestReader{ControlEvidenceReader: reader, floor: control.ClaimFloor{
 		Tenant: "A", Presence: control.FloorPresent, Generation: 7, ObservedAt: time.Now(),
 	}}
-	var after string
+	var after controlFloorScan
 	populated, complete, ok := api.syncControlFloors(context.Background(), 0, &after)
 	require.True(t, populated && complete && ok, "correction discovers a hold whose fact was dropped")
 	var cursor uint
@@ -776,7 +776,7 @@ func TestDispatchFloorStaysFreshAcrossHealthy129TenantScan(t *testing.T) {
 		tenants[i] = fmt.Sprintf("floor-%03d", i)
 	}
 	api.ControlFloorTenants = func(context.Context) ([]string, error) { return tenants, nil }
-	var cursor string
+	var cursor controlFloorScan
 	for page := range 3 {
 		populated, complete, ok := api.syncControlFloors(ctx, 0, &cursor)
 		require.True(t, populated && ok)
@@ -875,7 +875,7 @@ func TestLateDispatchVerdictLeavesTheClaimReceiptAndRecordsTheConfirmation(t *te
 	api.ControlEvidence = dispatchTestReader{ControlEvidenceReader: read, floor: control.ClaimFloor{
 		Tenant: "A", Presence: control.FloorPresent, Generation: generation, ObservedAt: time.Now(),
 	}}
-	var after string
+	var after controlFloorScan
 	_, _, ok := api.syncControlFloors(context.Background(), 0, &after)
 	require.True(t, ok)
 	var cursor uint
@@ -1304,7 +1304,7 @@ func TestSyncReportsLegacyEvidenceGapWithoutDispatch(t *testing.T) {
 		&commandControlFloor{}, &commandControlVerdict{}))
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	var cursor uint
-	api.syncDispatchEvidence(context.Background(), 0, &cursor)
+	api.repairLegacyEnqueues(context.Background(), 0, &cursor)
 	require.NoError(t, api.ControlJournal.Close(context.Background()))
 	var row controljournal.Row
 	require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND effect_id = ?", controljournal.StageCommandEnqueue, cmd.Token).Take(&row).Error)
@@ -1437,7 +1437,7 @@ func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase 
 		}
 	}))
 	var cursor uint
-	api.syncDispatchEvidence(context.Background(), 0, &cursor)
+	api.repairLegacyEnqueues(context.Background(), 0, &cursor)
 	require.True(t, erased, "erase the tenant after the scan reads the old command")
 
 	// A second scan must still observe a legitimate command in the new incarnation.
@@ -1446,7 +1446,7 @@ func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase 
 	create("fresh-token", "fresh-device", "fresh-point")
 	api.ControlJournal = journal
 	cursor = 0
-	api.syncDispatchEvidence(context.Background(), 0, &cursor)
+	api.repairLegacyEnqueues(context.Background(), 0, &cursor)
 	require.NoError(t, journal.Close(context.Background()))
 	require.NoError(t, callbacks.Remove(hook))
 	var rows []controljournal.Row

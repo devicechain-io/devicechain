@@ -91,6 +91,7 @@ type Api struct {
 	ProfileCapabilitiesEnabled bool
 
 	commandEvidence commandEvidencePools
+	commandFloors   commandEvidencePools
 	// Test-only: reproduce a previous-minor pod's delete for repair coverage.
 	skipFleetErasureForOldPodTest bool
 	suppressionCache              suppressionCache
@@ -418,7 +419,7 @@ type CacheEvictor interface {
 
 // Create a new API instance.
 func NewApi(rdb *rdb.RdbManager) *Api {
-	api := &Api{IntentSeam: intentseam.New()}
+	api := &Api{IntentSeam: intentseam.New(), commandFloors: commandEvidencePools{capacity: commandFloorSlots}}
 	api.RDB = rdb
 	return api
 }

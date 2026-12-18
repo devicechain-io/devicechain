@@ -140,6 +140,7 @@ backend/services/automation/graphql/schema_test.go:TestTheLifecycleGateFailsClos
 backend/services/automation/model/storage_integration_test.go:TestEveryWriterTakesTheTenantLockAndWaitsBoundedly # grandfathered: bounded-wait/deadline behaviour
 backend/services/automation/model/storage_integration_test.go:TestTheFenceReadIsInsideTheLockBound # grandfathered: bounded-wait/deadline behaviour
 backend/services/automation/seamclient/client_test.go:TestThePublishDeadlineEndsAHangingCall # grandfathered: bounded-wait/deadline behaviour
+backend/services/command-delivery/model/control_dispatch_scale_integration_test.go:TestPostgresSchedulerConcurrentScale # bounded-wait: the two-second floor freshness limit is the safety requirement under test
 backend/services/command-delivery/model/control_evidence_test.go:TestACampaignPassSharesOneEvidenceAllowance # grandfathered: bounded-wait/deadline behaviour
 backend/services/command-delivery/model/control_evidence_test.go:TestAHangingDeviceManagementDefersNoCampaign # grandfathered: bounded-wait/deadline behaviour
 backend/services/command-delivery/model/control_evidence_test.go:TestASlowReaderCostsABoundedWaitAndNoEvidence # grandfathered: bounded-wait/deadline behaviour
