@@ -9,6 +9,8 @@ ALTER SEQUENCE "command-delivery".device_gate_syncs_id_seq OWNED BY "command-del
 ALTER SEQUENCE "command-delivery".device_gates_id_seq OWNED BY "command-delivery".device_gates.id;
 ALTER TABLE "command-delivery".command_batches ENABLE ALWAYS TRIGGER dc_require_control_batch_enqueue;
 ALTER TABLE "command-delivery".command_control_verdicts ENABLE ALWAYS TRIGGER dc_lock_dispatch_coverage;
+ALTER TABLE "command-delivery".command_dispatch_gates ENABLE ALWAYS TRIGGER dc_protect_gate;
+ALTER TABLE "command-delivery".command_dispatch_reservations ENABLE ALWAYS TRIGGER dc_protect_attempt;
 ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control;
 ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control_v2;
 ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_require_control_enqueue;
@@ -38,6 +40,14 @@ ALTER TABLE ONLY "command-delivery".command_control_verdicts
  ADD CONSTRAINT command_control_verdicts_pkey PRIMARY KEY (tenant_id, placement_epoch, incarnation, command_id);
 ALTER TABLE ONLY "command-delivery".command_delivery_migrations
  ADD CONSTRAINT command_delivery_migrations_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "command-delivery".command_dispatch_gates
+ ADD CONSTRAINT command_dispatch_gates_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
+ ADD CONSTRAINT command_dispatch_reservations_pkey PRIMARY KEY (tenant_id, incarnation, request_id);
+ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
+ ADD CONSTRAINT dispatch_reservation_id UNIQUE (tenant_id, incarnation, reservation_id);
+ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
+ ADD CONSTRAINT dispatch_winning_nonce UNIQUE (tenant_id, incarnation, winning_nonce);
 ALTER TABLE ONLY "command-delivery".commands
  ADD CONSTRAINT commands_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".commands ALTER COLUMN id SET DEFAULT nextval('"command-delivery".commands_id_seq'::regclass);
@@ -55,6 +65,8 @@ ALTER TABLE ONLY "command-delivery".control_admission_policies
  ADD CONSTRAINT control_admission_policies_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".control_budget_scopes
  ADD CONSTRAINT control_budget_scopes_pkey PRIMARY KEY (tenant_id, scope);
+ALTER TABLE ONLY "command-delivery".control_handoff_receipts
+ ADD CONSTRAINT control_handoff_receipts_pkey PRIMARY KEY (tenant_id, incarnation, request_id, phase);
 ALTER TABLE ONLY "command-delivery".device_gate_syncs
  ADD CONSTRAINT device_gate_syncs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".device_gate_syncs ALTER COLUMN id SET DEFAULT nextval('"command-delivery".device_gate_syncs_id_seq'::regclass);
@@ -82,6 +94,22 @@ CREATE FUNCTION "command-delivery".count_usage_commands() RETURNS trigger
  RETURN NULL;
  END;
  $$;
+CREATE FUNCTION "command-delivery".dc_protect_dispatch() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_TABLE_NAME = 'command_dispatch_reservations' THEN
+ IF OLD.state IN ('RESERVED','IN_FLIGHT','UNKNOWN') THEN
+ RAISE EXCEPTION 'unsettled dispatch' USING ERRCODE = '40001';
+ END IF;
+ ELSIF OLD.state <> 'OPEN' OR EXISTS (
+ SELECT FROM "command-delivery".command_dispatch_reservations
+ WHERE tenant_id=OLD.tenant_id AND state IN ('RESERVED','IN_FLIGHT','UNKNOWN')) THEN
+ RAISE EXCEPTION 'dispatch gate is busy' USING ERRCODE = '40001';
+ END IF;
+ RETURN OLD;
+END;
+$$;
 CREATE FUNCTION "command-delivery".dc_require_control_enqueue() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -212,6 +240,11 @@ BEGIN
  IF TG_OP = 'UPDATE' AND NEW.tenant_id IS DISTINCT FROM OLD.tenant_id THEN
  RAISE EXCEPTION 'cannot move command between tenants' USING ERRCODE = '40001';
  END IF;
+ IF TG_OP = 'UPDATE' AND OLD.status = 'SENT' AND NEW.status IN ('QUEUED','HELD','PARKED')
+ AND EXISTS (SELECT FROM "command-delivery".command_dispatch_reservations
+ WHERE tenant_id=OLD.tenant_id AND command_id=OLD.id AND state IN ('RESERVED','IN_FLIGHT','UNKNOWN')) THEN
+ RETURN NULL;
+ END IF;
  IF TG_OP = 'UPDATE' AND NEW.status <> 'SENT' AND
  (NEW.id, NEW.token, NEW.created_at, NEW.device_token, NEW.device_incarnation, NEW.name, NEW.payload,
  NEW.origin_class, NEW.control_kind, NEW.control_writer, NEW.batch_id, NEW.batch_token)
@@ -333,6 +366,39 @@ BEGIN
  AND peer.source_epoch = v.source_epoch AND peer.refresh_after > checked_at
  AND (peer.decision::jsonb -> 'DeviceCoverage' IS DISTINCT FROM v.decision::jsonb -> 'DeviceCoverage'
  OR peer.decision::jsonb ->> 'CoverageEpoch' IS DISTINCT FROM v.decision::jsonb ->> 'CoverageEpoch')
+ )
+ AND EXISTS (
+ SELECT FROM "command-delivery".command_dispatch_gates g
+ JOIN "command-delivery".command_dispatch_reservations a USING (tenant_id, incarnation, sequence)
+ JOIN "command-delivery".control_activation_identities i USING (tenant_id, incarnation)
+ CROSS JOIN LATERAL (SELECT a.attempt::jsonb AS doc) x
+ WHERE g.tenant_id = OLD.tenant_id AND g.state = 'OPEN'
+ AND (g.epoch,g.revision,g.placement_group,g.placement_epoch,g.cd_erasure_epoch,g.dm_erasure_epoch)
+ = (active_epoch,active_revision,i.placement_group,owner_placement,owner_erasure,f.source_epoch)
+ AND f.generation >= g.generation AND f.coverage_epoch >= g.coverage_epoch
+ AND a.command_id = OLD.id AND a.device = OLD.device_token AND a.state = 'RESERVED'
+ AND a.xmin = pg_current_xact_id()::xid AND a.start_before > checked_at
+ AND a.winning_nonce = NEW.dispatch_nonce AND x.doc->>'WinningNonce' = NEW.dispatch_nonce
+ AND x.doc->>'ReservationID' = a.reservation_id::text
+ AND x.doc#>>'{Request,Binding,RequestID}' = a.request_id::text
+ AND x.doc#>>'{Request,Binding,GateSequence}' = g.sequence::text
+ AND x.doc#>>'{Request,CommandToken}' = OLD.token
+ AND x.doc#>>'{Request,PreviousNonce}' = COALESCE(OLD.dispatch_nonce,'')
+ AND x.doc->>'PreviousStatus' = OLD.status AND x.doc->>'CommandID' = OLD.id::text
+ AND (x.doc->>'CreatedAt')::timestamptz = OLD.created_at
+ AND x.doc->>'DeviceToken' = OLD.device_token AND x.doc->>'Point' = OLD.name
+ AND x.doc#>>'{Effect,Kind}' = v.kind AND x.doc#>>'{Effect,Stamp,Class}' = v.class
+ AND x.doc#>>'{Effect,Stamp,Writer}' = v.writer
+ AND x.doc->'PayloadHash' = to_jsonb(ARRAY(SELECT get_byte(sha256(convert_to(COALESCE(OLD.payload::text,''),'UTF8')),n) FROM generate_series(0,31) n))
+ AND x.doc#>>'{Admission,Generation}' = f.generation::text
+ AND x.doc#>>'{Admission,FloorCoverageEpoch}' = f.coverage_epoch::text
+ AND x.doc#>'{Admission,DeviceCoverage}' = v.decision::jsonb->'DeviceCoverage'
+ AND x.doc#>>'{Admission,CoverageEpoch}' = v.decision::jsonb->>'CoverageEpoch'
+ AND x.doc#>>'{Admission,Result}' = v.decision::jsonb->>'Result'
+ AND (x.doc#>>'{Admission,ObservedAt}')::timestamptz = v.read_at
+ AND (x.doc->>'StartBefore')::timestamptz = a.start_before
+ AND a.start_before <= expires
+ FOR UPDATE OF g
  )
  FOR SHARE OF f, v
  ) THEN
@@ -623,6 +689,63 @@ CREATE TABLE "command-delivery".command_control_verdicts (
 CREATE TABLE "command-delivery".command_delivery_migrations (
  id character varying(255) NOT NULL
 );
+CREATE TABLE "command-delivery".command_dispatch_gates (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ placement_group integer NOT NULL,
+ placement_epoch bigint NOT NULL,
+ dm_erasure_epoch bigint NOT NULL,
+ cd_erasure_epoch bigint NOT NULL,
+ epoch bigint NOT NULL,
+ revision bigint NOT NULL,
+ sequence bigint NOT NULL,
+ state text NOT NULL,
+ intent_id text NOT NULL,
+ operation_sequence bigint NOT NULL,
+ generation bigint NOT NULL,
+ coverage_epoch bigint NOT NULL,
+ decision_hash bytea,
+ CONSTRAINT command_dispatch_gates_cd_erasure_epoch_check CHECK ((cd_erasure_epoch >= 0)),
+ CONSTRAINT command_dispatch_gates_check CHECK (((state = 'OPEN'::text) = (intent_id = ''::text))),
+ CONSTRAINT command_dispatch_gates_coverage_epoch_check CHECK ((coverage_epoch >= 0)),
+ CONSTRAINT command_dispatch_gates_decision_hash_check CHECK ((octet_length(decision_hash) = 32)),
+ CONSTRAINT command_dispatch_gates_dm_erasure_epoch_check CHECK ((dm_erasure_epoch >= 0)),
+ CONSTRAINT command_dispatch_gates_epoch_check CHECK ((epoch > 0)),
+ CONSTRAINT command_dispatch_gates_generation_check CHECK ((generation >= 0)),
+ CONSTRAINT command_dispatch_gates_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT command_dispatch_gates_operation_sequence_check CHECK ((operation_sequence >= 0)),
+ CONSTRAINT command_dispatch_gates_placement_epoch_check CHECK ((placement_epoch >= 0)),
+ CONSTRAINT command_dispatch_gates_placement_group_check CHECK ((placement_group >= 0)),
+ CONSTRAINT command_dispatch_gates_revision_check CHECK ((revision > 0)),
+ CONSTRAINT command_dispatch_gates_sequence_check CHECK ((sequence > 0)),
+ CONSTRAINT command_dispatch_gates_state_check CHECK ((state = ANY (ARRAY['OPEN'::text, 'SEALED'::text, 'DRAINED'::text]))),
+ CONSTRAINT command_dispatch_gates_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
+);
+CREATE TABLE "command-delivery".command_dispatch_reservations (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ request_id uuid NOT NULL,
+ reservation_id uuid NOT NULL,
+ winning_nonce text NOT NULL,
+ sequence bigint NOT NULL,
+ command_id bigint NOT NULL,
+ device text NOT NULL,
+ attempt text NOT NULL,
+ original text NOT NULL,
+ state text NOT NULL,
+ start_before timestamp with time zone NOT NULL,
+ send_hash bytea,
+ CONSTRAINT command_dispatch_reservations_check CHECK ((reservation_id <> request_id)),
+ CONSTRAINT command_dispatch_reservations_command_id_check CHECK ((command_id > 0)),
+ CONSTRAINT command_dispatch_reservations_device_check CHECK ((device <> ''::text)),
+ CONSTRAINT command_dispatch_reservations_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT command_dispatch_reservations_send_hash_check CHECK ((octet_length(send_hash) = 32)),
+ CONSTRAINT command_dispatch_reservations_sequence_check CHECK ((sequence > 0)),
+ CONSTRAINT command_dispatch_reservations_start_before_check CHECK (isfinite(start_before)),
+ CONSTRAINT command_dispatch_reservations_state_check CHECK ((state = ANY (ARRAY['RESERVED'::text, 'IN_FLIGHT'::text, 'UNKNOWN'::text, 'NOT_SENT'::text, 'HANDED_OFF'::text]))),
+ CONSTRAINT command_dispatch_reservations_tenant_id_check CHECK (((tenant_id)::text <> ''::text)),
+ CONSTRAINT command_dispatch_reservations_winning_nonce_check CHECK ((winning_nonce <> ''::text))
+);
 CREATE TABLE "command-delivery".commands (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -782,6 +905,23 @@ CREATE TABLE "command-delivery".control_budget_scopes (
  scope character varying(128) NOT NULL,
  leases text NOT NULL
 );
+CREATE TABLE "command-delivery".control_handoff_receipts (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ request_id uuid NOT NULL,
+ phase text NOT NULL,
+ sequence bigint NOT NULL,
+ producer text NOT NULL,
+ envelope text NOT NULL,
+ digest bytea NOT NULL,
+ CONSTRAINT control_handoff_receipts_digest_check CHECK ((octet_length(digest) = 32)),
+ CONSTRAINT control_handoff_receipts_envelope_check CHECK ((envelope <> ''::text)),
+ CONSTRAINT control_handoff_receipts_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT control_handoff_receipts_phase_check CHECK ((phase <> ''::text)),
+ CONSTRAINT control_handoff_receipts_producer_check CHECK ((producer <> ''::text)),
+ CONSTRAINT control_handoff_receipts_sequence_check CHECK ((sequence > 0)),
+ CONSTRAINT control_handoff_receipts_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
+);
 CREATE TABLE "command-delivery".device_gate_syncs (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -826,9 +966,12 @@ CREATE TRIGGER count_usage_commands AFTER INSERT ON "command-delivery".commands 
 CREATE TRIGGER dc_enforce_dispatch_control BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
 CREATE TRIGGER dc_enforce_dispatch_control_v2 BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
 CREATE TRIGGER dc_lock_dispatch_coverage BEFORE INSERT OR UPDATE ON "command-delivery".command_control_verdicts FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
+CREATE TRIGGER dc_protect_attempt BEFORE DELETE ON "command-delivery".command_dispatch_reservations FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();
+CREATE TRIGGER dc_protect_gate BEFORE DELETE ON "command-delivery".command_dispatch_gates FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();
 CREATE TRIGGER dc_require_control_batch_enqueue BEFORE INSERT ON "command-delivery".command_batches FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
 CREATE TRIGGER dc_require_control_enqueue BEFORE INSERT ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
 CREATE TRIGGER seal_usage_commands BEFORE UPDATE OF sealed_through ON "command-delivery".usage_command_coverage FOR EACH ROW EXECUTE FUNCTION "command-delivery".seal_usage_commands();
+CREATE UNIQUE INDEX dispatch_unresolved_command ON "command-delivery".command_dispatch_reservations USING btree (tenant_id, command_id) WHERE (state = ANY (ARRAY['RESERVED'::text, 'IN_FLIGHT'::text, 'UNKNOWN'::text]));
 CREATE UNIQUE INDEX uix_agent_proposals_request ON "command-delivery".agent_proposals USING btree (tenant_id, proposer_client, proposer_sub, request_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_agent_proposals_tenant_token ON "command-delivery".agent_proposals USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_campaign_cycles_key ON "command-delivery".campaign_cycles USING btree (tenant_id, campaign_id, cycle_key);

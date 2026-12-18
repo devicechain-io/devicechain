@@ -12,8 +12,11 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestClaimsV20CDExactCatalogAndLegacyCompanion(t *testing.T) {
@@ -56,6 +59,13 @@ func TestClaimsV20CDExactCatalogAndLegacyCompanion(t *testing.T) {
 		require.Error(t, NewCommandGuardV20().Migrate(tx), drift)
 		require.NoError(t, tx.RollbackTo("drift").Error)
 	}
+	for range 2 {
+		require.NoError(t, NewDispatchGateSchema().Migrate(tx))
+	}
+	require.NoError(t, tx.SavePoint("handoff").Error)
+	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".command_dispatch_reservations DISABLE TRIGGER dc_protect_attempt`).Error)
+	require.Error(t, NewDispatchGateSchema().Migrate(tx))
+	require.NoError(t, tx.RollbackTo("handoff").Error)
 	require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".commands (tenant_id,token,device_token,name,status)
 		VALUES ('active','old','device','a','QUEUED');
 		INSERT INTO "command-delivery".control_activation_stages VALUES ('active',17,3)`).Error)
@@ -68,11 +78,11 @@ func TestClaimsV20CDCrashReplayAndPurge(t *testing.T) {
 	api := newPostgresApiOn(t, "dcclaimsowner")
 	sys := core.WithSystemContext(t.Context())
 	db := api.RDB.DB(sys)
-	require.NoError(t, db.Exec(`TRUNCATE control_activation_identities, control_activation_releases,
+	require.NoError(t, db.Exec(`TRUNCATE command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts, control_activation_identities, control_activation_releases,
 		control_activation_stages, control_admission_policies, purged_tenants`).Error)
 	for _, tenant := range []string{"active", "peer"} {
 		ctx := core.WithTenant(t.Context(), tenant)
-		op := commandOperation{Binding: controljournal.ActivationBinding{TenantId: tenant, Incarnation: 1, ErasureEpoch: new(int64),
+		op := commandOperation{DMErasureEpoch: new(int64), Binding: controljournal.ActivationBinding{TenantId: tenant, Incarnation: 1, ErasureEpoch: new(int64),
 			Epoch: 17, Revision: 3, Target: control.ModeEnforce, RequestID: "activate"}, SignedBinding: []byte("binding")}
 		for _, phase := range []controljournal.OwnerState{controljournal.OwnerPrepared, controljournal.OwnerCommitted, controljournal.OwnerReleased} {
 			op.Phase = phase
@@ -88,7 +98,7 @@ func TestClaimsV20CDCrashReplayAndPurge(t *testing.T) {
 	require.NoError(t, err)
 	_, err = tenantpurge.Sweep(sys, db, plan, "active", time.Now().UTC(), nil)
 	require.NoError(t, err)
-	for _, row := range []any{&commandIdentity{}, &commandRelease{}} {
+	for _, row := range []any{&commandIdentity{}, &commandRelease{}, &dispatchGate{}} {
 		var tenants []string
 		require.NoError(t, db.Model(row).Pluck("tenant_id", &tenants).Error)
 		require.Equal(t, []string{"peer"}, tenants)
@@ -96,7 +106,8 @@ func TestClaimsV20CDCrashReplayAndPurge(t *testing.T) {
 }
 
 func TestClaimsV20CDDispatchNonceAndCoverage(t *testing.T) {
-	api := newPostgresApiOn(t, "dcclaimscoverage")
+	// Exercise the 107 writer before 110 makes a reservation mandatory.
+	api := postgresApiThrough(t, "dcclaimscoverage107", bridgeMigrations(t)+2)
 	db := api.RDB.DB(core.WithSystemContext(t.Context()))
 	tx := db.Begin()
 	require.NoError(t, tx.Error)
@@ -180,4 +191,157 @@ BEGIN
 END;
 $$;
 `).Error)
+}
+
+func TestDispatchGatePostgresWriterAndDrain(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchgate")
+	sys := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, sys.Exec(`TRUNCATE command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts,
+ command_control_verdicts, command_control_floors, control_activation_identities, control_activation_releases,
+ control_activation_stages, control_admission_policies, purged_tenants`).Error)
+	f := newDispatchFixture(t)
+	api.commandBoundary = f.API.commandBoundary
+	f.API = api
+	f.db = api.RDB.DB(f.ctx)
+	cmd := pgCommand(t, api, f.ctx, "command", "pump", CommandQueued, time.Time{}, time.Time{}, "")
+	require.NoError(t, sys.Exec(`INSERT INTO control_admission_policies VALUES ('acme','ENFORCE','ENFORCE',3,now(),17)`).Error)
+	installReleasedCommandOwner(t, f.db, 17, 3)
+	require.NoError(t, f.db.Create(&f.gate).Error)
+	send := f.reserve(t)
+	nonce := send.Body.Attempts[0].WinningNonce
+	// A fresh, matching verdict and even the predecessor's transaction
+	// marker are insufficient to confirm an existing broker grant.
+	old := sys.Begin()
+	require.NoError(t, old.Error)
+	defer old.Rollback()
+	require.NoError(t, old.Exec(`UPDATE command_control_verdicts SET status='SENT',dispatch_nonce=? WHERE command_id=?`, nonce, cmd.ID).Error)
+	require.NoError(t, old.Exec("SELECT set_config('dc.dispatch_nonce','legacy',true)").Error)
+	require.ErrorContains(t, old.Exec("UPDATE commands SET dispatch_nonce='legacy' WHERE id=?", cmd.ID).Error,
+		"dispatch confirmation requires admission")
+	require.NoError(t, old.Rollback().Error)
+	_, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	_, err = f.Seal(f.ctx, f.seal)
+	require.ErrorIs(t, err, ErrDrainPending)
+	require.Error(t, sys.Exec("DELETE FROM command_dispatch_reservations WHERE tenant_id='acme'").Error)
+	require.NoError(t, inspectHandoffGuard(sys))
+	require.Equal(t, h.InFlight, func() h.AttemptState {
+		var r dispatchReservation
+		require.NoError(t, f.db.Take(&r).Error)
+		return r.State
+	}())
+}
+
+// pgDispatchFixture queues one command per token, then provisions an ENFORCE
+// tenant whose dispatch gate is open, on its own database. Commands are queued
+// first: once the tenant enforces, the enqueue guard requires admission.
+func pgDispatchFixture(t *testing.T, database string, tokens ...string) (*dispatchFixture, *gorm.DB, []h.Envelope[h.ReserveRequest]) {
+	t.Helper()
+	api := newPostgresApiOn(t, database)
+	sys := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, sys.Exec(`TRUNCATE command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts,
+ command_control_verdicts, command_control_floors, control_activation_identities, control_activation_releases,
+ control_activation_stages, control_admission_policies, purged_tenants`).Error)
+	f := newDispatchFixture(t)
+	api.commandBoundary = f.API.commandBoundary
+	f.API = api
+	f.db = api.RDB.DB(f.ctx)
+	requests := make([]h.Envelope[h.ReserveRequest], len(tokens))
+	for n, token := range tokens {
+		cmd := pgCommand(t, api, f.ctx, token, "pump", CommandQueued, time.Time{}, time.Time{}, "")
+		requests[n] = f.request
+		requests[n].Body.CommandToken = cmd.Token
+		requests[n].Body.Binding = f.gate.binding(uuid.NewString())
+	}
+	require.NoError(t, sys.Exec(`INSERT INTO control_admission_policies VALUES ('acme','ENFORCE','ENFORCE',3,now(),17)`).Error)
+	installReleasedCommandOwner(t, f.db, 17, 3)
+	require.NoError(t, f.db.Create(&f.gate).Error)
+	return f, sys, requests
+}
+
+// waitForLockWaiters returns once n sessions of this database wait on a
+// lock: the reservations under test have reached a serialization point.
+func waitForLockWaiters(t *testing.T, db *gorm.DB, n int64) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var waiting int64
+		err := db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting).Error
+		return err == nil && waiting >= n
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
+// The gate row is the serialization point for the reservation caps. Two
+// reservations for one device count the unresolved attempts under the gate
+// lock, so only one of them can take the last per-device slot. Without the
+// lock both count the same fifteen rows and both commit.
+func TestDispatchGatePostgresLockSerializesDeviceCap(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchcap", "cap-0", "cap-1")
+	for n := range h.MaxPerDevice - 1 {
+		require.NoError(t, sys.Exec(`INSERT INTO command_dispatch_reservations
+ (tenant_id,incarnation,request_id,reservation_id,winning_nonce,sequence,command_id,device,attempt,original,state,start_before)
+ VALUES ('acme',1,?,?,?,1,?,'pump','{}','{}','RESERVED',now()+interval '1 hour')`,
+			uuid.NewString(), uuid.NewString(), uuid.NewString(), 100000+n).Error)
+	}
+	// Hold the gate as a concurrent transition would, then release both
+	// reservations against it at once.
+	blocker := sys.Begin()
+	require.NoError(t, blocker.Error)
+	defer blocker.Rollback()
+	require.NoError(t, blocker.Exec(`SELECT 1 FROM command_dispatch_gates WHERE tenant_id = 'acme' FOR UPDATE`).Error)
+	// Both reads observe one DM snapshot, so neither defers to the other's
+	// observation and only the gate can serialize the count.
+	f.observedAt = time.Now().UTC().Truncate(time.Microsecond)
+	results := make(chan error, len(requests))
+	for _, in := range requests {
+		go func() {
+			_, err := f.ReserveDispatch(f.ctx, in)
+			results <- err
+		}()
+	}
+	waitForLockWaiters(t, sys, int64(len(requests)))
+	require.NoError(t, blocker.Commit().Error)
+	won := 0
+	for range requests {
+		select {
+		case err := <-results:
+			if err == nil {
+				won++
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("a reservation did not finish")
+		}
+	}
+	var unresolved int64
+	require.NoError(t, sys.Model(&dispatchReservation{}).Where("tenant_id = 'acme' AND device = 'pump' AND state IN ?",
+		[]h.AttemptState{h.Reserved, h.InFlight, h.Unknown}).Count(&unresolved).Error)
+	require.Equal(t, 1, won, "exactly one reservation may take the last per-device slot")
+	require.EqualValues(t, h.MaxPerDevice, unresolved)
+}
+
+// An owner step holds the tenant's activation lock and then reads the gate.
+// A reservation must queue behind it rather than hold the gate while it
+// waits for that lock in the dispatch guard, which would deadlock.
+func TestDispatchGatePostgresActivationLockOrder(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchorder", "order")
+	in := requests[0]
+	owner := sys.Begin()
+	require.NoError(t, owner.Error)
+	defer owner.Rollback()
+	require.NoError(t, owner.Exec("SELECT pg_advisory_xact_lock(hashtextextended('acme', 20270405000106))").Error)
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.ReserveDispatch(f.ctx, in)
+		done <- err
+	}()
+	waitForLockWaiters(t, sys, 1)
+	require.NoError(t, owner.Exec("SET LOCAL lock_timeout = '5s'").Error)
+	require.NoError(t, owner.Exec(`SELECT 1 FROM command_dispatch_gates WHERE tenant_id = 'acme' FOR UPDATE`).Error,
+		"the owner step waited on a reservation that holds the gate")
+	require.NoError(t, owner.Commit().Error)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the reservation did not finish")
+	}
 }

@@ -21,8 +21,12 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 			// The shared reader still inspects the frozen bridge. Only the
 			// complete successor qualifies this owner in the same snapshot.
 			out.Guard = controljournal.GuardIncorrect
-			if err := inspectCommandGuard(tx, true); err != nil {
+			if err := inspectHandoffGuard(tx); err != nil {
 				return err
+			}
+			idle, err := dispatchIdle(tx, tenant)
+			if err != nil || !idle {
+				return errors.Join(errControlDeferred, err)
 			}
 			out.Guard = controljournal.GuardArmed
 			for _, path := range []struct {

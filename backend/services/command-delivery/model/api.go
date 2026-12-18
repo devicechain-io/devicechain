@@ -1523,10 +1523,14 @@ func (api *Api) lockedLiveBatch(ctx context.Context) *gorm.DB {
 }
 
 func (api *Api) releasableClaim(ctx context.Context, where string, args []any) *gorm.DB {
-	return api.RDB.DB(ctx).Model(&Command{}).
+	q := api.RDB.DB(ctx).Model(&Command{}).
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
 		Where("(batch_id IS NULL OR EXISTS (?))", api.lockedLiveBatch(ctx))
+	if api.checksControl() {
+		q = q.Where("NOT EXISTS (?)", outstandingCommand(api.RDB.DB(ctx)))
+	}
+	return q
 }
 
 // retireClaim reports the actual landing so the reconciler can distinguish a

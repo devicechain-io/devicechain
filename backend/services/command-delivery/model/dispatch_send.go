@@ -1,0 +1,255 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"sync/atomic"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	h "github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type sendRight struct {
+	used  atomic.Bool
+	until time.Time
+}
+
+func (r *sendRight) Consume(send func(time.Duration) error) error {
+	if !r.used.CompareAndSwap(false, true) || send == nil {
+		return errControlDeferred
+	}
+	left := time.Until(r.until)
+	if left <= 0 {
+		return errControlDeferred
+	}
+	return send(left)
+}
+
+func transitionAttempt(tx *gorm.DB, r dispatchReservation, next h.AttemptState, hash []byte) error {
+	values := map[string]any{"state": next}
+	if hash != nil {
+		values["send_hash"] = hash
+	}
+	res := requestAt(tx.Model(&dispatchReservation{}), r.Attempt.Request.Binding).
+		Where("state = ? AND winning_nonce = ? AND reservation_id = ?", r.State, r.WinningNonce, r.ReservationID).Updates(values)
+	if res.Error != nil || res.RowsAffected != 1 {
+		return errors.Join(errControlDeferred, res.Error)
+	}
+	return nil
+}
+
+func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h.SendOnce, error) {
+	started := time.Now()
+	list := in.Body.Attempts
+	if len(list) == 0 || len(list) > h.MaxPullBatch || in.Body.WireHash == (h.Digest{}) {
+		return nil, errControlDeferred
+	}
+	first := list[0]
+	b := first.Request.Binding
+	hash, err := s.verify(ctx, b, h.OpBegin, in)
+	if err != nil || first.Holder != in.Certificate.Producer || len(list) > 1 && first.Request.Site != h.SiteHTTPPull {
+		return nil, errors.Join(errControlDeferred, err)
+	}
+	var reply h.Envelope[h.Authorization]
+	err = s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
+		if g.State != h.BeginRequires || g.Sequence != b.GateSequence {
+			return errControlDeferred
+		}
+		deadline := in.ValidUntil
+		for _, a := range list {
+			binding := a.Request.Binding
+			if binding != g.binding(binding.RequestID) || a.Holder != first.Holder || a.DeviceID != first.DeviceID || a.DeviceToken != first.DeviceToken || a.Request.Site != first.Request.Site {
+				return errControlDeferred
+			}
+			var r dispatchReservation
+			if err := requestAt(tx, binding).Take(&r).Error; err != nil || r.State != h.Reserved || r.Attempt != a {
+				return errors.Join(errControlDeferred, err)
+			}
+			if err := s.checkBegin(tx, r); err != nil {
+				return err
+			}
+			if a.StartBefore.Before(deadline) {
+				deadline = a.StartBefore
+			}
+			if err := transitionAttempt(tx, r, h.InFlight, hash[:]); err != nil {
+				return err
+			}
+			if err := saveReceipt(tx, binding, string(h.OpBegin), a.Holder, in, hash); err != nil {
+				return err
+			}
+		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil || !deadline.After(now) {
+			return errors.Join(errControlDeferred, err)
+		}
+		reply.Body = h.Authorization{SendHash: hash, Holder: first.Holder, Remaining: deadline.Sub(now)}
+		digest, err := s.Authority.Sign(ctx, h.OpAuthorize, first.Holder, &reply)
+		if err != nil {
+			return err
+		}
+		return saveReceipt(tx, b, string(h.OpAuthorize), reply.Certificate.Producer, reply, digest)
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Even a failed verification here leaves the committed obligation in place.
+	if _, err := s.verify(ctx, b, h.OpAuthorize, reply); err != nil {
+		return nil, err
+	}
+	until := started.Add(reply.Body.Remaining)
+	if reply.Body.SendHash != hash || reply.Body.Holder != first.Holder || !time.Now().Before(until) {
+		return nil, errControlDeferred
+	}
+	return &sendRight{until: until}, nil
+}
+
+func (s *DispatchStore) checkBegin(tx *gorm.DB, r dispatchReservation) error {
+	a := r.Attempt
+	var c Command
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ? AND dispatch_nonce = ? AND delivered_time IS NULL", a.CommandID, CommandSent.String(), a.WinningNonce).Take(&c).Error; err != nil || !sameCommand(c, r.Original) || a.PayloadHash != payloadHash(c) {
+		return errors.Join(errControlDeferred, err)
+	}
+	now, err := rdb.WallNow(tx, time.Now)
+	if err != nil || !a.StartBefore.After(now) {
+		return errors.Join(errControlDeferred, err)
+	}
+	var eligible int64
+	if err := s.API.dispatchCandidate(tx, c, now).Where("(batch_id IS NULL OR EXISTS (?))", s.API.liveBatch(tx.Statement.Context)).Count(&eligible).Error; err != nil || eligible != 1 {
+		return errors.Join(errControlDeferred, err)
+	}
+	active := control.Activation{PolicyStamp: a.Request.Binding.Activation, Mode: control.ModeEnforce, Verified: true}
+	row, err := s.API.dispatchAdmission(tx, &r.Original, active, &c)
+	if err != nil {
+		return err
+	}
+	d := row.Decision
+	if *d.Generation != a.Admission.Generation || *d.FloorCoverageEpoch != a.Admission.FloorCoverageEpoch ||
+		*d.DeviceCoverage != a.Admission.DeviceCoverage || d.CoverageEpoch != a.Admission.CoverageEpoch ||
+		d.Result != a.Admission.Result || d.ClaimToken != a.Admission.ClaimToken || d.ObservedAt.UnixMicro() < a.Admission.ObservedAt.UnixMicro() ||
+		d.ValidUntil.Before(a.StartBefore) {
+		return errControlDeferred
+	}
+	return nil
+}
+
+func (s *DispatchStore) GetDispatchAttempt(ctx context.Context, in h.Envelope[h.Binding]) (h.Envelope[h.Status], error) {
+	var out h.Envelope[h.Status]
+	b := in.Body
+	if _, err := s.verify(ctx, b, h.OpGetAttempt, in); err != nil {
+		return out, err
+	}
+	err := s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
+		var r dispatchReservation
+		if err := requestAt(tx, b).Take(&r).Error; err != nil || r.Attempt.Request.Binding != b || in.Certificate.Producer != r.Attempt.Holder {
+			return errors.Join(errControlDeferred, err)
+		}
+		out.Body = h.Status{Attempt: r.Attempt, State: r.State}
+		_, err := s.Authority.Sign(ctx, h.OpStatus, r.Attempt.Holder, &out)
+		return err
+	})
+	if err != nil {
+		return h.Envelope[h.Status]{}, err
+	}
+	return out, nil
+}
+
+func (s *DispatchStore) SettleDispatch(ctx context.Context, in h.Envelope[h.Settlement]) (h.Envelope[h.Status], error) {
+	var out h.Envelope[h.Status]
+	report := in.Body
+	a := report.Attempt
+	b := a.Request.Binding
+	digest, err := s.verify(ctx, b, h.OpSettle, in)
+	if err != nil || report.EvidenceHash == (h.Digest{}) {
+		return out, errors.Join(errControlDeferred, err)
+	}
+	next := h.AttemptState(report.Outcome)
+	if next != h.NotSent && next != h.HandedOff && next != h.Unknown {
+		return out, errControlDeferred
+	}
+	err = s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
+		var r dispatchReservation
+		if err := requestAt(tx, b).Take(&r).Error; err != nil || r.Attempt != a {
+			return errors.Join(errControlDeferred, err)
+		}
+		phase := string(h.OpSettle) + "/" + string(next)
+		receipt, err := receiptAt(tx, b, phase)
+		switch {
+		case err == nil:
+			if h.Digest(receipt.Digest) != digest {
+				return errControlDeferred
+			}
+		case !errors.Is(err, gorm.ErrRecordNotFound):
+			return err
+		default:
+			switch r.State {
+			case h.Reserved:
+				if next != h.NotSent || report.SendHash != (h.Digest{}) || in.Certificate.Producer != a.Holder {
+					return errControlDeferred
+				}
+			case h.InFlight, h.Unknown:
+				if !bytes.Equal(r.SendHash, report.SendHash[:]) || next == h.Unknown && (r.State == h.Unknown || in.Certificate.Producer != a.Holder) {
+					return errControlDeferred
+				}
+			default:
+				return errControlDeferred
+			}
+			if err := s.Authority.ProveSettlement(ctx, in, r.State); err != nil {
+				return err
+			}
+			if err := saveReceipt(tx, b, phase, in.Certificate.Producer, in, digest); err != nil {
+				return err
+			}
+			if err := transitionAttempt(tx, r, next, nil); err != nil {
+				return err
+			}
+			if next == h.NotSent {
+				if err := repairCancelled(tx, r); err != nil {
+					return err
+				}
+			}
+			r.State = next
+		}
+		out.Body = h.Status{Attempt: a, State: r.State}
+		return nil
+	})
+	if err != nil {
+		return h.Envelope[h.Status]{}, err
+	}
+	if _, err := s.Authority.Sign(ctx, h.OpStatus, in.Certificate.Producer, &out); err != nil {
+		return h.Envelope[h.Status]{}, err
+	}
+	return out, nil
+}
+
+// Only repair the exact winner. Keep the spent nonce so an old broker
+// envelope cannot become usable again. Never undo an ACK or terminal row.
+func repairCancelled(tx *gorm.DB, r dispatchReservation) error {
+	var c Command
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ? AND dispatch_nonce = ? AND delivered_time IS NULL", r.CommandID, CommandSent.String(), r.WinningNonce).Take(&c).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil || !sameCommand(c, r.Original) || payloadHash(c) != r.Attempt.PayloadHash {
+		return err
+	}
+	status := r.Original.Status
+	if status == CommandSent.String() {
+		status = CommandQueued.String()
+	}
+	updates := map[string]any{"status": status, "sent_time": nil}
+	if r.Attempt.Request.Site == h.SiteHTTPPull {
+		if !c.DeliveryAttempts.Valid || c.DeliveryAttempts.Int32 != r.Original.DeliveryAttempts.Int32+1 {
+			return nil
+		}
+		updates["delivery_attempts"] = r.Original.DeliveryAttempts
+	}
+	return tx.Model(&c).Where("id = ? AND dispatch_nonce = ?", r.CommandID, r.WinningNonce).Updates(updates).Error
+}
