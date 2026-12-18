@@ -21,6 +21,46 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestCandidateCapabilities(t *testing.T) {
+	t.Setenv("DC_POD_UID", "candidate")
+	for _, area := range []string{DeviceManagement, CommandDelivery} {
+		require.False(t, OwnerReadinessProbe("tenant", area).CanEnforce)
+		require.False(t, writerProbe("tenant", area, 2, false).CanEnforce)
+		for _, protocol := range []int32{0, 1, 3} {
+			require.False(t, writerProbe("tenant", area, protocol, true).CanEnforce)
+		}
+		probe := writerProbe("tenant", area, 2, true)
+		require.True(t, probe.CanEnforce)
+		require.Equal(t, "candidate", probe.WriterUID)
+		require.Equal(t, "tenant", probe.Tenant)
+		require.Equal(t, int32(2), probe.WriterProtocol)
+		// Equal, not Empty: the answer is a served list, never null.
+		require.Equal(t, []string{}, probe.Transports)
+	}
+	require.False(t, writerProbe("tenant", "update-management", 2, true).CanEnforce)
+}
+
+// The owner reports the transports it gates and nothing more, so one missing
+// transport blocks activation with the build switch on.
+func TestCommandOwnerReportsOnlyGatedTransports(t *testing.T) {
+	all := []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}
+	gated := gatedTransports
+	t.Cleanup(func() { gatedTransports = gated })
+	for n := range len(all) + 1 {
+		gatedTransports = all[:n]
+		probe := writerProbe("tenant", CommandDelivery, 2, true)
+		require.Equal(t, all[:n], probe.Transports)
+		require.Empty(t, writerProbe("tenant", DeviceManagement, 2, true).Transports)
+		require.Empty(t, writerProbe("tenant", CommandDelivery, 2, false).Transports)
+		probe.WriterProtocol = WriterProtocol // the protocol check is covered below
+		want := "WRITER_TRANSPORT_UNSUPPORTED"
+		if n == len(all) {
+			want = ""
+		}
+		require.Equal(t, want, probe.WriterBlocker(CommandDelivery), all[:n])
+	}
+}
+
 func TestWriterCapabilities(t *testing.T) {
 	t.Setenv("DC_POD_UID", "pod")
 	probe := ReadinessProbe("acme")

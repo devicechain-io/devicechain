@@ -243,7 +243,7 @@ python3 hack/claim-bridge-qualification.py run \
   --bridge v1.18.0 --candidate v2.0.0-rc.1 \
   --archive "$candidate_archive" --archive-digest "sha256:$candidate_sha" \
   --bundle "$candidate_attestation" --refs "$pushed_refs" \
-  --apiprobe "$apiprobe" --driver "$driver" --evidence "$new_evidence_directory"
+  --apiprobe "$apiprobe" --evidence "$new_evidence_directory"
 ```
 
 The launcher checks the exact bridge Release via GitHub before creating
@@ -261,97 +261,57 @@ readiness. The kind cluster is removed on exit.
 
 `DC_CLAIMS_RIG_REQUIRE_ALL` defaults to `1`. A required run cannot skip
 any stage. With `0`, `--skip shadow` or `--skip live-controls` allows a
-diagnostic run whose recorded verdict is `incomplete`. Publish the
-claims qualification only with a `passed` verdict and the separate
-PG16 and PG17 migration `verify` and `replay` results.
+diagnostic run whose recorded verdict is `incomplete`. Run from the exact
+candidate checkout. Before issuing a passing verdict the runner executes
+the full migration verification plan on PG16 and the PG17 operand, retaining
+both logs and requiring both replay partitions on each major.
 
-The candidate supplies the serving coordinator, owner and transport
-operations through an executable driver. The rig owns the writer copies,
-coordinator kills, ordering and verdicts. To run the activation drill on
-an existing disposable instance, set `CLAIM_BRIDGE_DEPLOYMENTS` to its
-saved pinned bridge templates, `CLAIM_PG` to its PostgreSQL pod, and
-`CLAIM_DM_DB` to the database containing the DM store. Then use the
-lower-level entry point.
+The bundled [product adapter](claim-product-adapter.py) runs only in the
+runner's private kind context. Its first product probe reads
+`controlAdmission.enforced`. A closed build refuses with
+`candidate enforcement switch is closed (canEnforce=false)`. The rig never
+changes the switch in a deployed image. The protocol-2 candidate must also
+pass the owner census and serve the operator activation mutations. Normal
+builds keep enforcement disabled. The RC job requires the verified archive,
+the attestation bundle and the pushed digest list. The final verdict names
+the bridge, candidate, commit, archive digest, manifest digest and scope.
 
-```bash
-bash hack/claim-activation-rig.sh activation "$driver" "$kind_context" "$namespace" "$tenant" "$peer"
-```
+The v2.0 verdict covers shared configuration writes and commands. OTA
+remains in SHADOW. It contributes no issuer drain, download witness or
+lifetime threshold to this verdict.
 
-The driver receives `CLAIM_CONTEXT`, `CLAIM_NAMESPACE`, `CLAIM_TENANT`
-and `CLAIM_PEER`. The release launcher also supplies `CLAIM_STATE`
-with both apiprobe receipts and the bridge pod templates,
-`CLAIM_BRIDGE_TAG`, `CLAIM_CANDIDATE_TAG`, and `CLAIM_EVIDENCE`.
-Use `prepare` to establish current evidence and start peer traffic.
-Keep driver state across invocations. Emit only the requested result on
-stdout and fail on timeout or missing evidence. Use opaque IDs for grants
-in recordings and keep credentials in the temporary state directory.
+1. The rig starts in SHADOW, checks exact blockers for each released
+   writer copy, and compares the stores across every refused activation.
+2. A pre-existing SHARED transaction must block PREPARE. PostgreSQL
+   confirms the waiting and blocking PIDs. One identified SENT grant
+   must survive PREPARE and hold DRAIN until settlement. Any intervening
+   commit or handoff fails the run.
+3. The adapter pauses progression by refusing the next journal write in
+   this disposable database. The rig kills the lease holder at PREPARE,
+   QUIESCE, COMMIT and each owner ACK. It checks the new worker UID,
+   common stamp and continued fence. The second tenant commits an ordinary
+   SHADOW write at readiness, every recovered barrier, activation and return.
+4. A held bulk posting and command must be refused, a missing projection
+   must defer, and a direct human write and unheld posting must succeed.
+   The command witnesses require settled handoffs for MQTT, LwM2M, HTTP
+   pull, Sparkplug and LPWAN. Docker builds the Leshan and Tahu test
+   clients from the conformance fixtures. The bridge templates are used
+   again for the routed legacy-write probes. A downlink the network server
+   refuses must leave its command SENT for the failure answer, with one
+   attempt and no new dispatch. Purging a separate tenant that has an
+   unsettled attempt must wait with `DISPATCH_ATTEMPT_UNRESOLVED`, keep the
+   attempt, and go on once it is settled. An explicit SHADOW return
+   and successful retries precede the separate load controls.
+5. [The control table](claim_fault_fixtures.py) names every required
+   green, damaged and restored measurement. The DM stage and CD dispatch
+   controls use the actual installed trigger and saved bridge function.
+   [The dispatch challenge](claim-dispatch-probe.sql) uses rollback-only
+   fixtures. It measures the SQL grant boundary separately from the five
+   live transport settlements. The load checks require 130 observed
+   tenant floors and 5,000 PARKED peer commands. The rig never accepts a
+   missing or skipped sample as a detected defect.
 
-1. `readiness` returns the admin GraphQL envelope. Start prepared and
-   inactive. During each overlap `request-blocked` attempts activation
-   and returns `refused`, counts of new `requests`, `events`, `stages` and
-   `epochs`, and `policyChanged` from the stores. The census must recover
-   after each copy exits. The network isolation plant cuts only the
-   coordinator-to-writer probe traffic on the disposable kind node. A
-   separate credential-holding copy runs an image outside the catalogue.
-2. `hold-old-sql-and-grants` parks an old transaction and retains a SENT
-   grant and an OTA grant. Return `step: "HELD"`, the PostgreSQL
-   `oldSQLPID`, `outstanding: {sent, ota}` with both grant IDs,
-   `otaIssuedAt` and `otaExpiresAt` in Unix seconds, and independently
-   read `commits` and `handoffs` counts.
-   `request-enforce` starts one asynchronous request.
-   `wait-prepare-contention` returns `step: "PREPARE"`, the same
-   outstanding IDs and counts, and `preparePID` and `blockedBy`. The
-   launcher checks those PIDs against PostgreSQL before releasing the write.
-   After PREPARE recovery, `wait-drain sent ota` checks both grants,
-   `release-sent` clears one, `wait-drain ota` checks that the other still
-   blocks commit. `release-ota` waits for the issued capability to expire.
-   Each wait returns `step: "DRAIN"`, counts, and the outstanding IDs named
-   by its arguments. The final wait must observe zero outstanding grants
-   and return `issuersQuiescedAt` and `observedAt` in Unix seconds. The
-   verified quiescence must precede the drain observation by 15 minutes,
-   and the observation must follow expiry of the held capability.
-3. `wait-barrier STEP` returns the paused coordinator pod. After its
-   deletion `wait-recovery STEP` returns the recovering pod.
-   `read-barrier STEP` reads the durable receipt with `step`, `tenant`,
-   `incarnation`, `epoch`, `revision`, `recovered` and `fenced`.
-   Include the recovering worker's `workerUID` in the receipt.
-   `resume STEP` allows the next barrier. The rig checks the actual pod
-   UIDs, the common stamp, and fencing through both acknowledgements.
-4. `held-bulk-command-and-missing-evidence` exercises the served effects
-   under live holds and unavailable evidence. `legacy-write AREA POD`
-   pins traffic to each resurrected bridge pod. Return its `area` and
-   `pod`, the committed `claims` and observed transport `handoffs`
-   counts, DM `sqlstate`, and CD `refused`.
-   `return-shadow-and-retry` explicitly returns the tenant to SHADOW
-   and repeats the effects before any binary fallback.
-5. `observations` emits the measured fields consumed by
-   `activation_failures` in the rig. Keep the peer in SHADOW throughout.
-   The clean evidence must pass before injecting damage. Each planted
-   guard, ACK, drain, admission, legacy or return defect must fail only
-   the corresponding check. `effects` identifies one independent successful
-   effect per path (`humanDirect`, `unheldBulk`, `otaDownload`, `mqtt`,
-   `lwm2m`, `http`, `sparkplug`, `lpwan`). `holderAfterRemoval` records
-   the resulting holder type. `peerTraffic` records actual SHADOW writes
-   with `step`, `tenant`, `mode`, `epoch`, and `effectID` at readiness, each
-   recovered barrier, active enforcement, and return.
-6. The launcher schedules every control in
-   [claim_fault_fixtures.py](claim_fault_fixtures.py). For each, `control NAME`
-   returns `control: NAME` and the measured field in the fixture table.
-   Measure once before `plant NAME`, once with the implementation defect in
-   place, and once after `restore NAME`. Use isolated test transactions or
-   tenants for destructive controls. For `dm-stage-bypass` and
-   `cd-old-guard`, the launcher applies and restores the SQL itself.
-   Exercise the same fenced write or valid dispatch in each probe. The
-   CD plant uses the exact function definition captured from the installed
-   bridge. Preserve the three measurements with the RC. The load controls
-   also require exactly 130 tenants and 5,000
-   SHADOW PARKED rows, respectively.
-
-Keep intent activation unserved until writer coverage, transport coverage
-and the guards qualify. Check that a live hold becomes tenant-owned when
-the placer loses access. Require protocol 2 with ControlClaims, a current
-tenant floor and matching projections. Include OTA assignment, outstanding
-grants, re-pull, nonce rotation and reconnect. A partial activation must
-leave the tenant fenced. Future intent actuation uses the ordinary DM bulk
-posting boundary with a verified intent and contract as the holder and a
-current claim at posting.
+Keep apiprobe receipts, PSKs and credentials in temporary state. Retain
+only the runner's evidence directory. Run
+`python3 -I hack/claim-product-adapter.py selftest` for the adapter
+recordings alone, or the qualification self-test above for both suites.

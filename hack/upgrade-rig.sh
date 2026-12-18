@@ -4673,6 +4673,18 @@ cmd_claims() {
   resolve_baseline_tag
   rm -f "${work:?}/claims-ran"
   binding="$(claims_binding)" || fail "cannot identify this claims session"
+  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]]; then
+    jq -e --arg tag "${DC_UPGRADE_TAG:?}" --arg base "$baseline_tag" --arg sha "${GITHUB_SHA:?}" \
+      '.status=="passed" and .bridge==$base and .candidate==$tag and .commit==$sha and
+       .enforced==true and .scope==["config.set","commands"] and .stages.activation=="passed" and
+       .stages["live-controls"]=="passed" and .stages.cleanup=="passed" and
+       .stages["pg16-verify-replay"]=="passed" and .stages["pg17-verify-replay"]=="passed" and
+       .stages.shadow=="passed" and .stages.artifacts=="passed" and .stages.catalogue=="passed" and
+       .stages.roll=="passed" and .stages.selftest=="passed" and .stages.install=="passed" and .stages.seed=="passed"' \
+      "${DC_CLAIMS_RC_VERDICT:?}" >/dev/null || fail "missing or mismatched claims candidate verdict"
+    printf '%s\n' "$binding" >"$work/claims-ran"
+    return
+  fi
   [[ -s "$sweep_receipt" && -s "$receipt" ]] || fail "claims needs the baseline and tablesweep receipts"
   pod="$(pg_pod)"
   dm_db="$(rdb_database "$pod" entity_attributes)"
@@ -9682,6 +9694,33 @@ selftest_claims() (
     fail "SELF-TEST FAILED: claims from a previous session accepted: $out"
   fi
   note "skipped claims and stale claims both refused"
+  (
+    local DC_UPGRADE_CANDIDATE=1 DC_CLAIMS_RC_VERDICT="$work/result" DC_UPGRADE_TAG=v2.0.0-rc.7
+    local GITHUB_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa mutation
+    baseline_tag=v1.18.0
+    jq -n --arg sha "$GITHUB_SHA" '{status:"passed",bridge:"v1.18.0",candidate:"v2.0.0-rc.7",commit:$sha,
+      enforced:true,scope:["config.set","commands"],stages:{activation:"passed","live-controls":"passed",cleanup:"passed",
+      "pg16-verify-replay":"passed","pg17-verify-replay":"passed",shadow:"passed",artifacts:"passed",
+      catalogue:"passed",roll:"passed",selftest:"passed",install:"passed",seed:"passed"}}' >"$work/good"
+    cp "$work/good" "$DC_CLAIMS_RC_VERDICT"
+    cmd_claims
+    [[ "$(cat "$work/claims-ran")" == "$(claims_binding)" ]] || fail "candidate marker missing"
+    local stage stages mutations=('.candidate="main"' '.bridge="old"' '.commit="other"' '.scope+=["ota"]'
+      '.status="incomplete"' '.enforced=false' 'del(.enforced)' '.enforced="true"' empty)
+    # Every stage the runner requires, missing and skipped. The list is the runner's own.
+    stages="$(python3 -I "$repo_root/hack/claim-bridge-qualification.py" stages)" || fail "cannot list the claims stages"
+    [[ "$(jq -r '.stages|keys[]' "$work/good" | tr -d '\r')" == "$(tr -d '\r' <<<"$stages")" ]] ||
+      fail "SELF-TEST FAILED: the recorded verdict does not name the runner's stages"
+    while read -r stage; do
+      mutations+=("del(.stages[\"$stage\"])" ".stages[\"$stage\"]=\"skipped\"")
+    done < <(tr -d '\r' <<<"$stages")
+    for mutation in "${mutations[@]}"; do
+      jq "$mutation" "$work/good" >"$DC_CLAIMS_RC_VERDICT"
+      if (cmd_claims) 2>/dev/null || [[ -f "$work/claims-ran" ]]; then
+        fail "candidate marker accepted $mutation"
+      fi
+    done
+  )
   baseline_tag=v0.16.0
   record_drill_ran recreate
   cmd_ranwhat
@@ -10735,7 +10774,7 @@ source "$repo_root/hack/lib/bulk-change-roll.sh"
 if [[ "${1:-}" == --self-test ]]; then
   set -- selftest "${@:2}"
 fi
-if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 && "${2:-}" != images ) ]]; then
+if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 && "${2:-}" != images && "${2:-}" != claims ) ]]; then
   select_drill_clis
 fi
 case "${1:-all}" in

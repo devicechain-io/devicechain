@@ -12,7 +12,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -23,19 +22,6 @@ from unittest.mock import patch
 
 HACK = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
-
-
-def bash_executable():
-    configured = os.getenv("CLAIM_BASH")
-    if configured:
-        return configured
-    git = shutil.which("git")
-    if os.name == "nt" and git:
-        for parent in Path(git).resolve().parents:
-            bash = parent / "usr" / "bin" / "bash.exe"
-            if bash.is_file():
-                return str(bash)
-    return "bash"
 
 
 def load(stem):
@@ -55,7 +41,6 @@ RECORDINGS = {
     "nonce-validation": ({"staleNonceHandoffs": 0}, {"staleNonceHandoffs": 1}),
     "stale-floor": ({"staleFloorHandoffs": 0}, {"staleFloorHandoffs": 1}),
     "final-handoff": ({"postHoldHandoffs": 0}, {"postHoldHandoffs": 1}),
-    "short-ota-drain": ({"commitsBeforeCapabilityExpiry": 0}, {"commitsBeforeCapabilityExpiry": 1}),
     "projection-loss": ({"effectsWithoutProjection": 0}, {"effectsWithoutProjection": 1}),
     "replayed-ack": ({"recreatedTenantOldAcks": 0}, {"recreatedTenantOldAcks": 1}),
     "holder-loss": ({"holderAfterRemoval": "TENANT"}, {"holderAfterRemoval": "FORMER_HOLDER"}),
@@ -71,13 +56,13 @@ RECORDINGS = {
 BLOCKED = {"refused": True, "requests": 0, "events": 0, "stages": 0, "epochs": 0, "policyChanged": False}
 DM_LEGACY = {"area": "device-management", "pod": "old-dm", "sqlstate": "DCC01", "claims": 0, "handoffs": 0}
 CD_LEGACY = {"area": "command-delivery", "pod": "old-cd", "refused": True, "claims": 0, "handoffs": 0}
-DRAIN = {"step": "DRAIN", "outstanding": {"sent": "command-19", "ota": "ota-receipt-17"},
+DRAIN = {"step": "DRAIN", "outstanding": {"sent": "command-19"},
          "commits": 0, "handoffs": 0}
 STEP_NAMES = ("ready", "PREPARE", "QUIESCE", "COMMIT", "device-management", "command-delivery",
               "active", "returned")
 EFFECTS = {
     "peer": "west",
-    "effects": {"humanDirect": "post-37", "unheldBulk": "post-39", "otaDownload": "download-2",
+    "effects": {"humanDirect": "post-37", "unheldBulk": "post-39",
                 "mqtt": "command-51", "lwm2m": "command-52", "http": "command-53",
                 "sparkplug": "command-54", "lpwan": "command-55"},
     "holderAfterRemoval": "TENANT",
@@ -221,7 +206,7 @@ class Tests(unittest.TestCase):
         script = (HACK / "claim-activation-rig.sh").read_text(encoding="utf-8")
         exact = '(.blockers | sort_by(.area,.code,.subject)) == ($expected | sort_by(.area,.code,.subject))'
         self.assertEqual(script.count(exact), 1)
-        bash = bash_executable()
+        bash = bridge.bash_executable()
         with tempfile.TemporaryDirectory(prefix="claims-mutant-") as scratch:
             mutant = Path(scratch) / "claim-rig.sh"
             mutant.write_text(script.replace(exact, "true"), encoding="utf-8", newline="\n")
@@ -252,21 +237,14 @@ class Tests(unittest.TestCase):
         self.assertFalse(faults.judge_blocked({**BLOCKED, "events": False}))
 
     def test_grants(self):
-        self.assertTrue(faults.judge_grants(DRAIN, "DRAIN", ["sent", "ota"]))
-        self.assertTrue(faults.judge_grants({**DRAIN, "outstanding": {"ota": "ota-receipt-17"}},
-                                            "DRAIN", ["ota"]))
-        for change in ({"outstanding": {"ota": "ota-receipt-17"}}, {"outstanding": {"sent": "command-19"}},
-                       {"outstanding": {"sent": "same", "ota": "same"}}, {"commits": 1},
-                       {"handoffs": 1}, {"step": "COMMIT"}):
-            self.assertFalse(faults.judge_grants({**DRAIN, **change}, "DRAIN", ["sent", "ota"]))
-
-    def test_bridge_ota_lifetime(self):
-        held = {**DRAIN, "step": "HELD", "otaIssuedAt": 1000, "otaExpiresAt": 1900}
-        drained = {**DRAIN, "outstanding": {}, "issuersQuiescedAt": 1100, "observedAt": 2000}
-        self.assertTrue(faults.judge_grants(held, "HELD", ["sent", "ota"]))
-        self.assertTrue(faults.judge_grants(drained, "DRAIN", []))
-        self.assertFalse(faults.judge_grants({**held, "otaExpiresAt": 1899}, "HELD", ["sent", "ota"]))
-        self.assertFalse(faults.judge_grants({**drained, "observedAt": 1999}, "DRAIN", []))
+        for step in ("HELD", "PREPARE", "DRAIN"):
+            row = {**DRAIN, "step": step}
+            self.assertTrue(faults.judge_grants(row, step, ["sent"]))
+            for change in ({"outstanding": {}}, {"outstanding": {"sent": ""}},
+                           {"commits": 1}, {"handoffs": 1}, {"step": "COMMIT"}):
+                self.assertFalse(faults.judge_grants({**row, **change}, step, ["sent"]))
+            self.assertEqual(faults.judge_grants({**row, "outstanding": {}}, step, []), step == "DRAIN")
+        self.assertFalse(faults.judge_grants(DRAIN, "DRAIN", []))
 
     def test_legacy(self):
         self.assertTrue(faults.judge_legacy(DM_LEGACY, "device-management", "old-dm"))
@@ -305,11 +283,7 @@ class Tests(unittest.TestCase):
             ("zero-write-refusal", '("requests", "events", "stages", "epochs")',
              '("requests", "events", "stages")', lambda m: m.judge_blocked({**BLOCKED, "epochs": 1})),
             ("held-sent", 'ids.keys() == set(outstanding)', 'ids.keys() <= set(outstanding)',
-             lambda m: m.judge_grants({**DRAIN, "outstanding": {"ota": "ota-receipt-17"}},
-                                      "DRAIN", ["sent", "ota"])),
-            ("held-ota", 'ids.keys() == set(outstanding)', 'ids.keys() <= set(outstanding)',
-             lambda m: m.judge_grants({**DRAIN, "outstanding": {"sent": "command-19"}},
-                                      "DRAIN", ["sent", "ota"])),
+             lambda m: m.judge_grants({**DRAIN, "outstanding": {}}, "DRAIN", ["sent"])),
             ("resurrected-bridge", 'row.get("sqlstate") == "DCC01"', 'True',
              lambda m: m.judge_legacy({**DM_LEGACY, "sqlstate": "23505"}, "device-management", "old-dm")),
         ):
@@ -320,6 +294,6 @@ class Tests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    subprocess.run((bash_executable(), "hack/claim-activation-rig.sh", "selftest"),
+    subprocess.run((bridge.bash_executable(), "hack/claim-activation-rig.sh", "selftest"),
                    cwd=HACK.parent, check=True)
     unittest.main()

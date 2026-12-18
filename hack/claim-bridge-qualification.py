@@ -16,6 +16,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -37,9 +39,63 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 CHARTS = {"charts/devicechain": "chart", "charts/devicechain-fleet": "fleet-chart"}
 OWNERS = ("device-management", "command-delivery")
 RUNNING_IMAGES = {*OWNERS, "user-management", "update-management", "operator", "frontend",
-                  "dc-nats-server", "lwm2m-ingest", "sparkplug-ingest"}
+                  "dc-nats-server", "lwm2m-ingest", "sparkplug-ingest", "device-state", "outbound-connectors"}
 REQUIRED_IMAGES = RUNNING_IMAGES | {"dc-broker-admin"}
 TENANTS = ("claims-east", "claims-west")
+ADAPTER = HACK / "claim-product-adapter.py"
+SCOPE = ["config.set", "commands"]
+
+
+def bash_executable():
+    configured = os.getenv("CLAIM_BASH")
+    if configured:
+        return configured
+    git = shutil.which("git")
+    if os.name == "nt" and git:
+        for parent in Path(git).resolve().parents:
+            bash = parent / "usr" / "bin" / "bash.exe"
+            if bash.is_file():
+                return str(bash)
+    return "bash"
+
+
+def executable_adapter(state):
+    # New files in Windows checkouts can lose their executable bit. Keep
+    # the launcher private and pin both the interpreter and the driver.
+    path = state / "driver"
+    path.write_text('#!/bin/sh\nexec ' + shlex.join([sys.executable, "-I", str(ADAPTER)]) + ' "$@"\n',
+                    encoding="utf-8")
+    path.chmod(0o700)
+    return path
+
+
+def candidate_verdict(args, stages, required, strict):
+    verdict = stage_verdict(set(required).union(MIGRATIONS), stages, strict)
+    def read(name):
+        return json.loads((args.evidence / name).read_bytes())
+    release = read(args.candidate + "-artifacts.json")
+    require(release["tag"] == args.candidate and release["archive"] == args.archive_digest
+            and COMMIT.fullmatch(release["commit"]) and DIGEST.fullmatch(release["manifest"]),
+            "candidate identity drift")
+    capability = read("capability.json")
+    require(capability.get("enforced") is True and capability == dict(candidate=args.candidate, enforced=True, tenant=TENANTS[0], peer=TENANTS[1]),
+            "candidate enforcement switch is closed or unverified")
+    activation = read("activation.json")
+    require((activation["tenant"], activation["peer"]) == TENANTS and faults.judge_effects(activation),
+            "candidate effect evidence missing")
+    run(bash_executable(), "hack/claim-activation-rig.sh", "judge-activation", data=json.dumps(activation).encode())
+    if stages.get("live-controls") == "passed":
+        controls = (args.evidence / "live-controls.jsonl").read_text(encoding="utf-8").splitlines()
+        require(len(controls) == len(faults.CONTROLS), "incomplete live controls")
+        for name, line in zip(faults.CONTROLS, controls):
+            row = json.loads(line)
+            samples = [row[k] for k in ("before", "planted", "after")]
+            require(row["control"] == name and all(r["control"] == name for r in samples),
+                    f"{name}: wrong control")
+            faults.check_control(name, *samples)
+    return dict(bridge=args.bridge, candidate=args.candidate, commit=release["commit"],
+                manifest=release["manifest"], archive=release["archive"], scope=SCOPE,
+                enforced=capability["enforced"], **verdict)
 
 
 def require(condition, message):
@@ -276,6 +332,37 @@ def stage_verdict(required, stages, required_all):
     return {"status": "incomplete" if missing else "passed", "stages": stages}
 
 
+MIGRATIONS = ("pg16-verify-replay", "pg17-verify-replay")
+REPLAYED = re.compile(rb"^replay +[1-9][0-9]* migration\(s\) replay cleanly across [1-9][0-9]* area\(s\); "
+                      rb"[0-9]+ known-bad confirmed still bad; 0 failing\r?$", re.M)
+
+
+REQUIRED = ("selftest", "artifacts", "install", "seed", "shadow", "roll", "catalogue", "activation",
+            "live-controls", "cleanup", *MIGRATIONS)
+
+
+def verify_migrations(evidence, stages, env):
+    # The full verify plan includes both replay partitions. Use the same
+    # pinned PG16 image and PG17 operand build as CI.
+    clean = {k: v for k, v in env.items() if not k.startswith("MDIFF_")}
+    for name in MIGRATIONS:
+        settings = dict(clean, MDIFF_CONTAINER="dc-mdiff-" + secrets.token_hex(6), DC_IT_PGHOST="127.0.0.1")
+        if name.startswith("pg17"):
+            image = "operand:claims-" + secrets.token_hex(6)
+            run("bash", "deploy/images/timescaledb/build.sh", image, env=settings, timeout=1800)
+            settings.update(MDIFF_IMAGE=image, MDIFF_LAUNCH="operand")
+        try:
+            log = run("bash", HACK / "migration-diff.sh", "verify", env=settings, timeout=3600)
+            (evidence / (name + ".log")).write_bytes(log)
+            # The harness reports its container cleanup after Done, so match the line.
+            require(len(REPLAYED.findall(log)) == 2 and log.splitlines().count(b"==> Done.") == 1,
+                    name + " missing replay verdicts")
+            stages[name] = "passed"
+        finally:
+            if "MDIFF_IMAGE" in settings:
+                run("docker", "image", "rm", settings["MDIFF_IMAGE"], env=settings)
+
+
 def qualification(args):
     published_bridge(args.bridge, gh_api)
     require(CANDIDATE.fullmatch(args.candidate), "candidate must be an exact v2.0.0-rc.N tag")
@@ -284,16 +371,15 @@ def qualification(args):
     require_all = os.getenv("DC_CLAIMS_RIG_REQUIRE_ALL", "1")
     require(require_all in ("0", "1"), "DC_CLAIMS_RIG_REQUIRE_ALL must be 0 or 1")
     require(not args.skip or require_all == "0", "a mandatory qualification cannot skip stages")
-    for binary in (args.driver, args.apiprobe):
-        require(binary.is_file() and os.access(binary, os.X_OK), f"missing executable {binary}")
+    require(args.apiprobe.is_file() and os.access(args.apiprobe, os.X_OK), "missing executable apiprobe")
     args.evidence.mkdir(mode=0o700)
     stages = dict.fromkeys(args.skip, "skipped")
-    required = ("selftest", "artifacts", "install", "seed", "shadow", "roll", "catalogue", "activation",
-                "live-controls", "cleanup")
     print(run(sys.executable, HACK / "claim-bridge-selftest.py").decode(), end="")
+    run(sys.executable, "-I", ADAPTER, "selftest")
     stages["selftest"] = "passed"
     with tempfile.TemporaryDirectory(prefix="claims-") as tmp:
         state = Path(tmp)
+        args.driver = executable_adapter(state)
         env = {key: value for key, value in os.environ.items() if not key.startswith("CLAIM_")}
         env["KUBECONFIG"] = str(state / "kubeconfig")
         for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "DC_ADMIN_PASSWORD"):
@@ -309,6 +395,8 @@ def qualification(args):
                 refs = verify_refs(tag, commit, args.evidence)
                 bundle = None
             else:
+                require(run("git", "rev-parse", "HEAD").decode().strip() == commit,
+                        "migration verification requires the candidate checkout")
                 archive, sha, bundle = args.archive, args.archive_digest, args.bundle
                 refs = verify_refs(tag, commit, args.evidence, args.refs)
             if tag == args.bridge:
@@ -336,8 +424,9 @@ def qualification(args):
             finally:
                 run("kind", "delete", "cluster", "--name", cluster, env=env)
             stages["cleanup"] = "passed"
-    verdict = stage_verdict(required, stages, require_all == "1")
-    write_json(args.evidence / "verdict.json", {"bridge": args.bridge, "candidate": args.candidate, **verdict})
+    verify_migrations(args.evidence, stages, env)
+    verdict = candidate_verdict(args, stages, REQUIRED, require_all == "1")
+    write_json(args.evidence / "verdict.json", verdict)
     print(f"Claims qualification {verdict['status']}. Evidence in {args.evidence}")
 
 
@@ -514,6 +603,31 @@ def seed_tenants(args, state, env, cluster, schemas):
     return password + b"\n"
 
 
+def transport_fixtures(state, cluster):
+    # Use the same in-cluster broker and isolated downlink sink as the
+    # token-ceiling rig. Only the sink IP is allowed for test egress.
+    run("bash", "-euc", """
+        root=$PWD
+        context=$1
+        k() { kubectl --context "$context" "$@"; }
+        source hack/lib/transport-fixtures.sh
+        deploy_transport_fixtures
+    """, "fixtures", cluster.context, env=cluster.env)
+    sink = cluster.obj("get", "svc", "echo", namespace="tokceil-sink")["spec"]["clusterIP"]
+    require(re.fullmatch(r"[0-9.]+", sink), "missing fixture sink address")
+    write_json(state / "sparkplug.json", [dict(tenant=TENANTS[0], hostId="s7-host", groups=["s7"],
+        broker=dict(url="tcp://mosquitto.conformance-broker.svc.cluster.local:1883"),
+        deviceTypeToken="s7-tahu", autoRegister=True,
+        commands=dict(enabled=True, hostRole="primary", writableMetrics=["Outputs/*"]))])
+    write_json(state / "lwm2m.json", [dict(identity="s7-leshan", tenant=TENANTS[0], externalId="s7-leshan",
+        deviceTypeToken="s7-leshan", autoRegister=True, psk=base64.b64encode(secrets.token_bytes(24)).decode())])
+    write_json(state / "values.json", {"functionalAreas": {
+        "outbound-connectors": {"config": {"lpwanDownlink": {"enabled": True}}}}})
+    return ("--enable-area", "lwm2m-ingest,sparkplug-ingest,outbound-connectors", "--dev-allow-egress", sink,
+            "--lwm2m-identities", state / "lwm2m.json", "--sparkplug-source", state / "sparkplug.json",
+            "--values", state / "values.json")
+
+
 def configure_and_run(args, stages, state, env, cluster_name, context, cli, releases, schemas):
     config = state / "kind.yaml"
     config.write_text(
@@ -531,9 +645,9 @@ def configure_and_run(args, stages, state, env, cluster_name, context, cli, rele
         run(binary, "fleet-manager", "install", "--kube-context", context, env=env)
 
     install(bridge, args.bridge)
+    fixtures = transport_fixtures(state, cluster)
     run(bridge, "bootstrap", "local", cluster.instance, *target, "--host", "localhost", "--no-escrow",
-        "--version", args.bridge, "--object-store", "filesystem", "--enable-area", "lwm2m-ingest",
-        "--enable-area", "sparkplug-ingest", env=env, timeout=1800)
+        "--version", args.bridge, "--object-store", "filesystem", *fixtures, env=env, timeout=1800)
     cluster.charts(args.bridge, releases[args.bridge][0], args.evidence)
     cluster.images(args.bridge, *releases[args.bridge][:2], args.evidence)
     stages["install"] = "passed"
@@ -546,7 +660,7 @@ def configure_and_run(args, stages, state, env, cluster_name, context, cli, rele
     # Replay the exact old pod template with its original config and pinned image.
     templates = state / "bridge-deployments.json"
     deployments = []
-    for area in OWNERS:
+    for area in (*OWNERS, "device-state"):
         cluster.k("rollout", "status", f"deployment/{area}", "--timeout=120s")
         deployment = cluster.obj("get", "deployment", area)
         pin = releases[args.bridge][0][area]
@@ -566,7 +680,7 @@ def configure_and_run(args, stages, state, env, cluster_name, context, cli, rele
         require(marker.read_text().strip() == binding, "SHADOW rig returned without a verdict")
         stages["shadow"] = "passed"
     overlay = state / "census.json"
-    write_json(overlay, {"claimReadinessCensus": {"enabled": True}})
+    write_json(overlay, {**json.loads((state / "values.json").read_bytes()), "claimReadinessCensus": {"enabled": True}})
     crd = cluster.obj("get", "crd", "instances.core.devicechain.io")
     if crd["status"]["storedVersions"] != ["v1"]:
         run(bridge, "instances", "rewrite-storage", "--kube-context", context, env=env)
@@ -589,10 +703,13 @@ def configure_and_run(args, stages, state, env, cluster_name, context, cli, rele
                   "CLAIM_TENANT": TENANTS[0], "CLAIM_PEER": TENANTS[1], "CLAIM_STATE": str(state),
                   "CLAIM_BRIDGE_TAG": args.bridge, "CLAIM_BRIDGE_DEPLOYMENTS": str(templates),
                   "CLAIM_CANDIDATE_TAG": args.candidate, "CLAIM_EVIDENCE": str(args.evidence),
-                  "CLAIM_PYTHON": sys.executable, "CLAIM_PG": pg, "CLAIM_DM_DB": dbs[OWNERS[0]]}
+                  "CLAIM_PYTHON": sys.executable, "CLAIM_PG": pg, "CLAIM_DM_DB": dbs[OWNERS[0]],
+                  "CLAIM_CD_DB": dbs[OWNERS[1]], "CLAIM_UM_DB": dbs["user-management"]}
     candidate_guards = cluster.guard_catalog(pg, dbs)
     write_json(args.evidence / "candidate-guards.json", candidate_guards)
-    run(args.driver, "prepare", env=driver_env, timeout=600)
+    capability = json.loads(run(args.driver, "prepare", env=driver_env, timeout=600))
+    require(capability.get("enforced") is True, "candidate enforcement switch is closed")
+    write_json(args.evidence / "capability.json", capability)
     output = run("bash", rig, "activation", args.driver, context, cluster.namespace, *TENANTS,
                  env=driver_env, timeout=5400)
     print(output.decode(), end="")
@@ -612,6 +729,9 @@ def configure_and_run(args, stages, state, env, cluster_name, context, cli, rele
         }
         for name in faults.CONTROLS:
             faults.live_control(args.driver, name, args.evidence / "live-controls.jsonl", driver_env, native.get(name))
+        returned = json.loads(run(args.driver, "finish", env=driver_env))
+        require(returned["effectiveMode"] == "SHADOW" and returned["active"] is False, "load tenant still active")
+        write_json(args.evidence / "load-return.json", returned)
         stages["live-controls"] = "passed"
 
 
@@ -626,16 +746,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("selftest")
+    commands.add_parser("stages", help="list the stages a passing verdict must name")
     live = commands.add_parser("run")
     live.add_argument("--bridge", required=True)
     live.add_argument("--candidate", required=True)
     live.add_argument("--archive-digest", required=True, help="sha256 of the candidate CLI archive from handoff")
-    for name in ("archive", "bundle", "refs", "driver", "apiprobe", "evidence"):
+    live.add_argument("--driver", type=lambda value: Path(value).resolve(), choices=[ADAPTER],
+                      help="use the bundled product adapter (default)")
+    for name in ("archive", "bundle", "refs", "apiprobe", "evidence"):
         live.add_argument(f"--{name}", required=True, type=lambda value: Path(value).resolve())
     live.add_argument("--skip", action="append", choices=("shadow", "live-controls"), default=[])
     args = parser.parse_args()
-    if args.command == "selftest":
+    if args.command == "stages":
+        print(*sorted(REQUIRED), sep="\n")
+    elif args.command == "selftest":
         subprocess.run((sys.executable, HACK / "claim-bridge-selftest.py"), check=True)
+        subprocess.run((sys.executable, "-I", ADAPTER, "selftest"), check=True)
     else:
         qualification(args)
 

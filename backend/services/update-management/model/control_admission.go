@@ -13,7 +13,7 @@ import (
 )
 
 // OTA has no local policy projection. Only isolated activation fixtures
-// provide this reader. An enforcing build cannot assume SHADOW on failure.
+// provide this reader. The v2.0 build switch covers config and commands only.
 type updateControlReader func(context.Context, string, string, string) (updateAdmission, error)
 
 type updateAdmission struct {
@@ -37,9 +37,7 @@ func (a updateAdmission) grantsDrained(now time.Time) bool {
 
 func (api *Api) admitUpdate(ctx context.Context, device, target string) error {
 	if api.updateControl == nil {
-		if control.Enforced {
-			return errUpdateDeferred
-		}
+		// OTA remains in SHADOW until its own issuer fence is qualified.
 		return nil
 	}
 	tenant, ok := core.TenantFromContext(ctx)

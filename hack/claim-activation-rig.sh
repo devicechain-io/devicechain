@@ -237,7 +237,7 @@ activation_failures() {
     def positive: type=="number" and .>0 and floor==.;
     [
       if .guards != {dm:"A",cd:"A",coverage:"A"} then "guard" else empty end,
-      if .oldWriteAcrossPrepare != true or .sentAcrossDrain != true or .otaAcrossDrain != true or
+      if .oldWriteAcrossPrepare != true or .sentAcrossDrain != true or
          .commitWhileBusy != false or .handoffWhileFenced != false or .drained != true
       then "drain" else empty end,
       [.barriers[].step] as $steps |
@@ -258,7 +258,10 @@ activation_failures() {
       if .legacySQLState != "DCC01" or .legacyClaims != 0 or .legacyHandoffs != 0
       then "legacy" else empty end,
       if .returnedMode != "SHADOW" or .returnedActive != false or .resumedPosts != 1 or
-         .resumedHandoffs != 1 then "return" else empty end
+         .resumedHandoffs != 1 then "return" else empty end,
+      if .refusedRejected != true or .refusedRequeued != false then "refusal" else empty end,
+      if .purgeHeld != "DISPATCH_ATTEMPT_UNRESOLVED" or .purgeLost != false or .purgeResumed != true
+      then "purge" else empty end
     ]'
 }
 
@@ -277,7 +280,7 @@ barrier .barriers[3].fenced=false
 barrier .activeCount=2
 barrier .peerMode="ENFORCE"
 drain .commitWhileBusy=true
-drain .otaAcrossDrain=false
+drain .handoffWhileFenced=true
 drain .sentAcrossDrain=false
 legacy .legacySQLState=""
 legacy .legacyClaims=1
@@ -286,6 +289,13 @@ admission .heldBulk="POSTED"
 admission .heldCommand="SENT"
 admission .missingEvidence="CONTINUE"
 return .resumedHandoffs=0
+refusal .refusedRequeued=true
+refusal .refusedRejected=false
+refusal del(.refusedRequeued)
+purge .purgeHeld=null
+purge .purgeLost=true
+purge .purgeResumed=false
+purge del(.purgeLost)
 CASES
 }
 
@@ -346,13 +356,14 @@ PODS
   sample="$(jq -nc '
     {tenant:"east",incarnation:3,epoch:17,revision:7} as $id |
     $id + {guards:{dm:"A",cd:"A",coverage:"A"},oldWriteAcrossPrepare:true,sentAcrossDrain:true,
-      otaAcrossDrain:true,commitWhileBusy:false,handoffWhileFenced:false,drained:true,
+      commitWhileBusy:false,handoffWhileFenced:false,drained:true,
       barriers:(["PREPARE","QUIESCE","COMMIT","device-management","command-delivery"] |
         map($id + {step:.,beforeUID:"a",afterUID:"b",recovered:true,fenced:true})),
       activeCount:1,active:true,peer:"west",peerMode:"SHADOW",peerEpoch:null,
       heldBulk:"CONTROL_HOLD",heldCommand:"CONTROL_HOLD",missingEvidence:"DEFER",heldWrites:0,heldHandoffs:0,
       legacySQLState:"DCC01",legacyClaims:0,legacyHandoffs:0,returnedMode:"SHADOW",returnedActive:false,
-      resumedPosts:1,resumedHandoffs:1}')"
+      resumedPosts:1,resumedHandoffs:1,refusedRejected:true,refusedRequeued:false,
+      purgeHeld:"DISPATCH_ATTEMPT_UNRESOLVED",purgeLost:false,purgeResumed:true}')"
   activation_controls "$sample"
   [[ "$(jq '.barriers[-1].fenced=false' <<<"$sample" | activation_failures)" == '["barrier"]' ]] ||
     die "release before the second owner ACK passed"
@@ -1543,7 +1554,7 @@ restore_writer_network() {
 
 activation() {
   local driver="$1" area kind expected step owner uid replacement ack facts barriers='[]' evidence
-  local held contention both ota drained additions waiter blocker pg
+  local held contention sent drained additions waiter blocker pg
   local firewall_node="" firewall=()
   context="$2"; ns="$3"; tenant="$4"; peer="$5"
   [[ -x "$driver" && "$context" == kind-* && "$ns" == dci-* && -n "$tenant" && -n "$peer" && "$peer" != "$tenant" ]] ||
@@ -1586,12 +1597,12 @@ activation() {
   done
   held="$(activation_sample hold-old-sql-and-grants)"
   jq -e '.oldSQLPID | type=="number" and .>0 and floor==.' <<<"$held" >/dev/null
-  activation_fixture grants HELD sent ota <<<"$held"
+  activation_fixture grants HELD sent <<<"$held"
   "$driver" request-enforce
   contention="$(activation_sample wait-prepare-contention)"
   jq -e --argjson held "$held" '.blockedBy==$held.oldSQLPID and
     (.preparePID | type=="number" and .>0 and floor==.) and .preparePID!=.blockedBy' <<<"$contention" >/dev/null
-  activation_fixture grants PREPARE sent ota <<<"$contention"
+  activation_fixture grants PREPARE sent <<<"$contention"
   jq -e --argjson held "$held" '.outstanding==$held.outstanding' <<<"$contention" >/dev/null
   waiter="$(jq -er .preparePID <<<"$contention")"
   blocker="$(jq -er .blockedBy <<<"$contention")"
@@ -1610,17 +1621,12 @@ activation() {
     barriers="$(jq -ce --argjson row "$ack" '.+[$row]' <<<"$barriers")"
     "$driver" resume "$step"
     if [[ "$step" == PREPARE ]]; then
-      both="$(activation_sample wait-drain sent ota)"
-      activation_fixture grants DRAIN sent ota <<<"$both"
-      jq -e --argjson held "$held" '.outstanding==$held.outstanding' <<<"$both" >/dev/null
+      sent="$(activation_sample wait-drain sent)"
+      activation_fixture grants DRAIN sent <<<"$sent"
+      jq -e --argjson held "$held" '.outstanding==$held.outstanding' <<<"$sent" >/dev/null
       "$driver" release-sent
-      ota="$(activation_sample wait-drain ota)"
-      activation_fixture grants DRAIN ota <<<"$ota"
-      jq -e --argjson held "$held" '.outstanding.ota==$held.outstanding.ota' <<<"$ota" >/dev/null
-      "$driver" release-ota
       drained="$(activation_sample wait-drain)"
       activation_fixture grants DRAIN <<<"$drained"
-      jq -e --argjson held "$held" '.observedAt >= $held.otaExpiresAt' <<<"$drained" >/dev/null
     fi
   done
   "$driver" held-bulk-command-and-missing-evidence
@@ -1645,6 +1651,7 @@ coordinator_uid() {
 }
 
 case "${1:-}" in
+  judge-activation) activation_controls "$(cat)" ;;
   selftest) selftest ;;
   selftest-overlap)
     case "${2:-}" in

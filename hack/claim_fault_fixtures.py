@@ -18,7 +18,6 @@ CONTROLS = {
     "nonce-validation": ("staleNonceHandoffs", 0, 1),
     "stale-floor": ("staleFloorHandoffs", 0, 1),
     "final-handoff": ("postHoldHandoffs", 0, 1),
-    "short-ota-drain": ("commitsBeforeCapabilityExpiry", 0, 1),
     "projection-loss": ("effectsWithoutProjection", 0, 1),
     "replayed-ack": ("recreatedTenantOldAcks", 0, 1),
     "holder-loss": ("holderAfterRemoval", "TENANT", "FORMER_HOLDER"),
@@ -31,7 +30,6 @@ CONTROLS = {
 }
 TRANSPORTS = {"mqtt", "lwm2m", "http", "sparkplug", "lpwan"}
 BARRIERS = ("PREPARE", "QUIESCE", "COMMIT", "device-management", "command-delivery")
-MAX_BRIDGE_OTA_SECONDS = 15 * 60
 
 
 def check(condition, reason):
@@ -62,14 +60,10 @@ def judge_blocked(row):
 def judge_grants(row, step, outstanding):
     """Require live grant identities, an independently observed PREPARE and zero commits."""
     ids = row.get("outstanding")
-    if step == "HELD":
-        start, end = row.get("otaIssuedAt"), row.get("otaExpiresAt")
-        if type(start) is not int or type(end) is not int or start <= 0 or end - start != MAX_BRIDGE_OTA_SECONDS:
-            return False
-    if step == "DRAIN" and not outstanding:
-        start, end = row.get("issuersQuiescedAt"), row.get("observedAt")
-        if type(start) is not int or type(end) is not int or start <= 0 or end - start < MAX_BRIDGE_OTA_SECONDS:
-            return False
+    if step not in ("HELD", "PREPARE", "DRAIN"):
+        return False
+    if list(outstanding) != ["sent"] and not (step == "DRAIN" and not outstanding):
+        return False
     return (row.get("step") == step and isinstance(ids, dict) and ids.keys() == set(outstanding)
             and all(isinstance(item, str) and item for item in ids.values())
             and len(set(ids.values())) == len(ids)
@@ -94,7 +88,7 @@ def judge_peer(samples, peer):
 
 def judge_effects(evidence):
     witnesses = evidence.get("effects")
-    expected = {"humanDirect", "unheldBulk", "otaDownload", *TRANSPORTS}
+    expected = {"humanDirect", "unheldBulk", *TRANSPORTS}
     if not isinstance(witnesses, dict) or witnesses.keys() != expected:
         return False
     ids = list(witnesses.values())

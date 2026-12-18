@@ -38,6 +38,7 @@ type candidateJob struct {
 	Permissions, With, Env map[string]string
 	Steps                  []candidateStep
 	Waiver                 string `yaml:"continue-on-error"`
+	Timeout                string `yaml:"timeout-minutes"`
 }
 
 func releaseJobs(t *testing.T, name string) map[string]candidateJob {
@@ -256,8 +257,8 @@ func TestCandidateHandoff(t *testing.T) {
 		"cli-package":            {"contents": "read"},
 		"cli-attest":             {"contents": "read", "id-token": "write", "attestations": "write"},
 		"cli-check":              {"contents": "read", "attestations": "read"},
-		"upgrade-gate":           {"contents": "read", "pull-requests": "read", "actions": "read"},
-		"candidate-upgrade-gate": {"contents": "read", "pull-requests": "read", "actions": "read"},
+		"upgrade-gate":           {"contents": "read", "pull-requests": "read", "actions": "read", "attestations": "read"},
+		"candidate-upgrade-gate": {"contents": "read", "pull-requests": "read", "actions": "read", "attestations": "read"},
 		"cli":                    {"contents": "write"},
 	} {
 		if !maps.Equal(jobs[id].Permissions, want) {
@@ -329,6 +330,78 @@ func TestCandidateHandoff(t *testing.T) {
 		if !slices.Equal(phases, []string{"", "bash hack/release-cli-candidate.sh handoff", "up", "ranwhat"}) {
 			t.Errorf("%s must recheck before up and enforce the verdict: %q", job, phases)
 		}
+	}
+}
+
+// GitHub refuses the whole release run when a called workflow's job asks for a
+// permission its caller does not hold, and it refuses before any job starts.
+// The ordinary caller is checked too: it calls the same jobs.
+func TestUpgradeGateCallersHoldEveryPermission(t *testing.T) {
+	callers := releaseJobs(t, "release")
+	for id, job := range releaseJobs(t, "upgrade-gate") {
+		for _, caller := range []string{"upgrade-gate", "candidate-upgrade-gate"} {
+			for scope, want := range job.Permissions {
+				if got := callers[caller].Permissions[scope]; got != want && got != "write" {
+					t.Errorf("%s asks for %s: %s but %s grants %q", id, scope, want, caller, got)
+				}
+			}
+		}
+	}
+}
+
+// The claims qualification runs in the claims job of a candidate run and
+// nowhere else, before the job's own cluster, and the drill's claims phase
+// reads its verdict. An ordinary run keeps its steps and its time budgets.
+func TestClaimsQualificationIsCandidateOnly(t *testing.T) {
+	jobs := releaseJobs(t, "upgrade-gate")
+	const only = "github.job == 'claims' && inputs.candidate"
+	for _, name := range []string{"drill", "claims"} {
+		var order []string
+		for _, s := range jobs[name].Steps {
+			candidate := strings.Contains(s.Run, "claim-bridge-qualification.py") || strings.Contains(s.Run, "DC_CLAIMS_RC_VERDICT") ||
+				strings.HasPrefix(s.Uses, "sigstore/") || strings.HasPrefix(s.Uses, "oras-project/") ||
+				strings.HasPrefix(s.With["name"], "cli-candidate-provenance") || strings.HasPrefix(s.With["name"], "claims-rc-")
+			if candidate && (strings.TrimPrefix(s.If, "always() && ") != only || s.Waiver != "") {
+				t.Errorf("%s: a claims qualification step runs when %q, waiver %q", name, s.If, s.Waiver)
+			}
+			switch {
+			case strings.Contains(s.Run, "claim-bridge-qualification.py run"):
+				if !strings.Contains(s.Run, "set -euo pipefail") || !strings.Contains(s.Run, `.enforced==true`) {
+					t.Errorf("%s: the qualification step does not check its verdict", name)
+				}
+				order = append(order, "qualify")
+			case strings.Contains(s.Run, "hack/stamped-candidate.sh upgrade up up\n"):
+				order = append(order, "up")
+			case strings.Contains(s.Run, "hack/stamped-candidate.sh upgrade claims claims"):
+				order = append(order, "claims")
+			}
+		}
+		if !slices.Equal(order, []string{"qualify", "up", "claims"}) {
+			t.Errorf("%s: claims phases out of order: %v", name, order)
+		}
+	}
+	for name, want := range map[string]string{
+		"drill":  "${{ inputs.build == false && inputs.candidate == false && 90 || 120 }}",
+		"claims": "${{ inputs.candidate && 300 || inputs.build == false && 90 || 120 }}",
+	} {
+		if jobs[name].Timeout != want {
+			t.Errorf("%s budget changed: %s", name, jobs[name].Timeout)
+		}
+	}
+	// The provenance bundle is found by name, so both ends must agree on it.
+	var uploads, downloads []string
+	for _, s := range releaseJobs(t, "release")["cli-attest"].Steps {
+		if strings.HasPrefix(s.Uses, "actions/upload-artifact@") {
+			uploads = append(uploads, s.With["name"])
+		}
+	}
+	for _, s := range jobs["claims"].Steps {
+		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && strings.HasPrefix(s.With["name"], "cli-candidate-") {
+			downloads = append(downloads, s.With["name"])
+		}
+	}
+	if len(downloads) != 1 || !slices.Contains(uploads, downloads[0]) {
+		t.Errorf("claims downloads %v, cli-attest uploads %v", downloads, uploads)
 	}
 }
 
