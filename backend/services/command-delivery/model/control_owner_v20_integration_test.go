@@ -237,6 +237,12 @@ func TestDispatchGatePostgresWriterAndDrain(t *testing.T) {
 // first: once the tenant enforces, the enqueue guard requires admission.
 func pgDispatchFixture(t *testing.T, database string, tokens ...string) (*dispatchFixture, *gorm.DB, []h.Envelope[h.ReserveRequest]) {
 	t.Helper()
+	return pgDispatchFixtureSeeded(t, database, nil, tokens...)
+}
+
+// pgDispatchFixtureSeeded also runs seed while the queued commands may still change.
+func pgDispatchFixtureSeeded(t *testing.T, database string, seed func(*dispatchFixture), tokens ...string) (*dispatchFixture, *gorm.DB, []h.Envelope[h.ReserveRequest]) {
+	t.Helper()
 	api := newPostgresApiOn(t, database)
 	sys := api.RDB.DB(core.WithSystemContext(t.Context()))
 	require.NoError(t, sys.Exec(`TRUNCATE command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts,
@@ -252,6 +258,9 @@ func pgDispatchFixture(t *testing.T, database string, tokens ...string) (*dispat
 		requests[n] = f.request
 		requests[n].Body.CommandToken = cmd.Token
 		requests[n].Body.Binding = f.gate.binding(uuid.NewString())
+	}
+	if seed != nil {
+		seed(f)
 	}
 	require.NoError(t, sys.Exec(`INSERT INTO control_admission_policies VALUES ('acme','ENFORCE','ENFORCE',3,now(),17)`).Error)
 	installReleasedCommandOwner(t, f.db, 17, 3)
