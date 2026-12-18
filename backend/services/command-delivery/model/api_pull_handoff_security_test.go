@@ -209,6 +209,27 @@ func TestUnresolvedHandoffIsNeverCalledUndelivered(t *testing.T) {
 	}
 }
 
+// A pull settles every hand-out of a called-off batch, so none is offered again.
+func TestCancelledBatchStopsEveryHandOutOfTheDevice(t *testing.T) {
+	f := newDispatchFixture(t)
+	b := CommandBatch{CancelledAt: sql.NullTime{Time: time.Now(), Valid: true},
+		OriginClass: sql.NullString{String: string(control.ClassManual), Valid: true}}
+	b.Token, b.TenantId = "batch", "acme"
+	require.NoError(t, f.db.Create(&b).Error)
+	first := loadByToken(t, f, "command")
+	second := *first
+	second.ID, second.Token = 0, "second"
+	require.NoError(t, f.db.Create(&second).Error)
+	tokens := []string{"command", "second"}
+	require.NoError(t, f.db.Model(&Command{}).Where("token IN ?", tokens).UpdateColumns(map[string]any{
+		"status": CommandSent.String(), "batch_id": b.ID, "delivery_attempts": 1}).Error)
+	_, err := f.API.stopCancelledBatchCommand(f.ctx, "device_token = ?", []any{"pump"})
+	require.NoError(t, err)
+	for _, token := range tokens {
+		assertStatus(t, f.API, f.ctx, token, CommandCancelled)
+	}
+}
+
 func loadByToken(t *testing.T, f *dispatchFixture, token string) *Command {
 	t.Helper()
 	rows, err := f.API.CommandsByToken(f.ctx, []string{token})

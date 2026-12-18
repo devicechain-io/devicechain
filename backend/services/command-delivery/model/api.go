@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -1485,14 +1486,21 @@ func (api *Api) stopCancelledBatchCommand(ctx context.Context, where string, arg
 	// predate a begin it waited for.
 	var landed bool
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		var held Command
-		locked := owned(tx).Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Find(&held)
-		if locked.Error != nil || locked.RowsAffected == 0 {
-			return locked.Error
+		// The pull names every command of its device here, not only one.
+		var held []uint
+		if err := owned(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Pluck("id", &held).Error; err != nil {
+			return err
 		}
-		stopped := owned(tx).Where("id = ?", held.ID).Where("NOT EXISTS (?)", begunCommand(tx)).Updates(landing)
-		landed = stopped.RowsAffected == 1
-		return stopped.Error
+		var settled int64
+		for ids := range slices.Chunk(held, rdb.MaxLookupKeys) {
+			stopped := owned(tx).Where("id IN ?", ids).Where("NOT EXISTS (?)", begunCommand(tx)).Updates(landing)
+			if stopped.Error != nil {
+				return stopped.Error
+			}
+			settled += stopped.RowsAffected
+		}
+		landed = settled == 1
+		return nil
 	})
 	return landed && err == nil, err
 }
