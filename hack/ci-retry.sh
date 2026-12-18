@@ -29,6 +29,7 @@ transient() {
 }
 
 # CI_RETRY_STREAM=1 streams stdout live instead of holding it until an attempt succeeds.
+# CI_RETRY_NEVER is a regex that makes a failure final whenever the output matches it.
 # CI_RETRY_ONLY_ERRORS narrows the verdict further for a command that does more than download
 # (tofu apply): retry only when the output has at least one line starting "Error:" and EVERY such line
 # matches this regex. Any other error means the command failed for a reason a repeat could hide.
@@ -72,6 +73,7 @@ while :; do
     cat "$tmp/out" >&2
   fi
   if ! transient "$tmp/out" "$tmp/err"; then exit "$rc"; fi
+  if [ -n "${CI_RETRY_NEVER:-}" ] && grep -Eiq "$CI_RETRY_NEVER" "$tmp/out" "$tmp/err"; then exit "$rc"; fi
   if [ -n "${CI_RETRY_ONLY_ERRORS:-}" ] && ! only_errors "$tmp/out" "$tmp/err"; then exit "$rc"; fi
   if [ "$n" -ge "$attempts" ]; then
     echo "::error::'$*' failed after $n attempts (last status $rc)" >&2
