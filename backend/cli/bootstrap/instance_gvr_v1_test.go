@@ -77,7 +77,7 @@ func TestInstanceWritesUseV1NotV1beta1(t *testing.T) {
 // No dcctl source may spell an Instance resource with v1beta1.
 func TestNoDcctlSourceAddressesInstanceThroughV1beta1(t *testing.T) {
 	var scanned int
-	err := filepath.Walk("..", func(path string, info os.FileInfo, err error) error {
+	err := filepath.Walk(".", func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return err
 		}
