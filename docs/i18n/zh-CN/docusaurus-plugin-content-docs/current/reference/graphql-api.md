@@ -1111,7 +1111,7 @@ dcctl bulk-change readiness --tenant acme --email ops@example.com --password <pa
 当前可以读取的设备，`deviceCount` 统计的也是这些设备。快照由个人使用自己的访问令牌创建：
 代理或服务身份可以读取快照，但不能创建快照（`AGENT_NOT_PERMITTED`）。
 
-通过 `bulkChangeSnapshotCapabilities` 发现快照能力的功能在 v1.17 中仍处于预览阶段，自 v1.18 起将受兼容性保障。针对快照执行 `config.set` 批量变更仍是需要显式启用的预览功能。创建、启动或恢复变更前，请检查 `startActivated`。命令批次和更新发布不能以快照为目标。
+通过 `bulkChangeSnapshotCapabilities` 发现快照能力的功能自 v1.18 起受兼容性保障。针对快照执行 `config.set` 批量变更仍是需要显式启用的预览功能。创建、启动或恢复变更前，请检查 `startActivated`。命令批次和更新发布不能以快照为目标。
 
 ## 设备群状态汇总 {#fleet-state-summaries}
 

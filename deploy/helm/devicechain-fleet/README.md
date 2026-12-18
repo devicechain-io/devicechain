@@ -31,14 +31,19 @@ and digest of the release it was built for:
 dcctl fleet-manager install --kube-context <management-cluster-context>
 ```
 
-Installing from a source checkout of the same release also works. `image.tag` is
-required and has no default:
+Starting with v1.18, releases publish the chart to
+`oci://ghcr.io/devicechain-io/charts/devicechain-fleet`. Before installing,
+[verify the release](https://docs.devicechain.io/deployment/verifying-releases#script).
+Use the verified release tag as `TAG` and the verified `sha256:...` digests for
+`charts/devicechain-fleet` and `operator` as `FLEET_CHART_DIGEST` and `OPERATOR_DIGEST`.
 
 ```bash
-helm install devicechain-fleet deploy/helm/devicechain-fleet \
-  --namespace dc-fleet --create-namespace \
-  --set image.tag=v<X.Y.Z>
+helm install devicechain-fleet "oci://ghcr.io/devicechain-io/charts/devicechain-fleet@$FLEET_CHART_DIGEST" \
+  --kube-context <management-context> --namespace dc-fleet --create-namespace \
+  --set-string "image.tag=$TAG" --set-string "image.digest=$OPERATOR_DIGEST"
 ```
+
+For a source checkout of the same release, use `deploy/helm/devicechain-fleet` as the chart path and supply the same image settings.
 
 Only one fleet manager can be installed on a cluster: every object has a fixed name,
 so a second release collides with the first and Helm refuses it.

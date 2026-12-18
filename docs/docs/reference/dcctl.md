@@ -1104,7 +1104,10 @@ config.set as executable. In v1.9 enforcement is not installed and no kind is ex
 the command exits non-zero.
 If the orphan count cannot be read the command reports the error and exits non-zero. The query
 is an expensive diagnostic (it counts rows); run it when you need the answer, do not poll it.
-Use -o json for the four facts as JSON.
+Use -o json for JSON output. The bulk-change command includes driverProtocol and
+kindAvailability when the server provides them. The deprecated dcctl fleet-op readiness
+alias uses the original readiness query and reports only protocolVersion, enforcement,
+executableKinds and orphanedAttributeRows.
 
 ```
 dcctl bulk-change readiness [flags]

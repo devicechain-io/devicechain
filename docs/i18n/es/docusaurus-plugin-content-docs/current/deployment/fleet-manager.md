@@ -39,8 +39,8 @@ de instancias no instala ni el tipo `FleetManager` ni el modo de gestor de flota
 - Un clúster de Kubernetes que actúe como clúster de gestión, y un kube-context para él.
 - Permiso para crear un namespace, una CustomResourceDefinition, un ClusterRole y un
   ClusterRoleBinding en ese clúster.
-- Un `dcctl` publicado. Instala la imagen del operador de su propia versión, fijada por el digest
-  que publicó la versión.
+- Una versión publicada de `dcctl`, o Helm con soporte para OCI si instalas el chart directamente.
+  `dcctl` instala la imagen del operador de su propia versión por digest.
 
 ## Instalar {#install}
 
@@ -60,14 +60,19 @@ sin cambiar nada, añade `--dry-run`.
 | `--image-tag`, `--image-digest` | Instala otra imagen del operador en lugar de la de esta versión, para una compilación de desarrollo de `dcctl`. |
 | `--dry-run` | Comprueba el clúster y genera la release sin cambiar nada. |
 
-En esta versión el chart no se publica en un registro de charts. También puedes instalarlo desde una
-copia del código fuente de la misma versión; `image.tag` es obligatorio:
+A partir de v1.18, las versiones publican el chart del gestor de flota en
+`oci://ghcr.io/devicechain-io/charts/devicechain-fleet`. [Verifica la versión](./verifying-releases.md#script)
+antes de instalarlo. Asigna a `TAG` la etiqueta de la versión verificada (por ejemplo, `v1.18.0`)
+y a `FLEET_CHART_DIGEST` y `OPERATOR_DIGEST` los digests verificados `sha256:...` de
+`charts/devicechain-fleet` y `operator`, respectivamente.
 
 ```bash
-helm install devicechain-fleet deploy/helm/devicechain-fleet \
-  --namespace dc-fleet --create-namespace \
-  --set image.tag=v<X.Y.Z>
+helm install devicechain-fleet "oci://ghcr.io/devicechain-io/charts/devicechain-fleet@$FLEET_CHART_DIGEST" \
+  --kube-context <management-context> --namespace dc-fleet --create-namespace \
+  --set-string "image.tag=$TAG" --set-string "image.digest=$OPERATOR_DIGEST"
 ```
+
+Para instalar desde el código fuente de la misma versión, usa `deploy/helm/devicechain-fleet` como ruta del chart y conserva los mismos ajustes de imagen.
 
 ## Comprobarlo {#verify}
 
@@ -83,7 +88,7 @@ El gestor de flota escribe una línea de registro cada vez que observa el regist
 Ejecutar `dcctl fleet-manager install` de nuevo actualiza la misma release. Antes de cambiar nada,
 rechaza:
 
-- un `FleetManager` que este comando no instaló;
+- un `FleetManager` que no pertenece a una release de Helm `devicechain-fleet`;
 - un gestor de flota instalado en otro namespace (indica ese `--namespace` o desinstálalo primero);
 - una release con una operación todavía en curso o interrumpida;
 - pasar a una versión anterior a la instalada;
