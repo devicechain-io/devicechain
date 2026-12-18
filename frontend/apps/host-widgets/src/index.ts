@@ -3,8 +3,8 @@
 
 // The widget composition every DeviceChain host app shares.
 //
-// ONE registry, built once from the built-in widgets plus the operator's extension list
-// (./extensions.ts), and handed -- registry AND its catalog -- to every path that touches a
+// The built-ins plus the operator's extension list (./extensions.ts) are shared.
+// A host hands its registry AND its catalog to every path that touches a
 // widget: parseDashboardDefinition(raw, { catalog }), the option validators, the renderer,
 // the editor's menu and settings, the synthetic preview and the recording player. A host that
 // parsed with no catalog would read an extension as a placeholder and never check a built-in's
@@ -15,7 +15,14 @@ import { createWidgetRegistry, type ErasedWidgetDefinition, type WidgetRegistry 
 // The built-ins WITHOUT their option docs: no host here shows an option's `doc` (the console's
 // panel reads its own message catalog), and the prose would otherwise ride in every host's first
 // download -- the replay player's size gate checks it stays out.
-import { builtinWidgetDefinitionsWithoutDocs as builtinWidgetDefinitions } from '@devicechain/widgets';
+import {
+  alarmTimelineWidget,
+  builtinWidgetDefinitionsWithoutDocs as builtinWidgetDefinitions,
+  eventLogWidget,
+  markdownWidget,
+  presenceTransitionsWidget,
+} from '@devicechain/widgets';
+import { calendarHeatmapWidget, histogramWidget } from '@devicechain/widgets/distribution';
 
 import { extensionWidgets } from './extensions';
 
@@ -32,8 +39,17 @@ let shared: WidgetRegistry | undefined;
 // hostWidgetRegistry is the deployment's registry, built on first use and then shared. A
 // registry is sealed, so sharing it carries no state.
 export function hostWidgetRegistry(): WidgetRegistry {
-  shared ??= createHostWidgetRegistry();
+  shared ??= createHostWidgetRegistry([markdownWidget, eventLogWidget, histogramWidget, calendarHeatmapWidget, alarmTimelineWidget, presenceTransitionsWidget, ...extensionWidgets]);
   return shared;
+}
+
+let replay: WidgetRegistry | undefined;
+
+// Keep the public recording player's bundle within its budget. A replay host can
+// pass a registry that includes Markdown when the recording calls for it.
+export function hostReplayWidgetRegistry(): WidgetRegistry {
+  replay ??= createHostWidgetRegistry();
+  return replay;
 }
 
 // hostWidgetCatalog is the React-free view of that registry, for parsing and headless checks.

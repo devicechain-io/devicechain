@@ -139,7 +139,7 @@ export function useBoundDevices({
     }
     const gen = ++generation.current;
     setPhase('checking');
-    void validateBinds(parsed.binds, resolverRef.current).then((check) => {
+    void validateBinds(parsed.binds, resolverRef.current as DeviceResolver, definitionRef.current).then((check) => {
       if (gen !== generation.current) return;
       setOkBinds(check.ok);
       if (parsed.issues.length === 0 && check.missing.length === 0 && check.failed.length === 0) {

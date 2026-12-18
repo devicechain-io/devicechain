@@ -60,7 +60,9 @@ const PANEL_PADDING = 0.1;
 //
 // A degenerate axis (one device, or several at the same latitude) has no span to
 // stretch across, so it centres on that axis rather than dividing by zero.
-export function projectToPanel(positions: readonly PlaceableLocation[]): PanelPoint[] {
+export function projectToPanel(positions: readonly PlaceableLocation[]): PanelPoint[];
+export function projectToPanel(positions: readonly Pick<PlaceableLocation, 'latitude' | 'longitude'>[]): PanelPoint[];
+export function projectToPanel(positions: readonly Pick<PlaceableLocation, 'latitude' | 'longitude'>[]): PanelPoint[] {
   if (positions.length === 0) return [];
 
   let minLat = Infinity;

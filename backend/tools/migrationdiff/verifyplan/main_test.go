@@ -5,6 +5,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -46,12 +47,13 @@ func TestStagePartition(t *testing.T) {
 func TestCompletedParts(t *testing.T) {
 	jobs := map[string]job{}
 	for _, version := range []string{"migrations", "migrations-pg17", "migrations-timescaledb-next"} {
-		outputs := map[string]string{}
-		for _, s := range manifest {
-			if outputs[s.part] != "" {
-				outputs[s.part] += " "
-			}
-			outputs[s.part] += s.name
+		outputs := map[string]string{
+			"schema":             "goldens coverage migration_tests guest rollout_fence instance_logins",
+			"replay":             "replay bulk_change claims_journal effect_permit protocol_storage",
+			"replay-fleet":       "replay_remaining fleetpg",
+			"planner":            "snapshot_planner",
+			"replay-count":       "bulk_change=15",
+			"replay-fleet-count": "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41",
 		}
 		jobs[version] = job{"success", outputs}
 	}
@@ -77,5 +79,54 @@ func TestCompletedParts(t *testing.T) {
 			}
 			good.Outputs[part] = stages
 		}
+	}
+}
+
+func TestReplayCompletion(t *testing.T) {
+	const witnesses = "bulk_change\nclaims_journal\neffect_permit\nprotocol_storage"
+	for _, tc := range []struct {
+		name, replayStatus, witnessStatus, replayStages, witnessStages string
+		ok                                                             bool
+	}{
+		{"both workers complete", "0", "0", "replay", witnesses, true},
+		{"replay failed", "1", "0", "replay", witnesses, false},
+		{"witness failed", "0", "1", "replay", witnesses, false},
+		{"witness status missing", "0", "", "replay", witnesses, false},
+		{"replay receipt missing", "0", "0", "", witnesses, false},
+		{"witness receipt missing", "0", "0", "replay", "", false},
+		{"incomplete witnesses", "0", "0", "replay", "bulk_change claims_journal effect_permit", false},
+		{"duplicate witness", "0", "0", "replay", witnesses + "\neffect_permit", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := replayComplete(tc.replayStatus, tc.witnessStatus, tc.replayStages, tc.witnessStages)
+			if (err == nil) != tc.ok {
+				t.Fatalf("replay completion error = %v, success expected: %t", err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestFleetPGTotal(t *testing.T) {
+	for _, tc := range []struct {
+		name, replay, fleet, want string
+	}{
+		{"both receipts", "bulk_change=15", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", ""},
+		{"missing shard", "", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", "missing FleetPG counts"},
+		{"missing package", "bulk_change=15", "schema=11 provider=23 writerslot=59 opjournal=14", "missing FleetPG counts"},
+		{"duplicate package", "bulk_change=15", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41 schema=11", "invalid FleetPG count"},
+		{"zero", "bulk_change=0", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", "invalid FleetPG count"},
+		{"malformed", "bulk_change=missing", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", "invalid FleetPG count"},
+		{"wrong shard", "bulk_change=15 schema=11", "provider=23 writerslot=59 opjournal=14 commitpoint=41", "invalid FleetPG count"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fleetPGTotal(map[string]string{"replay-count": tc.replay, "replay-fleet-count": tc.fleet})
+			if tc.want == "" {
+				if err != nil || got != 163 {
+					t.Fatalf("got %d, %v; want 163 passes across both replay parts", got, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v; want %q", err, tc.want)
+			}
+		})
 	}
 }

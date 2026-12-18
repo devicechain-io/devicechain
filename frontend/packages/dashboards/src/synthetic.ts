@@ -416,6 +416,18 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
     return { status: 'sent', token: 'syn-dispatch' };
   }
 
+  async rawMeasurementValues(
+    _deviceToken: string,
+    name: string,
+    bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>,
+  ): Promise<{ values: number[]; truncated: boolean }> {
+    const start = Date.parse(bounds.startTime);
+    const end = Date.parse(bounds.endTime);
+    const walk = new Map<string, number>();
+    const values = Array.from({ length: 120 }, (_, i) => this.valueFor(name, start + (end - start) * i / 119, walk));
+    return { values, truncated: false };
+  }
+
   // bucketMeasurements answers with ONE bucket per measurement spanning the window, folded from a
   // synthetic reading per interval, so a preview stat reads something the waveform actually did
   // (a minimum and maximum inside [min, max]).
@@ -427,11 +439,12 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
     // interval, aligned on the epoch as the store's are; one as wide as the window gets the single
     // bucket below.
     const width = window.intervalSeconds * 1000;
-    if (width > 0 && width < to - from) {
+    const daily = window.intervalSeconds === 86_400;
+    if (daily || (width > 0 && width < to - from)) {
       // Past the cap the OLDEST buckets go: a table lists newest first and a trend ends at now, so the
       // preview keeps the end of the window, as the screen does.
       const aligned = Math.floor(from / width) * width;
-      const total = Math.ceil((to - aligned) / width);
+      const total = daily ? Math.floor((to - aligned) / width) + 1 : Math.ceil((to - aligned) / width);
       const count = Math.min(total, MAX_PREVIEW_BUCKETS);
       const first = aligned + (total - count) * width;
       return names.flatMap((name) => {
@@ -439,7 +452,9 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
         return Array.from({ length: count }, (_, i) => {
           const start = first + i * width;
           // Six instants inside the bucket, never the next bucket's start.
-          const values = Array.from({ length: 6 }, (_v, j) => this.valueFor(name, start + (width * j) / 6, walk));
+          const sampleStart = daily ? Math.max(start, from) : start;
+          const sampleEnd = daily ? Math.min(start + width, to) : start + width;
+          const values = Array.from({ length: 6 }, (_v, j) => this.valueFor(name, sampleStart + (sampleEnd - sampleStart) * j / 6, walk));
           const sum = values.reduce((a, v) => a + v, 0);
           return { bucketStart: new Date(start).toISOString(), name, avg: sum / values.length, min: Math.min(...values), max: Math.max(...values), sum, count: values.length };
         });

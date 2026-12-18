@@ -116,6 +116,11 @@ done
 
 gate() { bash "$tmp/hack/check-ci-gate-complete.sh"; }
 cp "$workflow" "$tmp/$workflow"
+# The gate reads the fleet-runner test names from the sources to prove each runs in exactly one leg.
+for pkg in tofurun tofurun/slotfence; do
+  mkdir -p "$tmp/backend/fleet/$pkg"
+  cp backend/fleet/$pkg/*_test.go "$tmp/backend/fleet/$pkg/"
+done
 gate
 for mutation in '/^      - integration$/d' '/^      - integration-pg17$/d' \
   '/^  integration:$/a\    continue-on-error: true'; do

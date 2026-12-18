@@ -281,7 +281,10 @@ function listRow(type: WidgetType, key: string, side: Side): Row {
   const row: Row = {};
   const item = listSpec(type, key).item;
   Object.entries(item).forEach(([field, spec], i) => {
-    if (spec.kind === 'number') row[field] = (side === 'written' ? 40 : 70) + 3 * i + schemaOrder(type).indexOf(key);
+    if (spec.kind === 'number') {
+      const distinct = (side === 'written' ? 40 : 70) + 3 * i + schemaOrder(type).indexOf(key);
+      row[field] = spec.min === 0 && spec.max === 1 && !spec.integer ? distinct / 100 : distinct;
+    }
     else if (spec.kind === 'enum') row[field] = spec.values[choiceIndex(spec.values.length, side)];
     else if (spec.kind === 'string') row[field] = `${side === 'written' ? 'w' : 's'}-${key}-${field}`;
     else row[field] = true;

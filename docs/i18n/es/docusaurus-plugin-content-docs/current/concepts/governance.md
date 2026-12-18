@@ -41,7 +41,7 @@ El endpoint de ingesta HTTP toma el inquilino de la ruta de la petición, antes 
 
 Aun así, cualquiera que pueda llegar al puerto HTTP y conozca el nombre de un inquilino puede agotar la asignación HTTP de ese inquilino, porque la credencial del dispositivo solo se comprueba después de admitir la petición. La asignación se cuenta en lecturas, y las lecturas de una petición se cobran antes de comprobar su credencial, así que bastan pocas peticiones: con el valor por defecto de la plataforma, unas cuatro peticiones por segundo de 256 lecturas cada una son suficientes. Dentro de la asignación HTTP, un nombre de inquilino obtiene una asignación propia solo si el plano de control lo ha confirmado, o de un conjunto fijo de 1024. Pasado ese conjunto, todos esos nombres comparten una única asignación con el valor por defecto de la plataforma, y se dispara la alerta `RateLimiterOverflowInUse`.
 
-El conjunto acota la memoria del servicio, no el total admitido entre nombres inventados: entre ellos se puede admitir hasta 1024 veces el valor por defecto de la plataforma.
+Los nombres de inquilino sin confirmar en HTTP pueden usar hasta 1024 depósitos individuales más uno compartido para los nombres que excedan ese límite. Cada depósito tiene la cuota predeterminada de la plataforma.
 
 El tráfico MQTT, NATS y LwM2M procede de un origen autenticado o en el que el operador decidió confiar, y siempre obtiene su propia asignación:
 

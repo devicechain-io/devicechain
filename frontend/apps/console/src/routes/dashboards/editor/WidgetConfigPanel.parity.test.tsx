@@ -44,6 +44,11 @@ afterEach(cleanup);
 // ---- The legacy tables, as the console held them ------------------------------
 
 const LEGACY_LABEL: Record<string, string> = {
+  exactSeed: 'widgetLabelExactSeed',
+  previousPeriodDelta: 'widgetLabelPreviousPeriod',
+  bucketStatistic: 'widgetLabelBucketStatistic',
+  bucketResolution: 'widgetLabelBucketResolution',
+  timeBrush: 'widgetLabelTimeBrush',
   title: 'widgetLabelTitle',
   text: 'widgetLabelText',
   url: 'widgetLabelImageUrl',
@@ -56,6 +61,10 @@ const LEGACY_LABEL: Record<string, string> = {
   max: 'widgetLabelMax',
   precision: 'widgetLabelPrecision',
   measurement: 'widgetLabelMeasurement',
+  colorBy: 'widgetMapColour',
+  rotateByHeading: 'widgetMapHeading',
+  labelMeasurement: 'widgetMapLabelMeasurement',
+  showInstalledLocations: 'widgetMapInstalledLocations',
   window: 'widgetLabelWindow',
   windowSeconds: 'widgetLabelWindowSeconds',
   staleAfterSeconds: 'widgetLabelStaleAfter',
@@ -105,9 +114,21 @@ const LEGACY_LABEL: Record<string, string> = {
   symbol: 'widgetLabelScadaSymbol',
   // Appended with the status grid.
   worstFirst: 'widgetLabelWorstFirst',
+  openBoard: 'widgetLabelOpenBoard',
+  openBoardSlot: 'widgetLabelOpenBoardSlot',
+  // Appended with command review.
+  confirmBeforeSend: 'widgetLabelCommandConfirmation',
+  actualMeasurement: 'widgetLabelCommandActualMeasurement',
 };
 
 const LEGACY_HINT: Record<string, string | null> = {
+  exactSeed: 'widgetHintExactSeed',
+  confirmBeforeSend: 'widgetHintCommandConfirmation',
+  actualMeasurement: 'widgetHintCommandActualMeasurement',
+  previousPeriodDelta: 'widgetHintPreviousPeriod',
+  bucketStatistic: 'widgetHintBucketStatistic',
+  bucketResolution: 'widgetHintBucketResolution',
+  timeBrush: 'widgetHintTimeBrush',
   title: null,
   text: null,
   url: null,
@@ -120,6 +141,9 @@ const LEGACY_HINT: Record<string, string | null> = {
   max: null,
   precision: 'widgetHintPrecision',
   measurement: 'widgetHintMeasurement',
+  rotateByHeading: 'widgetMapHeadingHint',
+  labelMeasurement: 'widgetMapLabelMeasurementHint',
+  showInstalledLocations: 'widgetMapInstalledLocationsHint',
   window: 'widgetHintWindow',
   windowSeconds: 'widgetHintWindowSeconds',
   staleAfterSeconds: 'widgetHintStaleAfter',
@@ -172,6 +196,21 @@ const LEGACY_HINT_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>>
 };
 
 const LEGACY_ENUM_VALUE: Record<string, string> = {
+  'bucketStatistic:avg': 'widgetStatAvg',
+  'bucketStatistic:min': 'widgetStatMin',
+  'bucketStatistic:max': 'widgetStatMax',
+  'bucketStatistic:sum': 'widgetStatSum',
+  'bucketStatistic:count': 'widgetStatCount',
+  'bucketResolution:60': 'widgetBucketOneMinute',
+  'bucketResolution:300': 'widgetBucketFiveMinutes',
+  'bucketResolution:900': 'widgetBucketFifteenMinutes',
+  'bucketResolution:3600': 'widgetBucketOneHour',
+  'bucketResolution:21600': 'widgetBucketSixHours',
+  'bucketResolution:86400': 'widgetBucketOneDay',
+  'colorBy:none': 'widgetMapColourNone',
+  'colorBy:measurement': 'widgetMapColourMeasurement',
+  'colorBy:alarmSeverity': 'widgetMapColourAlarmSeverity',
+  'colorBy:presence': 'widgetMapColourPresence',
   'state:ACTIVE': 'widgetAlarmStateActive',
   'state:CLEARED': 'widgetAlarmStateCleared',
   'severity:CRITICAL': 'widgetAlarmSeverityCritical',
@@ -222,6 +261,9 @@ const LEGACY_ENUM_VALUE: Record<string, string> = {
 };
 
 const LEGACY_ENUM_PLACEHOLDER: Record<string, string> = {
+  bucketStatistic: 'widgetPlaceholderDefault',
+  bucketResolution: 'widgetBucketAuto',
+  colorBy: 'widgetPlaceholderDefault',
   state: 'widgetPlaceholderAny',
   severity: 'widgetPlaceholderAny',
   acknowledged: 'widgetPlaceholderAny',

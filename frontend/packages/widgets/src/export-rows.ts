@@ -16,6 +16,8 @@ import { viewerLocale, type WidgetExportCell, type WidgetExportTable } from '@de
 
 import { cellFor, deviceLabel, sortMembers, type SortKey } from './fleet-model';
 import { bucketLabel, roundTo, stamp } from './history-model';
+import { aggregateStrings } from './aggregate-strings';
+import type { BucketStat } from './reading-options';
 
 interface ExportWords {
   time: string;
@@ -79,6 +81,7 @@ export interface SamplesExportInputs {
   // What the file is called after: the widget's title, else its device.
   subject: string;
   samples: readonly MeasurementSample[];
+  statistic?: BucketStat;
   unit?: string;
   precision?: number;
   // The first heading of the series column: the measurement (one device) or the device (a compare).
@@ -95,7 +98,11 @@ export function samplesExport(i: SamplesExportInputs): WidgetExportTable {
     .filter((s) => s.value !== null && s.occurredTime && !Number.isNaN(Date.parse(s.occurredTime)))
     .map((s) => ({ s, at: Date.parse(s.occurredTime as string) }))
     .sort((a, b) => a.at - b.at || (a.s.name < b.s.name ? -1 : a.s.name > b.s.name ? 1 : 0));
-  const basis = (s: MeasurementSample): string => (s.bucketSeconds !== undefined ? w.average(bucketLabel(s.bucketSeconds)) : w.reading);
+  const basis = (s: MeasurementSample): string => {
+    if (s.bucketSeconds === undefined) return w.reading;
+    const width = bucketLabel(s.bucketSeconds);
+    return i.statistic && i.statistic !== 'avg' ? `${aggregateStrings().stats[i.statistic]} · ${width}` : w.average(width);
+  };
   // The file says what it holds: the buckets' widths and whether live readings are in it.
   const kinds = [...new Set(points.map(({ s }) => basis(s)))];
   const first = points[0]?.s.occurredTime;
@@ -115,6 +122,11 @@ export interface FleetExportInputs {
   // The measurement columns as the table shows them, in order, with their formats.
   columns: ReadonlyArray<{ name: string; heading: string; precision?: number }>;
   sort: SortKey;
+  details?: {
+    headings: readonly string[];
+    orderedMembers: readonly FleetMember[];
+    cells(member: FleetMember): readonly WidgetExportCell[];
+  };
 }
 
 // The fleet table, wide: a row per device in the order on screen (all of them, not the page), the
@@ -122,19 +134,20 @@ export interface FleetExportInputs {
 // cell with no reading is empty; the table says why on screen, and an empty cell is never a zero.
 export function fleetExport(i: FleetExportInputs): WidgetExportTable {
   const w = words();
-  const rows = sortMembers(i.members, i.sort).map((m): WidgetExportCell[] => [
+  const rows = (i.details?.orderedMembers ?? sortMembers(i.members, i.sort)).map((m): WidgetExportCell[] => [
     deviceLabel(m),
     m.token,
     ...i.columns.flatMap((c) => {
       const cell = cellFor(m, c.name);
       return cell.kind === 'value' ? [roundTo(cell.value, c.precision), isoOrEmpty(cell.sample.occurredTime)] : [null, null];
     }),
+    ...(i.details?.cells(m) ?? []),
   ]);
   // A fleet past what the resolver read says so in the name, as the table does on screen.
   const partial = i.members.length < i.total ? `first-${i.members.length}-of-${i.total}` : undefined;
   return {
     name: [i.subject, w.latest, partial, stamp(new Date().toISOString())].filter(Boolean).join('-'),
-    columns: [w.device, w.deviceToken, ...i.columns.flatMap((c) => [`${c.heading} (${w.latest})`, `${c.heading} ${w.readingTime}`])],
+    columns: [w.device, w.deviceToken, ...i.columns.flatMap((c) => [`${c.heading} (${w.latest})`, `${c.heading} ${w.readingTime}`]), ...(i.details?.headings ?? [])],
     rows,
   };
 }

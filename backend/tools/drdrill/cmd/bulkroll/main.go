@@ -468,6 +468,9 @@ func check(dir, stage string, candidate bool) (failures, error) {
 }
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "check-snapshot-roll" {
+		os.Exit(checkSnapshotRoll(os.Args[2], os.Args[3], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) == 4 && os.Args[1] == "check-snapshot" {
 		os.Exit(checkSnapshotFiles(os.Args[2], os.Args[3], os.Stdout, os.Stderr))
 	}
@@ -480,7 +483,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 4 || (os.Args[1] != "check" && os.Args[1] != "check-v2") {
-		fmt.Fprintln(os.Stderr, "usage: bulkroll key TENANT ID | check|check-v2 DIR base|old|new|held|first|final | check-snapshot BUNDLE EXPECTED")
+		fmt.Fprintln(os.Stderr, "usage: bulkroll key TENANT ID | check|check-v2 DIR base|old|new|held|first|final | check-snapshot|check-snapshot-roll BUNDLE EXPECTED")
 		os.Exit(2)
 	}
 	bad, err := check(os.Args[2], os.Args[3], os.Args[1] == "check-v2")

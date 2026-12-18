@@ -142,7 +142,7 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 		if code != "" {
 			add(code, writer.Name)
 		}
-		if evidence == nil {
+		if evidence == nil && writer.Trusted {
 			// A writer that fails the full read stays unverified even if another
 			// replica supplies the store evidence. Only trusted replicas supply it:
 			// any other writer is probed, never trusted for the store.

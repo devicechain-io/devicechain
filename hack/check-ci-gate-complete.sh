@@ -28,8 +28,10 @@ esac
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
+from collections import Counter
 
 try:
     import yaml
@@ -43,6 +45,111 @@ with open(path, encoding="utf-8") as fh:
 # Reviewed job-level overrides only. Remove this exception and the override
 # after 10 consecutive green runs of the PG17 service integration job.
 advisory = {"integration-pg17"}
+
+
+def fleet_tests():
+    """Every top-level Test function in the two packages the legs cover, read from the sources."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(path)))
+    found = []
+    for pkg in ("tofurun", "tofurun/slotfence"):
+        directory = os.path.join(root, "backend", "fleet", pkg)
+        for name in sorted(os.listdir(directory)):
+            if name.endswith("_test.go"):
+                with open(os.path.join(directory, name), encoding="utf-8") as fh:
+                    found += [(pkg, m) for m in re.findall(r"^func (Test\w+)\(t \*testing\.T\)", fh.read(), re.M)]
+    return found
+
+
+def inspect_fleet_runner(jobs):
+    # The unsplit job ran every test in ./tofurun and ./tofurun/slotfence once (10 + 8 tagged tests).
+    # It is now a matrix: legs that run named tests plus one that skips those same names. Prove from
+    # the sources that every test is executed by exactly one leg, and that each leg's exact count is
+    # what the sources say it passes.
+    template = 'go test -tags fleetpg -count=1 -timeout 20m -json "-$MODE" "^($NAMES)\\$" ./tofurun ./tofurun/slotfence'
+    expected = Counter({
+        ("fleet-runner", "suite"): 1,
+        ("fleet-runner-image", "build and verify image"): 1,
+        ("fleet-runner-image", "docker run --pull never --rm fleet-runner:ci check"): 1,
+    })
+    actual = Counter()
+    for name in ("fleet-runner", "fleet-runner-image"):
+        job = jobs[name]
+        if job.get("needs") != "discover" or job.get("if") != "needs.discover.outputs.fleet_runner == 'true'":
+            raise ValueError(f"{name} must follow the fleet-runner plan")
+        for step in job["steps"]:
+            commands = [line.strip() for line in step.get("run", "").splitlines()
+                        if line.strip().startswith("go test ")
+                        or (line.strip().startswith("docker run ") and "fleet-runner:ci" in line)]
+            if name == "fleet-runner" and commands:
+                if len(commands) != 1 or not commands[0].startswith(template) \
+                        or "| ../../hack/check-fleetpg-count.sh TestFleetPG 1 \"$TOP\"" not in commands[0]:
+                    raise ValueError(f"fleet-runner suite command changed: {commands}")
+                if step.get("env", {}).get("MODE") != "${{ matrix.mode }}" \
+                        or step["env"].get("NAMES") != "${{ matrix.names }}" or step["env"].get("TOP") != "${{ matrix.top }}":
+                    raise ValueError("fleet-runner suite must take its mode, names and count from the matrix")
+                commands = ["suite"]
+            if step.get("uses", "").startswith("docker/build-push-action@"):
+                inputs = step.get("with", {})
+                if (inputs.get("file") != "${{ steps.context.outputs.path }}/backend/fleet/tofurun/image/Dockerfile"
+                        or inputs.get("no-cache-filters") != "verify" or inputs.get("load") is not True
+                        or inputs.get("tags") != "fleet-runner:ci" or "target" in inputs):
+                    raise ValueError("fleet-runner must build the final image and execute the verify stage")
+                commands.append("build and verify image")
+            if commands and ("if" in step or step.get("continue-on-error", False) is not False):
+                raise ValueError(f"{name} checks must execute and block ci-complete")
+            actual.update((name, command) for command in commands)
+    if actual != expected:
+        raise ValueError(f"fleet-runner inventory mismatch: missing {list((expected - actual).elements())}, "
+                         f"extra {list((actual - expected).elements())}")
+    legs = jobs["fleet-runner"].get("strategy", {}).get("matrix", {}).get("include", [])
+    if jobs["fleet-runner"]["strategy"].get("fail-fast") is not False or "exclude" in jobs["fleet-runner"]["strategy"]["matrix"]:
+        raise ValueError("fleet-runner legs must all run and none may be excluded")
+    if [leg.get("leg") for leg in legs] != sorted({leg.get("leg") for leg in legs}) or len(legs) < 2:
+        raise ValueError("fleet-runner legs must be uniquely named")
+    tests = fleet_tests()
+    known = {name for _, name in tests}
+    runs = Counter()
+    for leg in legs:
+        names = leg.get("names", "").split("|")
+        if leg.get("mode") not in ("run", "skip") or "" in names or len(set(names)) != len(names):
+            raise ValueError(f"fleet-runner leg {leg.get('leg')} has a malformed mode or name list")
+        if set(names) - known:
+            raise ValueError(f"fleet-runner leg {leg['leg']} names tests that do not exist: {sorted(set(names) - known)}")
+        executed = [name for name in known if (name in names) == (leg["mode"] == "run")]
+        runs.update(executed)
+        want = sum(1 for name in executed if name.startswith("TestFleetPG"))
+        if leg.get("top") != want:
+            raise ValueError(f"fleet-runner leg {leg['leg']} expects {leg.get('top')} tagged tests but the sources give {want}")
+    bad = {name: runs[name] for name in known if runs[name] != 1}
+    if bad:
+        raise ValueError(f"fleet-runner tests not executed exactly once across the legs: {bad}")
+
+
+def inspect_go_race(jobs):
+    race = jobs["go-race"]
+    if (race.get("needs") != "discover"
+            or race.get("if") != "github.event_name == 'pull_request' && needs.discover.outputs.go_race_legs != '[]'"
+            or race.get("strategy") != {"fail-fast": False,
+                                        "matrix": {"entry": "${{ fromJson(needs.discover.outputs.go_race_legs) }}"}}):
+        raise ValueError("go-race must run the exact PR plan in parallel with go")
+    command = 'bash hack/go-ci-race.sh "$MODULE" "$RUNNER_TEMP/leg-args" "$RUNNER_TEMP"'
+    race_steps = [step for step in race["steps"] if step.get("run") == command]
+    if (len(race_steps) != 1 or "if" in race_steps[0]
+            or race_steps[0].get("env") != {"MODULE": "${{ matrix.entry.module }}",
+                                             "DC_RACE_SCOPE": "${{ matrix.entry.race_scope }}",
+                                             "RACE_PKGS": "${{ matrix.entry.race_pkgs }}"}
+            or any(step.get("continue-on-error", False) is not False for step in race["steps"]
+                   if step.get("id") != "go-cache")):
+        raise ValueError("each PR race leg must enforce the D23 command once with the planned scope")
+    plain = [step for step in jobs["go"]["steps"] if step.get("name") == "go test"]
+    if (len(plain) != 1 or plain[0].get("if") != "${{ !matrix.entry.batch && steps.warm.outputs.skip != 'true' }}"
+            or plain[0].get("continue-on-error", False) is not False):
+        raise ValueError("the plain go test step must run on every event for every unbatched leg and block the job")
+    inline = [step for step in jobs["go"]["steps"] if step.get("run") == command]
+    if (len(inline) != 1 or inline[0].get("if") !=
+            "${{ !matrix.entry.batch && !matrix.entry.parallel_race && steps.warm.outputs.skip != 'true' }}"
+            or inline[0].get("continue-on-error", False) is not False):
+        raise ValueError("each Go leg must run race inline or on the separate runner exactly once")
 
 
 def inspect(jobs):
@@ -72,6 +179,8 @@ def inspect(jobs):
     for job in ("sim-traffic", "demo-platform", "demo-hud", "towerpulse-model", "harborpulse-model", "video-capture"):
         if jobs[job].get("needs") != "discover" or jobs[job].get("if") != "needs.discover.outputs.demo_checks != 'false'":
             raise ValueError(f"{job} must run unless explicitly excluded by discover")
+    inspect_fleet_runner(jobs)
+    inspect_go_race(jobs)
     versions = {"migrations", "migrations-pg17", "migrations-timescaledb-next"}
     checker = jobs["migrations-complete"]
     if set(checker["needs"]) != versions | {"discover"}:
@@ -84,9 +193,11 @@ def inspect(jobs):
     for name in versions:
         matrix = jobs[name]["strategy"]["matrix"]
         parts = matrix.get("part", [])
-        if set(matrix) != {"part"} or not parts or len(set(parts)) != len(parts):
+        if set(matrix) != {"part"} or sorted(parts) != ["planner", "replay", "replay-fleet", "schema"]:
             raise ValueError(f"{name} must schedule each part exactly once")
         outputs = {part: "${{ steps.verify.outputs." + part + " }}" for part in parts}
+        outputs.update({part + "-count": "${{ steps.verify.outputs." + part + "-count }}"
+                        for part in ("replay", "replay-fleet")})
         if jobs[name].get("outputs") != outputs:
             raise ValueError(f"{name} must publish a separate verdict for every matrix part")
     verdict = checker["steps"][-1]
@@ -96,9 +207,14 @@ def inspect(jobs):
         raise ValueError("migration verdict must check the completed stages from all needs")
     steps = gate.get("steps") or []
     verdicts = [step for step in steps if "run" in step]
-    if [step.get("name") for step in verdicts] != ["every job succeeded", "Verify full race coverage"]:
-        raise ValueError("expected both ci-complete verdicts")
-    step, race = verdicts
+    if [step.get("name") for step in verdicts] != ["every job succeeded", "Verify split Go coverage", "Verify full race coverage"]:
+        raise ValueError("expected ci-complete job, split Go and full-race verdicts")
+    step, split, race = verdicts
+    if (split.get("if") != "github.event_name == 'pull_request' && needs.discover.outputs.go_race_legs != '[]'"
+            or split.get("continue-on-error", False) is not False
+            or split.get("env") != {"GO_RACE_LEGS": "${{ needs.discover.outputs.go_race_legs }}"}
+            or split["run"] != 'python3 -I hack/ci-go-batch.py verify-pr-race "$RUNNER_TEMP/race-evidence"'):
+        raise ValueError("split PR legs must verify both recorded results")
     if (race.get("if") != "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
             or race.get("continue-on-error", False) is not False
             or race["run"] != 'python3 -I hack/ci-go-batch.py verify-race "$RUNNER_TEMP/race-evidence"'):
@@ -124,6 +240,17 @@ def exercise(script):
         ("cancellation", "go", "cancelled", {"draft": "false"}, False),
         ("unexpected skip", "go", "skipped", {"draft": "false", "go_legs": "[{}]"}, False),
         ("missing plan", "go", "skipped", {"draft": "false"}, False),
+        ("race planned skip", "go-race", "skipped", {"draft": "false", "go_race_legs": "[]"}, True),
+        ("race unexpected skip", "go-race", "skipped", {"draft": "false", "go_race_legs": "[{}]"}, False),
+        ("race missing plan", "go-race", "skipped", {"draft": "false"}, False),
+        ("race result missing", "go-race", None, {"draft": "false", "go_race_legs": "[{}]"}, False),
+        ("plain result missing", "go", None, {"draft": "false", "go_legs": "[{}]"}, False),
+        ("race failure", "go-race", "failure", {"draft": "false", "go_race_legs": "[{}]"}, False),
+        ("race cancellation", "go-race", "cancelled", {"draft": "false", "go_race_legs": "[{}]"}, False),
+        ("fleet tests planned skip", "fleet-runner", "skipped", {"draft": "false", "fleet_runner": "false"}, True),
+        ("fleet image planned skip", "fleet-runner-image", "skipped", {"draft": "false", "fleet_runner": "false"}, True),
+        ("fleet image unexpected skip", "fleet-runner-image", "skipped", {"draft": "false", "fleet_runner": "true"}, False),
+        ("fleet image missing plan", "fleet-runner-image", "skipped", {"draft": "false"}, False),
         ("demo planned", "towerpulse-model", "skipped", {"draft": "false", "demo_checks": "false"}, True),
         ("demo required", "towerpulse-model", "skipped", {"draft": "false", "demo_checks": "true"}, False),
         ("demo missing plan", "harborpulse-model", "skipped", {"draft": "false"}, False),
@@ -147,7 +274,10 @@ def exercise(script):
     ]:
         needs = {name: {"result": "success", "outputs": {}} for name in jobs if name != "ci-complete"}
         needs["discover"]["outputs"] = outputs
-        needs[job]["result"] = result
+        if result is None:
+            del needs[job]
+        else:
+            needs[job]["result"] = result
         proc = subprocess.run([bash, "-e", "-s"], input=script, text=True, encoding="utf-8",
                               env=dict(os.environ, NEEDS=json.dumps(needs)),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
@@ -159,10 +289,48 @@ def exercise(script):
 
 def self_test():
     # Plant each defect alone in a fresh copy of the real workflow.
+    def fleet_leg(j, leg):
+        return next(x for x in j["fleet-runner"]["strategy"]["matrix"]["include"] if x["leg"] == leg)
+
+    def suite_step(j):
+        return next(s for s in j["fleet-runner"]["steps"] if s.get("name", "").startswith("runner suite"))
+
     for label, mutate in [
         ("unguarded job", lambda j, g: g["needs"].remove("go")),
+        ("plain go test skipped on the queue", lambda j, g: next(
+            s for s in j["go"]["steps"] if s.get("name") == "go test").update(
+            {"if": "${{ github.event_name != 'merge_group' && !matrix.entry.batch && steps.warm.outputs.skip != 'true' }}"})),
+        ("plain go test tolerated", lambda j, g: next(
+            s for s in j["go"]["steps"] if s.get("name") == "go test").update({"continue-on-error": True})),
+        ("unguarded Go race job", lambda j, g: g["needs"].remove("go-race")),
+        ("serialized Go race job", lambda j, g: j["go-race"].update(needs=["discover", "go"])),
+        ("omitted matrix race command", lambda j, g: next(
+            s for s in j["go-race"]["steps"] if s.get("name") == "Run the planned D23 race"
+        ).update(run="true")),
+        ("duplicate matrix race command", lambda j, g: j["go-race"]["steps"].append(next(
+            s for s in j["go-race"]["steps"] if s.get("name") == "Run the planned D23 race"))),
+        ("conditional matrix race command", lambda j, g: next(
+            s for s in j["go-race"]["steps"] if s.get("name") == "Run the planned D23 race"
+        ).update({"if": "false"})),
+        ("no-op split Go verification", lambda j, g: g["steps"][-2].update(run="true")),
+        ("unguarded fleet image leg", lambda j, g: g["needs"].remove("fleet-runner-image")),
+        ("omitted fleet test", lambda j, g: fleet_leg(j, "a").update(
+            names="|".join(fleet_leg(j, "a")["names"].split("|")[1:]))),
+        ("duplicated fleet test", lambda j, g: fleet_leg(j, "b").update(
+            names=fleet_leg(j, "b")["names"] + "|" + fleet_leg(j, "a")["names"].split("|")[0])),
+        ("dropped fleet leg", lambda j, g: j["fleet-runner"]["strategy"]["matrix"]["include"].pop(0)),
+        ("fleet leg count unchecked", lambda j, g: fleet_leg(j, "c").update(top=1)),
+        ("fleet leg tolerated", lambda j, g: j["fleet-runner"]["strategy"].update({"fail-fast": True})),
+        ("cached fleet image verification", lambda j, g: next(
+            s["with"] for s in j["fleet-runner-image"]["steps"] if "no-cache-filters" in s.get("with", {})
+        ).pop("no-cache-filters")),
+        ("fleet runtime check can pull a tag", lambda j, g: next(
+            s for s in j["fleet-runner-image"]["steps"] if s.get("name") == "Check the final runner image"
+        ).update(run="docker run --rm fleet-runner:ci check")),
         ("unguarded migration receipt check", lambda j, g: g["needs"].remove("migrations-complete")),
-        ("duplicate migration part", lambda j, g: j["migrations"]["strategy"]["matrix"]["part"].append("replay")),
+        ("omitted replay shard", lambda j, g: j["migrations"]["strategy"]["matrix"]["part"].remove("replay-fleet")),
+        ("duplicate replay shard", lambda j, g: j["migrations"]["strategy"]["matrix"]["part"].append("replay-fleet")),
+        ("missing replay shard count", lambda j, g: j["migrations"]["outputs"].pop("replay-fleet-count")),
         ("no-op migration receipt check", lambda j, g: j["migrations-complete"]["steps"][-1].update(run="true")),
         ("unguarded PostgreSQL 17 migrations job", lambda j, g: g["needs"].remove("migrations-pg17")),
         ("unguarded PostgreSQL 16 migrations job", lambda j, g: g["needs"].remove("migrations")),

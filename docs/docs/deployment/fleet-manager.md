@@ -85,8 +85,11 @@ The fleet manager writes a log line each time it observes the `FleetManager` rec
 
 ## Run it again {#rerun}
 
-Running `dcctl fleet-manager install` again upgrades the same release. It refuses, before changing
-anything:
+For an observer-only installation, rerun `dcctl fleet-manager install` to upgrade the same release.
+For a provider-enabled release, use `helm upgrade` and pass your provider values file again,
+including `provider.enabled: true` and the provider image digest for the target release.
+
+`dcctl fleet-manager install` refuses the following before changing anything:
 
 - a `FleetManager` that does not belong to a `devicechain-fleet` Helm release;
 - a fleet manager installed in another namespace (pass that `--namespace`, or uninstall it first);
