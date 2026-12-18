@@ -39,6 +39,25 @@ type Certifier struct {
 	ClusterKey    *rsa.PublicKey
 }
 
+// Lifecycle is UM's current state of the tenant row. Any other value, such as
+// a standing fence, certifies nothing.
+type Lifecycle string
+
+const (
+	TenantActive  Lifecycle = "ACTIVE"
+	TenantPurging Lifecycle = "PURGING"
+)
+
+// certifies lets a tenant being purged close its gate and settle what is
+// outstanding. Nothing new may start for it.
+func (l Lifecycle) certifies(op h.Operation) bool {
+	switch op {
+	case h.OpSeal, h.OpDrained, h.OpDecision, h.OpSettle, h.OpGetAttempt, h.OpInspect, h.OpReconcile, h.OpStatus:
+		return l == TenantActive || l == TenantPurging
+	}
+	return l == TenantActive
+}
+
 // Grant is UM's independently authorized snapshot, never request data. UM must
 // obtain it from current tenant lifecycle, release and pod/boot registration
 // and owner policy for this operation. ValidUntil bounds that authorization.
@@ -52,7 +71,7 @@ type Grant struct {
 	PublicKey      ed25519.PublicKey
 	Tenant         string
 	Incarnation    uint
-	Active         bool
+	Lifecycle      Lifecycle
 	Operation      h.Operation
 	Audience       string
 	ValidUntil     time.Time
@@ -106,7 +125,7 @@ func (i Certifier) authenticate(token string, g Grant, now time.Time) (time.Time
 // Certify signs only a scoped boot key. A service token with the right
 // subject and authorities cannot substitute for the projection.
 func (i Certifier) Certify(token string, g Grant, now time.Time) (h.Certification, error) {
-	if i.Key == nil || !validRSA(&i.Key.PublicKey) || i.Issuer == "" || !g.Active ||
+	if i.Key == nil || !validRSA(&i.Key.PublicKey) || i.Issuer == "" || !g.Lifecycle.certifies(g.Operation) ||
 		!g.ValidUntil.After(now) || len(g.PublicKey) != ed25519.PublicKeySize ||
 		g.Producer.KeyID != BootKeyID(g.PublicKey) {
 		return h.Certification{}, ErrWorkload

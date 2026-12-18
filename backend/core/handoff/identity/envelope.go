@@ -28,14 +28,16 @@ var (
 
 type message interface {
 	h.Intent | h.Drained | h.Decision | h.ReserveRequest | h.Reservation |
-		h.Send | h.Authorization | h.Settlement | h.Binding | h.Status
+		h.Send | h.Authorization | h.Settlement | h.Binding | h.Status |
+		h.AttemptQuery | h.Reconciliation
 }
 
 // Expected comes from local trust, the addressed workload and locked owner
 // state. Never populate it from the envelope being checked. Binding is the
 // first request in an ordered batch. Attempts pins every begin or settlement.
 // Replies must name the local Holder. Parent hashes are of signed envelopes.
-// Send is the local signed begin being answered by an Authorization.
+// Send is the local signed begin being answered by an Authorization. Query is
+// the local read being answered by a Status. Without one no nonce is accepted.
 type Expected struct {
 	Issuer      string
 	Key         *rsa.PublicKey
@@ -49,6 +51,7 @@ type Expected struct {
 	DrainedHash h.Digest
 	SendHash    h.Digest
 	Send        *h.Envelope[h.Send]
+	Query       *h.AttemptQuery
 }
 
 // The v2 canonical form is compact Go JSON of the frozen structs, in declared
@@ -137,7 +140,8 @@ func Verify[T message](ctx context.Context, e h.Envelope[T], want Expected, now 
 		!validBinding(want.Binding) || !want.matches(e.Body) {
 		return h.Digest{}, ErrBinding
 	}
-	if holderRequest(c.Operation) && c.Producer.Workload != cd {
+	// Every caller of CD but its own process and DM needs its own service token.
+	if c.Audience == cd && c.Producer.Workload != cd && c.Producer.Workload != dm {
 		claims, ok := auth.ClaimsFromContext(ctx)
 		if !ok || claims.TokenType != auth.TokenTypeService || claims.Subject != c.Producer.Workload ||
 			auth.IsAgentOrigin(claims) || auth.Authorize(ctx, auth.CommandClaim) != nil {

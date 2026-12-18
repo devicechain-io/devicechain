@@ -121,14 +121,11 @@ func TestSealDrainDecision(t *testing.T) {
 	require.ErrorIs(t, err, ErrBinding)
 	decision = h.Decision{Intent: i, SealHash: sealHash, Kind: h.Cancelled}
 	cancelled, _ := roundTrip(t, f.ctx, f, owner, key, decision, decisionWant)
-	// A cancellation installs no claim, and a commit must name one.
+	// A cancellation installs no claim.
 	for name, mutate := range map[string]func(*h.Decision){
-		"cancel claim":      func(d *h.Decision) { d.ClaimToken = "claim" },
-		"cancel generation": func(d *h.Decision) { d.Generation = 55 },
-		"cancel coverage":   func(d *h.Decision) { d.CoverageEpoch = 22 },
-		"commit no claim": func(d *h.Decision) {
-			d.Kind, d.DrainedHash, d.Generation, d.CoverageEpoch = h.Committed, drainHash, 55, 22
-		},
+		"cancel claim":       func(d *h.Decision) { d.ClaimToken = "claim" },
+		"cancel generation":  func(d *h.Decision) { d.Generation = 55 },
+		"cancel coverage":    func(d *h.Decision) { d.CoverageEpoch = 22 },
 		"no intent sequence": func(d *h.Decision) { d.Intent.OperationSequence = 0 },
 		"no request hash":    func(d *h.Decision) { d.Intent.RequestHash = h.Digest{} },
 	} {

@@ -52,8 +52,12 @@ func validScope(c h.Certification) bool {
 		return from == dm && to == cd
 	case h.OpDrained:
 		return from == cd && to == dm
-	case h.OpReserved, h.OpAuthorize, h.OpStatus:
+	case h.OpReserved, h.OpAuthorize:
 		return from == cd && transportWorkload(to)
+	case h.OpStatus:
+		return from == cd && (transportWorkload(to) || to == h.WorkloadReconciler)
+	case h.OpInspect, h.OpReconcile:
+		return from == h.WorkloadReconciler && to == cd
 	default:
 		return holderRequest(c.Operation) && transportWorkload(from) && to == cd
 	}
@@ -93,7 +97,7 @@ func matchesOperation(c h.Certification, body any) bool {
 		return b.Activation.Tenant == c.Tenant && b.Incarnation == c.Incarnation && validBinding(b)
 	}
 	attempt := func(a h.Attempt, holder h.Producer) bool {
-		return bound(a.Request.Binding) && a.Holder == holder && siteMatches(holder.Workload, a.Request) &&
+		return bound(a.Request.Binding) && a.Holder == holder && validProducer(holder) && siteMatches(holder.Workload, a.Request) &&
 			validID(a.ReservationID) && a.ReservationID != a.Request.Binding.RequestID && a.Number > 0 &&
 			a.Request.CommandToken != "" && a.WinningNonce != "" && a.CommandID > 0 && a.DeviceID > 0 &&
 			a.DeviceToken != "" && a.Point != "" && a.PayloadHash != (h.Digest{}) &&
@@ -111,11 +115,11 @@ func matchesOperation(c h.Certification, body any) bool {
 		return op == h.OpDrained && intent(b.Intent) && b.SealHash != (h.Digest{}) &&
 			b.State == h.GateDrained && b.Outstanding == h.DrainOutstanding
 	case h.Decision:
-		// COMMITTED names its claim and drain. CANCELLED installs nothing.
+		// COMMITTED names its drain and the new coordinates. Only a placement
+		// has a claim token, which DM enforces. CANCELLED installs nothing.
 		return op == h.OpDecision && intent(b.Intent) && b.SealHash != (h.Digest{}) &&
 			((b.Kind == h.Cancelled && b.ClaimToken == "" && b.Generation == 0 && b.CoverageEpoch == 0) ||
-				(b.Kind == h.Committed && b.DrainedHash != (h.Digest{}) && b.ClaimToken != "" &&
-					b.Generation > 0 && b.CoverageEpoch >= 0))
+				(b.DrainedHash != (h.Digest{}) && b.Advances(0, 0)))
 	case h.ReserveRequest:
 		return op == h.OpReserve && bound(b.Binding) && b.CommandToken != "" && siteMatches(c.Producer.Workload, b)
 	case h.Reservation:
@@ -146,14 +150,21 @@ func matchesOperation(c h.Certification, body any) bool {
 		return op == h.OpAuthorize && validProducer(b.Holder) && b.Holder.Workload == c.Audience &&
 			b.Remaining > 0 && b.SendHash != (h.Digest{})
 	case h.Settlement:
-		// Only a cancellation before begin has no signed send to name.
-		return op == h.OpSettle && attempt(b.Attempt, c.Producer) && b.EvidenceHash != (h.Digest{}) &&
-			(b.Outcome == h.DefinitiveNoSend ||
-				(b.Outcome == h.ConfirmedHandoff || b.Outcome == h.Indeterminate) && b.SendHash != (h.Digest{}))
+		return op == h.OpSettle && attempt(b.Attempt, c.Producer) && b.Valid()
+	case h.AttemptQuery:
+		return op == h.OpInspect && bound(b.Binding) && b.Valid() && validID(b.Nonce)
+	case h.Reconciliation:
+		return op == h.OpReconcile && attempt(b.Attempt, b.Attempt.Holder) && b.Valid(c.Producer)
 	case h.Binding:
 		return op == h.OpGetAttempt && bound(b)
 	case h.Status:
-		return op == h.OpStatus && b.Attempt.Holder.Workload == c.Audience && attempt(b.Attempt, b.Attempt.Holder) &&
+		// A holder reads only its own attempt, and no nonce. The reconciler
+		// reads another's, with the nonce of its query if it made one.
+		addressed := b.Attempt.Holder.Workload == c.Audience && b.Nonce == ""
+		if c.Audience == h.WorkloadReconciler {
+			addressed = b.Nonce == "" || validID(b.Nonce) && b.Nonce != b.Attempt.Request.Binding.RequestID
+		}
+		return op == h.OpStatus && addressed && attempt(b.Attempt, b.Attempt.Holder) &&
 			(b.State == h.Reserved || b.State == h.InFlight || b.State == h.Unknown || b.State == h.NotSent || b.State == h.HandedOff)
 	}
 	return false
@@ -188,8 +199,16 @@ func (w Expected) matches(body any) bool {
 			b.Attempt == w.Attempts[0] && b.SendHash == w.SendHash
 	case h.Binding:
 		return b == w.Binding
+	case h.AttemptQuery:
+		return b.Binding == w.Binding
+	case h.Reconciliation:
+		return b.Attempt.Request.Binding == w.Binding && len(w.Attempts) == 1 && b.Attempt == w.Attempts[0]
 	case h.Status:
-		return b.Attempt.Request.Binding == w.Binding && validProducer(w.Holder) && b.Attempt.Holder == w.Holder
+		if w.Query != nil {
+			// The holder is what this read is for, so nothing local names it.
+			return w.Query.Binding == w.Binding && b.Answers(*w.Query)
+		}
+		return b.Nonce == "" && b.Attempt.Request.Binding == w.Binding && validProducer(w.Holder) && b.Attempt.Holder == w.Holder
 	}
 	return false
 }
