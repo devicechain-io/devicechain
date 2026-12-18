@@ -115,7 +115,15 @@ func eventsByID(t *testing.T, api *Api, tenant string, id int64) []IntentEvent {
 	require.NoError(t, db.Raw(`SELECT * FROM intent_evaluation_events WHERE tenant_id = ? AND intent_id = ? ORDER BY id`,
 		tenant, id).Scan(&evaluations).Error)
 	rows = append(rows, evaluations...)
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].At.Before(rows[j].At) })
+	// At can tie across the two tables. Order ties by epoch, then keep the
+	// lifecycle entry first within its epoch and preserve ID order in each table.
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if order := a.At.Compare(b.At); order != 0 {
+			return order < 0
+		}
+		return a.Epoch.Int64 < b.Epoch.Int64
+	})
 	return rows
 }
 

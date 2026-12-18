@@ -110,6 +110,32 @@ func runHistorySuite(t *testing.T, open storageOpener) {
 		require.Empty(t, after.Refusals, "the checkpoint supplies opening state only")
 	})
 	t.Run("history: plans are listed newest first, every epoch, codes and counts only", func(t *testing.T) { historyPlans(t, open(t)) })
+	t.Run("history: tied journal timestamps preserve lifecycle and evaluation order", func(t *testing.T) {
+		st := open(t)
+		fl := newFleet(lampsFrom(1, 2, "40")...)
+		r := newRig(t, st, fl, "tied-journal", spec{})
+		require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+		ctx := tenantCtx(tenantA)
+		_, err := r.api.Suspend(ctx, r.in.Token, nil, person)
+		require.NoError(t, err)
+		_, err = r.api.Resume(ctx, r.in.Token, person)
+		require.NoError(t, err)
+		require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+
+		// The two tables have independent IDs, and consecutive writes can share a clock tick.
+		for _, table := range []string{"intent_events", "intent_evaluation_events"} {
+			require.NoError(t, st.raw("UPDATE "+table+" SET at = ? WHERE intent_id = ?", historyT0, r.id))
+		}
+		var journal []string
+		for _, e := range eventsByID(t, r.api, tenantA, r.id) {
+			require.True(t, e.At.Equal(historyT0))
+			journal = append(journal, e.Kind+" "+e.Code)
+		}
+		require.Equal(t, []string{
+			"CREATED ", "PUBLISHED ", "STATUS SATISFIED", "OWNER_STANDING OWNER_QUALIFIES",
+			"SUSPENDED ", "RESUMED ", "STATUS SATISFIED",
+		}, journal)
+	})
 	t.Run("history: the shadow report reconciles with the plans and the journal (A, B, A)", func(t *testing.T) { historyReportGolden(t, open(t)) })
 	t.Run("history: shadow report scopes every evidence source", func(t *testing.T) { historyReportTenantScope(t, open(t)) })
 	t.Run("history: the report refuses a window it cannot answer in full", func(t *testing.T) { historyReportRefusals(t, open(t)) })

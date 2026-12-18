@@ -7,7 +7,9 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/stretchr/testify/require"
@@ -265,6 +267,10 @@ func publishRig(t *testing.T, st storage, api *Api, fl *fleet, token string, s s
 	fl.set(func(f *fleet) { f.calls = nil })
 	ev := NewEvaluator(api, fl)
 	ev.Readiness.TTL, ev.Readiness.FalseTTL, ev.Readiness.UnknownTTL = 1, 1, 1
+	// A coarse process clock (Windows) can read the same instant twice, which would keep a 1ns entry
+	// alive; a clock that moves on every read makes "expired by the next evaluation" exact.
+	var tick atomic.Int64
+	ev.Readiness.Now = func() time.Time { return time.Unix(0, 0).Add(time.Duration(tick.Add(1)) * time.Millisecond) }
 	return &rig{t: t, st: st, api: api, fleet: fl, ev: ev, in: in, id: int64(in.ID)}
 }
 
