@@ -189,6 +189,7 @@ var knownRefusalCodes = map[string]bool{
 	"RATE_LIMITED":                                     true,
 	"READINESS_EVIDENCE_UNAVAILABLE":                   true,
 	"READ_ONLY":                                        true,
+	"RECOVERY_REQUIRED":                                true,
 	"REFERENCE_VIOLATION":                              true,
 	"REJECTED":                                         true,
 	"RETRY_NOT_A_MEMBER":                               true,

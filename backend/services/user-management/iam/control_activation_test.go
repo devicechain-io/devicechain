@@ -62,7 +62,7 @@ func TestActivationRequiresFreshSnapshotAndInstanceLock(t *testing.T) {
 	db.ConnPool, db.Statement.ConnPool = pool, pool
 	lockFailed := errors.New("instance writer holds the policy table")
 	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:instance_lock", func(tx *gorm.DB) {
-		if tx.Statement.SQL.String() == "LOCK TABLE iam_control_admission_policy_revisions IN SHARE MODE" {
+		if tx.Statement.SQL.String() == "LOCK TABLE iam_control_admission_policy_revisions IN SHARE ROW EXCLUSIVE MODE" {
 			tx.AddError(lockFailed)
 		}
 	}))
@@ -209,7 +209,6 @@ func TestActivationRestartAndAcknowledgements(t *testing.T) {
 		v.Blockers = []cj.ReadinessBlocker{{Code: "NOT_READY"}}
 		return v
 	}
-	c.canEnforce = false
 	got, err = c.Request(ctx, in)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, got.Epoch)
@@ -225,6 +224,126 @@ func TestActivationRestartAndAcknowledgements(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 3, p.Revision)
 	require.Equal(t, control.ModeShadow, p.Requested)
+}
+
+// A database can hold enforcement state written by another build. This build has no owner to
+// finish or undo it, so it reports the state, calls nobody and writes nothing.
+func TestOwnerStateNeedsRecoveryInThisBuild(t *testing.T) {
+	enforce := func(t *testing.T, c *Coordinator, steps int) {
+		t.Helper()
+		_, err := c.Request(t.Context(), requested("acme"))
+		require.NoError(t, err)
+		for range steps {
+			require.NoError(t, c.Resume(t.Context()))
+		}
+	}
+	back := func(t *testing.T, c *Coordinator, steps int) {
+		t.Helper()
+		in := requested("acme")
+		in.Target, in.RequestID, in.ExpectedRevision, in.ExpectedEffectiveRevision = control.ModeShadow, "back", 2, 2
+		_, err := c.Request(t.Context(), in)
+		require.NoError(t, err)
+		for range steps {
+			require.NoError(t, c.Resume(t.Context()))
+		}
+	}
+	for name, state := range map[string]struct {
+		prepare  func(*testing.T, *Coordinator)
+		epoch    int64
+		target   control.Mode
+		recovers bool
+	}{
+		"policy row only": {func(t *testing.T, c *Coordinator) {
+			_, err := appendControlAdmissionPolicy(c.store.sys(t.Context()), ControlAdmissionPolicyRevision{TenantId: "acme", Revision: 1}, control.ModeEnforce, 1, "other", "armed build")
+			require.NoError(t, err)
+		}, 0, control.ModeEnforce, true},
+		"open before commit": {func(t *testing.T, c *Coordinator) { enforce(t, c, 1) }, 1, control.ModeEnforce, true},
+		"open after commit":  {func(t *testing.T, c *Coordinator) { enforce(t, c, 3) }, 1, control.ModeEnforce, true},
+		"return queued":      {func(t *testing.T, c *Coordinator) { enforce(t, c, 3); back(t, c, 0) }, 1, control.ModeEnforce, true},
+		"enforcing":          {func(t *testing.T, c *Coordinator) { enforce(t, c, 6) }, 1, control.ModeEnforce, true},
+		"return open":        {func(t *testing.T, c *Coordinator) { enforce(t, c, 6); back(t, c, 1) }, 2, control.ModeShadow, true},
+		// The policy is SHADOW again, but the owners have not released it.
+		"return committed": {func(t *testing.T, c *Coordinator) { enforce(t, c, 6); back(t, c, 3) }, 2, control.ModeShadow, true},
+		// A v1.18 pod does not know ENFORCE and appends over it. The owners still enforce.
+		"legacy append over enforcing": {func(t *testing.T, c *Coordinator) {
+			enforce(t, c, 6)
+			_, err := appendControlAdmissionPolicy(c.store.sys(t.Context()), ControlAdmissionPolicyRevision{TenantId: "acme", Revision: 2}, control.ModeShadow, 2, "v1.18", "legacy append")
+			require.NoError(t, err)
+		}, 1, control.ModeEnforce, true},
+		"returned": {func(t *testing.T, c *Coordinator) { enforce(t, c, 6); back(t, c, 6) }, 2, control.ModeShadow, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			armed, _ := coordinatorFixture(t)
+			state.prepare(t, armed)
+			ctx := t.Context()
+			db := armed.store.sys(ctx)
+			rows := func() (out [5]int64) {
+				for i, model := range []any{&journalRequest{}, &journalReceipt{}, &activationEvent{}, &pendingReturn{}, &ControlAdmissionPolicyRevision{}} {
+					require.NoError(t, db.Model(model).Count(&out[i]).Error)
+				}
+				return out
+			}
+			before := rows()
+			var journal []journalRequest
+			require.NoError(t, db.Order("epoch").Find(&journal).Error)
+
+			closed := armed.store.Coordinator(func(context.Context, string, string) cr.Census {
+				require.False(t, state.recovers, "a tenant that needs recovery must not be scanned")
+				return cleanCensus()
+			}, func(context.Context, cr.Census, cj.ActivationProof, cr.Requirement, *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+				require.Fail(t, "this build called an owner")
+				return cj.ActivationReceipt{}, errActivationFenced
+			}, armed.keys, "worker")
+			require.ErrorIs(t, closed.Resume(ctx), errActivationFenced)
+			status, err := closed.Status(ctx, "acme")
+			require.NoError(t, err)
+			require.Equal(t, state.epoch, status.Epoch)
+			require.Equal(t, state.target, status.Target)
+			require.False(t, status.Active)
+			require.Equal(t, state.recovers, status.Fenced)
+			require.Equal(t, state.recovers, status.Phase == recoveryRequired)
+
+			for _, target := range []control.Mode{control.ModeShadow, control.ModeEnforce} {
+				in := requested("acme")
+				in.Target, in.RequestID = target, "after "+string(target)
+				in.ExpectedRevision, in.ExpectedEffectiveRevision = 3, 3
+				got, err := closed.Request(ctx, in)
+				require.NoError(t, err)
+				if !state.recovers {
+					require.Equal(t, map[control.Mode]string{control.ModeShadow: completeActivation, control.ModeEnforce: "BLOCKED"}[target], got.Phase)
+					continue
+				}
+				require.Equal(t, recoveryRequired, got.Phase)
+				require.Equal(t, in.RequestID, got.RequestID)
+				require.Equal(t, target, got.Target)
+				require.Equal(t, []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: "RECOVERY_REQUIRED"}}, got.Blockers)
+				require.Zero(t, got.Epoch)
+				require.True(t, got.Fenced)
+			}
+			// The retry of a request another build accepted is not progress either.
+			if state.recovers && state.epoch != 0 {
+				got, err := closed.Request(ctx, requested("acme"))
+				require.NoError(t, err)
+				require.Equal(t, recoveryRequired, got.Phase)
+			}
+			require.Equal(t, before, rows())
+			var after []journalRequest
+			require.NoError(t, db.Order("epoch").Find(&after).Error)
+			require.Equal(t, journal, after)
+		})
+	}
+}
+
+// The switch alone does not arm a build: an epoch opened with no owner wired never finishes.
+func TestCoordinatorWithoutOwnersIsClosed(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	c.owners = nil
+	require.True(t, c.canEnforce)
+	status, err := c.Request(t.Context(), in)
+	require.NoError(t, err)
+	require.Equal(t, "BLOCKED", status.Phase)
+	require.Equal(t, "ENFORCEMENT_UNAVAILABLE", status.Blockers[0].Code)
+	require.ErrorIs(t, c.Resume(t.Context()), errActivationFenced)
 }
 
 func TestActivationRejectsIncompleteAndForeignReceipts(t *testing.T) {

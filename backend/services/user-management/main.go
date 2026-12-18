@@ -66,8 +66,7 @@ var (
 	// database's. The table drives DB routing and configured NATS shard-group stream routing.
 	PlacementMirror *core.PeriodicTask
 
-	SigningKeyFollow  *core.PeriodicTask
-	ControlActivation *core.PeriodicTask
+	SigningKeyFollow *core.PeriodicTask
 
 	// DeadLetterStore is the ADR-024 record of work a consumer accepted and gave up on,
 	// with the consumer that fills it and the sweep that bounds it.
@@ -439,11 +438,6 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// system authority. Registered here, before the GraphQL server starts in
 	// afterMicroserviceStarted.
 	registerAdminHandler()
-	if ControlActivation != nil {
-		if err := ControlActivation.Initialize(ctx); err != nil {
-			return err
-		}
-	}
 
 	// Instance-scoped settings API (ADR-042 P2), served at /settings/graphql on the
 	// same identity-token / system-context lane as the admin API. Its store is a
@@ -660,10 +654,9 @@ func registerAdminHandler() {
 		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.Check(func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
 			return scan(ctx, tenant, revision).Blockers
 		})
-		collect := claimreadiness.NewCollector(client, IdentityManager.IssueReadinessEvidenceToken, IdentityManager, dm, cd)
-		coordinator := newIAMStore().Coordinator(scan, collect, IdentityManager, os.Getenv("DC_POD_UID"))
-		adminProviders[graphql.ContextControlCoordinatorKey] = coordinator
-		ControlActivation = core.NewPeriodicTask(Microservice.FunctionalArea, "control-activation", 5*time.Second, coordinator.Resume, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("control_activation"))
+		// No owner is wired: enforcement is off in this build and the owners serve no endpoint
+		// for it. A tenant that would need one is reported as RECOVERY_REQUIRED.
+		adminProviders[graphql.ContextControlCoordinatorKey] = newIAMStore().Coordinator(scan, nil, IdentityManager, "")
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
 }
@@ -937,11 +930,6 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return err
 		}
 	}
-	if ControlActivation != nil {
-		if err := ControlActivation.Start(ctx); err != nil {
-			return err
-		}
-	}
 	if SigningKeyFollow != nil {
 		if err := SigningKeyFollow.Start(ctx); err != nil {
 			return err
@@ -980,11 +968,6 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	}
 	if MfaSweeper != nil {
 		if err := MfaSweeper.Stop(ctx); err != nil {
-			return err
-		}
-	}
-	if ControlActivation != nil {
-		if err := ControlActivation.Stop(ctx); err != nil {
 			return err
 		}
 	}
@@ -1028,11 +1011,6 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 	}
 	if MfaSweeper != nil {
 		if err := MfaSweeper.Terminate(ctx); err != nil {
-			return err
-		}
-	}
-	if ControlActivation != nil {
-		if err := ControlActivation.Terminate(ctx); err != nil {
 			return err
 		}
 	}

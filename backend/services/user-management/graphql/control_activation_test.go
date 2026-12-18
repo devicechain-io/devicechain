@@ -5,15 +5,18 @@ package graphql
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/identity"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
@@ -29,7 +32,8 @@ func TestAdminActivationWire(t *testing.T) {
  lease_until datetime,lease_generation bigint,created_at datetime,updated_at datetime,finished_at datetime,
  PRIMARY KEY(tenant_id,incarnation,request_id))`).Error)
 	require.NoError(t, db.Exec("CREATE TABLE iam_control_activation_receipts(tenant_id text,incarnation bigint,epoch bigint,proof_round bigint)").Error)
-	s := iam.NewStore(&rdb.RdbManager{Database: db})
+	manager := &rdb.RdbManager{Database: db}
+	s := iam.NewStore(manager)
 	for _, tenant := range []string{"acme", "peer"} {
 		require.NoError(t, s.CreateTenant(t.Context(), &iam.Tenant{Token: tenant, Enabled: true}))
 	}
@@ -85,6 +89,22 @@ func TestAdminActivationWire(t *testing.T) {
 	result := schema.Exec(ctx, query, "", nil)
 	require.Empty(t, result.Errors)
 	require.JSONEq(t, `{"tenantControlActivation":{"phase":"COMPLETE","requestedMode":"SHADOW","active":false,"revision":"1"}}`, string(result.Data))
+	// Another build left this tenant enforcing. The wire names that, and nothing is scanned.
+	require.NoError(t, s.CreateTenant(t.Context(), &iam.Tenant{Token: "armed", Enabled: true}))
+	require.NoError(t, db.WithContext(core.WithSystemContext(t.Context())).Create(&iam.ControlAdmissionPolicyRevision{TenantId: "armed", Revision: 1, Requested: control.ModeEnforce, Actor: "other", Reason: "armed build"}).Error)
+	const recovery = `"phase":"RECOVERY_REQUIRED","active":false,"epoch":null,"blockers":[{"code":"RECOVERY_REQUIRED"}]`
+	for field, doc := range map[string]string{"requestTenantControlEnforcement": activate, "returnTenantControlToShadow": shadow} {
+		result := schema.Exec(ctx, strings.Replace(doc, `"acme"`, `"armed"`, 1), "", nil)
+		require.Empty(t, result.Errors)
+		require.JSONEq(t, `{"`+field+`":{"requestId":"change",`+recovery+`}}`, string(result.Data))
+	}
+	ctx = context.WithValue(ctx, ContextAdminSsoKey, identity.NewManager(nil, manager, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil))
+	result = schema.Exec(ctx, `{tenantControlActivation(tenant:"armed"){phase fenced requestedMode revision}
+ tenantControlAdmissionReadiness(tenant:"armed"){prepared active effectiveMode blockers{code}}}`, "", nil)
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"tenantControlActivation":{"phase":"RECOVERY_REQUIRED","fenced":true,"requestedMode":"ENFORCE","revision":"1"},
+ "tenantControlAdmissionReadiness":{"prepared":false,"active":false,"effectiveMode":"SHADOW","blockers":[{"code":"RECOVERY_REQUIRED"}]}}`, string(result.Data))
+	require.Equal(t, 1, scans)
 	for _, tenant := range []string{"acme", "peer"} {
 		p, err := s.ControlAdmissionPolicy(ctx, tenant)
 		require.NoError(t, err)

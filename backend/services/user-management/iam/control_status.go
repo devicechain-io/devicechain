@@ -27,6 +27,11 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 			return errActivationFenced
 		}
 		db := c.store.sys(ctx)
+		if !c.armed() {
+			if out, err = c.recoveryStatus(ctx, db, t); err != nil || out != nil {
+				return err
+			}
+		}
 		var row journalRequest
 		q := db.Where("tenant_id = ? AND incarnation = ?", key.tenant, t.ID)
 		if key.id != "" {
@@ -66,7 +71,7 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 			return nil
 		}
 		status.Fenced = true
-		if !c.canEnforce || row.FinishedAt == nil || !t.Enabled || policy.Requested != control.ModeEnforce ||
+		if !c.armed() || row.FinishedAt == nil || !t.Enabled || policy.Requested != control.ModeEnforce ||
 			policy.Revision != row.ExpectedRevision+1 || policy.InstanceRevision != row.Revision-policy.Revision ||
 			!status.DeviceAck || !status.CommandAck || !set.has(cj.UserManagement, cj.ReceiptRelease) ||
 			!set.has(cj.DeviceManagement, cj.ReceiptReleased) || !set.has(cj.CommandDelivery, cj.ReceiptReleased) {
@@ -97,4 +102,23 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 		return nil, err
 	}
 	return out, nil
+}
+
+// recoveryStatus reports a tenant whose state only the owning services can move on, or nil.
+// It claims no acknowledgement: this build does not check the stored receipts.
+func (c *Coordinator) recoveryStatus(ctx context.Context, db *gorm.DB, t *Tenant) (*ControlStatus, error) {
+	var last journalRequest
+	if err := db.Where("tenant_id = ? AND incarnation = ?", t.Token, t.ID).Order("epoch DESC").Limit(1).Find(&last).Error; err != nil {
+		return nil, err
+	}
+	policy, err := c.store.ControlAdmissionPolicy(ctx, t.Token)
+	if err != nil || !last.needsOwners(policy.Requested) {
+		return nil, err
+	}
+	target, revision := last.Target, last.Revision
+	if last.Epoch == 0 {
+		target, revision = policy.Requested, policy.Revision+policy.InstanceRevision
+	}
+	return &ControlStatus{Tenant: t.Token, RequestID: last.RequestID, Phase: recoveryRequired, Target: target, Effective: control.ModeShadow,
+		Epoch: last.Epoch, Revision: revision, Fenced: true, Blockers: recoveryBlockers()}, nil
 }

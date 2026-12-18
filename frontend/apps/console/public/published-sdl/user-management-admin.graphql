@@ -1945,7 +1945,10 @@ type ControlActivationStatus {
     tenant: String!
     """Operator's retry key."""
     requestId: String!
-    """Current barrier, COMPLETE or BLOCKED."""
+    """
+    Current barrier, COMPLETE, BLOCKED or RECOVERY_REQUIRED. RECOVERY_REQUIRED means the tenant holds
+    enforcement state that this build cannot finish or undo. A request answered with it changed nothing.
+    """
     phase: String!
     """Mode requested by this operation."""
     requestedMode: String!

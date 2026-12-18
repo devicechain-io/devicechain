@@ -29,9 +29,13 @@ const (
 	ackActivation      = "ACK"
 	releaseActivation  = "RELEASE"
 	completeActivation = "COMPLETE"
+	recoveryRequired   = "RECOVERY_REQUIRED"
 )
 
 var errActivationFenced = errors.New("control activation fenced")
+
+// errOwnersNeeded refuses, inside the transaction, a step this build has no owner to finish.
+var errOwnersNeeded = errors.New("control activation needs the owning services")
 
 type activationEvent struct {
 	TenantId    string
@@ -61,7 +65,8 @@ type ControlStatus struct {
 }
 
 // The admin request has no fields for an epoch, census, proofs or capability.
-// The build gate also applies to resuming an operation left by another binary.
+// The build gate also covers an operation left by another binary. While it is closed nothing
+// calls an owner, for either target: such a tenant is reported as RECOVERY_REQUIRED.
 type Coordinator struct {
 	store      *Store
 	scan       claimreadiness.Scanner
@@ -75,6 +80,26 @@ func (s *Store) Coordinator(scan claimreadiness.Scanner, owners claimreadiness.C
 	return &Coordinator{store: s, scan: scan, owners: owners, keys: keys, worker: worker, canEnforce: control.Enforced}
 }
 
+// needsOwners reports whether the tenant's state can only move on with the owning services.
+// This build's own return finishes as it is recorded, so an open request is never local.
+func (r journalRequest) needsOwners(requested control.Mode) bool {
+	return requested == control.ModeEnforce || r.Target == control.ModeEnforce || (r.Epoch != 0 && r.FinishedAt == nil)
+}
+
+// recovery answers a request that needs owners this build does not call. It records nothing.
+func (in ControlRequest) recovery() *ControlStatus {
+	return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: recoveryRequired, Target: in.Target, Effective: control.ModeShadow,
+		Revision: in.ExpectedEffectiveRevision, Fenced: true, Blockers: recoveryBlockers()}
+}
+
+func recoveryBlockers() []cj.ReadinessBlocker {
+	return []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: recoveryRequired}}
+}
+
+// armed reports whether this build may open or drive an operation that needs the owners. A
+// build whose switch is on but which wires no owner could open an epoch and never finish it.
+func (c *Coordinator) armed() bool { return c.canEnforce && c.owners != nil && c.keys != nil }
+
 func (r journalRequest) key() journalKey { return journalKey{r.TenantId, r.Incarnation, r.RequestID} }
 func (r journalRequest) proof(hash []byte) cj.ActivationProof {
 	return cj.ActivationProof{ActivationBinding: cj.ActivationBinding{
@@ -85,9 +110,11 @@ func (r journalRequest) event(tx *gorm.DB, step string, now time.Time) error {
 	return tx.Create(&activationEvent{TenantId: r.TenantId, Epoch: r.Epoch, Step: step, Incarnation: r.Incarnation, Revision: r.Revision, Actor: r.Actor, Reason: r.Reason, CreatedAt: now}).Error
 }
 
-// Every barrier rechecks the tenant after network I/O. The table lock waits
-// out an old pod inserting even the first instance revision. READ COMMITTED
-// makes the following policy reads see that insert. Never inherit a savepoint.
+// Every barrier rechecks the tenant after network I/O. The policy table lock waits out an
+// old pod inserting even the first instance revision, and READ COMMITTED makes the reads
+// after it see that insert. Never inherit a savepoint.
+//
+// Lock order: tenant row, policy table, placement config, request row.
 func (s *Store) advanceActivation(ctx context.Context, key journalKey, fn func(*gorm.DB, ControlAdmissionPolicyRevision, rdb.EvidencePlacement) error) error {
 	if InSnapshot(ctx) {
 		return ErrOutsideSnapshot
@@ -95,10 +122,8 @@ func (s *Store) advanceActivation(ctx context.Context, key journalKey, fn func(*
 	// key.transaction refuses a nested call, runs READ COMMITTED on PostgreSQL,
 	// locks the tenant row, checks the incarnation and reads the erasure fence.
 	return key.transaction(s.sys(ctx), func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "postgres" {
-			if err := tx.Exec("LOCK TABLE iam_control_admission_policy_revisions IN SHARE MODE").Error; err != nil {
-				return err
-			}
+		if err := lockControlPolicies(tx); err != nil {
+			return err
 		}
 		p, err := newestControlAdmissionPolicy(tx, key.tenant)
 		if err != nil {
@@ -179,9 +204,18 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		return nil, err
 	}
 	if in.Target == control.ModeEnforce {
+		if !c.armed() {
+			latest, err := c.Status(ctx, in.Tenant)
+			if err != nil {
+				return nil, err
+			}
+			if latest != nil && latest.Phase == recoveryRequired {
+				return in.recovery(), nil
+			}
+		}
 		census := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision)
 		blockers := census.ActivationBlockers()
-		if !c.canEnforce {
+		if !c.armed() {
 			blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "ENFORCEMENT_UNAVAILABLE"})
 		}
 		if len(blockers) > 0 {
@@ -204,6 +238,9 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		if err := tx.Where("tenant_id = ? AND incarnation = ?", in.Tenant, key.incarnation).Order("epoch DESC").Limit(1).Find(&last).Error; err != nil {
 			return err
 		}
+		if !c.armed() && last.needsOwners(p.Requested) {
+			return errOwnersNeeded
+		}
 		if last.Epoch != 0 && last.FinishedAt == nil {
 			if in.Target == control.ModeShadow {
 				key.id = ""
@@ -218,7 +255,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			return ErrControlAdmissionPolicyRevision
 		}
 		if in.Target == control.ModeEnforce {
-			if !c.canEnforce || in.ExpectedEffectiveRevision == 0 || p.Requested == control.ModeEnforce {
+			if !c.armed() || in.ExpectedEffectiveRevision == 0 || p.Requested == control.ModeEnforce {
 				return errActivationFenced
 			}
 			var current Tenant
@@ -231,7 +268,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		}
 		// An already explicit SHADOW is a no-op. No remote stage exists to
 		// release on an untouched tenant. Preserve its first audited return.
-		local := in.Target == control.ModeShadow && p.Requested != control.ModeEnforce && last.Target != control.ModeEnforce
+		local := in.Target == control.ModeShadow && !last.needsOwners(p.Requested)
 		if local && p.Requested == control.ModeShadow {
 			key.id = ""
 			return nil
@@ -267,6 +304,9 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		}
 		return row.event(tx, prepareActivation, now)
 	})
+	if errors.Is(err, errOwnersNeeded) {
+		return in.recovery(), nil
+	}
 	if err != nil {
 		return nil, err
 	}

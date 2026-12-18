@@ -112,7 +112,11 @@ func (set receipts) expired(now time.Time) bool {
 
 // Resume just one barrier per tenant. No RPC holds a transaction open.
 // Every replica can run this pass. A lost lease only delays the next pass.
+// No service runs it yet: it needs the owner endpoints, and refuses without them.
 func (c *Coordinator) Resume(ctx context.Context) error {
+	if !c.armed() {
+		return errActivationFenced
+	}
 	var tenants []string
 	db := c.store.sys(ctx)
 	now, err := rdb.WallNow(db, time.Now)
@@ -133,9 +137,6 @@ func (c *Coordinator) Resume(ctx context.Context) error {
 }
 
 func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
-	if (row.Target == control.ModeEnforce && !c.canEnforce) || c.keys == nil || c.owners == nil {
-		return errActivationFenced
-	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	db := c.store.sys(ctx)
@@ -239,7 +240,7 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 			return err
 		}
 		if locked.LeaseUntil == nil || !locked.LeaseUntil.After(now) || locked.Epoch != row.Epoch || locked.Target != row.Target || locked.Revision != row.Revision ||
-			!place.Known || int32(place.Group) != row.PlacementGroup || int64(place.Generation) != row.PlacementEpoch || (row.Target == control.ModeEnforce && !c.canEnforce) {
+			!place.Known || int32(place.Group) != row.PlacementGroup || int64(place.Generation) != row.PlacementEpoch || !c.armed() {
 			return errActivationFenced
 		}
 		pre := row.Phase == prepareActivation || row.Phase == drainActivation || row.Phase == quiesceActivation

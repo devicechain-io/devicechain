@@ -2,7 +2,7 @@
 
 Send these operations to user management at `/admin/graphql` with an operator identity token. Reads require `tenant:read` and changes require `tenant:write`. Agent, tenant access and service credentials cannot perform these operations. Wait for every user-management pod to finish upgrading before using the new fields. If a pod rejects an unknown field, verify rollout completion.
 
-**This build always blocks enforcement.** The scope is shared configuration writes and commands. OTA stays in SHADOW. Upgrading alone never activates a tenant.
+**This build always blocks enforcement.** The scope is shared configuration writes and commands. OTA stays in SHADOW. Upgrading alone never activates a tenant. The only change it can make is local to user management: an inherited SHADOW policy becomes an explicit one. It never calls device management or command delivery to change or release anything.
 
 ## Read the tenant and the two revision counters
 
@@ -51,10 +51,14 @@ mutation Return($request: ControlActivationRequest!) {
 }
 ```
 
-Use the same variable shape with current revisions, a **new** request ID and the reason for returning. This operation requires no successful readiness check. An inherited SHADOW policy becomes explicit. An already explicit SHADOW needs no additional revision. During a transition, `QUEUED` records the return while the existing epoch finishes. A return from enforcement has its own epoch and requires both owners to release.
+Use the same variable shape with current revisions, a **new** request ID and the reason for returning. This operation requires no successful readiness check. An inherited SHADOW policy becomes explicit and the request is `COMPLETE` at once. An already explicit SHADOW needs no additional revision.
 
-## Recover after a timeout or replica loss
+Repeat the exact mutation with the same operator, request ID, revisions and reason after a lost reply. Reusing the ID for different input fails. `control admission policy revision has changed` means another write landed first. Read the revisions again and send a new request.
 
-Repeat the exact mutation with the same operator, request ID, revisions and reason after a lost reply. Reusing the ID for different input fails. Poll `Inspect` for durable progress. The coordinator resumes expired leases. A change in the writer census before commit starts a fresh proof round. During DRAIN, allow outstanding commands to settle and check all transport handoffs. Never delete grants, edit the journal or remove stages manually.
+## RECOVERY_REQUIRED
 
-If progress stops, check user-management worker errors and owner availability. Keep writers fenced through partial acknowledgements or release. Confirm completion with `phase` equal to `COMPLETE`, `fenced` false and the intended effective mode. Only `active` true confirms enforcement. Before any binary fallback, verify SHADOW on every affected tenant.
+`RECOVERY_REQUIRED` means the database already holds enforcement state that another build wrote: an ENFORCE policy, an operation to or from enforcement that did not finish, or a completed enforcement. This build cannot finish or undo it, because that needs device management and command delivery. `tenantControlActivation` shows the recorded operation, and when the policy is ENFORCE readiness lists `RECOVERY_REQUIRED` instead of examining the tenant.
+
+A request answered with `RECOVERY_REQUIRED` recorded nothing and called nobody. Repeating it does not help. Policy changes for that tenant, and for the instance default, can be refused while the state stands.
+
+Do not edit the journal or the policy rows, and do not delete grants. Keep the tenant's writers as they are, record the output of `Inspect`, and wait for a build that includes recovery. Before any binary fallback, verify SHADOW on every affected tenant.

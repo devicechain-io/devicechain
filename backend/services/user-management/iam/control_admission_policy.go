@@ -121,10 +121,8 @@ func (s *Store) SetInstanceControlAdmissionPolicy(ctx context.Context, requested
 	var next ControlAdmissionPolicyRevision
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		// Wait for in-flight admissions before testing for pending epochs.
-		if tx.Dialector.Name() == "postgres" {
-			if err := tx.Exec("LOCK TABLE iam_control_admission_policy_revisions IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
-				return err
-			}
+		if err := lockControlPolicies(tx); err != nil {
+			return err
 		}
 		current, err := readInstanceControlAdmissionPolicy(tx)
 		if err != nil {
@@ -163,6 +161,19 @@ func policyUnfenced(tx *gorm.DB, tenant string) error {
 		}
 	}
 	return nil
+}
+
+// lockControlPolicies takes the policy table before a transaction reads the revisions it will
+// append to. The instance default may have no row yet and v1.18 appends to it without any other
+// lock, so only a table lock can wait that insert out.
+//
+// SHARE ROW EXCLUSIVE, not SHARE: it conflicts with itself. Two holders of SHARE each wait for
+// the other when they come to insert. A tenant row, when needed, is locked before this.
+func lockControlPolicies(tx *gorm.DB) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	return tx.Exec("LOCK TABLE iam_control_admission_policy_revisions IN SHARE ROW EXCLUSIVE MODE").Error
 }
 
 func lockControlTenant(tx *gorm.DB, tenant string) (uint, error) {

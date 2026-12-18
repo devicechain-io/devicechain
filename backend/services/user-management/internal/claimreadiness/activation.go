@@ -5,16 +5,11 @@ package claimreadiness
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net"
 	"slices"
-	"strconv"
 
-	"github.com/devicechain-io/dc-microservice/config"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 )
 
@@ -29,6 +24,8 @@ type Requirement struct {
 	Subject string
 }
 
+// Collect asks one owner for one receipt. No implementation ships yet: the owner documents
+// arrive with the endpoints that serve them.
 type Collect func(context.Context, Census, cj.ActivationProof, Requirement, *cj.ActivationReceipt) (cj.ActivationReceipt, error)
 
 // A clean advisory result alone is insufficient. The activation path also
@@ -86,102 +83,4 @@ func Statement(r cj.ActivationReceipt) []byte {
 		return nil
 	}
 	return data
-}
-
-var errOwner = errors.New("unverified control activation owner")
-
-// The pod-specific readiness identity carries no write authority. Each
-// operation additionally needs a UM signature over its exact purpose. The
-// owner supplies its erasure floor and signing key on a separate pinned
-// probe. A bridge pod lacking either operation cannot supply evidence.
-const activationProbe = `query ControlActivationIdentity { controlActivationIdentity { tenant writerUID erasureEpoch publicKey endorsement } }`
-const activationOperation = `mutation ControlActivationReceipt($operation:String!,$signature:String!) {
- controlActivationReceipt(operation:$operation,signature:$signature)
-}`
-
-// Only a key endorsed for this owner and immutable pod UID can attest a
-// receipt. Never trust a self-declared public key returned over HTTP.
-func writerKey(owner, uid string, public []byte) []byte {
-	body, _ := json.Marshal(struct {
-		Owner, WriterUID string
-		ReceiptKey       []byte
-	}{owner, uid, public})
-	return body
-}
-
-func NewCollector(client querier, issue issueEvidenceToken, keys Keys, dm, cd config.ServiceEndpoint) Collect {
-	return func(ctx context.Context, c Census, p cj.ActivationProof, want Requirement, release *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
-		var empty cj.ActivationReceipt
-		port := dm.Port
-		if want.Owner == cj.CommandDelivery {
-			port = cd.Port
-		} else if want.Owner != cj.DeviceManagement {
-			return empty, errOwner
-		}
-		var pod Writer
-		for _, w := range c.Writers[want.Owner] {
-			if want.Subject == cj.StoreSubject || w.UID == want.Subject {
-				pod = w
-				break
-			}
-		}
-		if pod.UID == "" || !pod.ExpectedArea || net.ParseIP(pod.IP) == nil || port == 0 || keys == nil || client == nil || issue == nil {
-			return empty, errOwner
-		}
-		token, err := issue(p.TenantId, want.Owner, pod.UID)
-		if err != nil || token.Token == "" {
-			return empty, errOwner
-		}
-		url := "http://" + net.JoinHostPort(pod.IP, strconv.Itoa(int(port))) + "/graphql"
-		var info struct {
-			ControlActivationIdentity struct {
-				Tenant, WriterUID, ErasureEpoch string
-				PublicKey, Endorsement          []byte
-			}
-		}
-		if err := client.QueryWithServiceToken(ctx, url, p.TenantId, activationProbe, nil, &info, token.Token); err != nil {
-			return empty, err
-		}
-		id := info.ControlActivationIdentity
-		erasure, err := strconv.ParseInt(id.ErasureEpoch, 10, 64)
-		if err != nil || erasure < 0 || id.Tenant != p.TenantId || id.WriterUID != pod.UID || len(id.PublicKey) != ed25519.PublicKeySize ||
-			!keys.VerifyActivation(writerKey(want.Owner, pod.UID, id.PublicKey), id.Endorsement) {
-			return empty, errOwner
-		}
-		p.ErasureEpoch = &erasure
-		// The stable owner binding excludes the phase and proof round.
-		binding, err := json.Marshal(p.ActivationBinding)
-		if err != nil {
-			return empty, err
-		}
-		signedBinding, err := keys.SignActivation(binding)
-		if err != nil {
-			return empty, err
-		}
-		operation, err := json.Marshal(struct {
-			cj.ActivationProof
-			Requirement
-			WriterUID     string
-			SignedBinding []byte
-			Release       *cj.ActivationReceipt
-		}{p, want, pod.UID, signedBinding, release})
-		if err != nil {
-			return empty, err
-		}
-		sig, err := keys.SignActivation(operation)
-		if err != nil {
-			return empty, err
-		}
-		vars := map[string]any{"operation": base64.StdEncoding.EncodeToString(operation), "signature": base64.StdEncoding.EncodeToString(sig)}
-		var reply struct{ ControlActivationReceipt []byte }
-		if err := client.QueryWithServiceToken(ctx, url, p.TenantId, activationOperation, vars, &reply, token.Token); err != nil {
-			return empty, err
-		}
-		var receipt cj.ActivationReceipt
-		if json.Unmarshal(reply.ControlActivationReceipt, &receipt) != nil || !receipt.ValidShape() || receipt.ErasureEpoch == nil || *receipt.ErasureEpoch != erasure ||
-			!ed25519.Verify(id.PublicKey, Statement(receipt), receipt.Evidence) {
-			return empty, errOwner
-		}
-		return receipt, nil
-	}
 }

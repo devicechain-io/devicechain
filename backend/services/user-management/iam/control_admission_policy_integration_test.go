@@ -165,7 +165,7 @@ func checkActivationWaitsForInstanceWriter(t *testing.T, s *Store, req journalRe
 			var blocked bool
 			return writer.Raw(`SELECT EXISTS (SELECT FROM pg_locks
 WHERE pid = ? AND relation = 'iam_control_admission_policy_revisions'::regclass
-  AND mode = 'ShareLock' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`, pid).
+  AND mode = 'ShareRowExclusiveLock' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`, pid).
 				Scan(&blocked).Error == nil && blocked
 		}, 10*time.Second, 10*time.Millisecond, "coordinator must block behind the instance insert")
 		require.NoError(t, writer.Commit().Error)

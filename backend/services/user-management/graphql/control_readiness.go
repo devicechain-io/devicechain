@@ -60,6 +60,9 @@ func (r *AdminResolver) TenantControlAdmissionReadiness(ctx context.Context, arg
 		if err != nil {
 			return nil, err
 		}
+		if status != nil && status.Phase() == "RECOVERY_REQUIRED" {
+			return &ControlAdmissionReadinessResolver{tenant: args.Tenant, mode: status.EffectiveMode(), blockers: status.status.Blockers}, nil
+		}
 		active = status != nil && status.Active() && status.Revision() == policy.EffectiveRevision()
 	}
 	mode, err := policy.EffectiveMode()
