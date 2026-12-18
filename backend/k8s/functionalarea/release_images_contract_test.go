@@ -617,6 +617,7 @@ cosign() {
     [[ "$ref" == *@sha256:* ]] || { echo "Error: the SBOM was asked for by tag" >&2; return 1; }
     return 0
   fi
+  if [[ "$CASE:$ref" == unsigned-extra:*/charts/extra@* ]]; then echo "no signatures found" >&2; return 1; fi
   if [[ "$ref" == *operator@sha256:c3106468* ]]; then echo "Error: no signatures found" >&2; return 1; fi
   if [[ "$3" == *not-the-devicechain-repo* ]]; then
     # The tag has been moved to an unsigned image since it was verified; the digest has not.
@@ -648,6 +649,7 @@ gh() {
   done
   [[ "$source" == "refs/tags/$VERSION" && "$*" == *"--format json"* ]] || return 1
   name="${ref%@*}" digest="${ref#*@sha256:}" zero="$(printf '%064d' 0)"
+  if [[ "$CASE:$name" == unattested-extra:*/charts/extra ]]; then echo "no attestations found" >&2; return 1; fi
   if [[ "$name" == */charts/devicechain-fleet ]]; then
     case "$CASE" in
       unattested) echo "Error: HTTP 404: Not Found (https://api.github.com/repos/devicechain-io/devicechain/attestations/sha256:$digest?per_page=30)" >&2; return 1 ;;
@@ -762,6 +764,18 @@ func TestReleaseChartVerification(t *testing.T) {
 		if out, err := runVerifier(tc.script, "clean", "v1.18.0", tc.args...); err == nil || !strings.Contains(out, tc.want) {
 			t.Errorf("%v: want a failure saying %q, got %v\n%s", tc.args, tc.want, err, out)
 		}
+	}
+}
+
+func TestReleaseSignatureSelfTest(t *testing.T) {
+	requireTools(t)
+	cmd := exec.Command("bash", "-s", "--", "--self-test")
+	cmd.Stdin = strings.NewReader(readRepoFile(t, "hack/verify-release-signatures.sh"))
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "control A: a signed image is REJECTED") ||
+		!strings.Contains(string(out), "control B: a foreign / unsigned image") ||
+		!strings.Contains(string(out), "control C: an unsigned fleet chart is REJECTED") {
+		t.Fatalf("self-test must exercise controls A, B and C: %v\n%s", err, out)
 	}
 }
 
@@ -1028,28 +1042,42 @@ func TestVerifierBindsToThePushedArtifacts(t *testing.T) {
 	if len(refs) != 3 {
 		t.Fatalf("want svc and two charts, got %v", refs)
 	}
+	cmd := exec.Command("bash", "-c", verifierFixtures+`printf '%s' "$(sha "$(manifest extra)")"`)
+	cmd.Env = append(os.Environ(), "CASE=clean", "VERSION=v1.18.0")
+	digest, err := cmd.Output()
+	if err != nil || !strings.HasPrefix(string(digest), "sha256:") {
+		t.Fatalf("extra chart fixture: %v, digest %q", err, digest)
+	}
+	withExtra := append(slices.Clone(refs), "ghcr.io/devicechain-io/charts/extra@"+string(digest))
 	older := func(ref string) string { return ref[:strings.Index(ref, "@")] + "@sha256:" + strings.Repeat("0", 64) }
 	for _, tc := range []struct {
-		name, want string
-		refs       []string
+		name, want, defect string
+		refs               []string
 	}{
-		{"exact", "", refs},
-		{"older fleet chart", "FAIL  charts/devicechain-fleet  is not the artifact that was pushed", []string{refs[0], refs[1], older(refs[2])}},
-		{"older image", "FAIL  svc  is not the artifact that was pushed", []string{older(refs[0]), refs[1], refs[2]}},
-		{"a pushed artifact nobody checked", "FAIL  charts/third  was pushed and not checked", append([]string{"ghcr.io/devicechain-io/charts/third@sha256:" + strings.Repeat("1", 64)}, refs...)},
-		{"a verified artifact nobody pushed", "FAIL  charts/devicechain-fleet  is not in the list of pushed artifacts", refs[:2]},
-		{"two digests for one artifact", "names charts/devicechain-fleet twice", append([]string{older(refs[2])}, refs...)},
-		{"another registry", "not a reference in", []string{"evil.io/svc@sha256:" + strings.Repeat("1", 64)}},
-		{"empty", "names no artifact", nil},
+		{"exact", "Charts verified: 2\n", "clean", refs},
+		{"older fleet chart", "FAIL  charts/devicechain-fleet  is not the artifact that was pushed", "clean", []string{refs[0], refs[1], older(refs[2])}},
+		{"older image", "FAIL  svc  is not the artifact that was pushed", "clean", []string{older(refs[0]), refs[1], refs[2]}},
+		{"a pushed image nobody checked", "FAIL  another-image  was pushed and not checked", "clean", append([]string{"ghcr.io/devicechain-io/another-image@sha256:" + strings.Repeat("1", 64)}, refs...)},
+		{"a verified artifact nobody pushed", "FAIL  charts/devicechain-fleet  is not in the list of pushed artifacts", "clean", refs[:2]},
+		{"two digests for one artifact", "names charts/devicechain-fleet twice", "clean", append([]string{older(refs[2])}, refs...)},
+		{"another registry", "not a reference in", "clean", []string{"evil.io/svc@sha256:" + strings.Repeat("1", 64)}},
+		{"empty", "names no artifact", "clean", nil},
+		{"extra chart", "Charts verified: 3\n", "clean", withExtra},
+		{"extra chart without a signature", "FAIL  charts/extra  signature rejected", "unsigned-extra", withExtra},
+		{"extra chart without provenance", "FAIL  charts/extra  provenance rejected", "unattested-extra", withExtra},
 	} {
 		file := filepath.Join(t.TempDir(), "refs.txt")
 		if err := os.WriteFile(file, []byte(strings.Join(append(tc.refs, ""), "\n")), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out, err := runVerifier(script, "clean", "v1.18.0", append(args, "--expect-refs", filepath.ToSlash(file))...)
-		if (err == nil) != (tc.want == "") || !strings.Contains(out, tc.want) ||
+		out, err := runVerifier(script, tc.defect, "v1.18.0", append(args, "--expect-refs", filepath.ToSlash(file))...)
+		wantSuccess := strings.HasPrefix(tc.want, "Charts verified:")
+		if (err == nil) != wantSuccess || !strings.Contains(out, tc.want) ||
 			(strings.HasPrefix(tc.want, "FAIL") && !strings.Contains(out, " 1 check(s) FAILED")) {
 			t.Errorf("%s: want %q, got %v\n%s", tc.name, tc.want, err, out)
+		}
+		if tc.name == "extra chart" && !strings.Contains(out, "  oci://"+withExtra[3]+"\n") {
+			t.Errorf("the verdict must include the extra chart by digest\n%s", out)
 		}
 	}
 }

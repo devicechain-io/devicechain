@@ -40,7 +40,7 @@
 #   --source-digest SHA     commit the provenance must name, 40 hex digits (default: not checked,
 #                           and the output says so)
 #   --expect-refs FILE      the artifacts that were pushed, one REGISTRY/NAME@sha256:... a line;
-#                           what is verified must be exactly these
+#                           verify every chart under charts/ in FILE and require an exact match
 #   --issuer URL            default https://token.actions.githubusercontent.com
 #   --image NAME            verify only this image (repeatable); default every image
 #   --foreign-image REF     image NOT signed by the workflow for this tag, for negative
@@ -357,7 +357,7 @@ recheck_tags() { # <tag>
 charts_wanted() { [ "$SKIP_CHART" -eq 0 ] && { [ "${#ONLY[@]}" -eq 0 ] || [ "$WITH_CHART" -eq 1 ]; }; }
 
 run_checks() { # <tag>
-  local tag="$1" re="$IDENTITY_RE" name ref digest pinned charts=()
+  local tag="$1" re="$IDENTITY_RE" name ref digest pinned entry chart charts=()
   [ -n "$re" ] || re="$(derive_identity_re "$tag")"
   echo "identity : $re"
   echo "issuer   : $ISSUER"
@@ -395,6 +395,15 @@ run_checks() { # <tag>
       fi
       charts+=("$name")
     done
+    # Check every chart from the push records as well as the charts required for this tag.
+    for entry in ${EXPECTED[@]+"${EXPECTED[@]}"}; do
+      name="${entry% *}"
+      [[ "$name" == charts/* ]] || continue
+      for chart in ${charts[@]+"${charts[@]}"}; do
+        if [ "$chart" = "$name" ]; then continue 2; fi
+      done
+      charts+=("$name")
+    done
     [ "${#charts[@]}" -gt 0 ] || die "no chart to verify for $tag"
     for name in "${charts[@]}"; do verify_chart "$name" "$tag" "$re"; done
   fi
@@ -424,10 +433,71 @@ run_checks() { # <tag>
   done
 }
 
-# --self-test: the pure parts, with no network. The cosign-facing parts are exercised by
-# release-signing-dryrun.yml against a real (throwaway) signature.
+# Run the full checks on local OCI fixtures. Only the registry and signing tools are stubbed.
+# release-signing-dryrun.yml also exercises them against real throwaway signatures.
+self_test_charts() (
+  local unsigned="$1" tag=v1.18.0-rc.1 version=1.18.0-rc.1 name config layer image
+  work="$(mktemp -d)" || exit 2
+  trap 'rm -rf "$work"' EXIT
+  ERR="$work/errors"
+  # shellcheck disable=SC2030 # this subshell owns its own ONLY
+  ONLY=(operator)
+  WITH_CHART=1
+  printf 'image' >"$work/image"
+  image="$(sha256_of "$work/image")"
+  for name in devicechain devicechain-fleet; do
+    printf '{"name":"%s","version":"%s","appVersion":"%s"}' "$name" "$version" "$tag" >"$work/config-fixture"
+    printf 'archive of %s' "$name" >"$work/layer-fixture"
+    config="$(sha256_of "$work/config-fixture")"
+    layer="$(sha256_of "$work/layer-fixture")"
+    # Digest filenames omit the colon so the fixtures work under Git Bash too.
+    mv "$work/config-fixture" "$work/${config#sha256:}"
+    mv "$work/layer-fixture" "$work/${layer#sha256:}"
+    jq -cn --arg name "$name" --arg version "$version" --arg config "$config" --arg layer "$layer" '{
+      config: {mediaType: "application/vnd.cncf.helm.config.v1+json", digest: $config},
+      layers: [{mediaType: "application/vnd.cncf.helm.chart.content.v1.tar+gzip", digest: $layer}],
+      annotations: {"org.opencontainers.image.title": $name, "org.opencontainers.image.version": $version}
+    }' >"$work/$name.manifest"
+  done
+  oras() {
+    local ref="${!#}" path
+    case "$1:$ref" in
+      "manifest:$REGISTRY/operator:$tag") cat "$work/image" ;;
+      manifest:*/charts/*":$version") path="${ref%:*}"; cat "$work/${path##*/}.manifest" ;;
+      blob:*/charts/*@sha256:*) cat "$work/${ref##*:}" ;;
+      *) return 1 ;;
+    esac
+  }
+  cosign() {
+    local ref="${!#}" path digest="$image"
+    local identity="https://github.com/$REPO/.github/workflows/$WORKFLOW@refs/tags/$tag"
+    if [ "$1" = verify-attestation ]; then return 0; fi
+    if ! [[ "$identity" =~ $3 ]]; then echo 'certificate identity mismatch' >&2; return 1; fi
+    case "$ref" in
+      "$DEFAULT_FOREIGN") echo 'no signatures found' >&2; return 1 ;;
+      "$REGISTRY/operator:$tag"|"$REGISTRY/operator@$image") ;;
+      */charts/*@sha256:*)
+        path="${ref%@*}"
+        digest="$(sha256_of "$work/${path##*/}.manifest")"
+        [ "$ref" = "$path@$digest" ] || return 1
+        if [ "$unsigned" -eq 1 ] && [ "${path##*/}" = devicechain-fleet ]; then
+          echo 'no signatures found' >&2; return 1
+        fi ;;
+      *) return 1 ;;
+    esac
+    printf '[{"critical":{"image":{"docker-manifest-digest":"%s"}}}]' "$digest"
+  }
+  gh() {
+    local ref="${3#oci://}"
+    jq -cn --arg name "${ref%@*}" --arg sha "${ref##*:}" \
+      '[{verificationResult: {statement: {subject: [{name: $name, digest: {sha256: $sha}}]}}}]'
+  }
+  run_checks "$tag"
+)
+
+# --self-test needs no network or credentials.
 self_test() {
-  local bad=0 re good other
+  local bad=0 re good other out rc=0
   re="$(derive_identity_re v1.2.3-rc.1)"
   [ "$re" = '^https://github\.com/devicechain-io/devicechain/\.github/workflows/release\.yml@refs/tags/v1\.2\.3-rc\.1$' ] \
     || { echo "FAIL derived identity: $re"; bad=1; }
@@ -453,11 +523,28 @@ self_test() {
   for other in 1.18.0 v1.18 v01.18.0 v1.18.0-rc.01 v1.18.0- v1.18.0+build; do
     if [[ "$other" =~ $RELEASE_TAG_RE ]]; then echo "FAIL tag accepted: $other"; bad=1; fi
   done
+  if out="$(self_test_charts 0)" && grep -qF 'Charts verified: 2' <<<"$out" &&
+     grep -qF 'control A: a signed image is REJECTED' <<<"$out" &&
+     grep -qE 'control B: a foreign / unsigned image .* is REJECTED' <<<"$out"; then
+    grep -F ' is REJECTED' <<<"$out"
+  else
+    printf 'FAIL signed chart fixtures or controls A/B\n%s\n' "$out"
+    bad=1
+  fi
+  out="$(self_test_charts 1)" || rc=$?
+  if [ "$rc" -eq 1 ] && grep -qF 'FAIL  charts/devicechain-fleet  signature rejected' <<<"$out" &&
+     grep -qF '1 check(s) FAILED' <<<"$out"; then
+    echo '  ok    control C: an unsigned fleet chart is REJECTED'
+  else
+    printf 'FAIL unsigned fleet chart control\n%s\n' "$out"
+    bad=1
+  fi
   if [ "$bad" -eq 0 ]; then echo "$SELF self-test: ok"; else echo "$SELF self-test: FAILED"; return 1; fi
 }
 
 tag=""
 while [ $# -gt 0 ]; do
+  # shellcheck disable=SC2031 # the self-test subshell never leaks ONLY
   case "$1" in
     --self-test) self_test; exit $? ;;
     --list-images) printf '%s
