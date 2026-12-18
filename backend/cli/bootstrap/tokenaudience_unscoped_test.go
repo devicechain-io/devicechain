@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -159,6 +160,35 @@ func TestEnforcingTheScopeRuleSurvivesRunsWithoutValues(t *testing.T) {
 			require.Contains(t, renderFor(t, st), "name: "+unscopedEnv+"\n              value: \"enforce\"")
 		})
 	}
+}
+
+// A failed rollout leaves the old Helm revision deployed. The retry must get
+// the new choice from the declaration written by the first run.
+func TestUpgradeRetryDeploysTheRecordedScopeRule(t *testing.T) {
+	ctx := t.Context()
+	const registry = "localhost:5000"
+	before := atVersion(t, registry, "v1.17.0")
+	dyn := declaring(t, before)
+	first := compactState(false)
+	first.Instance, first.Evolving = before.Name, true
+	opts := UpgradeOptions{Options: Options{Instance: before.Name, ImageVersion: "v1.18.0", ValuesOverlay: unscopedEnforceOverlay(t)}}
+	require.NoError(t, applyUpgradeDeclaration(first, before, opts))
+	require.NoError(t, applyUpgradeValuesOverlay(first, before, opts))
+	require.NoError(t, recordUpgradedVersion(ctx, dyn, before.Name, first))
+	finishUpgradePhase(ctx, dyn, before.Name, first, nil, errors.New("rollout interrupted before Helm upgraded"))
+	require.Equal(t, dcv1beta1.PhaseFailed, phaseOf(t, dyn))
+
+	retry := compactState(false)
+	retry.Instance, retry.Evolving = before.Name, true
+	recorded := readBack(t, dyn, before.Name)
+	noFlags := UpgradeOptions{Options: Options{Instance: before.Name}}
+	require.NoError(t, applyUpgradeDeclaration(retry, recorded, noFlags))
+	require.NoError(t, applyUpgradeValuesOverlay(retry, recorded, noFlags))
+	dep := renderedDeployment(t, renderFor(t, retry), "user-management")
+	require.Equal(t, registry+"/user-management:v1.18.0", dep.Spec.Template.Spec.Containers[0].Image)
+	env := envOf(*dep, unscopedEnv)
+	require.NotNil(t, env)
+	require.Equal(t, "enforce", env.Value)
 }
 
 func TestTheScopeRuleValueIsChecked(t *testing.T) {

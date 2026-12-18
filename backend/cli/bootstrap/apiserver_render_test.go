@@ -725,15 +725,16 @@ func TestInlineRootKeyHelmUpgradeAcceptsMetadataChanges(t *testing.T) {
 }
 
 // A release from before the refusal can own an area's configuration Secret through extraSecrets.
-// The refusal tells its operator to annotate the live Secret and remove the entry. Follow that on
-// one instance and leave the annotation out on the other: Helm keeps the first Secret and deletes
-// the second, so the annotation is what carries it across.
+// The refusal tells its operator to annotate the live Secrets and remove the entries. Follow
+// that on one instance and leave the annotation out on the other, checking both documents.
 func TestAnAreaSecretLeavesExtraSecretsOnlyWithTheKeepAnnotation(t *testing.T) {
 	t.Parallel()
 	c, kubeconfig := renderAPIServer(t)
 	cfg := helmInto(t, kubeconfig)
 	for instance, annotate := range map[string]bool{"kept": true, "dropped": false} {
-		name := "dci-" + instance + "-config-automation"
+		namespace := InstanceNamespace(instance)
+		runtimeName := "dci-" + instance + "-config-automation"
+		names := []string{runtimeName, runtimeName + "-migrate"}
 		older := chartOfItsOwn(t)
 		allowed := 0
 		for _, template := range older.Templates {
@@ -750,42 +751,63 @@ func TestAnAreaSecretLeavesExtraSecretsOnlyWithTheKeepAnnotation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		vals["extraSecrets"] = []interface{}{map[string]interface{}{
-			"name": name, "stringData": map[string]interface{}{"instance": "{}"},
-		}}
+		var entries []interface{}
+		for _, name := range names {
+			entries = append(entries, map[string]interface{}{
+				"name": name, "stringData": map[string]interface{}{"instance": "{}"},
+			})
+		}
+		vals["extraSecrets"] = entries
 		if _, err := installProfile(t, cfg, c, older, instance, vals); err != nil {
 			t.Fatalf("%s: installing the older release: %v", instance, err)
 		}
 
-		key := client.ObjectKey{Namespace: InstanceNamespace(instance), Name: name}
-		_, err = upgradeRelease(t, nil, cfg, helmReleaseNameFor(instance), chartOfItsOwn(t), vals)
-		command := "kubectl -n " + key.Namespace + " annotate secret " + name + " helm.sh/resource-policy=keep"
-		if err == nil || !strings.Contains(err.Error(), command) {
-			t.Fatalf("%s: upgrading with the entry: want a refusal naming `%s`, got %v", instance, command, err)
-		}
-		var secret corev1.Secret
-		if err := c.Get(t.Context(), key, &secret); err != nil {
-			t.Fatalf("%s: the older release did not write the Secret: %v", instance, err)
-		}
-		if annotate {
-			if secret.Annotations == nil {
-				secret.Annotations = map[string]string{}
+		before := make(map[string]*corev1.Secret, len(names))
+		for i, name := range names {
+			vals["extraSecrets"] = entries[i : i+1]
+			_, err = upgradeRelease(t, nil, cfg, helmReleaseNameFor(instance), chartOfItsOwn(t), vals)
+			command := "kubectl -n " + namespace + " annotate secret " + name + " helm.sh/resource-policy=keep"
+			if err == nil || !strings.Contains(err.Error(), command) {
+				t.Fatalf("%s: upgrading with the entry: want a refusal naming `%s`, got %v", name, command, err)
 			}
-			secret.Annotations["helm.sh/resource-policy"] = "keep"
-			if err := c.Update(t.Context(), &secret); err != nil {
+			secret := &corev1.Secret{}
+			if err := c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: name}, secret); err != nil {
+				t.Fatalf("%s: the older release did not write the Secret: %v", name, err)
+			}
+			if annotate {
+				if secret.Annotations == nil {
+					secret.Annotations = map[string]string{}
+				}
+				secret.Annotations["helm.sh/resource-policy"] = "keep"
+			}
+			// The live data differs from the release manifest. Preserving a Secret
+			// reconstructed from that manifest would lose the operator's edit.
+			secret.Data["instance"] = []byte(`{"infrastructure":{"tokenAudience":{"unscopedClientCredentials":"observe"}}}`)
+			if err := c.Update(t.Context(), secret); err != nil {
 				t.Fatal(err)
 			}
+			before[name] = secret
 		}
 		delete(vals, "extraSecrets")
 		if _, err := upgradeRelease(t, nil, cfg, helmReleaseNameFor(instance), chartOfItsOwn(t), vals); err != nil {
 			t.Fatalf("%s: upgrading without the entry: %v", instance, err)
 		}
-		err = c.Get(t.Context(), key, &secret)
-		if annotate && err != nil {
-			t.Errorf("the annotated Secret did not survive the upgrade: %v", err)
-		}
-		if !annotate && !apierrors.IsNotFound(err) {
-			t.Errorf("Helm no longer deletes the Secret without the annotation (%v), so this test proves nothing", err)
+		for _, name := range names {
+			var after corev1.Secret
+			err := c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: name}, &after)
+			if !annotate {
+				if !apierrors.IsNotFound(err) {
+					t.Errorf("%s: helm should delete the Secret without the annotation, got %v", name, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: the annotated Secret did not survive the upgrade: %v", name, err)
+				continue
+			}
+			if after.UID != before[name].UID || !reflect.DeepEqual(after.Data, before[name].Data) {
+				t.Errorf("%s: the upgrade replaced the live Secret or rewrote its data", name)
+			}
 		}
 	}
 }
