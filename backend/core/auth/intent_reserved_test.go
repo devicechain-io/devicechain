@@ -13,8 +13,9 @@ import (
 // than read back from the constants: a test that derives its expectation from the value
 // it checks passes by construction.
 var reservedIntentAuthorities = map[Authority]string{
-	IntentRead:  "intent:read",
-	IntentWrite: "intent:write",
+	IntentRead:            "intent:read",
+	IntentWrite:           "intent:write",
+	IntentActuationPolicy: "intent:actuation-policy",
 }
 
 func TestIntentAuthoritiesVocabularyAndTier(t *testing.T) {
@@ -62,7 +63,7 @@ func TestIntentAuthoritiesRequireDedicatedOAuthConsent(t *testing.T) {
 }
 
 // Agents propose intents through the approval path, never by holding intent:write; no
-// proposal authority may be derived from (or be) either reserved name.
+// proposal authority may be derived from (or be) a reserved name.
 func TestIntentAuthoritiesAreNotProposalSources(t *testing.T) {
 	for proposal, source := range proposalSources {
 		if _, reserved := reservedIntentAuthorities[source]; reserved {
@@ -97,7 +98,7 @@ func TestIntentAuthoritiesRequireAnExplicitGrantOrWildcard(t *testing.T) {
 	}
 }
 
-// No service holds either: the area that will reconcile intents acts under an identity
+// No service holds these authorities: the area that will reconcile intents acts under an identity
 // that conveys no authority.
 func TestIntentAuthoritiesAbsentFromServiceTokenLists(t *testing.T) {
 	for caller, authorities := range serviceCallers {

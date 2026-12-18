@@ -49,6 +49,21 @@ func TestShadowReportReadsOneSnapshot(t *testing.T) {
 }
 
 func runHistorySuite(t *testing.T, open storageOpener) {
+	t.Run("history: equal timestamps follow journal causality across tables", func(t *testing.T) {
+		st := open(t)
+		r := historyScenario(t, st)
+		events := eventsByID(t, r.api, tenantA, r.id)
+		// The first status has a lower independent ID than PUBLISHED.
+		require.Less(t, events[2].ID, events[1].ID)
+		retimeHistoryEvent(t, st, events[2], minutes(10))
+		require.Equal(t, map[string]float64{"-": 10, "SATISFIED": 30}, times(report(t, r.api, minutes(0), minutes(40))))
+
+		// A previous epoch's final status still precedes SUSPENDED on a tie.
+		retimeHistoryEvent(t, st, events[5], minutes(60))
+		tied := eventsByID(t, r.api, tenantA, r.id)
+		require.Equal(t, EventStatus, tied[5].Kind)
+		require.Equal(t, "SUSPENDED", tied[6].Kind)
+	})
 	t.Run("history: blocked previews and eligibility changes", func(t *testing.T) {
 		for _, blocked := range []string{"readiness", "standing"} {
 			t.Run(blocked, func(t *testing.T) {

@@ -35,7 +35,7 @@ type PromotionSubject struct {
 	Tenant                                                      string
 	IntentID                                                    uint
 	Token                                                       string
-	Publisher                                                   string
+	Owner, Publisher                                            string
 	Version                                                     int32
 	Epoch                                                       int64
 	ShadowSince                                                 time.Time
@@ -178,31 +178,22 @@ func (api *Api) promotionSubject(db *gorm.DB, tenant, token string, version int3
 	required := approval.RequiredFloor(approval.Terms{Kind: approval.KindIntentStanding,
 		Scope: approval.Scope{Count: count, MaxDevices: count}})
 	subject = PromotionSubject{
-		Tenant: tenant, IntentID: in.ID, Token: token, Publisher: v.PublishedBy, Version: version, Epoch: in.Epoch,
+		Tenant: tenant, IntentID: in.ID, Token: token, Owner: in.Owner, Publisher: v.PublishedBy, Version: version, Epoch: in.Epoch,
 		ShadowSince: in.ShadowSince.Time.UTC(), PolicyGeneration: policy.Generation,
 		SpecDigest: v.SpecDigest, CompilerBuild: v.CompilerBuild, InputsDigest: inputs, ObservationDigest: plan.ObservationDigest,
 		PlanDigest: plan.PlanDigest, ContractDigest: plan.ContractDigest, Members: rt.LastMemberIds, CohortSize: plan.TargetCount,
 		RequiredApprovals: int32(required), MaxDevicesPerWave: int32(min(50, count, spec.Reconcile.MaxLinesPerReconcile)),
 		MaxWavesPerHour: 4, MaxOpenWaves: 1,
 	}
-	to = rt.ObservedAt.Time.UTC().Truncate(time.Hour)
-	if to.Before(firstEnd) {
-		to = firstEnd
-	}
+	// Reports are half-open. Include the completion's own journal entries (and a
+	// plan acquired at the same instant) by advancing one PostgreSQL timestamp tick.
+	to = rt.ObservedAt.Time.UTC().Add(time.Microsecond)
 	return subject, to.Add(-promotionDwell), to, nil
 }
 
 func (api *Api) promotionPreview(db *gorm.DB, subject PromotionSubject, from, to time.Time) (PromotionPreview, []byte, error) {
-	var openingPlan IntentPlan
-	err := db.Select("id").Where("tenant_id = ? AND intent_id = ? AND version = ? AND epoch = ? AND mode = ? AND compiler_build = ? AND evaluated_at <= ?",
-		subject.Tenant, subject.IntentID, subject.Version, subject.Epoch, string(intent.LifecycleShadow), subject.CompilerBuild, to).
-		Order("evaluated_at DESC, id DESC").Take(&openingPlan).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return PromotionPreview{}, nil, refuse(CodeStaleEvidence, "the retained window has no completed observation from this publication")
-	}
-	if err != nil {
-		return PromotionPreview{}, nil, err
-	}
+	// promotionSubject already verified the pinned plan's publication, compiler,
+	// eligibility and evaluation time against this observation.
 	report, err := api.readShadowReport(db, subject.Tenant, subject.Token, from, &to)
 	if err != nil {
 		return PromotionPreview{}, nil, err

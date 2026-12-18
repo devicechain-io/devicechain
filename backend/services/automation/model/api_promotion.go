@@ -340,9 +340,10 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 	if seen.RevokedAt != nil || round.ExpiresAt != nil {
 		return out, refuse(CodeReviewClosed, "this review round is closed")
 	}
-	if claims.Username == round.RequestedBy || claims.Username == rounds[0].RequestedBy || claims.Username == evidence.Subject.Publisher ||
+	if claims.Username == round.RequestedBy || claims.Username == rounds[0].RequestedBy ||
+		claims.Username == evidence.Subject.Owner || claims.Username == evidence.Subject.Publisher ||
 		slices.ContainsFunc(round.Votes, func(v promotionVote) bool { return v.Principal == claims.Username }) {
-		return out, refuse(CodeIndependentReview, "each reviewer must be distinct from the requesters, publisher, and other reviewers")
+		return out, refuse(CodeIndependentReview, "each reviewer must be distinct from the requesters, owner, publisher, and other reviewers")
 	}
 	reviewer := PromotionSession{Principal: claims.Username, Sid: string(claims.SessionID)}
 	sessions := []PromotionSession{reviewer}

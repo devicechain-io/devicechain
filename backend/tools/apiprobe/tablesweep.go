@@ -152,6 +152,10 @@ var tableSweepExemptions = map[string]string{
 	"dashboard-management.dashboard_share_link_audits": "written only when a public share link is created or revoked, " +
 		"which a seeded tenant cannot reach while share links are off for it (DC_DASHBOARD_SHARE_LINK_TENANTS is a " +
 		"deployment setting); the table's tenant column is proved by the purge coverage gate.",
+	"automation.intent_actuation_policies": "created only by changing the tenant's opt-in. The probe leaves actuation " +
+		"disabled and sweeps the default through intentActuationPolicy. The purge drill seeds the tenant row.",
+	"automation.intent_promotions": "requires an opted-in tenant and a published intent with 24 hours of shadow evidence. " +
+		"The probe seeds only a draft. The promotion workflow tests cover reviews and the purge drill seeds the tenant row.",
 	"automation.intent_runtime": "written only by the reconciler tick (acquire, renew, complete), a background " +
 		"pass of the automation pod that no GraphQL operation reaches and the probe does not run; the " +
 		"table's tenant column is proved by the purge coverage gate.",

@@ -765,6 +765,8 @@ var sweepExemptions = map[string]string{
 	"user-management.principalStanding": "answers only device-management's own SERVICE token, which asks it under a " +
 		"profile lock when a protected profile publishes; every other caller, the tenant administrator this probe runs " +
 		"as included, is refused by design. It holds no row of its own: it reads the memberships members already sweeps",
+	"user-management.intentReviewStanding": "requires automation's SERVICE token with tenant:read. The probe's tenant " +
+		"administrator cannot call it. It checks existing memberships and sign-ins and stores no rows of its own.",
 	"user-management.principalSessionStanding": "answers only device-management's own SERVICE token, exactly as " +
 		"principalStanding does; every other caller, the tenant administrator this probe runs as included, is refused " +
 		"by design. It holds no row of its own: it reads the sign-in records and memberships principalStanding and members already read",

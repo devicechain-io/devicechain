@@ -29,7 +29,7 @@ import (
 // that moves the epoch journals an entry carrying the new epoch. So the status at any moment is
 // the last STATUS entry of the current epoch, including explicit clears. Lifecycle entries
 // identify the epoch and reset its status. The report reads in timestamp order and uses
-// the row ID to break ties within each journal.
+// the journal feed's causal key to break ties across the two independent ID sequences.
 
 // Refusal codes the history reads answer.
 const (
@@ -234,7 +234,7 @@ func (api *Api) readShadowReport(db *gorm.DB, tenant, token string, from time.Ti
 	// last STATUS entry of that epoch.
 	var opening []IntentEvent
 	if err := scope().Select("id", "epoch").Where("at < ? AND epoch IS NOT NULL", start).
-		Order("at DESC, id DESC").Limit(1).
+		Order("at DESC, epoch DESC, id DESC").Limit(1).
 		Find(&opening).Error; err != nil {
 		return nil, err
 	}
@@ -243,7 +243,7 @@ func (api *Api) readShadowReport(db *gorm.DB, tenant, token string, from time.Ti
 	if len(opening) == 1 {
 		tl.epoch = opening[0].Epoch
 		var last []IntentEvent
-		if err := db.Raw(reportEventsSQL("at < ? AND kind = 'STATUS' AND epoch = ?", "at DESC, id DESC"),
+		if err := db.Raw(reportEventsSQL("at < ? AND kind = 'STATUS' AND epoch = ?", "at DESC, claim_gen DESC, source DESC, id DESC"),
 			tenant, in.ID, start, tl.epoch.Int64, 1, tenant, in.ID, start, tl.epoch.Int64, 1, 1).Scan(&last).Error; err != nil {
 			return nil, err
 		}
@@ -257,7 +257,7 @@ func (api *Api) readShadowReport(db *gorm.DB, tenant, token string, from time.Ti
 
 	var entries []IntentEvent
 	cap := reportEntryCap + 1
-	if err := db.Raw(reportEventsSQL("at >= ? AND at < ?", "at, id"),
+	if err := db.Raw(reportEventsSQL("at >= ? AND at < ?", "at, epoch, phase, claim_gen, source, id"),
 		tenant, in.ID, start, end, cap, tenant, in.ID, start, end, cap, cap).Scan(&entries).Error; err != nil {
 		return nil, err
 	}
@@ -313,10 +313,14 @@ func (api *Api) readShadowReport(db *gorm.DB, tenant, token string, from time.Ti
 
 // The two inputs each use their own time index and limit. Only these bounded inputs are merged.
 func reportEventsSQL(predicate, order string) string {
-	const columns = "id, kind, at, epoch, code"
+	// Legacy evaluation entries in intent_events belong to the same phase as
+	// current evaluations. Lifecycle changes open their epoch before its first status.
+	const columns = "id, kind, at, epoch, code, claim_gen, "
+	const lifecycle = columns + "CASE WHEN kind IN ('STATUS', 'OWNER_STANDING') THEN 1 ELSE 0 END AS phase, 0 AS source"
+	const evaluation = columns + "1 AS phase, 1 AS source"
 	where := " WHERE tenant_id = ? AND intent_id = ? AND " + predicate + " ORDER BY " + order + " LIMIT ?"
-	return "SELECT * FROM (SELECT " + columns + " FROM intent_events" + where + ") AS lifecycle" +
-		" UNION ALL SELECT * FROM (SELECT " + columns + " FROM intent_evaluation_events" + where + ") AS evaluation" +
+	return "SELECT * FROM (SELECT " + lifecycle + " FROM intent_events" + where + ") AS lifecycle" +
+		" UNION ALL SELECT * FROM (SELECT " + evaluation + " FROM intent_evaluation_events" + where + ") AS evaluation" +
 		" ORDER BY " + order + " LIMIT ?"
 }
 

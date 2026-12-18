@@ -1304,7 +1304,7 @@ type Query {
         """(Preview: may change in a minor release.) The authorities each must hold, 1 to 8."""
         authorities: [String!]!
     ): [PrincipalSessionStanding!]!
-    """Preview. Confirms current intent reviewer standing. Requires automation's tenant-bound service token with tenant:read."""
+    """Preview. Confirms current intent reviewer standing. Requires automation's service token with tenant:read and an explicit tenant header."""
     intentReviewStanding(
         """The reviewer's sign-in and the sign-in of any existing reviewer in the same round."""
         sessions: [PrincipalSessionInput!]!

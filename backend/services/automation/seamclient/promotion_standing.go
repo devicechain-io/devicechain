@@ -19,7 +19,12 @@ type PromotionStanding struct {
 }
 
 func NewPromotionStanding(seam svcclient.Seam) *PromotionStanding {
-	return &PromotionStanding{q: seam.Client, url: seam.URL}
+	return NewPromotionStandingWith(seam.Client, seam.URL)
+}
+
+// NewPromotionStandingWith sends the standing query through the supplied transport.
+func NewPromotionStandingWith(q Querier, url string) *PromotionStanding {
+	return &PromotionStanding{q: q, url: url}
 }
 
 const reviewStandingQuery = `query IntentReviewStanding($sessions: [PrincipalSessionInput!]!) {

@@ -8,23 +8,18 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/auth"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-user-management/identity"
 )
 
 // IntentReviewStanding answers the automation service's read-only review check. The caller
-// cannot ask for other authorities or select a tenant outside its tenant-bound service token.
+// supplies the tenant through the authenticated service header. The authorities are fixed.
 func (r *SchemaResolver) IntentReviewStanding(ctx context.Context, args struct {
 	Sessions []PrincipalSessionInput
 }) ([]*PrincipalSessionStandingResolver, error) {
-	if err := auth.AuthorizeService(ctx, auth.TenantRead); err != nil {
-		return nil, auth.ErrForbidden
-	}
-	claims, ok := auth.ClaimsFromContext(ctx)
-	tenant, bound := core.TenantFromContext(ctx)
-	if !ok || claims.Subject != "automation" || auth.IsAgentOrigin(claims) || !bound || tenant == "" || claims.Tenant != tenant {
-		return nil, auth.ErrForbidden
+	tenant, err := standingCaller(ctx, "automation")
+	if err != nil {
+		return nil, err
 	}
 	if len(args.Sessions) < 1 || len(args.Sessions) > approval.MaxRequired {
 		return nil, integrity.NewRefusal(integrity.ClassInvalid, "one or two reviewer sign-ins are required")

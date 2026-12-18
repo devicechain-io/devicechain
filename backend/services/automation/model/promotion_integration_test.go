@@ -30,6 +30,7 @@ func TestConcurrentPromotionWritesOnPostgres(t *testing.T) {
 	}{
 		{"distinct reviewers", alice, bob, []string{alice}},
 		{"same reviewer twice", alice, alice, []string{alice}},
+		{"competing final votes", alice, "carol@example.test", []string{bob, alice}},
 		{"approval precedes revocation", alice, revoker, []string{bob, alice}},
 		{"revocation precedes approval", revoker, alice, []string{bob}},
 	} {
@@ -59,7 +60,7 @@ func TestConcurrentPromotionWritesOnPostgres(t *testing.T) {
 				return pod.ApproveIntentActivation(reviewContext(tenantA, actor, observed), token, 1, request.Digest, request.Round)
 			}
 			revoked := tc.first == revoker || tc.second == revoker
-			if revoked {
+			if revoked || len(tc.wantReviewers) == 2 {
 				// Alice's vote in these cases would reach quorum.
 				seed, err := write(firstPod, bob)
 				require.NoError(t, err)
@@ -133,7 +134,7 @@ func TestConcurrentPromotionWritesOnPostgres(t *testing.T) {
 
 			want := request
 			want.Reviewers = tc.wantReviewers
-			if tc.second == revoker {
+			if len(tc.wantReviewers) == 2 {
 				require.NotNil(t, round.ExpiresAt)
 				require.True(t, round.ExpiresAt.Equal(round.Votes[1].At.Add(promotionLife)))
 				want.State = string(approval.StateApproved)
@@ -174,4 +175,65 @@ func TestConcurrentPromotionWritesOnPostgres(t *testing.T) {
 			require.Equal(t, r.in.PublishedVersion, current.PublishedVersion)
 		})
 	}
+}
+
+func TestPromotionWaitsForCompleteEvaluationOnPostgres(t *testing.T) {
+	st := pgStorage(t)
+	r := newRig(t, st, mixedFleet(), "completion-race", spec{})
+	writer := st.api(nil)
+	writer.PromotionInstallation = func() (string, error) { return "installation", nil }
+	writer.PromotionStanding = promotionStandingFunc(func(context.Context, []PromotionSession) error { return nil })
+	ctx, token := tenantCtx(tenantA), r.in.Token
+	_, err := writer.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	at := qualifyPromotion(t, r)
+	preview, err := writer.PreviewIntentActivation(ctx, token, 1)
+	require.NoError(t, err)
+	request, err := writer.RequestIntentActivation(ctx, token, 1, preview.Digest, person, false)
+	require.NoError(t, err)
+
+	// Hold the actual completion after its runtime update, before commit. The
+	// approval holds the tenant advisory lock but must also wait for that row.
+	claim := r.claim()
+	updated, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer resume()
+	r.api.tick.beforeCommit = func(*Claim) error {
+		close(updated)
+		<-release
+		return nil
+	}
+	completed, voted := make(chan error, 1), make(chan error, 1)
+	workers.Go(func() {
+		_, err := r.api.CompleteEvaluation(ctx, claim, outcome(intent.OutcomeDiscarded))
+		completed <- err
+	})
+	select {
+	case <-updated:
+	case err := <-completed:
+		t.Fatalf("completion did not reach commit: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("completion did not reach commit")
+	}
+	workers.Go(func() {
+		_, err := writer.ApproveIntentActivation(reviewContext(tenantA, "reviewer@example.test", at), token, 1, request.Digest, request.Round)
+		voted <- err
+	})
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := writer.RDB.Database.Raw(`SELECT EXISTS (
+			SELECT 1 FROM pg_locks AS held JOIN pg_locks AS pending USING (pid)
+			WHERE held.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			  AND held.locktype = 'advisory' AND held.granted
+			  AND pending.locktype = 'transactionid' AND NOT pending.granted)`).Scan(&waiting).Error
+		return err == nil && waiting
+	}, 2*time.Second, 10*time.Millisecond, "approval did not wait on the completion")
+	resume()
+	require.NoError(t, <-completed)
+	wantCode(t, <-voted, CodeStaleEvidence)
+	saved, err := writer.IntentApproval(ctx, token, 1, request.Digest)
+	require.NoError(t, err)
+	require.Empty(t, saved.Reviewers)
 }

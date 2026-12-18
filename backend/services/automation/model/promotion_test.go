@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
@@ -59,6 +60,8 @@ func promotionWorkflow(t *testing.T, st storage) {
 	_, err = api.PreviewIntentActivation(ctx, token, 1)
 	wantCode(t, err, CodeShadowDwell)
 	observed := qualifyPromotion(t, r)
+	const owner = "author@example.test"
+	require.NoError(t, st.raw("UPDATE intents SET owner = ? WHERE id = ?", owner, r.id))
 	// Everything below must use only stored observations and the reviewer standing reader.
 	deviceCalls := len(r.fleet.calls)
 
@@ -84,6 +87,8 @@ func promotionWorkflow(t *testing.T, st storage) {
 
 	preview, err := api.PreviewIntentActivation(ctx, token, 1)
 	require.NoError(t, err)
+	require.Equal(t, owner, preview.Evidence.Subject.Owner)
+	require.Equal(t, person, preview.Evidence.Subject.Publisher)
 	require.Equal(t, int32(2), preview.Evidence.Subject.RequiredApprovals)
 	require.Equal(t, int32(approval.RolloutTwoPersonOver+1), preview.Evidence.Subject.CohortSize)
 	require.Equal(t, 24*time.Hour, preview.Evidence.Report.To.Sub(preview.Evidence.Report.From))
@@ -107,13 +112,23 @@ func promotionWorkflow(t *testing.T, st storage) {
 	_, err = api.ApproveIntentActivation(rc, token, 1, request.Digest, 1)
 	wantCode(t, err, CodeInvalidStanding)
 	checked := 0
-	api.PromotionStanding = promotionStandingFunc(func(_ context.Context, sessions []PromotionSession) error {
+	var askedIn []string
+	api.PromotionStanding = promotionStandingFunc(func(ctx context.Context, sessions []PromotionSession) error {
 		checked = len(sessions)
+		tenant, _ := core.TenantFromContext(ctx)
+		askedIn = append(askedIn, tenant)
 		return nil
 	})
 	_, err = api.ApproveIntentActivation(reviewContext(tenantA, reviewer, observed.Add(-2*time.Hour)), token, 1, request.Digest, 1)
 	wantCode(t, err, CodeInvalidStanding)
 	require.Zero(t, checked, "stale step-up must be refused before calling user-management")
+	// The service token sent to user-management carries no tenant, so the tenant it asks in is
+	// the reviewer's own signed tenant claim. A tenant-B sign-in presented in tenant A's request
+	// must be refused before the standing call, never answered in either tenant.
+	crossed, _ := auth.ClaimsFromContext(reviewContext(tenantB, reviewer, observed))
+	_, err = api.ApproveIntentActivation(auth.WithClaims(tenantCtx(tenantA), crossed), token, 1, request.Digest, 1)
+	wantCode(t, err, CodeInvalidStanding)
+	require.Zero(t, checked, "a sign-in for another tenant must be refused before calling user-management")
 	_, err = api.ApproveIntentActivation(reviewContext(tenantB, reviewer, observed), token, 1, request.Digest, 1)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	_, err = api.ApproveIntentActivation(rc, token, 2, request.Digest, 1)
@@ -121,6 +136,8 @@ func promotionWorkflow(t *testing.T, st storage) {
 	_, err = api.ApproveIntentActivation(rc, token, 1, request.Digest, 2)
 	wantCode(t, err, CodeReviewRoundMismatch)
 	_, err = api.ApproveIntentActivation(reviewContext(tenantA, requester, observed), token, 1, request.Digest, 1)
+	wantCode(t, err, CodeIndependentReview)
+	_, err = api.ApproveIntentActivation(reviewContext(tenantA, owner, observed), token, 1, request.Digest, 1)
 	wantCode(t, err, CodeIndependentReview)
 	_, err = api.ApproveIntentActivation(reviewContext(tenantA, person, observed), token, 1, request.Digest, 1)
 	wantCode(t, err, CodeIndependentReview)
@@ -142,6 +159,10 @@ func promotionWorkflow(t *testing.T, st storage) {
 	first, err := api.ApproveIntentActivation(rc, token, 1, request.Digest, 1)
 	require.NoError(t, err)
 	require.Equal(t, 1, checked)
+	require.NotEmpty(t, askedIn)
+	for _, tenant := range askedIn {
+		require.Equal(t, tenantA, tenant, "standing is asked only in the reviewer's own tenant")
+	}
 	require.Equal(t, "REQUESTED", first.State)
 	require.Nil(t, first.ExpiresAt)
 	require.Equal(t, []string{reviewer}, first.Reviewers)
@@ -197,10 +218,74 @@ func promotionWorkflow(t *testing.T, st storage) {
 	require.Len(t, r.plans(), 1, "review never queues or changes an evaluation")
 }
 
+func TestPromotionIncludesFinalObservation(t *testing.T) {
+	st := sqliteStorage(t)
+	r := newRig(t, st, mixedFleet(), "last-minute", spec{})
+	observed := minutes(59).Add(59 * time.Second)
+	r.api.Now = func() time.Time { return observed }
+	r.api.PromotionInstallation = func() (string, error) { return "installation", nil }
+	ctx := tenantCtx(tenantA)
+	_, err := r.api.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+	start := observed.Add(-26 * time.Hour)
+	require.NoError(t, st.raw("UPDATE intents SET created_at = ?, shadow_since = ? WHERE id = ?", start, start, r.id))
+	r.api.Now = func() time.Time { return observed.Add(time.Second) }
+	preview, err := r.api.PreviewIntentActivation(ctx, r.in.Token, 1)
+	require.NoError(t, err)
+	report := preview.Evidence.Report
+	require.Equal(t, observed.Add(time.Microsecond), report.To)
+	require.Equal(t, promotionDwell, report.To.Sub(report.From))
+	require.EqualValues(t, 1, report.PlansRecorded)
+	require.Equal(t, []CodeCount{{Code: OwnerStandingQualifies, Count: 1}}, report.OwnerStandingChanges)
+}
+
+func TestPromotionRechecksAfterStanding(t *testing.T) {
+	for _, tc := range []struct{ change, code string }{
+		{"completion", CodeStaleEvidence},
+		{"opt out", CodeActuationOff},
+		{"suspend", CodeNotInState},
+	} {
+		t.Run(tc.change, func(t *testing.T) {
+			st := sqliteStorage(t)
+			r := newRig(t, st, mixedFleet(), "in-flight", spec{})
+			api, ctx, token := r.api, tenantCtx(tenantA), r.in.Token
+			api.PromotionInstallation = func() (string, error) { return "installation", nil }
+			_, err := api.SetIntentActuationPolicy(ctx, true, person)
+			require.NoError(t, err)
+			at := qualifyPromotion(t, r)
+			preview, err := api.PreviewIntentActivation(ctx, token, 1)
+			require.NoError(t, err)
+			request, err := api.RequestIntentActivation(ctx, token, 1, preview.Digest, person, false)
+			require.NoError(t, err)
+			// Commit a concurrent change while approval is outside the write transaction.
+			api.PromotionStanding = promotionStandingFunc(func(context.Context, []PromotionSession) error {
+				switch tc.change {
+				case "completion":
+					_, err := api.CompleteEvaluation(ctx, r.claim(), outcome(intent.OutcomeDiscarded))
+					require.NoError(t, err)
+				case "opt out":
+					_, err := api.SetIntentActuationPolicy(ctx, false, person)
+					require.NoError(t, err)
+				case "suspend":
+					_, err := api.Suspend(ctx, token, nil, person)
+					require.NoError(t, err)
+				}
+				return nil
+			})
+			_, err = api.ApproveIntentActivation(reviewContext(tenantA, "reviewer@example.test", at), token, 1, request.Digest, request.Round)
+			wantCode(t, err, tc.code)
+			saved, err := api.IntentApproval(ctx, token, 1, request.Digest)
+			require.NoError(t, err)
+			require.Empty(t, saved.Reviewers)
+		})
+	}
+}
+
 func TestPromotionRenewsOnlyTheSameSubject(t *testing.T) {
 	st := sqliteStorage(t)
 	r := newRig(t, st, mixedFleet(), "renew", spec{})
-	at := qualifyPromotion(t, r)
+	at := qualifyPromotion(t, r).Add(time.Microsecond)
 	api, ctx := r.api, tenantCtx(tenantA)
 	api.Now = func() time.Time { return at }
 	api.PromotionInstallation = func() (string, error) { return "installation", nil }
