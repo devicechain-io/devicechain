@@ -3849,24 +3849,6 @@ jobs:
           hack/check-gke-extraction-plans.sh --self-test
           hack/check-gke-extraction-plans.sh deploy/gke/fixtures
 
-      # The fleet premise spike's harness runs against scripted gcloud/kubectl/psql/tofu: every
-      # entry point must refuse what it should (a creation before the reaper preflight, an
-      # unenforced encryption key, a forged termination) before any real measurement is trusted.
-      # The self-test of each entry point also kills a preflight-bypass mutant.
-      - name: fleet premise harness self-test
-        working-directory: .
-        run: |
-          for e in hack/fleet-s0/E-*.sh hack/fleet-s0/reaper.sh hack/fleet-s0/run.sh; do
-            bash "$e" --self-test
-          done
-          python3 hack/gke-sandbox-reaper/reaper.py --self-test
-          bash hack/gke-sandbox-reaper/prove.sh --self-test
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.work
-          cache: false
-
       # The fleet roots (deploy/fleet/*): what a manager runs, so enforced state and plan encryption
       # and a declared backend are checked, not trusted. fmt, init -backend=false, validate and
       # `tofu test` run WITH a throwaway pbkdf2 key; then, on a copy with no backend block, a plan
@@ -3878,11 +3860,6 @@ jobs:
       - name: fleet roots
         working-directory: .
         run: hack/check-fleet-roots.sh
-
-      - name: fleet prior-release no-op plans
-        working-directory: .
-        timeout-minutes: 3
-        run: bash hack/check-fleet-release-plans.sh
 
       # The provider's max_history default is 0, which keeps every revision of every
       # release forever. That is not a setting anyone chose, so a release added
@@ -3957,6 +3934,64 @@ jobs:
         with:
           path: ~/.cache/tofu-plugins
           key: tofu-plugins-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/**/*.tf') }}
+
+  opentofu-premise-self-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # The fleet premise spike's harness runs against scripted gcloud/kubectl/psql/tofu: every
+      # entry point must refuse what it should (a creation before the reaper preflight, an
+      # unenforced encryption key, a forged termination) before any real measurement is trusted.
+      # The self-test of each entry point also kills a preflight-bypass mutant.
+      - name: fleet premise harness self-test
+        run: |
+          for e in hack/fleet-s0/E-*.sh hack/fleet-s0/reaper.sh hack/fleet-s0/run.sh; do
+            bash "$e" --self-test
+          done
+          python3 hack/gke-sandbox-reaper/reaper.py --self-test
+          bash hack/gke-sandbox-reaper/prove.sh --self-test
+
+  opentofu-prior-release-plans:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The replay resolves the latest release tag and reads its pins.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+        with:
+          tofu_wrapper: false
+          # Keep this pin in step with the opentofu job.
+          tofu_version: 1.10.10
+
+      # Restore the shared cache independently. This job only uses fleet providers,
+      # so leave saving the full cache to the roots job.
+      - name: Restore OpenTofu providers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/tofu-plugins
+          key: tofu-plugins-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/**/*.tf') }}
+          restore-keys: tofu-plugins-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Point OpenTofu at the plugin cache
+        run: |
+          mkdir -p "$HOME/.cache/tofu-plugins"
+          echo "TF_PLUGIN_CACHE_DIR=$HOME/.cache/tofu-plugins" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: false
+
+      - name: fleet prior-release no-op plans
+        # The replay initializes providers before entering its offline namespace.
+        # Allow time for the first download when the shared cache is cold.
+        timeout-minutes: 6
+        run: bash hack/check-fleet-release-plans.sh
 
   # ---------------------------------------------------------------------------
   # Image smoke build: ko builds each service image locally (no push). This
@@ -4535,6 +4570,8 @@ jobs:
       - harborpulse-model
       - helm
       - opentofu
+      - opentofu-premise-self-tests
+      - opentofu-prior-release-plans
       - fleet-runner
       - tui-windows
       - image-smoke
