@@ -55,7 +55,7 @@ func bridgeTestDynamic(t *testing.T, crd *apiextensionsv1.CustomResourceDefiniti
 	}
 	objects = append(objects, &unstructured.Unstructured{Object: raw})
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		instanceGVR: "InstanceList", instanceV1Resource: "InstanceList",
+		instanceGVR:  "InstanceList",
 		operationGVR: "InstanceOperationList",
 	}, objects...)
 }
@@ -371,12 +371,7 @@ func TestV2InstallRefusesIfAnotherInstanceHasNotConverged(t *testing.T) {
 	second := bridgeTestInstance(t, "v1.18.1")
 	second.SetName("another")
 	second.SetUID("another-instance")
-	asV1 := func(obj *unstructured.Unstructured) *unstructured.Unstructured {
-		out := obj.DeepCopy()
-		out.SetAPIVersion(instanceV1Resource.GroupVersion().String())
-		return out
-	}
-	dyn := bridgeTestDynamic(t, crd, first, second, asV1(first), asV1(second))
+	dyn := bridgeTestDynamic(t, crd, first, second)
 	cfg, err := helmActionConfigFor("")
 	if err != nil {
 		t.Fatal(err)
