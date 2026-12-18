@@ -95,6 +95,7 @@ import (
 	"time"
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+	graphql "github.com/graph-gophers/graphql-go"
 
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -157,6 +158,9 @@ type NatsSpec struct {
 type GraphQLSpec struct {
 	// Schema is the SDL. It is a constant, so it is a value.
 	Schema string
+
+	// SchemaOptions are service-specific options applied when parsing the SDL.
+	SchemaOptions []graphql.SchemaOpt
 
 	// Resolver returns the root resolver, and Providers the request-context providers.
 	//
@@ -377,7 +381,7 @@ func (s *Service) initialize(ctx context.Context, initializeRdb func(context.Con
 			return fmt.Errorf("the GraphQL spec has no resolver, so there is nothing to serve " +
 				"the schema with")
 		}
-		parsed := gqlcore.MustParseSchema(s.spec.GraphQL.Schema, s.spec.GraphQL.Resolver())
+		parsed := gqlcore.MustParseSchema(s.spec.GraphQL.Schema, s.spec.GraphQL.Resolver(), s.spec.GraphQL.SchemaOptions...)
 		providers := map[gqlcore.ContextKey]interface{}{}
 		if s.spec.GraphQL.Providers != nil {
 			providers = s.spec.GraphQL.Providers()

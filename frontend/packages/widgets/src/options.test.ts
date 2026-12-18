@@ -22,8 +22,7 @@ import {
   enumOptionValues,
   type WidgetOptions,
 } from './options';
-import { builtinWidgetCatalog } from './builtin-descriptors';
-import { WIDGET_BINDS_DATASOURCE, WIDGET_CHANNEL } from './registry';
+import { builtinWidgetCatalog, builtinWidgetDescriptors } from './builtin-descriptors';
 
 const SRC = dirname(fileURLToPath(import.meta.url));
 // The dashboards package reads a widget's options too (slots.ts), so the gate spans both.
@@ -712,11 +711,7 @@ describe('numberOptionSpec', () => {
   });
 });
 
-describe('WIDGET_BINDS_DATASOURCE', () => {
-  it('classifies every widget type', () => {
-    expect(Object.keys(WIDGET_BINDS_DATASOURCE).sort()).toEqual([...WIDGET_TYPES].sort());
-  });
-
+describe('built-in datasource policies', () => {
   // The structural half, and only that half.
   //
   // An earlier version required `window` to be declared exactly where a widget both
@@ -730,7 +725,7 @@ describe('WIDGET_BINDS_DATASOURCE', () => {
   // datasource has no stream for a window to size.
   it('declares no stream option on a widget that binds no stream', () => {
     for (const type of WIDGET_TYPES) {
-      if (WIDGET_BINDS_DATASOURCE[type]) continue;
+      if (builtinWidgetDescriptors[type].datasource.mode !== 'none') continue;
       expect(
         'window' in WIDGET_OPTIONS[type],
         `${type} binds no datasource, so there is no stream for its window to size`,
@@ -741,14 +736,14 @@ describe('WIDGET_BINDS_DATASOURCE', () => {
   it('claims no datasource for a widget on the selection channel', () => {
     // A selection widget drives a slot through its options and reads no data at all.
     for (const type of WIDGET_TYPES) {
-      if (WIDGET_CHANNEL[type] !== 'selection') continue;
+      if (builtinWidgetDescriptors[type].channel !== 'selection') continue;
       expect(
-        WIDGET_BINDS_DATASOURCE[type],
+        builtinWidgetDescriptors[type].datasource.mode,
         `${type} is a selection widget but claims to bind a datasource`,
-      ).toBe(false);
+      ).toBe('none');
     }
   });
-})
+});
 
 describe('clampNumberOption', () => {
   const precision = numberOptionSpec('table', 'precision');

@@ -7,8 +7,7 @@
 //
 // 🔑 THE SOURCE OF TRUTH. A built-in's channel, option schema, defaults and binding policy are
 // declared here, once, as data. Nothing else in this package keeps an id-keyed table of them:
-// the by-id views the console still reads (WIDGET_CHANNEL, WIDGET_OPTIONS, ...) are derived,
-// read-only projections of these descriptors (registry.ts, options.ts).
+// the by-id option view (WIDGET_OPTIONS) is a read-only projection of these descriptors.
 //
 // Every built-in carries version 1.0.0: a per-widget release number, NOT the platform
 // version. It is bumped only on a rendering change worth surfacing to an author, so a
