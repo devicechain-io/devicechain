@@ -13,8 +13,8 @@ import (
 )
 
 // v130ConfigSnapshot records the fields accepted by v1.17.0's config.InstanceConfiguration
-// under encoding/json rules, plus its RetiredConfigKeys. Regenerate the snapshot from
-// the new upgrade source when the previous minor advances.
+// under encoding/json rules, plus its RetiredConfigKeys, excluding keys removed in
+// v2.0. The overlap requires documents that both releases accept.
 type v130ConfigSnapshot struct {
 	Retired map[string]string `json:"retired"`
 	Tree    v130ConfigNode    `json:"tree"`
@@ -178,7 +178,7 @@ func TestV130ConfigWalker(t *testing.T) {
 		{"added in v1.4.0 and so known", `{"infrastructure":{"egress":{"devAllowedDestinations":[]}}}`, nil},
 		{"known case insensitive", `{"INFRASTRUCTURE":{"egress":{"allowedDestinations":[]}}}`, nil},
 		{"all unknown paths", `{"unknownA":0,"unknownB":0}`, []string{"unknownA", "unknownB"}},
-		{"retired case insensitive", `{"INFRASTRUCTURE":{"metrics":{"HTTPPORT":123}}}`, nil},
+		{"removed case insensitive", `{"INFRASTRUCTURE":{"metrics":{"HTTPPORT":123}}}`, []string{"INFRASTRUCTURE.metrics.HTTPPORT"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var document any

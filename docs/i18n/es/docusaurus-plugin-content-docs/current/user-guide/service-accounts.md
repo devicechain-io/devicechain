@@ -137,7 +137,7 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
   https://dc.example.com/api/user-management/oauth/token
 ```
 
-Una solicitud con `resource` y sin `scope` está **obsoleta**. Lo que ocurre con ella depende del ajuste `functionalAreas.user-management.unscopedClientCredentials` de la instancia. Con `observe`, el valor predeterminado, sigue funcionando y el token lleva las autoridades admisibles de la cuenta: las de sus roles, salvo las que una máquina no puede tener. El token de una cuenta de agente lleva solo las autoridades de lectura de sus roles. La plataforma cuenta la solicitud en `devicechain_usermanagement_oauth_unscoped_client_credentials_total` como `would_reject` y escribe un aviso con el nombre de tu cliente. Desde `v1.18` un operador puede configurar `enforce`, y entonces la solicitud se rechaza con `invalid_scope` y se cuenta como `rejected`. La próxima versión mayor la rechaza de forma predeterminada. Un token con ámbito lleva solo las autoridades de lectura del ámbito. Una integración que tiene que escribir debe omitir el `resource` y obtener un token sin vínculo.
+Una solicitud `client_credentials` que indique un `resource` debe incluir un `scope` explícito. El endpoint de tokens devuelve `invalid_scope` si falta el ámbito o está vacío. La plataforma registra el rechazo en `devicechain_usermanagement_oauth_unscoped_client_credentials_total` como `rejected`. Un token con ámbito lleva las autoridades que este permite. Si la integración necesita acceso directo de escritura, omite `resource` para obtener un token sin vínculo.
 
 :::note Para operadores: cuándo es completo el rechazo
 Al configurar `enforce`, cada pod de user-management cambia cuando se sustituye, y las solicitudes

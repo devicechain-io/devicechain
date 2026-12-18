@@ -7,7 +7,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"strings"
 	"testing"
 
 	mscfg "github.com/devicechain-io/dc-microservice/config"
@@ -84,17 +83,6 @@ func TestARefusalToStartForEveryWayTheCalloutCannotBeServed(t *testing.T) {
 			require.Contains(t, err.Error(), tc.wantErr)
 		})
 	}
-}
-
-// A document still carrying the old in-config seed, with no Secret behind it, is an instance
-// that has not been through `dcctl upgrade`. It must say so, not quietly serve from the one place
-// every pod can read.
-func TestADocumentThatStillCarriesTheSeedIsRefusedWithTheRemedy(t *testing.T) {
-	creds, err := natsauth.GenerateCredentials()
-	require.NoError(t, err)
-	_, err = resolveCalloutSeeds(mscfg.NatsAuthConfiguration{CalloutIssuerSeed: creds.IssuerSeed}, envOf(nil))
-	require.Error(t, err)
-	require.True(t, strings.Contains(err.Error(), "dcctl upgrade"), "the refusal names the remedy: %v", err)
 }
 
 // An instance whose broker does not encrypt yet (the key is introduced before the broker is told)

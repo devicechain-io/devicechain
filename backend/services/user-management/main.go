@@ -159,9 +159,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// newIdentityManager reads the mode it applies. A bad one stops startup here, before the
-	// migrations run.
-	if _, err := readUnscopedClientCredentials(); err != nil {
+	// Validate the bridge setting before migrations. It cannot change the v2.0 scope rule.
+	if err := validateUnscopedClientCredentials(); err != nil {
 		return err
 	}
 
@@ -352,8 +351,6 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	log.Info().Str("mode", string(IdentityManager.UnscopedClientCredentials())).
-		Msg("policy for client_credentials requests that name a resource without a scope")
 	// The instance switch for agent actions, off unless the configuration turns it on.
 	IdentityManager.SetAgentActuation(Configuration.AgentActuation.Enabled)
 	if err := IdentityManager.Initialize(ctx, refreshKV, codesKV); err != nil {
@@ -794,24 +791,20 @@ func readServiceTokenCeilingMode() (identity.ServiceTokenCeilingMode, error) {
 	}
 }
 
-// envUnscopedClientCredentials decides whether a client_credentials request that names a
-// resource without a scope is served and counted (observe) or refused (enforce). It is in the
-// deployment environment for the same reason: a v1.17 pod does not start on an instance
-// document that carries enforce.
+// envUnscopedClientCredentials is still rendered for v1.18 user-management pods.
 const envUnscopedClientCredentials = "DC_UNSCOPED_CLIENT_CREDENTIALS"
 
-// readUnscopedClientCredentials reads the mode. Unset is observe, the v1.x default; a value
-// this build does not know stops the service rather than leaving a rule off that was asked for.
-func readUnscopedClientCredentials() (mscfg.TokenAudienceMode, error) {
+// validateUnscopedClientCredentials preserves startup validation of the bridge setting.
+func validateUnscopedClientCredentials() error {
 	value, present := os.LookupEnv(envUnscopedClientCredentials)
 	if !present {
-		return mscfg.TokenAudienceObserve, nil
+		return nil
 	}
 	switch mode := mscfg.TokenAudienceMode(value); mode {
 	case mscfg.TokenAudienceObserve, mscfg.TokenAudienceEnforce:
-		return mode, nil
+		return nil
 	default:
-		return "", fmt.Errorf("%s=%q must be observe or enforce", envUnscopedClientCredentials, value)
+		return fmt.Errorf("%s=%q must be observe or enforce", envUnscopedClientCredentials, value)
 	}
 }
 

@@ -44,7 +44,8 @@ func TestConfigSchemaValidation(t *testing.T) {
 		{"Helm casing", `{"infrastructure":{"nats":{"hostname":"nats","port":4222,"mqttFailClosed":false}}}`, true},
 		{"nullable values", `{"infrastructure":{"tracing":{"samplingRatio":null},"nats":{"fetch":{"ahead":null},"shardGroups":null},"http":{"trustedProxies":null}}}`, true},
 		{"Unicode decoder casing", `{"infraſtructure":{"ſecrets":{"rootKey":""}}}`, true},
-		{"retired key", `{"Infrastructure":{"Metrics":{"HTTPPORT":{"any":"ignored"}}}}`, true},
+		{"removed metrics port", `{"Infrastructure":{"Metrics":{"HTTPPORT":123}}}`, false},
+		{"removed callout issuer seed", `{"infrastructure":{"nats":{"auth":{"CalloutIssuerSeed":"planted"}}}}`, false},
 		{"typed map", `{"infrastructure":{"nats":{"auth":{"areaPasswords":{"event-processing":"password"}}}}}`, true},
 		{"driver-owned map", `{"persistence":{"rdb":{"configuration":{"driverKey":{"arbitrary":[1,true,null]}}}}}`, true},
 		{"integer map keys", `{"infrastructure":{"nats":{"shardGroups":{"count":2,"placementTags":{"0":["zone-a"],"1":["zone-b"]},"seed":{"weights":[32,32]}}}}}`, true},
@@ -72,7 +73,7 @@ func TestConfigSchemaValidation(t *testing.T) {
 			if err := schema.Validate(value); (err == nil) != tc.valid {
 				t.Fatalf("schema validation valid=%v, want %v: %v", err == nil, tc.valid, err)
 			}
-			// Exercise the real loader, including defaults, retired keys and Validate.
+			// Exercise the real loader, including defaults, removed keys and Validate.
 			var into config.InstanceConfiguration
 			if err := core.LoadConfiguration([]byte(tc.json), &into); (err == nil) != tc.valid {
 				t.Fatalf("startup loader valid=%v, want %v: %v", err == nil, tc.valid, err)

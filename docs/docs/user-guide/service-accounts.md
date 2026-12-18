@@ -129,7 +129,7 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
   https://dc.example.com/api/user-management/oauth/token
 ```
 
-A request with a `resource` and no `scope` is **deprecated**. What happens to it depends on the instance's `functionalAreas.user-management.unscopedClientCredentials` setting. Under `observe`, the default, it still succeeds and the token carries the account's eligible authorities: those of its roles, without any that a machine may not hold. An agent account's token carries only its roles' read authorities. The platform counts the request in `devicechain_usermanagement_oauth_unscoped_client_credentials_total` as `would_reject` and writes a warning that names your client. From `v1.18` an operator can set `enforce`, and the request is then refused with `invalid_scope` and counted as `rejected`. The next major release refuses it by default. A scoped token carries only the scope's read authorities. An integration that has to write should leave out the `resource` and get an unbound token.
+A `client_credentials` request that names a `resource` must include an explicit `scope`. The token endpoint refuses a missing or blank scope with `invalid_scope`. The platform counts the refusal in `devicechain_usermanagement_oauth_unscoped_client_credentials_total` as `rejected`. A scoped token carries the authorities allowed by its scope. For integrations that need direct write access, omit `resource` to get an unbound token.
 
 :::note For operators: when refusal is complete
 Setting `enforce` changes each user-management pod as it is replaced, and requests are spread over

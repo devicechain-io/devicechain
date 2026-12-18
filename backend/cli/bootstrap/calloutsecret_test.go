@@ -229,9 +229,6 @@ func TestReadingTheCalloutSeedsFailsClosed(t *testing.T) {
 	}
 }
 
-// 🔑 EVERYONE WHO ASKS "WHAT IS THIS INSTANCE RUNNING ON" GETS THE SEEDS FROM WHERE THEY ARE.
-// DeployedInstanceConfig is that question, and it is also what makes an upgrade from a release that
-// wrote the seed into the document work: the document's copy is the fallback, the Secret wins.
 func TestTheDeployedViewOverlaysTheCalloutSecret(t *testing.T) {
 	ctx := context.Background()
 	creds, err := existingCredentials()
@@ -239,9 +236,9 @@ func TestTheDeployedViewOverlaysTheCalloutSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	ns := InstanceNamespace(testInstance)
-	docWith := func(seed string) *corev1.Secret {
+	docWith := func() *corev1.Secret {
 		cfg := &config.InstanceConfiguration{}
-		cfg.Infrastructure.Nats.Auth.CalloutIssuerSeed = seed
+		cfg.Infrastructure.Nats.Auth.CalloutIssuerPublic = creds.IssuerPublic
 		raw, _ := json.Marshal(cfg)
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dci-" + testInstance + "-config", Namespace: ns},
 			Data: map[string][]byte{"instance": raw}}
@@ -249,18 +246,14 @@ func TestTheDeployedViewOverlaysTheCalloutSecret(t *testing.T) {
 	callout := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: calloutSecretName(testInstance), Namespace: ns},
 		Data: map[string][]byte{"issuerSeed": []byte(creds.IssuerSeed), "xkeySeed": []byte(creds.XKeySeed)}}
 
-	t.Run("an instance built before the split keeps its document seed and has no xkey", func(t *testing.T) {
-		got, err := deployedInstanceConfigVia(ctx, fake.NewSimpleClientset(docWith(creds.IssuerSeed)), testInstance)
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := got.Infrastructure.Nats.Auth
-		if a.CalloutIssuerSeed != creds.IssuerSeed || a.CalloutXKeySeed != "" {
-			t.Errorf("legacy view = %q / %q", a.CalloutIssuerSeed, a.CalloutXKeySeed)
+	t.Run("a configured callout requires its Secret", func(t *testing.T) {
+		_, err := deployedInstanceConfigVia(ctx, fake.NewSimpleClientset(docWith()), testInstance)
+		if err == nil || !strings.Contains(err.Error(), calloutSecretName(testInstance)) {
+			t.Fatalf("expected an error naming the missing callout Secret, got %v", err)
 		}
 	})
-	t.Run("the Secret wins and supplies the xkey", func(t *testing.T) {
-		got, err := deployedInstanceConfigVia(ctx, fake.NewSimpleClientset(docWith(""), callout), testInstance)
+	t.Run("the dedicated Secret supplies both seeds", func(t *testing.T) {
+		got, err := deployedInstanceConfigVia(ctx, fake.NewSimpleClientset(docWith(), callout), testInstance)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -272,7 +265,7 @@ func TestTheDeployedViewOverlaysTheCalloutSecret(t *testing.T) {
 	t.Run("a Secret that cannot be recovered fails the lookup rather than reading as a fresh install", func(t *testing.T) {
 		bad := callout.DeepCopy()
 		bad.Data = map[string][]byte{"xkeySeed": []byte("x")}
-		if _, err := deployedInstanceConfigVia(ctx, fake.NewSimpleClientset(docWith(creds.IssuerSeed), bad), testInstance); err == nil {
+		if _, err := deployedInstanceConfigVia(ctx, fake.NewSimpleClientset(docWith(), bad), testInstance); err == nil {
 			t.Fatal("an unreadable callout Secret was ignored")
 		}
 	})
@@ -359,5 +352,35 @@ func TestTheBrokerRecordCarriesTheXKeyAndToleratesItsAbsence(t *testing.T) {
 	rec = readBrokerRecord("prod")
 	if rec == nil || rec.XKeySeed != "" {
 		t.Fatalf("a record without an xkey was rejected: %+v", rec)
+	}
+}
+
+func TestUpgradeReadRefusesRemovedInstanceKeys(t *testing.T) {
+	ns := InstanceNamespace(testInstance)
+	for _, tc := range []struct {
+		doc, key, remedy string
+	}{
+		{`{"infrastructure":{"Metrics":{"HTTPPort":null}}}`, "HTTPPort", "operations port (8083)"},
+		{`{"infrastructure":{"nats":{"auth":{"calloutIssuerSeed":"planted-issuer-seed"}}}}`, "calloutIssuerSeed", "v1.18 dcctl upgrade"},
+	} {
+		for _, entry := range []string{instanceConfigSecretKey, instanceRuntimeConfigKey} {
+			t.Run(tc.key+"/"+entry, func(t *testing.T) {
+				sec := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: instanceConfigSecretName(testInstance), Namespace: ns},
+					Data:       map[string][]byte{instanceConfigSecretKey: []byte(`{}`), entry: []byte(tc.doc)},
+				}
+				client := fake.NewSimpleClientset(sec)
+				cfg, err := deployedInstanceConfigVia(t.Context(), client, testInstance)
+				if cfg != nil || err == nil || !strings.Contains(err.Error(), tc.key) ||
+					!strings.Contains(err.Error(), tc.remedy) || strings.Contains(err.Error(), "planted-issuer-seed") {
+					t.Fatalf("expected an actionable refusal without the seed value, got config=%t and error=%v", cfg != nil, err)
+				}
+				for _, action := range client.Actions() {
+					if action.GetVerb() != "get" && action.GetVerb() != "list" {
+						t.Errorf("preflight wrote to the cluster: %s %s", action.GetVerb(), action.GetResource().Resource)
+					}
+				}
+			})
+		}
 	}
 }

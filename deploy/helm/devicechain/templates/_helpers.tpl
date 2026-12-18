@@ -694,7 +694,7 @@ Secret's block):
     {{- end -}}
   {{- else -}}
     {{- $auth := ((($root.Values.instance.config | default dict).infrastructure | default dict).nats | default dict).auth | default dict -}}
-    {{- if not (or (get $auth "user") (get $auth "areaLogins") (get $auth "calloutIssuerPublic") (get $auth "calloutIssuerSeed")) -}}
+    {{- if not (or (get $auth "user") (get $auth "areaLogins") (get $auth "calloutIssuerPublic")) -}}
       {{- fail (printf "area %s is enabled, but instance.config.infrastructure.nats.auth configures no broker authentication. An area-bound area holds no broker login, and that keeps it off the broker only while the broker refuses a connection presenting none. Configure broker authentication (dcctl bootstrap does), or leave %s disabled." $area $area) -}}
     {{- end -}}
   {{- end -}}
@@ -931,6 +931,15 @@ exact same source. Takes the root context.
 {{- range $area := splitList "," (include "devicechain.enabledAreas" $root) }}
 {{- $areaCfg := get ($root.Values.functionalAreas | default dict) $area | default dict }}
 {{- $cfg := get $areaCfg "config" | default dict }}
+{{- range $key := keys $cfg | sortAlpha }}
+  {{- if and (eq $area "event-processing") (regexMatch "(?i)^maxEventFutureSkewSeconds$" $key) }}
+    {{- fail (printf "functionalAreas.%s.config.%s was removed in v2.0. Set functionalAreas.device-management.config.maxEventFutureSkewSeconds instead" $area $key) }}
+  {{- else if and (eq $area "event-sources") (regexMatch "(?i)^inboundEventBatching$" $key) }}
+    {{- fail (printf "functionalAreas.%s.config.%s was removed in v2.0. Delete it. There is no replacement setting" $area $key) }}
+  {{- else if and (eq $area "event-sources") (regexMatch "(?i)^maxReadingsPerMessage$" $key) }}
+    {{- fail (printf "functionalAreas.%s.config.%s was removed in v2.0. Delete it and split payloads into at most 256 readings per event" $area $key) }}
+  {{- end }}
+{{- end }}
 {{- if eq $area "mcp" }}
 {{- $cfg = include "devicechain.mcpMergedConfig" $root | fromJson }}
 {{- include "devicechain.validateMcpConfig" (dict "root" $root "cfg" $cfg) }}

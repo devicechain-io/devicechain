@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -59,35 +58,6 @@ func TestTokenAudienceCountersAreBuiltFromTheMicroservice(t *testing.T) {
 	require.Equal(t, mscfg.TokenAudienceEnforce, m.ResourceEnforcement())
 }
 
-// The scope rule comes from this service's environment, on a Manager built the way main builds
-// it. The document cannot turn it on: it is mounted by pods that would not start on "enforce".
-func TestTheScopeRuleComesFromTheEnvironment(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		value  *string
-		shared string
-		want   mscfg.TokenAudienceMode
-	}{
-		{"empty shared setting and unset environment", nil, "", mscfg.TokenAudienceObserve},
-		{"legacy observe and unset environment", nil, "observe", mscfg.TokenAudienceObserve},
-		{"explicit observe", ptr("observe"), "", mscfg.TokenAudienceObserve},
-		{"explicit enforce with legacy observe", ptr("enforce"), "observe", mscfg.TokenAudienceEnforce},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(envUnscopedClientCredentials, "")
-			if tc.value == nil {
-				require.NoError(t, os.Unsetenv(envUnscopedClientCredentials))
-			} else {
-				t.Setenv(envUnscopedClientCredentials, *tc.value)
-			}
-			m, err := newIdentityManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil,
-				mscfg.InfrastructureConfiguration{TokenAudience: mscfg.TokenAudienceConfiguration{UnscopedClientCredentials: tc.shared}})
-			require.NoError(t, err)
-			require.Equal(t, tc.want, m.UnscopedClientCredentials())
-		})
-	}
-}
-
 // A mode this build does not know stops startup, through main's own initializer.
 func TestStartupRejectsAnUnknownScopeRule(t *testing.T) {
 	old := Microservice
@@ -99,5 +69,3 @@ func TestStartupRejectsAnUnknownScopeRule(t *testing.T) {
 		require.ErrorContains(t, err, "DC_UNSCOPED_CLIENT_CREDENTIALS=")
 	}
 }
-
-func ptr(s string) *string { return &s }

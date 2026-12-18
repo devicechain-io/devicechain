@@ -213,9 +213,7 @@ func TestTheAreaBoundLoaderIsChosenByEitherNaming(t *testing.T) {
 	})
 }
 
-// Ordinary areas are untouched: a reduced document still loads for them (it is a valid
-// instance document), and a retired key is still accepted and discarded by the ordinary loader
-// rather than refused as the area-bound one would.
+// Both loaders refuse removed keys in the instance document.
 func TestAnOrdinaryAreaKeepsTheOrdinaryLoader(t *testing.T) {
 	keepProcessState(t)
 	t.Setenv(ENV_MS_FUNCTIONAL_AREA, "event-management")
@@ -223,14 +221,14 @@ func TestAnOrdinaryAreaKeepsTheOrdinaryLoader(t *testing.T) {
 	require.NoError(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, reducedAutomationDoc)))
 	assert.Equal(t, zerolog.WarnLevel, zerolog.GlobalLevel())
 
-	retired := strings.Replace(reducedAutomationDoc, `"logging": {"level": "warn"},`,
+	removed := strings.Replace(reducedAutomationDoc, `"logging": {"level": "warn"},`,
 		`"logging": {"level": "warn"}, "metrics": {"httpPort": 9090},`, 1)
 	ms = &Microservice{FunctionalArea: "event-management"}
-	require.NoError(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, retired)), "an ordinary area still retires the key")
+	require.ErrorContains(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, removed)), "operations port (8083)")
 
 	t.Setenv(ENV_MS_FUNCTIONAL_AREA, areaBoundArea)
 	bound := newAreaBoundService(t)
-	err := bound.LoadInstanceConfigurationFrom(instanceDoc(t, retired))
-	require.Error(t, err, "an area-bound area's document never carries a retired key, so it is refused")
+	err := bound.LoadInstanceConfigurationFrom(instanceDoc(t, removed))
+	require.Error(t, err, "an area-bound area also refuses the removed key")
 	assert.Contains(t, err.Error(), "infrastructure.metrics.httpPort")
 }

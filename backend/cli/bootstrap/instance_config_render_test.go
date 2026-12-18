@@ -498,7 +498,7 @@ func TestChartRenderedInstanceConfigLoadsThroughTheServiceLoader(t *testing.T) {
 							"auth": map[string]interface{}{
 								"user": "dc_service", "password": "p",
 								"sysUser": "dc_sys", "sysPassword": "p",
-								"calloutIssuerSeed": "s",
+								"calloutIssuerPublic": "A",
 							},
 						},
 						"metrics":          map[string]interface{}{"enabled": true},
@@ -547,4 +547,29 @@ func TestChartRenderedInstanceConfigLoadsThroughTheServiceLoader(t *testing.T) {
 			t.Errorf("a fully-populated operator configuration does not load: %v", err)
 		}
 	})
+}
+
+func TestUpgradeRenderRefusesRemovedAreaKeys(t *testing.T) {
+	for _, tc := range []struct {
+		area, key, remedy string
+		value             any
+	}{
+		{"event-processing", "MaxEventFutureSkewSeconds", "functionalAreas.device-management.config.maxEventFutureSkewSeconds", 600},
+		{"event-sources", "InboundEventBatching", "no replacement setting", map[string]any{"maxBatchSize": 100}},
+		{"event-sources", "MaxReadingsPerMessage", "256 readings per event", 5000},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			st := compactState(false)
+			st.ValuesOverlay = map[string]interface{}{
+				"functionalAreas": map[string]interface{}{
+					tc.area: map[string]interface{}{"config": map[string]interface{}{tc.key: tc.value}},
+				},
+			}
+			err := precheckValuesOverlay(t.Context(), st)
+			path := "functionalAreas." + tc.area + ".config." + tc.key
+			if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), tc.remedy) {
+				t.Fatalf("expected render to refuse %s with its remedy, got %v", path, err)
+			}
+		})
+	}
 }

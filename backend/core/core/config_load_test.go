@@ -138,7 +138,7 @@ type retiringConfig struct {
 
 func (c *retiringConfig) RetiredConfigKeys() map[string]string {
 	return map[string]string{
-		"maxEventFutureSkewSeconds": "It moved to device-management; set it there.",
+		"oldWorkerLimit": "Use the current worker limit.",
 	}
 }
 
@@ -147,7 +147,7 @@ func (c *retiringConfig) RetiredConfigKeys() map[string]string {
 // documentation is a pod that will not start.
 func TestLoadConfiguration_RetiredKeyDoesNotFailTheLoad(t *testing.T) {
 	cfg := &retiringConfig{}
-	err := LoadConfiguration([]byte(`{"mode":"required","maxEventFutureSkewSeconds":600}`), cfg)
+	err := LoadConfiguration([]byte(`{"mode":"required","oldWorkerLimit":600}`), cfg)
 
 	assert.NoError(t, err)
 	assert.Equal(t, "required", cfg.Mode, "the keys alongside a retired one must still apply")
@@ -160,7 +160,7 @@ func TestLoadConfiguration_RetiredKeyDoesNotFailTheLoad(t *testing.T) {
 func TestLoadConfiguration_RetiredKeyMatchesCaseInsensitively(t *testing.T) {
 	cfg := &retiringConfig{}
 
-	assert.NoError(t, LoadConfiguration([]byte(`{"MaxEventFutureSkewSeconds":600}`), cfg))
+	assert.NoError(t, LoadConfiguration([]byte(`{"OldWorkerLimit":600}`), cfg))
 }
 
 // 🔴 THE COUNTERWEIGHT, AND THE REASON THIS IS NOT SIMPLY "IGNORE UNKNOWN KEYS". Retiring
@@ -169,7 +169,7 @@ func TestLoadConfiguration_RetiredKeyMatchesCaseInsensitively(t *testing.T) {
 // mechanism has quietly turned the whole fail-closed guarantee off.
 func TestLoadConfiguration_RetirementDoesNotAdmitUnknownKeys(t *testing.T) {
 	cfg := &retiringConfig{}
-	err := LoadConfiguration([]byte(`{"maxEventFutureSkewSeconds":600,"wrkers":9}`), cfg)
+	err := LoadConfiguration([]byte(`{"oldWorkerLimit":600,"wrkers":9}`), cfg)
 
 	assert.Error(t, err, "an unknown key alongside a retired one must still fail closed")
 	assert.Contains(t, err.Error(), "wrkers", "the error must name the key the operator got wrong")
@@ -180,7 +180,7 @@ func TestLoadConfiguration_RetirementDoesNotAdmitUnknownKeys(t *testing.T) {
 func TestLoadConfiguration_RetiredValueIsNotApplied(t *testing.T) {
 	cfg := &retiringConfig{}
 
-	assert.NoError(t, LoadConfiguration([]byte(`{"workers":600,"maxEventFutureSkewSeconds":600}`), cfg))
+	assert.NoError(t, LoadConfiguration([]byte(`{"workers":600,"oldWorkerLimit":600}`), cfg))
 	assert.Equal(t, 600, cfg.Workers, "a live key with the same value must be unaffected")
 }
 
@@ -188,7 +188,7 @@ func TestLoadConfiguration_RetiredValueIsNotApplied(t *testing.T) {
 // become a way to smuggle an invalid configuration past the gate.
 func TestLoadConfiguration_RetiredKeyStillValidates(t *testing.T) {
 	cfg := &retiringConfig{}
-	err := LoadConfiguration([]byte(`{"mode":"nonsense","maxEventFutureSkewSeconds":600}`), cfg)
+	err := LoadConfiguration([]byte(`{"mode":"nonsense","oldWorkerLimit":600}`), cfg)
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "validation failed")
@@ -198,7 +198,7 @@ func TestLoadConfiguration_RetiredKeyStillValidates(t *testing.T) {
 // this mechanism cannot change the behaviour of a service that never opted in.
 func TestLoadConfiguration_UnretiredTypeIsUnaffected(t *testing.T) {
 	cfg := &sampleConfig{}
-	err := LoadConfiguration([]byte(`{"maxEventFutureSkewSeconds":600}`), cfg)
+	err := LoadConfiguration([]byte(`{"oldWorkerLimit":600}`), cfg)
 
 	assert.Error(t, err, "a service that retires nothing still fails closed on every unknown key")
 }
@@ -211,7 +211,7 @@ func TestLoadConfiguration_UnretiredTypeIsUnaffected(t *testing.T) {
 // it is handed on untouched and the strict decoder reports it, exactly as before.
 func TestLoadConfiguration_RetiredKeyDoesNotSwallowTrailingData(t *testing.T) {
 	cfg := &retiringConfig{}
-	err := LoadConfiguration([]byte(`{"maxEventFutureSkewSeconds":600} {"mode":"required"}`), cfg)
+	err := LoadConfiguration([]byte(`{"oldWorkerLimit":600} {"mode":"required"}`), cfg)
 
 	assert.Error(t, err, "trailing data must be refused whether or not a retired key is present")
 }
@@ -237,7 +237,7 @@ type nestedRetiringConfig struct {
 
 func (c *nestedRetiringConfig) RetiredConfigKeys() map[string]string {
 	return map[string]string{
-		"infrastructure.metrics.httpPort": "There is no separate metrics listener; delete the key.",
+		"infrastructure.metrics.legacyPort": "There is no separate metrics listener; delete the key.",
 	}
 }
 
@@ -245,7 +245,7 @@ func (c *nestedRetiringConfig) RetiredConfigKeys() map[string]string {
 func TestLoadConfiguration_RetiredNestedKeyDoesNotFailTheLoad(t *testing.T) {
 	cfg := &nestedRetiringConfig{}
 	err := LoadConfiguration([]byte(
-		`{"infrastructure":{"metrics":{"enabled":true,"httpPort":9090},"nats":{"hostname":"broker"}}}`), cfg)
+		`{"infrastructure":{"metrics":{"enabled":true,"legacyPort":9090},"nats":{"hostname":"broker"}}}`), cfg)
 
 	assert.NoError(t, err)
 	assert.True(t, cfg.Infrastructure.Metrics.Enabled, "the live key beside a retired one must still apply")
@@ -258,7 +258,7 @@ func TestLoadConfiguration_RetiredNestedKeyDoesNotFailTheLoad(t *testing.T) {
 func TestLoadConfiguration_RetiredNestedKeyMatchesCaseInsensitivelyAtEverySegment(t *testing.T) {
 	cfg := &nestedRetiringConfig{}
 	err := LoadConfiguration([]byte(
-		`{"Infrastructure":{"Metrics":{"enabled":true,"HttpPort":9090}}}`), cfg)
+		`{"Infrastructure":{"Metrics":{"enabled":true,"LegacyPort":9090}}}`), cfg)
 
 	assert.NoError(t, err)
 	assert.True(t, cfg.Infrastructure.Metrics.Enabled)
@@ -270,7 +270,7 @@ func TestLoadConfiguration_RetiredNestedKeyMatchesCaseInsensitivelyAtEverySegmen
 func TestLoadConfiguration_NestedRetirementDoesNotAdmitUnknownSiblings(t *testing.T) {
 	cfg := &nestedRetiringConfig{}
 	err := LoadConfiguration([]byte(
-		`{"infrastructure":{"metrics":{"httpPort":9090,"enabeld":true}}}`), cfg)
+		`{"infrastructure":{"metrics":{"legacyPort":9090,"enabeld":true}}}`), cfg)
 
 	assert.Error(t, err, "an unknown key beside a retired one must still fail closed")
 	assert.Contains(t, err.Error(), "enabeld", "the error must name the key the operator got wrong")
@@ -280,26 +280,26 @@ func TestLoadConfiguration_NestedRetirementDoesNotAdmitUnknownSiblings(t *testin
 func TestLoadConfiguration_NestedRetirementDoesNotAdmitUnknownKeysElsewhere(t *testing.T) {
 	cfg := &nestedRetiringConfig{}
 	err := LoadConfiguration([]byte(
-		`{"infrastructure":{"metrics":{"httpPort":9090},"nats":{"hostnmae":"broker"}}}`), cfg)
+		`{"infrastructure":{"metrics":{"legacyPort":9090},"nats":{"hostnmae":"broker"}}}`), cfg)
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "hostnmae")
 }
 
-// A path is matched whole, not by its leaf. Retiring infrastructure.metrics.httpPort must
-// not excuse a top-level httpPort, nor the same leaf under a different parent — one
+// A path is matched whole, not by its leaf. Retiring infrastructure.metrics.legacyPort must
+// not excuse a top-level legacyPort, nor the same leaf under a different parent — one
 // retirement quietly admitting a key somewhere nobody looked is how a path syntax turns
 // into a hole.
 func TestLoadConfiguration_NestedRetirementDoesNotMatchTheLeafElsewhere(t *testing.T) {
 	cfg := &nestedRetiringConfig{}
 
-	err := LoadConfiguration([]byte(`{"httpPort":9090}`), cfg)
+	err := LoadConfiguration([]byte(`{"legacyPort":9090}`), cfg)
 	assert.Error(t, err, "the leaf of a retired path is not retired at the root")
-	assert.Contains(t, err.Error(), "httpPort")
+	assert.Contains(t, err.Error(), "legacyPort")
 
-	err = LoadConfiguration([]byte(`{"infrastructure":{"nats":{"httpPort":9090}}}`), cfg)
+	err = LoadConfiguration([]byte(`{"infrastructure":{"nats":{"legacyPort":9090}}}`), cfg)
 	assert.Error(t, err, "the leaf of a retired path is not retired under a different parent")
-	assert.Contains(t, err.Error(), "httpPort")
+	assert.Contains(t, err.Error(), "legacyPort")
 }
 
 // A path segment whose value is not an object cannot hold the rest of the path. The walk
@@ -310,7 +310,7 @@ func TestLoadConfiguration_NestedRetirementAgainstANonObjectIsANoOp(t *testing.T
 	err := LoadConfiguration([]byte(`{"infrastructure":{"metrics":9090}}`), cfg)
 
 	assert.Error(t, err, "a scalar where an object belongs is still a decode error")
-	assert.NotContains(t, err.Error(), "httpPort", "the error must describe the document, not the retirement")
+	assert.NotContains(t, err.Error(), "legacyPort", "the error must describe the document, not the retirement")
 }
 
 // The no-op control for the walk: a document carrying none of the retired path's segments
