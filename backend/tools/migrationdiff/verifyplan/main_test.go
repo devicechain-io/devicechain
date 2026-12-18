@@ -83,7 +83,7 @@ func TestCompletedParts(t *testing.T) {
 }
 
 func TestReplayCompletion(t *testing.T) {
-	const witnesses = "bulk_change\neffect_permit\nprotocol_storage"
+	const witnesses = "bulk_change\nclaims_journal\neffect_permit\nprotocol_storage"
 	for _, tc := range []struct {
 		name, replayStatus, witnessStatus, replayStages, witnessStages string
 		ok                                                             bool
@@ -94,7 +94,7 @@ func TestReplayCompletion(t *testing.T) {
 		{"witness status missing", "0", "", "replay", witnesses, false},
 		{"replay receipt missing", "0", "0", "", witnesses, false},
 		{"witness receipt missing", "0", "0", "replay", "", false},
-		{"incomplete witnesses", "0", "0", "replay", "bulk_change effect_permit", false},
+		{"incomplete witnesses", "0", "0", "replay", "bulk_change claims_journal effect_permit", false},
 		{"duplicate witness", "0", "0", "replay", witnesses + "\neffect_permit", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

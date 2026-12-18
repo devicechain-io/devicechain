@@ -635,9 +635,9 @@ if [[ "$MODE" == verify ]]; then
   (( ${#stages[@]} )) || { echo "empty verify plan" >&2; exit 1; }
   receipt="$report/completed"
   if [[ "$PART" == replay ]]; then
-    # Replay mutates dcmigrationdiff_replay. The three witness fixtures create
+    # Replay mutates dcmigrationdiff_replay. The four witness fixtures create
     # private databases on the same server. Only the witness writes FleetPG counts.
-    echo "==> Running replay and device-management witnesses concurrently"
+    echo "==> Running replay and service witnesses concurrently"
     : > "$report/replay.stages"
     : > "$report/witnesses.stages"
     phase start "replay and witnesses"
