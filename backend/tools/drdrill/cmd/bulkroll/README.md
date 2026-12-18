@@ -14,9 +14,12 @@ operation's request transcript, the install and upgrade receipts, and the
 ordered writer observations. The partial, drained, withdrawn and final
 checkpoints each contain a consistent database projection. Record elapsed
 milliseconds on the observer's monotonic clock and Unix microseconds on the
-database clock. The drained and withdrawn checkpoints share their stamps with
-their corresponding mixed inventory observations. The first-progress witness
-records a separate consistent read of a newly committed post.
+database clock. The drained checkpoint can follow its mixed inventory
+observation by up to two seconds. The withdrawn checkpoint needs a mixed
+inventory observation at or within two seconds after the read. The
+`Transition` stamps cover inventory observations while the old writer
+terminates. The first-progress witness records a separate consistent read of
+a newly committed post.
 
 Exit 0 means the 100,000-target recording passed all four judges. Exit 2 means
 the input could not be read or a required observation was missing. Exit 3
@@ -36,3 +39,7 @@ prints the complete set of failed judges for an evaluable recording.
 `snapshot_test.go` contains synthetic recordings and isolated negative
 controls. Its file-based test replays a 100,000-target bundle through the same
 verdict used by the command.
+
+`bulkroll check-snapshot-roll BUNDLE.json EXPECTED.json` first qualifies the
+clean bundle and then requires each planted variation to fail exactly its
+designated judge.
