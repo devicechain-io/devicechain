@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -104,6 +106,17 @@ func finalAckFixture(t *testing.T) (*Store, journalRequest) {
 	_, err = s.SetControlAdmissionPolicy(ctx, "acme", control.ModeShadow, 0, "operator", "fixture")
 	require.NoError(t, err)
 	c := testCoordinator(s)
+	// The coordinator refuses a receipt observed after the database's present. A server in a
+	// container can run a few milliseconds behind this host, so stamp with the server's clock.
+	c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+		receipt, err := ownerFixture(ctx, v, p, w, d)
+		if err != nil {
+			return receipt, err
+		}
+		now, err := rdb.WallNow(s.sys(ctx), time.Now)
+		receipt.ObservedAt = now.UTC().Truncate(time.Microsecond)
+		return receipt, err
+	}
 	_, err = c.Request(ctx, requested("acme"))
 	require.NoError(t, err)
 	for range 3 {
