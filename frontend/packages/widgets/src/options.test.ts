@@ -25,6 +25,7 @@ import {
 import { builtinWidgetCatalog } from './builtin-descriptors';
 import { WIDGET_BINDS_DATASOURCE, WIDGET_CHANNEL } from './registry';
 import { markdownWidget } from './widgets/markdown-registration';
+import { entityInfoWidget } from './widgets/entity-info-registration';
 
 const SRC = dirname(fileURLToPath(import.meta.url));
 // The dashboards package reads a widget's options too (slots.ts), so the gate spans both.
@@ -89,6 +90,8 @@ const WIDGET_SOURCES: Record<WidgetType, string> = {
   'status-grid': 'widgets/status-grid.tsx',
   'state-timeline': 'widgets/state-timeline.tsx',
 };
+
+const ENTITY_INFO_SOURCE = 'widgets/entity-info.tsx';
 
 // Files that read options on behalf of MORE THAN ONE widget type — the channel wrapper,
 // the shared measurement helper, and the dashboards package's slot-reference walk.
@@ -255,7 +258,12 @@ describe('the option-read scan', () => {
     const found = sourceFiles()
       .filter((file) => optionKeysIn(relative(SRC, file)).length > 0)
       .map((file) => relative(SRC, file).split('\\').join('/'));
-    const listed = [...Object.values(WIDGET_SOURCES), ...SHARED_SOURCES, 'widgets/markdown.tsx'];
+    const listed = [
+      ...Object.values(WIDGET_SOURCES),
+      ...SHARED_SOURCES,
+      'widgets/markdown.tsx',
+      ENTITY_INFO_SOURCE,
+    ];
     expect(sorted(found)).toEqual(sorted(listed));
   });
 
@@ -305,6 +313,8 @@ describe('WIDGET_OPTIONS', () => {
       const read = sorted([...optionKeysIn(WIDGET_SOURCES[type]), ...shared, ...policyKeys(type), ...frameKeys(type)]);
       expect(sorted(Object.keys(WIDGET_OPTIONS[type])), type).toEqual(read);
     }
+    expect(sorted(Object.keys(entityInfoWidget.descriptor.options)), entityInfoWidget.descriptor.id)
+      .toEqual(sorted(optionKeysIn(ENTITY_INFO_SOURCE)));
   });
 });
 

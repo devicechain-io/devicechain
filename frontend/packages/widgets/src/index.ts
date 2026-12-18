@@ -61,6 +61,7 @@ export {
   WIDGET_OPTIONS,
 } from './documented-descriptors';
 export { builtinWidgetDefinitions as builtinWidgetDefinitionsWithoutDocs } from './builtin-registry';
+export { entityInfoWidget } from './widgets/entity-info-registration';
 export { preloadWidgets } from './preload';
 
 // Read-only by-id views of the built-in descriptors (channel, datasource binding), and the

@@ -821,7 +821,10 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private resolveLocationScope;
     private queryLocations;
     subscribePresence(datasource: DatasourceSelector, sink: PresenceSink): () => void;
+    subscribeDevicePresence(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void;
+    private pollPresence;
     private queryPresence;
+    readDeviceInfo(tokens: readonly string[], includeAnchors?: boolean): Promise<DeviceInfo[]>;
     can(authority: string): boolean;
     acknowledgeAlarm(alarmToken: string): Promise<void>;
     clearAlarm(alarmToken: string): Promise<void>;
@@ -902,6 +905,33 @@ export interface DescriptorIssue {
 }
 ```
 
+## `.:DeviceInfo`
+
+```ts
+export interface DeviceInfo {
+    token: string;
+    name: string | null;
+    description: string | null;
+    externalId: string | null;
+    deviceType: {
+        token: string;
+        name: string | null;
+    };
+    metadata: string | null;
+    installedPosition: {
+        latitude: number;
+        longitude: number;
+    } | null;
+    positionWithheld: boolean;
+    anchors?: {
+        status: 'ready';
+        values: readonly string[];
+    } | {
+        status: 'forbidden' | 'failed';
+    };
+}
+```
+
 ## `.:DevicePresence`
 
 ```ts
@@ -909,6 +939,8 @@ export interface DevicePresence {
     deviceToken: string;
     active: boolean;
     lastActivityTime: string | null;
+    lastConnectTime?: string | null;
+    lastDisconnectTime?: string | null;
     inactivityTimeout: number;
 }
 ```
@@ -2717,6 +2749,8 @@ export interface WidgetDataSource {
     declaredMetrics?(deviceType: string): Promise<readonly string[] | null>;
     declaredMetricsForDevice?(deviceToken: string): Promise<readonly string[] | null>;
     subscribePresence?(datasource: DatasourceSelector, sink: PresenceSink): () => void;
+    subscribeDevicePresence?(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void;
+    readDeviceInfo?(tokens: readonly string[], includeAnchors?: boolean): Promise<DeviceInfo[]>;
 }
 ```
 

@@ -65,6 +65,7 @@ export type {
   MeasurementSample,
   LocationSample,
   DevicePresence,
+  DeviceInfo,
   LocationSeries,
   LocationSelection,
   AlarmRow,

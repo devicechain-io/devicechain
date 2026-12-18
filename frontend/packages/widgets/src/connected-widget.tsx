@@ -74,6 +74,7 @@ import type { HistoryFeedProps } from './history-feed';
 import type { PresenceFeedProps } from './presence-feed';
 import { narrowActions, narrowCandidates, narrowSelect } from './widget-host';
 import { ImageHotspotSource } from './widgets/image-hotspots';
+import { DeviceInfoSource } from './device-info-source';
 
 export interface ConnectedWidgetProps {
   widget: WidgetInstance;
@@ -169,7 +170,11 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
     </HostScope>
     </DeclaredScope>
   );
-  return range?.absolute !== undefined && showsCurrentStateOnly(descriptor) ? <CurrentStateBadge>{body}</CurrentStateBadge> : body;
+  return (
+    <DeviceInfoSource.Provider value={hub}>
+      {range?.absolute !== undefined && showsCurrentStateOnly(descriptor) ? <CurrentStateBadge>{body}</CurrentStateBadge> : body}
+    </DeviceInfoSource.Provider>
+  );
 }
 
 // The widgets that read CURRENT state, with no history to read for a past window: alarms (the
