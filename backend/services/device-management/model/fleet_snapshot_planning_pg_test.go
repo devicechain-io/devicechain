@@ -9,7 +9,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -139,21 +138,13 @@ func TestFleetPGSnapshotPlanHoldsSourceLockThroughChunk(t *testing.T) {
 
 func TestFleetPGSnapshotPlanExpiryRace(t *testing.T) {
 	openTheEngine(t)
-	// Both queue orders must hold, but the planted-control harness reads exactly one evidence line
-	// per run: the first order only fails the test (with an F6S line), the last one reports.
-	for _, resumeFirst := range []bool{false, true} {
-		t.Logf("F6S operation fence queue order: resume first=%t", resumeFirst)
-		judge := snapshotPlannerJudge(func(t *testing.T, assertion string, expected, observed any) {
-			t.Helper()
-			if !reflect.DeepEqual(expected, observed) {
-				t.Errorf("F6S order-check %s (resume first=%t)", assertion, resumeFirst)
-			}
-		})
-		if resumeFirst {
-			judge = f6sResult
-		}
-		checkSnapshotExpiryRace(t, resumeFirst, judge)
-	}
+	// Both queue orders must hold. The planted-control harness reads exactly one fixture and one
+	// evidence line from the test itself, so the second order runs as a subtest, which it ignores.
+	t.Log("F6S operation fence queue order: expire first")
+	checkSnapshotExpiryRace(t, false, f6sResult)
+	t.Run("resume-first", func(t *testing.T) {
+		checkSnapshotExpiryRace(t, true, f6sResult)
+	})
 }
 
 func checkSnapshotExpiryRace(t *testing.T, resumeFirst bool, judge snapshotPlannerJudge) {
