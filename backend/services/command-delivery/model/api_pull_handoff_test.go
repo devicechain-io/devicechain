@@ -41,6 +41,11 @@ type pullHandoffFake struct {
 	evidence      []PullHandoffEvidence
 	outbox        []handoff.Envelope[handoff.Settlement]
 	settled       []handoff.Settlement
+	completed     int
+	tamper        func(*handoff.Attempt)
+	tamperStatus  func(*handoff.Status)
+	zeroSendHash  bool
+	consumeTwice  bool
 }
 
 func pullHandoffFixture(t *testing.T) (*Api, context.Context, PullHandoffClient, *pullHandoffFake) {
@@ -80,6 +85,7 @@ func (f *pullHandoffFake) ReserveDispatch(ctx context.Context, signed handoff.En
 	require.NotNil(f.t, won)
 	attempt := handoff.Attempt{Request: req, ReservationID: uuid.NewString(), Holder: signed.Certificate.Producer,
 		CommandID: won.ID, CreatedAt: won.CreatedAt, DeviceToken: won.DeviceToken, DeviceID: 1,
+		Point: won.Name, Effect: commandEffect(*won), Admission: handoff.Admission{Result: control.OutcomeAdmitted},
 		Number: int64(won.DeliveryAttempts.Int32), PreviousStatus: before.Status, WinningNonce: won.DispatchNonce.String}
 	if won.Payload != nil {
 		attempt.PayloadHash = sha256.Sum256(*won.Payload)
@@ -96,6 +102,9 @@ func (f *pullHandoffFake) ReserveDispatch(ctx context.Context, signed handoff.En
 	if f.afterReserve != nil {
 		f.afterReserve()
 	}
+	if f.tamper != nil {
+		f.tamper(&attempt)
+	}
 	reply.Body = handoff.Reservation{Attempt: attempt, Remaining: remaining}
 	return reply, nil
 }
@@ -109,6 +118,9 @@ func (f *pullHandoffFake) VerifyReservation(_ context.Context, request handoff.E
 }
 
 func (f *pullHandoffFake) SignBegin(_ context.Context, send handoff.Send) (handoff.Envelope[handoff.Send], handoff.Digest, error) {
+	if f.zeroSendHash {
+		return handoff.Envelope[handoff.Send]{Body: send}, handoff.Digest{}, nil
+	}
 	return handoff.Envelope[handoff.Send]{Body: send}, f.beginHash(send), nil
 }
 
@@ -130,16 +142,21 @@ func (f *pullHandoffFake) BeginSend(ctx context.Context, send handoff.Envelope[h
 	if f.beginErr != nil {
 		return nil, f.beginErr
 	}
-	return &pullFakeOnce{}, nil
+	return &pullFakeOnce{twice: f.consumeTwice}, nil
 }
 
-type pullFakeOnce struct{ used bool }
+type pullFakeOnce struct{ used, twice bool }
 
 func (p *pullFakeOnce) Consume(send func(time.Duration) error) error {
 	if p.used {
 		return errors.New("already consumed")
 	}
 	p.used = true
+	if p.twice { // a wrapper that breaks its own contract
+		if err := send(time.Minute); err != nil {
+			return err
+		}
+	}
 	return send(time.Minute)
 }
 
@@ -159,11 +176,27 @@ func (f *pullHandoffFake) Put(_ context.Context, receipt handoff.Envelope[handof
 	return nil
 }
 
+func (f *pullHandoffFake) Complete(_ context.Context, receipt handoff.Envelope[handoff.Settlement]) error {
+	require.Contains(f.t, f.outbox, receipt)
+	f.completed++
+	return nil
+}
+
+func (f *pullHandoffFake) VerifyStatus(_ context.Context, reply handoff.Envelope[handoff.Status], binding handoff.Binding) error {
+	if reply.Body.Attempt.Request.Binding != binding {
+		return errors.New("status for another request")
+	}
+	return nil
+}
+
 func (f *pullHandoffFake) SettleDispatch(_ context.Context, receipt handoff.Envelope[handoff.Settlement]) (handoff.Envelope[handoff.Status], error) {
 	require.Contains(f.t, f.outbox, receipt)
 	f.settled = append(f.settled, receipt.Body)
 	status := handoff.Status{Attempt: receipt.Body.Attempt, State: handoff.AttemptState(receipt.Body.Outcome)}
 	f.states[status.Attempt.Request.Binding.RequestID] = status.State
+	if f.tamperStatus != nil {
+		f.tamperStatus(&status)
+	}
 	return handoff.Envelope[handoff.Status]{Body: status}, nil
 }
 
@@ -216,7 +249,7 @@ func TestReservedPullBindsAllSixteenWinnersToExactResponse(t *testing.T) {
 		enqueuePull(t, api, ctx, fmt.Sprintf("c%02d", i), nil, nil)
 	}
 	w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
-	started, err := api.ServeReservedPull(ctx, w, "d", 17, client)
+	started, err := api.serveReservedPull(ctx, w, "d", 17, client)
 	require.NoError(t, err)
 	require.True(t, started)
 	require.Equal(t, 1, w.writes)
@@ -231,6 +264,7 @@ func TestReservedPullBindsAllSixteenWinnersToExactResponse(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	require.Len(t, body.Commands, 16)
 	require.Len(t, fake.settled, 16)
+	require.Equal(t, 16, fake.completed)
 	for i, wire := range body.Commands {
 		require.Equal(t, fmt.Sprintf("c%02d", i), wire.Token)
 		require.Equal(t, wire.Token, send.Attempts[i].Request.CommandToken)
@@ -249,7 +283,7 @@ func TestReservedPullKeepsEarlierWinnersOnLaterFailure(t *testing.T) {
 	enqueuePull(t, api, ctx, "error", nil, nil)
 	fake.refuse["error"] = errPullTestIO
 	w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
-	started, err := api.ServeReservedPull(ctx, w, "d", 0, client)
+	started, err := api.serveReservedPull(ctx, w, "d", 0, client)
 	require.NoError(t, err)
 	require.True(t, started)
 	require.Len(t, fake.beginCalls, 1)
@@ -266,7 +300,7 @@ func TestReservedPullPrunesExpiredMemberAndUsesEarliestDeadline(t *testing.T) {
 	fake.remaining["expired"] = 0
 	fake.remaining["earliest"] = 3 * time.Second
 	w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
-	started, err := api.ServeReservedPull(ctx, w, "d", 0, client)
+	started, err := api.serveReservedPull(ctx, w, "d", 0, client)
 	require.NoError(t, err)
 	require.True(t, started)
 	require.Len(t, fake.beginCalls, 1)
@@ -297,7 +331,7 @@ func TestReservedPullAppliesByteBudgetBeforeReserve(t *testing.T) {
 		require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Where("token = ?", token).Update("payload", size).Error)
 	}
 	w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
-	started, err := api.ServeReservedPull(ctx, w, "d", 0, client)
+	started, err := api.serveReservedPull(ctx, w, "d", 0, client)
 	require.NoError(t, err)
 	require.True(t, started)
 	require.Len(t, fake.requests, 2)
@@ -323,7 +357,7 @@ func TestReservedPullUncertainWireNeverRefundsAnyMember(t *testing.T) {
 			}
 			w := tc.writer
 			w.ResponseRecorder = httptest.NewRecorder()
-			started, err := api.ServeReservedPull(ctx, &w, "d", 0, client)
+			started, err := api.serveReservedPull(ctx, &w, "d", 0, client)
 			require.ErrorIs(t, err, tc.err)
 			require.True(t, started)
 			require.Equal(t, 1, w.writes)
@@ -337,7 +371,7 @@ func TestReservedPullUncertainWireNeverRefundsAnyMember(t *testing.T) {
 				require.Equal(t, s.Attempt.WinningNonce, row.DispatchNonce.String)
 				ageSent(t, api, ctx, row.Token, 2*PullAckWait)
 			}
-			started, err = api.ServeReservedPull(ctx, &w, "d", 0, client)
+			started, err = api.serveReservedPull(ctx, &w, "d", 0, client)
 			require.NoError(t, err)
 			require.False(t, started)
 			require.Len(t, fake.beginCalls, 1)
@@ -353,7 +387,7 @@ func TestReservedPullPreWireCancellationAndLostBeginAreDistinct(t *testing.T) {
 		defer cancel()
 		fake.afterReserve = cancel
 		w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
-		started, err := api.ServeReservedPull(ctx, w, "d", 1, client)
+		started, err := api.serveReservedPull(ctx, w, "d", 1, client)
 		require.ErrorIs(t, err, context.Canceled)
 		require.False(t, started)
 		require.Zero(t, w.writes)
@@ -368,7 +402,7 @@ func TestReservedPullPreWireCancellationAndLostBeginAreDistinct(t *testing.T) {
 		}
 		fake.beginErr = errPullTestIO
 		w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
-		started, err := api.ServeReservedPull(ctx, w, "d", 0, client)
+		started, err := api.serveReservedPull(ctx, w, "d", 0, client)
 		require.ErrorIs(t, err, errPullTestIO)
 		require.False(t, started)
 		require.Zero(t, w.writes)
@@ -383,7 +417,7 @@ func TestReservedPullPreWireCancellationAndLostBeginAreDistinct(t *testing.T) {
 		api, ctx, client, fake := pullHandoffFixture(t)
 		enqueuePull(t, api, ctx, "one", nil, nil)
 		w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder(), deadlineErr: errPullTestIO}
-		started, err := api.ServeReservedPull(ctx, w, "d", 1, client)
+		started, err := api.serveReservedPull(ctx, w, "d", 1, client)
 		require.ErrorIs(t, err, errPullTestIO)
 		require.False(t, started)
 		require.Zero(t, w.writes)
@@ -396,16 +430,16 @@ func TestReservedRepullHonorsAckHorizonAndAttemptLimit(t *testing.T) {
 	api, ctx, client, fake := pullHandoffFixture(t)
 	enqueuePull(t, api, ctx, "retry", nil, ptr(int32(2)))
 	w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
-	started, err := api.ServeReservedPull(ctx, w, "d", 1, client)
+	started, err := api.serveReservedPull(ctx, w, "d", 1, client)
 	require.NoError(t, err)
 	require.True(t, started)
-	started, err = api.ServeReservedPull(ctx, w, "d", 1, client)
+	started, err = api.serveReservedPull(ctx, w, "d", 1, client)
 	require.NoError(t, err)
 	require.False(t, started)
 	require.Len(t, fake.requests, 1)
 	ageSent(t, api, ctx, "retry", 2*PullAckWait)
 	w = &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
-	started, err = api.ServeReservedPull(ctx, w, "d", 1, client)
+	started, err = api.serveReservedPull(ctx, w, "d", 1, client)
 	require.NoError(t, err)
 	require.True(t, started)
 	require.Contains(t, w.Body.String(), `"attempt":2`)
@@ -415,7 +449,7 @@ func TestReservedRepullHonorsAckHorizonAndAttemptLimit(t *testing.T) {
 	require.NotEqual(t, first.Request.Binding.RequestID, second.Request.Binding.RequestID)
 	require.NotEqual(t, first.ReservationID, second.ReservationID)
 	ageSent(t, api, ctx, "retry", 2*PullAckWait)
-	started, err = api.ServeReservedPull(ctx, w, "d", 1, client)
+	started, err = api.serveReservedPull(ctx, w, "d", 1, client)
 	require.NoError(t, err)
 	require.False(t, started)
 	require.Len(t, fake.requests, 2)

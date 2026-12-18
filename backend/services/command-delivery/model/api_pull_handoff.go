@@ -13,10 +13,12 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	gql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/handoff"
@@ -33,6 +35,8 @@ type PullHandoffProofs interface {
 	SignBegin(context.Context, handoff.Send) (handoff.Envelope[handoff.Send], handoff.Digest, error)
 	SignSettlement(context.Context, handoff.Settlement, PullHandoffEvidence) (handoff.Envelope[handoff.Settlement], error)
 	SignLookup(context.Context, handoff.Binding) (handoff.Envelope[handoff.Binding], error)
+	// VerifyStatus authenticates CD's reply for exactly this binding.
+	VerifyStatus(context.Context, handoff.Envelope[handoff.Status], handoff.Binding) error
 }
 
 // PullHandoffEvidence records the local HTTP observation for the signed receipt.
@@ -45,8 +49,10 @@ type PullHandoffEvidence struct {
 
 // PullSettlementOutbox stores the exact signed receipt before its first send.
 // Its worker retries the identical envelope until CD confirms persistence.
+// Complete removes one receipt, only after a verified reply confirmed it.
 type PullSettlementOutbox interface {
 	Put(context.Context, handoff.Envelope[handoff.Settlement]) error
+	Complete(context.Context, handoff.Envelope[handoff.Settlement]) error
 }
 
 type PullHandoffClient struct {
@@ -76,6 +82,24 @@ func (api *Api) ServeReservedPull(ctx context.Context, w http.ResponseWriter, de
 	}
 	// Require a writer that reports flush errors. http.Flusher alone can't
 	// confirm handoff. A wrapper must preserve exact bytes and expose this.
+	if _, ok := w.(interface{ FlushError() error }); !ok {
+		return false, errors.New("HTTP pull writer cannot confirm flush")
+	}
+	// Only a released ENFORCE activation uses reservations. This also keeps the
+	// path shut while the enforcement build switch is closed.
+	active, err := api.commandActivation(api.RDB.DB(ctx))
+	if err != nil {
+		return false, err
+	}
+	if !active.Verified || active.PolicyStamp != client.Binding.Activation {
+		return false, errors.New("HTTP pull handoff requires the tenant's current enforcing activation")
+	}
+	return api.serveReservedPull(ctx, w, device, limit, client)
+}
+
+func (api *Api) serveReservedPull(ctx context.Context, w http.ResponseWriter, device string, limit int,
+	client PullHandoffClient,
+) (bool, error) {
 	writer, ok := w.(interface{ FlushError() error })
 	if !ok {
 		return false, errors.New("HTTP pull writer cannot confirm flush")
@@ -105,9 +129,9 @@ func (api *Api) ServeReservedPull(ctx context.Context, w http.ResponseWriter, de
 			return nil, err
 		}
 		a := reply.Body.Attempt
-		if a.Request != req || a.Holder != signed.Certificate.Producer || a.CommandID != c.ID || !a.CreatedAt.Equal(c.CreatedAt) ||
-			a.DeviceToken != device || a.PreviousStatus != c.Status || a.WinningNonce == "" ||
-			a.WinningNonce == req.PreviousNonce {
+		if a.Request != req || a.Holder != signed.Certificate.Producer || a.DeviceToken != device || !pullAttemptMatches(a, c) {
+			// Nothing was begun, so CD expires the reservation. Never sign a
+			// receipt for an attempt that is not the one requested.
 			return nil, errors.New("HTTP pull reservation does not match its candidate")
 		}
 		reserved[c.ID] = reservedPull{attempt: a, deadline: start.Add(reply.Body.Remaining)}
@@ -121,6 +145,18 @@ func (api *Api) ServeReservedPull(ctx context.Context, w http.ResponseWriter, de
 		return false, err
 	}
 	return client.sendPull(ctx, w, writer.FlushError, commands, reserved)
+}
+
+// pullAttemptMatches requires the reservation to name this exact command image.
+func pullAttemptMatches(a handoff.Attempt, c *Command) bool {
+	return a.ReservationID != "" && a.ReservationID != a.Request.Binding.RequestID && a.Number > 0 &&
+		a.CommandID == c.ID && a.CreatedAt.UnixMicro() == c.CreatedAt.UnixMicro() &&
+		// An old row can lack its device's incarnation. CD resolves it then.
+		a.DeviceID != 0 && (!c.DeviceIncarnation.Valid || a.DeviceID == uint64(c.DeviceIncarnation.Int64)) &&
+		a.DeviceToken == c.DeviceToken && a.Point == c.Name && a.Effect == commandEffect(*c) &&
+		a.PayloadHash == payloadHash(*c) && a.PreviousStatus == c.Status &&
+		a.WinningNonce != "" && a.WinningNonce != a.Request.PreviousNonce &&
+		(a.Admission.Result == control.OutcomeAdmitted || a.Admission.Result == control.OutcomeManualOverHold)
 }
 
 // pullHandoffWire preserves the existing device response, including the encoder's newline.
@@ -196,6 +232,12 @@ func (client PullHandoffClient) sendPull(ctx context.Context, w http.ResponseWri
 			return false, errors.Join(cleanupErr, err,
 				client.settlePull(ctx, attempts, handoff.Digest{}, handoff.DefinitiveNoSend, PullHandoffEvidence{}))
 		}
+		if hash == (handoff.Digest{}) {
+			cancel()
+			// Without it no settlement could name the send, so never start one.
+			return false, errors.Join(cleanupErr, errors.New("HTTP pull begin has no signed digest"),
+				client.settlePull(ctx, attempts, handoff.Digest{}, handoff.DefinitiveNoSend, PullHandoffEvidence{}))
+		}
 		once, err := client.Reservations.BeginSend(bounded, begin)
 		if err != nil || once == nil {
 			cancel()
@@ -205,7 +247,12 @@ func (client PullHandoffClient) sendPull(ctx context.Context, w http.ResponseWri
 				client.lookupPull(ctx, attempts))
 		}
 		evidence := PullHandoffEvidence{Size: len(body)}
+		var called atomic.Bool
 		err = once.Consume(func(remaining time.Duration) error {
+			// The wrapper must refuse reuse. Never write twice if it does not.
+			if !called.CompareAndSwap(false, true) {
+				return errors.New("HTTP pull authorization already consumed")
+			}
 			if remaining <= 0 || bounded.Err() != nil {
 				return errors.New("HTTP pull start budget expired")
 			}
@@ -213,13 +260,11 @@ func (client PullHandoffClient) sendPull(ctx context.Context, w http.ResponseWri
 			if earliest.Before(deadline) {
 				deadline = earliest
 			}
+			// Last, so that no refusal leaves a deadline on the connection.
 			if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil {
 				return err
 			}
 			w.Header().Set("Content-Type", "application/json")
-			if bounded.Err() != nil || time.Until(deadline) <= 0 {
-				return errors.New("HTTP pull start budget expired")
-			}
 			evidence.WriteStarted = true
 			n, err := w.Write(body)
 			evidence.Written = n
@@ -274,11 +319,29 @@ func (client PullHandoffClient) settlePull(ctx context.Context, attempts []hando
 		receipts = append(receipts, receipt)
 	}
 	for _, receipt := range receipts {
-		if _, err := client.Reservations.SettleDispatch(ctx, receipt); err != nil {
+		if err := client.submitSettlement(ctx, receipt); err != nil {
 			joined = errors.Join(joined, fmt.Errorf("submitting HTTP pull settlement: %w", err))
 		}
 	}
 	return joined
+}
+
+// submitSettlement retires a receipt only on CD's verified answer for the same
+// attempt and outcome. Anything else leaves it in the outbox to be retried: an
+// unsettled attempt would otherwise hold the tenant's gate with no receipt left.
+func (client PullHandoffClient) submitSettlement(ctx context.Context, receipt handoff.Envelope[handoff.Settlement]) error {
+	attempt := receipt.Body.Attempt
+	reply, err := client.Reservations.SettleDispatch(ctx, receipt)
+	if err != nil {
+		return err
+	}
+	if err := client.Proofs.VerifyStatus(ctx, reply, attempt.Request.Binding); err != nil {
+		return err
+	}
+	if reply.Body.Attempt != attempt || !settlementStands(receipt.Body.Outcome, reply.Body.State) {
+		return errors.New("CD did not confirm the settlement")
+	}
+	return client.Outbox.Complete(ctx, receipt)
 }
 
 func (client PullHandoffClient) lookupPull(ctx context.Context, attempts []handoff.Attempt) error {
@@ -288,9 +351,22 @@ func (client PullHandoffClient) lookupPull(ctx context.Context, attempts []hando
 	for _, a := range attempts {
 		request, err := client.Proofs.SignLookup(ctx, a.Request.Binding)
 		if err == nil {
-			_, err = client.Reservations.GetDispatchAttempt(ctx, request)
+			var reply handoff.Envelope[handoff.Status]
+			if reply, err = client.Reservations.GetDispatchAttempt(ctx, request); err == nil {
+				err = client.Proofs.VerifyStatus(ctx, reply, a.Request.Binding)
+			}
+			if err == nil && reply.Body.Attempt != a {
+				err = errors.New("CD returned another attempt's status")
+			}
 		}
 		joined = errors.Join(joined, err)
 	}
 	return joined
+}
+
+// settlementStands reports that CD's state keeps this outcome. An UNKNOWN receipt
+// can be answered after reconciliation has already proved what happened.
+func settlementStands(outcome handoff.Outcome, state handoff.AttemptState) bool {
+	return state == handoff.AttemptState(outcome) ||
+		outcome == handoff.Indeterminate && (state == handoff.NotSent || state == handoff.HandedOff)
 }
