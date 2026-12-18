@@ -24,14 +24,16 @@ import (
 func TestWriterCapabilities(t *testing.T) {
 	t.Setenv("DC_POD_UID", "pod")
 	probe := ReadinessProbe("acme")
-	require.Equal(t, int32(1), probe.WriterProtocol)
+	require.Equal(t, int32(2), probe.WriterProtocol)
 	require.False(t, probe.CanEnforce)
 	require.Empty(t, probe.Transports)
 	require.Equal(t, "WRITER_ENFORCEMENT_UNAVAILABLE", probe.WriterBlocker(DeviceManagement))
 	probe.CanEnforce = true
 	require.Empty(t, probe.WriterBlocker(DeviceManagement))
 	require.Equal(t, "WRITER_UNVERIFIED", probe.WriterBlocker("other"))
-	for _, protocol := range []int32{0, 2} {
+	probe.WriterProtocol = 1
+	require.Equal(t, "LIVE_OLD_WRITER", probe.WriterBlocker(DeviceManagement))
+	for _, protocol := range []int32{0, 3} {
 		probe.WriterProtocol = protocol
 		require.Equal(t, "WRITER_PROTOCOL_UNSUPPORTED", probe.WriterBlocker(DeviceManagement))
 	}
