@@ -880,11 +880,11 @@ CREATE UNIQUE INDEX dispatch_unresolved_command ON "command-delivery".command_di
 func TestDispatchGatePostgresBusyGateIsNotReady(t *testing.T) {
 	f, _, requests := pgDispatchFixture(t, "dcdispatchready", "busy")
 	scaleJournal(t, f.API)
-	// Reads are throttled. A busy answer says nothing about the gate.
+	// Reads are throttled and bounded. A busy or late answer says nothing about the gate.
 	read := func() (err error) {
 		require.Eventually(t, func() bool {
 			_, err = f.API.ControlReadiness(f.ctx, "acme")
-			return !errors.Is(err, controljournal.ErrReadinessBusy)
+			return !errors.Is(err, controljournal.ErrReadinessBusy) && !errors.Is(err, context.DeadlineExceeded)
 		}, 30*time.Second, 50*time.Millisecond)
 		return err
 	}
