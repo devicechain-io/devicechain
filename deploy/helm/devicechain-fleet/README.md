@@ -55,6 +55,7 @@ Set `providerIdentity.enabled` to `true` independently of the API. Supply
 release registry and tag. The runtime starts without managed instances, tenants
 or accounts. Only the fleet provider can reach its HTTPS Service on port 9443
 under the supplied NetworkPolicy. This Preview exposes `GET /oauth/jwks` only.
+It answers `503` when the signing keys cannot be confirmed against the database.
 Browser login, account bootstrap and fleet grants are separate work. The realm's
 accounts are its own: each signs in with its own password and second factor, and
 a link to an external identity provider neither replaces nor blocks that.

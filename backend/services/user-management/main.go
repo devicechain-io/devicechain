@@ -781,6 +781,10 @@ func registerPublicKeys(mux *http.ServeMux, manager *identity.Manager) {
 			return
 		}
 		jwks, err := manager.JWKS(r.Context())
+		if errors.Is(err, identity.ErrSigningKeysUnconfirmed) {
+			http.Error(w, "signing keys unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		if err != nil {
 			http.Error(w, "failed to build JWKS", http.StatusInternalServerError)
 			return

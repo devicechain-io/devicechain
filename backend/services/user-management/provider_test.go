@@ -383,3 +383,19 @@ func requireProviderSignIn(t *testing.T, ctx context.Context, p *providerRuntime
 	require.Equal(t, auth.IdentityIncarnation(auth.SessionEpoch(claims["sep"].(string))), standing[0].Incarnation)
 	require.Equal(t, 400, send("POST", identity.TokenPath, exchange).Code, "a spent code")
 }
+
+func TestProviderKeyEndpointReportsUnconfirmedKeys(t *testing.T) {
+	for _, tc := range []struct {
+		manager *identity.Manager
+		status  int
+	}{
+		{identity.NewProviderManager(nil, nil, nil, nil, 0, 0, "https://login.example", nil), http.StatusServiceUnavailable},
+		{identity.NewManager(nil, nil, nil, nil, 0, 0, "https://login.example", identity.BootstrapConfig{}, nil), http.StatusOK},
+	} {
+		mux := http.NewServeMux()
+		registerPublicKeys(mux, tc.manager)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, identity.OAuthJwksPath, nil))
+		require.Equal(t, tc.status, w.Code)
+	}
+}

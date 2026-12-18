@@ -55,14 +55,18 @@ func TestProviderRuntimePostgres(t *testing.T) {
 		return p
 	}
 	sys := guest.DB(core.WithSystemContext(ctx))
-	for _, marker := range []string{"", "devicechain-provider-identity:v1:https://other.example"} {
-		require.NoError(t, sys.Exec(fmt.Sprintf("COMMENT ON DATABASE %s IS '%s'", database, marker)).Error)
-		require.ErrorContains(t, realm().initialize(ctx), "not marked for this provider identity realm")
-		var tables int64
+	// A database may start with tables of its own, from an extension in the server's template.
+	countTables := func() (tables int64) {
 		require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_catalog.pg_class c
 			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 			WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')`).Row().Scan(&tables))
-		require.Zero(t, tables, "a refused database was changed")
+		return tables
+	}
+	before := countTables()
+	for _, marker := range []string{"", "devicechain-provider-identity:v1:https://other.example"} {
+		require.NoError(t, sys.Exec(fmt.Sprintf("COMMENT ON DATABASE %s IS '%s'", database, marker)).Error)
+		require.ErrorContains(t, realm().initialize(ctx), "not marked for this provider identity realm")
+		require.Equal(t, before, countTables(), "a refused database was changed")
 	}
 	require.NoError(t, sys.Exec(fmt.Sprintf("COMMENT ON DATABASE %s IS 'devicechain-provider-identity:v1:https://login.example'", database)).Error)
 

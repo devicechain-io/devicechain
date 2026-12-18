@@ -244,6 +244,7 @@ type Manager struct {
 	// followMu serializes follows and local rotations, including their publication.
 	followMu          sync.Mutex
 	lastFollowAttempt time.Time
+	lastFollowErr     error
 	lastMissingKid    string
 	startedAt         time.Time
 	followFailures    interface{ Inc() }
@@ -457,8 +458,20 @@ func (m *Manager) Validator() *auth.Validator { return m.validator }
 
 // JWKS returns the JWK Set of every retained public key, served so other services
 // can select the right key by kid across a rotation.
+//
+// When the key store cannot be read, an ordinary instance serves the last known keys. The
+// provider refuses: its one reader keeps its own copy and dates it by the last success, so
+// old keys presented as fresh would extend that copy for as long as the outage lasts.
 func (m *Manager) JWKS(ctx context.Context) ([]byte, error) {
-	_, _ = m.followSigningKeys(ctx) // Failures are logged by follow; serve the last known keys.
+	_, _ = m.followSigningKeys(ctx) // Failures are logged by follow.
+	if m.providerOnly {
+		m.followMu.Lock()
+		err := m.lastFollowErr
+		m.followMu.Unlock()
+		if err != nil {
+			return nil, ErrSigningKeysUnconfirmed
+		}
+	}
 	m.mu.RLock()
 	publics := m.publicKeys
 	m.mu.RUnlock()
