@@ -10,25 +10,11 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
-	"github.com/devicechain-io/dc-microservice/core"
 	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
-
-// DispatchAuthority is the local slice 4A boundary. Verify checks the signed
-// typed envelope, UM certificate, current lifecycle, audience, workload, site
-// and command:claim where applicable. Sign fills only the envelope metadata.
-// Both return the canonical signed digest. Neither may perform RPC under lock.
-// ProveSettlement must exclude further sender capability for terminal reports
-// and require independent reconciliation after UNKNOWN or loss of the holder.
-type DispatchAuthority interface {
-	Verify(context.Context, h.Operation, any) (h.Digest, error)
-	Sign(context.Context, h.Operation, h.Producer, any) (h.Digest, error)
-	ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error
-}
 
 type DispatchStore struct {
 	API       *Api
@@ -38,8 +24,6 @@ type DispatchStore struct {
 
 var _ h.Gate = (*DispatchStore)(nil)
 var _ h.Reservations = (*DispatchStore)(nil)
-
-var ErrDrainPending = errors.New("dispatch gate sealed with outstanding handoffs")
 
 type dispatchGate struct {
 	TenantId                                       string `gorm:"primaryKey"`
@@ -70,6 +54,9 @@ type dispatchReservation struct {
 	State                       h.AttemptState
 	StartBefore                 time.Time
 	SendHash                    []byte
+	// Rejected marks a NOT_SENT the receiving server refused. The command
+	// stays SENT for its failure answer and is never queued again.
+	Rejected bool
 }
 
 func (dispatchReservation) TableName() string { return "command_dispatch_reservations" }
@@ -95,18 +82,20 @@ func (g dispatchGate) binding(request string) h.Binding {
 		DMErasureEpoch: g.DMErasureEpoch, CDErasureEpoch: g.CDErasureEpoch, GateSequence: g.Sequence, RequestID: request}
 }
 
-func (s *DispatchStore) verify(ctx context.Context, b h.Binding, op h.Operation, envelope any) (h.Digest, error) {
-	tenant, ok := core.TenantFromContext(ctx)
-	id, err := uuid.Parse(b.RequestID)
-	if s == nil || s.API == nil || s.Authority == nil || !s.API.checksControl() || !ok || tenant == "" || tenant != b.Activation.Tenant || core.IsSystemContext(ctx) ||
-		err != nil || id == uuid.Nil || id.String() != b.RequestID || b.Incarnation == 0 || b.GateSequence <= 0 || b.DMErasureEpoch < 0 || b.CDErasureEpoch < 0 {
-		return h.Digest{}, errControlDeferred
+// sameIntent and sameAttempt compare instants, not the clock reading or zone
+// pointer a caller's copy happens to carry.
+func sameIntent(a, b h.Intent) bool {
+	a.LeaseUntil, b.LeaseUntil = a.LeaseUntil.UTC(), b.LeaseUntil.UTC()
+	return a == b
+}
+
+func sameAttempt(a, b h.Attempt) bool {
+	for _, x := range []*h.Attempt{&a, &b} {
+		for _, at := range []*time.Time{&x.CreatedAt, &x.StartBefore, &x.Admission.ObservedAt, &x.Admission.ValidUntil} {
+			*at = at.UTC()
+		}
 	}
-	d, err := s.Authority.Verify(ctx, op, envelope)
-	if err != nil || d == (h.Digest{}) {
-		return h.Digest{}, errors.Join(errControlDeferred, err)
-	}
-	return d, nil
+	return a == b
 }
 
 func requestAt(tx *gorm.DB, b h.Binding) *gorm.DB {
@@ -167,6 +156,9 @@ func (s *DispatchStore) lockGate(tx *gorm.DB, b h.Binding) (dispatchGate, error)
 }
 
 func (s *DispatchStore) locked(ctx context.Context, b h.Binding, fn func(*gorm.DB, dispatchGate) error) error {
+	if err := s.addressed(ctx, b); err != nil {
+		return err
+	}
 	return s.API.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		g, err := s.lockGate(tx, b)
 		if err != nil {
@@ -180,9 +172,21 @@ func unresolved(tx *gorm.DB, tenant string) *gorm.DB {
 	return tx.Model(&dispatchReservation{}).Where("tenant_id = ? AND state IN ?", tenant, []h.AttemptState{h.Reserved, h.InFlight, h.Unknown})
 }
 
+// outstandingCommand matches a command that its current attempt still governs:
+// the transmission is unresolved, or a server refused it and the failure
+// answer has not settled the command yet.
 func outstandingCommand(tx *gorm.DB) *gorm.DB {
 	return tx.Model(&dispatchReservation{}).Select("1").
-		Where("tenant_id = commands.tenant_id AND command_id = commands.id AND state IN ?", []h.AttemptState{h.Reserved, h.InFlight, h.Unknown})
+		Where("tenant_id = commands.tenant_id AND command_id = commands.id AND (state IN ? OR rejected AND winning_nonce = commands.dispatch_nonce)",
+			[]h.AttemptState{h.Reserved, h.InFlight, h.Unknown})
+}
+
+func storedAttempt(tx *gorm.DB, b h.Binding) (dispatchReservation, error) {
+	var r dispatchReservation
+	if err := requestAt(tx, b).Take(&r).Error; err != nil || r.Attempt.Request.Binding != b {
+		return r, errors.Join(errControlDeferred, err)
+	}
+	return r, nil
 }
 
 func dispatchIdle(tx *gorm.DB, tenant string) (bool, error) {
@@ -208,14 +212,19 @@ func (s *DispatchStore) Seal(ctx context.Context, in h.Envelope[h.Intent]) (h.En
 	var out h.Envelope[h.Drained]
 	i := in.Body
 	b := i.Binding
-	hash, err := s.verify(ctx, b, h.OpSeal, in)
-	if err != nil || i.OperationSequence <= 0 || i.RequestHash == (h.Digest{}) || i.ActorHash == (h.Digest{}) || i.ScopeHash == (h.Digest{}) {
-		return out, errors.Join(errControlDeferred, err)
+	if i.OperationSequence <= 0 || i.RequestHash == (h.Digest{}) || i.ActorHash == (h.Digest{}) || i.ScopeHash == (h.Digest{}) {
+		return out, errControlDeferred
 	}
-	pending := false
-	err = s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
+	var hash h.Digest
+	var pending []dispatchReservation
+	err := s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
 		if g.Sequence != b.GateSequence {
 			return errControlDeferred
+		}
+		var err error
+		if hash, err = s.verify(tx, h.OpSeal, string(h.OpSeal), in,
+			DispatchExpected{Workload: workloadDeviceManagement, Binding: g.binding(b.RequestID)}); err != nil {
+			return err
 		}
 		switch g.State {
 		case h.GateOpen:
@@ -240,15 +249,13 @@ func (s *DispatchStore) Seal(ctx context.Context, in h.Envelope[h.Intent]) (h.En
 		if g.State == h.GateDrained {
 			return nil
 		}
-		if err := revokeReserved(tx, g, false); err != nil {
+		if err := s.revokeReserved(tx, g, false); err != nil {
 			return err
 		}
-		var n int64
-		if err := unresolved(tx, g.TenantId).Count(&n).Error; err != nil {
+		if err := unresolved(tx, g.TenantId).Order("sequence, request_id").Find(&pending).Error; err != nil {
 			return err
 		}
-		pending = n != h.DrainOutstanding
-		if pending {
+		if len(pending) != h.DrainOutstanding {
 			return nil
 		}
 		return changeGate(tx, g, map[string]any{"state": h.GateDrained})
@@ -256,8 +263,12 @@ func (s *DispatchStore) Seal(ctx context.Context, in h.Envelope[h.Intent]) (h.En
 	if err != nil {
 		return out, err
 	}
-	if pending {
-		return out, ErrDrainPending
+	if len(pending) != h.DrainOutstanding {
+		held := &DrainPending{}
+		for _, r := range pending {
+			held.Attempts = append(held.Attempts, r.Attempt.Request.Binding)
+		}
+		return out, held
 	}
 	err = s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
 		if g.State != h.GateDrained || g.IntentID != b.RequestID || g.Sequence != b.GateSequence {
@@ -286,32 +297,43 @@ func (s *DispatchStore) Seal(ctx context.Context, in h.Envelope[h.Intent]) (h.En
 func (s *DispatchStore) Reopen(ctx context.Context, in h.Envelope[h.Decision]) error {
 	d := in.Body
 	b := d.Intent.Binding
-	hash, err := s.verify(ctx, b, h.OpDecision, in)
-	if err != nil {
-		return err
-	}
 	return s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
-		if g.Sequence != b.GateSequence {
-			r, err := receiptAt(tx, b, string(h.OpDecision))
-			if err == nil && h.Digest(r.Digest) == hash {
-				return nil
-			}
-			return errors.Join(errControlDeferred, err)
-		}
 		seal, err := receiptAt(tx, b, string(h.OpSeal))
 		var intent h.Envelope[h.Intent]
-		if err != nil || g.IntentID != b.RequestID || h.Digest(seal.Digest) != d.SealHash ||
-			json.Unmarshal([]byte(seal.Envelope), &intent) != nil || intent.Body != d.Intent {
+		if err != nil || json.Unmarshal([]byte(seal.Envelope), &intent) != nil {
 			return errors.Join(errControlDeferred, err)
+		}
+		want := DispatchExpected{Workload: workloadDeviceManagement, Binding: intent.Body.Binding,
+			Intent: intent.Body, SealHash: h.Digest(seal.Digest)}
+		drain, err := receiptAt(tx, b, string(h.OpDrained))
+		if err == nil {
+			want.DrainedHash = h.Digest(drain.Digest)
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		hash, err := s.verify(tx, h.OpDecision, string(h.OpDecision), in, want)
+		if err != nil {
+			return err
+		}
+		if g.Sequence != b.GateSequence {
+			// The stored decision moved the gate, so only its replay is
+			// answered.
+			_, err := receiptAt(tx, b, string(h.OpDecision))
+			return err
+		}
+		if g.IntentID != b.RequestID || want.SealHash != d.SealHash || !sameIntent(intent.Body, d.Intent) {
+			return errControlDeferred
 		}
 		switch d.Kind {
 		case h.Committed:
-			drain, err := receiptAt(tx, b, string(h.OpDrained))
-			// A committed hold bumps DM's claim head, so the new floor must
-			// move past the one installed by the previous decision. Evidence
-			// observed before this hold can then never satisfy the gate.
-			if err != nil || g.State != h.CommitRequires || d.DrainedHash != h.Digest(drain.Digest) || d.ClaimToken == "" || d.Generation <= g.Generation || d.CoverageEpoch < g.CoverageEpoch {
-				return errors.Join(errControlDeferred, err)
+			// Every commit bumps DM's claim head, so the new floor must move
+			// past the one installed by the previous decision. Evidence
+			// observed before it can then never satisfy the gate. A claim
+			// change moves the generation, a membership change only the
+			// coverage epoch. DM enforces the claim token of a placement.
+			if g.State != h.CommitRequires || want.DrainedHash == (h.Digest{}) || d.DrainedHash != want.DrainedHash ||
+				!d.Advances(g.Generation, g.CoverageEpoch) {
+				return errControlDeferred
 			}
 			g.Generation, g.CoverageEpoch = d.Generation, d.CoverageEpoch
 		case h.Cancelled:
@@ -319,11 +341,8 @@ func (s *DispatchStore) Reopen(ctx context.Context, in h.Envelope[h.Decision]) e
 				return errControlDeferred
 			}
 			// A cancellation names no drain or exactly the one CD signed.
-			if d.DrainedHash != (h.Digest{}) {
-				drain, err := receiptAt(tx, b, string(h.OpDrained))
-				if err != nil || d.DrainedHash != h.Digest(drain.Digest) {
-					return errors.Join(errControlDeferred, err)
-				}
+			if d.DrainedHash != (h.Digest{}) && d.DrainedHash != want.DrainedHash {
+				return errControlDeferred
 			}
 		default:
 			return errControlDeferred
@@ -344,14 +363,10 @@ func (s *DispatchStore) Reopen(ctx context.Context, in h.Envelope[h.Decision]) e
 // RecoverExpired releases only unbegun starts. Never infer non-transmission
 // from the passage of time, an expired command, or a missing pod.
 func (s *DispatchStore) RecoverExpired(ctx context.Context, b h.Binding) error {
-	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || tenant != b.Activation.Tenant || core.IsSystemContext(ctx) || s.API == nil || !s.API.checksControl() {
-		return errControlDeferred
-	}
-	return s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error { return revokeReserved(tx, g, true) })
+	return s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error { return s.revokeReserved(tx, g, true) })
 }
 
-func revokeReserved(tx *gorm.DB, g dispatchGate, expiredOnly bool) error {
+func (s *DispatchStore) revokeReserved(tx *gorm.DB, g dispatchGate, expiredOnly bool) error {
 	q := tx.Where("tenant_id = ? AND state = ?", g.TenantId, h.Reserved)
 	if expiredOnly {
 		now, err := rdb.WallNow(tx, time.Now)
@@ -365,10 +380,7 @@ func revokeReserved(tx *gorm.DB, g dispatchGate, expiredOnly bool) error {
 		return err
 	}
 	for _, r := range rows {
-		if err := transitionAttempt(tx, r, h.NotSent, nil); err != nil {
-			return err
-		}
-		if err := repairCancelled(tx, r); err != nil {
+		if err := s.discharge(tx, r, h.NotSent, false); err != nil {
 			return err
 		}
 	}

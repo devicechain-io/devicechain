@@ -21,7 +21,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
-	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
@@ -1481,7 +1480,7 @@ func (api *Api) stopCancelledBatchCommand(ctx context.Context, where string, arg
 		stopped := owned(api.RDB.DB(ctx)).Updates(landing)
 		return stopped.RowsAffected == 1, stopped.Error
 	}
-	// NOT_DELIVERED is false while a begun hand-off is unresolved. A begin locks
+	// NOT_DELIVERED is false while a hand-off is unresolved. A begin locks
 	// the command row, so take that lock first: the update's own snapshot could
 	// predate a begin it waited for.
 	var landed bool
@@ -1493,7 +1492,7 @@ func (api *Api) stopCancelledBatchCommand(ctx context.Context, where string, arg
 		}
 		var settled int64
 		for ids := range slices.Chunk(held, rdb.MaxLookupKeys) {
-			stopped := owned(tx).Where("id IN ?", ids).Where("NOT EXISTS (?)", begunCommand(tx)).Updates(landing)
+			stopped := api.withoutOutstanding(ctx, owned(tx).Where("id IN ?", ids)).Updates(landing)
 			if stopped.Error != nil {
 				return stopped.Error
 			}
@@ -1503,13 +1502,6 @@ func (api *Api) stopCancelledBatchCommand(ctx context.Context, where string, arg
 		return nil
 	})
 	return landed && err == nil, err
-}
-
-// begunCommand matches a command whose hand-off started and is not yet resolved.
-func begunCommand(tx *gorm.DB) *gorm.DB {
-	return tx.Session(&gorm.Session{NewDB: true}).Model(&dispatchReservation{}).Select("1").
-		Where("tenant_id = commands.tenant_id AND command_id = commands.id AND state IN ?",
-			[]handoff.AttemptState{handoff.InFlight, handoff.Unknown})
 }
 
 // cancelledBatchIds names the tenant's batches that an operator has called off.
@@ -1558,10 +1550,17 @@ func (api *Api) releasableClaim(ctx context.Context, where string, args []any) *
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
 		Where("(batch_id IS NULL OR EXISTS (?))", api.lockedLiveBatch(ctx))
-	if api.checksControl() {
-		q = q.Where("NOT EXISTS (?)", outstandingCommand(api.RDB.DB(ctx)))
+	return api.withoutOutstanding(ctx, q)
+}
+
+// withoutOutstanding skips a command whose transmission is unresolved. Whether
+// it went out is not known yet, so nothing may requeue it or record it as
+// not delivered.
+func (api *Api) withoutOutstanding(ctx context.Context, q *gorm.DB) *gorm.DB {
+	if !api.checksControl() {
+		return q
 	}
-	return q
+	return q.Where("NOT EXISTS (?)", outstandingCommand(api.RDB.DB(ctx)))
 }
 
 // retireClaim reports the actual landing so the reconciler can distinguish a

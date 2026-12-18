@@ -31,6 +31,7 @@ type dispatchReservationSnapshot struct {
 	Incarnation, Sequence, CommandID                                                   int64
 	StartBefore                                                                        time.Time
 	SendHash                                                                           []byte
+	Rejected                                                                           bool
 }
 type handoffReceiptSnapshot struct {
 	TenantID, RequestID, Phase, Producer, Envelope string
@@ -71,10 +72,12 @@ CREATE TABLE "command-delivery".command_dispatch_reservations (
  state text NOT NULL CHECK (state IN ('RESERVED','IN_FLIGHT','UNKNOWN','NOT_SENT','HANDED_OFF')),
  start_before timestamptz NOT NULL CHECK (isfinite(start_before)),
  send_hash bytea CHECK (octet_length(send_hash) = 32),
+ rejected boolean NOT NULL DEFAULT false,
  PRIMARY KEY (tenant_id, incarnation, request_id),
  CONSTRAINT dispatch_reservation_id UNIQUE (tenant_id, incarnation, reservation_id),
  CONSTRAINT dispatch_winning_nonce UNIQUE (tenant_id, incarnation, winning_nonce),
- CHECK (reservation_id <> request_id)
+ CHECK (reservation_id <> request_id),
+ CONSTRAINT dispatch_rejected_send CHECK (NOT rejected OR (state = 'NOT_SENT' AND send_hash IS NOT NULL))
 );
 CREATE UNIQUE INDEX dispatch_unresolved_command ON "command-delivery".command_dispatch_reservations (tenant_id, command_id)
  WHERE state IN ('RESERVED','IN_FLIGHT','UNKNOWN');
@@ -129,27 +132,51 @@ const reservationPredicate = `        AND EXISTS (
 
 const rearmPredicate = `  IF TG_OP = 'UPDATE' AND OLD.status = 'SENT' AND NEW.status IN ('QUEUED','HELD','PARKED')
      AND EXISTS (SELECT FROM "command-delivery".command_dispatch_reservations
-       WHERE tenant_id=OLD.tenant_id AND command_id=OLD.id AND state IN ('RESERVED','IN_FLIGHT','UNKNOWN')) THEN
+       WHERE tenant_id=OLD.tenant_id AND command_id=OLD.id
+         AND (state IN ('RESERVED','IN_FLIGHT','UNKNOWN') OR rejected AND winning_nonce=OLD.dispatch_nonce)) THEN
     RETURN NULL;
+  END IF;
+`
+
+// A re-pull which never began goes back to the hand-out before it. Only the
+// transaction that records that outcome may do so, to exactly that state. The
+// nonce stays spent.
+const compensatePredicate = `  IF TG_OP = 'UPDATE' AND OLD.status = 'SENT' AND NEW.status = 'SENT'
+     AND OLD.delivered_time IS NULL AND NEW.delivered_time IS NULL
+     AND NEW.dispatch_nonce = OLD.dispatch_nonce AND NEW.delivery_attempts = OLD.delivery_attempts - 1
+     AND EXISTS (SELECT FROM "command-delivery".command_dispatch_reservations a
+       CROSS JOIN LATERAL (SELECT a.attempt::jsonb AS doc, a.original::jsonb AS before) x
+       WHERE a.tenant_id=OLD.tenant_id AND a.command_id=OLD.id AND a.state='NOT_SENT' AND NOT a.rejected
+         AND a.winning_nonce=OLD.dispatch_nonce AND a.xmin = pg_current_xact_id()::xid
+         AND x.doc->>'PreviousStatus' = 'SENT' AND x.doc#>>'{Request,Site}' = 'HTTP_PULL'
+         AND (x.before#>>'{SentTime,Time}')::timestamptz = NEW.sent_time) THEN
+    RETURN NEW;
   END IF;
 `
 
 func handoffSource() string {
 	const rearm = "  IF TG_OP = 'UPDATE' AND NEW.status <> 'SENT' AND"
 	const share = "      FOR SHARE OF f, v"
-	return strings.Replace(strings.Replace(dispatchSourceV20, rearm, rearmPredicate+rearm, 1), share, reservationPredicate+share, 1)
+	const confirm = "  IF OLD.status = 'SENT' AND NEW.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce"
+	return strings.NewReplacer(rearm, rearmPredicate+rearm, confirm, compensatePredicate+confirm, share, reservationPredicate+share).Replace(dispatchSourceV20)
 }
 
+// A tenant purge deletes these rows only once nothing is unresolved. The
+// reason and the attempt are in the message, because the purge reports that.
+// The gate's own state does not matter then: the purge sends no decision, and
+// no reservation can start under its fence.
 const protectSource = `
+DECLARE
+  held uuid;
 BEGIN
-  IF TG_TABLE_NAME = 'command_dispatch_reservations' THEN
-    IF OLD.state IN ('RESERVED','IN_FLIGHT','UNKNOWN') THEN
-      RAISE EXCEPTION 'unsettled dispatch' USING ERRCODE = '40001';
-    END IF;
-  ELSIF OLD.state <> 'OPEN' OR EXISTS (
-      SELECT FROM "command-delivery".command_dispatch_reservations
-      WHERE tenant_id=OLD.tenant_id AND state IN ('RESERVED','IN_FLIGHT','UNKNOWN')) THEN
-    RAISE EXCEPTION 'dispatch gate is busy' USING ERRCODE = '40001';
+  IF TG_TABLE_NAME = 'command_dispatch_gates' THEN
+    SELECT request_id INTO held FROM "command-delivery".command_dispatch_reservations
+      WHERE tenant_id=OLD.tenant_id AND state IN ('RESERVED','IN_FLIGHT','UNKNOWN') ORDER BY sequence, request_id LIMIT 1;
+  ELSIF OLD.state IN ('RESERVED','IN_FLIGHT','UNKNOWN') THEN
+    held := OLD.request_id;
+  END IF;
+  IF held IS NOT NULL THEN
+    RAISE EXCEPTION 'DISPATCH_ATTEMPT_UNRESOLVED: request %', held USING ERRCODE = '40001';
   END IF;
   RETURN OLD;
 END;
@@ -204,7 +231,7 @@ func inspectHandoffGuard(tx *gorm.DB) error {
 	if err := tx.Raw(shapes).Scan(&rows).Error; err != nil {
 		return err
 	}
-	want := map[string]string{"command_dispatch_gates": "26c5a023363cc7ba89f832d32da3832cded62bf5a67fa9f2c6967d7122832260", "command_dispatch_reservations": "078f3b4b932756e5ac1168c3cfdd6e4db6bb80508eec11dde8a5fb503681df76", "control_handoff_receipts": "cd15cf959fe64fcc28a07aa083db16b9f43a409e48312c8b7b1f6f3b07309ec9"}
+	want := map[string]string{"command_dispatch_gates": "26c5a023363cc7ba89f832d32da3832cded62bf5a67fa9f2c6967d7122832260", "command_dispatch_reservations": "10d468642ee1bc8429dd6e74ee1f4105f7f58eb1195b8ee249c8a9f59088cbe1", "control_handoff_receipts": "cd15cf959fe64fcc28a07aa083db16b9f43a409e48312c8b7b1f6f3b07309ec9"}
 	for _, r := range rows {
 		if want[r.Name] == r.Digest {
 			delete(want, r.Name)
@@ -212,6 +239,15 @@ func inspectHandoffGuard(tx *gorm.DB) error {
 	}
 	if len(want) != 0 {
 		return errors.New("unexpected command dispatch storage")
+	}
+	// The shape covers the index keys, not which rows it constrains.
+	var unresolved string
+	if err := tx.Raw(`SELECT pg_get_expr(indpred, indrelid) FROM pg_index
+ WHERE indexrelid = to_regclass('"command-delivery".dispatch_unresolved_command')`).Scan(&unresolved).Error; err != nil {
+		return err
+	}
+	if unresolved != "(state = ANY (ARRAY['RESERVED'::text, 'IN_FLIGHT'::text, 'UNKNOWN'::text]))" {
+		return errors.New("unexpected unresolved dispatch index")
 	}
 	triggers, err := controljournal.BridgeTriggersV20(controljournal.CommandDelivery)
 	if err != nil {

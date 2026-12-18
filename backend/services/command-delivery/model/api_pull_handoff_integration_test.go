@@ -41,7 +41,7 @@ func TestCancelledBatchWaitsForABeginOnPostgres(t *testing.T) {
 	var r dispatchReservation
 	require.NoError(t, begin.Where("command_id = ?", id).Take(&r).Error)
 	digest := handoff.Digest{1}
-	require.NoError(t, transitionAttempt(begin, r, handoff.InFlight, digest[:]))
+	require.NoError(t, transitionAttempt(begin, r, handoff.InFlight, map[string]any{"send_hash": digest[:]}))
 
 	type result struct {
 		stopped bool
@@ -65,7 +65,7 @@ func TestCancelledBatchWaitsForABeginOnPostgres(t *testing.T) {
 
 	// Once CD has proof that nothing was sent, the cancel lands.
 	require.NoError(t, f.db.Where("command_id = ?", id).Take(&r).Error)
-	require.NoError(t, transitionAttempt(f.db, r, handoff.NotSent, digest[:]))
+	require.NoError(t, transitionAttempt(f.db, r, handoff.NotSent, map[string]any{"send_hash": digest[:]}))
 	stopped, err := f.API.stopCancelledBatchCommand(f.ctx, "id = ?", []any{id})
 	require.NoError(t, err)
 	require.True(t, stopped)

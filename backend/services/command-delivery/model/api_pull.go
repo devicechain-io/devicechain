@@ -462,12 +462,7 @@ func (api *Api) FailUnacknowledgedPulls(ctx context.Context, deviceToken string,
 	if deviceToken != "" {
 		tx = tx.Where("device_token = ?", deviceToken)
 	}
-	if api.checksControl() {
-		// The device may hold a hand-off whose write is unresolved. A begin
-		// cannot race this: it ends seconds after sent_time, not a minute.
-		tx = tx.Where("NOT EXISTS (?)", begunCommand(api.RDB.DB(ctx)))
-	}
-	res := tx.Updates(terminalUpdate(CommandFailed, OutcomeNotDelivered, map[string]any{
+	res := api.withoutOutstanding(ctx, tx).Updates(terminalUpdate(CommandFailed, OutcomeNotDelivered, map[string]any{
 		"error": sql.NullString{String: PullUnacknowledgedReason, Valid: true},
 	}))
 	if res.Error != nil {

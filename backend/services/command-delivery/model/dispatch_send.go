@@ -20,7 +20,11 @@ import (
 type sendRight struct {
 	used  atomic.Bool
 	until time.Time
+	reply h.Envelope[h.Authorization]
 }
+
+// Authorization returns the signed answer for the holder to verify.
+func (r *sendRight) Authorization() h.Envelope[h.Authorization] { return r.reply }
 
 func (r *sendRight) Consume(send func(time.Duration) error) error {
 	if !r.used.CompareAndSwap(false, true) || send == nil {
@@ -33,11 +37,8 @@ func (r *sendRight) Consume(send func(time.Duration) error) error {
 	return send(left)
 }
 
-func transitionAttempt(tx *gorm.DB, r dispatchReservation, next h.AttemptState, hash []byte) error {
-	values := map[string]any{"state": next}
-	if hash != nil {
-		values["send_hash"] = hash
-	}
+func transitionAttempt(tx *gorm.DB, r dispatchReservation, next h.AttemptState, values map[string]any) error {
+	values["state"] = next
 	res := requestAt(tx.Model(&dispatchReservation{}), r.Attempt.Request.Binding).
 		Where("state = ? AND winning_nonce = ? AND reservation_id = ?", r.State, r.WinningNonce, r.ReservationID).Updates(values)
 	if res.Error != nil || res.RowsAffected != 1 {
@@ -54,24 +55,47 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	}
 	first := list[0]
 	b := first.Request.Binding
-	hash, err := s.verify(ctx, b, h.OpBegin, in)
-	if err != nil || first.Holder != in.Certificate.Producer || len(list) > 1 && first.Request.Site != h.SiteHTTPPull {
-		return nil, errors.Join(errControlDeferred, err)
+	if first.Holder != in.Certificate.Producer || len(list) > 1 && first.Request.Site != h.SiteHTTPPull {
+		return nil, errControlDeferred
 	}
 	var reply h.Envelope[h.Authorization]
-	err = s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
+	err := s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
 		if g.State != h.BeginRequires || g.Sequence != b.GateSequence {
 			return errControlDeferred
 		}
-		deadline := in.ValidUntil
-		for _, a := range list {
-			binding := a.Request.Binding
-			if binding != g.binding(binding.RequestID) || a.Holder != first.Holder || a.DeviceID != first.DeviceID || a.DeviceToken != first.DeviceToken || a.Request.Site != first.Request.Site {
+		rows := make([]dispatchReservation, len(list))
+		stored := make([]h.Attempt, len(list))
+		for n, a := range list {
+			if a.Request.Binding != g.binding(a.Request.Binding.RequestID) {
 				return errControlDeferred
 			}
-			var r dispatchReservation
-			if err := requestAt(tx, binding).Take(&r).Error; err != nil || r.State != h.Reserved || r.Attempt != a {
-				return errors.Join(errControlDeferred, err)
+			var err error
+			if rows[n], err = storedAttempt(tx, a.Request.Binding); err != nil {
+				return err
+			}
+			stored[n] = rows[n].Attempt
+		}
+		hash, err := s.verify(tx, h.OpBegin, "", in, expectHolder(stored...))
+		if err != nil {
+			return err
+		}
+		// Lock every command first, in the order a batch cancellation does.
+		// The response order is the holder's, and admission locks coverage,
+		// floor and verdicts after each command.
+		ids := make([]uint, len(list))
+		for n, a := range list {
+			ids[n] = a.CommandID
+		}
+		var held []uint
+		if err := tx.Model(&Command{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id = ? AND id IN ?", g.TenantId, ids).Order("id").Pluck("id", &held).Error; err != nil {
+			return err
+		}
+		deadline := in.ValidUntil
+		for n, a := range list {
+			r := rows[n]
+			if r.State != h.Reserved || !sameAttempt(r.Attempt, a) || a.Holder != first.Holder || a.DeviceID != first.DeviceID || a.DeviceToken != first.DeviceToken || a.Request.Site != first.Request.Site {
+				return errControlDeferred
 			}
 			if err := s.checkBegin(tx, r); err != nil {
 				return err
@@ -79,10 +103,10 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 			if a.StartBefore.Before(deadline) {
 				deadline = a.StartBefore
 			}
-			if err := transitionAttempt(tx, r, h.InFlight, hash[:]); err != nil {
+			if err := transitionAttempt(tx, r, h.InFlight, map[string]any{"send_hash": hash[:]}); err != nil {
 				return err
 			}
-			if err := saveReceipt(tx, binding, string(h.OpBegin), a.Holder, in, hash); err != nil {
+			if err := saveReceipt(tx, a.Request.Binding, string(h.OpBegin), a.Holder, in, hash); err != nil {
 				return err
 			}
 		}
@@ -100,15 +124,12 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	if err != nil {
 		return nil, err
 	}
-	// Even a failed verification here leaves the committed obligation in place.
-	if _, err := s.verify(ctx, b, h.OpAuthorize, reply); err != nil {
-		return nil, err
-	}
+	// Even a lost budget here leaves the committed obligation in place.
 	until := started.Add(reply.Body.Remaining)
-	if reply.Body.SendHash != hash || reply.Body.Holder != first.Holder || !time.Now().Before(until) {
+	if !time.Now().Before(until) {
 		return nil, errControlDeferred
 	}
-	return &sendRight{until: until}, nil
+	return &sendRight{until: until, reply: reply}, nil
 }
 
 func (s *DispatchStore) checkBegin(tx *gorm.DB, r dispatchReservation) error {
@@ -143,16 +164,16 @@ func (s *DispatchStore) checkBegin(tx *gorm.DB, r dispatchReservation) error {
 func (s *DispatchStore) GetDispatchAttempt(ctx context.Context, in h.Envelope[h.Binding]) (h.Envelope[h.Status], error) {
 	var out h.Envelope[h.Status]
 	b := in.Body
-	if _, err := s.verify(ctx, b, h.OpGetAttempt, in); err != nil {
-		return out, err
-	}
-	err := s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
-		var r dispatchReservation
-		if err := requestAt(tx, b).Take(&r).Error; err != nil || r.Attempt.Request.Binding != b || in.Certificate.Producer != r.Attempt.Holder {
+	err := s.locked(ctx, b, func(tx *gorm.DB, _ dispatchGate) error {
+		r, err := storedAttempt(tx, b)
+		if err != nil || in.Certificate.Producer != r.Attempt.Holder {
 			return errors.Join(errControlDeferred, err)
 		}
+		if _, err := s.verify(tx, h.OpGetAttempt, "", in, expectHolder(r.Attempt)); err != nil {
+			return err
+		}
 		out.Body = h.Status{Attempt: r.Attempt, State: r.State}
-		_, err := s.Authority.Sign(ctx, h.OpStatus, r.Attempt.Holder, &out)
+		_, err = s.Authority.Sign(ctx, h.OpStatus, r.Attempt.Holder, &out)
 		return err
 	})
 	if err != nil {
@@ -161,77 +182,98 @@ func (s *DispatchStore) GetDispatchAttempt(ctx context.Context, in h.Envelope[h.
 	return out, nil
 }
 
+// SettleDispatch records the holder's own report. An UNKNOWN attempt, or one
+// whose holder is gone, needs the reconciler.
 func (s *DispatchStore) SettleDispatch(ctx context.Context, in h.Envelope[h.Settlement]) (h.Envelope[h.Status], error) {
 	var out h.Envelope[h.Status]
 	report := in.Body
-	a := report.Attempt
-	b := a.Request.Binding
-	digest, err := s.verify(ctx, b, h.OpSettle, in)
-	if err != nil || report.EvidenceHash == (h.Digest{}) {
-		return out, errors.Join(errControlDeferred, err)
-	}
-	next := h.AttemptState(report.Outcome)
-	if next != h.NotSent && next != h.HandedOff && next != h.Unknown {
+	if !report.Valid() {
 		return out, errControlDeferred
 	}
-	err = s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
-		var r dispatchReservation
-		if err := requestAt(tx, b).Take(&r).Error; err != nil || r.Attempt != a {
+	next := h.AttemptState(report.Outcome)
+	err := s.locked(ctx, report.Attempt.Request.Binding, func(tx *gorm.DB, _ dispatchGate) error {
+		r, err := storedAttempt(tx, report.Attempt.Request.Binding)
+		if err != nil || !sameAttempt(r.Attempt, report.Attempt) || in.Certificate.Producer != r.Attempt.Holder {
 			return errors.Join(errControlDeferred, err)
 		}
-		phase := string(h.OpSettle) + "/" + string(next)
-		receipt, err := receiptAt(tx, b, phase)
+		b, phase := r.Attempt.Request.Binding, string(h.OpSettle)+"/"+string(next)
+		want := expectHolder(r.Attempt)
+		copy(want.SendHash[:], r.SendHash)
+		digest, err := s.verify(tx, h.OpSettle, phase, in, want)
+		if err != nil {
+			return err
+		}
+		_, err = receiptAt(tx, b, phase)
 		switch {
-		case err == nil:
-			if h.Digest(receipt.Digest) != digest {
-				return errControlDeferred
-			}
+		case err == nil: // An exact replay, which verify matched.
 		case !errors.Is(err, gorm.ErrRecordNotFound):
 			return err
 		default:
 			switch r.State {
-			case h.Reserved:
-				if next != h.NotSent || report.SendHash != (h.Digest{}) || in.Certificate.Producer != a.Holder {
+			case h.Reserved, h.NotSent:
+				// CD may have revoked this attempt first. The holder's own
+				// report that it never began agrees, so record it.
+				if len(r.SendHash) != 0 || next != h.NotSent || report.SendHash != (h.Digest{}) {
 					return errControlDeferred
 				}
-			case h.InFlight, h.Unknown:
-				if !bytes.Equal(r.SendHash, report.SendHash[:]) || next == h.Unknown && (r.State == h.Unknown || in.Certificate.Producer != a.Holder) {
+			case h.InFlight:
+				if !bytes.Equal(r.SendHash, report.SendHash[:]) {
 					return errControlDeferred
 				}
 			default:
 				return errControlDeferred
 			}
 			if err := s.Authority.ProveSettlement(ctx, in, r.State); err != nil {
+				return errors.Join(errControlDeferred, err)
+			}
+			if err := saveReceipt(tx, b, phase, r.Attempt.Holder, in, digest); err != nil {
 				return err
 			}
-			if err := saveReceipt(tx, b, phase, in.Certificate.Producer, in, digest); err != nil {
-				return err
-			}
-			if err := transitionAttempt(tx, r, next, nil); err != nil {
-				return err
-			}
-			if next == h.NotSent {
-				if err := repairCancelled(tx, r); err != nil {
+			if r.State != next {
+				if err := s.discharge(tx, r, next, report.Rejected); err != nil {
 					return err
 				}
 			}
 			r.State = next
 		}
-		out.Body = h.Status{Attempt: a, State: r.State}
-		return nil
+		out.Body = h.Status{Attempt: r.Attempt, State: r.State}
+		_, err = s.Authority.Sign(ctx, h.OpStatus, r.Attempt.Holder, &out)
+		return err
 	})
 	if err != nil {
-		return h.Envelope[h.Status]{}, err
-	}
-	if _, err := s.Authority.Sign(ctx, h.OpStatus, in.Certificate.Producer, &out); err != nil {
 		return h.Envelope[h.Status]{}, err
 	}
 	return out, nil
 }
 
+// discharge ends an attempt, or leaves it UNKNOWN. Only a send that never
+// reached a server returns the command. After a refusal it stays SENT under
+// the same nonce for its failure answer, and its own timeout ends it if none
+// comes.
+func (s *DispatchStore) discharge(tx *gorm.DB, r dispatchReservation, next h.AttemptState, rejected bool) error {
+	if err := transitionAttempt(tx, r, next, map[string]any{"rejected": rejected}); err != nil {
+		return err
+	}
+	if next != h.NotSent || rejected {
+		return nil
+	}
+	return s.repairCancelled(tx, r)
+}
+
 // Only repair the exact winner. Keep the spent nonce so an old broker
 // envelope cannot become usable again. Never undo an ACK or terminal row.
-func repairCancelled(tx *gorm.DB, r dispatchReservation) error {
+// A command of a cancelled batch stops here instead of returning to the queue.
+// Lock the batch before the command, as the cancellation does.
+func (s *DispatchStore) repairCancelled(tx *gorm.DB, r dispatchReservation) error {
+	live := true
+	if r.Original.BatchId.Valid {
+		var batch CommandBatch
+		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ? AND id = ?", r.TenantId, r.Original.BatchId.Int64).Take(&batch).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		live = err == nil && !batch.CancelledAt.Valid
+	}
 	var c Command
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ? AND dispatch_nonce = ? AND delivered_time IS NULL", r.CommandID, CommandSent.String(), r.WinningNonce).Take(&c).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -240,11 +282,18 @@ func repairCancelled(tx *gorm.DB, r dispatchReservation) error {
 	if err != nil || !sameCommand(c, r.Original) || payloadHash(c) != r.Attempt.PayloadHash {
 		return err
 	}
-	status := r.Original.Status
-	if status == CommandSent.String() {
-		status = CommandQueued.String()
+	updates := map[string]any{"status": r.Original.Status, "sent_time": nil}
+	switch {
+	case !live:
+		updates = terminalUpdate(CommandCancelled, OutcomeNotDelivered, updates)
+	case r.Original.Status != CommandSent.String():
+	case r.Attempt.Request.Site == h.SiteHTTPPull:
+		// An earlier pull did hand this command out, at that time.
+		updates["sent_time"] = r.Original.SentTime
+	default:
+		// The broker handed it to an adapter that never sent it on.
+		updates["status"] = CommandQueued.String()
 	}
-	updates := map[string]any{"status": status, "sent_time": nil}
 	if r.Attempt.Request.Site == h.SiteHTTPPull {
 		if !c.DeliveryAttempts.Valid || c.DeliveryAttempts.Int32 != r.Original.DeliveryAttempts.Int32+1 {
 			return nil

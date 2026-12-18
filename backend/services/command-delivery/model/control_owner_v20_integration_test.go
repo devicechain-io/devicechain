@@ -6,6 +6,8 @@
 package model
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -223,13 +225,61 @@ func TestDispatchGatePostgresWriterAndDrain(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.Seal(f.ctx, f.seal)
 	require.ErrorIs(t, err, ErrDrainPending)
-	require.Error(t, sys.Exec("DELETE FROM command_dispatch_reservations WHERE tenant_id='acme'").Error)
+	// An erasure is held, and says by which attempt.
+	for _, table := range []string{"command_dispatch_reservations", "command_dispatch_gates"} {
+		require.ErrorContains(t, sys.Exec("DELETE FROM "+table+" WHERE tenant_id='acme'").Error,
+			h.PurgeHeldReason+": request "+send.Body.Attempts[0].Request.Binding.RequestID)
+	}
+	rearm := sys.Exec("UPDATE commands SET status='QUEUED' WHERE id=?", cmd.ID)
+	require.NoError(t, rearm.Error)
+	require.Zero(t, rearm.RowsAffected, "an unresolved command returned to the queue")
 	require.NoError(t, inspectHandoffGuard(sys))
 	require.Equal(t, h.InFlight, func() h.AttemptState {
 		var r dispatchReservation
 		require.NoError(t, f.db.Take(&r).Error)
 		return r.State
 	}())
+	// Once drained, the purge may take the closed gate. It sends no decision.
+	f.settle(t, send, h.ConfirmedHandoff, testDigest(send))
+	_, err = f.Seal(f.ctx, f.seal)
+	require.NoError(t, err)
+	plan, err := tenantpurge.Classify(core.WithSystemContext(t.Context()), sys)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(core.WithSystemContext(t.Context()), sys, plan, "acme", time.Now().UTC(), nil)
+	require.NoError(t, err)
+	var left int64
+	require.NoError(t, sys.Model(&dispatchGate{}).Count(&left).Error)
+	require.Zero(t, left)
+}
+
+// The store, not only the model, keeps a refused command out of the queue.
+func TestDispatchGatePostgresRejectedStaysSent(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchrejected", "refused")
+	f.request = requests[0]
+	send := f.adapterSend(t, h.LPWAN, h.SiteLPWAN)
+	a := send.Body.Attempts[0]
+	require.ErrorContains(t, sys.Exec("UPDATE command_dispatch_reservations SET state='HANDED_OFF', rejected=true WHERE winning_nonce=?", a.WinningNonce).Error,
+		"dispatch_rejected_send")
+	f.refuse(t, send)
+	for _, status := range []CommandStatus{CommandQueued, CommandHeld, CommandParked} {
+		rearm := sys.Exec("UPDATE commands SET status=? WHERE id=?", status.String(), a.CommandID)
+		require.NoError(t, rearm.Error)
+		require.Zero(t, rearm.RowsAffected, "a refused command became %s", status)
+	}
+	_, err := f.API.MarkResponse(f.ctx, a.Request.CommandToken, "pump", a.WinningNonce, false, ReachUnsent, nil, new("refused"))
+	require.NoError(t, err)
+	require.Equal(t, CommandFailed.String(), loadOrFail(t, f.API, f.ctx, a.CommandID).Status)
+}
+
+func TestDispatchGatePostgresRejectedThenAnswered(t *testing.T) {
+	for _, answerFirst := range []bool{false, true} {
+		database := map[bool]string{false: "dcdispatchsettled", true: "dcdispatchanswered"}[answerFirst]
+		t.Run(database, func(t *testing.T) {
+			f, _, requests := pgDispatchFixture(t, database, "refused")
+			f.request = requests[0]
+			f.rejectedAndAnswered(t, h.LPWAN, h.SiteLPWAN, answerFirst)
+		})
+	}
 }
 
 // pgDispatchFixture queues one command per token, then provisions an ENFORCE
@@ -315,6 +365,8 @@ func TestDispatchGatePostgresLockSerializesDeviceCap(t *testing.T) {
 		case err := <-results:
 			if err == nil {
 				won++
+			} else {
+				require.ErrorIs(t, err, errControlDeferred)
 			}
 		case <-time.After(30 * time.Second):
 			t.Fatal("a reservation did not finish")
@@ -353,4 +405,144 @@ func TestDispatchGatePostgresActivationLockOrder(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the reservation did not finish")
 	}
+}
+
+// The live confirmation and the HTTP re-pull both reserve from SENT, and a
+// re-pull that never began goes back to its earlier hand-out. All of it runs
+// through the real dispatch guard.
+func TestDispatchGatePostgresSentPaths(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchsent", "confirm", "repull")
+	f.lapse = func(t *testing.T, id uint) {
+		require.NoError(t, sys.Transaction(func(tx *gorm.DB) error {
+			// Age the row as time would. No writer can do this.
+			return errors.Join(tx.Exec("ALTER TABLE commands DISABLE TRIGGER dc_enforce_dispatch_control_v2").Error,
+				tx.Exec("UPDATE commands SET sent_time = now() - interval '2 hours' WHERE id = ?", id).Error,
+				tx.Exec("ALTER TABLE commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control_v2").Error)
+		}))
+	}
+	f.request = requests[0]
+	broker := f.reserve(t)
+	_, err := f.BeginSend(f.ctx, broker)
+	require.NoError(t, err)
+	f.settle(t, broker, h.ConfirmedHandoff, testDigest(broker))
+	f.at(h.LPWAN, h.SiteLPWAN)
+	f.request.Body.Binding.RequestID = uuid.NewString()
+	f.request.Body.PreviousNonce = broker.Body.Attempts[0].WinningNonce
+	confirm := f.reserve(t)
+	_, err = f.BeginSend(f.ctx, confirm)
+	require.NoError(t, err)
+	f.settle(t, confirm, h.DefinitiveNoSend, testDigest(confirm))
+	require.Equal(t, CommandQueued.String(), loadOrFail(t, f.API, f.ctx, confirm.Body.Attempts[0].CommandID).Status)
+
+	f.request = requests[1]
+	before, send := f.repull(t)
+	nonce := send.Body.Attempts[0].WinningNonce
+	undo := "UPDATE commands SET sent_time = ?, delivery_attempts = 1 WHERE id = ?"
+	require.ErrorContains(t, sys.Exec(undo, before.SentTime, before.ID).Error, "dispatch confirmation requires admission",
+		"only the transaction that records the outcome may restore the hand-out")
+	require.Error(t, sys.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("UPDATE command_dispatch_reservations SET state='NOT_SENT' WHERE winning_nonce = ?", nonce).Error; err != nil {
+			return err
+		}
+		return tx.Exec(undo, time.Now(), before.ID).Error
+	}), "to exactly the state before it")
+	f.settle(t, send, h.DefinitiveNoSend, h.Digest{})
+	after := loadOrFail(t, f.API, f.ctx, before.ID)
+	require.Equal(t, CommandSent.String(), after.Status)
+	require.True(t, before.SentTime.Time.Equal(after.SentTime.Time))
+	require.Equal(t, before.DeliveryAttempts, after.DeliveryAttempts)
+	require.Equal(t, nonce, after.DispatchNonce.String)
+	require.ErrorContains(t, sys.Exec("UPDATE commands SET sent_time = ?, delivery_attempts = 0 WHERE id = ?", before.SentTime, before.ID).Error,
+		"dispatch confirmation requires admission", "the recorded outcome refunded a second attempt later")
+}
+
+// A cancellation locks a batch's commands in id order. A response listing them
+// the other way round must not hold one while it waits for the other.
+func TestDispatchGatePostgresBeginLockOrder(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchbegin", "low", "high")
+	var send h.Envelope[h.Send]
+	for _, in := range requests {
+		f.request = in
+		f.at(h.HTTPPull, h.SiteHTTPPull)
+		one := f.reserve(t)
+		attempts := append(one.Body.Attempts, send.Body.Attempts...)
+		send = one
+		send.Body.Attempts = attempts
+	}
+	require.Greater(t, send.Body.Attempts[0].CommandID, send.Body.Attempts[1].CommandID)
+	cancel := sys.Begin()
+	require.NoError(t, cancel.Error)
+	defer cancel.Rollback()
+	require.NoError(t, cancel.Exec("SELECT 1 FROM commands WHERE token = 'low' FOR UPDATE").Error)
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.BeginSend(f.ctx, send)
+		done <- err
+	}()
+	waitForLockWaiters(t, sys, 1)
+	require.NoError(t, cancel.Exec("SELECT 1 FROM commands WHERE token = 'high' FOR UPDATE NOWAIT").Error,
+		"the begin holds a later command while it waits for an earlier one")
+	require.NoError(t, cancel.Rollback().Error)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the begin did not finish")
+	}
+}
+
+// A reopening deletes a tenant's verdicts in no particular order, so the
+// expiry sweep must not wait for one while it holds another.
+func TestDispatchGatePostgresExpirySkipsLockedVerdicts(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchexpiry", "held", "free")
+	scaleJournal(t, f.API)
+	for _, in := range requests {
+		f.request = in
+		f.reserve(t)
+	}
+	require.NoError(t, sys.Exec("UPDATE command_control_verdicts SET refresh_after = now() - interval '1 hour'").Error)
+	reopen := sys.Begin()
+	require.NoError(t, reopen.Error)
+	defer reopen.Rollback()
+	require.NoError(t, reopen.Exec("SELECT 1 FROM command_control_verdicts WHERE token = 'held' FOR UPDATE").Error)
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	f.API.expireDispatchVerdicts(ctx, 0, time.Now())
+	require.NoError(t, ctx.Err(), "the sweep waited for a locked verdict")
+	var left []string
+	require.NoError(t, sys.Raw("SELECT token FROM command_control_verdicts").Scan(&left).Error)
+	require.Equal(t, []string{"held"}, left)
+}
+
+// The index that allows one unresolved attempt per command is only as good as
+// the states it covers.
+func TestDispatchGatePostgresIndexPredicateInspected(t *testing.T) {
+	_, sys, _ := pgDispatchFixture(t, "dcdispatchindex")
+	tx := sys.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, inspectHandoffGuard(tx))
+	require.NoError(t, tx.Exec(`DROP INDEX "command-delivery".dispatch_unresolved_command;
+CREATE UNIQUE INDEX dispatch_unresolved_command ON "command-delivery".command_dispatch_reservations (tenant_id, command_id) WHERE state IN ('RESERVED','UNKNOWN')`).Error)
+	require.ErrorContains(t, inspectHandoffGuard(tx), "unresolved dispatch index")
+}
+
+// A readiness read must not qualify a tenant whose gate is not at rest.
+func TestDispatchGatePostgresBusyGateIsNotReady(t *testing.T) {
+	f, _, requests := pgDispatchFixture(t, "dcdispatchready", "busy")
+	scaleJournal(t, f.API)
+	// Reads are throttled. A busy answer says nothing about the gate.
+	read := func() (err error) {
+		require.Eventually(t, func() bool {
+			_, err = f.API.ControlReadiness(f.ctx, "acme")
+			return !errors.Is(err, controljournal.ErrReadinessBusy)
+		}, 30*time.Second, 50*time.Millisecond)
+		return err
+	}
+	require.NoError(t, read())
+	f.request = requests[0]
+	send := f.reserve(t)
+	require.ErrorIs(t, read(), errControlDeferred)
+	f.settle(t, send, h.DefinitiveNoSend, h.Digest{})
+	require.NoError(t, read(), "only the open attempt held readiness back")
 }

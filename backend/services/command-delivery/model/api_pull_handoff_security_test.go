@@ -200,7 +200,7 @@ func TestReservedPullNeedsTheCurrentActivation(t *testing.T) {
 		require.ErrorContains(t, err, "current enforcing activation")
 		require.False(t, started)
 		require.Zero(t, w.writes)
-		require.Zero(t, f.reads)
+		require.Zero(t, f.reads.Load())
 	}
 	stale := client
 	stale.Binding.Activation.Revision--

@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -81,49 +80,49 @@ func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.Res
 	var empty h.Envelope[h.Reservation]
 	req := in.Body
 	b := req.Binding
-	hash, err := s.verify(ctx, b, h.OpReserve, in)
-	if err != nil || s.Primary == nil || !validSite(req) || req.CommandToken == "" {
-		return empty, errors.Join(errControlDeferred, err)
+	if s == nil || s.Primary == nil || !validSite(req) || req.CommandToken == "" {
+		return empty, errControlDeferred
 	}
-	db := s.API.RDB.DB(ctx)
-	var gate dispatchGate
-	if err := db.Where("tenant_id = ?", b.Activation.Tenant).Take(&gate).Error; err != nil || gate.binding(b.RequestID) != b || gate.State != h.ReserveRequires {
-		return empty, errors.Join(errControlDeferred, err)
-	}
-	// A lost reply must not rotate the nonce or renew a start budget.
-	var old dispatchReservation
-	err = requestAt(db, b).Take(&old).Error
-	if err == nil {
-		var prior h.Envelope[h.Reservation]
-		err = s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
-			r, err := receiptAt(tx, b, string(h.OpReserve))
-			if err != nil || h.Digest(r.Digest) != hash || g.State != h.GateOpen || g.Sequence != b.GateSequence {
-				return errors.Join(errControlDeferred, err)
-			}
-			r, err = receiptAt(tx, b, string(h.OpReserved))
-			if err != nil {
-				return err
-			}
-			if err := json.Unmarshal([]byte(r.Envelope), &prior); err != nil {
-				return err
-			}
-			if err := requestAt(tx, b).Where("state = ?", h.Reserved).Take(&old).Error; err != nil {
-				return err
-			}
-			now, err := rdb.WallNow(tx, time.Now)
-			if err != nil || prior.Body.Attempt != old.Attempt || !old.StartBefore.After(now) {
-				return errors.Join(errControlDeferred, err)
-			}
-			return nil
-		})
-		if err != nil {
-			return empty, err
+	var hash h.Digest
+	var prior h.Envelope[h.Reservation]
+	replay := false
+	// Authenticate before any remote read. The reservation locks the gate
+	// again, and its deadline never passes the window verified here.
+	err := s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
+		if g.State != h.ReserveRequires || g.Sequence != b.GateSequence {
+			return errControlDeferred
 		}
-		return prior, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		var err error
+		if hash, err = s.verify(tx, h.OpReserve, string(h.OpReserve), in,
+			DispatchExpected{Workload: siteWorkload(req.Site), Binding: g.binding(b.RequestID)}); err != nil {
+			return err
+		}
+		// A lost reply must not rotate the nonce or renew a start budget.
+		old, err := storedAttempt(tx, b)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil || old.State != h.Reserved {
+			return errors.Join(errControlDeferred, err)
+		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil || !old.StartBefore.After(now) {
+			return errors.Join(errControlDeferred, err)
+		}
+		// The same attempt with what is left of its budget. The stored
+		// reply still states the budget at reservation.
+		prior.Body = h.Reservation{Attempt: old.Attempt, Remaining: old.StartBefore.Sub(now)}
+		replay = true
+		_, err = s.Authority.Sign(ctx, h.OpReserved, old.Attempt.Holder, &prior)
+		return err
+	})
+	if err != nil {
 		return empty, err
 	}
+	if replay {
+		return prior, nil
+	}
+	db := s.API.RDB.DB(ctx)
 	p := &reservationClaim{store: s, in: in, hash: hash}
 	if err := db.Where("token = ?", req.CommandToken).Take(&p.before).Error; err != nil {
 		return empty, err
