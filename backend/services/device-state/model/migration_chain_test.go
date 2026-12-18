@@ -8,9 +8,11 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/glebarez/sqlite"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -27,6 +29,42 @@ func TestMigrationChainStartsWithItsFrozenPrefix(t *testing.T) {
 	frozen, err := os.ReadFile("testdata/frozen-migration-ids.txt")
 	require.NoError(t, err)
 	require.NoError(t, MigrationChain.CheckFrozen(frozen, Migrations))
+}
+
+func TestPendingOwnershipMigrationReplaysAfterPartialAndCompleteRuns(t *testing.T) {
+	i := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270320120000" })
+	require.Positive(t, i, "the released migration must be registered after the baseline")
+	require.Equal(t, "20261210130000", Migrations[i-1].ID, "append after the previous device-state migration")
+	migration := Migrations[i]
+
+	// Run the migration DDL, with only the PostgreSQL schema qualifier removed for SQLite.
+	// In particular, the CREATE guards and the index's uniqueness are exercised by the DB.
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:pending_ownership_ddl", func(tx *gorm.DB) {
+		stmt := tx.Statement.SQL.String()
+		if strings.HasPrefix(stmt, "CREATE ") {
+			require.Contains(t, stmt, `"device-state".pending_ownerships`)
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString(strings.ReplaceAll(stmt, `"device-state".`, ""))
+		}
+	}))
+	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, db.Exec("DROP INDEX idx_pending_ownership_tenant_token").Error)
+	const insert = `INSERT INTO pending_ownerships
+		(id, tenant_id, device_token, incarnation, scope_anchors, scope_anchors_at)
+		VALUES (?, ?, 'shared', ?, '{customer:kept}', '2026-11-01T12:00:00Z')`
+	require.NoError(t, db.Exec(insert, 1, "a", 23).Error)
+	require.NoError(t, migration.Migrate(db), "retry after the table exists but the index is missing")
+	require.NoError(t, migration.Migrate(db), "retry after both DDL statements completed")
+
+	var tenantType, owners string
+	require.NoError(t, db.Raw("SELECT type FROM pragma_table_info('pending_ownerships') WHERE name = 'tenant_id'").Scan(&tenantType).Error)
+	require.Equal(t, "varchar(128)", strings.ToLower(tenantType))
+	require.NoError(t, db.Raw("SELECT scope_anchors FROM pending_ownerships WHERE id = 1").Scan(&owners).Error)
+	require.Equal(t, "{customer:kept}", owners, "replaying DDL preserves existing facts")
+	require.NoError(t, db.Exec(insert, 2, "a", 31).Error)
+	require.NoError(t, db.Exec(insert, 3, "b", 23).Error)
+	require.ErrorContains(t, db.Exec(insert, 4, "a", 23).Error, "UNIQUE constraint failed")
 }
 
 func TestInactivityAlarmBridgeReplaysWithLegacyWrites(t *testing.T) {

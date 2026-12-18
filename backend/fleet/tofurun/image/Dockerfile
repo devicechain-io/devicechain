@@ -31,12 +31,12 @@ ARG TOFU_SHA256_AMD64=6c839b92be842e190083a1616226191f6d61bc4b7be5f5a30f09851b53
 ARG TOFU_SHA256_ARM64=936ff281d42fe34e01da5bf334ad15b65aa80175b3f4a34adffefba963cd2590
 ARG TARGETARCH=amd64
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip && rm -rf /var/lib/apt/lists/*
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && apt-get -o Acquire::Retries=3 install -y --no-install-recommends ca-certificates curl unzip && rm -rf /var/lib/apt/lists/*
 
 # OpenTofu, verified.
 RUN set -eu; \
     case "${TARGETARCH}" in amd64) sum="${TOFU_SHA256_AMD64}" ;; arm64) sum="${TOFU_SHA256_ARM64}" ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac; \
-    curl -fsSL -o /tmp/tofu.zip "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_${TARGETARCH}.zip"; \
+    curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 -o /tmp/tofu.zip "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_${TARGETARCH}.zip"; \
     echo "${sum}  /tmp/tofu.zip" | sha256sum -c -; \
     mkdir -p /out/usr/local/bin; \
     unzip -q /tmp/tofu.zip tofu -d /out/usr/local/bin; \
@@ -54,6 +54,7 @@ COPY deploy/fleet/gke-pg /out/opt/fleet/tree/fleet/gke-pg
 COPY deploy/opentofu/modules/gke-cluster /out/opt/fleet/tree/opentofu/modules/gke-cluster
 # Tests are not part of a baked root.
 RUN set -eu; \
+    export TF_REGISTRY_DISCOVERY_RETRY=3 TF_PROVIDER_DOWNLOAD_RETRY=3; \
     rm -rf /out/opt/fleet/tree/fleet/*/tests; \
     for r in /out/opt/fleet/tree/fleet/*; do \
       ( cd "$r" && \

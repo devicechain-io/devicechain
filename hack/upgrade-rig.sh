@@ -1039,6 +1039,9 @@ build_baseline_dcctl() {
     return
   fi
   say "building $baseline_tag's own dcctl (its chart, not the working tree's)"
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    (cd "$baseline_src/backend/cli" && "$repo_root/hack/go-mod-download.sh" --retry -- go list -deps ./... >/dev/null)
+  fi
   make -C "$baseline_src/backend/cli" build >/dev/null
   # A baseline tag cut before the Makefile added the platform suffix builds a bare "dcctl".
   [[ -x "$baseline_dcctl" || -z "$goexe" ]] || baseline_dcctl="${baseline_dcctl%"$goexe"}"
@@ -9435,6 +9438,10 @@ selftest_drill_clis() (
   # keeps them from leaking either way, and a call-scoped value is what shellcheck can see.
   as_candidate() { upgrade_images=pull upgrade_tag=v2.0.0-rc.1 baseline_tag=v1.18.10 "$@"; }
   in_fixture() { repo_root="$tmp/target" baseline_src="$tmp/from" "$@"; }
+  mkdir -p "$tmp/target/hack"
+  # shellcheck disable=SC2016 # the fixture checks its own arguments
+  printf '#!/usr/bin/env bash\n[[ "$*" == "--retry -- go list -deps ./..." ]]\n' > "$tmp/target/hack/go-mod-download.sh"
+  chmod +x "$tmp/target/hack/go-mod-download.sh"
   export DC_UPGRADE_CANDIDATE=1 DC_UPGRADE_ALLOW_SKIPPED_MINOR=0
   export DC_BASELINE_CLI="$tmp/bridge" DC_TARGET_CLI="$tmp/rc"
   printf '#!/usr/bin/env bash\necho "${0##*/} $1" >> "%s/log"\n' "$tmp" > "$DC_BASELINE_CLI"

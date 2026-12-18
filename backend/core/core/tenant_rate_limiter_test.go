@@ -273,16 +273,17 @@ func TestAllowAtTreatsAZeroSendTimeAsNow(t *testing.T) {
 // caught. Only a spread makes the clamp observable: unclamped, these 500 messages
 // accrue eight minutes of tokens and all pass.
 func TestAllowAtClampsAFutureSendTimeToNow(t *testing.T) {
-	l := NewTenantRateLimiter(StaticCeiling(100, 10))
+	now := time.Unix(1700000000, 0)
+	l := NewTenantRateLimiter(StaticCeiling(100, 10), WithClock(func() time.Time { return now }))
 
-	future := time.Now().Add(24 * time.Hour)
+	future := now.Add(24 * time.Hour)
 	admitted := 0
 	for i := 0; i < 500; i++ {
 		if l.AllowAt("acme", future.Add(time.Duration(i)*time.Second)) {
 			admitted++
 		}
 	}
-	if admitted > 12 {
+	if admitted != 10 {
 		t.Errorf("a future send time must be clamped to now, admitting only the burst; "+
 			"admitted %d/500", admitted)
 	}

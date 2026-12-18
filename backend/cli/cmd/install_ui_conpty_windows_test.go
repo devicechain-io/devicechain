@@ -18,6 +18,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/sys/windows"
 )
 
@@ -81,8 +82,8 @@ func TestInstallOnAConPTY(t *testing.T) {
 					b, err := os.ReadFile(trace)
 					if t.Failed() {
 						t.Logf("preflight trace (read error %v):\n%s", err, b)
-					} else if !bytes.Contains(b, []byte("kubectl version")) {
-						t.Errorf("dry run did not trace the final preflight command: %v\n%s", err, b)
+					} else if !bytes.Contains(b, []byte("end kubectl version")) || !bytes.Contains(b, []byte("end install command")) {
+						t.Errorf("dry run did not finish the final probe and return from the install command: %v\n%s", err, b)
 					}
 				})
 			}
@@ -173,6 +174,14 @@ func traceConPTYPreflight(t *testing.T, path string) {
 		n := runtime.Stack(buf, true)
 		_, _ = f.Write(buf[:n])
 	})
+	// RunE returns after the plain presenter has drained its output. This
+	// distinguishes a child stuck returning to Cobra or exiting from one
+	// still running preflight, even when ConPTY lags the last rendered line.
+	install := installCmd.RunE
+	installCmd.RunE = func(cmd *cobra.Command, args []string) error {
+		defer trace("install command")()
+		return install(cmd, args)
+	}
 	lookup, run, system, port, load := lookPath, hostCommand, systemCheck, portInUse, loadKubeContexts
 	lookPath = func(name string) (string, error) {
 		defer trace("lookup " + name)()

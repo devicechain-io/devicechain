@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Command bulkroll checks upgrade-rig's saved explicit-list checkpoints offline.
+// Command bulkroll checks saved explicit-list and snapshot checkpoints offline.
 // The API, operation journal and device revisions are independent witnesses.
 package main
 
@@ -468,6 +468,9 @@ func check(dir, stage string, candidate bool) (failures, error) {
 }
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "check-snapshot" {
+		os.Exit(checkSnapshotFiles(os.Args[2], os.Args[3], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) == 4 && os.Args[1] == "key" {
 		id, err := strconv.ParseInt(os.Args[3], 10, 64)
 		if err != nil || id <= 0 || os.Args[2] == "" {
@@ -477,7 +480,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 4 || (os.Args[1] != "check" && os.Args[1] != "check-v2") {
-		fmt.Fprintln(os.Stderr, "usage: bulkroll key TENANT ID | check|check-v2 DIR base|old|new|held|first|final")
+		fmt.Fprintln(os.Stderr, "usage: bulkroll key TENANT ID | check|check-v2 DIR base|old|new|held|first|final | check-snapshot BUNDLE EXPECTED")
 		os.Exit(2)
 	}
 	bad, err := check(os.Args[2], os.Args[3], os.Args[1] == "check-v2")
