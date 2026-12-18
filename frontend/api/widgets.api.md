@@ -1455,6 +1455,17 @@ export declare const WIDGET_OPTIONS: {
             readonly labelId: "widgetLabelMaxRows";
             readonly helpId: "widgetMaxRowsCommandHint";
         };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
+        };
     }>;
     readonly 'entity-selector': import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -2263,6 +2274,17 @@ export declare const WIDGET_OPTIONS: {
             };
             readonly placeholderId: "widgetPlaceholderDefault";
         };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
+        };
     }>;
     readonly 'command-toggle': import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -2293,6 +2315,17 @@ export declare const WIDGET_OPTIONS: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelParameter';
             readonly helpId: 'widgetHintControlParameter';
+        };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
         };
     }>;
     readonly 'stat-card': import("./builtin-descriptors").DocumentedSpecs<{
@@ -4028,6 +4061,17 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: "widgetLabelMaxRows";
             readonly helpId: "widgetMaxRowsCommandHint";
         };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"selection", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -4836,6 +4880,17 @@ export declare const builtinWidgetDefinitions: readonly [
             };
             readonly placeholderId: "widgetPlaceholderDefault";
         };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"control", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -4866,6 +4921,17 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly kind: 'string';
             readonly labelId: 'widgetLabelParameter';
             readonly helpId: 'widgetHintControlParameter';
+        };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"aggregate", import("./builtin-descriptors").DocumentedSpecs<{
@@ -6488,6 +6554,17 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: "widgetLabelMaxRows";
             readonly helpId: "widgetMaxRowsCommandHint";
         };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"selection", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -7296,6 +7373,17 @@ export declare const builtinWidgetDefinitions: readonly [
             };
             readonly placeholderId: "widgetPlaceholderDefault";
         };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"control", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -7326,6 +7414,17 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly kind: 'string';
             readonly labelId: 'widgetLabelParameter';
             readonly helpId: 'widgetHintControlParameter';
+        };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"aggregate", import("./builtin-descriptors").DocumentedSpecs<{
@@ -8947,6 +9046,17 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: "widgetLabelMaxRows";
             readonly helpId: "widgetMaxRowsCommandHint";
         };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
+        };
     }>>;
     readonly 'entity-selector': WidgetDescriptor<"selection", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -9755,6 +9865,17 @@ export declare const builtinWidgetDescriptors: {
             };
             readonly placeholderId: "widgetPlaceholderDefault";
         };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
+        };
     }>>;
     readonly 'command-toggle': WidgetDescriptor<"control", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -9785,6 +9906,17 @@ export declare const builtinWidgetDescriptors: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelParameter';
             readonly helpId: 'widgetHintControlParameter';
+        };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
         };
     }>>;
     readonly 'stat-card': WidgetDescriptor<"aggregate", import("./builtin-descriptors").DocumentedSpecs<{
@@ -11931,6 +12063,17 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: "widgetLabelMaxRows";
             readonly helpId: "widgetMaxRowsCommandHint";
         };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
+        };
     }>>;
     readonly 'entity-selector': WidgetDescriptor<"selection", DocumentedSpecs<{
         readonly title: {
@@ -12739,6 +12882,17 @@ export declare const builtinWidgetDescriptors: {
             };
             readonly placeholderId: "widgetPlaceholderDefault";
         };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
+        };
     }>>;
     readonly 'command-toggle': WidgetDescriptor<"control", DocumentedSpecs<{
         readonly title: {
@@ -12769,6 +12923,17 @@ export declare const builtinWidgetDescriptors: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelParameter';
             readonly helpId: 'widgetHintControlParameter';
+        };
+        readonly confirmBeforeSend: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelCommandConfirmation';
+            readonly helpId: 'widgetHintCommandConfirmation';
+        };
+        readonly actualMeasurement: {
+            readonly kind: 'string';
+            readonly control: 'command-actual-measurement';
+            readonly labelId: 'widgetLabelCommandActualMeasurement';
+            readonly helpId: 'widgetHintCommandActualMeasurement';
         };
     }>>;
     readonly 'stat-card': WidgetDescriptor<"aggregate", DocumentedSpecs<{
