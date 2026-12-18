@@ -122,7 +122,15 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 			add("WRITER_UNVERIFIED", writer.Name)
 			continue
 		}
-		if code := probe.WriterBlocker(area); code != "" {
+		code := probe.WriterBlocker(area)
+		if area == controljournal.DeviceManagement {
+			code = probe.DeviceWriterBlocker()
+			if code == "LIVE_OLD_WRITER" {
+				add(code, writer.Name)
+				continue
+			}
+		}
+		if code != "" {
 			add(code, writer.Name)
 		}
 		if evidence == nil {

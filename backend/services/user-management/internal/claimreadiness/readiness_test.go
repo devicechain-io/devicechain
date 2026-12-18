@@ -73,7 +73,7 @@ func TestDeviceManagementWriterBlockersStayWithTheirPods(t *testing.T) {
 					}
 					// Simulate an unexpected successful reply from the other area's pod.
 					// Its tenant and UID match, so those checks alone accept it.
-					reply := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: uid, WriterProtocol: controljournal.WriterProtocol}
+					reply := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: uid, WriterProtocol: controljournal.DeviceWriterProtocol}
 					data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": reply})
 					require.NoError(t, err)
 					return json.Unmarshal(data, out)
@@ -104,6 +104,9 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 		evidence := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: url, Paths: []string{},
 			WriterProtocol: controljournal.WriterProtocol, CanEnforce: true,
 			Transports: []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}}
+		if !strings.Contains(url, "127.0.0.3") && !strings.Contains(url, "127.0.0.7") {
+			evidence.WriterProtocol = controljournal.DeviceWriterProtocol
+		}
 		if vars["probe"] != true {
 			if strings.Contains(url, "127.0.0.5") {
 				return context.DeadlineExceeded
@@ -123,11 +126,14 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 		return json.Unmarshal(data, out)
 	})
 	endpoint := config.ServiceEndpoint{Hostname: "area", Port: 8080}
-	for _, plant := range []string{"", "old", "ambiguous credentials", "wrong UID", "full read fails", "full read wrong UID"} {
+	for _, plant := range []string{"", "old", "bridge", "ambiguous credentials", "wrong UID", "full read fails", "full read wrong UID"} {
 		check := New(peer, issueTestToken, func(context.Context) (map[string][]Writer, error) {
 			dm := []Writer{{Name: "dm-new", IP: "127.0.0.1", UID: "http://127.0.0.1:8080/graphql"}}
 			if plant == "full read fails" {
 				dm = append([]Writer{{Name: "dm-slow", IP: "127.0.0.5", UID: "http://127.0.0.5:8080/graphql"}}, dm...)
+			}
+			if plant == "bridge" {
+				dm = append([]Writer{{Name: "dm-old", IP: "127.0.0.7", UID: "http://127.0.0.7:8080/graphql", ExpectedArea: true}}, dm...)
 			}
 			if plant == "old" || plant == "ambiguous credentials" {
 				dm = append(dm, Writer{Name: "dm-old", IP: "127.0.0.2", UID: "old-pod", ExpectedArea: plant == "old"})
@@ -144,7 +150,7 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 			}, nil
 		}, endpoint, endpoint)
 		want := []controljournal.ReadinessBlocker{}
-		if plant == "old" {
+		if plant == "old" || plant == "bridge" {
 			want = append([]controljournal.ReadinessBlocker{{Area: controljournal.DeviceManagement, Code: "LIVE_OLD_WRITER", Subject: "dm-old"}}, want...)
 		}
 		if plant == "ambiguous credentials" {
@@ -248,7 +254,7 @@ func TestTerminalPodRequiresUnambiguousWriterDeparture(t *testing.T) {
 	current.Status.Phase, current.Status.PodIP = "Running", "127.0.0.1"
 	peer := queryFunc(func(_ context.Context, _, tenant, _ string, _ map[string]any, out any) error {
 		evidence := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: current.Metadata.UID,
-			WriterProtocol: controljournal.WriterProtocol, CanEnforce: true,
+			WriterProtocol: controljournal.DeviceWriterProtocol, CanEnforce: true,
 			Transports: []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}}
 		data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": evidence})
 		require.NoError(t, err)

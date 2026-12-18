@@ -24,6 +24,7 @@ func TestStandingDocumentsValidateAgainstUserManagementSchema(t *testing.T) {
 		document string
 		vars     map[string]any
 	}{
+		"controlHoldAccess": {controlHoldAccessQuery, map[string]any{"principal": "a@x", "anchors": []any{"customer:one"}}},
 		"principalStanding": {principalStandingQuery, map[string]any{"principals": []any{"a@x"}, "authorities": authorities}},
 		"principalSessionStanding": {principalSessionStandingQuery, map[string]any{
 			"sessions": []any{map[string]any{"principal": "a@x", "sid": "s-1"}}, "authorities": authorities}},

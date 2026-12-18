@@ -1,0 +1,259 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"reflect"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// Keep the tenant key separate from ActivationBinding's composite receipt key.
+type controlOwner struct {
+	TenantId                                      string `gorm:"primaryKey"`
+	Incarnation                                   uint
+	PlacementGroup                                int32
+	PlacementEpoch, ErasureEpoch, Epoch, Revision int64
+	RequestID                                     string
+	Target                                        control.Mode
+	BindingHash                                   []byte
+	State                                         controljournal.OwnerState
+	PreparedAt                                    time.Time
+	CommittedAt, ReleasedAt                       *time.Time
+}
+
+func (controlOwner) TableName() string { return "control_activation_identities" }
+func (controlOwner) AuditExempt() bool { return true }
+
+type controlRelease struct {
+	controljournal.ActivationBinding
+	BindingHash, ReleaseHash, Authorization []byte
+	ReleasedAt                              time.Time
+}
+
+func (controlRelease) TableName() string { return "control_activation_releases" }
+func (controlRelease) AuditExempt() bool { return true }
+
+func (i controlOwner) binding() controljournal.ActivationBinding {
+	return controljournal.ActivationBinding{TenantId: i.TenantId, Incarnation: i.Incarnation,
+		PlacementGroup: i.PlacementGroup, PlacementEpoch: i.PlacementEpoch, ErasureEpoch: &i.ErasureEpoch,
+		Epoch: i.Epoch, Revision: i.Revision, RequestID: i.RequestID, Target: i.Target}
+}
+
+func (i controlOwner) matchesRelease(r controlRelease) bool {
+	hash := sha256.Sum256(r.Authorization)
+	return i.State == controljournal.OwnerReleased && i.CommittedAt != nil && i.ReleasedAt != nil &&
+		i.ReleasedAt.Equal(r.ReleasedAt) && reflect.DeepEqual(i.binding(), r.ActivationBinding) &&
+		len(i.BindingHash) == sha256.Size && bytes.Equal(i.BindingHash, r.BindingHash) &&
+		len(r.Authorization) > 0 && len(r.Authorization) <= 65536 && bytes.Equal(hash[:], r.ReleaseHash)
+}
+
+type controlProjection struct {
+	controljournal.Policy
+	ActivationEpoch *int64
+}
+
+func (p controlProjection) matches(i controlOwner) bool {
+	if p.TenantId != i.TenantId || p.Effective != i.Target || p.Revision < i.Revision {
+		return false
+	}
+	if i.Target == control.ModeShadow {
+		return p.ActivationEpoch == nil && (p.Requested == control.ModeShadow || p.Requested == control.ModeInherit)
+	}
+	return i.Target == control.ModeEnforce && p.Requested == control.ModeEnforce && p.ActivationEpoch != nil && *p.ActivationEpoch == i.Epoch && p.Revision == i.Revision
+}
+
+// Only a pristine tenant inherits SHADOW from a missing projection. Compare
+// the newest release too, so losing the identity cannot roll back the floor.
+func readControlOwner(tx *gorm.DB, tenant string) (controlOwner, controlRelease, error) {
+	var i controlOwner
+	var r controlRelease
+	if err := tx.Where("tenant_id = ?", tenant).Limit(1).Find(&i).Error; err != nil {
+		return i, r, err
+	}
+	err := tx.Where("tenant_id = ?", tenant).Order("incarnation DESC, epoch DESC").Limit(1).Find(&r).Error
+	return i, r, err
+}
+
+func controlEpoch(tx *gorm.DB, tenant string, now time.Time) (int64, error) {
+	inc, err := controljournal.EvidenceIncarnation(tx, tenant, now)
+	if err != nil {
+		return 0, err
+	}
+	if !inc.Known {
+		return 0, errControlDeferred
+	}
+	if inc.Epoch.IsZero() {
+		return 0, nil
+	}
+	return inc.Epoch.UnixMicro(), nil
+}
+
+func ownerPlacement(b controljournal.ActivationBinding, p rdb.EvidencePlacement) bool {
+	return p.Known && b.PlacementGroup >= 0 && int(b.PlacementGroup) == p.Group && b.PlacementEpoch >= 0 && uint64(b.PlacementEpoch) == p.Generation
+}
+
+// The coordinator supplies the verifier. It must authenticate UM's signed
+// operation, current tenant lifecycle/incarnation, census round and authority
+// for this particular step (including both ACKs for RELEASE). No served
+// endpoint or fallback verifier exists. Only the verified fields are applied.
+type verifyOwnerOperation func(context.Context, controljournal.ReceiptKind, []byte) (controljournal.ActivationProof, []byte, error)
+
+// applyControlOwner returns the read-back proof to be signed by the owner.
+// The exclusive lock drains even legacy SQL writers before STAGED/WRITERS_IDLE.
+// Neither ACK nor COMMIT opens the stage.
+func (api *Api) applyControlOwner(ctx context.Context, step controljournal.ReceiptKind, envelope []byte, verify verifyOwnerOperation) (controljournal.ActivationProof, error) {
+	var zero controljournal.ActivationProof
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) || verify == nil || len(envelope) == 0 || len(envelope) > 65536 {
+		return zero, errControlDeferred
+	}
+	proof, binding, err := verify(ctx, step, envelope)
+	if err != nil {
+		return zero, err
+	}
+	b := proof.ActivationBinding
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	if b.TenantId != tenant || !ownerPlacement(b, placement) || len(binding) == 0 {
+		return zero, errControlDeferred
+	}
+	hash := sha256.Sum256(binding)
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := fleetSetLockTimeout(tx, controlClaimLockTimeout); err != nil {
+			return err
+		}
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))", tenant).Error; err != nil {
+				return err
+			}
+			if err := schema.CheckControlGuardV20(tx); err != nil {
+				return err
+			}
+		}
+		now, err := controlClaimNow(tx)
+		if err != nil {
+			return err
+		}
+		shape := controljournal.ActivationReceipt{ActivationProof: proof, Owner: controljournal.DeviceManagement, Kind: controljournal.ReceiptStaged, Subject: controljournal.StoreSubject, ObservedAt: now, Evidence: envelope}
+		if !shape.ValidShape() {
+			return errControlDeferred
+		}
+		epoch, err := controlEpoch(tx, tenant, now)
+		if err != nil {
+			return err
+		}
+		if epoch != *b.ErasureEpoch || api.RDB.EvidencePlacementOf(ctx) != placement {
+			return errControlDeferred
+		}
+		i, r, err := readControlOwner(tx, tenant)
+		if err != nil {
+			return err
+		}
+		var p controlProjection
+		var s controljournal.ActivationStage
+		for _, row := range []any{&p, &s} {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenant).Limit(1).Find(row).Error; err != nil {
+				return err
+			}
+		}
+		same := reflect.DeepEqual(i.binding(), b) && bytes.Equal(i.BindingHash, hash[:])
+		staged := s.TenantId == tenant && s.PreparedEpoch == b.Epoch && s.PreparedRevision == b.Revision
+		if step == controljournal.ReceiptStaged && !same {
+			if s.TenantId != "" || b.Revision <= p.Revision || b.Epoch <= i.Epoch || b.Revision <= i.Revision {
+				return errControlDeferred
+			}
+			if i.TenantId == "" {
+				if r.TenantId != "" || (p.TenantId != "" && p.Effective != control.ModeShadow) {
+					return errControlDeferred
+				}
+			} else if !i.matchesRelease(r) || !p.matches(i) || i.Incarnation != b.Incarnation || i.ErasureEpoch != epoch {
+				return errControlDeferred
+			}
+			var used int64
+			if err := tx.Model(&controlRelease{}).Where("tenant_id = ? AND incarnation = ? AND request_id = ?", tenant, b.Incarnation, b.RequestID).Count(&used).Error; err != nil {
+				return err
+			}
+			if used != 0 {
+				return errControlDeferred
+			}
+			i = controlOwner{TenantId: tenant, Incarnation: b.Incarnation, PlacementGroup: b.PlacementGroup, PlacementEpoch: b.PlacementEpoch, ErasureEpoch: epoch,
+				Epoch: b.Epoch, Revision: b.Revision, RequestID: b.RequestID, Target: b.Target, BindingHash: hash[:], State: controljournal.OwnerPrepared, PreparedAt: now}
+			if err := tx.Create(&controljournal.ActivationStage{TenantId: tenant, PreparedEpoch: b.Epoch, PreparedRevision: b.Revision}).Error; err != nil {
+				return err
+			}
+			return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}}, UpdateAll: true}).Create(&i).Error
+		}
+		if !same {
+			return errControlDeferred
+		}
+		if step == controljournal.ReceiptReleased && i.State == controljournal.OwnerReleased && s.TenantId == "" && i.matchesRelease(r) && p.matches(i) && bytes.Equal(r.Authorization, envelope) {
+			return nil
+		}
+		if !staged {
+			return errControlDeferred
+		}
+		switch step {
+		case controljournal.ReceiptStaged, controljournal.ReceiptWritersIdle:
+			if i.State == controljournal.OwnerPrepared {
+				return nil
+			}
+		case ownerCommit:
+			if i.State == controljournal.OwnerCommitted && p.matches(i) && p.Revision == b.Revision {
+				return nil
+			}
+			if i.State != controljournal.OwnerPrepared || p.Revision >= b.Revision {
+				return errControlDeferred
+			}
+			// A fresh epoch invalidates all earlier decisions. DM has no persisted
+			// decision cache: config admission re-reads the claim head under lock.
+			next := controlProjection{Policy: controljournal.Policy{TenantId: tenant, Requested: b.Target, Effective: b.Target, Revision: b.Revision, SyncedAt: now}}
+			if b.Target == control.ModeEnforce {
+				next.ActivationEpoch = &b.Epoch
+			}
+			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}}, UpdateAll: true}).Create(&next).Error; err != nil {
+				return err
+			}
+			return tx.Model(&i).Updates(map[string]any{"state": controljournal.OwnerCommitted, "committed_at": now}).Error
+		case controljournal.ReceiptAck, controljournal.ReceiptReleased:
+			if i.State != controljournal.OwnerCommitted || i.CommittedAt == nil || !p.matches(i) || p.Revision != b.Revision {
+				return errControlDeferred
+			}
+			if step == controljournal.ReceiptAck {
+				return nil
+			}
+			digest := sha256.Sum256(envelope)
+			if err := tx.Create(&controlRelease{ActivationBinding: b, BindingHash: hash[:], ReleaseHash: digest[:], Authorization: envelope, ReleasedAt: now}).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&i).Updates(map[string]any{"state": controljournal.OwnerReleased, "released_at": now}).Error; err != nil {
+				return err
+			}
+			result := tx.Where("tenant_id = ? AND prepared_epoch = ? AND prepared_revision = ?", tenant, b.Epoch, b.Revision).Delete(&controljournal.ActivationStage{})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 1 {
+				return nil
+			}
+		}
+		return errControlDeferred
+	})
+	if err != nil {
+		return zero, err
+	}
+	return proof, nil
+}
+
+// COMMIT is an operation, never a new receipt kind in the UM journal.
+const ownerCommit controljournal.ReceiptKind = "COMMIT"

@@ -419,6 +419,8 @@ var tableSweepExemptions = map[string]string{
 	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",
+	"device-management.control_activation_identities": "DM activation identity is written only by the unserved signed coordinator. Ordinary configuration writes cannot stage a tenant.",
+	"device-management.control_activation_releases":   "DM release proofs require signed coordinator authorization. Ordinary configuration writes cannot release a tenant.",
 	"device-management.control_activation_stages": "a tenant's prepared activation stamp in device-management. " +
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",

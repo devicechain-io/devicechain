@@ -24,6 +24,9 @@ const attributeControlReadBudget = 100 * time.Millisecond
 // Tests exercise the enforcing writer in isolation. A dormant writer must
 // never wait on a policy read, even when the observation sink is unavailable.
 var (
+	// Protocol 3 remains closed. Only the isolated budget test opens
+	// this seam to exercise reservation rollback for a future facet writer.
+	facetClaimsEnabled     = false
 	attributeClaimsEnabled = control.Enforced
 	attributeBoundary      = (*controljournal.Journal).BoundaryFor
 	errControlDeferred     = errors.New("control admission could not be verified, retry the write")
@@ -31,7 +34,7 @@ var (
 
 // Read the owning store's committed projection under the same transaction as
 // the effect. A prepared transition fences writes, it never authorizes one.
-func attributeActivation(tx *gorm.DB) (control.Activation, error) {
+func attributeActivation(tx *gorm.DB, route ...rdb.EvidencePlacement) (control.Activation, error) {
 	var active control.Activation
 	if !attributeClaimsEnabled {
 		return active, nil
@@ -42,22 +45,19 @@ func attributeActivation(tx *gorm.DB) (control.Activation, error) {
 		return active, core.ErrNoTenant
 	}
 	db := tx.WithContext(ctx)
-	// FOR SHARE cannot lock an absent stage (or the first policy). Take
-	// SHARE before either read. It allows concurrent writers but conflicts
-	// with the ROW EXCLUSIVE taken by every prepare/commit stage mutation.
-	// Defer immediately if a transition already owns the table.
+	// Take the same tenant key as the legacy-writer trigger before reading
+	// any projection, even on a tenant's first activation.
 	if db.Dialector.Name() == "postgres" {
-		if err := db.Exec(`LOCK TABLE "device-management".control_activation_stages IN SHARE MODE NOWAIT`).Error; err != nil {
+		var acquired bool
+		if err := db.Raw("SELECT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || ?, 0))", tenant).Scan(&acquired).Error; err != nil {
 			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
 		}
+		if !acquired {
+			return active, errControlDeferred
+		}
 	}
-	var policy struct {
-		TenantId        string
-		Effective       control.Mode
-		Revision        int64
-		ActivationEpoch *int64
-	}
-	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "effective", "revision", "activation_epoch").
+	var policy controlProjection
+	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "requested", "effective", "revision", "activation_epoch").
 		Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenant).Limit(1).Find(&policy)
 	if result.Error != nil {
 		return active, fmt.Errorf("%w: %w", errControlDeferred, result.Error)
@@ -69,13 +69,40 @@ func attributeActivation(tx *gorm.DB) (control.Activation, error) {
 	if pending != 0 {
 		return active, errControlDeferred
 	}
-	if result.RowsAffected == 0 {
-		return active, nil // Inherits SHADOW.
+	i, r, err := readControlOwner(db, tenant)
+	if err != nil {
+		return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+	}
+	if i.TenantId == "" {
+		if r.TenantId != "" {
+			return active, errControlDeferred
+		}
+		if result.RowsAffected == 0 {
+			return active, nil
+		}
+		if policy.Effective != control.ModeShadow {
+			return active, errControlDeferred
+		}
+	} else {
+		if !i.matchesRelease(r) || !policy.matches(i) {
+			return active, errControlDeferred
+		}
+		if len(route) > 0 && !ownerPlacement(i.binding(), route[0]) {
+			return active, errControlDeferred
+		}
+		now, err := controlClaimNow(db)
+		if err != nil {
+			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+		}
+		epoch, err := controlEpoch(db, tenant, now)
+		if err != nil || epoch != i.ErasureEpoch {
+			return active, errControlDeferred
+		}
 	}
 	if policy.TenantId != tenant || policy.Revision < 0 {
 		return active, errControlDeferred
 	}
-	if policy.Effective == control.ModeShadow && policy.ActivationEpoch == nil {
+	if policy.Effective == control.ModeShadow && (policy.Requested == control.ModeInherit || policy.Requested == control.ModeShadow) && policy.ActivationEpoch == nil {
 		return active, nil
 	}
 	if policy.Effective != control.ModeEnforce || policy.ActivationEpoch == nil || *policy.ActivationEpoch <= 0 || policy.Revision == 0 {
@@ -163,6 +190,7 @@ type attributeControlAttempt struct {
 	kind          control.Kind
 	read          *attributeControlRead
 	requireClaims bool
+	facet         bool
 }
 
 type attributeControlRead struct {
@@ -485,4 +513,19 @@ func (api *Api) verifyAttributeControl(ctx context.Context, e controlObservedEff
 		return version.at, control.ReasonGenerationRaced
 	}
 	return version.at, ""
+}
+
+// ControlEnforced reads the same tenant release as the writer. Never
+// report an incomplete transition as an active policy.
+func (api *Api) ControlEnforced(ctx context.Context) (bool, error) {
+	if !attributeClaimsEnabled {
+		return false, nil
+	}
+	var active control.Activation
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+		return err
+	})
+	return err == nil && active.Verified && active.Mode == control.ModeEnforce, err
 }

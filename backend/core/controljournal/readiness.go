@@ -35,6 +35,25 @@ const (
 // It is independent of the ledger protocol and of a tenant's activation epoch.
 const WriterProtocol int32 = 1
 
+// DeviceWriterProtocol is independent of the command delivery handoff upgrade.
+const DeviceWriterProtocol int32 = 2
+
+// DeviceWriterBlocker is the v2 census. Leave the bridge probe and the
+// original transport capability contract intact for other owners.
+func (e ReadinessEvidence) DeviceWriterBlocker() string {
+	switch e.WriterProtocol {
+	case 1:
+		return "LIVE_OLD_WRITER"
+	case DeviceWriterProtocol:
+		if !e.CanEnforce {
+			return "WRITER_ENFORCEMENT_UNAVAILABLE"
+		}
+		return ""
+	default:
+		return "WRITER_PROTOCOL_UNSUPPORTED"
+	}
+}
+
 type ReadinessEvidence struct {
 	Tenant          string
 	WriterUID       string
