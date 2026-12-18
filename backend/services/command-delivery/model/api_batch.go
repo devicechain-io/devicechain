@@ -499,7 +499,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		return nil, verdict
 	}
 	if err != nil {
-		return nil, err
+		return nil, retryableEnqueue(err)
 	}
 	if conflicted {
 		// A concurrent issue of the same batch token won the race. That batch is the

@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -121,6 +122,41 @@ func TestClaimsV20CDEvidenceAtAdmission(t *testing.T) {
 	stored := loadOrFail(t, api, ctx, cmd.ID)
 	require.Equal(t, CommandQueued.String(), stored.Status)
 	require.Zero(t, stored.DeliveryAttempts.Int32)
+}
+
+// A lost race rolls the whole enqueue back and tells the caller to send it again.
+func TestClaimsV20CDLostRaceIsRetryable(t *testing.T) {
+	for _, code := range []string{"40P01", "40001"} {
+		api, ctx := commandActivationFixture(t)
+		db := api.RDB.Database
+		tables := []any{&Command{}, &CommandBatch{}}
+		before := make([]int64, len(tables))
+		for i, row := range tables {
+			require.NoError(t, api.RDB.DB(ctx).Model(row).Count(&before[i]).Error)
+		}
+		lose := true
+		require.NoError(t, db.Callback().Create().After("gorm:create").Register("test:lose", func(tx *gorm.DB) {
+			if lose && tx.Statement.Table == "commands" {
+				tx.AddError(&pgconn.PgError{Code: code})
+			}
+		}))
+		single := &CommandCreateRequest{Token: "single", DeviceToken: "free", Name: "reboot"}
+		_, err := api.CreateCommand(ctx, single)
+		require.ErrorIs(t, err, errEnqueueContended)
+		_, err = api.CreateCommandBatch(ctx, batchRequest("bulk", []string{"free"}))
+		require.ErrorIs(t, err, errEnqueueContended)
+		for i, row := range tables {
+			var stored int64
+			require.NoError(t, api.RDB.DB(ctx).Model(row).Count(&stored).Error)
+			require.Equal(t, before[i], stored)
+		}
+
+		lose = false
+		_, err = api.CreateCommand(ctx, single)
+		require.NoError(t, err)
+		_, err = api.CreateCommandBatch(ctx, batchRequest("bulk", []string{"free"}))
+		require.NoError(t, err)
+	}
 }
 
 func TestClaimsV20CDFrozenGuard(t *testing.T) {
