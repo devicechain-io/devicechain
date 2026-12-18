@@ -97,6 +97,9 @@ func TestPostgresSchedulerConcurrentScale(t *testing.T) {
 	require.NoError(t, parkedDB.Model(&Command{}).Where("id = ?", parked[0].ID).UpdateColumn("control_kind", nil).Error)
 	active := scaleCommands(t, first, "acme", 1, CommandQueued)[0]
 	activeCtx := core.WithTenant(ctx, "acme")
+	// Dispatch judges the stored row. PostgreSQL rounds created_at to the
+	// microsecond, so the in-memory copy would never match its own verdict.
+	require.NoError(t, first.RDB.DB(activeCtx).Take(&active, active.ID).Error)
 	installReleasedCommandOwner(t, first.RDB.DB(activeCtx), 17, 3)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		// Fixture projection only. The transaction-local setting leaves the
