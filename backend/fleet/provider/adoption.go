@@ -22,6 +22,9 @@ func (s *PostgresStore) RecordPlan(ctx context.Context, record InventoryRecord, 
 		if err := requireGrant(tx, record.Project, actor, PermissionPlan); err != nil {
 			return err
 		}
+		if err := s.bindAdoptionProject(tx, record.Project); err != nil {
+			return err
+		}
 		if err := tx.Exec(`DELETE FROM provider_adoption_plans WHERE digest IN (
 			SELECT digest FROM provider_adoption_plans WHERE project_id = ? AND expires_at <= statement_timestamp()
 			FOR UPDATE SKIP LOCKED)`, record.Project).Error; err != nil {
@@ -56,6 +59,10 @@ type issuedPlan struct {
 	Digest, ProjectID, ClusterID, InstanceID, ActorIncarnation string
 	ExpiresAt                                                  time.Time
 	ConsumedAt                                                 *time.Time
+}
+
+func (s *PostgresStore) bindAdoptionProject(tx *gorm.DB, project string) error {
+	return tx.Exec("SELECT pg_catalog.set_config('devicechain.adoption_key', ?, true)", s.adoptionKeys[project]).Error
 }
 
 // The digest pins the actor's issuer and subject, both UIDs, name,
@@ -119,6 +126,9 @@ func (s *PostgresStore) AcceptPlan(ctx context.Context, project string, actor Ac
 		if err := requireGrant(tx, project, actor, PermissionAccept); err != nil {
 			return err
 		}
+		if err := s.bindAdoptionProject(tx, project); err != nil {
+			return err
+		}
 		var plan issuedPlan
 		q := tx.Raw(`SELECT * FROM provider_adoption_plans WHERE project_id = ? AND digest = ? FOR UPDATE`,
 			project, digest).Scan(&plan)
@@ -154,8 +164,12 @@ func (s *PostgresStore) AcceptPlan(ctx context.Context, project string, actor Ac
 			}
 			return err
 		}
-		if err := tx.Exec("UPDATE provider_adoption_plans SET consumed_at = ? WHERE digest = ?", now, digest).Error; err != nil {
-			return err
+		consumed := tx.Exec("UPDATE provider_adoption_plans SET consumed_at = ? WHERE project_id = ? AND digest = ?", now, project, digest)
+		if consumed.Error != nil {
+			return consumed.Error
+		}
+		if consumed.RowsAffected != 1 {
+			return ErrNotFound
 		}
 		return tx.Exec("UPDATE provider_instances SET adopted = true WHERE project_id = ? AND id = ?", project, target.ID).Error
 	})
@@ -173,6 +187,9 @@ const adoptionJoin = `JOIN provider_adoptions a ON a.project_id = provider_insta
 func (s *PostgresStore) AuthorizeManagement(ctx context.Context, project, instance, digest string, actor Actor) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := requireGrant(tx, project, actor, "management:authorize"); err != nil {
+			return err
+		}
+		if err := s.bindAdoptionProject(tx, project); err != nil {
 			return err
 		}
 		var cluster string
