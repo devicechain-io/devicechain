@@ -14,7 +14,7 @@ const box = { base: { mode: 'grid' as const, col: 0, row: 0, cols: 4, rows: 2 } 
 describe('the host composition', () => {
   it('holds every built-in and is one shared, sealed registry', () => {
     const registry = hostWidgetRegistry();
-    expect(registry.list().map((d) => d.descriptor.id)).toEqual([...WIDGET_TYPES, 'devicechain/markdown']);
+    expect(registry.list().map((d) => d.descriptor.id)).toEqual([...WIDGET_TYPES, 'devicechain/markdown', 'devicechain/event-log']);
     expect(hostWidgetRegistry()).toBe(registry);
     expect(hostWidgetCatalog()).toBe(registry.catalog);
   });
