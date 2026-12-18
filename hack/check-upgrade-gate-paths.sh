@@ -44,7 +44,7 @@
 #   hack/check-upgrade-gate-paths.sh                  # claims 1 and 2
 #   hack/check-upgrade-gate-paths.sh --match-pr-files # gh api --paginate --slurp on stdin
 #   hack/check-upgrade-gate-paths.sh --match-changed  # paths on stdin -> run=true|false
-#   hack/check-upgrade-gate-paths.sh --match-merge-group BASE HEAD # whole batch
+#   hack/check-upgrade-gate-paths.sh --match-merge-group HEAD MAINREF # everything in the group not on main
 #   hack/check-upgrade-gate-paths.sh --self-test      # prove all three can fail
 
 set -euo pipefail
@@ -249,7 +249,7 @@ NOT_UPGRADE=(
 )
 
 usage() {
-  echo "usage: $0 [--match-changed | --match-pr-files | --match-merge-group BASE HEAD | --self-test]" >&2
+  echo "usage: $0 [--match-changed | --match-pr-files | --match-merge-group HEAD MAINREF | --self-test]" >&2
   exit 2
 }
 
@@ -496,10 +496,26 @@ check() {
 # to notice an absence, and a check for an absence that has never been seen to fire is
 # indistinguishable from one that always passes. Each defect is planted ALONE — a
 # self-test that plants all of them at once is satisfied by a checker that finds any one.
+# A merge group is scoped on EVERYTHING in it that is not on the target branch yet:
+# the diff runs from merge-base(<main ref>, <group head>), never from the event's base_sha.
+# base_sha is the PREVIOUS QUEUE ENTRY, not main: the queue stacks up to five entries and
+# merges a whole batch when its last entry is green, so an inert entry B stacked on a
+# gated entry A would see only its own diff, skip the drill, and carry A into main without
+# a passing drill. Measured from main, B's group still contains A, so the drill runs.
+#
+# Why a stale or advancing main is safe. The caller refreshes the main ref right before;
+# if it cannot, or the ref does not resolve, or there is no merge base, the drill runs.
+# An OLDER main only makes the diff LARGER (more commits count as "not on main yet"), and
+# a larger diff can only turn a skip into a run. The reverse race, main advancing to
+# include A after this group began, shrinks the diff, but a commit reaches main only
+# through a merge group whose own diff (from main at that time) held it, so its drill
+# passed on a tree containing it, or it was inert. Either way what main now holds has
+# been judged, and the part this group adds on top is still in the diff.
 match_merge_group() {
-  local base="${1:-}" head="${2:-}" verdict
-  if [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" =~ ^[0-9a-f]{40}$ ]] &&
-     git merge-base --is-ancestor "$base" "$head" &&
+  local head="${1:-}" mainref="${2:-}" base verdict
+  if [[ "$head" =~ ^[0-9a-f]{40}$ && -n "$mainref" ]] &&
+     git rev-parse --verify --quiet "$mainref^{commit}" >/dev/null &&
+     base="$(git merge-base "$mainref" "$head")" && [[ "$base" =~ ^[0-9a-f]{40}$ ]] &&
      verdict="$(git diff --no-renames --ignore-submodules=none --name-only -z "$base" "$head" -- | match_changed --match-git)"; then
     printf '%s\n' "$verdict"
   else
@@ -635,7 +651,7 @@ for event, payload, live, call, want in [
 ]:
     env = dict(os.environ, EVENT=event, PR="1", GITHUB_REPOSITORY="test/repo", LIVE=live,
                PAYLOAD_DRAFT=payload, CALL_BUILD=call, GITHUB_OUTPUT=str(out), RUNNER_TEMP=sys.argv[2],
-               MERGE_BASE="", MERGE_HEAD="",
+               MERGE_HEAD="", MERGE_REF="",
                PATH=str(bindir) + os.pathsep + os.environ["PATH"])
     out.write_text("")
     subprocess.run([sys.argv[3], "-c", stub + decide["run"]], env=env, check=True,
@@ -777,34 +793,57 @@ JSON
   out="$(printf 'backend/services/mcp/odd\nname.go\0' | match_changed --match-git 2>/dev/null)"
   [[ "$out" == run=true ]] || { echo "SELF-TEST FAILED: unusual Git filename skipped the drill" >&2; exit 1; }
 
-  # Two commits in the batch, with a gated deletion preceding a harmless edit.
-  # Exercise invalid endpoints, an empty diff and a partial diff that fails.
+  # The queue's real shapes, built as commits: main M, a gated entry A stacked on it, an
+  # inert entry B stacked on A (B's event base_sha is A's head). Invalid refs, a partial
+  # diff and a main that cannot be read must all run the drill.
   (
     cd "$tmp"
-    git init -q
+    git init -q -b main
     git config user.name self-test
     git config user.email self-test@example.invalid
     git config commit.gpgsign false
     mkdir -p docs hack
     touch hack/upgrade-rig.sh
     git add hack
-    git commit -qm base
-    base="$(git rev-parse HEAD)"
+    git commit -qm main-base
+    M="$(git rev-parse HEAD)"
+    git checkout -q -b queue
     git rm -q hack/upgrade-rig.sh
-    git commit -qm gated
-    middle="$(git rev-parse HEAD)"
+    git commit -qm gated-A
+    A="$(git rev-parse HEAD)"
     touch docs/example.md
     git add docs
-    git commit -qm inert
-    head="$(git rev-parse HEAD)"
-    [[ "$(match_merge_group "$base" "$head" 2>/dev/null)" == run=true ]] ||
-      { echo "SELF-TEST FAILED: gated file in an earlier batch commit was missed" >&2; exit 1; }
-    [[ "$(match_merge_group "$middle" "$head" 2>/dev/null)" == run=false ]] ||
-      { echo "SELF-TEST FAILED: docs-only merge group did not skip" >&2; exit 1; }
-    for invalid in "" 1111111111111111111111111111111111111111 "$head"; do
-      [[ "$(match_merge_group "$invalid" "$head" 2>/dev/null)" == run=true ]] ||
-        { echo "SELF-TEST FAILED: invalid or empty batch diff skipped" >&2; exit 1; }
+    git commit -qm inert-B
+    B="$(git rev-parse HEAD)"
+    # THE STACKED CASE. B alone (base_sha = A) is inert, which is the hole; from main the
+    # group holds A, so the drill must run.
+    [[ "$(git diff --no-renames --name-only -z "$A" "$B" | match_changed --match-git 2>/dev/null)" == run=false ]] ||
+      { echo "SELF-TEST FAILED: the stacked fixture is not inert beyond base_sha" >&2; exit 1; }
+    [[ "$(match_merge_group "$B" main 2>/dev/null)" == run=true ]] ||
+      { echo "SELF-TEST FAILED: an inert entry stacked on a gated one skipped the drill" >&2; exit 1; }
+    # Docs-only group directly on main skips.
+    git checkout -q -b docsonly "$M"
+    mkdir -p docs
+    echo x > docs/only.md
+    git add docs
+    git commit -qm docs-only
+    [[ "$(match_merge_group "$(git rev-parse HEAD)" main 2>/dev/null)" == run=false ]] ||
+      { echo "SELF-TEST FAILED: docs-only merge group on main did not skip" >&2; exit 1; }
+    # Main advanced to include A (A merged elsewhere): only B's own change is left, so it skips.
+    git branch -f main "$A"
+    [[ "$(match_merge_group "$B" main 2>/dev/null)" == run=false ]] ||
+      { echo "SELF-TEST FAILED: a group whose gated entry already merged still ran" >&2; exit 1; }
+    git branch -f main "$M"
+    # Cannot decide: bad head, empty or unknown main ref, no merge base, partial diff.
+    for args in "" "1111111111111111111111111111111111111111 main" "$B" "$B nosuchref" "main main"; do
+      # shellcheck disable=SC2086
+      [[ "$(match_merge_group $args 2>/dev/null)" == run=true ]] ||
+        { echo "SELF-TEST FAILED: undecidable merge group ('$args') skipped" >&2; exit 1; }
     done
+    git checkout -q --orphan unrelated
+    git commit -qm unrelated --allow-empty
+    [[ "$(match_merge_group "$(git rev-parse HEAD)" main 2>/dev/null)" == run=true ]] ||
+      { echo "SELF-TEST FAILED: a group with no merge base with main skipped" >&2; exit 1; }
     # Return a plausible harmless path and then fail, as a partial diff can do.
     git() {
       if [[ "$1" == diff ]]; then
@@ -813,7 +852,7 @@ JSON
       fi
       command git "$@"
     }
-    [[ "$(match_merge_group "$base" "$head" 2>/dev/null)" == run=true ]] ||
+    [[ "$(match_merge_group "$B" main 2>/dev/null)" == run=true ]] ||
       { echo "SELF-TEST FAILED: partial git diff skipped the drill" >&2; exit 1; }
   )
   echo "    whole merge groups use the same path list and fail toward running"

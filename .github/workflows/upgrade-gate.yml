@@ -207,15 +207,25 @@ jobs:
           EVENT: ${{ github.event_name }}
           CALL_BUILD: ${{ inputs.build }}
           PAYLOAD_DRAFT: ${{ github.event.pull_request.draft }}
-          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
           MERGE_HEAD: ${{ github.event.merge_group.head_sha }}
+          MERGE_REF: ${{ github.event.merge_group.base_ref }}
         run: |
           set -euo pipefail
 
           # A reusable call inherits its caller's event and has a defaulted build
           # input. A direct merge-group run consults paths before any PR logic.
           if [ "$EVENT" = merge_group ] && [ -z "${CALL_BUILD:-}" ]; then
-            decision="$(hack/check-upgrade-gate-paths.sh --match-merge-group "$MERGE_BASE" "$MERGE_HEAD")" || decision=run=true
+            # Scope on everything in the group that is not on the target branch yet, NOT on
+            # base_sha (the previous queue entry): see match_merge_group for why. Refresh the
+            # branch right before; if that fails the drill runs.
+            branch="${MERGE_REF#refs/heads/}"
+            if [[ "$MERGE_REF" == refs/heads/?* ]] &&
+               git fetch --no-tags --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch"; then
+              decision="$(hack/check-upgrade-gate-paths.sh --match-merge-group "$MERGE_HEAD" "refs/remotes/origin/$branch")" || decision=run=true
+            else
+              echo "::warning::could not refresh the target branch; running the drill"
+              decision=run=true
+            fi
             echo "$decision" >> "$GITHUB_OUTPUT"
             exit 0
           fi
