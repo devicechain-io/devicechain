@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -81,7 +80,7 @@ func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.Res
 	var empty h.Envelope[h.Reservation]
 	req := in.Body
 	b := req.Binding
-	hash, err := s.verify(ctx, b, h.OpReserve, in)
+	hash, err := s.verify(ctx, b, h.OpReserve, string(h.OpReserve), in)
 	if err != nil || s.Primary == nil || !validSite(req) || req.CommandToken == "" {
 		return empty, errors.Join(errControlDeferred, err)
 	}
@@ -100,21 +99,18 @@ func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.Res
 			if err != nil || h.Digest(r.Digest) != hash || g.State != h.GateOpen || g.Sequence != b.GateSequence {
 				return errors.Join(errControlDeferred, err)
 			}
-			r, err = receiptAt(tx, b, string(h.OpReserved))
-			if err != nil {
-				return err
-			}
-			if err := json.Unmarshal([]byte(r.Envelope), &prior); err != nil {
-				return err
-			}
 			if err := requestAt(tx, b).Where("state = ?", h.Reserved).Take(&old).Error; err != nil {
 				return err
 			}
 			now, err := rdb.WallNow(tx, time.Now)
-			if err != nil || prior.Body.Attempt != old.Attempt || !old.StartBefore.After(now) {
+			if err != nil || !old.StartBefore.After(now) {
 				return errors.Join(errControlDeferred, err)
 			}
-			return nil
+			// The same attempt with what is left of its budget. The stored
+			// reply still states the budget at reservation.
+			prior.Body = h.Reservation{Attempt: old.Attempt, Remaining: old.StartBefore.Sub(now)}
+			_, err = s.Authority.Sign(ctx, h.OpReserved, old.Attempt.Holder, &prior)
+			return err
 		})
 		if err != nil {
 			return empty, err

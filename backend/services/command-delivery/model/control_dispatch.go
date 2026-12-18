@@ -432,7 +432,9 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 	}
 	// Only a broker handoff may use either the original claim evidence
 	// or a worker refresh for the exact SENT nonce locked by the caller.
-	if handoff != nil && v.Status == CommandSent.String() {
+	// The original of a confirmation or re-pull is SENT too, under the
+	// nonce it replaced, so the nonce tells the two apart.
+	if handoff != nil && v.Status == CommandSent.String() && v.DispatchNonce == handoff.DispatchNonce {
 		cmd = handoff
 	}
 	current := func(at time.Time) bool {

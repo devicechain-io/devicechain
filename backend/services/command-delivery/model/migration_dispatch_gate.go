@@ -134,10 +134,27 @@ const rearmPredicate = `  IF TG_OP = 'UPDATE' AND OLD.status = 'SENT' AND NEW.st
   END IF;
 `
 
+// A re-pull which never began goes back to the hand-out before it. Only the
+// transaction that records that outcome may do so, to exactly that state. The
+// nonce stays spent.
+const compensatePredicate = `  IF TG_OP = 'UPDATE' AND OLD.status = 'SENT' AND NEW.status = 'SENT'
+     AND OLD.delivered_time IS NULL AND NEW.delivered_time IS NULL
+     AND NEW.dispatch_nonce = OLD.dispatch_nonce AND NEW.delivery_attempts = OLD.delivery_attempts - 1
+     AND EXISTS (SELECT FROM "command-delivery".command_dispatch_reservations a
+       CROSS JOIN LATERAL (SELECT a.attempt::jsonb AS doc, a.original::jsonb AS before) x
+       WHERE a.tenant_id=OLD.tenant_id AND a.command_id=OLD.id AND a.state='NOT_SENT'
+         AND a.winning_nonce=OLD.dispatch_nonce AND a.xmin = pg_current_xact_id()::xid
+         AND x.doc->>'PreviousStatus' = 'SENT' AND x.doc#>>'{Request,Site}' = 'HTTP_PULL'
+         AND (x.before#>>'{SentTime,Time}')::timestamptz = NEW.sent_time) THEN
+    RETURN NEW;
+  END IF;
+`
+
 func handoffSource() string {
 	const rearm = "  IF TG_OP = 'UPDATE' AND NEW.status <> 'SENT' AND"
 	const share = "      FOR SHARE OF f, v"
-	return strings.Replace(strings.Replace(dispatchSourceV20, rearm, rearmPredicate+rearm, 1), share, reservationPredicate+share, 1)
+	const confirm = "  IF OLD.status = 'SENT' AND NEW.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce"
+	return strings.NewReplacer(rearm, rearmPredicate+rearm, confirm, compensatePredicate+confirm, share, reservationPredicate+share).Replace(dispatchSourceV20)
 }
 
 const protectSource = `
@@ -212,6 +229,15 @@ func inspectHandoffGuard(tx *gorm.DB) error {
 	}
 	if len(want) != 0 {
 		return errors.New("unexpected command dispatch storage")
+	}
+	// The shape covers the index keys, not which rows it constrains.
+	var unresolved string
+	if err := tx.Raw(`SELECT pg_get_expr(indpred, indrelid) FROM pg_index
+ WHERE indexrelid = to_regclass('"command-delivery".dispatch_unresolved_command')`).Scan(&unresolved).Error; err != nil {
+		return err
+	}
+	if unresolved != "(state = ANY (ARRAY['RESERVED'::text, 'IN_FLIGHT'::text, 'UNKNOWN'::text]))" {
+		return errors.New("unexpected unresolved dispatch index")
 	}
 	triggers, err := controljournal.BridgeTriggersV20(controljournal.CommandDelivery)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,8 +30,10 @@ type dispatchFixture struct {
 	request                             h.Envelope[h.ReserveRequest]
 	seal                                h.Envelope[h.Intent]
 	pending, deny, reconciled, failSign bool
-	reads                               int
+	reads                               atomic.Int64
 	duringRead                          func()
+	// lapse ages a hand-out past PullAckWait.
+	lapse func(*testing.T, uint)
 	// observedAt, when set, is the primary's observation time for every
 	// read, as when concurrent reads are answered from one DM snapshot.
 	observedAt time.Time
@@ -43,11 +46,25 @@ func testDigest(x any) h.Digest {
 	}
 	return sha256.Sum256(b)
 }
-func (f *dispatchFixture) Verify(_ context.Context, op h.Operation, env any) (h.Digest, error) {
+func (f *dispatchFixture) Verify(_ context.Context, op h.Operation, env any, prior h.Digest) (h.Digest, error) {
 	if f.deny {
 		return h.Digest{}, errControlDeferred
 	}
-	return testDigest(env), nil
+	// As in production: only a fresh envelope needs its window.
+	var until time.Time
+	switch v := env.(type) {
+	case h.Envelope[h.Intent]:
+		until = v.ValidUntil
+	case h.Envelope[h.Decision]:
+		until = v.ValidUntil
+	case h.Envelope[h.Settlement]:
+		until = v.ValidUntil
+	}
+	d := testDigest(env)
+	if d != prior && !until.IsZero() && !until.After(time.Now()) {
+		return h.Digest{}, errControlDeferred
+	}
+	return d, nil
 }
 func (f *dispatchFixture) Sign(_ context.Context, op h.Operation, to h.Producer, env any) (h.Digest, error) {
 	if f.failSign {
@@ -75,7 +92,7 @@ func (f *dispatchFixture) ProveSettlement(_ context.Context, in h.Envelope[h.Set
 	return nil
 }
 func (f *dispatchFixture) ReadDispatch(ctx context.Context, r h.ReserveRequest, c Command) (DispatchObservation, error) {
-	f.reads++
+	f.reads.Add(1)
 	if f.duringRead != nil {
 		f.duringRead()
 	}
@@ -96,6 +113,10 @@ func newDispatchFixture(t *testing.T) *dispatchFixture {
 	f := &dispatchFixture{ctx: ctx, db: api.RDB.DB(ctx), gate: dispatchGate{TenantId: "acme", Incarnation: 1, Epoch: 17, Revision: 3, Sequence: 1, State: h.GateOpen}}
 	f.DispatchStore = &DispatchStore{API: api, Authority: f, Primary: f}
 	require.NoError(t, f.db.Create(&f.gate).Error)
+	f.lapse = func(t *testing.T, id uint) {
+		t.Helper()
+		require.NoError(t, f.db.Model(&Command{}).Where("id = ?", id).UpdateColumn("sent_time", time.Now().Add(-2*PullAckWait)).Error)
+	}
 	f.request.Certificate.Producer = h.Producer{BootID: "holder"}
 	f.request.ValidUntil = time.Now().Add(time.Minute)
 	f.request.Body = h.ReserveRequest{Binding: f.gate.binding(uuid.NewString()), CommandToken: c.Token, Transport: h.MQTT, Site: h.SiteMQTT}
@@ -246,7 +267,7 @@ func TestDispatchPrimaryRequiredDespiteCachedVerdict(t *testing.T) {
 	f.pending = true
 	_, err = f.ReserveDispatch(f.ctx, f.request)
 	require.ErrorIs(t, err, errControlDeferred)
-	require.Equal(t, 1, f.reads)
+	require.EqualValues(t, 1, f.reads.Load())
 	f.pending = false
 	f.duringRead = func() {
 		_, err := f.Seal(f.ctx, f.seal)
@@ -271,7 +292,7 @@ func TestDispatchGrantInspection(t *testing.T) {
 func TestDispatchGuardRejectsOldWriter(t *testing.T) {
 	require.Contains(t, handoffSource(), "AND a.xmin = pg_current_xact_id()::xid")
 	require.Contains(t, handoffSource(), "AND a.winning_nonce = NEW.dispatch_nonce")
-	require.Equal(t, "a1eaed0b0f7c66b6376c7d13d65b570179858cff5764ffa686cdad14e6817239", fmt.Sprintf("%x", sha256.Sum256([]byte(handoffSource()))))
+	require.Equal(t, "0181e5c546366db74ec7fca2f410db32d6852858590ad1e8e26190afece3dacd", fmt.Sprintf("%x", sha256.Sum256([]byte(handoffSource()))))
 }
 
 func TestDispatchAuthenticationAndRollback(t *testing.T) {
@@ -281,7 +302,7 @@ func TestDispatchAuthenticationAndRollback(t *testing.T) {
 	require.Error(t, err)
 	_, err = f.Seal(f.ctx, f.seal)
 	require.Error(t, err)
-	require.Zero(t, f.reads)
+	require.Zero(t, f.reads.Load())
 	f.deny = false
 	require.NoError(t, f.db.Exec("CREATE TRIGGER lost BEFORE UPDATE ON commands BEGIN SELECT RAISE(IGNORE); END").Error)
 	_, err = f.ReserveDispatch(f.ctx, f.request)
@@ -301,7 +322,15 @@ func TestDispatchAuthenticationAndRollback(t *testing.T) {
 	get.Certificate.Producer.BootID = "other"
 	_, err = f.GetDispatchAttempt(f.ctx, get)
 	require.Error(t, err)
-	require.Error(t, f.API.CheckDispatchHandoff(f.ctx, &Command{}, a.WinningNonce))
+	// The reserved command itself, with its fresh verdict, is refused only
+	// because this legacy caller has no reservation participant.
+	held := loadOrFail(t, f.API, f.ctx, a.CommandID)
+	var r dispatchReservation
+	require.NoError(t, f.db.Where("command_id = ?", a.CommandID).Take(&r).Error)
+	require.ErrorIs(t, f.API.CheckDispatchHandoff(f.ctx, &r.Original, a.WinningNonce), errControlDeferred)
+	require.Equal(t, CommandSent.String(), held.Status)
+	bound := context.WithValue(f.ctx, dispatchClaimKey{}, &reservationClaim{})
+	require.NoError(t, f.API.CheckDispatchHandoff(bound, &r.Original, a.WinningNonce))
 	require.NoError(t, f.db.Model(&dispatchReservation{}).Where("command_id = ?", a.CommandID).UpdateColumn("start_before", time.Now().Add(-time.Hour)).Error)
 	require.NoError(t, f.RecoverExpired(f.ctx, a.Request.Binding))
 	require.Equal(t, CommandQueued.String(), loadOrFail(t, f.API, f.ctx, a.CommandID).Status)
@@ -345,10 +374,16 @@ func TestDispatchBrokerBeforeConfirmation(t *testing.T) {
 	require.NoError(t, right.Consume(func(time.Duration) error { return nil }))
 	_, err = f.SettleDispatch(f.ctx, h.Envelope[h.Settlement]{Certificate: send.Certificate, Body: h.Settlement{Attempt: broker, SendHash: testDigest(send), Outcome: h.ConfirmedHandoff, EvidenceHash: h.Digest{1}}})
 	require.NoError(t, err)
-	adapter := f.reserve(t).Body.Attempts[0]
+	confirm := f.reserve(t)
+	adapter := confirm.Body.Attempts[0]
 	require.NotEqual(t, broker.ReservationID, adapter.ReservationID)
 	require.NotEqual(t, broker.WinningNonce, adapter.WinningNonce)
 	require.EqualValues(t, 2, adapter.Number)
+	// The verdict still names the broker's nonce, the confirmation's own
+	// claim evidence. No worker has refreshed it for the new one.
+	right, err = f.BeginSend(f.ctx, confirm)
+	require.NoError(t, err)
+	require.NoError(t, right.Consume(func(time.Duration) error { return nil }))
 }
 
 func TestDispatchLimitsUnderGate(t *testing.T) {
@@ -406,4 +441,257 @@ func TestDispatchGateActivationReadback(t *testing.T) {
 	op.Authorization = []byte("release")
 	require.NoError(t, api.RDB.DB(ctx).Where("tenant_id = ?", "acme").Delete(&dispatchGate{}).Error)
 	require.ErrorIs(t, apply(), errControlDeferred)
+}
+
+func (f *dispatchFixture) settle(t *testing.T, send h.Envelope[h.Send], outcome h.Outcome, hash h.Digest) {
+	t.Helper()
+	status, err := f.SettleDispatch(f.ctx, h.Envelope[h.Settlement]{Certificate: send.Certificate,
+		Body: h.Settlement{Attempt: send.Body.Attempts[0], SendHash: hash, Outcome: outcome, EvidenceHash: h.Digest{1}}})
+	require.NoError(t, err)
+	require.Equal(t, h.AttemptState(outcome), status.Body.State)
+}
+
+// repull hands the command out once over HTTP, lets its acknowledgement
+// lapse, and reserves the re-pull.
+func (f *dispatchFixture) repull(t *testing.T) (Command, h.Envelope[h.Send]) {
+	t.Helper()
+	f.request.Body.Transport, f.request.Body.Site = h.HTTPPull, h.SiteHTTPPull
+	first := f.reserve(t)
+	_, err := f.BeginSend(f.ctx, first)
+	require.NoError(t, err)
+	f.settle(t, first, h.ConfirmedHandoff, testDigest(first))
+	a := first.Body.Attempts[0]
+	f.lapse(t, a.CommandID)
+	before := *loadOrFail(t, f.API, f.ctx, a.CommandID)
+	f.request.Body.Binding.RequestID = uuid.NewString()
+	f.request.Body.PreviousNonce = a.WinningNonce
+	return before, f.reserve(t)
+}
+
+// inBatch makes the command part of a new batch before it is reserved.
+func (f *dispatchFixture) inBatch(t *testing.T, tokens ...string) *CommandBatch {
+	t.Helper()
+	batch := seedBatchWithCommands(t, f.API, f.ctx, "fleet", nil)
+	require.NoError(t, f.db.Model(&Command{}).Where("token IN ?", tokens).
+		UpdateColumns(map[string]any{"batch_id": batch.ID, "batch_token": batch.Token}).Error)
+	return batch
+}
+
+func TestDispatchRepullBeginsAndCompensates(t *testing.T) {
+	f := newDispatchFixture(t)
+	before, send := f.repull(t)
+	// Never begun: the command keeps the one hand-out it really had.
+	f.settle(t, send, h.DefinitiveNoSend, h.Digest{})
+	after := loadOrFail(t, f.API, f.ctx, before.ID)
+	require.Equal(t, CommandSent.String(), after.Status)
+	require.True(t, before.SentTime.Time.Equal(after.SentTime.Time))
+	require.Equal(t, before.DeliveryAttempts, after.DeliveryAttempts)
+	require.Equal(t, send.Body.Attempts[0].WinningNonce, after.DispatchNonce.String, "a spent nonce stays spent")
+	f.request.Body.Binding.RequestID = uuid.NewString()
+	f.request.Body.PreviousNonce = after.DispatchNonce.String
+	_, err := f.BeginSend(f.ctx, f.reserve(t))
+	require.NoError(t, err)
+}
+
+func TestDispatchCompensationHonoursCancelledBatch(t *testing.T) {
+	for _, repull := range []bool{false, true} {
+		t.Run(fmt.Sprint("repull=", repull), func(t *testing.T) {
+			f := newDispatchFixture(t)
+			batch := f.inBatch(t, "command")
+			var send h.Envelope[h.Send]
+			if repull {
+				_, send = f.repull(t)
+			} else {
+				send = f.reserve(t)
+			}
+			_, err := f.API.CancelCommandBatch(f.ctx, batch)
+			require.NoError(t, err)
+			_, err = f.Seal(f.ctx, f.seal)
+			require.NoError(t, err)
+			got := loadOrFail(t, f.API, f.ctx, send.Body.Attempts[0].CommandID)
+			require.Equal(t, CommandCancelled.String(), got.Status)
+			require.Equal(t, OutcomeNotDelivered.String(), got.Outcome.String)
+			require.False(t, got.SentTime.Valid)
+		})
+	}
+}
+
+// A membership change moves only the coverage epoch, and places no claim.
+func TestDispatchReopenCoverageOnly(t *testing.T) {
+	f := newDispatchFixture(t)
+	require.NoError(t, f.db.Model(&dispatchGate{}).Where("tenant_id = ?", "acme").UpdateColumns(map[string]any{"generation": 7, "coverage_epoch": 4}).Error)
+	drain, err := f.Seal(f.ctx, f.seal)
+	require.NoError(t, err)
+	commit := f.decision(h.Committed)
+	commit.Body.DrainedHash = testDigest(drain)
+	for _, floor := range [][2]int64{{7, 4}, {6, 5}, {8, 3}} {
+		commit.Body.Generation, commit.Body.CoverageEpoch = floor[0], floor[1]
+		require.ErrorIs(t, f.Reopen(f.ctx, commit), errControlDeferred, "floor %v", floor)
+	}
+	commit.Body.Generation, commit.Body.CoverageEpoch = 7, 5
+	require.NoError(t, f.Reopen(f.ctx, commit))
+	_, err = f.ReserveDispatch(f.ctx, h.Envelope[h.ReserveRequest]{Certificate: f.request.Certificate, ValidUntil: f.request.ValidUntil,
+		Body: h.ReserveRequest{Binding: func() h.Binding { b := f.gate.binding(uuid.NewString()); b.GateSequence = 2; return b }(),
+			CommandToken: "command", Transport: h.MQTT, Site: h.SiteMQTT}})
+	require.ErrorIs(t, err, errControlDeferred, "evidence from before the membership change")
+}
+
+// The same instant is the same instant, whatever clock reading or zone the
+// caller's decoder left on it.
+func TestDispatchComparesInstants(t *testing.T) {
+	f := newDispatchFixture(t)
+	zone := time.FixedZone("", 0)
+	send := f.reserve(t)
+	a := &send.Body.Attempts[0]
+	a.StartBefore, a.CreatedAt = a.StartBefore.In(zone), a.CreatedAt.In(zone)
+	a.Admission.ObservedAt, a.Admission.ValidUntil = a.Admission.ObservedAt.In(zone), a.Admission.ValidUntil.In(zone)
+	moved := send
+	moved.Body.Attempts = []h.Attempt{*a}
+	moved.Body.Attempts[0].StartBefore = a.StartBefore.Add(time.Microsecond)
+	_, err := f.BeginSend(f.ctx, moved)
+	require.ErrorIs(t, err, errControlDeferred)
+	_, err = f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	f.settle(t, send, h.ConfirmedHandoff, testDigest(send))
+	f.seal.Body.LeaseUntil = time.Now().Add(time.Hour) // With a monotonic reading.
+	_, err = f.Seal(f.ctx, f.seal)
+	require.NoError(t, err)
+	wrong := f.decision(h.Cancelled)
+	wrong.Body.Intent.LeaseUntil = f.seal.Body.LeaseUntil.Add(time.Nanosecond)
+	require.ErrorIs(t, f.Reopen(f.ctx, wrong), errControlDeferred)
+	require.NoError(t, f.Reopen(f.ctx, f.decision(h.Cancelled)))
+}
+
+// A drain can outlast the seal's signature window. The stored envelope still
+// resumes it, from whichever DM pod holds it; an expired new seal never starts.
+func TestDispatchExpiredSealResumes(t *testing.T) {
+	f := newDispatchFixture(t)
+	f.seal.ValidUntil = time.Now().Add(-time.Second)
+	_, err := f.Seal(f.ctx, f.seal)
+	require.ErrorIs(t, err, errControlDeferred)
+	send := f.reserve(t)
+	_, err = f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	f.seal.ValidUntil = time.Now().Add(300 * time.Millisecond)
+	_, err = f.Seal(f.ctx, f.seal)
+	require.ErrorIs(t, err, ErrDrainPending)
+	require.Eventually(t, func() bool { return !f.seal.ValidUntil.After(time.Now()) }, 5*time.Second, 10*time.Millisecond)
+	other := f.seal
+	other.Body.ScopeHash[0]++
+	_, err = f.Seal(f.ctx, other)
+	require.ErrorIs(t, err, errControlDeferred)
+	report := h.Envelope[h.Settlement]{Certificate: send.Certificate, ValidUntil: time.Now().Add(300 * time.Millisecond),
+		Body: h.Settlement{Attempt: send.Body.Attempts[0], SendHash: testDigest(send), Outcome: h.ConfirmedHandoff, EvidenceHash: h.Digest{1}}}
+	_, err = f.SettleDispatch(f.ctx, report)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return !report.ValidUntil.After(time.Now()) }, 5*time.Second, 10*time.Millisecond)
+	_, err = f.SettleDispatch(f.ctx, report)
+	require.NoError(t, err, "an outbox retry of a stored settlement")
+	drain, err := f.Seal(f.ctx, f.seal)
+	require.NoError(t, err)
+	require.Equal(t, testDigest(f.seal), drain.Body.SealHash)
+}
+
+func TestDispatchReserveReplayCountsDown(t *testing.T) {
+	f := newDispatchFixture(t)
+	first, err := f.ReserveDispatch(f.ctx, f.request)
+	require.NoError(t, err)
+	var again h.Envelope[h.Reservation]
+	require.Eventually(t, func() bool {
+		again, err = f.ReserveDispatch(f.ctx, f.request)
+		return err != nil || again.Body.Remaining <= first.Body.Remaining-20*time.Millisecond
+	}, 5*time.Second, 25*time.Millisecond, "a replay renewed the start budget")
+	require.NoError(t, err)
+	require.Equal(t, first.Body.Attempt, again.Body.Attempt)
+	require.Positive(t, again.Body.Remaining)
+}
+
+func TestDispatchSettleAfterRevocation(t *testing.T) {
+	f := newDispatchFixture(t)
+	send := f.reserve(t)
+	_, err := f.Seal(f.ctx, f.seal)
+	require.NoError(t, err)
+	late := h.Envelope[h.Settlement]{Certificate: send.Certificate, Body: h.Settlement{Attempt: send.Body.Attempts[0], Outcome: h.ConfirmedHandoff, EvidenceHash: h.Digest{1}}}
+	_, err = f.SettleDispatch(f.ctx, late)
+	require.ErrorIs(t, err, errControlDeferred, "a revoked attempt was never handed off")
+	late.Body.Outcome = h.DefinitiveNoSend
+	late.Certificate.Producer.BootID = "other"
+	_, err = f.SettleDispatch(f.ctx, late)
+	require.ErrorIs(t, err, errControlDeferred)
+	for range 2 {
+		f.settle(t, send, h.DefinitiveNoSend, h.Digest{})
+	}
+}
+
+// Nothing may record NOT_DELIVERED, requeue, or call stranded a command whose
+// transmission is still unresolved.
+func TestDispatchOutstandingCommandIsLeftAlone(t *testing.T) {
+	f := newDispatchFixture(t)
+	f.request.Body.Transport, f.request.Body.Site = h.HTTPPull, h.SiteHTTPPull
+	batch := f.inBatch(t, "command")
+	send := f.reserve(t)
+	a := send.Body.Attempts[0]
+	_, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Model(&Command{}).Where("id = ?", a.CommandID).UpdateColumns(map[string]any{
+		"sent_time": time.Now().Add(-time.Hour), "delivery_attempts": DefaultPullMaxAttempts}).Error)
+	stranded := func() int {
+		found, _, err := f.API.StrandedSentCommands(f.ctx, StrandedCursor{}, time.Now(), 10)
+		require.NoError(t, err)
+		return len(found)
+	}
+	_, moved, err := f.API.ParkClaim(f.ctx, a.Request.CommandToken, a.WinningNonce)
+	require.NoError(t, err)
+	require.False(t, moved)
+	failed, err := f.API.FailUnacknowledgedPulls(f.ctx, "", time.Now())
+	require.NoError(t, err)
+	require.Zero(t, failed)
+	require.Zero(t, stranded())
+	_, err = f.API.CancelCommandBatch(f.ctx, batch)
+	require.NoError(t, err)
+	_, moved, err = f.API.ParkClaim(f.ctx, a.Request.CommandToken, a.WinningNonce)
+	require.NoError(t, err)
+	require.False(t, moved)
+	require.Equal(t, CommandSent.String(), loadOrFail(t, f.API, f.ctx, a.CommandID).Status)
+	// Once resolved, the same calls act.
+	f.settle(t, send, h.ConfirmedHandoff, testDigest(send))
+	require.Equal(t, 1, stranded())
+	status, moved, err := f.API.ParkClaim(f.ctx, a.Request.CommandToken, a.WinningNonce)
+	require.NoError(t, err)
+	require.True(t, moved)
+	require.Equal(t, CommandCancelled, status)
+}
+
+// An adapter that held the command but never sent it, because its short
+// authorization ran out or its pod is stopping, gives the command back. It
+// publishes no answer, so the queue is the only thing that sends it again.
+func TestDispatchAdapterForgoneSendRequeues(t *testing.T) {
+	for _, begun := range []bool{false, true} {
+		t.Run(fmt.Sprint("begun=", begun), func(t *testing.T) {
+			f := newDispatchFixture(t)
+			broker := f.reserve(t)
+			_, err := f.BeginSend(f.ctx, broker)
+			require.NoError(t, err)
+			f.settle(t, broker, h.ConfirmedHandoff, testDigest(broker))
+			f.request.Body.Transport, f.request.Body.Site = h.LPWAN, h.SiteLPWAN
+			f.request.Body.Binding.RequestID = uuid.NewString()
+			f.request.Body.PreviousNonce = broker.Body.Attempts[0].WinningNonce
+			send := f.reserve(t)
+			var hash h.Digest
+			if begun {
+				_, err = f.BeginSend(f.ctx, send)
+				require.NoError(t, err)
+				hash = testDigest(send)
+			}
+			f.settle(t, send, h.DefinitiveNoSend, hash)
+			a := send.Body.Attempts[0]
+			got := loadOrFail(t, f.API, f.ctx, a.CommandID)
+			require.Equal(t, CommandQueued.String(), got.Status)
+			require.False(t, got.SentTime.Valid)
+			f.request.Body = h.ReserveRequest{Binding: f.gate.binding(uuid.NewString()), CommandToken: "command",
+				PreviousNonce: a.WinningNonce, Transport: h.MQTT, Site: h.SiteMQTT}
+			_, err = f.BeginSend(f.ctx, f.reserve(t))
+			require.NoError(t, err)
+		})
+	}
 }

@@ -292,6 +292,17 @@ BEGIN
  OLD.origin_class, OLD.control_kind, OLD.control_writer, OLD.batch_id, OLD.batch_token) THEN
  RAISE EXCEPTION 'cannot move protected command' USING ERRCODE = '40001';
  END IF;
+ IF TG_OP = 'UPDATE' AND OLD.status = 'SENT' AND NEW.status = 'SENT'
+ AND OLD.delivered_time IS NULL AND NEW.delivered_time IS NULL
+ AND NEW.dispatch_nonce = OLD.dispatch_nonce AND NEW.delivery_attempts = OLD.delivery_attempts - 1
+ AND EXISTS (SELECT FROM "command-delivery".command_dispatch_reservations a
+ CROSS JOIN LATERAL (SELECT a.attempt::jsonb AS doc, a.original::jsonb AS before) x
+ WHERE a.tenant_id=OLD.tenant_id AND a.command_id=OLD.id AND a.state='NOT_SENT'
+ AND a.winning_nonce=OLD.dispatch_nonce AND a.xmin = pg_current_xact_id()::xid
+ AND x.doc->>'PreviousStatus' = 'SENT' AND x.doc#>>'{Request,Site}' = 'HTTP_PULL'
+ AND (x.before#>>'{SentTime,Time}')::timestamptz = NEW.sent_time) THEN
+ RETURN NEW;
+ END IF;
  IF OLD.status = 'SENT' AND NEW.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce
  AND NEW.sent_time IS NOT DISTINCT FROM OLD.sent_time
  AND NEW.delivery_attempts IS NOT DISTINCT FROM OLD.delivery_attempts

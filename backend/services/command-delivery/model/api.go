@@ -1469,9 +1469,10 @@ func (api *Api) ParkClaim(ctx context.Context, token, nonce string) (CommandStat
 // stopCancelledBatchCommand settles a still-owned SENT command when its batch
 // has been called off. The caller's predicate also applies to this terminal write.
 func (api *Api) stopCancelledBatchCommand(ctx context.Context, where string, args []any) (bool, error) {
-	stopped := api.RDB.DB(ctx).Model(&Command{}).
+	q := api.RDB.DB(ctx).Model(&Command{}).
 		Where(where, args...).
-		Where("status = ? AND batch_id IN (?)", CommandSent.String(), api.cancelledBatchIds(ctx)).
+		Where("status = ? AND batch_id IN (?)", CommandSent.String(), api.cancelledBatchIds(ctx))
+	stopped := api.withoutOutstanding(ctx, q).
 		Updates(terminalUpdate(CommandCancelled, OutcomeNotDelivered, map[string]any{
 			"sent_time": sql.NullTime{},
 		}))
@@ -1527,10 +1528,17 @@ func (api *Api) releasableClaim(ctx context.Context, where string, args []any) *
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
 		Where("(batch_id IS NULL OR EXISTS (?))", api.lockedLiveBatch(ctx))
-	if api.checksControl() {
-		q = q.Where("NOT EXISTS (?)", outstandingCommand(api.RDB.DB(ctx)))
+	return api.withoutOutstanding(ctx, q)
+}
+
+// withoutOutstanding skips a command whose transmission is unresolved. Whether
+// it went out is not known yet, so nothing may requeue it or record it as
+// not delivered.
+func (api *Api) withoutOutstanding(ctx context.Context, q *gorm.DB) *gorm.DB {
+	if !api.checksControl() {
+		return q
 	}
-	return q
+	return q.Where("NOT EXISTS (?)", outstandingCommand(api.RDB.DB(ctx)))
 }
 
 // retireClaim reports the actual landing so the reconciler can distinguish a

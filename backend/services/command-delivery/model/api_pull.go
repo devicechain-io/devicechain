@@ -453,7 +453,7 @@ func (api *Api) FailUnacknowledgedPulls(ctx context.Context, deviceToken string,
 	if deviceToken != "" {
 		tx = tx.Where("device_token = ?", deviceToken)
 	}
-	res := tx.Updates(terminalUpdate(CommandFailed, OutcomeNotDelivered, map[string]any{
+	res := api.withoutOutstanding(ctx, tx).Updates(terminalUpdate(CommandFailed, OutcomeNotDelivered, map[string]any{
 		"error": sql.NullString{String: PullUnacknowledgedReason, Valid: true},
 	}))
 	if res.Error != nil {

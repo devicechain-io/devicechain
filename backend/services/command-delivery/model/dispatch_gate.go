@@ -21,11 +21,16 @@ import (
 // DispatchAuthority is the local slice 4A boundary. Verify checks the signed
 // typed envelope, UM certificate, current lifecycle, audience, workload, site
 // and command:claim where applicable. Sign fills only the envelope metadata.
-// Both return the canonical signed digest. Neither may perform RPC under lock.
+// Both return the canonical signed digest. None of them may perform RPC under
+// the gate lock.
+// prior is the digest of the stored receipt this envelope would occupy, or
+// zero if there is none. An authentic envelope with that digest is an exact
+// replay and stays valid after its window: a drain can outlast the seal's, and
+// an outbox retries a stored settlement. Only a fresh envelope needs its window.
 // ProveSettlement must exclude further sender capability for terminal reports
 // and require independent reconciliation after UNKNOWN or loss of the holder.
 type DispatchAuthority interface {
-	Verify(context.Context, h.Operation, any) (h.Digest, error)
+	Verify(ctx context.Context, op h.Operation, envelope any, prior h.Digest) (h.Digest, error)
 	Sign(context.Context, h.Operation, h.Producer, any) (h.Digest, error)
 	ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error
 }
@@ -95,18 +100,45 @@ func (g dispatchGate) binding(request string) h.Binding {
 		DMErasureEpoch: g.DMErasureEpoch, CDErasureEpoch: g.CDErasureEpoch, GateSequence: g.Sequence, RequestID: request}
 }
 
-func (s *DispatchStore) verify(ctx context.Context, b h.Binding, op h.Operation, envelope any) (h.Digest, error) {
+// verify names the receipt phase whose exact replay may be answered, or none.
+// The digest is compared again with the receipt under the gate lock.
+func (s *DispatchStore) verify(ctx context.Context, b h.Binding, op h.Operation, phase string, envelope any) (h.Digest, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	id, err := uuid.Parse(b.RequestID)
 	if s == nil || s.API == nil || s.Authority == nil || !s.API.checksControl() || !ok || tenant == "" || tenant != b.Activation.Tenant || core.IsSystemContext(ctx) ||
 		err != nil || id == uuid.Nil || id.String() != b.RequestID || b.Incarnation == 0 || b.GateSequence <= 0 || b.DMErasureEpoch < 0 || b.CDErasureEpoch < 0 {
 		return h.Digest{}, errControlDeferred
 	}
-	d, err := s.Authority.Verify(ctx, op, envelope)
+	var prior h.Digest
+	if phase != "" {
+		r, err := receiptAt(s.API.RDB.DB(ctx), b, phase)
+		if err == nil {
+			prior = h.Digest(r.Digest)
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return h.Digest{}, errors.Join(errControlDeferred, err)
+		}
+	}
+	d, err := s.Authority.Verify(ctx, op, envelope, prior)
 	if err != nil || d == (h.Digest{}) {
 		return h.Digest{}, errors.Join(errControlDeferred, err)
 	}
 	return d, nil
+}
+
+// sameIntent and sameAttempt compare instants, not the clock reading or zone
+// pointer a caller's copy happens to carry.
+func sameIntent(a, b h.Intent) bool {
+	a.LeaseUntil, b.LeaseUntil = a.LeaseUntil.UTC(), b.LeaseUntil.UTC()
+	return a == b
+}
+
+func sameAttempt(a, b h.Attempt) bool {
+	for _, x := range []*h.Attempt{&a, &b} {
+		for _, at := range []*time.Time{&x.CreatedAt, &x.StartBefore, &x.Admission.ObservedAt, &x.Admission.ValidUntil} {
+			*at = at.UTC()
+		}
+	}
+	return a == b
 }
 
 func requestAt(tx *gorm.DB, b h.Binding) *gorm.DB {
@@ -208,7 +240,7 @@ func (s *DispatchStore) Seal(ctx context.Context, in h.Envelope[h.Intent]) (h.En
 	var out h.Envelope[h.Drained]
 	i := in.Body
 	b := i.Binding
-	hash, err := s.verify(ctx, b, h.OpSeal, in)
+	hash, err := s.verify(ctx, b, h.OpSeal, string(h.OpSeal), in)
 	if err != nil || i.OperationSequence <= 0 || i.RequestHash == (h.Digest{}) || i.ActorHash == (h.Digest{}) || i.ScopeHash == (h.Digest{}) {
 		return out, errors.Join(errControlDeferred, err)
 	}
@@ -240,7 +272,7 @@ func (s *DispatchStore) Seal(ctx context.Context, in h.Envelope[h.Intent]) (h.En
 		if g.State == h.GateDrained {
 			return nil
 		}
-		if err := revokeReserved(tx, g, false); err != nil {
+		if err := s.revokeReserved(tx, g, false); err != nil {
 			return err
 		}
 		var n int64
@@ -286,7 +318,7 @@ func (s *DispatchStore) Seal(ctx context.Context, in h.Envelope[h.Intent]) (h.En
 func (s *DispatchStore) Reopen(ctx context.Context, in h.Envelope[h.Decision]) error {
 	d := in.Body
 	b := d.Intent.Binding
-	hash, err := s.verify(ctx, b, h.OpDecision, in)
+	hash, err := s.verify(ctx, b, h.OpDecision, string(h.OpDecision), in)
 	if err != nil {
 		return err
 	}
@@ -301,16 +333,21 @@ func (s *DispatchStore) Reopen(ctx context.Context, in h.Envelope[h.Decision]) e
 		seal, err := receiptAt(tx, b, string(h.OpSeal))
 		var intent h.Envelope[h.Intent]
 		if err != nil || g.IntentID != b.RequestID || h.Digest(seal.Digest) != d.SealHash ||
-			json.Unmarshal([]byte(seal.Envelope), &intent) != nil || intent.Body != d.Intent {
+			json.Unmarshal([]byte(seal.Envelope), &intent) != nil || !sameIntent(intent.Body, d.Intent) {
 			return errors.Join(errControlDeferred, err)
 		}
 		switch d.Kind {
 		case h.Committed:
 			drain, err := receiptAt(tx, b, string(h.OpDrained))
-			// A committed hold bumps DM's claim head, so the new floor must
-			// move past the one installed by the previous decision. Evidence
-			// observed before this hold can then never satisfy the gate.
-			if err != nil || g.State != h.CommitRequires || d.DrainedHash != h.Digest(drain.Digest) || d.ClaimToken == "" || d.Generation <= g.Generation || d.CoverageEpoch < g.CoverageEpoch {
+			// Every commit bumps DM's claim head, so the new floor must move
+			// past the one installed by the previous decision. Evidence
+			// observed before it can then never satisfy the gate. A claim
+			// change moves the generation, a membership change only the
+			// coverage epoch. Only a placement has a claim token, and the
+			// intent does not say which this is, so CD cannot require one.
+			if err != nil || g.State != h.CommitRequires || d.DrainedHash != h.Digest(drain.Digest) ||
+				d.Generation < g.Generation || d.CoverageEpoch < g.CoverageEpoch ||
+				d.Generation == g.Generation && d.CoverageEpoch == g.CoverageEpoch {
 				return errors.Join(errControlDeferred, err)
 			}
 			g.Generation, g.CoverageEpoch = d.Generation, d.CoverageEpoch
@@ -348,10 +385,10 @@ func (s *DispatchStore) RecoverExpired(ctx context.Context, b h.Binding) error {
 	if !ok || tenant != b.Activation.Tenant || core.IsSystemContext(ctx) || s.API == nil || !s.API.checksControl() {
 		return errControlDeferred
 	}
-	return s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error { return revokeReserved(tx, g, true) })
+	return s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error { return s.revokeReserved(tx, g, true) })
 }
 
-func revokeReserved(tx *gorm.DB, g dispatchGate, expiredOnly bool) error {
+func (s *DispatchStore) revokeReserved(tx *gorm.DB, g dispatchGate, expiredOnly bool) error {
 	q := tx.Where("tenant_id = ? AND state = ?", g.TenantId, h.Reserved)
 	if expiredOnly {
 		now, err := rdb.WallNow(tx, time.Now)
@@ -368,7 +405,7 @@ func revokeReserved(tx *gorm.DB, g dispatchGate, expiredOnly bool) error {
 		if err := transitionAttempt(tx, r, h.NotSent, nil); err != nil {
 			return err
 		}
-		if err := repairCancelled(tx, r); err != nil {
+		if err := s.repairCancelled(tx, r); err != nil {
 			return err
 		}
 	}
