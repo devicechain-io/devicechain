@@ -395,6 +395,7 @@ READERS = [
     ("backend/tools/docsgql", "sdlcompat", [SDL], [], "sdlcompat/sdlcompat_test.go:17"),
     ("backend/tools/docsgql", "sdldesc", [SDL, "backend/services/**/*.go", "docs/**"], [], "sdldesc/sdldesc_test.go:18,241, sdldesc/preview_test.go (versioning-policy and graphql-api pages, all locales)"),
     ("backend/tools/docsgql", "apicompat/jsonschema", ["backend/k8s/config/crd/bases/**"], [], "apicompat/jsonschema/jsonschema_test.go:239"),
+    ("backend/tools/docsgql", "cmd/apicompat", ["backend/k8s/config/crd/bases/**", "backend/k8s/api/**"], [], "cmd/apicompat/instance_test.go (the Instance CRD and its Go types)"),
     # export runs `go test` in backend/core/natsauth through go.work.
     ("backend/tools/docsgql", "apicompat/export", ["backend/core/**", "go.work"], [], "apicompat/export/export.go:46"),
     ("backend/tools/playground", ".", [

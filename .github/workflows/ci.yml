@@ -4275,9 +4275,11 @@ jobs:
       - name: Device topic layout is compatible with the last release
         run: hack/check-schema-compat.sh topics
 
-      # Report only: Helm values and the Instance CRDs are not covered by the versioning
-      # policy. A change prints here and never fails; it belongs in the release highlights.
-      - name: Helm values schema and Instance CRD changes (report only)
+      - name: Instance v1 CRD is compatible with its baseline
+        run: hack/check-schema-compat.sh instance-v1
+
+      # Helm values and other CRD versions are reported for the release highlights.
+      - name: Helm values schema and other CRD changes (report only)
         run: hack/check-schema-compat.sh reports
 
       # The C# SDK. The analyzer is the mechanism (a public symbol in neither PublicAPI file
