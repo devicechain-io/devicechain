@@ -166,6 +166,10 @@ type Adapter struct {
 	opts      Options
 	inFlight  *tenantflight.Limit
 
+	// The draft reservation path requires the authenticated CD client and
+	// proofs. New keeps the shipped SHADOW adapter on the existing claimer.
+	reservations *reservationDispatch
+
 	ctx      context.Context
 	cancel   context.CancelFunc
 	messages chan messaging.Message
@@ -433,6 +437,28 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 		return
 	}
 
+	if a.reservations != nil {
+		queueID, sendErr, err := a.enqueueReserved(ctx, j, target, ident, params)
+		if err != nil {
+			a.count(ResultClaimFailed)
+			log.Warn().Err(err).Str("tenant", tenant).Str("command", j.token).
+				Msg("LPWAN reservation dispatch could not complete.")
+			return
+		}
+		if errors.Is(sendErr, errSendForgone) {
+			// CD holds the settled attempt and may dispatch the live command again
+			// under a new nonce. This envelope's nonce is spent, so a redelivery
+			// could only be refused, and an answer would fail the command for good.
+			a.count(ResultClaimFailed)
+			log.Debug().Str("tenant", tenant).Str("command", j.token).
+				Msg("Did not start an LPWAN enqueue inside its authorization; returned the command to command-delivery.")
+			ack(msg)
+			return
+		}
+		a.finishEnqueue(ctx, msg, j, params, integration, pendEUI, deviceRef, queueID, sendErr)
+		return
+	}
+
 	nonce, won, err := a.claimer.ClaimDispatch(ctx, tenant, j.token, j.nonce)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -468,9 +494,17 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 	}
 	queueID, err := a.sender.Enqueue(sendCtx, target, ident, params, j.expires)
 	cancel()
+	a.finishEnqueue(ctx, msg, j, params, integration, pendEUI, deviceRef, queueID, err)
+}
+
+func (a *Adapter) finishEnqueue(ctx context.Context, msg messaging.Message, j *job, params Params, integration, pendEUI, deviceRef, queueID string, err error) {
+	if errors.Is(err, errEnqueueExpired) {
+		a.refuse(msg, j, ResultRefusedExpired, ReasonExpired, errEnqueueExpired.Error())
+		return
+	}
 	if err != nil {
 		var se *SendError
-		if !errors.As(err, &se) {
+		if !errors.As(err, &se) || (se.Reach != cmddownlink.ReachUnsent && se.Reach != cmddownlink.ReachUnanswered) {
 			// An implementation that did not classify: it may have reached the wire.
 			se = &SendError{Reach: cmddownlink.ReachUnanswered, Text: "the downlink could not be completed"}
 		}

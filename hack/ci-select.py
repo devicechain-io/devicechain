@@ -263,6 +263,12 @@ READERS = [
     # core/core: the production-hardening page (hardening_docs_test.go:19); functionalareas*.go
     # name ".." only in a comment about os.ReadDir.
     ("backend/core", "core", ["docs/docs/deployment/production-hardening.md"], [], "core/hardening_docs_test.go:19"),
+    # The claims bridge contract pins each owner's released trigger-function source by hashing
+    # the frozen migration files that define it.
+    ("backend/core", "controljournal", [
+        "backend/services/device-management/schema/migration_*.go",
+        "backend/services/command-delivery/model/migration_*.go",
+    ], NONTEST, "controljournal/activation_proof_test.go:97"),
     # functionalarea: the services list, release.yml's ko modules and their RUNBOOK.md, the operator,
     # the chart helpers and Chart.yaml, the local image build, the nats module, the broker image.
     ("backend/k8s", "functionalarea", [
@@ -476,12 +482,9 @@ IN_MODULE = {
 SPLITS = {
     "backend/core": {"messaging": 3},
     "backend/services/device-management": {"processor": 3, "model": 2},
-    # 3, not 2: on run 43972121210 the two bootstrap shards took 20.5 and 18.9 min (2.8 min of each is
-    # the `go test -list` compile), the longest legs of the run. A third shard costs one more setup
-    # (~3 min) and brings each to ~13-16 min, under integration (core) at 20.1. device-management's
-    # processor stays at 3: the one test of it that round-robin cannot split runs in a leg of its
-    # own (ALONE below), which a fourth shard could not have done.
-    "backend/cli": {"bootstrap": 3},
+    # The three bootstrap PR legs took 26.7, 20.1 and 23.6 minutes at p50. With
+    # 2–4 minutes of setup per runner, six evenly loaded legs model at 13–14 minutes.
+    "backend/cli": {"bootstrap": 6},
     "backend/services/user-management": {"identity": 2},
     "backend/services/event-processing": {"internal/detect/core": 2},
 }

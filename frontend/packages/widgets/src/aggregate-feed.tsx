@@ -39,6 +39,7 @@ import {
   type WidgetDescriptor,
   type WidgetInstance,
 } from '@devicechain/dashboards';
+import { isForbiddenError } from '@devicechain/client';
 import { optBoolean, optString, useMeasurementStream, useWidgetTimeRange } from '@devicechain/widget-sdk';
 import { useEffect, useMemo, useReducer, useState, type ComponentType } from 'react';
 
@@ -115,20 +116,27 @@ export default function AggregateFeed({ hub, widget, descriptor, Component, acti
       hub.bucketMeasurements!(ds, window).then((buckets) => ({ byName: aggregateBuckets(buckets), buckets })).then(
         ({ byName, buckets }) => {
           if (!current || mine !== latest) return;
+          freshness?.settle('ready');
           const { startTime, endTime } = window;
           const series = trend ? { series: aggregateSeries(buckets) } : {};
           setTagged({ key, result: { status: 'ready', byName, ...series, startTime, endTime, spanSeconds: covered } });
         },
         (err: unknown) => {
           if (!current || mine !== latest) return;
+          freshness?.settle(isForbiddenError(err) ? 'unavailable' : 'failed');
           const message = err instanceof Error ? err.message : String(err);
           setTagged({ key, result: { status: 'unavailable', reason: 'failed', message } });
         },
       );
     };
+    const freshness = ds.kind === 'unbound' ? undefined : hub.boardRefresh?.watch(run);
+    const dispose = () => {
+      current = false;
+      freshness?.dispose();
+    };
     run();
     // Paused, the window is fixed at the freeze instant: nothing new can land in it.
-    if (pausedAt !== undefined) return () => void (current = false);
+    if (pausedAt !== undefined) return dispose;
     const hidden = () => document.hidden;
     const every = aggregateRefreshMs(spanSeconds);
     let timer: ReturnType<typeof setTimeout>;
@@ -147,7 +155,7 @@ export default function AggregateFeed({ hub, widget, descriptor, Component, acti
     };
     document.addEventListener('visibilitychange', shown);
     return () => {
-      current = false;
+      dispose();
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', shown);
     };

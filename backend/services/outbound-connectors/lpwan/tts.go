@@ -11,13 +11,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
@@ -83,18 +80,26 @@ const ttsConfirmedMaxAttempts = 1
 // Enqueue implements Enqueuer. deviceID is the device's tts.device-id. The downlink is pushed (it
 // joins the end of the device's queue). The network server has no per-item expiry on this call, so
 // expires only bounds the send through ctx, which the adapter has already done.
-func (c *TTS) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, deviceID string, p Params, _ time.Time) (string, error) {
+func (c *TTS) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, deviceID string, p Params, expires time.Time) (string, error) {
+	request, err := c.prepareEnqueue(ctx, t, deviceID, p, expires)
+	if err != nil {
+		return "", err
+	}
+	return request.send(ctx, false)
+}
+
+func (c *TTS) prepareEnqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, deviceID string, p Params, _ time.Time) (preparedEnqueue, error) {
 	if t.NetworkServer != connectorspec.NetworkServerTTSV3 || t.BaseURL == nil {
-		return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: fmt.Sprintf("the network server type %q has no downlink client in this build", t.NetworkServer)}
+		return preparedEnqueue{}, &SendError{Reach: cmddownlink.ReachUnsent, Text: fmt.Sprintf("the network server type %q has no downlink client in this build", t.NetworkServer)}
 	}
 	// The pattern counts dash-separated groups, not characters, so the length is checked on its own.
 	if len(deviceID) > 36 || len(t.ApplicationID) > 36 ||
 		!ttsIDShape.MatchString(deviceID) || !ttsIDShape.MatchString(t.ApplicationID) {
-		return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: "the application or device id is not a valid The Things Stack identifier"}
+		return preparedEnqueue{}, &SendError{Reach: cmddownlink.ReachUnsent, Text: "the application or device id is not a valid The Things Stack identifier"}
 	}
 	var raw [16]byte
 	if _, err := c.rand(raw[:]); err != nil {
-		return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: "could not name the downlink"}
+		return preparedEnqueue{}, &SendError{Reach: cmddownlink.ReachUnsent, Text: "could not name the downlink"}
 	}
 	key := integrationcodec.DownlinkCorrelationPrefix + hex.EncodeToString(raw[:])
 	item := ttsDownlinkItem{
@@ -106,7 +111,7 @@ func (c *TTS) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget
 	}
 	body, err := json.Marshal(map[string][]ttsDownlinkItem{"downlinks": {item}})
 	if err != nil {
-		return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: "could not encode the downlink"}
+		return preparedEnqueue{}, &SendError{Reach: cmddownlink.ReachUnsent, Text: "could not encode the downlink"}
 	}
 	// The path is built from the validated ids and the connector's own base URL only.
 	u := *t.BaseURL
@@ -115,37 +120,27 @@ func (c *TTS) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget
 	u.RawPath = ""
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
-		return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: "could not build the request"}
+		return preparedEnqueue{}, &SendError{Reach: cmddownlink.ReachUnsent, Text: "could not build the request"}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+t.APIKey)
 
-	var wrote atomic.Bool
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-		WroteHeaders: func() { wrote.Store(true) },
-		WroteRequest: func(httptrace.WroteRequestInfo) { wrote.Store(true) },
-	}))
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return "", classifyTransport(err, wrote.Load())
-	}
-	defer resp.Body.Close()
-	data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if readErr == nil && len(data) > maxResponseBytes {
-		readErr = fmt.Errorf("response too large")
-	}
+	return preparedEnqueue{request: req, client: c.client, queueID: key, classify: classifyTTSResponse}, nil
+}
+
+func classifyTTSResponse(status int, data []byte, readErr error, key string) (string, error) {
 	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+	case status >= 200 && status < 300:
 		// The push answers an empty object; what it says is not read. A 2xx is acceptance.
 		return key, nil
-	case resp.StatusCode >= 500 || resp.StatusCode < 400 || resp.StatusCode == http.StatusRequestTimeout ||
-		resp.StatusCode == 499 || ambiguousCode(data, readErr):
+	case status >= 500 || status < 400 || status == http.StatusRequestTimeout ||
+		status == 499 || ambiguousCode(data, readErr):
 		return "", &SendError{Reach: cmddownlink.ReachUnanswered,
-			Text: fmt.Sprintf("the network server did not accept the downlink cleanly (HTTP %d%s); it may have been queued", resp.StatusCode, grpcName(data, readErr))}
+			Text: fmt.Sprintf("the network server did not accept the downlink cleanly (HTTP %d%s); it may have been queued", status, grpcName(data, readErr))}
 	default:
-		return "", &SendError{Reach: cmddownlink.ReachUnsent,
-			Text: fmt.Sprintf("the network server refused the downlink (HTTP %d%s)", resp.StatusCode, grpcName(data, readErr))}
+		return "", &SendError{Reach: cmddownlink.ReachUnsent, Rejected: true,
+			Text: fmt.Sprintf("the network server refused the downlink (HTTP %d%s)", status, grpcName(data, readErr))}
 	}
 }
 
@@ -159,19 +154,33 @@ type Router struct {
 
 // Enqueue implements Enqueuer.
 func (r Router) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, device string, p Params, expires time.Time) (string, error) {
+	if sender := r.forTarget(t); sender != nil {
+		return sender.Enqueue(ctx, t, device, p, expires)
+	}
+	return "", unsupportedNetworkServer(t)
+}
+
+func (r Router) prepareEnqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, device string, p Params, expires time.Time) (preparedEnqueue, error) {
+	sender, ok := r.forTarget(t).(enqueuePreparer)
+	if !ok {
+		return preparedEnqueue{}, unsupportedNetworkServer(t)
+	}
+	return sender.prepareEnqueue(ctx, t, device, p, expires)
+}
+
+func (r Router) forTarget(t connectorspec.LoRaWANDownlinkTarget) Enqueuer {
 	switch t.NetworkServer {
 	case connectorspec.NetworkServerChirpStackV4:
-		if r.ChirpStack != nil {
-			return r.ChirpStack.Enqueue(ctx, t, device, p, expires)
-		}
+		return r.ChirpStack
 	case connectorspec.NetworkServerWebhook:
-		if r.Webhook != nil {
-			return r.Webhook.Enqueue(ctx, t, device, p, expires)
-		}
+		return r.Webhook
 	case connectorspec.NetworkServerTTSV3:
-		if r.TTS != nil {
-			return r.TTS.Enqueue(ctx, t, device, p, expires)
-		}
+		return r.TTS
+	default:
+		return nil
 	}
-	return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: fmt.Sprintf("the network server type %q has no downlink client in this build", t.NetworkServer)}
+}
+
+func unsupportedNetworkServer(t connectorspec.LoRaWANDownlinkTarget) *SendError {
+	return &SendError{Reach: cmddownlink.ReachUnsent, Text: fmt.Sprintf("the network server type %q has no downlink client in this build", t.NetworkServer)}
 }

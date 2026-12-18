@@ -63,6 +63,8 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   commandName: 'Command key issued to the target device. Without it the control cannot send.',
   commandLabel: 'Name of the control for assistive technology. Defaults to the command key.',
   parameterSchema: "The command's parameter descriptors, baked in as JSON at author time. Gives the control its range and its refusals.",
+  confirmBeforeSend: 'Require the operator to review the device, command and payload before sending. Leave off to send directly.',
+  actualMeasurement: 'Exact name of a telemetry measurement to show with the time it was observed. Leave blank to hide actual state.',
   tileUrl: "Raster tile URL template, e.g. https://tiles.example.com/{z}/{x}/{y}.png. Leave empty to inherit the tenant's basemap; setting one overrides it for this board only.",
   attribution: 'Credit line the tile source requires, shown on the map. Set whatever the provider you chose asks for.',
   style: 'A plain bar (default) or a thermometer: a vertical tube with a bulb. A thermometer is always vertical.',
@@ -81,6 +83,7 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   previousPeriodDelta: 'Compare with the preceding period of the same length. Latest comparisons use exact readings.',
   bucketStatistic: 'Use a server statistic for each bucket. An explicit choice draws a bucket-only series.',
   bucketResolution: 'Choose the width of the history buckets. Leave unset to choose the width from the span.',
+  timeBrush: 'Select a range from a single-device chart that follows the board time range and apply it to the board.',
   sort: 'Order of the categories. Default: as the data source lists them.',
   columns: 'Heading, unit and precision per measurement column; a column with none shows its name.',
   'columns.measurement': 'The measurement column this entry applies to.',
@@ -102,6 +105,14 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
 };
 
 export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  map: {
+    colorBy: 'Colour device markers by a measurement band, the most severe active device alarm, or online/offline status. Unset keeps the default marker.',
+    measurement: 'The measurement used for bands. Unset uses the first measurement on the datasource.',
+    thresholds: 'Bands for marker colour by measurement. Each threshold starts a band at its value.',
+    rotateByHeading: 'Draw an arrow pointing in the direction reported by the device fix. A fix without heading stays a dot.',
+    labelMeasurement: 'The measurement whose value is printed beside each device marker. A one-minute average from stored history is prefixed with ≈ until a live reading arrives. Blank hides the label.',
+    showInstalledLocations: 'Add visible installed asset positions and area boundary markers. Requires installed location access and a data source that supports the layer.',
+  },
   'fleet-table': {
     'thresholds.measurement': 'The measurement or numeric metadata column to colour. Use metadata:<key> for metadata.',
     sortBy: 'Measurement name, presence, lastSeen, deviceType, location, area, or metadata:<key>. Blank orders by device name.',

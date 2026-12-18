@@ -80,6 +80,7 @@ import {
   DashboardRenderer,
   TimeRangeBar,
   describeBoundDevicesProblems,
+  readDeviceEventPage,
   useBoundDevices,
   stripUnknownOptions,
   useBoardTimeRange,
@@ -1302,6 +1303,8 @@ export function DashboardWorkspace({
             actions={viewportWidth === undefined ? dataHub : undefined}
             seedHistory={!preview}
             timeRange={timeRange}
+            setAbsoluteTimeRange={viewportWidth === undefined && mode === 'view' ? timeRangeControls.setAbsolute : undefined}
+            readEventPage={!preview && viewportWidth === undefined && mode === 'view' ? readDeviceEventPage : undefined}
             bindings={mode === 'edit' ? editBindings : bindings}
             // No drill in preview: synthetic alarm rows carry fabricated originator
             // tokens, and a drill would poison the live selection overlay with a token
