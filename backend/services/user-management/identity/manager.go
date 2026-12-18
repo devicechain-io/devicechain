@@ -280,6 +280,8 @@ func NewProviderManager(ms *core.Microservice, db *rdb.RdbManager, locker *messa
 	return m
 }
 
+var errInstanceOnly = errors.New("identity: operation unavailable in provider realm")
+
 // initLimiters builds the in-process source limiters (sso_limiter.go, client_credentials.go).
 // A Manager built without them refuses every begin and every token request rather than
 // allowing them unmetered: the limiters' zero value is the refusing one.
@@ -587,7 +589,8 @@ func (m *Manager) completeSignIn(ctx context.Context, id *iam.Identity, amr []st
 	// does see refuses here, before a token is minted from the epoch it ended. That matters most
 	// for an administrator, whose identity token the admin plane accepts on its signature alone.
 	now, err := m.iam.IdentityByEmail(ctx, id.Email)
-	if err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch {
+	if err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch ||
+		(m.providerOnly && (now.PasswordFromInvitation || len(now.SystemRoles) != 0 || len(now.Memberships) != 0)) {
 		m.discardSession(id.Email, sid)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
@@ -624,6 +627,9 @@ func (m *Manager) completeSignIn(ctx context.Context, id *iam.Identity, amr []st
 // JWKS validator accepts it. Authorization is the shared-secret check at the mint
 // endpoint that calls this — this method assumes the caller is already trusted.
 func (m *Manager) IssueServiceToken(subject string, authorities []string) (auth.IssuedToken, error) {
+	if m.providerOnly {
+		return auth.IssuedToken{}, errInstanceOnly
+	}
 	m.mu.RLock()
 	issuer := m.issuer
 	m.mu.RUnlock()
@@ -633,6 +639,9 @@ func (m *Manager) IssueServiceToken(subject string, authorities []string) (auth.
 // IssueReadinessEvidenceToken uses the signer held by this user-management pod.
 // It is used only in-process and does not expose a mint endpoint.
 func (m *Manager) IssueReadinessEvidenceToken(tenant, area, writerUID string) (auth.IssuedToken, error) {
+	if m.providerOnly {
+		return auth.IssuedToken{}, errInstanceOnly
+	}
 	m.mu.RLock()
 	issuer := m.issuer
 	m.mu.RUnlock()
@@ -651,6 +660,9 @@ func (m *Manager) IssueReadinessEvidenceToken(tenant, area, writerUID string) (a
 // (sessionIdentity): an identity token minted before a password reset, disable or
 // delete is refused here, so it cannot be turned into a fresh refresh chain.
 func (m *Manager) SelectTenant(ctx context.Context, identityToken, tenant string) (*TokenPair, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	claims, err := m.validator.ValidateIdentity(identityToken)
 	if err != nil {
 		return nil, ErrInvalidToken
@@ -977,6 +989,9 @@ func (m *Manager) recordAuth(ctx context.Context, operation, actor, tenant strin
 // The cost of reading first is that N concurrent refreshes of one token each do the reads
 // before the one winning claim; the losers are refused at the claim as before.
 func (m *Manager) Refresh(ctx context.Context, refreshToken string) (*TokenPair, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	claims, err := m.validator.ValidateRefresh(refreshToken)
 	if err != nil {
 		return nil, ErrInvalidToken

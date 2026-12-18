@@ -61,8 +61,7 @@ func (m *Manager) RegisterProviderOpenID(ctx context.Context, mux *http.ServeMux
 }
 
 func (m *providerIssuer) matches(client *iam.OAuthClient) bool {
-	return client != nil && client.Enabled && client.ClientId == m.clientID && !client.IsConfidential() &&
-		slices.Equal(client.Scopes, []string{openIDScope}) && slices.Equal(client.RedirectURIs, []string{m.callback})
+	return iam.ProviderClient{ClientID: m.clientID, Callback: m.callback}.Matches(client)
 }
 
 func (m *providerIssuer) ResolveAuthorizeClient(ctx context.Context, clientID, redirectURI string) (*iam.OAuthClient, error) {

@@ -1,0 +1,82 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
+	"github.com/devicechain-io/dc-user-management/config"
+	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/stretchr/testify/require"
+)
+
+// The whole provider startup against PostgreSQL: the marker is read from the server, a
+// database without the right one is left untouched, and a marked one is migrated, survives
+// a restart and serves a complete sign-in.
+func TestProviderRuntimePostgres(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	host, port := "127.0.0.1", 5432
+	if h := os.Getenv("DC_IT_PGHOST"); h != "" {
+		host = h
+	}
+	if raw := os.Getenv("DC_IT_PGPORT"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		require.NoError(t, err)
+		port = n
+	}
+	database := fmt.Sprintf("provider%d", time.Now().UnixNano())
+	require.NoError(t, rdbtest.EnsureDatabase(ctx, host, port, "postgres", "postgres", database, ""))
+	coordinates := mscfg.DatastoreConfiguration{Type: "postgres", Configuration: map[string]any{
+		"hostname": host, "port": port, "username": "postgres", "password": "postgres", "sslMode": "disable",
+	}}
+	guest := rdb.NewGuest(&core.Microservice{InstanceId: database, FunctionalArea: "user-management"},
+		"provider-test", coordinates, mscfg.MicroserviceDatastoreConfiguration{})
+	require.NoError(t, guest.Initialize(ctx))
+	require.NoError(t, guest.Connect(ctx))
+	defer guest.Close()
+
+	realm := func() *providerRuntime {
+		p, _, _ := newProviderRealm(t, ctx)
+		p.ms.InstanceId = database
+		p.ms.InstanceConfiguration.Persistence.Rdb = coordinates
+		return p
+	}
+	sys := guest.DB(core.WithSystemContext(ctx))
+	for _, marker := range []string{"", "devicechain-provider-identity:v1:https://other.example"} {
+		require.NoError(t, sys.Exec(fmt.Sprintf("COMMENT ON DATABASE %s IS '%s'", database, marker)).Error)
+		require.ErrorContains(t, realm().initialize(ctx), "not marked for this provider identity realm")
+		var tables int64
+		require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')`).Row().Scan(&tables))
+		require.Zero(t, tables, "a refused database was changed")
+	}
+	require.NoError(t, sys.Exec(fmt.Sprintf("COMMENT ON DATABASE %s IS 'devicechain-provider-identity:v1:https://login.example'", database)).Error)
+
+	first := realm()
+	require.NoError(t, first.initialize(ctx))
+	store := iam.NewStore(first.components[0].(*rdb.RdbManager))
+
+	// Each realm above has its own root key. Another one cannot open this database's
+	// signing key, and the restart uses the one that sealed it.
+	require.ErrorContains(t, realm().initialize(ctx), "root key does not open")
+	again := realm()
+	again.ms.InstanceConfiguration.Infrastructure.Secrets = first.ms.InstanceConfiguration.Infrastructure.Secrets
+	seedProviderClient(t, ctx, store)
+	again.login = &config.ProviderLogin{ClientID: providerClientID, Callback: providerCallback}
+	require.NoError(t, again.initialize(ctx))
+	requireProviderSignIn(t, ctx, again, store)
+}

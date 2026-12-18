@@ -76,6 +76,36 @@
         }
       }
     },
+    "providerIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "imageDigest": { "type": "string", "pattern": "^$|^sha256:[a-f0-9]{64}$" },
+        "brokerImageDigest": { "type": "string", "pattern": "^$|^sha256:[a-f0-9]{64}$" },
+        "issuer": { "type": "string", "pattern": "^$|^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$" },
+        "databaseSecretName": { "$ref": "#/definitions/optionalSecretName" },
+        "rootSecretName": { "$ref": "#/definitions/optionalSecretName" },
+        "tlsSecretName": { "$ref": "#/definitions/optionalSecretName" },
+        "brokerSecretName": { "$ref": "#/definitions/optionalSecretName" },
+        "brokerTlsSecretName": { "$ref": "#/definitions/optionalSecretName" }
+      },
+      "if": { "properties": { "enabled": { "const": true } } },
+      "then": {
+        "required": ["imageDigest", "brokerImageDigest", "issuer", "databaseSecretName", "rootSecretName", "tlsSecretName", "brokerSecretName", "brokerTlsSecretName"],
+        "properties": {
+          "imageDigest": { "minLength": 1 },
+          "brokerImageDigest": { "minLength": 1 },
+          "issuer": { "minLength": 1 },
+          "databaseSecretName": { "minLength": 1 },
+          "rootSecretName": { "minLength": 1 },
+          "tlsSecretName": { "minLength": 1 },
+          "brokerSecretName": { "minLength": 1 },
+          "brokerTlsSecretName": { "minLength": 1 }
+        }
+      }
+    },
     "resources": {
       "type": "object",
       "additionalProperties": false,

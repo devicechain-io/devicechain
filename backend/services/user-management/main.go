@@ -90,6 +90,16 @@ var (
 )
 
 func main() {
+	provider, err := selectProviderProfile(os.Args, os.LookupEnv)
+	if err != nil {
+		log.Fatal().Err(err).Msg("Invalid user-management profile")
+	}
+	if provider != nil {
+		if err := runProvider(provider); err != nil {
+			log.Fatal().Err(err).Msg("Cannot start provider identity")
+		}
+		return
+	}
 	// `user-management break-glass ...` is an operator tool run by hand inside the pod (see
 	// break_glass.go). It is decided BEFORE the microservice is built, so it starts no server.
 	if handled, code := runSubcommand(os.Args, productionBreakGlassEnv()); handled {
@@ -760,13 +770,17 @@ func registerOAuthHandlers() {
 
 	// Public JWKS mirror for external OAuth token validators (see OAuthJwksPath).
 	// Serves the same retained key set as /auth/jwks.
-	Microservice.Mux().Handle(identity.OAuthJwksPath, identity.BoundRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	registerPublicKeys(Microservice.Mux(), IdentityManager)
+}
+
+func registerPublicKeys(mux *http.ServeMux, manager *identity.Manager) {
+	mux.Handle(identity.OAuthJwksPath, identity.BoundRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		jwks, err := IdentityManager.JWKS(r.Context())
+		jwks, err := manager.JWKS(r.Context())
 		if err != nil {
 			http.Error(w, "failed to build JWKS", http.StatusInternalServerError)
 			return
