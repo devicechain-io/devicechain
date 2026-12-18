@@ -5,12 +5,15 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -115,6 +118,42 @@ func TestOwnerStageAndReturn(t *testing.T) {
 	require.EqualValues(t, 2, n)
 }
 
+// The owner opens its own transaction. Inside a caller's, its fence would be
+// a savepoint's, a REPEATABLE READ snapshot would predate the lock wait, and an
+// outer rollback would undo a proof already returned.
+func TestOwnerRefusesACallersTransaction(t *testing.T) {
+	e := claimsPost(t)
+	verify := ownerFixture(e.ctx, 18, 4, control.ModeShadow)
+	staged := []byte(controljournal.ReceiptStaged)
+	err := e.api.RDB.ReadSnapshot(e.ctx, rdb.SnapshotOptions{}, func(ctx context.Context, _ *gorm.DB) error {
+		_, err := e.api.applyControlOwner(ctx, controljournal.ReceiptStaged, staged, verify)
+		return err
+	})
+	require.ErrorIs(t, err, errControlDeferred)
+	var stages int64
+	require.NoError(t, e.api.RDB.DB(e.ctx).Model(&controljournal.ActivationStage{}).Count(&stages).Error)
+	require.Zero(t, stages)
+	_, err = e.api.applyControlOwner(e.ctx, controljournal.ReceiptStaged, staged, verify)
+	require.NoError(t, err)
+}
+
+// A cleanup carries its caller's placement and defers on a stale or unknown
+// one exactly as a configuration write does.
+func TestCleanupRequiresCurrentPlacement(t *testing.T) {
+	e := claimsPost(t)
+	run := func(route rdb.EvidencePlacement) error {
+		return e.api.RDB.DB(e.ctx).Transaction(func(tx *gorm.DB) error { return markAttributeCleanup(tx, route) })
+	}
+	require.NoError(t, run(e.api.RDB.EvidencePlacementOf(e.ctx)))
+	for name, route := range map[string]rdb.EvidencePlacement{
+		"moved":   {Known: true, Generation: 1},
+		"group":   {Known: true, Group: 1},
+		"unknown": {},
+	} {
+		require.ErrorIs(t, run(route), errControlDeferred, name)
+	}
+}
+
 type holderAnswer struct {
 	standingAnswer
 	allowed bool
@@ -145,6 +184,58 @@ func TestOwnerHolderLossSweep(t *testing.T) {
 	require.Equal(t, "tenant:acme", current.HolderRef)
 	require.Equal(t, claim.AcquiredGeneration, current.AcquiredGeneration)
 	require.True(t, claim.LeaseUntil.Equal(current.LeaseUntil))
+}
+
+// holderAnswers answers per principal and counts the calls made.
+type holderAnswers struct {
+	standingAnswer
+	allowed map[string]bool
+	failing map[string]error
+	calls   map[string]int
+}
+
+func (a *holderAnswers) ControlHoldAccess(_ context.Context, principal string, _ []string) (bool, error) {
+	a.calls[principal]++
+	return a.allowed[principal], a.failing[principal]
+}
+
+// A malformed holder and a failed answer, both earlier in id order, must not
+// shield a revoked principal's holds after them, and one holder is asked once.
+func TestOwnerHolderSweepSurvivesABadHold(t *testing.T) {
+	e := claimsPost(t)
+	placed, err := e.api.PlaceControlHold(e.ctx, deviceHold(e.dev.Token))
+	require.NoError(t, err)
+	db := e.api.RDB.DB(e.ctx)
+	var row ControlClaim
+	require.NoError(t, db.Where("token = ?", placed.Token).Take(&row).Error)
+	revoked := row.HolderRef
+	clone := func(token, holder string) {
+		c := row
+		c.ID, c.Token, c.HolderRef = 0, token, holder
+		require.NoError(t, db.Create(&c).Error)
+	}
+	// id order: malformed, failing, revoked, revoked again.
+	require.NoError(t, db.Model(&ControlClaim{}).Where("token = ?", placed.Token).Update("holder_ref", "device:no-principal").Error)
+	clone("failing-hold", control.WriterPrincipalPrefix+"unreachable")
+	clone("revoked-1", revoked)
+	clone("revoked-2", revoked)
+	principal, _ := strings.CutPrefix(revoked, control.WriterPrincipalPrefix)
+	answers := &holderAnswers{allowed: map[string]bool{}, calls: map[string]int{},
+		failing: map[string]error{"unreachable": errors.New("standing unavailable")}}
+	e.api.PrincipalStanding = answers
+
+	require.Error(t, e.api.SweepAllExpiredControlClaims(t.Context()), "the bad holds still fail the tenant's pass")
+	for _, token := range []string{"revoked-1", "revoked-2"} {
+		current, err := e.api.ControlClaimByToken(e.ctx, token)
+		require.NoError(t, err)
+		require.Equal(t, "tenant:acme", current.HolderRef, token)
+	}
+	for token, holder := range map[string]string{placed.Token: "device:no-principal", "failing-hold": control.WriterPrincipalPrefix + "unreachable"} {
+		current, err := e.api.ControlClaimByToken(e.ctx, token)
+		require.NoError(t, err)
+		require.Equal(t, holder, current.HolderRef, token)
+	}
+	require.Equal(t, map[string]int{"unreachable": 1, principal: 1}, answers.calls)
 }
 
 // A protocol-1 reservation made before activation must consult the current

@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -70,6 +72,11 @@ func (deviceControlReleaseV20Snapshot) ddl() string {
 )`
 }
 
+// ownerMigrationAttempts bounds the retries of a migration that lost its
+// short lock wait to live writers (55P03) or a deadlock (40P01). Each attempt
+// is a whole transaction, so a retry replays from a clean catalog.
+const ownerMigrationAttempts = 3
+
 func ownerMigration(id string, install func(*gorm.DB) error) *gormigrate.Migration {
 	return &gormigrate.Migration{ID: id, Migrate: func(db *gorm.DB) error {
 		if db.Dialector.Name() == "sqlite" {
@@ -77,15 +84,34 @@ func ownerMigration(id string, install func(*gorm.DB) error) *gormigrate.Migrati
 		}
 		ctx, cancel := context.WithTimeout(db.Statement.Context, 30*time.Second)
 		defer cancel()
-		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			for _, q := range []string{`SET LOCAL search_path = pg_catalog, "device-management", pg_temp`, "SET LOCAL lock_timeout = '500ms'", "SET LOCAL statement_timeout = '10s'"} {
-				if err := tx.Exec(q).Error; err != nil {
-					return err
+		return retryOwnerMigration(ctx, func() error {
+			return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				for _, q := range []string{`SET LOCAL search_path = pg_catalog, "device-management", pg_temp`, "SET LOCAL lock_timeout = '500ms'", "SET LOCAL statement_timeout = '10s'"} {
+					if err := tx.Exec(q).Error; err != nil {
+						return err
+					}
 				}
-			}
-			return install(tx)
+				return install(tx)
+			})
 		})
 	}, Rollback: func(*gorm.DB) error { return errors.New("control owner proofs must survive rollback") }}
+}
+
+// retryOwnerMigration runs attempt until it succeeds, fails with anything but
+// a lock timeout or deadlock, or has used ownerMigrationAttempts, with a
+// jittered pause between attempts.
+func retryOwnerMigration(ctx context.Context, attempt func() error) error {
+	for n := 1; ; n++ {
+		err := attempt()
+		if n == ownerMigrationAttempts || (!rdb.IsLockNotAvailable(err) && !rdb.IsDeadlock(err)) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100*time.Millisecond + rand.N(200*time.Millisecond)):
+		}
+	}
 }
 
 func NewControlIdentityV20Schema() *gormigrate.Migration {

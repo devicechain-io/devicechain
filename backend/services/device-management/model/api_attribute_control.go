@@ -34,7 +34,7 @@ var (
 
 // Read the owning store's committed projection under the same transaction as
 // the effect. A prepared transition fences writes, it never authorizes one.
-func attributeActivation(tx *gorm.DB, route ...rdb.EvidencePlacement) (control.Activation, error) {
+func attributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.Activation, error) {
 	var active control.Activation
 	if !attributeClaimsEnabled {
 		return active, nil
@@ -46,13 +46,19 @@ func attributeActivation(tx *gorm.DB, route ...rdb.EvidencePlacement) (control.A
 	}
 	db := tx.WithContext(ctx)
 	// Take the same tenant key as the legacy-writer trigger before reading
-	// any projection, even on a tenant's first activation.
+	// any projection, even on a tenant's first activation. The reads below
+	// must see the state the lock admits: under REPEATABLE READ a snapshot
+	// taken before a transition committed would still read SHADOW, so any
+	// isolation but READ COMMITTED defers, as the SQL guard refuses it.
 	if db.Dialector.Name() == "postgres" {
-		var acquired bool
-		if err := db.Raw("SELECT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || ?, 0))", tenant).Scan(&acquired).Error; err != nil {
+		var fence struct {
+			Acquired  bool
+			Isolation string
+		}
+		if err := db.Raw("SELECT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || ?, 0)) AS acquired, current_setting('transaction_isolation') AS isolation", tenant).Scan(&fence).Error; err != nil {
 			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
 		}
-		if !acquired {
+		if !fence.Acquired || fence.Isolation != "read committed" {
 			return active, errControlDeferred
 		}
 	}
@@ -87,7 +93,7 @@ func attributeActivation(tx *gorm.DB, route ...rdb.EvidencePlacement) (control.A
 		if !i.matchesRelease(r) || !policy.matches(i) {
 			return active, errControlDeferred
 		}
-		if len(route) > 0 && !ownerPlacement(i.binding(), route[0]) {
+		if !ownerPlacement(i.binding(), route) {
 			return active, errControlDeferred
 		}
 		now, err := controlClaimNow(db)
@@ -168,9 +174,11 @@ func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]c
 
 // A device cascade owns K_dev and the device row. An orphan batch rechecks
 // owner absence in its DELETE. Neither changes desired state on a live device.
-// Both must respect a prepared transition and use the current tenant stamp.
-func markAttributeCleanup(tx *gorm.DB) error {
-	active, err := attributeActivation(tx)
+// Both must respect a prepared transition and use the current tenant stamp,
+// and both pass the caller's current placement: a cleanup on a stale placement
+// is deferred exactly like a configuration write.
+func markAttributeCleanup(tx *gorm.DB, route rdb.EvidencePlacement) error {
+	active, err := attributeActivation(tx, route)
 	if err != nil || active.Mode != control.ModeEnforce {
 		return err
 	}

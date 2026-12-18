@@ -18,6 +18,10 @@ import (
 
 // Keep PostgreSQL statement ordering in the ordinary gate. The tagged tests
 // exercise the actual conflicting locks and the guard's DCC01 verdict.
+// stubIsolation is what the stubbed stage lock reports as the transaction's
+// isolation level.
+var stubIsolation = "read committed"
+
 func recordControlSQL(t *testing.T, e *postEnv) *[]string {
 	t.Helper()
 	db := e.api.RDB.Database
@@ -60,8 +64,8 @@ func recordControlSQL(t *testing.T, e *postEnv) *[]string {
 			require.Equal(t, []any{"acme"}, tx.Statement.Vars)
 			calls = append(calls, "lock stage")
 			tx.Statement.SQL.Reset()
-			tx.Statement.SQL.WriteString("SELECT 1")
-			tx.Statement.Vars = nil
+			tx.Statement.SQL.WriteString("SELECT 1 AS acquired, ? AS isolation")
+			tx.Statement.Vars = []any{stubIsolation}
 		}
 		if strings.Contains(tx.Statement.SQL.String(), "clock_timestamp()") {
 			tx.Statement.SQL.Reset()
@@ -84,10 +88,27 @@ func TestClaimsStageFenceBeforeFirstPolicy(t *testing.T) {
 	}
 	calls := recordControlSQL(t, e)
 	require.NoError(t, e.api.RDB.DB(e.ctx).Transaction(func(tx *gorm.DB) error {
-		_, err := attributeActivation(tx)
+		_, err := attributeActivation(tx, e.api.RDB.EvidencePlacementOf(e.ctx))
 		return err
 	}))
 	require.Equal(t, []string{"lock stage", "read stage"}, *calls)
+}
+
+// The guard refuses a SHARED write outside READ COMMITTED; the Go reader must
+// not authorize one either, nor read a pre-transition snapshot as SHADOW.
+func TestClaimsActivationRequiresReadCommitted(t *testing.T) {
+	e := claimsPost(t)
+	recordControlSQL(t, e)
+	t.Cleanup(func() { stubIsolation = "read committed" })
+	for _, level := range []string{"repeatable read", "serializable"} {
+		stubIsolation = level
+		_, err := activationForTest(e)
+		require.ErrorIs(t, err, errControlDeferred, level)
+	}
+	stubIsolation = "read committed"
+	active, err := activationForTest(e)
+	require.NoError(t, err)
+	require.True(t, active.Verified)
 }
 
 func TestClaimsWriterPostgresBoundary(t *testing.T) {
@@ -149,7 +170,7 @@ func TestClaimsPostgresCleanup(t *testing.T) {
 					if err := lockDeviceAttributes(e.ctx, tx, e.dev.ID); err != nil {
 						return err
 					}
-					return deleteEntityAttributesOnTx(tx, entity.TypeDevice, e.dev.ID)
+					return deleteEntityAttributesOnTx(tx, e.api.RDB.EvidencePlacementOf(e.ctx), entity.TypeDevice, e.dev.ID)
 				}))
 			}
 			require.Equal(t, []string{"lock stage", "read stage", "marker", "delete"}, *calls)

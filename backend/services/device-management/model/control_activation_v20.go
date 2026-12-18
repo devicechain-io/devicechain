@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"reflect"
 	"time"
 
@@ -129,7 +130,19 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 		return zero, errControlDeferred
 	}
 	hash := sha256.Sum256(binding)
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	// Own the transaction, as the UM journal does. Inside a caller's
+	// transaction the advisory lock would be a savepoint's, an outer rollback
+	// would undo a proof already returned, and a REPEATABLE READ snapshot
+	// taken before the lock wait would miss a concurrent transition or purge.
+	db := api.RDB.DB(ctx)
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return zero, errControlDeferred
+	}
+	var opts *sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, controlClaimLockTimeout); err != nil {
 			return err
 		}
@@ -145,6 +158,9 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 		if err != nil {
 			return err
 		}
+		// A receipt carries microseconds, PostgreSQL's own precision; a
+		// finer clock (SQLite) would otherwise fail the receipt's shape.
+		now = now.Truncate(time.Microsecond)
 		shape := controljournal.ActivationReceipt{ActivationProof: proof, Owner: controljournal.DeviceManagement, Kind: controljournal.ReceiptStaged, Subject: controljournal.StoreSubject, ObservedAt: now, Evidence: envelope}
 		if !shape.ValidShape() {
 			return errControlDeferred
@@ -248,7 +264,7 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 			}
 		}
 		return errControlDeferred
-	})
+	}, opts)
 	if err != nil {
 		return zero, err
 	}

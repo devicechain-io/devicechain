@@ -5,6 +5,8 @@ package model
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -160,6 +162,13 @@ type controlHolderChecker interface {
 
 // Ask outside the claims lock. A hold token is a server-generated UUID.
 // Recheck that exact live hold, holder and placement after the network call.
+//
+// One bad hold never shields the rest: a malformed holder, a failed answer or
+// a failed conversion is recorded and the pass moves on to the next hold, so a
+// revoked principal's hold later in the list is still converted. The tenant's
+// pass then fails with every recorded error. Each (principal, anchors) pair is
+// asked once per pass, whatever its answer, so many holds by one holder cost
+// one call.
 func (api *Api) sweepControlHolders(ctx context.Context) error {
 	active, err := api.ControlEnforced(ctx)
 	if err != nil || !active {
@@ -179,26 +188,45 @@ func (api *Api) sweepControlHolders(ctx context.Context) error {
 	if err := db.Where("released_at IS NULL AND lease_until > ? AND holder_kind = ? AND purpose = ?", now, ControlHolderPrincipal, control.PurposeHold).Order("id").Limit(MaxLiveControlClaims).Find(&live).Error; err != nil {
 		return err
 	}
+	type answer struct {
+		allowed bool
+		err     error
+	}
+	answers := make(map[string]answer)
+	var failures []error
 	for _, claim := range live {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
 		principal, ok := strings.CutPrefix(claim.HolderRef, control.WriterPrincipalPrefix)
 		if !ok || principal == "" {
-			return errControlDeferred
+			failures = append(failures, fmt.Errorf("%w: hold %s has no principal holder", errControlDeferred, claim.Token))
+			continue
 		}
-		ask, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
-		allowed, err := checker.ControlHoldAccess(ask, principal, claim.ScopeAnchors)
-		cancel()
-		if err != nil {
-			return err
+		key := fmt.Sprintf("%q%q", principal, []string(claim.ScopeAnchors))
+		got, asked := answers[key]
+		if !asked {
+			ask, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
+			got.allowed, got.err = checker.ControlHoldAccess(ask, principal, claim.ScopeAnchors)
+			cancel()
+			answers[key] = got
 		}
-		if allowed {
+		if got.err != nil {
+			if !asked {
+				failures = append(failures, got.err)
+			}
+			continue
+		}
+		if got.allowed {
 			continue
 		}
 		if !placement.Known || api.RDB.EvidencePlacementOf(ctx) != placement {
-			return errControlDeferred
+			// The tenant moved: no conversion on this placement is safe.
+			return errors.Join(append(failures, errControlDeferred)...)
 		}
 		if _, err := api.convertControlHoldOnAccessLoss(ctx, claim.Token, principal); err != nil {
-			return err
+			failures = append(failures, err)
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
