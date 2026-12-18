@@ -895,3 +895,52 @@ func TestDispatchGatePostgresBusyGateIsNotReady(t *testing.T) {
 	f.settle(t, send, h.DefinitiveNoSend, h.Digest{})
 	require.NoError(t, read(), "only the open attempt held readiness back")
 }
+
+// Readiness reports a damaged guard as a state beside the rest of the owner's
+// evidence. The activation rig plants the same defect in a live instance.
+func TestClaimsV20CDReadinessNamesTheGuard(t *testing.T) {
+	api := newPostgresApiOn(t, "dcclaimsreadyguard")
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	ctx := core.WithTenant(t.Context(), "acme")
+	var installed []string
+	require.NoError(t, db.Raw(`SELECT tgname FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+		WHERE c.relnamespace='"command-delivery"'::regnamespace AND NOT t.tgisinternal
+		AND c.relname IN ('commands','command_batches','command_control_verdicts',
+			'command_dispatch_gates','command_dispatch_reservations','control_handoff_receipts') ORDER BY 1`).Scan(&installed).Error)
+	require.ElementsMatch(t, installed, commandGuardTriggers)
+	read := func() (controljournal.ReadinessEvidence, error) {
+		// A new journal carries no spacing from the previous read.
+		api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+		return api.ControlReadiness(ctx, "acme")
+	}
+	for _, tc := range []struct{ plant, restore, want string }{
+		{"", "", controljournal.GuardArmed},
+		{`ALTER TABLE "command-delivery".commands ENABLE TRIGGER dc_enforce_dispatch_control`,
+			`ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control`, controljournal.GuardIncorrect},
+		{`ALTER TRIGGER dc_require_control_enqueue ON "command-delivery".commands RENAME TO renamed`,
+			`ALTER TRIGGER renamed ON "command-delivery".commands RENAME TO dc_require_control_enqueue`, controljournal.GuardMissing},
+		{`ALTER TABLE "command-delivery".control_activation_releases ALTER COLUMN binding_hash DROP NOT NULL`,
+			`ALTER TABLE "command-delivery".control_activation_releases ALTER COLUMN binding_hash SET NOT NULL`, controljournal.GuardIncorrect},
+	} {
+		if tc.plant != "" {
+			require.NoError(t, db.Exec(tc.plant).Error)
+		}
+		got, err := read()
+		if tc.restore != "" {
+			require.NoError(t, db.Exec(tc.restore).Error)
+		}
+		require.NoError(t, err, tc.plant)
+		require.Equal(t, tc.want, got.Guard, tc.plant)
+		require.True(t, got.VerdictsCurrent, "the evidence read after the guard is kept")
+	}
+
+	// A statement that fails is still an error, never a damaged guard.
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	failed := tx.Exec("SELECT 1/0").Error
+	require.Error(t, failed)
+	state, err := controljournal.SuccessorGuardState(tx, controljournal.CommandDelivery, commandGuardTriggers, failed)
+	require.ErrorIs(t, err, failed)
+	require.Empty(t, state)
+}
