@@ -37,9 +37,10 @@ func TestGateContract(t *testing.T) {
 
 func TestCoordinationContract(t *testing.T) {
 	require.Equal(t, []Operation{"SEAL", "DRAINED", "DECISION", "RESERVE_DISPATCH", "RESERVED",
-		"BEGIN_SEND", "AUTHORIZE_SEND", "SETTLE_DISPATCH", "GET_DISPATCH_ATTEMPT", "ATTEMPT_STATUS"},
+		"BEGIN_SEND", "AUTHORIZE_SEND", "SETTLE_DISPATCH", "GET_DISPATCH_ATTEMPT", "ATTEMPT_STATUS",
+		"INSPECT_ATTEMPT", "RECONCILE_ATTEMPT"},
 		[]Operation{OpSeal, OpDrained, OpDecision, OpReserve, OpReserved,
-			OpBegin, OpAuthorize, OpSettle, OpGetAttempt, OpStatus})
+			OpBegin, OpAuthorize, OpSettle, OpGetAttempt, OpStatus, OpInspect, OpReconcile})
 	require.Equal(t, 32, len(Digest{}))
 	pinFields(t, Producer{}, "Workload string Release string PodUID string BootID string KeyID string")
 	pinFields(t, Certification{}, "Issuer string IssuerKeyID string Tenant string Incarnation uint Producer Producer "+
@@ -80,8 +81,14 @@ func TestSettlementContract(t *testing.T) {
 	require.Equal(t, Unknown, AttemptState(Indeterminate))
 	require.Equal(t, NotSent, AttemptState(DefinitiveNoSend))
 	require.Equal(t, HandedOff, AttemptState(ConfirmedHandoff))
-	pinFields(t, Settlement{}, "Attempt Attempt SendHash Digest Outcome Outcome EvidenceHash Digest")
-	pinFields(t, Status{}, "Attempt Attempt State AttemptState")
+	pinFields(t, Settlement{}, "Attempt Attempt SendHash Digest Outcome Outcome Rejected bool EvidenceHash Digest")
+	pinFields(t, AttemptQuery{}, "Binding Binding Nonce string")
+	pinFields(t, Proof{}, "Source string Record string ReadAt time.Time")
+	pinFields(t, Reconciliation{}, "Attempt Attempt Outcome Outcome Rejected bool Delivery Proof HolderStopped Proof")
+	require.Equal(t, "dispatch-reconciler", WorkloadReconciler)
+	require.Equal(t, "DISPATCH_ATTEMPT_UNRESOLVED", PurgeHeldReason)
+	require.Equal(t, 16<<10, MaxProofBytes)
+	pinFields(t, Status{}, "Attempt Attempt State AttemptState Nonce string")
 }
 
 func TestReservationContract(t *testing.T) {
@@ -99,7 +106,12 @@ func TestReservationContract(t *testing.T) {
 		SettleDispatch(context.Context, Envelope[Settlement]) (Envelope[Status], error)
 		GetDispatchAttempt(context.Context, Envelope[Binding]) (Envelope[Status], error)
 	}](t)
+	pinInterface[Reconciler, interface {
+		InspectAttempt(context.Context, Envelope[AttemptQuery]) (Envelope[Status], error)
+		ReconcileAttempt(context.Context, Envelope[Reconciliation]) (Envelope[Status], error)
+	}](t)
 	pinInterface[SendOnce, interface {
+		Authorization() Envelope[Authorization]
 		Consume(func(time.Duration) error) error
 	}](t)
 }
