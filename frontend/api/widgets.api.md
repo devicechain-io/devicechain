@@ -855,6 +855,77 @@ export declare const WIDGET_OPTIONS: {
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
         };
+        readonly seriesType: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "line",
+                "bar",
+                "area"
+            ];
+            readonly disabledOptions: {
+                bar: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                area: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelTimeSeriesType";
+            readonly helpId: "widgetHintTimeSeriesType";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly line: "widgetTimeSeriesLine";
+                readonly bar: "widgetTimeSeriesBar";
+                readonly area: "widgetTimeSeriesArea";
+            };
+        };
+        readonly compareTo: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "previousPeriod",
+                "dayAgo",
+                "weekAgo"
+            ];
+            readonly disabledOptions: {
+                previousPeriod: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                dayAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                weekAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelCompareTo";
+            readonly helpId: "widgetHintCompareTo";
+            readonly placeholderId: "widgetPlaceholderNone";
+            readonly valueLabelIds: {
+                readonly previousPeriod: "widgetComparePreviousPeriod";
+                readonly dayAgo: "widgetCompareDayAgo";
+                readonly weekAgo: "widgetCompareWeekAgo";
+            };
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -3473,6 +3544,77 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
         };
+        readonly seriesType: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "line",
+                "bar",
+                "area"
+            ];
+            readonly disabledOptions: {
+                bar: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                area: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelTimeSeriesType";
+            readonly helpId: "widgetHintTimeSeriesType";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly line: "widgetTimeSeriesLine";
+                readonly bar: "widgetTimeSeriesBar";
+                readonly area: "widgetTimeSeriesArea";
+            };
+        };
+        readonly compareTo: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "previousPeriod",
+                "dayAgo",
+                "weekAgo"
+            ];
+            readonly disabledOptions: {
+                previousPeriod: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                dayAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                weekAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelCompareTo";
+            readonly helpId: "widgetHintCompareTo";
+            readonly placeholderId: "widgetPlaceholderNone";
+            readonly valueLabelIds: {
+                readonly previousPeriod: "widgetComparePreviousPeriod";
+                readonly dayAgo: "widgetCompareDayAgo";
+                readonly weekAgo: "widgetCompareWeekAgo";
+            };
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -5966,6 +6108,77 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
         };
+        readonly seriesType: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "line",
+                "bar",
+                "area"
+            ];
+            readonly disabledOptions: {
+                bar: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                area: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelTimeSeriesType";
+            readonly helpId: "widgetHintTimeSeriesType";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly line: "widgetTimeSeriesLine";
+                readonly bar: "widgetTimeSeriesBar";
+                readonly area: "widgetTimeSeriesArea";
+            };
+        };
+        readonly compareTo: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "previousPeriod",
+                "dayAgo",
+                "weekAgo"
+            ];
+            readonly disabledOptions: {
+                previousPeriod: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                dayAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                weekAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelCompareTo";
+            readonly helpId: "widgetHintCompareTo";
+            readonly placeholderId: "widgetPlaceholderNone";
+            readonly valueLabelIds: {
+                readonly previousPeriod: "widgetComparePreviousPeriod";
+                readonly dayAgo: "widgetCompareDayAgo";
+                readonly weekAgo: "widgetCompareWeekAgo";
+            };
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -8457,6 +8670,77 @@ export declare const builtinWidgetDescriptors: {
             };
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
+        };
+        readonly seriesType: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "line",
+                "bar",
+                "area"
+            ];
+            readonly disabledOptions: {
+                bar: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                area: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelTimeSeriesType";
+            readonly helpId: "widgetHintTimeSeriesType";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly line: "widgetTimeSeriesLine";
+                readonly bar: "widgetTimeSeriesBar";
+                readonly area: "widgetTimeSeriesArea";
+            };
+        };
+        readonly compareTo: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "previousPeriod",
+                "dayAgo",
+                "weekAgo"
+            ];
+            readonly disabledOptions: {
+                previousPeriod: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                dayAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                weekAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelCompareTo";
+            readonly helpId: "widgetHintCompareTo";
+            readonly placeholderId: "widgetPlaceholderNone";
+            readonly valueLabelIds: {
+                readonly previousPeriod: "widgetComparePreviousPeriod";
+                readonly dayAgo: "widgetCompareDayAgo";
+                readonly weekAgo: "widgetCompareWeekAgo";
+            };
         };
         readonly timeBrush: {
             readonly kind: "boolean";
@@ -11486,6 +11770,77 @@ export declare const builtinWidgetDescriptors: {
             };
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
+        };
+        readonly seriesType: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "line",
+                "bar",
+                "area"
+            ];
+            readonly disabledOptions: {
+                bar: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                area: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelTimeSeriesType";
+            readonly helpId: "widgetHintTimeSeriesType";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly line: "widgetTimeSeriesLine";
+                readonly bar: "widgetTimeSeriesBar";
+                readonly area: "widgetTimeSeriesArea";
+            };
+        };
+        readonly compareTo: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "previousPeriod",
+                "dayAgo",
+                "weekAgo"
+            ];
+            readonly disabledOptions: {
+                previousPeriod: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                dayAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                weekAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelCompareTo";
+            readonly helpId: "widgetHintCompareTo";
+            readonly placeholderId: "widgetPlaceholderNone";
+            readonly valueLabelIds: {
+                readonly previousPeriod: "widgetComparePreviousPeriod";
+                readonly dayAgo: "widgetCompareDayAgo";
+                readonly weekAgo: "widgetCompareWeekAgo";
+            };
         };
         readonly timeBrush: {
             readonly kind: "boolean";

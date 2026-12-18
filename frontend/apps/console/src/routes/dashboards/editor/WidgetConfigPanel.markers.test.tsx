@@ -107,6 +107,25 @@ describe('the alarm-scope option of a timeseries chart', () => {
   const panel = (options: Record<string, unknown>, onChange = vi.fn()) =>
     render(<WidgetConfigPanel widget={chart(options)} datasource={undefined} onChange={onChange} onDatasource={vi.fn()} onScope={vi.fn()} onClose={vi.fn()} />);
 
+  it('explains a daily sum of a cumulative counter in the statistic help', () => {
+    panel({ seriesType: 'bar', bucketStatistic: 'sum', bucketResolution: '86400' });
+    const help = screen.getByTestId('widget-option-field-bucketStatistic');
+    expect(help.textContent).toContain('A daily sum of a cumulative counter adds its recorded counter values.');
+  });
+
+  it.each([{ seriesType: 'bar' }, { seriesType: 'area' }, { seriesType: 'line', compareTo: 'dayAgo' }])(
+    'disables unsupported chart controls for %j and explains the export limits',
+    (options) => {
+      panel(options);
+      for (const key of ['markAlarms', 'markAlarmsScope', 'markCommands', 'timeBrush', 'exactSeed']) {
+        expect(screen.getByTestId(`widget-option-field-${key}`).querySelector('fieldset')?.disabled).toBe(true);
+      }
+      const styleHelp = screen.getByTestId('widget-option-field-seriesType');
+      expect(styleHelp.textContent).toContain('CSV in the wallboard download');
+      expect(styleHelp.textContent).toContain('PNG are unavailable');
+    },
+  );
+
   it('reads as the whole device while unset, which is what a chart saved before it does', () => {
     panel({ markAlarms: true });
     expect(field().textContent).toContain('Alarms to mark');

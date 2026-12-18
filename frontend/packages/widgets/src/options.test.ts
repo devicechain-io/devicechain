@@ -118,6 +118,7 @@ const SHARED_SOURCES = [
   // The aggregate feed reads the stat card's `sparkline`, to ask for the trend's buckets.
   'aggregate-feed.tsx',
   'reading-options.ts',
+  'widgets/bucket-time-series.tsx',
   // The chart's event markers: binding-policy decides whether they are wanted, and the feed reads
   // which channels (alarms, commands) to draw.
   'binding-policy.ts',
@@ -153,6 +154,10 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   exactSeed: ['timeseries-chart', 'latest-card', 'gauge', 'stat-card'],
   previousPeriodDelta: ['latest-card', 'stat-card'],
   bucketStatistic: ['timeseries-chart'],
+  seriesType: ['timeseries-chart'],
+  compareTo: ['timeseries-chart'],
+  groupBy: ['timeseries-chart'],
+  windowSeconds: ['timeseries-chart'],
   bucketResolution: ['timeseries-chart', 'stat-card'],
   actualMeasurement: ['command-button', 'command-slider', 'command-toggle'],
   timeBrush: ['timeseries-chart'],

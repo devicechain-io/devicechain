@@ -1,0 +1,173 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { useContext, useState } from 'react';
+
+import { DEFAULT_TIME_RANGE_SECONDS, isValidSpanSeconds, spanLabel, type WidgetInstance } from '@devicechain/dashboards';
+import {
+  bandAt, css, fontVar, formatDateTime, formatValue, optBoolean, optNumber, optString, optThresholds,
+  spaceVar, useWidgetTimeRange, useWidgetTimeZone, WidgetFrame,
+} from '@devicechain/widget-sdk';
+import { errorCode } from '@devicechain/client';
+
+import { aggregateStrings } from '../aggregate-strings';
+import { chartHistory, chartInterval, chartPresentation } from '../reading-options';
+import { useChartPeriods, type ChartPeriod } from '../chart-period-feed';
+import { WidgetDataSourceContext } from '../widget-data-source';
+import { periodChartStrings } from './period-chart-strings';
+import { PeriodPlot, periodSeries } from './period-plot';
+
+const DAY_MS = 86_400_000;
+
+export function BucketTimeSeries({ widget }: { widget: WidgetInstance }) {
+  const hub = useContext(WidgetDataSourceContext);
+  const ds = widget.datasource;
+  const words = periodChartStrings();
+  const title = optString(widget.options, 'title');
+  if (!hub || ds?.kind !== 'device' || optString(widget.options, 'groupBy') === 'device') {
+    return <WidgetFrame title={title}><div role="status">{words.oneDevice}</div></WidgetFrame>;
+  }
+  return <DevicePeriods widget={widget} hub={hub} ds={ds} />;
+}
+
+function DevicePeriods({ widget, hub, ds }: {
+  widget: WidgetInstance;
+  hub: Parameters<typeof useChartPeriods>[0];
+  ds: Parameters<typeof useChartPeriods>[1];
+}) {
+  const range = useWidgetTimeRange();
+  const zone = useWidgetTimeZone();
+  const boardSpan = range?.spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS;
+  const pinned = optNumber(widget.options, 'windowSeconds');
+  const span = isValidSpanSeconds(pinned) ? pinned : boardSpan;
+  const { type, compare } = chartPresentation(widget);
+  const spec = chartHistory(widget);
+  const interval = chartInterval(span, spec.interval);
+  const shift = compare === 'previousPeriod' ? boardSpan * 1000
+    : compare === 'dayAgo' ? DAY_MS : compare === 'weekAgo' ? 7 * DAY_MS : undefined;
+  const periods = useChartPeriods(hub, ds, span, range?.paused ? range.pausedAt : undefined, interval, spec.stat, shift);
+  const title = optString(widget.options, 'title');
+  const unit = spec.stat === 'count' ? undefined : optString(widget.options, 'unit');
+  const precision = spec.stat === 'count' ? 0 : optNumber(widget.options, 'precision');
+  const thresholds = spec.stat === 'count' ? [] : optThresholds(widget.options, 'thresholds');
+  const words = periodChartStrings();
+  const aggregate = aggregateStrings();
+  const iso = (at: number) => new Date(at).toISOString();
+  const date = (at: number) => formatDateTime(iso(at), zone);
+  const names = ds.measurements.length ? ds.measurements : [...new Set(periods?.flatMap(({ read }) =>
+    read.status === 'ready' ? read.samples.map((sample) => sample.name) : []))];
+  const grouped = periods?.map((period, i) => {
+    const label = i === 0 ? words.current : words.earlier;
+    const series = periodSeries(period, names, interval, label);
+    const status = periodStatus(period, series, words);
+    return { period, label, series, status, dates: `${date(period.from)} – ${date(period.to)}` };
+  });
+  const series = grouped?.flatMap((entry) => entry.series) ?? [];
+  const current = grouped?.[0];
+  const canPlot = current?.period.read.status === 'ready' && series.some((s) => s.samples.length > 0);
+  const ignored = optBoolean(widget.options, 'markAlarms') || optBoolean(widget.options, 'markCommands') ||
+    optBoolean(widget.options, 'timeBrush') || optBoolean(widget.options, 'exactSeed');
+  const value = (n: number) => `${formatValue(n, precision)}${unit ? ` ${unit}` : ''}`;
+  const bucketValue = (n: number) => {
+    const band = bandAt(thresholds, n);
+    return band ? `${value(n)} · ${band.label ?? words.levels[band.level]}` : value(n);
+  };
+
+  // Include one status row per incomplete period, including failed/capped reads. The wallboard
+  // uses these same rows, so a partial snapshot carries its explanation with it.
+  const exportRows = () => import('../export-rows').then(({ samplesExport }) => {
+    const name = (label: string, period: ChartPeriod) => `${label} · ${iso(period.from)} – ${iso(period.to)}`;
+    const table = samplesExport({
+      subject: title ?? ds.deviceToken,
+      samples: canPlot ? series.flatMap((s) => s.samples.map((sample) => ({
+        ...sample, name: `${sample.name} · ${name(s.label, s.period)}`,
+      }))) : [],
+      unit, precision, statistic: spec.stat, seriesIs: 'measurement', spanSeconds: span,
+    });
+    const notices = grouped?.flatMap(({ period, label, status }) =>
+      status ? [[iso(period.from), name(label, period), null, status]] : []) ??
+      [[null, words.current, null, aggregate.loading]];
+    return { ...table, rows: [...table.rows, ...notices] };
+  });
+
+  return (
+    <WidgetFrame title={title} flush exportRows={grouped ? exportRows : undefined} boardExportRows={exportRows}>
+      <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+        {canPlot && (
+          <div style={{ flex: 1, minHeight: 0 }}>
+            <PeriodPlot series={series} current={current.period} type={type} interval={interval}
+              date={date} value={value} unit={unit} precision={precision} thresholds={thresholds}
+              min={optNumber(widget.options, 'min')} max={optNumber(widget.options, 'max')} />
+          </div>
+        )}
+        <div style={{
+          maxHeight: canPlot ? '48%' : '100%', overflow: 'auto', overflowWrap: 'anywhere',
+          padding: spaceVar(2), fontSize: fontVar('sm'), color: css('foreground'),
+        }}>
+          <div>{aggregate.stats[spec.stat]} · {spanLabel(interval)}</div>
+          {ignored && <div role="status">{words.historyOnly}</div>}
+          {!grouped && <div role="status">{aggregate.loading}</div>}
+          {grouped && <div role="list" aria-label={words.periods}>
+            {grouped.map(({ label, dates, status }) => (
+              <div role="listitem" key={label}>
+                <strong>{label}</strong> · {dates}
+                {status && <div role="status">{status}</div>}
+              </div>
+            ))}
+          </div>}
+          {canPlot && <BucketValues key={JSON.stringify([ds, interval, names, compare])} series={series} date={date} value={bucketValue} />}
+        </div>
+      </div>
+    </WidgetFrame>
+  );
+}
+
+function periodStatus(
+  period: ChartPeriod, series: ReturnType<typeof periodSeries>, words: ReturnType<typeof periodChartStrings>,
+): string | undefined {
+  const { read } = period;
+  if (read.status === 'failed') return errorCode(read.error) === 'LIMIT_EXCEEDED' ? words.capped : words.failed;
+  if (read.status === 'unavailable') return words.unsupported;
+  if (read.status !== 'ready') return aggregateStrings().loading;
+  if (read.samples.length === 0) return words.missing;
+  if (series.some((s) => s.samples.length < s.count)) return words.partial;
+  return undefined;
+}
+
+function BucketValues({ series, date, value }: {
+  series: ReturnType<typeof periodSeries>;
+  date: (at: number) => string;
+  value: (n: number) => string;
+}) {
+  const words = periodChartStrings();
+  return (
+    <details>
+      <summary>{words.values}</summary>
+      {series.map((s) => <SeriesValues key={s.name} entry={s} date={date} value={value} />)}
+    </details>
+  );
+}
+
+function SeriesValues({ entry, date, value }: {
+  entry: ReturnType<typeof periodSeries>[number];
+  date: (at: number) => string;
+  value: (n: number) => string;
+}) {
+  const words = periodChartStrings();
+  const [index, setIndex] = useState(0);
+  const position = Math.min(index, entry.count - 1);
+  const at = entry.first + position * entry.width;
+  const sample = entry.samples.find((s) => Date.parse(s.occurredTime ?? '') === at);
+  const detail = `${date(at)} · ${sample?.value == null ? words.noReading : value(sample.value)}`;
+  return (
+    <details>
+      <summary>{entry.name}</summary>
+      <label style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(1) }}>
+        {words.bucket}
+        <input type="range" min={0} max={entry.count - 1} value={position} aria-label={words.bucket} aria-valuetext={detail}
+          onChange={(event) => setIndex(event.currentTarget.valueAsNumber)} />
+        <span>{detail}</span>
+      </label>
+    </details>
+  );
+}

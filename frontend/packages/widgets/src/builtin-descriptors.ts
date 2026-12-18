@@ -15,7 +15,7 @@
 // platform release does not make every board look "authored with an older widget".
 
 import { SEVERITY_LEVELS } from '@devicechain/widget-sdk';
-import { BUCKET_RESOLUTIONS, BUCKET_RESOLUTION_LABELS, BUCKET_STATS } from './reading-options';
+import { BUCKET_RESOLUTIONS, BUCKET_RESOLUTION_LABELS, BUCKET_STATS, TIME_SERIES_COMPARISONS, TIME_SERIES_TYPES } from './reading-options';
 import {
   createWidgetCatalog,
   defineWidgetDescriptor,
@@ -478,6 +478,8 @@ const FLEET_THRESHOLDS = {
   },
 } as const satisfies RuntimeOptionSpec;
 
+const BUCKET_CHART_DISABLED_OPTIONS = ['markAlarms', 'markAlarmsScope', 'markCommands', 'timeBrush', 'exactSeed'] as const;
+
 export const builtinWidgetDescriptors = {
   'timeseries-chart': defineRuntimeDescriptor({
     id: 'timeseries-chart',
@@ -515,6 +517,26 @@ export const builtinWidgetDescriptors = {
       exactSeed: EXACT_SEED,
       bucketStatistic: BUCKET_STATISTIC,
       bucketResolution: BUCKET_RESOLUTION,
+      seriesType: {
+        kind: 'enum',
+        values: TIME_SERIES_TYPES,
+        disabledOptions: { bar: BUCKET_CHART_DISABLED_OPTIONS, area: BUCKET_CHART_DISABLED_OPTIONS },
+        labelId: 'widgetLabelTimeSeriesType',
+        helpId: 'widgetHintTimeSeriesType',
+        placeholderId: 'widgetPlaceholderDefault',
+        valueLabelIds: { line: 'widgetTimeSeriesLine', bar: 'widgetTimeSeriesBar', area: 'widgetTimeSeriesArea' },
+      },
+      compareTo: {
+        kind: 'enum',
+        values: TIME_SERIES_COMPARISONS,
+        disabledOptions: {
+          previousPeriod: BUCKET_CHART_DISABLED_OPTIONS, dayAgo: BUCKET_CHART_DISABLED_OPTIONS, weekAgo: BUCKET_CHART_DISABLED_OPTIONS,
+        },
+        labelId: 'widgetLabelCompareTo',
+        helpId: 'widgetHintCompareTo',
+        placeholderId: 'widgetPlaceholderNone',
+        valueLabelIds: { previousPeriod: 'widgetComparePreviousPeriod', dayAgo: 'widgetCompareDayAgo', weekAgo: 'widgetCompareWeekAgo' },
+      },
       timeBrush: { kind: 'boolean', labelId: 'widgetLabelTimeBrush', helpId: 'widgetHintTimeBrush' },
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],

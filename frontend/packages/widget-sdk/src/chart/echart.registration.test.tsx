@@ -64,6 +64,22 @@ function render(option: unknown) {
 }
 
 describe('ECharts component registration', () => {
+  it('draws every registered time-axis bar, including zero, with no bar for a gap', () => {
+    const start = Date.parse('2026-11-01T00:00:00.000Z');
+    const { svg } = render({
+      animation: false,
+      xAxis: { type: 'time' },
+      yAxis: { type: 'value' },
+      series: [{
+        type: 'bar',
+        itemStyle: { color: '#c04520' },
+        barMinHeight: 2,
+        data: [[start, 0], [start + 2 * 86_400_000, 4], [start + 3 * 86_400_000, 8]],
+      }],
+    });
+    expect(svg.match(/fill="#c04520"/g)).toHaveLength(3);
+  });
+
   it('draws the compass through the registered gauge: its four points are real text, and the needle is the heading', () => {
     const { chart: c, svg } = render(buildCompassOption(10, theme, { cardinals: ['N', 'E', 'S', 'W'] }));
     // The gauge series is only created when GaugeChart is registered; the labels exist only

@@ -131,13 +131,21 @@ export function WidgetOptionFields({
   leading: boolean;
 }) {
   const fields = optionFieldsFor(ctx.descriptor).filter((f) => f.leading === leading);
+  const unavailable = new Set(Object.entries(ctx.descriptor.options).flatMap(([key, spec]) => {
+    const choice = ctx.widget.options?.[key];
+    return spec.kind === 'enum' && typeof choice === 'string' && spec.values.includes(choice)
+      ? spec.disabledOptions?.[choice] ?? []
+      : [];
+  }));
   return (
     <>
       {fields.map((field) => (
         // The testid is how the exhaustiveness gate finds a field to drive; the gate then
         // proves the field writes the keys it is here to write.
         <div key={field.id} data-testid={`widget-option-field-${field.id}`}>
-          <OptionFieldControl field={field} ctx={ctx} />
+          {unavailable.has(field.id)
+            ? <fieldset disabled className="opacity-60"><OptionFieldControl field={field} ctx={ctx} /></fieldset>
+            : <OptionFieldControl field={field} ctx={ctx} />}
         </div>
       ))}
     </>
