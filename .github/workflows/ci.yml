@@ -4466,9 +4466,11 @@ jobs:
       - name: Locate Go caches
         id: go-paths
         run: |
-          printf 'paths<<EOF\n' >> "$GITHUB_OUTPUT"
-          go env GOMODCACHE GOCACHE >> "$GITHUB_OUTPUT"
-          printf 'EOF\n' >> "$GITHUB_OUTPUT"
+          {
+            printf 'paths<<EOF\n'
+            go env GOMODCACHE GOCACHE
+            printf 'EOF\n'
+          } >> "$GITHUB_OUTPUT"
 
       - name: Restore fleet-runner Go caches
         id: go-cache
