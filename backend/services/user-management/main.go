@@ -275,7 +275,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// (ADR-047); nil otherwise, leaving the token endpoint's code path off.
 	var codesKV nats.KeyValue
 	if Configuration.OAuthEnabled() {
-		codesKV, err = NatsManager.KeyValueStore(identity.AuthCodeBucket, identity.AuthCodeBucket, identity.AuthCodeTTL)
+		codesBucket, err := NatsManager.KeyValueStore(identity.AuthCodeBucket, identity.AuthCodeBucket, identity.AuthCodeTTL)
+		if err != nil {
+			return err
+		}
+		// Redemption reads from the leader too: it follows the write within milliseconds.
+		codesKV, err = NatsManager.KeyValueLeaderReads(identity.AuthCodeBucket, codesBucket)
 		if err != nil {
 			return err
 		}

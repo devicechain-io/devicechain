@@ -770,9 +770,9 @@ type leaderReader interface {
 	LeaderGet(key string) (nats.KeyValueEntry, error)
 }
 
-// errNoLeaderRead is a session store that cannot read from its leader. It is a store error,
+// errNoLeaderRead is a session or code store that cannot read from its leader. It is a store error,
 // not errSessionEnded: it says nothing about the session, and is a wiring fault to fix.
-var errNoLeaderRead = errors.New("identity: the session store has no leader read")
+var errNoLeaderRead = errors.New("identity: the store has no leader read")
 
 // endSessionRecords deletes every sign-in record the index lists for email, and the index
 // entries with them. Deleting what is already gone is not an error, so a retry after a

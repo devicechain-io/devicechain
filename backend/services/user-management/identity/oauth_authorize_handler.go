@@ -429,15 +429,24 @@ func authorizeValues(w http.ResponseWriter, r *http.Request) (url.Values, error)
 // return true, so they are load-bearing rather than decorative. If you weaken
 // redirectURIMatches, this endpoint becomes the classic code-stealing open redirect.
 func redirectAuthorizeCode(w http.ResponseWriter, r *http.Request, redirectURI, code, state string) {
+	authorizeRedirectHeaders(w)
 	http.Redirect(w, r, buildRedirect(redirectURI, map[string]string{"code": code, "state": state}), http.StatusFound)
 }
 
 // redirectAuthorizeError 302-redirects to the (already validated) redirect_uri with
 // an error code + state (RFC 6749 §4.1.2.1).
 func redirectAuthorizeError(w http.ResponseWriter, r *http.Request, redirectURI, code, desc, state string) {
+	authorizeRedirectHeaders(w)
 	http.Redirect(w, r, buildRedirect(redirectURI, map[string]string{
 		"error": code, "error_description": desc, "state": state,
 	}), http.StatusFound)
+}
+
+// authorizeRedirectHeaders keeps the address, which carries the code or the request's state,
+// out of caches and of any Referer.
+func authorizeRedirectHeaders(w http.ResponseWriter) {
+	setNoReferrer(w)
+	w.Header().Set("Pragma", "no-cache")
 }
 
 // buildRedirect appends the given (non-empty) params to a redirect URI, preserving
