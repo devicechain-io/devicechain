@@ -155,28 +155,29 @@ const (
 )
 
 type Journal struct {
-	db           *rdb.RdbManager
-	live         *rdb.RdbManager
-	storesMu     sync.Mutex
-	stores       map[int]*gorm.DB
-	floorStores  map[int]*gorm.DB
-	storesClosed bool
-	pools        []*sql.DB
-	source       PolicySource
-	metrics      *metrics
-	queue        chan Row
-	done         chan struct{}
-	cancel       context.CancelFunc
-	maxRows      int64
-	writeTimeout time.Duration
-	jobs         chan func(context.Context, func(Row))
-	dispatch     chan func(context.Context, func(Row))
-	expanded     chan []Row
-	dispatchRows chan Row
-	policySlots  chan struct{}
-	policyMu     sync.Mutex
-	policyNext   map[policyCapture]time.Time
-	policyWG     sync.WaitGroup
+	db            *rdb.RdbManager
+	live          *rdb.RdbManager
+	storesMu      sync.Mutex
+	stores        map[int]*gorm.DB
+	floorStores   map[int]*gorm.DB
+	verdictStores map[int]*gorm.DB
+	storesClosed  bool
+	pools         []*sql.DB
+	source        PolicySource
+	metrics       *metrics
+	queue         chan Row
+	done          chan struct{}
+	cancel        context.CancelFunc
+	maxRows       int64
+	writeTimeout  time.Duration
+	jobs          chan func(context.Context, func(Row))
+	dispatch      chan func(context.Context, func(Row))
+	expanded      chan []Row
+	dispatchRows  chan Row
+	policySlots   chan struct{}
+	policyMu      sync.Mutex
+	policyNext    map[policyCapture]time.Time
+	policyWG      sync.WaitGroup
 
 	// readinessBusy and readinessNext admit one readiness evidence read at a
 	// time (admitReadiness).
@@ -193,7 +194,7 @@ func New(ms *core.Microservice, db *rdb.RdbManager, stage Stage, source PolicySo
 
 func newJournal(ms *core.Microservice, db *rdb.RdbManager, stage Stage, source PolicySource, writeTimeout time.Duration) *Journal {
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &Journal{live: db, stores: make(map[int]*gorm.DB), floorStores: make(map[int]*gorm.DB), source: source, metrics: newMetrics(ms, stage), queue: make(chan Row, queueSize),
+	j := &Journal{live: db, stores: make(map[int]*gorm.DB), floorStores: make(map[int]*gorm.DB), verdictStores: make(map[int]*gorm.DB), source: source, metrics: newMetrics(ms, stage), queue: make(chan Row, queueSize),
 		done: make(chan struct{}), cancel: cancel, maxRows: durableLimit, writeTimeout: writeTimeout, jobs: make(chan func(context.Context, func(Row)), 16),
 		dispatch: make(chan func(context.Context, func(Row)), queueSize), expanded: make(chan []Row, 1), dispatchRows: make(chan Row, queueSize),
 		policySlots: make(chan struct{}, 4), policyNext: make(map[policyCapture]time.Time)}
@@ -482,31 +483,80 @@ func (j *Journal) EvidenceDB(ctx context.Context, captured ...rdb.EvidencePlacem
 }
 
 func (j *Journal) evidenceStore(ctx context.Context, group int) *gorm.DB {
-	return j.auxiliaryStore(ctx, group, false)
+	if j == nil {
+		return nil
+	}
+	return j.auxiliaryStore(ctx, group, j.stores)
 }
 
 // WithFloorRefresh isolates short-lived replica claims from the journal connection.
 // A policy upsert stalled on a dispatcher's SHARE lock cannot consume the floor tick.
 func (j *Journal) WithFloorRefresh(ctx context.Context, group int, run func(*gorm.DB) error) error {
-	db := j.auxiliaryStore(core.WithSystemContext(ctx), group, true)
+	if j == nil {
+		return ErrStoreUnavailable
+	}
+	db := j.auxiliaryStore(core.WithSystemContext(ctx), group, j.floorStores)
 	if db == nil {
 		return ErrStoreUnavailable
 	}
 	return db.Transaction(run)
 }
 
-func (j *Journal) auxiliaryStore(ctx context.Context, group int, floors bool) *gorm.DB {
+// WithDispatchRefresh claims verdict work for one batch without locking command rows.
+// The coordination connection stays separate from verdict persistence and floor sync.
+func (j *Journal) WithDispatchRefresh(ctx context.Context, group int, ids []uint, run func([]uint)) error {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) {
+		return ErrStoreUnavailable
+	}
 	if j == nil || j.live == nil {
+		return ErrStoreUnavailable
+	}
+	base := j.live.EvidenceStores()[group]
+	if base == nil {
+		return ErrStoreUnavailable
+	}
+	if base.Dialector.Name() == "sqlite" {
+		run(ids)
+		return nil
+	}
+	db := j.auxiliaryStore(ctx, group, j.verdictStores)
+	if db == nil {
+		return ErrStoreUnavailable
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var claimed []uint
+		if err := tx.Raw(`SELECT id FROM commands WHERE tenant_id = ? AND id IN ? AND deleted_at IS NULL
+			AND pg_try_advisory_xact_lock(hashtextextended('dispatch-verdict/' || id, 0))`,
+			tenant, ids).Scan(&claimed).Error; err != nil {
+			return err
+		}
+		// Preserve the scheduler's expiry order, through both query and lock acquisition.
+		owned := make(map[uint]bool, len(claimed))
+		for _, id := range claimed {
+			owned[id] = true
+		}
+		ordered := make([]uint, 0, len(claimed))
+		for _, id := range ids {
+			if owned[id] {
+				ordered = append(ordered, id)
+			}
+		}
+		if len(ordered) != 0 {
+			run(ordered)
+		}
+		return nil
+	})
+}
+
+func (j *Journal) auxiliaryStore(ctx context.Context, group int, stores map[int]*gorm.DB) *gorm.DB {
+	if j.live == nil {
 		return nil
 	}
 	j.storesMu.Lock()
 	defer j.storesMu.Unlock()
 	if j.storesClosed {
 		return nil
-	}
-	stores := j.stores
-	if floors {
-		stores = j.floorStores
 	}
 	if db := stores[group]; db != nil {
 		return db.WithContext(ctx)
@@ -566,8 +616,24 @@ type DispatchCommandLocator struct {
 
 func (DispatchCommandLocator) TableName() string { return "commands" }
 
-// DispatchCommandLocators discovers active commands and commands missing a legacy enqueue receipt.
-func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after uint, limit int, active []string) ([]DispatchCommandLocator, error) {
+// DispatchCommandLocators discovers active commands for the general verdict scan.
+func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after uint, limit int, active []string, shadowOnly bool) ([]DispatchCommandLocator, error) {
+	db := j.evidenceStore(core.WithSystemContext(ctx), group)
+	if db == nil {
+		return nil, ErrStoreUnavailable
+	}
+	query := db.Select("id", "tenant_id").Where("deleted_at IS NULL AND id > ? AND status IN ?", after, active)
+	if shadowOnly {
+		query = query.Where(`NOT EXISTS (SELECT 1 FROM control_admission_policies p
+			WHERE p.tenant_id = commands.tenant_id AND p.effective = ?)`, control.ModeEnforce)
+	}
+	var page []DispatchCommandLocator
+	err := query.Order("id").Limit(limit).Find(&page).Error
+	return page, err
+}
+
+// LegacyDispatchCommandLocators finds commands missing the previous writer's enqueue receipt.
+func (j *Journal) LegacyDispatchCommandLocators(ctx context.Context, group int, after uint, limit int) ([]DispatchCommandLocator, error) {
 	db := j.evidenceStore(core.WithSystemContext(ctx), group)
 	if db == nil {
 		return nil, ErrStoreUnavailable
@@ -578,7 +644,7 @@ func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after 
 	var page []DispatchCommandLocator
 	err := db.Select("id", "tenant_id").
 		Where("deleted_at IS NULL AND id > ?", after).
-		Where("status IN ? OR (control_kind IS NULL AND NOT EXISTS (?))", active, legacy).
+		Where("control_kind IS NULL AND NOT EXISTS (?)", legacy).
 		Order("id").Limit(limit).Find(&page).Error
 	return page, err
 }

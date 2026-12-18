@@ -240,9 +240,15 @@ var rawSQLAllowList = []siteEntry{
 			"equate tenant IDs and the worker reloads each command under its own tenant context",
 	},
 	{
-		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 1,
-		Why: "claims a bound page of enforcing tenant IDs on one shard. The freshness subquery joins " +
-			"on tenant_id and the optional PostgreSQL expression only takes a transaction advisory lock",
+		Path: "backend/core/controljournal/journal.go", Func: "Journal.WithDispatchRefresh", Count: 1,
+		Why: "a transaction-scoped PostgreSQL work claim for a single tenant and a bounded command batch. " +
+			"The statement binds tenant_id and command IDs, excludes deleted rows, and returns IDs only",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 3,
+		Why: "ranks enforcing tenant IDs on one shard, claims a bounded page with PostgreSQL transaction " +
+			"advisory locks, and rechecks freshness for the claimed IDs in a new snapshot. The floor joins " +
+			"bind the tenant and the owner placement and erasure epochs. All three queries return only tenant IDs",
 	},
 	{
 		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.writeFloorBatch", Count: 1,

@@ -40,13 +40,15 @@ func TestControlReadinessFloorContention(t *testing.T) {
 				// The journal has already seen the planted defect. Only floor admission can retry.
 				out := controljournal.ReadinessProbe("acme")
 				out.Guard = controljournal.GuardIncorrect
-				require.True(t, api.commandEvidence.trySlot())
-				defer api.commandEvidence.releaseSlot()
-				require.True(t, api.commandEvidence.trySlot())
+				for range commandFloorSlots - 1 {
+					require.True(t, api.commandFloors.trySlot())
+					defer api.commandFloors.releaseSlot()
+				}
+				require.True(t, api.commandFloors.trySlot())
 				if tc.release {
-					time.AfterFunc(15*time.Millisecond, api.commandEvidence.releaseSlot)
+					time.AfterFunc(15*time.Millisecond, api.commandFloors.releaseSlot)
 				} else {
-					defer api.commandEvidence.releaseSlot()
+					defer api.commandFloors.releaseSlot()
 				}
 				logs := logSink.Capture(t)
 				start := time.Now()

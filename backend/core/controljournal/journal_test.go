@@ -941,7 +941,7 @@ func TestWithCaptureRejectsTenantMismatch(t *testing.T) {
 	}
 }
 
-func TestDispatchCommandLocatorsLegacyReceiptCorrelation(t *testing.T) {
+func TestLegacyDispatchCommandLocatorsReceiptCorrelation(t *testing.T) {
 	db := journalDB(t)
 	require.NoError(t, db.Database.Exec(`CREATE TABLE commands (
 		id INTEGER PRIMARY KEY, tenant_id VARCHAR(128), token TEXT, status TEXT, control_kind TEXT, deleted_at DATETIME
@@ -963,10 +963,33 @@ func TestDispatchCommandLocatorsLegacyReceiptCorrelation(t *testing.T) {
 		require.NoError(t, db.DB(core.WithTenant(t.Context(), row.TenantId)).Create(&row).Error)
 	}
 	j := &Journal{live: db, stores: make(map[int]*gorm.DB)}
-	got, err := j.DispatchCommandLocators(t.Context(), 0, 0, 10, []string{"QUEUED"})
+	got, err := j.LegacyDispatchCommandLocators(t.Context(), 0, 0, 10)
 	require.NoError(t, err)
 	require.Equal(t, []DispatchCommandLocator{
 		{TenantId: "a", ID: 1}, {TenantId: "a", ID: 2}, {TenantId: "a", ID: 3},
-		{TenantId: "a", ID: 4}, {TenantId: "a", ID: 6},
+		{TenantId: "a", ID: 4},
 	}, got)
+}
+
+func TestDispatchRefreshRunsOnlyClaimedCommandsInSchedulerOrder(t *testing.T) {
+	db := journalDB(t)
+	require.NoError(t, db.Database.Exec(`CREATE TABLE commands (id INTEGER PRIMARY KEY, tenant_id TEXT, deleted_at DATETIME)`).Error)
+	require.NoError(t, db.Database.Exec(`INSERT INTO commands (id, tenant_id) VALUES (1,'a'), (2,'a'), (3,'a'), (5,'peer')`).Error)
+	db.Database.Dialector = postgresLockFixture{db.Database.Dialector}
+	// Substitute the PostgreSQL lock function with a busy command on this
+	// connection. The dispatcher must retain both the lock filter and the
+	// caller's ranking after the database returns the subset in row order.
+	const claim = "pg_try_advisory_xact_lock(hashtextextended('dispatch-verdict/' || id, 0))"
+	require.NoError(t, db.Database.Callback().Row().Before("gorm:row").Register("test:verdict_lock", func(tx *gorm.DB) {
+		statement := tx.Statement.SQL.String()
+		tx.Statement.SQL.Reset()
+		tx.Statement.SQL.WriteString(strings.Replace(statement, claim, "id <> 2", 1))
+	}))
+	j := &Journal{live: db, verdictStores: map[int]*gorm.DB{0: db.Database}}
+	var claimed []uint
+	err := j.WithDispatchRefresh(core.WithTenant(t.Context(), "a"), 0, []uint{3, 2, 1, 5}, func(ids []uint) {
+		claimed = ids
+	})
+	require.NoError(t, err)
+	require.Equal(t, []uint{3, 1}, claimed)
 }

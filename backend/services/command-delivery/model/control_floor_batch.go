@@ -5,66 +5,94 @@ package model
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
-	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
-// syncEnforcingFloors is the priority lane of an enforcing build: every
-// ENFORCE tenant of the shard, in pages of one transaction each, before the
-// general scan spends what is left of the tick. It starts from the first
-// tenant every tick; tenants a replica refreshed within the last half tick
-// are skipped, so the lane still progresses through a long tail. Every
-// tenant it lists is recorded in owned, so the general scan never queues
-// behind a busy enforcing tenant's row locks on the shared evidence
-// connection. It reports whether it reached the end of the lane.
-func (api *Api) syncEnforcingFloors(ctx context.Context, group int, owned map[string]bool) (complete bool) {
-	after := ""
+const (
+	dispatchPriorityBudget = dispatchFloorInterval / 2
+	dispatchFloorWriteTime = 50 * time.Millisecond
+	dispatchFloorReadTime  = 100 * time.Millisecond
+	enforcingFloorKeys     = `FROM control_admission_policies p
+		LEFT JOIN control_activation_identities i ON i.tenant_id = p.tenant_id
+		LEFT JOIN command_control_floors f ON f.tenant_id = p.tenant_id
+			AND f.placement_epoch = COALESCE(i.placement_epoch, 0)
+			AND f.incarnation = COALESCE(i.erasure_epoch, 0)`
+	enforcingFloorAge = `CASE WHEN f.observed_at < f.synced_at THEN f.observed_at ELSE f.synced_at END`
+)
+
+// syncEnforcingFloors ranks overdue floors before dividing them into replica
+// claims. The read deadline is shared by every page and leaves time to persist
+// healthy observations. Retrying last tick's failures after other overdue
+// tenants prevents one failing primary from monopolizing the next pass.
+func (api *Api) syncEnforcingFloors(ctx context.Context, group int, scan *controlFloorScan) error {
+	ctx, cancel := context.WithTimeout(ctx, dispatchPriorityBudget)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	readCtx, stopReads := context.WithDeadline(ctx, deadline.Add(-dispatchFloorWriteTime))
+	defer stopReads()
 	cutoff := api.dispatchClock().Add(-dispatchFloorInterval / 2)
-	for ctx.Err() == nil {
-		var page []string
+	var due []string
+	if err := api.ControlJournal.WithFloorRefresh(readCtx, group, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT p.tenant_id `+enforcingFloorKeys+`
+			WHERE p.effective = ? AND (f.synced_at IS NULL OR (`+enforcingFloorAge+`) <= ?)
+			ORDER BY CASE WHEN p.tenant_id IN ? THEN 1 ELSE 0 END,
+				(`+enforcingFloorAge+`) NULLS FIRST, p.tenant_id LIMIT ?`,
+			control.ModeEnforce, cutoff, scan.failed, dispatchFloorCapacity).Scan(&due).Error
+	}); err != nil {
+		return err
+	}
+	scan.failed = nil
+	var passErr error
+	for page := range slices.Chunk(due, dispatchFloorPage) {
+		if err := readCtx.Err(); err != nil {
+			return errors.Join(passErr, err)
+		}
+		var failed []string
 		err := api.ControlJournal.WithFloorRefresh(ctx, group, func(tx *gorm.DB) error {
-			if err := tx.Model(&controljournal.Policy{}).Where("effective = ? AND tenant_id > ?", control.ModeEnforce, after).
-				Order("tenant_id").Limit(dispatchFloorPage).Pluck("tenant_id", &page).Error; err != nil || len(page) == 0 {
-				return err
-			}
-			after = page[len(page)-1]
-			for _, tenant := range page {
-				owned[tenant] = true
-			}
-			// Claim before remote I/O. A late replica also skips work just
-			// committed by a peer. Claims disappear on rollback or pod loss.
-			claim := ""
+			owned := page
 			if tx.Dialector.Name() == "postgres" {
-				claim = " AND pg_try_advisory_xact_lock(hashtextextended('dispatch-floor/' || p.tenant_id, 0))"
+				owned = nil
+				if err := tx.Raw(`SELECT tenant_id FROM control_admission_policies WHERE tenant_id IN ? AND effective = ?
+					AND pg_try_advisory_xact_lock(hashtextextended('dispatch-floor/' || tenant_id, 0))`,
+					page, control.ModeEnforce).Scan(&owned).Error; err != nil || len(owned) == 0 {
+					return err
+				}
 			}
+			// A new snapshot after the claims sees a peer's refresh even when
+			// it committed while we were acquiring the advisory locks.
 			var tenants []string
-			if err := tx.Raw(`SELECT p.tenant_id FROM control_admission_policies p
-				WHERE p.tenant_id IN ? AND p.effective = ? AND NOT EXISTS (
-					SELECT 1 FROM command_control_floors f WHERE f.tenant_id = p.tenant_id AND f.synced_at > ?)`+claim,
-				page, control.ModeEnforce, cutoff).Scan(&tenants).Error; err != nil || len(tenants) == 0 {
+			if err := tx.Raw(`SELECT p.tenant_id `+enforcingFloorKeys+`
+				WHERE p.tenant_id IN ? AND p.effective = ? AND (f.synced_at IS NULL OR (`+enforcingFloorAge+`) <= ?)
+				ORDER BY (`+enforcingFloorAge+`) NULLS FIRST, p.tenant_id`,
+				owned, control.ModeEnforce, cutoff).Scan(&tenants).Error; err != nil || len(tenants) == 0 {
 				return err
 			}
-			// Leave time to persist healthy peers if a remote call stalls.
-			readCtx, cancel := context.WithTimeout(ctx, dispatchFloorInterval/2)
 			facts := api.readFloorBatch(readCtx, group, tenants)
-			cancel()
+			for i, fact := range facts {
+				if !fact.Valid() {
+					failed = append(failed, tenants[i])
+				}
+			}
 			_, err := api.writeFloorBatch(ctx, tx, group, tenants, facts)
 			return err
 		})
 		if err != nil {
-			return false
+			// A failed page has no committed refreshes. Let later pages use
+			// the remaining budget and put the failed page behind them next tick.
+			passErr = errors.Join(passErr, err)
+			failed = page
 		}
-		if len(page) < dispatchFloorPage {
-			return true
-		}
+		scan.failed = append(scan.failed, failed...)
 	}
-	return false
+	return passErr
 }
 
 // DM reads are tenant-scoped. Never hold a purge or floor lock across one.
@@ -79,7 +107,10 @@ func (api *Api) readFloorBatch(ctx context.Context, group int, tenants []string)
 				if api.RDB.EvidencePlacementOf(tctx).Group != group {
 					continue
 				}
-				if fact, err := api.readControlFloor(tctx); err == nil {
+				call, cancel := context.WithTimeout(tctx, dispatchFloorReadTime)
+				fact, err := api.readControlFloor(call)
+				cancel()
+				if err == nil {
 					facts[i] = fact
 				}
 			}

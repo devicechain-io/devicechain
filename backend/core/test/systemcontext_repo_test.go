@@ -107,7 +107,7 @@ var sanctionedSystemContexts = map[string][]string{
 	// purge fence. Command details and verdict writes use the owning tenant's context.
 	"backend/core/controljournal/journal.go": {
 		"Journal.pruneStores", "Journal.ControlFloorTenants", "Journal.DispatchCommandLocators", "Journal.StaleDispatchVerdictTenants",
-		"Journal.WithFloorRefresh", "Journal.EnforcingDispatchLocators",
+		"Journal.WithFloorRefresh", "Journal.EnforcingDispatchLocators", "Journal.LegacyDispatchCommandLocators",
 	},
 	// The claim-floor relay lists at most 64 tenant IDs per shard whose committed head is ahead of
 	// its published floor (no row content is read), then reads and publishes each floor under that

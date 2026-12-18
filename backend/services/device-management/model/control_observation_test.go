@@ -72,6 +72,21 @@ func TestCommandEvidenceRefusesOverflowBeforeAcquiringConnection(t *testing.T) {
 	}
 }
 
+func TestControlFloorHasCapacityWhileHandoffEvidenceIsFull(t *testing.T) {
+	api := newEnqueueTestApi(t)
+	ctx := core.WithTenant(t.Context(), "busy-handoff")
+	controlObservationTables(t, api, ctx)
+	plantHold(t, api, ctx, ControlScopeDevice, controlDeviceScopeRef(1), "owner", pointsAll)
+	release := holdBoth(t, &api.commandEvidence)
+	defer release()
+	_, _, err := api.commandControlCoverage(ctx, []string{"device"}, true)
+	require.ErrorIs(t, err, errCommandEvidenceBusy)
+	floor, err := api.ReadControlFloor(ctx)
+	require.NoError(t, err)
+	require.Equal(t, control.FloorPresent, floor.Presence)
+	require.EqualValues(t, 1, floor.Generation)
+}
+
 func TestCommandCoverageRejectsSystemAndScopesBothProjections(t *testing.T) {
 	api := newEnqueueTestApi(t)
 	a := core.WithTenant(context.Background(), "evidence-a")

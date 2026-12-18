@@ -169,7 +169,7 @@ func testDispatchReverdictReceipts(t *testing.T, database string, dropDrainRecei
 		require.NoError(t, err)
 		require.True(t, won)
 		if label == "shadow" {
-			var after string
+			var after controlFloorScan
 			_, _, ok := first.syncControlFloors(context.Background(), 0, &after)
 			require.True(t, ok)
 			var cursor uint
@@ -708,7 +708,7 @@ SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() - interval '1 minute' FROM con
 	require.NoError(t, lock.Error)
 	defer lock.Rollback()
 	require.NoError(t, lock.Exec("SELECT 1 FROM command_control_floors WHERE tenant_id = 'busy' FOR SHARE").Error)
-	var cursor string
+	var cursor controlFloorScan
 	api.syncControlFloors(ctx, 0, &cursor)
 	var synced []string
 	require.NoError(t, db.Model(&commandControlFloor{}).Where("synced_at IS NOT NULL").Pluck("tenant_id", &synced).Error)

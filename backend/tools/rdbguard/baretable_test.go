@@ -12,7 +12,7 @@ import (
 func TestBareTableAllowanceDoesNotCoverAnotherFunction(t *testing.T) {
 	const path = "backend/core/controljournal/journal.go"
 	src := `package controljournal
-func (j *Journal) DispatchCommandLocators(db DB) { db.Table("control_admission_journal AS j") }
+func (j *Journal) LegacyDispatchCommandLocators(db DB) { db.Table("control_admission_journal AS j") }
 func (j *Journal) readWithoutTenant(db DB) { db.Table("control_admission_journal").Scan(&[]struct{ Device string }{}) }
 `
 	fset := token.NewFileSet()

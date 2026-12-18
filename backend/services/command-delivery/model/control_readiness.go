@@ -78,7 +78,6 @@ func readinessFloorCurrent(floor commandControlFloor, now time.Time) bool {
 var errReadinessVerdict = errors.New("missing or stale command verdict")
 
 func readinessVerdicts(tx *gorm.DB, key dispatchTenantEpoch, floor commandControlFloor, now time.Time) (bool, error) {
-	active := []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
 	// Membership can change without advancing the tenant floor. As in dispatch,
 	// all points on a device must agree, even across command batches.
 	type coverage struct {
@@ -89,7 +88,7 @@ func readinessVerdicts(tx *gorm.DB, key dispatchTenantEpoch, floor commandContro
 	var commands []Command
 	err := tx.Select("id", "token", "created_at", "device_token", "name", "status", "dispatch_nonce",
 		"origin_class", "control_kind", "control_writer", "batch_id").
-		Where("tenant_id = ? AND status IN ?", key.tenant, active).
+		Where("tenant_id = ? AND status IN ?", key.tenant, dispatchRefreshStatuses).
 		FindInBatches(&commands, 128, func(_ *gorm.DB, _ int) error {
 			ids := make([]uint, 0, len(commands))
 			for _, cmd := range commands {

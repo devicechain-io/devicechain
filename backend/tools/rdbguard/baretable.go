@@ -11,7 +11,7 @@ import (
 // Each entry sanctions an exact number of calls in one function of one file.
 var bareTableAllowList = []siteEntry{
 	{
-		Path: "backend/core/controljournal/journal.go", Func: "Journal.DispatchCommandLocators", Count: 1,
+		Path: "backend/core/controljournal/journal.go", Func: "Journal.LegacyDispatchCommandLocators", Count: 1,
 		Why: "The discovery query's NOT EXISTS subquery names a fixed journal alias and correlates " +
 			"tenant_id, effect_id and attempt to the candidate command. Discovery returns only " +
 			"tenant and command IDs. Command details are loaded under each owning tenant's context.",

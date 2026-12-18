@@ -16,7 +16,7 @@ import (
 )
 
 // ReadControlFloor returns a positive observation of presence or absence on the
-// current primary. This read shares the command evidence cap and timeout.
+// current primary using connections reserved for floors.
 func (api *Api) ReadControlFloor(ctx context.Context) (floor control.ClaimFloor, err error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	placement := api.RDB.EvidencePlacementOf(ctx)
@@ -24,30 +24,33 @@ func (api *Api) ReadControlFloor(ctx context.Context) (floor control.ClaimFloor,
 		return floor, errors.New("claim floor requires a routed tenant")
 	}
 	floor.Tenant, floor.Group, floor.Placement = tenant, placement.Group, placement.Generation
-	err = api.commandControlReadTx(ctx, func(tx *gorm.DB) error {
-		now, err := fleetDBNow(tx)
-		if err != nil {
-			return err
-		}
-		incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, now)
-		if err != nil {
-			return err
-		}
-		if !incarnation.Epoch.IsZero() {
-			floor.Incarnation = incarnation.Epoch.UnixMicro()
-		}
-		floor.ObservedAt = now
-		var head ControlClaimHead
-		result := tx.Limit(1).Find(&head)
-		if result.Error != nil {
-			return result.Error
-		}
-		floor.Presence = control.FloorAbsent
-		if result.RowsAffected == 1 {
-			floor.Presence = control.FloorPresent
-			floor.Generation, floor.CoverageEpoch = head.Generation, head.CoverageEpoch
-		}
-		return nil
+	pools := &api.commandFloors
+	err = pools.withSlot(func() error {
+		return api.controlReadOnPool(ctx, placement, pools, func(tx *gorm.DB) error {
+			now, err := fleetDBNow(tx)
+			if err != nil {
+				return err
+			}
+			incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, now)
+			if err != nil {
+				return err
+			}
+			if !incarnation.Epoch.IsZero() {
+				floor.Incarnation = incarnation.Epoch.UnixMicro()
+			}
+			floor.ObservedAt = now
+			var head ControlClaimHead
+			result := tx.Limit(1).Find(&head)
+			if result.Error != nil {
+				return result.Error
+			}
+			floor.Presence = control.FloorAbsent
+			if result.RowsAffected == 1 {
+				floor.Presence = control.FloorPresent
+				floor.Generation, floor.CoverageEpoch = head.Generation, head.CoverageEpoch
+			}
+			return nil
+		})
 	})
 	if err == nil && (api.RDB.EvidencePlacementOf(ctx) != placement || !floor.Valid()) {
 		err = errors.New("claim floor placement or version is unavailable")
