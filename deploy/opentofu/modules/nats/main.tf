@@ -1680,11 +1680,13 @@ resource "helm_release" "nats" {
     }
 
     precondition {
-      # The list holds login NAMES only, but a sensitive Preview input flows through it, which marks the whole
-      # list sensitive; OpenTofu then refuses to print this message. nonsensitive() restores it. The module
-      # suite fails on "Error message refers to sensitive values" so this cannot come back unnoticed.
+      # The list holds login NAMES only, but a sensitive Preview input flows through it, which marks the
+      # whole list sensitive; OpenTofu then refuses to print this message. nonsensitive() restores it. It
+      # is wrapped in sensitive() first so it is valid whether or not a configuration marks the list (an
+      # older OpenTofu or Terraform rejects nonsensitive() on a plain value). The module suite fails on
+      # "Error message refers to sensitive values", so this cannot come back unnoticed.
       condition     = !var.enable_auth || length(local.missing_permissions) == 0
-      error_message = "nats service_users has no permissions for the static login(s) ${nonsensitive(join(", ", local.missing_permissions))}. nats-server reads a user with no permissions block as unrestricted, so the module refuses to render one: pass the generated document (dcctl broker permissions)."
+      error_message = "nats service_users has no permissions for the static login(s) ${nonsensitive(sensitive(join(", ", local.missing_permissions)))}. nats-server reads a user with no permissions block as unrestricted, so the module refuses to render one: pass the generated document (dcctl broker permissions)."
     }
 
     # An xkey without the callout it encrypts is a config the broker would carry for nothing,
