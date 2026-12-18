@@ -5,21 +5,27 @@
 // per member of the group, history read per DRAWN member only, the cap said on the chart, bucketed
 // history labelled as such, and every way of having no chart a sentence.
 
-import type {
+import { gql } from '@devicechain/client';
+import {
   DashboardHub,
-  DatasourceSelector,
-  MeasurementBucket,
-  MeasurementSample,
-  MemberBucketCriteria,
-  MemberRoster,
-  MemberSeedPlan,
-  MemberSink,
-  TimeRangeState,
-  WidgetInstance,
+  type DatasourceSelector,
+  type MeasurementBucket,
+  type MeasurementSample,
+  type MemberBucketCriteria,
+  type MemberRoster,
+  type MemberSeedPlan,
+  type MemberSink,
+  type TimeRangeState,
+  type WidgetInstance,
 } from '@devicechain/dashboards';
 import { WidgetTimeRangeProvider } from '@devicechain/widget-sdk';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@devicechain/client', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@devicechain/client')>(),
+  gql: vi.fn(),
+}));
 
 // The chart engine needs a canvas; the option it is handed is what these tests read.
 const options: Array<Record<string, unknown>> = [];
@@ -137,6 +143,7 @@ const notes = () => document.querySelector('[data-compare-notes]')?.textContent 
 beforeEach(() => {
   options.length = 0;
   document.documentElement.lang = 'en';
+  vi.mocked(gql).mockReset();
 });
 afterEach(cleanup);
 
@@ -159,15 +166,72 @@ describe('one line per device', () => {
   it('draws the chosen rollup and resolution while keeping exact readings in a separate readout', async () => {
     const f = fakeHub(() => [{ bucketStart: at(30), name: 'flow', avg: 10, max: 87 }]);
     f.hub.latestMeasurements = vi.fn(async () => [live('p1', 2, 55)]);
-    mount(chart({ bucketStatistic: 'max', bucketResolution: '300', exactSeed: true }), f.hub);
+    mount(chart({ bucketStatistic: 'max', bucketResolution: '300', exactSeed: true, unit: 'L/s' }), f.hub);
     await vi.waitFor(() => expect(f.asked).toHaveBeenCalled());
     act(() => f.sink().roster(roster(1)));
     await screen.findByText('Maximum · 5m');
     expect(f.reads[0].criteria).toMatchObject({ intervalSeconds: 300, name: 'flow' });
-    expect(await screen.findByText('Latest · Pump 1: 55')).toBeDefined();
+    expect(await screen.findByText('Latest · Pump 1: 55 L/s')).toBeDefined();
     act(() => f.sink().next(live('p1', 1, 62)));
-    expect(await screen.findByText('Latest · Pump 1: 62')).toBeDefined();
+    expect(await screen.findByText('Latest · Pump 1: 62 L/s')).toBeDefined();
     expect(lastOption().series[0].data).toEqual([[at(30), 87]]);
+  });
+
+  it('renders the exact query failure in the widget error state even with chart history', async () => {
+    const f = fakeHub(() => [{ bucketStart: at(30), name: 'flow', avg: 10 }]);
+    f.hub.latestMeasurements = vi.fn(async () => { throw new Error('Readings request timed out'); });
+    mount(chart({ exactSeed: true }), f.hub);
+    await vi.waitFor(() => expect(f.asked).toHaveBeenCalled());
+    act(() => f.sink().roster(roster(1)));
+    const message = await screen.findByText('Readings request timed out');
+    expect(message.closest('[data-empty-state="error"]')).not.toBeNull();
+    expect(screen.queryByText(/No data/)).toBeNull();
+  });
+
+  it('labels an exhausted historical exact search as partial while retaining chart history', async () => {
+    const f = fakeHub(() => [{ bucketStart: at(30), name: 'flow', avg: 10 }]);
+    const hub = new DashboardHub({ resolver: { devicesForAnchor: async () => [], deviceExists: async () => true } });
+    f.hub.latestMeasurements = hub.latestMeasurements.bind(hub);
+    vi.mocked(gql).mockResolvedValue({
+      measurementEvents: { results: [live('p1', 30, 10, 'pressure')], pagination: { hasMore: true } },
+    });
+    mount(chart({ exactSeed: true }), f.hub, range(3600, true));
+    await vi.waitFor(() => expect(f.asked).toHaveBeenCalled());
+    act(() => f.sink().roster(roster(1)));
+    const message = await screen.findByText(/Pump 1: Partial data.*page limit/);
+    expect(message.getAttribute('role')).toBe('status');
+    expect(gql).toHaveBeenCalledTimes(4);
+    expect(screen.queryByText(/No data/)).toBeNull();
+    expect(lastOption().series[0].data).toEqual([[at(30), 10]]);
+  });
+
+  it('says No data when the exact read succeeds with no measurements', async () => {
+    const f = fakeHub();
+    f.hub.latestMeasurements = vi.fn(async () => []);
+    mount(chart({ exactSeed: true }), f.hub);
+    await vi.waitFor(() => expect(f.asked).toHaveBeenCalled());
+    act(() => f.sink().roster(roster(1)));
+    expect(await screen.findByText('Latest · Pump 1: No data')).toBeDefined();
+  });
+
+  it('explains unavailable comparison history when the source only seeds fleet cells', async () => {
+    const f = fakeHub();
+    f.hub.readMemberSeeds = async (tokens, _plan, onSeed) => {
+      for (const token of tokens) onSeed(token, { latest: {}, observed: [] });
+    };
+    mount(chart({ bucketStatistic: 'max' }), f.hub);
+    await vi.waitFor(() => expect(f.asked).toHaveBeenCalled());
+    act(() => f.sink().roster(roster(1)));
+    expect(await screen.findByText('This data source cannot provide comparison history')).toBeDefined();
+    expect(screen.queryByTestId('echart')).toBeNull();
+  });
+
+  it('explains unavailable exact readings when the source lacks that capability', async () => {
+    const f = fakeHub();
+    mount(chart({ exactSeed: true }), f.hub);
+    await vi.waitFor(() => expect(f.asked).toHaveBeenCalled());
+    act(() => f.sink().roster(roster(1)));
+    expect(await screen.findByText('Latest · Pump 1: This data source cannot provide exact readings')).toBeDefined();
   });
 
   it('draws a line per member, named by the device, from history and the live tail', async () => {

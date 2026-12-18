@@ -64,7 +64,7 @@ import {
 import { WidgetContainment, useReportRejection } from './widget-containment';
 import { ChunkLoadingFrame, lazyChunk } from './widgets/lazy-chunk';
 import type { AggregateFeedProps } from './aggregate-feed';
-import { newestActual, useChartBuckets, useExactSeed } from './reading-feeds';
+import { newestActual, readingStrings, useChartBuckets, useExactSeed } from './reading-feeds';
 import { chartHistory, comparesPeriods, seedNames, wantsExactSeed } from './reading-options';
 import { usePeriodDelta } from './period-delta';
 import type { GroupedAlarmProps } from './widgets/alarm-grouped';
@@ -446,6 +446,7 @@ function StreamConnectedWidget({ widget, hub, descriptor, Component, actions, in
   }, [descriptor, widget.options, widget.datasource, data.latest]);
 
   if (data.error) return <WidgetErrorFrame widget={widget} error={data.error} />;
+  if (!chart && exactSeed?.status === 'unavailable') return <WidgetErrorFrame widget={widget} error={readingStrings().unsupported} />;
   if (!chart && !sample && exactSeed?.status === 'failed') return <WidgetErrorFrame widget={widget} error={exactSeed.error} />;
   if (!chart && !sample && exactSeed?.status === 'loading') return <ChunkLoadingFrame widget={widget} />;
   return (
