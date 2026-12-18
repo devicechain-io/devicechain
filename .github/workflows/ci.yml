@@ -684,6 +684,11 @@ jobs:
       - name: sharelink-rig self-test
         run: hack/sharelink-rig.sh selftest
 
+      # The claims released-bridge qualification's judges against recorded evidence, each with a
+      # source mutant that must turn its judge red. Needs no cluster.
+      - name: claims bridge qualification self-test
+        run: python3 -I hack/claim-bridge-selftest.py
+
       - name: service-token ceiling offline record controls
         run: python3 -I hack/tokceil/test_judge.py
 

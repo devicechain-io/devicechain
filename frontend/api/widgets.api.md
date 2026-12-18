@@ -2444,6 +2444,44 @@ export declare const WIDGET_OPTIONS: {
                 };
             };
         };
+        readonly deviceColumns: {
+            readonly kind: 'list';
+            readonly maxItems: 24;
+            readonly ordered: true;
+            readonly labelId: 'widgetLabelFleetDeviceColumns';
+            readonly helpId: 'widgetHintFleetDeviceColumns';
+            readonly item: {
+                readonly source: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "presence",
+                        "lastSeen",
+                        "deviceType",
+                        "location",
+                        "area",
+                        "metadata"
+                    ];
+                    readonly labelId: 'widgetLabelFleetColumnSource';
+                    readonly valueLabelIds: {
+                        readonly presence: 'widgetColumnSourcePresence';
+                        readonly lastSeen: 'widgetColumnSourceLastSeen';
+                        readonly deviceType: 'widgetColumnSourceDeviceType';
+                        readonly location: 'widgetColumnSourceLocation';
+                        readonly area: 'widgetColumnSourceArea';
+                        readonly metadata: 'widgetColumnSourceMetadata';
+                    };
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelColumnHeading';
+                };
+                readonly key: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelMetadataKey';
+                };
+            };
+        };
         readonly thresholds: {
             readonly kind: 'list';
             readonly maxItems: 12;
@@ -4934,6 +4972,44 @@ export declare const builtinWidgetDefinitions: readonly [
                 };
             };
         };
+        readonly deviceColumns: {
+            readonly kind: 'list';
+            readonly maxItems: 24;
+            readonly ordered: true;
+            readonly labelId: 'widgetLabelFleetDeviceColumns';
+            readonly helpId: 'widgetHintFleetDeviceColumns';
+            readonly item: {
+                readonly source: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "presence",
+                        "lastSeen",
+                        "deviceType",
+                        "location",
+                        "area",
+                        "metadata"
+                    ];
+                    readonly labelId: 'widgetLabelFleetColumnSource';
+                    readonly valueLabelIds: {
+                        readonly presence: 'widgetColumnSourcePresence';
+                        readonly lastSeen: 'widgetColumnSourceLastSeen';
+                        readonly deviceType: 'widgetColumnSourceDeviceType';
+                        readonly location: 'widgetColumnSourceLocation';
+                        readonly area: 'widgetColumnSourceArea';
+                        readonly metadata: 'widgetColumnSourceMetadata';
+                    };
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelColumnHeading';
+                };
+                readonly key: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelMetadataKey';
+                };
+            };
+        };
         readonly thresholds: {
             readonly kind: 'list';
             readonly maxItems: 12;
@@ -7308,6 +7384,44 @@ export declare const builtinWidgetDefinitions: readonly [
                     readonly max: 100;
                     readonly labelId: 'widgetLabelPrecision';
                     readonly helpId: 'widgetHintPrecision';
+                };
+            };
+        };
+        readonly deviceColumns: {
+            readonly kind: 'list';
+            readonly maxItems: 24;
+            readonly ordered: true;
+            readonly labelId: 'widgetLabelFleetDeviceColumns';
+            readonly helpId: 'widgetHintFleetDeviceColumns';
+            readonly item: {
+                readonly source: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "presence",
+                        "lastSeen",
+                        "deviceType",
+                        "location",
+                        "area",
+                        "metadata"
+                    ];
+                    readonly labelId: 'widgetLabelFleetColumnSource';
+                    readonly valueLabelIds: {
+                        readonly presence: 'widgetColumnSourcePresence';
+                        readonly lastSeen: 'widgetColumnSourceLastSeen';
+                        readonly deviceType: 'widgetColumnSourceDeviceType';
+                        readonly location: 'widgetColumnSourceLocation';
+                        readonly area: 'widgetColumnSourceArea';
+                        readonly metadata: 'widgetColumnSourceMetadata';
+                    };
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelColumnHeading';
+                };
+                readonly key: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelMetadataKey';
                 };
             };
         };
@@ -9687,6 +9801,44 @@ export declare const builtinWidgetDescriptors: {
                 };
             };
         };
+        readonly deviceColumns: {
+            readonly kind: 'list';
+            readonly maxItems: 24;
+            readonly ordered: true;
+            readonly labelId: 'widgetLabelFleetDeviceColumns';
+            readonly helpId: 'widgetHintFleetDeviceColumns';
+            readonly item: {
+                readonly source: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "presence",
+                        "lastSeen",
+                        "deviceType",
+                        "location",
+                        "area",
+                        "metadata"
+                    ];
+                    readonly labelId: 'widgetLabelFleetColumnSource';
+                    readonly valueLabelIds: {
+                        readonly presence: 'widgetColumnSourcePresence';
+                        readonly lastSeen: 'widgetColumnSourceLastSeen';
+                        readonly deviceType: 'widgetColumnSourceDeviceType';
+                        readonly location: 'widgetColumnSourceLocation';
+                        readonly area: 'widgetColumnSourceArea';
+                        readonly metadata: 'widgetColumnSourceMetadata';
+                    };
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelColumnHeading';
+                };
+                readonly key: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelMetadataKey';
+                };
+            };
+        };
         readonly thresholds: {
             readonly kind: 'list';
             readonly maxItems: 12;
@@ -10272,6 +10424,42 @@ export declare function describeBoundDevicesProblems(problems: {
 
 ```ts
 export declare function describePosition(sample: PlaceableLocation): string;
+```
+
+## `.:entityInfoWidget`
+
+```ts
+export declare const entityInfoWidget: import("@devicechain/widget-sdk").WidgetDefinition<"measurement", {
+    readonly title: {
+        readonly kind: "string";
+        readonly label: "Title";
+        readonly labelId: "widgetLabelTitle";
+        readonly doc: "Heading shown in the widget frame.";
+    };
+    readonly attributes: {
+        readonly kind: "list";
+        readonly maxItems: 24;
+        readonly ordered: true;
+        readonly label: "Metadata attributes";
+        readonly labelId: "widgetLabelEntityAttributes";
+        readonly doc: "Device metadata attributes shown on the card, in order.";
+        readonly item: {
+            readonly key: {
+                readonly kind: "string";
+                readonly required: true;
+                readonly label: "Metadata key";
+                readonly labelId: "widgetLabelMetadataKey";
+                readonly doc: "Top-level key in the device metadata JSON object.";
+            };
+            readonly label: {
+                readonly kind: "string";
+                readonly label: "Heading";
+                readonly labelId: "widgetLabelColumnHeading";
+                readonly doc: "Label for the attribute. Defaults to the exact metadata key.";
+            };
+        };
+    };
+}>;
 ```
 
 ## `.:enumOptionValues`
@@ -12524,6 +12712,44 @@ export declare const builtinWidgetDescriptors: {
                     readonly max: 100;
                     readonly labelId: 'widgetLabelPrecision';
                     readonly helpId: 'widgetHintPrecision';
+                };
+            };
+        };
+        readonly deviceColumns: {
+            readonly kind: 'list';
+            readonly maxItems: 24;
+            readonly ordered: true;
+            readonly labelId: 'widgetLabelFleetDeviceColumns';
+            readonly helpId: 'widgetHintFleetDeviceColumns';
+            readonly item: {
+                readonly source: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "presence",
+                        "lastSeen",
+                        "deviceType",
+                        "location",
+                        "area",
+                        "metadata"
+                    ];
+                    readonly labelId: 'widgetLabelFleetColumnSource';
+                    readonly valueLabelIds: {
+                        readonly presence: 'widgetColumnSourcePresence';
+                        readonly lastSeen: 'widgetColumnSourceLastSeen';
+                        readonly deviceType: 'widgetColumnSourceDeviceType';
+                        readonly location: 'widgetColumnSourceLocation';
+                        readonly area: 'widgetColumnSourceArea';
+                        readonly metadata: 'widgetColumnSourceMetadata';
+                    };
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelColumnHeading';
+                };
+                readonly key: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelMetadataKey';
                 };
             };
         };

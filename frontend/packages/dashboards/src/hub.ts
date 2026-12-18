@@ -34,6 +34,7 @@ import {
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
 import { readLatestMeasurements } from './internal/latest-measurements';
 import { fetchMapEntityLocations, type MapEntityLocations } from './map-entities';
+import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
 import { createLimiter, MEMBER_SEED_CONCURRENCY, SEED_CANCELLED } from './members';
 import type { MemberBucketCriteria, MemberRef, MemberRoster, MemberSeed, MemberSeedPlan, MemberSink, PresenceSink, SeedFailure } from './members';
@@ -52,6 +53,7 @@ import type {
   AnchorTarget,
   CommandRow,
   DatasourceSelector,
+  DeviceInfo,
   DevicePresence,
   LocationSample,
   MeasurementSample,
@@ -80,7 +82,7 @@ function randomToken(): string {
 const ALARM_RECONCILE_DEBOUNCE_MS = 800;
 const ALARM_POLL_MS = 30_000;
 // devicesByToken takes at most 1000 tokens.
-const ALARM_DEVICE_TYPES_CHUNK = 1000;
+const DEVICE_LOOKUP_CHUNK = 1000;
 
 // Command channel cadence. command-delivery exposes NO subscription, so the control
 // channel is poll-only — but a command's lifecycle (QUEUED→SENT→SUCCESSFUL)
@@ -450,6 +452,10 @@ export interface WidgetDataSource {
   // Optional: a source with no device-state to read (a recorded run) omits it, and the widget then
   // says so rather than draw a status it cannot know.
   subscribePresence?(datasource: DatasourceSelector, sink: PresenceSink): () => void;
+  // Presence for a widget that already resolved its visible roster.
+  subscribeDevicePresence?(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void;
+  // Identity and metadata for visible devices. Omitted devices stay unavailable.
+  readDeviceInfo?(tokens: readonly string[], includeAnchors?: boolean): Promise<DeviceInfo[]>;
 }
 
 // One widget's interest in a device stream: the measurement names it wants (an
@@ -918,9 +924,9 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
           .map((r) => r.originatorToken as string),
       ),
     ];
-    for (let i = 0; i < missing.length; i += ALARM_DEVICE_TYPES_CHUNK) {
+    for (let i = 0; i < missing.length; i += DEVICE_LOOKUP_CHUNK) {
       try {
-        const r = await gql(DEVICE_AREA, ALARM_DEVICE_TYPES, { tokens: missing.slice(i, i + ALARM_DEVICE_TYPES_CHUNK) });
+        const r = await gql(DEVICE_AREA, ALARM_DEVICE_TYPES, { tokens: missing.slice(i, i + DEVICE_LOOKUP_CHUNK) });
         for (const d of r.devicesByToken) this.alarmDeviceTypes.set(d.token, d.deviceType);
       } catch {
         // rows stay unresolved; see above
@@ -1124,6 +1130,15 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // and every other failure stays an error, as for the location channel. A slow read that lands after
   // a newer one is dropped, so an old answer never overwrites a fresher one.
   subscribePresence(datasource: DatasourceSelector, sink: PresenceSink): () => void {
+    return this.pollPresence(this.resolveRoster(datasource).then(({ roster }) => roster), sink);
+  }
+
+  subscribeDevicePresence(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void {
+    const members = [...new Set(tokens)].map((token) => ({ token, name: null }));
+    return this.pollPresence(Promise.resolve({ members, total: members.length, unbound: false }), sink);
+  }
+
+  private pollPresence(pending: Promise<MemberRoster>, sink: Omit<PresenceSink, 'roster'> & Partial<Pick<PresenceSink, 'roster'>>): () => void {
     let disposed = false;
     let poll: ReturnType<typeof setInterval> | undefined;
     let shown: (() => void) | undefined;
@@ -1150,10 +1165,10 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       );
     };
 
-    this.resolveRoster(datasource).then(
-      ({ roster }) => {
+    pending.then(
+      (roster) => {
         if (disposed) return;
-        sink.roster(roster);
+        sink.roster?.(roster);
         const tokens = roster.members.map((m) => m.token);
         if (tokens.length === 0) {
           sink.next([]);
@@ -1188,6 +1203,31 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     for (let i = 0; i < tokens.length; i += PRESENCE_CHUNK) chunks.push(tokens.slice(i, i + PRESENCE_CHUNK));
     const reads = await Promise.all(chunks.map((deviceTokens) => gql(STATE_AREA, DEVICE_PRESENCE_QUERY, { deviceTokens })));
     return reads.flatMap((r) => r.deviceStatesByDeviceToken);
+  }
+
+  async readDeviceInfo(tokens: readonly string[], includeAnchors = false): Promise<DeviceInfo[]> {
+    const unique = [...new Set(tokens)];
+    const reads: Array<Promise<DeviceInfo[]>> = [];
+    for (let i = 0; i < unique.length; i += DEVICE_LOOKUP_CHUNK) {
+      const page = unique.slice(i, i + DEVICE_LOOKUP_CHUNK);
+      const requested = new Set(page);
+      reads.push(gql(DEVICE_AREA, DEVICE_INFO_QUERY, { tokens: page }).then(async ({ devicesByToken }) => {
+        const visible = devicesByToken.filter((row) => requested.has(row.token));
+        if (!includeAnchors || visible.length === 0) return visible;
+        try {
+          const result = await gql(DEVICE_AREA, DEVICE_INFO_ANCHORS_QUERY, { deviceTokens: visible.map((row) => row.token) });
+          const byDevice = new Map(result.deviceScopeAnchors.map((row) => [row.deviceToken, row.anchors]));
+          return visible.map((row) => {
+            const values = byDevice.get(row.token);
+            return { ...row, anchors: values ? { status: 'ready', values } : { status: 'failed' } };
+          });
+        } catch (error) {
+          const status = isForbiddenError(error) ? 'forbidden' : 'failed';
+          return visible.map((row) => ({ ...row, anchors: { status } }));
+        }
+      }));
+    }
+    return (await Promise.all(reads)).flat();
   }
 
   // ── WidgetActions (the write seam) ───────────────────────────────────────
