@@ -24,3 +24,7 @@
 # Example:
 #   v0.24.0 dcctl install:--dev flag-removed Replaced by --profile=dev, which also sets the placement.
 
+
+# v2.0 removes the ingress-nginx front end (deprecated since v1.0.0). The cutover runs on v1.18 dcctl.
+v1.17.0 dcctl install:--remove-legacy-ingress flag-removed ingress-nginx is gone in v2.0; finish the cutover with v1.18 dcctl, then omit the flag (Traefik and the Gateway API are the only front end).
+v1.17.0 dcctl upgrade:--drop-legacy-ingress flag-removed ingress-nginx is gone in v2.0; finish the cutover with v1.18 dcctl, then omit the flag (Traefik and the Gateway API are the only front end).
