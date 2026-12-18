@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/integrity"
 )
 
@@ -60,7 +61,7 @@ const (
 	MaxPullMaxAttempts = 10
 
 	// MaxPullBatch is the most commands one pull hands out.
-	MaxPullBatch = 16
+	MaxPullBatch = handoff.MaxPullBatch
 )
 
 // PullUnacknowledgedReason is the fixed sentence written to a command the platform stopped
@@ -144,11 +145,19 @@ func pullableWhere(now time.Time) (string, []any) {
 // 🔴 IT FIRST SETTLES THE DEVICE'S OWN EXHAUSTED COMMANDS, so a device that keeps polling sees
 // a command whose attempts are spent leave its queue instead of being handed out a fourth time.
 func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int) ([]*PulledCommand, error) {
+	return api.pullCommands(ctx, deviceToken, limit, api.checksControl(), func(ctx context.Context, c *Command) (*Command, error) {
+		return api.claimForPull(ctx, c, deviceToken)
+	})
+}
+
+func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int, scanBacklog bool,
+	claim func(context.Context, *Command) (*Command, error),
+) ([]*PulledCommand, error) {
 	if limit <= 0 || limit > MaxPullBatch {
 		limit = MaxPullBatch
 	}
 	now := time.Now()
-	if api.checksControl() {
+	if scanBacklog {
 		// The service client allows ten seconds. Leave time to send committed
 		// attempts back even if a later admission blocks on a database lock.
 		budget := 8 * time.Second
@@ -175,7 +184,7 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 	pullSQL, pullArgs := pullableWhere(now)
 	scan := limit
 	var last uint
-	if api.checksControl() {
+	if scanBacklog {
 		// Bound this poll to the existing backlog even if writers keep appending.
 		scan = MaxPullBatch
 		if err := api.RDB.DB(ctx).Model(&Command{}).Where("device_token = ?", deviceToken).
@@ -185,11 +194,11 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 	}
 	out := make([]*PulledCommand, 0, limit)
 	partial := func(err error) ([]*PulledCommand, error) {
-		if !api.checksControl() || len(out) == 0 {
+		if !scanBacklog || len(out) == 0 {
 			return nil, err
 		}
 		// The wire discards data on error. These attempts already committed.
-		log.Error().Err(err).Msg("Returning a partial pull after a database error")
+		log.Error().Err(err).Msg("Returning a partial pull after a command claim error")
 		return out, nil
 	}
 	budget := PullResponseBudget
@@ -205,7 +214,7 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 			Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 			Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 			Scopes(api.agentDispatchScope(ctx))
-		if api.checksControl() {
+		if scanBacklog {
 			query = query.Where("id > ? AND id <= ?", after, last)
 		}
 		candidates := make([]*Command, 0, scan)
@@ -232,7 +241,7 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 			if cost > budget {
 				return out, nil
 			}
-			claimed, err := api.claimForPull(ctx, c, deviceToken)
+			claimed, err := claim(ctx, c)
 			// A refusal or deferral belongs to this candidate. Earlier winners
 			// have already spent an attempt and must reach the device.
 			var refused *EnqueueRejected
@@ -252,7 +261,7 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 			}
 			out = append(out, &PulledCommand{Command: claimed, Attempt: attempt})
 		}
-		if !api.checksControl() || len(candidates) < scan || len(out) == limit {
+		if !scanBacklog || len(candidates) < scan || len(out) == limit {
 			break
 		}
 		after = candidates[len(candidates)-1].ID
@@ -281,7 +290,7 @@ func (api *Api) failUnpullable(ctx context.Context, c *Command, deviceToken stri
 // service client that carries the answer to the device-facing listener refuses a body over 1 MiB
 // (svcclient.MaxResponseBytes), and a command's payload may be 64 KiB, so 16 of them do not fit.
 // The budget leaves a quarter of that for the envelope and for the escaping each layer adds.
-const PullResponseBudget = 768 << 10
+const PullResponseBudget = handoff.MaxPullBytes
 
 // pullWireCost is the most a command can add to the answer: its payload, as READ BACK from the
 // database, counted at the widest escape JSON gives a byte (six), plus a fixed allowance for the
