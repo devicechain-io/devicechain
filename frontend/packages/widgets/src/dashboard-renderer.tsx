@@ -36,6 +36,7 @@ import {
   resolveWidgetDatasource,
   spanLimitsOfLayout,
   UNKNOWN_WIDGET_TYPE,
+  type BoardTarget,
   type CanvasBackground,
   type CanvasDensity,
   type CanvasPalette,
@@ -68,6 +69,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 
 import { measurementSpan, takesHistorySeed } from './binding-policy';
 import { chartHistory, wantsExactSeed } from './reading-options';
+import { BoardDevicePicker, OpenBoardContext } from './board-navigation';
 import { ConnectedWidget } from './connected-widget';
 import {
   type WidgetCandidates,
@@ -115,6 +117,8 @@ export interface DashboardRendererProps {
   // target slot's options. Omit alongside `select` for a static/edit/preview mount — the
   // selector then renders inert.
   candidates?: WidgetCandidates;
+  // Opens a published board in the host, with the chosen device and current range.
+  openBoard?: (target: BoardTarget, range: TimeRangeState) => void;
   // The IANA zone widgets print instants in. Omit for the viewer's own zone (every live
   // host); a host replaying a recording pins one so the board agrees with the recording.
   timeZone?: string;
@@ -149,6 +153,7 @@ export function DashboardRenderer({
   sizing,
   select,
   candidates,
+  openBoard,
   timeZone,
   themeRoot,
   density,
@@ -167,6 +172,7 @@ export function DashboardRenderer({
     [timeRange, defaultSeconds],
   );
   const { histories, reseed } = useWidgetHistories(widgets, seedHistory, registry, range);
+  const navigate = useMemo(() => openBoard && ((target: BoardTarget) => openBoard(target, range)), [openBoard, range]);
   // Each fixed window is its own board state: entering, leaving or moving one remounts the widgets,
   // so no live buffer (samples from after the window) and no held snapshot carries across it.
   const windowKey = windowTag(range);
@@ -219,7 +225,11 @@ export function DashboardRenderer({
       <WidgetTimeRangeProvider range={range}>
       <WidgetSelectProvider select={select}>
         <WidgetCandidatesProvider candidates={candidates}>
+        <OpenBoardContext.Provider value={navigate}>
         <div style={{ padding: lengths.padding }}>
+          {select && candidates && Object.entries(definition.slots ?? {}).map(([name, slot]) => (
+            slot.boardPicker && slot.type === 'device' && !slot.scope ? <BoardDevicePicker key={name} name={name} slot={slot} /> : null
+          ))}
           {/* The query container: its width is the grid's, so 100cqw below is the grid width. */}
           <div style={{ containerType: 'inline-size' }}>
             <div
@@ -260,6 +270,7 @@ export function DashboardRenderer({
             </div>
           </div>
         </div>
+        </OpenBoardContext.Provider>
         </WidgetCandidatesProvider>
       </WidgetSelectProvider>
       </WidgetTimeRangeProvider>

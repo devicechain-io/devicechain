@@ -19,6 +19,8 @@
 // validateWidgetDescriptor applies to extensions is enforced for the built-ins.
 
 export const OPTION_DOCS: Readonly<Record<string, string>> = {
+  openBoard: 'Token of the published dashboard to open for this device. Leave blank to keep the existing widget interaction.',
+  openBoardSlot: 'Name of the device slot on the destination dashboard. Both the dashboard token and slot are required.',
   title: 'Heading shown in the widget frame. Blank hides the frame heading.',
   unit: 'Unit suffix shown beside the value.',
   precision: 'Decimal places to round displayed values to. Unset rounds to at most 3 decimals (4 significant digits under 1).',

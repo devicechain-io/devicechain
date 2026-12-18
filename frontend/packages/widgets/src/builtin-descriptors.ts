@@ -250,6 +250,11 @@ const ALARM_ACKNOWLEDGED = {
   placeholderId: 'widgetPlaceholderAny',
 } as const satisfies RuntimeOptionSpec;
 
+const BOARD_LINK_OPTIONS = {
+  openBoard: { kind: 'string', labelId: 'widgetLabelOpenBoard' },
+  openBoardSlot: { kind: 'string', labelId: 'widgetLabelOpenBoardSlot' },
+} as const satisfies Record<string, RuntimeOptionSpec>;
+
 const SELECTION_TARGET = {
   kind: 'string',
   labelId: 'widgetLabelTargetSlot',
@@ -515,6 +520,7 @@ export const builtinWidgetDescriptors = {
     datasource: { mode: 'required', selectors: ONE_DEVICE },
     binding: { window: { option: 'window', min: 1 } },
     options: {
+      ...BOARD_LINK_OPTIONS,
       title: TITLE_OR_MEASUREMENT,
       measurement: {
         kind: 'string',
@@ -585,6 +591,7 @@ export const builtinWidgetDescriptors = {
     datasource: { mode: 'required', selectors: ONE_DEVICE },
     binding: { window: { option: 'window', min: 1 } },
     options: {
+      ...BOARD_LINK_OPTIONS,
       title: TITLE,
       precision: PRECISION,
       flashOnChange: FLASH_ON_CHANGE,
@@ -702,6 +709,7 @@ export const builtinWidgetDescriptors = {
     // groupBy 'deviceType' turns the table into one tab per device type (plus All).
     binding: { pageSize: { option: 'maxRows', default: 50, min: 1 }, ...ALARM_FILTERS, groupBy: { option: 'groupBy', equals: 'deviceType' } },
     options: {
+      ...BOARD_LINK_OPTIONS,
       title: TITLE,
       state: ALARM_STATE,
       severity: ALARM_SEVERITY,
@@ -884,6 +892,7 @@ export const builtinWidgetDescriptors = {
     // of them, because the usual and recommended answer is to inherit the tenant's
     // basemap rather than to configure tiles per board.
     options: {
+      ...BOARD_LINK_OPTIONS,
       title: TITLE,
       tileUrl: {
         kind: 'string',
@@ -1313,6 +1322,7 @@ export const builtinWidgetDescriptors = {
     datasource: { mode: 'required', selectors: ALL_SELECTORS },
     binding: { windowSeconds: { option: 'windowSeconds' }, members: { const: true } },
     options: {
+      ...BOARD_LINK_OPTIONS,
       title: TITLE,
       columns: FLEET_COLUMNS,
       deviceColumns: FLEET_DEVICE_COLUMNS,

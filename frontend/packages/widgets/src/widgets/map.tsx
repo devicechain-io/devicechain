@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { openBoardLabel, useOpenBoard } from '../board-navigation';
+
 // map — the bound devices' last-known positions, on the location channel.
 //
 // Three rules shape everything here, and each of them is a state some other design
@@ -146,10 +148,11 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
   // it neither looks nor behaves clickable. Hook order: read before the early returns below.
   const select = useWidgetSelect();
   const selectionTarget = optString(widget.options, 'selectionTarget');
-  const pick: PickDevice | undefined =
-    select && selectionTarget
+  const openBoard = useOpenBoard(widget);
+  const pick: PickDevice | undefined = openBoard ??
+    (select && selectionTarget
       ? (deviceToken) => select({ slot: selectionTarget, binding: { kind: 'device', deviceToken } })
-      : undefined;
+      : undefined);
 
   // Precedence is per-widget override → tenant → no basemap (ADR-079 §9). The
   // per-widget options are kept, not replaced: they are how someone tries a provider
@@ -231,7 +234,7 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
 
   return (
     <WidgetFrame title={title} flush>
-      <LiveMap basemap={basemap} positions={positions} runtime={runtime} pick={pick} />
+      <LiveMap basemap={basemap} positions={positions} runtime={runtime} pick={pick} action={openBoard ? openBoardLabel() : undefined} />
     </WidgetFrame>
   );
 }
@@ -256,10 +259,12 @@ function PlainPanel({
   positions,
   note,
   pick,
+  action,
 }: {
   positions: PlaceableLocation[];
   note: string;
   pick: PickDevice | undefined;
+  action?: string;
 }) {
   const points = projectToPanel(positions);
   return (
@@ -278,6 +283,7 @@ function PlainPanel({
           key={position.deviceToken}
           position={position}
           pick={pick}
+          action={action}
           style={{
             position: 'absolute',
             left: `${points[i].x * 100}%`,
@@ -328,11 +334,13 @@ function LiveMap({
   positions,
   runtime,
   pick,
+  action,
 }: {
   basemap: { tileUrl: string; attribution: string | null } | null;
   positions: PlaceableLocation[];
   runtime: MapRuntime;
   pick: PickDevice | undefined;
+  action?: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -417,8 +425,10 @@ function LiveMap({
         const el = document.createElement('div');
         el.setAttribute('data-testid', 'map-marker');
         el.setAttribute('data-device', position.deviceToken);
-        el.setAttribute('title', describePosition(position));
-        el.setAttribute('aria-label', describePosition(position));
+        const description = describePosition(position);
+        const label = action ? `${action} — ${description}` : description;
+        el.setAttribute('title', label);
+        el.setAttribute('aria-label', label);
         if (selectable) {
           // A 24 px target around the 12 px dot: a fingertip on a phone-width board cannot hit the dot.
           Object.assign(el.style, MARKER_HIT_STYLE);
@@ -462,7 +472,7 @@ function LiveMap({
     // Positions are compared by VALUE: a poll hands back a fresh array every tick, and
     // rebuilding every marker 4 times a minute for an unchanged fleet would make the
     // markers flicker.
-  }, [status, positionsKey(positions), selectable]);
+  }, [status, positionsKey(positions), selectable, action]);
 
   if (status === 'unavailable') {
     return (
@@ -470,6 +480,7 @@ function LiveMap({
         positions={positions}
         note={sharedStrings().mapUnavailable}
         pick={pick}
+        action={action}
       />
     );
   }
@@ -515,12 +526,15 @@ function Marker({
   position,
   style,
   pick,
+  action,
 }: {
   position: PlaceableLocation;
   style: CSSProperties;
   pick: PickDevice | undefined;
+  action?: string;
 }) {
-  const label = describePosition(position);
+  const description = describePosition(position);
+  const label = action ? `${action} — ${description}` : description;
   if (pick) {
     return (
       <button

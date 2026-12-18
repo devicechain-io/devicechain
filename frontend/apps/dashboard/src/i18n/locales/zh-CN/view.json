@@ -1,4 +1,5 @@
 {
+  "boardBack": "返回上一个仪表板",
   "shareTitle": "共享仪表板",
   "shareUnavailable": "此分享链接不可用。",
   "shareReadFailed": "无法加载仪表板。请尝试刷新。",
