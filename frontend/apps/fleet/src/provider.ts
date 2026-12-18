@@ -5,6 +5,10 @@ import * as api from './contract.generated';
 
 export interface ProviderSession {
   identityToken(): string | undefined;
+  readonly binding?: string;
+  readonly expires?: number;
+  readonly subject?: string;
+  readonly error?: 'signIn' | 'unauthorized';
 }
 
 export class MemorySession implements ProviderSession {
@@ -12,6 +16,27 @@ export class MemorySession implements ProviderSession {
 
   identityToken() {
     return this.token;
+  }
+}
+
+// Only a session binding is visible to JS. The browser holds the matching
+// HttpOnly cookie and sends it exclusively to the same-origin provider.
+export async function browserSession(result: string | null, send = fetch): Promise<ProviderSession> {
+  const signedOut = { identityToken: () => undefined };
+  const refused = (error: ProviderSession['error']) => ({ ...signedOut, error });
+  if (result === 'failed') return refused('signIn');
+  try {
+    const response = await send('/auth/session', {
+      credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    });
+    if (response.status === 204 && result !== 'complete') return signedOut;
+    if (response.status !== 200) return refused('unauthorized');
+    const { binding, expires, subject } = await response.json();
+    if (typeof subject !== 'string' || !subject.trim() || typeof binding !== 'string' || !binding.trim() || !Number.isSafeInteger(expires) ||
+        expires * 1000 <= Date.now()) return refused('unauthorized');
+    return { ...signedOut, binding, expires: expires * 1000, subject };
+  } catch {
+    return refused('signIn');
   }
 }
 
@@ -29,13 +54,14 @@ export function readiness(instance: api.Instance) {
   return instance.ready === 'False' ? 'notReady' : 'unknown';
 }
 
-function errorKey(status: number, code?: string) {
+function errorKey(status: number, code?: string, reason?: string) {
   switch (status) {
     case 401: return 'unauthorized';
     case 403: return 'forbidden';
     case 404: return 'notFound';
     case 409: return code === 'StaleBinding' ? 'staleBinding' : 'unavailable';
     case 422:
+      if (reason === 'PrereleaseCatalogMismatch') return 'candidate';
       if (code === 'ReleaseCatalogUnavailable') return 'catalog';
       if (code === 'DeclarationCannotBeResolved') return 'declaration';
       return 'unavailable';
@@ -67,10 +93,13 @@ export class ProviderClient {
   private async request<T>(
     operation: { method: 'GET' | 'POST'; path: string },
     signal?: AbortSignal,
-    options: { id?: string; release?: string; query?: api.ListInstancesQuery; body?: api.PlanAdoptionRequest } = {},
+    options: { id?: string; release?: string; query?: api.ListInstancesQuery; body?: api.PlanAdoptionRequest | api.AcceptAdoptionRequest } = {},
   ): Promise<T> {
     const token = this.session.identityToken();
-    if (!token) throw new ProviderError('unauthorized');
+    const { binding, expires } = this.session;
+    if ((!binding && !token) || (expires !== undefined && expires <= Date.now())) {
+      throw new ProviderError('unauthorized');
+    }
     let path = operation.path;
     if (options.id !== undefined) path = path.replace('{id}', segment(options.id));
     if (options.release !== undefined) path = path.replace('{release}', segment(options.release));
@@ -78,16 +107,20 @@ export class ProviderClient {
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) query.set(key, String(value));
     }
-    const headers = new Headers({ Authorization: 'Bearer ' + token });
+    const headers = new Headers(binding ? { 'X-Fleet-Session': binding } : { Authorization: 'Bearer ' + token });
     if (options.body) headers.set('Content-Type', 'application/json');
     const send = this.send;
     const response = await send(this.base + path + (query.size ? '?' + query : ''), {
-      method: operation.method, headers, signal, credentials: 'omit', redirect: 'error',
+      method: operation.method, headers, signal, credentials: binding ? 'same-origin' : 'omit', redirect: 'error',
       cache: 'no-store', body: JSON.stringify(options.body),
     });
     if (!response.ok) {
       const body = await response.json().catch(() => undefined);
-      throw new ProviderError(errorKey(response.status, body?.code));
+      throw new ProviderError(errorKey(response.status, body?.code, body?.reason));
+    }
+    if (operation === api.acceptAdoption) {
+      if (response.status !== 204) throw new ProviderError('unavailable');
+      return undefined as T;
     }
     return response.json();
   }
@@ -106,6 +139,10 @@ export class ProviderClient {
 
   getReleaseProfiles(release: string, signal?: AbortSignal) {
     return this.request<api.GetReleaseProfilesResponse>(api.getReleaseProfiles, signal, { release });
+  }
+
+  acceptAdoption(digest: string, signal?: AbortSignal) {
+    return this.request<api.AcceptAdoptionResponse>(api.acceptAdoption, signal, { body: { digest } });
   }
 
   planAdoption(binding: api.Binding, signal?: AbortSignal) {

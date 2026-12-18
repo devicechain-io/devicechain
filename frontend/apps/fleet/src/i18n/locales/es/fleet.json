@@ -3,14 +3,14 @@
   "language": "Idioma",
   "dark": "Usar tema oscuro",
   "light": "Usar tema claro",
-  "signedOut": "El inicio de sesión aún no está disponible",
-  "access": "Necesitarás una cuenta de proveedor para ver los proyectos y sus instancias. El inicio de sesión sigue en desarrollo.",
+  "signedOut": "Inicia sesión en DeviceChain",
+  "access": "Usa tu cuenta de proveedor para ver las instancias de tu proyecto.",
   "projects": "Proyectos",
   "selectProject": "Selecciona un proyecto",
   "projectId": "ID del proyecto",
   "open": "Ver instancias",
   "loading": "Cargando…",
-  "instances": "Instancias",
+  "instances": "Instancias registradas",
   "instance": "Instancia",
   "readiness": "Disponibilidad",
   "cluster": "ID del clúster",
@@ -36,7 +36,7 @@
   "mode": "Modo",
   "review": "Revisar el plan de adopción",
   "plan": "Plan de adopción",
-  "observeOnly": "Este plan es solo para revisión. Consultarlo no adopta la instancia ni cambia su configuración.",
+  "observeOnly": "Aceptar el plan registra la instancia solo para observación. No cambia la configuración ni otorga permisos de administración.",
   "expired": "Este plan ha caducado.",
   "expires": "Caducidad",
   "digest": "Resumen SHA-256",
@@ -65,6 +65,11 @@
     "declaration": "El proveedor no pudo resolver la configuración de la instancia.",
     "disabled": "Esta compilación no puede ejecutar operaciones en las instancias.",
     "unavailable": "No se pudieron cargar los datos del proveedor. Inténtalo de nuevo más tarde.",
-    "invalidId": "Introduce un ID de proyecto o de instancia válido."
-  }
+    "invalidId": "Introduce un ID de proyecto o de instancia válido.",
+    "signIn": "No se pudo iniciar sesión. Inténtalo de nuevo.",
+    "candidate": "Esta versión preliminar no puede resolver la versión final ni otra candidata. Usa un proveedor con el catálogo exacto."
+  },
+  "signIn": "Iniciar sesión",
+  "signOut": "Cerrar sesión",
+  "accept": "Aceptar solo para observación"
 }

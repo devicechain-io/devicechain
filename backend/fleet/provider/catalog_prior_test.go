@@ -18,6 +18,8 @@ func TestStockCatalogRollingUpgradePreservesPreviousRelease(t *testing.T) {
 	for _, pair := range []struct{ previous, current string }{
 		{"v1.15.0", "v1.16.0"},
 		{"v1.16.0", "v1.17.0"},
+		{"v1.17.0", "v1.18.0"},
+		{"v1.18.0", "v2.0.0"},
 	} {
 		t.Run(pair.current, func(t *testing.T) {
 			record := observedInstance(time.Now())
@@ -59,7 +61,7 @@ func TestReleasedProviderServesObservation(t *testing.T) {
 		plan    int
 	}{
 		{"v2.0.0", http.StatusOK, http.StatusOK},
-		{"v2.0.0-rc.1", http.StatusNotFound, http.StatusUnprocessableEntity},
+		{"v2.0.0-rc.1", http.StatusOK, http.StatusOK},
 	} {
 		t.Run(tc.release, func(t *testing.T) {
 			h, err := NewReleaseHandler(oneInstanceStore{record}, validate, issuer, tc.release, time.Minute)
@@ -83,6 +85,38 @@ func TestReleasedProviderServesObservation(t *testing.T) {
 	require.Error(t, err)
 	_, err = NewReleaseHandler(oneInstanceStore{record}, validate, "", "v2.0.0-rc.1", time.Minute)
 	require.Error(t, err)
+}
+
+func TestCandidateCatalogIsExact(t *testing.T) {
+	const candidate = "v2.0.0-rc.1"
+	for _, release := range []string{"v1.17.0", "v1.18.0", candidate, "v2.0.0", "v2.0.0-rc.2", "v1.18.1"} {
+		t.Run(release, func(t *testing.T) {
+			record := observedInstance(time.Now())
+			record.Spec.ImageVersion = release
+			h, err := NewReleaseHandler(oneInstanceStore{record}, func(string) (*auth.Claims, error) {
+				return identityClaims("iss", "user", "epoch"), nil
+			}, "iss", candidate, time.Minute)
+			require.NoError(t, err)
+			request := planRequest{Action: "adopt", Binding: record.Binding}
+			if release == candidate || release == "v1.17.0" || release == "v1.18.0" {
+				var plan adoptionPlan
+				require.NoError(t, json.Unmarshal(previewRequest(t, h, http.MethodPost, "/instance-plans", request, http.StatusOK), &plan))
+				require.Equal(t, release, plan.Release)
+				require.Equal(t, "observeOnly", plan.Mode)
+				require.Contains(t, plan.ResolvedAreas, "update-management")
+				return
+			}
+			var refusal releaseCatalogRefusal
+			require.NoError(t, json.Unmarshal(previewRequest(t, h, http.MethodPost, "/instance-plans", request, http.StatusUnprocessableEntity), &refusal))
+			require.Equal(t, "ReleaseCatalogUnavailable", refusal.Code)
+			require.Equal(t, release, refusal.Release)
+			if release == "v1.18.1" {
+				require.Empty(t, refusal.Reason)
+			} else {
+				require.Equal(t, "PrereleaseCatalogMismatch", refusal.Reason)
+			}
+		})
+	}
 }
 
 // A build cannot use a shared snapshot to plan a future release.

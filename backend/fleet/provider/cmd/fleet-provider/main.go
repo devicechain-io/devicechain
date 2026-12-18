@@ -77,7 +77,20 @@ func serve() error {
 		return errors.New("opening the fleet database failed")
 	}
 	store := provider.NewPostgresStore(db).WithAdoptionKeys(adoptionKeys)
-	handler, err := provider.NewReleaseHandler(store, validator.ValidateIdentity, issuer, release, 3*pollInterval)
+	var browser *provider.BrowserLogin
+	origin, clientID := os.Getenv("DC_PROVIDER_ORIGIN"), os.Getenv("DC_PROVIDER_OIDC_CLIENT_ID")
+	oidcIssuer, keyPath := os.Getenv("DC_PROVIDER_OIDC_ISSUER"), os.Getenv("DC_PROVIDER_SESSION_KEY")
+	if origin != "" || clientID != "" || oidcIssuer != "" || keyPath != "" {
+		sessionKey, err := os.ReadFile(keyPath)
+		if err != nil {
+			return errors.New("reading the provider session key failed")
+		}
+		browser, err = provider.NewBrowserLogin(oidcIssuer, origin, clientID, sessionKey, os.DirFS("/srv/fleet"))
+		if err != nil {
+			return err
+		}
+	}
+	handler, err := provider.NewConsoleHandler(store, validator.ValidateIdentity, issuer, release, 3*pollInterval, browser)
 	if err != nil {
 		return err
 	}
