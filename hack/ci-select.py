@@ -263,6 +263,12 @@ READERS = [
     # core/core: the production-hardening page (hardening_docs_test.go:19); functionalareas*.go
     # name ".." only in a comment about os.ReadDir.
     ("backend/core", "core", ["docs/docs/deployment/production-hardening.md"], [], "core/hardening_docs_test.go:19"),
+    # The claims bridge contract pins each owner's released trigger-function source by hashing
+    # the frozen migration files that define it.
+    ("backend/core", "controljournal", [
+        "backend/services/device-management/schema/migration_*.go",
+        "backend/services/command-delivery/model/migration_*.go",
+    ], NONTEST, "controljournal/activation_proof_test.go:97"),
     # functionalarea: the services list, release.yml's ko modules and their RUNBOOK.md, the operator,
     # the chart helpers and Chart.yaml, the local image build, the nats module, the broker image.
     ("backend/k8s", "functionalarea", [

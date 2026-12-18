@@ -470,6 +470,27 @@ stage_rollout_fence() {
   fi
 }
 
+stage_claims_journal() {
+  # Require all five witnesses on the actual major under test, even if a
+  # build tag or a renamed test would otherwise leave a successful empty run.
+  claims_major=16
+  if [ "$LAUNCH" = operand ]; then claims_major=17; fi
+  echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
+  if ! claims_out="$(cd "$ROOT/backend/services/user-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
+      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^TestClaimsV20' ./iam 2>&1)"; then
+    printf '%s\n' "$claims_out"
+    exit 1
+  fi
+  printf '%s\n' "$claims_out"
+  for witness in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
+      PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure; do
+    if ! grep -q -- "^--- PASS: TestClaimsV20$witness (" <<<"$claims_out"; then
+      echo "missing PostgreSQL $claims_major pass for TestClaimsV20$witness" >&2
+      exit 1
+    fi
+  done
+}
+
 stage_effect_permit() {
   # The device permit's partial unique index and recovery transitions need actual
   # PostgreSQL sessions. Run on both majors, with each witness required to pass.
@@ -614,9 +635,9 @@ if [[ "$MODE" == verify ]]; then
   (( ${#stages[@]} )) || { echo "empty verify plan" >&2; exit 1; }
   receipt="$report/completed"
   if [[ "$PART" == replay ]]; then
-    # Replay mutates dcmigrationdiff_replay. The three witness fixtures create
+    # Replay mutates dcmigrationdiff_replay. The four witness fixtures create
     # private databases on the same server. Only the witness writes FleetPG counts.
-    echo "==> Running replay and device-management witnesses concurrently"
+    echo "==> Running replay and service witnesses concurrently"
     : > "$report/replay.stages"
     : > "$report/witnesses.stages"
     phase start "replay and witnesses"
