@@ -162,6 +162,14 @@ func TestFleetPGRejectChangedAdoption(t *testing.T) {
 	}
 }
 
+// Only tests stand in for the instance-side issuer. Both fixtures adopt uid-1
+// under enrollment-1.
+func seedManagementApproval(t *testing.T, db *gorm.DB, id, digest string) {
+	t.Helper()
+	require.NoError(t, db.Exec(`INSERT INTO provider_management_approvals
+		(id, plan_digest, instance_uid, enrollment_uid) VALUES (?, ?, 'uid-1', 'enrollment-1')`, id, digest).Error)
+}
+
 func TestFleetPGManagementIsSeparate(t *testing.T) {
 	f := newAdoptionFixture(t)
 	ctx := t.Context()
@@ -173,16 +181,39 @@ func TestFleetPGManagementIsSeparate(t *testing.T) {
 	require.ErrorIs(t, authorize(digest), ErrNotFound)
 	require.NoError(t, f.db.Exec("INSERT INTO provider_project_grants VALUES ('project-a','issuer','actor','inc1.test','management:authorize')").Error)
 	require.ErrorIs(t, authorize("other"), ErrStaleBinding)
+	require.ErrorIs(t, authorize(digest), ErrStaleBinding, "the provider cannot approve for the instance")
+	for _, values := range [][]any{
+		{"wrong-plan", "other", "uid-1", "enrollment-1", nil},
+		{"wrong-instance", digest, "other", "enrollment-1", nil},
+		{"wrong-enrollment", digest, "uid-1", "other", nil},
+		{"revoked", digest, "uid-1", "enrollment-1", time.Now()},
+	} {
+		tx := f.db.Begin()
+		require.NoError(t, tx.Exec(`INSERT INTO provider_management_approvals
+			(id, plan_digest, instance_uid, enrollment_uid, revoked_at) VALUES (?, ?, ?, ?, ?)`, values...).Error)
+		require.ErrorIs(t, NewPostgresStore(tx).AuthorizeManagement(ctx, "project-a", f.record.ID, digest, f.actor), ErrStaleBinding, values[0])
+		require.NoError(t, tx.Rollback().Error)
+	}
+	seedManagementApproval(t, f.db, "first", digest)
 	require.NoError(t, authorize(digest))
 	store := deliveryStore{f.PostgresStore}
 	target, err := store.Get(ctx, "project-a", f.record.ID)
 	require.NoError(t, err)
 	require.True(t, target.managed())
 	for _, m := range schema.Migrations {
-		if m.ID == "20270403000000" {
+		if m.ID == "20270403000000" || m.ID == "20270404000000" {
 			require.NoError(t, m.Migrate(f.db))
 		}
 	}
+	require.NoError(t, f.db.Exec("DELETE FROM provider_management_authorizations").Error)
+	require.ErrorIs(t, authorize(digest), ErrStaleBinding, "deleting the authorization cannot unspend its approval")
+	require.Error(t, f.db.Exec("UPDATE provider_management_approvals SET consumed_at = NULL").Error)
+	require.Error(t, f.db.Exec("DELETE FROM provider_management_approvals").Error)
+	require.Error(t, f.db.Exec("TRUNCATE provider_management_approvals CASCADE").Error)
+	require.NoError(t, f.db.Exec("UPDATE provider_management_approvals SET revoked_at = clock_timestamp()").Error)
+	require.Error(t, f.db.Exec("UPDATE provider_management_approvals SET revoked_at = NULL").Error)
+	seedManagementApproval(t, f.db, "second", digest)
+	require.NoError(t, authorize(digest))
 	require.NoError(t, f.db.Exec("DELETE FROM provider_adoptions").Error)
 	require.NoError(t, f.db.Exec("UPDATE provider_instances SET adopted = false").Error)
 	_, err = store.Get(ctx, "project-a", f.record.ID)
@@ -206,6 +237,7 @@ func TestFleetPGAuthorizationNeedsTheAdoptedInstance(t *testing.T) {
 	require.NoError(t, f.db.Exec(`INSERT INTO provider_project_grants VALUES
 		('project-a','issuer','actor','inc1.test','management:authorize'),
 		('project-b','issuer','actor','inc1.test','management:authorize')`).Error)
+	seedManagementApproval(t, f.db, "approval", digest)
 	for _, change := range []string{
 		"UPDATE provider_instances SET deleting = true",
 		"UPDATE provider_instances SET adopted = false",
@@ -252,6 +284,7 @@ func (f adoptionFixture) refusedByLock(t *testing.T, stmt string) bool {
 func TestFleetPGDecisionsHoldTheirGrantAndCluster(t *testing.T) {
 	f := newAdoptionFixture(t)
 	areas, digest := BuildCatalog("v1.14.0"), f.plan(t)
+	seedManagementApproval(t, f.db, "approval", digest)
 	require.NoError(t, f.db.Exec("INSERT INTO provider_project_grants VALUES ('project-a','issuer','actor','inc1.test','management:authorize')").Error)
 	const cluster = "UPDATE provider_clusters SET current_enrollment_uid = current_enrollment_uid"
 	for _, tc := range []struct {
@@ -278,6 +311,9 @@ func TestFleetPGDecisionsHoldTheirGrantAndCluster(t *testing.T) {
 			require.NoError(t, tc.run(NewPostgresStore(tx)))
 			require.True(t, f.refusedByLock(t, revoke))
 			require.Equal(t, tc.cluster, f.refusedByLock(t, cluster))
+			if tc.permission == "management:authorize" {
+				require.True(t, f.refusedByLock(t, "UPDATE provider_management_approvals SET revoked_at = clock_timestamp()"))
+			}
 			require.NoError(t, tx.Commit().Error)
 
 			// Revoked first, the same write is refused and leaves nothing.
@@ -295,6 +331,7 @@ func TestFleetPGDecisionsHoldTheirGrantAndCluster(t *testing.T) {
 func TestFleetPGAuthorizationLocksTheClusterFirst(t *testing.T) {
 	f := newAdoptionFixture(t)
 	digest := f.plan(t)
+	seedManagementApproval(t, f.db, "approval", digest)
 	require.NoError(t, f.AcceptPlan(t.Context(), "project-a", f.actor, digest, BuildCatalog("v1.14.0"), time.Minute))
 	require.NoError(t, f.db.Exec("INSERT INTO provider_project_grants VALUES ('project-a','issuer','actor','inc1.test','management:authorize')").Error)
 	observation := f.db.Begin()
@@ -377,7 +414,15 @@ func TestFleetPGAcceptanceAnswersRevealNoOtherProject(t *testing.T) {
 // The migration runs without a transaction and replays from the top after a failure. Stop it
 // after each statement in turn; the replay must reach the schema a clean run builds.
 func TestFleetPGAdoptionMigrationReplaysAfterEveryStatement(t *testing.T) {
-	const id, statements = "20270403000000", 7
+	checkMigrationReplay(t, "20270403000000", 7, "provider_adoption_plans", "provider_adoptions_instance_key",
+		"fk_provider_adoptions_instance", "fk_provider_management_authorizations_adoption", "ix_provider_adoption_plans_expiry")
+	checkMigrationReplay(t, "20270404000000", 6, "provider_management_approvals", "approval_id",
+		"uix_provider_management_approvals_live", "tr_provider_management_approvals_guard",
+		"tr_provider_management_approvals_no_truncate")
+}
+
+func checkMigrationReplay(t *testing.T, id string, statements int, table string, objects ...string) {
+	t.Helper()
 	migrateTo := func(t *testing.T, stopAfter int) (*gorm.DB, error) {
 		t.Helper()
 		db := pgtest.OpenArea(t, "fleet").Gorm
@@ -388,7 +433,7 @@ func TestFleetPGAdoptionMigrationReplaysAfterEveryStatement(t *testing.T) {
 			if i > 0 {
 				require.NoError(t, gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).MigrateTo(schema.Migrations[i-1].ID))
 			}
-			require.False(t, db.Migrator().HasTable("provider_adoption_plans"), "the fixture starts before the migration")
+			require.False(t, db.Migrator().HasTable(table), "the fixture starts before the migration")
 			ran := 0
 			stopped := errors.New("stopped")
 			// Every DDL statement goes through Exec; the migration's reads do not.
@@ -420,14 +465,15 @@ func TestFleetPGAdoptionMigrationReplaysAfterEveryStatement(t *testing.T) {
 			UNION ALL SELECT format('constraint %s %s %s %s', conrelid::regclass, conname, convalidated, pg_get_constraintdef(oid))
 				FROM pg_constraint WHERE connamespace = current_schema()::regnamespace
 			UNION ALL SELECT 'index ' || replace(indexdef, quote_ident(schemaname) || '.', '') FROM pg_indexes WHERE schemaname = current_schema()
+			UNION ALL SELECT 'trigger ' || pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+				WHERE c.relnamespace = current_schema()::regnamespace AND NOT t.tgisinternal
 		) s ORDER BY line`).Scan(&lines).Error)
 		return lines
 	}
 	clean, err := migrateTo(t, 0)
 	require.NoError(t, err)
 	want := shape(t, clean)
-	for _, object := range []string{"provider_adoption_plans", "provider_adoptions_instance_key", "fk_provider_adoptions_instance",
-		"fk_provider_management_authorizations_adoption", "ix_provider_adoption_plans_expiry"} {
+	for _, object := range append(objects, table) {
 		require.Contains(t, strings.Join(want, "\n"), object, "the comparison sees every object")
 	}
 	for stop := 1; stop <= statements; stop++ {

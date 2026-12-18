@@ -26,6 +26,20 @@ Repeated acceptance returns 409 `StaleBinding` while the plan's receipt is store
 in the project after the receipt expires removes it, and repeated acceptance then returns 404 `NotFound`,
 the same answer as for a digest that was never issued or belongs to another project.
 
-Management authorization is separate and has no HTTP endpoint.
+Management has no HTTP endpoint. This build has no instance-side issuer, so adopted instances
+stay observe-only. Neither an executor release allowlist nor an operation approval grants management.
+
+Before management can be enabled, an authenticated channel from the registered instance must
+deliver an explicit decision by its local administrator. Only that channel may insert a row in
+`provider_management_approvals`. Each decision needs a new, globally unique nonempty `id`, the
+exact `instance_uid`, `enrollment_uid` and accepted `plan_digest`, and initially null `consumed_at`
+and `revoked_at`. Never derive this record from a provider grant or a discovery observation.
+The provider's separate `management:authorize` decision consumes it once.
+
+On revocation, set `revoked_at` and remove the corresponding authorization in one transaction.
+Keep the approval row permanently so repeated delivery of its ID cannot restore access.
+Removing only the authorization also stops submission and leaves the approval spent.
+Retire that approval before issuing a replacement for the same plan. A replacement requires
+a new provider decision and a fresh requester preflight.
 
 Fetch the contract at `/provider/v1/openapi.yaml`. Capabilities report an empty executable action list, and execution requests return `NotExecutableInThisBuild`.

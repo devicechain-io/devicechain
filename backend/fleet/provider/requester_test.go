@@ -29,6 +29,7 @@ type memoryDelivery struct {
 	op        opjournal.Operation
 	dispatch  commitpoint.Dispatch
 	target    InventoryRecord
+	targetErr error
 	d         delivery
 	events    []opjournal.Change
 	saveErr   error
@@ -42,7 +43,7 @@ func (m *memoryDelivery) load(context.Context, string, string) (opjournal.Operat
 }
 
 func (m *memoryDelivery) Get(context.Context, string, string) (InventoryRecord, error) {
-	return m.target, nil
+	return m.target, m.targetErr
 }
 
 func (m *memoryDelivery) save(_ context.Context, op opjournal.Operation, d *delivery, change *opjournal.Change) error {
@@ -201,6 +202,7 @@ func newDelivery(t *testing.T, action string) *deliveryFixture {
 	dispatch.Record, dispatch.RecordDigest, err = opjournal.CanonicalRequest(record)
 	require.NoError(t, err)
 	f.target.Adopted, f.target.managementDigest = true, "accepted-plan"
+	f.target.approvalID = "instance-approval"
 	return &deliveryFixture{
 		memoryDelivery: &memoryDelivery{op: f.op, target: f.target, atReserve: f.target, dispatch: dispatch},
 		kube:           &scriptedAPI{enrollment: f.enrollment, instance: f.instance},
@@ -688,11 +690,21 @@ func TestDeliverySettlementOutlivesEligibility(t *testing.T) {
 	require.Empty(t, f.events)
 }
 
+func TestDeliveryUnreadableAuthorization(t *testing.T) {
+	f := newDelivery(t, "Upgrade")
+	f.targetErr = errors.New("management authorization unreadable")
+	require.ErrorIs(t, f.reconcile(t.Context()), f.targetErr)
+	require.Zero(t, f.kube.reads)
+	require.Zero(t, f.kube.creates)
+	require.Zero(t, f.d.Revision)
+}
+
 func TestDeliveryRequiresBothDecisionsBeforeClusterRead(t *testing.T) {
 	for _, action := range []string{"Upgrade", "Bootstrap"} {
 		for _, edit := range []func(*InventoryRecord){
 			func(r *InventoryRecord) { r.Adopted = false },
 			func(r *InventoryRecord) { r.managementDigest = "" },
+			func(r *InventoryRecord) { r.approvalID = "" },
 		} {
 			f := newDelivery(t, action)
 			edit(&f.target)
@@ -709,6 +721,8 @@ func TestDeliveryReservationRechecksAdoption(t *testing.T) {
 		func(r *InventoryRecord) { r.Adopted = false },
 		func(r *InventoryRecord) { r.managementDigest = "" },
 		func(r *InventoryRecord) { r.managementDigest = "another-plan" },
+		func(r *InventoryRecord) { r.approvalID = "" },
+		func(r *InventoryRecord) { r.approvalID = "replacement" },
 		func(r *InventoryRecord) { r.Binding.InstanceUID = "replacement" },
 		func(r *InventoryRecord) { r.Generation++ },
 	} {

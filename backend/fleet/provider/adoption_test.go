@@ -27,6 +27,31 @@ func TestAcceptanceLocksInventoryIncarnation(t *testing.T) {
 	require.Contains(t, query.Statement.SQL.String(), `FOR UPDATE OF "provider_instances"`)
 }
 
+func TestManagementRequiresUnspentApproval(t *testing.T) {
+	now := time.Now()
+	require.False(t, managementApproval{}.available(), "no instance decision")
+	require.False(t, managementApproval{ID: "approved", ConsumedAt: &now}.available(), "already authorized")
+	require.True(t, managementApproval{ID: "fresh"}.available())
+}
+
+func TestManagementBindsLiveInstanceApproval(t *testing.T) {
+	db, err := gorm.Open(postgres.Open("host=127.0.0.1"), &gorm.Config{DryRun: true, DisableAutomaticPing: true})
+	require.NoError(t, err)
+	store := deliveryStore{NewPostgresStore(db)}
+	for _, lock := range []bool{false, true} {
+		query := store.managedQuery(t.Context(), "project-a", "id", lock).Find(&[]inventoryRow{})
+		require.NoError(t, query.Error)
+		sql := query.Statement.SQL.String()
+		require.Contains(t, sql, "p.plan_digest = a.plan_digest")
+		require.Contains(t, sql, "p.instance_uid = a.instance_uid")
+		require.Contains(t, sql, "p.enrollment_uid = a.enrollment_uid")
+		require.Contains(t, sql, "p.revoked_at IS NULL")
+		require.Contains(t, sql, "m.approval_id = p.id")
+		require.Contains(t, sql, "p.consumed_at IS NOT NULL")
+		require.Equal(t, lock, strings.HasSuffix(sql, "FOR SHARE"))
+	}
+}
+
 func TestAcceptanceRequiresIssuedReview(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	record := observedInstance(now)

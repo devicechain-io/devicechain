@@ -76,6 +76,8 @@ ALTER TABLE ONLY fleet.provider_instances
  ADD CONSTRAINT provider_instances_project_cluster_id_key UNIQUE (project_id, cluster_id, id);
 ALTER TABLE ONLY fleet.provider_instances
  ADD CONSTRAINT provider_instances_project_id_cluster_id_fkey FOREIGN KEY (project_id, cluster_id) REFERENCES fleet.provider_clusters(project_id, id);
+ALTER TABLE ONLY fleet.provider_management_approvals
+ ADD CONSTRAINT provider_management_approvals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY fleet.provider_management_authorizations
  ADD CONSTRAINT fk_provider_management_authorizations_adoption FOREIGN KEY (plan_digest) REFERENCES fleet.provider_adoptions(plan_digest) ON DELETE CASCADE;
 ALTER TABLE ONLY fleet.provider_management_authorizations
@@ -273,6 +275,19 @@ CREATE FUNCTION fleet.provider_instance_operations_journalled() RETURNS trigger
  RETURN NULL;
  END
  $_$;
+CREATE FUNCTION fleet.provider_management_approvals_guard() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ IF TG_OP = 'UPDATE' AND OLD.revoked_at IS NULL
+ AND (NEW.id, NEW.plan_digest, NEW.instance_uid, NEW.enrollment_uid)
+ = (OLD.id, OLD.plan_digest, OLD.instance_uid, OLD.enrollment_uid)
+ AND (OLD.consumed_at IS NULL OR NEW.consumed_at IS NOT DISTINCT FROM OLD.consumed_at) THEN
+ RETURN NEW;
+ END IF;
+ RAISE EXCEPTION 'management approval cannot be removed, rebound or reused' USING ERRCODE = 'restrict_violation';
+ END
+ $$;
 CREATE FUNCTION fleet.writer_slot_transitions_append_only() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -556,13 +571,22 @@ CREATE TABLE fleet.provider_instances (
  spec jsonb,
  status jsonb
 );
+CREATE TABLE fleet.provider_management_approvals (
+ id text NOT NULL,
+ plan_digest text NOT NULL,
+ instance_uid text NOT NULL,
+ enrollment_uid text NOT NULL,
+ consumed_at timestamp with time zone,
+ revoked_at timestamp with time zone
+);
 CREATE TABLE fleet.provider_management_authorizations (
  plan_digest text NOT NULL,
  actor_issuer text NOT NULL,
  actor_subject text NOT NULL,
  actor_incarnation text NOT NULL,
  actor_sid text NOT NULL,
- authorized_at timestamp with time zone NOT NULL
+ authorized_at timestamp with time zone NOT NULL,
+ approval_id text
 );
 CREATE TABLE fleet.provider_project_grants (
  project_id text NOT NULL,
@@ -682,11 +706,14 @@ CREATE TRIGGER tr_provider_instance_operation_events_guard BEFORE INSERT OR DELE
 CREATE TRIGGER tr_provider_instance_operation_events_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operation_events FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operation_events_guard();
 CREATE TRIGGER tr_provider_instance_operations_guard BEFORE INSERT OR DELETE OR UPDATE ON fleet.provider_instance_operations FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_guard();
 CREATE TRIGGER tr_provider_instance_operations_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operations FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operations_guard();
+CREATE TRIGGER tr_provider_management_approvals_guard BEFORE DELETE OR UPDATE ON fleet.provider_management_approvals FOR EACH ROW EXECUTE FUNCTION fleet.provider_management_approvals_guard();
+CREATE TRIGGER tr_provider_management_approvals_no_truncate BEFORE TRUNCATE ON fleet.provider_management_approvals FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_management_approvals_guard();
 CREATE TRIGGER tr_writer_slot_transitions_append_only BEFORE DELETE OR UPDATE ON fleet.writer_slot_transitions FOR EACH ROW EXECUTE FUNCTION fleet.writer_slot_transitions_append_only();
 CREATE TRIGGER tr_writer_slot_transitions_no_truncate BEFORE TRUNCATE ON fleet.writer_slot_transitions FOR EACH STATEMENT EXECUTE FUNCTION fleet.writer_slot_transitions_append_only();
 CREATE UNIQUE INDEX uix_provider_instance_operation_events_operation_type ON fleet.provider_instance_operation_events USING btree (operation_id, type);
 CREATE UNIQUE INDEX uix_provider_instance_operations_one_active ON fleet.provider_instance_operations USING btree (instance_id) WHERE (state = ANY (ARRAY['REQUESTED'::text, 'APPROVED'::text, 'DISPATCHED'::text]));
 CREATE UNIQUE INDEX uix_provider_instance_operations_request_id ON fleet.provider_instance_operations USING btree (project_id, request_id);
+CREATE UNIQUE INDEX uix_provider_management_approvals_live ON fleet.provider_management_approvals USING btree (plan_digest) WHERE (revoked_at IS NULL);
 CREATE UNIQUE INDEX ux_cloud_identities_cluster_uid ON fleet.cloud_identities USING btree (cluster_uid);
 CREATE UNIQUE INDEX ux_cloud_identities_live_cloud_name ON fleet.cloud_identities USING btree (cloud, project_id, location, cloud_name) WHERE (lifecycle <> 'DESTROYED'::text);
 CREATE UNIQUE INDEX ux_cloud_identities_ownership_nonce ON fleet.cloud_identities USING btree (ownership_nonce) WHERE (ownership_nonce IS NOT NULL);

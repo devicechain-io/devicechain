@@ -63,12 +63,12 @@ func (s deliveryStore) save(ctx context.Context, op opjournal.Operation, d *deli
 }
 
 func (t InventoryRecord) managed() bool {
-	return t.Adopted && t.managementDigest != "" && !t.Deleting && t.Connected &&
+	return t.Adopted && t.managementDigest != "" && t.approvalID != "" && !t.Deleting && t.Connected &&
 		t.EnrollmentVerified && t.CurrentEnrollmentUID == t.Binding.EnrollmentUID
 }
 
 func (t InventoryRecord) stillManaged(before InventoryRecord) bool {
-	return t.managed() && t.managementDigest == before.managementDigest &&
+	return t.managed() && t.managementDigest == before.managementDigest && t.approvalID == before.approvalID &&
 		t.Binding == before.Binding && t.Generation == before.Generation
 }
 
@@ -76,16 +76,22 @@ func (s deliveryStore) Get(ctx context.Context, project, id string) (InventoryRe
 	return s.managedTarget(ctx, project, id, false)
 }
 
-// A missing row on either side of the join denies submission. During
-// reservation hold both records against revocation through commit.
-func (s deliveryStore) managedTarget(ctx context.Context, project, id string, lock bool) (InventoryRecord, error) {
-	query := s.inventory(ctx, project).Select(inventorySelect+", m.plan_digest AS management_digest").
-		Joins(adoptionJoin).Joins("JOIN provider_management_authorizations m ON m.plan_digest = a.plan_digest").
+// Hold the adoption, authorization and instance approval against revocation
+// through reservation commit. Legacy authorizations have no approval ID.
+func (s deliveryStore) managedQuery(ctx context.Context, project, id string, lock bool) *gorm.DB {
+	query := s.inventory(ctx, project).Select(inventorySelect+", m.plan_digest AS management_digest, m.approval_id").
+		Joins(adoptionJoin).Joins(approvalJoin).
+		Joins(`JOIN provider_management_authorizations m ON m.plan_digest = a.plan_digest
+			AND m.approval_id = p.id AND p.consumed_at IS NOT NULL`).
 		Where("provider_instances.id = ?", id)
 	if lock {
 		query = query.Clauses(clause.Locking{Strength: "SHARE"})
 	}
-	target, err := oneRecord(query)
+	return query
+}
+
+func (s deliveryStore) managedTarget(ctx context.Context, project, id string, lock bool) (InventoryRecord, error) {
+	target, err := oneRecord(s.managedQuery(ctx, project, id, lock))
 	if errors.Is(err, ErrNotFound) {
 		return InventoryRecord{}, ErrStaleBinding
 	}

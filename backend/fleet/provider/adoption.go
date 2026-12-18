@@ -168,8 +168,24 @@ const adoptionJoin = `JOIN provider_adoptions a ON a.project_id = provider_insta
 	AND a.enrollment_uid = provider_instances.enrollment_uid AND a.instance_uid = provider_instances.instance_uid
 	AND a.instance_name = provider_instances.instance_name AND provider_instances.adopted`
 
-// AuthorizeManagement is deliberately unserved. It binds a separate decision
-// to one accepted plan. Removing that adoption cascades to its authorization.
+// Only the instance side can issue an approval. Both authorization and
+// submission require the same live decision on the exact adopted instance.
+const approvalJoin = `JOIN provider_management_approvals p ON p.plan_digest = a.plan_digest
+	AND p.instance_uid = a.instance_uid AND p.enrollment_uid = a.enrollment_uid
+	AND p.revoked_at IS NULL`
+
+type managementApproval struct {
+	ID         string
+	ConsumedAt *time.Time
+}
+
+func (a managementApproval) available() bool {
+	return a.ID != "" && a.ConsumedAt == nil
+}
+
+// AuthorizeManagement is deliberately unserved. Consume the instance's
+// approval in the same transaction as the provider decision. Removing the
+// authorization (including by cascade) never makes that approval usable again.
 func (s *PostgresStore) AuthorizeManagement(ctx context.Context, project, instance, digest string, actor Actor) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := requireGrant(tx, project, actor, "management:authorize"); err != nil {
@@ -186,21 +202,29 @@ func (s *PostgresStore) AuthorizeManagement(ctx context.Context, project, instan
 		if err := lockCluster(tx, project, cluster); err != nil {
 			return err
 		}
-		var present bool
-		if err := tx.Raw(`SELECT true FROM provider_instances `+adoptionJoin+`
+		var approval managementApproval
+		if err := tx.Raw(`SELECT p.id, p.consumed_at FROM provider_instances `+adoptionJoin+" "+approvalJoin+`
 			JOIN provider_clusters c ON c.id = a.cluster_id AND c.project_id = a.project_id
 			WHERE a.project_id = ? AND a.instance_id = ? AND a.plan_digest = ? AND NOT provider_instances.deleting
 			AND c.connected AND c.enrollment_verified AND c.registered_enrollment_uid = a.enrollment_uid
-			AND c.current_enrollment_uid = a.enrollment_uid FOR SHARE`, project, instance, digest).Scan(&present).Error; err != nil {
+			AND c.current_enrollment_uid = a.enrollment_uid
+			FOR SHARE OF provider_instances, a, c FOR UPDATE OF p`, project, instance, digest).Scan(&approval).Error; err != nil {
 			return err
 		}
-		if !present {
+		if !approval.available() {
 			return ErrStaleBinding
 		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		if err := tx.Exec("UPDATE provider_management_approvals SET consumed_at = ? WHERE id = ?", now, approval.ID).Error; err != nil {
+			return err
+		}
 		result := tx.Exec(`INSERT INTO provider_management_authorizations
-			(plan_digest, actor_issuer, actor_subject, actor_incarnation, actor_sid, authorized_at)
-			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, digest, actor.Issuer, actor.Subject,
-			actor.Incarnation, actor.Sid, rdb.WallNowExpr(tx, time.Now))
+			(plan_digest, approval_id, actor_issuer, actor_subject, actor_incarnation, actor_sid, authorized_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, digest, approval.ID, actor.Issuer, actor.Subject,
+			actor.Incarnation, actor.Sid, now)
 		if result.Error != nil {
 			return result.Error
 		}
