@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"maps"
 	"time"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
@@ -19,11 +20,19 @@ import (
 )
 
 type PostgresStore struct {
-	db *gorm.DB
+	db           *gorm.DB
+	adoptionKeys map[string]string
 }
 
 func NewPostgresStore(db *gorm.DB) *PostgresStore {
 	return &PostgresStore{db: db}
+}
+
+// WithAdoptionKeys returns a store that binds an adoption transaction to the
+// configured key for the authorized project. Use a connection with SQL bind
+// parameters so keys stay out of statement text visible to other sessions.
+func (s *PostgresStore) WithAdoptionKeys(keys map[string]string) *PostgresStore {
+	return &PostgresStore{db: s.db, adoptionKeys: maps.Clone(keys)}
 }
 
 // providerInstance binds the inventory query to the stored model. inventoryRow

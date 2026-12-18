@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"log"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"github.com/devicechain-io/dc-fleet/provider"
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -54,11 +57,26 @@ func serve() error {
 	if err != nil {
 		return errors.New("invalid provider token verification key")
 	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	adoptionKeys, err := parseAdoptionKeys(os.Getenv("DC_PROVIDER_ADOPTION_KEYS"))
+	if err != nil {
+		return err
+	}
+	connConfig, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return errors.New("invalid fleet database connection string")
+	}
+	// Keep the adoption keys in bind parameters even if the DSN asks pgx
+	// to interpolate parameters into the SQL visible to other sessions.
+	if connConfig.DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol {
+		connConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	}
+	pool := stdlib.OpenDB(*connConfig)
+	defer pool.Close()
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		return errors.New("opening the fleet database failed")
 	}
-	store := provider.NewPostgresStore(db)
+	store := provider.NewPostgresStore(db).WithAdoptionKeys(adoptionKeys)
 	handler, err := provider.NewReleaseHandler(store, validator.ValidateIdentity, issuer, release, 3*pollInterval)
 	if err != nil {
 		return err
@@ -81,6 +99,23 @@ func serve() error {
 		ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
 	}
 	return server.ListenAndServeTLS(cert, key)
+}
+
+func parseAdoptionKeys(raw string) (map[string]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var keys map[string]string
+	if issues, err := json.UnmarshalStrict([]byte(raw), &keys); err != nil || len(issues) != 0 || keys == nil {
+		return nil, errors.New("invalid provider adoption key configuration")
+	}
+	for project, key := range keys {
+		decoded, err := hex.DecodeString(key)
+		if err != nil || len(decoded) != 32 || strings.TrimSpace(project) == "" {
+			return nil, errors.New("each provider adoption key must name a project and contain 32 hex-encoded bytes")
+		}
+	}
+	return keys, nil
 }
 
 func startReaders(path string, build func(clusterReader, *runtime.Scheme) (client.Reader, error), launch func(clusterReader, client.Reader)) error {
