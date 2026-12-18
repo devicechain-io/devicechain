@@ -874,6 +874,41 @@ export const builtinWidgetDescriptors = {
       // Optional and additive: unset, a marker is only a mark. Set, clicking a marker re-points
       // that slot at the device, exactly as a fleet-table row does.
       selectionTarget: SELECTION_TARGET,
+      colorBy: {
+        kind: 'enum',
+        values: ['none', 'measurement', 'alarmSeverity', 'presence'],
+        label: 'Marker colour',
+        labelId: 'widgetMapColour',
+        placeholder: 'Default marker',
+        placeholderId: 'widgetPlaceholderDefault',
+        valueLabels: { none: 'Default marker', measurement: 'Measurement band', alarmSeverity: 'Active alarm severity', presence: 'Device presence' },
+        valueLabelIds: {
+          none: 'widgetMapColourNone',
+          measurement: 'widgetMapColourMeasurement',
+          alarmSeverity: 'widgetMapColourAlarmSeverity',
+          presence: 'widgetMapColourPresence',
+        },
+      },
+      measurement: MEASUREMENT,
+      thresholds: THRESHOLDS,
+      rotateByHeading: {
+        kind: 'boolean',
+        label: 'Show heading arrow',
+        labelId: 'widgetMapHeading',
+        helpId: 'widgetMapHeadingHint',
+      },
+      labelMeasurement: {
+        kind: 'string',
+        label: 'Marker label measurement',
+        labelId: 'widgetMapLabelMeasurement',
+        helpId: 'widgetMapLabelMeasurementHint',
+      },
+      showInstalledLocations: {
+        kind: 'boolean',
+        label: 'Show asset and area locations',
+        labelId: 'widgetMapInstalledLocations',
+        helpId: 'widgetMapInstalledLocationsHint',
+      },
     },
     defaults: { title: 'Map' },
     interactions: { selection: true },

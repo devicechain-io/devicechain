@@ -33,6 +33,7 @@ import {
 } from './internal/command-doc';
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
 import { readLatestMeasurements } from './internal/latest-measurements';
+import { fetchMapEntityLocations, type MapEntityLocations } from './map-entities';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
 import { createLimiter, MEMBER_SEED_CONCURRENCY, SEED_CANCELLED } from './members';
 import type { MemberBucketCriteria, MemberRef, MemberRoster, MemberSeed, MemberSeedPlan, MemberSink, PresenceSink, SeedFailure } from './members';
@@ -387,6 +388,8 @@ export interface WidgetDataSource {
   // reports a `location:read` refusal as a snapshot state rather than an error.
   // Implemented by both the live hub and the synthetic preview source.
   subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
+  /** Optional map layer. Return only entity locations the current viewer can read. */
+  readMapEntityLocations?(): Promise<MapEntityLocations>;
   // Whether a widget's bound entity still exists. Optimistic + async: a widget renders
   // from its stream immediately, and this resolves separately — only a device selector
   // (or a slot bound to a device) whose token no longer resolves reports false, so the
@@ -1019,6 +1022,13 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   }
 
   // ── Location channel ─────────────────────────────────────────────────────
+
+  async readMapEntityLocations(): Promise<MapEntityLocations> {
+    if (!this.can('location:installed:read') && !this.can('location:read')) {
+      return { locations: [], status: 'forbidden' };
+    }
+    return fetchMapEntityLocations();
+  }
 
   // subscribeLocations binds a map widget's selector to a sink and returns a disposer.
   // Poll-only (device-state has no location subscription): resolve the bound devices

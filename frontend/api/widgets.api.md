@@ -1394,6 +1394,91 @@ export declare const WIDGET_OPTIONS: {
             readonly helpId: 'widgetTargetSlotHint';
             readonly control: 'slot-target';
         };
+        readonly colorBy: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "none",
+                "measurement",
+                "alarmSeverity",
+                "presence"
+            ];
+            readonly label: "Marker colour";
+            readonly labelId: "widgetMapColour";
+            readonly placeholder: "Default marker";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabels: {
+                readonly none: "Default marker";
+                readonly measurement: "Measurement band";
+                readonly alarmSeverity: "Active alarm severity";
+                readonly presence: "Device presence";
+            };
+            readonly valueLabelIds: {
+                readonly none: "widgetMapColourNone";
+                readonly measurement: "widgetMapColourMeasurement";
+                readonly alarmSeverity: "widgetMapColourAlarmSeverity";
+                readonly presence: "widgetMapColourPresence";
+            };
+        };
+        readonly measurement: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelMeasurement';
+            readonly helpId: 'widgetHintMeasurement';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly helpId: 'widgetHintThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+            };
+        };
+        readonly rotateByHeading: {
+            readonly kind: "boolean";
+            readonly label: "Show heading arrow";
+            readonly labelId: "widgetMapHeading";
+            readonly helpId: "widgetMapHeadingHint";
+        };
+        readonly labelMeasurement: {
+            readonly kind: "string";
+            readonly label: "Marker label measurement";
+            readonly labelId: "widgetMapLabelMeasurement";
+            readonly helpId: "widgetMapLabelMeasurementHint";
+        };
+        readonly showInstalledLocations: {
+            readonly kind: "boolean";
+            readonly label: "Show asset and area locations";
+            readonly labelId: "widgetMapInstalledLocations";
+            readonly helpId: "widgetMapInstalledLocationsHint";
+        };
     }>;
     readonly 'linear-gauge': import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -3799,6 +3884,91 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly helpId: 'widgetTargetSlotHint';
             readonly control: 'slot-target';
         };
+        readonly colorBy: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "none",
+                "measurement",
+                "alarmSeverity",
+                "presence"
+            ];
+            readonly label: "Marker colour";
+            readonly labelId: "widgetMapColour";
+            readonly placeholder: "Default marker";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabels: {
+                readonly none: "Default marker";
+                readonly measurement: "Measurement band";
+                readonly alarmSeverity: "Active alarm severity";
+                readonly presence: "Device presence";
+            };
+            readonly valueLabelIds: {
+                readonly none: "widgetMapColourNone";
+                readonly measurement: "widgetMapColourMeasurement";
+                readonly alarmSeverity: "widgetMapColourAlarmSeverity";
+                readonly presence: "widgetMapColourPresence";
+            };
+        };
+        readonly measurement: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelMeasurement';
+            readonly helpId: 'widgetHintMeasurement';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly helpId: 'widgetHintThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+            };
+        };
+        readonly rotateByHeading: {
+            readonly kind: "boolean";
+            readonly label: "Show heading arrow";
+            readonly labelId: "widgetMapHeading";
+            readonly helpId: "widgetMapHeadingHint";
+        };
+        readonly labelMeasurement: {
+            readonly kind: "string";
+            readonly label: "Marker label measurement";
+            readonly labelId: "widgetMapLabelMeasurement";
+            readonly helpId: "widgetMapLabelMeasurementHint";
+        };
+        readonly showInstalledLocations: {
+            readonly kind: "boolean";
+            readonly label: "Show asset and area locations";
+            readonly labelId: "widgetMapInstalledLocations";
+            readonly helpId: "widgetMapInstalledLocationsHint";
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -6091,6 +6261,91 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly helpId: 'widgetTargetSlotHint';
             readonly control: 'slot-target';
         };
+        readonly colorBy: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "none",
+                "measurement",
+                "alarmSeverity",
+                "presence"
+            ];
+            readonly label: "Marker colour";
+            readonly labelId: "widgetMapColour";
+            readonly placeholder: "Default marker";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabels: {
+                readonly none: "Default marker";
+                readonly measurement: "Measurement band";
+                readonly alarmSeverity: "Active alarm severity";
+                readonly presence: "Device presence";
+            };
+            readonly valueLabelIds: {
+                readonly none: "widgetMapColourNone";
+                readonly measurement: "widgetMapColourMeasurement";
+                readonly alarmSeverity: "widgetMapColourAlarmSeverity";
+                readonly presence: "widgetMapColourPresence";
+            };
+        };
+        readonly measurement: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelMeasurement';
+            readonly helpId: 'widgetHintMeasurement';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly helpId: 'widgetHintThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+            };
+        };
+        readonly rotateByHeading: {
+            readonly kind: "boolean";
+            readonly label: "Show heading arrow";
+            readonly labelId: "widgetMapHeading";
+            readonly helpId: "widgetMapHeadingHint";
+        };
+        readonly labelMeasurement: {
+            readonly kind: "string";
+            readonly label: "Marker label measurement";
+            readonly labelId: "widgetMapLabelMeasurement";
+            readonly helpId: "widgetMapLabelMeasurementHint";
+        };
+        readonly showInstalledLocations: {
+            readonly kind: "boolean";
+            readonly label: "Show asset and area locations";
+            readonly labelId: "widgetMapInstalledLocations";
+            readonly helpId: "widgetMapInstalledLocationsHint";
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -8382,6 +8637,91 @@ export declare const builtinWidgetDescriptors: {
             readonly helpId: 'widgetTargetSlotHint';
             readonly control: 'slot-target';
         };
+        readonly colorBy: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "none",
+                "measurement",
+                "alarmSeverity",
+                "presence"
+            ];
+            readonly label: "Marker colour";
+            readonly labelId: "widgetMapColour";
+            readonly placeholder: "Default marker";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabels: {
+                readonly none: "Default marker";
+                readonly measurement: "Measurement band";
+                readonly alarmSeverity: "Active alarm severity";
+                readonly presence: "Device presence";
+            };
+            readonly valueLabelIds: {
+                readonly none: "widgetMapColourNone";
+                readonly measurement: "widgetMapColourMeasurement";
+                readonly alarmSeverity: "widgetMapColourAlarmSeverity";
+                readonly presence: "widgetMapColourPresence";
+            };
+        };
+        readonly measurement: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelMeasurement';
+            readonly helpId: 'widgetHintMeasurement';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly helpId: 'widgetHintThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+            };
+        };
+        readonly rotateByHeading: {
+            readonly kind: "boolean";
+            readonly label: "Show heading arrow";
+            readonly labelId: "widgetMapHeading";
+            readonly helpId: "widgetMapHeadingHint";
+        };
+        readonly labelMeasurement: {
+            readonly kind: "string";
+            readonly label: "Marker label measurement";
+            readonly labelId: "widgetMapLabelMeasurement";
+            readonly helpId: "widgetMapLabelMeasurementHint";
+        };
+        readonly showInstalledLocations: {
+            readonly kind: "boolean";
+            readonly label: "Show asset and area locations";
+            readonly labelId: "widgetMapInstalledLocations";
+            readonly helpId: "widgetMapInstalledLocationsHint";
+        };
     }>>;
     readonly 'linear-gauge': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -10063,6 +10403,7 @@ export declare function preloadWidgets(registry: WidgetRegistry, types: Iterable
 
 ```ts
 export declare function projectToPanel(positions: readonly PlaceableLocation[]): PanelPoint[];
+export declare function projectToPanel(positions: readonly Pick<PlaceableLocation, 'latitude' | 'longitude'>[]): PanelPoint[];
 ```
 
 ## `.:rasterStyleFor`
@@ -11135,6 +11476,91 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelTargetSlot';
             readonly helpId: 'widgetTargetSlotHint';
             readonly control: 'slot-target';
+        };
+        readonly colorBy: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "none",
+                "measurement",
+                "alarmSeverity",
+                "presence"
+            ];
+            readonly label: "Marker colour";
+            readonly labelId: "widgetMapColour";
+            readonly placeholder: "Default marker";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabels: {
+                readonly none: "Default marker";
+                readonly measurement: "Measurement band";
+                readonly alarmSeverity: "Active alarm severity";
+                readonly presence: "Device presence";
+            };
+            readonly valueLabelIds: {
+                readonly none: "widgetMapColourNone";
+                readonly measurement: "widgetMapColourMeasurement";
+                readonly alarmSeverity: "widgetMapColourAlarmSeverity";
+                readonly presence: "widgetMapColourPresence";
+            };
+        };
+        readonly measurement: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelMeasurement';
+            readonly helpId: 'widgetHintMeasurement';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly helpId: 'widgetHintThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+            };
+        };
+        readonly rotateByHeading: {
+            readonly kind: "boolean";
+            readonly label: "Show heading arrow";
+            readonly labelId: "widgetMapHeading";
+            readonly helpId: "widgetMapHeadingHint";
+        };
+        readonly labelMeasurement: {
+            readonly kind: "string";
+            readonly label: "Marker label measurement";
+            readonly labelId: "widgetMapLabelMeasurement";
+            readonly helpId: "widgetMapLabelMeasurementHint";
+        };
+        readonly showInstalledLocations: {
+            readonly kind: "boolean";
+            readonly label: "Show asset and area locations";
+            readonly labelId: "widgetMapInstalledLocations";
+            readonly helpId: "widgetMapInstalledLocationsHint";
         };
     }>>;
     readonly 'linear-gauge': WidgetDescriptor<"measurement", DocumentedSpecs<{
