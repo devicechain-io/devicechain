@@ -146,14 +146,14 @@ func classifyPods(instance, configSecret string, pods []pod) map[string][]Writer
 	shared := func(name string) bool {
 		return name != "" && (name == configSecret || name == configName || strings.HasPrefix(name, configName+"-mount-"))
 	}
+	isArea := func(p pod, area string) bool {
+		return p.Metadata.Labels["devicechain.io/instance"] == instance &&
+			p.Metadata.Labels["devicechain.io/functional-area"] == area
+	}
 	for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery} {
-		isArea := func(p pod) bool {
-			return p.Metadata.Labels["devicechain.io/instance"] == instance &&
-				p.Metadata.Labels["devicechain.io/functional-area"] == area
-		}
 		secrets := make(map[string]bool)
 		for _, p := range pods {
-			if isArea(p) {
+			if isArea(p, area) {
 				for _, c := range p.Spec.Containers {
 					for _, env := range c.Env {
 						if name := env.ValueFrom.SecretKeyRef.Name; env.Name == "DC_RDB_USER" && name != "" {
@@ -168,10 +168,16 @@ func classifyPods(instance, configSecret string, pods []pod) map[string][]Writer
 			if terminalPod(p) {
 				continue
 			}
-			if isArea(p) || sharesCredentials(p, func(name string) bool { return shared(name) || secrets[name] }) {
-				writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isArea(p) ||
+			if isArea(p, area) || sharesCredentials(p, func(name string) bool { return shared(name) || secrets[name] }) {
+				writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isArea(p, area) ||
 					slices.ContainsFunc(p.Spec.Containers, func(c container) bool { return c.Name == area })}
-				if p.Status.Phase == "Running" && p.Metadata.DeletionTimestamp == nil {
+				owner := p.Metadata.Labels["devicechain.io/functional-area"]
+				otherOwner := !writer.ExpectedArea &&
+					(owner == controljournal.DeviceManagement || owner == controljournal.CommandDelivery) &&
+					isArea(p, owner) && slices.ContainsFunc(p.Spec.Containers, func(c container) bool { return c.Name == owner })
+				// A known writer for the other store still blocks readiness through
+				// shared credentials. Keep it in the census without a probe target.
+				if !otherOwner && p.Status.Phase == "Running" && p.Metadata.DeletionTimestamp == nil {
 					writer.IP = p.Status.PodIP
 				}
 				if writer.ExpectedArea {
