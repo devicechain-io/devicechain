@@ -3,7 +3,7 @@
   "language": "Language",
   "dark": "Use dark theme",
   "light": "Use light theme",
-  "signedOut": "Sign in to DeviceChain",
+  "signedOut": "Sign in to the provider console",
   "access": "Use your provider account to view the instances in your project.",
   "projects": "Projects",
   "selectProject": "Select a project",

@@ -3,7 +3,7 @@
   "language": "语言",
   "dark": "使用深色主题",
   "light": "使用浅色主题",
-  "signedOut": "登录 DeviceChain",
+  "signedOut": "登录提供商控制台",
   "access": "使用提供商账号查看项目中的实例。",
   "projects": "项目",
   "selectProject": "选择项目",

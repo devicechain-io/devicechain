@@ -128,10 +128,12 @@ func releaseResolver(buildRelease string) ResolveAreas {
 		if release == buildRelease {
 			return build(release, profile, extra)
 		}
-		// The v1.15–v1.18 bridge profiles and hard dependencies match
-		// v1.14.0. Reuse that snapshot only for exact earlier releases.
+		// The v1.15.0, v1.16.0 and v1.17.0 tags ship exactly v1.14.0's profiles
+		// and hard dependencies. Reuse that snapshot only for exact earlier
+		// releases. A release joins this list only once its tag exists and its
+		// tables have been compared: an untagged version has nothing to compare.
 		switch release {
-		case "v1.15.0", "v1.16.0", "v1.17.0", "v1.18.0":
+		case "v1.15.0", "v1.16.0", "v1.17.0":
 			if current.GreaterThan(version.MustParseSemantic(release)) {
 				release = "v1.14.0"
 			}

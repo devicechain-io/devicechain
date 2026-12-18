@@ -156,7 +156,7 @@ session or a console identity token with a session epoch and sign-in ID.
 Adoption records a review and keeps the Instance observe-only. Capabilities list
 zero executable actions, and authorized instance-creation and operation requests
 return HTTP 501. A candidate can plan for its exact release and frozen earlier
-releases through v1.18.0. It cannot stand in for the final or a sibling candidate.
+releases through v1.17.0. It cannot stand in for the final or a sibling candidate.
 Restart the provider pods after replacing any Secret.
 
 ### Browser sign-in
@@ -180,9 +180,10 @@ the fleet bundle, and the provider serves it at the root of its HTTPS Service.
 2. Register a public OIDC client with the exact redirect URI
    `https://fleet.example.com/auth/callback`, code flow, S256 PKCE and `openid`.
    The provider needs HTTPS access to discovery, the token endpoint and JWKS.
-   The browser issuer can be external or a DeviceChain issuer offering those
-   endpoints and RS256 ID tokens. Keep `provider.issuer` and `public.pem`
-   configured for the existing provider bearer API.
+   The browser issuer must offer OIDC discovery and RS256 ID tokens. DeviceChain's
+   own user-management does not issue ID tokens yet, so in this Preview its
+   accounts reach the provider through the bearer API only, with a console
+   identity token. Keep `provider.issuer` and `public.pem` configured for that API.
 3. Provision [browser project grants](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider#browser-sessions)
    for the issuer, immutable subject and `oidc1.fleet-console` incarnation.
    Open the origin, sign in and enter the project ID. Choose a fresh instance,

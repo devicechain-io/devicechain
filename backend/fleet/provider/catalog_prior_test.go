@@ -19,7 +19,7 @@ func TestStockCatalogRollingUpgradePreservesPreviousRelease(t *testing.T) {
 		{"v1.15.0", "v1.16.0"},
 		{"v1.16.0", "v1.17.0"},
 		{"v1.17.0", "v1.18.0"},
-		{"v1.18.0", "v2.0.0"},
+		{"v1.17.0", "v2.0.0"},
 	} {
 		t.Run(pair.current, func(t *testing.T) {
 			record := observedInstance(time.Now())
@@ -98,7 +98,7 @@ func TestCandidateCatalogIsExact(t *testing.T) {
 			}, "iss", candidate, time.Minute)
 			require.NoError(t, err)
 			request := planRequest{Action: "adopt", Binding: record.Binding}
-			if release == candidate || release == "v1.17.0" || release == "v1.18.0" {
+			if release == candidate || release == "v1.17.0" {
 				var plan adoptionPlan
 				require.NoError(t, json.Unmarshal(previewRequest(t, h, http.MethodPost, "/instance-plans", request, http.StatusOK), &plan))
 				require.Equal(t, release, plan.Release)
@@ -110,7 +110,7 @@ func TestCandidateCatalogIsExact(t *testing.T) {
 			require.NoError(t, json.Unmarshal(previewRequest(t, h, http.MethodPost, "/instance-plans", request, http.StatusUnprocessableEntity), &refusal))
 			require.Equal(t, "ReleaseCatalogUnavailable", refusal.Code)
 			require.Equal(t, release, refusal.Release)
-			if release == "v1.18.1" {
+			if release == "v1.18.0" || release == "v1.18.1" {
 				require.Empty(t, refusal.Reason)
 			} else {
 				require.Equal(t, "PrereleaseCatalogMismatch", refusal.Reason)

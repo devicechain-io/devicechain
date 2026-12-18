@@ -159,7 +159,7 @@ func TestProviderBrowser(t *testing.T) {
 	r.AddCookie(session)
 	require.ErrorIs(t, otherClient.open(r, sessionCookie, &browserSession{}), errSession)
 	const prefix = "/provider/v1/projects/project-a/"
-	for _, path := range []string{"instances", "instances/instance-1", "instances/instance-1/capabilities", "releases/v1.18.0/profiles"} {
+	for _, path := range []string{"instances", "instances/instance-1", "instances/instance-1/capabilities", "releases/v1.17.0/profiles"} {
 		get := func(project, binding string) int {
 			return request("GET", strings.Replace(prefix, "project-a", project, 1)+path, session, binding).Code
 		}

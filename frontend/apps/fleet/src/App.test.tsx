@@ -54,6 +54,9 @@ it('offers sign-in without reading inventory on a signed-out deep link', async (
   await screen.findByText(es.signedOut);
   fireEvent.change(language, { target: { value: 'zh-CN' } });
   await screen.findByText(zh.signedOut);
+  fireEvent.change(language, { target: { value: 'de' } });
+  await screen.findByText(de.signedOut);
+  expect(document.documentElement.lang).toBe('de');
   fireEvent.change(language, { target: { value: 'en' } });
   await screen.findByText(en.signedOut);
 });

@@ -3,7 +3,7 @@
   "language": "Idioma",
   "dark": "Usar tema oscuro",
   "light": "Usar tema claro",
-  "signedOut": "Inicia sesión en DeviceChain",
+  "signedOut": "Inicia sesión en la consola del proveedor",
   "access": "Usa tu cuenta de proveedor para ver las instancias de tu proyecto.",
   "projects": "Proyectos",
   "selectProject": "Selecciona un proyecto",
