@@ -1,5 +1,12 @@
 {
   "boardBack": "返回上一个仪表板",
+  "boardRefresh": "刷新数据",
+  "boardLastUpdated": "上次更新于 {{time}}",
+  "boardStale": "刷新失败，数据已过时。",
+  "boardDownload": "下载看板数据",
+  "boardDownloading": "正在准备下载…",
+  "boardDownloadEmpty": "可见组件暂无可下载的数据。",
+  "boardDownloadFailed": "看板下载失败，请重试。",
   "shareTitle": "共享仪表板",
   "shareUnavailable": "此分享链接不可用。",
   "shareReadFailed": "无法加载仪表板。请尝试刷新。",
