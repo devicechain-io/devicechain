@@ -3887,7 +3887,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+      - uses: ./.github/actions/setup-tofu
         with:
           # The action's default is to install a Node WRAPPER on the PATH ahead of
           # the real binary, so that a step's tofu output can be read back as step
@@ -3898,7 +3898,6 @@ jobs:
           # a runner until the workflow ceiling and the PR's check never resolves
           # rather than going red. fmt/init/validate read no stdin, which is why
           # only the last step hung and every earlier one passed.
-          tofu_wrapper: false
 
           # D2-6: move every CI pin and all required_version floors together.
           # OpenTofu <1.10 evaluates both sides of &&, including invalid indexes.
@@ -4137,9 +4136,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+      - uses: ./.github/actions/setup-tofu
         with:
-          tofu_wrapper: false
           # Keep this pin in step with the opentofu job.
           tofu_version: 1.10.10
 
