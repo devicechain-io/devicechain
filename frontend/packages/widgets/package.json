@@ -37,6 +37,10 @@
       "types": "./dist/vite.d.ts",
       "import": "./dist/vite.js"
     },
+    "./distribution": {
+      "types": "./dist/distribution.d.ts",
+      "import": "./dist/distribution.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": [

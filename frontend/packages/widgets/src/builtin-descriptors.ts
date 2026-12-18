@@ -184,6 +184,19 @@ const SCALE_MAX = {
 // The command a control sends. The three keys are the command-vocabulary triple the console's
 // command picker writes at once (the command button declares the same three), so picking a
 // command in the editor bakes its key, label and parameter schema here too.
+const COMMAND_CONFIRMATION = {
+  kind: 'boolean',
+  labelId: 'widgetLabelCommandConfirmation',
+  helpId: 'widgetHintCommandConfirmation',
+} as const;
+
+const COMMAND_ACTUAL_MEASUREMENT = {
+  kind: 'string',
+  control: 'command-actual-measurement',
+  labelId: 'widgetLabelCommandActualMeasurement',
+  helpId: 'widgetHintCommandActualMeasurement',
+} as const;
+
 const CONTROL_COMMAND_NAME = {
   kind: 'string',
   required: true,
@@ -502,6 +515,7 @@ export const builtinWidgetDescriptors = {
       exactSeed: EXACT_SEED,
       bucketStatistic: BUCKET_STATISTIC,
       bucketResolution: BUCKET_RESOLUTION,
+      timeBrush: { kind: 'boolean', labelId: 'widgetLabelTimeBrush', helpId: 'widgetHintTimeBrush' },
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
     defaults: { title: 'Timeseries chart', markAlarmsScope: 'series' },
@@ -850,6 +864,8 @@ export const builtinWidgetDescriptors = {
         labelId: 'widgetLabelMaxRows',
         helpId: 'widgetMaxRowsCommandHint',
       },
+      confirmBeforeSend: COMMAND_CONFIRMATION,
+      actualMeasurement: COMMAND_ACTUAL_MEASUREMENT,
     },
     defaults: { title: 'Command button' },
     interactions: { commandSend: true },
@@ -909,6 +925,41 @@ export const builtinWidgetDescriptors = {
       // Optional and additive: unset, a marker is only a mark. Set, clicking a marker re-points
       // that slot at the device, exactly as a fleet-table row does.
       selectionTarget: SELECTION_TARGET,
+      colorBy: {
+        kind: 'enum',
+        values: ['none', 'measurement', 'alarmSeverity', 'presence'],
+        label: 'Marker colour',
+        labelId: 'widgetMapColour',
+        placeholder: 'Default marker',
+        placeholderId: 'widgetPlaceholderDefault',
+        valueLabels: { none: 'Default marker', measurement: 'Measurement band', alarmSeverity: 'Active alarm severity', presence: 'Device presence' },
+        valueLabelIds: {
+          none: 'widgetMapColourNone',
+          measurement: 'widgetMapColourMeasurement',
+          alarmSeverity: 'widgetMapColourAlarmSeverity',
+          presence: 'widgetMapColourPresence',
+        },
+      },
+      measurement: MEASUREMENT,
+      thresholds: THRESHOLDS,
+      rotateByHeading: {
+        kind: 'boolean',
+        label: 'Show heading arrow',
+        labelId: 'widgetMapHeading',
+        helpId: 'widgetMapHeadingHint',
+      },
+      labelMeasurement: {
+        kind: 'string',
+        label: 'Marker label measurement',
+        labelId: 'widgetMapLabelMeasurement',
+        helpId: 'widgetMapLabelMeasurementHint',
+      },
+      showInstalledLocations: {
+        kind: 'boolean',
+        label: 'Show asset and area locations',
+        labelId: 'widgetMapInstalledLocations',
+        helpId: 'widgetMapInstalledLocationsHint',
+      },
     },
     defaults: { title: 'Map' },
     interactions: { selection: true },
@@ -1192,6 +1243,8 @@ export const builtinWidgetDescriptors = {
         valueLabelIds: { slider: 'widgetControlModeSlider', stepper: 'widgetControlModeStepper' },
         placeholderId: 'widgetPlaceholderDefault',
       },
+      confirmBeforeSend: COMMAND_CONFIRMATION,
+      actualMeasurement: COMMAND_ACTUAL_MEASUREMENT,
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
     defaults: { title: 'Command slider' },
@@ -1214,6 +1267,8 @@ export const builtinWidgetDescriptors = {
       commandLabel: CONTROL_COMMAND_LABEL,
       parameterSchema: CONTROL_PARAMETER_SCHEMA,
       parameter: CONTROL_PARAMETER,
+      confirmBeforeSend: COMMAND_CONFIRMATION,
+      actualMeasurement: COMMAND_ACTUAL_MEASUREMENT,
     },
     defaults: { title: 'Command toggle' },
     interactions: { commandSend: true },

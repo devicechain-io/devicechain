@@ -39,9 +39,33 @@ import (
 
 // migrationProgress writes directly to stderr so a hung operation still leaves its start line.
 func migrationProgress(mode, area, phase string) func() {
+	events := os.Getenv("MDIFF_TIMING_EVENTS")
+	var timing string
+	switch {
+	case mode == "replay" && phase == "area":
+		timing = "replay area " + area
+	case mode == "verify" && phase == "compare golden":
+		timing = "compare golden " + area
+	default:
+		if id, step, _ := strings.Cut(phase, " "); mode == "replay" && step == "compare snapshots" {
+			timing = "replay compare " + area + " " + id
+		}
+	}
 	write := func(state string) {
+		now := time.Now()
 		fmt.Fprintf(os.Stderr, "%s migrationdiff %s area=%s %s %s\n",
-			time.Now().UTC().Format(time.RFC3339), mode, area, state, phase)
+			now.UTC().Format(time.RFC3339), mode, area, state, phase)
+		if events != "" && timing != "" {
+			f, err := os.OpenFile(events, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				fatalf("opening timing events: %v", err)
+			}
+			_, err = fmt.Fprintf(f, "%d.%06d\t%s\t%s\n", now.Unix(), now.Nanosecond()/1000, state, timing)
+			closeErr := f.Close()
+			if err != nil || closeErr != nil {
+				fatalf("writing timing events: write %v, close %v", err, closeErr)
+			}
+		}
 	}
 	write("start")
 	return func() { write("end") }
@@ -195,8 +219,11 @@ func run(mode, container, host string, port int, user, password, db, goldenDir s
 			if err != nil {
 				return fmt.Errorf("reading golden for %s (run -mode snapshot first?): %w", a.name, err)
 			}
+			endCompare := migrationProgress(mode, a.name, "compare golden")
 			wantStmts := splitNormalized(strings.TrimRight(string(raw), "\n"))
-			if diff := statementDiff(wantStmts, gotStmts); diff != "" {
+			diff := statementDiff(wantStmts, gotStmts)
+			endCompare()
+			if diff != "" {
 				failures++
 				fmt.Printf("DIFF     %-24s schema differs from golden (golden %d statements, got %d):\n%s\n",
 					a.name, len(wantStmts), len(gotStmts), indent(diff))

@@ -108,6 +108,9 @@ type State struct {
 	ImageVersion     string
 	BuildImages      bool
 	releaseImagePins map[string]releasemanifest.Artifact
+	// The writer census's release catalogue (claimReadinessCatalogue), set with
+	// releaseImagePins and empty exactly when they are.
+	releaseCatalogue string
 	// The Helm release's last deployed revision, read beside the latest one so a failed
 	// revision cannot hide the digest pins still running (see carriedPinSource).
 	deployedReleaseValues map[string]interface{}

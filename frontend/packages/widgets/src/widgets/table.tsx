@@ -41,6 +41,7 @@ export function Table({ widget, data }: WidgetProps) {
   const words = tableStrings();
   const openBoard = useOpenBoard(widget);
   const rows = Object.values(data.latest).sort((a, b) => a.name.localeCompare(b.name));
+  const title = optString(widget.options, 'title');
   // Round to a fixed number of decimals when configured; unset keeps the raw value
   // (formatValue's default). A live sensor value is otherwise a wall of digits.
   const precision = optNumber(widget.options, 'precision');
@@ -51,14 +52,21 @@ export function Table({ widget, data }: WidgetProps) {
   if (rows.length === 0) {
     const asked = widget.datasource?.measurements;
     return (
-      <WidgetFrame title={optString(widget.options, 'title')}>
+      <WidgetFrame title={title}>
         <NoReading unbound={widget.datasource?.kind === 'unbound'} measurement={asked?.length === 1 ? asked[0] : undefined} precision={precision} />
       </WidgetFrame>
     );
   }
 
   return (
-    <WidgetFrame title={optString(widget.options, 'title')} flush>
+    <WidgetFrame title={title} flush boardExportRows={async () => {
+      const { roundTo } = await import('../history-model');
+      return {
+        name: title || widget.id,
+        columns: [words.measurement, words.value, words.time],
+        rows: rows.map((row) => [row.name, row.value === null ? null : roundTo(row.value, precision), row.occurredTime]),
+      };
+    }}>
       <div style={{ height: '100%', overflow: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: fontVar('md'), color: css('foreground') }}>
           <thead>

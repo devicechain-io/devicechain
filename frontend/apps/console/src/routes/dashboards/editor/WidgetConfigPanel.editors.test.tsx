@@ -6,7 +6,7 @@
 // WidgetEditorProps: the widget's options, a validated `setOptions`, and host services passed
 // explicitly -- and these tests drive them through exactly that, with no API module mocked.
 
-import '@/i18n/config';
+import i18n from '@/i18n/config';
 import { addWidget, parseDashboardDefinition, type OptionSpec, type OptionsOf, type ResolvedWidgetInstance, type SlotDefinition, type WidgetOptionSpecs } from '@devicechain/dashboards';
 import { createWidgetRegistry, defineWidget, type EditorCommandChoices, type WidgetEditorProps } from '@devicechain/widget-sdk';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -53,6 +53,24 @@ it('authors multiline Markdown through the installed widget descriptor', () => {
   const text = '# Shift handover\n\n- Check **HVAC**';
   fireEvent.change(input, { target: { value: text } });
   expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ options: { text } }));
+});
+
+it.each(['devicechain/alarm-timeline', 'devicechain/presence-transitions'])('binds %s to a device without choosing measurements', (id) => {
+  const registry = defaultWidgetRegistry();
+  const { definition } = addWidget(parseDashboardDefinition({ widgets: [] }), registry.descriptor(id)!);
+  render(
+    <WidgetConfigPanel
+      widget={definition.widgets[0] as ResolvedWidgetInstance}
+      registry={registry}
+      datasource={{ kind: 'device', deviceToken: 'pump', measurements: [] }}
+      onChange={vi.fn()}
+      onDatasource={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  const t = i18n.getFixedT(null, 'dashboards');
+  expect(screen.getByText(t('widgetLabelKind'))).toBeTruthy();
+  expect(screen.queryByText(t('widgetLabelMeasurements'))).toBeNull();
 });
 
 const COMMANDS: EditorCommandChoices = {
