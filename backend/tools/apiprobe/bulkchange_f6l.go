@@ -9,30 +9,38 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/ledger"
 )
 
 const (
-	f6lTargets = 100_000
-	f6lCapsDoc = `query{caps:bulkChangeSnapshotCapabilities{contractVersion driverProtocol supportedKinds maxTargets maxKeys maxIntentBytes startActivated}}`
-	f6lSnapDoc = `mutation($req:FleetTargetSnapshotRequest!){snap:createFleetTargetSnapshot(request:$req){token complete deviceCount}}`
-	f6lPageDoc = `query($token:String!,$after:String){page:fleetTargetSnapshotMembers(token:$token,after:$after,first:5000){members{ordinal deviceToken} nextCursor}}`
+	f6lTargets       = 100_000
+	f6lPostLimit     = 400
+	f6lSettleSeconds = 3600
+	f6lCapsDoc       = `query{caps:bulkChangeSnapshotCapabilities{contractVersion driverProtocol supportedKinds maxTargets maxKeys maxIntentBytes startActivated}}`
+	f6lSnapDoc       = `mutation($req:FleetTargetSnapshotRequest!){snap:createFleetTargetSnapshot(request:$req){token complete deviceCount}}`
+	f6lPageDoc       = `query($token:String!,$after:String){page:fleetTargetSnapshotMembers(token:$token,after:$after,first:5000){members{ordinal deviceToken} nextCursor}}`
 )
 
 type f6lRun struct {
-	Token     string
-	Targets   int
-	Committed int
-	SealNS    time.Duration
-	PostNS    time.Duration
+	Token                 string
+	Targets               int
+	Committed             int
+	SealNS                time.Duration
+	PostNS                time.Duration
+	Key                   string
+	ContractDigest        string
+	MaxPostsPerSecond     int
+	SettleDeadlineSeconds int
+	StartedAt             time.Time
+	PostedAt              time.Time
 }
 
 // Read the load generator's own QoS 1 report. Never substitute a missing
 // percentile or use the number of send attempts as the sample count.
 type f6lReport struct {
+	f6lHarnessReport
 	Tenant    string
 	Transport struct{ QoS int }
 	Drive     struct {
@@ -71,31 +79,6 @@ func (r f6lRun) judge(base, load f6lReport, rate int) error {
 	return nil
 }
 
-func f6lJudge(dir string, rate int, stdout io.Writer) error {
-	var run f6lRun
-	var base, load f6lReport
-	for file, dst := range map[string]any{
-		"change.json":                    &run,
-		"baseline/raw/report-mqtt.json":  &base,
-		"treatment/raw/report-mqtt.json": &load,
-	} {
-		data, err := os.ReadFile(dir + "/" + file)
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(data, dst); err != nil {
-			return fmt.Errorf("%s: %w", file, err)
-		}
-	}
-	if err := run.judge(base, load, rate); err != nil {
-		return failWith(exitMismatch, "%w", err)
-	}
-	return json.NewEncoder(stdout).Encode(map[string]any{
-		"change": run, "committedPerSecond": float64(run.Committed) / run.PostNS.Seconds(),
-		"baseline": base, "treatment": load,
-	})
-}
-
 // Require an explicit false during overlap. A missing responder or omitted
 // activation field is not evidence that a live old writer blocked activation.
 type f6lCaps struct {
@@ -120,17 +103,28 @@ func bcF6L(ctx context.Context, argv []string, stdout io.Writer) error {
 	c.bind(fs)
 	var receipt, url string
 	bindSession(fs, &receipt, &url)
-	phase := fs.String("phase", "", "overlap | capture | run | judge")
+	phase := fs.String("phase", "", "revision | overlap | capture | run | judge")
 	group := fs.String("group", "", "group of 100k frozen targets")
 	token := fs.String("token", "", "fresh drill token")
 	key := fs.String("key", "", "declared STRING configuration key")
 	dir := fs.String("dir", "", "matched perf-ab run directory")
-	rate := fs.Int("mqtt-rate", 0, "required ingest profile MQTT rate")
+	expect := fs.String("expect", "", "independently retained F6-L run request JSON")
 	if err := fs.Parse(argv); err != nil {
 		return err
 	}
-	if *phase == "judge" && *dir != "" {
-		return f6lJudge(*dir, *rate, stdout)
+	if *phase == "revision" || *phase == "judge" {
+		if *phase == "judge" && (*dir == "" || *expect == "") {
+			return failWith(exitSetup, "judge requires --dir and --expect")
+		}
+		revision, err := f6lRevision()
+		if err != nil {
+			return failWith(exitSetup, "%w", err)
+		}
+		if *phase == "revision" {
+			_, err := fmt.Fprintln(stdout, revision)
+			return err
+		}
+		return f6lJudge(*dir, *expect, revision, stdout)
 	}
 	s, err := openSession(c, receipt, url)
 	if err != nil {
@@ -179,13 +173,13 @@ func bcF6L(ctx context.Context, argv []string, stdout io.Writer) error {
 }
 
 func f6lMeasure(ctx context.Context, s *bcSession, token, snapshot, key string) (f6lRun, error) {
-	run := f6lRun{Token: token}
+	run := f6lRun{Token: token, Key: key, MaxPostsPerSecond: f6lPostLimit, SettleDeadlineSeconds: f6lSettleSeconds}
 	// The snapshot input belongs to the activation slice. Never fall back to
 	// deviceTokens or split the operation to accommodate a legacy responder.
 	req := map[string]any{
 		"token": token, "name": token, "kind": "config.set", "snapshotToken": snapshot, "deviceTokens": []string{},
 		"configSet": map[string]any{"key": key, "value": token, "valueType": bcValueType},
-		"safety":    map[string]any{"maxPostsPerSecond": 400, "settleDeadlineSeconds": 3600},
+		"safety":    map[string]any{"maxPostsPerSecond": run.MaxPostsPerSecond, "settleDeadlineSeconds": run.SettleDeadlineSeconds},
 	}
 	read := func(doc string, vars map[string]any) (bcChange, error) {
 		var result struct{ Change bcChange }
@@ -214,6 +208,7 @@ func f6lMeasure(ctx context.Context, s *bcSession, token, snapshot, key string) 
 	}
 
 	start := time.Now()
+	run.StartedAt = start.UTC()
 	ready, err := wait(bcCreateDoc, map[string]any{"request": req}, "PLANNING", "READY")
 	run.SealNS = time.Since(start)
 	if err != nil {
@@ -222,9 +217,12 @@ func f6lMeasure(ctx context.Context, s *bcSession, token, snapshot, key string) 
 	if ready.ContractDigest == "" {
 		return run, fmt.Errorf("unsealed READY")
 	}
+	run.ContractDigest = ready.ContractDigest
 	start = time.Now()
 	done, err := wait(bcStartDoc, map[string]any{"token": token, "digest": ready.ContractDigest}, "RUNNING", "DISPATCHED")
-	run.PostNS = time.Since(start)
+	posted := time.Now()
+	run.PostNS = posted.Sub(start)
+	run.PostedAt = posted.UTC()
 	if err != nil {
 		return run, err
 	}

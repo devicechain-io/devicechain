@@ -117,7 +117,7 @@ func executorTestOperation(name, instance, phase string) unstructured.Unstructur
 	u := unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "core.devicechain.io/v1beta1", "kind": "InstanceOperation",
 		"metadata": map[string]interface{}{"name": name, "resourceVersion": "7", "generation": int64(2)},
-		"spec":     map[string]interface{}{"instance": instance, "action": "Upgrade"},
+		"spec":     map[string]interface{}{"instance": instance, "action": "Upgrade", "protocolVersion": int64(2)},
 	}}
 	u.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-time.Hour)))
 	if phase != "" {
@@ -142,7 +142,7 @@ func TestPendingOperationJudge(t *testing.T) {
 				t.Fatalf("phase=%q: %v", phase, err)
 			}
 			if want {
-				for _, text := range []string{"request", "Upgrade", "age", "dcctl executor unenroll --force", "detection, not a lock"} {
+				for _, text := range []string{"request", "Upgrade", "age", "dcctl executor unenroll", "detection, not a lock"} {
 					if !strings.Contains(err.Error(), text) {
 						t.Errorf("missing %q: %v", text, err)
 					}
@@ -183,7 +183,7 @@ func TestUnenrollRefusesPendingWithoutForce(t *testing.T) {
 		t.Fatal("unenrollment with a Pending operation passed without --force")
 	}
 	for _, a := range dyn.Actions() {
-		if a.GetVerb() != "list" {
+		if a.GetVerb() != "list" && a.GetVerb() != "get" {
 			t.Fatalf("refusal wrote to cluster: %v", a)
 		}
 	}

@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 
@@ -35,6 +36,16 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 )
+
+// migrationProgress writes directly to stderr so a hung operation still leaves its start line.
+func migrationProgress(mode, area, phase string) func() {
+	write := func(state string) {
+		fmt.Fprintf(os.Stderr, "%s migrationdiff %s area=%s %s %s\n",
+			time.Now().UTC().Format(time.RFC3339), mode, area, state, phase)
+	}
+	write("start")
+	return func() { write("end") }
+}
 
 func main() {
 	mode := flag.String("mode", "verify", "snapshot (write goldens) | verify (diff against goldens) | coverage (assert the tenant purge accounts for every table) | replay (assert every migration is individually re-runnable)")
@@ -117,26 +128,38 @@ func run(mode, container, host string, port int, user, password, db, goldenDir s
 	failures := 0
 
 	for _, a := range selected {
+		endArea := migrationProgress(mode, a.name, "area")
 		adb := a.database(db)
-		if err := migrateChain(ctx, a, host, port, user, password, adb); err != nil {
+		end := migrationProgress(mode, a.name, "apply migrations")
+		err := migrateChain(ctx, a, host, port, user, password, adb)
+		end()
+		if err != nil {
 			return fmt.Errorf("running %s migrations: %w", a.name, err)
 		}
 		if isFleetArea(a) {
-			if err := assertNoTenantColumns(ctx, host, port, user, password, adb, a.schemas()); err != nil {
+			end = migrationProgress(mode, a.name, "check tenant columns")
+			err := assertNoTenantColumns(ctx, host, port, user, password, adb, a.schemas())
+			end()
+			if err != nil {
 				return err
 			}
 		}
+		end = migrationProgress(mode, a.name, "dump schema")
 		dump, err := dumpSchema(container, user, adb, a.schemas()...)
+		end()
 		if err != nil {
 			return fmt.Errorf("dumping %s schema: %w", a.name, err)
 		}
 		// Appended BEFORE normalization so the probe's lines are scrubbed and sorted
 		// with everything else — Timescale's internal materialization-hypertable number
 		// appears in both the dumped view and the probed catalog row.
+		end = migrationProgress(mode, a.name, "probe Timescale objects")
 		probe, err := probeTimescale(container, user, adb, a.name)
+		end()
 		if err != nil {
 			return fmt.Errorf("probing %s timescale objects: %w", a.name, err)
 		}
+		end = migrationProgress(mode, a.name, "process schema snapshot")
 		normalized := normalizeDump(dump + "\n" + probe)
 		// Parsed back out of the joined form rather than kept as a list, so the live
 		// side and the golden side go through the identical parser — see splitNormalized.
@@ -166,6 +189,8 @@ func run(mode, container, host string, port int, user, password, db, goldenDir s
 				fmt.Printf("ok       %-24s matches golden (%d statements)\n", a.name, len(gotStmts))
 			}
 		}
+		end()
+		endArea()
 	}
 
 	if failures > 0 {

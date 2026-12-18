@@ -4115,6 +4115,7 @@ jobs:
   # ---------------------------------------------------------------------------
   api-compat:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       # 🔴 fetch-depth: 0 — the baseline is a release TAG. On the default shallow clone
       # no tag is visible and the check (correctly) refuses to compare against nothing.
@@ -4160,6 +4161,9 @@ jobs:
       # baseline only warns here, and the release workflow's guard refuses it.
       - name: Previous-release schema snapshot self-test
         run: hack/previous-release-sdl.sh --self-test
+
+      - name: Release baseline refresh self-test
+        run: bash hack/test-refresh-release-baselines.sh
 
       - name: Previous-release schema snapshot is the release it names
         run: hack/previous-release-sdl.sh --check
