@@ -5,6 +5,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 `fleet-provider` serves the project-scoped [OpenAPI contract](./openapi.yaml) over HTTPS. Inventory reads the operator's most recent Kubernetes observation. Adoption planning checks the registered enrollment and Instance incarnation before it returns a plan for review.
 
+The [provider identity contract](./identity-contract.md) defines the claims, trust roots and project grants for the planned built-in and external browser sign-in paths.
+
 Released v2.0 Preview images can be installed through the [fleet chart](../../../deploy/helm/devicechain-fleet/README.md#install-the-provider-api). The chart uses an existing fleet database and serves its inventory. Use the following settings for a standalone deployment, including when running separate read-only cluster observers.
 
 - Run the fleet [migration chain](../schema/migrations.go). Set `DC_PROVIDER_DB_DSN` to a connection with `search_path=fleet`. The process reads project grants and stores cluster observations.
