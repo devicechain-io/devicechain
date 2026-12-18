@@ -130,8 +130,6 @@ the cluster, with one exception: the connection budget may be raised.`,
 			return err
 		}
 		e, preflight := installRunFor(provider, args[0], prepared)
-		suggestTerminalUI(cmd.Flags().Changed("ui"), installUIRequest{Yes: e.Options.AssumeYes, Dev: installDev,
-			DryRun: e.Options.DryRun, NoSplash: installNoSplash}, probeInstallTerminal)
 		return runInstallEngine(cmd.Context(), e, preflight, installWizardFor(provider, choices, prepared))
 	},
 	SilenceUsage: true,
@@ -162,11 +160,10 @@ func installRunFor(provider bootstrap.Provider, providerName string, prepared in
 	}, doctorRunner(providerName, doctorOptions)
 }
 
-// runInstallEngine runs an install through the presenter --ui selects. Without --ui that
-// is the plain presenter: today's output, on the process's own streams, with the
-// kind-cluster prompt answered from stdin. With --output json it runs through the event
-// stream's presenter instead, which never reads stdin. wiz is what the terminal UI's
-// screens before the run show; the other presenters never see it.
+// runInstallEngine runs an install through the presenter --ui selects. The default
+// chooses the terminal UI for interactive installs and plain output for unattended
+// installs. With --output json the event stream's presenter takes precedence.
+// wiz is what the terminal UI's screens before the run show.
 func runInstallEngine(ctx context.Context, e *bootstrap.InstallEngine, preflight installflow.PreflightRunner,
 	wiz *installtui.Wizard) error {
 	if ctx == nil { // RunE called directly, as tests do, rather than through Execute
