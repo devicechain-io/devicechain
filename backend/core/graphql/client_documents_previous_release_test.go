@@ -54,7 +54,12 @@ type previousReleaseExemption struct {
 
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
-var previousReleaseExemptions = map[string]previousReleaseExemption{}
+var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/device-management/graphql.ts#Devices": {Probe: "frontend/apps/console/src/lib/api/device-management.ts", Symbol: "listDevices", Why: esimFilterSkew},
+	"frontend/packages/dashboards/src/queries.ts#DashboardListDevices":   {Probe: "frontend/packages/dashboards/src/queries.ts", Symbol: "LIST_DEVICES", Why: esimFilterSkew},
+}
+
+const esimFilterSkew = "DeviceSearchCriteria grew the eSIM filters, which this operation's caller never sends; a caller that starts to must fall back for an older device-management"
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).
