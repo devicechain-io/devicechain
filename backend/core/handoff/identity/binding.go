@@ -1,0 +1,195 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package identity
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+
+	h "github.com/devicechain-io/dc-microservice/handoff"
+)
+
+const (
+	dm    = "device-management"
+	cd    = "command-delivery"
+	lwm   = "lwm2m-ingest"
+	spark = "sparkplug-ingest"
+	lpwan = "outbound-connectors"
+	pull  = "event-sources"
+)
+
+func holderRequest(op h.Operation) bool {
+	switch op {
+	case h.OpReserve, h.OpBegin, h.OpSettle, h.OpGetAttempt:
+		return true
+	}
+	return false
+}
+
+func transportWorkload(name string) bool {
+	switch name {
+	case cd, lwm, spark, lpwan, pull:
+		return true
+	}
+	return false
+}
+
+func validProducer(p h.Producer) bool {
+	return strings.TrimSpace(p.Release) != "" && strings.TrimSpace(p.PodUID) != "" &&
+		strings.TrimSpace(p.BootID) != "" && decode(p.KeyID, 32) != nil
+}
+
+func validScope(c h.Certification) bool {
+	if strings.TrimSpace(c.Tenant) == "" || c.Incarnation == 0 || !validProducer(c.Producer) {
+		return false
+	}
+	from, to := c.Producer.Workload, c.Audience
+	switch c.Operation {
+	case h.OpSeal, h.OpDecision:
+		return from == dm && to == cd
+	case h.OpDrained:
+		return from == cd && to == dm
+	case h.OpReserved, h.OpAuthorize, h.OpStatus:
+		return from == cd && transportWorkload(to)
+	default:
+		return holderRequest(c.Operation) && transportWorkload(from) && to == cd
+	}
+}
+
+func validID(s string) bool {
+	id, err := uuid.Parse(s)
+	return err == nil && id != uuid.Nil && id.String() == s
+}
+
+func validBinding(b h.Binding) bool {
+	return b.Activation.Epoch > 0 && b.Activation.Revision > 0 &&
+		b.PlacementGroup >= 0 && b.PlacementEpoch >= 0 && b.DMErasureEpoch >= 0 &&
+		b.CDErasureEpoch >= 0 && b.GateSequence > 0 && validID(b.RequestID)
+}
+
+func siteMatches(workload string, r h.ReserveRequest) bool {
+	switch workload {
+	case cd:
+		return r.Transport == h.MQTT && r.Site == h.SiteMQTT
+	case lwm:
+		return r.Transport == h.LwM2M && (r.Site == h.SiteLwM2MLive || r.Site == h.SiteLwM2MWake)
+	case spark:
+		return r.Transport == h.Sparkplug && (r.Site == h.SiteSparkplugLive || r.Site == h.SiteSparkplugWake)
+	case lpwan:
+		return r.Transport == h.LPWAN && r.Site == h.SiteLPWAN
+	case pull:
+		return r.Transport == h.HTTPPull && r.Site == h.SiteHTTPPull
+	}
+	return false
+}
+
+// Bind the operation to the concrete body even when the same issuer,
+// producer, key and audience participate in several different operations.
+func matchesOperation(c h.Certification, body any) bool {
+	bound := func(b h.Binding) bool {
+		return b.Activation.Tenant == c.Tenant && b.Incarnation == c.Incarnation && validBinding(b)
+	}
+	attempt := func(a h.Attempt, holder h.Producer) bool {
+		return bound(a.Request.Binding) && a.Holder == holder && siteMatches(holder.Workload, a.Request) &&
+			validID(a.ReservationID) && a.ReservationID != a.Request.Binding.RequestID && a.Number > 0 &&
+			a.Request.CommandToken != "" && a.WinningNonce != "" && a.CommandID > 0 && a.DeviceID > 0 &&
+			a.DeviceToken != "" && a.Point != "" && a.PayloadHash != (h.Digest{}) &&
+			!a.CreatedAt.IsZero() && !a.StartBefore.IsZero()
+	}
+	intent := func(i h.Intent) bool {
+		return bound(i.Binding) && i.OperationSequence > 0 &&
+			i.RequestHash != (h.Digest{}) && i.ActorHash != (h.Digest{}) && i.ScopeHash != (h.Digest{})
+	}
+	op := c.Operation
+	switch b := body.(type) {
+	case h.Intent:
+		return op == h.OpSeal && intent(b)
+	case h.Drained:
+		return op == h.OpDrained && intent(b.Intent) && b.SealHash != (h.Digest{}) &&
+			b.State == h.GateDrained && b.Outstanding == h.DrainOutstanding
+	case h.Decision:
+		// COMMITTED names its claim and drain. CANCELLED installs nothing.
+		return op == h.OpDecision && intent(b.Intent) && b.SealHash != (h.Digest{}) &&
+			((b.Kind == h.Cancelled && b.ClaimToken == "" && b.Generation == 0 && b.CoverageEpoch == 0) ||
+				(b.Kind == h.Committed && b.DrainedHash != (h.Digest{}) && b.ClaimToken != "" &&
+					b.Generation > 0 && b.CoverageEpoch >= 0))
+	case h.ReserveRequest:
+		return op == h.OpReserve && bound(b.Binding) && b.CommandToken != "" && siteMatches(c.Producer.Workload, b)
+	case h.Reservation:
+		return op == h.OpReserved && b.Remaining > 0 && b.Attempt.Holder.Workload == c.Audience &&
+			attempt(b.Attempt, b.Attempt.Holder)
+	case h.Send:
+		if op != h.OpBegin || b.WireHash == (h.Digest{}) || len(b.Attempts) == 0 ||
+			len(b.Attempts) > h.MaxPullBatch || (len(b.Attempts) > 1 && c.Producer.Workload != pull) {
+			return false
+		}
+		first := b.Attempts[0]
+		for n, a := range b.Attempts {
+			gate := a.Request.Binding
+			gate.RequestID = first.Request.Binding.RequestID
+			if !attempt(a, c.Producer) || gate != first.Request.Binding ||
+				a.DeviceID != first.DeviceID || a.DeviceToken != first.DeviceToken {
+				return false
+			}
+			for _, prev := range b.Attempts[:n] {
+				if a.ReservationID == prev.ReservationID || a.Request.Binding.RequestID == prev.Request.Binding.RequestID ||
+					a.CommandID == prev.CommandID || a.WinningNonce == prev.WinningNonce {
+					return false
+				}
+			}
+		}
+		return true
+	case h.Authorization:
+		return op == h.OpAuthorize && validProducer(b.Holder) && b.Holder.Workload == c.Audience &&
+			b.Remaining > 0 && b.SendHash != (h.Digest{})
+	case h.Settlement:
+		// Only a cancellation before begin has no signed send to name.
+		return op == h.OpSettle && attempt(b.Attempt, c.Producer) && b.EvidenceHash != (h.Digest{}) &&
+			(b.Outcome == h.DefinitiveNoSend ||
+				(b.Outcome == h.ConfirmedHandoff || b.Outcome == h.Indeterminate) && b.SendHash != (h.Digest{}))
+	case h.Binding:
+		return op == h.OpGetAttempt && bound(b)
+	case h.Status:
+		return op == h.OpStatus && b.Attempt.Holder.Workload == c.Audience && attempt(b.Attempt, b.Attempt.Holder) &&
+			(b.State == h.Reserved || b.State == h.InFlight || b.State == h.Unknown || b.State == h.NotSent || b.State == h.HandedOff)
+	}
+	return false
+}
+
+func (w Expected) matches(body any) bool {
+	switch b := body.(type) {
+	case h.Intent:
+		return b.Binding == w.Binding
+	case h.Drained:
+		return b.Intent.Binding == w.Binding && b.Intent == w.Intent && b.SealHash == w.SealHash
+	case h.Decision:
+		return b.Intent.Binding == w.Binding && b.Intent == w.Intent && b.SealHash == w.SealHash &&
+			(b.DrainedHash == w.DrainedHash || (b.Kind == h.Cancelled && b.DrainedHash == (h.Digest{})))
+	case h.ReserveRequest:
+		return b.Binding == w.Binding
+	case h.Reservation:
+		return b.Attempt.Request.Binding == w.Binding && validProducer(w.Holder) && b.Attempt.Holder == w.Holder
+	case h.Send:
+		return b.Attempts[0].Request.Binding == w.Binding && slices.Equal(b.Attempts, w.Attempts)
+	case h.Authorization:
+		// The signed Send digest commits to every binding and the wire bytes.
+		if w.Send == nil || !validProducer(w.Holder) || b.Holder != w.Holder ||
+			w.Send.Certificate.Producer != w.Holder || w.Send.Signature == "" ||
+			!matchesOperation(w.Send.Certificate, w.Send.Body) || w.Send.Body.Attempts[0].Request.Binding != w.Binding {
+			return false
+		}
+		hash, err := Digest(*w.Send)
+		return err == nil && b.SendHash == hash
+	case h.Settlement:
+		return b.Attempt.Request.Binding == w.Binding && len(w.Attempts) == 1 &&
+			b.Attempt == w.Attempts[0] && b.SendHash == w.SendHash
+	case h.Binding:
+		return b == w.Binding
+	case h.Status:
+		return b.Attempt.Request.Binding == w.Binding && validProducer(w.Holder) && b.Attempt.Holder == w.Holder
+	}
+	return false
+}
