@@ -1,0 +1,110 @@
+<!-- Copyright The DeviceChain Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Upgrade rig
+
+`hack/upgrade-rig.sh` installs the baseline using its own dcctl, seeds real
+entities, runs the release's upgrade commands and verifies the result. The
+[upgrade-gate workflow](../.github/workflows/upgrade-gate.yml) runs the general
+upgrade drills. The v1.18 RC rehearsal below is opt-in.
+
+## v1.17.0 to v1.18 RC run sheet
+
+Reserve an initial two-hour window on a disposable 16-core Docker host. Allow
+additional time for the new controls. Use the one-node compact kind topology,
+check Docker disk and memory, and run the cluster phases serially. Run the
+offline judges first. Use a checkout containing these rig changes and the
+published RC artifacts. Set `RC` to the published tag and `RUN_DIR` to a fresh,
+private directory.
+
+```bash
+export DC_BASELINE_TAG=v1.17.0
+export DC_UPGRADE_IMAGES=pull DC_UPGRADE_TAG="$RC"
+export GOFLAGS=-p=4 DC_UPGRADE_MULTIPLE_INSTANCES=1
+export DC_UPGRADE_WORK="$RUN_DIR/upgrade" DC_UPGRADE_RIG_BULKROLL=1
+export DC_V118_REQUIRE=1
+hack/upgrade-rig.sh --self-test v118
+hack/upgrade-rig.sh selftest bulkroll
+hack/upgrade-rig.sh up
+hack/upgrade-rig.sh images baseline
+hack/upgrade-rig.sh reviewroll-seed
+```
+
+Before moving the operator, collect baseline identities, OAuth counters,
+automation SHADOW and journal evidence, and a pre-roll signed evidence file.
+For both runs, put the verified, stamped RC dcctl on the host and set
+`DC_V118_TARGET_DCCTL` to its absolute path. The rig builds a development CLI
+by default. A published `--version` image tag alone does not activate the
+release CLI's bridge warnings.
+
+Prepare the reduced snapshot fixture on the **same** cluster while the old
+operator still runs. Give its ingress a separate name that resolves to
+`127.0.0.1` on the host, for example `upgrig-snapshot.localhost`. Run the snapshot
+blocks below in separate subshells so their settings do not affect the
+explicit-list instance.
+
+```bash
+(
+  export DC_INSTANCE=upgrig-snapshot DC_UPGRADE_HOST=upgrig-snapshot.localhost
+  export DC_UPGRADE_WORK="$RUN_DIR/snapshot" DC_UPGRADE_RIG_BULKROLL=0
+  export DC_V118_SNAPSHOT=1
+  hack/upgrade-rig.sh up
+  hack/upgrade-rig.sh v118-fleet-seed
+)
+```
+
+The snapshot fixture deliberately pauses partway through a sealed 80-target
+v1.17 snapshot. The seed retains a Ready old writer and records the paused line
+journal. The main rig carries its explicit list through both dcctl commands.
+
+```bash
+hack/upgrade-rig.sh upgrade
+hack/upgrade-rig.sh v118 ownership
+hack/upgrade-rig.sh v118 oauth
+hack/upgrade-rig.sh v118 command
+hack/upgrade-rig.sh v118 keep
+(
+  export DC_INSTANCE=upgrig-snapshot DC_UPGRADE_HOST=upgrig-snapshot.localhost
+  export DC_UPGRADE_WORK="$RUN_DIR/snapshot" DC_UPGRADE_RIG_BULKROLL=0
+  export DC_V118_SNAPSHOT=1
+  hack/upgrade-rig.sh upgrade
+  hack/upgrade-rig.sh v118 fleet
+  hack/upgrade-rig.sh ranwhat drill
+)
+```
+
+| Phase | Required evidence | Planted control |
+| --- | --- | --- |
+| `ownership` | Candidate fact then old first measurement, and old fact then candidate first measurement. Pin each event by leaving only its intended version consuming, then allow up to one ten-minute sweep interval for reconciliation. Capture the first measurement, former and current owner's reads, and pending-row isolation by tenant and incarnation. | Hide a live row at the first-report key in a rolled-back transaction, restore a former owner's stamp in a rolled-back transaction and replay the unscoped response as a former owner's read. |
+| `oauth` | Restart the baseline with the shared field set to `observe`. Pin the grant matrix and counter deltas to the old and candidate pods. Verify a previously issued token, and explicitly restore candidate `observe`. | Mount a private shared document with mixed-case `enforce` on the old pod and require its config rejection. Use the restored `observe` result to prove the enforce judge fails if issuance keeps working. |
+| `command` | Exercise all four caller/reader pairs with a real command, capturing the upstream enqueue and dispatch headers. Hold the reader's claim table while concurrent unmarked reads occupy the reader pool. Require the new/new enqueue wait counter to advance and observe refresh on the same pair. | Drop the enqueue header in the pinned proxy for a new/new pair. |
+| `keep` | Render both reserved automation Secrets with the old chart. Require the candidate chart to reject those entries. Remove the old manifests in a disposable Helm release and compare both live Secret UIDs and data digests. | Omit `helm.sh/resource-policy=keep` from each Secret in turn. |
+| `fleet` | Compare paused lines and old/candidate counters with a mixed census, observe refusal to resume, and require premature stripe activation to reserve nothing. Remove the old writer, continue the original digest after convergence and replace an RC writer mid-post. Complete a fresh striped snapshot and reconcile stored operation and wave counters with the line journal. | Feed the premature-reservation judge a real successful reservation count. Omit an old-format post from the counter projection and a physical stripe from the striped projection. |
+
+Then run `logins`, `images target`, `verify`, `readsweep`, `tablesweep`,
+`operator`, `infra`, `oldpods`, `executor`, `attrlock`, `attrguard`,
+`stringmetric`, `bulkchange`, `claims` and `reviewroll` on the main instance,
+serially. Run the destructive `control` phase after the positive reads, then
+`ranwhat`. With `DC_V118_REQUIRE=1`, `ranwhat` requires current-session
+verdicts for the v1.18 phases as well.
+
+Collect the remaining release evidence while the fixtures are available.
+Exercise automation continuously enabled on both versions with scoped mint,
+SHADOW, journal, purge and a second tenant's sentinel. Run a disposable
+interrupted-declaration retry and pending Helm recovery. Verify signed artifact
+digests for both charts, then smoke the fleet chart under its own release in
+`dc-fleet`. Check previous-version documents, snapshot discovery, legacy
+readiness aliases, compatibility warnings on the stamped CLI, and the pre-roll
+signed evidence. Replay a held message across placement recovery and expiry,
+with an expired resend as the placement control. Record actual pod digests, including terminating pods, and
+the Instance storage proof. The Provider adoption and legacy nginx cases need
+their own fixtures. Record any missing overlap, controls, historical storage,
+Provider, nginx or 100,000-target evidence in the run verdict.
+
+Save the receipts, per-pod evidence, expected failure reasons, migration
+records and artifact digests before cleanup. Receipts contain fixture
+credentials and belong in the private run directory. Destroy the secondary
+instance using dcctl before running `down` from the main fixture, which
+removes the shared cluster. The compact run qualifies rolling behavior of the
+tested fixtures. The production posting-rate target and zero downtime under
+load require separate evidence.
