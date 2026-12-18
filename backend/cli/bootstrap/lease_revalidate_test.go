@@ -130,7 +130,7 @@ func TestAnOverlayOrShardGroupEditAfterThePlanRefusesTheWrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			inst := atVersion(t, "localhost:5000", "v1.15.0")
 			inst.SetResourceVersion("10")
-			inst.Annotations = map[string]string{AnnotationIngressController: frontEndNginx}
+			inst.Annotations = map[string]string{AnnotationIngressController: "nginx"}
 			st := upgradingTo("", "")
 			if err := applyUpgradeDeclaration(st, inst, UpgradeOptions{Options: Options{Instance: "prod"}}); err != nil {
 				t.Fatal(err)

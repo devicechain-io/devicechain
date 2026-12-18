@@ -140,23 +140,13 @@ si nunca lo hará, `abandonUnknownUpdate(assignmentToken, reason)` la cierra com
 deja constancia del cambio a su nombre y avisa al dispositivo. No averigua qué ejecuta el dispositivo, que puede estar en
 cualquiera de las dos versiones, así que comprueba su inventario antes de dar por buena una u otra. [Actualizaciones over-the-air](../concepts/over-the-air-updates.md) describe el ciclo de vida y los ajustes. El contenido del artefacto no viaja por GraphQL:
 se sube con `PUT /api/update-management/updates/artifacts/{token}/content`, autenticado con un token
-de acceso del inquilino que tenga `artifact:write`. El chart da a esa ruta un Ingress propio, con el límite de cuerpo de petición fijado por
-`ingress.uploadMaxBodySize` (por defecto `1g`) y el almacenamiento en búfer de la petición desactivado. En el front end
-Gateway, que usa una instalación nueva, lo hace en su lugar la propia instalación del controlador: Traefik transmite el
-cuerpo sin límite y el servicio aplica el suyo. Con
-cualquier otro controlador de ingress, fija lo mismo en esa ruta: para ingress-nginx,
-`nginx.ingress.kubernetes.io/proxy-body-size` igual o superior a su artefacto más grande, y
-`nginx.ingress.kubernetes.io/proxy-request-buffering: "off"`. Sin lo segundo, nginx lee todo el cuerpo a disco
-antes de que el servicio vea la petición, de modo que el token no se comprueba hasta que ha llegado la imagen
-entera.
+de acceso del inquilino que tenga `artifact:write`. Traefik transmite el cuerpo y el servicio de actualizaciones aplica su propio límite. Configura cualquier otro controlador de Gateway API para transmitir el cuerpo y admitir el artefacto más grande permitido.
 
 Un dispositivo descarga un artefacto asignado desde `GET /api/update-management/updates/download/{artifact}?cap=...`.
 La petición no lleva ninguna credencial del inquilino: `cap` es una capacidad que la plataforma envió al
 dispositivo por su sesión MQTT autenticada, que nombra un artefacto para un dispositivo bajo una asignación y
 caduca en menos de quince minutos. Un dispositivo que necesite más tiempo la pide de nuevo y recibe una capacidad
-nueva para el mismo artefacto. Como `cap` va en la cadena de consulta, el chart publica esta ruta en un Ingress propio con el
-registro de accesos de ingress-nginx desactivado; con cualquier otro controlador de ingress, asegúrate de que la cadena de
-consulta de `/api/update-management/updates/download/` no se escriba en un registro de accesos. El endpoint responde a las peticiones `Range` con `206`, de modo que una descarga
+nueva para el mismo artefacto. Traefik omite las cadenas de consulta del registro de accesos. Configura cualquier otro controlador para omitir la cadena de consulta de `/api/update-management/updates/download/`. El endpoint responde a las peticiones `Range` con `206`, de modo que una descarga
 interrumpida continúa donde se detuvo, y rechaza una capacidad falsificada, caducada o que ya no está vigente antes
 de leer nada del artefacto. La URL pública a la que se envía a un dispositivo es `updates.downloadBaseUrl`. Si no la
 fija, el chart la deriva del host del ingress de la instancia como `<origen>/api/update-management`; una instancia

@@ -1004,7 +1004,7 @@ run_assertions() {
   # leading v and `1.2.3-rc.1` has a pre-release suffix, and a naive `^[0-9.]+$` eats
   # both while passing every rejection above.
   for _cv in cnpg_chart_version cnpg_plugin_chart_version \
-  	ingress_nginx_chart_version cert_manager_chart_version monitoring_chart_version traefik_chart_version; do
+    cert_manager_chart_version monitoring_chart_version traefik_chart_version; do
   	rejects "$_cv" ""
   	rejects "$_cv" "4.15.1 - 5.0.0"
   	accepts "$_cv" "1.2.3"
@@ -1024,11 +1024,6 @@ run_assertions() {
   accepts traefik_service_type "NodePort"
   accepts traefik_service_type "ClusterIP"
 
-  rejects ingress_nginx_replicas -1
-  rejects ingress_nginx_replicas 1.5
-  accepts ingress_nginx_replicas 0
-  accepts ingress_nginx_replicas 1
-  accepts ingress_nginx_replicas 2
 
   rejects traefik_replicas -1
   rejects traefik_replicas 1.5
@@ -1039,7 +1034,6 @@ run_assertions() {
   # The AWS Network Load Balancer switches (booleans: the type is the check, there is no
   # validation block to reject by).
   accepts traefik_aws_nlb true
-  accepts ingress_nginx_aws_nlb true
   accepts traefik_mqtt_entrypoint true
 
   # A trusted-proxy entry that is not a CIDR would be handed to the controller as-is.
@@ -1056,14 +1050,11 @@ run_assertions() {
   accepts traefik_max_artifact_bytes 536870912
   accepts traefik_max_artifact_bytes 1073741824
 
-  # The G15 stack is ON by default now that the instance chart renders a Gateway and HTTPRoutes
-  # and dcctl plans the controllers: a cluster without ingress-nginx must come up with a
-  # controller. Pinned in BOTH directions, because a default flipped back by accident leaves a
+  # The Gateway API stack is on by default. Pinned in BOTH directions, because a default flipped back by accident leaves a
   # fresh cluster with no ingress at all, and an opt-out that cannot be switched off is no
   # opt-out. (traefik_on also reads the CRD module's verdict, which needs a cluster, so it is
   # exercised with the CRD module off.)
   evaluates true "var.enable_traefik"
-  evaluates false "var.enable_ingress_nginx"
   unset TF_VAR_enable_gateway_api_crds
   evaluates true "var.enable_gateway_api_crds"
   export TF_VAR_enable_gateway_api_crds=false
@@ -1071,9 +1062,16 @@ run_assertions() {
   evaluates true "local.traefik_on" -var enable_gateway_api_crds=false
   evaluates false "local.traefik_on" -var enable_gateway_api_crds=false -var enable_traefik=false
 
-  # Removing ingress-nginx is refused while an Ingress of its class remains unless acknowledged;
-  # the acknowledgement is never on by default.
-  evaluates false "var.allow_ingress_nginx_removal"
+  # The v2.0 roots must refuse an explicit request to provision the old controller.
+  tf_console "" -var enable_ingress_nginx=true
+  if timed_out "the retired enable_ingress_nginx input"; then
+    :
+  elif ((tf_console_status == 0)) ||
+    ! grep -qF "Value for undeclared variable" <<<"$tf_console_out" ||
+    ! grep -qF "enable_ingress_nginx" <<<"$tf_console_out"; then
+    echo "FAIL  expected enable_ingress_nginx to be refused as undeclared: $tf_console_out" >&2
+    failures=$((failures + 1))
+  fi
 
   # The nats chart carries a SECOND block, a 2.15 floor: the broker config the module
   # renders (jetstream.limits.default_max_consumers) is refused at startup by an older

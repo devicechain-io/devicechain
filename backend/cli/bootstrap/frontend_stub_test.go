@@ -11,6 +11,6 @@ import "context"
 // install gets. A test that is about the front end replaces it and restores it.
 func init() {
 	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
-		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true}}, nil
+		return frontEndFacts{GatewayClass: true}, nil
 	}
 }

@@ -20,7 +20,7 @@ import (
 )
 
 type readinessRun struct {
-	recorded, override string
+	recorded           string
 	positive, denyList bool
 	skipped, infra     bool
 	control            bool
@@ -29,8 +29,6 @@ type readinessRun struct {
 type readinessOutcome struct {
 	writes     []string
 	annotation string
-	controller string
-	legacy     bool
 	secret     string
 	values     map[string]any
 	refusal    string
@@ -42,35 +40,15 @@ func TestV118ReadinessSurvivesSuccessfulClaim(t *testing.T) {
 	require.Equal(t, clean, runReadinessUpgrade(t, readinessRun{denyList: true}))
 }
 
-func TestReadinessPreservesDeclarationAndRouting(t *testing.T) {
-	for _, tc := range []readinessRun{
-		{recorded: frontEndNginx},
-		{recorded: frontEndGateway, override: frontEndNginx},
-		{recorded: frontEndNginx, override: frontEndGateway},
-	} {
-		name := tc.recorded
-		if tc.override != "" {
-			name += "-to-" + tc.override
-		}
-		t.Run(name, func(t *testing.T) {
-			// Hold the route and requested change fixed, varying only the CLI build.
-			tc.control = true
-			control := runReadinessUpgrade(t, tc)
-			tc.control = false
-			require.Equal(t, control, runReadinessUpgrade(t, tc))
-		})
-	}
-}
-
 func TestReadinessPreservesExistingRefusals(t *testing.T) {
 	clean := runReadinessUpgrade(t, readinessRun{skipped: true})
-	require.Equal(t, clean, runReadinessUpgrade(t, readinessRun{skipped: true, recorded: frontEndNginx, positive: true}))
+	require.Equal(t, clean, runReadinessUpgrade(t, readinessRun{skipped: true, recorded: frontEndGateway, positive: true}))
 }
 
 func TestReadinessPrecedesClaimWithInfrastructure(t *testing.T) {
 	// Exercise the real planner's first refusal without opening an OpenTofu root.
 	// Check the successful path's wiring too, including the nested apply.
-	runReadinessUpgrade(t, readinessRun{infra: true, recorded: frontEndNginx, positive: true})
+	runReadinessUpgrade(t, readinessRun{infra: true, recorded: frontEndGateway, positive: true})
 	want := []string{"warnV2Readiness", "takeUpgradeClaim", "planUpgradeInfra", "applyUpgradeInfra"}
 	require.Equal(t, want, callsWithin(t, "Upgrade", want...))
 }
@@ -87,7 +65,7 @@ func runReadinessUpgrade(t *testing.T, run readinessRun) readinessOutcome {
 		version = "v1.16.0"
 	}
 	opts := UpgradeOptions{
-		Options:      Options{Instance: "i", KubeContext: testKubeContext, ImageVersion: "v1.18.0", IngressController: run.override},
+		Options:      Options{Instance: "i", KubeContext: testKubeContext, ImageVersion: "v1.18.0"},
 		DcctlVersion: "1.18.0", SkipInfrastructure: !run.infra,
 	}
 	if run.control {
@@ -118,18 +96,10 @@ func runReadinessUpgrade(t *testing.T, run readinessRun) readinessOutcome {
 	oldFacts := readFrontEndFacts
 	defer func() { readFrontEndFacts = oldFacts }()
 	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
-		facts := bothControllers
-		facts.InstanceHasIngress = run.recorded == frontEndNginx
-		facts.InstanceHasGateway = !facts.InstanceHasIngress
-		return facts, nil
+		return frontEndFacts{GatewayClass: true}, nil
 	}
-	require.NoError(t, settleFrontEndForRun(t.Context(), st, true))
+	require.NoError(t, settleFrontEnd(t.Context(), st))
 	var want []string
-	if run.override == frontEndNginx || (run.recorded == frontEndNginx && run.override == "") {
-		want = append(want, nginxWarning)
-	} else if run.recorded == frontEndNginx {
-		want = append(want, cutoverWarning)
-	}
 	if run.infra {
 		delete(st.Values, "natsCA")
 	}
@@ -244,6 +214,6 @@ func runReadinessUpgrade(t *testing.T, run readinessRun) readinessOutcome {
 	}
 	return readinessOutcome{
 		writes: writes, annotation: after.Annotations[AnnotationIngressController],
-		controller: st.IngressController, legacy: st.LegacyIngress, secret: st.GatewayTLSSecret, values: ingressValues(st),
+		secret: st.GatewayTLSSecret, values: ingressValues(st),
 	}
 }

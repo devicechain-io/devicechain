@@ -133,22 +133,13 @@ as `CANCELLED` with your reason recorded, journals the change under your name, a
 find out what the device runs, which may be either version, so check its inventory before relying on either.
 [Over-the-air updates](../concepts/over-the-air-updates.md) describes the lifecycle and the settings. The artifact content itself is not sent
 through GraphQL: it is uploaded with `PUT /api/update-management/updates/artifacts/{token}/content`,
-authenticated with a tenant access token that holds `artifact:write`. The chart gives that route an Ingress of its own, with the request-body limit set by
-`ingress.uploadMaxBodySize` (default `1g`) and request buffering turned off. On the Gateway front end, which a
-new install uses, the controller's own installation does this instead: Traefik streams the body uncapped and the
-service enforces its ceiling. Behind any other ingress
-controller set the same two things on that path: for ingress-nginx, `nginx.ingress.kubernetes.io/proxy-body-size`
-at or above your largest artifact, and `nginx.ingress.kubernetes.io/proxy-request-buffering: "off"`. Without the
-second, nginx reads the whole body to disk before the service sees the request, so the token is not checked
-until the entire image has arrived.
+authenticated with a tenant access token that holds `artifact:write`. Traefik streams the request body and the update service enforces its size ceiling. Configure any other Gateway API controller to stream bodies and accept the largest permitted artifact.
 
 A device fetches an assigned artifact from `GET /api/update-management/updates/download/{artifact}?cap=...`.
 The request carries no tenant credential: `cap` is a capability the platform sent the device over its
 authenticated MQTT session, naming one artifact for one device under one assignment, and it expires within
 fifteen minutes. A device that needs longer asks again and is given a new capability for the same artifact.
-Because `cap` is in the query string, the chart renders this route on an Ingress of its own with the
-ingress-nginx access log turned off; behind any other ingress controller, make sure the query string of
-`/api/update-management/updates/download/` is not written to an access log.
+Traefik omits query strings from access logs. Configure any other Gateway API controller to omit the query string of `/api/update-management/updates/download/` from its access logs.
 The endpoint answers `Range` requests with `206`, so an interrupted download resumes where it stopped, and it
 refuses a forged, expired or no-longer-current capability before it reads any of the artifact. The public
 URL a device is sent to is `updates.downloadBaseUrl`. Unless you set it, the chart derives it from the

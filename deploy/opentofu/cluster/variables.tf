@@ -201,103 +201,6 @@ variable "postgres_storage_class" {
 
 # --- Ingress + TLS (ADR-002) ----------------------------------------------------
 
-variable "enable_ingress_nginx" {
-  description = <<-EOT
-    DEPRECATED. Install the ingress-nginx controller, which the Kubernetes project has retired.
-    Off by default: a new cluster gets Traefik (enable_traefik) and the Gateway API alone. Set
-    true to keep ingress-nginx on a cluster that already runs it, or to install it for an
-    instance that has not moved off it (dcctl install does this for a cluster that has it).
-    Turning it off over a cluster that has it is refused while an Ingress of its class remains
-    (allow_ingress_nginx_removal).
-  EOT
-  type        = bool
-  default     = false
-}
-
-variable "allow_ingress_nginx_removal" {
-  description = <<-EOT
-    Allow this apply to REMOVE ingress-nginx (enable_ingress_nginx = false over a cluster that
-    has the controller) while Ingress objects of its class still exist.
-
-    Removing the controller does not remove those Ingresses: they stay, unserved, and every
-    host they carry goes dark -- the console, the API and the OAuth discovery documents --
-    with nothing reporting a fault. So the removal is refused while any exists. dcctl lists
-    them and sets this itself once none is left; set it by hand only after moving every one
-    of them to another controller.
-  EOT
-  type        = bool
-  default     = false
-}
-
-variable "ingress_nginx_namespace" {
-  description = "Namespace for the ingress-nginx controller."
-  type        = string
-  default     = "ingress-nginx"
-}
-
-variable "ingress_nginx_chart_version" {
-  description = <<-EOT
-    ingress-nginx chart version. Pinned by default — 4.15.1 ships controller 1.15.1,
-    which is what the module's snippet/risk-level values were verified against.
-    Upstream keeps tightening that surface, and when it moves again the symptom is
-    not a version diff: the instance chart's Ingress is REJECTED BY THE ADMISSION
-    WEBHOOK partway through bootstrap.
-  EOT
-  type        = string
-  default     = "4.15.1"
-
-  # Fail closed. An empty string used to mean "install latest", which made the chart
-  # version resolve at APPLY time — the chart repository became a dependency of
-  # planning, and a repo hiccup surfaced as the helm provider's "inconsistent final
-  # plan ... .version: was known, but now unknown", naming neither the chart nor the
-  # network. The regex also refuses a helm version RANGE ("4.15.1 - 5.0.0"), which is
-  # a constraint resolved at apply time wearing a pin's clothes.
-  validation {
-    condition     = can(regex("^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$", var.ingress_nginx_chart_version))
-    error_message = "ingress_nginx_chart_version must be an exact chart version (e.g. \"1.2.3\" or \"v1.2.3\"); an empty value or a version range is resolved at apply time, which is not a pin."
-  }
-}
-
-variable "ingress_use_host_port" {
-  description = <<-EOT
-    Local-kind only: bind the ingress controller to the node's host 80/443 and use
-    a NodePort Service instead of a LoadBalancer (which stays <pending> on kind and
-    times out the apply). Leave false on real clouds. deploy/local/up.sh sets true.
-  EOT
-  type        = bool
-  default     = false
-}
-
-variable "ingress_nginx_replicas" {
-  description = <<-EOT
-    ingress-nginx controller replicas. 0 (default) derives it from var.ha: 2 when HA is on,
-    otherwise 1; ingress_use_host_port forces 1 (two pods cannot share a node's host ports).
-    The Service keeps the client address (externalTrafficPolicy: Local), so a cloud load
-    balancer sends traffic only to nodes that run a controller pod: with one replica a rolling
-    update or a node loss leaves no target until the pod is back. Replicas are spread over
-    nodes by a preferred anti-affinity.
-  EOT
-  type        = number
-  default     = 0
-
-  validation {
-    condition     = var.ingress_nginx_replicas >= 0 && var.ingress_nginx_replicas == floor(var.ingress_nginx_replicas)
-    error_message = "ingress_nginx_replicas must be 0 (derive from var.ha) or a whole number of at least 1."
-  }
-}
-
-variable "ingress_nginx_aws_nlb" {
-  description = "EKS: annotate the ingress-nginx LoadBalancer Service for an AWS Network Load Balancer, which passes the client address through (a Classic balancer proxies TCP and hides it). Off by default because it REPLACES an existing Classic balancer and changes its hostname."
-  type        = bool
-  default     = false
-}
-
-variable "ingress_class" {
-  description = "IngressClass name the controller registers; set the same on the Helm chart's ingress.className."
-  type        = string
-  default     = "nginx"
-}
-
 variable "enable_cert_manager" {
   description = "Install cert-manager (+ CRDs). Set false if the cluster already has it."
   type        = bool
@@ -334,12 +237,6 @@ variable "cert_manager_chart_version" {
 
 # --- Gateway API + Traefik (G15) ------------------------------------------------
 #
-# Traefik is the Gateway API controller that replaces ingress-nginx. It is installed
-# NEXT TO ingress-nginx wherever the cluster already has it (the instance chart renders
-# its Gateway and, during the cutover, the legacy Ingress set beside it), and INSTEAD of
-# it on a cluster that does not. dcctl decides which and says so with these variables;
-# a raw apply gets the defaults below.
-
 variable "enable_gateway_api_crds" {
   description = <<-EOT
     Install the Gateway API standard-channel CRDs (v1.6.3) -- or, when the cluster already
@@ -359,7 +256,7 @@ variable "enable_gateway_api_crds" {
 }
 
 variable "enable_traefik" {
-  description = "Install the Traefik Gateway API controller. On by default. Next to ingress-nginx it is a second load balancer (on a cloud) or reachable on its NodePort (on kind, where only one controller can hold the node's host ports). Skipped, with a warning, when the cluster's Gateway API CRDs are not usable."
+  description = "Install the Traefik Gateway API controller. On by default. Skipped, with a warning, when the cluster's Gateway API CRDs are not usable."
   type        = bool
   default     = true
 }
@@ -380,8 +277,6 @@ variable "traefik_chart_version" {
   type        = string
   default     = "42.0.0"
 
-  # Fail closed. See ingress_nginx_chart_version for why an empty value or a range is not
-  # a pin.
   validation {
     condition     = can(regex("^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$", var.traefik_chart_version))
     error_message = "traefik_chart_version must be an exact chart version (e.g. \"1.2.3\" or \"v1.2.3\"); an empty value or a version range is resolved at apply time, which is not a pin."
@@ -391,10 +286,7 @@ variable "traefik_chart_version" {
 variable "traefik_use_host_port" {
   description = <<-EOT
     Bind Traefik to the node's host 80/443 behind a NodePort Service (the local-kind
-    recipe). Only ONE controller per node can hold those ports, so this cannot be on
-    together with ingress_use_host_port while ingress-nginx is installed: the second pod
-    would stay Pending and the apply would time out. The root refuses that combination.
-    Leave false while both controllers run side by side; the swap is a later step.
+    recipe).
   EOT
   type        = bool
   default     = false
@@ -1096,6 +988,12 @@ variable "monitoring_grafana_root_url" {
   description = "External root URL Grafana is served at, e.g. https://<host>/grafana (drives root_url + serve_from_sub_path + the OAuth redirect base)."
   type        = string
   default     = ""
+}
+
+variable "ingress_class" {
+  description = "IngressClass for Grafana when using an externally managed ingress controller."
+  type        = string
+  default     = "traefik"
 }
 
 variable "monitoring_grafana_ingress_host" {

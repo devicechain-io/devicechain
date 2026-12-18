@@ -39,7 +39,7 @@ nodes:
   # single server, and there is nowhere for a second replica to live.
   - role: control-plane
     # ingress-ready=true is REQUIRED even though nothing here uses the ingress.
-    # The infrastructure apply installs ingress-nginx unconditionally, and its
+    # The infrastructure apply installs Traefik, and its
     # controller carries a nodeSelector on this label — without it the pod sits
     # Pending forever and the apply fails on a Helm wait timeout that reads as a
     # resource problem ("context deadline exceeded") rather than as a missing

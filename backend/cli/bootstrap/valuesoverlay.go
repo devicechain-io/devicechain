@@ -141,13 +141,6 @@ var tunableValues = []string{
 	"metrics.grafanaDashboards",
 	// How the ingress is fronted, not where it points or whether it is encrypted.
 	//
-	// className, annotations and uploadMaxBodySize are the Ingress front end's: dcctl retires
-	// them for an instance on the Gateway (effectiveOverlay). Which front end serves the
-	// host (ingress.controller) and the cutover window (ingress.legacy) are dcctl's, so they are
-	// refused here by omission.
-	"ingress.className",
-	"ingress.annotations",
-	"ingress.uploadMaxBodySize",
 	"ingress.gateway.className",
 	"ingress.gateway.annotations",
 	"networkPolicy.additionalAllowedCidrs",
@@ -249,42 +242,6 @@ var ownedWithinTunable = []struct {
 		"whether commands to LoRaWAN devices are deliverable is derived by the chart from functionalAreas.outbound-connectors.config.lpwanDownlink.enabled; a value written here could say they are while no adapter reads them, or the reverse"},
 }
 
-// refusedIngressAnnotations are ingress.annotations keys an overlay may not set. The chart
-// writes its overlay annotations AFTER its own on every Ingress, and a repeated key is not
-// refused by the render -- so an overlay naming a key the chart sets would REPLACE it: the access
-// log kept off the download route (its capability rides in the query string), the upload
-// route's body limit, the TLS issuer. TestNoOverlayAnnotationReplacesOneTheChartSets renders
-// the chart and holds this list to what it actually sets. Snippets (nginx configuration
-// injected verbatim; the chart sets none, and the shared controller is to refuse them) and turning the TLS redirect off are refused for the same reason: the
-// ingress host and its TLS are dcctl's.
-var refusedIngressAnnotations = []string{
-	"nginx.ingress.kubernetes.io/rewrite-target",
-	"nginx.ingress.kubernetes.io/configuration-snippet",
-	"nginx.ingress.kubernetes.io/enable-access-log",
-	"nginx.ingress.kubernetes.io/proxy-body-size",
-	"nginx.ingress.kubernetes.io/proxy-request-buffering",
-	"nginx.ingress.kubernetes.io/limit-rps",
-	"nginx.ingress.kubernetes.io/ssl-redirect",
-	"nginx.ingress.kubernetes.io/force-ssl-redirect",
-}
-
-// refuseIngressAnnotation returns why an ingress annotation key may not be set, or "".
-func refuseIngressAnnotation(key string) string {
-	k := strings.ToLower(key)
-	switch {
-	case strings.HasPrefix(k, "cert-manager.io/"):
-		return "the TLS certificate's issuer is dcctl's (it follows --no-tls and the cluster's issuer)"
-	case strings.HasSuffix(k, "-snippet"):
-		return "a snippet injects nginx configuration verbatim, and can undo the routes the chart refuses at the edge"
-	}
-	for _, r := range refusedIngressAnnotations {
-		if k == r {
-			return "the chart sets this annotation itself (or it turns the TLS redirect off), and an overlay value would replace the chart's"
-		}
-	}
-	return ""
-}
-
 // presetDefaults are values dcctl writes as a PRESET DEFAULT that the overlay may
 // deliberately replace, because they are the dials a sizing preset exists to move. Every
 // other value dcctl writes is owned by it. TestTunableValuesNeverCollideWithWhatDcctlSets
@@ -371,13 +328,12 @@ func refuseOverlayKey(path []string) string {
 			return owned.reason
 		}
 	}
-	if len(path) == 3 && path[0] == "ingress" && path[1] == "annotations" {
-		if why := refuseIngressAnnotation(path[2]); why != "" {
-			return why
+	for _, removed := range nginxOnlyOverlayKeys {
+		if pathHasPrefix(path, removed) {
+			return "the Ingress setting was removed; use ingress.gateway.className and ingress.gateway.annotations for the Gateway, or functionalAreas.update-management.config.updates.maxArtifactBytes to limit artifacts"
 		}
 	}
-	// The Gateway's annotations are written after the chart's own, like the Ingress objects',
-	// so the one it sets (the TLS issuer) must not be replaceable from here either.
+	// An overlay cannot override the chart's own TLS issuer annotation.
 	if len(path) == 4 && path[0] == "ingress" && path[1] == "gateway" && path[2] == "annotations" {
 		if strings.HasPrefix(strings.ToLower(path[3]), "cert-manager.io/") {
 			return "the TLS certificate's issuer is dcctl's (it follows --no-tls and the cluster's issuer)"

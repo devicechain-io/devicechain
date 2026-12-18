@@ -524,9 +524,6 @@ dcctl destroy local my-instance --kube-context "$CTX"
 kubectl --context "$CTX" delete namespace traefik dc-system monitoring
 ```
 
-If this cluster still runs the legacy ingress-nginx controller, delete its `ingress-nginx`
-namespace too, so its load balancer is released before you destroy the cluster.
-
 `kubectl delete namespace` returns once the namespaces are gone. If you installed with
 `--backup-snapshot-class`, deleting the provider's copy of each database snapshot can
 finish after that, so before you destroy the cluster, check that it has:

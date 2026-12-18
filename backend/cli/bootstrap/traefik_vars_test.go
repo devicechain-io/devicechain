@@ -9,11 +9,6 @@ import (
 	"testing"
 )
 
-// Traefik's Service on a local cluster must be one a kind cluster can satisfy: a LoadBalancer
-// stays <pending> there and hangs the release's --wait. Which controller holds the node's host
-// 80/443 is not decided here but by the cluster's front-end plan (planClusterFrontEnd, held in
-// frontend_test.go), because only one can and the answer depends on whether ingress-nginx is
-// still on the cluster.
 func TestALocalClusterGetsTraefikOnANodePort(t *testing.T) {
 	vars := infraVars(compactState(false)) // KubeContext kind-dctest: looks local
 
@@ -24,7 +19,7 @@ func TestALocalClusterGetsTraefikOnANodePort(t *testing.T) {
 	// infraVars alone says nothing about host ports: a State that never planned the cluster's
 	// controllers must not decide who holds them.
 	for _, v := range vars {
-		if strings.HasPrefix(v, "ingress_use_host_port=") || strings.HasPrefix(v, "traefik_use_host_port=") {
+		if strings.HasPrefix(v, "traefik_use_host_port=") {
 			t.Errorf("%q: the host ports are the front-end plan's to give, not infraVars'", v)
 		}
 	}
@@ -44,7 +39,7 @@ func TestACloudClusterLeavesTraefikOnItsLoadBalancerDefault(t *testing.T) {
 // The plan's variables reach the cluster root, and only the plan's.
 func TestThePlannedFrontEndVariablesReachInfraVars(t *testing.T) {
 	st := compactState(false)
-	st.ClusterFrontEndVars = []string{"enable_ingress_nginx=false", "traefik_use_host_port=true"}
+	st.ClusterFrontEndVars = []string{"traefik_aws_nlb=true", "traefik_use_host_port=true"}
 	vars := infraVars(st)
 	for _, want := range st.ClusterFrontEndVars {
 		if !slices.Contains(vars, want) {

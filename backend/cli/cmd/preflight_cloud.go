@@ -24,7 +24,6 @@ import (
 	"github.com/devicechain-io/dcctl/internal/installplain"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -75,8 +74,6 @@ type cloudTarget struct {
 	// are the ones it downloads from (cloudTargetFor): a component the plan leaves out is
 	// not asked, and cannot WARN.
 	CertManager, CNPG, Monitoring bool
-	// RemoveLegacyIngress is --remove-legacy-ingress: the plan removes ingress-nginx.
-	RemoveLegacyIngress bool
 }
 
 // cloudProbes are the diagnostics' only windows onto the network and the cluster, so a
@@ -163,8 +160,8 @@ func (d *doctor) checkCloud(ctx context.Context, t cloudTarget, p cloudProbes) {
 	host := serverHost(p.server)
 	d.checkAPIName(ctx, p, host)
 	answered := d.checkAPIAnswers(ctx, p, host, t.KubeContext)
-	kube := d.checkAccess(ctx, p, answered)
-	d.checkRegistries(ctx, t, p, frontEndOf(ctx, kube, t))
+	d.checkAccess(ctx, p, answered)
+	d.checkRegistries(ctx, t, p)
 }
 
 // ---- API server name ----------------------------------------------------------
@@ -492,37 +489,9 @@ var (
 	cnpgCharts        = cloudRegistry{what: "CloudNativePG chart registry", url: "https://ghcr.io/v2/"}
 	traefikCharts     = cloudRegistry{what: "Traefik chart repository", url: "https://traefik.github.io/charts/index.yaml"}
 	monitoringCharts  = cloudRegistry{what: "monitoring chart repository", url: "https://prometheus-community.github.io/helm-charts/index.yaml"}
-	nginxCharts       = cloudRegistry{what: "ingress-nginx chart repository", url: "https://kubernetes.github.io/ingress-nginx/index.yaml"}
 )
 
-// frontEnd is which ingress controllers the install's plan for this cluster keeps:
-// Traefik always, ingress-nginx while the cluster runs it (bootstrap.ClusterChartControllers).
-// known is false when the cluster's IngressClasses could not be read.
-type frontEnd struct{ known, traefik, nginx bool }
-
-// frontEndOf reads the cluster's IngressClasses through kube (the checks' guarded client,
-// nil when nothing could be asked) and resolves the install's front-end plan from them.
-func frontEndOf(ctx context.Context, kube kubernetes.Interface, t cloudTarget) frontEnd {
-	if kube == nil {
-		return frontEnd{}
-	}
-	list, err := within(ctx, cloudAPITimeout, func(ctx context.Context) (*networkingv1.IngressClassList, error) {
-		return kube.NetworkingV1().IngressClasses().List(ctx, metav1.ListOptions{})
-	})
-	if err != nil || list == nil {
-		return frontEnd{}
-	}
-	traefik, nginx, err := bootstrap.ClusterChartControllers(list.Items, t.RemoveLegacyIngress)
-	if err != nil {
-		return frontEnd{}
-	}
-	return frontEnd{known: true, traefik: traefik, nginx: nginx}
-}
-
-// registries are the places THIS plan downloads from: the provider registry, the chart
-// repositories of the components it installs, and the image registry. Traefik is planned
-// on every cluster, so it is asked even when the front end could not be read.
-func (t cloudTarget) registries(p cloudProbes, fe frontEnd) []cloudRegistry {
+func (t cloudTarget) registries(p cloudProbes) []cloudRegistry {
 	regs := []cloudRegistry{{what: "OpenTofu provider registry", url: "https://" + p.tofuRegistry + "/.well-known/terraform.json"}}
 	if t.CertManager {
 		regs = append(regs, certManagerCharts)
@@ -530,12 +499,7 @@ func (t cloudTarget) registries(p cloudProbes, fe frontEnd) []cloudRegistry {
 	if t.CNPG {
 		regs = append(regs, cnpgCharts)
 	}
-	if fe.traefik || !fe.known {
-		regs = append(regs, traefikCharts)
-	}
-	if fe.nginx {
-		regs = append(regs, nginxCharts)
-	}
+	regs = append(regs, traefikCharts)
 	if t.Monitoring {
 		regs = append(regs, monitoringCharts)
 	}
@@ -594,8 +558,8 @@ func registryHost(reg string) string {
 	return reg
 }
 
-func (d *doctor) checkRegistries(ctx context.Context, t cloudTarget, p cloudProbes, fe frontEnd) {
-	regs := t.registries(p, fe)
+func (d *doctor) checkRegistries(ctx context.Context, t cloudTarget, p cloudProbes) {
+	regs := t.registries(p)
 	codes := make([]int, len(regs))
 	errs := make([]error, len(regs))
 	var wg sync.WaitGroup
@@ -668,10 +632,6 @@ func (d *doctor) checkRegistries(ctx context.Context, t cloudTarget, p cloudProb
 				d.unknown(what+": could not be reached", fix)
 			}
 		}
-	}
-	if !fe.known && !t.RemoveLegacyIngress {
-		d.notChecked("ingress-nginx chart repository: not checked, the cluster's IngressClasses could not be read, "+
-			"so whether the install keeps ingress-nginx is not known", "")
 	}
 }
 
@@ -826,15 +786,10 @@ const ssarPath = "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
 // to be, and stores nothing.
 const ssrPath = "/apis/authentication.k8s.io/v1/selfsubjectreviews"
 
-// ingressClassesPath is the diagnostics' one read of cluster state: the IngressClasses,
-// which say whether the install keeps ingress-nginx (and so downloads its chart).
-const ingressClassesPath = "/apis/networking.k8s.io/v1/ingressclasses"
-
 // kubeRequestPermitted reports whether a request to the cluster may leave. 🔴 IT IS AN
-// ALLOWLIST OF THE DIAGNOSTICS' OWN FOUR REQUESTS, each matched EXACTLY under the
+// ALLOWLIST OF THE DIAGNOSTICS' OWN THREE REQUESTS, each matched EXACTLY under the
 // configured server (its scheme, host and port, and any path prefix it has): GET
-// /version and the IngressClass list (the one read of cluster state, which nothing
-// secret is in), and POST to the two review endpoints. A suffix would let a proxy subresource
+// /version and POST to the two review endpoints. A suffix would let a proxy subresource
 // (.../services/x/proxy/apis/...) through to a service that can write; so nothing is
 // matched by suffix, and a path that is not already clean, or that was sent escaped,
 // is refused rather than interpreted. And no request may carry a query parameter.
@@ -842,7 +797,7 @@ func kubeRequestPermitted(server *url.URL, method string, u *url.URL) bool {
 	if u.Scheme != server.Scheme || u.Host != server.Host || u.Opaque != "" || u.User != nil {
 		return false
 	}
-	// 🔴 THE QUERY POLICY: each of the four requests may carry only client-go's own
+	// 🔴 THE QUERY POLICY: each request may carry only client-go's own
 	// timeout (rest.Config.Timeout), once, as a duration. Anything else (a watch, which
 	// would hold a stream open, ?watch=true or ?watch=1; a follow; a limit; an empty "?")
 	// is refused. A request that needs another parameter adds it here, by name.
@@ -857,7 +812,7 @@ func kubeRequestPermitted(server *url.URL, method string, u *url.URL) bool {
 	}
 	base := strings.TrimSuffix(server.Path, "/")
 	switch u.Path {
-	case base + "/version", base + ingressClassesPath:
+	case base + "/version":
 		return method == http.MethodGet
 	case base + ssarPath, base + ssrPath:
 		return method == http.MethodPost

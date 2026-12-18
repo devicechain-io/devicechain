@@ -101,13 +101,8 @@ func TestChartDerivesTheUpdateDownloadBaseFromTheIngressHost(t *testing.T) {
 		want       string
 	}{
 		{
-			name:    "TLS on derives https from the host, lowercased (Ingress front end)",
+			name:    "TLS on derives https from the host, lowercased",
 			ingress: map[string]interface{}{"enabled": true, "host": "IoT.Example.com", "tls": tlsOn},
-			want:    "https://iot.example.com/api/update-management",
-		},
-		{
-			name:    "the Gateway front end serves the same host, so it derives the same base",
-			ingress: map[string]interface{}{"enabled": true, "host": "iot.example.com", "controller": "gateway", "tls": tlsOn},
 			want:    "https://iot.example.com/api/update-management",
 		},
 		{
@@ -219,8 +214,8 @@ func TestChartLeavesAnyCaseSpellingOfTheDownloadBaseAlone(t *testing.T) {
 }
 
 // The derived base is only worth anything if the route it names exists: a device that GETs
-// <base>/updates/download/<artifact> must reach update-management, with the prefix stripped, on
-// both front ends and with TLS on and off.
+// <base>/updates/download/<artifact> must reach update-management with the prefix stripped,
+// with TLS on and off.
 func TestDerivedDownloadBaseIsRoutedToUpdateManagement(t *testing.T) {
 	t.Parallel()
 	var full renderProfile
@@ -232,33 +227,25 @@ func TestDerivedDownloadBaseIsRoutedToUpdateManagement(t *testing.T) {
 	if full.name == "" {
 		t.Fatal("no --profile full row in renderProfiles")
 	}
-	for _, ctl := range []string{"nginx", "gateway"} {
-		for _, tlsOn := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/tls=%v", ctl, tlsOn), func(t *testing.T) {
-				t.Parallel()
-				// Each variant renders ONE front end, so each is asked through its own resolver.
-				routing, manifest := renderRoutingVariant(t, full, "dctest", ctl, tlsOn, "")
-				base := updateManagementDownloadBaseOf(t, manifest, "dct-dctest-config")
-				u, err := url.Parse(base + "/updates/download/tok")
-				if err != nil || u.Host == "" {
-					t.Fatalf("derived base %q does not form a URL: %v", base, err)
-				}
-				if wantScheme := map[bool]string{true: "https", false: "http"}[tlsOn]; u.Scheme != wantScheme {
-					t.Fatalf("scheme of %q = %s, want %s", base, u.Scheme, wantScheme)
-				}
-				var a answer
-				if ctl == "nginx" {
-					a, err = routing.resolveIngress(u.Hostname(), u.Path, false)
-				} else {
-					a, err = routing.resolveGateway(u.Hostname(), u.Path)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !strings.HasPrefix(string(a), "update-management:") || !strings.HasSuffix(string(a), " /updates/download/tok") {
-					t.Errorf("%s answers %q for %s, want update-management:<port> /updates/download/tok", ctl, a, u.Path)
-				}
-			})
-		}
+	for _, tlsOn := range []bool{true, false} {
+		t.Run(fmt.Sprintf("tls=%v", tlsOn), func(t *testing.T) {
+			t.Parallel()
+			routing, manifest := renderRoutingVariant(t, full, "dctest", "gateway", tlsOn, "")
+			base := updateManagementDownloadBaseOf(t, manifest, "dct-dctest-config")
+			u, err := url.Parse(base + "/updates/download/tok")
+			if err != nil || u.Host == "" {
+				t.Fatalf("derived base %q does not form a URL: %v", base, err)
+			}
+			if wantScheme := map[bool]string{true: "https", false: "http"}[tlsOn]; u.Scheme != wantScheme {
+				t.Fatalf("scheme of %q = %s, want %s", base, u.Scheme, wantScheme)
+			}
+			a, err := routing.resolveGateway(u.Hostname(), u.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(string(a), "update-management:") || !strings.HasSuffix(string(a), " /updates/download/tok") {
+				t.Errorf("Gateway answers %q for %s, want update-management:<port> /updates/download/tok", a, u.Path)
+			}
+		})
 	}
 }

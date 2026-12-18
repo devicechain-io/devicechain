@@ -152,6 +152,11 @@ func FromFlags(fs *pflag.FlagSet) (Choices, error) {
 		return Choices{}, err
 	}
 	c.Given["help"] = fs.Changed("help")
+	c.IngressController, err = fs.GetString("ingress-controller")
+	if err != nil {
+		return Choices{}, err
+	}
+	c.Given["ingress-controller"] = fs.Changed("ingress-controller")
 	c.KubeContext, err = fs.GetString("kube-context")
 	if err != nil {
 		return Choices{}, err
@@ -192,11 +197,6 @@ func FromFlags(fs *pflag.FlagSet) (Choices, error) {
 		return Choices{}, err
 	}
 	c.Given["relational-store-max-wal-mib"] = fs.Changed("relational-store-max-wal-mib")
-	c.RemoveLegacy, err = fs.GetBool("remove-legacy-ingress")
-	if err != nil {
-		return Choices{}, err
-	}
-	c.Given["remove-legacy-ingress"] = fs.Changed("remove-legacy-ingress")
 	c.RestoreRdbAt, err = fs.GetString("restore-rdb-at")
 	if err != nil {
 		return Choices{}, err
@@ -282,6 +282,7 @@ func (c Choices) flagValues() []flagValue {
 		{"expose-lan", []string{strconv.FormatBool(c.ExposeLAN)}, false},
 		{"ha", []string{strconv.FormatBool(c.HA)}, false},
 		{"help", []string{strconv.FormatBool(c.Help)}, false},
+		{"ingress-controller", []string{c.IngressController}, false},
 		{"kube-context", []string{c.KubeContext}, false},
 		{"max-connections", []string{strconv.Itoa(c.MaxConnections)}, false},
 		{"mqtt-gateway", []string{strconv.FormatBool(c.MQTTGateway)}, false},
@@ -290,7 +291,6 @@ func (c Choices) flagValues() []flagValue {
 		{"no-tls", []string{strconv.FormatBool(c.NoTLS)}, false},
 		{"registry", []string{c.Registry}, false},
 		{"relational-store-max-wal-mib", []string{strconv.Itoa(c.RelationalMaxWALMiB)}, false},
-		{"remove-legacy-ingress", []string{strconv.FormatBool(c.RemoveLegacy)}, false},
 		{"restore-rdb-at", []string{c.RestoreRdbAt}, false},
 		{"restore-rdb-from", []string{c.RestoreRdbFrom}, false},
 		{"size", []string{c.Size}, false},

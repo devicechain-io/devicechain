@@ -39,7 +39,7 @@ Preflight: ready, with 1 warning(s) — review above.
 
 -- stderr (0 bytes) --
 
--- engine (1693 bytes) --
+-- engine (1627 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -70,7 +70,6 @@ Preflight: ready, with 1 warning(s) — review above.
     "EventStoreCheckpointTimeout": null,
     "TrustedProxies": null,
     "IngressController": "",
-    "DropLegacyIngress": false,
     "ValuesOverlay": null,
     "ResetValues": false,
     "Lwm2mIdentities": null,
@@ -93,7 +92,6 @@ Preflight: ready, with 1 warning(s) — review above.
       "TsdbTargetTime": ""
     },
     "DcctlVersion": "1.9.0",
-    "RemoveLegacyIngress": false,
     "AWSNLB": "",
     "MQTTGateway": null,
     "AlertRouting": {

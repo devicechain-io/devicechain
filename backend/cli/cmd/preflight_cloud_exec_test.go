@@ -470,8 +470,8 @@ func TestAnExecPluginsTokenAuthenticates(t *testing.T) {
 				t.Errorf("may create namespaces reads %s %q", r.Verdict, r.Text)
 			}
 			seen, auth := api.snapshot()
-			if len(auth) != 2+len(cloudAccessNeeds) {
-				t.Errorf("%d credentialed requests, want the self review, %d access reviews and the IngressClass list: %v",
+			if len(auth) != 1+len(cloudAccessNeeds) {
+				t.Errorf("%d credentialed requests, want the self review, %d access reviews: %v",
 					len(auth), len(cloudAccessNeeds), seen)
 			}
 			for _, a := range auth {

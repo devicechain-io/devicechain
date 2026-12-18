@@ -159,9 +159,7 @@ they cannot decide reads `UNKNOWN` or `NOT CHECKED`, and they never block Contin
   Legacy `auth-provider` entries are never run.
 - **Registries.** Only the chart repositories of the components this plan installs are checked, so
   Compact (which leaves monitoring out) and the monitoring and CloudNativePG choices in the
-  Advanced drawer change the list. The ingress controllers' charts follow the cluster: Traefik's
-  always, and ingress-nginx's when the cluster already runs ingress-nginx (which the install keeps
-  unless `--remove-legacy-ingress` is given), read from the cluster's IngressClasses.
+  Advanced drawer change the list. The Traefik chart repository is always checked.
 - **Proxies.** These checks never go through a proxy. When one is configured, for the context or in
   the environment (`HTTPS_PROXY` and the like), the rows it would carry read `NOT CHECKED`.
 

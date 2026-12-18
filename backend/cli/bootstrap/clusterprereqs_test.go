@@ -65,7 +65,7 @@ esac
 			return true, heldLease(testClaimNS, "successor", "prod", now, "2"), nil
 		})
 		st := &State{KubeContext: testKubeContext, Claim: &Claim{client: cs, ns: testClaimNS, holder: "installer", lastHeld: now}}
-		_, err := applyClusterPrereqs(t.Context(), st, testClusterUID, []string{"enable_ingress_nginx=false"}, infraNamespace)
+		_, err := applyClusterPrereqs(t.Context(), st, testClusterUID, nil, infraNamespace)
 		if _, statErr := os.Stat(bin + ".plan"); statErr != nil {
 			t.Fatalf("prerequisites did not run the plan: %v (applyClusterPrereqs returned %v)", statErr, err)
 		}

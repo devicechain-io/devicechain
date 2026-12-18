@@ -52,7 +52,6 @@ var (
 	upgradeResetValues bool
 
 	upgradeIngressController string
-	upgradeDropLegacyIngress bool
 
 	// upgradeAlerts holds the alert-routing flags; upgradeAlertRequest is what RunE settled
 	// them to (files read, request validated), which upgradeOptions copies.
@@ -60,14 +59,7 @@ var (
 	upgradeAlertRequest bootstrap.AlertRoutingRequest
 )
 
-const (
-	ingressControllerUsage = "which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik), nginx (Ingress objects, served by ingress-nginx) or auto. nginx is DEPRECATED: ingress-nginx is retired upstream, and the choice is kept for one more minor so an instance can be moved off it in its own time. " +
-		"The choice is RECORDED on the instance and kept by every later upgrade, so 'nginx' stays a rollback until 'gateway' or 'auto' says otherwise; auto drops the record and decides from the cluster. " +
-		"With no choice recorded or given, where Traefik runs the instance is served by the Gateway, and while it still has Ingress objects and ingress-nginx remains they are rendered beside it, so the host keeps answering there until --drop-legacy-ingress. " +
-		"nginx needs ingress-nginx on the cluster, and gateway needs Traefik"
-	dropLegacyIngressUsage = "stop rendering the Ingress objects beside the Gateway: run it once DNS points at the new controller, " +
-		"and before 'dcctl install --remove-legacy-ingress' removes ingress-nginx, which it refuses to do while any Ingress object still names its class"
-)
+const ingressControllerUsage = "public front end: gateway (Traefik and the Gateway API); auto also selects gateway"
 
 const (
 	eventStoreMaxWALUsage     = "set the event store's max_wal_size, in MiB (at least 64). An upgrade derives it as a fifth of the event store volume, never below 1024, so a store close to full can keep the previous allowance with 1024. 0 returns to the derived value. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart"
@@ -116,7 +108,6 @@ func upgradeOptions(instance string, mqttFailClosed, mqttDeviceUplinks *bool, va
 			EventStoreCheckpointTimeout: eventStoreStringFlag(upgradeEventStoreCheckpointGiven, upgradeEventStoreCheckpoint),
 
 			IngressController: upgradeIngressController,
-			DropLegacyIngress: upgradeDropLegacyIngress,
 			ResetValues:       upgradeResetValues,
 
 			Lwm2mIdentities:          upgradeLwm2mIdentityList,
@@ -227,19 +218,7 @@ The fail-closed MQTT acknowledgement is the other: '--mqtt-fail-closed' (or
 choice. A plain upgrade with no flag keeps whatever was recorded, so an instance built
 with it stays on, and one told off stays off.
 
-ingress-nginx is DEPRECATED. A new instance is served by the Gateway; an instance already on
-ingress-nginx stays on it, with a warning, until the cluster has Traefik and you move it.
-
-Where the cluster runs Traefik (the Gateway API controller that replaces ingress-nginx) an
-upgrade moves the instance's routing to a Gateway and HTTPRoutes. While ingress-nginx is still
-on the cluster the instance's Ingress objects are rendered beside them under a certificate
-Secret of their own, so the host keeps answering where it did until DNS points at the new
-controller; '--drop-legacy-ingress' then stops rendering them, and 'dcctl install
---remove-legacy-ingress' removes ingress-nginx once no instance has one. '--ingress-controller'
-chooses the front end by hand, records the choice on the instance, and 'nginx' is the way back
-that later upgrades keep ('--ingress-controller auto' returns to deciding from the cluster). The
-Gateway names a new certificate Secret while the Ingress objects remain, so the host DNS still
-reaches never waits for a certificate; the upgrade waits for the Gateway's own to be Ready.
+Traefik serves the instance through a Gateway and HTTPRoutes.
 
 LwM2M identities ('--lwm2m-identities <file>') are kept the same way. The pre-shared keys are not in the Helm
 release: dcctl writes them into a Secret of its own, dci-<instance>-lwm2m-identities, which the upgrade leaves
@@ -296,8 +275,6 @@ store), says so when it rises, and warns when the volume has less free space tha
   # Keep the event store's previous 1 GiB WAL allowance (a nearly full volume)
   dcctl upgrade local devicechain --event-store-max-wal-mib 1024
 
-  # Once DNS points at the new controller, stop serving the host from ingress-nginx too
-  dcctl upgrade local devicechain --drop-legacy-ingress
 
   # Connect a Sparkplug broker (the file is kept: later upgrades carry it)
   dcctl upgrade local devicechain --sparkplug-source sources.yaml
@@ -320,9 +297,6 @@ store), says so when it rises, and warns when the volume has less free space tha
 		}
 		if err := bootstrap.ValidateFrontEnd(upgradeIngressController); err != nil {
 			return err
-		}
-		if upgradeIngressController == "nginx" && upgradeDropLegacyIngress {
-			return fmt.Errorf("--drop-legacy-ingress stops rendering the Ingress objects beside the Gateway, and --ingress-controller nginx makes them the only front end; give one")
 		}
 		alertRequest, err := upgradeAlerts.request()
 		if err != nil {
@@ -400,7 +374,6 @@ func init() {
 	upgradeCmd.Flags().StringVar(&upgradeMQTTHost, "mqtt-host", "", mqttHostUsage)
 	upgradeCmd.Flags().StringSliceVar(&upgradeDevAllowEgress, "dev-allow-egress", nil, devAllowEgressUsage)
 	upgradeCmd.Flags().StringVar(&upgradeIngressController, "ingress-controller", "", ingressControllerUsage)
-	upgradeCmd.Flags().BoolVar(&upgradeDropLegacyIngress, "drop-legacy-ingress", false, dropLegacyIngressUsage)
 	upgradeAlerts.register(upgradeCmd)
 	upgradeCmd.Flags().BoolVar(&upgradeResetValues, "reset-values", false, "remove the tuning overlay recorded on the instance: it returns to the values dcctl computes. Cannot be combined with --values")
 	upgradeCmd.Flags().StringVar(&upgradeEscrowPass, "escrow-passphrase-file", "", "read the escrow passphrase from this file (or $"+bootstrap.EscrowPassphraseEnv+"). Needed to write a missing escrow or open an existing one; without it, only the cleartext header is checked")

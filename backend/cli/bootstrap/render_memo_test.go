@@ -199,7 +199,7 @@ func hashChart(h interface{ Write([]byte) (int, error) }, ch *chart.Chart) {
 // from renderProfiles, so they can be paid for during that phase.
 //
 // It calls the SAME value-building helpers the suites call (profileValuesE,
-// frontEndVariantValues, routingVariantValues), so it asks for exactly the keys they ask for,
+// routingVariantValues), so it asks for exactly the keys they ask for,
 // and the memo makes a miss and a hit the same answer: if a suite's inputs drift from these,
 // the cost is the warm-up's wasted work, never a wrong result. Errors are not reported here;
 // the memo holds them and the suite that asks reports them.
@@ -238,24 +238,6 @@ func warmRenderMemo() {
 		jobs <- func(ch *chart.Chart) {
 			vals, err := profileValuesE(ctx, ch, p, profileInstance(i))
 			render(ch, vals, err)
-		}
-	}
-	for i, p := range renderProfiles {
-		for _, v := range frontEndVariants {
-			jobs <- func(ch *chart.Chart) {
-				vals, err := frontEndVariantValues(ctx, ch, p, i, v)
-				render(ch, vals, err)
-			}
-		}
-	}
-	for i, p := range renderProfiles {
-		for _, controller := range []string{"nginx", "gateway"} {
-			for _, tlsOn := range []bool{true, false} {
-				jobs <- func(ch *chart.Chart) {
-					vals, err := routingVariantValues(ctx, ch, p, profileInstance(i), controller, tlsOn, "")
-					render(ch, vals, err)
-				}
-			}
 		}
 	}
 	close(jobs)

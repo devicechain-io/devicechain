@@ -49,7 +49,7 @@ func applyUpgradeValuesOverlay(st *State, inst *dcv1beta1.Instance, opts Upgrade
 	default:
 		st.ValuesOverlay = recorded
 		if len(recorded) > 0 {
-			if err := ValidateValuesOverlay(recorded); err != nil {
+			if err := ValidateValuesOverlay(effectiveOverlay(st)); err != nil {
 				return fmt.Errorf("the values overlay recorded on instance %q is not accepted by this release: %w\n"+
 					"Nothing has been changed. Replace it with `--values <file>` or remove it with `--reset-values`",
 					st.Instance, err)
@@ -212,7 +212,7 @@ func adoptRecordedValuesOverlay(st *State, existing *dcv1beta1.Instance) error {
 	}
 	st.ValuesOverlayRecorded = recorded
 	if st.ValuesOverlay == nil && len(recorded) > 0 {
-		if err := ValidateValuesOverlay(recorded); err != nil {
+		if err := ValidateValuesOverlay(effectiveOverlay(st)); err != nil {
 			return fmt.Errorf("the values overlay recorded on instance %q is not accepted by this release: %w\n"+
 				"Nothing has been changed", st.Instance, err)
 		}

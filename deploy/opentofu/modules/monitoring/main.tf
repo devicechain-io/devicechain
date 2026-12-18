@@ -225,9 +225,9 @@ variable "grafana_ingress_host" {
 }
 
 variable "ingress_class" {
-  description = "IngressClass for the /grafana ingress (match the app's, e.g. nginx)."
+  description = "IngressClass for the /grafana Ingress."
   type        = string
-  default     = "nginx"
+  default     = "traefik"
 }
 
 variable "prometheus_retention" {

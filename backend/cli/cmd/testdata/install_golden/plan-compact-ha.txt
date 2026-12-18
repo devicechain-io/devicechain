@@ -8,7 +8,7 @@ note: --ha adds two more NATS servers per instance and their volumes; the printe
 
 -- stderr (0 bytes) --
 
--- engine (1692 bytes) --
+-- engine (1626 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -39,7 +39,6 @@ note: --ha adds two more NATS servers per instance and their volumes; the printe
     "EventStoreCheckpointTimeout": null,
     "TrustedProxies": null,
     "IngressController": "",
-    "DropLegacyIngress": false,
     "ValuesOverlay": null,
     "ResetValues": false,
     "Lwm2mIdentities": null,
@@ -62,7 +61,6 @@ note: --ha adds two more NATS servers per instance and their volumes; the printe
       "TsdbTargetTime": ""
     },
     "DcctlVersion": "1.9.0",
-    "RemoveLegacyIngress": false,
     "AWSNLB": "",
     "MQTTGateway": null,
     "AlertRouting": {

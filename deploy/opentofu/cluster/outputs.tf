@@ -41,11 +41,6 @@ output "postgres_max_connections" {
   value       = var.postgres_max_connections
 }
 
-output "ingress_class" {
-  description = "IngressClass name to set on the Helm chart's ingress.className (null if the controller was not installed here)."
-  value       = var.enable_ingress_nginx ? module.ingress_nginx[0].ingress_class : null
-}
-
 output "gateway_class" {
   description = "GatewayClass name instance Gateways reference (null if Traefik was not installed here)."
   value       = local.traefik_on ? module.traefik[0].gateway_class : null

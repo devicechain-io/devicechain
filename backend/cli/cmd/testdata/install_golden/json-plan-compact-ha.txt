@@ -14,7 +14,7 @@ compact mode: jetstream 3Gi, postgres 2Gi, timescale 4Gi, streams 64/16 MiB, req
 ha mode: 3 NATS servers (one per node), streams and KV buckets at 3 replicas; both databases configured replicated too — relational synchronously, event store preferred — with volumes sized per instance, so their disk scales with the count
 note: --ha adds two more NATS servers per instance and their volumes; the printed compact footprint is measured single-node and is a floor, not the total
 
--- engine (1692 bytes) --
+-- engine (1626 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -45,7 +45,6 @@ note: --ha adds two more NATS servers per instance and their volumes; the printe
     "EventStoreCheckpointTimeout": null,
     "TrustedProxies": null,
     "IngressController": "",
-    "DropLegacyIngress": false,
     "ValuesOverlay": null,
     "ResetValues": false,
     "Lwm2mIdentities": null,
@@ -68,7 +67,6 @@ note: --ha adds two more NATS servers per instance and their volumes; the printe
       "TsdbTargetTime": ""
     },
     "DcctlVersion": "1.9.0",
-    "RemoveLegacyIngress": false,
     "AWSNLB": "",
     "MQTTGateway": null,
     "AlertRouting": {

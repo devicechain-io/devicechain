@@ -1,14 +1,11 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# The Traefik Gateway API controller (G15): the L7 entry point that replaces
-# ingress-nginx. OpenTofu installs the controller (the capability); the per-instance
+# OpenTofu installs the Traefik Gateway API controller. The per-instance
 # Gateway and HTTPRoutes that route to the app Services are rendered by the Helm chart
 # (deploy/helm/devicechain), which knows the enabled functional areas.
 #
-# This release runs it NEXT TO ingress-nginx. Nothing here touches that controller, and
-# nothing here makes this one the cluster's default: its IngressClass is not the default
-# class and it only serves Ingresses that name it.
+# Traefik serves Ingresses only when they name its non-default IngressClass.
 #
 # 🔴 EVERY SETTING BELOW THAT LOOKS LIKE TUNING IS A MEASURED FACT ABOUT THIS CONTROLLER,
 # and each is pinned by tests/ because the chart does not fail on a wrong one. A key it
@@ -54,10 +51,7 @@ variable "chart_version" {
   type        = string
   default     = "42.0.0"
 
-  # Fail closed. An empty string used to mean "install latest", which made the chart
-  # version resolve at APPLY time -- see the ingress-nginx module for the failure that
-  # produces. The regex also refuses a helm version RANGE, which is a constraint resolved
-  # at apply time wearing a pin's clothes.
+  # Pin a single release so the version is known during planning.
   validation {
     condition     = can(regex("^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$", var.chart_version))
     error_message = "chart_version must be an exact chart version (e.g. \"1.2.3\" or \"v1.2.3\"); an empty value or a version range is resolved at apply time, which is not a pin."
@@ -133,7 +127,7 @@ variable "use_host_port" {
   description = <<-EOT
     Bind the controller to the node's host 80/443 (hostPort) behind a NodePort Service.
     This is the local-kind recipe, and it can only be on for ONE controller per node:
-    ingress-nginx's host-port mode binds the same ports, and the second pod stays
+    other pods using the same ports cause a scheduling conflict, and the new pod stays
     Pending. So while both controllers are installed, leave this off and reach Traefik
     through its NodePort; turning it on is the swap step. Leave false for real clouds.
   EOT

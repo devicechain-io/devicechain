@@ -36,7 +36,7 @@ containerdConfigPatches:
 nodes:
   - role: control-plane
     # ingress-ready=true is REQUIRED. The infrastructure apply installs
-    # ingress-nginx unconditionally and its controller carries a nodeSelector on
+    # Traefik unconditionally and its controller carries a nodeSelector on
     # this label; without it the pod sits Pending and the apply fails on a Helm
     # wait timeout whose message says nothing about a missing label.
     kubeadmConfigPatches:

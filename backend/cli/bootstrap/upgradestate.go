@@ -163,18 +163,14 @@ func hydrateUpgradeState(
 	if err := applyUpgradeValuesOverlay(st, inst, opts); err != nil {
 		return nil, err
 	}
-	// The front end this run renders: the choice the declaration records (an operator's
-	// --ingress-controller, kept by every later upgrade), else what the cluster runs; off the
-	// Ingress objects by --drop-legacy-ingress. After the overlay, which the answer retires keys from.
 	if err := applyIngressControllerChoice(st, inst, opts); err != nil {
 		return nil, err
 	}
-	if err := settleFrontEndForRun(ctx, st, opts.checkV2Readiness()); err != nil {
+	if err := settleFrontEnd(ctx, st); err != nil {
 		return nil, err
 	}
 	// 🔴 JUDGED ON EVERY UPGRADE THAT LEAVES MQTT EXPOSED, not only the one that turns it on: a
-	// later change to the front end (--ingress-controller nginx would strand a gateway-mode route)
-	// or a Traefik that lost its 8883 entrypoint must stop the run here, before the broker
+	// missing Traefik 8883 entrypoint must stop the run here, before the broker
 	// certificate is renewed or anything is written.
 	if !st.DryRun && st.MQTTExposure != "" && st.MQTTExposure != MQTTExposureNone {
 		if err := settleMQTTExposurePrereqs(ctx, st); err != nil {

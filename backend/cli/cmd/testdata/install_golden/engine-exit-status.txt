@@ -6,7 +6,7 @@ exit: 1
 -- stderr (83 bytes) --
 Error: creating kind cluster "devicechain": kind create cluster: signal: interrupt
 
--- engine (1695 bytes) --
+-- engine (1629 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -37,7 +37,6 @@ Error: creating kind cluster "devicechain": kind create cluster: signal: interru
     "EventStoreCheckpointTimeout": null,
     "TrustedProxies": null,
     "IngressController": "",
-    "DropLegacyIngress": false,
     "ValuesOverlay": null,
     "ResetValues": false,
     "Lwm2mIdentities": null,
@@ -60,7 +59,6 @@ Error: creating kind cluster "devicechain": kind create cluster: signal: interru
       "TsdbTargetTime": ""
     },
     "DcctlVersion": "1.9.0",
-    "RemoveLegacyIngress": false,
     "AWSNLB": "",
     "MQTTGateway": null,
     "AlertRouting": {

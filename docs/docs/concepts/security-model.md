@@ -210,10 +210,6 @@ Nothing at the edge is a security control:
   with no secret configured refuses to mint) authenticates `/auth/service-token`, and an area's own credential
   authenticates `/auth/area-service-token`. The internal port keeps both endpoints off the public network; the
   credential is what authenticates a caller that can reach it.
-- **The chart sets no nginx snippet annotation.** A configuration snippet lets whoever can write an Ingress object
-  inject nginx configuration, and nothing here needs one. `ingress-nginx`, on a cluster that still runs it, still
-  accepts snippets in this release, because instances not yet upgraded rely on them; a later release turns them off
-  once no instance does.
 - **A network policy narrows the internal port further, but it is defence in depth and it is off by default.** With
   `networkPolicy.enabled` the chart restricts the port to pods in the instance's own namespace, on a cluster whose
   network plugin enforces policy. `dcctl` installs run with the policy off.

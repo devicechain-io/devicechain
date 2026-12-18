@@ -93,7 +93,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `functionalAreas.<area>.profiler.enabled`、`.blockRate`、`.mutexFraction` | 诊断用的性能分析监听器，默认关闭（见 [可观测性](./observability.md)）。其 `address` 不可调整 |
 | `frontend.replicas`、`frontend.resources` | 控制台的 Pod |
 | `metrics.alerts`、`metrics.grafanaDashboards` | 告警规则和仪表板 |
-| `ingress.className`、`ingress.annotations`、`ingress.uploadMaxBodySize`、`ingress.gateway.className`、`ingress.gateway.annotations`、`networkPolicy.additionalAllowedCidrs`、`serviceAccount.annotations` | 入口如何对外提供，以及谁可以访问 Pod |
+| `ingress.gateway.className`、`ingress.gateway.annotations`、`networkPolicy.additionalAllowedCidrs`、`serviceAccount.annotations` | 入口如何对外提供，以及谁可以访问 Pod |
 | `mqttExposure.loadBalancer` | MQTT 负载均衡器的云相关设置，例如内部负载均衡器和允许的来源范围 |
 | `instance.config.infrastructure.nats.streamDesignRate`、`.streamRunwayMinutes`、`.streamMaxBytes`、`.streamMaxBytesCold`、`.streamMaxMsgs` | 事件流按其预留的中断缓冲时间，以及字节和消息数上限。写入任何内容之前，会用代理的卷检查预留量 |
 | `instance.config.infrastructure.nats.mqttDeviceUplinks` | 可选的 MQTT 原始载荷上行。通过 `--mqtt-device-uplinks` 记录的选择优先；新的覆盖层若与之冲突会被拒绝。请用该标志更改已记录的选择 |

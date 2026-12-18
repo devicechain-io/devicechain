@@ -14,32 +14,23 @@ import (
 
 var nlbAnnotation = map[string]string{awsLoadBalancerTypeAnnotation: "nlb"}
 
-// traefikSvc and nginxSvc are the Services THIS root installs: its namespace, release labels, a
-// LoadBalancer.
+// traefikSvc uses the cluster root\x27s namespace, release labels and Service type.
 func traefikSvc(annotations map[string]string) *corev1.Service {
 	return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "traefik", Namespace: traefikNamespace, Annotations: annotations,
 		Labels: map[string]string{"app.kubernetes.io/name": "traefik", "app.kubernetes.io/instance": "traefik-" + traefikNamespace}},
 		Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer}}
 }
 
-func nginxSvc(annotations map[string]string) *corev1.Service {
-	return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "ingress-nginx-controller", Namespace: ingressNginxNamespace, Annotations: annotations,
-		Labels: map[string]string{"app.kubernetes.io/name": "ingress-nginx", "app.kubernetes.io/instance": "ingress-nginx",
-			"app.kubernetes.io/component": "controller"}},
-		Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer}}
-}
-
 // The caller: the install's cluster variables, for each --aws-nlb value, over what the cluster's
 // Services carry now.
 func TestTheNLBSettingFollowsTheFlagAndTheServicesItWasAppliedTo(t *testing.T) {
-	cls := nginxClass()
 	run := func(t *testing.T, mode string, objs ...*corev1.Service) (vars []string, out string) {
 		t.Helper()
 		st := installState(ClusterBinding{KubeContext: "gke_p_z_c"}, "local", InstallOptions{AWSNLB: mode})
 		if st.AWSNLB != mode {
 			t.Fatalf("installState dropped AWSNLB: %q", st.AWSNLB)
 		}
-		typed := fakeTypedWith(&cls)
+		typed := fakeTypedWith()
 		for _, s := range objs {
 			if _, err := typed.CoreV1().Services(s.Namespace).Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
@@ -54,48 +45,23 @@ func TestTheNLBSettingFollowsTheFlagAndTheServicesItWasAppliedTo(t *testing.T) {
 		return vars, out
 	}
 	has := func(v []string, s string) bool { return slices.Contains(v, s) }
-	const tr, ng, warn = "traefik_aws_nlb=true", "ingress_nginx_aws_nlb=true", "AWS REPLACES the load balancer"
+	const tr, warn = "traefik_aws_nlb=true", "AWS replaces the load balancer"
 
 	t.Run("absent, nothing on the cluster: off, no warning", func(t *testing.T) {
 		v, out := run(t, "")
-		if has(v, tr) || has(v, ng) || strings.Contains(out, warn) {
+		if has(v, tr) || strings.Contains(out, warn) {
 			t.Errorf("vars %v out %s", v, out)
 		}
 	})
-	t.Run("absent KEEPS what each Service has", func(t *testing.T) {
-		v, out := run(t, "", traefikSvc(nlbAnnotation), nginxSvc(nil))
-		if !has(v, tr) || has(v, ng) || strings.Contains(out, warn) {
-			t.Errorf("vars %v out %s", v, out)
-		}
-		v, _ = run(t, "", traefikSvc(nil), nginxSvc(nlbAnnotation))
-		if has(v, tr) || !has(v, ng) {
-			t.Errorf("vars %v", v)
-		}
-	})
-	t.Run("traefik sets only Traefik's, and nginx keeps what it has", func(t *testing.T) {
-		v, out := run(t, "traefik", traefikSvc(nil), nginxSvc(nil))
-		if !has(v, tr) || has(v, ng) || !strings.Contains(out, warn) || !strings.Contains(out, "traefik Service") {
-			t.Errorf("vars %v out %s", v, out)
-		}
-		if v, _ = run(t, "traefik", traefikSvc(nil), nginxSvc(nlbAnnotation)); !has(v, tr) || !has(v, ng) {
-			t.Errorf("traefik turned an annotated nginx off: %v", v)
-		}
-	})
-	t.Run("nginx sets only nginx's", func(t *testing.T) {
-		v, out := run(t, "nginx", traefikSvc(nil), nginxSvc(nil))
-		if has(v, tr) || !has(v, ng) || !strings.Contains(out, "nginx Service") {
+	t.Run("an omitted flag preserves Traefik's NLB", func(t *testing.T) {
+		v, out := run(t, "", traefikSvc(nlbAnnotation))
+		if !has(v, tr) || strings.Contains(out, warn) {
 			t.Errorf("vars %v out %s", v, out)
 		}
 	})
-	t.Run("all sets both", func(t *testing.T) {
-		v, _ := run(t, "all")
-		if !has(v, tr) || !has(v, ng) {
-			t.Errorf("vars %v", v)
-		}
-	})
-	t.Run("none turns both off, and says it replaces an annotated Service's balancer", func(t *testing.T) {
-		v, out := run(t, "none", traefikSvc(nlbAnnotation), nginxSvc(nlbAnnotation))
-		if has(v, tr) || has(v, ng) || strings.Count(out, warn) != 2 {
+	t.Run("none changes the setting and warns about DNS", func(t *testing.T) {
+		v, out := run(t, "none", traefikSvc(nlbAnnotation))
+		if has(v, tr) || !strings.Contains(out, warn) {
 			t.Errorf("vars %v out %s", v, out)
 		}
 	})
@@ -124,10 +90,10 @@ func TestTheNLBSettingFollowsTheFlagAndTheServicesItWasAppliedTo(t *testing.T) {
 		}
 	})
 	t.Run("a value it does not know is refused", func(t *testing.T) {
-		if err := ValidateAWSNLB("both"); err == nil {
-			t.Error("accepted 'both'")
+		if err := ValidateAWSNLB("nginx"); err == nil || !strings.Contains(err.Error(), "use traefik") {
+			t.Errorf("want the Traefik replacement, got %v", err)
 		}
-		for _, ok := range []string{"", "traefik", "nginx", "all", "none"} {
+		for _, ok := range []string{"", "traefik", "all", "none"} {
 			if err := ValidateAWSNLB(ok); err != nil {
 				t.Errorf("refused %q: %v", ok, err)
 			}

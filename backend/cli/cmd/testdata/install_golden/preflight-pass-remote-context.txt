@@ -23,7 +23,7 @@ Preflight: all checks passed. ✨
 
 -- stderr (0 bytes) --
 
--- engine (1700 bytes) --
+-- engine (1634 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -54,7 +54,6 @@ Preflight: all checks passed. ✨
     "EventStoreCheckpointTimeout": null,
     "TrustedProxies": null,
     "IngressController": "",
-    "DropLegacyIngress": false,
     "ValuesOverlay": null,
     "ResetValues": false,
     "Lwm2mIdentities": null,
@@ -77,7 +76,6 @@ Preflight: all checks passed. ✨
       "TsdbTargetTime": ""
     },
     "DcctlVersion": "1.9.0",
-    "RemoveLegacyIngress": false,
     "AWSNLB": "",
     "MQTTGateway": null,
     "AlertRouting": {

@@ -11,7 +11,7 @@ exit: 0
 
 -- stderr (0 bytes) --
 
--- engine (1695 bytes) --
+-- engine (1629 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -42,7 +42,6 @@ exit: 0
     "EventStoreCheckpointTimeout": null,
     "TrustedProxies": null,
     "IngressController": "",
-    "DropLegacyIngress": false,
     "ValuesOverlay": null,
     "ResetValues": false,
     "Lwm2mIdentities": null,
@@ -65,7 +64,6 @@ exit: 0
       "TsdbTargetTime": ""
     },
     "DcctlVersion": "1.9.0",
-    "RemoveLegacyIngress": false,
     "AWSNLB": "",
     "MQTTGateway": null,
     "AlertRouting": {

@@ -15,7 +15,6 @@ mock_provider "helm" {}
 variables {
   enable_gateway_api_crds = false
   enable_traefik          = true
-  enable_ingress_nginx    = false
 }
 
 run "one_replica_by_default" {

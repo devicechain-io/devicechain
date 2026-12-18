@@ -1555,7 +1555,7 @@ wait_for_api() {
     code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 \
       -X POST "$url" -H 'Content-Type: application/json' \
       -d '{"query":"{__typename}"}' 2>/dev/null || true)"
-    # 404 is a RETRY, not an answer. ingress-nginx serves its default backend —
+    # 404 is a RETRY, not an answer. the controller serves its default backend —
     # a 404 — until the Ingress route is admitted, so accepting it would return
     # success before anything routes to this area at all, which is precisely the
     # race this loop exists to absorb. The cost of being wrong is a wait that

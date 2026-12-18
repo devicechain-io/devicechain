@@ -628,10 +628,7 @@ func infraVarsIn(st *State, rootdir string) []string {
 	if monitoringSlim(st) {
 		vars = append(vars,
 			"monitoring_slim=true",
-			// Traefik's Service must be one a kind cluster can satisfy: a LoadBalancer stays
-			// <pending> and hangs the release's --wait. Which controller holds the node's host
-			// 80/443 is the front-end plan's (planClusterFrontEnd): only one can, and the cluster
-			// root refuses both asking.
+			// A LoadBalancer Service stays pending on kind.
 			"traefik_service_type=NodePort",
 		)
 		// Expose MQTT as a NodePort on the port the embedded kind config maps
@@ -640,7 +637,7 @@ func infraVarsIn(st *State, rootdir string) []string {
 		// out of the box — the same host-port treatment :80/:443 already get.
 		// Cloud leaves this 0 (ClusterIP only); a NodePort there would publish
 		// MQTT on every node IP. The gate is looksLocal — the same context-NAME
-		// heuristic that already sets ingress_use_host_port above, so a
+		// heuristic that drives Traefik host-port mode, so a
 		// false-positive here also visibly breaks ingress (a louder signal); and
 		// the broker still terminates TLS + runs the auth callout, so an exposed
 		// listener is not an open relay. A provider-based gate would be a stronger
@@ -654,8 +651,7 @@ func infraVarsIn(st *State, rootdir string) []string {
 			vars = append(vars, fmt.Sprintf("nats_mqtt_node_port=%d", port))
 		}
 	}
-	// Which ingress controllers the cluster root runs, planned by install from what the cluster
-	// runs now. Empty on every other path: the instance root declares none of them.
+	// Only install configures the cluster Gateway Service.
 	vars = append(vars, st.ClusterFrontEndVars...)
 	// The backup store's disk type, decided by install from the cluster's StorageClasses so the
 	// cluster root's plan does not depend on a value it could only read after apply.

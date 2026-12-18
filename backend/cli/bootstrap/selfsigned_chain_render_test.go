@@ -88,14 +88,9 @@ func renderIngressManifest(t *testing.T, controller string, tls map[string]inter
 	return manifest
 }
 
-// Both front ends take their certificate from the one Issuer, so both must get the chain.
-var frontEnds = []string{"nginx", "gateway"}
-
 func TestSelfSignedIngressIsACAChain(t *testing.T) {
 	t.Parallel()
-	for _, fe := range frontEnds {
-		t.Run(fe, func(t *testing.T) { t.Parallel(); checkSelfSignedChain(t, fe) })
-	}
+	checkSelfSignedChain(t, "gateway")
 }
 
 func checkSelfSignedChain(t *testing.T, controller string) {
@@ -157,9 +152,7 @@ func checkSelfSignedChain(t *testing.T, controller string) {
 
 func TestSelfSignedChainFollowsTheValuesAndOnlyThem(t *testing.T) {
 	t.Parallel()
-	for _, fe := range frontEnds {
-		t.Run(fe, func(t *testing.T) { t.Parallel(); checkChainFollowsValues(t, fe) })
-	}
+	checkChainFollowsValues(t, "gateway")
 }
 
 func checkChainFollowsValues(t *testing.T, controller string) {
@@ -185,33 +178,26 @@ func checkChainFollowsValues(t *testing.T, controller string) {
 	}
 }
 
-// Every cert-manager.io/issuer annotation, on the Ingress objects and on the Gateway, names the
-// Issuer the chart renders as the CA signer, and none names anything else. A front end whose
-// annotation named another Issuer would be issued by whatever that name resolves to.
+// The Gateway must name the chart\x27s CA signing Issuer.
 func TestEveryIssuerAnnotationNamesTheSigningIssuer(t *testing.T) {
 	t.Parallel()
-	for _, fe := range frontEnds {
-		t.Run(fe, func(t *testing.T) {
-			t.Parallel()
-			tls := map[string]interface{}{"enabled": true, "selfSigned": true}
-			manifest := renderIngressManifest(t, fe, tls)
-			var names []string
-			for line := range strings.SplitSeq(manifest, "\n") {
-				if _, v, ok := strings.Cut(strings.TrimSpace(line), "cert-manager.io/issuer:"); ok {
-					names = append(names, strings.TrimSpace(v))
-				}
-			}
-			if len(names) == 0 {
-				t.Fatal("no cert-manager.io/issuer annotation rendered: the test would pass over nothing")
-			}
-			for _, n := range names {
-				if n != "devicechain-selfsigned-signer" {
-					t.Errorf("annotation names %q, want the signing Issuer devicechain-selfsigned-signer", n)
-				}
-			}
-			if _, ok := renderIssuerChain(t, fe, tls)["Issuer/devicechain-selfsigned-signer"]; !ok {
-				t.Error("the annotated Issuer is not rendered")
-			}
-		})
+	tls := map[string]interface{}{"enabled": true, "selfSigned": true}
+	manifest := renderIngressManifest(t, "gateway", tls)
+	var names []string
+	for line := range strings.SplitSeq(manifest, "\n") {
+		if _, v, ok := strings.Cut(strings.TrimSpace(line), "cert-manager.io/issuer:"); ok {
+			names = append(names, strings.TrimSpace(v))
+		}
+	}
+	if len(names) == 0 {
+		t.Fatal("no cert-manager.io/issuer annotation rendered: the test would pass over nothing")
+	}
+	for _, n := range names {
+		if n != "devicechain-selfsigned-signer" {
+			t.Errorf("annotation names %q, want the signing Issuer devicechain-selfsigned-signer", n)
+		}
+	}
+	if _, ok := renderIssuerChain(t, "gateway", tls)["Issuer/devicechain-selfsigned-signer"]; !ok {
+		t.Error("the annotated Issuer is not rendered")
 	}
 }

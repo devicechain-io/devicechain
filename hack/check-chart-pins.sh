@@ -20,7 +20,7 @@
 #  2. Two bootstraps of the same commit install different software, so "it worked
 #     yesterday" stops being evidence about anything.
 #  3. Several of these modules are sized against chart INTERNALS — the nats module's
-#     config-checksum template and helm timeout, the ingress-nginx module's snippet
+#     config-checksum template and helm timeout, Traefik's request-timeout
 #     and risk-level values, the cert-manager module's CRD-install value, the
 #     monitoring module's install-once CRDs. Those were verified at a version.
 #     Upstream moving underneath them surfaces as an admission rejection or an
@@ -81,7 +81,7 @@ tofu_root=deploy/opentofu
 #
 # 🔴 THIS GATE FAILS GREEN, WHICH IS WHY THE FILE LIST MATTERS MORE HERE THAN THE
 # LOGIC. It hardcoded $tofu_root/main.tf and $tofu_root/variables.tf by NAME. The
-# prerequisite charts — ingress-nginx, cert-manager, CNPG, kube-prometheus-stack —
+# prerequisite charts — Traefik, cert-manager, CNPG, kube-prometheus-stack —
 # are exactly the ones a cluster-prerequisite root would own, so the first thing a
 # root split does is move their pins out of the two files this check reads. It
 # would then scan a main.tf that instantiates none of them, find nothing to

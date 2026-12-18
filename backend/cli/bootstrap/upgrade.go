@@ -741,7 +741,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	fmt.Printf("  %s %s\n", color.WhiteString("Operator:"),
 		color.GreenString("unchanged — the cluster's, already at this release"))
 	sayUpgradeInfrastructure(st, opts)
-	fmt.Printf("  %s %s\n", color.WhiteString("Front end:"), color.GreenString(sayFrontEnd(st)))
+	fmt.Printf("  %s %s\n", color.WhiteString("Front end:"), color.GreenString(frontEndGateway))
 	sayUpgradeCredentialsKept(st, opts)
 	sayIdentityIntroduced(out(ctx), st)
 	sayAreaLoginsIntroduced(out(ctx), st)
@@ -814,13 +814,6 @@ func sayUpgradeInfrastructure(st *State, opts UpgradeOptions) {
 // Its own function so what it says can be tested: Upgrade itself needs a cluster.
 func sayUpgradeDryRun(st *State) {
 	fmt.Println()
-	if st.IngressControllerChange {
-		if st.IngressControllerOverride == "" {
-			wouldDo("clear the front-end choice recorded in the instance declaration (decide from the cluster again)")
-		} else {
-			wouldDo("record front end " + st.IngressControllerOverride + " in the instance declaration, so later upgrades keep it")
-		}
-	}
 	if st.AreaChange != nil && len(st.AreaChange.Added) > 0 {
 		wouldDo("deploy " + strings.Join(st.AreaChange.Added, ", ") + " at the version the instance is on")
 	}
@@ -1165,9 +1158,6 @@ func setUpgradeAnnotations(a map[string]string, st *State) error {
 	}
 	if st.DevAllowEgressChange {
 		setOrDelete(a, AnnotationDevAllowEgress, strings.Join(st.DevAllowEgress, ","))
-	}
-	if st.IngressControllerChange {
-		setOrDelete(a, AnnotationIngressController, st.IngressControllerOverride)
 	}
 	return nil
 }

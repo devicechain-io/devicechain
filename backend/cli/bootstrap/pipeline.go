@@ -120,29 +120,9 @@ type State struct {
 	// plain HTTP instead of a self-signed cert. See Options for the UX rationale.
 	IngressHost string
 	NoTLS       bool
-	// IngressControllerOverride is --ingress-controller as given ("" decides from the cluster)
-	// and DropLegacyIngress is `dcctl upgrade --drop-legacy-ingress`. IngressController and
-	// LegacyIngress are what the run settled (settleFrontEnd) and helmValues renders: which
-	// front end serves the host, and whether the Ingress objects are rendered beside the
-	// Gateway while DNS moves. An empty IngressController renders the Gateway, the default.
-	IngressControllerOverride string
-	DropLegacyIngress         bool
-	IngressController         string
-	LegacyIngress             bool
-	// GatewayTLSSecret is the certificate Secret the Gateway names (ingress.gateway.tlsSecretName):
-	// empty for the chart's own. It is the existing Gateway's, kept for good, or the new name while
-	// an instance moves off its Ingress objects. See gatewaySecretFor.
+	// GatewayTLSSecret preserves the existing Gateway certificate on upgrade.
 	GatewayTLSSecret string
-	// IngressControllerRecorded is the front-end choice the instance's declaration records
-	// (AnnotationIngressController), and IngressControllerChange says this run's flag changes it.
-	IngressControllerRecorded string
-	IngressControllerChange   bool
-	// Remember Traefik discovery for the upgrade notice without probing the cluster again.
-	gatewayClassAvailable bool
-	// RemoveLegacyIngress is `dcctl install --remove-legacy-ingress`, and ClusterFrontEndVars
-	// the cluster root's controller settings the install planned from what the cluster runs
-	// (planClusterFrontEnd). Only install sets them; infraVars emits them when present.
-	RemoveLegacyIngress bool
+	// ClusterFrontEndVars preserves Traefik Service settings on install.
 	ClusterFrontEndVars []string
 	// AWSNLB is `dcctl install --aws-nlb`; see awsNLBPlan.
 	AWSNLB string

@@ -714,20 +714,6 @@ module "cnpg" {
   depends_on = [module.cert_manager]
 }
 
-# NGINX ingress controller — the L7 entry point fronting the GraphQL/HTTP surface
-# (ADR-002). The Ingress resource itself is rendered by the Helm chart.
-module "ingress_nginx" {
-  source = "../modules/ingress-nginx"
-  count  = var.enable_ingress_nginx ? 1 : 0
-
-  namespace     = var.ingress_nginx_namespace
-  chart_version = var.ingress_nginx_chart_version
-  ingress_class = var.ingress_class
-  use_host_port = var.ingress_use_host_port
-  aws_nlb       = var.ingress_nginx_aws_nlb
-  replicas      = var.ingress_nginx_replicas > 0 ? var.ingress_nginx_replicas : (var.ha ? 2 : 1)
-}
-
 # cert-manager — issues/renews the ingress TLS certificates (ADR-002). The Issuer
 # is rendered by the Helm chart once these CRDs exist.
 module "cert_manager" {
@@ -767,9 +753,7 @@ module "gateway_api_crds" {
   accept_unversioned_crds = var.gateway_api_accept_unversioned_crds
 }
 
-# Traefik -- the Gateway API controller that replaces ingress-nginx (G15). Installed NEXT
-# TO ingress-nginx in this release; the instance chart's Gateway and the move off the
-# legacy Ingress come later.
+# Traefik serves the instance chart through the Gateway API.
 module "traefik" {
   source = "../modules/traefik"
   count  = local.traefik_on ? 1 : 0
@@ -793,93 +777,18 @@ module "traefik" {
   depends_on = [module.gateway_api_crds]
 }
 
-# Removing ingress-nginx while an Ingress of its class remains. Dropping the module block
-# DESTROYS the controller and leaves every Ingress it served in place and unserved, so each
-# host they carry answers nothing. Same shape as the guards above: it lives in the root, so
-# a raw apply cannot bypass it, and the escape is a variable that names what is being given up.
-#
-# Fires only when this cluster HAS the controller this root installs (its Helm release
-# record is in its namespace) and the module is being turned off. A cluster that never had it,
-# or whose operator brought their own under a release of another name, passes.
-data "kubernetes_resources" "ingress_nginx_release" {
+# Applying this root over a v1.18 state would otherwise destroy the old Helm release.
+data "kubernetes_resources" "legacy_ingress_release" {
   api_version    = "v1"
   kind           = "Secret"
-  namespace      = var.ingress_nginx_namespace
   label_selector = "owner=helm,name=ingress-nginx"
 }
 
-data "kubernetes_resources" "ingresses_of_the_nginx_class" {
-  api_version = "networking.k8s.io/v1"
-  kind        = "Ingress"
-}
-
-# An Ingress that names no class is served by whichever IngressClass is the cluster default, so
-# when ingress-nginx's class is the default those Ingresses are its too.
-data "kubernetes_resources" "ingress_classes" {
-  api_version = "networking.k8s.io/v1"
-  kind        = "IngressClass"
-}
-
-locals {
-  ingress_nginx_installed = length(data.kubernetes_resources.ingress_nginx_release.objects) > 0
-  nginx_is_default_class = anytrue([
-    for c in data.kubernetes_resources.ingress_classes.objects :
-    try(c.spec.controller, "") == "k8s.io/ingress-nginx" &&
-    try(c.metadata.annotations["ingressclass.kubernetes.io/is-default-class"], "") == "true"
-  ])
-  ingresses_on_nginx = [
-    for o in data.kubernetes_resources.ingresses_of_the_nginx_class.objects :
-    "${o.metadata.namespace}/${o.metadata.name}"
-    if(try(o.spec.ingressClassName, "") == var.ingress_class ||
-      try(o.metadata.annotations["kubernetes.io/ingress.class"], "") == var.ingress_class ||
-      (local.nginx_is_default_class &&
-        try(o.spec.ingressClassName, "") == "" &&
-    try(o.metadata.annotations["kubernetes.io/ingress.class"], "") == "")) &&
-    # cert-manager's HTTP-01 solver Ingress lives for one challenge and is nobody's host: it does
-    # not hold the removal up (and the controller going away ends the challenge, which retries).
-    try(o.metadata.labels["acme.cert-manager.io/http01-solver"], "") != "true" &&
-    # Grafana's own Ingress is this root's, and moves to Traefik in the same apply: but only
-    # while this root manages monitoring, and only the one this release (the module's default
-    # name) created. Anyone else's Ingress in that namespace still blocks the removal.
-    !(var.enable_monitoring &&
-      o.metadata.namespace == var.monitoring_namespace &&
-      try(o.metadata.labels["app.kubernetes.io/name"], "") == "grafana" &&
-    try(o.metadata.labels["app.kubernetes.io/instance"], "") == "kube-prometheus-stack")
-  ]
-}
-
-resource "terraform_data" "ingress_nginx_removal_guard" {
-  input = [var.enable_ingress_nginx, local.ingresses_on_nginx]
-
+resource "terraform_data" "gateway_cutover_required" {
   lifecycle {
     precondition {
-      condition     = var.enable_ingress_nginx || !local.ingress_nginx_installed || length(local.ingresses_on_nginx) == 0 || var.allow_ingress_nginx_removal
-      error_message = <<-EOT
-        This apply would REMOVE ingress-nginx, and ${length(local.ingresses_on_nginx)} Ingress object(s) of its class
-        (${var.ingress_class}) still exist:
-
-          ${join("\n          ", local.ingresses_on_nginx)}
-
-        Removing the controller leaves them in place, unserved: every host they carry stops
-        answering and nothing reports a fault. Move them to the Gateway API front end first
-        (dcctl upgrade <instance> --drop-legacy-ingress, after the DNS for the host points at
-        the new controller), and apply again once none is left.
-
-        To remove the controller anyway, set allow_ingress_nginx_removal = true.
-      EOT
-    }
-  }
-}
-
-# Two controllers cannot both hold a node's host ports. Refused here, at PLAN time, rather
-# than discovered as a Pending pod and an apply that times out.
-resource "terraform_data" "host_port_exclusive" {
-  input = [var.enable_ingress_nginx && var.ingress_use_host_port, var.enable_traefik && var.traefik_use_host_port]
-
-  lifecycle {
-    precondition {
-      condition     = !(var.enable_ingress_nginx && var.ingress_use_host_port && var.enable_traefik && var.traefik_use_host_port)
-      error_message = "ingress-nginx (ingress_use_host_port) and Traefik (traefik_use_host_port) cannot both bind the node's host 80/443. Leave traefik_use_host_port false while ingress-nginx is installed: Traefik is then reachable on its NodePort, and the swap to host ports is a separate step."
+      condition     = length(data.kubernetes_resources.legacy_ingress_release.objects) == 0
+      error_message = "Complete the migration to Traefik and the Gateway API with v1.18 before applying this root. Remove the ingress-nginx Helm release using the v1.18 cluster root after moving traffic and removing its Ingress objects."
     }
   }
 }
@@ -918,18 +827,7 @@ module "monitoring" {
   grafana_oauth_api_url       = var.monitoring_grafana_oauth_api_url
   grafana_root_url            = var.monitoring_grafana_root_url
   grafana_ingress_host        = var.monitoring_grafana_ingress_host
-  # The /grafana Ingress follows whichever controller is serving: ingress-nginx while it is
-  # installed, Traefik once it is gone. Traefik serves plain Ingress objects of its own class.
-  ingress_class = var.enable_ingress_nginx ? var.ingress_class : (local.traefik_on ? module.traefik[0].ingress_class : var.ingress_class)
-
-  # When SSO is on, the monitoring stack ships a /grafana Ingress, which the
-  # ingress-nginx admission webhook must validate. Both installs otherwise run in
-  # parallel, so the webhook can still be unreachable (connection refused) when the
-  # Grafana ingress is created. Serialize monitoring after ingress-nginx — whose
-  # helm_release waits for the controller (and thus its admission endpoint) to be
-  # ready. The app services avoid this naturally: their ingresses are created in the
-  # later helm step, after this apply completes.
-  depends_on = [module.ingress_nginx]
+  ingress_class               = local.traefik_on ? module.traefik[0].ingress_class : var.ingress_class
 }
 
 # 🔴 THE VOLUMESNAPSHOTCLASS, CHECKED AT PLAN TIME. A class that is not there, or

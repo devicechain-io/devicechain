@@ -171,10 +171,7 @@ nunca bloquean Continue.
   Las entradas heredadas `auth-provider` nunca se ejecutan.
 - **Registros.** Solo se comprueban los repositorios de charts de los componentes que instala este
   plan, así que Compact (que deja fuera la monitorización) y las opciones de monitorización y de
-  CloudNativePG del panel Advanced cambian la lista. Los charts de los controladores de ingress
-  siguen al clúster: siempre el de Traefik, y el de ingress-nginx cuando el clúster ya ejecuta
-  ingress-nginx (que la instalación conserva salvo que se indique `--remove-legacy-ingress`), según
-  las IngressClasses del clúster.
+  CloudNativePG del panel Advanced cambian la lista. Siempre se comprueba el repositorio de charts de Traefik.
 - **Proxies.** Estas comprobaciones nunca pasan por un proxy. Cuando hay uno configurado, para el
   contexto o en el entorno (`HTTPS_PROXY` y similares), las filas que pasarían por él se leen como
   `NOT CHECKED`.

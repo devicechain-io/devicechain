@@ -242,11 +242,6 @@ func settleMQTTExposurePrereqs(ctx context.Context, st *State) error {
 	if st.MQTTExposure == "" || st.MQTTExposure == MQTTExposureNone {
 		return nil
 	}
-	if st.MQTTExposure == MQTTExposureGateway && st.IngressController != frontEndGateway {
-		return fmt.Errorf("--mqtt-exposure gateway carries MQTT through the instance's Gateway, and this instance is served by %q. "+
-			"Move it to the Gateway front end first (--ingress-controller gateway), or use --mqtt-exposure loadbalancer",
-			st.IngressController)
-	}
 	dyn, _, typed, err := kubeClients(st.KubeContext)
 	if err != nil {
 		return fmt.Errorf("checking the cluster for --mqtt-exposure: %w", err)
@@ -332,7 +327,6 @@ func mqttGatewayPlan(ctx context.Context, typed kubernetes.Interface, dyn dynami
 	}
 	if open && !want {
 		// 🔴 CLOSING THE PORT IS REFUSED WHILE AN INSTANCE ROUTES THROUGH IT, the way
-		// --remove-legacy-ingress is refused while an Ingress object names the class it removes.
 		if err := refuseClosingMQTTGateway(ctx, dyn); err != nil {
 			return nil, nil, err
 		}

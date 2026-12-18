@@ -144,11 +144,6 @@ func TestKubeRequestPermitted(t *testing.T) {
 		{plain, "POST", "https://api.example:6443" + ssrPath, true},
 		{prefixed, "POST", "https://rancher.example/k8s/clusters/c-1" + ssarPath, true},
 		{prefixed, "GET", "https://rancher.example/k8s/clusters/c-1/version", true},
-		{plain, "GET", "https://api.example:6443" + ingressClassesPath, true},
-		{prefixed, "GET", "https://rancher.example/k8s/clusters/c-1" + ingressClassesPath, true},
-		{plain, "POST", "https://api.example:6443" + ingressClassesPath, false},
-		{plain, "DELETE", "https://api.example:6443" + ingressClassesPath, false},
-		{plain, "GET", "https://api.example:6443" + ingressClassesPath + "/nginx", false},
 		{plain, "GET", "https://api.example:6443/apis/networking.k8s.io/v1/ingresses", false},
 
 		{plain, "POST", "https://api.example:6443" + proxySSAR, false},
@@ -187,7 +182,7 @@ func TestKubeRequestPermitted(t *testing.T) {
 func TestKubeRequestPermittedRefusesQueries(t *testing.T) {
 	server, _ := url.Parse("https://api.example:6443")
 	for _, r := range []struct{ method, path string }{
-		{"GET", "/version"}, {"GET", ingressClassesPath}, {"POST", ssarPath}, {"POST", ssrPath},
+		{"GET", "/version"}, {"POST", ssarPath}, {"POST", ssrPath},
 	} {
 		for _, q := range []string{"?watch=true", "?watch=1", "?follow=true", "?limit=1", "?unknown=x", "?",
 			"?timeout=15s&watch=true", "?watch=true&timeout=15s", "?timeout=15s&timeout=1s", "?timeout=soon", "?timeout="} {

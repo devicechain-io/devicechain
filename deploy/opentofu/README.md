@@ -21,7 +21,6 @@ these modules, passing its cluster credentials to the providers.
 | Relational Postgres | `cnpg-cluster` module — a CloudNativePG `Cluster` (`dc-rdb`) | `dc-postgresql.dc-system:5432` |
 | TimescaleDB (event store) — instance root | `cnpg-cluster` module — a CloudNativePG `Cluster` (`dc-tsdb`) | `dc-timescaledb-single.dci-<instance-id>:5432` |
 | Traefik + Gateway API (default) | `traefik` Helm chart, pinned, and Gateway API CRDs | GatewayClass `traefik`, namespace `traefik` |
-| NGINX ingress controller (legacy, off by default) | `ingress-nginx` Helm chart, pinned | IngressClass `nginx` |
 | cert-manager (+ CRDs) | `cert-manager` Helm chart, pinned | namespace `cert-manager` |
 | Observability (Prometheus/Grafana/Alertmanager) | `kube-prometheus-stack` Helm chart, pinned | namespace `monitoring` |
 | CloudNativePG operator (+ CRDs) | `cloudnative-pg` Helm chart, pinned | namespace `cnpg-system` |
@@ -158,14 +157,8 @@ rendered by the Helm chart (it knows the enabled functional areas) — set
 `ingress.enabled=true` there. Both are toggleable (`enable_traefik`,
 `enable_cert_manager`) if the cluster already has them.
 
-**Gateway API + Traefik** (the controller that replaces ingress-nginx) are **on by default**
-(`enable_gateway_api_crds`, `enable_traefik`). Next to an ingress-nginx that is already installed
-they run beside it, which is left exactly as it is. `enable_ingress_nginx` is **deprecated and off by
-default**, so a fresh cluster never gets the retired controller; `dcctl install` sets it `true`
-for a cluster that already has ingress-nginx, so that cluster keeps serving it. Removing a
-controller that is there is guarded: the root refuses `enable_ingress_nginx=false` over a cluster
-that has ingress-nginx while any Ingress of its class remains, unless `allow_ingress_nginx_removal`
-is set (dcctl sets it, after its own check, for `dcctl install --remove-legacy-ingress`).
+**Gateway API and Traefik** are on by default (`enable_gateway_api_crds` and `enable_traefik`).
+If you disable Traefik and serve Grafana with another controller, set `ingress_class` to that controller’s IngressClass.
 `gateway-api-crds` installs the v1.6.3 standard-channel CRDs only when the
 cluster has none. A set that is not ours is accepted and never written when it holds the CRDs
 Traefik needs at v1.5.1 or newer (a floor that is provisional until measured on GKE); otherwise
@@ -176,8 +169,6 @@ failure here would block every other cluster prerequisite. The CRDs carry
 CRDs (it crash-loops with the shim on and no CRDs). `traefik` takes its edge read timeout from
 `traefik_max_artifact_bytes` (the OTA upload window plus a minute), so raise that before raising an
 instance's `updates.maxArtifactBytes`. Only one controller can hold a node's host 80/443: on kind
-Traefik stays on its NodePort while ingress-nginx owns the host ports and takes them when
-ingress-nginx is removed (`traefik_use_host_port` and `ingress_use_host_port` together are refused).
 
 The monitoring stack installs the Prometheus Operator CRDs the DeviceChain chart's
 ServiceMonitors / PrometheusRule / dashboard ConfigMaps depend on, so it applies

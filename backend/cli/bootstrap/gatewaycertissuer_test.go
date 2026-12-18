@@ -121,7 +121,7 @@ func TestGatewayCertificateIssuerProblem(t *testing.T) {
 
 // 🔴 THE REPORTED DEFECT, THROUGH THE REAL READS. A Certificate that is Ready and controlled by
 // the Gateway, whose Secret holds a self-signed leaf, passed the gate before it looked at the
-// Secret. It must now refuse --drop-legacy-ingress, say why and what to do, and accept the same
+// Secret. The certificate wait reports the problem and accepts the same
 // cluster once the Secret holds a certificate the CA signed.
 func TestAReadyCertificateSignedByTheWrongIssuerIsNotUsable(t *testing.T) {
 	const secret = "devicechain-tls-gateway"
@@ -137,28 +137,13 @@ func TestAReadyCertificateSignedByTheWrongIssuerIsNotUsable(t *testing.T) {
 		!strings.Contains(vs[0].Why, "kubectl -n dci-prod delete secret "+secret) {
 		t.Fatalf("a Ready Certificate over a self-signed leaf was accepted, or refused without the fix: %+v", vs)
 	}
-	err = refuseUnlessGatewayCertificatesReady(vs, true, "--drop-legacy-ingress is refused", "remedy")
-	if err == nil || !strings.Contains(err.Error(), "self-signed") {
-		t.Fatalf("the drop gate did not refuse: %v", err)
-	}
-
-	// The wait that follows an upgrade says the same, rather than reporting the Gateway ready.
-	prevT, prevP, prevL := gatewayCertTimeout, gatewayCertPoll, gatewayCertLegacyTimeout
-	gatewayCertTimeout, gatewayCertPoll, gatewayCertLegacyTimeout = 50*time.Millisecond, 5*time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { gatewayCertTimeout, gatewayCertPoll, gatewayCertLegacyTimeout = prevT, prevP, prevL })
-	st := compactState(false)
-	st.Instance, st.IngressController, st.GatewayTLSSecret = "prod", frontEndGateway, secret
-	st.LegacyIngress = true
-	out := captureStdout(t, func() {
-		err = waitForGatewayCertificate(t.Context(), newFakeCertDynamic(gw, &ready, stale), st)
-	})
-	if err != nil || !strings.Contains(out, "self-signed") {
-		t.Fatalf("the window's wait should warn naming the issuer (err=%v):\n%s", err, out)
-	}
-	st.LegacyIngress = false
+	prevT, prevP := gatewayCertTimeout, gatewayCertPoll
+	gatewayCertTimeout, gatewayCertPoll = 50*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { gatewayCertTimeout, gatewayCertPoll = prevT, prevP })
+	st := &State{Instance: "prod", GatewayTLSSecret: secret}
 	if err = waitForGatewayCertificate(t.Context(), newFakeCertDynamic(gw, &ready, stale), st); err == nil ||
 		!strings.Contains(err.Error(), "self-signed") {
-		t.Fatalf("outside the window the wait must fail naming the issuer: %v", err)
+		t.Fatalf("the wait must fail naming the issuer: %v", err)
 	}
 
 	// The counterweight: the same objects with a CA-signed Secret pass.

@@ -81,7 +81,7 @@ func TestOnlyReleasesInstalledFromOurChartAreClaimed(t *testing.T) {
 		{Name: "dc-alpha", Chart: chartNamed(helmChartName)},
 		{Name: "dc", Chart: chartNamed(helmChartName)},
 		{Name: "dc-nats", Chart: chartNamed("nats")},
-		{Name: "ingress-nginx", Chart: chartNamed("ingress-nginx")},
+		{Name: "traefik", Chart: chartNamed("traefik")},
 		{Name: "dc-broken", Chart: &chart.Chart{}},
 		{Name: "dc-chartless", Chart: nil},
 		nil,
@@ -159,8 +159,8 @@ func TestTheReaderFindsBothTheRenamedAndTheLegacyRelease(t *testing.T) {
 	// The negative control for the two above: a cluster holding nothing of ours reads as
 	// empty, or the boundary would refuse the first bootstrap of every cluster.
 	cfg, _ := inMemoryHelm(t, &release.Release{
-		Name: "ingress-nginx", Version: 1, Namespace: helmReleaseNamespace,
-		Info: &release.Info{Status: release.StatusDeployed}, Chart: chartNamed("ingress-nginx"),
+		Name: "traefik", Version: 1, Namespace: helmReleaseNamespace,
+		Info: &release.Info{Status: release.StatusDeployed}, Chart: chartNamed("traefik"),
 	})
 	ids, err := deviceChainReleases(cfg)
 	if err != nil || len(ids) != 0 {

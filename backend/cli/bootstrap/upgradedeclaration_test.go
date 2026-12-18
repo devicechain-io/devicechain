@@ -113,7 +113,6 @@ func TestAnUpgradeRecordsEveryChoiceInOneWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	before.Annotations[AnnotationValuesOverlay] = old
-	before.Annotations[AnnotationIngressController] = frontEndNginx
 	before.Annotations["someone.example.com/note"] = "mine"
 	obj, err := instanceToUnstructured(before)
 	if err != nil {
@@ -131,7 +130,6 @@ func TestAnUpgradeRecordsEveryChoiceInOneWrite(t *testing.T) {
 			st := planned(version)
 			st.ValuesOverlay = overlay(true)
 			st.DevAllowEgress, st.DevAllowEgressChange = []string{"10.0.0.0/8"}, true
-			st.IngressControllerChange = true // back to the default: the record is removed
 			if err := recordUpgradedVersion(t.Context(), dyn, "prod", st); err != nil {
 				t.Fatal(err)
 			}
@@ -153,9 +151,6 @@ func TestAnUpgradeRecordsEveryChoiceInOneWrite(t *testing.T) {
 			}
 			if got := DevAllowEgressOf(inst); !slices.Equal(got, st.DevAllowEgress) {
 				t.Errorf("egress allowance = %v", got)
-			}
-			if got, has := inst.Annotations[AnnotationIngressController]; has {
-				t.Errorf("the front-end choice was not cleared: %q", got)
 			}
 			if inst.Annotations[AnnotationEnvelopesEnabledAt] == "" {
 				t.Error("turning envelopes on left no record")

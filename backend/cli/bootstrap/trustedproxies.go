@@ -25,7 +25,7 @@ import (
 // stranger sending a few junk bodies a second then answers 429 to every device on the
 // instance, which is exactly the lever the per-source design exists to deny. Naming the
 // controller's range makes the services believe the X-Forwarded-For header it writes (the
-// real TCP peer: ingress-nginx with use-forwarded-headers left OFF, Traefik with no trusted IPs of its
+// real TCP peer: Traefik with no trusted IPs of its
 // own, both of which replace what a client sent) and key on the device.
 //
 // The range is the cluster's POD range, read from the nodes: every ingress controller pod is

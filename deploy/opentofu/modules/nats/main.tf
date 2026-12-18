@@ -530,11 +530,11 @@ variable "mqtt_node_port" {
     no Service claiming node port 31883 that host map forwards to an empty node port
     and resets — a device client sees "network Error: EOF". Setting this to that node
     port creates a dedicated NodePort Service for :1883 so the host map lands on the
-    broker, exactly as :80/:443 land on ingress-nginx's NodePort.
+    broker, exactly as :80/:443 land on Traefik's Service.
 
     0 = disabled (the CLOUD default): a NodePort would publish MQTT on every node IP,
     which is not wanted off a single-node dev box. dcctl sets 31883 on a local
-    context (mirroring ingress_use_host_port), matching the kind host map; leave it 0
+    context (mirroring traefik_use_host_port), matching the kind host map; leave it 0
     everywhere else. The broker still terminates TLS and runs the auth callout, so
     the port is not an open relay even when exposed.
   EOT
@@ -1730,7 +1730,7 @@ resource "helm_release" "nats" {
 #     (component=nats) and container-port name ("mqtt"). var.chart_version defaults to
 #     latest; a future chart that relabels the pods or renames the port would leave
 #     this Service with no endpoints. Pinning chart_version is the durable guard.
-#   - node_port is FIXED (it must equal the kind host map). ingress-nginx also takes
+#   - node_port is FIXED (it must equal the kind host map). Traefik also takes
 #     NodePorts but lets the API server assign them dynamically from 30000-32767, so
 #     there is a small chance it grabs this port first on a fresh cluster and this
 #     apply fails "already allocated". Rare, but if it recurs, pin ingress's NodePorts.

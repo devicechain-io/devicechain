@@ -57,7 +57,7 @@ type Choices struct {
 	Registry            string
 	ImageVersion        string
 	Build               bool
-	RemoveLegacy        bool
+	IngressController   string
 	AWSNLB              string
 	MQTTGateway         bool
 	Help                bool
@@ -115,6 +115,9 @@ func (p Prepared) ResolveWithReader(readFile func(string) ([]byte, error)) (Plan
 // reading them. It does not touch a cluster. Notice
 // receives the legacy plain messages at their original positions; screens use nil.
 func (c Choices) Prepare(version string, notice func(string)) (Prepared, error) {
+	if err := bootstrap.ValidateFrontEnd(c.IngressController); err != nil {
+		return Prepared{}, err
+	}
 	c = c.Clone()
 	original := c.Clone()
 	if notice == nil {
@@ -302,10 +305,9 @@ func (c Choices) options(dest *bootstrap.BackupDestination, restore bootstrap.Re
 		Restore:                  restore,
 		DcctlVersion:             version,
 
-		RemoveLegacyIngress: c.RemoveLegacy,
-		AWSNLB:              c.AWSNLB,
-		MQTTGateway:         optionalBool(c.Given.Has("mqtt-gateway"), c.MQTTGateway),
-		AlertRouting:        alerts,
+		AWSNLB:       c.AWSNLB,
+		MQTTGateway:  optionalBool(c.Given.Has("mqtt-gateway"), c.MQTTGateway),
+		AlertRouting: alerts,
 	}, nil
 }
 

@@ -94,10 +94,6 @@ type InstallOptions struct {
 	// bootstrap` carries that half.
 	Restore      RestorePlan
 	DcctlVersion string
-	// RemoveLegacyIngress removes ingress-nginx from a cluster that has it, once no Ingress
-	// object names its class (planClusterFrontEnd refuses otherwise). Without it an install
-	// leaves ingress-nginx serving and installs Traefik beside it.
-	RemoveLegacyIngress bool
 	// AWSNLB asks for an AWS Network Load Balancer on the ingress controllers' LoadBalancer Services
 	// (EKS): see awsNLBPlan.
 	AWSNLB string
@@ -598,7 +594,6 @@ func installState(binding ClusterBinding, provider string, opts InstallOptions) 
 		MaxConnections:           opts.MaxConnections,
 		RelationalStoreMaxWALMiB: opts.RelationalStoreMaxWALMiB,
 		Restore:                  opts.Restore,
-		RemoveLegacyIngress:      opts.RemoveLegacyIngress,
 		AWSNLB:                   opts.AWSNLB,
 		MQTTGateway:              opts.MQTTGateway,
 		AlertRouting:             opts.AlertRouting,

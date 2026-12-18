@@ -329,7 +329,7 @@ run "kind_side_by_side_is_a_node_port_with_no_host_port" {
 
   assert {
     condition     = !can(yamldecode(helm_release.traefik.values[0]).ports.web.hostPort)
-    error_message = "without use_host_port the controller must not bind the node's 80/443, which ingress-nginx may hold"
+    error_message = "without use_host_port the controller must not bind the node's 80/443"
   }
 }
 

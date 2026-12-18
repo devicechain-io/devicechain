@@ -15,7 +15,7 @@ import (
 )
 
 // Resolve numeric Gateway backends through their Services, then allow only the
-// public port names. Ingress backends already use names.
+// public port names.
 func publicBackendPort(name string, port interface{}, services map[string]map[string]string) bool {
 	p := fmt.Sprint(port)
 	if p == fmt.Sprint(core.OpsPort) {
@@ -51,104 +51,94 @@ func TestPublicBackendPortRejectsOps(t *testing.T) {
 
 func TestRenderedOperationsStayOffPublicRoutes(t *testing.T) {
 	for _, profile := range []string{"default", "full", "telemetry", "ingest-only"} {
-		for _, controller := range []string{"nginx", "gateway"} {
-			t.Run(profile+"/"+controller, func(t *testing.T) {
-				t.Parallel()
-				manifest, err := renderChart(t, map[string]interface{}{
-					"profile":       profile,
-					"ingress":       map[string]interface{}{"enabled": true, "controller": controller},
-					"networkPolicy": map[string]interface{}{"enabled": profile == "full"},
-					"instance": map[string]interface{}{"areaDatabaseSecrets": namedAreaLoginSecrets("dctest"),
-						// A broker that authenticates: the chart refuses automation, which profile full
-						// ships, onto one that does not.
-						"config": map[string]interface{}{"infrastructure": map[string]interface{}{
-							"nats": map[string]interface{}{"auth": map[string]interface{}{"areaLogins": true}},
-						}},
-					},
-				})
-				require.NoError(t, err)
-				var docs []map[string]interface{}
-				services := map[string]map[string]string{}
-				serviceOps := 0
-				for _, raw := range splitManifests(manifest) {
-					var obj map[string]interface{}
-					require.NoError(t, yaml.Unmarshal([]byte(raw), &obj))
-					if len(obj) == 0 {
-						continue
-					}
-					docs = append(docs, obj)
-					if obj["kind"] != "Service" {
-						continue
-					}
-					name := obj["metadata"].(map[string]interface{})["name"].(string)
-					services[name] = map[string]string{}
-					walkRendered("", obj["spec"], func(_ string, m map[string]interface{}) {
-						if p, ok := m["port"]; ok {
-							n := fmt.Sprint(m["name"])
-							services[name][fmt.Sprint(p)] = n
-							if n == "ops" {
-								serviceOps++
-								require.EqualValues(t, core.OpsPort, p)
-								require.Equal(t, "ops", m["targetPort"])
-							}
-						}
-					}, nil)
+		t.Run(profile, func(t *testing.T) {
+			t.Parallel()
+			manifest, err := renderChart(t, map[string]interface{}{
+				"profile":       profile,
+				"ingress":       map[string]interface{}{"enabled": true},
+				"networkPolicy": map[string]interface{}{"enabled": profile == "full"},
+				"instance": map[string]interface{}{"areaDatabaseSecrets": namedAreaLoginSecrets("dctest"),
+					// A broker that authenticates: the chart refuses automation, which profile full
+					// ships, onto one that does not.
+					"config": map[string]interface{}{"infrastructure": map[string]interface{}{
+						"nats": map[string]interface{}{"auth": map[string]interface{}{"areaLogins": true}},
+					}},
+				},
+			})
+			require.NoError(t, err)
+			var docs []map[string]interface{}
+			services := map[string]map[string]string{}
+			serviceOps := 0
+			for _, raw := range splitManifests(manifest) {
+				var obj map[string]interface{}
+				require.NoError(t, yaml.Unmarshal([]byte(raw), &obj))
+				if len(obj) == 0 {
+					continue
 				}
-				routes, probes, monitors, opsPorts, policies := 0, 0, 0, 0, 0
-				for _, obj := range docs {
-					kind := fmt.Sprint(obj["kind"])
-					name := fmt.Sprint(obj["metadata"].(map[string]interface{})["name"])
-					walkRendered("", obj, func(path string, m map[string]interface{}) {
-						if kind == "Ingress" && strings.HasSuffix(path, ".backend.service") {
-							routes++
-							p := m["port"].(map[string]interface{})
-							port := p["name"]
-							if port == nil {
-								port = p["number"]
-							}
-							require.True(t, publicBackendPort(fmt.Sprint(m["name"]), port, services), "%s routes to %v", name, port)
+				docs = append(docs, obj)
+				if obj["kind"] != "Service" {
+					continue
+				}
+				name := obj["metadata"].(map[string]interface{})["name"].(string)
+				services[name] = map[string]string{}
+				walkRendered("", obj["spec"], func(_ string, m map[string]interface{}) {
+					if p, ok := m["port"]; ok {
+						n := fmt.Sprint(m["name"])
+						services[name][fmt.Sprint(p)] = n
+						if n == "ops" {
+							serviceOps++
+							require.EqualValues(t, core.OpsPort, p)
+							require.Equal(t, "ops", m["targetPort"])
 						}
-						if kind == "HTTPRoute" && strings.Contains(path, ".backendRefs[") {
-							routes++
-							require.True(t, publicBackendPort(fmt.Sprint(m["name"]), m["port"], services), "%s routes to %v", name, m["port"])
-						}
-						if kind == "Deployment" && strings.HasSuffix(path, "Probe.httpGet") && (m["path"] == "/healthz" || m["path"] == "/readyz" || m["path"] == "/startupz") {
-							probes++
-							require.Equal(t, "ops", m["port"], name)
-						}
-						if kind == "Deployment" && m["name"] == "ops" {
-							opsPorts++
-							require.EqualValues(t, core.OpsPort, m["containerPort"], name)
-						}
-						if kind == "ServiceMonitor" && strings.Contains(path, ".endpoints[") {
-							monitors++
-							require.Equal(t, "ops", m["port"], name)
-						}
-						if kind == "NetworkPolicy" && strings.HasSuffix(name, "-user-management-internal-auth") && strings.Contains(path, ".ingress[") {
-							if ports, ok := m["ports"].([]interface{}); ok {
-								for _, raw := range ports {
-									port := raw.(map[string]interface{})
-									if fmt.Sprint(port["port"]) == fmt.Sprint(core.OpsPort) {
-										require.NotContains(t, m, "from", "ops must admit the scraper just like the public port")
-									}
+					}
+				}, nil)
+			}
+			routes, probes, monitors, opsPorts, policies := 0, 0, 0, 0, 0
+			for _, obj := range docs {
+				kind := fmt.Sprint(obj["kind"])
+				name := fmt.Sprint(obj["metadata"].(map[string]interface{})["name"])
+				walkRendered("", obj, func(path string, m map[string]interface{}) {
+
+					if kind == "HTTPRoute" && strings.Contains(path, ".backendRefs[") {
+						routes++
+						require.True(t, publicBackendPort(fmt.Sprint(m["name"]), m["port"], services), "%s routes to %v", name, m["port"])
+					}
+					if kind == "Deployment" && strings.HasSuffix(path, "Probe.httpGet") && (m["path"] == "/healthz" || m["path"] == "/readyz" || m["path"] == "/startupz") {
+						probes++
+						require.Equal(t, "ops", m["port"], name)
+					}
+					if kind == "Deployment" && m["name"] == "ops" {
+						opsPorts++
+						require.EqualValues(t, core.OpsPort, m["containerPort"], name)
+					}
+					if kind == "ServiceMonitor" && strings.Contains(path, ".endpoints[") {
+						monitors++
+						require.Equal(t, "ops", m["port"], name)
+					}
+					if kind == "NetworkPolicy" && strings.HasSuffix(name, "-user-management-internal-auth") && strings.Contains(path, ".ingress[") {
+						if ports, ok := m["ports"].([]interface{}); ok {
+							for _, raw := range ports {
+								port := raw.(map[string]interface{})
+								if fmt.Sprint(port["port"]) == fmt.Sprint(core.OpsPort) {
+									require.NotContains(t, m, "from", "ops must admit the scraper just like the public port")
 								}
 							}
-							if fmt.Sprint(m["port"]) == fmt.Sprint(core.OpsPort) {
-								policies++
-							}
 						}
-					}, nil)
-				}
-				require.Positive(t, routes)
-				require.Positive(t, opsPorts)
-				require.Equal(t, opsPorts, serviceOps)
-				require.Equal(t, opsPorts*3, probes)
-				require.Equal(t, opsPorts, monitors)
-				if profile == "full" {
-					require.Positive(t, policies, "user-management ops ingress missing")
-				}
-			})
-		}
+						if fmt.Sprint(m["port"]) == fmt.Sprint(core.OpsPort) {
+							policies++
+						}
+					}
+				}, nil)
+			}
+			require.Positive(t, routes)
+			require.Positive(t, opsPorts)
+			require.Equal(t, opsPorts, serviceOps)
+			require.Equal(t, opsPorts*3, probes)
+			require.Equal(t, opsPorts, monitors)
+			if profile == "full" {
+				require.Positive(t, policies, "user-management ops ingress missing")
+			}
+		})
 	}
 }
 

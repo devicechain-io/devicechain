@@ -22,7 +22,7 @@ containerdConfigPatches:
 
 nodes:
   - role: control-plane
-    # ingress-ready label lets ingress-nginx schedule onto this node and bind
+    # ingress-ready label lets Traefik schedule onto this node and bind
     # the host ports below. With cloud-provider-kind running you can instead use
     # the LoadBalancer IP; these mappings give a reliable localhost path too
     # (and, under WSL2 mirrored networking, reach the Windows browser).

@@ -1161,21 +1161,21 @@ tofu_default_any() {
 
 pin_baseline_charts() {
   local var pin baseline_default pinned=() head_vars=() baseline_vars=()
+  mapfile -t head_vars < <(root_vars_files "$repo_root")
+  mapfile -t baseline_vars < <(root_vars_files "$baseline_src")
   for var in nats_chart_version ingress_nginx_chart_version cert_manager_chart_version; do
-    # The value the WORKING TREE pins, read out of the tree rather than repeated
-    # here, so a deliberate bump at HEAD carries into the rig instead of drifting
-    # away from it behind a second copy nobody remembers to edit.
-    mapfile -t head_vars < <(root_vars_files "$repo_root")
-    pin="$(tofu_default_any "$var" "${head_vars[@]}")"
-    [[ -n "$pin" ]] || fail "the working tree declares no default for $var, so this rig
-cannot pin the baseline's copy of that chart. Either the variable was renamed or the
-pin was removed — hack/check-chart-pins.sh is the authority on the second."
-
-    mapfile -t baseline_vars < <(root_vars_files "$baseline_src")
     baseline_default="$(tofu_default_any "$var" "${baseline_vars[@]}")"
     if [[ -n "$baseline_default" ]]; then
       note "$baseline_tag pins $var itself ($baseline_default); left alone"
       continue
+    fi
+    if [[ "$var" = ingress_nginx_chart_version ]]; then
+      # v0.11 left this unpinned. Rehearse that baseline with the last verified pin
+      # from the bridge; v2.0 has no installable release of this controller.
+      pin=4.15.1
+    else
+      pin="$(tofu_default_any "$var" "${head_vars[@]}")"
+      [[ -n "$pin" ]] || fail "the working tree declares no default for $var, so this rig cannot pin the baseline chart"
     fi
     export "TF_VAR_$var=$pin"
     pinned+=("$var=$pin")

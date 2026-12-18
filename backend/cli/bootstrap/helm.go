@@ -1485,29 +1485,15 @@ func (e *ErrLegacyNamedRelease) Error() string {
 		e.Instance, e.Release, e.Instance, e.Instance, e.Instance)
 }
 
-// ingressValues is the chart's ingress block: the host, TLS, and which front end serves them.
-//
-// 🔴 THE FRONT END IS ALWAYS NAMED. The chart's own default stays nginx, for installs that
-// do not come through dcctl, so leaving it out here would render the retired controller's
-// objects for a State that never settled one. An unsettled State renders the Gateway, which
-// is what a new install gets.
+// ingressValues defines the instance's public Gateway and TLS settings.
 func ingressValues(st *State) map[string]interface{} {
-	controller := st.IngressController
-	if controller == "" {
-		controller = frontEndGateway
-	}
 	ing := map[string]interface{}{
 		"enabled":    true,
-		"controller": controller,
+		"controller": frontEndGateway,
 		"host":       st.Values["ingressHost"],
 		"tls":        map[string]interface{}{"enabled": !st.NoTLS},
 	}
-	if controller == frontEndGateway && st.LegacyIngress {
-		// The Ingress objects beside the Gateway while the host moves. They keep the instance's
-		// own certificate Secret (DNS still reaches them); the Gateway names a new one.
-		ing["legacy"] = map[string]interface{}{"enabled": true}
-	}
-	if controller == frontEndGateway && st.GatewayTLSSecret != "" {
+	if st.GatewayTLSSecret != "" {
 		ing["gateway"] = map[string]interface{}{"tlsSecretName": st.GatewayTLSSecret}
 	}
 	return ing

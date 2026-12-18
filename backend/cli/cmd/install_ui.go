@@ -474,7 +474,7 @@ func settingGroup(name string) string {
 		return groupBackups
 	case strings.HasPrefix(name, "restore-rdb-"):
 		return groupRecovery
-	case name == "mqtt-gateway", name == "aws-nlb", name == "remove-legacy-ingress", name == "expose-lan":
+	case name == "mqtt-gateway", name == "aws-nlb", name == "ingress-controller", name == "expose-lan":
 		return groupFrontEnd
 	case name == "allow-legacy-db-removal", name == "skip-preflight", name == "dry-run", name == "yes":
 		return groupEscape
@@ -569,8 +569,7 @@ func cloudTargetFor(p installchoice.Prepared) cloudTarget {
 	eff := p.Effective
 	opts := p.BootstrapOptions()
 	return cloudTarget{KubeContext: eff.KubeContext, ImageRegistry: opts.ImageRegistry, Build: opts.BuildImages,
-		CertManager: bootstrap.InstallInstallsCertManager(eff.Compact, eff.NoTLS), CNPG: !eff.NoCNPG, Monitoring: !eff.NoMonitoring,
-		RemoveLegacyIngress: eff.RemoveLegacy}
+		CertManager: bootstrap.InstallInstallsCertManager(eff.Compact, eff.NoTLS), CNPG: !eff.NoCNPG, Monitoring: !eff.NoMonitoring}
 }
 
 // cloudProbesFor builds the advisory diagnostics' windows onto a target. Tests replace it

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -42,7 +41,7 @@ type ClusterArchive struct {
 }
 
 // applyClusterPrereqs applies the cluster prerequisite root — the CloudNativePG
-// operator and its backup plugin, cert-manager, ingress-nginx, the Gateway API CRDs and Traefik, monitoring, the
+// operator and its backup plugin, cert-manager, the Gateway API CRDs and Traefik, monitoring, the
 // shared infrastructure namespace, the shared relational store and the backup object
 // store — and returns what it built, for the install record.
 //
@@ -142,7 +141,7 @@ func applyClusterPrereqs(ctx context.Context, st *State, uid string, vars []stri
 	if err != nil {
 		return InstallOutputs{}, fmt.Errorf("reading cluster prerequisite outputs: %w", err)
 	}
-	if err := refuseAClusterLeftWithNoController(vars, outputs); err != nil {
+	if err := refuseAClusterLeftWithNoController(outputs); err != nil {
 		return InstallOutputs{}, err
 	}
 	if err := confirmObjectStoreRolledOut(ctx, outputs, func() (kubernetes.Interface, error) {
@@ -367,19 +366,8 @@ func (a ClusterArchive) archiveVars() []string {
 	}
 }
 
-// refuseAClusterLeftWithNoController stops an install that applied green and left the cluster
-// with no ingress controller at all.
-//
-// 🔴 A SKIPPED TRAEFIK IS NOT AN APPLY ERROR, AND AFTER A PLAN THAT TURNED ingress-nginx OFF IT IS
-// THE WHOLE FRONT DOOR. The cluster root skips Traefik, with a notice, when the cluster's Gateway
-// API CRDs are not ones it can use (a platform's set below the version Traefik needs). On a cluster
-// that keeps ingress-nginx that is a warning. On one the plan did not give ingress-nginx to, it is
-// a cluster whose instances would render a Gateway nothing serves: every instance green, nothing
-// answering. The install says so now, with the cluster root's own reason, and records nothing.
-func refuseAClusterLeftWithNoController(vars []string, outputs map[string]tfexec.OutputMeta) error {
-	if !slices.Contains(vars, "enable_ingress_nginx=false") {
-		return nil
-	}
+// refuseAClusterLeftWithNoController checks that the apply installed Traefik.
+func refuseAClusterLeftWithNoController(outputs map[string]tfexec.OutputMeta) error {
 	if meta, ok := outputs["gateway_class"]; ok && optionalStringOutput(meta) != "" {
 		return nil
 	}
@@ -389,8 +377,7 @@ func refuseAClusterLeftWithNoController(vars []string, outputs map[string]tfexec
 			reason = n
 		}
 	}
-	return fmt.Errorf("this install leaves the cluster with no ingress controller: ingress-nginx is not installed "+
-		"on a cluster that has none, and Traefik was skipped (%s). Instances built on it would render a Gateway "+
+	return fmt.Errorf("this install leaves the cluster with no ingress controller: Traefik was skipped (%s). Instances built on it would render a Gateway "+
 		"that nothing serves. Fix the Gateway API CRDs on the cluster and run `dcctl install` again; nothing has been recorded", reason)
 }
 
@@ -427,14 +414,11 @@ func traefikDeletions(plan *tfjson.Plan) []string {
 //
 // 🔴 refuseAClusterLeftWithNoController CATCHES THIS AFTER THE FACT, which on a cluster that was
 // serving through Traefik is too late: the release is gone by the time it speaks. The case is a
-// re-run whose plan turns ingress-nginx off (as every run on a Traefik-only cluster does) while the
+// re-run while the
 // Gateway API CRD set has stopped being one the root accepts, so the root skips Traefik and plans
 // its removal. Only a cluster whose state holds Traefik can lose it, so only that cluster pays for
 // the extra plan.
 func refuseAnApplyThatDropsTraefik(ctx context.Context, tf clusterPlanner, rootdir string, vars []string) error {
-	if !slices.Contains(vars, "enable_ingress_nginx=false") {
-		return nil
-	}
 	state, err := tf.Show(ctx)
 	if err != nil {
 		return fmt.Errorf("reading the cluster prerequisites' state to check Traefik is kept: %w", err)
@@ -459,8 +443,7 @@ func refuseAnApplyThatDropsTraefik(ctx context.Context, tf clusterPlanner, rootd
 		return fmt.Errorf("reading the cluster prerequisites' plan: %w", err)
 	}
 	if gone := traefikDeletions(plan); len(gone) > 0 {
-		return fmt.Errorf("this apply would remove the cluster's ingress controller (%s) and the cluster has no other: "+
-			"ingress-nginx is not installed here, and the Gateway API CRD set on the cluster is no longer one Traefik "+
+		return fmt.Errorf("this apply would remove the cluster's ingress controller (%s) and the Gateway API CRD set on the cluster is no longer one Traefik "+
 			"can run against, so the root plans to drop it. Nothing has been changed. Restore a usable CRD set "+
 			"(see the gateway_api_notice output) and run `dcctl install` again", strings.Join(gone, ", "))
 	}
