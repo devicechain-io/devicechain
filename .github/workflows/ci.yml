@@ -678,7 +678,7 @@ jobs:
 
       - name: Stamped candidate receipt self-test (no cluster)
         working-directory: backend/cli
-        run: go test -count=1 ./internal/candidateverdict
+        run: go test -count=1 -timeout 5m ./internal/candidateverdict
 
       # The upgrade drill needs an hour and a kind cluster, so no part of it runs
       # on a PR -- which makes its string handling exactly the code that rots
