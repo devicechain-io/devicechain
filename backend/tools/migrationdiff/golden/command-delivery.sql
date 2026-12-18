@@ -97,15 +97,17 @@ CREATE FUNCTION "command-delivery".count_usage_commands() RETURNS trigger
 CREATE FUNCTION "command-delivery".dc_protect_dispatch() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
+DECLARE
+ held uuid;
 BEGIN
- IF TG_TABLE_NAME = 'command_dispatch_reservations' THEN
- IF OLD.state IN ('RESERVED','IN_FLIGHT','UNKNOWN') THEN
- RAISE EXCEPTION 'unsettled dispatch' USING ERRCODE = '40001';
+ IF TG_TABLE_NAME = 'command_dispatch_gates' THEN
+ SELECT request_id INTO held FROM "command-delivery".command_dispatch_reservations
+ WHERE tenant_id=OLD.tenant_id AND state IN ('RESERVED','IN_FLIGHT','UNKNOWN') ORDER BY sequence, request_id LIMIT 1;
+ ELSIF OLD.state IN ('RESERVED','IN_FLIGHT','UNKNOWN') THEN
+ held := OLD.request_id;
  END IF;
- ELSIF OLD.state <> 'OPEN' OR EXISTS (
- SELECT FROM "command-delivery".command_dispatch_reservations
- WHERE tenant_id=OLD.tenant_id AND state IN ('RESERVED','IN_FLIGHT','UNKNOWN')) THEN
- RAISE EXCEPTION 'dispatch gate is busy' USING ERRCODE = '40001';
+ IF held IS NOT NULL THEN
+ RAISE EXCEPTION 'DISPATCH_ATTEMPT_UNRESOLVED: request %', held USING ERRCODE = '40001';
  END IF;
  RETURN OLD;
 END;
@@ -242,7 +244,8 @@ BEGIN
  END IF;
  IF TG_OP = 'UPDATE' AND OLD.status = 'SENT' AND NEW.status IN ('QUEUED','HELD','PARKED')
  AND EXISTS (SELECT FROM "command-delivery".command_dispatch_reservations
- WHERE tenant_id=OLD.tenant_id AND command_id=OLD.id AND state IN ('RESERVED','IN_FLIGHT','UNKNOWN')) THEN
+ WHERE tenant_id=OLD.tenant_id AND command_id=OLD.id
+ AND (state IN ('RESERVED','IN_FLIGHT','UNKNOWN') OR rejected AND winning_nonce=OLD.dispatch_nonce)) THEN
  RETURN NULL;
  END IF;
  IF TG_OP = 'UPDATE' AND NEW.status <> 'SENT' AND
@@ -297,7 +300,7 @@ BEGIN
  AND NEW.dispatch_nonce = OLD.dispatch_nonce AND NEW.delivery_attempts = OLD.delivery_attempts - 1
  AND EXISTS (SELECT FROM "command-delivery".command_dispatch_reservations a
  CROSS JOIN LATERAL (SELECT a.attempt::jsonb AS doc, a.original::jsonb AS before) x
- WHERE a.tenant_id=OLD.tenant_id AND a.command_id=OLD.id AND a.state='NOT_SENT'
+ WHERE a.tenant_id=OLD.tenant_id AND a.command_id=OLD.id AND a.state='NOT_SENT' AND NOT a.rejected
  AND a.winning_nonce=OLD.dispatch_nonce AND a.xmin = pg_current_xact_id()::xid
  AND x.doc->>'PreviousStatus' = 'SENT' AND x.doc#>>'{Request,Site}' = 'HTTP_PULL'
  AND (x.before#>>'{SentTime,Time}')::timestamptz = NEW.sent_time) THEN
@@ -746,6 +749,7 @@ CREATE TABLE "command-delivery".command_dispatch_reservations (
  state text NOT NULL,
  start_before timestamp with time zone NOT NULL,
  send_hash bytea,
+ rejected boolean DEFAULT false NOT NULL,
  CONSTRAINT command_dispatch_reservations_check CHECK ((reservation_id <> request_id)),
  CONSTRAINT command_dispatch_reservations_command_id_check CHECK ((command_id > 0)),
  CONSTRAINT command_dispatch_reservations_device_check CHECK ((device <> ''::text)),
@@ -755,7 +759,8 @@ CREATE TABLE "command-delivery".command_dispatch_reservations (
  CONSTRAINT command_dispatch_reservations_start_before_check CHECK (isfinite(start_before)),
  CONSTRAINT command_dispatch_reservations_state_check CHECK ((state = ANY (ARRAY['RESERVED'::text, 'IN_FLIGHT'::text, 'UNKNOWN'::text, 'NOT_SENT'::text, 'HANDED_OFF'::text]))),
  CONSTRAINT command_dispatch_reservations_tenant_id_check CHECK (((tenant_id)::text <> ''::text)),
- CONSTRAINT command_dispatch_reservations_winning_nonce_check CHECK ((winning_nonce <> ''::text))
+ CONSTRAINT command_dispatch_reservations_winning_nonce_check CHECK ((winning_nonce <> ''::text)),
+ CONSTRAINT dispatch_rejected_send CHECK (((NOT rejected) OR ((state = 'NOT_SENT'::text) AND (send_hash IS NOT NULL))))
 );
 CREATE TABLE "command-delivery".commands (
  id bigint NOT NULL,

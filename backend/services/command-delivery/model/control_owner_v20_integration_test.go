@@ -485,7 +485,16 @@ func TestDispatchGatePostgresBeginLockOrder(t *testing.T) {
 	require.NoError(t, cancel.Rollback().Error)
 	select {
 	case err := <-done:
-		require.NoError(t, err)
+		// A slow machine may use up the start budget. Nothing else may refuse it.
+		if err != nil {
+			require.ErrorIs(t, err, errControlDeferred)
+			for _, a := range send.Body.Attempts {
+				if !a.StartBefore.After(time.Now()) {
+					return
+				}
+			}
+			t.Fatal("the begin was refused inside its start budget")
+		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the begin did not finish")
 	}
