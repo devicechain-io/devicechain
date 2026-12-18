@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -217,18 +218,28 @@ func TestEnforcingFloorPassHasOneBudget(t *testing.T) {
 	}
 	scaleCommands(t, api, "A-shadow", 1, CommandQueued)
 	scaleJournal(t, api)
+	var mu sync.Mutex
+	var lastDeadline time.Time
 	api.ControlEvidence = floorScaleReader{api.ControlEvidence, func(ctx context.Context) (control.ClaimFloor, error) {
 		tenant, _ := core.TenantFromContext(ctx)
 		if tenant == "A-shadow" {
 			return control.ClaimFloor{Tenant: tenant, Presence: control.FloorAbsent, ObservedAt: time.Now()}, nil
 		}
+		deadline, _ := ctx.Deadline()
+		mu.Lock()
+		if deadline.After(lastDeadline) {
+			lastDeadline = deadline
+		}
+		mu.Unlock()
 		<-ctx.Done()
 		return control.ClaimFloor{}, ctx.Err()
 	}}
 	var scan controlFloorScan
-	started := time.Now()
+	budgetEnd := time.Now().Add(dispatchFloorInterval / 2)
 	api.syncControlFloors(t.Context(), 0, &scan)
-	require.Less(t, time.Since(started), 800*time.Millisecond)
+	// Blocked reads on every page share the pass deadline, at half the tick.
+	require.False(t, lastDeadline.IsZero())
+	require.False(t, lastDeadline.After(budgetEnd), "a priority read was allowed past the pass budget")
 	var floor commandControlFloor
 	require.NoError(t, db.Where("tenant_id = ?", "A-shadow").Take(&floor).Error)
 	require.True(t, readinessFloorCurrent(floor, time.Now()))
