@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { openBoardLabel, useOpenBoard } from '../board-navigation';
+
 // fleet-table -- one row per device of an anchor, one column per measurement. Each cell is that
 // DEVICE's own latest reading (the fleet feed keeps the device beside the value; the measurement
 // channel's name-only `latest` would collapse ten thermostats into one "temperature").
@@ -184,7 +186,10 @@ function Table({
   const range = useWidgetTimeRange();
   const select = useWidgetSelect();
   const selectionTarget = optString(widget.options, 'selectionTarget');
-  const drillTo = select && selectionTarget ? { select, slot: selectionTarget } : undefined;
+  const openBoard = useOpenBoard(widget);
+  const drillTo = openBoard ?? (select && selectionTarget
+    ? (deviceToken: string) => select({ slot: selectionTarget, binding: { kind: 'device', deviceToken } })
+    : undefined);
 
   const columns = useMemo(() => columnNames(widget.datasource?.measurements ?? [], fleet.members), [widget.datasource, fleet.members]);
   const words = deviceInfoStrings();
@@ -304,8 +309,8 @@ function Table({
                   <button
                     type="button"
                     style={{ ...plainButton, color: css('primary'), textDecoration: 'underline', textUnderlineOffset: 2 }}
-                    title={strings.drill(label)}
-                    onClick={() => drillTo.select({ slot: drillTo.slot, binding: { kind: 'device', deviceToken: member.token } })}
+                    title={openBoard ? openBoardLabel() : strings.drill(label)}
+                    onClick={() => drillTo(member.token)}
                   >
                     {label}
                   </button>
@@ -373,8 +378,8 @@ function Table({
                 <button
                   type="button"
                   style={{ ...plainButton, color: css('primary'), textDecoration: 'underline', textUnderlineOffset: 2, overflowWrap: 'anywhere' }}
-                  title={strings.drill(label)}
-                  onClick={() => drillTo.select({ slot: drillTo.slot, binding: { kind: 'device', deviceToken: member.token } })}
+                  title={openBoard ? openBoardLabel() : strings.drill(label)}
+                  onClick={() => drillTo(member.token)}
                 >
                   {label}
                 </button>

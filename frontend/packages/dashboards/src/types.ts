@@ -593,6 +593,8 @@ export interface SlotScope {
 // the host rebinds).
 export interface SlotDefinition {
   type: 'device' | 'anchor';
+  // Show a board-level picker for this root device slot in interactive viewers.
+  boardPicker?: boolean;
   // Human-readable name shown in the binding UI, e.g. 'Primary thermostat'.
   label?: string;
   // The slot's default entity binding (the author's tenant); a host manifest overrides.
@@ -604,7 +606,7 @@ export interface SlotDefinition {
   scope?: SlotScope;
   // A ROOT anchor slot's picker may list only the areas of one area type, or the assets of one
   // asset type (a Floor picker that does not offer buildings and plants). Absent = every one the
-  // viewer may see. Ignored for a customer anchor, a device slot and a scoped slot.
+  // viewer may see. A root device slot can specify a device type.
   candidates?: SlotCandidates;
 }
 

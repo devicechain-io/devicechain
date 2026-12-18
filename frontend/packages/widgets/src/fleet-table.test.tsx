@@ -8,11 +8,12 @@
 
 import type { FleetMember, FleetState, KnownWidgetInstance, MeasurementSample, TimeRangeState } from '@devicechain/dashboards';
 import { WidgetSelectProvider, WidgetTimeRangeProvider, type WidgetSelect } from '@devicechain/widget-sdk';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FleetTable, columnBands, columnFormats } from './widgets/fleet-table';
+import { OpenBoardContext } from './board-navigation';
 
 const NOW = Date.parse('2026-10-14T12:00:00Z');
 const ago = (seconds: number) => new Date(NOW - seconds * 1000).toISOString();
@@ -80,6 +81,16 @@ const cell = (c: HTMLElement, device: string, measurement: string) =>
 const headers = (c: HTMLElement) => [...c.querySelectorAll('thead th')].map((th) => th.textContent?.replace(/[▲▼]/g, '').trim());
 
 describe('one row per device, one column per measurement', () => {
+  it('opens the authored board with the row device', () => {
+    const openBoard = vi.fn();
+    const data = { latest: {}, samples: [], error: null, members: fleet([member('pump-1', 'Pump A'), member('pump-2', 'Pump B')]) };
+    render(<OpenBoardContext.Provider value={openBoard}>
+      <FleetTable widget={widget({ openBoard: 'pump-detail', openBoardSlot: 'device' })} data={data} />
+    </OpenBoardContext.Provider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Pump B' }));
+    expect(openBoard).toHaveBeenCalledWith({ boardToken: 'pump-detail', slot: 'device', deviceToken: 'pump-2' });
+  });
+
   it('keeps two devices that report the same measurement name as two cells with two values', () => {
     const { container } = show(fleet([member('a', 'Pump A', { temperature: 20 }), member('b', 'Pump B', { temperature: 90 })]));
     expect(cell(container, 'a', 'temperature').textContent).toContain('20');

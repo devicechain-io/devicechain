@@ -109,6 +109,8 @@ const LEGACY_LABEL: Record<string, string> = {
   symbol: 'widgetLabelScadaSymbol',
   // Appended with the status grid.
   worstFirst: 'widgetLabelWorstFirst',
+  openBoard: 'widgetLabelOpenBoard',
+  openBoardSlot: 'widgetLabelOpenBoardSlot',
 };
 
 const LEGACY_HINT: Record<string, string | null> = {

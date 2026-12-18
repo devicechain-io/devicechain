@@ -103,6 +103,7 @@ const ENTITY_INFO_SOURCE = 'widgets/entity-info.tsx';
 // better fix: the list means one thing again.
 const SHARED_SOURCES = [
   'connected-widget.tsx',
+  'board-navigation.tsx',
   '../../widget-sdk/src/widget-options.ts',
   '../../dashboards/src/slots.ts',
   // Copy and paste carry the slot a selector re-points (`selectionTarget`) across with the widget.
@@ -130,7 +131,10 @@ const SHARED_SOURCES = [
 // ConnectedWidget reads `state` inside alarmSubscription(), which runs for the alarm
 // channel only — so it is declared here and checked against the table. Without it, a key
 // deleted from one alarm widget's schema still looks "declared somewhere" and passes.
+const BOARD_LINK_WIDGETS: WidgetType[] = ['latest-card', 'table', 'alarm-table', 'fleet-table', 'map'];
 const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
+  openBoard: BOARD_LINK_WIDGETS,
+  openBoardSlot: BOARD_LINK_WIDGETS,
   // Every widget renders a frame, and ConnectedWidget's error/unavailable panes read the
   // title to label a widget that never got as far as its own component.
   title: [...WIDGET_TYPES],
