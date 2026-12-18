@@ -62,6 +62,7 @@ backend/cli/intent/preview_test.go
 backend/cli/intent/read_test.go
 backend/cli/intent/watch_test.go
 backend/cli/intent/write_test.go
+backend/cli/internal/candidateverdict/main_test.go
 backend/cli/internal/apitest/capabilities.go
 backend/cli/internal/installjson/docs_fields_test.go
 backend/cli/internal/installtui/_buildcheck/build_test.go
