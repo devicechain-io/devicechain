@@ -264,6 +264,8 @@ export interface DashboardRendererProps {
     density?: CanvasDensity;
     palette?: CanvasPalette;
     timeRange?: TimeRangeState;
+    setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
+    readEventPage?: EventPageReader;
 }
 ```
 
@@ -290,6 +292,27 @@ export interface DefinitionValidationOptions {
 }
 ```
 
+## `.:DeviceEventPage`
+
+```ts
+export interface DeviceEventPage {
+    results: readonly DeviceEventRow[];
+    hasMore: boolean | null;
+    endCursor: string | null;
+}
+```
+
+## `.:DeviceEventRow`
+
+```ts
+export interface DeviceEventRow {
+    id: string;
+    eventType: number;
+    occurredTime: string | null;
+    source: string;
+}
+```
+
 ## `.:EChart`
 
 ```ts
@@ -312,6 +335,15 @@ export declare function EntitySelector(props: WidgetProps<null>): import("react"
 
 ```ts
 re-export of EnumOptionSpec from @devicechain/dashboards
+```
+
+## `.:EventPageReader`
+
+```ts
+export type EventPageReader = (request: RangeWindow & {
+    deviceToken: string;
+    after?: string;
+}, ownsRequest: () => boolean) => Promise<DeviceEventPage>;
 ```
 
 ## `.:FlashDirection`
@@ -786,6 +818,11 @@ export declare const WIDGET_OPTIONS: {
             };
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
+        };
+        readonly timeBrush: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelTimeBrush";
+            readonly helpId: "widgetHintTimeBrush";
         };
     }>;
     readonly 'latest-card': import("./builtin-descriptors").DocumentedSpecs<{
@@ -3355,6 +3392,11 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
         };
+        readonly timeBrush: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelTimeBrush";
+            readonly helpId: "widgetHintTimeBrush";
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly openBoard: {
@@ -5810,6 +5852,11 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
         };
+        readonly timeBrush: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelTimeBrush";
+            readonly helpId: "widgetHintTimeBrush";
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly openBoard: {
@@ -8264,6 +8311,11 @@ export declare const builtinWidgetDescriptors: {
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
         };
+        readonly timeBrush: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelTimeBrush";
+            readonly helpId: "widgetHintTimeBrush";
+        };
     }>>;
     readonly 'latest-card': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly openBoard: {
@@ -10629,6 +10681,18 @@ export declare const entityInfoWidget: import("@devicechain/widget-sdk").WidgetD
 export declare function enumOptionValues(type: WidgetType, key: string): readonly string[] | undefined;
 ```
 
+## `.:eventLogWidget`
+
+```ts
+export declare const eventLogWidget: import("@devicechain/widget-sdk").WidgetDefinition<"measurement", {
+    readonly title: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelTitle";
+        readonly doc: "Optional heading shown above the event log.";
+    };
+}>;
+```
+
 ## `.:fitValueFont`
 
 ```ts
@@ -10759,6 +10823,12 @@ export declare function projectToPanel(positions: readonly Pick<PlaceableLocatio
 
 ```ts
 export declare function rasterStyleFor(tileUrl: string, attribution: string | undefined): unknown;
+```
+
+## `.:readDeviceEventPage`
+
+```ts
+export declare const readDeviceEventPage: EventPageReader;
 ```
 
 ## `.:rejectedLinkNote`
@@ -11217,6 +11287,11 @@ export declare const builtinWidgetDescriptors: {
             };
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
+        };
+        readonly timeBrush: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelTimeBrush";
+            readonly helpId: "widgetHintTimeBrush";
         };
     }>>;
     readonly 'latest-card': WidgetDescriptor<"measurement", DocumentedSpecs<{

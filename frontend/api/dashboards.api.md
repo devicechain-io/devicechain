@@ -538,6 +538,7 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
     });
     presence?: ConstBinding<true>;
     history?: ConstBinding<true>;
+    hostRead?: ConstBinding<true>;
 } : C extends 'alarm' ? {
     pageSize: PageSize<S>;
     state?: StringOptionRef<S>;

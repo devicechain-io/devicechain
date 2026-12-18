@@ -83,6 +83,9 @@ import {
   WidgetTimeZoneProvider,
 } from '@devicechain/widget-sdk';
 import { defaultWidgetRegistry } from './default-registry';
+import type { EventPageReader } from './event-page';
+import { IncidentContext } from './incident-context';
+import type { TimeRangeControls } from './time-range-bar';
 
 export interface DashboardRendererProps {
   definition: DashboardDefinition;
@@ -143,6 +146,10 @@ export interface DashboardRendererProps {
   // host's own header. Omitted = live over the definition's default span (or one hour), with no
   // control -- a static embed, the replay page, an edit preview.
   timeRange?: TimeRangeState;
+  /** Enable opted-in chart brushes to apply a fixed time window to the board. */
+  setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
+  /** Read one page for the event log. Omit when the host has no device event history. */
+  readEventPage?: EventPageReader;
 }
 
 export function DashboardRenderer({
@@ -161,6 +168,8 @@ export function DashboardRenderer({
   density,
   palette,
   timeRange,
+  setAbsoluteTimeRange,
+  readEventPage,
 }: DashboardRendererProps) {
   // Each widget with its slot resolved to a concrete selector. Recomputed per render;
   // that is cheap, and every channel keys its subscription on the selector's VALUE, so a
@@ -178,6 +187,7 @@ export function DashboardRenderer({
   // Each fixed window is its own board state: entering, leaving or moving one remounts the widgets,
   // so no live buffer (samples from after the window) and no held snapshot carries across it.
   const windowKey = windowTag(range);
+  const incident = useMemo(() => ({ setAbsolute: setAbsoluteTimeRange, readEventPage }), [setAbsoluteTimeRange, readEventPage]);
 
   const { grid, background: bg, frame: canvasFrame } = definition.canvas;
   const effectiveSizing = sizing ?? definition.canvas.sizing;
@@ -225,6 +235,7 @@ export function DashboardRenderer({
       <WidgetThemeRootProvider root={scopedRoot}>
       <WidgetTimeZoneProvider timeZone={timeZone}>
       <WidgetTimeRangeProvider range={range}>
+      <IncidentContext.Provider value={incident}>
       <WidgetSelectProvider select={select}>
         <WidgetCandidatesProvider candidates={candidates}>
         <OpenBoardContext.Provider value={navigate}>
@@ -275,6 +286,7 @@ export function DashboardRenderer({
         </OpenBoardContext.Provider>
         </WidgetCandidatesProvider>
       </WidgetSelectProvider>
+      </IncidentContext.Provider>
       </WidgetTimeRangeProvider>
       </WidgetTimeZoneProvider>
       </WidgetThemeRootProvider>

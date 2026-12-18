@@ -49,6 +49,7 @@ import {
   TenantBasemapProvider,
   TimeRangeBar,
   describeBoundDevicesProblems,
+  readDeviceEventPage,
   rejectedLinkNote,
   useBoardTimeRange,
   useBoundDevices,
@@ -1289,6 +1290,8 @@ export function View({
                   density={density ?? undefined}
                   palette={palette ?? undefined}
                   timeRange={timeRange}
+                  setAbsoluteTimeRange={timeRangeControls.setAbsolute}
+                  readEventPage={readDeviceEventPage}
                 />
               </evidence.Provider>
             )}
