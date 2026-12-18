@@ -102,7 +102,9 @@ func configureOpenID(t *testing.T, e *sessionEnv) (*providerIssuer, *iam.OAuthCl
 	m.providerOnly = true
 	m.issuerUrl, m.issuerName = consoleIssuer, consoleIssuer
 	m.applyKeys(&signingKeySet{active: e.key, publicKeys: []*rsa.PublicKey{&e.key.PublicKey}})
-	m.lastFollowAttempt = time.Now()
+	// The key above has no stored row to confirm. Keep the read limit closed however slowly
+	// the test runs, or the key endpoint would rightly refuse to answer.
+	m.lastFollowAttempt = time.Now().Add(time.Hour)
 	client, err := m.ResolveAuthorizeClient(t.Context(), sessClient, sessRedirect)
 	require.NoError(t, err)
 	client.Scopes = []string{"openid"}
