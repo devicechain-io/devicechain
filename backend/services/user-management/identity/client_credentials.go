@@ -244,8 +244,7 @@ func (m *Manager) ClientCredentials(ctx context.Context, req ClientCredentialsRe
 		rp.record(GrantClientCredentials, acct.ClientId, acct.TenantId, rc)
 		return nil, errInvalidTarget(rc.Desc)
 	}
-	unscoped := unscopedRequest(req.Resources, req.Scope)
-	if unscoped && rp.enforceUnscoped {
+	if unscopedRequest(req.Resources, req.Scope) {
 		rp.metrics.countUnscoped(auth.VerdictRejected)
 		return nil, errInvalidScope("specify a scope when requesting a resource")
 	}
@@ -290,11 +289,7 @@ func (m *Manager) ClientCredentials(ctx context.Context, req ClientCredentialsRe
 		log.Warn().Err(err).Msg("Could not record a service account secret's last use.")
 	}
 	m.saTrusted.mark(source, now)
-	// Only count observed requests once the token is minted.
 	rp.record(GrantClientCredentials, acct.ClientId, acct.TenantId, rc)
-	if unscoped {
-		rp.recordUnscoped(acct.ClientId, acct.TenantId)
-	}
 	m.recordAuth(ctx, rdb.AuditOpServiceAccountToken, subject, acct.TenantId)
 	return &OAuthTokens{
 		AccessToken: access.Token,

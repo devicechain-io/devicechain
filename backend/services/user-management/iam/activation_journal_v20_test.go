@@ -255,7 +255,7 @@ func TestJournalSnapshot(t *testing.T) {
 	pool := &activationPool{DB: sqlDB}
 	db.Dialector = activationPostgres{db.Dialector}
 	db.ConnPool, db.Statement.ConnPool = pool, pool
-	key := journalKey{req.Tenant, req.Incarnation, "first"}
+	key := journalKey{req.TenantId, req.Incarnation, "first"}
 	_, err = replayJournalRequest(s.sys(t.Context()), key, fixtureHash)
 	require.Error(t, err)
 	require.Equal(t, sql.LevelReadCommitted, pool.isolation)

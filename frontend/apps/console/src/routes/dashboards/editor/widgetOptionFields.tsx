@@ -231,7 +231,7 @@ function SchemaField({
           <Combobox
             options={[
               // An optional comparison can be removed from the keyboard, not only by the clear icon.
-              ...(option === 'compareTo' && optString(ctx.widget, option)
+              ...(CLEARABLE_ENUMS.includes(option) && optString(ctx.widget, option)
                 ? [{ value: NO_CHOICE, label: enumPlaceholder(spec, lookup, t) } as ComboboxOption]
                 : []),
               ...spec.values.map(
@@ -262,6 +262,9 @@ const ROW_BUTTON = 'mt-2';
 // gets the picker, and the stored value is still the bare token.
 // The combobox value of the explicit "None" entry; never stored.
 const NO_CHOICE = '__none__';
+// Optional enums whose unset state means something (no comparison, the process symbol), so the
+// keyboard needs a way back to it.
+const CLEARABLE_ENUMS: readonly string[] = ['compareTo', 'energySymbol'];
 
 const DEVICE_TYPE_CONTROL = 'device-type';
 const DEVICE_TYPE_KIND: EntityKind = 'deviceType';

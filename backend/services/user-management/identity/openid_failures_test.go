@@ -199,6 +199,13 @@ func (s *providerSignIn) identity(t *testing.T) *iam.Identity {
 	return id
 }
 
+// The consent form can be posted before every replica has applied the record behind it.
+func TestOpenIDConsentPastALaggingReplica(t *testing.T) {
+	s := newProviderSignIn(t)
+	w := s.approve(t, "lagging", func(url.Values) { s.m.codesKV = laggingCodesKV{s.m.codesKV} })
+	require.Equal(t, http.StatusFound, w.Code)
+}
+
 // The token route knows its one public client. It compares no password, never asks for
 // one, and answers every other client alike.
 func TestOpenIDTokenRoute(t *testing.T) {

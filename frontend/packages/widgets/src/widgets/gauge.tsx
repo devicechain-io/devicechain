@@ -6,6 +6,7 @@
 import { useMemo } from 'react';
 
 import {
+  bandAt,
   defineWidget,
   flashBackgroundStyle,
   formatValue,
@@ -24,7 +25,7 @@ import { buildGaugeOption, EChart, gaugeReadoutBox, loadChartEngine, useChartThe
 
 import { builtinWidgetDescriptors } from '../builtin-descriptors';
 import { NoReading, useSettledEmpty } from './no-reading-lazy';
-import { LevelReadout } from '../level-readout';
+import { BAND_LABEL_ROOM_PX, BandLabel, LevelReadout } from '../level-readout';
 import { readRange } from '../value-scale';
 
 export function Gauge({ widget, data }: WidgetProps) {
@@ -73,6 +74,7 @@ function GaugeBody({ widget, data }: WidgetProps) {
   const box = gaugeReadoutBox(size);
   const range = readRange(min, max, { min: 0, max: 100 });
   const value = sample?.value ?? undefined;
+  const bandLabel = optBoolean(widget.options, 'showBandLabel') ? bandAt(thresholds, value)?.label : undefined;
   const meter =
     range.ok && value !== undefined && Number.isFinite(value)
       ? {
@@ -80,7 +82,7 @@ function GaugeBody({ widget, data }: WidgetProps) {
           'aria-valuemin': range.range.min,
           'aria-valuemax': range.range.max,
           'aria-valuenow': Math.min(range.range.max, Math.max(range.range.min, value)),
-          'aria-valuetext': `${formatValue(value, precision)}${unit ? ` ${unit}` : ''}`,
+          'aria-valuetext': `${formatValue(value, precision)}${unit ? ` ${unit}` : ''}${bandLabel ? ` · ${bandLabel}` : ''}`,
         }
       : {};
 
@@ -102,6 +104,8 @@ function GaugeBody({ widget, data }: WidgetProps) {
           width: box.width,
           height: box.height,
           display: 'flex',
+          flexDirection: bandLabel ? 'column' : undefined,
+          textAlign: bandLabel ? 'center' : undefined,
           alignItems: 'center',
           justifyContent: 'center',
           pointerEvents: 'none',
@@ -110,9 +114,10 @@ function GaugeBody({ widget, data }: WidgetProps) {
         <LevelReadout
           text={formatValue(value, precision)}
           unit={value === undefined ? undefined : unit}
-          size={{ width: box.width, height: box.height }}
+          size={{ width: box.width, height: bandLabel ? Math.max(1, box.height - BAND_LABEL_ROOM_PX * scale) : box.height }}
           scale={scale}
         />
+        {bandLabel ? <BandLabel label={bandLabel} /> : null}
       </div>
     </div>
   );

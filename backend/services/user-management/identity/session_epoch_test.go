@@ -72,10 +72,12 @@ func jetStreamKV(t *testing.T) (refresh, codes nats.KeyValue) {
 	require.NoError(t, err)
 	bucket, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "refresh-tokens"})
 	require.NoError(t, err)
-	// Wrapped as the service wraps it: every sign-in check reads from the leader.
+	// Wrapped as the service wraps it: every sign-in check and code redemption reads from the leader.
 	refresh, err = messaging.NewLeaderReadKV(js, bucket)
 	require.NoError(t, err)
-	codes, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "oauth-codes"})
+	bucket, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "oauth-codes"})
+	require.NoError(t, err)
+	codes, err = messaging.NewLeaderReadKV(js, bucket)
 	require.NoError(t, err)
 	return refresh, codes
 }
