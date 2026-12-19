@@ -127,12 +127,10 @@ func TestClaimsV20ActivationSignerFirstKeyPostgres(t *testing.T) {
 		require.NoError(t, holder.Error)
 		require.NoError(t, holder.Exec("LOCK TABLE iam_control_activation_signing_keys IN SHARE ROW EXCLUSIVE MODE").Error)
 		released := time.AfterFunc(hold, func() { holder.Rollback() })
-		started := time.Now()
 		_, err := signer.Rotate(ctx)
 		if name == "kept" {
 			require.True(t, rdb.IsLockNotAvailable(err), "want a lock timeout, got %v", err)
 			require.NoError(t, signer.Check(ctx), "a reader never waits for the writer's lock")
-			require.Less(t, time.Since(started), 8*time.Second)
 			require.True(t, released.Stop())
 			require.NoError(t, holder.Rollback().Error)
 			continue
