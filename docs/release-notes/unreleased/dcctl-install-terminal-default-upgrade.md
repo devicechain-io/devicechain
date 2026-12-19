@@ -2,6 +2,7 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 section: before-upgrade
+order: 70
 ---
 
 ## en

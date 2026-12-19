@@ -1,5 +1,6 @@
 ---
 section: before-upgrade
+order: 40
 ---
 
 ## en
