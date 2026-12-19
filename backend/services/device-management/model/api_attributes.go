@@ -320,13 +320,17 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 		if rowsAffected == 0 {
 			return nil
 		}
+		var admit configurationAdmission
+		if configurationScopeEligible(entityType, scope) {
+			admit = api.prepareConfigurationAdmission(tx, entityId)
+		}
 		if membershipScopeEligible(entityType, scope) {
 			recomputed, err = api.recomputeMembershipForAttr(ctx, tx, entityType, entityId, attrKey)
 			if err != nil {
 				return err
 			}
 		}
-		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, attrKey, false)
+		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, attrKey, false, admit)
 		if err != nil {
 			return err
 		}

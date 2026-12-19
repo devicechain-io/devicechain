@@ -231,12 +231,10 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			}
 		}
 
-		// With no attribute to change, the patch above asked nothing of the claims check, but a
-		// device whose revision is behind still gets a new one.
-		var admit configurationAdmission
-		if len(changed) == 0 {
-			admit = api.prepareConfigurationAdmission(tx, deviceId)
-		}
+		// The patch above asked the claims check only about the keys it changed. The revision
+		// can carry more: a key the profile now declares, or all of them when the device's
+		// revision is behind and no attribute had to change.
+		admit := api.prepareConfigurationAdmission(tx, deviceId)
 		if err := lockDeviceConfiguration(ctx, tx, deviceId); err != nil {
 			return err
 		}
@@ -264,12 +262,14 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			if err != nil {
 				return err
 			}
-			// Nothing to mint, and an empty first document tells the device nothing new.
-			if (latest == nil && document == "{}") || (latest != nil && latest.Digest == doc.Digest) {
+			// With nothing written, an empty first document tells the device nothing new.
+			if len(changed) == 0 && latest == nil && document == "{}" {
 				return nil
 			}
-			if err := admit(tx, doc, latest); err != nil {
-				return err
+			if latest == nil || latest.Digest != doc.Digest {
+				if err := admit(tx, doc, latest); err != nil {
+					return err
+				}
 			}
 		}
 		rev, isNew, err := mintConfigurationRevision(tx, deviceId, doc, versionId, configurationActor(ctx))

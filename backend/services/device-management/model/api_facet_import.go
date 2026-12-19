@@ -153,6 +153,10 @@ func (r *FacetValueImportRowResult) refuse(err error) {
 		case CodeConfigurationTooLarge:
 			r.fail("REFUSED", refusal.Code, "facet value would exceed the device configuration document limit; reduce the configuration values")
 			return
+		case control.CodeControlHold, control.CodeControlClaim:
+			// The message names the key, which may be another one than this row's.
+			r.fail("REFUSED", refusal.Code, refusal.Message+"; import this row again once the claim is released")
+			return
 		}
 	}
 	r.fail("REFUSED", "IMPORT_FAILED", "facet value was not written; re-run this row")

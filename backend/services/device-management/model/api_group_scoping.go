@@ -729,6 +729,10 @@ func (api *Api) reconcileAttributeWriteOnTx(ctx context.Context, tx *gorm.DB, en
 func (api *Api) reconcileAttributePatchOnTx(ctx context.Context, tx *gorm.DB, entityType string, entityId uint,
 	scope string, keys []string, declared *configurationDeclaration) (membershipChange, *DeviceConfigurationRevision, error) {
 	var change membershipChange
+	var admit configurationAdmission
+	if configurationScopeEligible(entityType, scope) {
+		admit = api.prepareConfigurationAdmission(tx, entityId)
+	}
 	if membershipScopeEligible(entityType, scope) {
 		var err error
 		change, err = api.recomputeMembershipForAttr(ctx, tx, entityType, entityId, keys...)
@@ -739,9 +743,9 @@ func (api *Api) reconcileAttributePatchOnTx(ctx context.Context, tx *gorm.DB, en
 	var minted *DeviceConfigurationRevision
 	var err error
 	if declared != nil {
-		minted, err = reconcileDeclaredConfiguration(ctx, tx, entityId, declared, keys, true)
+		minted, err = reconcileDeclaredConfiguration(ctx, tx, entityId, declared, keys, true, admit)
 	} else {
-		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, keys[0], true)
+		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, keys[0], true, admit)
 	}
 	if err != nil {
 		return change, nil, err

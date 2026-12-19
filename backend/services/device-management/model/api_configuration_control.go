@@ -63,7 +63,8 @@ func (api *Api) prepareConfigurationAdmission(tx *gorm.DB, deviceID uint) config
 			}
 		}
 		slices.Sort(keys)
-		if len(keys) == 0 {
+		// An empty first document changes no key. Any other mint changes at least one.
+		if len(keys) == 0 && latest != nil {
 			return errControlDeferred
 		}
 		origins, err := rdb.LoadByKeyBatches(keys, func(batch []string) ([]AttributeGeneration, error) {

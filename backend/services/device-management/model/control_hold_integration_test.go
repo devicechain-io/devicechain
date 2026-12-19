@@ -10,7 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,8 +21,10 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -215,4 +220,219 @@ func TestClaimsV20DMHoldWritersDoNotDeadlock(t *testing.T) {
 	var open int64
 	require.NoError(t, one.RDB.DB(core.WithSystemContext(ctx)).Model(&holdIntent{}).Where("tenant_id = ? AND NOT reopened", tenant).Count(&open).Error)
 	require.Zero(t, open)
+}
+
+// Every writer that can mint a revision takes the device, policy, family and claims locks
+// before the configuration lock. Two pods run them all against one device while profile
+// changes declare and drop a key and holds on that key come and go. No writer may deadlock,
+// and while a hold is in place the device keeps what it has for the held key.
+func TestClaimsV20DMHeldKeyWritersDoNotDeadlock(t *testing.T) {
+	one, two, _, ctx, _ := holdPods(t)
+	armed(t)
+	keys := []ConfigurationKey{{Key: "k", ValueType: "STRING"}}
+	withNew := append(slices.Clone(keys), ConfigurationKey{Key: "new", ValueType: "STRING"})
+	// holdPods already made the device type "sensor", so this device gets a profile of its own.
+	seedProfileWithRule(t, one, ctx, "prof", "r1", false)
+	declare := func(api *Api, declared []ConfigurationKey) error {
+		if _, err := api.SetDeviceProfileConfigurationDeclaration(ctx, "prof", declared); err != nil {
+			return err
+		}
+		_, err := api.PublishDeviceProfile(ctx, "prof", nil, nil, "tester")
+		return err
+	}
+	require.NoError(t, declare(one, withNew))
+	profile := "prof"
+	_, err := one.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "configured", ProfileToken: &profile})
+	require.NoError(t, err)
+	dev, err := one.CreateDevice(ctx, &DeviceCreateRequest{Token: "dev", DeviceTypeToken: "configured"})
+	require.NoError(t, err)
+	setConfigAttr(t, one, originService(ctx), AttributeScopeShared, "new", AttributeValueString, "new")
+	// Revisions 2 to 4, for the restores below. They hold the key "new" as it is stored, so a
+	// restore never writes it.
+	for i := range 3 {
+		setConfigAttr(t, one, ctx, AttributeScopeShared, "k", AttributeValueString, fmt.Sprintf("v%d", i))
+	}
+	_, err = one.SetFacetKey(ctx, &FacetKeySetRequest{MemberType: "device", Key: "k", ValueType: "STRING"})
+	require.NoError(t, err)
+	var tick atomic.Int64
+	oldClock, start := syncClock, time.Now().UTC()
+	syncClock = func() time.Time { return start.Add(time.Duration(tick.Add(1)) * SyncCooldown) }
+	t.Cleanup(func() { syncClock = oldClock })
+
+	deadlocks := func() (n float64) {
+		for _, path := range []string{"set", "unset", "restore", "import", "bulk", "repair"} {
+			n += testutil.ToFloat64(deviceAttributeWriteDeadlocks.WithLabelValues(path))
+		}
+		return n
+	}
+	deadlocksBefore := deadlocks()
+	var mu sync.Mutex
+	done, refused, retried := map[string]int{}, map[string]int{}, map[string]int{}
+	var writers, changers sync.WaitGroup
+	stop := make(chan struct{})
+	failures := make(chan error, 1000)
+	settle := func(name string, err error) {
+		var busy *AttributeWriteBusyError
+		var refusal *ConfigurationRefusal
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case err == nil:
+			done[name]++
+		case errors.As(err, &refusal):
+			if refusal.Code == control.CodeControlHold && !strings.Contains(refusal.Message, `"new"`) {
+				failures <- fmt.Errorf("%s: %w", name, err)
+			}
+			refused[refusal.Code]++
+		case errors.Is(err, errControlDeferred), errors.Is(err, ErrControlClaimsBusy), errors.Is(err, errHoldCancelled), errors.As(err, &busy):
+			retried[name]++
+		default:
+			failures <- fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	run := func(name string, times int, work func(i int) error) {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			for i := range times {
+				settle(name, work(i))
+			}
+		}()
+	}
+	set := func(api *Api, value string) error {
+		_, err := api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: "device", Entity: "dev", Scope: "SHARED",
+			AttrKey: "k", ValueType: "STRING", Value: &value})
+		return err
+	}
+	run("set one", 40, func(i int) error { return set(one, fmt.Sprintf("a%d", i)) })
+	run("set two", 40, func(i int) error { return set(two, fmt.Sprintf("b%d", i)) })
+	run("delete", 40, func(int) error {
+		_, err := two.DeleteEntityAttribute(ctx, "device", "dev", "SHARED", "k")
+		return err
+	})
+	run("import", 40, func(i int) error {
+		rows, err := one.ImportFacetValues(ctx, []*FacetValueImportRow{{MemberType: "device", Token: "dev", Key: "k", Value: fmt.Sprintf("c%d", i)}}, false)
+		if err == nil && rows[0].Code != nil && *rows[0].Code != "IMPORT_FAILED" {
+			return &ConfigurationRefusal{Code: *rows[0].Code, Message: *rows[0].Message}
+		}
+		return err
+	})
+	run("restore", 40, func(i int) error {
+		_, err := two.RestoreDeviceConfiguration(ctx, "dev", int64(2+i%3))
+		return err
+	})
+	run("sync", 40, func(int) error { _, err := one.SyncDeviceConfiguration(ctx, "dev", 0); return err })
+	run("bulk", min(20, ledger.TenantCreatesPerHour), func(i int) error {
+		token := fmt.Sprintf("bulk-%d", i)
+		req := setReq(token, "dev")
+		req.ConfigSet.Key, req.ConfigSet.Value = "k", sptr(token)
+		op, err := two.CreateFleetOperation(ctx, req, "creator")
+		if err != nil {
+			return err
+		}
+		cleanupFleetTestOperation(t, two, ctx, token)
+		if op, err = two.StartFleetOperation(ctx, token, op.ContractDigest, alice); err != nil {
+			return err
+		}
+		var line FleetOperationLine
+		if err := two.RDB.DB(ctx).Where("operation_id = ?", op.ID).First(&line).Error; err != nil {
+			return err
+		}
+		// A line never waits for the device's lock. Ask again until it gets through.
+		var posted FleetPostResult
+		for range 200 {
+			if posted, err = two.PostFleetLine(ctx, op.ID, line.ID, s5Lease(op)); err != nil {
+				return err
+			}
+			if posted.Outcome == FleetPosted || posted.Outcome == FleetPostRefused {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if posted.Outcome == FleetPostRefused && posted.Code == control.CodeControlHold {
+			if err := two.RDB.DB(ctx).First(&line, line.ID).Error; err != nil {
+				return err
+			}
+			_, _ = two.AbortFleetOperation(ctx, token, alice.Name)
+			return &ConfigurationRefusal{Code: line.Code, Message: line.Detail}
+		}
+		if _, err = two.AbortFleetOperation(ctx, token, alice.Name); err != nil {
+			return err
+		}
+		if posted.Outcome != FleetPosted {
+			// The line yields to other writers of the device and would be tried again.
+			return fmt.Errorf("%w: %s %s", errControlDeferred, posted.Outcome, posted.Code)
+		}
+		return nil
+	})
+
+	// What the device has for the key "new", read from its latest revision.
+	given := func() (string, error) {
+		rev, err := latestConfigurationRevision(one.RDB.DB(ctx), dev.ID)
+		if err != nil || rev == nil {
+			return "", err
+		}
+		var doc map[string]json.RawMessage
+		err = json.Unmarshal([]byte(rev.Document), &doc)
+		return string(doc["new"]), err
+	}
+	changers.Add(2)
+	go func() {
+		defer changers.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+			if err := declare(one, [][]ConfigurationKey{withNew, keys}[i%2]); err != nil {
+				failures <- fmt.Errorf("publish: %w", err)
+			}
+		}
+	}()
+	held := 0
+	go func() {
+		defer changers.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+			req := pgDeviceHold("dev")
+			req.Points = []control.Point{{Kind: control.PointKey, Name: "new"}}
+			claim, err := two.PlaceControlHold(ctx, req)
+			if err != nil {
+				settle("place", err)
+				continue
+			}
+			before, err := given()
+			settle("read", err)
+			time.Sleep(150 * time.Millisecond)
+			after, err := given()
+			settle("read", err)
+			if before != after {
+				failures <- fmt.Errorf("the device was given %s for a held key, and had %s", after, before)
+			}
+			held++
+			_, err = one.ReleaseControlHold(ctx, claim.Token)
+			settle("release", err)
+		}
+	}()
+	writers.Wait()
+	close(stop)
+	changers.Wait()
+	close(failures)
+	for err := range failures {
+		t.Error(err)
+	}
+	t.Logf("applied %v, refused %v, to retry %v, holds %d", done, refused, retried, held)
+	require.Equal(t, deadlocksBefore, deadlocks(), "a deadlock that was retried is still a deadlock")
+	require.NotZero(t, held)
+	require.NotZero(t, refused[control.CodeControlHold], "no write met a hold")
+	// A restore usually loses to the other writers (CONFIGURATION_CONFLICT), so it is not sure
+	// to be applied here.
+	for _, name := range []string{"set one", "set two", "delete", "import", "bulk", "sync"} {
+		require.NotZero(t, done[name], name)
+	}
 }
