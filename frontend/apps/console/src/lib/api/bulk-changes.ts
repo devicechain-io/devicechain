@@ -3,13 +3,13 @@
 
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
+import { refusedAsUnserved, unservedField } from '@/lib/api/rolling-upgrade';
 import type {
-  BulkChangeQuery,
   BulkChangeLineSearchCriteria,
   BulkChangeSearchCriteria,
 } from '@/gql/device-management/graphql';
 
-export type BulkChange = NonNullable<BulkChangeQuery['bulkChange']>;
+export type BulkChange = NonNullable<Awaited<ReturnType<typeof getBulkChange>>>;
 
 const BULK_CHANGES = graphql(`
   query BulkChanges($criteria: BulkChangeSearchCriteria!) {
@@ -32,43 +32,66 @@ const BULK_CHANGES = graphql(`
   }
 `);
 
+graphql(`
+  fragment BulkChangeDetailFields on BulkChange {
+    token
+    name
+    kind
+    dispatch
+    evidence
+    createdAt
+    initiator
+    targetKind
+    targetCount
+    executor
+    pauseReason
+    holdCode
+    holdSince
+    lastProgressAt
+    lastErrorCode
+    contractVersion
+    contractDigest
+    progress {
+      planned
+      posted
+      refused
+      skipped
+      cancelled
+      confirmed
+      serverApplied
+      failed
+      superseded
+      ambiguous
+      resolved
+      awaitingEvidence
+    }
+  }
+`);
+
 const BULK_CHANGE = graphql(`
   query BulkChange($token: String!) {
     bulkChange(token: $token) {
-      token
-      name
-      kind
-      dispatch
-      evidence
-      createdAt
-      initiator
-      targetKind
-      targetCount
-      executor
-      pauseReason
-      holdCode
-      holdSince
-      lastProgressAt
-      lastErrorCode
-      contractVersion
-      contractDigest
+      ...BulkChangeDetailFields
+      lastErrorAt
       progress {
-        planned
-        posted
-        refused
-        skipped
-        cancelled
-        confirmed
-        serverApplied
-        failed
-        superseded
-        ambiguous
-        resolved
-        awaitingEvidence
+        retrying
       }
     }
   }
 `);
+
+const BULK_CHANGE_WITHOUT_RETRY_DIAGNOSTICS = graphql(`
+  query BulkChangeWithoutRetryDiagnostics($token: String!) {
+    bulkChange(token: $token) {
+      ...BulkChangeDetailFields
+    }
+  }
+`);
+
+const RETRY_DIAGNOSTICS_REFUSALS = [
+  unservedField('BulkChange', 'lastErrorAt'),
+  unservedField('BulkChangeProgress', 'retrying'),
+];
 
 const BULK_CHANGE_CONTRACT = graphql(`
   query BulkChangeContract($token: String!) {
@@ -106,8 +129,14 @@ export async function listBulkChanges(criteria: BulkChangeSearchCriteria) {
 }
 
 export async function getBulkChange(token: string) {
-  const data = await gql('device-management', BULK_CHANGE, { token });
-  return data.bulkChange;
+  try {
+    const data = await gql('device-management', BULK_CHANGE, { token });
+    return data.bulkChange;
+  } catch (err) {
+    if (!refusedAsUnserved(err, RETRY_DIAGNOSTICS_REFUSALS)) throw err;
+  }
+  const { bulkChange } = await gql('device-management', BULK_CHANGE_WITHOUT_RETRY_DIAGNOSTICS, { token });
+  return bulkChange && { ...bulkChange, lastErrorAt: null, progress: { ...bulkChange.progress, retrying: null } };
 }
 
 export async function getBulkChangeContract(token: string, digest: string) {

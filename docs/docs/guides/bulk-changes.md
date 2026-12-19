@@ -62,6 +62,8 @@ DISPATCHED with OPEN evidence is still waiting for device verdicts. Watch keeps 
 
 ## Inspect lines {#inspect-lines}
 
+In the Console, the bulk change shows the last retryable error and when it occurred. The error is current while any line still waits to retry and recovered once no line does. If retry status is unavailable, the Console shows the recorded error and any available time without a status label. The GraphQL fields `lastErrorCode` and `lastErrorAt` keep the last recorded error even after dispatch finishes. Each line keeps its own last retryable error code, and the server stores the time only for the operation. A `RATE_LIMIT` hold appears as pacing while the executor waits for the approved rate.
+
 The client reads every page in input ordinal order. Filters are server-side. JSON includes posting, settlement, evidence basis, revisions, errors and redaction facts; CSV quotes commas, quotes and newlines.
 
 ```bash
