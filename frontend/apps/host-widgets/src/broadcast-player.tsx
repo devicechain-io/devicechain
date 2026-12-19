@@ -120,7 +120,7 @@ function keyAction(event: KeyboardEvent): 'next' | 'previous' | 'pause' | undefi
 }
 
 export default function BroadcastPlayer({
-  show, label, locale, chrome = true, demo = false, demoAlarms, initiallyPaused = false,
+  show, label: t, locale, chrome = true, demo = false, demoAlarms, initiallyPaused = false,
   keyboard = 'window', utility, onCutChange, renderer,
 }: BroadcastPlayerProps) {
   const { definition, bindings, hub } = renderer;
@@ -264,13 +264,13 @@ export default function BroadcastPlayer({
   const row = cut?.row;
   const indexLabel = (index: number) => String(index + 1).padStart(2, '0');
   return (
-    <section className="broadcast" aria-label={label('progress')} ref={root} tabIndex={keyboard === 'local' ? 0 : undefined}
+    <section className="broadcast" aria-label={t('progress')} ref={root} tabIndex={keyboard === 'local' ? 0 : undefined}
       data-effects={visible ? effects : 'calm'} data-cut={cut ? '' : undefined}>
       <header className="broadcast-mast">
-        <span className="broadcast-signal" data-feed={status} role={status === 'stale' || connection !== 'live' ? 'alert' : 'status'}>{label(status)}</span>
+        <span className="broadcast-signal" data-feed={status} role={status === 'stale' || connection !== 'live' ? 'alert' : 'status'}>{t(status)}</span>
         {utility && <div className="broadcast-source">{utility}</div>}
       </header>
-      {show.alarm && alarmStatus === 'failed' && <div className="broadcast-notice" role="alert">{label('alarmUnavailable')}</div>}
+      {show.alarm && alarmStatus === 'failed' && <div className="broadcast-notice" role="alert">{t('alarmUnavailable')}</div>}
       <div className="broadcast-stage">
         {[...new Set([onAir, preload])].sort((a, b) => a - b).map((index) => (
           <SceneFrame
@@ -282,44 +282,44 @@ export default function BroadcastPlayer({
             motion={visible && effects === 'full'}
             focus={show.scenes[index].widgetIds?.length}
             missing={show.scenes[index].widgetIds?.length !== undefined &&
-              frames[index].widgets.length !== show.scenes[index].widgetIds?.length ? label('missing') : undefined}
+              frames[index].widgets.length !== show.scenes[index].widgetIds?.length ? t('missing') : undefined}
           />
         ))}
       </div>
       <footer className="broadcast-footer">
         <div className="broadcast-summary">
           <div className="broadcast-source broadcast-program">
-            <span className="broadcast-site">{show.site || definition.title || label('site')}</span>
+            <span className="broadcast-site">{show.site || definition.title || t('site')}</span>
             <time className="broadcast-clock" dateTime={new Date(now).toISOString()}>{clock.format(now)}</time>
           </div>
           {row && cut ? (
             <div className="broadcast-alarm" role="alert" key={cut.id}>
-              <div className="broadcast-kicker">{label('alarm')}{more > 0 && <span>{label('more', { count: more })}</span>}</div>
-              <h1>{row.alarmName || row.alarmKey || label('unknown')}</h1>
+              <div className="broadcast-kicker">{t('alarm')}{more > 0 && <span>{t('more', { count: more })}</span>}</div>
+              <h1>{row.alarmName || row.alarmKey || t('unknown')}</h1>
               <dl>
-                <div><dt>{label('device')}</dt><dd>{row.originatorName || hub.loadedDeviceName?.(row.originatorToken ?? '') || row.originatorToken || label('unknown')}</dd></div>
-                <div><dt>{label('raised')}</dt><dd>{raisedClock.format(cut.raised)}</dd></div>
-                <div><dt>{label('reading')}</dt><dd>{row.lastValue !== null && Number.isFinite(row.lastValue)
-                  ? `${number.format(row.lastValue)}${row.unit ? ` ${row.unit}` : ''}` : label('unknown')}</dd></div>
+                <div><dt>{t('device')}</dt><dd>{row.originatorName || hub.loadedDeviceName?.(row.originatorToken ?? '') || row.originatorToken || t('unknown')}</dd></div>
+                <div><dt>{t('raised')}</dt><dd>{raisedClock.format(cut.raised)}</dd></div>
+                <div><dt>{t('reading')}</dt><dd>{row.lastValue !== null && Number.isFinite(row.lastValue)
+                  ? `${number.format(row.lastValue)}${row.unit ? ` ${row.unit}` : ''}` : t('unknown')}</dd></div>
               </dl>
             </div>
           ) : (
             <>
-              <div className="broadcast-kicker">{label('scene')} {indexLabel(onAir)} / {String(show.scenes.length).padStart(2, '0')}</div>
-              <h1>{active.title || definition.title || label('scene')}</h1>
+              <div className="broadcast-kicker">{t('scene')} {indexLabel(onAir)} / {String(show.scenes.length).padStart(2, '0')}</div>
+              <h1>{active.title || definition.title || t('scene')}</h1>
               {active.caption && <p>{active.caption}</p>}
             </>
           )}
         </div>
         {(chrome || state.paused) && (
           <div className="broadcast-controls" data-idle={idle ? '' : undefined}>
-            {chrome && <button type="button" aria-label={label('previous')} aria-keyshortcuts="ArrowLeft" onClick={() => dispatch({ type: 'previous' })}>‹</button>}
-            {chrome && <button type="button" aria-keyshortcuts="P Space" onClick={() => dispatch({ type: 'pause' })}>{label(state.paused ? 'resume' : 'pause')}</button>}
-            {chrome && <button type="button" aria-label={label('next')} aria-keyshortcuts="ArrowRight" onClick={() => dispatch({ type: 'next' })}>›</button>}
-            {state.paused && <span role="status">{label('paused')}</span>}
+            {chrome && <button type="button" aria-label={t('previous')} aria-keyshortcuts="ArrowLeft" onClick={() => dispatch({ type: 'previous' })}>‹</button>}
+            {chrome && <button type="button" aria-keyshortcuts="P Space" onClick={() => dispatch({ type: 'pause' })}>{t(state.paused ? 'resume' : 'pause')}</button>}
+            {chrome && <button type="button" aria-label={t('next')} aria-keyshortcuts="ArrowRight" onClick={() => dispatch({ type: 'next' })}>›</button>}
+            {state.paused && <span role="status">{t('paused')}</span>}
           </div>
         )}
-        <div className="broadcast-progress" role="progressbar" aria-label={label('progress')} aria-valuenow={Math.round(progress * 100)}>
+        <div className="broadcast-progress" role="progressbar" aria-label={t('progress')} aria-valuenow={Math.round(progress * 100)}>
           <div style={{ '--broadcast-progress': progress } as CSSProperties} />
         </div>
       </footer>

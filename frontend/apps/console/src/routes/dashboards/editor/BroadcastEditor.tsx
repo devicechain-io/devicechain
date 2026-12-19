@@ -90,6 +90,8 @@ export default function BroadcastEditor({ renderer, close, apply }: {
         </label>
         {enabled && preview && valid ? (
           <div className="h-[min(64vh,680px)] min-h-72 overflow-hidden rounded-md border">
+            {/* The keyboard scope is a prop value, not prose. */}
+            {/* eslint-disable-next-line i18next/no-literal-string */}
             <BroadcastPlayer show={valid} renderer={renderer} demo demoAlarms={previewFeed} keyboard="local"
               locale={i18n.resolvedLanguage ?? i18n.language}
               label={(key, values) => key === 'more' ? t('broadcast_more', { count: values?.count ?? 0 }) : t(`broadcast_${key}`)} />
@@ -105,11 +107,11 @@ export default function BroadcastEditor({ renderer, close, apply }: {
                 <ol className="max-h-48 space-y-1 overflow-auto">
                   {show.scenes.map((item, index) => (
                     <li key={index}>
-                      <button type="button" aria-current={index === selected ? 'step' : undefined}
-                        className="w-full rounded-md border px-2 py-1.5 text-start text-sm hover:bg-muted aria-current:bg-muted"
-                        onClick={() => setSelected(index)}>
+                      {/* eslint-disable-next-line i18next/no-literal-string */}
+                      <Button variant={index === selected ? 'secondary' : 'outline'} size="sm" className="w-full justify-start"
+                        aria-current={index === selected ? 'step' : undefined} onClick={() => setSelected(index)}>
                         {index + 1}. {item.title || t('broadcast_scene')}
-                      </button>
+                      </Button>
                     </li>
                   ))}
                 </ol>
