@@ -585,23 +585,17 @@ re-opens every private address for every tenant.
 - Optional (`networkPolicy.enabled=true`): an egress `NetworkPolicy` for
   `outbound-connectors`, and one for `automation` when it is enabled. Requires a policy-enforcing CNI to do anything; see
   "Bounding tenant egress" above.
-- Optional (`ingress.enabled=true`): the instance's routing on one host, in one of two forms
-  chosen by `ingress.controller`. `gateway` (the default) renders a Gateway API `Gateway` and
-  `HTTPRoute`s for any conformant controller; the deprecated `nginx` renders `Ingress` objects: the API
-  ingress routes `https://<host>/api/<area>/graphql` to each enabled area (stripping the
-  `/api/<area>` prefix), and the web ingress serves the console at `https://<host>/`, plus
-  the OAuth discovery route and the update-artifact upload and download routes. `gateway`
-  serves exactly the same hosts, paths and backends (the OpenTofu install registers Traefik's
-  `GatewayClass`). `nginx` is deprecated, because the Kubernetes project has retired
-  ingress-nginx, and is kept for one more minor so an existing instance can be moved. Exactly one form is rendered, except during a cutover from `nginx` to `gateway`, when
-  `ingress.legacy.enabled` renders the `Ingress` objects beside the `Gateway` (the Ingress
-  objects keep `ingress.tls.secretName`, which is what DNS still reaches, and the Gateway names
-  `ingress.gateway.tlsSecretName`, so the two never issue into one Secret and the serving side
-  never waits for a new certificate). Either way a cert-manager TLS `Issuer`
+- Optional (`ingress.enabled=true`): the instance's routing on one host, as a Gateway API `Gateway`
+  and `HTTPRoute`s for any conformant controller (the OpenTofu install registers Traefik's
+  `GatewayClass`): `https://<host>/api/<area>/graphql` reaches each enabled area (the
+  `/api/<area>` prefix is stripped), the console is served at `https://<host>/`, and the OAuth
+  discovery route and the update-artifact upload and download routes are included. The `Ingress`
+  objects for ingress-nginx are gone: an instance still served by them must finish its cutover to
+  the Gateway with a v1.18 `dcctl` before it takes this chart. A cert-manager TLS `Issuer`
   (self-signed by default) is rendered. Requires the controller + cert-manager from
   [`deploy/opentofu`](https://github.com/devicechain-io/devicechain/tree/main/deploy/opentofu).
 
-  With `gateway`, what the nginx annotations did is the controller installation's job, not
+  What the nginx annotations used to do is the controller installation's job, not
   the chart's. For a controller you bring yourself, it must:
   - stream request bodies without buffering or capping them below the update-management
     artifact ceiling, and keep each request open long enough for the largest upload (the
@@ -626,7 +620,7 @@ re-opens every private address for every tenant.
   case-sensitive and ends on a path-element boundary, so `/API/<area>` and `/api/<area>X`
   fall through to the console instead of reaching the area.
 
-  With `gateway` and a real certificate (`ingress.tls.selfSigned: false`), an ACME
+  With a real certificate (`ingress.tls.selfSigned: false`), an ACME
   `ClusterIssuer` must solve HTTP-01 through the Gateway API, not an Ingress: set
   `gatewayHTTPRoute` in its solver with a `parentRef` to the `http` listener of the Gateway
   named `devicechain` in the instance's namespace (`kind: Gateway`, `sectionName: http`). The
@@ -774,23 +768,18 @@ generated from the schema; do not edit it by hand.
 | `mqttExposure.loadBalancer` | object | - | Settings for loadbalancer mode. |
 | `mqttExposure.loadBalancer.annotations` | object | `{}` | Annotations on the LoadBalancer Service (cloud-specific, for example an internal balancer). |
 | `mqttExposure.loadBalancer.sourceRanges` | array | `[]` | CIDRs allowed to reach the balancer. Empty allows any source. |
-| `ingress` | object | - | Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: Ingress objects (controller nginx) or a Gateway API Gateway with HTTPRoutes (controller gateway). Requires the OpenTofu controller + cert-manager. |
+| `ingress` | object | - | Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: a Gateway API Gateway with HTTPRoutes. Requires the OpenTofu controller + cert-manager. |
 | `ingress.enabled` | boolean | `false` | Render the routing objects: the API, the well-known discovery route and the web console. Each enabled area is reachable at https://&lt;host&gt;/api/&lt;area&gt;/graphql and the console at https://&lt;host&gt;/. |
-| `ingress.controller` | string | `"gateway"` | Which front end serves the host: gateway (the default) renders a Gateway API Gateway and HTTPRoutes for any conformant controller, nginx renders Ingress objects for the ingress-nginx controller. nginx is deprecated: the Kubernetes project has retired ingress-nginx, and the value stays for one more minor so an existing instance can be moved off it. Exactly one is rendered, and both serve the same hosts, paths and backends. |
-| `ingress.className` | string | `"nginx"` | IngressClass the controller registered (the OpenTofu ingress_class). Used when controller is nginx (deprecated). |
-| `ingress.gateway` | object | - | The Gateway API front end, used when controller is gateway. |
+| `ingress.controller` | string | `"gateway"` | The front end that serves the host: gateway renders a Gateway API Gateway and HTTPRoutes for any conformant controller. It is the only front end; the Ingress objects for ingress-nginx were removed in v2.0. |
+| `ingress.gateway` | object | - | The Gateway API front end. |
 | `ingress.gateway.className` | string | `"traefik"` | GatewayClass the controller registered (the OpenTofu gateway_class). |
 | `ingress.gateway.annotations` | object | `{}` | Annotations merged onto the Gateway, after the cert-manager issuer annotation. |
-| `ingress.gateway.tlsSecretName` | string | `""` | The certificate Secret the Gateway's https listener names; empty is ingress.tls.secretName. It must differ from ingress.tls.secretName while ingress.legacy.enabled, so two cert-manager shims never issue into one Secret. |
-| `ingress.legacy` | object | - | The cutover window from the Ingress front end to the Gateway one: with controller gateway and enabled true, the Ingress objects are rendered beside the Gateway so a cluster still running ingress-nginx keeps serving the host there. dcctl computes it; it is not set by hand. |
-| `ingress.legacy.enabled` | boolean | `false` | Also render the Ingress objects (class ingress.className). Needs controller gateway. |
-| `ingress.host` | string | `"devicechain.local"` | Host name the Ingress objects route. The chart renders up to three: the API (https://&lt;host&gt;/api/&lt;area&gt;/graphql), the well-known discovery route for OAuth and MCP, and the web console (https://&lt;host&gt;/). |
-| `ingress.annotations` | object | `{}` | Extra annotations merged onto the Ingress objects (body size, timeouts and so on). Used when controller is nginx; with gateway they must be empty and the render refuses them. |
-| `ingress.uploadMaxBodySize` | string | `"1g"` | Largest request body the update-artifact upload route accepts at the edge, as an nginx size (for example 1g). That route is rendered on its own Ingress with this limit and request buffering off. Keep it at or above the update-management artifact ceiling. Used by the nginx front end and by the legacy Ingress set of a cutover window; a Gateway API controller of the shipped kind caps no request body. |
-| `ingress.tls` | object | - | TLS for the Ingress, using cert-manager. |
-| `ingress.tls.enabled` | boolean | `true` | Terminate TLS at the Ingress or the Gateway. |
+| `ingress.gateway.tlsSecretName` | string | `""` | The certificate Secret the Gateway's https listener names; empty is ingress.tls.secretName. |
+| `ingress.host` | string | `"devicechain.local"` | Host name the routes serve. The chart renders the API (https://&lt;host&gt;/api/&lt;area&gt;/graphql), the well-known discovery route for OAuth and MCP, and the web console (https://&lt;host&gt;/). |
+| `ingress.tls` | object | - | TLS for the Gateway, using cert-manager. |
+| `ingress.tls.enabled` | boolean | `true` | Terminate TLS at the Gateway. |
 | `ingress.tls.selfSigned` | boolean | `true` | Render a self-signed certificate authority (a cert-manager Issuer chain) in the instance namespace: browsers do not trust it, but clients can trust its CA, which is ca.crt in the certificate's Secret. For development. For real certificates set false and name a ClusterIssuer in clusterIssuer. |
-| `ingress.tls.issuerName` | string | `"devicechain-selfsigned"` | Base name of the Issuers the chart renders when selfSigned is true. The Issuer named &lt;issuerName&gt;-signer signs the host certificate, and the Ingress and Gateway name it for issuance. |
+| `ingress.tls.issuerName` | string | `"devicechain-selfsigned"` | Base name of the Issuers the chart renders when selfSigned is true. The Issuer named &lt;issuerName&gt;-signer signs the host certificate, and the Gateway names it for issuance. |
 | `ingress.tls.clusterIssuer` | string | `""` | Name of an existing cert-manager ClusterIssuer (for example a Let's Encrypt ACME issuer) to request certificates from. Used when selfSigned is false. |
 | `ingress.tls.secretName` | string | `"devicechain-tls"` | Name of the Secret that holds the TLS certificate. |
 | `brokerAdmin` | object | - | The broker administrator: the pre-install/pre-upgrade hook Job that alone creates and reconciles the platform's JetStream streams and KV buckets. Services only verify them. |

@@ -7,12 +7,11 @@ title: 迁移到 Traefik
 
 新安装通过 **Traefik** 和 Kubernetes **Gateway API** 提供主机服务。早期版本使用 `ingress-nginx`，该项目已被 Kubernetes 社区停止维护。本页面向已经运行 `ingress-nginx` 的安装：迁移分步进行，主机全程持续响应。没有 `ingress-nginx` 的集群无需这些步骤，`dcctl install` 只会为它安装 Traefik。
 
-:::caution ingress-nginx 已弃用
-Kubernetes 项目已停止维护 `ingress-nginx`，DeviceChain 也随之将其弃用。自本版本起：
+:::caution 在 v2.0 中移除
+Chart 不再生成 Ingress 对象，`--ingress-controller nginx` 会被拒绝。新实例始终由 Traefik 和 Gateway API 提供服务。本页的步骤适用于**尚未**完成迁移的安装，必须使用 **v1.18** 的 `dcctl` 执行：v2.0 会在应用任何内容之前，拒绝升级仍有 Ingress 对象的实例，并指向这些步骤。
 
-- **新集群**仅由 Traefik 提供服务。（在已有两种控制器的现有本地集群上，新实例在 `ingress-nginx` 被移除之前仍由它提供服务。）`dcctl install` 不再在没有 `ingress-nginx` 的集群上安装它，Helm Chart 的 `ingress.controller` 默认值为 `gateway`，OpenTofu 变量 `enable_ingress_nginx` 默认值为 `false`。
-- **现有安装不会因 `dcctl` 升级而被迁移。** 由 `ingress-nginx` 提供服务的实例会继续留在它上面并正常提供服务，在你完成下面的步骤之前，每次 `dcctl upgrade` 都会打印弃用警告。已有 `ingress-nginx` 的集群会保留它。这适用于通过 `dcctl` 完成的安装。如果你直接安装 Helm Chart，请在升级 Chart 之前设置 `ingress.controller=nginx`：新的默认值会生成 Gateway 并删除 Ingress 对象，而集群上没有 Traefik 时，该主机将无法响应。
-- `nginx` 选项会再保留一个次要版本，方便你按自己的节奏迁移，之后将被移除。请在升级到移除它的版本之前完成迁移。
+- Gateway 已就绪的实例，在 `--drop-legacy-ingress` 移除其 Ingress 对象之后，可以升级到 v2.0。
+- `--drop-legacy-ingress`、`dcctl install --remove-legacy-ingress` 和 `--aws-nlb nginx` 已弃用，但行为与之前完全相同，因此在 v1.18 上已完成迁移的安装，仍可在 v2.0 上移除旧控制器。
 :::
 
 
@@ -119,7 +118,7 @@ Kubernetes 项目已停止维护 `ingress-nginx`，DeviceChain 也随之将其�
 
 在本地集群上没有 DNS 可迁移：浏览器访问的是占用节点端口的那个控制器。第 3、4 步（外部地址和 DNS）不适用，而普通的 `dcctl upgrade` 已经会把带有 Ingress 对象的实例带入迁移窗口。请连续执行第 6 步和第 7 步：从 `--drop-legacy-ingress` 开始，主机一直不响应，直到移除操作把端口交给 Traefik；期间会有一小段中断。
 
-**全新的**本地集群没有 `ingress-nginx`，Traefik 从一开始就占用这些端口。在两者并存的本地集群上，**新**实例在移除之前由 `ingress-nginx` 提供服务。
+**全新的**本地集群没有 `ingress-nginx`，Traefik 从一开始就占用这些端口。在两者并存的本地集群上，新实例由 Gateway 提供服务，Traefik 在其 NodePort 上应答，直到 `--remove-legacy-ingress` 把端口交给它。
 
 ### 多个实例 {#ingress-cutover-several}
 
@@ -168,24 +167,13 @@ spec:
 
 ## 回滚 {#ingress-cutover-rollback}
 
-只要集群上还有 `ingress-nginx`，就可以把实例放回它上面：
-
-```bash
-dcctl upgrade <provider> <instance> --ingress-controller nginx
-```
-
-这个选择会**记录在实例上**，之后的每次升级都会保留，因为升级会重新推导它生成的一切，如果一次普通升级就能撤销回滚，那就不算回滚。`--ingress-controller gateway` 记录另一个选择。`--ingress-controller auto` 清除记录，实例随后重新根据集群决定：Traefik 运行的地方使用 Gateway。
-
-- `nginx` 需要集群上有 `ingress-nginx`，`gateway` 需要 Traefik。所指定的控制器缺失时，该选择会被拒绝，且不做任何更改。
-- 同时给出 `--ingress-controller nginx` 和 `--drop-legacy-ingress` 会被拒绝：前者让 Ingress 对象成为唯一前端，后者停止生成它们。
-- 如果 DNS 已经指向 Traefik，请把它改回 `ingress-nginx` 的地址：回滚会移除 Gateway。
-- `ingress-nginx` 一旦被移除，就无法回滚到它，安装也不会把已移除的控制器装回来。
+在 v1.18 上，只要集群中仍有 `ingress-nginx`，就可以用 `--ingress-controller nginx` 把实例切回它。从 v2.0 起该选择会被拒绝，且不做任何更改，拒绝信息指向 `--ingress-controller gateway`：Chart 已没有可回滚的 Ingress 对象。如果 DNS 已经指向 Traefik，请完成迁移；若必须回退，请在升级之前在 v1.18 上完成。
 
 ## 边缘有哪些变化 {#ingress-cutover-differences}
 
 Gateway 提供与 Ingress 对象相同的主机、路径和后端。变化的是由谁来配置边缘：
 
-- **注解不再生效。** [值覆盖](./tuning-an-instance.md)中的 `ingress.className`、`ingress.annotations` 和 `ingress.uploadMaxBodySize` 属于 Ingress 对象。对仅由 Gateway 提供服务的实例，你在某次运行中为它们输入的值会被**拒绝**；实例已记录的值则在渲染时被丢弃并给出警告，仍保留在记录中，因此在 `--ingress-controller nginx` 下会再次生效。
+- **注解不再生效。** `ingress.className`、`ingress.annotations`、`ingress.uploadMaxBodySize` 和 `ingress.legacy` 已从 Chart 中移除。你在某次运行中为它们输入的值会被**拒绝**；实例已记录的值则在渲染时被丢弃并给出警告。
 - **上传不设上限也不缓冲。** Traefik 以流方式传递请求正文，更新服务自行执行其上限。Traefik 的读取超时约束的是**整个请求**（包括正文），因此它由集群接受的最大制品推导而来：OpenTofu 变量 `traefik_max_artifact_bytes`，默认 512 MiB，对应 2,228 秒的窗口。要提高某个实例的 `updates.maxArtifactBytes`，请**先**提高它。同一个窗口也是慢速发送请求头的客户端可以占用一条连接的时长，之前是 60 秒。
 - **下载的查询字符串不会进入访问日志**（访问日志默认关闭）。下载授权就在 `?cap=` 中。
 - **路径区分大小写，并在路径段边界结束。** `/API/<area>` 和 `/api/<area>X` 会落到控制台，而不会到达该功能区。

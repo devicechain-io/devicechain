@@ -73,17 +73,19 @@ func TestDropLegacyIngressIsRefusedUntilTheGatewayCertificateIsReady(t *testing.
 		}
 	}
 
-	// Controls: Ready lets it through, and the same cluster without the flag is never asked.
+	// Controls: Ready lets it through, and the same cluster without the flag is refused as an
+	// unfinished cutover without reading any certificate (the Ingress objects would be deleted).
 	asked := stubGatewayCertificates(t, readyGatewayCert(ns), nil)
-	if st, err := run(true); err != nil || st.LegacyIngress || st.IngressController != frontEndGateway {
-		t.Fatalf("a Ready certificate was refused or mis-settled: %v legacy=%v", err, st.LegacyIngress)
+	if st, err := run(true); err != nil || st.IngressController != frontEndGateway {
+		t.Fatalf("a Ready certificate was refused or mis-settled: %v", err)
 	}
 	if len(*asked) != 1 || (*asked)[0] != "prod" {
 		t.Errorf("the drop read the certificate of %v, want exactly this instance", *asked)
 	}
 	asked = stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true, Expected: true}}, nil)
-	if _, err := run(false); err != nil || len(*asked) != 0 {
-		t.Errorf("without the flag the upgrade read the certificate (%v) or failed: %v", *asked, err)
+	var unfinished *ErrCutoverUnfinished
+	if _, err := run(false); !errors.As(err, &unfinished) || len(*asked) != 0 {
+		t.Errorf("without the flag the upgrade read the certificate (%v) or was not refused as unfinished: %v", *asked, err)
 	}
 	// A Gateway whose Secret the operator supplies has no certificate to wait for.
 	stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true}}, nil)
@@ -127,11 +129,11 @@ func TestRemoveLegacyIngressChecksEveryInstanceOnTheCluster(t *testing.T) {
 	}
 }
 
-// The caller: waitForGatewayCertificate while the Ingress objects still render.
-func TestTheCertificateGateOnlyWarnsDuringTheWindow(t *testing.T) {
-	prevT, prevL, prevP := gatewayCertTimeout, gatewayCertLegacyTimeout, gatewayCertPoll
-	gatewayCertTimeout, gatewayCertLegacyTimeout, gatewayCertPoll = 50*time.Millisecond, 50*time.Millisecond, 5*time.Millisecond
-	t.Cleanup(func() { gatewayCertTimeout, gatewayCertLegacyTimeout, gatewayCertPoll = prevT, prevL, prevP })
+// The caller: waitForGatewayCertificate fails the run when the Gateway's certificate does not come.
+func TestTheCertificateGateFailsTheRun(t *testing.T) {
+	prevT, prevP := gatewayCertTimeout, gatewayCertPoll
+	gatewayCertTimeout, gatewayCertPoll = 50*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { gatewayCertTimeout, gatewayCertPoll = prevT, prevP })
 
 	st := compactState(false)
 	st.Instance = "prod"
@@ -139,27 +141,14 @@ func TestTheCertificateGateOnlyWarnsDuringTheWindow(t *testing.T) {
 	st.Install = &InstallRecord{Settings: InstallSettings{CertManager: true}}
 	gw := gwObj("dci-prod", map[string]string{"cert-manager.io/issuer": "dc"}, "devicechain-tls-gateway")
 
-	// Negative control: with no legacy Ingress the same missing certificate fails the run.
 	if err := waitForGatewayCertificate(t.Context(), newFakeCertDynamic(gw), st); err == nil {
-		t.Fatal("a Gateway alone with no certificate passed the gate")
-	}
-	window := *st
-	window.LegacyIngress = true
-	var err error
-	out := captureStdout(t, func() { err = waitForGatewayCertificate(t.Context(), newFakeCertDynamic(gw), &window) })
-	if err != nil {
-		t.Fatalf("the window failed the upgrade for a certificate it does not need yet: %v", err)
-	}
-	for _, want := range []string{"warning", "no Certificate issues into Secret devicechain-tls-gateway", "--drop-legacy-ingress", "get certificate"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("the warning does not say %q:\n%s", want, out)
-		}
+		t.Fatal("a Gateway with no certificate passed the gate")
 	}
 	// A Certificate the Ingress owns is still named for what it is.
 	foreign := cert("devicechain-tls", "devicechain-tls-gateway", false, "True")
-	out = captureStdout(t, func() { err = waitForGatewayCertificate(t.Context(), newFakeCertDynamic(gw, &foreign), &window) })
-	if err != nil || !strings.Contains(out, "not controlled by the Gateway") {
-		t.Errorf("a foreign Certificate in the window: err=%v out=%s", err, out)
+	err := waitForGatewayCertificate(t.Context(), newFakeCertDynamic(gw, &foreign), st)
+	if err == nil || !strings.Contains(err.Error(), "not controlled by the Gateway") {
+		t.Errorf("a foreign Certificate: err=%v", err)
 	}
 }
 
@@ -197,8 +186,6 @@ func TestTheServingSecretFollowsTheFrontEnd(t *testing.T) {
 		st   State
 		want string
 	}{
-		"nginx":                  {State{IngressController: frontEndNginx}, defaultTLSSecret},
-		"the window":             {State{IngressController: frontEndGateway, LegacyIngress: true, GatewayTLSSecret: gatewayCutoverSecret}, defaultTLSSecret},
 		"the Gateway alone":      {State{IngressController: frontEndGateway, GatewayTLSSecret: gatewayCutoverSecret}, gatewayCutoverSecret},
 		"a new Gateway instance": {State{IngressController: frontEndGateway}, defaultTLSSecret},
 	} {

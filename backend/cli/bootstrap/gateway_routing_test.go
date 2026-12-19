@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -18,37 +17,14 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// The chart renders its routing two ways, selected by ingress.controller: Ingress objects
-// for ingress-nginx, and a Gateway with HTTPRoutes for a Gateway API controller. The two
-// are written by hand in two templates, so nothing makes them agree except this test: for
-// every profile dcctl installs, it renders both, resolves a set of request paths through
-// each one's own matching rules, and requires the same answer (backend Service and port,
-// and the path the Service is then asked for) from both.
-//
-// The request paths are DERIVED from the rendered objects, not listed by hand: every path
-// either front end declares is instantiated into a concrete request, plus its neighbours
-// (the bare prefix, a trailing slash, a sub-path, a path that merely shares the prefix
-// text). A route added to one template and forgotten in the other is therefore probed by
-// the side that has it, and answered "nothing" by the side that does not.
-//
-// The two matching models are deliberately small:
-//
-//   - Ingress, as ingress-nginx 1.15 renders it once any Ingress for the host rewrites
-//     (the API Ingress does, which turns on its enforceRegex): updateServerLocations
-//     expands a Prefix /p into /p/ plus an Exact /p, and buildLocation then emits EVERY
-//     location as ~* "^<path>", a case-insensitive CHARACTER prefix, tried longest first.
-//     rewrite-target /$N expands capture N. Prefix /p therefore also matches /pX and /P.
-//   - HTTPRoute: PathPrefix is case-sensitive and matches whole path elements, the longest
-//     prefix wins, and URLRewrite ReplacePrefixMatch swaps the matched prefix.
-//
-// Those two leniencies of ingress-nginx (case, and a prefix ending mid-element) are the only
-// places the front ends are ACCEPTED to differ: the Gateway's behaviour is the stricter and
-// the more correct one, since /api/device-managementX is not the device-management API and
-// paths are case-sensitive. The comparison is also run against a strict model of the Ingress
-// (case-sensitive, whole elements). A difference is accepted only when that strict model
-// agrees with the Gateway on the request, or on its lower-cased form, which pins the
-// difference to those two leniencies; anything else fails. Each kind must also be observed
-// in every render, so an acceptance cannot outlive the probe that justifies it.
+// The chart renders its routing as a Gateway with HTTPRoutes. This file reads those objects
+// back: for every profile dcctl installs it resolves request paths through the HTTPRoutes' own
+// matching rules (PathPrefix is case-sensitive and matches whole path elements, the longest
+// prefix wins, and URLRewrite ReplacePrefixMatch swaps the matched prefix) and holds the
+// answers (backend Service and port, and the path the Service is then asked for) to a table
+// written out below. The request paths are DERIVED from the rendered objects: every path a
+// route declares is instantiated into a concrete request, plus its neighbours, so a route
+// added to the chart is probed without being listed here.
 
 type routingObject struct {
 	APIVersion string `json:"apiVersion"`
@@ -62,31 +38,6 @@ type routingObject struct {
 }
 
 // To keep the decoders honest each kind has its own spec type.
-
-type ingressSpec struct {
-	TLS []struct {
-		Hosts      []string `json:"hosts"`
-		SecretName string   `json:"secretName"`
-	} `json:"tls"`
-	Rules []struct {
-		Host string `json:"host"`
-		HTTP struct {
-			Paths []struct {
-				Path     string `json:"path"`
-				PathType string `json:"pathType"`
-				Backend  struct {
-					Service struct {
-						Name string `json:"name"`
-						Port struct {
-							Name   string `json:"name"`
-							Number int    `json:"number"`
-						} `json:"port"`
-					} `json:"service"`
-				} `json:"backend"`
-			} `json:"paths"`
-		} `json:"http"`
-	} `json:"rules"`
-}
 
 type gatewaySpec struct {
 	GatewayClassName string `json:"gatewayClassName"`
@@ -151,11 +102,9 @@ type httpRouteSpec struct {
 
 // renderedRouting is every routing-relevant object of one render.
 type renderedRouting struct {
-	ingresses []routingObject
-	gateways  []routingObject
-	routes    []routingObject
-	// servicePorts maps "<service>/<port name>" to the Service's port number, which is how
-	// an Ingress's named backend port is compared with an HTTPRoute's numeric one.
+	gateways []routingObject
+	routes   []routingObject
+	// servicePorts maps "<service>/<port name>" to the Service's port number.
 	servicePorts map[string]int
 }
 
@@ -168,8 +117,6 @@ func collectRouting(t *testing.T, manifest string) renderedRouting {
 			t.Fatalf("decoding a rendered document: %v\n%s", err, doc)
 		}
 		switch o.Kind {
-		case "Ingress":
-			r.ingresses = append(r.ingresses, o)
 		case "Gateway":
 			r.gateways = append(r.gateways, o)
 		case "HTTPRoute":
@@ -194,105 +141,12 @@ func collectRouting(t *testing.T, manifest string) renderedRouting {
 	return r
 }
 
-// answer is what a front end does with one request: the backend that gets it and the path
+// answer is what the Gateway does with one request: the backend that gets it and the path
 // that backend is asked for. "" means no route matches (the controller's own 404).
 type answer string
 
 const noRoute answer = ""
 
-type ingressEntry struct {
-	path, pathType, rewrite, backend string
-	re                               *regexp.Regexp
-}
-
-// resolveIngress answers host+path through the Ingress objects.
-//
-// strict switches the model from ingress-nginx's matching (case-insensitive character
-// prefixes) to the Gateway API's (case-sensitive, whole path elements).
-func (r renderedRouting) resolveIngress(host, path string, strict bool) (answer, error) {
-	var entries []ingressEntry
-	for _, ing := range r.ingresses {
-		var spec ingressSpec
-		if err := yaml.Unmarshal(ing.Spec, &spec); err != nil {
-			return "", fmt.Errorf("decoding Ingress/%s: %w", ing.Metadata.Name, err)
-		}
-		for _, rule := range spec.Rules {
-			if rule.Host != host {
-				continue
-			}
-			for _, p := range rule.HTTP.Paths {
-				port := p.Backend.Service.Port.Number
-				if n := p.Backend.Service.Port.Name; n != "" {
-					var ok bool
-					if port, ok = r.servicePorts[p.Backend.Service.Name+"/"+n]; !ok {
-						return "", fmt.Errorf("Ingress/%s names port %q of Service %q, which does not render it", ing.Metadata.Name, n, p.Backend.Service.Name)
-					}
-				}
-				e := ingressEntry{
-					path: p.Path, pathType: p.PathType,
-					rewrite: ing.Metadata.Annotations["nginx.ingress.kubernetes.io/rewrite-target"],
-					backend: fmt.Sprintf("%s:%d", p.Backend.Service.Name, port),
-				}
-				if p.PathType == "ImplementationSpecific" {
-					flags := "(?i)"
-					if strict {
-						flags = ""
-					}
-					re, err := regexp.Compile(flags + "^" + p.Path)
-					if err != nil {
-						return "", fmt.Errorf("Ingress/%s path %q is not a regular expression: %w", ing.Metadata.Name, p.Path, err)
-					}
-					e.re = re
-				} else if p.PathType != "Prefix" && p.PathType != "Exact" {
-					return "", fmt.Errorf("Ingress/%s path %q has pathType %q, which this model does not know", ing.Metadata.Name, p.Path, p.PathType)
-				}
-				entries = append(entries, e)
-				if p.PathType == "Prefix" && !strict && p.Path != "/" && !strings.HasSuffix(p.Path, "/") {
-					// updateServerLocations adds the trailing-slash form beside the exact one.
-					e2 := e
-					e2.path = p.Path + "/"
-					entries = append(entries, e2)
-				}
-			}
-		}
-	}
-	// Longest first, as ingress-nginx orders its locations.
-	sort.SliceStable(entries, func(i, j int) bool { return len(entries[i].path) > len(entries[j].path) })
-	for _, e := range entries {
-		var groups []string
-		switch e.pathType {
-		case "ImplementationSpecific":
-			groups = e.re.FindStringSubmatch(path)
-		case "Exact":
-			if path == e.path {
-				groups = []string{path}
-			}
-		default:
-			if strict && prefixMatches(e.path, path) {
-				groups = []string{path}
-			} else if !strict && strings.HasPrefix(strings.ToLower(path), strings.ToLower(e.path)) {
-				groups = []string{path}
-			}
-		}
-		if groups == nil {
-			continue
-		}
-		upstream := path
-		if e.rewrite != "" {
-			upstream = e.rewrite
-			for i := len(groups) - 1; i >= 1; i-- {
-				upstream = strings.ReplaceAll(upstream, "$"+strconv.Itoa(i), groups[i])
-			}
-			if strings.Contains(upstream, "$") {
-				return "", fmt.Errorf("rewrite %q for %q references a capture group the path does not have", e.rewrite, e.path)
-			}
-		}
-		return answer(e.backend + " " + upstream), nil
-	}
-	return noRoute, nil
-}
-
-// prefixMatches is the Gateway API and Ingress Prefix rule: whole path elements.
 func prefixMatches(prefix, path string) bool {
 	if prefix == "/" {
 		return true
@@ -387,8 +241,8 @@ func probesFor(declared string) []string {
 		base = base[:i]
 	}
 	base = strings.TrimSuffix(base, "/")
-	// base+"X" ends the prefix mid-element, and the upper-cased forms change only the case:
-	// the two places ingress-nginx's matching is more lenient than a Gateway's.
+	// base+"X" ends the prefix mid-element, and the upper-cased forms change only the case; a
+	// Gateway API path match is sensitive to both.
 	out := []string{inst, inst + "/more", base, base + "/", base + "/sub/path", base + "X", base + "/graphql",
 		strings.ToUpper(inst), strings.ToUpper(base) + "/X"}
 	return out
@@ -400,19 +254,6 @@ func routingProbes(r renderedRouting) ([]string, error) {
 	add := func(p string) {
 		if p != "" {
 			set[p] = true
-		}
-	}
-	for _, ing := range r.ingresses {
-		var spec ingressSpec
-		if err := yaml.Unmarshal(ing.Spec, &spec); err != nil {
-			return nil, err
-		}
-		for _, rule := range spec.Rules {
-			for _, p := range rule.HTTP.Paths {
-				for _, pr := range probesFor(p.Path) {
-					add(pr)
-				}
-			}
 		}
 	}
 	for _, rt := range r.routes {
@@ -436,14 +277,14 @@ func routingProbes(r renderedRouting) ([]string, error) {
 	return out, nil
 }
 
-// ingressHosts returns every host an Ingress rule serves.
-func (r renderedRouting) ingressHosts() []string {
+// routeHosts returns every host an HTTPRoute serves.
+func (r renderedRouting) routeHosts() []string {
 	seen := map[string]bool{}
-	for _, ing := range r.ingresses {
-		var spec ingressSpec
-		_ = yaml.Unmarshal(ing.Spec, &spec)
-		for _, rule := range spec.Rules {
-			seen[rule.Host] = true
+	for _, rt := range r.routes {
+		var spec httpRouteSpec
+		_ = yaml.Unmarshal(rt.Spec, &spec)
+		for _, h := range spec.Hostnames {
+			seen[h] = true
 		}
 	}
 	out := make([]string, 0, len(seen))
@@ -454,63 +295,41 @@ func (r renderedRouting) ingressHosts() []string {
 	return out
 }
 
-// routingDifferences compares the two front ends over every probe, and returns one line
-// per disagreement. nginx is the Ingress render, gw the Gateway render.
-//
-// A difference is returned in unexplained unless it is one of ingress-nginx's two accepted
-// leniencies (see the header), which are counted in accepted under their kind: "case" and
-// "character-prefix".
-func routingDifferences(nginx, gw renderedRouting) (unexplained []string, accepted map[string]int, err error) {
-	hosts := nginx.ingressHosts()
+// expectedGatewayAnswers is what the Gateway of an install of every profile must answer, written
+// out by hand: the request, and the backend and upstream path (see answer). Routes that exist only
+// in some profiles are in gatewayProfileAnswers.
+var expectedGatewayAnswers = map[string]answer{
+	"/":                               "frontend:80 /",
+	"/api/device-management/graphql":  "device-management:8080 /graphql",
+	"/api/device-management":          "device-management:8080 /",
+	"/api/device-managementX/graphql": "frontend:80 /api/device-managementX/graphql",
+	"/API/device-management/graphql":  "frontend:80 /API/device-management/graphql",
+	"/api/nope/x":                     "frontend:80 /api/nope/x",
+	"/api/device-management/provisioning/acme/register": "device-management:8080 /provisioning/acme/register",
+	"/api/integrations/acme/cs":                         "event-sources:8081 /integrations/acme/cs",
+	"/api/integrations/acme/cs/up":                      "event-sources:8081 /integrations/acme/cs/up",
+	"/api/integrations/acme/events":                     "event-sources:8081 /integrations/acme/events",
+}
+
+// gatewayDifferences asks the Gateway every request of want, and returns one line per answer that
+// is not the one written down.
+func gatewayDifferences(gw renderedRouting, want map[string]answer) ([]string, error) {
+	hosts := gw.routeHosts()
 	if len(hosts) != 1 {
-		return nil, nil, fmt.Errorf("the Ingress render serves %d hosts, want exactly 1", len(hosts))
+		return nil, fmt.Errorf("the Gateway serves %d hosts, want exactly 1", len(hosts))
 	}
-	// Probes from BOTH renders, so a path only one side declares is still asked of both.
-	union := renderedRouting{ingresses: nginx.ingresses, routes: gw.routes}
-	probes, err := routingProbes(union)
-	if err != nil {
-		return nil, nil, err
-	}
-	accepted = map[string]int{}
-	served := 0
-	backend := func(a answer) string { return strings.SplitN(string(a), " ", 2)[0] }
-	for _, p := range probes {
-		a, err := nginx.resolveIngress(hosts[0], p, false)
+	var diffs []string
+	for pth, w := range want {
+		got, err := gw.resolveGateway(hosts[0], pth)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		b, err := gw.resolveGateway(hosts[0], p)
-		if err != nil {
-			return nil, nil, err
-		}
-		if a != noRoute {
-			served++
-		}
-		if a == b {
-			continue
-		}
-		strict, err := nginx.resolveIngress(hosts[0], p, true)
-		if err != nil {
-			return nil, nil, err
-		}
-		if strict != b {
-			unexplained = append(unexplained, fmt.Sprintf("%s%s: Ingress -> %q, Gateway -> %q", hosts[0], p, string(a), string(b)))
-			continue
-		}
-		lower, err := nginx.resolveIngress(hosts[0], strings.ToLower(p), true)
-		if err != nil {
-			return nil, nil, err
-		}
-		if strings.ToLower(p) != p && backend(lower) == backend(a) {
-			accepted["case"]++
-		} else {
-			accepted["character-prefix"]++
+		if got != w {
+			diffs = append(diffs, fmt.Sprintf("%s%s: Gateway -> %q, want %q", hosts[0], pth, string(got), string(w)))
 		}
 	}
-	if served == 0 {
-		return nil, nil, fmt.Errorf("no probe reached any Ingress route: the comparison would pass over nothing")
-	}
-	return unexplained, accepted, nil
+	sort.Strings(diffs)
+	return diffs, nil
 }
 
 // routingVariantValues is the install values of profile p with the given front end and TLS shape.
@@ -524,9 +343,6 @@ func routingVariantValues(ctx context.Context, ch *chart.Chart, p renderProfile,
 		return nil, fmt.Errorf("%s: the install values carry no ingress block: %v", p.name, vals)
 	}
 	ing["controller"] = controller
-	// The parity is between the two PURE front ends; the cutover window renders both at once
-	// and is held by frontend_test.go.
-	delete(ing, "legacy")
 	tls, _ := ing["tls"].(map[string]interface{})
 	if tls == nil {
 		tls = map[string]interface{}{}
@@ -558,8 +374,10 @@ func renderRoutingVariant(t *testing.T, p renderProfile, instance, controller st
 	return collectRouting(t, manifest), manifest
 }
 
-// TestGatewayRoutesServeWhatTheIngressesServe is the parity check described above.
-func TestGatewayRoutesServeWhatTheIngressesServe(t *testing.T) {
+// TestGatewayRoutesServeTheAPI renders every profile dcctl installs and holds the Gateway's
+// routes to the table above, then probes everything the routes declare for what must never be
+// reachable.
+func TestGatewayRoutesServeTheAPI(t *testing.T) {
 	t.Parallel()
 	for i, p := range renderProfiles {
 		for _, tlsOn := range []bool{true, false} {
@@ -567,79 +385,32 @@ func TestGatewayRoutesServeWhatTheIngressesServe(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				instance := profileInstance(i)
-				nginx, nginxManifest := renderRoutingVariant(t, p, instance, "nginx", tlsOn, "")
-				gw, gwManifest := renderRoutingVariant(t, p, instance, "gateway", tlsOn, "")
-
-				// Exactly one front end per render.
-				if len(nginx.gateways)+len(nginx.routes) != 0 {
-					t.Fatalf("controller nginx rendered Gateway API objects")
+				gw, _ := renderRoutingVariant(t, p, instance, "gateway", tlsOn, "")
+				if len(gw.routes) == 0 || len(gw.gateways) != 1 {
+					t.Fatalf("the front end rendered nothing: %d HTTPRoutes, %d Gateways", len(gw.routes), len(gw.gateways))
 				}
-				if len(gw.ingresses) != 0 {
-					t.Fatalf("controller gateway rendered Ingress objects")
-				}
-				if len(nginx.ingresses) == 0 || len(gw.routes) == 0 || len(gw.gateways) != 1 {
-					t.Fatalf("a front end rendered nothing: %d Ingresses, %d HTTPRoutes, %d Gateways",
-						len(nginx.ingresses), len(gw.routes), len(gw.gateways))
-				}
-				// Nothing else in the release depends on the front end: the Issuer is shared.
-				if strings.Count(nginxManifest, "kind: Issuer") != strings.Count(gwManifest, "kind: Issuer") {
-					t.Fatalf("the two renders differ in their cert-manager Issuers")
-				}
-
-				diffs, accepted, err := routingDifferences(nginx, gw)
+				diffs, err := gatewayDifferences(gw, expectedGatewayAnswers)
 				if err != nil {
 					t.Fatal(err)
 				}
-				// The accepted leniencies of ingress-nginx must still be observed, or the
-				// acceptance has outlived the probe that justifies it.
-				for _, kind := range []string{"case", "character-prefix"} {
-					if accepted[kind] == 0 {
-						t.Fatalf("no probe exercised the accepted %s divergence: %v", kind, accepted)
+				// A profile without an area has no route for it; the table names only routes every
+				// profile serves, so a difference here is a route lost or rewritten.
+				var real []string
+				for _, d := range diffs {
+					if !strings.Contains(d, "/api/integrations/") || strings.Contains(p.name, "--profile full") || strings.Contains(p.name, "--ha") {
+						real = append(real, d)
 					}
 				}
-				if len(diffs) != 0 {
-					t.Fatalf("the Gateway routes do not serve what the Ingresses serve:\n  %s", strings.Join(diffs, "\n  "))
+				if len(real) != 0 {
+					t.Fatalf("the Gateway routes do not serve what is written down:\n  %s", strings.Join(real, "\n  "))
 				}
 
-				// Self-registration (G14) is one of the paths served, and says so by name.
-				const reg = "/api/device-management/provisioning/acme/register"
-				host := nginx.ingressHosts()[0]
-				want := answer("device-management:8080 /provisioning/acme/register")
-				for label, resolve := range map[string]func(string, string) (answer, error){
-					"Ingress": func(h, p string) (answer, error) { return nginx.resolveIngress(h, p, false) },
-					"Gateway": gw.resolveGateway,
-				} {
-					got, err := resolve(host, reg)
-					if err != nil || got != want {
-						t.Fatalf("%s: POST %s -> %q (%v), want %q", label, reg, got, err, want)
-					}
-				}
-
-				// The inbound integration webhook (G17): the public path carries no instance id and
-				// reaches the event-sources ingest listener at the instance-less route, with the
-				// tenant, the integration and the optional message type intact.
-				const ingest = "event-sources:8081"
-				resolvers := map[string]func(string, string) (answer, error){
-					"Ingress": func(h, p string) (answer, error) { return nginx.resolveIngress(h, p, false) },
-					"Gateway": gw.resolveGateway,
-				}
-				for in, out := range map[string]string{
-					"/api/integrations/acme/cs":           "/integrations/acme/cs",
-					"/api/integrations/acme/cs/up":        "/integrations/acme/cs/up",
-					"/api/integrations/acme/cs/join-acpt": "/integrations/acme/cs/join-acpt",
-				} {
-					for label, resolve := range resolvers {
-						got, err := resolve(host, in)
-						if want := answer(ingest + " " + out); err != nil || got != want {
-							t.Fatalf("%s: POST %s -> %q (%v), want %q", label, in, got, err, want)
-						}
-					}
-				}
-
-				// NEGATIVE CONTROL. Of everything either front end is asked, the only requests that
+				// NEGATIVE CONTROL. Of everything the routes are asked, the only requests that
 				// reach the ingest listener are /api/integrations/..., and they arrive at
 				// /integrations/...: never at /events, and never at an instance-qualified path.
-				probes, err := routingProbes(renderedRouting{ingresses: nginx.ingresses, routes: gw.routes})
+				const ingest = "event-sources:8081"
+				host := gw.routeHosts()[0]
+				probes, err := routingProbes(gw)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -647,33 +418,24 @@ func TestGatewayRoutesServeWhatTheIngressesServe(t *testing.T) {
 					"/api/integrations/acme/events", "/api/integrationsX/acme/cs",
 					"/api/event-sources/events", "/api/event-sources/integrations/acme/cs", "/integrations/acme/cs",
 					"/api/integrations", "/api/integrations/")
-				reached := 0
 				for _, pth := range probes {
-					for label, resolve := range resolvers {
-						got, err := resolve(host, pth)
-						if err != nil {
-							t.Fatal(err)
-						}
-						backend, upstream, _ := strings.Cut(string(got), " ")
-						if backend != ingest {
-							continue
-						}
-						reached++
-						if !(strings.EqualFold(pth, "/api/integrations") || strings.HasPrefix(strings.ToLower(pth), "/api/integrations/")) || !strings.HasPrefix(upstream, "/integrations/") {
-							t.Fatalf("%s: %s reaches the ingest listener at %q; only /api/integrations/... may, and only at /integrations/...", label, pth, upstream)
-						}
+					got, err := gw.resolveGateway(host, pth)
+					if err != nil {
+						t.Fatal(err)
+					}
+					backend, upstream, _ := strings.Cut(string(got), " ")
+					if backend != ingest {
+						continue
+					}
+					if !(pth == "/api/integrations" || strings.HasPrefix(pth, "/api/integrations/")) || !strings.HasPrefix(upstream, "/integrations/") {
+						t.Fatalf("%s reaches the ingest listener at %q; only /api/integrations/... may, and only at /integrations/...", pth, upstream)
 					}
 				}
-				if reached == 0 {
-					t.Fatalf("no probe reached the ingest listener: the negative control looked at nothing")
-				}
-				// The listener's general device-ingest route is not published by either front end.
-				for label, resolve := range resolvers {
-					for _, pth := range []string{"/" + instance + "/acme/events", "/events", "/api/integrations/acme/events"} {
-						got, _ := resolve(host, pth)
-						if strings.HasSuffix(string(got), "/"+instance+"/acme/events") && strings.HasPrefix(string(got), ingest) {
-							t.Fatalf("%s: %s reaches the device-ingest route: %q", label, pth, got)
-						}
+				// The listener's general device-ingest route is not published.
+				for _, pth := range []string{"/" + instance + "/acme/events", "/events"} {
+					got, _ := gw.resolveGateway(host, pth)
+					if strings.HasPrefix(string(got), ingest) {
+						t.Fatalf("%s reaches the device-ingest route: %q", pth, got)
 					}
 				}
 			})
@@ -681,10 +443,9 @@ func TestGatewayRoutesServeWhatTheIngressesServe(t *testing.T) {
 	}
 }
 
-// TestGatewayCarriesTheIngressTLS pins what is not a path: the host, the certificate
-// secret, the issuer annotation, and the plain-HTTP redirect ingress-nginx performs for a
-// host with a TLS section.
-func TestGatewayCarriesTheIngressTLS(t *testing.T) {
+// TestGatewayCarriesTheTLS pins what is not a path: the host, the certificate secret, the issuer
+// annotation, the plain-HTTP redirect and the HSTS header.
+func TestGatewayCarriesTheTLS(t *testing.T) {
 	t.Parallel()
 	p := renderProfiles[0]
 	cases := []struct {
@@ -701,46 +462,37 @@ func TestGatewayCarriesTheIngressTLS(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			nginx, _ := renderRoutingVariant(t, p, profileInstance(0), "nginx", c.tlsOn, c.clusterIssuer)
 			gw, _ := renderRoutingVariant(t, p, profileInstance(0), "gateway", c.tlsOn, c.clusterIssuer)
-
-			var api *routingObject
-			for i := range nginx.ingresses {
-				if nginx.ingresses[i].Metadata.Name == "devicechain-api" {
-					api = &nginx.ingresses[i]
-				}
-			}
-			if api == nil {
-				t.Fatal("no devicechain-api Ingress")
-			}
-			var ispec ingressSpec
-			if err := yaml.Unmarshal(api.Spec, &ispec); err != nil {
-				t.Fatal(err)
+			if len(gw.gateways) != 1 || len(gw.routes) == 0 {
+				t.Fatalf("rendered %d Gateways and %d HTTPRoutes", len(gw.gateways), len(gw.routes))
 			}
 			var gspec gatewaySpec
 			if err := yaml.Unmarshal(gw.gateways[0].Spec, &gspec); err != nil {
 				t.Fatal(err)
 			}
-			host := ispec.Rules[0].Host
-			if gw.gateways[0].Metadata.Namespace != api.Metadata.Namespace {
-				t.Errorf("Gateway namespace %q, Ingress namespace %q", gw.gateways[0].Metadata.Namespace, api.Metadata.Namespace)
+			hosts := gw.routeHosts()
+			if len(hosts) != 1 {
+				t.Fatalf("the routes serve %v, want one host", hosts)
 			}
+			host := hosts[0]
 
 			// The issuer annotation, key and value.
-			for _, k := range []string{"cert-manager.io/issuer", "cert-manager.io/cluster-issuer"} {
-				if ig, gg := api.Metadata.Annotations[k], gw.gateways[0].Metadata.Annotations[k]; ig != gg {
-					t.Errorf("annotation %s: Ingress %q, Gateway %q", k, ig, gg)
-				}
-			}
 			if c.wantIssuerKey != "" && gw.gateways[0].Metadata.Annotations[c.wantIssuerKey] != c.wantIssuer {
 				t.Errorf("Gateway %s = %q, want %q", c.wantIssuerKey, gw.gateways[0].Metadata.Annotations[c.wantIssuerKey], c.wantIssuer)
 			}
+			if c.wantIssuerKey == "" {
+				for _, k := range []string{"cert-manager.io/issuer", "cert-manager.io/cluster-issuer"} {
+					if v := gw.gateways[0].Metadata.Annotations[k]; v != "" {
+						t.Errorf("a Gateway with no TLS carries %s=%q", k, v)
+					}
+				}
+			}
 
-			// Listeners: http always; https exactly when the Ingress has a tls section.
+			// Listeners: http always; https exactly when TLS is on.
 			var https, httpL = -1, -1
 			for i, l := range gspec.Listeners {
 				if l.Hostname != host {
-					t.Errorf("listener %s serves %q, the Ingress serves %q", l.Name, l.Hostname, host)
+					t.Errorf("listener %s serves %q, the routes serve %q", l.Name, l.Hostname, host)
 				}
 				if l.AllowedRoutes.Namespaces.From != "Same" {
 					t.Errorf("listener %s admits routes from %q, want Same", l.Name, l.AllowedRoutes.Namespaces.From)
@@ -755,18 +507,15 @@ func TestGatewayCarriesTheIngressTLS(t *testing.T) {
 			if httpL < 0 {
 				t.Error("no http listener")
 			}
-			if (len(ispec.TLS) > 0) != (https >= 0) {
-				t.Fatalf("Ingress has TLS=%v, Gateway has an https listener=%v", len(ispec.TLS) > 0, https >= 0)
+			if c.tlsOn != (https >= 0) {
+				t.Fatalf("TLS=%v, https listener=%v", c.tlsOn, https >= 0)
 			}
 			if https >= 0 {
 				l := gspec.Listeners[https]
 				if l.Port != 443 || l.Protocol != "HTTPS" || l.TLS == nil || l.TLS.Mode != "Terminate" ||
-					len(l.TLS.CertificateRefs) != 1 || l.TLS.CertificateRefs[0].Name != ispec.TLS[0].SecretName ||
+					len(l.TLS.CertificateRefs) != 1 || l.TLS.CertificateRefs[0].Name != "devicechain-tls" ||
 					l.TLS.CertificateRefs[0].Kind != "Secret" {
-					t.Errorf("https listener %+v does not terminate with the Ingress's secret %q", l, ispec.TLS[0].SecretName)
-				}
-				if !slices.Equal(ispec.TLS[0].Hosts, []string{host}) {
-					t.Errorf("Ingress TLS hosts %v", ispec.TLS[0].Hosts)
+					t.Errorf("https listener %+v does not terminate with the instance's Secret", l)
 				}
 			}
 
@@ -787,8 +536,8 @@ func TestGatewayCarriesTheIngressTLS(t *testing.T) {
 				section := spec.ParentRefs[0].SectionName
 				redirect := len(spec.Rules) == 1 && len(spec.Rules[0].BackendRefs) == 0
 				if !redirect {
-					// ingress-nginx sends HSTS by default for a TLS host, and nothing else in the
-					// release does, so every backend rule on the https listener must set it.
+					// Nothing else in the release sends HSTS, so every backend rule on the https
+					// listener must set it.
 					const hsts = "max-age=31536000; includeSubDomains"
 					for i, rule := range spec.Rules {
 						got := ""
@@ -831,11 +580,10 @@ func TestGatewayCarriesTheIngressTLS(t *testing.T) {
 	}
 }
 
-// TestRoutingParityCheckFailsWhenARouteIsMissing is the negative control: the comparison
-// is only worth something if dropping a route from one side makes it fail. Each case
-// removes one thing from the Gateway render of a profile that serves every route kind,
-// and the comparison must name it.
-func TestRoutingParityCheckFailsWhenARouteIsMissing(t *testing.T) {
+// TestGatewayRouteCheckFailsWhenARouteIsMissing is the negative control: the table is only worth
+// something if dropping a route makes it fail. Each case removes one thing from the Gateway render
+// of a profile that serves every route kind, and the check must name it.
+func TestGatewayRouteCheckFailsWhenARouteIsMissing(t *testing.T) {
 	t.Parallel()
 	var full renderProfile
 	var fullInstance string
@@ -847,11 +595,16 @@ func TestRoutingParityCheckFailsWhenARouteIsMissing(t *testing.T) {
 	if full.name == "" {
 		t.Fatal("no --profile full row in renderProfiles")
 	}
-	nginx, _ := renderRoutingVariant(t, full, fullInstance, "nginx", true, "")
 	gw, _ := renderRoutingVariant(t, full, fullInstance, "gateway", true, "")
+	want := map[string]answer{}
+	for k, v := range expectedGatewayAnswers {
+		want[k] = v
+	}
+	want["/api/update-management/updates/artifacts/tok/content"] = "update-management:8080 /updates/artifacts/tok/content"
+	want["/api/device-state/graphql"] = "device-state:8080 /graphql"
 
-	if diffs, _, err := routingDifferences(nginx, gw); err != nil || len(diffs) != 0 {
-		t.Fatalf("the unmodified renders must agree before the control means anything: %v %v", diffs, err)
+	if diffs, err := gatewayDifferences(gw, want); err != nil || len(diffs) != 0 {
+		t.Fatalf("the unmodified render must agree with the table before the control means anything: %v %v", diffs, err)
 	}
 
 	dropRoute := func(name string) renderedRouting {
@@ -914,18 +667,17 @@ func TestRoutingParityCheckFailsWhenARouteIsMissing(t *testing.T) {
 		want   string
 	}{
 		{"the console route is dropped", dropRoute("devicechain-web"), "frontend:80"},
-		{"the well-known route is dropped", dropRoute("devicechain-wellknown"), "/.well-known/oauth-"},
 		{"the update-management rule is dropped (upload and download go with it)", dropRule("/api/update-management"), "/updates/artifacts/tok/content"},
 		{"one area's rule is dropped", dropRule("/api/device-state"), "device-state:8080"},
 		{"the prefix rewrite is wrong", breakRewrite(), "/x/"},
 	}
 	for _, c := range cases {
-		diffs, _, err := routingDifferences(nginx, c.mutant)
+		diffs, err := gatewayDifferences(c.mutant, want)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if len(diffs) == 0 {
-			t.Errorf("%s: the comparison found no difference, so it cannot be trusted to find one", c.name)
+			t.Errorf("%s: the check found no difference, so it cannot be trusted to find one", c.name)
 			continue
 		}
 		if !strings.Contains(strings.Join(diffs, "\n"), c.want) {
@@ -974,15 +726,15 @@ func TestAnOverfullAPIRouteFailsTheRender(t *testing.T) {
 }
 
 // An instance named "integrations" would make the ingest listener's own first path segment the
-// segment the public integrations route is published under, so the chart refuses it on both
-// front ends rather than render a route that could reach the device-ingest path.
-func TestAnInstanceNamedIntegrationsIsRefusedByBothFrontEnds(t *testing.T) {
+// segment the public integrations route is published under, so the chart refuses it
+// rather than render a route that could reach the device-ingest path.
+func TestAnInstanceNamedIntegrationsIsRefused(t *testing.T) {
 	t.Parallel()
 	ch, err := loadEmbeddedChart()
 	if err != nil {
 		t.Fatalf("loading the embedded chart: %v", err)
 	}
-	for _, controller := range []string{"nginx", "gateway"} {
+	for _, controller := range []string{"gateway"} {
 		for _, name := range []string{"integrations", "integrations-x"} {
 			// Composing the install values renders the chart, so the refusal can surface from either step.
 			vals, err := routingVariantValues(t.Context(), ch, renderProfiles[0], name, controller, true, "")

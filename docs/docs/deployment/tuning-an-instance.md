@@ -105,7 +105,7 @@ An overlay may set only the values below. Anything else is refused.
 | `functionalAreas.<area>.profiler.enabled`, `.blockRate`, `.mutexFraction` | The diagnostic profiling listener, off by default (see [Observability](./observability.md)). Its `address` is not tunable |
 | `frontend.replicas`, `frontend.resources` | The console's pods |
 | `metrics.alerts`, `metrics.grafanaDashboards` | Alerting rules and dashboards |
-| `ingress.className`, `ingress.annotations`, `ingress.uploadMaxBodySize`, `ingress.gateway.className`, `ingress.gateway.annotations`, `networkPolicy.additionalAllowedCidrs`, `serviceAccount.annotations` | How the ingress is fronted and who may reach the pods |
+| `ingress.gateway.className`, `ingress.gateway.annotations`, `networkPolicy.additionalAllowedCidrs`, `serviceAccount.annotations` | How the ingress is fronted and who may reach the pods |
 | `mqttExposure.loadBalancer` | The cloud settings of the MQTT load balancer, such as an internal balancer and allowed source ranges |
 | `instance.config.infrastructure.nats.streamDesignRate`, `.streamRunwayMinutes`, `.streamMaxBytes`, `.streamMaxBytesCold`, `.streamMaxMsgs` | The outage runway the event streams are sized for, and their byte and message ceilings. The reservation is checked against the broker's volume before anything is written |
 | `instance.config.infrastructure.nats.mqttDeviceUplinks` | Opt-in raw-payload MQTT uplinks. A choice recorded with `--mqtt-device-uplinks` takes precedence; a fresh conflicting overlay is refused. Change the recorded choice with the flag |
@@ -127,9 +127,9 @@ wiring rather than capacity:
   `updates.downloadBaseURL` (update-management), `eventSources` (event-sources), `sources`
   (sparkplug-ingest), any area's `tsdbConfiguration`, and `rdbConfiguration.sqlDebug`. Keys are
   matched without regard to case, the way the services read them.
-- In `ingress.annotations`: every annotation the chart already sets on its ingresses (your value
-  would replace the chart's), any `*-snippet` annotation, `cert-manager.io/*`, and `ssl-redirect`
-  or `force-ssl-redirect`.
+- `ingress.className`, `ingress.annotations`, `ingress.uploadMaxBodySize` and `ingress.legacy` no longer exist:
+  the chart renders no Ingress objects. A value for them is refused in a run, and dropped with a warning
+  when the instance recorded it earlier.
 
 `serviceAccount.annotations` is accepted because it is where a cloud identity (workload identity,
 or an IAM role for service accounts) is bound for the s3 object store. Every service pod of the

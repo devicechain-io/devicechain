@@ -141,33 +141,13 @@ var renderProfiles = []renderProfile{
 		},
 	},
 	{
-		// The Gateway API front end (ingress.controller: gateway), which renders a Gateway and
-		// HTTPRoutes in place of the Ingress objects. The full profile, so every route kind
+		// The Gateway API front end (ingress.controller: gateway), the only one: a Gateway and
+		// HTTPRoutes. The full profile, so every route kind
 		// (the API, the well-known discovery route, the console) is in the release.
 		name: "--ha --profile full, Gateway API front end",
 		st:   profileState(true, false, "full"),
 		overrides: func() map[string]interface{} {
 			return map[string]interface{}{"ingress": map[string]interface{}{"controller": "gateway"}}
-		},
-	},
-	{
-		// The Ingress front end (a cluster that still runs ingress-nginx and an instance not yet
-		// moved), which renders the Ingress objects in place of the Gateway.
-		name: "--ha --profile full, Ingress front end",
-		st: func(instance string) *State {
-			st := profileState(true, false, "full")(instance)
-			st.IngressController = frontEndNginx
-			return st
-		},
-	},
-	{
-		// The cutover window: the Gateway and the Ingress objects beside it, on distinct
-		// certificate Secrets (the Gateway waits for a new one, the Ingress objects keep theirs).
-		name: "--ha --profile full, cutover (Gateway and Ingress)",
-		st: func(instance string) *State {
-			st := profileState(true, false, "full")(instance)
-			st.IngressController, st.LegacyIngress, st.GatewayTLSSecret = frontEndGateway, true, gatewayCutoverSecret
-			return st
 		},
 	},
 	{

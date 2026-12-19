@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -92,44 +93,45 @@ var bothControllers = frontEndFacts{
 // settled. Each assertion is one the corresponding assignment in hydrateUpgradeState (and in
 // applyIngressControllerChoice) has to satisfy: removing either line fails here.
 func TestHydrationCarriesTheFrontEndFlagsOntoTheState(t *testing.T) {
-	t.Run("no flag: the instance moves to the Gateway with its Ingress objects beside it", func(t *testing.T) {
-		st := hydrateUpgrade(t, UpgradeOptions{}, nil, bothControllers)
-		if st.IngressController != frontEndGateway || !st.LegacyIngress {
-			t.Errorf("settled %s legacy=%v", st.IngressController, st.LegacyIngress)
+	t.Run("no flag: a new instance is served by the Gateway", func(t *testing.T) {
+		st := hydrateUpgrade(t, UpgradeOptions{}, nil, frontEndFacts{clusterFrontEnd: bothControllers.clusterFrontEnd, InstanceHasGateway: true})
+		if st.IngressController != frontEndGateway {
+			t.Errorf("settled %s", st.IngressController)
 		}
 	})
-	t.Run("--ingress-controller nginx keeps the Ingress objects, and is to be recorded", func(t *testing.T) {
-		st := hydrateUpgrade(t, UpgradeOptions{Options: Options{IngressController: frontEndNginx}}, nil, bothControllers)
-		if st.IngressController != frontEndNginx || st.LegacyIngress {
-			t.Errorf("settled %s legacy=%v", st.IngressController, st.LegacyIngress)
-		}
-		if !st.IngressControllerChange || st.IngressControllerOverride != frontEndNginx {
-			t.Errorf("the override is not marked for recording: change=%v override=%q", st.IngressControllerChange, st.IngressControllerOverride)
+	t.Run("--ingress-controller nginx is refused by the flag check, naming the replacement", func(t *testing.T) {
+		err := ValidateFrontEnd(frontEndNginx)
+		if err == nil || !strings.Contains(err.Error(), "--ingress-controller gateway") {
+			t.Errorf("err = %v", err)
 		}
 	})
-	t.Run("--drop-legacy-ingress stops rendering the Ingress objects", func(t *testing.T) {
+	t.Run("--drop-legacy-ingress drops the Ingress objects of an instance whose Gateway is serving", func(t *testing.T) {
 		stubGatewayCertificates(t, readyGatewayCert(InstanceNamespace("prod")), nil)
-		st := hydrateUpgrade(t, UpgradeOptions{Options: Options{DropLegacyIngress: true}}, nil, bothControllers)
-		if st.IngressController != frontEndGateway || st.LegacyIngress || !st.DropLegacyIngress {
-			t.Errorf("settled %s legacy=%v drop=%v", st.IngressController, st.LegacyIngress, st.DropLegacyIngress)
+		facts := bothControllers
+		facts.InstanceHasIngress, facts.InstanceHasGateway = false, true
+		st := hydrateUpgrade(t, UpgradeOptions{Options: Options{DropLegacyIngress: true}}, nil, facts)
+		if st.IngressController != frontEndGateway || !st.DropLegacyIngress {
+			t.Errorf("settled %s drop=%v", st.IngressController, st.DropLegacyIngress)
 		}
 	})
-	t.Run("a recorded nginx survives a plain upgrade", func(t *testing.T) {
-		st := hydrateUpgrade(t, UpgradeOptions{}, map[string]string{AnnotationIngressController: frontEndNginx}, bothControllers)
-		if st.IngressController != frontEndNginx {
-			t.Errorf("a plain upgrade over a recorded rollback settled %s", st.IngressController)
-		}
-		if st.IngressControllerChange {
-			t.Error("a plain upgrade claims to change the record it only read")
+	t.Run("a recorded nginx is refused by a plain upgrade, with the steps", func(t *testing.T) {
+		inst := atVersion(t, "ghcr.io/devicechain-io", "v1.18.0")
+		inst.Annotations = map[string]string{AnnotationIngressController: frontEndNginx}
+		err := applyIngressControllerChoice(&State{Instance: "prod"}, inst, UpgradeOptions{})
+		var unfinished *ErrCutoverUnfinished
+		if !errors.As(err, &unfinished) || !strings.Contains(err.Error(), "v1.18 dcctl") {
+			t.Errorf("err = %v", err)
 		}
 	})
 	t.Run("--ingress-controller gateway replaces the record, and auto clears it", func(t *testing.T) {
 		rec := map[string]string{AnnotationIngressController: frontEndNginx}
-		st := hydrateUpgrade(t, UpgradeOptions{Options: Options{IngressController: frontEndGateway}}, rec, bothControllers)
+		facts := bothControllers
+		facts.InstanceHasIngress, facts.InstanceHasGateway = false, true
+		st := hydrateUpgrade(t, UpgradeOptions{Options: Options{IngressController: frontEndGateway}}, rec, facts)
 		if st.IngressController != frontEndGateway || !st.IngressControllerChange || st.IngressControllerOverride != frontEndGateway {
 			t.Errorf("gateway over a recorded nginx: %s change=%v override=%q", st.IngressController, st.IngressControllerChange, st.IngressControllerOverride)
 		}
-		st = hydrateUpgrade(t, UpgradeOptions{Options: Options{IngressController: frontEndAuto}}, rec, bothControllers)
+		st = hydrateUpgrade(t, UpgradeOptions{Options: Options{IngressController: frontEndAuto}}, rec, facts)
 		if st.IngressControllerOverride != "" || !st.IngressControllerChange || st.IngressController != frontEndGateway {
 			t.Errorf("auto over a recorded nginx: %s change=%v override=%q", st.IngressController, st.IngressControllerChange, st.IngressControllerOverride)
 		}
@@ -140,7 +142,7 @@ func TestHydrationCarriesTheFrontEndFlagsOntoTheState(t *testing.T) {
 		inst := atVersion(t, "ghcr.io/devicechain-io", "v0.17.0")
 		inst.Annotations = map[string]string{AnnotationIngressController: "haproxy"}
 		err := applyIngressControllerChoice(&State{Instance: "prod"}, inst, UpgradeOptions{})
-		if err == nil || !strings.Contains(err.Error(), "--ingress-controller nginx|gateway|auto") {
+		if err == nil || !strings.Contains(err.Error(), "--ingress-controller gateway|auto") {
 			t.Errorf("err = %v", err)
 		}
 	})
@@ -174,20 +176,18 @@ func TestInstallStateCarriesRemoveLegacyIngressToTheClusterVariables(t *testing.
 
 func TestGatewaySecretFor(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		f      frontEndFacts
-		legacy bool
-		want   string
+		name string
+		f    frontEndFacts
+		want string
 	}{
-		{"a new instance takes the chart's own name", frontEndFacts{}, false, ""},
-		{"an instance moving off its Ingress objects takes the new one", frontEndFacts{InstanceHasIngress: true}, true, gatewayCutoverSecret},
-		{"and keeps it once they are gone", frontEndFacts{InstanceHasGateway: true, InstanceGatewaySecret: gatewayCutoverSecret}, false, gatewayCutoverSecret},
-		{"and through the window", frontEndFacts{InstanceHasGateway: true, InstanceHasIngress: true, InstanceGatewaySecret: gatewayCutoverSecret}, true, gatewayCutoverSecret},
-		{"a Gateway already on the Ingress's name moves off it for the window", frontEndFacts{InstanceHasGateway: true, InstanceHasIngress: true, InstanceGatewaySecret: defaultTLSSecret}, true, gatewayCutoverSecret},
-		{"a Gateway alone on the chart's name keeps it", frontEndFacts{InstanceHasGateway: true, InstanceGatewaySecret: defaultTLSSecret}, false, ""},
-		{"a Gateway on a name of the operator's keeps that", frontEndFacts{InstanceHasGateway: true, InstanceGatewaySecret: "mine"}, false, "mine"},
+		{"a new instance takes the chart's own name", frontEndFacts{}, ""},
+		{"an instance moving off its Ingress objects takes the new one", frontEndFacts{InstanceHasIngress: true}, gatewayCutoverSecret},
+		{"and keeps it once they are gone", frontEndFacts{InstanceHasGateway: true, InstanceGatewaySecret: gatewayCutoverSecret}, gatewayCutoverSecret},
+		{"and through the drop", frontEndFacts{InstanceHasGateway: true, InstanceHasIngress: true, InstanceGatewaySecret: gatewayCutoverSecret}, gatewayCutoverSecret},
+		{"a Gateway alone on the chart's name keeps it", frontEndFacts{InstanceHasGateway: true, InstanceGatewaySecret: defaultTLSSecret}, ""},
+		{"a Gateway on a name of the operator's keeps that", frontEndFacts{InstanceHasGateway: true, InstanceGatewaySecret: "mine"}, "mine"},
 	} {
-		if got := gatewaySecretFor(c.f, c.legacy); got != c.want {
+		if got := gatewaySecretFor(c.f); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}

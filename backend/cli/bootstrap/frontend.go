@@ -13,10 +13,9 @@ package bootstrap
 //     has it gets Traefik BESIDE it, and loses it only on the operator's say-so, behind a
 //     refusal while any Ingress still names its class.
 //   - WHICH FRONT END AN INSTANCE RENDERS is an instance fact, settled by bootstrap and
-//     upgrade (chooseFrontEnd): the chart renders a Gateway and its HTTPRoutes, and while
-//     the cluster still has ingress-nginx and the instance still has Ingress objects, the
-//     Ingress objects too (ingress.legacy), so the host keeps answering where it always
-//     did until DNS has moved.
+//     upgrade (chooseFrontEnd): the chart renders a Gateway and its HTTPRoutes and nothing
+//     else. An instance that still has Ingress objects is refused until its cutover is
+//     finished (ErrCutoverUnfinished), because the upgrade would delete them.
 //
 // Both read the cluster rather than a recorded choice. A record is a second copy of the
 // answer that disagrees with the cluster the day someone removes a controller by hand;
@@ -67,8 +66,9 @@ var gatewayGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io",
 var httpRouteGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
 var gatewayClassGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}
 
-// ValidFrontEnds are the values --ingress-controller accepts.
-var ValidFrontEnds = []string{frontEndNginx, frontEndGateway}
+// ValidFrontEnds are the values --ingress-controller accepts. "nginx" is not among them: the
+// chart no longer renders the Ingress objects it chose.
+var ValidFrontEnds = []string{frontEndGateway}
 
 // frontEndAuto is the --ingress-controller value that drops a recorded choice and returns the
 // instance to being decided from the cluster.
@@ -83,8 +83,13 @@ const AnnotationIngressController = "core.devicechain.io/ingress-controller"
 
 // ValidateFrontEnd refuses a value --ingress-controller does not know. Empty is "not given".
 func ValidateFrontEnd(v string) error {
-	if v == "" || v == frontEndNginx || v == frontEndGateway || v == frontEndAuto {
+	if v == "" || v == frontEndGateway || v == frontEndAuto {
 		return nil
+	}
+	if v == frontEndNginx {
+		return errors.New("--ingress-controller nginx was removed in v2.0: the chart no longer renders Ingress objects " +
+			"for ingress-nginx. Use --ingress-controller gateway (or auto), which serves the instance through Traefik " +
+			"and the Gateway API. An instance still served by ingress-nginx must finish its cutover first: " + cutoverStepsV118)
 	}
 	return fmt.Errorf("--ingress-controller %q: must be %s or %s (or omitted, to keep what the instance records, "+
 		"else decide from the cluster)", v, strings.Join(ValidFrontEnds, " or "), frontEndAuto)
@@ -96,11 +101,15 @@ func applyIngressControllerChoice(st *State, inst *dcv1beta1.Instance, opts Upgr
 	recorded := inst.Annotations[AnnotationIngressController]
 	if recorded != "" && recorded != frontEndNginx && recorded != frontEndGateway {
 		return fmt.Errorf("the front-end choice recorded on instance %q (annotation %s) is %q, which this release does "+
-			"not know. Replace it with --ingress-controller nginx|gateway|auto. Nothing has been changed",
+			"not know. Replace it with --ingress-controller gateway|auto. Nothing has been changed",
 			st.Instance, AnnotationIngressController, recorded)
 	}
 	if err := ValidateFrontEnd(opts.IngressController); err != nil {
 		return err
+	}
+	if recorded == frontEndNginx && opts.IngressController == "" {
+		return &ErrCutoverUnfinished{Instance: st.Instance, Reason: "the instance records the ingress-nginx front end (annotation " +
+			AnnotationIngressController + ")"}
 	}
 	want := recorded
 	switch opts.IngressController {
@@ -146,75 +155,79 @@ type frontEndFacts struct {
 // frontEndChoice is what an instance renders.
 type frontEndChoice struct {
 	Controller string
-	// Legacy renders the Ingress objects beside the Gateway (the cutover window).
-	Legacy bool
 	// Why is one sentence, printed.
 	Why string
 }
 
+// cutoverStepsV118 are the steps that finish a cutover to the Gateway. They run on a v1.18 dcctl:
+// this release's chart has no Ingress objects to serve the host while they are left undone.
+const cutoverStepsV118 = "with a v1.18 dcctl run `dcctl install` (adds Traefik) and `dcctl upgrade --ingress-controller auto`, " +
+	"check the host through the Gateway, move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress`; then upgrade to v2.0"
+
+// ErrCutoverUnfinished is the refusal to apply the chart to an instance whose Gateway cutover is
+// not finished. The chart of this release renders no Ingress objects, so applying it would delete
+// the ones still serving the host. Raised before anything is rendered or written.
+type ErrCutoverUnfinished struct {
+	Instance string
+	Reason   string
+}
+
+func (e *ErrCutoverUnfinished) Error() string {
+	return fmt.Sprintf("instance %q is still served by ingress-nginx (%s), and this release no longer renders Ingress objects: "+
+		"applying it would stop the host answering. Finish the cutover first, %s. Nothing has been changed",
+		e.Instance, e.Reason, cutoverStepsV118)
+}
+
 // chooseFrontEnd decides an instance's front end. Pure, so every row of the table is a test.
 //
-// override is --ingress-controller; drop is --drop-legacy-ingress.
+// override is --ingress-controller (or the recorded choice); drop is --drop-legacy-ingress.
 //
-//	override nginx                          -> nginx. The way back, and the way to stay.
-//	no GatewayClass on the cluster          -> nginx. `dcctl install` of this release has not
-//	                                           run; the instance renders what the controller
-//	                                           that exists can serve. override gateway refuses.
-//	GatewayClass, no ingress-nginx          -> gateway, alone.
-//	both, the instance has routing already  -> gateway; with the Ingress objects beside it
-//	                                           while it still has them and drop is not given.
-//	both, a NEW instance                    -> gateway on a cloud (Traefik has its own
-//	                                           address); nginx on a local cluster, where the
-//	                                           node's 80/443 are still ingress-nginx's and a
-//	                                           Gateway would answer nowhere a browser looks.
-//	                                           override gateway takes the Gateway there anyway.
-func chooseFrontEnd(f frontEndFacts, local bool, override string, drop bool) (frontEndChoice, error) {
-	// FAIL CLOSED. Every branch below that names a front end first has the controller that
-	// serves it on the cluster; a choice nothing can serve renders green and answers nowhere.
+//	override nginx                          -> refused: the chart has no Ingress objects.
+//	no GatewayClass on the cluster          -> refused: `dcctl install` has not run.
+//	the instance still has Ingress objects  -> refused unless the instance already has its
+//	                                           Gateway AND drop is given: dropping them is
+//	                                           the one thing this release can finish, and
+//	                                           the caller checks the Gateway's certificate.
+//	otherwise                               -> gateway.
+func chooseFrontEnd(f frontEndFacts, local bool, override string, drop bool, instance string) (frontEndChoice, error) {
+	// FAIL CLOSED. A choice nothing can serve renders green and answers nowhere.
 	if !f.GatewayClass && !f.NginxClass {
 		return frontEndChoice{}, errors.New("this cluster has no ingress controller: no GatewayClass " + traefikGatewayClass +
 			" and no IngressClass served by ingress-nginx. Run `dcctl install` to install one; nothing has been changed")
 	}
 	if override == frontEndNginx {
-		if !f.NginxClass {
-			return frontEndChoice{}, errors.New("--ingress-controller nginx needs ingress-nginx, and this cluster has no " +
-				"IngressClass it serves (it was removed, or never installed). Nothing has been changed")
-		}
-		return frontEndChoice{Controller: frontEndNginx, Why: "--ingress-controller nginx"}, nil
+		return frontEndChoice{}, &ErrCutoverUnfinished{Instance: instance, Reason: "its front end is recorded as nginx"}
 	}
 	if !f.GatewayClass {
-		if override == frontEndGateway {
-			return frontEndChoice{}, errors.New("--ingress-controller gateway needs the Gateway API controller, and this cluster " +
-				"has no GatewayClass " + traefikGatewayClass + ". Run `dcctl install` with this release first: it installs Traefik " +
-				"(beside ingress-nginx, which it leaves serving)")
-		}
 		if f.InstanceHasGateway {
-			// Falling back to Ingress objects here would put the instance on a different front
-			// end, and a different certificate Secret, because a controller went missing.
+			// Traefik went missing under a Gateway: do not guess another front end.
 			return frontEndChoice{}, errors.New("this instance is served by a Gateway, and the cluster has no GatewayClass " +
 				traefikGatewayClass + " any more (Traefik was removed, or is not yet installed here). Run `dcctl install` to restore " +
-				"it; to put the instance back on ingress-nginx say so with --ingress-controller nginx. Nothing has been changed")
+				"it. Nothing has been changed")
 		}
-		return frontEndChoice{Controller: frontEndNginx,
-			Why: "this cluster has no Gateway API controller yet (run `dcctl install` with this release to add one)"}, nil
-	}
-	if !f.NginxClass {
-		return frontEndChoice{Controller: frontEndGateway, Why: "the cluster's controller is Traefik"}, nil
-	}
-	// Both controllers are on the cluster.
-	if f.InstanceHasIngress || f.InstanceHasGateway {
-		legacy := f.InstanceHasIngress && !drop
-		why := "the instance moves to the Gateway; ingress-nginx still serves its host until --drop-legacy-ingress"
-		if !legacy {
-			why = "the instance is served by the Gateway alone"
+		if f.InstanceHasIngress {
+			return frontEndChoice{}, &ErrCutoverUnfinished{Instance: instance, Reason: "the cluster has no Gateway API controller yet"}
 		}
-		return frontEndChoice{Controller: frontEndGateway, Legacy: legacy, Why: why}, nil
+		return frontEndChoice{}, errors.New("this cluster has no Gateway API controller (no GatewayClass " + traefikGatewayClass +
+			"), and this release serves instances only through one. Run `dcctl install` first; nothing has been changed")
 	}
-	if local && override != frontEndGateway {
-		return frontEndChoice{Controller: frontEndNginx,
-			Why: "a new instance on a local cluster whose host ports are still ingress-nginx's (move the cluster with `dcctl install --remove-legacy-ingress`)"}, nil
+	if f.InstanceHasIngress {
+		if !f.InstanceHasGateway {
+			return frontEndChoice{}, &ErrCutoverUnfinished{Instance: instance, Reason: "it has no Gateway yet"}
+		}
+		if !drop {
+			return frontEndChoice{}, &ErrCutoverUnfinished{Instance: instance,
+				Reason: "its Ingress objects still serve the host beside the Gateway; `dcctl upgrade --drop-legacy-ingress` drops them once DNS points at Traefik"}
+		}
+		return frontEndChoice{Controller: frontEndGateway,
+			Why: "the Ingress objects are dropped (--drop-legacy-ingress); the instance is served by the Gateway alone"}, nil
 	}
-	return frontEndChoice{Controller: frontEndGateway, Why: "a new instance on a cluster with Traefik"}, nil
+	if f.NginxClass && local && !f.InstanceHasGateway {
+		return frontEndChoice{Controller: frontEndGateway,
+			Why: "a new instance; this cluster's node ports 80/443 are still ingress-nginx's, so the Gateway answers on Traefik's NodePort " +
+				"until `dcctl install --remove-legacy-ingress` hands them over"}, nil
+	}
+	return frontEndChoice{Controller: frontEndGateway, Why: "the cluster's controller is Traefik"}, nil
 }
 
 // ingressServedByNginx reports whether ingress-nginx serves ing: it names the class, the
@@ -295,7 +308,7 @@ func frontEndFactsFrom(classes []networkingv1.IngressClass, ings []networkingv1.
 		}
 		if isACMESolverIngress(ing) {
 			// cert-manager's HTTP-01 solver Ingress lives for the length of one challenge and is not
-			// the instance's: counting it would re-render the legacy Ingress objects after a drop and
+			// the instance's: counting it would keep the instance looking unfinished after a drop and
 			// block the controller's removal until the challenge is cleaned up.
 			continue
 		}
@@ -402,10 +415,6 @@ func gatewayListenerSecret(obj map[string]interface{}) string {
 // Called after the values overlay is settled, because retiring the nginx-only overlay
 // keys depends on the answer.
 func settleFrontEnd(ctx context.Context, st *State) error {
-	return settleFrontEndForRun(ctx, st, false)
-}
-
-func settleFrontEndForRun(ctx context.Context, st *State, deferNotice bool) error {
 	facts, err := readFrontEndFacts(ctx, st.KubeContext, st.Instance)
 	if err != nil {
 		if !st.DryRun {
@@ -415,71 +424,26 @@ func settleFrontEndForRun(ctx context.Context, st *State, deferNotice bool) erro
 			"this rehearsal assumes Traefik alone.", err))
 		facts = frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true}}
 	}
-	choice, err := chooseFrontEnd(facts, looksLocal(st.KubeContext), st.IngressControllerOverride, st.DropLegacyIngress)
+	choice, err := chooseFrontEnd(facts, looksLocal(st.KubeContext), st.IngressControllerOverride, st.DropLegacyIngress, st.Instance)
 	if err != nil {
 		return err
 	}
-	if st.DropLegacyIngress && choice.Controller == frontEndGateway && !choice.Legacy && facts.InstanceHasIngress {
+	if st.DropLegacyIngress && facts.InstanceHasIngress {
 		if err := refuseDropWithoutGatewayCertificate(ctx, st); err != nil {
 			return err
 		}
 	}
-	st.IngressController, st.LegacyIngress = choice.Controller, choice.Legacy
+	st.IngressController = choice.Controller
 	st.GatewayTLSSecret = ""
 	if choice.Controller == frontEndGateway {
-		st.GatewayTLSSecret = gatewaySecretFor(facts, choice.Legacy)
+		st.GatewayTLSSecret = gatewaySecretFor(facts)
 	}
 	why := choice.Why
 	if st.IngressControllerOverride != "" {
 		why += "; recorded on the instance, so a later upgrade keeps it until --ingress-controller auto"
 	}
-	out(ctx).printf("  front end        %s%s (%s)\n", choice.Controller, map[bool]string{true: " + legacy Ingress"}[choice.Legacy], why)
-	st.gatewayClassAvailable = facts.GatewayClass
-	if !deferNotice {
-		if w := ingressNginxDeprecation(choice, facts.GatewayClass); w != "" {
-			out(ctx).println(color.YellowString("  warning: %s", w))
-		}
-	}
+	out(ctx).printf("  front end        %s (%s)\n", choice.Controller, why)
 	return checkNginxOnlyOverlay(out(ctx), st)
-}
-
-// ingressNginxDeprecation is the notice for an instance still served by ingress-nginx, whether
-// alone or beside the Gateway in the cutover window; empty for an instance on the Gateway alone.
-// It is a notice and not a refusal: the instance keeps serving exactly as it does, and the move
-// is the operator's, on the operator's schedule (docs: Moving an existing install to Traefik).
-func ingressNginxDeprecation(choice frontEndChoice, gatewayClass bool) string {
-	return nginxNotice(choice, gatewayClass, false)
-}
-
-func nginxNotice(choice frontEndChoice, gatewayClass, readiness bool) string {
-	switch {
-	case choice.Controller == frontEndNginx && gatewayClass:
-		if readiness {
-			return "ingress-nginx is DEPRECATED and this instance still depends on it. Before upgrading to v2.0, run " +
-				"`dcctl upgrade --ingress-controller auto` (or `gateway`), move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress`."
-		}
-		// Traefik is already here: the instance is on nginx by a recorded or given choice.
-		return "ingress-nginx is DEPRECATED: the Kubernetes project has retired it, and this instance stays on it until you move it. " +
-			"Traefik is already on this cluster: run `dcctl upgrade --ingress-controller auto` (or `gateway`) to start the move " +
-			"(see \"Moving an existing install to Traefik\" in the documentation)"
-	case choice.Controller == frontEndNginx:
-		if readiness {
-			return "ingress-nginx is DEPRECATED and this instance still depends on it. Run the v1.18 `dcctl install` to add Traefik, " +
-				"then `dcctl upgrade --ingress-controller auto` to start the cutover (a recorded nginx choice survives a plain upgrade). " +
-				"Verify through the Gateway, move DNS to Traefik, and run `dcctl upgrade --drop-legacy-ingress` before v2.0."
-		}
-		return "ingress-nginx is DEPRECATED: the Kubernetes project has retired it, and this instance stays on it until you move it. " +
-			"Run `dcctl install` with this release to add Traefik beside it, then `dcctl upgrade` to start the move " +
-			"(see \"Moving an existing install to Traefik\" in the documentation)"
-	case choice.Legacy:
-		if readiness {
-			return "ingress-nginx is DEPRECATED and still serves this instance alongside the Gateway. " +
-				"Move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress` before v2.0."
-		}
-		return "this instance is in the cutover window: ingress-nginx is DEPRECATED and still serves its Ingress objects. " +
-			"Move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress`"
-	}
-	return ""
 }
 
 // refuseDropWithoutGatewayCertificate is the precondition of --drop-legacy-ingress: dropping the
@@ -523,12 +487,12 @@ const (
 // Ingress objects going away does not hand it the old Secret back, because the old Certificate
 // belongs to the Ingress it was issued for. Read off the Gateway itself, so it follows what is
 // deployed rather than a record of it.
-func gatewaySecretFor(f frontEndFacts, legacy bool) string {
+func gatewaySecretFor(f frontEndFacts) string {
 	secret := f.InstanceGatewaySecret
 	if secret == "" && !f.InstanceHasIngress {
 		return "" // a new instance: the chart's own name
 	}
-	if secret == "" || (legacy && secret == defaultTLSSecret) {
+	if secret == "" {
 		return gatewayCutoverSecret
 	}
 	if secret == defaultTLSSecret {
@@ -537,28 +501,21 @@ func gatewaySecretFor(f frontEndFacts, legacy bool) string {
 	return secret
 }
 
-// nginxOnlyOverlayKeys are the tunable values that only mean something to the Ingress objects.
+// nginxOnlyOverlayKeys are the tunable values that only meant something to the Ingress objects,
+// which the chart no longer renders. The chart's schema rejects them.
 var nginxOnlyOverlayKeys = [][]string{
 	{"ingress", "uploadMaxBodySize"},
 	{"ingress", "className"},
 	{"ingress", "annotations"},
 }
 
-// retiresNginxOnlyOverlay is whether the Ingress-only overlay keys have nothing to apply to:
-// the instance is served by the Gateway alone.
-func retiresNginxOnlyOverlay(st *State) bool {
-	return st.IngressController == frontEndGateway && !st.LegacyIngress
-}
-
-// effectiveOverlay is the overlay the render merges: the operator's, less the Ingress-only keys
-// when the instance has no Ingress objects to apply them to. The record is untouched, so the
-// keys apply again under --ingress-controller nginx.
+// effectiveOverlay is the overlay the render merges: the operator's, less the Ingress-only keys,
+// which the chart has no Ingress objects to apply to. The record is untouched.
 //
-// 🔴 THEY ARE NOT MERELY INERT. ingress.annotations under the Gateway front end FAILS the
-// render (the chart refuses a value it would otherwise ignore), so an instance that carried
-// an annotation from its nginx days would be unable to render at all.
+// 🔴 THEY ARE NOT MERELY INERT. The chart's schema rejects them, so an instance that carried
+// one from its nginx days would be unable to render at all.
 func effectiveOverlay(st *State) map[string]interface{} {
-	if len(st.ValuesOverlay) == 0 || !retiresNginxOnlyOverlay(st) {
+	if len(st.ValuesOverlay) == 0 {
 		return st.ValuesOverlay
 	}
 	overlay := deepCopyValues(st.ValuesOverlay)
@@ -573,7 +530,7 @@ func effectiveOverlay(st *State) map[string]interface{} {
 // believe the edge enforces it. One the instance already recorded is dropped with a warning,
 // because the operator did not just choose it.
 func checkNginxOnlyOverlay(c console, st *State) error {
-	if !retiresNginxOnlyOverlay(st) || len(st.ValuesOverlay) == 0 {
+	if len(st.ValuesOverlay) == 0 {
 		return nil
 	}
 	var kept, fresh []string
@@ -598,7 +555,7 @@ func checkNginxOnlyOverlay(c console, st *State) error {
 	}
 	if len(kept) > 0 {
 		c.println(color.YellowString("  warning: the overlay recorded on this instance sets %s; the Gateway front end has "+
-			"no use for it, so it is not applied (it stays recorded, and applies again under --ingress-controller nginx).",
+			"no use for it, so it is not applied (it stays recorded).",
 			strings.Join(kept, ", ")))
 	}
 	return nil
@@ -875,9 +832,6 @@ func settleClusterFrontEnd(ctx context.Context, st *State, typed kubernetes.Inte
 // the declaration records.
 func sayFrontEnd(st *State) string {
 	out := st.IngressController
-	if st.LegacyIngress {
-		out += " + legacy Ingress objects"
-	}
 	switch rec := st.IngressControllerOverride; {
 	case rec != "" && st.IngressControllerChange:
 		out += "; recorded on the instance: " + rec
@@ -917,10 +871,7 @@ func gatewayCertificateSecret(g *unstructured.Unstructured) string {
 // one the front end serving the host presents. While the Ingress objects still render they serve
 // it, on the chart's name; the Gateway alone serves its own.
 func servingTLSSecret(st *State) string {
-	if st.IngressController == frontEndGateway && !st.LegacyIngress {
-		return gatewaySecretOf(st)
-	}
-	return defaultTLSSecret
+	return gatewaySecretOf(st)
 }
 
 // gatewaySecretOf is the Secret the Gateway's listener names for this run.
@@ -971,10 +922,6 @@ func gatewayCertificateState(certs []unstructured.Unstructured, secret string) (
 		"support on? `kubectl -n cert-manager logs deploy/cert-manager` says)", secret)
 }
 
-// gatewayCertLegacyTimeout bounds the same wait while the instance's Ingress objects are still
-// rendered. Short, because it can only ever end in a warning: see waitForGatewayCertificate.
-var gatewayCertLegacyTimeout = 30 * time.Second
-
 // waitForGatewayCertificate holds an upgrade that put an instance on the Gateway until the
 // Gateway has a certificate of its own, and fails with the reason when it does not. The services
 // being rolled out proves nothing about this: a Gateway with no certificate is a green release.
@@ -1004,9 +951,6 @@ func waitForGatewayCertificate(ctx context.Context, dyn dynamic.Interface, st *S
 		return nil
 	}
 	timeout := gatewayCertTimeout
-	if st.LegacyIngress {
-		timeout = gatewayCertLegacyTimeout
-	}
 	out(ctx).doing("waiting for the Gateway's certificate")
 	deadline := time.Now().Add(timeout)
 	for {
@@ -1031,15 +975,6 @@ func waitForGatewayCertificate(ctx context.Context, dyn dynamic.Interface, st *S
 			}
 		}
 		if time.Now().After(deadline) {
-			if st.LegacyIngress {
-				out(ctx).println(color.YellowString("not ready yet."))
-				out(ctx).println(color.YellowString("  warning: the Gateway has no certificate yet: %s.\n"+
-					"  The host is unaffected: its Ingress objects still serve it, with their own certificate. The Gateway's "+
-					"certificate may only be issuable once DNS points at the new controller (HTTP-01 needs the host to reach it), "+
-					"so move DNS, then check `kubectl -n %s get certificate`. `dcctl upgrade --drop-legacy-ingress` refuses "+
-					"until it is Ready.", why, ns))
-				return nil
-			}
 			return out(ctx).fail("waiting for the Gateway's certificate", fmt.Errorf("%s. The instance's services are up, but its "+
 				"Gateway has no certificate, so https answers with the controller's default one until it does; "+
 				"re-run the upgrade once it is fixed", why))

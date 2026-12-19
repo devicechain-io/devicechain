@@ -26,9 +26,7 @@ import (
 
 const (
 	readinessPrefix = "  warning: v2.0 readiness: "
-	nginxWarning    = "ingress-nginx is DEPRECATED and this instance still depends on it. Before upgrading to v2.0, run " +
-		"`dcctl upgrade --ingress-controller auto` (or `gateway`), move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress`."
-	oauthWarning = "user-management has observed client_credentials requests with a resource but no scope. " +
+	oauthWarning    = "user-management has observed client_credentials requests with a resource but no scope. " +
 		"v2.0 will reject these requests with invalid_scope. Update affected clients to request an explicit scope, " +
 		"or omit resource when an unbound token is required."
 	incompleteWarning = "could not check all user-management replicas for unscoped client_credentials requests. " +
@@ -77,18 +75,17 @@ func TestReadinessUpgrade(t *testing.T) {
 	}
 	betaWarning := betaReadinessWarning(testKubeContext)
 	for _, tc := range []struct {
-		name               string
-		nginx, oauth, beta bool
-		denied             bool
-		want               []string
+		name        string
+		oauth, beta bool
+		denied      bool
+		want        []string
 	}{
-		{"clean", false, false, false, false, nil},
-		{"nginx", true, false, false, false, []string{nginxWarning}},
-		{"oauth", false, true, false, false, []string{oauthWarning}},
-		{"beta", false, false, true, false, []string{betaWarning}},
-		{"all", true, true, true, false, []string{nginxWarning, oauthWarning, betaWarning}},
-		{"denied", false, false, true, true, []string{betaWarning, incompleteWarning}},
-		{"partial", false, true, false, true, []string{oauthWarning, incompleteWarning}},
+		{"clean", false, false, false, nil},
+		{"oauth", true, false, false, []string{oauthWarning}},
+		{"beta", false, true, false, []string{betaWarning}},
+		{"all", true, true, false, []string{oauthWarning, betaWarning}},
+		{"denied", false, true, true, []string{betaWarning, incompleteWarning}},
+		{"partial", true, false, true, []string{oauthWarning, incompleteWarning}},
 	} {
 		for _, dry := range []bool{true, false} {
 			t.Run(tc.name+map[bool]string{true: "/dry", false: "/live"}[dry], func(t *testing.T) {
@@ -134,9 +131,6 @@ func TestReadinessUpgrade(t *testing.T) {
 					return []byte(zeroBody), nil
 				}
 				st.IngressController = frontEndGateway
-				if tc.nginx {
-					st.IngressController, st.gatewayClassAvailable = frontEndNginx, true
-				}
 				err := Upgrade(ctx, localProvider{}, UpgradeOptions{
 					Options:      Options{Instance: "i", KubeContext: testKubeContext, ImageVersion: st.ImageVersion, DryRun: dry},
 					DcctlVersion: "1.18.0-rc.1", AllowSkippedMinor: true, SkipInfrastructure: true,
@@ -163,71 +157,6 @@ func TestReadinessUpgrade(t *testing.T) {
 
 func readinessPod(name string) *corev1.Pod {
 	return skipAreaPod(name, "user-management", DefaultImageRegistry+"/user-management:v1.17.1", corev1.PodRunning)
-}
-
-const withoutTraefikWarning = "ingress-nginx is DEPRECATED and this instance still depends on it. Run the v1.18 `dcctl install` to add Traefik, " +
-	"then `dcctl upgrade --ingress-controller auto` to start the cutover (a recorded nginx choice survives a plain upgrade). " +
-	"Verify through the Gateway, move DNS to Traefik, and run `dcctl upgrade --drop-legacy-ingress` before v2.0."
-
-const cutoverWarning = "ingress-nginx is DEPRECATED and still serves this instance alongside the Gateway. " +
-	"Move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress` before v2.0."
-
-func TestReadinessIngress(t *testing.T) {
-	old := stdConsole
-	t.Cleanup(func() { stdConsole = old })
-	var log strings.Builder
-	stdConsole = console{out: &log}
-	nginxOnly := frontEndFacts{clusterFrontEnd: clusterFrontEnd{NginxClass: true}, InstanceHasIngress: true}
-	gatewayOnly := frontEndFacts{clusterFrontEnd: bothControllers.clusterFrontEnd}
-	for _, tc := range []struct {
-		name, recorded, flag string
-		facts                frontEndFacts
-		drop                 bool
-		override, want       string
-	}{
-		{"recorded", frontEndNginx, "", bothControllers, false, frontEndNginx, nginxWarning},
-		{"recorded nginx without Traefik", frontEndNginx, "", nginxOnly, false, frontEndNginx, withoutTraefikWarning},
-		{"without Traefik", "", "", nginxOnly, false, "", withoutTraefikWarning},
-		{"cutover", "", "", bothControllers, false, "", cutoverWarning},
-		{"Gateway alone", "", "", gatewayOnly, false, "", ""},
-		{"recorded Gateway cutover", frontEndGateway, "", bothControllers, false, frontEndGateway, cutoverWarning},
-		{"recorded Gateway alone", frontEndGateway, "", gatewayOnly, false, frontEndGateway, ""},
-		{"clear nginx", frontEndNginx, frontEndAuto, bothControllers, false, "", cutoverWarning},
-		{"replace nginx", frontEndNginx, frontEndGateway, bothControllers, false, frontEndGateway, cutoverWarning},
-		{"replace Gateway", frontEndGateway, frontEndNginx, bothControllers, false, frontEndNginx, nginxWarning},
-		{"select nginx", "", frontEndNginx, bothControllers, false, frontEndNginx, nginxWarning},
-		{"drop legacy", frontEndGateway, "", bothControllers, true, frontEndGateway, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			log.Reset()
-			opts := UpgradeOptions{Options: Options{IngressController: tc.flag, DropLegacyIngress: tc.drop}, DcctlVersion: "1.18.0"}
-			if tc.drop {
-				stubGatewayCertificates(t, readyGatewayCert(InstanceNamespace("prod")), nil)
-			}
-			st := hydrateUpgrade(t, opts, map[string]string{AnnotationIngressController: tc.recorded}, tc.facts)
-			require.NotContains(t, log.String(), "DEPRECATED")
-			require.Equal(t, tc.override, st.IngressControllerOverride)
-			require.Equal(t, tc.recorded != tc.override, st.IngressControllerChange)
-			controller := frontEndGateway
-			if tc.want == nginxWarning || tc.want == withoutTraefikWarning {
-				controller = frontEndNginx
-			}
-			require.Equal(t, controller, st.IngressController)
-			require.Equal(t, tc.want == cutoverWarning, st.LegacyIngress)
-			if tc.drop {
-				values := ingressValues(st)
-				require.Equal(t, frontEndGateway, values["controller"])
-				require.NotContains(t, values, "legacy")
-				require.Equal(t, map[string]any{"tlsSecretName": gatewayCutoverSecret}, values["gateway"])
-			}
-			want := ""
-			if tc.want != "" {
-				want = readinessPrefix + tc.want + "\n"
-			}
-			checkReadinessTranscript(t, bridgeTestTyped(testClaimNS), betaStorageCRD(), st,
-				want+readinessPrefix+betaReadinessWarning(st.KubeContext)+"\n"+readinessPrefix+incompleteWarning+"\n")
-		})
-	}
 }
 
 func betaReadinessWarning(kubeContext string) string {
@@ -257,7 +186,7 @@ func checkReadinessWarnings(t *testing.T, want string, pods ...runtime.Object) {
 }
 
 type readinessFindings struct {
-	nginx, beta, oauth, incomplete bool
+	beta, oauth, incomplete bool
 }
 
 func TestReadinessDoesNotMutateUpgradeState(t *testing.T) {
@@ -266,7 +195,6 @@ func TestReadinessDoesNotMutateUpgradeState(t *testing.T) {
 		findings readinessFindings
 		want     string
 	}{
-		{"nginx", readinessFindings{nginx: true}, nginxWarning},
 		{"storage", readinessFindings{beta: true}, betaReadinessWarning("prod")},
 		{"oauth", readinessFindings{oauth: true}, oauthWarning},
 		{"incomplete", readinessFindings{incomplete: true}, incompleteWarning},
@@ -278,9 +206,8 @@ func TestReadinessDoesNotMutateUpgradeState(t *testing.T) {
 }
 
 func TestReadinessExactOutput(t *testing.T) {
-	all := readinessFindings{nginx: true, beta: true, oauth: true, incomplete: true}
-	checkReadinessState(t, all, readinessPrefix+nginxWarning+"\n"+
-		readinessPrefix+betaReadinessWarning("prod")+"\n"+
+	all := readinessFindings{beta: true, oauth: true, incomplete: true}
+	checkReadinessState(t, all, readinessPrefix+betaReadinessWarning("prod")+"\n"+
 		readinessPrefix+oauthWarning+"\n"+
 		readinessPrefix+incompleteWarning+"\n")
 }
@@ -296,10 +223,7 @@ func checkReadinessState(t *testing.T, findings readinessFindings, want string) 
 		st := compactState(true)
 		st.Instance, st.KubeContext = "i", "prod"
 		st.TrustedProxies = []string{"10.0.0.0/8"}
-		st.IngressController, st.gatewayClassAvailable = frontEndGateway, true
-		if findings.nginx {
-			st.IngressController, st.IngressControllerOverride = frontEndNginx, frontEndNginx
-		}
+		st.IngressController = frontEndGateway
 		return st
 	}
 	st, before := state(), state()

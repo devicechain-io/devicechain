@@ -10,12 +10,11 @@ usaban `ingress-nginx`, que el proyecto Kubernetes ha retirado. Esta página es 
 `ingress-nginx`: el paso se da por etapas y el host sigue respondiendo todo el tiempo. Un clúster sin `ingress-nginx`
 no necesita nada de esto; `dcctl install` le instala solo Traefik.
 
-:::caution ingress-nginx está obsoleto
-El proyecto Kubernetes ha retirado `ingress-nginx`, y DeviceChain lo da por obsoleto con él. A partir de esta versión:
+:::caution Eliminado en v2.0
+El chart ya no genera objetos Ingress y `--ingress-controller nginx` se rechaza. Una instancia nueva siempre se sirve con Traefik y la Gateway API. Los pasos de esta página son para una instalación que **no** ha terminado el cambio, y deben ejecutarse con un `dcctl` **v1.18**: v2.0 se niega a actualizar una instancia que aún tiene objetos Ingress, antes de aplicar nada, y nombra estos pasos.
 
-- Un **clúster nuevo** se sirve solo con Traefik. (En un clúster local existente que tiene ambos controladores, una instancia nueva sigue sirviéndose con `ingress-nginx` hasta que se elimine.) `dcctl install` ya no instala `ingress-nginx` en un clúster que no lo tiene, el valor `ingress.controller` del chart de Helm es `gateway` por defecto y la variable de OpenTofu `enable_ingress_nginx` es `false` por defecto.
-- Una **instalación existente no se mueve al actualizar con `dcctl`.** Una instancia servida por `ingress-nginx` sigue en él, sirviendo, y `dcctl upgrade` muestra un aviso de obsolescencia cada vez hasta que sigas los pasos de abajo. Un clúster que tiene `ingress-nginx` lo conserva. Esto vale para las instalaciones hechas con `dcctl`. Si instalas el chart de Helm directamente, define `ingress.controller=nginx` antes de actualizar el chart: el nuevo valor por defecto genera un Gateway y elimina los objetos Ingress, y sin Traefik en el clúster el host deja de responder.
-- La opción `nginx` sigue disponible una versión menor más para que puedas pasar a tu ritmo, y después se elimina. Pasa antes de actualizar a la versión que la elimine.
+- Una instancia cuyo Gateway está listo puede recibir la actualización a v2.0 una vez que `--drop-legacy-ingress` haya eliminado sus objetos Ingress.
+- `--drop-legacy-ingress`, `dcctl install --remove-legacy-ingress` y `--aws-nlb nginx` están obsoletos. Siguen funcionando exactamente igual, así que una instalación que terminó el cambio en v1.18 aún puede eliminar el controlador antiguo desde v2.0.
 :::
 
 Qué hace cada comando en un clúster que todavía tiene `ingress-nginx`:
@@ -142,7 +141,7 @@ Un clúster local (kind) publica los puertos 80 y 443 de un nodo, y solo un cont
 
 En un clúster local no hay DNS que mover: el navegador llega al controlador que ocupe los puertos del nodo. Los pasos 3 y 4 (la dirección externa y el DNS) no se aplican, y un `dcctl upgrade` normal ya lleva a la ventana a una instancia que tiene objetos Ingress. Ejecuta los pasos 6 y 7 seguidos: el host no responde desde `--drop-legacy-ingress` hasta que la eliminación haya entregado los puertos a Traefik, y espera un corte breve mientras ocurre.
 
-Un clúster local **nuevo** no tiene `ingress-nginx`, y Traefik ocupa los puertos desde el principio. En un clúster local que tiene ambos, una instancia **nueva** la sirve `ingress-nginx` hasta la eliminación.
+Un clúster local **nuevo** no tiene `ingress-nginx`, y Traefik ocupa los puertos desde el principio. En un clúster local que tiene ambos, una instancia nueva se sirve con el Gateway, y Traefik responde en su NodePort hasta que `--remove-legacy-ingress` le entregue los puertos.
 
 ### Varias instancias {#ingress-cutover-several}
 
@@ -193,34 +192,14 @@ El `parentRef` no lleva namespace, y uno solo cubre todas las instancias: cert-m
 
 ## Volver atrás {#ingress-cutover-rollback}
 
-Mientras `ingress-nginx` siga en el clúster, una instancia puede volver a él:
-
-```bash
-dcctl upgrade <provider> <instance> --ingress-controller nginx
-```
-
-La elección **queda registrada en la instancia** y la conservan todas las actualizaciones posteriores, porque una
-actualización vuelve a derivar todo lo que genera, y un retroceso que una actualización normal deshiciera no sería tal.
-`--ingress-controller gateway` registra la otra elección. `--ingress-controller auto` borra el registro, y la instancia
-se vuelve a decidir según el clúster: el Gateway donde se ejecuta Traefik.
-
-- `nginx` necesita `ingress-nginx` en el clúster, y `gateway` necesita Traefik. Cada uno se rechaza, sin cambiar nada,
-  cuando falta el controlador que nombra.
-- `--ingress-controller nginx` y `--drop-legacy-ingress` juntos se rechazan: uno hace de los objetos Ingress el único
-  front end y el otro deja de generarlos.
-- Si el DNS ya apunta a Traefik, vuelve a apuntarlo a la dirección de `ingress-nginx`: el retroceso elimina el Gateway.
-- Una vez quitado `ingress-nginx` ya no hay vuelta atrás a él, y una instalación no devuelve un controlador quitado.
+En v1.18, mientras `ingress-nginx` siga en el clúster, una instancia puede volver a él con `--ingress-controller nginx`. Desde v2.0 esa opción se rechaza, sin cambiar nada, y el rechazo nombra `--ingress-controller gateway`: el chart ya no tiene objetos Ingress a los que volver. Si el DNS ya apunta a Traefik, termina el cambio; si tienes que volver atrás, hazlo en v1.18 antes de actualizar.
 
 ## Qué cambia en el borde {#ingress-cutover-differences}
 
 El Gateway sirve los mismos hosts, rutas y backends que servían los objetos Ingress. Lo que cambia es quién configura
 el borde:
 
-- **Las anotaciones dejan de aplicarse.** `ingress.className`, `ingress.annotations` e `ingress.uploadMaxBodySize` en
-  una [superposición de valores](./tuning-an-instance.md) pertenecen a los objetos Ingress. En una instancia servida
-  solo por el Gateway, un valor que escribas para ellos en una ejecución se **rechaza**, y uno que la instancia ya había
-  registrado se omite del render con un aviso y se conserva en el registro, de modo que vuelve a aplicarse con
-  `--ingress-controller nginx`.
+- **Las anotaciones dejan de aplicarse.** `ingress.className`, `ingress.annotations`, `ingress.uploadMaxBodySize` e `ingress.legacy` ya no existen en el chart. Un valor que escribas para ellos en una ejecución se **rechaza**, y uno que la instancia ya había registrado se omite del render con un aviso.
 - **Las cargas no tienen tope ni búfer.** Traefik transmite el cuerpo de la solicitud en flujo, y el servicio de
   actualizaciones aplica su propio límite. El tiempo de lectura de Traefik acota la **solicitud completa**, cuerpo
   incluido, así que se deriva del artefacto más grande que acepta el clúster: la variable de OpenTofu

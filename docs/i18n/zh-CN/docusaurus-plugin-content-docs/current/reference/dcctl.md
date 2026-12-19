@@ -2770,11 +2770,11 @@ instance bootstrapped on the cluster, on the nodes it names; --database-tolerati
 them onto nodes tainted to keep other workloads off.
 
 The ingress controller is Traefik, which serves Gateway API routes. ingress-nginx is
-DEPRECATED (the Kubernetes project has retired it) and is no longer installed: a cluster that
-already runs it keeps it, serving, and gains Traefik beside it; a cluster that does not gets
-Traefik alone. --remove-legacy-ingress removes ingress-nginx, and refuses while any
-Ingress object in the cluster still names its class: move each instance first with
-'dcctl upgrade --drop-legacy-ingress'.
+retired upstream and is never installed: a cluster that already runs it keeps it, serving, and
+gains Traefik beside it; a cluster that does not gets Traefik alone. --remove-legacy-ingress
+(DEPRECATED, kept so a finished cutover can remove it) removes ingress-nginx, and refuses while
+any Ingress object in the cluster still names its class: move each instance first with
+'dcctl upgrade --drop-legacy-ingress' (also DEPRECATED).
 
 Running it again converges. Changing its settings is refused while any instance runs on
 the cluster, with one exception: the connection budget may be raised.
@@ -2807,7 +2807,7 @@ dcctl install <provider> [flags]
       --alert-watchdog-webhook string          send the always-firing Watchdog alert to this URL, every minute, so a dead-man's-switch service (Healthchecks, Dead Man's Snitch, Cronitor) tells you when the alerting pipeline itself goes silent. Without it a broken Alertmanager looks exactly like a healthy, quiet cluster
       --alert-webhook string                   send alerts to this webhook URL (Alertmanager's webhook format, which Slack-compatible relays, PagerDuty, Opsgenie and most incident tools accept). Every alert the platform raises is dropped without a receiver. The URL is a credential and is kept in a Secret, never in the infrastructure state. Naming any --alert-* flag restates ALL the routing
       --allow-legacy-db-removal[=true|false]   proceed even though this cluster still runs the pre-CloudNativePG relational StatefulSet (dc-postgresql). 🔴 This ASSERTS THAT YOU HAVE HANDLED THE DATA — applying with it set destroys that StatefulSet and brings up an empty database on the same hostname
-      --aws-nlb string                         EKS: which ingress controllers' LoadBalancer Services get an AWS Network Load Balancer (service.beta.kubernetes.io/aws-load-balancer-type: nlb) instead of the Classic one a plain Service gets: traefik, nginx, all, or none (turns it off). Only a Network Load Balancer passes the client's address through, which the per-source rate limits and the trusted-proxy rule depend on. Left off, each controller's Service keeps what it has. A value that CHANGES an existing Service replaces its load balancer and so changes the hostname clients resolve: repoint DNS afterwards (the install says so). traefik alone leaves ingress-nginx's Service as it is, for a cluster mid-cutover
+      --aws-nlb string                         EKS: which ingress controllers' LoadBalancer Services get an AWS Network Load Balancer (service.beta.kubernetes.io/aws-load-balancer-type: nlb) instead of the Classic one a plain Service gets: traefik, nginx, all, or none (turns it off); the values nginx and all are DEPRECATED, kept for a cluster still running ingress-nginx, and removable in a later major. Only a Network Load Balancer passes the client's address through, which the per-source rate limits and the trusted-proxy rule depend on. Left off, each controller's Service keeps what it has. A value that CHANGES an existing Service replaces its load balancer and so changes the hostname clients resolve: repoint DNS afterwards (the install says so). traefik alone leaves ingress-nginx's Service as it is, for a cluster mid-cutover
       --backup-credentials-file string         send database backups to an object store you already own, described by this JSON file: {endpointUrl, bucketRdb, bucketTsdb, accessKeyId, secretAccessKey}. Without it the cluster provisions its own in-cluster store, which lives in the same failure domain as the databases it backs up. Keep the file readable only by you
       --backup-snapshot-class string           take each database's daily base backup as a CSI volume snapshot with this VolumeSnapshotClass instead of a full copy in the backup store. A full copy still goes to the store weekly, WAL archiving is unchanged, and restores still read the store. The class must exist, use deletionPolicy Delete, and belong to the driver that provisions the database volumes. Every instance on the cluster follows it
       --build[=true|false]                     developer path: ko-build the operator image from this source checkout and push it to a local registry, instead of pulling a published one. Builds ONLY the operator; the service images are an instance's and are built by dcctl bootstrap --build
@@ -2831,7 +2831,7 @@ dcctl install <provider> [flags]
   -o, --output string                          output format: text (the output dcctl has always printed) or json (the install's events, one JSON object per line on stdout and nothing else there, for automation; it never reads stdin, so a confirmation is given with --yes or the run is refused before it changes anything) (default "text")
       --registry string                        pull the operator image from this registry (default: the published registry, or the local one with --build)
       --relational-store-max-wal-mib int       relational store max_wal_size soft checkpoint target in MiB (0: stock default; positive: at least 64). Omitted keeps the recorded choice, or the root default on a first install. Recorded before apply; limited to a quarter of storage by the root
-      --remove-legacy-ingress[=true|false]     remove ingress-nginx from a cluster that still runs it. An install otherwise leaves it serving and installs Traefik beside it. Refused while any Ingress object in the cluster still names its class (each instance must first be moved with 'dcctl upgrade --drop-legacy-ingress'); on a local cluster Traefik takes the node's ports 80 and 443 in the same apply
+      --remove-legacy-ingress[=true|false]     remove ingress-nginx from a cluster that still runs it. An install otherwise leaves it serving and installs Traefik beside it. Refused while any Ingress object in the cluster still names its class (each instance must first be moved with 'dcctl upgrade --drop-legacy-ingress'); on a local cluster Traefik takes the node's ports 80 and 443 in the same apply (DEPRECATED: kept so a cutover off ingress-nginx can be finished; it may be removed in a later major)
       --restore-rdb-at string                  stop the relational store's recovery at this RFC3339 timestamp instead of replaying the whole archive. For the disaster where the data was destroyed correctly — a bad migration, a mistaken delete — so pick a moment strictly before the damage. Needs --restore-rdb-from
       --restore-rdb-from string                disaster recovery: recover the RELATIONAL store from this archive path (the serverName inside the backup bucket, e.g. dc-rdb) instead of initialising an empty database. 🔴 Only takes effect when the store is CREATED — recover by installing into a cluster whose relational store is not there, not by re-running against a live one
       --size string                            cluster size: base (the default) or compact, which is the same as --compact. The perf sizes are chosen per instance with dcctl bootstrap --size
@@ -5302,19 +5302,13 @@ The fail-closed MQTT acknowledgement is the other: '--mqtt-fail-closed' (or
 choice. A plain upgrade with no flag keeps whatever was recorded, so an instance built
 with it stays on, and one told off stays off.
 
-ingress-nginx is DEPRECATED. A new instance is served by the Gateway; an instance already on
-ingress-nginx stays on it, with a warning, until the cluster has Traefik and you move it.
-
-Where the cluster runs Traefik (the Gateway API controller that replaces ingress-nginx) an
-upgrade moves the instance's routing to a Gateway and HTTPRoutes. While ingress-nginx is still
-on the cluster the instance's Ingress objects are rendered beside them under a certificate
-Secret of their own, so the host keeps answering where it did until DNS points at the new
-controller; '--drop-legacy-ingress' then stops rendering them, and 'dcctl install
---remove-legacy-ingress' removes ingress-nginx once no instance has one. '--ingress-controller'
-chooses the front end by hand, records the choice on the instance, and 'nginx' is the way back
-that later upgrades keep ('--ingress-controller auto' returns to deciding from the cluster). The
-Gateway names a new certificate Secret while the Ingress objects remain, so the host DNS still
-reaches never waits for a certificate; the upgrade waits for the Gateway's own to be Ready.
+The instance is served by a Gateway and HTTPRoutes (Traefik). This release's chart renders no
+Ingress objects for ingress-nginx, so an instance still served by them is refused before anything
+is applied, with the steps that finish its cutover on a v1.18 dcctl. '--ingress-controller nginx'
+was removed for the same reason; 'gateway' and 'auto' are what remain. '--drop-legacy-ingress'
+(DEPRECATED, kept for that cutover) drops the instance's Ingress objects once DNS points at
+Traefik, and 'dcctl install --remove-legacy-ingress' (also DEPRECATED) removes ingress-nginx once
+no instance has one. The upgrade waits for the Gateway's certificate to be Ready.
 
 LwM2M identities ('--lwm2m-identities \<file>') are kept the same way. The pre-shared keys are not in the Helm
 release: dcctl writes them into a Secret of its own, dci-\<instance>-lwm2m-identities, which the upgrade leaves
@@ -5372,7 +5366,7 @@ store), says so when it rises, and warns when the volume has less free space tha
   # Keep the event store's previous 1 GiB WAL allowance (a nearly full volume)
   dcctl upgrade local devicechain --event-store-max-wal-mib 1024
 
-  # Once DNS points at the new controller, stop serving the host from ingress-nginx too
+  # Finishing a cutover: once DNS points at Traefik, drop the instance's Ingress objects (DEPRECATED)
   dcctl upgrade local devicechain --drop-legacy-ingress
 
   # Connect a Sparkplug broker (the file is kept: later upgrades carry it)
@@ -5412,14 +5406,14 @@ dcctl upgrade <provider> <instance> [flags]
       --broker-max-connections int                cap the platform broker's simultaneous client connections (nats-server max_connections), devices and platform clients alike. It bounds a connection flood against the MQTT port when that is exposed (--mqtt-exposure): every connection costs a TLS handshake and, for a device, an authentication round trip. Size it above your fleet with headroom for a reconnect storm; devices past it are refused. 0 returns to the server's own limit, which is also what an instance that never set it has. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
       --clear-alert-routing[=true|false]          remove the alert routing: alerts go back to no receiver and the instance reports ALERTS NOT ROUTED
       --dev-allow-egress strings                  DEVELOPMENT ONLY, local clusters only (kind, minikube, k3d, docker-desktop, rancher-desktop): let tenant webhooks and connectors reach these private destinations (IP addresses or CIDRs, repeatable or comma-separated), for example a service on your own machine or LAN. Recorded on the instance so every upgrade keeps it, shown by 'dcctl instances', and logged as a warning by every service that uses it. The cloud metadata addresses, loopback, link-local and multicast stay blocked whatever you list. 'none' removes it. Refused on any other cluster
-      --drop-legacy-ingress[=true|false]          stop rendering the Ingress objects beside the Gateway: run it once DNS points at the new controller, and before 'dcctl install --remove-legacy-ingress' removes ingress-nginx, which it refuses to do while any Ingress object still names its class
+      --drop-legacy-ingress[=true|false]          drop the instance's Ingress objects once DNS points at Traefik and the Gateway's certificate is Ready (the upgrade refuses until it is). Run it before 'dcctl install --remove-legacy-ingress' removes ingress-nginx, which refuses while any Ingress object still names its class (DEPRECATED: kept so a cutover off ingress-nginx can be finished; it may be removed in a later major)
       --dry-run[=true|false]                      print what would happen without changing anything
       --escrow-file string                        where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The upgrade checks it still protects the key the instance is running on
       --escrow-passphrase-file string             read the escrow passphrase from this file (or $DCCTL_ESCROW_PASSPHRASE). Needed to write a missing escrow or open an existing one; without it, only the cleartext header is checked
       --event-store-checkpoint-timeout string     set the event store's checkpoint_timeout, a Postgres time such as 15min (between 30s and 1d; default 15min). An empty value returns to the default. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
       --event-store-max-wal-mib int               set the event store's max_wal_size, in MiB (at least 64). An upgrade derives it as a fifth of the event store volume, never below 1024, so a store close to full can keep the previous allowance with 1024. 0 returns to the derived value. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
   -h, --help[=true|false]                         help for upgrade
-      --ingress-controller string                 which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik), nginx (Ingress objects, served by ingress-nginx) or auto. nginx is DEPRECATED: ingress-nginx is retired upstream, and the choice is kept for one more minor so an instance can be moved off it in its own time. The choice is RECORDED on the instance and kept by every later upgrade, so 'nginx' stays a rollback until 'gateway' or 'auto' says otherwise; auto drops the record and decides from the cluster. With no choice recorded or given, where Traefik runs the instance is served by the Gateway, and while it still has Ingress objects and ingress-nginx remains they are rendered beside it, so the host keeps answering there until --drop-legacy-ingress. nginx needs ingress-nginx on the cluster, and gateway needs Traefik
+      --ingress-controller string                 which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik) or auto, which also selects gateway. nginx was removed in v2.0: this release's chart renders no Ingress objects for ingress-nginx, and the flag refuses it, naming gateway as its replacement
       --kube-context string                       kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
       --lwm2m-identities string                   path to a JSON file of LwM2M DTLS-PSK credentials to provision: [{identity, psk(base64), tenant, externalId, deviceTypeToken, autoRegister}]. The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). Implies --enable-area lwm2m-ingest on a bootstrap (on an upgrade the area must already run). Validated up front (short PSK / missing tenancy fails before any cluster). A bootstrap over an instance that has identities, given none, is refused unless --withdraw-lwm2m-identities is given
       --mqtt-device-uplinks[=true|false]          let a device publish its own payload to its raw-payload MQTT topic for the decoder on its device type's profile (infrastructure.nats.mqttDeviceUplinks). Off by default; turn it on only after every event-sources and device-management replica runs a release that knows the topic, in an upgrade of its own. =false turns it off; a connected device keeps its grant until it reconnects or its session token expires. Recorded on the instance and kept by upgrade when omitted

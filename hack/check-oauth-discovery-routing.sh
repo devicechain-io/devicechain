@@ -45,9 +45,9 @@ CHART="${DC_CHART_DIR:-deploy/helm/devicechain}"
 WELLKNOWN_GO="backend/core/auth/wellknown.go"
 SSO_GO="backend/services/user-management/identity/sso_callback_handler.go"
 ISSUER="https://iot.example.com/api/user-management"
-# The front end under test: "nginx" (Ingress objects) or "gateway" (Gateway + HTTPRoutes).
-# The default run checks both; the self-test proves each one's check can fail.
-FRONT_END="nginx"
+# The front end under test: "gateway" (Gateway + HTTPRoutes), the only one the chart renders. The
+# self-test proves the check can fail.
+FRONT_END="gateway"
 
 # render [extra helm args...] — the full profile on an ingress, with the Authorization
 # Server switched on. The AS is a separate switch from the mcp area, so a render without
@@ -72,7 +72,7 @@ render() {
 # 🔴 A missing YAML parser is a HARD FAILURE, never a skip. A guard that cannot read its
 # input must not report on it: "clean" and "never looked" have to be distinguishable.
 check() {
-  python3 - "$1" "$2" "$3" "${4:-nginx}" <<'PY'
+  python3 - "$1" "$2" "$3" "${4:-gateway}" <<'PY'
 import json
 import re
 import sys
@@ -85,7 +85,7 @@ except ImportError:
              "failure, not a pass.")
 
 manifest, gosrc, ssosrc, FRONT = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-if FRONT not in ("nginx", "gateway"):
+if FRONT != "gateway":
     sys.exit(f"ERROR: unknown front end {FRONT!r}")
 
 # --- the suffix constants, from the Go source that defines them -------------------
@@ -757,210 +757,6 @@ render_no_issuer() {
   helm template "$CHART" --set profile=full --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation --set instance.config.infrastructure.nats.auth.areaLogins=true     --set ingress.enabled=true --set ingress.host=iot.example.com --set ingress.tls.enabled=true     --set "instance.config.infrastructure.secrets.rootKey=$(openssl rand -base64 32)"
 }
 
-self_test_nginx() {
-  FRONT_END=nginx
-  # 🔴 THE NEGATIVE CONTROL. A check that has only ever been run against a correct render
-  # has not been shown to fail. It corrupts the RENDERED manifest rather than the chart,
-  # so each corruption is exactly one defect with nothing else disturbed — and there is
-  # one per property the check asserts, because a check with five assertions and one
-  # demonstrated failure has only been shown to be able to fail for one reason.
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "${tmp:-}"' RETURN
-  render > "$tmp/full.yaml"
-
-  if ! check "$tmp/full.yaml" "$WELLKNOWN_GO" "$SSO_GO" "$FRONT_END" >/dev/null; then
-    echo "self-test: the unmodified render already fails, so a failure proves nothing." >&2
-    exit 1
-  fi
-
-  corrupt() { # corrupt <name> <python-body-file>
-    python3 - "$tmp/full.yaml" "$tmp/$1.yaml" "$2" <<'PY'
-import sys, yaml
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-ns = {"docs": docs, "sys": sys}
-exec(open(sys.argv[3]).read(), ns)
-if not ns.get("touched"):
-    sys.exit("self-test: the corruption changed nothing, so the expected failure "
-             "would be meaningless.")
-yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
-PY
-    if check "$tmp/$1.yaml" "$WELLKNOWN_GO" "$SSO_GO" "$FRONT_END" >/dev/null 2>&1; then
-      echo "self-test FAILED: the check passed a render corrupted by '$1'." >&2
-      exit 1
-    fi
-  }
-
-  wk() { # wk <python-expression-body> — mutate every well-known path entry
-    cat > "$tmp/op.py" <<PYOP
-touched = False
-for d in docs:
-    if d.get("kind") != "Ingress":
-        continue
-    for rule in (d.get("spec") or {}).get("rules") or []:
-        for p in ((rule.get("http") or {}).get("paths") or []):
-            if str(p.get("path", "")).startswith("/.well-known/"):
-                $1
-                touched = True
-PYOP
-  }
-
-  # Every property the check asserts, one corruption each.
-  wk 'p["path"] = "/.well-known/nope"';              corrupt route-removed "$tmp/op.py"
-  wk 'p["pathType"] = "Exact"';                      corrupt path-type "$tmp/op.py"
-  wk 'p["backend"]["service"]["port"]["name"] = "grpc"'; corrupt port-name "$tmp/op.py"
-  wk 'p["backend"]["service"]["name"] = "frontend"'; corrupt wrong-backend "$tmp/op.py"
-
-  cat > "$tmp/op.py" <<'PYOP'
-touched = False
-for d in docs:
-    if d.get("kind") == "Ingress" and (d.get("metadata") or {}).get("name") == "devicechain-wellknown":
-        meta = d["metadata"]
-        if not meta.get("annotations"):
-            # Not setdefault: the template emits an `annotations:` key whose value is
-            # null (the key, then only comments), so setdefault finds it and returns None.
-            meta["annotations"] = {}
-        meta["annotations"]["nginx.ingress.kubernetes.io/rewrite-target"] = "/$2"
-        touched = True
-PYOP
-  corrupt rewritten "$tmp/op.py"
-
-  cat > "$tmp/op.py" <<'PYOP'
-touched = False
-for d in docs:
-    if d.get("kind") == "Ingress" and (d.get("metadata") or {}).get("name") == "devicechain-wellknown":
-        for rule in (d.get("spec") or {}).get("rules") or []:
-            rule["host"] = "elsewhere.example.com"
-            touched = True
-PYOP
-  corrupt wrong-host "$tmp/op.py"
-
-  cat > "$tmp/op.py" <<'PYOP'
-touched = False
-for d in docs:
-    if d.get("kind") == "Ingress" and (d.get("metadata") or {}).get("name") == "devicechain-wellknown":
-        if d["spec"].pop("tls", None) is not None:
-            touched = True
-PYOP
-  corrupt tls-removed "$tmp/op.py"
-
-  # The single sign-on callback: one corruption per way it can stop arriving.
-  cat > "$tmp/op.py" <<'PYOP'
-touched = False
-for d in docs:
-    if d.get("kind") == "Ingress" and (d.get("metadata") or {}).get("name") == "devicechain-api":
-        for rule in (d.get("spec") or {}).get("rules") or []:
-            for p in ((rule.get("http") or {}).get("paths") or []):
-                if str(p.get("path", "")).startswith("/api/user-management"):
-                    p["backend"]["service"]["name"] = "frontend"
-                    touched = True
-PYOP
-  corrupt sso-wrong-backend "$tmp/op.py"
-
-  # The edge is not a security control: each way it could become one again, or the internal
-  # listener could become reachable, is a corruption of its own.
-  cat > "$tmp/op.py" <<'PYOP'
-touched = False
-for d in docs:
-    if d.get("kind") == "Ingress" and (d.get("metadata") or {}).get("name") == "devicechain-api":
-        d["metadata"]["annotations"]["nginx.ingress.kubernetes.io/configuration-snippet"] = \
-            'if ($request_uri ~* "^/api/[^/]+/auth(/|$)") { return 404; }'
-        touched = True
-PYOP
-  corrupt snippet-annotation "$tmp/op.py"
-
-  cat > "$tmp/op.py" <<'PYOP'
-touched = False
-for d in docs:
-    if d.get("kind") == "Ingress" and (d.get("metadata") or {}).get("name") == "devicechain-web":
-        if not d["metadata"].get("annotations"):
-            d["metadata"]["annotations"] = {}
-        d["metadata"]["annotations"]["nginx.ingress.kubernetes.io/server-snippet"] = "#"
-        touched = True
-PYOP
-  corrupt server-snippet-on-another-ingress "$tmp/op.py"
-
-  cat > "$tmp/op.py" <<'PYOP'
-touched = False
-for d in docs:
-    if d.get("kind") == "Ingress" and (d.get("metadata") or {}).get("name") == "devicechain-api":
-        for rule in (d.get("spec") or {}).get("rules") or []:
-            for p in ((rule.get("http") or {}).get("paths") or []):
-                if str(p.get("path", "")).startswith("/api/user-management"):
-                    p["backend"]["service"]["port"] = {"name": "internal-auth"}
-                    touched = True
-PYOP
-  corrupt route-to-internal-port-by-name "$tmp/op.py"
-
-  cat > "$tmp/op.py" <<'PYOP'
-touched = False
-for d in docs:
-    if d.get("kind") == "Ingress" and (d.get("metadata") or {}).get("name") == "devicechain-web":
-        d["spec"]["defaultBackend"] = {"service": {"name": "user-management", "port": {"name": "internal-auth"}}}
-        touched = True
-PYOP
-  corrupt default-backend-to-internal-port "$tmp/op.py"
-
-  cat > "$tmp/op.py" <<'PYOP'
-touched = False
-for d in docs:
-    if d.get("kind") == "Service" and (d.get("metadata") or {}).get("name") == "user-management":
-        d["spec"]["ports"] = [p for p in d["spec"]["ports"] if p.get("name") != "internal-auth"]
-        touched = True
-PYOP
-  corrupt internal-port-not-published "$tmp/op.py"
-
-  cat > "$tmp/op.py" <<'PYOP'
-touched = False
-for d in docs:
-    if d.get("kind") == "Deployment" and (d.get("metadata") or {}).get("name") == "user-management":
-        for c in d["spec"]["template"]["spec"]["containers"]:
-            for cp in c.get("ports") or []:
-                if cp.get("name") == "internal-auth":
-                    cp["containerPort"] = 9999
-                    touched = True
-PYOP
-  corrupt pod-does-not-listen-on-the-internal-port "$tmp/op.py"
-
-  cat > "$tmp/op.py" <<'PYOP'
-import json
-touched = False
-for d in docs:
-    if d.get("kind") == "Secret" and "instance" in (d.get("stringData") or {})             and ((d.get("metadata") or {}).get("name") or "").endswith("-config"):
-        cfg = json.loads(d["stringData"]["instance"])
-        cfg["infrastructure"]["userManagement"]["internalPort"] = cfg["infrastructure"]["userManagement"]["port"]
-        d["stringData"]["instance"] = json.dumps(cfg)
-        touched = True
-PYOP
-  corrupt callers-dial-the-public-port "$tmp/op.py"
-
-  cat > "$tmp/op.py" <<'PYOP'
-touched = False
-for d in docs:
-    if d.get("kind") == "Ingress" and (d.get("metadata") or {}).get("name") == "devicechain-api":
-        d["metadata"]["annotations"]["nginx.ingress.kubernetes.io/rewrite-target"] = "/x/$2"
-        touched = True
-PYOP
-  corrupt sso-rewritten "$tmp/op.py"
-
-  # And the suffix source: a constant the chart no longer matches must fail, since the
-  # split between this check and the Go tests rests entirely on that one shared string.
-  sed 's|/.well-known/oauth-protected-resource|/.well-known/moved|' \
-    "$WELLKNOWN_GO" > "$tmp/wellknown-moved.go"
-  if check "$tmp/full.yaml" "$tmp/wellknown-moved.go" "$SSO_GO" "$FRONT_END" >/dev/null 2>&1; then
-    echo "self-test FAILED: the check passed a render whose route no longer matches the" >&2
-    echo "suffix constant the services serve." >&2
-    exit 1
-  fi
-
-  echo "self-test passed: the check fails on a missing route, a wrong pathType, a wrong"
-  echo "  port name, a wrong backend, a rewritten path, a wrong host, missing TLS, a moved"
-  echo "  suffix constant, a single sign-on callback sent to the wrong service or rewritten,"
-  echo "  a snippet annotation on any Ingress, a route or default backend to the internal-auth"
-  echo "  port, an unpublished internal-auth port, a pod that does not listen on it, and callers told"
-  echo "  to dial the public port."
-}
-
 self_test_gateway() {
   FRONT_END=gateway
   # The same negative control for the Gateway API render: one corruption of the RENDERED
@@ -1124,7 +920,6 @@ PYOP
 }
 
 self_test() {
-  self_test_nginx
   self_test_gateway
 }
 
@@ -1133,12 +928,10 @@ case "${1-}" in
   "")
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
-    for FRONT_END in nginx gateway; do
-      render > "$tmp/full.yaml"
-      check "$tmp/full.yaml" "$WELLKNOWN_GO" "$SSO_GO" "$FRONT_END"
-      render_guards
-    done
-    FRONT_END=nginx
+    render > "$tmp/full.yaml"
+    check "$tmp/full.yaml" "$WELLKNOWN_GO" "$SSO_GO" "$FRONT_END"
+    render_guards
+    FRONT_END=gateway
     issuer_derivation_guards
     ;;
   *) echo "usage: $0 [--self-test]" >&2; exit 2 ;;

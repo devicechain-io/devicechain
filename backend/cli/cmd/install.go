@@ -91,11 +91,11 @@ instance bootstrapped on the cluster, on the nodes it names; --database-tolerati
 them onto nodes tainted to keep other workloads off.
 
 The ingress controller is Traefik, which serves Gateway API routes. ingress-nginx is
-DEPRECATED (the Kubernetes project has retired it) and is no longer installed: a cluster that
-already runs it keeps it, serving, and gains Traefik beside it; a cluster that does not gets
-Traefik alone. --remove-legacy-ingress removes ingress-nginx, and refuses while any
-Ingress object in the cluster still names its class: move each instance first with
-'dcctl upgrade --drop-legacy-ingress'.
+retired upstream and is never installed: a cluster that already runs it keeps it, serving, and
+gains Traefik beside it; a cluster that does not gets Traefik alone. --remove-legacy-ingress
+(DEPRECATED, kept so a finished cutover can remove it) removes ingress-nginx, and refuses while
+any Ingress object in the cluster still names its class: move each instance first with
+'dcctl upgrade --drop-legacy-ingress' (also DEPRECATED).
 
 Running it again converges. Changing its settings is refused while any instance runs on
 the cluster, with one exception: the connection budget may be raised.`,
@@ -251,7 +251,8 @@ func init() {
 			"local registry, instead of pulling a published one. Builds ONLY the operator; the "+
 			"service images are an instance's and are built by dcctl bootstrap --build")
 	installCmd.Flags().BoolVar(&installRemoveLegacy, "remove-legacy-ingress", false, "remove ingress-nginx from a cluster that still runs it. An install otherwise leaves it serving and installs Traefik beside it. Refused while any Ingress object in the cluster still names its class (each instance must first be moved with 'dcctl upgrade --drop-legacy-ingress'); on a local cluster Traefik takes the node's ports 80 and 443 in the same apply")
-	installCmd.Flags().StringVar(&installAWSNLB, "aws-nlb", "", "EKS: which ingress controllers' LoadBalancer Services get an AWS Network Load Balancer (service.beta.kubernetes.io/aws-load-balancer-type: nlb) instead of the Classic one a plain Service gets: traefik, nginx, all, or none (turns it off). Only a Network Load Balancer passes the client's address through, which the per-source rate limits and the trusted-proxy rule depend on. Left off, each controller's Service keeps what it has. A value that CHANGES an existing Service replaces its load balancer and so changes the hostname clients resolve: repoint DNS afterwards (the install says so). traefik alone leaves ingress-nginx's Service as it is, for a cluster mid-cutover")
+	markDeprecatedVisible(installCmd, "remove-legacy-ingress", deprecatedCutoverFlag)
+	installCmd.Flags().StringVar(&installAWSNLB, "aws-nlb", "", "EKS: which ingress controllers' LoadBalancer Services get an AWS Network Load Balancer (service.beta.kubernetes.io/aws-load-balancer-type: nlb) instead of the Classic one a plain Service gets: traefik, nginx, all, or none (turns it off); the values nginx and all are DEPRECATED, kept for a cluster still running ingress-nginx, and removable in a later major. Only a Network Load Balancer passes the client's address through, which the per-source rate limits and the trusted-proxy rule depend on. Left off, each controller's Service keeps what it has. A value that CHANGES an existing Service replaces its load balancer and so changes the hostname clients resolve: repoint DNS afterwards (the install says so). traefik alone leaves ingress-nginx's Service as it is, for a cluster mid-cutover")
 	installCmd.Flags().StringVarP(&installOutput, "output", "o", installOutputText, installOutputUsage)
 	installCmd.Flags().BoolVar(&installMQTTGateway, "mqtt-gateway", false, "open TCP 8883 on the ingress controller (Traefik) so an instance can serve MQTT over TLS to devices outside the cluster through its Gateway (dcctl bootstrap|upgrade --mqtt-exposure gateway). It publishes a NEW port on the controller's load balancer, so it is off unless asked for. The broker terminates TLS itself; the controller passes the connection through by SNI. Left off, the install keeps whatever the controller's Service has; --mqtt-gateway=false closes it")
 	installCmd.Flags().IntVar(&installMaxConnections, "max-connections", 0, "the relational store's connection budget (default 700 on a first install, and what the cluster has on a re-run). Each instance reserves (its relational services x 40) of it when bootstrapped; the default admits two default-profile instances")

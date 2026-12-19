@@ -10,12 +10,11 @@ New installs serve their host through **Traefik** and the Kubernetes **Gateway A
 `ingress-nginx`: the move is done in steps, and the host keeps answering throughout. A cluster with no
 `ingress-nginx` needs none of it; `dcctl install` puts Traefik alone on it.
 
-:::caution ingress-nginx is deprecated
-The Kubernetes project has retired `ingress-nginx`, and DeviceChain has deprecated it with it. From this release:
+:::caution Removed in v2.0
+The chart no longer renders Ingress objects, and `--ingress-controller nginx` is refused. A new instance is always served by Traefik and the Gateway API. The steps on this page are for an install that has **not** finished the move, and they must be run with a **v1.18** `dcctl`: v2.0 refuses to upgrade an instance that still has Ingress objects, before anything is applied, and names these steps.
 
-- A **new cluster** is served by Traefik alone. (On an existing local cluster that has both controllers, a new instance is still served by `ingress-nginx` until it is removed.) `dcctl install` no longer installs `ingress-nginx` on a cluster that does not have it, the Helm chart's `ingress.controller` defaults to `gateway`, and the OpenTofu variable `enable_ingress_nginx` defaults to `false`.
-- An **existing install is not moved by a `dcctl` upgrade.** An instance served by `ingress-nginx` stays on it, still serving, and `dcctl upgrade` prints a deprecation warning each time until you do the steps below. A cluster that has `ingress-nginx` keeps it. This holds for installs made with `dcctl`. If you install the Helm chart directly, set `ingress.controller=nginx` before you upgrade the chart: the new default renders a Gateway and removes the Ingress objects, and with no Traefik on the cluster the host stops answering.
-- The `nginx` choice stays available for one more minor release so that you can move in your own time, and is then removed. Move before you upgrade to the release that removes it.
+- An instance whose Gateway is ready can take the v2.0 upgrade once `--drop-legacy-ingress` has removed its Ingress objects.
+- `--drop-legacy-ingress`, `dcctl install --remove-legacy-ingress` and `--aws-nlb nginx` are deprecated. They still work exactly as before, so an install that finished the move on v1.18 can still remove the old controller from v2.0.
 :::
 
 What each command does to a cluster that still has `ingress-nginx`:
@@ -141,7 +140,7 @@ A local (kind) cluster publishes a node's ports 80 and 443, and only one control
 
 On a local cluster there is no DNS to move: the browser reaches whichever controller holds the node's ports. Steps 3 and 4 (the external address and DNS) do not apply, and a plain `dcctl upgrade` already moves an instance that has Ingress objects into the window. Run steps 6 and 7 back to back: the host does not answer from `--drop-legacy-ingress` until the removal has handed the ports to Traefik, and expect a short gap while that happens.
 
-A **fresh** local cluster has no `ingress-nginx`, and Traefik holds the ports from the start. On a local cluster that has both, a **new** instance is served by `ingress-nginx` until the removal.
+A **fresh** local cluster has no `ingress-nginx`, and Traefik holds the ports from the start. On a local cluster that has both, a new instance is served by the Gateway, and Traefik answers on its NodePort until `--remove-legacy-ingress` hands it the ports.
 
 ### Several instances {#ingress-cutover-several}
 
@@ -191,34 +190,14 @@ The `parentRef` has no namespace, and one covers every instance: cert-manager cr
 
 ## Rolling back {#ingress-cutover-rollback}
 
-While `ingress-nginx` is still on the cluster, an instance can be put back on it:
-
-```bash
-dcctl upgrade <provider> <instance> --ingress-controller nginx
-```
-
-The choice is **recorded on the instance** and kept by every later upgrade, because an upgrade re-derives
-everything it renders and a rollback that a plain upgrade undid would be no rollback. `--ingress-controller gateway`
-records the other choice. `--ingress-controller auto` clears the record, and the instance is then decided from the
-cluster again: the Gateway where Traefik runs.
-
-- `nginx` needs `ingress-nginx` on the cluster, and `gateway` needs Traefik. Each is refused, with nothing changed,
-  when the controller it names is missing.
-- `--ingress-controller nginx` and `--drop-legacy-ingress` together are refused: one makes the Ingress objects the
-  only front end and the other stops rendering them.
-- If DNS already points at Traefik, point it back at `ingress-nginx`'s address: the rollback removes the Gateway.
-- Once `ingress-nginx` has been removed there is no rollback to it, and an install does not bring a removed
-  controller back.
+On v1.18, while `ingress-nginx` is still on the cluster, an instance can be put back on it with `--ingress-controller nginx`. From v2.0 that choice is refused, with nothing changed, and the refusal names `--ingress-controller gateway`: the chart has no Ingress objects to roll back to. If DNS already points at Traefik, finish the move; if you must go back, do it on v1.18 before you upgrade.
 
 ## What changes at the edge {#ingress-cutover-differences}
 
 The Gateway serves the same hosts, paths and backends as the Ingress objects did. What differs is who configures
 the edge:
 
-- **Annotations no longer apply.** `ingress.className`, `ingress.annotations` and `ingress.uploadMaxBodySize` in a
-  [values overlay](./tuning-an-instance.md) belong to the Ingress objects. On an instance served by the Gateway
-  alone, a value you type for them in a run is **refused**, and one the instance already recorded is dropped from
-  the render with a warning and kept in the record, so it applies again under `--ingress-controller nginx`.
+- **Annotations no longer apply.** `ingress.className`, `ingress.annotations`, `ingress.uploadMaxBodySize` and `ingress.legacy` are gone from the chart. A value you type for them in a run is **refused**, and one the instance already recorded is dropped from the render with a warning.
 - **Uploads are not capped or buffered.** Traefik streams the request body, and the update service enforces its
   own ceiling. Traefik's read timeout bounds the **whole request**, body included, so it is derived from the
   largest artifact the cluster accepts: the OpenTofu variable `traefik_max_artifact_bytes`, 512 MiB by default,
