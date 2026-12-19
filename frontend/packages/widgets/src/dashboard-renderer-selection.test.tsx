@@ -251,7 +251,10 @@ describe('a selection on a board whose data source stays the same', () => {
 
   it('renders the stored Device detail template identically with navigation enabled', async () => {
     const fixture = resolve('../../apps/console/src/routes/dashboards/import/templates/device-detail.json');
-    const definition = parseDashboardDefinition(JSON.parse(readFileSync(fixture, 'utf8')));
+    // The stored template holds message keys; the console resolves them from its English catalogue.
+    const catalogue = JSON.parse(readFileSync(resolve('../../apps/console/src/i18n/locales/en/dashboards.json'), 'utf8')) as Record<string, string>;
+    const resolved = JSON.parse(readFileSync(fixture, 'utf8'), (_key, value) => (typeof value === 'string' && value.startsWith('template') ? catalogue[value] ?? value : value));
+    const definition = parseDashboardDefinition(resolved);
     await preloadWidgets(defaultWidgetRegistry(), definition.widgets.map(({ type }) => type));
     const props = { definition, hub: new RecordingSource(), seedHistory: false, bindings: { device: dev('pump-1') } };
     const { container, rerender } = render(<DashboardRenderer {...props} />);
