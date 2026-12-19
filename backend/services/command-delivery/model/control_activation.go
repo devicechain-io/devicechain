@@ -23,6 +23,9 @@ func (api *Api) checksControl() bool {
 	return control.Enforced || api.commandBoundary != nil
 }
 
+// sharedOwnerFence is the writers' side of the lock every activation step takes.
+const sharedOwnerFence = "SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 20270405000106))"
+
 func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
 	var active control.Activation
 	if !api.checksControl() {
@@ -34,6 +37,14 @@ func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
 		return active, core.ErrNoTenant
 	}
 	db = db.Session(&gorm.Session{NewDB: true, Context: tenantWideReadContext(ctx)})
+	// Take the owner fence before the policy row, in an activation step's order.
+	// The guard takes it later in this transaction anyway, and asking for it with
+	// the policy row already locked could deadlock with such a step.
+	if db.Dialector.Name() == "postgres" {
+		if err := db.Exec(sharedOwnerFence, tenant).Error; err != nil {
+			return active, err
+		}
+	}
 	var policy commandProjection
 	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "requested", "effective", "revision", "activation_epoch").
 		Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenant).Limit(1).Find(&policy)
@@ -178,17 +189,21 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 	}
 	var count int64
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			// Wait out claims that passed the trigger before prepare committed.
+			// Once drained, the stage keeps both old and new claimers fenced.
+			// Wait with no other lock held: a writer may itself be waiting for an
+			// activation step that wants the stage row below.
+			if err := tx.Exec(`LOCK TABLE "command-delivery".commands IN SHARE MODE`).Error; err != nil {
+				return errors.Join(errControlDeferred, err)
+			}
+		}
 		var stage controljournal.ActivationStage
 		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenant).Take(&stage).Error
 		if err != nil || stage.PreparedEpoch != stamp.Epoch || stage.PreparedRevision != stamp.Revision {
 			return errors.Join(errControlDeferred, err)
 		}
 		if tx.Dialector.Name() == "postgres" {
-			// Wait out claims that passed the trigger before prepare committed.
-			// Once drained, the stage keeps both old and new claimers fenced.
-			if err := tx.Exec(`LOCK TABLE "command-delivery".commands IN SHARE MODE`).Error; err != nil {
-				return errors.Join(errControlDeferred, err)
-			}
 			if err := inspectHandoffGuard(tx); err != nil {
 				return errors.Join(errControlDeferred, err)
 			}

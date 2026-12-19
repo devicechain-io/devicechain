@@ -133,6 +133,10 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 			return err
 		}
 	}
+	catalogue, err := claimReadinessCatalogue(opts.ImageRegistry, pins)
+	if err != nil {
+		return err
+	}
 	run := runFrom(ctx)
 	opts.CreateCluster = true
 	run.enter(installflow.StepInstallCluster)
@@ -142,7 +146,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 
 	st := installState(binding, provider.Name(), opts)
-	st.releaseImagePins = pins
+	st.releaseImagePins, st.releaseCatalogue = pins, catalogue
 	settings := installSettingsFor(st)
 
 	// 🔴 CHECKED BEFORE THE FIRST LINE IS PRINTED, INCLUDING UNDER --dry-run. The

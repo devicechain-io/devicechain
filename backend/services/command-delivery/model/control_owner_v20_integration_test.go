@@ -7,7 +7,10 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,6 +110,244 @@ func TestClaimsV20CDCrashReplayAndPurge(t *testing.T) {
 	}
 }
 
+// The enqueue guard keeps nothing between statements, so each insert is judged
+// against the tenant's record as it stands. Every planted guard breaks exactly
+// the cases named beside it.
+func TestClaimsV20CDEnqueueJudgesEveryTenantAndStatement(t *testing.T) {
+	api := newPostgresApiOn(t, "dcclaimsenqueue")
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	const (
+		oneStatement = "second tenant in one statement"
+		oneTx        = "second tenant in one transaction"
+		sameTx       = "record created after an insert in the same transaction"
+		savepoint    = "insert rolled back to a savepoint releases the fence"
+		pooled       = "next transaction on the same connection"
+		waits        = "activation waits for an open insert"
+		visible      = "activation committed between the rows and the trigger"
+	)
+	// Fires before the guard, so a case can stop an insert whose rows are in.
+	require.NoError(t, db.Exec(`CREATE FUNCTION "command-delivery".aa_pause() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF current_setting('dc.pause', true) = 'on' THEN PERFORM pg_advisory_xact_lock(4, 2); END IF;
+ RETURN NULL;
+END $$;
+CREATE TRIGGER aa_pause AFTER INSERT ON "command-delivery".commands FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".aa_pause()`).Error)
+	first := strings.Replace(enqueueSourceV20, "FROM inserted ORDER BY tenant_id LOOP", "FROM inserted ORDER BY tenant_id LIMIT 1 LOOP", 1)
+	unfenced := strings.Replace(enqueueSourceV20, "PERFORM pg_advisory_xact_lock_shared(", "PERFORM abs(", 1)
+	session := strings.Replace(enqueueSourceV20, "pg_advisory_xact_lock_shared(", "pg_advisory_lock_shared(", 1)
+	remembers := strings.NewReplacer(
+		"BEGIN\n  FOR", "BEGIN\n  IF current_setting('dc.plant', true) = 'open' THEN RETURN NULL; END IF;\n  FOR",
+		"CONTINUE WHEN unguarded;", "IF unguarded THEN PERFORM set_config('dc.plant', 'open', false); CONTINUE; END IF;",
+	).Replace(enqueueSourceV20)
+	for _, tc := range []struct {
+		name, source string
+		broken       []string
+		volatility   string
+	}{
+		{"shipped", enqueueSourceV20, nil, "VOLATILE"},
+		{"marked stable", enqueueSourceV20, []string{visible}, "STABLE"},
+		{"only the first tenant", first, []string{oneStatement}, "VOLATILE"},
+		{"no fence", unfenced, []string{savepoint, waits}, "VOLATILE"},
+		{"fence outlives its transaction", session, []string{savepoint, waits}, "VOLATILE"},
+		{"answer remembered on the connection", remembers, []string{oneTx, sameTx, pooled}, "VOLATILE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.broken == nil, tc.source == enqueueSourceV20 && tc.volatility == "VOLATILE")
+			require.NoError(t, db.Exec(`CREATE OR REPLACE FUNCTION "command-delivery".dc_require_control_enqueue() RETURNS trigger
+LANGUAGE plpgsql `+tc.volatility+` AS $control$`+tc.source+`$control$`).Error)
+			insert := func(tx *gorm.DB, tenants ...string) error {
+				return tx.Exec(`INSERT INTO "command-delivery".commands (tenant_id,token,name,status,device_token)
+					SELECT x, gen_random_uuid(), 'reboot', 'QUEUED', 'pump' FROM unnest(string_to_array(?, ',')) x`, strings.Join(tenants, ",")).Error
+			}
+			prepare := func(tx *gorm.DB, tenant string) {
+				require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".control_activation_stages VALUES (?,17,3)`, tenant).Error)
+			}
+			fenceFree := func(tenant string) (free bool) {
+				require.NoError(t, db.Raw("SELECT pg_try_advisory_xact_lock(hashtextextended(?, 20270405000106))", tenant).Scan(&free).Error)
+				return free
+			}
+			refused := func(err error) bool {
+				return err != nil && strings.Contains(err.Error(), "command enqueue requires admission")
+			}
+			id := strings.ReplaceAll(tc.name, " ", "-")
+			open, late, guarded := "a-open-"+id, "b-late-"+id, "c-guarded-"+id
+			prepare(db, guarded)
+			cases := map[string]func(conn *gorm.DB) bool{
+				oneStatement: func(conn *gorm.DB) bool { return refused(insert(conn, open, guarded)) },
+				oneTx: func(conn *gorm.DB) (held bool) {
+					_ = conn.Transaction(func(tx *gorm.DB) error {
+						require.NoError(t, insert(tx, open))
+						err := insert(tx, guarded)
+						held = refused(err)
+						return err
+					})
+					return held
+				},
+				sameTx: func(conn *gorm.DB) (held bool) {
+					_ = conn.Transaction(func(tx *gorm.DB) error {
+						require.NoError(t, insert(tx, open+"-tx"))
+						prepare(tx, open+"-tx")
+						err := insert(tx, open+"-tx")
+						held = refused(err)
+						return err
+					})
+					return held
+				},
+				savepoint: func(conn *gorm.DB) (held bool) {
+					_ = conn.Transaction(func(tx *gorm.DB) error {
+						require.NoError(t, tx.SavePoint("first").Error)
+						require.NoError(t, insert(tx, late))
+						held = !fenceFree(late)
+						require.NoError(t, tx.RollbackTo("first").Error)
+						held = held && fenceFree(late)
+						prepare(db, late)
+						err := insert(tx, late)
+						held = held && refused(err)
+						return err
+					})
+					return held
+				},
+				pooled: func(conn *gorm.DB) bool {
+					require.NoError(t, conn.Transaction(func(tx *gorm.DB) error { return insert(tx, open+"-next") }))
+					prepare(db, open+"-next")
+					return refused(conn.Transaction(func(tx *gorm.DB) error { return insert(tx, open+"-next") }))
+				},
+				waits: func(conn *gorm.DB) (held bool) {
+					require.NoError(t, conn.Transaction(func(tx *gorm.DB) error {
+						err := insert(tx, open+"-wait")
+						held = !fenceFree(open + "-wait")
+						return err
+					}))
+					return held && fenceFree(open+"-wait")
+				},
+			}
+			cases[visible] = func(conn *gorm.DB) bool {
+				tenant := open + "-seen"
+				gate := db.Begin()
+				require.NoError(t, gate.Error)
+				defer gate.Rollback()
+				require.NoError(t, gate.Exec("SELECT pg_advisory_xact_lock(4, 2)").Error)
+				require.NoError(t, conn.Exec("SELECT set_config('dc.pause', 'on', false)").Error)
+				done := make(chan error, 1)
+				go func() { done <- insert(conn, tenant) }()
+				require.Eventually(t, func() (paused bool) {
+					err := gate.Raw(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+						AND classid = 4 AND objid = 2 AND NOT granted)`).Scan(&paused).Error
+					return err == nil && paused
+				}, 10*time.Second, 5*time.Millisecond)
+				prepare(db, tenant)
+				require.NoError(t, gate.Commit().Error)
+				return refused(<-done)
+			}
+			var broken []string
+			for name, run := range cases {
+				require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+					conn = conn.Session(&gorm.Session{}) // one refusal must not fail the next call
+					if !run(conn) {
+						broken = append(broken, name)
+					}
+					return conn.Exec("SELECT pg_advisory_unlock_all(), set_config('dc.plant', '', false), set_config('dc.pause', '', false)").Error
+				}))
+			}
+			require.ElementsMatch(t, tc.broken, broken)
+		})
+	}
+}
+
+// Every statement shape that writes these tables reaches the guard with its new
+// rows. COPY is not here because nothing uses it on them.
+func TestClaimsV20CDEveryInsertShapeIsJudged(t *testing.T) {
+	api := newPostgresApiOn(t, "dcclaimsshapes")
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	ctx := machineryCtx(core.WithTenant(t.Context(), "staged"))
+	create := func(token string) (*Command, error) {
+		return api.CreateCommand(ctx, &CommandCreateRequest{Token: token, DeviceToken: "pump", Name: "reboot"})
+	}
+	original, err := create("original")
+	require.NoError(t, err)
+	_, err = api.CreateCommandBatch(ctx, batchRequest("first", []string{"pump"}))
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`INSERT INTO "command-delivery".control_activation_stages VALUES ('staged',17,3)`).Error)
+	count := func() (n int64) {
+		require.NoError(t, db.Raw(`SELECT (SELECT count(*) FROM "command-delivery".commands) + (SELECT count(*) FROM "command-delivery".command_batches)`).Scan(&n).Error)
+		return n
+	}
+	before := count()
+
+	const into = `INSERT INTO "command-delivery".commands (tenant_id,token,name,status,device_token) `
+	for name, stmt := range map[string]string{
+		"several rows, the last guarded": into + `VALUES ('free','a','x','QUEUED','p'),('free','b','x','QUEUED','p'),('staged','c','x','QUEUED','p')`,
+		"insert select":                  into + `SELECT 'staged','d'||n,'x','QUEUED','p' FROM generate_series(1,3) n`,
+		"on conflict do nothing":         into + `VALUES ('staged','original','x','QUEUED','p'),('staged','e','x','QUEUED','p') ON CONFLICT DO NOTHING`,
+		"on conflict do update": into + `VALUES ('staged','original','x','QUEUED','p'),('staged','f','x','QUEUED','p')
+			ON CONFLICT (tenant_id, token) WHERE deleted_at IS NULL DO UPDATE SET updated_at = now()`,
+	} {
+		require.ErrorContains(t, db.Exec(stmt).Error, "command enqueue requires admission", name)
+	}
+	// This build makes the previous release's calls while enforcement is off.
+	_, err = create("new")
+	require.ErrorContains(t, err, "command enqueue requires admission")
+	_, err = api.CreateCommandBatch(ctx, batchRequest("second", []string{"pump"}))
+	require.ErrorContains(t, err, "command enqueue requires admission")
+	require.Equal(t, before, count(), "a refusal undoes its whole statement")
+
+	// A replay writes nothing, so there is nothing to refuse: the caller gets the
+	// first result, whether the lookup or the insert finds it.
+	again, err := create("original")
+	require.NoError(t, err)
+	require.Equal(t, original.ID, again.ID)
+	replay := db.Exec(into + `VALUES ('staged','original','x','QUEUED','p') ON CONFLICT DO NOTHING`)
+	require.NoError(t, replay.Error)
+	require.Zero(t, replay.RowsAffected)
+	require.Equal(t, before, count())
+}
+
+// An activation step holds the fence and then wants the policy or stage row.
+// Whoever waits for something behind that fence must not hold those rows.
+func TestClaimsV20CDWaitersHoldNoActivationRow(t *testing.T) {
+	api := newPostgresApiOn(t, "dcclaimswaiters")
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	tenant := core.WithTenant(t.Context(), "w")
+	require.NoError(t, db.Exec(`INSERT INTO "command-delivery".control_admission_policies (tenant_id,requested,effective,revision) VALUES ('w','INHERIT','SHADOW',1);
+INSERT INTO "command-delivery".control_activation_stages VALUES ('w',17,3)`).Error)
+	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+		return control.ActionContinue
+	}
+	waiting := func(t *testing.T, holder *gorm.DB) {
+		t.Helper()
+		require.Eventually(t, func() (blocked bool) {
+			err := holder.Raw("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))").Scan(&blocked).Error
+			return err == nil && blocked
+		}, 10*time.Second, 5*time.Millisecond)
+	}
+	for _, tc := range []struct {
+		name, hold, row string
+		run             func() error
+	}{
+		{"enqueue", "SELECT pg_advisory_xact_lock(hashtextextended('w', 20270405000106))", "control_admission_policies", func() error {
+			_, err := api.commandActivation(api.RDB.DB(tenant))
+			return err
+		}},
+		{"drain", `LOCK TABLE "command-delivery".commands IN ROW EXCLUSIVE MODE`, "control_activation_stages", func() error {
+			_, err := api.CommandGrantsClear(tenant, control.PolicyStamp{Tenant: "w", Epoch: 17, Revision: 3})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			holder := db.Begin()
+			require.NoError(t, holder.Error)
+			defer holder.Rollback()
+			require.NoError(t, holder.Exec(tc.hold).Error)
+			done := make(chan error, 1)
+			go func() { done <- tc.run() }()
+			waiting(t, holder)
+			require.NoError(t, db.Exec(`SELECT 1 FROM "command-delivery".`+tc.row+` WHERE tenant_id = 'w' FOR UPDATE NOWAIT`).Error)
+			require.NoError(t, holder.Commit().Error)
+			require.ErrorIs(t, <-done, errControlDeferred)
+		})
+	}
+}
+
 func TestClaimsV20CDDispatchNonceAndCoverage(t *testing.T) {
 	// Exercise the 107 writer before 110 makes a reservation mandatory.
 	api := postgresApiThrough(t, "dcclaimscoverage107", bridgeMigrations(t)+2)
@@ -141,6 +382,15 @@ SELECT set_config('dc.control_enqueue',jsonb_build_array('t',17,3,'batch','b')::
 INSERT INTO command_batches (tenant_id,token,name,target_kind,allow_partial,resolved,accepted) VALUES ('t','b','a','LIST',false,1,1);
 INSERT INTO commands (tenant_id,token,name,status,device_token,batch_id,batch_token)
 SELECT 't','child','a','HELD','p',id,token FROM command_batches WHERE token='b';
+DO $$
+BEGIN
+ INSERT INTO commands (tenant_id,token,name,status,device_token,batch_id,batch_token)
+ SELECT 't','mixed'||n,'a','HELD','q',CASE WHEN n=1 THEN id END,CASE WHEN n=1 THEN token END
+ FROM command_batches, generate_series(1,2) n WHERE token='b';
+ RAISE EXCEPTION 'one admitted row covered another';
+EXCEPTION WHEN serialization_failure THEN NULL;
+END;
+$$;
 INSERT INTO command_control_floors VALUES ('t',0,0,'PRESENT',1,0,0,now(),now());
 INSERT INTO command_control_verdicts
  SELECT 't',0,0,id,token,created_at,status,dispatch_nonce,device_token,name,origin_class,'DIRECT','',1,0,0,
@@ -523,6 +773,96 @@ func TestDispatchGatePostgresExpirySkipsLockedVerdicts(t *testing.T) {
 	require.Equal(t, []string{"held"}, left)
 }
 
+// batched puts the fixture's command in a batch that stop then calls off.
+func batched(t *testing.T, database string) (f *dispatchFixture, sys *gorm.DB, stop func()) {
+	t.Helper()
+	b := CommandBatch{OriginClass: sql.NullString{String: string(control.ClassManual), Valid: true}}
+	f, sys, requests := pgDispatchFixtureSeeded(t, database, func(f *dispatchFixture) {
+		b.Token, b.TenantId = uuid.NewString(), "acme"
+		require.NoError(t, f.db.Create(&b).Error)
+		require.NoError(t, f.db.Model(&Command{}).Where("token = ?", "cancelled").UpdateColumn("batch_id", b.ID).Error)
+	}, "cancelled")
+	f.request = requests[0]
+	return f, sys, func() {
+		require.NoError(t, f.db.Model(&CommandBatch{}).Where("id = ?", b.ID).UpdateColumn("cancelled_at", time.Now()).Error)
+	}
+}
+
+type batchStop struct {
+	stopped bool
+	err     error
+}
+
+func (f *dispatchFixture) stopBatch(id uint) chan batchStop {
+	done := make(chan batchStop, 1)
+	go func() {
+		stopped, err := f.API.stopCancelledBatchCommand(f.ctx, "id = ?", []any{id})
+		done <- batchStop{stopped, err}
+	}()
+	return done
+}
+
+func (f *dispatchFixture) notStopped(t *testing.T, done chan batchStop) {
+	t.Helper()
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		require.False(t, got.stopped, "recorded as never delivered over an unresolved attempt")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the cancel did not finish")
+	}
+	assertStatus(t, f.API, f.ctx, "cancelled", CommandSent)
+}
+
+// A cancel that waits for a concurrent begin must see the begin it waited for.
+func TestCancelledBatchWaitsForABeginOnPostgres(t *testing.T) {
+	f, sys, cancel := batched(t, "dcdispatchcancelbegin")
+	send := f.reserve(t)
+	id := send.Body.Attempts[0].CommandID
+	cancel()
+	begin := f.db.Begin()
+	require.NoError(t, begin.Error)
+	defer begin.Rollback()
+	require.NoError(t, begin.Exec("SELECT 1 FROM commands WHERE id = ? FOR UPDATE", id).Error)
+	var r dispatchReservation
+	require.NoError(t, begin.Where("command_id = ?", id).Take(&r).Error)
+	digest := testDigest(send)
+	require.NoError(t, transitionAttempt(begin, r, h.InFlight, map[string]any{"send_hash": digest[:]}))
+	done := f.stopBatch(id)
+	waitForLockWaiters(t, sys, 1)
+	require.NoError(t, begin.Commit().Error)
+	f.notStopped(t, done)
+	// Once CD has proof that nothing was sent, the command ends as cancelled.
+	f.settle(t, send, h.DefinitiveNoSend, digest)
+	assertStatus(t, f.API, f.ctx, "cancelled", CommandCancelled)
+}
+
+// The update's own snapshot can predate a reservation it waited for. Locking
+// the command first makes the check read the attempt that reservation stored.
+func TestCancelledBatchSeesTheReservationItWaitedFor(t *testing.T) {
+	f, sys, cancel := batched(t, "dcdispatchcancelreserve")
+	broker := f.reserve(t)
+	a := broker.Body.Attempts[0]
+	_, err := f.BeginSend(f.ctx, broker)
+	require.NoError(t, err)
+	f.settle(t, broker, h.ConfirmedHandoff, testDigest(broker))
+	f.at(h.LPWAN, h.SiteLPWAN)
+	f.request.Body.Binding.RequestID = uuid.NewString()
+	f.request.Body.PreviousNonce = a.WinningNonce
+	// The batch is called off after the reservation won, before it commits.
+	var done chan batchStop
+	var once atomic.Bool
+	require.NoError(t, f.db.Callback().Update().After("gorm:update").Register("test:won", func(tx *gorm.DB) {
+		if tx.Statement.Table == "commands" && once.CompareAndSwap(false, true) {
+			cancel()
+			done = f.stopBatch(a.CommandID)
+			waitForLockWaiters(t, sys, 1)
+		}
+	}))
+	f.reserve(t)
+	f.notStopped(t, done)
+}
+
 // The index that allows one unresolved attempt per command is only as good as
 // the states it covers.
 func TestDispatchGatePostgresIndexPredicateInspected(t *testing.T) {
@@ -540,11 +880,11 @@ CREATE UNIQUE INDEX dispatch_unresolved_command ON "command-delivery".command_di
 func TestDispatchGatePostgresBusyGateIsNotReady(t *testing.T) {
 	f, _, requests := pgDispatchFixture(t, "dcdispatchready", "busy")
 	scaleJournal(t, f.API)
-	// Reads are throttled. A busy answer says nothing about the gate.
+	// Reads are throttled and bounded. A busy or late answer says nothing about the gate.
 	read := func() (err error) {
 		require.Eventually(t, func() bool {
 			_, err = f.API.ControlReadiness(f.ctx, "acme")
-			return !errors.Is(err, controljournal.ErrReadinessBusy)
+			return !errors.Is(err, controljournal.ErrReadinessBusy) && !errors.Is(err, context.DeadlineExceeded)
 		}, 30*time.Second, 50*time.Millisecond)
 		return err
 	}
@@ -554,4 +894,53 @@ func TestDispatchGatePostgresBusyGateIsNotReady(t *testing.T) {
 	require.ErrorIs(t, read(), errControlDeferred)
 	f.settle(t, send, h.DefinitiveNoSend, h.Digest{})
 	require.NoError(t, read(), "only the open attempt held readiness back")
+}
+
+// Readiness reports a damaged guard as a state beside the rest of the owner's
+// evidence. The activation rig plants the same defect in a live instance.
+func TestClaimsV20CDReadinessNamesTheGuard(t *testing.T) {
+	api := newPostgresApiOn(t, "dcclaimsreadyguard")
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	ctx := core.WithTenant(t.Context(), "acme")
+	var installed []string
+	require.NoError(t, db.Raw(`SELECT tgname FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+		WHERE c.relnamespace='"command-delivery"'::regnamespace AND NOT t.tgisinternal
+		AND c.relname IN ('commands','command_batches','command_control_verdicts',
+			'command_dispatch_gates','command_dispatch_reservations','control_handoff_receipts') ORDER BY 1`).Scan(&installed).Error)
+	require.ElementsMatch(t, installed, commandGuardTriggers)
+	read := func() (controljournal.ReadinessEvidence, error) {
+		// A new journal carries no spacing from the previous read.
+		api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+		return api.ControlReadiness(ctx, "acme")
+	}
+	for _, tc := range []struct{ plant, restore, want string }{
+		{"", "", controljournal.GuardArmed},
+		{`ALTER TABLE "command-delivery".commands ENABLE TRIGGER dc_enforce_dispatch_control`,
+			`ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control`, controljournal.GuardIncorrect},
+		{`ALTER TRIGGER dc_require_control_enqueue ON "command-delivery".commands RENAME TO renamed`,
+			`ALTER TRIGGER renamed ON "command-delivery".commands RENAME TO dc_require_control_enqueue`, controljournal.GuardMissing},
+		{`ALTER TABLE "command-delivery".control_activation_releases ALTER COLUMN binding_hash DROP NOT NULL`,
+			`ALTER TABLE "command-delivery".control_activation_releases ALTER COLUMN binding_hash SET NOT NULL`, controljournal.GuardIncorrect},
+	} {
+		if tc.plant != "" {
+			require.NoError(t, db.Exec(tc.plant).Error)
+		}
+		got, err := read()
+		if tc.restore != "" {
+			require.NoError(t, db.Exec(tc.restore).Error)
+		}
+		require.NoError(t, err, tc.plant)
+		require.Equal(t, tc.want, got.Guard, tc.plant)
+		require.True(t, got.VerdictsCurrent, "the evidence read after the guard is kept")
+	}
+
+	// A statement that fails is still an error, never a damaged guard.
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	failed := tx.Exec("SELECT 1/0").Error
+	require.Error(t, failed)
+	state, err := controljournal.SuccessorGuardState(tx, controljournal.CommandDelivery, commandGuardTriggers, failed)
+	require.ErrorIs(t, err, failed)
+	require.Empty(t, state)
 }

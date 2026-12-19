@@ -103,8 +103,9 @@ func inspectCommandGuard(tx *gorm.DB, final bool) error {
 		}
 		for table, name := range map[string]string{"commands": "dc_require_control_enqueue", "command_batches": "dc_require_control_batch_enqueue"} {
 			triggers = append(triggers, controljournal.BridgeTrigger{
-				GuardTrigger: controljournal.GuardTrigger{Table: table, Trigger: name, EventMask: 7},
+				GuardTrigger: controljournal.GuardTrigger{Table: table, Trigger: name, EventMask: 4},
 				Enabled:      "A", Function: "dc_require_control_enqueue", SourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(enqueueSourceV20))),
+				NewTable: "inserted",
 			})
 		}
 	}

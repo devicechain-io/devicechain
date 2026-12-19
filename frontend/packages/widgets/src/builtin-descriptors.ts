@@ -7,8 +7,7 @@
 //
 // 🔑 THE SOURCE OF TRUTH. A built-in's channel, option schema, defaults and binding policy are
 // declared here, once, as data. Nothing else in this package keeps an id-keyed table of them:
-// the by-id views the console still reads (WIDGET_CHANNEL, WIDGET_OPTIONS, ...) are derived,
-// read-only projections of these descriptors (registry.ts, options.ts).
+// the by-id option view (WIDGET_OPTIONS) is a read-only projection of these descriptors.
 //
 // Every built-in carries version 1.0.0: a per-widget release number, NOT the platform
 // version. It is bumped only on a rendering change worth surfacing to an author, so a
@@ -184,6 +183,19 @@ const SCALE_MAX = {
 // The command a control sends. The three keys are the command-vocabulary triple the console's
 // command picker writes at once (the command button declares the same three), so picking a
 // command in the editor bakes its key, label and parameter schema here too.
+const COMMAND_CONFIRMATION = {
+  kind: 'boolean',
+  labelId: 'widgetLabelCommandConfirmation',
+  helpId: 'widgetHintCommandConfirmation',
+} as const;
+
+const COMMAND_ACTUAL_MEASUREMENT = {
+  kind: 'string',
+  control: 'command-actual-measurement',
+  labelId: 'widgetLabelCommandActualMeasurement',
+  helpId: 'widgetHintCommandActualMeasurement',
+} as const;
+
 const CONTROL_COMMAND_NAME = {
   kind: 'string',
   required: true,
@@ -249,6 +261,11 @@ const ALARM_ACKNOWLEDGED = {
   valueLabelIds: { true: 'widgetAlarmAckAcknowledged', false: 'widgetAlarmAckUnacknowledged' },
   placeholderId: 'widgetPlaceholderAny',
 } as const satisfies RuntimeOptionSpec;
+
+const BOARD_LINK_OPTIONS = {
+  openBoard: { kind: 'string', labelId: 'widgetLabelOpenBoard' },
+  openBoardSlot: { kind: 'string', labelId: 'widgetLabelOpenBoardSlot' },
+} as const satisfies Record<string, RuntimeOptionSpec>;
 
 const SELECTION_TARGET = {
   kind: 'string',
@@ -426,6 +443,32 @@ const FLEET_COLUMNS = {
   },
 } as const satisfies RuntimeOptionSpec;
 
+const FLEET_DEVICE_COLUMNS = {
+  kind: 'list',
+  maxItems: 24,
+  ordered: true,
+  labelId: 'widgetLabelFleetDeviceColumns',
+  helpId: 'widgetHintFleetDeviceColumns',
+  item: {
+    source: {
+      kind: 'enum',
+      required: true,
+      values: ['presence', 'lastSeen', 'deviceType', 'location', 'area', 'metadata'],
+      labelId: 'widgetLabelFleetColumnSource',
+      valueLabelIds: {
+        presence: 'widgetColumnSourcePresence',
+        lastSeen: 'widgetColumnSourceLastSeen',
+        deviceType: 'widgetColumnSourceDeviceType',
+        location: 'widgetColumnSourceLocation',
+        area: 'widgetColumnSourceArea',
+        metadata: 'widgetColumnSourceMetadata',
+      },
+    },
+    label: FLEET_COLUMNS.item.label,
+    key: { kind: 'string', labelId: 'widgetLabelMetadataKey' },
+  },
+} as const satisfies RuntimeOptionSpec;
+
 const FLEET_THRESHOLDS = {
   ...THRESHOLDS,
   item: {
@@ -471,6 +514,7 @@ export const builtinWidgetDescriptors = {
       exactSeed: EXACT_SEED,
       bucketStatistic: BUCKET_STATISTIC,
       bucketResolution: BUCKET_RESOLUTION,
+      timeBrush: { kind: 'boolean', labelId: 'widgetLabelTimeBrush', helpId: 'widgetHintTimeBrush' },
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
     defaults: { title: 'Timeseries chart', markAlarmsScope: 'series' },
@@ -489,6 +533,7 @@ export const builtinWidgetDescriptors = {
     datasource: { mode: 'required', selectors: ONE_DEVICE },
     binding: { window: { option: 'window', min: 1 } },
     options: {
+      ...BOARD_LINK_OPTIONS,
       title: TITLE_OR_MEASUREMENT,
       measurement: {
         kind: 'string',
@@ -559,6 +604,7 @@ export const builtinWidgetDescriptors = {
     datasource: { mode: 'required', selectors: ONE_DEVICE },
     binding: { window: { option: 'window', min: 1 } },
     options: {
+      ...BOARD_LINK_OPTIONS,
       title: TITLE,
       precision: PRECISION,
       flashOnChange: FLASH_ON_CHANGE,
@@ -676,6 +722,7 @@ export const builtinWidgetDescriptors = {
     // groupBy 'deviceType' turns the table into one tab per device type (plus All).
     binding: { pageSize: { option: 'maxRows', default: 50, min: 1 }, ...ALARM_FILTERS, groupBy: { option: 'groupBy', equals: 'deviceType' } },
     options: {
+      ...BOARD_LINK_OPTIONS,
       title: TITLE,
       state: ALARM_STATE,
       severity: ALARM_SEVERITY,
@@ -816,6 +863,8 @@ export const builtinWidgetDescriptors = {
         labelId: 'widgetLabelMaxRows',
         helpId: 'widgetMaxRowsCommandHint',
       },
+      confirmBeforeSend: COMMAND_CONFIRMATION,
+      actualMeasurement: COMMAND_ACTUAL_MEASUREMENT,
     },
     defaults: { title: 'Command button' },
     interactions: { commandSend: true },
@@ -858,6 +907,7 @@ export const builtinWidgetDescriptors = {
     // of them, because the usual and recommended answer is to inherit the tenant's
     // basemap rather than to configure tiles per board.
     options: {
+      ...BOARD_LINK_OPTIONS,
       title: TITLE,
       tileUrl: {
         kind: 'string',
@@ -874,6 +924,41 @@ export const builtinWidgetDescriptors = {
       // Optional and additive: unset, a marker is only a mark. Set, clicking a marker re-points
       // that slot at the device, exactly as a fleet-table row does.
       selectionTarget: SELECTION_TARGET,
+      colorBy: {
+        kind: 'enum',
+        values: ['none', 'measurement', 'alarmSeverity', 'presence'],
+        label: 'Marker colour',
+        labelId: 'widgetMapColour',
+        placeholder: 'Default marker',
+        placeholderId: 'widgetPlaceholderDefault',
+        valueLabels: { none: 'Default marker', measurement: 'Measurement band', alarmSeverity: 'Active alarm severity', presence: 'Device presence' },
+        valueLabelIds: {
+          none: 'widgetMapColourNone',
+          measurement: 'widgetMapColourMeasurement',
+          alarmSeverity: 'widgetMapColourAlarmSeverity',
+          presence: 'widgetMapColourPresence',
+        },
+      },
+      measurement: MEASUREMENT,
+      thresholds: THRESHOLDS,
+      rotateByHeading: {
+        kind: 'boolean',
+        label: 'Show heading arrow',
+        labelId: 'widgetMapHeading',
+        helpId: 'widgetMapHeadingHint',
+      },
+      labelMeasurement: {
+        kind: 'string',
+        label: 'Marker label measurement',
+        labelId: 'widgetMapLabelMeasurement',
+        helpId: 'widgetMapLabelMeasurementHint',
+      },
+      showInstalledLocations: {
+        kind: 'boolean',
+        label: 'Show asset and area locations',
+        labelId: 'widgetMapInstalledLocations',
+        helpId: 'widgetMapInstalledLocationsHint',
+      },
     },
     defaults: { title: 'Map' },
     interactions: { selection: true },
@@ -1157,6 +1242,8 @@ export const builtinWidgetDescriptors = {
         valueLabelIds: { slider: 'widgetControlModeSlider', stepper: 'widgetControlModeStepper' },
         placeholderId: 'widgetPlaceholderDefault',
       },
+      confirmBeforeSend: COMMAND_CONFIRMATION,
+      actualMeasurement: COMMAND_ACTUAL_MEASUREMENT,
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
     defaults: { title: 'Command slider' },
@@ -1179,6 +1266,8 @@ export const builtinWidgetDescriptors = {
       commandLabel: CONTROL_COMMAND_LABEL,
       parameterSchema: CONTROL_PARAMETER_SCHEMA,
       parameter: CONTROL_PARAMETER,
+      confirmBeforeSend: COMMAND_CONFIRMATION,
+      actualMeasurement: COMMAND_ACTUAL_MEASUREMENT,
     },
     defaults: { title: 'Command toggle' },
     interactions: { commandSend: true },
@@ -1287,8 +1376,10 @@ export const builtinWidgetDescriptors = {
     datasource: { mode: 'required', selectors: ALL_SELECTORS },
     binding: { windowSeconds: { option: 'windowSeconds' }, members: { const: true } },
     options: {
+      ...BOARD_LINK_OPTIONS,
       title: TITLE,
       columns: FLEET_COLUMNS,
+      deviceColumns: FLEET_DEVICE_COLUMNS,
       thresholds: FLEET_THRESHOLDS,
       staleAfterSeconds: STALE_AFTER_SECONDS,
       ageLagSeconds: {

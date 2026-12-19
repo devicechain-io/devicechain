@@ -49,7 +49,7 @@ func newPostgresApiOn(t *testing.T, database string) *Api {
 	return postgresApiThrough(t, database, len(Migrations))
 }
 
-func postgresApiThrough(t *testing.T, database string, end int) *Api {
+func postgresApiThrough(t testing.TB, database string, end int) *Api {
 	t.Helper()
 	port, err := strconv.Atoi(itEnv("DC_IT_PGPORT", "5432"))
 	require.NoError(t, err, "DC_IT_PGPORT must be numeric")

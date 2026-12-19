@@ -258,14 +258,14 @@ func inspectHandoffGuard(tx *gorm.DB) error {
 			triggers[i].SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(handoffSource())))
 		}
 	}
-	add := func(table, name, fn, src string, mask int) {
+	add := func(table, name, fn, src, rows string, mask int) {
 		triggers = append(triggers, controljournal.BridgeTrigger{GuardTrigger: controljournal.GuardTrigger{Table: table, Trigger: name, EventMask: mask},
-			Enabled: "A", Function: fn, SourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(src)))})
+			Enabled: "A", Function: fn, SourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(src))), NewTable: rows})
 	}
-	add("commands", "dc_require_control_enqueue", "dc_require_control_enqueue", enqueueSourceV20, 7)
-	add("command_batches", "dc_require_control_batch_enqueue", "dc_require_control_enqueue", enqueueSourceV20, 7)
-	add("command_dispatch_gates", "dc_protect_gate", "dc_protect_dispatch", protectSource, 11)
-	add("command_dispatch_reservations", "dc_protect_attempt", "dc_protect_dispatch", protectSource, 11)
+	add("commands", "dc_require_control_enqueue", "dc_require_control_enqueue", enqueueSourceV20, "inserted", 4)
+	add("command_batches", "dc_require_control_batch_enqueue", "dc_require_control_enqueue", enqueueSourceV20, "inserted", 4)
+	add("command_dispatch_gates", "dc_protect_gate", "dc_protect_dispatch", protectSource, "", 11)
+	add("command_dispatch_reservations", "dc_protect_attempt", "dc_protect_dispatch", protectSource, "", 11)
 	slices.SortFunc(triggers, func(a, b controljournal.BridgeTrigger) int { return strings.Compare(a.Trigger, b.Trigger) })
 	expected, err := json.Marshal(triggers)
 	if err != nil {

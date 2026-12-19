@@ -105,6 +105,22 @@ func TestDispatchRejectedSendWaitsForItsAnswer(t *testing.T) {
 	}
 }
 
+// The pull names every command of a device, so each called-off one must end.
+func TestDispatchCancelledBatchStopsEveryHandOut(t *testing.T) {
+	f := newDispatchFixture(t)
+	enqueueFor(t, f.API, f.ctx, "second", "pump")
+	tokens := []string{"command", "second"}
+	batch := f.inBatch(t, tokens...)
+	_, err := f.API.CancelCommandBatch(f.ctx, batch)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Model(&Command{}).Where("token IN ?", tokens).UpdateColumn("status", CommandSent.String()).Error)
+	_, err = f.API.stopCancelledBatchCommand(f.ctx, "device_token = ?", []any{"pump"})
+	require.NoError(t, err)
+	for _, token := range tokens {
+		assertStatus(t, f.API, f.ctx, token, CommandCancelled)
+	}
+}
+
 // rejectedAndAnswered runs an adapter's two reports in either order. Every
 // adapter settles first today, but its answer travels separately.
 func (f *dispatchFixture) rejectedAndAnswered(t *testing.T, transport h.Transport, site h.Site, answerFirst bool) {

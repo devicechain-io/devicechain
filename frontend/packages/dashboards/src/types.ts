@@ -150,7 +150,7 @@ export type DatasourceSelector =
 // The built-in widget types. Kept as a runtime array so parse/validation and the
 // widget registry share one source of truth (WidgetType is derived from it).
 //
-// Widgets fall into data CHANNELS (see WIDGET_CHANNEL in @devicechain/widgets): the
+// Widgets fall into data CHANNELS (see the built-in widget descriptors in @devicechain/widgets): the
 // measurement widgets stream telemetry samples; the alarm widgets consume the raised-
 // alarm surface (ADR-041) via the hub's alarm channel; the control widget (command-
 // button) issues commands and tracks their delivery lifecycle via the command channel;
@@ -593,6 +593,8 @@ export interface SlotScope {
 // the host rebinds).
 export interface SlotDefinition {
   type: 'device' | 'anchor';
+  // Show a board-level picker for this root device slot in interactive viewers.
+  boardPicker?: boolean;
   // Human-readable name shown in the binding UI, e.g. 'Primary thermostat'.
   label?: string;
   // The slot's default entity binding (the author's tenant); a host manifest overrides.
@@ -604,7 +606,7 @@ export interface SlotDefinition {
   scope?: SlotScope;
   // A ROOT anchor slot's picker may list only the areas of one area type, or the assets of one
   // asset type (a Floor picker that does not offer buildings and plants). Absent = every one the
-  // viewer may see. Ignored for a customer anchor, a device slot and a scoped slot.
+  // viewer may see. A root device slot can specify a device type.
   candidates?: SlotCandidates;
 }
 
@@ -763,8 +765,24 @@ export interface DevicePresence {
   deviceToken: string;
   active: boolean;
   lastActivityTime: string | null;
+  lastConnectTime?: string | null;
+  lastDisconnectTime?: string | null;
   // Seconds without activity after which an INFERRED device is marked inactive.
   inactivityTimeout: number;
+}
+
+// The device-management fields used by the fleet table and identity card.
+export interface DeviceInfo {
+  token: string;
+  name: string | null;
+  description: string | null;
+  externalId: string | null;
+  deviceType: { token: string; name: string | null };
+  metadata: string | null;
+  installedPosition: { latitude: number; longitude: number } | null;
+  positionWithheld: boolean;
+  // Tracked area and customer references are available only to unscoped readers.
+  anchors?: { status: 'ready'; values: readonly string[] } | { status: 'forbidden' | 'failed' };
 }
 
 // How many matching alarms are at one severity (a severity-count read).

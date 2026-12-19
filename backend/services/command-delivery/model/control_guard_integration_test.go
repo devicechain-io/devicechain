@@ -22,7 +22,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func bridgeMigrations(t *testing.T) int {
+func bridgeMigrations(t testing.TB) int {
 	t.Helper()
 	for n, migration := range Migrations {
 		if migration.ID == NewCommandOwnerV20().ID {

@@ -39,7 +39,8 @@ type DispatchExpected struct {
 	// An authentic envelope with that digest is an exact replay and stays
 	// valid after its window: a drain can outlast the seal's, and an outbox
 	// retries a stored settlement. Any other digest conflicts. Only a fresh
-	// envelope needs its window.
+	// envelope needs its window. A stored decision signed again is verified as
+	// a fresh envelope, with no Prior: Reopen has already matched its body.
 	Prior *h.Digest
 }
 
