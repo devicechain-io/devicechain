@@ -54,6 +54,7 @@ func newReconcilerRig(t *testing.T) *reconcilerRig {
 
 	db := partialupdatetest.NewSQLiteDB(t)
 	require.NoError(t, schema.NewIntentsSchema().Migrate(db))
+	require.NoError(t, schema.NewIntentPromotionSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
 	require.NoError(t, schema.NewShadowStorageSchema().Migrate(db))
@@ -66,7 +67,7 @@ func newReconcilerRig(t *testing.T) *reconcilerRig {
 	require.NoError(t, pin.PingContext(context.Background()))
 	t.Cleanup(func() { _ = pin.Close() })
 
-	store := intentStore(&rdb.RdbManager{Database: db}, device)
+	store := intentStore(&rdb.RdbManager{Database: db}, &wiring{device: device})
 	ctx := seamTenantCtx()
 	in, err := store.Create(ctx, model.CreateRequest{Token: "watched", Name: "watched", Spec: seamSpec("quay-lamps", "40")}, seamPerson)
 	require.NoError(t, err)
@@ -271,7 +272,7 @@ func TestWithNoDeviceManagementClientEveryEvaluationIsADependencyFailure(t *test
 	require.NotNil(t, observerOf(&svcclient.Seam{Client: &svcclient.Client{}, URL: "http://dm"}))
 
 	rig := newReconcilerRig(t)
-	bare := intentStore(rig.store.RDB, nil)
+	bare := intentStore(rig.store.RDB, &wiring{})
 	r, err := buildIntentReconciler(rig.ms, bare, nil, func() bool { return true }, testInterval)
 	require.NoError(t, err)
 	asked := len(rig.dm.Requests())
@@ -560,6 +561,6 @@ func TestMainBuildsTheReconcilerOverTheServedStoreAndTheBoundary(t *testing.T) {
 	sort.Strings(kept)
 	require.Equal(t, []string{"afterMicroserviceInitialized: r = newIntentReconciler(Microservice, store, w.device, Boundary.Held)"}, built)
 	require.Equal(t, []string{"afterMicroserviceInitialized: r"}, kept)
-	require.Equal(t, []string{"afterMicroserviceInitialized: intentStore(m.Rdb, w.device)"}, stores)
+	require.Equal(t, []string{"afterMicroserviceInitialized: intentStore(m.Rdb, w)"}, stores)
 	require.Equal(t, []string{"afterMicroserviceInitialized: newResolver(w, Boundary, store)"}, resolved)
 }

@@ -1388,6 +1388,18 @@ export const builtinWidgetDescriptors = {
       windowSeconds: WINDOW_SECONDS,
       exactSeed: EXACT_SEED,
       previousPeriodDelta: PREVIOUS_PERIOD,
+      deltaPolarity: {
+        kind: 'enum',
+        values: ['higherIsBetter', 'lowerIsBetter', 'neutral'],
+        labelId: 'widgetLabelDeltaPolarity',
+        helpId: 'widgetHintDeltaPolarity',
+        placeholderId: 'widgetPlaceholderDefault',
+        valueLabelIds: {
+          higherIsBetter: 'widgetDeltaHigherIsBetter',
+          lowerIsBetter: 'widgetDeltaLowerIsBetter',
+          neutral: 'widgetDeltaNeutral',
+        },
+      },
       bucketResolution: BUCKET_RESOLUTION,
       ...BOARD_LINK_OPTIONS,
       selectionTarget: SELECTION_TARGET,

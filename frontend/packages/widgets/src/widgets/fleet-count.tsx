@@ -87,7 +87,7 @@ export function FleetCount({ widget, data }: WidgetProps) {
   const figure = showDevices ? String(fleet.total) : String(counted!.flagged);
   const unit = showDevices ? undefined : strings.countOf(counted!.members);
   const color = counted ? levelColor(severity, counted.worst) : undefined;
-  const caption = showDevices ? strings.devices : counted!.flagged > 0 ? (counted!.label ?? strings.needAttention) : strings.needAttention;
+  const caption = showDevices ? strings.devices : counted!.flagged > 0 ? (counted!.label ?? strings.needAttention) : undefined;
   const notes: string[] = [];
   if (counted) {
     const silent = counted.members - counted.reporting - counted.unread;
@@ -102,7 +102,7 @@ export function FleetCount({ widget, data }: WidgetProps) {
   const frame = (
     <WidgetFrame title={title}>
       {({ size, scale }) => {
-        const room = Math.round(CAPTION_ROOM_PX * scale) * (1 + notes.length);
+        const room = Math.round(CAPTION_ROOM_PX * scale) * (Number(Boolean(caption)) + notes.length);
         const fit = { width: size.width, height: Math.max(Math.round(FIT_MIN_FONT_PX * scale), size.height - room) };
         return (
           <div
@@ -115,7 +115,7 @@ export function FleetCount({ widget, data }: WidgetProps) {
             <div style={{ flex: '1 1 0', minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <LevelReadout text={figure} unit={unit} color={color} size={fit} scale={scale} />
             </div>
-            <div
+            {caption && <div
               data-fleet-count-caption=""
               style={{
                 flex: '0 0 auto',
@@ -129,7 +129,7 @@ export function FleetCount({ widget, data }: WidgetProps) {
               }}
             >
               {caption}
-            </div>
+            </div>}
             {notes.map((note) => (
               <div
                 key={note}

@@ -112,9 +112,12 @@ function rowDemandKey(alarm: AlarmRow): string {
     alarm.acknowledged,
     alarm.originatorType,
     alarm.originatorToken,
+    alarm.originatorName,
     alarm.deviceType ? (alarm.deviceType.name ?? alarm.deviceType.token) : '',
     alarm.alarmKey,
+    alarm.alarmName,
     alarm.lastValue,
+    alarm.unit,
     alarm.raisedTime,
   ].join('\u0001');
 }
@@ -311,6 +314,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
   const typeColumn = typeWanted && shows('type');
   const columns = 5 + (statusColumn ? 1 : 0) + (raisedColumn ? 1 : 0) + (typeColumn ? 1 : 0) + (canAct ? 1 : 0);
   const text = narrow ? narrowCell : cell;
+  const compactHead = narrow ? { ...headCell, padding: narrowCell.padding, whiteSpace: narrowCell.whiteSpace } : headCell;
   // Opt-in directional flash on the triggering value, per row (keyed by alarm token).
   const flash = optBoolean(widget.options, 'flashOnChange');
   // Drill: when a `selectionTarget` slot is configured AND the renderer wired a selection
@@ -381,7 +385,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
             <thead>
               <tr>
                 <th style={{ ...headCell, width: 4, padding: 0 }} aria-hidden="true" />
-                <th scope="col" style={headCell}>
+                <th scope="col" style={compactHead}>
                   {rowStrings.severity}
                 </th>
                 {statusColumn ? (
@@ -389,7 +393,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                     {rowStrings.status}
                   </th>
                 ) : null}
-                <th scope="col" style={headCell}>
+                <th scope="col" style={compactHead}>
                   {rowStrings.originator}
                 </th>
                 {typeColumn ? (
@@ -397,10 +401,10 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                     {strings.deviceType}
                   </th>
                 ) : null}
-                <th scope="col" style={headCell}>
+                <th scope="col" style={compactHead}>
                   {rowStrings.alarm}
                 </th>
-                <th scope="col" style={{ ...headCell, textAlign: 'right' }}>
+                <th scope="col" style={{ ...compactHead, textAlign: 'right' }}>
                   {rowStrings.value}
                 </th>
                 {raisedColumn ? (
@@ -430,7 +434,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                   return (
                     <tr key={alarm.token} style={{ borderBottom: `1px solid ${css('border')}` }}>
                       <td aria-hidden="true" style={{ padding: 0, width: 4, background: color }} />
-                      <td style={cell}>
+                      <td style={text}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                           <span
                             aria-hidden="true"
@@ -448,13 +452,14 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                           {alarm.deviceType ? (alarm.deviceType.name ?? alarm.deviceType.token) : '—'}
                         </td>
                       ) : null}
-                      <td style={text}>
-                        {hyphenBreaks(alarm.alarmKey)}
+                      <td style={text} title={alarm.alarmKey}>
+                        {hyphenBreaks(alarm.alarmName?.trim() || alarm.alarmKey)}
                       </td>
-                      <td style={{ ...cell, textAlign: 'right' }}>
+                      <td style={{ ...text, textAlign: 'right' }}>
                         <FlashValue
                           value={alarm.lastValue}
                           precision={precision}
+                          unit={alarm.unit ?? undefined}
                           enabled={flash}
                           identity={alarm.token}
                         />
@@ -514,13 +519,14 @@ function OriginatorCell({
   openBoard: boolean;
   strings: AlarmStrings['rows'];
 }) {
+  const token = alarm.originatorToken ?? alarm.originatorType;
+  const label = alarm.originatorName?.trim() || token;
   if (drillTo && alarm.originatorType === 'device' && alarm.originatorToken) {
-    const token = alarm.originatorToken;
     return (
       <button
         type="button"
         onClick={() => drillTo(token)}
-        title={openBoard ? openBoardLabel() : strings.drill(token)}
+        title={openBoard ? `${openBoardLabel()} · ${token}` : strings.drill(token)}
         style={{
           padding: 0,
           border: 'none',
@@ -532,11 +538,11 @@ function OriginatorCell({
           textUnderlineOffset: 2,
         }}
       >
-        {hyphenBreaks(token)}
+        {hyphenBreaks(label)}
       </button>
     );
   }
-  return <>{hyphenBreaks(alarm.originatorToken ?? alarm.originatorType)}</>;
+  return <span title={token}>{hyphenBreaks(label)}</span>;
 }
 
 const actionButton: CSSProperties = {

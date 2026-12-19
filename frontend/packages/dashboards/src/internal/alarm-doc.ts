@@ -81,7 +81,7 @@ export const ALARMS_QUERY = `
 // resolves them with ONE devicesByToken read (up to 1000 tokens), never one query per alarm.
 
 export interface AlarmDeviceTypesResult {
-  devicesByToken: Array<{ token: string; deviceType: { token: string; name: string | null } }>;
+  devicesByToken: Array<{ token: string; name?: string | null; deviceType: { token: string; name: string | null } }>;
 }
 
 export interface AlarmDeviceTypesVariables {
@@ -92,6 +92,7 @@ export const ALARM_DEVICE_TYPES = `
   query DashboardAlarmDeviceTypes($tokens: [String!]!) {
     devicesByToken(tokens: $tokens) {
       token
+      name
       deviceType {
         token
         name

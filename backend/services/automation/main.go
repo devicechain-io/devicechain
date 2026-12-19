@@ -4,8 +4,8 @@
 // The automation area (Preview): the home of the intent layer. In this release it is a service on
 // core/service with a relational store and a GraphQL plane and no broker connection. It serves
 // automationInfo and the intent resource (Preview), runs the SHADOW reconciler that observes
-// published intents and acts on nothing (reconcile.go), and holds the two area-bound service
-// tokens it reads user-management and device-management with.
+// published intents and acts on nothing (reconcile.go), and reads user-management and
+// device-management with area-bound service tokens.
 //
 // Its one contact with the broker is the anonymous boundary probe (boundary.go): the area refuses
 // to start on a broker that admits a client presenting nothing (serving its metrics, unready, long
@@ -15,10 +15,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -251,6 +253,7 @@ func buildPeers(infra mscfg.InfrastructureConfiguration, functionalArea string) 
 type wiring struct {
 	lifecycle *graphql.Lifecycle
 	device    *svcclient.Seam
+	promotion model.PromotionStanding
 }
 
 // readiness is the condition the pod registers: the area's own condition AND a successful wiring.
@@ -269,9 +272,9 @@ func (w *wiring) readiness(ready func() error) func() error {
 	}
 }
 
-// wirePeers builds the area's two mint sites and its readiness condition, each token carrying only
+// wirePeers builds the area's read-only peers and its readiness condition, each token carrying only
 // what its own peer needs:
-//   - tenant:read, to user-management, behind the STRICT lifecycle gate automationInfo passes;
+//   - tenant:read, to user-management, for tenant lifecycle and reviewer standing;
 //   - device:read, to device-management, for the intent observation seam publish asks.
 //
 // ready is the readiness condition; nil selects peers.Ready (the area's own mounted credential and
@@ -297,6 +300,9 @@ func wirePeers(ms *core.Microservice, peers *svcclient.Peers, deviceManagement m
 	} else {
 		w.device = &seam
 	}
+	if seam, err := peers.UserManagement(auth.TenantRead); err == nil {
+		w.promotion = seamclient.NewPromotionStanding(seam)
+	}
 	return w
 }
 
@@ -318,8 +324,10 @@ var deviceManagementQuery = svcclient.WithQueryTimeout(deviceManagementQueryTime
 // intentStore is the intent resource this area serves: the relational manager, and
 // device-management's observation seam over the client wirePeers built. It is the ONE place the
 // Api is built for serving, and TestTheServedIntentStoreAsksDeviceManagement drives it over HTTP.
-func intentStore(r *rdb.RdbManager, device *svcclient.Seam) *model.Api {
-	return model.NewApi(r, seamOf(device))
+func intentStore(r *rdb.RdbManager, w *wiring) *model.Api {
+	api := model.NewApi(r, seamOf(w.device))
+	api.PromotionStanding = w.promotion
+	return api
 }
 
 // seamOf is the publish seam over device-management's client, or none.
@@ -345,6 +353,21 @@ func areaFeedCursors() (*model.FeedCursors, error) {
 		return nil, err
 	}
 	return model.NewFeedCursors(string(raw))
+}
+
+// A re-enabled area gets a new mint credential. Bind opt-in to that incarnation so retained
+// rows from its prior deployment cannot enable promotion. A credential rotation also requires
+// renewed opt-in. The domain-separated fingerprint is never served or logged.
+func promotionInstallation() (string, error) {
+	raw, err := os.ReadFile(auth.AreaMintCredentialFile(auth.AreaMintCredentialDir, area))
+	if err != nil {
+		return "", err
+	}
+	credential := strings.TrimSpace(string(raw))
+	if len(credential) < auth.MinAreaCredentialLen {
+		return "", errors.New("missing automation mint credential")
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("devicechain:automation:promotion-installation:v1\x00"+credential))), nil
 }
 
 // afterMicroserviceInitialized builds the service: the relational manager verifies the area's
@@ -383,7 +406,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		AfterRdb: func(ctx context.Context, m *service.Managers) error {
 			w := wirePeers(Microservice, peers, infra.DeviceManagement.Endpoint(), Svc.SafetyGates(), nil)
 			DeviceManagement = w.device
-			store := intentStore(m.Rdb, w.device)
+			store := intentStore(m.Rdb, w)
+			store.PromotionInstallation = promotionInstallation
 			resolver = newResolver(w, Boundary, store)
 			// The SHADOW reconciler evaluates the same store the plane serves, behind the same
 			// boundary. With no device-management client it still runs, and every evaluation
