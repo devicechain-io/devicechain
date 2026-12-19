@@ -566,7 +566,7 @@ export interface Canvas {
 // override it (see effectiveBindings).
 export type SlotBinding =
   | { kind: 'device'; deviceToken: string }
-  | { kind: 'anchor'; anchor: AnchorTarget };
+  | { kind: 'anchor'; anchor: AnchorTarget; displayName?: string };
 
 // A slot's dependency on a PARENT slot — the scoped-slot context hierarchy (ADR-039
 // selection amendment). A scoped slot resolves RELATIVE to its parent's current
@@ -724,6 +724,8 @@ export interface MeasurementSample {
   // Stored history is drawn (and exported) per bucket, and a point read live is the reading itself;
   // this is how a consumer tells them apart. Absent on a reading.
   bucketSeconds?: number;
+  /** Display name supplied with the sample. The name field remains the metric key. */
+  displayName?: string | null;
 }
 
 // A raised alarm as an alarm widget sees it (ADR-041). Mirrors device-management's
@@ -747,6 +749,10 @@ export interface AlarmRow {
   acknowledgedTime: string | null;
   acknowledgedBy: string | null;
   lastValue: number | null;
+  /** Display metadata provided by the source when already known. */
+  originatorName?: string | null;
+  alarmName?: string | null;
+  unit?: string | null;
   // The originating device's type, present only on a row read for a subscription that asked for it
   // (AlarmSubscription.enrichDeviceType / deviceType). `undefined` means "not asked for or not
   // resolvable"; `null` means the originator is not a device. Additive: every other source omits it.

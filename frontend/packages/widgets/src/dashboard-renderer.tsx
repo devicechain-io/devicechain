@@ -177,6 +177,12 @@ export function DashboardRenderer({
   // that is cheap, and every channel keys its subscription on the selector's VALUE, so a
   // widget whose concrete selector did not change keeps its subscription.
   const widgets = useMemo(() => resolveWidgets(definition.widgets, bindings), [definition.widgets, bindings]);
+  const subjectNames = useMemo(() => new Map(definition.widgets.flatMap((widget) => {
+    const ds = widget.datasource;
+    if (ds?.kind !== 'slot' || !bindings || !Object.prototype.hasOwnProperty.call(bindings, ds.slot)) return [];
+    const binding = bindings[ds.slot];
+    return binding.kind === 'anchor' && binding.displayName ? [[widget.id, binding.displayName]] as const : [];
+  })), [definition.widgets, bindings]);
   const registry = registryProp ?? defaultWidgetRegistry();
   // The default is derived, not stored: a host with no control still gets the board's own span.
   const defaultSeconds = definition.timeRange?.defaultSeconds;
@@ -267,9 +273,10 @@ export function DashboardRenderer({
                 columns={columns}
                 grid={layout.grid}
                 lengths={lengths}
-                render={(widget) => (
-                  <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
-                    <WidgetSubjectProvider label={widgetSubjectLabel(widget)}>
+                render={(widget) => {
+                  const token = widgetSubjectLabel(widget);
+                  return <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
+                    <WidgetSubjectProvider label={subjectNames.get(widget.id) ?? token} token={token}>
                       <ConnectedWidget
                         key={windowKey}
                         widget={widget}
@@ -281,8 +288,8 @@ export function DashboardRenderer({
                         onReconnect={() => reseed(widget.id)}
                       />
                     </WidgetSubjectProvider>
-                  </WidgetFrameStyleProvider>
-                )}
+                  </WidgetFrameStyleProvider>;
+                }}
               />
             </div>
           </div>

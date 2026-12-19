@@ -190,11 +190,17 @@ same span under the figure, so "is it rising?" is answered on the card itself. T
 the neutral color, whatever band the figure is in, and it is left out when the card is too small
 to keep the figure readable.
 
+With **Previous-period change** enabled, choose **Lower is better** under **Previous-period change color** for readings such as energy or water consumption. Choose **Neutral** to keep the arrows and values in the normal text color. The default, **Higher is better**, colors increases green and decreases red.
+
 <GuideShot id="dashboard-bar-pie" alt="Two bar charts of wl-sensor-01's latest temperature, humidity and battery: Latest readings with vertical bars in the data source's order, and Largest first with horizontal bars sorted largest first. Below them, two pie charts of the same readings." />
 
 Bar and pie charts compare a device's latest readings. A bar chart can instead compare one
 measurement across the devices of a group (see **One bar per** below). It draws columns in a wide
 widget and rows in a tall one.
+
+Time-series legends sit above the axis labels, wrap when needed, and use different line patterns as well as color for longer series lists. A comparison chart shows the bucket size and period ranges on one line. Hover for the full dates and times.
+
+Widget subtitles, alarm tables and comparison legends use display names when the source supplies them. Their tooltips include the original token or key. Alarm values show a unit when the source supplies one. A fleet count with no devices in an attention band shows a neutral count such as *0 of 8*.
 
 <GuideShot id="dashboard-fleet-table" alt="The Sensors in the zone fleet table for wl-zone-01: one row per device (wl-sensor-01 and wl-sensor-03) with Temperature (C), sorted by that column, Humidity (%) and Battery (%), each value with its age. Below it, a smaller fleet table and a Temperature by sensor bar chart." />
 

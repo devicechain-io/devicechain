@@ -88,6 +88,7 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   sparkline: 'Draw the measurement’s trend over the span under the figure. Default off.',
   exactSeed: 'Start with the latest recorded reading. For a fixed range, use the latest reading within that range. On a stat card this applies to Latest.',
   previousPeriodDelta: 'Compare with the preceding period of the same length. Latest comparisons use exact readings.',
+  deltaPolarity: 'Color the previous-period change by whether higher or lower is better. Neutral leaves the change uncolored. Default: higher is better.',
   bucketStatistic: 'Use a server statistic for each bucket. An explicit choice draws a bucket-only series.',
   bucketResolution: 'Choose the width of the history buckets. Leave unset to choose the width from the span.',
   timeBrush: 'Select a range from a single-device chart that follows the board time range and apply it to the board.',

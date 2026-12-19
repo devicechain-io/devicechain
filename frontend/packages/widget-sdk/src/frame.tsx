@@ -27,6 +27,7 @@ import {
   useWidgetFrameStyle,
   useWidgetFreshness,
   useWidgetSubject,
+  useWidgetSubjectToken,
   WidgetBodySizeProvider,
 } from './context';
 import { FreshnessReadout, StaleBadge, useFreshness } from './freshness-readout';
@@ -109,6 +110,7 @@ function parseSampleTime(time: string | null): number | undefined {
 
 export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampleTime, exportRows, boardExportRows }: WidgetFrameProps) {
   const subject = useWidgetSubject();
+  const token = useWidgetSubjectToken();
   // A subtitle that only repeats the title says nothing (a card titled by its device's
   // external id, under a subject line naming the same device).
   const rawSub = subtitle ?? subject;
@@ -195,7 +197,7 @@ export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampl
           ) : null}
           {sub ? (
             <div
-              title={sub}
+              title={subtitle === undefined && token && token !== sub ? `${sub} (${token})` : sub}
               style={{
                 fontSize: fontVar('xs'),
                 fontWeight: 400,

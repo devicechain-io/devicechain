@@ -2542,6 +2542,22 @@ export declare const WIDGET_OPTIONS: {
             readonly labelId: 'widgetLabelPreviousPeriod';
             readonly helpId: 'widgetHintPreviousPeriod';
         };
+        readonly deltaPolarity: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "higherIsBetter",
+                "lowerIsBetter",
+                "neutral"
+            ];
+            readonly labelId: "widgetLabelDeltaPolarity";
+            readonly helpId: "widgetHintDeltaPolarity";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly higherIsBetter: "widgetDeltaHigherIsBetter";
+                readonly lowerIsBetter: "widgetDeltaLowerIsBetter";
+                readonly neutral: "widgetDeltaNeutral";
+            };
+        };
         readonly bucketResolution: {
             readonly kind: 'enum';
             readonly values: readonly [
@@ -5388,6 +5404,22 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelPreviousPeriod';
             readonly helpId: 'widgetHintPreviousPeriod';
         };
+        readonly deltaPolarity: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "higherIsBetter",
+                "lowerIsBetter",
+                "neutral"
+            ];
+            readonly labelId: "widgetLabelDeltaPolarity";
+            readonly helpId: "widgetHintDeltaPolarity";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly higherIsBetter: "widgetDeltaHigherIsBetter";
+                readonly lowerIsBetter: "widgetDeltaLowerIsBetter";
+                readonly neutral: "widgetDeltaNeutral";
+            };
+        };
         readonly bucketResolution: {
             readonly kind: 'enum';
             readonly values: readonly [
@@ -8187,6 +8219,22 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelPreviousPeriod';
             readonly helpId: 'widgetHintPreviousPeriod';
         };
+        readonly deltaPolarity: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "higherIsBetter",
+                "lowerIsBetter",
+                "neutral"
+            ];
+            readonly labelId: "widgetLabelDeltaPolarity";
+            readonly helpId: "widgetHintDeltaPolarity";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly higherIsBetter: "widgetDeltaHigherIsBetter";
+                readonly lowerIsBetter: "widgetDeltaLowerIsBetter";
+                readonly neutral: "widgetDeltaNeutral";
+            };
+        };
         readonly bucketResolution: {
             readonly kind: 'enum';
             readonly values: readonly [
@@ -10984,6 +11032,22 @@ export declare const builtinWidgetDescriptors: {
             readonly kind: 'boolean';
             readonly labelId: 'widgetLabelPreviousPeriod';
             readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly deltaPolarity: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "higherIsBetter",
+                "lowerIsBetter",
+                "neutral"
+            ];
+            readonly labelId: "widgetLabelDeltaPolarity";
+            readonly helpId: "widgetHintDeltaPolarity";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly higherIsBetter: "widgetDeltaHigherIsBetter";
+                readonly lowerIsBetter: "widgetDeltaLowerIsBetter";
+                readonly neutral: "widgetDeltaNeutral";
+            };
         };
         readonly bucketResolution: {
             readonly kind: 'enum';
@@ -14169,6 +14233,22 @@ export declare const builtinWidgetDescriptors: {
             readonly kind: 'boolean';
             readonly labelId: 'widgetLabelPreviousPeriod';
             readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly deltaPolarity: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "higherIsBetter",
+                "lowerIsBetter",
+                "neutral"
+            ];
+            readonly labelId: "widgetLabelDeltaPolarity";
+            readonly helpId: "widgetHintDeltaPolarity";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly higherIsBetter: "widgetDeltaHigherIsBetter";
+                readonly lowerIsBetter: "widgetDeltaLowerIsBetter";
+                readonly neutral: "widgetDeltaNeutral";
+            };
         };
         readonly bucketResolution: {
             readonly kind: 'enum';

@@ -159,3 +159,10 @@ describe('WidgetFrame size awareness', () => {
     expect(screen.getByTestId('inner').textContent).toBe('276x140');
   });
 });
+
+it('shows a loaded subject name and retains its token in the tooltip', () => {
+  render(<WidgetSubjectProvider label="Meeting room 3" token="office-meeting-room-3">
+    <WidgetFrame title="Room temperature">reading</WidgetFrame>
+  </WidgetSubjectProvider>);
+  expect(screen.getByText('Meeting room 3').title).toContain('office-meeting-room-3');
+});

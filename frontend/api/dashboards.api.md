@@ -119,6 +119,9 @@ export interface AlarmRow {
     acknowledgedTime: string | null;
     acknowledgedBy: string | null;
     lastValue: number | null;
+    originatorName?: string | null;
+    alarmName?: string | null;
+    unit?: string | null;
     deviceType?: AlarmDeviceType | null;
 }
 ```
@@ -885,6 +888,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     disposeAll(): void;
     get openStreamCount(): number;
     isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
+    loadedDeviceName(deviceToken: string): string | undefined;
     isDatasourceSupported(datasource: DatasourceSelector | undefined): Promise<boolean>;
     private availabilityToken;
     private resolveDevices;
@@ -1002,6 +1006,7 @@ export interface DevicePresence {
 export interface DeviceResolver {
     devicesForAnchor(anchor: AnchorTarget): Promise<string[]>;
     deviceExists(deviceToken: string): Promise<boolean>;
+    loadedDeviceName?(deviceToken: string): string | undefined;
     anchorMembers?(anchor: AnchorTarget): Promise<{
         members: MemberRef[];
         total: number;
@@ -1588,6 +1593,7 @@ export interface MeasurementAggregate {
 export interface MeasurementBucket {
     bucketStart: string;
     name: string;
+    displayName?: string | null;
     avg: number | null;
     min?: number | null;
     max?: number | null;
@@ -1609,6 +1615,7 @@ export interface MeasurementSample {
     textValue?: string | null;
     classifier: string | null;
     bucketSeconds?: number;
+    displayName?: string | null;
 }
 ```
 
@@ -2408,6 +2415,7 @@ export type SlotBinding = {
 } | {
     kind: 'anchor';
     anchor: AnchorTarget;
+    displayName?: string;
 };
 ```
 
@@ -2854,6 +2862,7 @@ export interface WidgetDataSource {
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
     readMapEntityLocations?(): Promise<MapEntityLocations>;
     isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
+    loadedDeviceName?(deviceToken: string): string | undefined;
     isDatasourceSupported?(datasource: DatasourceSelector | undefined): Promise<boolean>;
     now?(): number;
     bucketMeasurements?(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;

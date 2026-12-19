@@ -191,11 +191,17 @@ Una tarjeta de estadística muestra una cifra sobre el intervalo de tiempo del p
 estadística y el intervalo que abarca, por ejemplo «Máximo · 1h». Una tarjeta con su propio **Intervalo
 de tiempo** lo conserva, como *Average, last 5 min* arriba. Activa **Mostrar tendencia** y la tarjeta dibuja bajo la cifra la tendencia de la medición durante el mismo intervalo, de modo que «¿está subiendo?» se responde en la propia tarjeta. La línea es siempre del color neutro, sea cual sea la banda de la cifra, y se omite cuando la tarjeta es demasiado pequeña para mantener legible la cifra.
 
+Con **Cambio respecto al período anterior** activado, elige **Un valor menor es mejor** en **Color del cambio respecto al período anterior** para lecturas como el consumo de agua o electricidad. Elige **Neutro** para usar el color de texto normal en las flechas y los valores. La opción predeterminada, **Un valor mayor es mejor**, muestra los aumentos en verde y las disminuciones en rojo.
+
 <GuideShot id="dashboard-bar-pie" alt="Dos gráficos de barras con las últimas lecturas de temperatura, humedad y batería de wl-sensor-01: Latest readings, con barras verticales en el orden de la fuente de datos, y Largest first, con barras horizontales de mayor a menor. Debajo, dos gráficos circulares de las mismas lecturas." />
 
 Los gráficos de barras y circulares comparan las últimas lecturas de un dispositivo. Un gráfico de
 barras puede, en cambio, comparar una medición entre los dispositivos de un grupo (consulta **Una
 barra por** más abajo). Dibuja columnas en un widget ancho y filas en uno alto.
+
+Las leyendas de series temporales quedan encima de los ejes y ocupan varias líneas cuando hace falta. Las listas largas también usan distintos trazos. Los gráficos comparativos muestran el tamaño de los intervalos y los períodos en una sola línea. Pasa el puntero por encima para ver las fechas y horas completas.
+
+Los subtítulos, las tablas de alarmas y las leyendas de comparación muestran los nombres que proporciona la fuente. La información emergente incluye el token o la clave original. Los valores de las alarmas incluyen la unidad si la fuente la proporciona. Si ningún dispositivo requiere atención, el conteo se muestra en un color neutro, por ejemplo *0 de 8*.
 
 <GuideShot id="dashboard-fleet-table" alt="La tabla de flota Sensors in the zone de wl-zone-01: una fila por dispositivo (wl-sensor-01 y wl-sensor-03) con Temperature (C), ordenada por esa columna, Humidity (%) y Battery (%), cada valor con su antigüedad. Debajo, una tabla de flota más pequeña y un gráfico de barras Temperature by sensor." />
 
