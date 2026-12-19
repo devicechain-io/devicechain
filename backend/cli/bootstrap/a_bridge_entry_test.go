@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dcctl/operator"
 	"github.com/devicechain-io/dcctl/releasemanifest"
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/release"
@@ -107,6 +108,9 @@ func addBridgeTestCheckpoint(t *testing.T, typed kubernetes.Interface, ns string
 
 func bridgeTestPod(area, version, digest string) *corev1.Pod {
 	pod := skipAreaPod(area, area, DefaultImageRegistry+"/"+area+":"+version, corev1.PodRunning)
+	if area == "user-management" && isBridgeRelease(version) {
+		pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: unscopedEnv, Value: "enforce"}}
+	}
 	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
 		Name: area, ImageID: "docker-pullable://" + DefaultImageRegistry + "/" + area + "@" + digest,
@@ -186,7 +190,7 @@ func assertV2EntryReadOnly(t *testing.T, actions []k8stesting.Action) {
 func TestV2UpgradeRefusesPlantedEvidenceBeforeMutation(t *testing.T) {
 	for _, name := range []string{"old terminating pod", "forged declaration", "mixed storedVersions", "missing area",
 		"unknown digest", "unapproved bridge manifest", "missing checkpoint", "unfinished checkpoint", "checkpoint for another CRD",
-		"unrolled deployment", "surge beside an old replica", "v2 chart stamp without storage proof"} {
+		"unrolled deployment", "surge beside an old replica", "observing OAuth replica", "v2 chart stamp without storage proof"} {
 		for _, dryRun := range []bool{false, true} {
 			t.Run(name+map[bool]string{true: "/rehearsal", false: "/apply"}[dryRun], func(t *testing.T) {
 				crd := bridgeTestCRD()
@@ -249,6 +253,13 @@ func TestV2UpgradeRefusesPlantedEvidenceBeforeMutation(t *testing.T) {
 						t.Fatal(err)
 					}
 					want = "has not finished rolling out"
+				case "observing OAuth replica":
+					pod := bridgeTestPod("user-management", "v1.18.1", "sha256:"+strings.Repeat("a", 64))
+					pod.Name = "user-management-observing"
+					pod.Spec.Containers[0].Env[0].Value = "observe"
+					_, err := pods.Create(t.Context(), pod, metav1.CreateOptions{})
+					require.NoError(t, err)
+					want = "Pod user-management-observing in area \"user-management\" must enforce the OAuth scope rule"
 				case "v2 chart stamp without storage proof":
 					// A deployed chart claiming v2 is no evidence of how the CRD stores its
 					// objects: the storage proof is asked first.
@@ -359,6 +370,49 @@ func TestV2EntryResumesOnlyAnAdmittedTarget(t *testing.T) {
 			if _, err := cms.Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
 				t.Fatal(err)
 			}
+		})
+	}
+}
+
+func TestV2EntryChecksOAuthParityDuringMixedRollout(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  []corev1.EnvVar
+		want string
+	}{
+		{name: "enforce", env: []corev1.EnvVar{{Name: unscopedEnv, Value: "enforce"}}},
+		{name: "observe", env: []corev1.EnvVar{{Name: unscopedEnv, Value: "observe"}}, want: "must enforce the OAuth scope rule"},
+		{name: "unset", want: "must enforce the OAuth scope rule"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			dyn, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
+			entry, err := precheckV2Upgrade(ctx, dyn, typed, ns, st)
+			require.NoError(t, err)
+			require.NotNil(t, entry)
+			_, err = typed.CoreV1().ConfigMaps(ns).Create(ctx, entry, metav1.CreateOptions{})
+			require.NoError(t, err)
+
+			pods := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
+			replacement := bridgeTestPod("user-management", "v2.0.0", "sha256:"+strings.Repeat("b", 64))
+			_, err = pods.Update(ctx, replacement, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			bridge := bridgeTestPod("user-management", "v1.18.1", "sha256:"+strings.Repeat("a", 64))
+			bridge.Name = "user-management-v118"
+			bridge.Spec.Containers[0].Env = tc.env
+			_, err = pods.Create(ctx, bridge, metav1.CreateOptions{})
+			require.NoError(t, err)
+
+			typed.ClearActions()
+			next, err := precheckV2Upgrade(ctx, dyn, typed, ns, st)
+			require.Nil(t, next)
+			if tc.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "Pod user-management-v118")
+				require.ErrorContains(t, err, tc.want)
+			}
+			assertV2EntryReadOnly(t, typed.Actions())
 		})
 	}
 }

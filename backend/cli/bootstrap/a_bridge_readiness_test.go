@@ -29,7 +29,7 @@ const (
 	nginxWarning    = "ingress-nginx is DEPRECATED and this instance still depends on it. Before upgrading to v2.0, run " +
 		"`dcctl upgrade --ingress-controller auto` (or `gateway`), move DNS to Traefik, then run `dcctl upgrade --drop-legacy-ingress`."
 	oauthWarning = "user-management has observed client_credentials requests with a resource but no scope. " +
-		"v2.0 will reject these requests by default with invalid_scope. Update affected clients to request an explicit scope, " +
+		"v2.0 will reject these requests with invalid_scope. Update affected clients to request an explicit scope, " +
 		"or omit resource when an unbound token is required."
 	incompleteWarning = "could not check all user-management replicas for unscoped client_credentials requests. " +
 		"Check the OAuth counter in your monitoring system before upgrading to v2.0."

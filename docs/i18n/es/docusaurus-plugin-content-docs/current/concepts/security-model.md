@@ -122,7 +122,7 @@ La comparación es byte a byte. No hay conversión de mayúsculas ni tratamiento
 
 Desde `v1.4`, las audiencias de tokens siempre se aplican. El servicio rechaza `infrastructure.tokenAudience.enforcement: observe` al arrancar y el esquema del chart lo rechaza. Quita la clave (sin ella se aplica `enforce`) o usa `enforce` antes de actualizar. En valores Helm y overlays de `dcctl`, quita `instance.config.infrastructure.tokenAudience.enforcement`, también de la anotación del overlay almacenado y de los valores aportados por el usuario al release anterior. Con `instance.existingSecret`, quita `infrastructure.tokenAudience.enforcement` del documento o usa `enforce`. `dcctl upgrade` comprueba estas fuentes antes de cualquier cambio.
 
-La tabla compara el comportamiento histórico de `observe` en `v1.2`/`v1.3` con el de `enforce` en `v1.4`. Los tokens sin audiencia siguen aceptándose. El trato que recibe una solicitud `client_credentials` sin ámbito es una opción distinta, `functionalAreas.user-management.unscopedClientCredentials`.
+La tabla compara el comportamiento histórico de `observe` en `v1.2`/`v1.3` con el de `enforce` en `v1.4`. Los tokens sin audiencia siguen aceptándose. En v2.0, una solicitud `client_credentials` que indique un recurso debe incluir un ámbito explícito.
 
 | Dónde | `observe` (v1.2/v1.3) | `enforce` |
 | --- | --- | --- |
@@ -144,14 +144,14 @@ La política es configuración de la instancia en `infrastructure.tokenAudience`
 | Clave | La escribe | Valor |
 | --- | --- | --- |
 | `enforcement` | Tú | Sin definir o `enforce`; ambos aplican las comprobaciones. `v1.4` rechaza `observe`. |
-| `unscopedClientCredentials` | Tú | Sin definir u `observe`. No tiene ningún efecto. Para rechazar una solicitud `client_credentials` que indica un recurso sin ámbito, configura el valor de Helm `functionalAreas.user-management.unscopedClientCredentials` como `enforce` (desde `v1.18`). Consulta [Cuentas de servicio](../user-guide/service-accounts.md#binding-a-token-to-a-resource). |
+| `unscopedClientCredentials` | Tú | Sin definir u `observe`. El documento compartido acepta esta clave por compatibilidad. |
 | `externalResources` | Tú | Una lista de como máximo 8 identificadores de recursos fuera de la plataforma. |
 | `areaBaseUrl` | El chart | `<origin>/api`, a partir del host del ingress. Solo se fija cuando el origen es https, o un host de loopback con http sin cifrar como `localhost`. Un ingress sin TLS en cualquier otro host no tiene recursos de área, igual que no tiene servidor de autorización. |
 | `mcpResources` | El chart | La `resourceUrl` resuelta del servidor MCP, cuando el área `mcp` está desplegada. |
 
 Un servicio se detiene al arrancar, nombrando la clave, cuando el bloque incumple alguna de estas reglas:
 
-- `enforcement` debe estar sin definir o ser `enforce`; `v1.4` rechaza `observe`. `unscopedClientCredentials` debe estar sin definir o ser `observe`; `enforce` se configura en user-management.
+- `enforcement` debe estar sin definir o ser `enforce`; `v1.4` rechaza `observe`. `unscopedClientCredentials` debe estar sin definir o ser `observe`.
 - `areaBaseUrl` y cada entrada de lista deben ser una URL absoluta con esquema `https` (`http` solo para `localhost`, `127.0.0.1` o `::1`), con esquema y host en minúsculas, sin consulta, fragmento ni información de usuario, y sin barra final.
 - Cada lista contiene como máximo 8 entradas. Ninguna entrada puede aparecer dos veces, en ninguna de las dos listas, ni coincidir con el identificador propio de un área.
 - Una entrada de `externalResources` no puede estar bajo `areaBaseUrl`: con un `areaBaseUrl` de `https://iot.example.com/api`, tanto `https://iot.example.com/api` como `https://iot.example.com/api/x` se rechazan, y `https://iot.example.com/apiary` no. Así se evita que un área de la plataforma se reetiquete como externa.
