@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -460,6 +461,10 @@ type FleetOperationResolver struct {
 	M model.FleetOperation
 	S *SchemaResolver
 	C context.Context
+
+	runtimeOnce sync.Once
+	runtimeRow  *model.FleetOperationRuntime
+	runtimeErr  error
 }
 
 func (r *FleetOperationResolver) Id() gql.ID         { return gql.ID(fmt.Sprint(r.M.ID)) }
@@ -479,7 +484,11 @@ func (r *FleetOperationResolver) PauseReason() *string {
 }
 
 func (r *FleetOperationResolver) runtime() (*model.FleetOperationRuntime, error) {
-	return r.S.GetApi(r.C).FleetOperationRuntimeOf(r.C, &r.M)
+	// Sibling fields must read the same row so the code and its timestamp agree.
+	r.runtimeOnce.Do(func() {
+		r.runtimeRow, r.runtimeErr = r.S.GetApi(r.C).FleetOperationRuntimeOf(r.C, &r.M)
+	})
+	return r.runtimeRow, r.runtimeErr
 }
 
 func (r *FleetOperationResolver) HoldCode() (*string, error) {
@@ -519,6 +528,14 @@ func (r *FleetOperationResolver) LastErrorCode() (*string, error) {
 		return nil, err
 	}
 	return &rt.LastErrorCode, nil
+}
+
+func (r *FleetOperationResolver) LastErrorAt() (*string, error) {
+	rt, err := r.runtime()
+	if err != nil || rt == nil {
+		return nil, err
+	}
+	return fleetTime(rt.LastErrorAt.Valid, rt.LastErrorAt.Time), nil
 }
 
 func (r *FleetOperationResolver) ExecutionEpoch() int32  { return clampInt32(r.M.ExecutionEpoch) }
@@ -666,6 +683,7 @@ func (r *FleetOperationProgressResolver) Superseded() int32       { return r.M.S
 func (r *FleetOperationProgressResolver) Ambiguous() int32        { return r.M.Ambiguous }
 func (r *FleetOperationProgressResolver) Resolved() int32         { return r.M.Resolved }
 func (r *FleetOperationProgressResolver) AwaitingEvidence() int32 { return r.M.AwaitingEvidence }
+func (r *FleetOperationProgressResolver) Retrying() int32         { return r.M.Retrying }
 
 type FleetOperationSearchResultsResolver struct {
 	M model.FleetOperationSearchResults
