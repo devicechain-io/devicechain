@@ -12479,6 +12479,16 @@ export declare function severityRank(severity: string): number;
 export declare function stripUnknownOptions<T extends WidgetCarrier>(definition: T, options?: DefinitionValidationOptions): T;
 ```
 
+## `.:themeLandStyle`
+
+```ts
+export declare function themeLandStyle(style: unknown, scope: Element): {
+    style: StyleSpecification;
+    dark: boolean;
+    watch: (map: Pick<MapLibreMap, 'on' | 'off' | 'getContainer' | 'setPaintProperty'>, onModeChange?: (dark: boolean) => void) => () => void;
+};
+```
+
 ## `.:useBoardTimeRange`
 
 ```ts
