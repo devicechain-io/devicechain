@@ -159,7 +159,6 @@ backend/services/device-management/internal/intentseam/cost_integration_test.go:
 backend/services/device-management/internal/intentseam/counts_cost_integration_test.go:TestCostReportedCounts # inventory: Split/Hold, follow-up
 backend/services/device-management/internal/usageinventory/usage_inventory_integration_test.go:TestInventoryFenceReleasesFrozenSealerOnPostgres # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/a0_fleet_settlement_rate_test.go:TestSettlementRateWindow # inventory: Split/Hold, follow-up
-backend/services/device-management/model/a0_fleet_settlement_rate_test.go:runSettlementRounds # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/agent_commit_point_integration_test.go:TestCumulativeTailCannotExceedTheBound # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/agent_commit_point_integration_test.go:TestStallingDecisionHitsTheRPCDeadline # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/agent_proposals_integration_test.go:TestConcurrentFinalApprovalReturnsConcurrentApprovalFast # grandfathered: bounded-wait/deadline behaviour
