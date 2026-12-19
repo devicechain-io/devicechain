@@ -14,8 +14,8 @@ import (
 // building is comfortable, what it is costing, and what needs somebody's attention.
 //
 // The first screen answers "is the building fine?": open alarms, rooms with poor air, electricity
-// and water used today against the day before, the plan of both floors with a dot per room, and the
-// room list, whose rows pick the room. The second holds the picked room's temperature and air, the
+// used over the last day against the day before, the people in the building, the plan of both floors
+// with a dot per room, and the room list, whose rows pick the room. The second holds the picked room's temperature and air, the
 // air in every room, electricity and water by the hour with the day before drawn beside them, and
 // the alarms, which open. From a wide viewport the room list is wider.
 //
@@ -116,7 +116,7 @@ func officePlanFloors() []officePlanFloor {
 	ground.rooms = append(row(ground.y, false, r("office-reception", "Reception", 150), r("office-open-plan-a", "Open plan A", 232), r("", "Toilets", 140)),
 		row(ground.y, true, r("office-meeting-room-1", "Meeting room 1", 190), r("office-kitchen", "Kitchen", 190), r("", "Stores", 142))...)
 	first := officePlanFloor{name: "First floor", y: 8 + officePlanFloorH + 4}
-	first.rooms = append(row(first.y, false, r("office-open-plan-b", "Open plan B", 260), r("office-meeting-room-2", "Meeting room 2", 122), r("", "Toilets", 140)),
+	first.rooms = append(row(first.y, false, r("office-open-plan-b", "Open plan B", 240), r("office-meeting-room-2", "Meeting room 2", 142), r("", "Toilets", 140)),
 		row(first.y, true, r("office-meeting-room-3", "Meeting room 3", 190), r("office-quiet-room", "Quiet room", 190), r("", "Stores", 142))...)
 	return []officePlanFloor{ground, first}
 }
@@ -167,12 +167,14 @@ func officeHotspots() []map[string]any {
 				continue
 			}
 			out = append(out, map[string]any{
-				"x":           round3((r.x + r.w/2) / officePlanW),
+				"x":           round3((r.x + 18) / officePlanW),
 				"y":           round3((r.y + r.h*0.64) / officePlanH),
 				"label":       r.label,
 				"deviceToken": r.token,
 				"measurement": OfficepulseCO2Key,
-				"warningAt":   OfficepulseCO2PoorPPM,
+				"unit":        "ppm",
+				"labelMode":   "value",
+				"action":      "device",
 			})
 		}
 	}
@@ -188,7 +190,10 @@ func officeWide(w dashboardWidget, b box) dashboardWidget {
 
 // officeWideMinWidth is the viewport width from which the wide arrangement applies: a desktop
 // monitor, not a laptop.
-const officeWideMinWidth = 1500
+const (
+	officeWideMinWidth = 1500
+	officeWideColumns  = 15
+)
 
 func buildOfficepulseDashboard() (string, error) {
 	slots := map[string]dashboardSlot{
@@ -219,14 +224,23 @@ func buildOfficepulseDashboard() (string, error) {
 		"Electricity, last 24 hours", OfficepulseEnergyKey, "sum", "kWh", 0, 0, nil)
 	energy.Options["sparkline"] = true
 	energy.Options["previousPeriodDelta"] = true
-	water := buildStatCardWidget("op-water-total", box{9, 3, 0, 3}, on(officeSlotWater, OfficepulseWaterKey),
-		"Water, last 24 hours", OfficepulseWaterKey, "sum", "L", 0, 0, nil)
-	water.Options["sparkline"] = true
-	water.Options["previousPeriodDelta"] = true
+	energy.Options["deltaPolarity"] = "lowerIsBetter"
+	people := dashboardWidget{
+		Id: "op-people-total", Type: "fleet-total", Layout: box{9, 3, 0, 3}.layout(),
+		Datasource: &dashboardDatasource{
+			Kind:         "fleet",
+			Target:       &dashboardFleetTarget{Kind: "deviceType", Token: OfficepulseRoomType},
+			Measurements: []string{OfficepulseOccupancyKey},
+		},
+		Options: map[string]any{"title": "People in the building", "stat": "sum", "precision": 0},
+	}
 
-	plan := buildImageWidget("op-plan", box{0, 6, 3, 4}, "Floor plan · a dot per room, light blue when its air is poor",
-		officePlanDataURI(), "A plan of both floors with the corridor, stairs and lift, and a dot in each room that turns light blue when its air is poor", "contain")
+	plan := buildImageWidget("op-plan", box{0, 6, 3, 4}, "Floor plan · air quality in each room",
+		officePlanDataURI(), "A plan of both floors with the corridor, stairs and lift, and each room's air quality in ppm, coloured by how good it is", "contain")
 	plan.Options["hotspots"] = officeHotspots()
+	// The dots take the same bands as the room list's air column, and a click picks the room.
+	plan.Options["thresholds"] = officeBandsNamed(OfficepulseCO2Key, officeCO2Bands)
+	plan.Options["selectionTarget"] = officeSlotRoom
 
 	rooms := buildFleetTableWidget("op-rooms", box{6, 6, 3, 4}, onBuilding, "Rooms",
 		[]map[string]any{
@@ -263,13 +277,15 @@ func buildOfficepulseDashboard() (string, error) {
 
 	// From the wide breakpoint the plan is narrower and the room list wider: a table of five
 	// measurements wants the width a 1900-pixel screen has, and the plan does not.
-	widgets := []dashboardWidget{
-		officeWide(alarms, box{0, 3, 0, 3}), officeWide(poorAir, box{3, 3, 0, 3}),
-		officeWide(energy, box{6, 3, 0, 3}), officeWide(water, box{9, 3, 0, 3}),
-		officeWide(plan, box{0, 5, 3, 4}), officeWide(rooms, box{5, 7, 3, 4}),
-		officeWide(table, box{8, 4, 10, 3}),
-		officeWide(temp, box{0, 3, 7, 3}), officeWide(air, box{3, 3, 7, 3}), officeWide(airLines, box{6, 6, 7, 3}),
-		officeWide(kwh, box{0, 4, 10, 3}), officeWide(litres, box{4, 4, 10, 3}),
+	widgets := []dashboardWidget{alarms, poorAir, energy, people, plan, rooms, temp, air, airLines, kwh, litres, table}
+	wide := map[string]box{"op-plan": {0, 5, 3, 4}, "op-rooms": {5, 7, 3, 4}}
+	for i := range widgets {
+		b, ok := wide[widgets[i].Id]
+		if !ok {
+			p := widgets[i].Layout["base"]
+			b = box{p.Col, p.Cols, p.Row, p.Rows}
+		}
+		widgets[i] = officeWide(widgets[i], b)
 	}
 
 	canvas := widgetlabCanvas()
@@ -324,4 +340,14 @@ func officeHourlyBars(id string, b box, s widgetSubject, title, unit string) das
 	w.Options["unit"] = unit
 	w.Options["precision"] = 0
 	return w
+}
+
+// officeBandsNamed is the comfort bands as the image widget's thresholds: a band for a measurement,
+// named for the tooltip and the accessible text.
+func officeBandsNamed(measurement string, bands []widgetThreshold) []map[string]any {
+	out := make([]map[string]any, 0, len(bands))
+	for _, b := range bands {
+		out = append(out, map[string]any{"measurement": measurement, "value": b.Value, "level": b.Level, "label": b.Label})
+	}
+	return out
 }

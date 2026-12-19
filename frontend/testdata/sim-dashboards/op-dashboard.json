@@ -154,6 +154,7 @@
         }
       },
       "options": {
+        "deltaPolarity": "lowerIsBetter",
         "measurement": "electricity",
         "precision": 0,
         "previousPeriodDelta": true,
@@ -166,13 +167,16 @@
     },
     {
       "datasource": {
-        "kind": "slot",
+        "kind": "fleet",
         "measurements": [
-          "water"
+          "occupancy"
         ],
-        "slot": "waterMeter"
+        "target": {
+          "kind": "deviceType",
+          "token": "office-room-sensor"
+        }
       },
-      "id": "op-water-total",
+      "id": "op-people-total",
       "layout": {
         "base": {
           "col": 9,
@@ -190,15 +194,11 @@
         }
       },
       "options": {
-        "measurement": "water",
         "precision": 0,
-        "previousPeriodDelta": true,
-        "sparkline": true,
         "stat": "sum",
-        "title": "Water, last 24 hours",
-        "unit": "L"
+        "title": "People in the building"
       },
-      "type": "stat-card"
+      "type": "fleet-total"
     },
     {
       "id": "op-plan",
@@ -219,76 +219,119 @@
         }
       },
       "options": {
-        "alt": "A plan of both floors with the corridor, stairs and lift, and a dot in each room that turns light blue when its air is poor",
+        "alt": "A plan of both floors with the corridor, stairs and lift, and each room's air quality in ppm, coloured by how good it is",
         "fit": "contain",
         "hotspots": [
           {
+            "action": "device",
             "deviceToken": "office-reception",
             "label": "Reception",
+            "labelMode": "value",
             "measurement": "co2",
-            "warningAt": 1000,
-            "x": 0.242,
+            "unit": "ppm",
+            "x": 0.147,
             "y": 0.148
           },
           {
+            "action": "device",
             "deviceToken": "office-open-plan-a",
             "label": "Open plan A",
+            "labelMode": "value",
             "measurement": "co2",
-            "warningAt": 1000,
-            "x": 0.56,
+            "unit": "ppm",
+            "x": 0.397,
             "y": 0.148
           },
           {
+            "action": "device",
             "deviceToken": "office-meeting-room-1",
             "label": "Meeting room 1",
+            "labelMode": "value",
             "measurement": "co2",
-            "warningAt": 1000,
-            "x": 0.275,
+            "unit": "ppm",
+            "x": 0.147,
             "y": 0.423
           },
           {
+            "action": "device",
             "deviceToken": "office-kitchen",
             "label": "Kitchen",
+            "labelMode": "value",
             "measurement": "co2",
-            "warningAt": 1000,
-            "x": 0.592,
+            "unit": "ppm",
+            "x": 0.463,
             "y": 0.423
           },
           {
+            "action": "device",
             "deviceToken": "office-open-plan-b",
             "label": "Open plan B",
+            "labelMode": "value",
             "measurement": "co2",
-            "warningAt": 1000,
-            "x": 0.333,
+            "unit": "ppm",
+            "x": 0.147,
             "y": 0.633
           },
           {
+            "action": "device",
             "deviceToken": "office-meeting-room-2",
             "label": "Meeting room 2",
+            "labelMode": "value",
             "measurement": "co2",
-            "warningAt": 1000,
-            "x": 0.652,
+            "unit": "ppm",
+            "x": 0.547,
             "y": 0.633
           },
           {
+            "action": "device",
             "deviceToken": "office-meeting-room-3",
             "label": "Meeting room 3",
+            "labelMode": "value",
             "measurement": "co2",
-            "warningAt": 1000,
-            "x": 0.275,
+            "unit": "ppm",
+            "x": 0.147,
             "y": 0.908
           },
           {
+            "action": "device",
             "deviceToken": "office-quiet-room",
             "label": "Quiet room",
+            "labelMode": "value",
             "measurement": "co2",
-            "warningAt": 1000,
-            "x": 0.592,
+            "unit": "ppm",
+            "x": 0.463,
             "y": 0.908
           }
         ],
-        "title": "Floor plan · a dot per room, light blue when its air is poor",
-        "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2MDAgNDAwIiBmb250LWZhbWlseT0ic2Fucy1zZXJpZiI+PHJlY3QgeD0iOCIgeT0iOCIgd2lkdGg9IjU4NCIgaGVpZ2h0PSIxOTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzdiODc5NCIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iOCIgeT0iODgiIHdpZHRoPSI1ODQiIGhlaWdodD0iMzAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4wNSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjEiIHN0cm9rZS1kYXNoYXJyYXk9IjYgNCIvPjx0ZXh0IHg9IjgwIiB5PSIxMDgiIGZvbnQtc2l6ZT0iMTUiIGZvbnQtd2VpZ2h0PSJib2xkIiBmaWxsPSIjN2I4Nzk0Ij5Hcm91bmQgZmxvb3I8L3RleHQ+PHJlY3QgeD0iOCIgeT0iOCIgd2lkdGg9IjYyIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMiIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIxNiIgeT0iMjgiIGZvbnQtc2l6ZT0iMTQiIGZpbGw9IiM3Yjg3OTQiPlN0YWlyczwvdGV4dD48cmVjdCB4PSI4IiB5PSIxMTgiIHdpZHRoPSI2MiIgaGVpZ2h0PSI4MCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjIiIHN0cm9rZT0iIzdiODc5NCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMTYiIHk9IjEzOCIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzdiODc5NCI+TGlmdDwvdGV4dD48cmVjdCB4PSI3MCIgeT0iOCIgd2lkdGg9IjE1MCIgaGVpZ2h0PSI4MCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjEiIHN0cm9rZT0iIzdiODc5NCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iNzgiIHk9IjI4IiBmb250LXNpemU9IjE1IiBmaWxsPSIjN2I4Nzk0Ij5SZWNlcHRpb248L3RleHQ+PHJlY3QgeD0iMjIwIiB5PSI4IiB3aWR0aD0iMjMyIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIyMjgiIHk9IjI4IiBmb250LXNpemU9IjE1IiBmaWxsPSIjN2I4Nzk0Ij5PcGVuIHBsYW4gQTwvdGV4dD48cmVjdCB4PSI0NTIiIHk9IjgiIHdpZHRoPSIxNDAiIGhlaWdodD0iODAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4wNCIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSI0NjAiIHk9IjI4IiBmb250LXNpemU9IjE1IiBmaWxsPSIjN2I4Nzk0Ij5Ub2lsZXRzPC90ZXh0PjxyZWN0IHg9IjcwIiB5PSIxMTgiIHdpZHRoPSIxOTAiIGhlaWdodD0iODAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4xIiBzdHJva2U9IiM3Yjg3OTQiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9Ijc4IiB5PSIxMzgiIGZvbnQtc2l6ZT0iMTUiIGZpbGw9IiM3Yjg3OTQiPk1lZXRpbmcgcm9vbSAxPC90ZXh0PjxyZWN0IHg9IjI2MCIgeT0iMTE4IiB3aWR0aD0iMTkwIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIyNjgiIHk9IjEzOCIgZm9udC1zaXplPSIxNSIgZmlsbD0iIzdiODc5NCI+S2l0Y2hlbjwvdGV4dD48cmVjdCB4PSI0NTAiIHk9IjExOCIgd2lkdGg9IjE0MiIgaGVpZ2h0PSI4MCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjA0IiBzdHJva2U9IiM3Yjg3OTQiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9IjQ1OCIgeT0iMTM4IiBmb250LXNpemU9IjE1IiBmaWxsPSIjN2I4Nzk0Ij5TdG9yZXM8L3RleHQ+PHJlY3QgeD0iOCIgeT0iMjAyIiB3aWR0aD0iNTg0IiBoZWlnaHQ9IjE5MCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjQiLz48cmVjdCB4PSI4IiB5PSIyODIiIHdpZHRoPSI1ODQiIGhlaWdodD0iMzAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4wNSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjEiIHN0cm9rZS1kYXNoYXJyYXk9IjYgNCIvPjx0ZXh0IHg9IjgwIiB5PSIzMDIiIGZvbnQtc2l6ZT0iMTUiIGZvbnQtd2VpZ2h0PSJib2xkIiBmaWxsPSIjN2I4Nzk0Ij5GaXJzdCBmbG9vcjwvdGV4dD48cmVjdCB4PSI4IiB5PSIyMDIiIHdpZHRoPSI2MiIgaGVpZ2h0PSI4MCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjIiIHN0cm9rZT0iIzdiODc5NCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMTYiIHk9IjIyMiIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzdiODc5NCI+U3RhaXJzPC90ZXh0PjxyZWN0IHg9IjgiIHk9IjMxMiIgd2lkdGg9IjYyIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMiIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIxNiIgeT0iMzMyIiBmb250LXNpemU9IjE0IiBmaWxsPSIjN2I4Nzk0Ij5MaWZ0PC90ZXh0PjxyZWN0IHg9IjcwIiB5PSIyMDIiIHdpZHRoPSIyNjAiIGhlaWdodD0iODAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4xIiBzdHJva2U9IiM3Yjg3OTQiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9Ijc4IiB5PSIyMjIiIGZvbnQtc2l6ZT0iMTUiIGZpbGw9IiM3Yjg3OTQiPk9wZW4gcGxhbiBCPC90ZXh0PjxyZWN0IHg9IjMzMCIgeT0iMjAyIiB3aWR0aD0iMTIyIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIzMzgiIHk9IjIyMiIgZm9udC1zaXplPSIxNSIgZmlsbD0iIzdiODc5NCI+TWVldGluZyByb29tIDI8L3RleHQ+PHJlY3QgeD0iNDUyIiB5PSIyMDIiIHdpZHRoPSIxNDAiIGhlaWdodD0iODAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4wNCIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSI0NjAiIHk9IjIyMiIgZm9udC1zaXplPSIxNSIgZmlsbD0iIzdiODc5NCI+VG9pbGV0czwvdGV4dD48cmVjdCB4PSI3MCIgeT0iMzEyIiB3aWR0aD0iMTkwIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSI3OCIgeT0iMzMyIiBmb250LXNpemU9IjE1IiBmaWxsPSIjN2I4Nzk0Ij5NZWV0aW5nIHJvb20gMzwvdGV4dD48cmVjdCB4PSIyNjAiIHk9IjMxMiIgd2lkdGg9IjE5MCIgaGVpZ2h0PSI4MCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjEiIHN0cm9rZT0iIzdiODc5NCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMjY4IiB5PSIzMzIiIGZvbnQtc2l6ZT0iMTUiIGZpbGw9IiM3Yjg3OTQiPlF1aWV0IHJvb208L3RleHQ+PHJlY3QgeD0iNDUwIiB5PSIzMTIiIHdpZHRoPSIxNDIiIGhlaWdodD0iODAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4wNCIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSI0NTgiIHk9IjMzMiIgZm9udC1zaXplPSIxNSIgZmlsbD0iIzdiODc5NCI+U3RvcmVzPC90ZXh0Pjwvc3ZnPg=="
+        "selectionTarget": "room",
+        "thresholds": [
+          {
+            "label": "Fresh",
+            "level": "normal",
+            "measurement": "co2",
+            "value": 0
+          },
+          {
+            "label": "Getting stuffy",
+            "level": "warning",
+            "measurement": "co2",
+            "value": 800
+          },
+          {
+            "label": "Poor",
+            "level": "minor",
+            "measurement": "co2",
+            "value": 1000
+          },
+          {
+            "label": "Very poor",
+            "level": "major",
+            "measurement": "co2",
+            "value": 1500
+          }
+        ],
+        "title": "Floor plan · air quality in each room",
+        "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2MDAgNDAwIiBmb250LWZhbWlseT0ic2Fucy1zZXJpZiI+PHJlY3QgeD0iOCIgeT0iOCIgd2lkdGg9IjU4NCIgaGVpZ2h0PSIxOTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzdiODc5NCIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iOCIgeT0iODgiIHdpZHRoPSI1ODQiIGhlaWdodD0iMzAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4wNSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjEiIHN0cm9rZS1kYXNoYXJyYXk9IjYgNCIvPjx0ZXh0IHg9IjgwIiB5PSIxMDgiIGZvbnQtc2l6ZT0iMTUiIGZvbnQtd2VpZ2h0PSJib2xkIiBmaWxsPSIjN2I4Nzk0Ij5Hcm91bmQgZmxvb3I8L3RleHQ+PHJlY3QgeD0iOCIgeT0iOCIgd2lkdGg9IjYyIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMiIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIxNiIgeT0iMjgiIGZvbnQtc2l6ZT0iMTQiIGZpbGw9IiM3Yjg3OTQiPlN0YWlyczwvdGV4dD48cmVjdCB4PSI4IiB5PSIxMTgiIHdpZHRoPSI2MiIgaGVpZ2h0PSI4MCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjIiIHN0cm9rZT0iIzdiODc5NCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMTYiIHk9IjEzOCIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzdiODc5NCI+TGlmdDwvdGV4dD48cmVjdCB4PSI3MCIgeT0iOCIgd2lkdGg9IjE1MCIgaGVpZ2h0PSI4MCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjEiIHN0cm9rZT0iIzdiODc5NCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iNzgiIHk9IjI4IiBmb250LXNpemU9IjE1IiBmaWxsPSIjN2I4Nzk0Ij5SZWNlcHRpb248L3RleHQ+PHJlY3QgeD0iMjIwIiB5PSI4IiB3aWR0aD0iMjMyIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIyMjgiIHk9IjI4IiBmb250LXNpemU9IjE1IiBmaWxsPSIjN2I4Nzk0Ij5PcGVuIHBsYW4gQTwvdGV4dD48cmVjdCB4PSI0NTIiIHk9IjgiIHdpZHRoPSIxNDAiIGhlaWdodD0iODAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4wNCIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSI0NjAiIHk9IjI4IiBmb250LXNpemU9IjE1IiBmaWxsPSIjN2I4Nzk0Ij5Ub2lsZXRzPC90ZXh0PjxyZWN0IHg9IjcwIiB5PSIxMTgiIHdpZHRoPSIxOTAiIGhlaWdodD0iODAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4xIiBzdHJva2U9IiM3Yjg3OTQiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9Ijc4IiB5PSIxMzgiIGZvbnQtc2l6ZT0iMTUiIGZpbGw9IiM3Yjg3OTQiPk1lZXRpbmcgcm9vbSAxPC90ZXh0PjxyZWN0IHg9IjI2MCIgeT0iMTE4IiB3aWR0aD0iMTkwIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIyNjgiIHk9IjEzOCIgZm9udC1zaXplPSIxNSIgZmlsbD0iIzdiODc5NCI+S2l0Y2hlbjwvdGV4dD48cmVjdCB4PSI0NTAiIHk9IjExOCIgd2lkdGg9IjE0MiIgaGVpZ2h0PSI4MCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjA0IiBzdHJva2U9IiM3Yjg3OTQiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9IjQ1OCIgeT0iMTM4IiBmb250LXNpemU9IjE1IiBmaWxsPSIjN2I4Nzk0Ij5TdG9yZXM8L3RleHQ+PHJlY3QgeD0iOCIgeT0iMjAyIiB3aWR0aD0iNTg0IiBoZWlnaHQ9IjE5MCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjQiLz48cmVjdCB4PSI4IiB5PSIyODIiIHdpZHRoPSI1ODQiIGhlaWdodD0iMzAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4wNSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjEiIHN0cm9rZS1kYXNoYXJyYXk9IjYgNCIvPjx0ZXh0IHg9IjgwIiB5PSIzMDIiIGZvbnQtc2l6ZT0iMTUiIGZvbnQtd2VpZ2h0PSJib2xkIiBmaWxsPSIjN2I4Nzk0Ij5GaXJzdCBmbG9vcjwvdGV4dD48cmVjdCB4PSI4IiB5PSIyMDIiIHdpZHRoPSI2MiIgaGVpZ2h0PSI4MCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjIiIHN0cm9rZT0iIzdiODc5NCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMTYiIHk9IjIyMiIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzdiODc5NCI+U3RhaXJzPC90ZXh0PjxyZWN0IHg9IjgiIHk9IjMxMiIgd2lkdGg9IjYyIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMiIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIxNiIgeT0iMzMyIiBmb250LXNpemU9IjE0IiBmaWxsPSIjN2I4Nzk0Ij5MaWZ0PC90ZXh0PjxyZWN0IHg9IjcwIiB5PSIyMDIiIHdpZHRoPSIyNDAiIGhlaWdodD0iODAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4xIiBzdHJva2U9IiM3Yjg3OTQiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9Ijc4IiB5PSIyMjIiIGZvbnQtc2l6ZT0iMTUiIGZpbGw9IiM3Yjg3OTQiPk9wZW4gcGxhbiBCPC90ZXh0PjxyZWN0IHg9IjMxMCIgeT0iMjAyIiB3aWR0aD0iMTQyIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIzMTgiIHk9IjIyMiIgZm9udC1zaXplPSIxNSIgZmlsbD0iIzdiODc5NCI+TWVldGluZyByb29tIDI8L3RleHQ+PHJlY3QgeD0iNDUyIiB5PSIyMDIiIHdpZHRoPSIxNDAiIGhlaWdodD0iODAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4wNCIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSI0NjAiIHk9IjIyMiIgZm9udC1zaXplPSIxNSIgZmlsbD0iIzdiODc5NCI+VG9pbGV0czwvdGV4dD48cmVjdCB4PSI3MCIgeT0iMzEyIiB3aWR0aD0iMTkwIiBoZWlnaHQ9IjgwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMSIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSI3OCIgeT0iMzMyIiBmb250LXNpemU9IjE1IiBmaWxsPSIjN2I4Nzk0Ij5NZWV0aW5nIHJvb20gMzwvdGV4dD48cmVjdCB4PSIyNjAiIHk9IjMxMiIgd2lkdGg9IjE5MCIgaGVpZ2h0PSI4MCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjEiIHN0cm9rZT0iIzdiODc5NCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMjY4IiB5PSIzMzIiIGZvbnQtc2l6ZT0iMTUiIGZpbGw9IiM3Yjg3OTQiPlF1aWV0IHJvb208L3RleHQ+PHJlY3QgeD0iNDUwIiB5PSIzMTIiIHdpZHRoPSIxNDIiIGhlaWdodD0iODAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4wNCIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSI0NTgiIHk9IjMzMiIgZm9udC1zaXplPSIxNSIgZmlsbD0iIzdiODc5NCI+U3RvcmVzPC90ZXh0Pjwvc3ZnPg=="
       },
       "type": "image"
     },
@@ -393,39 +436,6 @@
         "title": "Rooms"
       },
       "type": "fleet-table"
-    },
-    {
-      "datasource": {
-        "kind": "slot",
-        "measurements": [],
-        "slot": "building"
-      },
-      "id": "op-alarms",
-      "layout": {
-        "base": {
-          "col": 8,
-          "cols": 4,
-          "mode": "grid",
-          "row": 10,
-          "rows": 3
-        },
-        "wide": {
-          "col": 8,
-          "cols": 4,
-          "mode": "grid",
-          "row": 10,
-          "rows": 3
-        }
-      },
-      "options": {
-        "flashOnChange": true,
-        "maxRows": 25,
-        "precision": 1,
-        "selectionTarget": "room",
-        "title": "Alarms",
-        "viewerFilters": true
-      },
-      "type": "alarm-table"
     },
     {
       "datasource": {
@@ -664,6 +674,39 @@
         "unit": "L"
       },
       "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [],
+        "slot": "building"
+      },
+      "id": "op-alarms",
+      "layout": {
+        "base": {
+          "col": 8,
+          "cols": 4,
+          "mode": "grid",
+          "row": 10,
+          "rows": 3
+        },
+        "wide": {
+          "col": 8,
+          "cols": 4,
+          "mode": "grid",
+          "row": 10,
+          "rows": 3
+        }
+      },
+      "options": {
+        "flashOnChange": true,
+        "maxRows": 25,
+        "precision": 1,
+        "selectionTarget": "room",
+        "title": "Alarms",
+        "viewerFilters": true
+      },
+      "type": "alarm-table"
     }
   ]
 }

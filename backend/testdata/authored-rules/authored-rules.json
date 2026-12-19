@@ -170,16 +170,16 @@
     },
     {
       "producer": "officepulse",
-      "ruleToken": "op-air-quality",
-      "profileToken": "op-room-profile",
+      "ruleToken": "office-air-quality",
+      "profileToken": "office-room-profile",
       "enabled": true,
       "alarmSeverityWire": "MINOR",
       "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"poor-air-quality\"},\"type\":\"raiseAlarm\"}],\"name\":\"Officepulse poor air quality\",\"severity\":\"minor\",\"type\":\"threshold\",\"when\":{\"metric\":\"co2\",\"op\":\"gt\",\"threshold\":1000}}"
     },
     {
       "producer": "officepulse",
-      "ruleToken": "op-room-too-hot",
-      "profileToken": "op-room-profile",
+      "ruleToken": "office-room-too-hot",
+      "profileToken": "office-room-profile",
       "enabled": true,
       "alarmSeverityWire": "MAJOR",
       "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"room-too-hot\"},\"type\":\"raiseAlarm\"}],\"name\":\"Officepulse room too hot\",\"severity\":\"major\",\"type\":\"threshold\",\"when\":{\"metric\":\"temperature\",\"op\":\"gt\",\"threshold\":27}}"

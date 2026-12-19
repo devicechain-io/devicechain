@@ -455,7 +455,17 @@ describe('the officepulse board', () => {
     for (const spot of spots) {
       expect(spot.deviceToken).toMatch(/^office-/);
       expect(spot.measurement).toBe('co2');
+      expect(spot).toMatchObject({ labelMode: 'value', unit: 'ppm', action: 'device' });
+      expect(spot.warningAt).toBeUndefined();
     }
+    expect(widget('op-plan').options).toMatchObject({ selectionTarget: 'room' });
+    expect((widget('op-plan').options?.thresholds as Array<Record<string, unknown>>).every((t) => t.measurement === 'co2' && t.label)).toBe(true);
+  });
+
+  it('counts the people in the building as a total over the room sensors, and reads the energy change as better when lower', () => {
+    expect(widget('op-people-total').type).toBe('fleet-total');
+    expect(widget('op-people-total').datasource).toMatchObject({ kind: 'fleet', target: { kind: 'deviceType' }, measurements: ['occupancy'] });
+    expect(widget('op-energy-total').options?.deltaPolarity).toBe('lowerIsBetter');
   });
 
   it('shows no internal token as a title, and gives wide screens their own whole arrangement', () => {

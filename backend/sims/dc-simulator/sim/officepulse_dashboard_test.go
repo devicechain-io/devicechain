@@ -38,7 +38,12 @@ func officeBoardProblems(m SimManifest, definition string) []string {
 			ID         string `json:"id"`
 			Type       string `json:"type"`
 			Datasource *struct {
-				Slot         string   `json:"slot"`
+				Kind   string `json:"kind"`
+				Slot   string `json:"slot"`
+				Target *struct {
+					Kind  string `json:"kind"`
+					Token string `json:"token"`
+				} `json:"target"`
 				Measurements []string `json:"measurements"`
 			} `json:"datasource"`
 			Layout  map[string]dashboardPlacement `json:"layout"`
@@ -123,7 +128,25 @@ func officeBoardProblems(m SimManifest, definition string) []string {
 	var placedID []string
 	for _, w := range b.Widgets {
 		var keys []string
-		if w.Datasource != nil {
+		if w.Datasource != nil && w.Datasource.Kind == "fleet" {
+			// a total over a device type: the type must exist and its profile report what is read
+			t := w.Datasource.Target
+			found := false
+			for _, d := range devices {
+				if t != nil && t.Kind == "deviceType" && d.DeviceTypeToken == t.Token {
+					found = true
+					for _, k := range w.Datasource.Measurements {
+						if !declared[profileOf[d.DeviceTypeToken]][k] {
+							addf("%s reads %q, which the profile of %s does not declare", w.ID, k, t.Token)
+						}
+					}
+					break
+				}
+			}
+			if !found {
+				addf("%s totals device type %+v, which has no device in the scenario", w.ID, t)
+			}
+		} else if w.Datasource != nil {
 			if _, ok := b.Slots[w.Datasource.Slot]; !ok {
 				addf("%s binds undeclared slot %q", w.ID, w.Datasource.Slot)
 			}
@@ -152,7 +175,7 @@ func officeBoardProblems(m SimManifest, definition string) []string {
 				prev = v
 			}
 		}
-		if w.Datasource != nil {
+		if w.Datasource != nil && w.Datasource.Kind != "fleet" {
 			have := reports(w.Datasource.Slot)
 			for _, k := range keys {
 				if !have[k] {
