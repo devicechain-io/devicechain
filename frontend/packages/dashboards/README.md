@@ -54,6 +54,12 @@ Ten widgets pointed at the same device open **one** upstream subscription, not
 ten. Each widget declares the measurement names it cares about (none means all),
 and the hub fans a single stream out to the subscribers that asked for each name.
 
+If your host replaces a signed-in session behind a stable token getter, call
+`invalidateAuthSession()` from `@devicechain/client` when you install the new
+credentials or clear them. Call it at sign-in, sign-out and tenant switch. Fleet
+total cards and the hub use this notification to discard the previous session’s
+results immediately, including on a paused board.
+
 Each subscription returns a disposer. Bucket reads return a promise:
 
 | method | what it carries |

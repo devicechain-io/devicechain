@@ -1311,6 +1311,11 @@ type Query {
         """(Preview: may change in a minor release.) The authorities each must hold, 1 to 8."""
         authorities: [String!]!
     ): [PrincipalSessionStanding!]!
+    """Preview. Confirms current intent reviewer standing. Requires automation's service token with tenant:read and an explicit tenant header."""
+    intentReviewStanding(
+        """The reviewer's sign-in and the sign-in of any existing reviewer in the same round."""
+        sessions: [PrincipalSessionInput!]!
+    ): [PrincipalSessionStanding!]!
     """
     (Preview: may change in a minor release.) Service-only: principalStanding bound to an identity
     incarnation recorded earlier rather than to a sign-in name or a live sign-in. A pair qualifies

@@ -39,7 +39,7 @@ Example variables for a tenant with both revisions at 1
 {"request":{"tenant":"acme","expectedRevision":"1","expectedEffectiveRevision":"1","requestId":"ops-642-enable","reason":"Reviewed writer rollout for change 642"}}
 ```
 
-`BLOCKED` allocates no epoch. `ENFORCEMENT_UNAVAILABLE` requires a qualified build. Check the named pod, guard, policy revision, floor or verdict for other blockers. For a missing path observation, perform approved ordinary SHADOW traffic on the indicated path, including bulk configuration or campaign firing where applicable. Never waive the check. A clean readiness report alone cannot enable enforcement.
+`BLOCKED` allocates no epoch. `ENFORCEMENT_UNAVAILABLE` requires a qualified build. Check the named pod, guard, policy revision, floor or verdict for other blockers. `USER_MANAGEMENT_RELEASE_UNPROVEN` names a user-management pod that the release catalogue does not attest: finish the rollout, or install the catalogue. `ACTIVATION_KEY_MISSING` means the sealed signing key is gone, so restore the database's secrets. `ACTIVATION_KEY_UNREADABLE` means it does not open, so check the instance root key. For a missing path observation, perform approved ordinary SHADOW traffic on the indicated path, including bulk configuration or campaign firing where applicable. Never waive the check. A clean readiness report alone cannot enable enforcement.
 
 ## Return explicitly to SHADOW
 

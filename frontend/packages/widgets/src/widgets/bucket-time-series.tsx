@@ -6,7 +6,7 @@ import { useContext, useState } from 'react';
 import { DEFAULT_TIME_RANGE_SECONDS, isValidSpanSeconds, spanLabel, type WidgetInstance } from '@devicechain/dashboards';
 import {
   bandAt, css, fontVar, formatDateTime, formatValue, optBoolean, optNumber, optString, optThresholds,
-  spaceVar, useWidgetTimeRange, useWidgetTimeZone, WidgetFrame,
+  spaceVar, useWidgetScale, useWidgetTimeRange, useWidgetTimeZone, viewerLocale, WidgetFrame,
 } from '@devicechain/widget-sdk';
 import { errorCode } from '@devicechain/client';
 
@@ -59,11 +59,20 @@ function DevicePeriods({ widget, hub, ds }: {
   const aggregate = aggregateStrings();
   const iso = (at: number) => new Date(at).toISOString();
   const date = (at: number) => formatDateTime(iso(at), zone);
+  const statistic = `${aggregate.stats[spec.stat]} · ${spanLabel(interval)}`;
   const names = ds.measurements.length ? ds.measurements : [...new Set(periods?.flatMap(({ read }) =>
     read.status === 'ready' ? read.samples.map((sample) => sample.name) : []))];
+  const displayNames = new Map<string, string>();
+  for (const period of periods ?? []) {
+    if (period.read.status !== 'ready') continue;
+    for (const sample of period.read.samples) {
+      const displayName = sample.displayName?.trim();
+      if (displayName && !displayNames.has(sample.name)) displayNames.set(sample.name, displayName);
+    }
+  }
   const grouped = periods?.map((period, i) => {
     const label = i === 0 ? words.current : words.earlier;
-    const series = periodSeries(period, names, interval, label);
+    const series = periodSeries(period, names, interval, label, displayNames);
     const status = periodStatus(period, series, words);
     return { period, label, series, status, dates: `${date(period.from)} – ${date(period.to)}` };
   });
@@ -110,24 +119,54 @@ function DevicePeriods({ widget, hub, ds }: {
           maxHeight: canPlot ? '48%' : '100%', overflow: 'auto', overflowWrap: 'anywhere',
           padding: spaceVar(2), fontSize: fontVar('sm'), color: css('foreground'),
         }}>
-          <div>{aggregate.stats[spec.stat]} · {spanLabel(interval)}</div>
+          <PeriodSummary statistic={statistic} grouped={grouped} interval={interval} zone={zone} />
           {ignored && <div role="status">{words.historyOnly}</div>}
           {misaligned && <div role="status">{words.misaligned}</div>}
           {canPlot && series.some((s) => s.samples.some((x) => isPartialBucket(s, Date.parse(x.occurredTime!)))) &&
             <div role="status">{words.clippedNote}</div>}
           {!grouped && <div role="status">{aggregate.loading}</div>}
-          {grouped && <div role="list" aria-label={words.periods}>
-            {grouped.map(({ label, dates, status }) => (
-              <div role="listitem" key={label}>
-                <strong>{label}</strong> · {dates}
-                {status && <div role="status">{status}</div>}
-              </div>
-            ))}
-          </div>}
+          {grouped?.map(({ label, status }) => status && (
+            <div role="status" key={label}><strong>{label}</strong>{' · '}<span>{status}</span></div>
+          ))}
           {canPlot && <BucketValues key={JSON.stringify([ds, interval, names, compare])} series={series} date={date} value={bucketValue} />}
         </div>
       </div>
     </WidgetFrame>
+  );
+}
+
+function PeriodSummary({ statistic, grouped, interval, zone }: {
+  statistic: string;
+  grouped: readonly { label: string; dates: string; period: ChartPeriod }[] | undefined;
+  interval: number;
+  zone: string | undefined;
+}) {
+  const words = periodChartStrings();
+  const wide = useWidgetScale().size.width >= 580;
+  const locale = viewerLocale();
+  const day = new Intl.DateTimeFormat(locale, { timeZone: zone, month: 'short', day: 'numeric' });
+  const sameDay = grouped?.every(({ period }) => day.format(period.from) === day.format(grouped[0].period.from));
+  const time = interval < DAY_MS / 1000 && (wide || sameDay);
+  const format = (time ? new Intl.DateTimeFormat(locale, {
+    timeZone: zone, hour: 'numeric', minute: '2-digit', ...(wide && { month: 'short', day: 'numeric' }),
+  }) : day) as Intl.DateTimeFormat & { formatRange?(from: number, to: number): string };
+  const compact = ({ from, to }: ChartPeriod) => (wide ? format.formatRange?.(from, to) : undefined) ?? format.format(from);
+
+  return (
+    <div
+      data-period-summary=""
+      style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+      title={[statistic, ...(grouped?.map(({ label, dates }) => `${label} · ${dates}`) ?? [])].join(' | ')}
+    >
+      {statistic}
+      {grouped && <span role="list" aria-label={words.periods}>
+        {grouped.map(({ label, dates, period }, i) => (
+          <span role="listitem" key={label} aria-label={`${label} · ${dates}`}>
+            <span aria-hidden="true">{' | '}{i === 0 ? words.currentShort : words.earlierShort} {compact(period)}</span>
+          </span>
+        ))}
+      </span>}
+    </div>
   );
 }
 
@@ -174,7 +213,7 @@ function SeriesValues({ entry, date, value }: {
     sample?.value != null && isPartialBucket(entry, at) ? ` · ${words.clipped}` : ''}`;
   return (
     <details>
-      <summary>{entry.name}</summary>
+      <summary title={entry.metric}>{entry.label} · {entry.displayName ?? entry.metric}</summary>
       <label style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(1) }}>
         {words.bucket}
         <input type="range" min={0} max={entry.count - 1} value={position} aria-label={words.bucket} aria-valuetext={detail}

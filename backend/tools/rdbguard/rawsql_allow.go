@@ -73,6 +73,11 @@ var rawSQLAllowList = []siteEntry{
 			"The subsequent SENT count uses Model(&Command{}) with the tenant predicate",
 	},
 	{
+		Path: "backend/cli/bootstrap/provider_database.go", Func: "providerConnection.migrate", Count: 1,
+		Why: "COMMENT ON DATABASE consumes the DBA's pending marker for an empty provider database. " +
+			"The database name uses QuoteIdentifier and the public marker is literal-escaped. No tenant row is read or written.",
+	},
+	{
 		Path: "backend/cli/bootstrap/disablearea_role.go", Func: "takeBackDropGrants", Count: 1,
 		Why: "dcctl disable-area's take-back: REVOKE <area login> FROM <instance login>, two identifiers " +
 			"quoted by pgx.Identifier.Sanitize and built only from the validated <instance>_<area> name. A " +
@@ -647,6 +652,10 @@ var rawSQLAllowList = []siteEntry{
 		Why: "reads the partition-keyed detect snapshot table, which the purge catalog classes external " +
 			"(the detect store erases it out of band) rather than tenant-scoped, through a query " +
 			"constant owned by tenantpurge; system path",
+	},
+	{
+		Path: "backend/services/user-management/identity/control_activation.go", Func: "ActivationSigner.writeKeyOnce", Count: 1,
+		Why: "LOCK TABLE on the instance's activation key registry. It reads and writes no rows, and the table's tenant_id is always NULL.",
 	},
 	{
 		Path: "backend/services/user-management/iam/control_admission_policy.go", Func: "lockControlPolicies", Count: 1,

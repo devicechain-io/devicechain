@@ -190,11 +190,34 @@ same span under the figure, so "is it rising?" is answered on the card itself. T
 the neutral color, whatever band the figure is in, and it is left out when the card is too small
 to keep the figure readable.
 
+With **Previous-period change** enabled, choose **Lower is better** under **Previous-period change color** for readings such as energy or water consumption. Choose **Neutral** to keep the arrows and values in the normal text color. The default, **Higher is better**, colors increases green and decreases red.
+
+The **Fleet total** widget (in the Telemetry group) totals a whole fleet. Pick a device group, a
+device type or a customer, set the measurement and a statistic (sum, average, minimum, maximum, or
+the number of devices reporting), and the card shows the latest reading of every device in that
+target **that the viewer may see**, added up, in the unit the platform reports it in (a count has
+none, and the card has no unit setting of its own). Two viewers of one board can therefore see
+different totals, and each card says what it covers once: *48 devices* when every visible device
+contributes, and *48 of 50 devices, 2 stale* as soon as some do not (a reading older than the
+card's **Maximum reading age**, or no numeric reading at all). The card also shows when the platform
+calculated the result. The text wraps and can be scrolled in a small card. When no device contributes the card says *No data*,
+never 0. If the platform refuses the total (more than 20,000 visible devices, devices that report the
+measurement in different units, no access) the card says why and shows no number; if only a refresh
+fails, the card keeps the previous result and its calculation time, and explains why the refresh failed. A fleet total
+reads once a minute, at most one at a time for your organization, and not while its tab is hidden or the
+board is paused. It shows the latest readings, so on a board with a fixed past window it carries a
+*current state* badge. It has no trend, period comparison or link to one device, a viewer on an older
+release shows it as an unsupported widget, and a board holding one cannot be published as a public link.
+
 <GuideShot id="dashboard-bar-pie" alt="Two bar charts of wl-sensor-01's latest temperature, humidity and battery: Latest readings with vertical bars in the data source's order, and Largest first with horizontal bars sorted largest first. Below them, two pie charts of the same readings." />
 
 Bar and pie charts compare a device's latest readings. A bar chart can instead compare one
 measurement across the devices of a group (see **One bar per** below). It draws columns in a wide
 widget and rows in a tall one.
+
+Time-series legends sit above the axis labels, wrap when needed, and use different line patterns as well as color for longer series lists. A comparison chart shows the bucket size and period ranges on one line. Hover for the full dates and times.
+
+Widget subtitles, alarm tables and comparison legends use display names when the source supplies them. Their tooltips include the original token or key. Alarm values show a unit when the source supplies one. A fleet count with no devices in an attention band shows a neutral count such as *0 of 8*.
 
 <GuideShot id="dashboard-fleet-table" alt="The Sensors in the zone fleet table for wl-zone-01: one row per device (wl-sensor-01 and wl-sensor-03) with Temperature (C), sorted by that column, Humidity (%) and Battery (%), each value with its age. Below it, a smaller fleet table and a Temperature by sensor bar chart." />
 
@@ -379,6 +402,9 @@ The settings depend on the widget. Common ones:
   statistic the card shows (the latest-reading card draws the bucket averages). A gap in the
   readings is a gap in the line, a single point is a dot, and a span with no readings draws
   nothing. The figure is the same number with or without it.
+- **Maximum reading age** (fleet total): the oldest a device's latest reading may be, in seconds, and
+  still count toward the total. Older readings are counted as stale in the coverage line under the
+  figure. From 60 seconds to a week; the default is one hour.
 - **Order** (bar chart, pie chart): the measurements in the order the data source lists them, or
   sorted smallest or largest first. A measurement that has not reported yet comes last. A bar chart
   draws columns in a wide widget and rows in a tall one.
@@ -591,6 +617,29 @@ was bound to, until you choose a data source in its settings. A widget copied in
 never keeps its data source, whatever the dashboard: devices belong to their tenant, so the paste
 leaves it without one and says why. A widget placed relative to another is copied onto the grid at
 its own size; choose **Relative to…** to attach it again.
+
+## Interactive floor plans {#interactive-floor-plans}
+
+Add an **Image** widget with a floor plan, then add rows under **Hotspots**. Positions use image
+fractions from 0 at the upper left to 1 at the lower right. Enter the equipment name, device token
+and measurement key for a live reading. **Label beside marker** can show the name, the reading,
+or both. Add a **Unit** for numeric readings. The default keeps the reading in the tooltip.
+
+Under **Thresholds**, enter the measurement key, the value where the band starts, and its severity.
+You can give each band a name, such as *Too hot*. The active band's name is available in the tooltip
+and to screen readers. For numeric measurements with bands, those bands set the marker color.
+Measurements without bands still use **Warn at or above**, and text readings can still use
+**Warning state text**.
+
+- To change which equipment or room linked widgets show, choose a **Target slot** on this board.
+  Choose **Device** with a device token for a device slot, or **Select anchor** with the relationship,
+  anchor type and anchor token for an anchor slot.
+- To open a published room board, choose **Board** and enter its token. To pass a hotspot's device
+  to the destination, fill in **Device slot on destination board** on the image widget as well.
+
+Select a hotspot with a click or focus it and press Enter or Space. Actions are available in live
+board view and in `/dash`. Synthetic preview leaves them inactive, and public share links do not
+include image widgets.
 
 ## Previewing with synthetic data {#previewing-with-synthetic-data}
 

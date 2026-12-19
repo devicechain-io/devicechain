@@ -152,6 +152,10 @@ var tableSweepExemptions = map[string]string{
 	"dashboard-management.dashboard_share_link_audits": "written only when a public share link is created or revoked, " +
 		"which a seeded tenant cannot reach while share links are off for it (DC_DASHBOARD_SHARE_LINK_TENANTS is a " +
 		"deployment setting); the table's tenant column is proved by the purge coverage gate.",
+	"automation.intent_actuation_policies": "created only by changing the tenant's opt-in. The probe leaves actuation " +
+		"disabled and sweeps the default through intentActuationPolicy. The purge drill seeds the tenant row.",
+	"automation.intent_promotions": "requires an opted-in tenant and a published intent with 24 hours of shadow evidence. " +
+		"The probe seeds only a draft. The promotion workflow tests cover reviews and the purge drill seeds the tenant row.",
 	"automation.intent_runtime": "written only by the reconciler tick (acquire, renew, complete), a background " +
 		"pass of the automation pod that no GraphQL operation reaches and the probe does not run; the " +
 		"table's tenant column is proved by the purge coverage gate.",
@@ -433,10 +437,11 @@ var tableSweepExemptions = map[string]string{
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",
 
-	"user-management.iam_control_activation_events":   "operator-only activation audit trail. The enforcement build gate prevents a live PREPARE.",
-	"user-management.iam_control_activation_requests": "operator-only activation and return requests. The purge drill covers both tenants.",
-	"user-management.iam_control_activation_returns":  "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
-	"user-management.iam_control_activation_receipts": "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",
+	"user-management.iam_control_activation_events":       "operator-only activation audit trail. The enforcement build gate prevents a live PREPARE.",
+	"user-management.iam_control_activation_requests":     "operator-only activation and return requests. The purge drill covers both tenants.",
+	"user-management.iam_control_activation_returns":      "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
+	"user-management.iam_control_activation_signing_keys": "instance-wide public keys with an enforced NULL tenant marker. The purge drill checks that they survive.",
+	"user-management.iam_control_activation_receipts":     "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",
 
 	// ---- written only by the instance operator ----------------------------------
 	"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +

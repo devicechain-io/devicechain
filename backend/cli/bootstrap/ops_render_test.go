@@ -51,7 +51,7 @@ func TestPublicBackendPortRejectsOps(t *testing.T) {
 
 func TestRenderedOperationsStayOffPublicRoutes(t *testing.T) {
 	for _, profile := range []string{"default", "full", "telemetry", "ingest-only"} {
-		for _, controller := range []string{"nginx", "gateway"} {
+		for _, controller := range []string{"gateway"} {
 			t.Run(profile+"/"+controller, func(t *testing.T) {
 				t.Parallel()
 				manifest, err := renderChart(t, map[string]interface{}{

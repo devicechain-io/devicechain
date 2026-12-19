@@ -1,9 +1,8 @@
 {{/*
 Public API routes target only the graphql port; metrics and probes use ops (8083), never routed.
-The same routing as ingress.yaml, expressed as Gateway API objects: one Gateway and the
-HTTPRoutes that attach to it. Rendered when ingress.enabled and ingress.controller is
-gateway; the Ingress objects are then not rendered, so exactly one front end serves the
-host. Only standard Gateway API features are used (Gateway, HTTPRoute, PathPrefix,
+The public routing, expressed as Gateway API objects: one Gateway and the HTTPRoutes that
+attach to it. Rendered when ingress.enabled and ingress.controller is gateway, the only
+front end this chart has. Only standard Gateway API features are used (Gateway, HTTPRoute, PathPrefix,
 URLRewrite ReplacePrefixMatch, RequestRedirect), so any conformant controller serves it.
 Everything controller-specific (entrypoint timeouts, the trusted-proxy list, the access
 log) belongs to the controller's own installation, not to this chart.
@@ -11,33 +10,28 @@ log) belongs to the controller's own installation, not to this chart.
 Hand it the controller's GatewayClass in ingress.gateway.className; the OpenTofu install
 registers one called traefik.
 
-ONE ROUTE SET, NOT THREE INGRESSES' WORTH. The Ingress front end needs a separate object
-for the update-artifact upload and download only to apply nginx-specific behaviour to them
-(a lifted body limit and unbuffered request body for the upload, no access log for the
-download). Neither has an equivalent here, because neither is needed:
+THE UPDATE-ARTIFACT UPLOAD AND DOWNLOAD NEED NO ROUTE OF THEIR OWN:
 
   - request bodies are not size-capped or buffered by a Gateway API controller of this
     kind, so the upload streams to the service, which authenticates before it reads the
-    body and enforces its own artifact ceiling. A route would add nothing;
+    body and enforces its own artifact ceiling;
   - the capability in the download's query string is kept out of the log by the controller
     installation (it drops every query string from its access log), because the Gateway
     API has no per-route access-log switch. An operator bringing their own controller
     must do the same for /api/update-management/updates/download/.
 
-Both paths are therefore served by the update-management rule of the API route, at the
-same upstream paths the Ingress objects produce. A test in dcctl renders both front ends
-for every install profile and compares what each one serves.
+Both paths are therefore served by the update-management rule of the API route.
 
 WHY THE /api/<area> RULES REWRITE WITH ReplacePrefixMatch "/"
 
-It is the standard equivalent of the Ingress's  /api/<area>(/|$)(.*)  -> /$2  rewrite:
+It is the rewrite  /api/<area>(/|$)(.*)  -> /$2 :
 /api/<area> and /api/<area>/ reach the service at /, and /api/<area>/graphql reaches it at
 /graphql. PathPrefix matches whole path elements, so /api/<area>x is not matched (it falls
-to the console route), as with the regex.
+to the console route).
 
 WHY THE WELL-KNOWN ROUTE IS ITS OWN OBJECT, WITH NO REWRITE
 
-See ingress.yaml: the OAuth metadata documents are asked for at /.well-known/<suffix>...
+The OAuth metadata documents are asked for at /.well-known/<suffix>...
 and must reach the service at that same path, so they are routed as prefixes with no
 rewrite and the service that owns the identifier decides which exact path is its
 document. Gateway API picks the longest matching prefix, so both are longer than the
@@ -65,9 +59,6 @@ fails rather than emit an invalid object if a future area set would not.
 {{- $gw := .Values.ingress.gateway -}}
 {{- $host := .Values.ingress.host -}}
 {{- $ns := include "devicechain.instanceNamespace" . -}}
-{{- if and .Values.ingress.annotations (ne (include "devicechain.legacyIngress" .) "true") }}
-{{- fail "ingress.annotations are Ingress controller annotations and have no effect when ingress.controller is gateway (they apply to the Ingress objects of a cutover window, ingress.legacy.enabled, and to nothing else). Remove them; to annotate the Gateway itself use ingress.gateway.annotations." }}
-{{- end }}
 {{- $appSection := ternary "https" "http" $tls.enabled -}}
 {{- $mqtt := include "devicechain.mqttExposure" . | fromJson -}}
 apiVersion: gateway.networking.k8s.io/v1
@@ -172,9 +163,9 @@ spec:
   hostnames:
     - {{ $host | quote }}
   rules:
-    {{- /* The set of areas with a public /api route is ingress.yaml's: an area that serves
+    {{- /* An area that serves
            no external API gets none (the route would expose its Prometheus endpoint
-           unauthenticated). The list is devicechain.areasWithoutPublicApi in both. */}}
+           unauthenticated). The list is devicechain.areasWithoutPublicApi. */}}
     {{- $noPublicApi := splitList "," (include "devicechain.areasWithoutPublicApi" $root) }}
     {{- $rules := 0 }}
     {{- range $area := splitList "," (include "devicechain.enabledAreas" $root) }}
@@ -208,7 +199,7 @@ spec:
 {{- $integrationsPort := include "devicechain.integrationsIngestPort" $root }}
 {{- if $integrationsPort }}
 ---
-{{/* ingress.yaml's devicechain-integrations: /api/integrations/{tenant}/{integration}[/{messageType}]
+{{/* devicechain-integrations: /api/integrations/{tenant}/{integration}[/{messageType}]
      reaches event-sources' HTTP ingest port at /integrations/{tenant}/{integration}[/...].
      ReplacePrefixMatch can only replace the matched PREFIX, so it cannot insert the instance id
      or the "integrations" segment between the tenant and the integration; the service accepts the

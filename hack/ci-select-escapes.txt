@@ -144,9 +144,11 @@ backend/k8s/functionalarea/release_images_contract_test.go
 backend/services/ai-inference/inference/documents_test.go
 backend/services/automation/boundary_test.go
 backend/services/automation/graphql/limits_test.go
+backend/services/automation/main_seam_test.go
 backend/services/automation/model/evaluate_test.go
 backend/services/automation/model/feed_roll_integration_test.go
 backend/services/automation/seamclient/documents_test.go
+backend/services/automation/seamclient/promotion_standing_test.go
 backend/services/command-delivery/console_submission_contract_test.go
 backend/services/command-delivery/dashboard_series_test.go
 backend/services/command-delivery/model/ao4_coverage_test.go
@@ -289,6 +291,7 @@ examples/ota-device/internal/testutil/testutil.go
 examples/ota-device/internal/verify/verify_test.go
 examples/ota-device/internal/wire/conformance_test.go
 deploy/charttest/fleet_test.go
+deploy/charttest/ingress_handoff_test.go
 deploy/charttest/root_key_lookup_test.go
 deploy/charttest/scope_rule_test.go
 backend/core/cmd/release-baseline-tag/main_test.go

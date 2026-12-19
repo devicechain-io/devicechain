@@ -54,7 +54,7 @@ export function describeIssues(subject: string, issues: readonly DescriptorIssue
 
 const CHANNELS: readonly WidgetChannel[] = ['measurement', 'alarm', 'control', 'selection', 'location', 'aggregate', 'none'];
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const SELECTOR_KINDS = ['device', 'anchor', 'slot'];
+const SELECTOR_KINDS = ['device', 'anchor', 'slot', 'fleet'];
 
 // The keys each channel's binding policy may carry, mirroring ChannelBindingPolicy.
 const BINDING_KEYS: Record<WidgetChannel, readonly string[]> = {
@@ -367,6 +367,8 @@ function checkDatasource(datasource: unknown, channel: WidgetChannel | undefined
   selectors.forEach((s, i) => {
     if (typeof s !== 'string' || !SELECTOR_KINDS.includes(s)) {
       add(`datasource.selectors[${i}]`, `selector must be one of ${SELECTOR_KINDS.join(', ')}, got ${JSON.stringify(s)}`);
+    } else if (s === 'fleet' && channel !== 'aggregate') {
+      add(`datasource.selectors[${i}]`, 'a fleet total is a statistic, so only an aggregate-channel widget accepts a fleet selector');
     } else if (channel === 'control' && s !== 'device' && s !== 'slot') {
       add(`datasource.selectors[${i}]`, 'a command target must be a device, so a control widget accepts only device and slot selectors');
     }

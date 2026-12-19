@@ -53,6 +53,9 @@ func serve() error {
 	if err != nil {
 		return errors.New("reading the provider token verification key failed")
 	}
+	if string(pem) == provider.PendingIdentityTrust {
+		return errors.New("provider identity activation refused: Fleet browser sign-in and key trust are unavailable in this build")
+	}
 	validator, err := auth.NewValidatorFromPEM(pem)
 	if err != nil {
 		return errors.New("invalid provider token verification key")

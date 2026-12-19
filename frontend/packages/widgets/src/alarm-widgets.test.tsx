@@ -365,3 +365,39 @@ describe('alarm severity colours', () => {
     expect(stripes[1].style.background).toBe('hsl(var(--muted-foreground))');
   });
 });
+
+it('shows loaded alarm names and keeps originator tokens and alarm keys in tooltips', () => {
+  const data = state({ total: 2, alarms: [
+    alarm({ originatorName: 'Meeting room 3', alarmName: 'Poor air quality' }),
+    alarm({ token: 'a-2', originatorToken: 'kitchen', alarmKey: 'room-too-hot' }),
+  ] });
+  render(<AlarmTable widget={widget('alarm-table')} data={data} />);
+  expect(screen.getByText('Meeting room 3').closest('[title]')?.getAttribute('title')).toContain('thermostat-01');
+  expect(screen.getByText('Poor air quality').closest('[title]')?.getAttribute('title')).toContain('over-temperature');
+  expect(screen.getByText('kitchen').closest('[title]')?.getAttribute('title')).toBe('kitchen');
+  expect(screen.getByText('room-too-hot').closest('[title]')?.getAttribute('title')).toBe('room-too-hot');
+});
+
+it('shows known alarm units in the four-column layout and keeps a missing value bare', () => {
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe() {
+      this.callback([{ contentRect: { width: 390, height: 240 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
+    disconnect() {}
+  });
+  try {
+    const data = state({ total: 3, alarms: [
+      alarm({ lastValue: 1364, unit: 'ppm' }),
+      alarm({ token: 'a-2', lastValue: 28 }),
+      alarm({ token: 'a-3', lastValue: null, unit: 'ppm' }),
+    ] });
+    render(<AlarmTable widget={widget('alarm-table')} data={data} />);
+    expect(screen.getAllByRole('columnheader').map((head) => head.textContent)).toEqual(['Severity', 'Originator', 'Alarm', 'Value']);
+    expect(screen.getByText('1364 ppm')).toBeTruthy();
+    expect(screen.getByText('28')).toBeTruthy();
+    expect(screen.getByText('—')).toBeTruthy();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

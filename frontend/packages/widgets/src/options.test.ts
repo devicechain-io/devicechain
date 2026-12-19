@@ -80,6 +80,7 @@ const WIDGET_SOURCES: Record<WidgetType, string> = {
   'command-slider': 'widgets/command-slider.tsx',
   'command-toggle': 'widgets/command-toggle.tsx',
   'stat-card': 'widgets/stat-card.tsx',
+  'fleet-total': 'widgets/fleet-total.tsx',
   'bar-chart': 'widgets/bar-chart.tsx',
   'pie-chart': 'widgets/pie-chart.tsx',
   'fleet-table': 'widgets/fleet-table.tsx',
@@ -115,6 +116,9 @@ const SHARED_SOURCES = [
   // The fleet feed reads the per-device bar chart's `measurement` (what its seed must find) and
   // the title of the pane it shows a one-device widget bound to a group.
   'fleet-feed.tsx',
+  // The fleet total's request (target, measurement, maximum age) and statistic are read here, apart
+  // from the card that draws them.
+  'fleet-total-model.ts',
   // The aggregate feed reads the stat card's `sparkline`, to ask for the trend's buckets.
   'aggregate-feed.tsx',
   'reading-options.ts',
@@ -162,7 +166,8 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   actualMeasurement: ['command-button', 'command-slider', 'command-toggle'],
   timeBrush: ['timeseries-chart'],
   // binding-policy.ts: a stat card showing the latest reading takes the stored history as a seed.
-  stat: ['stat-card'],
+  stat: ['stat-card', 'fleet-total'],
+  fleetMaxAgeSeconds: ['fleet-total'],
   // binding-policy.ts and event-markers-feed.tsx read which markers the timeseries chart draws.
   markAlarms: ['timeseries-chart'],
   markAlarmsScope: ['timeseries-chart'],
@@ -483,6 +488,15 @@ const VALID: { [T in WidgetType]: WidgetOptions<T> } = {
     thresholds: [{ value: 90, level: 'major' }],
     sparkline: true,
     windowSeconds: 3600,
+  },
+  'fleet-total': {
+    title: 'Fuel on site',
+    measurement: 'fuel_l',
+    stat: 'sum',
+    precision: 0,
+    thresholds: [{ value: 90, level: 'major' }],
+    showBandLabel: true,
+    fleetMaxAgeSeconds: 900,
   },
   'bar-chart': { title: 'Readings', groupBy: 'device', measurement: 'temp_c', unit: 'C', precision: 1, sort: 'descending' },
   'pie-chart': { title: 'Share', unit: 'L', precision: 0, sort: 'ascending' },

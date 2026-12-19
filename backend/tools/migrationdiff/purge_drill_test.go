@@ -241,8 +241,8 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "user-management".iam_agent_policy_versions (id, tenant_id, version, document, origin, published_by) VALUES (?, ?, 1, '{}', 'TENANT', 'drill')`, base+21, tenant)
 	// An intent, its published version and its journal entry (automation). None has a foreign
 	// key, so each is reached by its own tenant column.
-	mustExec(t, db, `INSERT INTO "automation".intents (id, created_at, updated_at, tenant_id, token, name, owner, lifecycle, epoch, published_version) VALUES (?, now(), now(), ?, ?, 'drill', 'drill', 'SHADOW', 1, 1)`, base+30, tenant, tenant+"-intent")
-	mustExec(t, db, `INSERT INTO "automation".intent_versions (id, created_at, tenant_id, intent_id, version, spec, spec_digest, spec_schema, compiler_build, group_token, group_version, point_key, class, published_by) VALUES (?, now(), ?, ?, 1, '{}', 'sha256:drill', 1, 'drill', 'g', 1, 'k', 'SCHEDULE', 'drill')`, base+31, tenant, base+30)
+	mustExec(t, db, `INSERT INTO "automation".intents (id, created_at, updated_at, tenant_id, token, name, owner, lifecycle, epoch, published_version, draft_authors) VALUES (?, now(), now(), ?, ?, 'drill', 'drill', 'SHADOW', 1, 1, ?)`, base+30, tenant, tenant+"-intent", fmt.Sprintf("sha256:drill\n[%q]", tenant+"@example.test"))
+	mustExec(t, db, `INSERT INTO "automation".intent_versions (id, created_at, tenant_id, intent_id, version, spec, spec_digest, spec_schema, compiler_build, group_token, group_version, point_key, class, published_by, authors) VALUES (?, now(), ?, ?, 1, '{}', 'sha256:drill', 1, 'drill', 'g', 1, 'k', 'SCHEDULE', 'drill', ?)`, base+31, tenant, base+30, fmt.Sprintf("[%q]", tenant+"@example.test"))
 	mustExec(t, db, `INSERT INTO "automation".intent_events (id, tenant_id, intent_id, at, kind, actor) VALUES (?, ?, ?, now(), 'CREATED', ?)`, base+32, tenant, base+30, tenant+"@example.test")
 	mustExec(t, db, `INSERT INTO "automation".intent_runtime (intent_id, tenant_id, next_due_at) VALUES (?, ?, now())`, base+30, tenant)
 	mustExec(t, db, `INSERT INTO "automation".intent_plans (id, tenant_id, intent_id, version, epoch, claim_gen, mode, evaluated_at, inputs_digest, observation_digest, compiler_build, counts) VALUES (?, ?, ?, 1, 1, 1, 'SHADOW', now(), 'sha256:drill', 'sha256:drill', 'drill', '{}')`, base+33, tenant, base+30)
@@ -254,6 +254,11 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "automation".intent_configuration_counts
 	               (tenant_id, intent_id, requested_at, next_eligible_at, epoch, version)
 	             VALUES (?, ?, now(), now(), 1, 1)`, tenant, base+30)
+	mustExec(t, db, `INSERT INTO "automation".intent_actuation_policies
+	               (tenant_id, enabled, generation, installation, changed_at, changed_by)
+	             VALUES (?, true, 1, 'drill', now(), 'policy@example.test')`, tenant)
+	mustExec(t, db, `INSERT INTO "automation".intent_promotions (tenant_id, digest, evidence, reviews)
+	             VALUES (?, 'sha256:promotion-drill', '{}', '[]')`, tenant)
 
 	// 🔴 THE JOURNAL HAS TO BE SEEDED BY HAND, and until it was, this drill certified
 	// the ADR-077 retention without a single row to retain. Every other row here is
@@ -434,6 +439,13 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		VALUES ('drill-pod/1', -1, 0) ON CONFLICT DO NOTHING`)
 	require.Error(t, db.Exec(`INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence, tenant_id)
 		VALUES ('drill-pod/2', -1, 0, ?)`, victim).Error)
+	// The activation key registry belongs to the instance. Its NULL tenant marker is what lets a
+	// v1.18 user-management pod classify it and go on purging, and no purge may remove a key.
+	signerKey := strings.Repeat("a", 64)
+	mustExec(t, db, `INSERT INTO "user-management".iam_control_activation_signing_keys (key_id, public_key, active)
+		VALUES (?, decode(repeat('ab', 32), 'hex'), FALSE) ON CONFLICT DO NOTHING`, signerKey)
+	require.Error(t, db.Exec(`INSERT INTO "user-management".iam_control_activation_signing_keys (key_id, public_key, active, tenant_id)
+		VALUES (repeat('b', 64), decode(repeat('ab', 32), 'hex'), FALSE, ?)`, victim).Error)
 
 	// Materialize the telemetry the seed just wrote, so the continuous aggregate holds a
 	// physical copy of both tenants' buckets BEFORE the sweep runs. Without this the
@@ -522,6 +534,7 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		"route = 'inbound-events' AND generation = 1 AND tenant_id IS NULL"))
 	require.EqualValues(t, 1, count(t, db, `"event-management".replay_cutoffs`,
 		"route = 'drill-pod/1' AND generation = -1 AND tenant_id IS NULL"))
+	require.EqualValues(t, 1, count(t, db, `"user-management".iam_control_activation_signing_keys`, "key_id = ?", signerKey))
 	t.Logf("swept %d rows across %d tables", res.Rows, len(res.Tables))
 	assert.True(t, res.Complete(),
 		"no table in this schema is registered deferred any more, so the sweep has nothing left "+

@@ -10,12 +10,17 @@ New installs serve their host through **Traefik** and the Kubernetes **Gateway A
 `ingress-nginx`: the move is done in steps, and the host keeps answering throughout. A cluster with no
 `ingress-nginx` needs none of it; `dcctl install` puts Traefik alone on it.
 
-:::caution ingress-nginx is deprecated
-The Kubernetes project has retired `ingress-nginx`, and DeviceChain has deprecated it with it. From this release:
+:::caution Removed in v2.0
+The chart no longer renders Ingress objects, and `--ingress-controller nginx` is refused. A new instance is always served by Traefik and the Gateway API. The steps on this page are for an install that has **not** finished the move, and they must be run with a **v1.18** `dcctl`: v2.0 refuses a plain upgrade while the instance still has Ingress objects.
 
-- A **new cluster** is served by Traefik alone. (On an existing local cluster that has both controllers, a new instance is still served by `ingress-nginx` until it is removed.) `dcctl install` no longer installs `ingress-nginx` on a cluster that does not have it, the Helm chart's `ingress.controller` defaults to `gateway`, and the OpenTofu variable `enable_ingress_nginx` defaults to `false`.
-- An **existing install is not moved by a `dcctl` upgrade.** An instance served by `ingress-nginx` stays on it, still serving, and `dcctl upgrade` prints a deprecation warning each time until you do the steps below. A cluster that has `ingress-nginx` keeps it. This holds for installs made with `dcctl`. If you install the Helm chart directly, set `ingress.controller=nginx` before you upgrade the chart: the new default renders a Gateway and removes the Ingress objects, and with no Traefik on the cluster the host stops answering.
-- The `nginx` choice stays available for one more minor release so that you can move in your own time, and is then removed. Move before you upgrade to the release that removes it.
+- If the serving configuration is already ready and stays the same, v2.0 can also remove the Ingress objects with `dcctl upgrade --drop-legacy-ingress` after the checks below pass.
+- `--drop-legacy-ingress`, `dcctl install --remove-legacy-ingress` and `--aws-nlb nginx` are deprecated. An install that finished the move on v1.18 can still remove the old controller from v2.0.
+- Upgrading with Helm directly is guarded too: while the release still owns live Ingress objects, the chart refuses to render, because applying it would delete them. Finish the move first. To delete them on purpose, set `ingress.removeLegacyRoutes=true`; `--drop-legacy-ingress` sets it after its own checks.
+- **Before a pruning sync (Argo CD with prune, Flux, or any tool that renders without reading the cluster), run `kubectl -n dci-<instance> get ingress` yourself.** A chart cannot refuse what it cannot see: those tools render offline and the chart's guard sees nothing. If an Ingress object is listed, finish the move first. The chart prints this command in its notes. When Helm can read the cluster, an upgrade that has not set `ingress.removeLegacyRoutes` needs permission to `list` Ingress objects in the instance namespace; an install, and an upgrade that sets it, need none.
+- `dcctl` also counts every Ingress object that the revision Helm upgrades from names in its manifest (the deployed revision; when nothing is deployed, the latest failed or superseded one), so an edited or missing ownership annotation, or a failed upgrade that left a route out of the newest revision, cannot hide a route from it.
+- The drop needs more than a Ready certificate: the Gateway must be Programmed and every HTTPRoute of the instance Accepted by that exact Gateway, each condition written for the generation that is there now, and the GatewayClass the upgrade will apply (`ingress.gateway.className` from your overlay, else `traefik`) must exist and be Accepted. For a class or hostname change, use v1.18 dcctl to run `dcctl upgrade <provider> <instance> --ingress-controller auto` without `--drop-legacy-ingress`. Pass `--values <file>` containing `ingress.gateway.className` to change the class. To change the HTTP host, edit `spec.host` on `instances.core.devicechain.io/<instance>` first. This also updates the hostname on the retained Ingresses. To change the MQTT host, pass `--mqtt-host <host>`. Wait for Programmed and Accepted, verify TLS and traffic, and move DNS. Then run `dcctl upgrade <provider> <instance> --drop-legacy-ingress` with v1.18 dcctl before upgrading to v2.0. The v2.0 drop compares hosts by listener name and by route. The bounded DNS check warns on missing, unresolved or unmatched addresses. It skips a local cluster only if both front ends report loopback addresses.
+- A manual OpenTofu plan with `enable_ingress_nginx=true` requires a same-named Helm Secret record. The configuration can query Kubernetes for this record, but cannot inspect its own prior state to establish ownership, so a foreign release of that name can pass the plan check. Keep the setting false unless the selected state manages `module.ingress_nginx[0].helm_release.ingress_nginx`.
+- Whether an ingress-nginx is DeviceChain's is read from the OpenTofu state `dcctl` keeps for the cluster's prerequisites, not from a Helm release name (the upstream quick start uses the same release name and namespace). `dcctl install` passes `enable_ingress_nginx=true` only when that state tracks the release and the newest Helm revision is deployed. An ingress-nginx the state does not track is left exactly as it is, whatever it is called: the instance is served through the Gateway, and Traefik is reached on its NodePort on a local cluster, whose host ports 80/443 stay with your controller until you move them (the install report prints the port-forward that works meanwhile; on a cloud cluster Traefik has a load balancer of its own and nothing is contested). If the state tracks the release but the live release cannot be confirmed (its records are in another Helm storage, are not readable with your access, or are failed, pending or uninstalling), `dcctl install` stops and says why. It has applied nothing to ingress or the cluster prerequisites, but a cluster claim or the operator namespace may already exist, and OpenTofu's local working files may have been written. The advisory preflight cannot read that state: on a cluster that runs an ingress-nginx it reports the ingress-nginx chart repository as not checked. Immediately before applying cluster prerequisites, dcctl checks the active workspace and refuses to disable a tracked release unless the `--remove-legacy-ingress` checks passed.
 :::
 
 What each command does to a cluster that still has `ingress-nginx`:
@@ -33,7 +38,7 @@ What each command does to a cluster that still has `ingress-nginx`:
 - Know what is different at the edge. See [What changes at the edge](#ingress-cutover-differences).
 - If the instance gets its certificate from an ACME issuer (`ingress.tls.selfSigned: false` and a `ClusterIssuer`),
   read [Certificates from an ACME issuer](#ingress-cutover-acme): it needs a change after DNS has moved, not before.
-- Give `dcctl install` the settings the cluster was installed with, such as `--ha`, as well as the new `--version`,
+- Give `dcctl install` the settings the cluster was installed with, such as `--ha`,
   as for any [rolling upgrade](./releases-and-upgrades.md#rolling-upgrades).
 
 ## The steps {#ingress-cutover-steps}
@@ -41,14 +46,14 @@ What each command does to a cluster that still has `ingress-nginx`:
 1. **Install the new controller.** This leaves `ingress-nginx` serving.
 
    ```bash
-   dcctl install <provider> --version <new-version>
+   dcctl install <provider>
    ```
 
 2. **Upgrade each instance.** `--dry-run` first prints which front end the instance will have.
 
    ```bash
-   dcctl upgrade <provider> <instance> --version <new-version> --dry-run
-   dcctl upgrade <provider> <instance> --version <new-version>
+   dcctl upgrade <provider> <instance> --ingress-controller auto --dry-run
+   dcctl upgrade <provider> <instance> --ingress-controller auto
    ```
 
    The instance now has a Gateway named `devicechain` in its namespace (`dci-<instance>`), with an `http` and an
@@ -114,6 +119,8 @@ What each command does to a cluster that still has `ingress-nginx`:
 
    Do this for every instance on the cluster.
 
+   The drop refuses, with nothing changed, when the Gateway's certificate is not ready, and also when the Gateway names an https Secret that does not exist or holds no `tls.crt` and `tls.key` (one you supply yourself, with no cert-manager issuer). It then **warns**, and carries on, when DNS for the host still resolves to the ingress-nginx address or cannot be read from where you run it: check DNS before you confirm.
+
 7. **Remove `ingress-nginx`.**
 
    ```bash
@@ -141,7 +148,7 @@ A local (kind) cluster publishes a node's ports 80 and 443, and only one control
 
 On a local cluster there is no DNS to move: the browser reaches whichever controller holds the node's ports. Steps 3 and 4 (the external address and DNS) do not apply, and a plain `dcctl upgrade` already moves an instance that has Ingress objects into the window. Run steps 6 and 7 back to back: the host does not answer from `--drop-legacy-ingress` until the removal has handed the ports to Traefik, and expect a short gap while that happens.
 
-A **fresh** local cluster has no `ingress-nginx`, and Traefik holds the ports from the start. On a local cluster that has both, a **new** instance is served by `ingress-nginx` until the removal.
+A **fresh** local cluster has no `ingress-nginx`, and Traefik holds the ports from the start. On a local cluster that has both, a new instance is served by the Gateway, and Traefik answers on its NodePort until `--remove-legacy-ingress` hands it the ports.
 
 ### Several instances {#ingress-cutover-several}
 
@@ -157,7 +164,7 @@ A Gateway with no certificate answers `https` with the controller's default cert
 - **`dcctl install --remove-legacy-ingress`** checks the Gateway of every instance on the cluster, and names each one whose certificate is not `Ready`. Removing `ingress-nginx` does not change how those instances are served; the check keeps a broken Gateway certificate from going unnoticed until nothing else serves the host.
 - **An upgrade that leaves an instance on the Gateway alone** waits up to five minutes, and fails with the reason. The services are already up when it fails.
 
-A refusal ends with "Nothing has been changed". Fix what it names and **run the same command again**. The common causes:
+A refusal of an upgrade ends with "Nothing has been changed". (An install that refuses over ingress-nginx ownership says instead that nothing has been applied to ingress or the cluster prerequisites; a cluster claim or the operator namespace may already exist.) Fix what it names and **run the same command again**. The common causes:
 
 - **A Certificate exists for the Secret, but the Gateway does not control it.** cert-manager will not adopt a Certificate it did not create for the Gateway, so one left over from an Ingress, or made by hand, under the same Secret name leaves the Gateway with none. The message prints the command that deletes it (`kubectl -n dci-<instance> delete certificate <name>`); the Gateway's own is then created.
 - **No Certificate is created at all.** cert-manager's Gateway API support is not on, or it started before the Gateway API definitions existed. `kubectl -n cert-manager logs deploy/cert-manager` says. A `dcctl install` of this release turns it on.
@@ -191,34 +198,14 @@ The `parentRef` has no namespace, and one covers every instance: cert-manager cr
 
 ## Rolling back {#ingress-cutover-rollback}
 
-While `ingress-nginx` is still on the cluster, an instance can be put back on it:
-
-```bash
-dcctl upgrade <provider> <instance> --ingress-controller nginx
-```
-
-The choice is **recorded on the instance** and kept by every later upgrade, because an upgrade re-derives
-everything it renders and a rollback that a plain upgrade undid would be no rollback. `--ingress-controller gateway`
-records the other choice. `--ingress-controller auto` clears the record, and the instance is then decided from the
-cluster again: the Gateway where Traefik runs.
-
-- `nginx` needs `ingress-nginx` on the cluster, and `gateway` needs Traefik. Each is refused, with nothing changed,
-  when the controller it names is missing.
-- `--ingress-controller nginx` and `--drop-legacy-ingress` together are refused: one makes the Ingress objects the
-  only front end and the other stops rendering them.
-- If DNS already points at Traefik, point it back at `ingress-nginx`'s address: the rollback removes the Gateway.
-- Once `ingress-nginx` has been removed there is no rollback to it, and an install does not bring a removed
-  controller back.
+On v1.18, while `ingress-nginx` is still on the cluster, an instance can be put back on it with `--ingress-controller nginx`. From v2.0 that choice is refused, with nothing changed, and the refusal names `--ingress-controller gateway`: the chart has no Ingress objects to roll back to. If DNS already points at Traefik, finish the move; if you must go back, do it on v1.18 before you upgrade.
 
 ## What changes at the edge {#ingress-cutover-differences}
 
 The Gateway serves the same hosts, paths and backends as the Ingress objects did. What differs is who configures
 the edge:
 
-- **Annotations no longer apply.** `ingress.className`, `ingress.annotations` and `ingress.uploadMaxBodySize` in a
-  [values overlay](./tuning-an-instance.md) belong to the Ingress objects. On an instance served by the Gateway
-  alone, a value you type for them in a run is **refused**, and one the instance already recorded is dropped from
-  the render with a warning and kept in the record, so it applies again under `--ingress-controller nginx`.
+- **Annotations no longer apply.** `ingress.className`, `ingress.annotations`, `ingress.uploadMaxBodySize` and `ingress.legacy` are gone from the chart. A value you type for them in a run is **refused**, and one the instance already recorded is dropped from the render with a warning.
 - **Uploads are not capped or buffered.** Traefik streams the request body, and the update service enforces its
   own ceiling. Traefik's read timeout bounds the **whole request**, body included, so it is derived from the
   largest artifact the cluster accepts: the OpenTofu variable `traefik_max_artifact_bytes`, 512 MiB by default,

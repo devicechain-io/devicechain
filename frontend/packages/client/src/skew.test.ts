@@ -66,6 +66,45 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('keeps an existing widget read alive when the initiating card leaves', async () => {
+  const controller = new AbortController();
+  let release!: (response: Response) => void;
+  let started!: () => void;
+  const startedDiscovery = new Promise<void>((resolve) => { started = resolve; });
+  const fetcher = vi.fn((_url: string, init: RequestInit) => {
+    if (init.method === 'OPTIONS') {
+      return new Promise<Response>((resolve, reject) => {
+        release = resolve;
+        init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        started();
+      });
+    }
+    return Promise.resolve(new Response(JSON.stringify({ data: { ok: true } })));
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const card = gql('device-state', readOk, { t: 'card' }, { signal: controller.signal });
+  const cardResult = Promise.allSettled([card]);
+  await startedDiscovery;
+  const existing = gql('device-state', readOk, { t: 'existing' });
+  const existingResult = Promise.allSettled([existing]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  controller.abort();
+  release(new Response(JSON.stringify({ format: 1, schema: OLD_SDL })));
+  expect(await existingResult).toEqual([{ status: 'fulfilled', value: { ok: true } }]);
+  expect(fetcher.mock.calls.filter(([, init]) => init.method === 'OPTIONS')).toHaveLength(1);
+  await cardResult;
+});
+
+it('cancels the card wait while schema discovery is still pending', async () => {
+  const controller = new AbortController();
+  vi.stubGlobal('fetch', vi.fn(() => {
+    controller.abort();
+    return new Promise(() => {});
+  }));
+  await expect(gql('device-state', readOk, { t: 'card' }, { signal: controller.signal })).rejects.toMatchObject({ status: 0 });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 describe('a newer console against an older instance', () => {
   it('refuses a selection the instance does not serve, and sends nothing', async () => {
     const inst = instance({ sdl: OLD_SDL });

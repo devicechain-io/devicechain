@@ -174,6 +174,21 @@ func (c *Coordinator) census(ctx context.Context, tenant string, revision int64)
 	return c.scan(ctx, tenant, strconv.FormatInt(revision, 10))
 }
 
+// signerBlockers reports why this operation could not sign its first receipt. Only an armed
+// build asks: while enforcement is off the answer is the same as without a signer.
+func (c *Coordinator) signerBlockers(ctx context.Context, census claimreadiness.Census) ([]cj.ReadinessBlocker, error) {
+	blockers := census.IssuerBlockers()
+	switch err := c.keys.Check(ctx); {
+	case errors.Is(err, claimreadiness.ErrKeyMissing):
+		blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "ACTIVATION_KEY_MISSING"})
+	case errors.Is(err, claimreadiness.ErrKeyUnreadable):
+		blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "ACTIVATION_KEY_UNREADABLE"})
+	case err != nil:
+		return nil, err
+	}
+	return blockers, nil
+}
+
 func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlStatus, error) {
 	reason, err := controlAuditReason(in.Actor, in.Reason)
 	if err != nil {
@@ -217,6 +232,13 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		blockers := census.ActivationBlockers()
 		if !c.armed() {
 			blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "ENFORCEMENT_UNAVAILABLE"})
+		}
+		if c.armed() {
+			signer, err := c.signerBlockers(ctx, census)
+			if err != nil {
+				return nil, err
+			}
+			blockers = append(blockers, signer...)
 		}
 		if len(blockers) > 0 {
 			return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: "BLOCKED", Target: in.Target, Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision, Blockers: blockers}, nil

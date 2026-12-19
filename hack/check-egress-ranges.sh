@@ -285,10 +285,37 @@ assert_no_render_context_branches() {
       END { if (matches == 1 && line) print line }
     ' "$affinity_job")" || return 2
   fi
+  # ingress-handoff-guard.yaml refuses an upgrade that would prune live Ingress objects. It emits no
+  # resources, so no egress rule can sit behind it, and an offline render sees no objects and renders
+  # (TestTheChartRefusesToPruneLiveIngressesUnlessToldTo, TestTheGuardListsIngressesOnlyOnAnUnacknowledgedUpgrade).
+  # The exemption is ONE expression: the lookup, matched whole. Its two reads of .Release (the upgrade
+  # gate and the release-ownership comparison) are not exempted from the scan: they are held to the
+  # two exact lines the guard needs, in a file that renders no object (a `kind:` in it fails), and only
+  # then set aside below. Any other use, in that file or any other, still fails.
+  local guard="$chart_dir/templates/ingress-handoff-guard.yaml" guard_hits=
+  local guard_if='{{- if and .Release.IsUpgrade (not .Values.ingress.removeLegacyRoutes) -}}'
+  local guard_own='{{- if and (eq (get $a "meta.helm.sh/release-name") $.Release.Name) (eq (get $a "meta.helm.sh/release-namespace") $.Release.Namespace) -}}'
+  if [ -f "$guard" ]; then
+    local seen
+    seen="$(grep -E '\.Release\b' "$guard" | sort)" || true
+    if [ "$seen" != "$(printf '%s\n%s\n' "$guard_if" "$guard_own" | sort)" ] || grep -qE '^\s*kind:' "$guard"; then
+      echo "ingress-handoff-guard.yaml uses the render context beyond its two required checks, or renders an object:" >&2
+      echo "$seen" | sed 's/^/  /' >&2
+      return 1
+    fi
+    guard_hits="$(grep -nE '\.Release\b' "$guard" | sed 's/^\([0-9]*\):\(.*\)$/\1:\2/')"
+  fi
   hits="$(grep -rnE '\.Release\b|\.Capabilities\b|\blookup\b' "$chart_dir/templates/" |
+    grep -vE '/ingress-handoff-guard\.yaml:[0-9]+:\{\{- \$live := lookup "networking\.k8s\.io/v1" "Ingress" \(include "devicechain\.instanceNamespace" \.\) "" -\}\}$' |
     grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)|\$copy := lookup "v1" "Secret" \$ns \$c\.name|\$mount := lookup "v1" "Secret" \$ns \$mountName|\$live := lookup "v1" "Secret" \$ns \$name) -\}\}$' || true)"
   if [ -n "$upgrade_line" ]; then
     hits="$(grep -vxF -- "$affinity_job:$upgrade_line:$upgrade_value" <<<"$hits" || true)"
+  fi
+  if [ -n "$guard_hits" ]; then
+    local gl
+    while IFS= read -r gl; do
+      hits="$(grep -vxF -- "$guard:$gl" <<<"$hits" || true)"
+    done <<<"$guard_hits"
   fi
   if [ -n "$hits" ]; then
     echo "The egress policy template branches on render CONTEXT, which the golden cannot see:" >&2
@@ -591,6 +618,32 @@ self_test() {
     return 1
   fi
   echo "==> self-test: a render-context branch in any template is detected"
+
+  # Arm 7: the exemption is the guard's three lines, not its file. A fourth use of the render context
+  # in the same template is detected.
+  dir="$(tampered_chart '$a {{- if .Release.IsInstall }}{{- end -}}' templates/ingress-handoff-guard.yaml)"; record_tamper "$dir"
+  if ! grep -q 'Release.IsInstall' "$dir/templates/ingress-handoff-guard.yaml"; then
+    echo "SELF-TEST FAILED: the guard-file tamper did not take effect" >&2
+    return 1
+  fi
+  if run_against "$dir" > /dev/null 2>&1; then
+    echo "SELF-TEST FAILED: a render-context branch added to the exempt guard file was not detected" >&2
+    return 1
+  fi
+  echo "==> self-test: the guard's exemption does not cover its whole file"
+
+  # Arm 8: the exemption is the lookup EXPRESSION. A second lookup in the guard file, or a resource
+  # rendered from it, is detected.
+  dir="$(tampered_chart '$a {{- $other := lookup "v1" "Secret" "ns" "" -}}' templates/ingress-handoff-guard.yaml)"; record_tamper "$dir"
+  if ! grep -q 'lookup "v1" "Secret" "ns"' "$dir/templates/ingress-handoff-guard.yaml"; then
+    echo "SELF-TEST FAILED: the second-lookup tamper did not take effect" >&2
+    return 1
+  fi
+  if run_against "$dir" > /dev/null 2>&1; then
+    echo "SELF-TEST FAILED: a second lookup in the exempt guard file was not detected" >&2
+    return 1
+  fi
+  echo "==> self-test: only the guard's own lookup is exempt"
 
   self_test_affinity_upgrade_exemption
 }

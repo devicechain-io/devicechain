@@ -68,6 +68,7 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
   const precision = optNumber(widget.options, 'precision');
   const title = optString(widget.options, 'title') ?? reading.name;
   const wantsTrend = optBoolean(widget.options, 'sparkline');
+  const polarity = optString(widget.options, 'deltaPolarity');
 
   const card = (
     <WidgetFrame title={title} sampleTime={stat === 'last' ? (reading.kind === 'value' ? reading.time ?? null : null) : undefined}>
@@ -90,7 +91,7 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
                 waitMs={reading.reason === 'noReadings' ? 0 : undefined}
               />
             );
-            return data.comparison ? <div>{empty}<PeriodDelta comparison={data.comparison} /></div> : empty;
+            return data.comparison ? <div>{empty}<PeriodDelta comparison={data.comparison} polarity={polarity} /></div> : empty;
           }
           return <LevelEmpty message={emptyMessage(reading, strings)} />;
         }
@@ -172,7 +173,7 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
             >
               {caption(reading, strings.stats)}
             </div>
-            {data.comparison && <PeriodDelta comparison={data.comparison} precision={isCount ? 0 : precision} unit={isCount ? undefined : unit} />}
+            {data.comparison && <PeriodDelta comparison={data.comparison} polarity={polarity} precision={isCount ? 0 : precision} unit={isCount ? undefined : unit} />}
           </div>
         );
       }}

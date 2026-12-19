@@ -57,6 +57,12 @@ type tofuExec struct {
 	// planned is the identity of the cluster the last Plan was made against, so applying
 	// that saved plan can be refused if the cluster dcctl now reaches is another one.
 	planned string
+	// beforeApply, when set, runs before EVERY apply attempt this runner makes: the first, each
+	// chart-download retry and the CloudNativePG retry (which is another Apply call). An error from it
+	// stops that attempt, and nothing has been applied by it.
+	beforeApply func(context.Context) error
+	// nginxFence remembers what the install's ingress-nginx checks saw in this runner's workspace.
+	nginxFence *ingressNginxFence
 	// parked is set once a command has been abandoned (runUntilAbandoned). It may
 	// still drain inherited pipes, so never attach another observer to this runner:
 	// late output could belong to the abandoned apply. See Apply.
@@ -432,12 +438,19 @@ func (t *tofuExec) Apply(ctx context.Context, opts ...applyOption) error {
 		opts = append(append([]applyOption(nil), opts...),
 			applyVar("kubeconfig_path="+p.Path), applyVar("kubeconfig_context="+p.Context))
 	}
-	// 🔴 FROM HERE THE STAGE MAY HAVE CHANGED THE CLUSTER, whatever happens next. An
-	// apply interrupted, failed or abandoned may have applied part of its plan, so a
-	// stop from now on can never be reported as having changed nothing.
 	run := runFrom(ctx)
-	run.mayChange()
 	attempt := func() error {
+		// The state this attempt would act on is judged here, at the one place every attempt passes,
+		// so a retry cannot apply what the first attempt's check never saw.
+		if t.beforeApply != nil {
+			if err := t.beforeApply(ctx); err != nil {
+				return err
+			}
+		}
+		// 🔴 FROM HERE THE STAGE MAY HAVE CHANGED THE CLUSTER, whatever happens next. An
+		// apply interrupted, failed or abandoned may have applied part of its plan, so a
+		// stop from now on can never be reported as having changed nothing.
+		run.mayChange()
 		if p := run.tofuProgress(); p != nil && !t.parked {
 			return t.applyObserved(ctx, p, opts)
 		}

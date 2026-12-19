@@ -73,6 +73,7 @@ export interface GaugeChartOptions {
 ```ts
 export interface LineChartOptions {
     measurements?: string[];
+    legendLabels?: Readonly<Record<string, string>>;
     unit?: string;
     precision?: number;
     thresholds?: readonly Threshold[];
@@ -457,6 +458,7 @@ export type FlashDirection = 'up' | 'down' | null;
 export declare function FlashValue(props: {
     value: number | null | undefined;
     precision?: number;
+    unit?: string;
     enabled: boolean;
     identity?: string | number;
     baseColor?: string;
@@ -1052,6 +1054,7 @@ export declare function WidgetSelectProvider(props: {
 ```ts
 export declare function WidgetSubjectProvider(props: {
     label: string | undefined;
+    token?: string;
     children: ReactNode;
 }): import("react").JSX.Element;
 ```

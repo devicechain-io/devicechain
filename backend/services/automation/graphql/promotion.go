@@ -1,0 +1,181 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package graphql
+
+import (
+	"context"
+	"strconv"
+	"time"
+
+	"github.com/devicechain-io/dc-automation/model"
+	"github.com/devicechain-io/dc-microservice/auth"
+)
+
+var promotionPolicyAuthorities = []auth.Authority{auth.IntentActuationPolicy}
+
+func (r *SchemaResolver) IntentActuationPolicy(ctx context.Context) (*IntentActuationPolicyResolver, error) {
+	api, err := r.intentReader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := api.IntentActuationPolicy(ctx)
+	return &IntentActuationPolicyResolver{policy}, err
+}
+
+func (r *SchemaResolver) SetIntentActuationPolicy(ctx context.Context, args struct{ Enabled bool }) (*IntentActuationPolicyResolver, error) {
+	rule := stopsOnly
+	if args.Enabled {
+		rule = boundaryRequired
+	}
+	api, actor, err := r.intentWriter(ctx, rule, promotionPolicyAuthorities)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := api.SetIntentActuationPolicy(ctx, args.Enabled, actor)
+	return &IntentActuationPolicyResolver{policy}, err
+}
+
+func (r *SchemaResolver) PreviewIntentActivation(ctx context.Context, args struct {
+	Token          string
+	Version        int32
+	ApprovalDigest *string
+}) (*IntentActivationPreviewResolver, error) {
+	if _, err := r.intentCaller(ctx, auth.IntentRead, auth.DeviceRead); err != nil {
+		return nil, err
+	}
+	api, err := r.api()
+	if err != nil {
+		return nil, err
+	}
+	if args.ApprovalDigest != nil {
+		approval, err := api.IntentApproval(ctx, args.Token, args.Version, *args.ApprovalDigest)
+		if err != nil {
+			return nil, err
+		}
+		return &IntentActivationPreviewResolver{digest: approval.Digest, evidence: approval.Evidence,
+			approval: &IntentApprovalResolver{approval}}, nil
+	}
+	preview, err := api.PreviewIntentActivation(ctx, args.Token, args.Version)
+	return &IntentActivationPreviewResolver{digest: preview.Digest, evidence: preview.Evidence}, err
+}
+
+func (r *SchemaResolver) RequestIntentActivation(ctx context.Context, args struct {
+	Token          string
+	Version        int32
+	EvidenceDigest string
+	Renew          bool
+}) (*IntentApprovalResolver, error) {
+	api, actor, err := r.intentWriter(ctx, boundaryRequired, writeAuthorities, auth.DeviceRead)
+	if err != nil {
+		return nil, err
+	}
+	out, err := api.RequestIntentActivation(ctx, args.Token, args.Version, args.EvidenceDigest, actor, args.Renew)
+	return &IntentApprovalResolver{out}, err
+}
+
+func (r *SchemaResolver) ApproveIntentActivation(ctx context.Context, args struct {
+	Token          string
+	Version        int32
+	ApprovalDigest string
+	Round          int32
+}) (*IntentApprovalResolver, error) {
+	api, _, err := r.intentWriter(ctx, boundaryRequired, []auth.Authority{auth.FleetOperate}, auth.IntentRead, auth.DeviceRead, auth.DeviceWrite)
+	if err != nil {
+		return nil, err
+	}
+	out, err := api.ApproveIntentActivation(ctx, args.Token, args.Version, args.ApprovalDigest, args.Round)
+	return &IntentApprovalResolver{out}, err
+}
+
+func (r *SchemaResolver) RevokeIntentApproval(ctx context.Context, args struct {
+	Token          string
+	ApprovalDigest string
+}) (*IntentApprovalResolver, error) {
+	api, actor, err := r.intentWriter(ctx, stopsOnly, writeAuthorities)
+	if err != nil {
+		return nil, err
+	}
+	out, err := api.RevokeIntentApproval(ctx, args.Token, args.ApprovalDigest, actor)
+	return &IntentApprovalResolver{out}, err
+}
+
+type IntentActuationPolicyResolver struct{ policy model.IntentActuationPolicy }
+
+func (r *IntentActuationPolicyResolver) Enabled() bool          { return r.policy.Enabled }
+func (r *IntentActuationPolicyResolver) ActivationServed() bool { return ActivationServed }
+
+type IntentActivationPreviewResolver struct {
+	digest   string
+	evidence model.PromotionEvidence
+	approval *IntentApprovalResolver
+}
+
+func (r *IntentActivationPreviewResolver) Digest() string { return r.digest }
+func (r *IntentActivationPreviewResolver) Version() int32 { return r.evidence.Subject.Version }
+func (r *IntentActivationPreviewResolver) Epoch() string {
+	return strconv.FormatInt(r.evidence.Subject.Epoch, 10)
+}
+func (r *IntentActivationPreviewResolver) SpecDigest() string { return r.evidence.Subject.SpecDigest }
+func (r *IntentActivationPreviewResolver) CompilerBuild() string {
+	return r.evidence.Subject.CompilerBuild
+}
+func (r *IntentActivationPreviewResolver) ObservationDigest() string {
+	return r.evidence.Subject.ObservationDigest
+}
+func (r *IntentActivationPreviewResolver) CohortSize() int32 { return r.evidence.Subject.CohortSize }
+func (r *IntentActivationPreviewResolver) RequiredApprovals() int32 {
+	return r.evidence.Subject.RequiredApprovals
+}
+func (r *IntentActivationPreviewResolver) MaxDevicesPerWave() int32 {
+	return r.evidence.Subject.MaxDevicesPerWave
+}
+func (r *IntentActivationPreviewResolver) MaxWavesPerHour() int32 {
+	return r.evidence.Subject.MaxWavesPerHour
+}
+func (r *IntentActivationPreviewResolver) MaxOpenWaves() int32 {
+	return r.evidence.Subject.MaxOpenWaves
+}
+func (r *IntentActivationPreviewResolver) Approval() *IntentApprovalResolver { return r.approval }
+func (r *IntentActivationPreviewResolver) ShadowReport() *IntentShadowReportResolver {
+	return &IntentShadowReportResolver{m: &r.evidence.Report}
+}
+
+type IntentApprovalResolver struct{ receipt model.IntentPromotion }
+
+func (r *IntentApprovalResolver) Digest() string      { return r.receipt.Digest }
+func (r *IntentApprovalResolver) Version() int32      { return r.receipt.Evidence.Subject.Version }
+func (r *IntentApprovalResolver) Round() int32        { return r.receipt.Round }
+func (r *IntentApprovalResolver) State() string       { return r.receipt.State }
+func (r *IntentApprovalResolver) RequestedBy() string { return r.receipt.RequestedBy }
+func (r *IntentApprovalResolver) RequestedAt() string { return rfc3339(r.receipt.RequestedAt) }
+func (r *IntentApprovalResolver) ReviewBy() string    { return rfc3339(r.receipt.ReviewBy) }
+func (r *IntentApprovalResolver) Reviewers() []string { return r.receipt.Reviewers }
+
+func (r *IntentApprovalResolver) ExpiresAt() *string { return promotionTime(r.receipt.ExpiresAt) }
+func (r *IntentApprovalResolver) RevokedAt() *string { return promotionTime(r.receipt.RevokedAt) }
+
+func (r *IntentApprovalResolver) StandingCheckedAt() *string {
+	return promotionTime(r.receipt.StandingCheckedAt)
+}
+
+func (r *IntentApprovalResolver) PriorApproval() *IntentPriorApprovalResolver {
+	if r.receipt.PriorApproval == nil {
+		return nil
+	}
+	return &IntentPriorApprovalResolver{prior: *r.receipt.PriorApproval}
+}
+
+type IntentPriorApprovalResolver struct{ prior model.PriorIntentApproval }
+
+func (r *IntentPriorApprovalResolver) Round() int32        { return r.prior.Round }
+func (r *IntentPriorApprovalResolver) ExpiresAt() string   { return rfc3339(r.prior.ExpiresAt) }
+func (r *IntentPriorApprovalResolver) Reviewers() []string { return r.prior.Reviewers }
+
+func promotionTime(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := rfc3339(*t)
+	return &s
+}

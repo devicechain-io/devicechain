@@ -166,6 +166,9 @@ func listPods(ctx context.Context, client *http.Client, endpoint, token string) 
 // evidence (Trusted). Without a catalogue, the census cannot attest anything: owners are
 // trusted as they always were, and nothing is cleared. A catalogue that does not attest this
 // pod (self) as user-management is not this release's, and is treated as absent.
+//
+// user-management is listed too, for Census.IssuerBlockers. It is never probed. Its Trusted
+// means attested by the catalogue, so without one no user-management pod is trusted.
 func classifyPods(instance, configSecret, self string, catalogue *releasecatalogue.Catalogue, pods []pod) map[string][]Writer {
 	type assessed struct {
 		origins  map[string]bool
@@ -191,7 +194,7 @@ func classifyPods(instance, configSecret, self string, catalogue *releasecatalog
 	shared := func(name string) bool {
 		return name != "" && (name == configSecret || name == configName || strings.HasPrefix(name, configName+"-mount-"))
 	}
-	for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery} {
+	for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery, controljournal.UserManagement} {
 		owner := func(i int) bool {
 			p := pods[i]
 			if p.Metadata.Labels["devicechain.io/instance"] == instance && p.Metadata.Labels["devicechain.io/functional-area"] == area {
@@ -233,7 +236,8 @@ func classifyPods(instance, configSecret, self string, catalogue *releasecatalog
 				continue
 			}
 			writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isOwner,
-				Trusted: isOwner && (catalogue == nil || (assessments[i].attested && assessments[i].origins[area]))}
+				Trusted: isOwner && ((catalogue == nil && area != controljournal.UserManagement) ||
+					(assessments[i].attested && assessments[i].origins[area]))}
 			// An uncleared writer for the other store still blocks through shared
 			// credentials. Never send it this area's evidence token.
 			ownerArea := p.Metadata.Labels["devicechain.io/functional-area"]
