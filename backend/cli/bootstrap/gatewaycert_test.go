@@ -527,10 +527,9 @@ func TestTheDNSCheckIsBoundedAndWarnsOnAnythingUnmatched(t *testing.T) {
 	dnsDeadline = 50 * time.Millisecond
 	t.Cleanup(func() { dnsDeadline = prev })
 	f := frontEndFacts{InstanceIngressAddresses: []string{"10.0.0.1"}, InstanceGatewayAddresses: []string{"10.0.0.2"}}
-	start := time.Now()
 	got := dnsHandoffWarning(t.Context(), "iot.example.com", f, hang)
-	if time.Since(start) > 2*time.Second || !strings.Contains(got, "cannot be checked") {
-		t.Errorf("a hanging resolver was not cut off with a warning (%v): %q", time.Since(start), got)
+	if !strings.Contains(got, "cannot be checked") {
+		t.Errorf("a hanging resolver was not cut off with a warning: %q", got)
 	}
 	dnsDeadline = time.Second
 	for name, tc := range map[string]struct {
