@@ -376,6 +376,39 @@ func frontEndFactsFrom(classes []networkingv1.IngressClass, ings []networkingv1.
 	return f
 }
 
+// checkInstallCutover keeps the v1.18 operator available while an instance still
+// needs it to add a Gateway. Once both fronts exist, v2 can check and finish the drop.
+func checkInstallCutover(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, cfg *action.Configuration, instance string) error {
+	ns := InstanceNamespace(instance)
+	gw, err := getGatewayAPIObject(ctx, dyn, gatewayGVR, ns, instanceGatewayName)
+	if err != nil {
+		return fmt.Errorf("checking the Gateway for instance %q: %w", instance, err)
+	}
+	if gw != nil && gw.GetDeletionTimestamp() == nil {
+		return nil
+	}
+	live, err := typed.NetworkingV1().Ingresses(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("listing Ingresses in %s: %w", ns, err)
+	}
+	if len(live.Items) == 0 {
+		return nil
+	}
+	rel, err := upgradeBaseRelease(cfg, helmReleaseNameFor(instance))
+	if err != nil {
+		return fmt.Errorf("checking the deployed release for instance %q: %w", instance, err)
+	}
+	if rel == nil {
+		return fmt.Errorf("the release for instance %q disappeared while checking v2 operator entry", instance)
+	}
+	facts := frontEndFactsFrom(nil, live.Items, false, nil, instance, false)
+	markManifestIngresses(&facts, live.Items, ingressNamesInManifest(rel.Manifest, ns))
+	if facts.InstanceHasIngress {
+		return &ErrCutoverUnfinished{Instance: instance, Reason: "it has no Gateway yet"}
+	}
+	return nil
+}
+
 // readFrontEndFacts reads what the cluster runs and what the instance has. Indirected, like
 // the other cluster reads, so the settle step can be driven without a cluster.
 //
@@ -487,14 +520,14 @@ var deployedChartRouteNames = func(ctx context.Context, kubeContext, instance st
 		return nil, fmt.Errorf("reading the instance's deployed release: %w", err)
 	}
 	if rel == nil {
-		return nil, nil
+		return []string{}, nil
 	}
 	return namesInManifest(rel.Manifest, "HTTPRoute"), nil
 }
 
 // namesInManifest lists the objects of one kind a rendered manifest names, sorted.
 func namesInManifest(manifest, kind string) []string {
-	var names []string
+	names := []string{}
 	for _, doc := range strings.Split(manifest, "\n---") {
 		var o struct {
 			Kind     string `json:"kind"`
@@ -780,7 +813,14 @@ func exposureCertainlyLocal(kubeContext string, f frontEndFacts) bool {
 //
 // A rehearsal that cannot read the cluster says so and carries on, like the rest of the settle.
 func refuseDropWithoutGatewayCertificate(ctx context.Context, st *State) error {
-	vs, err := readGatewayCertificates(ctx, st.KubeContext, st.Instance)
+	chartRoutes, err := deployedChartRouteNames(ctx, st.KubeContext, st.Instance)
+	if err != nil {
+		if !st.DryRun {
+			return err
+		}
+		out(ctx).println(color.YellowString("  warning: could not read the deployed release's routes (%v); this rehearsal cannot compare them.", err))
+	}
+	vs, err := readGatewayCertificates(ctx, st.KubeContext, st.Instance, chartRoutes)
 	if err != nil {
 		if st.DryRun {
 			out(ctx).println(color.YellowString("  warning: could not read the Gateway's certificate (%v); "+
@@ -788,13 +828,6 @@ func refuseDropWithoutGatewayCertificate(ctx context.Context, st *State) error {
 			return nil
 		}
 		return err
-	}
-	chartRoutes, err := deployedChartRouteNames(ctx, st.KubeContext, st.Instance)
-	if err != nil {
-		if !st.DryRun {
-			return err
-		}
-		out(ctx).println(color.YellowString("  warning: could not read the deployed release's routes (%v); this rehearsal cannot compare them.", err))
 	}
 	if err := refuseAChangeOfServingGateway(st, vs, chartRoutes); err != nil {
 		return err
@@ -886,13 +919,15 @@ func refuseAChangeOfServingGateway(st *State, vs []gatewayCertVerdict, chartRout
 		}
 		// Only the chart's own routes are compared, by name, live against what the deployed release names:
 		// a route of the operator's is neither judged nor allowed to stand in for a chart route that is gone.
-		for _, name := range chartRoutes {
-			hosts, live := v.HTTPRouteHosts[name]
-			switch {
-			case !live:
-				changes = append(changes, fmt.Sprintf("HTTPRoute %s, which the deployed release names, is missing on the cluster", name))
-			case !slices.Equal(hosts, []string{host}):
-				changes = append(changes, fmt.Sprintf("HTTPRoute %s hosts become %q (were %q)", name, []string{host}, hosts))
+		if v.HTTPRouteHosts != nil {
+			for _, name := range chartRoutes {
+				hosts, live := v.HTTPRouteHosts[name]
+				switch {
+				case !live:
+					changes = append(changes, fmt.Sprintf("HTTPRoute %s, which the deployed release names, is missing on the cluster", name))
+				case !slices.Equal(hosts, []string{host}):
+					changes = append(changes, fmt.Sprintf("HTTPRoute %s hosts become %q (were %q)", name, []string{host}, hosts))
+				}
 			}
 		}
 		if !slices.Equal(v.MQTTRouteHosts, mqttHosts) {
@@ -1272,7 +1307,7 @@ func settleClusterFrontEnd(ctx context.Context, st *State, typed kubernetes.Inte
 	if st.RemoveLegacyIngress && slices.Contains(plan.Vars, "allow_ingress_nginx_removal=true") {
 		// 🔴 EVERY INSTANCE ON THE CLUSTER, not only the one named: the controller is shared, and an
 		// instance whose Gateway has no certificate yet is one removing it leaves with nothing.
-		vs, err := readGatewayCertificates(ctx, st.KubeContext, "")
+		vs, err := readGatewayCertificates(ctx, st.KubeContext, "", nil)
 		if err != nil {
 			return err
 		}
@@ -1489,6 +1524,7 @@ type gatewayCertVerdict struct {
 	// HTTPRoute of the instance is not Accepted by it, or it has none. Read for one instance only.
 	NotServing string
 	// Live hostnames are keyed by listener and route so distinct HTTP and MQTT names can coexist.
+	// A nil HTTPRouteHosts means the routes could not be judged. An empty map records their absence.
 	ClassName      string
 	ListenerHosts  map[string]string
 	HTTPRouteHosts map[string][]string
@@ -1497,16 +1533,16 @@ type gatewayCertVerdict struct {
 
 // readGatewayCertificates reads the Gateway certificate verdict of one instance, or of every
 // instance on the cluster when instance is empty. Indirected like the other cluster reads.
-var readGatewayCertificates = func(ctx context.Context, kubeContext, instance string) ([]gatewayCertVerdict, error) {
+var readGatewayCertificates = func(ctx context.Context, kubeContext, instance string, chartRoutes []string) ([]gatewayCertVerdict, error) {
 	dyn, _, _, err := kubeClients(kubeContext)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to the cluster to read the Gateway's certificate: %w", err)
 	}
-	return gatewayCertificatesFrom(ctx, dyn, instance)
+	return gatewayCertificatesFrom(ctx, dyn, instance, chartRoutes)
 }
 
 // gatewayCertificatesFrom is readGatewayCertificates' read, over a client.
-func gatewayCertificatesFrom(ctx context.Context, dyn dynamic.Interface, instance string) ([]gatewayCertVerdict, error) {
+func gatewayCertificatesFrom(ctx context.Context, dyn dynamic.Interface, instance string, chartRoutes []string) ([]gatewayCertVerdict, error) {
 	var gws []unstructured.Unstructured
 	if instance != "" {
 		obj, err := getGatewayAPIObject(ctx, dyn, gatewayGVR, InstanceNamespace(instance), instanceGatewayName)
@@ -1594,7 +1630,7 @@ func gatewayCertificatesFrom(ctx context.Context, dyn dynamic.Interface, instanc
 			}
 		}
 		if instance != "" {
-			why, hosts, err := gatewayNotServing(ctx, dyn, g)
+			why, hosts, err := gatewayNotServing(ctx, dyn, g, chartRoutes)
 			if err != nil {
 				return nil, err
 			}
@@ -1639,12 +1675,16 @@ func routeParentIsGateway(pm map[string]interface{}, routeNamespace string, g *u
 
 // gatewayNotServing says why an instance's Gateway would not serve its host once the Ingress objects
 // are gone, or "", and the hostnames its HTTPRoutes carry. A Ready certificate says nothing about
-// that: the Gateway has to be Programmed by the controller, and every HTTPRoute of the instance
+// that: the Gateway has to be Programmed by the controller, and every HTTPRoute named by the chart
 // Accepted by exactly this Gateway, each condition written for the generation that is there now.
-func gatewayNotServing(ctx context.Context, dyn dynamic.Interface, g *unstructured.Unstructured) (string, map[string][]string, error) {
+func gatewayNotServing(ctx context.Context, dyn dynamic.Interface, g *unstructured.Unstructured, chartRoutes []string) (string, map[string][]string, error) {
 	conds, _, _ := unstructured.NestedSlice(g.Object, "status", "conditions")
 	if !conditionCurrentTrue(conds, "Programmed", g.GetGeneration()) {
 		return fmt.Sprintf("the Gateway %s is not Programmed for its current configuration: no controller is serving it", g.GetName()), nil, nil
+	}
+	// A rehearsal without a readable release can still judge the Gateway and certificate.
+	if chartRoutes == nil {
+		return "", nil, nil
 	}
 	routes, err := dyn.Resource(httpRouteGVR).Namespace(g.GetNamespace()).List(ctx, metav1.ListOptions{})
 	switch {
@@ -1654,12 +1694,12 @@ func gatewayNotServing(ctx context.Context, dyn dynamic.Interface, g *unstructur
 	default:
 		return "", nil, fmt.Errorf("listing HTTPRoutes in %s: %w", g.GetNamespace(), err)
 	}
-	if len(routes.Items) == 0 {
-		return "the instance has no HTTPRoute for its host", nil, nil
-	}
 	var rejected []string
-	hosts := make(map[string][]string, len(routes.Items))
+	hosts := make(map[string][]string, len(chartRoutes))
 	for _, r := range routes.Items {
+		if !slices.Contains(chartRoutes, r.GetName()) {
+			continue
+		}
 		hosts[r.GetName()], _, _ = unstructured.NestedStringSlice(r.Object, "spec", "hostnames")
 		parents, _, _ := unstructured.NestedSlice(r.Object, "status", "parents")
 		accepted := false
@@ -1674,6 +1714,9 @@ func gatewayNotServing(ctx context.Context, dyn dynamic.Interface, g *unstructur
 		if !accepted {
 			rejected = append(rejected, r.GetName())
 		}
+	}
+	if len(hosts) == 0 {
+		return "the instance has no HTTPRoute for its host", hosts, nil
 	}
 	if len(rejected) > 0 {
 		sort.Strings(rejected)
