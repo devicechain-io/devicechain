@@ -259,6 +259,16 @@ func TestOwnerReceiptIsForItsRequestOnly(t *testing.T) {
 		refused(t, f.op, authorization, forge(PurposeOwnerOperation, f.p.key, func(r *OwnerReceipt) { r.ObservedAt = at }), f.keys(), f.now)
 	}
 	refused(t, f.op, authorization, forge(PurposeOwnerOperation, f.p.key, func(r *OwnerReceipt) { r.Endorsement = authorization }), f.keys(), f.now)
+
+	// A key that only endorses itself.
+	_, stranger, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	boot := f.op.Boot
+	statement, err := EndorseOwner(boot, stranger.Public().(ed25519.PublicKey), f.now, f.now.Add(OwnerLifetime))
+	require.NoError(t, err)
+	refused(t, f.op, authorization, forge(PurposeOwnerOperation, stranger, func(r *OwnerReceipt) {
+		r.Endorsement = signed(t, PurposeKeyEndorsement, stranger, statement)
+	}), f.keys(), f.now)
 }
 
 func TestOwnerOperationShape(t *testing.T) {

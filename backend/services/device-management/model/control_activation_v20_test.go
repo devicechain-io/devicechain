@@ -182,6 +182,7 @@ func TestApplyControlOperation(t *testing.T) {
 		},
 		"another tenant": func(r *controljournal.OwnerOperation) { r.TenantId = "other" },
 		"another floor":  func(r *controljournal.OwnerOperation) { f := int64(1); r.ErasureEpoch = &f },
+		"another group":  func(r *controljournal.OwnerOperation) { r.PlacementGroup++ },
 		"another area": func(r *controljournal.OwnerOperation) {
 			r.Owner, r.Boot.Area = controljournal.CommandDelivery, controljournal.CommandDelivery
 		},
@@ -197,6 +198,10 @@ func TestApplyControlOperation(t *testing.T) {
 	var stages int64
 	require.NoError(t, e.api.RDB.DB(e.ctx).Model(&controljournal.ActivationStage{}).Count(&stages).Error)
 	require.Zero(t, stages, "a refusal staged something")
+	staged := op
+	staged.Action = controljournal.ReceiptStaged
+	_, err = e.api.applyControlOwner(e.ctx, ownerCommit, staged)
+	require.ErrorIs(t, err, errControlDeferred, "a step the request does not name")
 
 	started := time.Now().Truncate(time.Microsecond)
 	_, err = apply(controljournal.ReceiptAck, nil)
