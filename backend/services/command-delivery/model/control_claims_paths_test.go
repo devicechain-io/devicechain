@@ -112,6 +112,12 @@ var claimsPaths = []claimsPath{
 	{claimsCD + "model/control_dispatch.go", "Api.applyDispatch", "dispatchAdmission", "", ""},
 	{claimsCD + "model/control_dispatch.go", "Api.applyDispatch", "claim.Updates", "dispatchAdmission", ""},
 	{claimsCD + "model/control_dispatch.go", "Api.CheckDispatchHandoff", "dispatchAdmission", "", ""},
+	// The reservation wins the nonce through applyDispatch, which runs the claim's lock and observation
+	// and the dispatch admission in one transaction with the update; an unverified activation defers it.
+	{claimsCD + "model/dispatch_reserve.go", "DispatchStore.ReserveDispatch", "applyDispatch", "", ""},
+	// Begin re-runs the dispatch admission in the transaction that moves the attempt to in-flight, and
+	// refuses unless it matches the admission the reservation recorded.
+	{claimsCD + "model/dispatch_send.go", "DispatchStore.checkBegin", "dispatchAdmission", "", ""},
 	{claimsDL + "claimer.go", "Claimer.ClaimDispatch", "Query:ConfirmDispatchMutation", "", ""},
 	{claimsDL + "claimer.go", "Claimer.Claim", "Query:ClaimMutation", "", ""},
 	{claimsLW + "main.go", "buildPresenceLayer", "NewCommandClaimer", "", ""},
