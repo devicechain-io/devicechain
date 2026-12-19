@@ -5281,8 +5281,9 @@ The shared owner address an earlier simulator attached loses its membership here
 never deleted. Anyone else -- including an account that merely carries the sim's tag -- is not
 touched, and the tenant delete will say so.
 
-销毁模拟器会在后台清除其租户数据，包括设备、仪表板和遥测数据。
-清除完成并释放租户令牌后，就可以重用模拟器名称。
+Destroying the simulator starts a background purge of its tenant data, including devices,
+dashboards and telemetry. You can reuse the simulator name when the purge is complete and
+the tenant token is released.
 
 Human access ends at once: no membership remains and no token can be minted. The DEVICE
 plane is cut too, but it drains rather than stopping dead, and the difference matters if
