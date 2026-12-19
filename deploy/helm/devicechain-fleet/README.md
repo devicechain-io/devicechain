@@ -135,6 +135,15 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
    | `fleet-auth` | `public.pem` contains the issuer's RS256 public key in PKIX PEM format. `adoption-keys.json` maps adoption-enabled project IDs to their keys. |
    | `fleet-tls` | `tls.crt` contains the HTTPS certificate chain and `tls.key` its private key. |
 
+   Set `sslmode=verify-full` in `dsn` to verify the PostgreSQL server certificate
+   and hostname. The `ca.crt` bundle supplies the trusted CA. Use a database
+   hostname that matches the server certificate.
+
+   When upgrading from v1.18, create a new database Secret with both keys before
+   upgrading the chart. Set `provider.databaseSecretName` to the new Secret in
+   the chart upgrade so the new pod starts with the CA and the matching DSN.
+   Keep the old Secret in place until the rollout finishes.
+
    The provider logs a startup warning if `adoption-keys.json` is missing or
    empty. Inventory remains available. After RLS activation, adoption requests
    without a valid project key are refused.
