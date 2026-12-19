@@ -23,7 +23,7 @@ vi.mock('@devicechain/client', async (importOriginal) => {
 });
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
-  return { ...actual, useNavigate: () => vi.fn(), useParams: () => ({ token: 'dev-1' }) };
+  return { ...actual, useParams: () => ({ token: 'dev-1' }) };
 });
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: claims.value }) }));
 vi.mock('@/lib/updateAuthority', () => ({
@@ -64,7 +64,7 @@ beforeEach(() => {
 function renderPage(scope: string[], authorities: string[] = ['*']) {
   claims.value = { ...claims.value, scopeAnchors: scope, authorities };
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/devices/dev-1?tab=basic']}>
       <ConfirmProvider>
         <DeviceDetailPage />
       </ConfirmProvider>
@@ -128,7 +128,7 @@ describe('self-registration provenance on the device page', () => {
 
   it('is not requested at all for a customer user', async () => {
     renderPage(['customer:acme']);
-    await screen.findByRole('tab', { name: 'Events' });
+    await screen.findByRole('tab', { name: 'Basic' });
     expect(asked()).toHaveLength(0);
     expect(gqlMock.mock.calls.some((c) => /query DeviceProvisioning/.test(String(c[1])))).toBe(false);
   });
@@ -141,7 +141,7 @@ describe('self-registration provenance on the device page', () => {
 
   it('is not requested for a member who cannot read credentials', async () => {
     renderPage([], ['device:read']);
-    await screen.findByRole('tab', { name: 'Events' });
+    await screen.findByRole('tab', { name: 'Basic' });
     expect(asked()).toHaveLength(0);
   });
 });
