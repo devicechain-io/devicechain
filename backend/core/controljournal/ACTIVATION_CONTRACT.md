@@ -67,3 +67,8 @@ Under migration locks, compare the entire predecessor or the entire owner-specif
 * OTA has no predecessor claims guard. Unknown owner names fail closed.
 
 Run all five TestClaimsV20 witnesses with integration tags and DC_IT_PGHOST=127.0.0.1 on both majors. The claims_journal stage is in migration-diff verify's replay partition. Test all 24 service orders, warm reads, interrupted replay, purge and recreation before cross-area signoff.
+
+Also before enforcement is switched on:
+
+* Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.
+* Run a direct insert whose token equals one a batch derives, while an activation step waits. Either the calls succeed or one caller gets the retryable contention error, and nothing is half-written. 2C pins the error and the rollback with an injected 40P01, not with that race.

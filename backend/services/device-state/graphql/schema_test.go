@@ -19,3 +19,15 @@ func TestSchemaParses(t *testing.T) {
 	}()
 	gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 }
+
+func TestDeviceStateAcceptsLegacyInactivityAlarmTimeFragment(t *testing.T) {
+	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	const document = `{
+		deviceStatesByDeviceToken(deviceTokens: ["pump"]) { ...LegacyState }
+	}
+	fragment LegacyState on DeviceState { old: inactivityAlarmTime }
+	`
+	if errs := schema.Validate(document); len(errs) != 0 {
+		t.Fatalf("legacy inactivityAlarmTime query failed validation: %v", errs)
+	}
+}
