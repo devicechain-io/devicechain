@@ -6,8 +6,10 @@ package model
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,6 +59,10 @@ type Api struct {
 	// device-management client at startup), every publish and rollback that needs an answer is
 	// refused DEPENDENCY_UNAVAILABLE.
 	Seam Seam
+	// PromotionStanding checks current human review standing through user-management.
+	PromotionStanding PromotionStanding
+	// PromotionInstallation identifies this deployment of the automation area.
+	PromotionInstallation func() (string, error)
 	// Rulings are the publish core's answers to the open questions (DefaultRulings).
 	Rulings Rulings
 	// LockTimeout bounds a transaction's lock waits; zero is DefaultLockTimeout.
@@ -328,9 +334,10 @@ func (api *Api) Create(ctx context.Context, req CreateRequest, actor string) (*I
 		created = Intent{
 			CreatedAt: now, UpdatedAt: now, TenantId: tenant, Token: req.Token, Name: name,
 			Description: nullString(req.Description), Owner: actor, Lifecycle: string(out.To),
-			DraftSpec:   sql.NullString{String: canonical, Valid: true},
-			DraftDigest: sql.NullString{String: digest, Valid: true},
-			CreatedBy:   actorString(actor), StateChangedBy: actorString(actor),
+			DraftSpec:    sql.NullString{String: canonical, Valid: true},
+			DraftDigest:  sql.NullString{String: digest, Valid: true},
+			DraftAuthors: bindDraftAuthors(digest, []string{actor}),
+			CreatedBy:    actorString(actor), StateChangedBy: actorString(actor),
 			StateChangedAt: sql.NullTime{Time: now, Valid: true},
 		}
 		if err := tx.Create(&created).Error; err != nil {
@@ -378,6 +385,40 @@ func casUpdate(tx *gorm.DB, in *Intent, set map[string]any) error {
 	return nil
 }
 
+// A digest-bound value changes on every attributed draft edit, even by a repeat
+// author. The migration's trigger clears it when an older pod changes the draft
+// without updating the binding. NULL stays unknown until a new publish boundary.
+func bindDraftAuthors(digest string, authors []string) sql.NullString {
+	if authors == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: digest + "\n" + encodeAuthors(authors).String, Valid: true}
+}
+
+func (in *Intent) draftAuthors() []string {
+	digest, doc, found := strings.Cut(in.DraftAuthors.String, "\n")
+	if !in.DraftAuthors.Valid || !in.DraftDigest.Valid || !found || digest != in.DraftDigest.String {
+		return nil
+	}
+	return decodeAuthors(sql.NullString{String: doc, Valid: true})
+}
+
+func encodeAuthors(authors []string) sql.NullString {
+	if authors == nil {
+		return sql.NullString{}
+	}
+	doc, _ := json.Marshal(authors) // A slice of strings always marshals.
+	return sql.NullString{String: string(doc), Valid: true}
+}
+
+func decodeAuthors(doc sql.NullString) []string {
+	var authors []string
+	if !doc.Valid || json.Unmarshal([]byte(doc.String), &authors) != nil {
+		return nil
+	}
+	return authors
+}
+
 // ReplaceDraft replaces the intent's draft with spec, while its draft digest is still
 // expectedDraftDigest. The lifecycle and the epoch do not move, and no event is recorded; the
 // audit journal records the edit.
@@ -409,11 +450,28 @@ func (api *Api) ReplaceDraft(ctx context.Context, token, spec, expectedDraftDige
 		if digest == in.DraftDigest.String {
 			return nil
 		}
-		if err := casUpdate(tx, in, map[string]any{"draft_spec": canonical, "draft_digest": digest, "updated_at": now}); err != nil {
+		authors := in.draftAuthors()
+		if authors != nil && !slices.Contains(authors, actor) {
+			authors = append(authors, actor)
+		}
+		// A draft equal to the latest published version holds no unpublished work, whoever
+		// wrote it or however its author set was lost (an older pod's publish, a rollback,
+		// an edit that returned to the published digest). The window restarts as known with
+		// this editor alone. Anything else stays as it was, unknown included.
+		if published, err := publishedDigestOf(tx, in); err != nil {
+			return err
+		} else if published != "" && published == in.DraftDigest.String {
+			authors = []string{actor}
+		}
+		bound := bindDraftAuthors(digest, authors)
+		if err := casUpdate(tx, in, map[string]any{
+			"draft_spec": canonical, "draft_digest": digest, "draft_authors": bound, "updated_at": now,
+		}); err != nil {
 			return err
 		}
 		in.DraftSpec = sql.NullString{String: canonical, Valid: true}
 		in.DraftDigest = sql.NullString{String: digest, Valid: true}
+		in.DraftAuthors = bound
 		in.UpdatedAt = now
 		return nil
 	})

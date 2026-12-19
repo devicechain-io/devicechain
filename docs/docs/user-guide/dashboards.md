@@ -190,6 +190,8 @@ same span under the figure, so "is it rising?" is answered on the card itself. T
 the neutral color, whatever band the figure is in, and it is left out when the card is too small
 to keep the figure readable.
 
+With **Previous-period change** enabled, choose **Lower is better** under **Previous-period change color** for readings such as energy or water consumption. Choose **Neutral** to keep the arrows and values in the normal text color. The default, **Higher is better**, colors increases green and decreases red.
+
 The **Fleet total** widget (in the Telemetry group) totals a whole fleet. Pick a device group, a
 device type or a customer, set the measurement and a statistic (sum, average, minimum, maximum, or
 the number of devices reporting), and the card shows the latest reading of every device in that
@@ -212,6 +214,10 @@ release shows it as an unsupported widget, and a board holding one cannot be pub
 Bar and pie charts compare a device's latest readings. A bar chart can instead compare one
 measurement across the devices of a group (see **One bar per** below). It draws columns in a wide
 widget and rows in a tall one.
+
+Time-series legends sit above the axis labels, wrap when needed, and use different line patterns as well as color for longer series lists. A comparison chart shows the bucket size and period ranges on one line. Hover for the full dates and times.
+
+Widget subtitles, alarm tables and comparison legends use display names when the source supplies them. Their tooltips include the original token or key. Alarm values show a unit when the source supplies one. A fleet count with no devices in an attention band shows a neutral count such as *0 of 8*.
 
 <GuideShot id="dashboard-fleet-table" alt="The Sensors in the zone fleet table for wl-zone-01: one row per device (wl-sensor-01 and wl-sensor-03) with Temperature (C), sorted by that column, Humidity (%) and Battery (%), each value with its age. Below it, a smaller fleet table and a Temperature by sensor bar chart." />
 
@@ -611,6 +617,29 @@ was bound to, until you choose a data source in its settings. A widget copied in
 never keeps its data source, whatever the dashboard: devices belong to their tenant, so the paste
 leaves it without one and says why. A widget placed relative to another is copied onto the grid at
 its own size; choose **Relative to…** to attach it again.
+
+## Interactive floor plans {#interactive-floor-plans}
+
+Add an **Image** widget with a floor plan, then add rows under **Hotspots**. Positions use image
+fractions from 0 at the upper left to 1 at the lower right. Enter the equipment name, device token
+and measurement key for a live reading. **Label beside marker** can show the name, the reading,
+or both. Add a **Unit** for numeric readings. The default keeps the reading in the tooltip.
+
+Under **Thresholds**, enter the measurement key, the value where the band starts, and its severity.
+You can give each band a name, such as *Too hot*. The active band's name is available in the tooltip
+and to screen readers. For numeric measurements with bands, those bands set the marker color.
+Measurements without bands still use **Warn at or above**, and text readings can still use
+**Warning state text**.
+
+- To change which equipment or room linked widgets show, choose a **Target slot** on this board.
+  Choose **Device** with a device token for a device slot, or **Select anchor** with the relationship,
+  anchor type and anchor token for an anchor slot.
+- To open a published room board, choose **Board** and enter its token. To pass a hotspot's device
+  to the destination, fill in **Device slot on destination board** on the image widget as well.
+
+Select a hotspot with a click or focus it and press Enter or Space. Actions are available in live
+board view and in `/dash`. Synthetic preview leaves them inactive, and public share links do not
+include image widgets.
 
 ## Previewing with synthetic data {#previewing-with-synthetic-data}
 

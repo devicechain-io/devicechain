@@ -45,12 +45,17 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   'hotspots.x': 'Horizontal fraction of the image, from 0 at the left edge to 1 at the right edge.',
   'hotspots.y': 'Vertical fraction of the image, from 0 at the top edge to 1 at the bottom edge.',
   'hotspots.label': 'Equipment name shown with its reading.',
+  'hotspots.labelMode': 'Show the name, the reading, or both beside the marker. Tooltip only is the default.',
   'hotspots.deviceToken': 'Device token used to read live measurements and pass device context on activation.',
   'hotspots.measurement': 'Exact key of the numeric measurement or text state reported by the device.',
+  'hotspots.unit': 'Optional suffix for a numeric reading, such as °C.',
   'hotspots.warningAt': 'A numeric reading at or above this boundary uses the theme warning color.',
   'hotspots.warningState': 'A text reading exactly matching this state uses the theme warning color.',
-  'hotspots.action': 'Optional device or board action. The viewer must supply a hotspot action handler.',
+  'hotspots.action': 'Select a device or anchor in the target slot, or open a published board. Availability depends on the viewer.',
   'hotspots.boardToken': 'Published board token for the board action.',
+  'hotspots.relationship': 'Relationship that links member devices to the selected anchor.',
+  'hotspots.targetType': 'Kind of entity to select for an anchor action.',
+  'hotspots.targetToken': 'Token of the area, asset or customer to select.',
   state: 'Show only alarms in this state. Unset shows every state.',
   severity: 'Show only alarms at this severity. Unset shows every severity.',
   acknowledged: "Show only acknowledged ('true') or unacknowledged ('false') alarms. Unset shows both.",
@@ -84,6 +89,7 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   fleetMaxAgeSeconds: 'The oldest a device’s latest reading may be, in seconds, and still count toward the total. Older readings are counted as stale in the coverage line under the figure. 60 to 604800; default 3600.',
   exactSeed: 'Start with the latest recorded reading. For a fixed range, use the latest reading within that range. On a stat card this applies to Latest.',
   previousPeriodDelta: 'Compare with the preceding period of the same length. Latest comparisons use exact readings.',
+  deltaPolarity: 'Color the previous-period change by whether higher or lower is better. Neutral leaves the change uncolored. Default: higher is better.',
   bucketStatistic: 'Use a server statistic for each bucket. An explicit choice draws a bucket-only series.',
   bucketResolution: 'Choose the width of the history buckets. Leave unset to choose the width from the span.',
   timeBrush: 'Select a range from a single-device chart that follows the board time range and apply it to the board.',
@@ -108,6 +114,13 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
 };
 
 export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  image: {
+    openBoardSlot: 'Optional device slot on the destination board. When set, a board action passes the hotspot’s device into that slot.',
+    selectionTarget: 'Slot on this board to re-point when selecting a hotspot’s device or anchor. Its type must match the action.',
+    'thresholds.measurement': 'Exact measurement key shared by hotspots that use this band.',
+    'thresholds.label': 'Band name included in the hotspot tooltip and accessible text. Defaults to the severity name.',
+    'hotspots.warningAt': 'A numeric reading at or above this boundary uses the theme warning color when its measurement has no bands.',
+  },
   map: {
     colorBy: 'Colour device markers by a measurement band, the most severe active device alarm, or online/offline status. Unset keeps the default marker.',
     measurement: 'The measurement used for bands. Unset uses the first measurement on the datasource.',

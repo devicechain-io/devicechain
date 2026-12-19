@@ -85,6 +85,7 @@ import {
 } from '@devicechain/widget-sdk';
 import { defaultWidgetRegistry } from './default-registry';
 import type { EventPageReader } from './event-page';
+import { DefaultImageHotspotActions } from './image-hotspot-actions';
 import { IncidentContext } from './incident-context';
 import type { TimeRangeControls } from './time-range-bar';
 
@@ -176,6 +177,12 @@ export function DashboardRenderer({
   // that is cheap, and every channel keys its subscription on the selector's VALUE, so a
   // widget whose concrete selector did not change keeps its subscription.
   const widgets = useMemo(() => resolveWidgets(definition.widgets, bindings), [definition.widgets, bindings]);
+  const subjectNames = useMemo(() => new Map(definition.widgets.flatMap((widget) => {
+    const ds = widget.datasource;
+    if (ds?.kind !== 'slot' || !bindings || !Object.prototype.hasOwnProperty.call(bindings, ds.slot)) return [];
+    const binding = bindings[ds.slot];
+    return binding.kind === 'anchor' && binding.displayName ? [[widget.id, binding.displayName]] as const : [];
+  })), [definition.widgets, bindings]);
   const registry = registryProp ?? defaultWidgetRegistry();
   // The default is derived, not stored: a host with no control still gets the board's own span.
   const defaultSeconds = definition.timeRange?.defaultSeconds;
@@ -185,6 +192,7 @@ export function DashboardRenderer({
   );
   const { histories, reseed } = useWidgetHistories(widgets, seedHistory, registry, range, hub.boardRefresh);
   const navigate = useMemo(() => openBoard && ((target: BoardTarget) => openBoard(target, range)), [openBoard, range]);
+  const hotspotActions = useMemo(() => ({ select, navigate, slots: definition.slots }), [select, navigate, definition.slots]);
   // Each fixed window is its own board state: entering, leaving or moving one remounts the widgets,
   // so no live buffer (samples from after the window) and no held snapshot carries across it.
   const windowKey = windowTag(range);
@@ -240,6 +248,7 @@ export function DashboardRenderer({
       <WidgetSelectProvider select={select}>
         <WidgetCandidatesProvider candidates={candidates}>
         <OpenBoardContext.Provider value={navigate}>
+        <DefaultImageHotspotActions.Provider value={hotspotActions}>
         <div style={{ padding: lengths.padding }}>
           {select && candidates && Object.entries(definition.slots ?? {}).map(([name, slot]) => (
             slot.boardPicker && slot.type === 'device' && !slot.scope ? <BoardDevicePicker key={name} name={name} slot={slot} /> : null
@@ -264,9 +273,10 @@ export function DashboardRenderer({
                 columns={columns}
                 grid={layout.grid}
                 lengths={lengths}
-                render={(widget) => (
-                  <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
-                    <WidgetSubjectProvider label={widgetSubjectLabel(widget)}>
+                render={(widget) => {
+                  const token = widgetSubjectLabel(widget);
+                  return <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
+                    <WidgetSubjectProvider label={subjectNames.get(widget.id) ?? token} token={token}>
                       <ConnectedWidget
                         key={windowKey}
                         widget={widget}
@@ -278,12 +288,13 @@ export function DashboardRenderer({
                         onReconnect={() => reseed(widget.id)}
                       />
                     </WidgetSubjectProvider>
-                  </WidgetFrameStyleProvider>
-                )}
+                  </WidgetFrameStyleProvider>;
+                }}
               />
             </div>
           </div>
         </div>
+        </DefaultImageHotspotActions.Provider>
         </OpenBoardContext.Provider>
         </WidgetCandidatesProvider>
       </WidgetSelectProvider>

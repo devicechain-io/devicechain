@@ -62,7 +62,7 @@ describe('a board with a fleet total, in a viewer that predates it', () => {
     const stat = builtinWidgetDescriptors['stat-card'];
     expect(stat.datasource).toMatchObject({ selectors: ['device', 'slot'] });
     expect(Object.keys(stat.options).sort()).toEqual(
-      ['bucketResolution', 'exactSeed', 'measurement', 'openBoard', 'openBoardSlot', 'precision', 'previousPeriodDelta', 'selectionTarget', 'showBandLabel', 'sparkline', 'stat', 'thresholds', 'title', 'unit', 'windowSeconds'].sort(),
+      ['bucketResolution', 'deltaPolarity', 'exactSeed', 'measurement', 'openBoard', 'openBoardSlot', 'precision', 'previousPeriodDelta', 'selectionTarget', 'showBandLabel', 'sparkline', 'stat', 'thresholds', 'title', 'unit', 'windowSeconds'].sort(),
     );
     expect((stat.options.stat as { values: readonly string[] }).values).toEqual(['avg', 'min', 'max', 'sum', 'count', 'last']);
   });

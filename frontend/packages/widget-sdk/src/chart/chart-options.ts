@@ -51,6 +51,8 @@ export interface LineChartOptions {
   // Measurement names to plot, one series each. Empty → every name seen in the
   // window (first-seen order).
   measurements?: string[];
+  /** Labels keyed by measurement name. The series key stays available in tooltips. */
+  legendLabels?: Readonly<Record<string, string>>;
   // Unit suffix: named on the y-axis and appended to every tooltip value.
   unit?: string;
   // Decimal places for axis labels and tooltip values; unset uses the default rounding.
@@ -136,6 +138,59 @@ function axisEnd(low: boolean, data: number, fixed: number | undefined, threshol
   return end;
 }
 
+// The legend's text boxes have explicit bounds, so the same widths that ECharts wraps
+// fit within the reserved rows. Allow two extra pixels per icon for its stroke.
+function lineLegend(names: string[], labels: LineChartOptions['legendLabels'], font: number, size: ElementSize | undefined) {
+  const inset = 8;
+  const itemWidth = 16;
+  const itemHeight = 10;
+  const itemGap = 5;
+  const labelOffset = itemWidth + 5 + 2;
+  const lineHeight = font + 2;
+  const available = Math.max(1, (size?.width || 360) - 2 * inset - 4);
+  const rowHeight = Math.max(itemHeight, lineHeight);
+  // Bound long labels on a short card so the legend cannot use up the plot's height.
+  const maxRows = Math.max(2, Math.floor(((size?.height || 240) / 3 + itemGap - inset) / (rowHeight + itemGap)));
+  const fittingColumns = Math.max(1, Math.floor((available + itemGap) / (labelOffset + itemGap + font)));
+  const columns = Math.min(fittingColumns, Math.ceil(names.length / maxRows));
+  const maxLabelWidth = Math.floor((available + itemGap) / columns) - labelOffset - itemGap;
+  const label = (name: string) => labels && Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : name;
+  let rows = 1;
+  let used = 0;
+  const data = names.map((name) => {
+    const natural = Array.from(label(name)).reduce((total, ch) => total + (ch.charCodeAt(0) < 128 ? 0.75 : 1.1), 0) * font;
+    const width = Math.max(1, Math.min(Math.ceil(natural), maxLabelWidth));
+    const item = width + labelOffset;
+    if (used && used + itemGap + item > available) {
+      rows++;
+      used = 0;
+    }
+    used += (used ? itemGap : 0) + item;
+    return { name, textStyle: { width, overflow: 'truncate', lineHeight } };
+  });
+  return {
+    height: inset + rows * rowHeight + (rows - 1) * itemGap,
+    option: {
+      top: 4, left: inset, right: inset, padding: 0, itemWidth, itemHeight, itemGap, data,
+      textStyle: { fontSize: font },
+      formatter: label,
+      tooltip: { show: true },
+    },
+  };
+}
+
+// A crowded chart can be read by stroke pattern and legend shape as well as colour.
+const LINE_CUES = [
+  { type: 'solid', symbol: 'emptyCircle' },
+  { type: [9, 3], symbol: 'emptyRect' },
+  { type: [3, 3], symbol: 'emptyDiamond' },
+  { type: [8, 3, 2, 3], symbol: 'emptyTriangle' },
+  { type: [12, 4], symbol: 'arrow' },
+  { type: [6, 5], symbol: 'diamond' },
+  { type: [2, 4], symbol: 'rect' },
+  { type: [6, 3, 2, 4, 2, 4], symbol: 'triangle' },
+];
+
 // buildLineOption maps a rolling window of samples to a multi-series time chart,
 // one line per measurement name, coloured from the theme's chart palette.
 export function buildLineOption(
@@ -162,14 +217,19 @@ export function buildLineOption(
   let fixedMax = finite(options.max);
   if (fixedMin !== undefined && fixedMax !== undefined && fixedMin >= fixedMax) fixedMin = fixedMax = undefined;
 
+  const legend = names.length > 1 ? lineLegend(names, options.legendLabels, axisFont, size) : undefined;
+  const top = (legend?.height ?? 0) + (options.unit ? axisFont + 17 : axisFont + 2);
   const series = names.map((name, i) => {
     const color = theme.series[i % theme.series.length];
+    const cue = names.length > 5 || i >= theme.series.length ? LINE_CUES[i % LINE_CUES.length] : undefined;
+    const type = i >= LINE_CUES.length ? [12, 3, 3, 3 + Math.floor(i / LINE_CUES.length)] : cue?.type;
     return {
       ...(i === 0 ? marks : undefined),
       name,
       type: 'line' as const,
       showSymbol: false,
-      lineStyle: { color },
+      ...(cue && { symbol: cue.symbol }),
+      lineStyle: { color, ...(type && { type }) },
       itemStyle: { color },
       data: breakAtGaps(
         samples
@@ -183,7 +243,13 @@ export function buildLineOption(
   return {
     animation: false,
     textStyle: { color: theme.foreground, fontSize: axisFont },
-    grid: { left: 8, right: 12, top: names.length > 1 || options.unit ? 28 : 12, bottom: 8, containLabel: true },
+    grid: {
+      left: 8, right: 12,
+      top,
+      bottom: 8,
+      outerBoundsMode: 'same',
+      outerBoundsContain: 'axisLabel',
+    },
     tooltip: {
       trigger: 'axis',
       // Strict-CSP host mode (configureStrictCsp): drawn on the canvas, because the HTML tooltip's
@@ -191,8 +257,10 @@ export function buildLineOption(
       ...(strictCspEnabled() ? { renderMode: 'richText' as const } : {}),
       valueFormatter: (v: unknown) => (typeof v === 'number' ? `${formatValue(v, precision)}${suffix}` : String(v ?? '—')),
     },
-    legend:
-      names.length > 1 ? { textStyle: { color: theme.mutedForeground, fontSize: axisFont }, top: 0 } : undefined,
+    legend: legend && {
+      ...legend.option,
+      textStyle: { ...legend.option.textStyle, color: theme.mutedForeground },
+    },
     xAxis: {
       type: 'time',
       axisLine: { lineStyle: { color: theme.border } },
@@ -202,11 +270,14 @@ export function buildLineOption(
       type: 'value',
       // The unit rides the axis once, at its head, rather than on every tick.
       name: options.unit,
+      nameGap: axisFont + 3,
+      splitNumber: clamp(Math.floor(((size?.height || 200) - top - axisFont * 2) / (axisFont * 2)), 2, 5),
       nameTextStyle: { color: theme.mutedForeground, fontSize: axisFont, align: 'left' as const },
       splitLine: { lineStyle: { color: theme.border } },
       axisLabel: {
         color: theme.mutedForeground,
         fontSize: axisFont,
+        hideOverlap: true,
         // Rounded only when the author asked; otherwise ECharts' own tick rounding applies.
         ...(precision != null ? { formatter: (v: number) => formatValue(v, precision) } : {}),
       },

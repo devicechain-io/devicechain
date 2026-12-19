@@ -19,22 +19,27 @@ import (
 // mutationDocs is one document per served mutation. TestEveryMutationHasADocument holds it equal to
 // the SDL's mutation set, so a mutation added to the schema cannot escape the caller tests below.
 var mutationDocs = map[string]string{
-	"createIntent":       `mutation { createIntent(request: {token: "t", name: "n", spec: "{}"}) { token } }`,
-	"replaceIntentDraft": `mutation { replaceIntentDraft(token: "t", spec: "{}", expectedDraftDigest: "d") { token } }`,
-	"publishIntent":      `mutation { publishIntent(token: "t", draftDigest: "d") { token } }`,
-	"rollbackIntent":     `mutation { rollbackIntent(token: "t", version: 1) { token } }`,
-	"suspendIntent":      `mutation { suspendIntent(token: "t") { token } }`,
-	"resumeIntent":       `mutation { resumeIntent(token: "t") { token } }`,
-	"retireIntent":       `mutation { retireIntent(token: "t") { token } }`,
+	"createIntent":             `mutation { createIntent(request: {token: "t", name: "n", spec: "{}"}) { token } }`,
+	"replaceIntentDraft":       `mutation { replaceIntentDraft(token: "t", spec: "{}", expectedDraftDigest: "d") { token } }`,
+	"publishIntent":            `mutation { publishIntent(token: "t", draftDigest: "d") { token } }`,
+	"rollbackIntent":           `mutation { rollbackIntent(token: "t", version: 1) { token } }`,
+	"suspendIntent":            `mutation { suspendIntent(token: "t") { token } }`,
+	"resumeIntent":             `mutation { resumeIntent(token: "t") { token } }`,
+	"retireIntent":             `mutation { retireIntent(token: "t") { token } }`,
+	"setIntentActuationPolicy": `mutation { setIntentActuationPolicy(enabled: true) { enabled } }`,
+	"requestIntentActivation":  `mutation { requestIntentActivation(token: "t", version: 1, evidenceDigest: "d") { digest } }`,
+	"approveIntentActivation":  `mutation { approveIntentActivation(token: "t", version: 1, approvalDigest: "d", round: 1) { digest } }`,
+	"revokeIntentApproval":     `mutation { revokeIntentApproval(token: "t", approvalDigest: "d") { digest } }`,
 }
 
 var queryDocs = map[string]string{
-	"intent":             `{ intent(token: "t") { token } }`,
-	"intents":            `{ intents(criteria: {pageNumber: 1, pageSize: 10}) { results { token } } }`,
-	"intentVersions":     `{ intentVersions(token: "t", criteria: {pageNumber: 1, pageSize: 10}) { results { version } } }`,
-	"intentPlans":        `{ intentPlans(token: "t", criteria: {pageNumber: 1, pageSize: 10}) { results { version } } }`,
-	"intentShadowReport": `{ intentShadowReport(token: "t", from: "2026-01-01T00:00:00Z") { plansRecorded } }`,
-	"intentEvents":       `{ intentEvents(token: "t") { nextCursor } }`,
+	"intent":                `{ intent(token: "t") { token } }`,
+	"intents":               `{ intents(criteria: {pageNumber: 1, pageSize: 10}) { results { token } } }`,
+	"intentVersions":        `{ intentVersions(token: "t", criteria: {pageNumber: 1, pageSize: 10}) { results { version } } }`,
+	"intentPlans":           `{ intentPlans(token: "t", criteria: {pageNumber: 1, pageSize: 10}) { results { version } } }`,
+	"intentShadowReport":    `{ intentShadowReport(token: "t", from: "2026-01-01T00:00:00Z") { plansRecorded } }`,
+	"intentEvents":          `{ intentEvents(token: "t") { nextCursor } }`,
+	"intentActuationPolicy": `{ intentActuationPolicy { enabled activationServed } }`,
 }
 
 // served returns the names of the root fields of one operation type ("query" or "mutation"),
@@ -64,7 +69,9 @@ func keys(m map[string]string) []string {
 
 func TestEveryMutationHasADocument(t *testing.T) {
 	require.Equal(t, served(t, "mutation"), keys(mutationDocs))
-	require.Len(t, mutationDocs, 7, "the seven mutations of the intent resource")
+	require.Len(t, mutationDocs, 11)
+	require.NotContains(t, served(t, "mutation"), "activateIntent")
+	require.Contains(t, served(t, "query"), "previewIntentActivation")
 	q := served(t, "query")
 	for name := range queryDocs {
 		require.Contains(t, q, name)
@@ -90,7 +97,8 @@ func person(tenant string, authorities ...auth.Authority) context.Context {
 		&auth.Claims{Tenant: tenant, Username: "jane", TokenType: auth.TokenTypeAccess, Authorities: grants})
 }
 
-var everything = []auth.Authority{auth.IntentWrite, auth.IntentRead, auth.DeviceRead, auth.AlarmWrite}
+var everything = []auth.Authority{auth.IntentWrite, auth.IntentRead, auth.DeviceRead, auth.AlarmWrite,
+	auth.IntentActuationPolicy, auth.DeviceWrite, auth.FleetOperate}
 
 // Every served mutation refuses an agent-origin token and a service token AGENT_NOT_PERMITTED,
 // whatever authorities they hold, before the lifecycle gate is asked; a scoped member is refused
@@ -134,13 +142,17 @@ func TestEveryMutationRefusesAgentsAndServiceTokens(t *testing.T) {
 func TestEachMutationNeedsItsAuthorities(t *testing.T) {
 	r := &SchemaResolver{Lifecycle: activeLifecycle(), BoundaryHeld: held}
 	needs := map[string][][]auth.Authority{
-		"createIntent":       {{auth.IntentWrite}},
-		"replaceIntentDraft": {{auth.IntentWrite}},
-		"publishIntent":      {{auth.IntentWrite, auth.DeviceRead}},
-		"rollbackIntent":     {{auth.IntentWrite, auth.DeviceRead}},
-		"suspendIntent":      {{auth.IntentWrite}, {auth.AlarmWrite}},
-		"resumeIntent":       {{auth.IntentWrite}},
-		"retireIntent":       {{auth.IntentWrite}},
+		"createIntent":             {{auth.IntentWrite}},
+		"replaceIntentDraft":       {{auth.IntentWrite}},
+		"publishIntent":            {{auth.IntentWrite, auth.DeviceRead}},
+		"rollbackIntent":           {{auth.IntentWrite, auth.DeviceRead}},
+		"suspendIntent":            {{auth.IntentWrite}, {auth.AlarmWrite}},
+		"resumeIntent":             {{auth.IntentWrite}},
+		"retireIntent":             {{auth.IntentWrite}},
+		"setIntentActuationPolicy": {{auth.IntentActuationPolicy}},
+		"requestIntentActivation":  {{auth.IntentWrite, auth.DeviceRead}},
+		"approveIntentActivation":  {{auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate}},
+		"revokeIntentApproval":     {{auth.IntentWrite}},
 	}
 	require.Equal(t, keys(mutationDocs), func() []string {
 		out := make([]string, 0, len(needs))
@@ -196,7 +208,7 @@ func notHeld() bool { return false }
 
 // stoppingMutations are the mutations that can only stop an intent. They are the ONLY ones served
 // while the broker boundary is not held: a person must be able to stop an intent exactly then.
-var stoppingMutations = map[string]bool{"suspendIntent": true, "retireIntent": true}
+var stoppingMutations = map[string]bool{"suspendIntent": true, "retireIntent": true, "revokeIntentApproval": true}
 
 // While the broker boundary is not held, every mutation that could lead an intent to act is
 // refused BOUNDARY_NOT_HELD before the lifecycle gate is asked, and the two that only stop an
@@ -243,4 +255,23 @@ func TestTheBoundaryIsReadAfterTheAuthorities(t *testing.T) {
 		require.Equal(t, CodeDependencyUnavailable, code(t, exec(t, r, person("acme", auth.IntentRead), doc)),
 			"%s is a read and is served whatever the boundary", name)
 	}
+}
+
+// previewIntentActivation is a read that also needs device:read, so it is not in queryDocs (whose
+// control holds intent:read alone). It refuses a service token and each missing authority.
+func TestThePromotionPreviewIsGated(t *testing.T) {
+	const doc = `{ previewIntentActivation(token: "t", version: 1) { digest } }`
+	r := &SchemaResolver{Lifecycle: activeLifecycle()}
+	service := auth.WithClaims(core.WithTenant(context.Background(), "acme"),
+		&auth.Claims{Tenant: "acme", TokenType: auth.TokenTypeService, Authorities: []string{string(auth.AuthorityAll)}})
+	for name, ctx := range map[string]context.Context{
+		"service token":       service,
+		"without device:read": person("acme", auth.IntentRead),
+		"without intent:read": person("acme", auth.DeviceRead, auth.IntentWrite),
+	} {
+		errs := exec(t, r, ctx, doc)
+		require.Len(t, errs, 1, name)
+		require.ErrorIs(t, errs[0], auth.ErrForbidden, name)
+	}
+	require.Equal(t, CodeDependencyUnavailable, code(t, exec(t, r, person("acme", auth.IntentRead, auth.DeviceRead), doc)), "control")
 }

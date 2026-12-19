@@ -78,6 +78,12 @@ func TestReadSweepPlansTheWholeServedSurface(t *testing.T) {
 	for _, c := range calls {
 		planned[c.Area+"."+c.Field] = true
 	}
+	if planned["user-management.intentReviewStanding"] || sweepExemptions["user-management.intentReviewStanding"] == "" {
+		t.Error("the probe's tenant administrator cannot call automation's service-only reviewer check")
+	}
+	if !planned["automation.intentActuationPolicy"] {
+		t.Error("the probe must still read the tenant's default actuation policy")
+	}
 	for _, s := range skips {
 		key := s.Area + "." + s.Field
 		if _, declared := sweepExemptions[key]; declared {

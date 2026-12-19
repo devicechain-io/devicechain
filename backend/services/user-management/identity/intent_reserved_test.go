@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var reservedIntentAuthorities = []string{string(auth.IntentRead), string(auth.IntentWrite)}
+var reservedIntentAuthorities = []string{string(auth.IntentRead), string(auth.IntentWrite), string(auth.IntentActuationPolicy)}
 
 // Every enabled member receives the viewer baseline. intent:read ends in ":read", so
 // TestViewerAuthoritiesAreReadOnly would let it in without comment; reading a tenant's
@@ -30,7 +30,7 @@ func TestIntentAuthoritiesAreNotInTheViewerBaseline(t *testing.T) {
 }
 
 // Shipping vocabulary must not opt any built-in role in. Inspect the real startup seed
-// and its replay; wildcard administrator roles already satisfy both without naming them.
+// and its replay; wildcard administrator roles already satisfy them without naming them.
 func TestIntentAuthoritiesAreNotSeededIntoAnyBuiltInRole(t *testing.T) {
 	f := newSeedFixture(t)
 	ctx := context.Background()

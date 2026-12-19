@@ -191,6 +191,8 @@ Una tarjeta de estadística muestra una cifra sobre el intervalo de tiempo del p
 estadística y el intervalo que abarca, por ejemplo «Máximo · 1h». Una tarjeta con su propio **Intervalo
 de tiempo** lo conserva, como *Average, last 5 min* arriba. Activa **Mostrar tendencia** y la tarjeta dibuja bajo la cifra la tendencia de la medición durante el mismo intervalo, de modo que «¿está subiendo?» se responde en la propia tarjeta. La línea es siempre del color neutro, sea cual sea la banda de la cifra, y se omite cuando la tarjeta es demasiado pequeña para mantener legible la cifra.
 
+Con **Cambio respecto al período anterior** activado, elige **Un valor menor es mejor** en **Color del cambio respecto al período anterior** para lecturas como el consumo de agua o electricidad. Elige **Neutro** para usar el color de texto normal en las flechas y los valores. La opción predeterminada, **Un valor mayor es mejor**, muestra los aumentos en verde y las disminuciones en rojo.
+
 El widget **Total de flota** (en el grupo Telemetría) totaliza una flota entera. Elija un grupo de dispositivos, un tipo de dispositivo o un cliente, la medición y una estadística (suma, promedio, mínimo, máximo o número de dispositivos con lectura), y la tarjeta mostrará la última lectura de todos los dispositivos de ese destino **que el espectador puede ver**, sumadas, en la unidad en que la plataforma la informa (un recuento no tiene unidad, y la tarjeta no tiene un ajuste de unidad propio). Por eso dos personas que miran el mismo panel pueden ver totales distintos, y cada tarjeta dice una sola vez qué abarca: *48 dispositivos* cuando todos los dispositivos visibles aportan, y *48 de 50 dispositivos, 2 desactualizados* en cuanto algunos no lo hacen (una lectura más antigua que la **Antigüedad máxima de la lectura** de la tarjeta, o ninguna lectura numérica). La tarjeta también indica cuándo calculó el resultado la plataforma. El texto se ajusta y puede desplazarse en una tarjeta pequeña. Si ningún dispositivo aporta, la tarjeta dice *Sin datos*, nunca 0. Si la plataforma rechaza el total (más de 20 000 dispositivos visibles, dispositivos que informan la medición en unidades distintas, falta de acceso), la tarjeta explica el motivo y no muestra ningún número; si solo falla una actualización, conserva el resultado anterior y su hora de cálculo, y explica por qué falló la actualización. Un total de flota lee una vez por minuto, como máximo uno a la vez para su organización, y no mientras su pestaña está oculta o el panel está en pausa. Muestra las últimas lecturas, así que en un panel con una ventana fija del pasado lleva una insignia de *estado actual*. No tiene tendencia, comparación de periodos ni enlace a un dispositivo, un espectador con una versión anterior lo muestra como un widget no compatible, y un panel que contenga uno no se puede publicar como enlace público.
 
 <GuideShot id="dashboard-bar-pie" alt="Dos gráficos de barras con las últimas lecturas de temperatura, humedad y batería de wl-sensor-01: Latest readings, con barras verticales en el orden de la fuente de datos, y Largest first, con barras horizontales de mayor a menor. Debajo, dos gráficos circulares de las mismas lecturas." />
@@ -198,6 +200,10 @@ El widget **Total de flota** (en el grupo Telemetría) totaliza una flota entera
 Los gráficos de barras y circulares comparan las últimas lecturas de un dispositivo. Un gráfico de
 barras puede, en cambio, comparar una medición entre los dispositivos de un grupo (consulta **Una
 barra por** más abajo). Dibuja columnas en un widget ancho y filas en uno alto.
+
+Las leyendas de series temporales quedan encima de los ejes y ocupan varias líneas cuando hace falta. Las listas largas también usan distintos trazos. Los gráficos comparativos muestran el tamaño de los intervalos y los períodos en una sola línea. Pasa el puntero por encima para ver las fechas y horas completas.
+
+Los subtítulos, las tablas de alarmas y las leyendas de comparación muestran los nombres que proporciona la fuente. La información emergente incluye el token o la clave original. Los valores de las alarmas incluyen la unidad si la fuente la proporciona. Si ningún dispositivo requiere atención, el conteo se muestra en un color neutro, por ejemplo *0 de 8*.
 
 <GuideShot id="dashboard-fleet-table" alt="La tabla de flota Sensors in the zone de wl-zone-01: una fila por dispositivo (wl-sensor-01 y wl-sensor-03) con Temperature (C), ordenada por esa columna, Humidity (%) y Battery (%), cada valor con su antigüedad. Debajo, una tabla de flota más pequeña y un gráfico de barras Temperature by sensor." />
 
@@ -452,6 +458,31 @@ Un widget copiado en otro inquilino nunca conserva su origen de datos, sea cual 
 dispositivos pertenecen a su inquilino, así que se pega sin origen de datos y el editor dice por qué.
 Un widget colocado en relación con otro se copia en la cuadrícula con su propio tamaño; elige
 **Relativo a…** para volver a unirlo.
+
+## Planos interactivos {#interactive-floor-plans}
+
+Añade un widget **Imagen** con un plano y agrega filas en **Marcadores**. Las posiciones son
+fracciones de la imagen, desde 0 arriba a la izquierda hasta 1 abajo a la derecha. Introduce el
+nombre del equipo, el token del dispositivo y la clave de medición para ver una lectura en directo.
+**Etiqueta junto al marcador** puede mostrar el nombre, el valor o ambos. Añade una **Unidad** para
+las lecturas numéricas. De forma predeterminada, la lectura aparece en la información emergente.
+
+En **Umbrales**, indica la clave de medición, el valor donde empieza la banda y su severidad. Puedes
+darle un nombre, como *Demasiado caliente*. El nombre de la banda activa aparece en la información
+emergente y está disponible para los lectores de pantalla. Las bandas determinan el color del
+marcador para las mediciones numéricas que las tengan. Las demás conservan el aviso por umbral
+único, y las lecturas de texto siguen admitiendo el **Texto del estado de advertencia**.
+
+- Para cambiar el equipo o la sala que muestran los widgets vinculados, elige una ranura de
+  destino en este panel. Elige **Dispositivo** e indica su token para una ranura de dispositivo, o
+  **Seleccionar ancla** e indica la relación, el tipo y el token para una ranura de ancla.
+- Para abrir el panel publicado de una sala, elige **Panel** e introduce su token. Para pasar el
+  dispositivo del marcador, indica también la ranura de dispositivo del panel de destino en el
+  widget de imagen.
+
+Activa el marcador con un clic o enfócalo y pulsa Intro o Espacio. Las acciones están disponibles
+en la vista en directo y en `/dash`. La vista previa con datos sintéticos las deja inactivas.
+Los enlaces públicos no incluyen widgets de imagen.
 
 ## Vista previa con datos sintéticos {#previewing-with-synthetic-data}
 

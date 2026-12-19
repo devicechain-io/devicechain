@@ -99,6 +99,7 @@ func TestOpenIDRequestRestrictions(t *testing.T) {
 func configureOpenID(t *testing.T, e *sessionEnv) (*providerIssuer, *iam.OAuthClient) {
 	t.Helper()
 	m := e.m
+	migrateProviderTables(t, e.db())
 	m.providerOnly = true
 	m.issuerUrl, m.issuerName = consoleIssuer, consoleIssuer
 	m.applyKeys(&signingKeySet{active: e.key, publicKeys: []*rsa.PublicKey{&e.key.PublicKey}})

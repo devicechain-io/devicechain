@@ -8,7 +8,9 @@ import { buildLineOption, EChart, useChartTheme } from '@devicechain/widget-sdk/
 import type { ChartPeriod } from '../chart-period-feed';
 import { periodChartStrings } from './period-chart-strings';
 
-export function periodSeries(period: ChartPeriod, names: readonly string[], interval: number, label: string) {
+export function periodSeries(
+  period: ChartPeriod, names: readonly string[], interval: number, label: string, displayNames: ReadonlyMap<string, string>,
+) {
   const width = interval * 1000;
   const all = period.read.status === 'ready' ? period.read.samples : [];
   const byName = new Map<string, MeasurementSample[]>();
@@ -24,7 +26,8 @@ export function periodSeries(period: ChartPeriod, names: readonly string[], inte
     const anchor = Date.parse((samples[0] ?? all[0])?.occurredTime ?? '') || 0;
     const first = anchor + Math.floor((period.from - anchor) / width) * width;
     const count = Math.ceil((period.to - first) / width);
-    return { name: `${label} · ${name}`, label, samples, width, first, count, period, color };
+    const displayName = displayNames.get(name);
+    return { name: `${label} · ${name}`, metric: name, displayName, label, samples, width, first, count, period, color };
   });
 }
 
@@ -78,6 +81,7 @@ export function PeriodPlot({ series, current, type, interval, date, value, unit,
   const plotted = series.filter((s) => s.samples.length > 0);
   const base = buildLineOption([], theme, {
     measurements: plotted.map((s) => s.name), scale, unit, precision, thresholds, min, max,
+    legendLabels: Object.fromEntries(plotted.map((s) => [s.name, `${s.label} · ${s.displayName ?? s.metric}`])),
   }, size);
   const baseSeries = base.series as object[];
   const xAxis = base.xAxis as { axisLabel?: object };
@@ -116,7 +120,8 @@ export function PeriodPlot({ series, current, type, interval, date, value, unit,
       confine: true,
       formatter: (rows: Array<{ seriesIndex: number; value: Point }>) => rows.map((row) => {
         const s = plotted[row.seriesIndex];
-        const name = s.name.replace(/\{/g, '｛').replace(/\}/g, '｝');
+        const label = s.displayName ? `${s.label} · ${s.displayName} (${s.metric})` : s.name;
+        const name = label.replace(/\{/g, '｛').replace(/\}/g, '｝');
         const [, number, actual, partial] = row.value;
         return `${name} · ${date(actual)} · ${number === null ? words.noReading : value(number)}${partial ? ` · ${words.clipped}` : ''}`;
       }).join('\n'),

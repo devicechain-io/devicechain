@@ -32,7 +32,7 @@ func TestProviderRealmRefusesInstanceRows(t *testing.T) {
 	}
 }
 
-// With sign-in off no client may exist. With it on only the configured registration may,
+// With sign-in off no client may exist. With it on only the configured registration must exist,
 // and any difference in it refuses the realm, as does a second client beside it.
 func TestProviderRealmAdmitsOnlyTheConfiguredClient(t *testing.T) {
 	login := &ProviderClient{ClientID: "fleet-console", Callback: "https://console.example/callback"}
@@ -50,7 +50,8 @@ func TestProviderRealmAdmitsOnlyTheConfiguredClient(t *testing.T) {
 		return NewStore(&rdb.RdbManager{Database: db}).CheckProviderRealm(t.Context(), login)
 	}
 	require.NoError(t, check(t, login, exact()))
-	require.NoError(t, check(t, login), "registration itself refuses a missing client")
+	require.Error(t, check(t, login), "refuse startup before the signer can be minted")
+	require.NoError(t, check(t, nil), "keys-only startup needs no client")
 	require.Error(t, check(t, nil, exact()), "sign-in is off")
 	for name, change := range map[string]func(*OAuthClient){
 		"client":       func(c *OAuthClient) { c.ClientId = "other" },

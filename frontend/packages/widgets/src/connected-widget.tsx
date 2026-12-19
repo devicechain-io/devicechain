@@ -61,6 +61,8 @@ import {
   useMeasurementStream,
   useWidgetCandidates,
   useWidgetSelect,
+  useWidgetSubject,
+  WidgetSubjectProvider,
   WidgetFrame,
 } from '@devicechain/widget-sdk';
 import { WidgetContainment, useReportRejection } from './widget-containment';
@@ -138,6 +140,9 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
   const readsDatasource = descriptor !== undefined && descriptor.datasource.mode !== 'none';
   const availability = useDatasourceAvailability(hub, readsDatasource ? widget.datasource : undefined);
   const supported = useDatasourceSupported(hub, readsDatasource ? widget.datasource : undefined);
+  const subject = useWidgetSubject();
+  const deviceToken = widget.datasource?.kind === 'device' ? widget.datasource.deviceToken : undefined;
+  const deviceName = readsDatasource && deviceToken ? hub.loadedDeviceName?.(deviceToken)?.trim() : undefined;
   if (!supported) {
     return <WidgetNotForCustomerUsersFrame widget={widget} />;
   }
@@ -176,11 +181,14 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
     </HostScope>
     </DeclaredScope>
   );
-  return (
+  const content = (
     <DeviceInfoSource.Provider value={hub}>
       {range?.absolute !== undefined && showsCurrentStateOnly(descriptor) ? <CurrentStateBadge>{body}</CurrentStateBadge> : body}
     </DeviceInfoSource.Provider>
   );
+  if (!readsDatasource || !deviceToken) return content;
+  const label = subject && subject !== deviceToken ? subject : deviceName || deviceToken;
+  return <WidgetSubjectProvider label={label} token={deviceToken}>{content}</WidgetSubjectProvider>;
 }
 
 // The widgets that read CURRENT state, with no history to read for a past window: alarms (the
