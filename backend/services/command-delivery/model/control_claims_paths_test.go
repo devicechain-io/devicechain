@@ -124,29 +124,32 @@ var claimsPaths = []claimsPath{
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.dispatch", "executeAndReport", "claimLive", ""},
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.drain", "executeAndReport", "claim", ""},
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.executeAndReport", "exec.Execute", "", ""},
-	{claimsLW + "downlink/ops.go", "Ops.Execute", "o.reboot", "", ""},
-	{claimsLW + "downlink/ops.go", "Ops.Execute", "o.write", "", ""},
-	{claimsLW + "downlink/ops.go", "Ops.Execute", "o.execute", "", ""},
-	{claimsLW + "downlink/ops.go", "Ops.reboot", "conn.Post", "", ""},
-	{claimsLW + "downlink/ops.go", "Ops.write", "conn.Put", "", ""},
-	{claimsLW + "downlink/ops.go", "Ops.execute", "conn.Post", "", ""},
-	{claimsSP + "downlink/dispatcher.go", "Dispatcher.live", "send", "claimer.ClaimDispatch", ""},
-	{claimsSP + "downlink/dispatcher.go", "Dispatcher.drain", "send", "claimer.Claim", ""},
+	// Ops.Execute is the legacy exchange, reached only through executeAndReport after the claim
+	// above. The reservation path sends through the CD-granted Consume callback in
+	// downlink/reservations.go, never through these two calls.
+	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Put", "", ""},
+	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Post", "", ""},
+	{claimsSP + "downlink/dispatcher.go", "Dispatcher.live", "send", "claimLive", ""},
+	{claimsSP + "downlink/dispatcher.go", "Dispatcher.drain", "send", "claimWake", ""},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.send", "PublishMetric", "", ""},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.send", "PublishRebirth", "", ""},
 	{claimsSP + "host/commands.go", "Client.PublishMetric", "putOnWire", "", ""},
 	{claimsSP + "host/commands.go", "Client.PublishRebirth", "putOnWire", "", ""},
-	{claimsSP + "host/commands.go", "Client.putOnWire", "publishCommand", "", ""},
-	{claimsSP + "host/host.go", "Client.publishCommand", "Publish:commandQoS", "", ""},
+	{claimsSP + "host/commands.go", "Client.sendCommand", "publishCommand", "", ""},
+	{claimsSP + "host/host.go", "writeCommand", "Publish:commandQoS", "", ""},
+	// claimLive and claimWake call the legacy claimer, or reserve against CD when a handoff client
+	// is wired (dispatchAvailable refuses to dispatch without one while control is enforced). The
+	// first `send` below signs the Send envelope for BeginSend; it is not a wire send. The second
+	// runs only inside the SendOnce.Consume callback of a granted reservation.
+	{claimsSP + "downlink/handoff.go", "Dispatcher.beginHandoff", "send", "", ""},
+	{claimsSP + "downlink/handoff.go", "sparkplugPermit.Consume", "send", "", ""},
 	{claimsSP + "host/host.go", "Client.publishRebirth", "publishCommand", "",
 		"Automatic Sparkplug session repair requests a fresh BIRTH declaration using Node Control/Rebirth."},
 	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "Enqueue", "claimer.ClaimDispatch", ""},
-	{claimsOC + "lpwan/tts.go", "Router.Enqueue", "ChirpStack.Enqueue", "", ""},
-	{claimsOC + "lpwan/tts.go", "Router.Enqueue", "Webhook.Enqueue", "", ""},
-	{claimsOC + "lpwan/tts.go", "Router.Enqueue", "TTS.Enqueue", "", ""},
-	{claimsOC + "lpwan/chirpstack.go", "ChirpStack.Enqueue", "client.Do", "", ""},
-	{claimsOC + "lpwan/tts.go", "TTS.Enqueue", "client.Do", "", ""},
-	{claimsOC + "lpwan/webhook.go", "Webhook.Enqueue", "client.Do", "", ""},
+	{claimsOC + "lpwan/tts.go", "Router.Enqueue", "Enqueue", "", ""},
+	// Every network-server client now builds a preparedEnqueue and sends through it: Enqueue after
+	// the adapter's claim, or the reservation path's Consume callback in lpwan/reservation.go.
+	{claimsOC + "lpwan/enqueue.go", "preparedEnqueue.send", "client.Do", "", ""},
 	// TODO(OTA assignment): wire firmware claim admission in v2.1.
 	{claimsOTA + "model/api_updates.go", "Api.assignInTx", "write UpdateAssignment", "",
 		"OTA assignment is deferred to v2.1. Both assignment paths call admitUpdate, whose reader exists only in activation fixtures."},
