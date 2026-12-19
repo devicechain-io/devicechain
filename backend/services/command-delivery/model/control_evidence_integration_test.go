@@ -441,13 +441,13 @@ func TestLegacyEnqueueScanCannotRecreateErasedEvidenceOnPostgres(t *testing.T) {
 	plan, err := tenantpurge.Classify(ctx, db)
 	require.NoError(t, err)
 	tenant := fmt.Sprintf("legacy-race-%d", time.Now().UnixNano())
-	checkLegacyEnqueueScanErasure(t, api, tenant, func(tenant string) {
-		epoch := time.Now().UTC().Truncate(time.Microsecond)
+	checkLegacyEnqueueScanErasure(t, api, tenant, func(tenant string, completed time.Time) {
+		epoch := completed
 		_, err := tenantpurge.PlantFence(ctx, db, plan, tenant, epoch, epoch, nil)
 		require.NoError(t, err)
 		_, err = tenantpurge.Sweep(ctx, db, plan, tenant, epoch, nil)
 		require.NoError(t, err)
-		require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, time.Now().UTC(), nil))
+		require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, completed, nil))
 	})
 }
 

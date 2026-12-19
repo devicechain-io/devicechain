@@ -26,6 +26,13 @@ func (api *Api) checksControl() bool {
 // sharedOwnerFence is the writers' side of the lock every activation step takes.
 const sharedOwnerFence = "SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 20270405000106))"
 
+// BrokerDispatchEnforced resolves the authoritative local policy before the
+// broker chooses its claim path. A staged or unreadable tenant returns an error.
+func (api *Api) BrokerDispatchEnforced(ctx context.Context) (bool, error) {
+	active, err := api.commandActivation(api.RDB.DB(ctx))
+	return active.Verified, err
+}
+
 func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
 	var active control.Activation
 	if !api.checksControl() {

@@ -730,7 +730,7 @@ async function expectedChoiceLabel(
   const values = spec.kind === 'enum' ? spec.values : [];
   const choices = await openChoices(container, trigger);
   // An optional comparison also offers a leading "None" entry, so it can be removed from the keyboard.
-  const none = id === 'compareTo' ? 1 : 0;
+  const none = id === 'compareTo' || id === 'energySymbol' ? 1 : 0;
   expect(choices.length - none, `the ${id} dropdown on ${type} offered ${choices.length} of ${values.length}`).toBe(
     values.length,
   );
