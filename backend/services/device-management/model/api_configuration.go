@@ -239,7 +239,8 @@ func reconcileDeclaredConfiguration(ctx context.Context, tx *gorm.DB, deviceId u
 		if (latest == nil && string(doc.Canonical) == "{}") || (latest != nil && latest.Digest == doc.Digest) {
 			return nil, nil
 		}
-		if err := admissions[0](tx, doc, latest); err != nil {
+		admit := admissions[0]
+		if err := admit(tx, doc, latest); err != nil {
 			return nil, err
 		}
 	}
