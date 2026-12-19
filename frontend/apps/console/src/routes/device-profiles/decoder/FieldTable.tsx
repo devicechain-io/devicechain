@@ -220,7 +220,7 @@ function RowEditor(props: {
         </div>
         <div className="flex flex-wrap items-center gap-1">
           {row.kind === 'field' && (
-            <Button variant="ghost" size="sm" onClick={() => onChange(toRaw(row, input))} title={t('decToCelHint')}>
+            <Button variant="ghost" size="sm" onClick={() => onChange(toRaw(row, input))} tooltip={t('decToCelHint')} tooltipOnTouch>
               <Code2 size={14} /> {t('decToCel')}
             </Button>
           )}

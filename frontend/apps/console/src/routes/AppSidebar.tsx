@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -42,6 +42,7 @@ import {
   LockKeyhole,
   PlugZap,
 } from 'lucide-react';
+import { TextTooltip } from '@/components/ui/tooltip';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { Logomark, LogoHorizontal } from '@/components/brand/Logo';
@@ -78,8 +79,7 @@ interface NavLeaf {
   labelKey: string;
   href: string;
   icon: LucideIcon;
-  // A second, muted line under the label (a `nav` catalog key). For an entry whose label
-  // alone does not say what is inside it.
+  // A description and tooltip for an entry whose label alone does not say what is inside it.
   hintKey?: string;
   // Authority required to see this item; omit for always-visible (e.g. Home).
   requires?: string;
@@ -354,18 +354,21 @@ export function isExpanded(id: string, hasActive: boolean, stored: NavOpenState)
 
 const groupId = (g: NavGroupNode) => `group:${g.labelKey}`;
 
-export function AppSidebar() {
-  const { pathname } = useLocation();
-  const { t } = useTranslation('nav');
+export function useVisibleNav() {
   const { claims, identityToken } = useAuth();
   const askApprovalAccess = !isScoped(claims) && !hasAuthority(claims, 'agent:admin') && (hasAuthority(claims, 'alarm:write') || hasAuthority(claims, 'command:read'));
   const approvalAccess = useQuery(() => askApprovalAccess ? getAgentApprovalAccess() : Promise.resolve(null),
     [askApprovalAccess, claims?.tenant, claims?.username, identityToken]);
+  const updates = useUpdateAccess();
+  return visibleNav(claims, updates.canRead, !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || hasAuthority(claims, 'command:read')));
+}
+
+export function AppSidebar({ nav }: { nav: NavNode[] }) {
+  const { pathname } = useLocation();
+  const { t } = useTranslation('nav');
   const tenant = useCurrentTenant();
   const brandLogo = useBrandingLogoSrc(tenant?.branding?.logo);
   const brandHeight = tenant?.branding?.logoMaxHeight ?? 24;
-  const updates = useUpdateAccess();
-  const nav = visibleNav(claims, updates.canRead, !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || hasAuthority(claims, 'command:read')));
   // Remembered per browser; read once. Absent or unreadable storage yields {} and the defaults.
   const [stored, setStored] = useState<NavOpenState>(readNavState);
 
@@ -466,33 +469,26 @@ const subLinkClass = (active: boolean) =>
 function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
   const { t } = useTranslation('nav');
   const active = isActive(pathname, leaf.href);
+  const hintId = useId();
+  const hint = leaf.hintKey ? t(leaf.hintKey) : undefined;
+  const link = (
+    <SidebarMenuSubButton asChild isActive={active} className={subLinkClass(active)}>
+      <Link to={leaf.href} aria-describedby={hint ? hintId : undefined}>
+        <leaf.icon />
+        <span>{t(leaf.labelKey)}</span>
+        {leaf.labelKey === 'bulkChanges' && (
+          <Badge variant="secondary" className="text-[0.625rem]">{t('bulkChanges:preview')}</Badge>
+        )}
+        {leaf.labelKey === 'approvals' && (
+          <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>
+        )}
+      </Link>
+    </SidebarMenuSubButton>
+  );
   return (
     <SidebarMenuSubItem>
-      <SidebarMenuSubButton
-        asChild
-        isActive={active}
-        className={cn(subLinkClass(active), leaf.hintKey && 'h-auto py-1')}
-      >
-        <Link to={leaf.href}>
-          <leaf.icon />
-          {leaf.hintKey ? (
-            <span className="flex min-w-0 flex-col">
-              <span>{t(leaf.labelKey)}</span>
-              <span className="truncate text-[0.6875rem] font-normal leading-tight text-muted-foreground">
-                {t(leaf.hintKey)}
-              </span>
-            </span>
-          ) : (
-            <span>{t(leaf.labelKey)}</span>
-          )}
-          {leaf.labelKey === 'bulkChanges' && (
-            <Badge variant="secondary" className="text-[0.625rem]">{t('bulkChanges:preview')}</Badge>
-          )}
-          {leaf.labelKey === 'approvals' && (
-            <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>
-          )}
-        </Link>
-      </SidebarMenuSubButton>
+      {hint ? <TextTooltip text={hint} side="right">{link}</TextTooltip> : link}
+      {hint && <span id={hintId} hidden>{hint}</span>}
     </SidebarMenuSubItem>
   );
 }

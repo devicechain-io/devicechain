@@ -338,7 +338,7 @@ function MembershipRow({
           variant="outline"
           size="sm"
           disabled={managed}
-          title={managed ? t('managedByIdpShort') : undefined}
+          disabledReason={managed ? t('managedByIdpShort') : null}
           onClick={() => run(() => setMembershipRoles(email, membership.tenant, roles), t('rolesUpdatedToast'))}
         >
           {t('saveRolesButton')}
@@ -347,7 +347,7 @@ function MembershipRow({
           variant="ghost"
           size="sm"
           disabled={managed}
-          title={managed ? t('managedByIdpShort') : undefined}
+          disabledReason={managed ? t('managedByIdpShort') : null}
           onClick={() =>
             run(
               () => setMembershipEnabled(email, membership.tenant, !membership.enabled),
@@ -361,7 +361,7 @@ function MembershipRow({
           variant="ghost"
           size="sm"
           disabled={managed}
-          title={managed ? t('managedByIdpShort') : undefined}
+          disabledReason={managed ? t('managedByIdpShort') : null}
           onClick={() => run(() => removeMembership(email, membership.tenant), t('membershipRemovedToast'))}
         >
           <X size={14} /> {t('removeButton')}
