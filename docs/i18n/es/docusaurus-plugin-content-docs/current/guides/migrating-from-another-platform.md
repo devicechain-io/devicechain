@@ -130,7 +130,10 @@ Algunas cosas no se trasladan, y unas pocas no están previstas. Comprueba esta 
 - **Scripts de decodificación de payload de dispositivos.** La plataforma no ejecuta scripts de decodificación arbitrarios que le entregues. Migra los formatos binarios y las asignaciones JSON compatibles a [decodificadores de payload del perfil](./payload-decoders.md) declarativos. Los formatos que necesiten lógica fuera de ese lenguaje de decodificación pueden seguir decodificándose en el códec del servidor de red o en un puente. Consulta [integraciones de entrada](./inbound-integrations.md).
 - **Lecturas de texto en gráficos y agregados.** Las lecturas numéricas y booleanas se almacenan como series temporales y pueden graficarse y agregarse. Una lectura de texto (una métrica `STRING`) se almacena y se conserva como último valor del dispositivo, pero nunca se promedia, se suma ni se grafica como número, y una regla de detección no la compara como tal.
 - **Clientes anidados.** Los clientes no tienen padres. Los activos se anidan y las relaciones pueden expresar otra estructura. Si dependías de una jerarquía de clientes para la visibilidad, modélala con grupos y membresías con ámbito y comprueba lo que ve un usuario.
-- **Varios de los comportamientos de actualización por aire que ofrecen algunas plataformas.** Los despliegues no tienen oleadas, promoción de canarios ni programación, y solo los dispositivos conectados por MQTT reciben actualizaciones gestionadas. Consulta [actualizaciones por aire](../concepts/over-the-air-updates.md).
+- **Límites de las actualizaciones por aire.** Los despliegues no se pueden programar. Las actualizaciones gestionadas requieren MQTT.
+  Para desplegar por etapas con dispositivos canario y promoción manual, habilita
+  `infrastructure.updateManagement.rolloutSafety` en la configuración de la instancia. Consulta
+  [actualizaciones por aire](../concepts/over-the-air-updates.md).
 - **Controladores de protocolos industriales, SNMP y una aplicación móvil nativa.** Los mismos límites que en [Por qué DeviceChain](../why-devicechain.md#not-yet): usa un gateway que hable el protocolo y reenvíe por MQTT o HTTP.
 - **Plataformas distintas de Kubernetes.** DeviceChain se ejecuta en Kubernetes. Si vienes de una instalación en un solo servidor, presupuesta ese cambio además del traslado de datos.
 

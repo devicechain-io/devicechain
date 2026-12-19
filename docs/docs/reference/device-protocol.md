@@ -89,7 +89,7 @@ One JSON object per MQTT message or HTTP request. One message is one event.
 | `eventType` | string | yes | `Measurement`, `Location`, `Alert` or `NewRelationship`, case-sensitive. Selects the payload shape. | `"Measurement"` |
 | `payload` | object | yes | The event's content. Its shape depends on `eventType`; see [Payloads](#payloads). | `{"entries":[…]}` |
 | `occurredTime` | string, RFC 3339 | no | When the event happened. Omitted, the event is dated when the platform received the message. | `"2026-08-09T12:00:00.125Z"` |
-| `altId` | string | no | A device-chosen idempotency key: a redelivered event carrying the same `altId` **and** envelope `occurredTime` is skipped. Currently matched per tenant, not per device, which is a known limitation; see [below](#altid). | `"sensor-001-4417"` |
+| `altId` | string | no | A device-chosen idempotency key. A redelivery with the same tenant, resolved device, `altId` and envelope `occurredTime` is skipped. See [duplicates](#altid). | `"sensor-001-4417"` |
 | `relationship` | string | no | Accepted, carried through the pipeline, and **not used**. The platform records every one of the device's tracked relationships on the event, whatever this says. Do not rely on it. | — |
 | `credentialType` | string | HTTP: see below. MQTT: never | `ACCESS_TOKEN` or `MQTT_BASIC`. With `credentialId`, authenticates the event. | `"ACCESS_TOKEN"` |
 | `credentialId` | string | HTTP: see below. MQTT: never | For `ACCESS_TOKEN`, the token itself. For `MQTT_BASIC`, the username, without the `{tenant}:` prefix the MQTT connection uses. | `"5f98…98b2"` |
@@ -107,14 +107,9 @@ One JSON object per MQTT message or HTTP request. One message is one event.
 
 At-least-once delivery (MQTT QoS 1, an HTTP retry after a `503`) can deliver one event twice. Without an `altId`, both copies are stored. With one, the second is skipped:
 
-- The match is on `altId` **and** the envelope `occurredTime` together. An entry's `occurredTime` does not count.
-- Send an `occurredTime` on the envelope. Without one, each copy is dated on arrival, the two times differ, and both are stored.
-- The match is currently made per tenant rather than per device; see the limitation below.
-- A second event with the same `altId` and `occurredTime` is skipped even if its content is different.
-
-:::caution Known limitation
-Duplicates are currently detected per **tenant** on (`altId`, `occurredTime`), not per device, so two devices that send the same `altId` for the same instant collide, and one of the events is skipped. This is a defect, and a fix is under way. Until it ships, make the value unique across the fleet, for example by prefixing the device token.
-:::
+- The tenant, resolved device, `altId` and envelope `occurredTime` must all match. Only the envelope time counts.
+- Send an `occurredTime` on the envelope. Without one, each copy is dated on arrival and both can be stored.
+- An event with the same key is skipped even if its content differs. Two devices can reuse the same `altId` at the same time.
 
 ### Payloads {#payloads}
 

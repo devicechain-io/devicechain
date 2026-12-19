@@ -404,9 +404,11 @@ del inquilino. El dispositivo nunca se conecta a DeviceChain.
   escrito en el perfil de dispositivo puede decodificar en su lugar la trama cruda en la plataforma;
   decodifica uplinks en vivo a partir de la v1.2.
 - **Escritura ◐ / Lectura ○**: el [canal descendente LoRaWAN](../guides/inbound-integrations.md#lorawan-downlink)
-  opcional encola comandos en ChirpStack v4 o The Things Stack v3. Un envío no confirmado
-  informa de la aceptación en la cola; uno confirmado espera la confirmación del dispositivo.
-  No se admite el canal descendente para remitentes genéricos. Con el adaptador deshabilitado,
+  opcional encola comandos en ChirpStack v4 o The Things Stack v3. Para encolar comandos para una
+  integración genérica, habilita `functionalAreas.outbound-connectors.config.lpwanDownlink.enabled`
+  y vincula la integración a un conector `lorawan_downlink` publicado con `networkServer: "webhook"`.
+  Un envío no confirmado informa de la aceptación en la cola. Uno confirmado espera la confirmación
+  del dispositivo. Con el adaptador deshabilitado,
   un comando a un dispositivo que informó por última vez mediante una integración se acepta
   y falla en el siguiente barrido con `COMMAND_TRANSPORT_UNSUPPORTED`; el fallo es definitivo.
   Con el adaptador habilitado, este rechaza como no enviado un comando para una integración sin
