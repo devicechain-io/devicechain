@@ -24,6 +24,22 @@ import (
 // gets for a held key.
 var heldKeyPaths = []string{"set", "delete", "import", "bulk", "restore"}
 
+func heldKeyImportResult(rows []*FacetValueImportRowResult, err error) error {
+	if err != nil || rows[0].Code == nil {
+		return err
+	}
+	if *rows[0].Code == "IMPORT_FAILED" {
+		return errControlDeferred
+	}
+	return &ConfigurationRefusal{Code: *rows[0].Code, Message: *rows[0].Message}
+}
+
+func TestHeldKeyImportFailureCountsAsRetry(t *testing.T) {
+	row := &FacetValueImportRowResult{}
+	row.refuse(errControlDeferred)
+	require.ErrorIs(t, heldKeyImportResult([]*FacetValueImportRowResult{row}, nil), errControlDeferred)
+}
+
 func TestWriteDoesNotSendAnotherHeldKey(t *testing.T) {
 	for _, path := range heldKeyPaths {
 		t.Run(path, func(t *testing.T) {
@@ -34,6 +50,115 @@ func TestWriteDoesNotSendAnotherHeldKey(t *testing.T) {
 			exerciseHeldKeyMint(t, api, ctx, "acme", path)
 		})
 	}
+}
+
+// A hold placed after a person's write must also cover a profile change
+// that would first deliver that value or remove it from the device.
+func TestHeldManualKeySideEffect(t *testing.T) {
+	for _, path := range []string{"set", "service", "bulk", "restore", "copy"} {
+		for _, change := range []string{"add", "drop"} {
+			t.Run(path+"/"+change, func(t *testing.T) {
+				armed(t)
+				api, ctx := configTestApi(t)
+				db := api.RDB.DB(core.WithSystemContext(ctx))
+				require.NoError(t, db.AutoMigrate(&FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{},
+					&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
+					&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
+				base := []ConfigurationKey{{Key: "k", ValueType: "STRING"}}
+				before, after := base, append(base, ConfigurationKey{Key: "held", ValueType: "STRING"})
+				if change == "drop" {
+					before, after = after, before
+				}
+				declare := func(keys []ConfigurationKey) {
+					t.Helper()
+					_, err := api.SetDeviceProfileConfigurationDeclaration(ctx, "prof", keys)
+					require.NoError(t, err)
+					_, err = api.PublishDeviceProfile(ctx, "prof", nil, nil, "tester")
+					require.NoError(t, err)
+				}
+				// Seed a restore target. Copy uses the same values on a second device.
+				dev := seedConfiguredDevice(t, api, ctx, after)
+				setShared(t, api, ctx, "dev", "held", AttributeValueString, "manual")
+				setShared(t, api, ctx, "dev", "k", AttributeValueString, "target")
+				target := countRevisions(t, api, ctx)
+				if path == "copy" {
+					_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "src", DeviceTypeToken: "sensor"})
+					require.NoError(t, err)
+					setShared(t, api, ctx, "src", "held", AttributeValueString, "manual")
+					setShared(t, api, ctx, "src", "k", AttributeValueString, "target")
+				}
+				declare(before)
+				setShared(t, api, ctx, "dev", "k", AttributeValueString, "current")
+				latest := readConfig(t, api, ctx).Desired
+				require.Equal(t, change == "drop", strings.Contains(latest.Document, `"held"`))
+				activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+				installHoldFake(api)
+				forceClaimsWriter(t, "acme")
+				request := deviceHold(dev.Token)
+				request.Points = []control.Point{{Kind: control.PointKey, Name: "held"}}
+				request.ExpiresAt = time.Now().Add(time.Hour)
+				hold, err := api.PlaceControlHold(ctx, request)
+				require.NoError(t, err)
+				declare(after)
+
+				var observed []control.Effect
+				boundary := attributeBoundary
+				attributeBoundary = func(j *controljournal.Journal, row *controljournal.Row, active control.Activation, stamp control.PolicyStamp) control.Action {
+					if row.Point == "held" {
+						observed = append(observed, control.Effect{Stamp: control.Stamp{Class: row.Class, Writer: row.Writer}, Kind: row.Kind})
+					}
+					return boundary(j, row, active, stamp)
+				}
+				writer := heldKeyWriterFor(t, api, ctx, dev, path, [4]int64{1: target})
+				if path == "restore" || path == "copy" {
+					checkDocumentAdmissionOrder(t, db)
+				}
+				head := headOf(t, api, ctx, dev.ID, "SHARED", "k")
+				var refusal *ConfigurationRefusal
+				require.ErrorAs(t, writer.write(1), &refusal)
+				require.Equal(t, control.CodeControlHold, refusal.Code)
+				require.Contains(t, refusal.Message, `"held"`)
+				class := control.ClassManual
+				if path == "service" {
+					class = control.ClassOptimization
+				}
+				require.Equal(t, []control.Effect{{Stamp: control.Stamp{Class: class}, Kind: control.KindBulk}}, observed)
+				require.Equal(t, latest, readConfig(t, api, ctx).Desired)
+				require.Equal(t, head, headOf(t, api, ctx, dev.ID, "SHARED", "k"))
+				_, err = api.ReleaseControlHold(ctx, hold.Token)
+				require.NoError(t, err)
+				require.NoError(t, writer.write(1))
+				got := readConfig(t, api, ctx).Desired
+				require.Equal(t, latest.Revision+1, got.Revision)
+				require.Equal(t, change == "add", strings.Contains(got.Document, `"held"`))
+			})
+		}
+	}
+}
+
+// The patch also reads policy before writing. Only a read after the upsert
+// witnesses the configuration admission locks taken before membership.
+func checkDocumentAdmissionOrder(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	var wrote, captured, recomputed bool
+	require.NoError(t, db.Callback().Create().After("gorm:create").Register("test:document-write", func(tx *gorm.DB) {
+		if tx.Statement.Table == "entity_attributes" {
+			wrote, captured = true, false
+		}
+	}))
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:document-order", func(tx *gorm.DB) {
+		if !wrote {
+			return
+		}
+		switch tx.Statement.Table {
+		case "control_admission_policies":
+			captured = true
+		case "entity_group_facet_refs":
+			recomputed = true
+			require.True(t, captured, "membership recomputed before admission capture")
+		}
+	}))
+	t.Cleanup(func() { require.True(t, recomputed) })
 }
 
 // heldKeyWriter writes one key of device dev by the given path.
@@ -156,7 +281,15 @@ func heldKeyWriterFor(t *testing.T, api *Api, ctx context.Context, dev *Device, 
 	t.Helper()
 	k := func(int) string { return "k" }
 	switch path {
-	case "set":
+	case "copy":
+		return heldKeyWriter{k, func(int) error {
+			_, err := api.CopyDeviceConfiguration(ctx, "src", dev.Token, nil)
+			return err
+		}}
+	case "set", "service":
+		if path == "service" {
+			ctx = originService(ctx)
+		}
 		return heldKeyWriter{k, func(n int) error {
 			_, err := api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: "device", Entity: dev.Token, Scope: "SHARED",
 				AttrKey: "k", ValueType: "STRING", Value: sptr(fmt.Sprintf("v%d", n))})

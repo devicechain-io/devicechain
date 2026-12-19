@@ -99,9 +99,20 @@ func exerciseConfigurationMintControl(t *testing.T, api *Api, ctx context.Contex
 	hold := holdDevice()
 	advanceProfile("manual")
 	require.NoError(t, run())
+	// Neither sync nor repair is the person who wrote the stored value,
+	// even when that person owns the hold.
+	check(2, `{"base":"base","early":"early"}`, true)
+	if path == "repair" {
+		require.Equal(t, []string{"manual"}, queueKeys())
+	}
+	_, err := api.ReleaseControlHold(ctx, hold.Token)
+	require.NoError(t, err)
+	require.NoError(t, run())
+	require.Empty(t, queueKeys())
 	const last = `{"base":"base","early":"early","manual":"manual"}`
 	check(3, last, false)
 
+	hold = holdDevice()
 	advanceProfile("held")
 	if path == "repair" {
 		require.NoError(t, db.Create(&PendingAttributeRepair{EntityType: "device", EntityId: dev.ID, Scope: "SERVER", AttrKey: "unrelated"}).Error)
@@ -117,7 +128,7 @@ func exerciseConfigurationMintControl(t *testing.T, api *Api, ctx context.Contex
 		require.Equal(t, []string{"held"}, queueKeys())
 		require.Len(t, pub.snapshot(), publishedBefore)
 	}
-	_, err := api.ReleaseControlHold(ctx, hold.Token)
+	_, err = api.ReleaseControlHold(ctx, hold.Token)
 	require.NoError(t, err)
 	require.NoError(t, run())
 	require.Empty(t, queueKeys())

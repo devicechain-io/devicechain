@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 
 	"github.com/devicechain-io/dc-device-management/internal/selector"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"gorm.io/gorm"
@@ -692,7 +693,7 @@ func (api *Api) AnyScopedGroups(ctx context.Context) (bool, error) {
 // runDeviceAttributeTx, because the per-device attribute lock (applyAttributePatchTx) is
 // transaction-scoped. Only an ineligible write of a non-device family still runs bare.
 func (api *Api) writeAttrThenRecompute(ctx context.Context, entityType string, entityId uint,
-	attrKey, scope string, write func(db *gorm.DB) error) error {
+	attrKey, scope string, stamp control.Stamp, write func(db *gorm.DB) error) error {
 	if entityType != string(entity.TypeDevice) && !membershipScopeEligible(entityType, scope) && !configurationScopeEligible(entityType, scope) {
 		return write(api.RDB.DB(ctx))
 	}
@@ -707,7 +708,7 @@ func (api *Api) writeAttrThenRecompute(ctx context.Context, entityType string, e
 		if err := write(tx); err != nil {
 			return err
 		}
-		change, minted, err = api.reconcileAttributeWriteOnTx(ctx, tx, entityType, entityId, attrKey, scope)
+		change, minted, err = api.reconcileAttributeWriteOnTx(ctx, tx, entityType, entityId, attrKey, scope, stamp)
 		return err
 	})
 	if err != nil {
@@ -721,17 +722,17 @@ func (api *Api) writeAttrThenRecompute(ctx context.Context, entityType string, e
 // reconcileAttributeWriteOnTx keeps single writes and facet imports on the same
 // membership, configuration and access-outbox path. Publish only after commit.
 func (api *Api) reconcileAttributeWriteOnTx(ctx context.Context, tx *gorm.DB, entityType string, entityId uint,
-	attrKey, scope string) (membershipChange, *DeviceConfigurationRevision, error) {
-	return api.reconcileAttributePatchOnTx(ctx, tx, entityType, entityId, scope, []string{attrKey}, nil)
+	attrKey, scope string, stamp control.Stamp) (membershipChange, *DeviceConfigurationRevision, error) {
+	return api.reconcileAttributePatchOnTx(ctx, tx, entityType, entityId, scope, []string{attrKey}, nil, control.Effect{Stamp: stamp, Kind: control.KindDirect})
 }
 
 // A declared patch has already checked every key against one active profile.
 func (api *Api) reconcileAttributePatchOnTx(ctx context.Context, tx *gorm.DB, entityType string, entityId uint,
-	scope string, keys []string, declared *configurationDeclaration) (membershipChange, *DeviceConfigurationRevision, error) {
+	scope string, keys []string, declared *configurationDeclaration, caller control.Effect) (membershipChange, *DeviceConfigurationRevision, error) {
 	var change membershipChange
 	var admit configurationAdmission
 	if configurationScopeEligible(entityType, scope) {
-		admit = api.prepareConfigurationAdmission(tx, entityId)
+		admit = api.prepareConfigurationAdmission(tx, entityId, caller, keys)
 	}
 	if membershipScopeEligible(entityType, scope) {
 		var err error

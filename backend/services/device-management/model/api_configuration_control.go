@@ -22,7 +22,7 @@ type configurationAdmission func(*gorm.DB, *ConfigurationDocument, *DeviceConfig
 // configuration lock, as for ordinary attribute writes. The savepoint allows
 // replay even if obtaining the evidence locks or activation fails. Read coverage
 // only when minting, so repair sees membership it recomputed in this transaction.
-func (api *Api) prepareConfigurationAdmission(tx *gorm.DB, deviceID uint) configurationAdmission {
+func (api *Api) prepareConfigurationAdmission(tx *gorm.DB, deviceID uint, caller control.Effect, written []string) configurationAdmission {
 	if !attributeClaimsEnabled {
 		return nil
 	}
@@ -75,11 +75,22 @@ func (api *Api) prepareConfigurationAdmission(tx *gorm.DB, deviceID uint) config
 		if err != nil {
 			return fmt.Errorf("%w: %w", errControlDeferred, err)
 		}
-		stamps := make(map[string]control.Stamp, len(origins))
+		// A profile or membership change can bring along a key the caller
+		// did not write, including a removal. Neither the old writer nor
+		// the caller is acting directly on it. Sync and repair write no
+		// attributes and have no caller class, so take the lowest class.
+		effects := make(map[string]control.Effect, len(keys))
 		for _, head := range origins {
 			if stamp, recorded := head.Origin(); recorded {
-				stamps[head.AttrKey] = stamp
+				class := stamp.Class
+				if caller.Stamp.Class.Rank() < class.Rank() {
+					class = caller.Stamp.Class
+				}
+				effects[head.AttrKey] = control.Effect{Stamp: control.Stamp{Class: class}, Kind: control.KindBulk}
 			}
+		}
+		for _, key := range written {
+			effects[key] = caller
 		}
 		capture, err := api.readLockedAttributeControl(tx, deviceID, active)
 		if err != nil {
@@ -87,11 +98,10 @@ func (api *Api) prepareConfigurationAdmission(tx *gorm.DB, deviceID uint) config
 		}
 		rows := make(map[string]controljournal.Row, len(keys))
 		for _, key := range keys {
-			stamp := stamps[key]
-			if !stamp.Class.Valid() {
-				stamp.Class = control.ClassOptimization
+			effect := effects[key]
+			if !effect.Stamp.Class.Valid() {
+				effect = control.Effect{Stamp: control.Stamp{Class: control.ClassOptimization}, Kind: control.KindBulk}
 			}
-			effect := control.Effect{Stamp: stamp, Kind: control.KindOf(stamp)}
 			row := attributeControlRow(deviceID, key, effect, capture.decision(deviceID, key, effect), capture)
 			row.Incarnation = capture.snapshot.version.incarnation
 			rows[key] = row

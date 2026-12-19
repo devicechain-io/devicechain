@@ -312,10 +312,7 @@ func TestClaimsV20DMHeldKeyWritersDoNotDeadlock(t *testing.T) {
 	})
 	run("import", 40, func(i int) error {
 		rows, err := one.ImportFacetValues(ctx, []*FacetValueImportRow{{MemberType: "device", Token: "dev", Key: "k", Value: fmt.Sprintf("c%d", i)}}, false)
-		if err == nil && rows[0].Code != nil && *rows[0].Code != "IMPORT_FAILED" {
-			return &ConfigurationRefusal{Code: *rows[0].Code, Message: *rows[0].Message}
-		}
-		return err
+		return heldKeyImportResult(rows, err)
 	})
 	run("restore", 40, func(i int) error {
 		_, err := two.RestoreDeviceConfiguration(ctx, "dev", int64(2+i%3))

@@ -476,7 +476,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err != nil {
 			return err
 		}
-		change, minted, err = api.reconcileAttributePatchOnTx(postCtx, tx, "device", devID, string(AttributeScopeShared), effectKeys, declared)
+		change, minted, err = api.reconcileAttributePatchOnTx(postCtx, tx, "device", devID, string(AttributeScopeShared), effectKeys, declared, control.Effect{Stamp: stamp, Kind: control.KindBulk})
 		if errors.As(err, &refusal) {
 			decided = &fleetDecision{FleetPostingRefused, refusal.Code, refusal.Message}
 			return errPostDecided

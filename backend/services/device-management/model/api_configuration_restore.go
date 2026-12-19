@@ -217,6 +217,9 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			writes = append(writes, configurationWrite{request: request, removed: removed, at: now})
 			changed = append(changed, change.Key)
 		}
+		// Only actual writes count. An unchanged attribute can still be
+		// new to the device when the profile or the revision has moved.
+		admit := api.prepareConfigurationAdmission(tx, deviceId, control.Effect{Stamp: stamp, Kind: control.KindDirect}, changed)
 		// Group membership is recomputed once every attribute row is written, not between
 		// them: a recompute between two row writes would hold membership rows while waiting
 		// for the next attribute row, the reverse of the order a concurrent single attribute
@@ -231,10 +234,6 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			}
 		}
 
-		// The patch above asked the claims check only about the keys it changed. The revision
-		// can carry more: a key the profile now declares, or all of them when the device's
-		// revision is behind and no attribute had to change.
-		admit := api.prepareConfigurationAdmission(tx, deviceId)
 		if err := lockDeviceConfiguration(ctx, tx, deviceId); err != nil {
 			return err
 		}

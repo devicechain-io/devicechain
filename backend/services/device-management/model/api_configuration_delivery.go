@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/rs/zerolog/log"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -209,7 +210,7 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 			if err := lockAttributeOwnerTx(ctx, tx, "device", deviceId); err != nil {
 				return err
 			}
-			admit = api.prepareConfigurationAdmission(tx, deviceId)
+			admit = api.prepareConfigurationAdmission(tx, deviceId, control.Effect{}, nil)
 		} else if err := lockConfigurationParent(tx, deviceId); err != nil {
 			return err
 		}

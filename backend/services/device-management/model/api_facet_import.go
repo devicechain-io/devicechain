@@ -120,7 +120,7 @@ func (api *Api) importFacetValue(ctx context.Context, row *FacetValueImportRow, 
 		}
 		*created = *receipt.Changes[0].After
 		audit = receipt
-		change, minted, err = api.reconcileAttributeWriteOnTx(ctx, tx, created.EntityType, created.EntityId, created.AttrKey, created.Scope)
+		change, minted, err = api.reconcileAttributeWriteOnTx(ctx, tx, created.EntityType, created.EntityId, created.AttrKey, created.Scope, stamp)
 		return err
 	})
 	if errors.Is(err, errMembershipReplayed) {
