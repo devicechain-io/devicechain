@@ -426,6 +426,9 @@ func TestClaimsV20DMConfigurationRevisionGuard(t *testing.T) {
 	refused(run(marker, insert), "a staged transition")
 	activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
 	offPasses("returned to SHADOW")
+	// A stage alone is a transition too, whatever the identity still says.
+	require.NoError(t, db.Create(&controljournal.ActivationStage{TenantId: tenant, PreparedEpoch: 19, PreparedRevision: 5}).Error)
+	refused(run("", insert), "a stage without its identity")
 }
 
 // The migration stops before it installs the guard where the default isolation level is
