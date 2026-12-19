@@ -4,11 +4,18 @@
 package rdb
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 func TestSingletonResult(t *testing.T) {
@@ -38,6 +45,63 @@ func TestSingletonResult(t *testing.T) {
 			if tc.ran && got != tc.err {
 				t.Fatalf("callback error identity lost: %v", got)
 			}
+		})
+	}
+}
+
+func TestAdvisorySessionPoolReuseRequiresConfirmedCleanup(t *testing.T) {
+	timeout := &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
+	for _, tc := range []struct {
+		name       string
+		acquireErr error
+		cleanupErr error
+		released   bool
+	}{
+		{name: "unchanged and unlocked", released: true},
+		{name: "timeout changed"},
+		{name: "cleanup timed out", cleanupErr: timeout},
+		{name: "acquire timed out", acquireErr: timeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			d := &advisoryTestDriver{query: func(ctx context.Context, query string) (driver.Rows, error) {
+				switch query {
+				case "SELECT pg_try_advisory_lock($1), current_setting('statement_timeout')":
+					if tc.acquireErr != nil {
+						return nil, tc.acquireErr
+					}
+					return &advisoryTestRows{columns: []string{"locked", "timeout"}, values: [][]driver.Value{{true, "30s"}}}, nil
+				case `SELECT CASE WHEN current_setting('statement_timeout') = $2
+			THEN pg_advisory_unlock($1) ELSE false END`:
+					require.NoError(t, ctx.Err(), "cleanup must run after caller cancellation")
+					if tc.cleanupErr != nil {
+						return nil, tc.cleanupErr
+					}
+					return &advisoryTestRows{columns: []string{"released"}, values: [][]driver.Value{{tc.released}}}, nil
+				default:
+					t.Errorf("unexpected query: %s", query)
+					return nil, errors.New("unexpected query")
+				}
+			}}
+			pool := sql.OpenDB(d)
+			defer pool.Close()
+			db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{DisableAutomaticPing: true})
+			require.NoError(t, err)
+			callbackErr := errors.New("callback failed")
+			ran, err := (&RdbManager{Database: db}).TryAdvisoryLockSession(ctx, 123, func(*gorm.DB) error {
+				require.NoError(t, tc.acquireErr, "callback ran after an unconfirmed acquire")
+				cancel()
+				return callbackErr
+			})
+			if tc.acquireErr != nil {
+				require.False(t, ran)
+				require.ErrorIs(t, err, tc.acquireErr)
+			} else {
+				require.True(t, ran)
+				require.ErrorIs(t, err, callbackErr)
+			}
+			require.Equal(t, !tc.released, d.closed, "pool reused a session without confirmed cleanup or discarded a clean one")
 		})
 	}
 }

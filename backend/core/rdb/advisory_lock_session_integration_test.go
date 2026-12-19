@@ -82,6 +82,30 @@ func TestTryAdvisoryLockSessionPostgresStatementErrorIsNotSticky(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestTryAdvisoryLockSessionPostgresDiscardsChangedStatementTimeout(t *testing.T) {
+	db := advisoryPool(t)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	ctx := advisoryContext(t)
+	manager := &RdbManager{Database: db}
+	key := AdvisoryLockKey(t.Name())
+	var oldPID int
+	ran, err := manager.TryAdvisoryLockSession(ctx, key, func(db *gorm.DB) error {
+		require.NoError(t, db.Raw("SELECT pg_backend_pid()").Row().Scan(&oldPID))
+		return db.Exec("SET statement_timeout = 0").Error
+	})
+	require.True(t, ran)
+	require.NoError(t, err)
+
+	var pid int
+	var timeout string
+	require.NoError(t, db.WithContext(ctx).Raw("SELECT pg_backend_pid(), current_setting('statement_timeout')").
+		Row().Scan(&pid, &timeout))
+	require.NotEqual(t, oldPID, pid)
+	require.Equal(t, "30s", timeout, "the next borrower gets the pool's original timeout")
+}
+
 func TestTryAdvisoryLockSessionPostgresReleasesOnCancelAndError(t *testing.T) {
 	for _, cancelInside := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cancel=%v", cancelInside), func(t *testing.T) {
