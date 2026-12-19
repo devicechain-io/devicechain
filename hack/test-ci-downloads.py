@@ -95,7 +95,7 @@ exit 42''',
                 path = directory / name
                 path.write_bytes(("#!/usr/bin/env bash\n" + body + "\n").encode())
                 path.chmod(0o755)
-            for command, diagnostic, success, want_status, want_calls in [
+            for command, diagnostic, success, want_status, want_calls, *rest in [
                 ("init", "504 Gateway Timeout", 2, 0, 2),
                 ("init", "503 Service Unavailable", 5, 42, 4),
                 ("init", "504 Gateway Timeout\nchecksum mismatch", 2, 42, 1),
@@ -111,18 +111,25 @@ exit 42''',
                 (APPLY, CHART_RESET + "\nchecksum mismatch", 2, 42, 1),
                 (APPLY, 'Error: Get "https://example.test/readme.html": connection reset by peer', 2, 42, 1),
                 (APPLY, 'Error: cannot re-use a name that is still in use', 2, 42, 1),
+                # A saved plan is never repeated, whatever failed: the repeat reports "Saved plan is stale" and hides the cause.
+                (APPLY, CHART_RESET, 2, 42, 1, ["upgrade-1.tfplan"]),
+                (APPLY, CHART_RESET, 2, 42, 1, ["-no-color", "-auto-approve", "tfplan"]),
+                # Options that carry a value, or end in one, are not plans.
+                (APPLY, CHART_RESET, 2, 0, 2, ["-var", "kubeconfig_context=kind-x"]),
+                (APPLY, CHART_RESET, 2, 0, 2, ["-auto-approve"]),
             ]:
+                args = rest[0] if rest else ["-no-color"]
                 with self.subTest(command=command, diagnostic=diagnostic):
                     (directory / "calls").write_text("")
                     (directory / "delays").write_text("")
                     env = dict(os.environ, GITHUB_WORKSPACE=ROOT.as_posix(),
                                DC_CI_TOFU="./tofu", PATH=work + os.pathsep + os.environ["PATH"],
                                CI_RETRY_ATTEMPTS="4", DIAGNOSTIC=diagnostic, SUCCESS_ON=str(success))
-                    result = subprocess.run([BASH, ROOT / "hack/ci-tofu.sh", command, "-no-color"],
+                    result = subprocess.run([BASH, ROOT / "hack/ci-tofu.sh", command, *args],
                                             cwd=work, env=env, capture_output=True, text=True, timeout=12)
                     self.assertEqual(result.returncode, want_status, result.stderr)
                     self.assertEqual((directory / "calls").read_text().splitlines(),
-                                     [command + " -no-color"] * want_calls)
+                                     [" ".join([command, *args])] * want_calls)
                     self.assertEqual((directory / "delays").read_text().splitlines(),
                                      ["5", "15", "45"][:want_calls - 1])
                     if want_status == 0:
