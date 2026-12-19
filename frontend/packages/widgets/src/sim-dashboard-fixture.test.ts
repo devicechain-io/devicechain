@@ -472,15 +472,17 @@ describe('the officepulse board', () => {
     for (const w of def().widgets) {
       expect(String(w.options?.title ?? ''), w.id).not.toMatch(/\bop-|_kwh|_l\b/);
       expect(w.layout.wide, `${w.id} has no wide placement`).toBeDefined();
+      expect(w.layout.laptop, `${w.id} has no laptop placement`).toBeDefined();
     }
     expect(def().canvas.breakpoints.wide).toBeGreaterThan(0);
     const rows = (bp: string) => Math.max(...def().widgets.map((w) => {
       const p = (w.layout[bp] ?? w.layout.base) as { row?: number; rows?: number };
       return (p.row ?? 0) + (p.rows ?? 0);
     }));
-    expect(rows('base')).toBeLessThanOrEqual(13);
-    expect(rows('wide')).toBeLessThanOrEqual(rows('base'));
-    expect(widget('op-rooms').layout.wide).not.toEqual(widget('op-rooms').layout.base);
+    expect(rows('laptop')).toBeLessThanOrEqual(13);
+    expect(rows('wide')).toBeLessThanOrEqual(rows('laptop'));
+    expect(rows('base')).toBeGreaterThan(rows('laptop'));
+    expect(widget('op-rooms').layout.wide).not.toEqual(widget('op-rooms').layout.laptop);
   });
 
   // The negative control: the same gate the generic block above uses, fed the board with one

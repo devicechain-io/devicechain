@@ -181,18 +181,17 @@ func officeHotspots() []map[string]any {
 	return out
 }
 
-// officeWide gives a widget its own placement from the wide breakpoint up. Every widget carries one,
-// so the wide layout is a whole arrangement and not a patch on the base one.
-func officeWide(w dashboardWidget, b box) dashboardWidget {
-	w.Layout["wide"] = dashboardPlacement{Mode: "grid", Col: b.col, Row: b.row, Cols: b.cols, Rows: b.rows}
+// officeAt gives a widget its own placement from the named breakpoint up. Every widget carries one
+// at every breakpoint, so each arrangement is a whole one and not a patch on the base.
+func officeAt(w dashboardWidget, breakpoint string, b box) dashboardWidget {
+	w.Layout[breakpoint] = dashboardPlacement{Mode: "grid", Col: b.col, Row: b.row, Cols: b.cols, Rows: b.rows}
 	return w
 }
 
-// officeWideMinWidth is the viewport width from which the wide arrangement applies: a desktop
-// monitor, not a laptop.
+// The viewport widths from which the laptop and the wide arrangements apply.
 const (
-	officeWideMinWidth = 1500
-	officeWideColumns  = 15
+	officeLaptopMinWidth = 1100
+	officeWideMinWidth   = 1500
 )
 
 func buildOfficepulseDashboard() (string, error) {
@@ -275,21 +274,32 @@ func buildOfficepulseDashboard() (string, error) {
 	table := buildAlarmTableWidget("op-alarms", box{8, 4, 10, 3}, onBuilding, "Alarms", officeSlotRoom)
 	table.Options["viewerFilters"] = true
 
-	// From the wide breakpoint the plan is narrower and the room list wider: a table of five
-	// measurements wants the width a 1900-pixel screen has, and the plan does not.
+	// Three arrangements. Below a laptop (the base) the alarms take a row of their own, because a
+	// table in a third of a phone-sized width clips its value column. From a laptop up the alarms
+	// sit beside the two hourly charts, which is what keeps the board to about two screens. From a
+	// wide viewport the plan is narrower and the room list wider: a table of five measurements wants
+	// the width a 1900-pixel screen has, and the plan does not.
 	widgets := []dashboardWidget{alarms, poorAir, energy, people, plan, rooms, temp, air, airLines, kwh, litres, table}
+	stacked := map[string]box{
+		"op-energy-by-hour": {0, 6, 10, 3}, "op-water-by-hour": {6, 6, 10, 3}, "op-alarms": {0, 12, 13, 3},
+	}
 	wide := map[string]box{"op-plan": {0, 5, 3, 4}, "op-rooms": {5, 7, 3, 4}}
 	for i := range widgets {
+		p := widgets[i].Layout["base"] // as authored: the laptop arrangement
+		laptop := box{p.Col, p.Cols, p.Row, p.Rows}
+		widgets[i] = officeAt(widgets[i], "laptop", laptop)
+		if b, ok := stacked[widgets[i].Id]; ok {
+			widgets[i].Layout["base"] = dashboardPlacement{Mode: "grid", Col: b.col, Row: b.row, Cols: b.cols, Rows: b.rows}
+		}
 		b, ok := wide[widgets[i].Id]
 		if !ok {
-			p := widgets[i].Layout["base"]
-			b = box{p.Col, p.Cols, p.Row, p.Rows}
+			b = laptop
 		}
-		widgets[i] = officeWide(widgets[i], b)
+		widgets[i] = officeAt(widgets[i], "wide", b)
 	}
 
 	canvas := widgetlabCanvas()
-	canvas.Breakpoints = map[string]int{"base": 0, "wide": officeWideMinWidth}
+	canvas.Breakpoints = map[string]int{"base": 0, "laptop": officeLaptopMinWidth, "wide": officeWideMinWidth}
 	def := dashboardDefinition{
 		SchemaVersion: dashboardSchemaVersion,
 		Title:         "Smart office",

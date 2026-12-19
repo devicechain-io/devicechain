@@ -2,6 +2,7 @@
   "canvas": {
     "breakpoints": {
       "base": 0,
+      "laptop": 1100,
       "wide": 1500
     },
     "grid": {
@@ -71,6 +72,13 @@
           "row": 0,
           "rows": 3
         },
+        "laptop": {
+          "col": 0,
+          "cols": 3,
+          "mode": "grid",
+          "row": 0,
+          "rows": 3
+        },
         "wide": {
           "col": 0,
           "cols": 3,
@@ -96,6 +104,13 @@
       "id": "op-poor-air",
       "layout": {
         "base": {
+          "col": 3,
+          "cols": 3,
+          "mode": "grid",
+          "row": 0,
+          "rows": 3
+        },
+        "laptop": {
           "col": 3,
           "cols": 3,
           "mode": "grid",
@@ -145,6 +160,13 @@
           "row": 0,
           "rows": 3
         },
+        "laptop": {
+          "col": 6,
+          "cols": 3,
+          "mode": "grid",
+          "row": 0,
+          "rows": 3
+        },
         "wide": {
           "col": 6,
           "cols": 3,
@@ -185,6 +207,13 @@
           "row": 0,
           "rows": 3
         },
+        "laptop": {
+          "col": 9,
+          "cols": 3,
+          "mode": "grid",
+          "row": 0,
+          "rows": 3
+        },
         "wide": {
           "col": 9,
           "cols": 3,
@@ -204,6 +233,13 @@
       "id": "op-plan",
       "layout": {
         "base": {
+          "col": 0,
+          "cols": 6,
+          "mode": "grid",
+          "row": 3,
+          "rows": 4
+        },
+        "laptop": {
           "col": 0,
           "cols": 6,
           "mode": "grid",
@@ -350,6 +386,13 @@
           "row": 3,
           "rows": 4
         },
+        "laptop": {
+          "col": 6,
+          "cols": 6,
+          "mode": "grid",
+          "row": 3,
+          "rows": 4
+        },
         "wide": {
           "col": 5,
           "cols": 7,
@@ -454,6 +497,13 @@
           "row": 7,
           "rows": 3
         },
+        "laptop": {
+          "col": 0,
+          "cols": 3,
+          "mode": "grid",
+          "row": 7,
+          "rows": 3
+        },
         "wide": {
           "col": 0,
           "cols": 3,
@@ -512,6 +562,13 @@
       "id": "op-room-air",
       "layout": {
         "base": {
+          "col": 3,
+          "cols": 3,
+          "mode": "grid",
+          "row": 7,
+          "rows": 3
+        },
+        "laptop": {
           "col": 3,
           "cols": 3,
           "mode": "grid",
@@ -577,6 +634,13 @@
           "row": 7,
           "rows": 3
         },
+        "laptop": {
+          "col": 6,
+          "cols": 6,
+          "mode": "grid",
+          "row": 7,
+          "rows": 3
+        },
         "wide": {
           "col": 6,
           "cols": 6,
@@ -615,6 +679,13 @@
       "layout": {
         "base": {
           "col": 0,
+          "cols": 6,
+          "mode": "grid",
+          "row": 10,
+          "rows": 3
+        },
+        "laptop": {
+          "col": 0,
           "cols": 4,
           "mode": "grid",
           "row": 10,
@@ -650,6 +721,13 @@
       "id": "op-water-by-hour",
       "layout": {
         "base": {
+          "col": 6,
+          "cols": 6,
+          "mode": "grid",
+          "row": 10,
+          "rows": 3
+        },
+        "laptop": {
           "col": 4,
           "cols": 4,
           "mode": "grid",
@@ -684,6 +762,13 @@
       "id": "op-alarms",
       "layout": {
         "base": {
+          "col": 0,
+          "cols": 12,
+          "mode": "grid",
+          "row": 13,
+          "rows": 3
+        },
+        "laptop": {
           "col": 8,
           "cols": 4,
           "mode": "grid",
