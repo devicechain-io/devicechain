@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -107,6 +108,8 @@ type commandOperation struct {
 	Binding                      controljournal.ActivationBinding
 	Phase                        controljournal.OwnerState
 	SignedBinding, Authorization []byte
+	// Authenticated DM coordinate supplied with the owner operation.
+	DMErasureEpoch *int64
 }
 
 func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation, verify func(commandOperation) error) error {
@@ -147,6 +150,10 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation, 
 		same := sameBinding(i.ActivationBinding, b) && bytes.Equal(hash[:], i.BindingHash)
 		staged := s.PreparedEpoch == b.Epoch && s.PreparedRevision == b.Revision
 		if op.Phase == controljournal.OwnerPrepared {
+			idle, err := dispatchIdle(tx, tenant)
+			if err != nil || !idle {
+				return errors.Join(errControlDeferred, err)
+			}
 			if same && staged && i.State == op.Phase {
 				return nil
 			}
@@ -185,12 +192,25 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation, 
 			return errControlDeferred
 		}
 		if i.State == controljournal.OwnerPrepared && op.Phase == controljournal.OwnerCommitted {
+			idle, err := dispatchIdle(tx, tenant)
+			if err != nil || !idle {
+				return errors.Join(errControlDeferred, err)
+			}
 			var sent int64
 			if err := tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", tenant, CommandSent.String()).Count(&sent).Error; err != nil || sent != 0 || p.Revision >= b.Revision {
 				return errors.Join(errControlDeferred, err)
 			}
 			p = commandProjection{Policy: controljournal.Policy{TenantId: tenant, Revision: b.Revision, Effective: b.Target, Requested: b.Target, SyncedAt: now}}
 			if b.Target == control.ModeEnforce {
+				if op.DMErasureEpoch == nil || *op.DMErasureEpoch < 0 {
+					return errControlDeferred
+				}
+				gate := dispatchGate{TenantId: tenant, Incarnation: b.Incarnation, Epoch: b.Epoch, Revision: b.Revision,
+					PlacementGroup: b.PlacementGroup, PlacementEpoch: b.PlacementEpoch, CDErasureEpoch: *b.ErasureEpoch,
+					DMErasureEpoch: *op.DMErasureEpoch, Sequence: 1, State: h.GateOpen}
+				if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}}, UpdateAll: true}).Create(&gate).Error; err != nil {
+					return err
+				}
 				p.ActivationEpoch = &b.Epoch
 			}
 			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}}, UpdateAll: true}).Create(&p).Error; err != nil {
@@ -206,8 +226,19 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation, 
 		if i.State != controljournal.OwnerCommitted || !p.matches(b, false) {
 			return errControlDeferred
 		}
+		// ACK and RELEASE must observe the same provisioned gate, even if
+		// the owner restarted between committing the projection and readback.
+		if b.Target == control.ModeEnforce {
+			var g dispatchGate
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenant).Take(&g).Error; err != nil ||
+				op.DMErasureEpoch == nil || g.DMErasureEpoch != *op.DMErasureEpoch || g.CDErasureEpoch != *b.ErasureEpoch ||
+				g.Incarnation != b.Incarnation || g.PlacementGroup != b.PlacementGroup || g.PlacementEpoch != b.PlacementEpoch ||
+				g.State != h.GateOpen || g.Sequence != 1 || g.Revision != b.Revision || g.Epoch != b.Epoch {
+				return errors.Join(errControlDeferred, err)
+			}
+		}
 		if tx.Dialector.Name() == "postgres" {
-			if err := inspectCommandGuard(tx, true); err != nil {
+			if err := inspectHandoffGuard(tx); err != nil {
 				return err
 			}
 		}

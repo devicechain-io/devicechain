@@ -7,15 +7,14 @@
 //
 // 🔑 THE SOURCE OF TRUTH. A built-in's channel, option schema, defaults and binding policy are
 // declared here, once, as data. Nothing else in this package keeps an id-keyed table of them:
-// the by-id views the console still reads (WIDGET_CHANNEL, WIDGET_OPTIONS, ...) are derived,
-// read-only projections of these descriptors (registry.ts, options.ts).
+// the by-id option view (WIDGET_OPTIONS) is a read-only projection of these descriptors.
 //
 // Every built-in carries version 1.0.0: a per-widget release number, NOT the platform
 // version. It is bumped only on a rendering change worth surfacing to an author, so a
 // platform release does not make every board look "authored with an older widget".
 
 import { SEVERITY_LEVELS } from '@devicechain/widget-sdk';
-import { BUCKET_RESOLUTIONS, BUCKET_RESOLUTION_LABELS, BUCKET_STATS } from './reading-options';
+import { BUCKET_RESOLUTIONS, BUCKET_RESOLUTION_LABELS, BUCKET_STATS, TIME_SERIES_COMPARISONS, TIME_SERIES_TYPES } from './reading-options';
 import {
   createWidgetCatalog,
   defineWidgetDescriptor,
@@ -478,6 +477,8 @@ const FLEET_THRESHOLDS = {
   },
 } as const satisfies RuntimeOptionSpec;
 
+const BUCKET_CHART_DISABLED_OPTIONS = ['markAlarms', 'markAlarmsScope', 'markCommands', 'timeBrush', 'exactSeed'] as const;
+
 export const builtinWidgetDescriptors = {
   'timeseries-chart': defineRuntimeDescriptor({
     id: 'timeseries-chart',
@@ -515,6 +516,26 @@ export const builtinWidgetDescriptors = {
       exactSeed: EXACT_SEED,
       bucketStatistic: BUCKET_STATISTIC,
       bucketResolution: BUCKET_RESOLUTION,
+      seriesType: {
+        kind: 'enum',
+        values: TIME_SERIES_TYPES,
+        disabledOptions: { bar: BUCKET_CHART_DISABLED_OPTIONS, area: BUCKET_CHART_DISABLED_OPTIONS },
+        labelId: 'widgetLabelTimeSeriesType',
+        helpId: 'widgetHintTimeSeriesType',
+        placeholderId: 'widgetPlaceholderDefault',
+        valueLabelIds: { line: 'widgetTimeSeriesLine', bar: 'widgetTimeSeriesBar', area: 'widgetTimeSeriesArea' },
+      },
+      compareTo: {
+        kind: 'enum',
+        values: TIME_SERIES_COMPARISONS,
+        disabledOptions: {
+          previousPeriod: BUCKET_CHART_DISABLED_OPTIONS, dayAgo: BUCKET_CHART_DISABLED_OPTIONS, weekAgo: BUCKET_CHART_DISABLED_OPTIONS,
+        },
+        labelId: 'widgetLabelCompareTo',
+        helpId: 'widgetHintCompareTo',
+        placeholderId: 'widgetPlaceholderNone',
+        valueLabelIds: { previousPeriod: 'widgetComparePreviousPeriod', dayAgo: 'widgetCompareDayAgo', weekAgo: 'widgetCompareWeekAgo' },
+      },
       timeBrush: { kind: 'boolean', labelId: 'widgetLabelTimeBrush', helpId: 'widgetHintTimeBrush' },
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
