@@ -50,7 +50,7 @@ func claimsStore(t *testing.T, predecessor bool) (*Store, *gorm.DB, journalKey) 
 		if token == key.tenant {
 			key.incarnation = tenant.ID
 		}
-		_, err := s.SetControlAdmissionPolicy(t.Context(), token, control.ModeShadow, 0, "operator", "default")
+		_, err := appendControlAdmissionPolicy(db, ControlAdmissionPolicyRevision{TenantId: token}, control.ModeShadow, 0, "operator", "default")
 		require.NoError(t, err)
 	}
 	require.Positive(t, key.incarnation)
@@ -244,8 +244,8 @@ func TestClaimsV20PolicyRevisionConstraintsAndOldWriter(t *testing.T) {
 func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	s, db, key := claimsStore(t, true)
 	ctx := t.Context()
-	for n, prefix := range []string{"CREATE TABLE iam_control_activation_requests", "CREATE TABLE iam_control_activation_receipts", "ALTER TABLE iam_control_admission_policy_revisions"} {
-		id := fmt.Sprintf("2027040500010%d", n+1)
+	for n, prefix := range []string{"CREATE TABLE iam_control_activation_requests", "CREATE TABLE iam_control_activation_receipts", "ALTER TABLE iam_control_admission_policy_revisions", "CREATE TABLE iam_control_activation_returns"} {
+		id := fmt.Sprintf("2027040500010%d", []int{1, 2, 3, 9}[n])
 		i := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
 		require.Positive(t, i)
 		m := schema.Migrations[i]
@@ -260,7 +260,7 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 		require.NoError(t, db.Callback().Raw().Remove("test:crash"))
 		require.True(t, killed)
 		require.Error(t, err)
-		if n < 2 {
+		if n != 2 {
 			require.False(t, db.Migrator().HasTable(strings.TrimPrefix(prefix, "CREATE TABLE ")))
 		} else {
 			require.Equal(t, "23514", rdb.SQLState(db.Exec(`INSERT INTO iam_control_admission_policy_revisions
@@ -282,7 +282,7 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 		// A lost marker never authorizes repair of drift. Roll back the
 		// planted defect itself after checking the migration refused it.
 		drift := []string{"DROP INDEX ux_control_request_open", "DROP INDEX ux_control_epoch_decision",
-			"ALTER TABLE iam_control_admission_policy_revisions DROP CONSTRAINT iam_control_admission_policy_revisions_revision_check"}
+			"ALTER TABLE iam_control_admission_policy_revisions DROP CONSTRAINT iam_control_admission_policy_revisions_revision_check", "ALTER TABLE iam_control_activation_returns ALTER COLUMN reason DROP NOT NULL"}
 		bad := db.Begin()
 		require.NoError(t, bad.Exec(drift[n]).Error)
 		require.ErrorContains(t, m.Migrate(bad), "unexpected")
@@ -291,6 +291,7 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	for _, token := range []string{key.tenant, "peer"} {
 		row, err := s.TenantByToken(ctx, token)
 		require.NoError(t, err)
+		require.NoError(t, db.Create(&pendingReturn{TenantId: token, Incarnation: row.ID, AfterEpoch: 1, RequestID: "return", RequestHash: fixtureHash, Actor: "operator", Reason: "purge"}).Error)
 		require.NoError(t, db.Exec(insertRequestV20, token, row.ID, 1, key.id, fixtureHash).Error)
 		require.NoError(t, db.Exec(insertReceiptV20, token, row.ID, 1, key.id, 1, "user-management", "store", "RELEASE", nil, fixtureHash, fixtureHash, []byte("decision")).Error)
 	}
@@ -298,7 +299,7 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	require.NoError(t, err)
 	_, err = tenantpurge.Sweep(ctx, db, plan, key.tenant, time.Now().UTC(), nil)
 	require.NoError(t, err)
-	for _, table := range []string{"iam_control_activation_requests", "iam_control_activation_receipts"} {
+	for _, table := range []string{"iam_control_activation_requests", "iam_control_activation_receipts", "iam_control_activation_returns"} {
 		var survivors []string
 		require.NoError(t, db.Table(table).Pluck("tenant_id", &survivors).Error)
 		require.Equal(t, []string{"peer"}, survivors)

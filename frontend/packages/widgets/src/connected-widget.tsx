@@ -67,7 +67,8 @@ import { WidgetContainment, useReportRejection } from './widget-containment';
 import { ChunkLoadingFrame, lazyChunk } from './widgets/lazy-chunk';
 import type { AggregateFeedProps } from './aggregate-feed';
 import { newestActual, readingStrings, useChartBuckets, useExactSeed } from './reading-feeds';
-import { chartHistory, comparesPeriods, seedNames, wantsExactSeed } from './reading-options';
+import { readsPeriodHistory } from './period-history';
+import { chartHistory, chartPresentation, comparesPeriods, seedNames, wantsExactSeed } from './reading-options';
 import { usePeriodDelta } from './period-delta';
 import type { GroupedAlarmProps } from './widgets/alarm-grouped';
 import type { EventMarkersFeedProps } from './event-markers-feed';
@@ -389,6 +390,9 @@ function MeasurementConnectedWidget(props: ChannelProps) {
   // reading member by member is refused in words (the fleet chunk says so), whatever brought it
   // here: a host binding, an older definition. The editor offers a group only to the fleet widgets.
   const { widget, hub, descriptor, Component, actions } = props;
+  if (readsPeriodHistory(descriptor) && chartPresentation(widget).bucketed) {
+    return <StaticConnectedWidget {...props} data={EMPTY_READINGS} />;
+  }
   const members = membersMode(descriptor, widget);
   if (members || widget.datasource?.kind === 'anchor') {
     return (

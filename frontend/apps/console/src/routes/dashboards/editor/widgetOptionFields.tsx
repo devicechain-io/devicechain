@@ -131,13 +131,21 @@ export function WidgetOptionFields({
   leading: boolean;
 }) {
   const fields = optionFieldsFor(ctx.descriptor).filter((f) => f.leading === leading);
+  const unavailable = new Set(Object.entries(ctx.descriptor.options).flatMap(([key, spec]) => {
+    const choice = ctx.widget.options?.[key];
+    return spec.kind === 'enum' && typeof choice === 'string' && spec.values.includes(choice)
+      ? spec.disabledOptions?.[choice] ?? []
+      : [];
+  }));
   return (
     <>
       {fields.map((field) => (
         // The testid is how the exhaustiveness gate finds a field to drive; the gate then
         // proves the field writes the keys it is here to write.
         <div key={field.id} data-testid={`widget-option-field-${field.id}`}>
-          <OptionFieldControl field={field} ctx={ctx} />
+          {unavailable.has(field.id)
+            ? <fieldset disabled className="opacity-60"><OptionFieldControl field={field} ctx={ctx} /></fieldset>
+            : <OptionFieldControl field={field} ctx={ctx} />}
         </div>
       ))}
     </>
@@ -221,11 +229,17 @@ function SchemaField({
       return (
         <FormField label={label} description={hint}>
           <Combobox
-            options={spec.values.map(
-              (value): ComboboxOption => ({ value, label: enumChoiceLabel(spec, value, lookup) }),
-            )}
+            options={[
+              // An optional comparison can be removed from the keyboard, not only by the clear icon.
+              ...(option === 'compareTo' && optString(ctx.widget, option)
+                ? [{ value: NO_CHOICE, label: enumPlaceholder(spec, lookup, t) } as ComboboxOption]
+                : []),
+              ...spec.values.map(
+                (value): ComboboxOption => ({ value, label: enumChoiceLabel(spec, value, lookup) }),
+              ),
+            ]}
             value={optString(ctx.widget, option)}
-            onChange={(v) => ctx.setOption(option, v || undefined)}
+            onChange={(v) => ctx.setOption(option, v && v !== NO_CHOICE ? v : undefined)}
             placeholder={enumPlaceholder(spec, lookup, t)}
           />
         </FormField>
@@ -246,6 +260,9 @@ const ROW_BUTTON = 'mt-2';
 // The `control` that picks a device type from the catalogue instead of asking for its token to be
 // typed. Open vocabulary: a descriptor that names it on a string option or a string list field
 // gets the picker, and the stored value is still the bare token.
+// The combobox value of the explicit "None" entry; never stored.
+const NO_CHOICE = '__none__';
+
 const DEVICE_TYPE_CONTROL = 'device-type';
 const DEVICE_TYPE_KIND: EntityKind = 'deviceType';
 

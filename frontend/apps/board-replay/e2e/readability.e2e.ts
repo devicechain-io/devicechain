@@ -204,6 +204,33 @@ for (const width of WIDTHS) {
   });
 }
 
+// ---- The period chart ---------------------------------------------------------------
+
+for (const width of WIDTHS) {
+  test(`the period chart board at ${width} px reads cleanly and exposes its buckets to the keyboard`, async ({ page }) => {
+    for (const theme of THEMES) {
+      const bar = page.locator('[data-widget="period-bar"]');
+      const { findings } = await measure(page, 'fixture/chart-periods', width, theme,
+        '[data-widget="period-bar"] [data-echart][_echarts_instance_]');
+      await expect(page.locator('[data-widget="period-area"] [data-echart][_echarts_instance_]')).toBeVisible();
+      await expect(bar.getByRole('list', { name: 'Chart periods' }).getByRole('listitem')).toHaveCount(2);
+      expect(findings.map(describeFinding), `${theme}: new readability findings`).toEqual([]);
+
+      const values = bar.locator('summary').filter({ hasText: 'Bucket values' });
+      await values.focus();
+      await page.keyboard.press('Enter');
+      const current = bar.locator('summary').filter({ hasText: 'Current period · meter' });
+      await current.focus();
+      await page.keyboard.press('Enter');
+      const slider = bar.getByRole('slider', { name: 'Bucket' }).first();
+      await slider.focus();
+      await page.keyboard.press('ArrowRight');
+      await expect(slider).toHaveValue('1');
+      expect((await page.evaluate(measureReadability)).findings.map(describeFinding)).toEqual([]);
+    }
+  });
+}
+
 // ---- The history table ---------------------------------------------------------------
 //
 // One device's stored history as rows (frontend/packages/widgets/src/widgets/history-table.tsx): a plain
