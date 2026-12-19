@@ -20,6 +20,7 @@ digits and hyphens (README.md in that directory is the format's description, not
 
     ---
     section: before-upgrade        # or: whats-new
+    order: 10                      # optional non-negative integer
     ---
 
     ## en
@@ -47,8 +48,8 @@ headings, anchored {#vNNN-before-upgrade} and {#vNNN-whats-new} with the same an
 locale; a patch section copied in without them is skipped, so it never captures the fragments of
 the line in development. A fragment without headings is a bullet (or paragraph) and goes at the
 end of the target's lead content, before any subsection; a fragment with headings goes at the end
-of the target's region. Fragments are taken in file-name order, bullets before subsections, so the
-output depends only on the set of fragments.
+of the target's region. Within each group, numbered fragments come first in ascending order.
+Ties and fragments without an order are sorted by file name.
 
 THE LAYOUT, which --check also holds: every `###` under {#recent-releases} is a version heading
 `### vX.Y.Z ... {#vXYZ-upgrade}`, newest first; at most three lines are there, each with its
@@ -66,7 +67,7 @@ releases. A patch (`vX.Y.Z`, Z > 0) goes at the top of its own line, which must 
 It refuses, writing nothing, if any anchor on a page would be lost or the result breaks the layout.
 
 REFUSED, all before anything is written: a missing, duplicated or unknown locale; an unknown or
-missing section; front matter that does not parse; an ADR reference (the same pattern as
+missing section; an invalid order; front matter that does not parse; an ADR reference (the same pattern as
 hack/check-docs-adr-refs.sh — the assembled text is published); a heading shallower than ####
 or without an anchor; an anchor already on the page or in another fragment; locales whose
 structure differs; a file in the directory that is not a well-named fragment; a page whose
@@ -160,10 +161,11 @@ def structure(body):
 
 
 class Fragment:
-    def __init__(self, path, name, section, bodies, anchors):
+    def __init__(self, path, name, section, order, bodies, anchors):
         self.path = path
         self.name = name
         self.section = section
+        self.order = order
         self.bodies = bodies          # locale -> body text, no leading/trailing blank lines
         self.anchors = anchors        # explicit heading anchors (same in every locale)
 
@@ -198,17 +200,26 @@ def parse_fragment(path):
         if ":" not in line:
             raise Refusal(f"{name}: front matter line does not parse as 'key: value': {raw!r}")
         key, value = (s.strip() for s in line.split(":", 1))
-        value = value.split(" #", 1)[0].strip().strip("'\"")
-        if key != "section":
-            raise Refusal(f"{name}: unknown front matter key {key!r} (only 'section' is allowed)")
+        value = value.split(" #", 1)[0].strip()
+        if key not in ("section", "order"):
+            raise Refusal(f"{name}: unknown front matter key {key!r} (allowed: 'section', 'order')")
         if key in meta:
             raise Refusal(f"{name}: front matter key {key!r} is given twice")
         meta[key] = value
     if "section" not in meta:
         raise Refusal(f"{name}: front matter has no 'section:' (one of {', '.join(SECTIONS)})")
-    section = meta["section"]
+    section = meta["section"].strip("'\"")
     if section not in SECTIONS:
         raise Refusal(f"{name}: unknown section {section!r} (one of {', '.join(SECTIONS)})")
+    order = None
+    if "order" in meta:
+        value = meta["order"]
+        try:
+            if not re.fullmatch(r"[0-9]+", value):
+                raise ValueError
+            order = int(value)
+        except ValueError:
+            raise Refusal(f"{name}: order must be a non-negative integer, got {value!r}") from None
 
     bodies, current, fenced = {}, None, False
     for raw in lines[close + 1:]:
@@ -263,11 +274,11 @@ def parse_fragment(path):
     anchors = [a for _, a in shapes["en"][0]]
     if len(set(anchors)) != len(anchors):
         raise Refusal(f"{name}: an anchor is used twice: {anchors}")
-    return Fragment(path, name, section, out, anchors)
+    return Fragment(path, name, section, order, out, anchors)
 
 
 def load_fragments(root):
-    """Every fragment, parsed and sorted by name. All refusals are collected, not just the first."""
+    """Parse and order every fragment. Collect all refusals before sorting."""
     directory = os.path.join(root, FRAGMENTS_REL)
     if not os.path.isdir(directory):
         # Fail closed: a check pointed at the wrong path would otherwise read as clean.
@@ -293,7 +304,7 @@ def load_fragments(root):
             seen[a] = frag.name
     if problems:
         raise Refusal("\n".join(problems))
-    return fragments
+    return sorted(fragments, key=lambda f: (f.order is None, f.order, f.name))
 
 
 MAX_FULL_LINES = 3
@@ -786,6 +797,10 @@ section: whats-new
 BAD = {
     "missing-locale": GOOD.split("## zh-CN")[0],
     "unknown-section": GOOD.replace("section: whats-new", "section: highlights"),
+    "blank-order": GOOD.replace("section: whats-new", "section: whats-new\norder:"),
+    "text-order": GOOD.replace("section: whats-new", "section: whats-new\norder: '10'"),
+    "fractional-order": GOOD.replace("section: whats-new", "section: whats-new\norder: 1.5"),
+    "negative-order": GOOD.replace("section: whats-new", "section: whats-new\norder: -1"),
     "adr-reference": GOOD.replace("- Good.", "- Good (ADR-" + "025)."),
     "unparsed-front-matter": GOOD.replace("section: whats-new", "section whats-new"),
     "no-front-matter": GOOD.split("---\n", 2)[2],
@@ -844,6 +859,32 @@ def self_test():
             print(f"  planted page {case}: --check exited {rc}")
             if rc != 1:
                 failures.append(f"--check did not refuse a planted {case} page (exit {rc})")
+
+        shutil.rmtree(tmp)
+        ordered = (
+            ("z-first", 2),
+            ("b-tie", 10),
+            ("y-tie", 10),
+            ("a-unnumbered", None),
+            ("c-unnumbered", None),
+        )
+        for name, order in reversed(ordered):
+            front = "section: before-upgrade"
+            if order is not None:
+                front += f"\norder: {order}"
+            content = re.sub(r"(?m)^- .+$", f"- {name}", GOOD.replace("section: whats-new", front))
+            plant(tmp, f"{name}.md", content)
+        r = run(tmp)
+        print(f"  ordered fragments: assembly exited {r.returncode}")
+        if r.returncode != 0:
+            failures.append(f"assembling ordered fragments failed: {r.stderr.strip()}")
+        else:
+            expected = [name for name, _ in ordered]
+            for locale in LOCALES:
+                actual = [line[2:] for line in page_text(tmp, locale).splitlines()
+                          if line.startswith("- ") and line[2:] in expected]
+                if actual != expected:
+                    failures.append(f"fragments assembled out of order in {locale}: {actual}")
 
         # --open-line: a minor stubs the fourth line, keeping every anchor; a patch joins its line.
         shutil.rmtree(tmp)
@@ -913,8 +954,8 @@ def self_test():
         for f in failures:
             print(f"  FAIL: {f}", file=sys.stderr)
         return 1
-    print("==> Self-test passed: --check refuses every planted bad fragment and page, and "
-          "--open-line keeps every anchor.")
+    print("==> Self-test passed: --check refuses every planted bad fragment and page, "
+          "assembly respects fragment order, and --open-line keeps every anchor.")
     return 0
 
 

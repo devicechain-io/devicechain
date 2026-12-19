@@ -4,51 +4,12 @@ section: whats-new
 
 ## en
 
-- **Writer census recognises the release's own workloads.** With the census enabled and a release catalogue present, `tenantControlAdmissionReadiness` no longer reports every pod that holds the shared database login as a possible device-management or command-delivery writer.
-  - The catalogue counts only if it attests user-management's own pod, and only if it names both owners and user-management. Otherwise it is ignored.
-  - A pod of another area is left out only when it is running, ready, not terminating and has an address, and when every container (regular, init and ephemeral) meets all of these conditions:
-    - It is declared with a catalogue image pinned by its index digest.
-    - It keeps that image's own entrypoint.
-    - It is reported running that same image or one of the image's platform images.
-  - Any unknown image, sidecar, debug container, overridden entrypoint, or missing or extra status keeps the pod a possible writer, as before. So does a pod that is waiting, failed, not ready or terminating.
-  - A pod counts as device-management's or command-delivery's own, and is always probed, when its labels or a container's name say so, or when any of its containers or statuses names that area's image repository at any version. This applies whether or not the pod holds a credential the census recognises.
-  - Only an owner whose own release image the catalogue attests may supply the area's store evidence.
-- **Changes that apply with or without a catalogue:**
-  - An inventory with no such trusted owner reports `WRITER_INVENTORY_UNAVAILABLE`. Without a catalogue, an owner identified by its labels or container name counts as trusted, as before.
-  - A pod counts as departed only when every container it declares has a terminated status.
-  - Without a catalogue, no pod is left out.
-- During a rolling upgrade, the census reports `LIVE_OLD_WRITER` for owners that reply with writer protocol 1. Unknown images and unverifiable writers still block readiness. Protocol 2 writers continue to report `canEnforce: false`. Claims remain in SHADOW.
+- **Check which pods may write to the database.** This check is off by default. For installations that already run it, `tenantControlAdmissionReadiness` uses the release's image list to narrow down which pods could write device configuration or command records. It leaves out a pod from another service only when the pod is ready and every container matches a verified release image and runs its original entrypoint. Pods with unknown images or unverified containers still count as possible writers. The check still probes device management and command delivery pods and reports `LIVE_OLD_WRITER` during a rollout if they use the older write protocol. After the v2.0 database migrations run, v1.18's own readiness report can flag missing database guards (`DATABASE_GUARD_MISSING`) for device management and command delivery. This is expected during the rollout and clears when it finishes. Control enforcement is switched off.
 
 ## es
 
-- **El censo de escritores reconoce las cargas de trabajo de la propia versión.** Con el censo activado y un catálogo de versión presente, `tenantControlAdmissionReadiness` ya no informa de todos los pods que tienen el inicio de sesión compartido de la base de datos como posibles escritores de device-management o command-delivery.
-  - El catálogo solo cuenta si certifica el propio pod de user-management y si nombra a ambos propietarios y a user-management. En caso contrario, se ignora.
-  - Un pod de otra área solo se excluye cuando está en ejecución, listo, no se está terminando y tiene dirección, y cuando todos sus contenedores (normales, de inicialización y efímeros) cumplen todas estas condiciones:
-    - Está declarado con una imagen del catálogo fijada por el digest de su índice.
-    - Conserva el punto de entrada propio de esa imagen.
-    - Se informa ejecutando esa misma imagen o una de sus imágenes por plataforma.
-  - Cualquier imagen desconocida, sidecar, contenedor de depuración, punto de entrada reemplazado, o estado ausente o sobrante mantiene el pod como posible escritor, como antes. Lo mismo ocurre con un pod en espera, fallido, no listo o terminándose.
-  - Un pod cuenta como propio de device-management o de command-delivery, y siempre se sondea, cuando sus etiquetas o el nombre de un contenedor lo indican, o cuando alguno de sus contenedores o estados nombra el repositorio de imágenes de esa área, en cualquier versión. Esto se aplica tenga o no una credencial que el censo reconozca.
-  - Solo un propietario cuya propia imagen de la versión certifica el catálogo puede aportar la evidencia de almacén del área.
-- **Cambios que se aplican con o sin catálogo:**
-  - Un inventario sin ningún propietario de confianza de ese tipo informa `WRITER_INVENTORY_UNAVAILABLE`. Sin catálogo, un propietario identificado por sus etiquetas o por el nombre de su contenedor cuenta como de confianza, como antes.
-  - Un pod solo se considera retirado cuando todos los contenedores que declara tienen un estado terminado.
-  - Sin catálogo, no se excluye ningún pod.
-- Durante una actualización gradual, el censo informa `LIVE_OLD_WRITER` para los propietarios que responden con el protocolo de escritura 1. Las imágenes desconocidas y los escritores que no se pueden verificar siguen bloqueando la preparación. Los escritores del protocolo 2 siguen indicando `canEnforce: false`. Las reclamaciones permanecen en SHADOW.
+- **Comprobación de qué pods podrían escribir en la base de datos.** Esta comprobación está desactivada de forma predeterminada. En las instalaciones que ya la usan, `tenantControlAdmissionReadiness` consulta la lista de imágenes de la versión para identificar qué pods podrían escribir configuraciones de dispositivos o registros de comandos. Solo descarta un pod de otro servicio si está listo y todos sus contenedores coinciden con imágenes verificadas de la versión y conservan el punto de entrada original. Los pods con imágenes desconocidas o contenedores sin verificar siguen contando como posibles orígenes de escritura. La comprobación sigue consultando a los pods de gestión de dispositivos y de entrega de comandos. Durante un despliegue, indica `LIVE_OLD_WRITER` si usan el protocolo de escritura anterior. Tras las migraciones de base de datos de v2.0, el propio informe de preparación de v1.18 puede indicar que faltan protecciones de base de datos (`DATABASE_GUARD_MISSING`) para la gestión de dispositivos y la entrega de comandos. Es normal durante el despliegue y desaparece cuando termina. Las reglas de control siguen sin aplicarse.
 
 ## zh-CN
 
-- **写入方普查可识别本版本自己的工作负载。** 启用普查且存在版本目录时，`tenantControlAdmissionReadiness` 不再把每个持有共享数据库登录的 Pod 都报告为 device-management 或 command-delivery 的潜在写入方。
-  - 只有当目录证明了 user-management 自身的 Pod，并且列出了两个所有者区域和 user-management 时，目录才会生效；否则将被忽略。
-  - 其他区域的 Pod 只有在正在运行、已就绪、未处于终止中、已有地址，并且其所有容器（常规、初始化和临时容器）都满足以下全部条件时，才会被排除：
-    - 以按索引摘要固定的目录镜像声明。
-    - 保留该镜像自身的入口点。
-    - 状态显示运行的正是该镜像或其某个平台镜像。
-  - 任何未知镜像、边车容器、调试容器、被替换的入口点、缺失或多余的状态，都会像以前一样使该 Pod 保留为潜在写入方。处于等待、失败、未就绪或终止中的 Pod 也是如此。
-  - 当 Pod 的标签或某个容器的名称表明它属于 device-management 或 command-delivery，或者它的任一容器或状态指向该区域的镜像仓库（任何版本）时，该 Pod 被视为该区域自己的副本，并且始终会被探测。无论它是否持有普查能识别的凭据，都是如此。
-  - 只有目录证明其运行本版本自身镜像的所有者副本，才能提供该区域的存储证据。
-- **无论是否有目录都适用的变化：**
-  - 如果清单中没有这样的可信所有者，则报告 `WRITER_INVENTORY_UNAVAILABLE`。没有目录时，通过标签或容器名称识别的所有者与以前一样被视为可信。
-  - 只有当 Pod 声明的每个容器都有已终止状态时，才视为已退出。
-  - 没有目录时，不会排除任何 Pod。
-- 滚动升级期间，普查会将使用写入协议 1 响应的所有者副本标记为 `LIVE_OLD_WRITER`。未知镜像和无法验证的写入方仍会阻止就绪。使用协议 2 的写入方仍报告 `canEnforce: false`。声明保持在 SHADOW 模式。
+- **检查哪些 Pod 可能写入数据库。** 此项检查默认关闭。对于已经运行这项检查的实例，`tenantControlAdmissionReadiness` 会根据当前版本的镜像清单，缩小可能写入设备配置或命令记录的 Pod 范围。只有其他服务的 Pod 已就绪，且其中所有容器都使用经过验证的发布镜像并保留原有入口点，才会将该 Pod 排除。镜像不明或容器无法验证的 Pod 仍视为可能写入。检查仍会探测设备管理和命令下发的 Pod。如果这些 Pod 在滚动升级期间仍使用旧版写入协议，检查结果会显示 `LIVE_OLD_WRITER`。v2.0 的数据库迁移完成后，v1.18 自身的就绪报告可能会显示设备管理和命令下发服务缺少部分数据库防护（`DATABASE_GUARD_MISSING`）。这是滚动升级期间的正常现象，升级完成后会消失。本版本不强制执行控制规则。
