@@ -122,6 +122,8 @@ export function lazyBoundaries() {
     // The API explorer: its editor, completion engine and local document checks. graphql-js
     // itself is shared with the client's schema negotiation, which loads it lazily too.
     { what: 'the API explorer', chunk: 'ExplorerPage', markers: ['explorer-editor', 'multipleOperations'] },
+    { what: 'the console search palette', chunk: 'SearchPalette', markers: ['new-dashboard', 'resultsReady'] },
+    { what: 'console resource search', chunk: 'searchSources', markers: ['refusedSearchPaths'] },
   ];
 }
 

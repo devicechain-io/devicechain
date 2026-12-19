@@ -44,15 +44,15 @@
 #             N4  a dashboard-management build that sets the security headers only after the
 #                 credential parses: the 400 and the 405 judges each go red, naming the missing
 #                 headers and the status
-#   S-ROLL  a live rollout from the previous minor release to the release under test (v1.16 -> v1.17)
-#           with sharing off, then on. `up` installs the previous minor (its own published dcctl) and
-#           saves a dashboard shared with customer acme. A copy of its dashboard-management pod (the old
-#           pod) is kept serving while `dcctl install` + `dcctl upgrade` move the instance to the
-#           release under test with sharing OFF: it must stay Ready through the rollout and save an
-#           existing audience (shareDashboard through it answers 200) while a new pod has run the
-#           migration, and again after it is restarted under the new release's instance document. Then a
-#           second `dcctl upgrade --values` enables share links for the tenant; a link issued through
-#           GraphQL reads the board, latest values and history through the ingress with real
+#   S-ROLL  a live rollout from the previous release (v1.18 for v2.0). `up` installs it with its own
+#           published dcctl and saves a dashboard shared with customer acme. The rig verifies sharing
+#           starts off, enables it on the baseline using `dcctl upgrade --values`, and issues a link
+#           before upgrading. A copy of the baseline dashboard-management pod stays Ready and saves
+#           the unchanged audience while a new pod serves, and again after restarting under the new
+#           instance document. Through the Gateway on the v1.18 path, the baseline link must serve the
+#           same board before, during and after the rollout and after the old pod's save, then return
+#           the public API's 404 after revocation on the target. The upgrade carries the allowlist
+#           forward. A fresh link reads the board, latest values and history with real
 #           device-management and event-management answers (readings a device published over MQTT).
 #           Last, with sharing on and the old pod serving, a link is issued and the unchanged audience
 #           is re-saved through the old pod: the link must still open the board, since a customer kept
@@ -70,9 +70,8 @@
 #
 # WHY THE PREVIOUS MINOR. dcctl refuses an upgrade that skips a minor, and a pod two minors old beside
 # the release under test is a combination no supported upgrade makes, so a red there would say nothing
-# about the release. Not claimed, as a result: anything about a published v1.13 pod or a v1.13 instance
-# beside this release (the rig's first run, against v1.14, judged that), and nothing about a link
-# ISSUED on the previous minor and opened after the upgrade, since sharing is off until the upgrade ends.
+# about the release. The v2.0 release run starts from a v1.18 instance already serving through the
+# Gateway. An instance using legacy Ingress needs to complete that cutover while still on v1.18.
 #
 # Every judge is a plain function of plain evidence strings (the j_* functions below), and the SAME
 # function judges a clean run and its planted control: the comparator is never flipped to make a control.
@@ -695,6 +694,18 @@ selftest_judges() {
   st_fail "nothing answered" j_http "board" 000 200
   st_fail "empty" j_http "board" "" 200
 
+  local phase
+  for phase in before-upgrade during-overlap after-upgrade after-resave; do
+    st_pass "baseline link $phase" j_http "$phase" 200 200
+    st_fail "baseline link lost $phase" j_http "$phase" 404 200
+    st_pass "baseline board $phase" j_same "$phase title" "Share rig board" "Share rig board"
+    st_fail "wrong baseline board $phase" j_same "$phase title" "Other board" "Share rig board"
+  done
+  st_pass "baseline link revoked" j_http "after revocation" 404 404
+  st_fail "baseline link survived revocation" j_http "after revocation" 200 404
+  st_pass "dashboard-management refused the revoked credential" j_same "public error" "this link is not available" "this link is not available"
+  st_fail "Gateway route missing" j_same "public error" "404 page not found" "this link is not available"
+
   st_pass "same" j_same "old pod saves" "200 sl-board" "200 sl-board"
   st_fail "graphql error" j_same "old pod saves" "200 graphql-error" "200 sl-board"
   st_fail "empty" j_same "old pod saves" "" "200 sl-board"
@@ -1237,7 +1248,9 @@ cmd_up() {
     say "installing the cluster at the PUBLISHED $baseline with its own dcctl"
     "$base_dcctl" install local --yes --cluster "$cluster" --no-monitoring --version "$baseline" 2>&1 | redact
     say "bootstrapping $instance at $baseline (default profile)"
-    "$base_dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" --version "$baseline" 2>&1 | redact
+    local routing=()
+    if [[ "$baseline" == v1.18.* ]]; then routing=(--ingress-controller gateway); fi
+    "$base_dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" --version "$baseline" "${routing[@]}" 2>&1 | redact
   fi
   seed
   say "UP COMPLETE: run '${release:+DC_SHARELINK_RIG_RELEASE=$release }hack/sharelink-rig.sh run'"
@@ -1879,8 +1892,6 @@ restore_instance_secret() {
   k -n "$namespace" replace -f "$(winpath "$state_dir/instance-secret.json")" >/dev/null && secret_restore=0
 }
 
-dm_logs_since() { k -n "$namespace" logs -l "$(selector_of "$namespace" dashboard-management)" --all-containers --tail=-1 --since-time="$1" 2>/dev/null || true; }
-
 # resave <label>: a link is issued and opens (200), the OLD pod re-saves the same audience, and HZ is the
 # link's status afterwards. Run in the main shell: a premise that fails must end the rig, never read as a
 # red judge.
@@ -1897,12 +1908,31 @@ resave() {
 }
 
 s_roll() {
-  stage_begin S-ROLL "a live $baseline -> $target_id rollout with sharing off, then on"
-  local tag sel rc out ev_s samples=0 notready=0 overlap=0 during="" upid s
+  stage_begin S-ROLL "a live $baseline -> $target_id rollout carrying an existing public link"
+  local tag sel rc out samples=0 notready=0 overlap=0 during="" upid s code overlap_code=""
   tag="$(image_of dashboard-management)"
   [[ "$(image_tag "$tag")" == "$baseline" ]] || fail "S-ROLL needs the instance on $baseline, and its dashboard-management runs $tag: run 'down' then 'up' (S-ROLL's first half is the upgrade itself)"
   [[ -s "$state_dir/seeded" ]] || fail "the seed is missing: run 'up'"
   ensure_target
+
+  if [[ "$baseline" == v1.18.* ]]; then
+    out="$(k -n "$namespace" get ingress -o json | jq '.items | length')" || fail "could not list baseline Ingress objects"
+    green "the baseline is on the Gateway path" j_count_eq "legacy Ingress objects" "$out" 0
+    k -n "$namespace" wait --for=condition=Programmed gateway --all --timeout=120s >/dev/null ||
+      fail "the baseline Gateway is not Programmed"
+  fi
+  green "sharing starts disabled for the test tenant" j_count_eq "tenant allowlist matches" "$(sharing_enabled)" 0
+  ensure_base_dcctl
+  say "enable sharing for $tenant on $baseline, then issue a link on that release"
+  printf 'functionalAreas:\n  dashboard-management:\n    shareLinks:\n      tenants: [%s]\n' "$tenant" >"$state_dir/sharing.yaml"
+  "$base_dcctl" upgrade local "$instance" --yes --version "$baseline" --values "$(winpath "$state_dir/sharing.yaml")" 2>&1 | redact
+  wait_single_template dashboard-management
+  refresh_token
+  green "the issuing release is still running" j_same "dashboard-management tag" "$(image_tag "$(image_of dashboard-management)")" "$baseline"
+  issue_link carried
+  code="$(pub carried-before-upgrade POST carried "$(body_for dashboard)")"
+  green "the baseline link opens before upgrade" j_http "before-upgrade" "$code" 200
+  green "the baseline link serves the board" j_same "before-upgrade title" "$(jq -r '.data.sharedDashboard.payload.title // empty' "$ev/carried-before-upgrade.b")" "$board_title"
 
   say "the old pod: a copy of the $baseline dashboard-management pod, outside every ReplicaSet and Service"
   save_old_pod_spec
@@ -1911,7 +1941,7 @@ s_roll() {
   old_pod_share
   green "old pod saves the audience before the upgrade" j_same "shareDashboard($customer) through the old pod" "$OPS" "200 $board"
 
-  say "dcctl install + dcctl upgrade to $target_id, sharing OFF, while the old pod serves"
+  say "dcctl install + dcctl upgrade to $target_id, keeping the allowlist while the old pod serves"
   sel="$(selector_of "$namespace" dashboard-management)"
   (
     # A baseline CRD that stores v1beta1 makes this install a storage flip, which needs a
@@ -1931,6 +1961,7 @@ s_roll() {
       refresh_token
       old_pod_share
       during="$OPS"
+      overlap_code="$(pub carried-during-overlap POST carried "$(body_for dashboard)")"
       note "a $target_id dashboard-management pod is Ready (it ran the migration); the old pod answered shareDashboard with: $during"
     fi
     sleep 3
@@ -1946,7 +1977,16 @@ s_roll() {
   green "the old pod was watched" j_count_ge "old-pod readiness samples during the rollout" "$samples" 3
   green "the old pod stayed Ready" j_count_eq "old-pod samples not Ready during the rollout" "$notready" 0
   green "the old pod saved an existing audience during the overlap" j_same "shareDashboard($customer) through the old pod" "$during" "200 $board"
+  green "the baseline link opens during overlap" j_http "during-overlap" "$overlap_code" 200
+  green "the baseline link still serves the board" j_same "during-overlap title" "$(jq -r '.data.sharedDashboard.payload.title // empty' "$ev/carried-during-overlap.b")" "$board_title"
   green "the old pod is still Ready" j_pod_ready "old pod after the rollout" "$(old_pod_state)"
+
+  wait_single_template dashboard-management
+  discover
+  green "the allowlist carried forward" j_count_eq "tenant allowlist matches" "$(sharing_enabled)" 1
+  code="$(pub carried-after-upgrade POST carried "$(body_for dashboard)")"
+  green "the baseline link opens after upgrade" j_http "after-upgrade" "$code" 200
+  green "the upgraded service returns the same board" j_same "after-upgrade title" "$(jq -r '.data.sharedDashboard.payload.title // empty' "$ev/carried-after-upgrade.b")" "$board_title"
 
   say "the old pod restarted under the $target_id instance document"
   refresh_token
@@ -1954,6 +1994,13 @@ s_roll() {
   green "old pod restarted under $target_id's document" j_pod_ready "old pod (restarted)" "$(old_pod_settle 240)"
   old_pod_share
   green "the restarted old pod saves the audience" j_same "shareDashboard($customer) through the old pod" "$OPS" "200 $board"
+  code="$(pub carried-after-resave POST carried "$(body_for dashboard)")"
+  green "the baseline link survives the unchanged audience save" j_http "after-resave" "$code" 200
+  green "the link still serves the same board after the save" j_same "after-resave title" "$(jq -r '.data.sharedDashboard.payload.title // empty' "$ev/carried-after-resave.b")" "$board_title"
+  revoke_link carried
+  code="$(pub carried-revoked POST carried "$(body_for dashboard)")"
+  green "revoking the baseline link closes it" j_http "after revocation" "$code" 404
+  green "the public API refused the revoked credential" j_same "public error" "$(jq -r '.errors[0].message // empty' "$ev/carried-revoked.b")" "this link is not available"
 
   say "N5: the opt-in planted in the SHARED instance document, a key $baseline does not know"
   local secret planted
@@ -1980,14 +2027,6 @@ s_roll() {
   restore_instance_secret || fail "N5: could not put the instance document back"
   k -n "$namespace" delete pod "$old_pod" --ignore-not-found --wait=false >/dev/null
 
-  say "a second dcctl upgrade --values enables share links for $tenant"
-  printf 'functionalAreas:\n  dashboard-management:\n    shareLinks:\n      tenants: [%s]\n' "$tenant" >"$state_dir/sharing.yaml"
-  ev_s="$(ts_from "$(date -u +%s)")Z"
-  rc=0
-  "$target_dcctl" upgrade local "$instance" --yes --registry "$target_registry" --version "$target_tag" --values "$(winpath "$state_dir/sharing.yaml")" 2>&1 | redact || rc=$?
-  green "the enabling upgrade" j_rc "dcctl upgrade --values (shareLinks.tenants)" "$rc" 0
-  wait_single_template dashboard-management
-  green "share links are on" j_text_has "dashboard-management log" "$(dm_logs_since "$ev_s")" "Dashboard share links enabled"
   out="$(k -n "$namespace" get secret "$(instance_secret_name)" -o json | jq -r '[.data | to_entries[] | select(.key == "instance" or .key == "instance-runtime") | .value | @base64d | fromjson | (.infrastructure.http.trustedProxies // []) | length] | min')"
   green "the ingress is a trusted proxy" j_count_ge "infrastructure.http.trustedProxies entries" "$out" 1
 

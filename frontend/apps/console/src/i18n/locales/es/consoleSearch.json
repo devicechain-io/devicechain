@@ -1,0 +1,22 @@
+{
+  "title": "Buscar en la consola",
+  "placeholder": "Busca páginas, nombres o tokens",
+  "instructions": "Escribe para buscar páginas y recursos. Usa las flechas para recorrer los resultados y pulsa Intro para abrir uno.",
+  "actions": "Acciones",
+  "pages": "Páginas",
+  "newDashboard": "Nuevo panel",
+  "newDevice": "Nuevo dispositivo",
+  "switchTheme": "Cambiar de tema",
+  "lightTheme": "Cambiar al tema claro",
+  "darkTheme": "Cambiar al tema oscuro",
+  "results": "Resultados de búsqueda",
+  "searching": "Buscando recursos…",
+  "unavailable": "No se pudo buscar en algunos recursos.",
+  "limited": "Puede haber más coincidencias en algunas listas.",
+  "empty": "No se encontraron coincidencias.",
+  "resultsReady": "Resultados actualizados.",
+  "moveKeys": "↑ ↓ Mover",
+  "openKey": "Intro Abrir",
+  "closeKey": "Esc Cerrar",
+  "keywordsDeviceProfiles": "reglas, métricas, comandos"
+}

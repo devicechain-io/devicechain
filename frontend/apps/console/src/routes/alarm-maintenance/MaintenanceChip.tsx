@@ -25,7 +25,7 @@ export function MaintenanceChip({ suppression }: { suppression?: Suppression | n
   const visible = suppression.windowToken !== 'restricted' && suppression.window != null;
   const title = visible ? suppression.window!.name || suppression.window!.reason : t('restricted');
   const label = t('chip', { time: new Date(suppression.until).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' }) });
-  return <Badge variant="secondary" title={title} data-shot="alarm-maintenance-chip">
+  return <Badge variant="secondary" tooltip={title} data-shot="alarm-maintenance-chip">
     {visible ? <Link to={`/alarm-maintenance/${encodeURIComponent(suppression.window!.token)}`}>{label}</Link> : label}
   </Badge>;
 }

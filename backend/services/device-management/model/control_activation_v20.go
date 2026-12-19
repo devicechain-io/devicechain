@@ -105,28 +105,39 @@ func ownerPlacement(b controljournal.ActivationBinding, p rdb.EvidencePlacement)
 	return p.Known && b.PlacementGroup >= 0 && int(b.PlacementGroup) == p.Group && b.PlacementEpoch >= 0 && uint64(b.PlacementEpoch) == p.Generation
 }
 
-// The coordinator supplies the verifier. It must authenticate UM's signed
-// operation, current tenant lifecycle/incarnation, census round and authority
-// for this particular step (including both ACKs for RELEASE). No served
-// endpoint or fallback verifier exists. Only the verified fields are applied.
-type verifyOwnerOperation func(context.Context, controljournal.ReceiptKind, []byte) (controljournal.ActivationProof, []byte, error)
+// ApplyControlOperation applies a request that OwnerProcess.Answer has opened, and returns
+// the database time of the state it left or read. UM's signature covers the tenant's
+// lifecycle and incarnation, the census round and the authority for the step, with both ACKs
+// for RELEASED. No endpoint calls this yet, and it refuses while enforcement is compiled off.
+func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
+	if !attributeClaimsEnabled {
+		return time.Time{}, errControlDeferred
+	}
+	if op.Action == controljournal.ReceiptAck {
+		if _, err := api.applyControlOwner(ctx, ownerCommit, op); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return api.applyControlOwner(ctx, op.Action, op)
+}
 
-// applyControlOwner returns the read-back proof to be signed by the owner.
+// applyControlOwner takes one step of an authenticated operation.
 // The exclusive lock drains even legacy SQL writers before STAGED/WRITERS_IDLE.
 // Neither ACK nor COMMIT opens the stage.
-func (api *Api) applyControlOwner(ctx context.Context, step controljournal.ReceiptKind, envelope []byte, verify verifyOwnerOperation) (controljournal.ActivationProof, error) {
-	var zero controljournal.ActivationProof
+func (api *Api) applyControlOwner(ctx context.Context, step controljournal.ReceiptKind, op controljournal.OwnerOperation) (time.Time, error) {
+	var zero, observed time.Time
 	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || tenant == "" || core.IsSystemContext(ctx) || verify == nil || len(envelope) == 0 || len(envelope) > 65536 {
+	if !ok || tenant == "" || core.IsSystemContext(ctx) || !op.Valid() || op.Owner != controljournal.DeviceManagement ||
+		(step != op.Action && (step != ownerCommit || op.Action != controljournal.ReceiptAck)) {
 		return zero, errControlDeferred
 	}
-	proof, binding, err := verify(ctx, step, envelope)
+	b := op.ActivationBinding
+	binding, err := b.Canonical()
 	if err != nil {
 		return zero, err
 	}
-	b := proof.ActivationBinding
 	placement := api.RDB.EvidencePlacementOf(ctx)
-	if b.TenantId != tenant || !ownerPlacement(b, placement) || len(binding) == 0 {
+	if b.TenantId != tenant || !ownerPlacement(b, placement) {
 		return zero, errControlDeferred
 	}
 	hash := sha256.Sum256(binding)
@@ -161,8 +172,9 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 		// A receipt carries microseconds, PostgreSQL's own precision; a
 		// finer clock (SQLite) would otherwise fail the receipt's shape.
 		now = now.Truncate(time.Microsecond)
-		shape := controljournal.ActivationReceipt{ActivationProof: proof, Owner: controljournal.DeviceManagement, Kind: controljournal.ReceiptStaged, Subject: controljournal.StoreSubject, ObservedAt: now, Evidence: envelope}
-		if !shape.ValidShape() {
+		observed = now
+		// The lock wait above may have outlived the request.
+		if !now.Before(op.Deadline) {
 			return errControlDeferred
 		}
 		epoch, err := controlEpoch(tx, tenant, now)
@@ -222,7 +234,7 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 		if !same {
 			return errControlDeferred
 		}
-		if step == controljournal.ReceiptReleased && i.State == controljournal.OwnerReleased && s.TenantId == "" && i.matchesRelease(r) && p.matches(i) && bytes.Equal(r.Authorization, envelope) {
+		if step == controljournal.ReceiptReleased && i.State == controljournal.OwnerReleased && s.TenantId == "" && i.matchesRelease(r) && p.matches(i) && bytes.Equal(r.Authorization, op.Release) {
 			return nil
 		}
 		if !staged {
@@ -257,8 +269,8 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 			if step == controljournal.ReceiptAck {
 				return nil
 			}
-			digest := sha256.Sum256(envelope)
-			if err := tx.Create(&controlRelease{ActivationBinding: b, BindingHash: hash[:], ReleaseHash: digest[:], Authorization: envelope, ReleasedAt: now}).Error; err != nil {
+			digest := sha256.Sum256(op.Release)
+			if err := tx.Create(&controlRelease{ActivationBinding: b, BindingHash: hash[:], ReleaseHash: digest[:], Authorization: op.Release, ReleasedAt: now}).Error; err != nil {
 				return err
 			}
 			if err := tx.Model(&i).Updates(map[string]any{"state": controljournal.OwnerReleased, "released_at": now}).Error; err != nil {
@@ -277,7 +289,7 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 	if err != nil {
 		return zero, err
 	}
-	return proof, nil
+	return observed, nil
 }
 
 // COMMIT is an operation, never a new receipt kind in the UM journal.

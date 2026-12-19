@@ -923,7 +923,7 @@ function AnchorPicker({ value, onPick }: { value: PlacementAnchor; onPick: (anch
           data-testid={`anchor-${anchor}`}
           aria-label={t(ANCHOR_KEYS[anchor])}
           aria-pressed={value === anchor}
-          title={t(ANCHOR_KEYS[anchor])}
+          tooltip={t(ANCHOR_KEYS[anchor])}
           className={cn(
             'h-3.5 w-3.5 min-w-0 rounded-sm border-border p-0',
             value === anchor ? 'bg-primary hover:bg-primary' : 'bg-muted hover:bg-accent',
