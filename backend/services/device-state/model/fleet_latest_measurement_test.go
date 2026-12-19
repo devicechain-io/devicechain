@@ -108,14 +108,15 @@ func TestFleetLatestTwoConnections(t *testing.T) {
 	for _, tenant := range fleetTenants {
 		key := rdb.AdvisoryLockKey("device-state/fleet-latest/" + tenant)
 		mock.ExpectQuery("SELECT pg_try_advisory_lock").WithArgs(key).
-			WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"locked", "timeout"}).AddRow(true, "0"))
 		mock.ExpectBegin()
 		mock.ExpectQuery("SELECT clock_timestamp").WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(time.Now()))
 		mock.ExpectQuery("SELECT .*jsonb_each_text").WillReturnRows(sqlmock.NewRows(
 			[]string{"sum", "average", "min", "max", "count", "unit_count", "min_unit", "max_unit"}).
 			AddRow(7, 7, 7, 7, 1, 1, "W", "W"))
 		mock.ExpectCommit()
-		mock.ExpectExec("SELECT pg_advisory_unlock").WithArgs(key).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery("SELECT CASE WHEN current_setting").WithArgs(key, "0").
+			WillReturnRows(sqlmock.NewRows([]string{"released"}).AddRow(true))
 	}
 	checkFleetLatestPool(t, NewApi(&rdb.RdbManager{Database: db}))
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -138,7 +139,7 @@ func TestFleetLatestRoutedAdmission(t *testing.T) {
 		return nil
 	})
 	mock.ExpectQuery("SELECT pg_try_advisory_lock").WithArgs(rdb.AdvisoryLockKey("device-state/fleet-latest/acme")).
-		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(false))
+		WillReturnRows(sqlmock.NewRows([]string{"locked", "timeout"}).AddRow(false, "0"))
 	got, err := api.FleetLatestMeasurement(ctx, target, "power", 60)
 	require.Nil(t, got)
 	var refusal *FleetLatestError
