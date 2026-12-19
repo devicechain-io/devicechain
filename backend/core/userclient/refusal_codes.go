@@ -91,6 +91,7 @@ var knownRefusalCodes = map[string]bool{
 	"DUPLICATE_IN_FILE":                                true,
 	"DUPLICATE_TARGET":                                 true,
 	"EMERGENCY_NOT_APPROVABLE":                         true,
+	"ENFORCEMENT_UNAVAILABLE":                          true,
 	"ENVELOPE_EXPIRED":                                 true,
 	"ENVELOPE_REVOKED":                                 true,
 	"EVIDENCE_EXPIRED":                                 true,
@@ -188,6 +189,7 @@ var knownRefusalCodes = map[string]bool{
 	"RATE_LIMITED":                                     true,
 	"READINESS_EVIDENCE_UNAVAILABLE":                   true,
 	"READ_ONLY":                                        true,
+	"RECOVERY_REQUIRED":                                true,
 	"REFERENCE_VIOLATION":                              true,
 	"REJECTED":                                         true,
 	"RETRY_NOT_A_MEMBER":                               true,
@@ -279,4 +281,5 @@ var knownRefusalCodes = map[string]bool{
 	"WINDOW_AFTER_EXPIRY":                              true,
 	"WINDOW_TOO_LARGE":                                 true,
 	"WINDOW_TOO_LATE":                                  true,
+	"WRITER_UNVERIFIED":                                true,
 }

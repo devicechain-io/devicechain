@@ -11,7 +11,6 @@
 // destructive / outline / in-flight) so an operator reads the same signal on both
 // surfaces.
 
-import { isTerminalCommandStatus } from '@devicechain/dashboards';
 import { commandStrings } from '../command-strings';
 
 // 🔴 EVERY STATUS NEEDS AN ENTRY, INCLUDING THE ONES THAT LOOK NEUTRAL. UNKNOWN_COLOR
@@ -53,21 +52,6 @@ export function commandStatusColor(status: string): string {
 export function commandStatusInk(status: string): string {
   const key = Object.prototype.hasOwnProperty.call(STATUS_COLORS, status) ? status.toLowerCase() : 'unknown';
   return `var(--dc-command-${key}, ${commandStatusColor(status)})`;
-}
-
-// isTerminalStatus reports whether a command has reached a state it can't leave — the
-// widget stops treating it as in-flight.
-//
-// It is NOT the question "can this still be cancelled?": SENT is non-terminal and is not
-// cancellable, so a host gating a cancel control must ask @devicechain/dashboards'
-// isCancellableCommandStatus instead of negating this.
-//
-// It is an alias, not a second definition: the terminal set lives in @devicechain/dashboards
-// so the console, this package and the preview cannot disagree about it. The name is kept
-// because it is part of this package's published surface.
-/** @deprecated Use isTerminalCommandStatus from `@devicechain/dashboards` instead. */
-export function isTerminalStatus(status: string): boolean {
-  return isTerminalCommandStatus(status);
 }
 
 // Known statuses are localized for the viewer; future values keep a readable title-case

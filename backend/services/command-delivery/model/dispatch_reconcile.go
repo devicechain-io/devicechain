@@ -1,0 +1,246 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	h "github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+var _ h.Reconciler = (*DispatchStore)(nil)
+
+// attemptStatus is the status of a stored attempt. HANDED_OFF is always a
+// confirmed handoff here, because ReconcileAttempt refuses an assumed one.
+func attemptStatus(r dispatchReservation) h.Status {
+	d := h.Disposition{Kind: h.NoHandoff}
+	if r.State == h.HandedOff {
+		d.Kind = h.Confirmed
+	}
+	return h.Status{Attempt: r.Attempt, State: r.State, Disposition: d}
+}
+
+// unresolvedCursor is a place in one tenant incarnation's unresolved attempts.
+type unresolvedCursor struct {
+	Tenant      string
+	Incarnation uint
+	Sequence    int64
+	RequestID   string
+}
+
+func (c unresolvedCursor) encode() (string, error) {
+	data, err := json.Marshal(c)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(data), nil
+}
+
+// decodeUnresolved accepts only a cursor this scan could have issued.
+func decodeUnresolved(s string, b h.Binding) (unresolvedCursor, error) {
+	var c unresolvedCursor
+	data, err := base64.RawURLEncoding.DecodeString(s)
+	if err == nil {
+		err = json.Unmarshal(data, &c)
+	}
+	if err != nil {
+		return c, errors.Join(errControlDeferred, err)
+	}
+	again, err := c.encode()
+	if err != nil || again != s || c.Tenant != b.Activation.Tenant || c.Incarnation != b.Incarnation || c.Sequence <= 0 {
+		return c, errors.Join(errControlDeferred, err)
+	}
+	// Only the form the column returns. Another spelling fails in PostgreSQL.
+	if id, err := uuid.Parse(c.RequestID); err != nil || id == uuid.Nil || id.String() != c.RequestID {
+		return c, errors.Join(errControlDeferred, err)
+	}
+	return c, nil
+}
+
+// ListUnresolvedAttempts pages the attempts only the reconciler can resolve.
+// The oldest gate sequence comes first, since those block a hold or a purge.
+// A RESERVED attempt is not listed: CD revokes it itself. On an OPEN gate it can
+// begin behind the cursor, so only a pass over a SEALED gate is complete.
+func (s *DispatchStore) ListUnresolvedAttempts(ctx context.Context, in h.Envelope[h.ListUnresolvedRequest]) (h.Envelope[h.ListUnresolvedReply], error) {
+	var out h.Envelope[h.ListUnresolvedReply]
+	q := in.Body
+	if !q.Valid() || in.Certificate.Producer.Workload != h.WorkloadReconciler {
+		return out, errControlDeferred
+	}
+	err := s.locked(ctx, q.Binding, func(tx *gorm.DB, _ dispatchGate) error {
+		if _, err := s.verify(tx, h.OpInspect, "", in,
+			DispatchExpected{Workload: h.WorkloadReconciler, Binding: q.Binding}); err != nil {
+			return err
+		}
+		scan := tx.Where("tenant_id = ? AND incarnation = ? AND state IN ?", q.Binding.Activation.Tenant, q.Binding.Incarnation, []h.AttemptState{h.InFlight, h.Unknown})
+		if q.Cursor != "" {
+			after, err := decodeUnresolved(q.Cursor, q.Binding)
+			if err != nil {
+				return err
+			}
+			scan = scan.Where("(sequence, request_id) > (?, ?)", after.Sequence, after.RequestID)
+		}
+		var rows []dispatchReservation
+		if err := scan.Order("sequence, request_id").Limit(q.Limit + 1).Find(&rows).Error; err != nil {
+			return errors.Join(errControlDeferred, err)
+		}
+		out.Body.Request = q
+		if len(rows) > q.Limit {
+			rows = rows[:q.Limit]
+			last := rows[q.Limit-1]
+			var err error
+			if out.Body.NextCursor, err = (unresolvedCursor{last.TenantId, last.Incarnation, last.Sequence, last.RequestID}).encode(); err != nil {
+				return err
+			}
+		}
+		for _, r := range rows {
+			out.Body.References = append(out.Body.References, r.Attempt.Request.Binding)
+		}
+		if !out.Body.Answers(q) {
+			return errControlDeferred
+		}
+		_, err := s.Authority.Sign(ctx, h.OpStatus, in.Certificate.Producer, &out)
+		return err
+	})
+	if err != nil {
+		return h.Envelope[h.ListUnresolvedReply]{}, err
+	}
+	return out, nil
+}
+
+// InspectAttempt lets the reconciler read an attempt it does not hold. The
+// echoed nonce separates this answer from an older one.
+func (s *DispatchStore) InspectAttempt(ctx context.Context, in h.Envelope[h.AttemptQuery]) (h.Envelope[h.Status], error) {
+	var out h.Envelope[h.Status]
+	q := in.Body
+	if !q.Valid() || in.Certificate.Producer.Workload != h.WorkloadReconciler {
+		return out, errControlDeferred
+	}
+	err := s.locked(ctx, q.Binding, func(tx *gorm.DB, _ dispatchGate) error {
+		r, err := storedAttempt(tx, q.Binding)
+		if err != nil {
+			return err
+		}
+		if _, err := s.verify(tx, h.OpInspect, "", in,
+			DispatchExpected{Workload: h.WorkloadReconciler, Binding: r.Attempt.Request.Binding}); err != nil {
+			return err
+		}
+		out.Body = attemptStatus(r)
+		out.Body.Nonce = q.Nonce
+		_, err = s.Authority.Sign(ctx, h.OpStatus, in.Certificate.Producer, &out)
+		return err
+	})
+	if err != nil {
+		return h.Envelope[h.Status]{}, err
+	}
+	return out, nil
+}
+
+// ReviewBegin lets the reconciler read the begin that covers an attempt: its
+// digest and, for an HTTP response, every command sent with it in order.
+func (s *DispatchStore) ReviewBegin(ctx context.Context, in h.Envelope[h.AttemptQuery]) (h.Envelope[h.BeginReview], error) {
+	var out h.Envelope[h.BeginReview]
+	q := in.Body
+	if !q.Valid() || in.Certificate.Producer.Workload != h.WorkloadReconciler {
+		return out, errControlDeferred
+	}
+	err := s.locked(ctx, q.Binding, func(tx *gorm.DB, _ dispatchGate) error {
+		r, err := storedAttempt(tx, q.Binding)
+		if err != nil {
+			return err
+		}
+		if _, err := s.verify(tx, h.OpInspect, "", in,
+			DispatchExpected{Workload: h.WorkloadReconciler, Binding: r.Attempt.Request.Binding}); err != nil {
+			return err
+		}
+		begin, err := receiptAt(tx, q.Binding, string(h.OpBegin))
+		if err != nil {
+			return errors.Join(errControlDeferred, err)
+		}
+		var send h.Envelope[h.Send]
+		if err := json.Unmarshal([]byte(begin.Envelope), &send); err != nil {
+			return errors.Join(errControlDeferred, err)
+		}
+		// The row and the receipt were written together. If they differ, neither
+		// is evidence.
+		covered := slices.ContainsFunc(send.Body.Attempts, func(a h.Attempt) bool { return sameAttempt(a, r.Attempt) })
+		if len(r.SendHash) != len(h.Digest{}) || !bytes.Equal(begin.Digest, r.SendHash) || !covered {
+			return errControlDeferred
+		}
+		out.Body = h.BeginReview{Query: q, SendHash: h.Digest(begin.Digest), WireHash: send.Body.WireHash, Attempts: send.Body.Attempts}
+		if !out.Body.Answers(q) {
+			return errControlDeferred
+		}
+		_, err = s.Authority.Sign(ctx, h.OpStatus, in.Certificate.Producer, &out)
+		return err
+	})
+	if err != nil {
+		return h.Envelope[h.BeginReview]{}, err
+	}
+	return out, nil
+}
+
+// ReconcileAttempt resolves an attempt whose holder can no longer report it.
+// Only records judged by the authority resolve it, never elapsed time.
+// An operator's assumed handoff is refused: nothing here records its
+// disposition yet, and without that it would read as a confirmed one.
+func (s *DispatchStore) ReconcileAttempt(ctx context.Context, in h.Envelope[h.Reconciliation]) (h.Envelope[h.Status], error) {
+	var out h.Envelope[h.Status]
+	report := in.Body
+	by := in.Certificate.Producer
+	if !report.Valid(by) {
+		return out, errControlDeferred
+	}
+	if report.Outcome == h.AssumedHandoff {
+		return out, fmt.Errorf("%w: this build does not accept an operator decision", errControlDeferred)
+	}
+	next := report.FinalState()
+	err := s.locked(ctx, report.Attempt.Request.Binding, func(tx *gorm.DB, _ dispatchGate) error {
+		r, err := storedAttempt(tx, report.Attempt.Request.Binding)
+		if err != nil || !sameAttempt(r.Attempt, report.Attempt) {
+			return errors.Join(errControlDeferred, err)
+		}
+		b, phase := r.Attempt.Request.Binding, string(h.OpReconcile)
+		digest, err := s.verify(tx, h.OpReconcile, phase, in,
+			DispatchExpected{Workload: h.WorkloadReconciler, Binding: b, Attempts: []h.Attempt{r.Attempt}})
+		if err != nil {
+			return err
+		}
+		_, err = receiptAt(tx, b, phase)
+		switch {
+		case err == nil: // An exact replay, which verify matched.
+		case !errors.Is(err, gorm.ErrRecordNotFound):
+			return err
+		case r.State != h.InFlight && r.State != h.Unknown:
+			return errControlDeferred
+		default:
+			if err := s.Authority.ProveReconciliation(ctx, in, r.State); err != nil {
+				return errors.Join(errControlDeferred, err)
+			}
+			if err := saveReceipt(tx, b, phase, by, in, digest); err != nil {
+				return err
+			}
+			if err := s.discharge(tx, r, next, report.Rejected); err != nil {
+				return err
+			}
+			r.State = next
+		}
+		// The nonce belongs to a read, so this reply has none.
+		out.Body = attemptStatus(r)
+		_, err = s.Authority.Sign(ctx, h.OpStatus, by, &out)
+		return err
+	})
+	if err != nil {
+		return h.Envelope[h.Status]{}, err
+	}
+	return out, nil
+}

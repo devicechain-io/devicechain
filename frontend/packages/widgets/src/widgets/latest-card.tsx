@@ -1,6 +1,10 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { DeviceDrill } from '../device-drill';
+
+import { OpenBoardButton, useOpenBoard } from '../board-navigation';
+
 // latest-card — the current value of one measurement, big and legible.
 
 import { useMemo } from 'react';
@@ -34,16 +38,25 @@ import {
 
 import { builtinWidgetDescriptors } from '../builtin-descriptors';
 import { NoReading } from './no-reading-lazy';
+import { BAND_LABEL_ROOM_PX, BandLabel } from '../level-readout';
+import { PeriodDelta, type Comparison } from '../period-delta';
 
 // The room a timestamp line needs under the value. The frame's content column (what the
 // widget scale reports) is already net of the frame's padding.
 const TIMESTAMP_ROOM_PX = 18;
 
-export function LatestCard({ widget, data }: WidgetProps) {
+export function LatestCard({ widget, data: base }: WidgetProps) {
+  // The period comparison rides on the feed's data beside the fields every widget gets; the exported
+  // signature stays `WidgetProps`.
+  const data = base as WidgetProps['data'] & { comparison?: Comparison };
   const severity = useSeverityColors();
   const timeZone = useWidgetTimeZone();
   const name = primaryMeasurementName(widget);
   const sample = pickSample(data.latest, name);
+  const comparison = data.comparison;
+  const openBoard = useOpenBoard(widget);
+  const deviceToken = widget.datasource?.kind === 'device' ? widget.datasource.deviceToken : undefined;
+  const boardAction = openBoard && deviceToken ? <OpenBoardButton open={() => openBoard(deviceToken)} /> : null;
 
   const title = optString(widget.options, 'title') ?? name;
   const unit = optString(widget.options, 'unit');
@@ -53,6 +66,7 @@ export function LatestCard({ widget, data }: WidgetProps) {
   // none, or in a `normal` band) it keeps the foreground: colour only for the abnormal.
   const thresholds = useMemo(() => optThresholds(widget.options, 'thresholds'), [widget.options]);
   const band = bandAt(thresholds, sample?.value);
+  const bandLabel = optBoolean(widget.options, 'showBandLabel') ? band?.label : undefined;
   const valueColor = levelColor(severity, band?.level) ?? css('foreground');
 
   // Opt-in directional flash: tint the number green/red on a rise/fall, then fade back. The
@@ -68,23 +82,27 @@ export function LatestCard({ widget, data }: WidgetProps) {
   // half size, so it counts for half its characters).
   // Sticky: the longest length seen lately, so a value crossing 9.99 -> 10.01 holds its size.
   const chars = useStickyChars(display.length + (sample?.value != null && unit ? Math.ceil(unit.length / 2) + 1 : 0));
-  return (
+  const frame = (
     <WidgetFrame title={title} sampleTime={sample?.occurredTime ?? null}>
       {({ size, scale }) => {
         // No reading: say why, rather than print a bare dash.
         if (sample?.value == null) {
-          return <NoReading unbound={widget.datasource?.kind === 'unbound'} measurement={name} />;
+          const empty = <NoReading unbound={widget.datasource?.kind === 'unbound'} measurement={name} />;
+          return <>{boardAction}{comparison ? <div>{empty}<PeriodDelta comparison={comparison} /></div> : empty}</>;
         }
         // Measured: the JS curve. Unmeasured (first frame): the SAME curve in cq units, resolved
         // by the browser against the frame's content column, so there is no fallback-size flash.
         const floor = Math.round(FIT_MIN_FONT_PX * scale);
         const measured = size.width > 0 && size.height > 0;
-        const valuePx = measured ? fitValueFont(size, chars, { floor }) : undefined;
+        const bandRoom = bandLabel ? BAND_LABEL_ROOM_PX * scale : 0;
+        const reserved = bandRoom + (comparison ? 2 * TIMESTAMP_ROOM_PX * scale : 0);
+        const figure = reserved ? { ...size, height: Math.max(0, size.height - reserved) } : size;
+        const valuePx = measured ? fitValueFont(figure, chars, { floor }) : undefined;
         const valueFont = valuePx ?? fitValueFontCss(chars, { floor });
         // The timestamp is the first thing to give: it shows only when the measured box has room
         // for it under the value (unmeasured -- first frame, jsdom -- it shows).
         const showTimestamp =
-          valuePx === undefined || size.height - Math.ceil(valuePx * 1.1) >= TIMESTAMP_ROOM_PX * scale;
+          !comparison && (valuePx === undefined || size.height - bandRoom - Math.ceil(valuePx * 1.1) >= TIMESTAMP_ROOM_PX * scale);
         return (
           <div
             style={{
@@ -93,7 +111,7 @@ export function LatestCard({ widget, data }: WidgetProps) {
               justifyContent: 'safe center',
               height: '100%',
               boxSizing: 'border-box',
-              overflow: 'hidden',
+              overflow: comparison || bandLabel ? 'auto' : 'hidden',
             }}
           >
             <div
@@ -124,16 +142,21 @@ export function LatestCard({ widget, data }: WidgetProps) {
                 </span>
               ) : null}
             </div>
+            {bandLabel ? <BandLabel label={bandLabel} /> : null}
             {sample?.occurredTime && showTimestamp ? (
               <div style={{ fontSize: fontVar('xs'), color: css('muted-foreground'), marginTop: spaceVar(1) }}>
                 {formatTimestamp(sample.occurredTime, timeZone)}
               </div>
             ) : null}
+            {comparison && <PeriodDelta comparison={comparison} precision={precision} unit={unit} />}
+            {boardAction}
           </div>
         );
       }}
     </WidgetFrame>
   );
+  // Keep the card's existing board button independent of the host's selection capability.
+  return <DeviceDrill widget={widget} boardLink={false}>{frame}</DeviceDrill>;
 }
 
 // The registration: this widget's portable descriptor paired with its component, declared

@@ -25,6 +25,7 @@ import esProvisioning from './provisioning.json';
 import esTrustAnchors from './trustAnchors.json';
 import esIntegrations from './integrations.json';
 import esCommandBatches from './commandBatches.json';
+import esBulkChanges from './bulkChanges.json';
 import esIngestFailures from './ingestFailures.json';
 import esUpdateSigners from './updateSigners.json';
 import esBranding from './branding.json';
@@ -68,6 +69,7 @@ const es = {
     trustAnchors: esTrustAnchors,
     integrations: esIntegrations,
     commandBatches: esCommandBatches,
+    bulkChanges: esBulkChanges,
     ingestFailures: esIngestFailures,
     updateSigners: esUpdateSigners,
     branding: esBranding,

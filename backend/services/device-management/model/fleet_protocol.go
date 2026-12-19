@@ -35,7 +35,7 @@ func fleetProtocolSQL() (string, string) {
 	}
 	config := "kind = '" + FleetKindConfigSet + "' AND " + protocol + " AND target_kind = '" + fleetTargetKindDeviceList + "'"
 	drive := "(" + config + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
-	if attributeClaimsEnabled {
+	if attributeClaimsEnabled && facetClaimsEnabled {
 		drive += " OR (kind = '" + FleetKindFacetsSet + "' AND driver_protocol = 3 AND target_kind = '" + fleetTargetKindDeviceList + "')"
 	}
 	// Already posted patches still need evidence after activation is lost.
@@ -77,7 +77,7 @@ func fleetOperationMaintainable(op *FleetOperation) bool {
 func fleetCanMaintain(kind string, protocol ledger.DriverProtocol, target string) bool {
 	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && (protocol == 1 || attributeClaimsEnabled && protocol == 2)) ||
 		(fleetServerAppliedKind(kind) && protocol == 2) ||
-		(kind == FleetKindFacetsSet && attributeClaimsEnabled && protocol == 3))
+		(kind == FleetKindFacetsSet && attributeClaimsEnabled && facetClaimsEnabled && protocol == 3))
 }
 
 func fleetServerAppliedKind(kind string) bool {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,35 @@ import (
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"golang.org/x/crypto/bcrypt"
 )
+
+// ProviderIdentity is the entire non-secret provider document. In particular
+// there is no client list, grant, tenant, broker URL or bootstrap credential.
+type ProviderIdentity struct {
+	Issuer string `json:"issuer"`
+	// Login names the one console client that may sign people in. Absent, sign-in is off
+	// and the realm may hold no OAuth client at all.
+	Login *ProviderLogin `json:"login,omitempty"`
+}
+
+// ProviderLogin must match the registration already in the realm exactly. It does not
+// create one.
+type ProviderLogin struct {
+	ClientID string `json:"clientId"`
+	Callback string `json:"callback"`
+}
+
+func (c *ProviderIdentity) Validate() error {
+	if validateIssuerUrl(c.Issuer) != nil || !strings.HasPrefix(c.Issuer, "https://") {
+		return fmt.Errorf("provider identity requires an absolute HTTPS issuer")
+	}
+	if err := validateProviderHost(c.Issuer); err != nil {
+		return fmt.Errorf("provider issuer: %w", err)
+	}
+	if c.Login != nil {
+		return ValidateProviderLogin(c.Issuer, c.Login.ClientID, c.Login.Callback)
+	}
+	return nil
+}
 
 // MaxSigningKeyDays is the largest day count main.go's time.Duration(days) * 24 *
 // time.Hour conversion can hold. Above it the product overflows and wraps, which
@@ -555,6 +585,47 @@ func validateClientId(id string) error {
 // this is true, and the same URL is stamped as every token's "iss".
 func (c *UserManagementConfiguration) OAuthEnabled() bool {
 	return c.Auth.IssuerUrl != ""
+}
+
+// ValidateProviderLogin checks the one public client supplied by provider startup.
+// Instance seed clients and their scope vocabulary are deliberately separate.
+func ValidateProviderLogin(issuer, clientID, callback string) error {
+	if err := validateIssuerUrl(issuer); err != nil {
+		return err
+	}
+	if err := validateClientId(clientID); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(issuer, "https://") || !strings.HasPrefix(callback, "https://") {
+		return fmt.Errorf("provider login requires HTTPS")
+	}
+	if err := validateProviderHost(issuer); err != nil {
+		return fmt.Errorf("provider issuer: %w", err)
+	}
+	if err := validateProviderHost(callback); err != nil {
+		return fmt.Errorf("provider callback: %w", err)
+	}
+	return auth.ValidateRedirectURI(callback)
+}
+
+var providerHostname = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
+
+// validateProviderHost is stricter than the shared URL checks because a browser compares and
+// parses these hosts. The issuer's must equal the Origin header, which omits a default port,
+// and the callback's becomes a Content-Security-Policy source, where punctuation is syntax.
+func validateProviderHost(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("not a valid URL: %w", err)
+	}
+	host, port, hasPort := strings.Cut(u.Host, ":")
+	if u.User != nil || !providerHostname.MatchString(host) {
+		return fmt.Errorf("host must be a lowercase DNS name or IPv4 address (got %q)", u.Host)
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); hasPort && (err != nil || n == 0 || n == 443 || strconv.FormatUint(n, 10) != port) {
+		return fmt.Errorf("port must be between 1 and 65535, and the default port omitted (got %q)", u.Host)
+	}
+	return nil
 }
 
 // validateIssuerUrl enforces the RFC 8414 issuer-identifier shape: an absolute

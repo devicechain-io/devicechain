@@ -89,6 +89,23 @@ function renderWith(auths: string[], at = '/') {
 // appears at all.
 const entry = (label: string) => screen.queryAllByText(label, { exact: true })[0] ?? null;
 
+describe('Bulk changes navigation', () => {
+  it('requires device:read and a whole-tenant membership', () => {
+    renderWith(['device:write', 'fleet:operate'], '/devices');
+    expect(screen.queryByRole('link', { name: /^Bulk changes/ })).toBeNull();
+    cleanup();
+
+    scope.value = ['customer:acme'];
+    renderWith(['device:read'], '/devices');
+    expect(screen.queryByRole('link', { name: /^Bulk changes/ })).toBeNull();
+    cleanup();
+
+    scope.value = [];
+    renderWith(['device:read'], '/devices');
+    expect(screen.getByRole('link', { name: /^Bulk changes/ }).getAttribute('href')).toBe('/bulk-changes');
+  });
+});
+
 // Every section and sub-group remembered as expanded, so a test can see all of the navigation.
 function openEverything() {
   window.localStorage.setItem(

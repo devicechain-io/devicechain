@@ -1125,6 +1125,12 @@ for m in "${modules[@]}"; do
   # Summaries always; PASS lines are not summaries — core alone emits 1131 of them and they
   # bury everything worth reading.
   printf '%s\n' "$out" | grep -E '^(ok|FAIL|panic)' | sed -n '1,40p'
+  # Keep the top-level model timings needed to rebalance device-management on either major.
+  if [ -n "$shard" ]; then
+    printf '%s\n' "$out" | by_package | awk -F '\t' '
+      $1 == "github.com/devicechain-io/dc-device-management/model" &&
+      $2 ~ /^--- PASS: Test[[:alnum:]_]+ \([0-9]+\.[0-9]+s\)$/ { print $2 }'
+  fi
   echo "  rc=$status tests_run=$ran"
   # 🔴 ON FAILURE, PRINT THE EVIDENCE. The first version showed a filtered head -40 and nothing
   # else, so a module with 643 tests failed with its `--- FAIL` past the cut and a lone

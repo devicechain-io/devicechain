@@ -1,0 +1,20 @@
+{
+  "commit": "79756fc618668d05c726990e797a2317b915da95",
+  "google": "8.4.0",
+  "opentofu": "1.10.10",
+  "roots": {
+    "gke-gcs": {
+      "addresses.json": "2cc1f2cffb362282a636d118a8af96853350faea9e95e4763a06b5bc97f1427b",
+      "cluster.state.json": "7c943195e64aefdff462045dc60d8f38ae6e9c5daed1b77f8c1a0284c36d5288",
+      "inputs.vars.json": "9f9f37e0abd62daf7f9f4f3eccc6d5cdcf82e0951ab7dd0f8f32a0e0d847db81",
+      "outputs.json": "d4b394e1faffb6c123c43e6972e19ee4ab2480e26f67981188dc6d32b02fb152"
+    },
+    "gke-pg": {
+      "addresses.json": "2cc1f2cffb362282a636d118a8af96853350faea9e95e4763a06b5bc97f1427b",
+      "cluster.state.json": "7df14ab26ec3bcce534d050540c118dfcce2547012198b8ba4a1a8a6ed6b6028",
+      "inputs.vars.json": "9f9f37e0abd62daf7f9f4f3eccc6d5cdcf82e0951ab7dd0f8f32a0e0d847db81",
+      "outputs.json": "d4b394e1faffb6c123c43e6972e19ee4ab2480e26f67981188dc6d32b02fb152"
+    }
+  },
+  "tag": "v1.18.0"
+}

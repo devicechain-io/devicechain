@@ -27,3 +27,62 @@
 #
 # Example:
 #   v0.24.0 @devicechain/client .:GraphQlError export-removed Renamed to GraphQlRequestError.
+
+# v2.0 removals, deprecated in v1.6.0. Refresh the baseline tag after v1.18 ships.
+v1.18.0 @devicechain/widgets .:AlarmStreamState export-removed Import AlarmStreamState from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:CandidatesState export-removed Import CandidatesState from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:ChartTheme export-removed Import ChartTheme from @devicechain/widget-sdk/echarts.
+v1.18.0 @devicechain/widgets .:CommandStreamState export-removed Import CommandStreamState from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:DatasourceAvailability export-removed Import DatasourceAvailability from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:EChart export-removed Import EChart from @devicechain/widget-sdk/echarts.
+v1.18.0 @devicechain/widgets .:EChartOption export-removed Import EChartOption from @devicechain/widget-sdk/echarts.
+v1.18.0 @devicechain/widgets .:FlashDirection export-removed Import FlashDirection from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:FlashValue export-removed Import FlashValue from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:GaugeChartOptions export-removed Import GaugeChartOptions from @devicechain/widget-sdk/echarts.
+v1.18.0 @devicechain/widgets .:HubConnectionBadge export-removed Import HubConnectionBadge from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:HubConnectionBadgeProps export-removed Import HubConnectionBadgeProps from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:LineChartOptions export-removed Import LineChartOptions from @devicechain/widget-sdk/echarts.
+v1.18.0 @devicechain/widgets .:LocationStreamState export-removed Import LocationStreamState from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:MeasurementStreamState export-removed Import MeasurementStreamState from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:OptionIssue export-removed Use BuiltinOptionIssue from @devicechain/widgets.
+v1.18.0 @devicechain/widgets .:ThemeVar export-removed Import ThemeVar from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:WIDGET_BINDS_DATASOURCE export-removed Check builtinWidgetDescriptors[id].datasource.mode !== 'none'.
+v1.18.0 @devicechain/widgets .:WIDGET_CHANNEL export-removed Read builtinWidgetDescriptors[id].channel.
+v1.18.0 @devicechain/widgets .:WidgetCandidates export-removed Import WidgetCandidates from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:WidgetCandidatesProvider export-removed Import WidgetCandidatesProvider from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:WidgetComponent export-removed Import WidgetComponent from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:WidgetFrame export-removed Import WidgetFrame from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:WidgetFrameProps export-removed Import WidgetFrameProps from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:WidgetProps export-removed Import WidgetProps from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:WidgetSelect export-removed Import WidgetSelect from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:WidgetSelectProvider export-removed Import WidgetSelectProvider from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:WidgetSubjectProvider export-removed Import WidgetSubjectProvider from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:WidgetThemeRootProvider export-removed Import WidgetThemeRootProvider from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:WidgetTimeZoneProvider export-removed Import WidgetTimeZoneProvider from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:buildGaugeOption export-removed Import buildGaugeOption from @devicechain/widget-sdk/echarts.
+v1.18.0 @devicechain/widgets .:buildLineOption export-removed Import buildLineOption from @devicechain/widget-sdk/echarts.
+v1.18.0 @devicechain/widgets .:css export-removed Import css from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:fitValueFont export-removed Import fitValueFont from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:flashBackgroundStyle export-removed Import flashBackgroundStyle from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:flashTextStyle export-removed Import flashTextStyle from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:isTerminalStatus export-removed Use isTerminalCommandStatus from @devicechain/dashboards.
+v1.18.0 @devicechain/widgets .:optBoolean export-removed Import optBoolean from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:pickSample export-removed Import pickSample from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:resolveChartTheme export-removed Import resolveChartTheme from @devicechain/widget-sdk/echarts.
+v1.18.0 @devicechain/widgets .:useAlarmStream export-removed Import useAlarmStream from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useCandidates export-removed Import useCandidates from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useChartTheme export-removed Import useChartTheme from @devicechain/widget-sdk/echarts.
+v1.18.0 @devicechain/widgets .:useCommandStream export-removed Import useCommandStream from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useDashboardHub export-removed Import useDashboardHub from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useDatasourceAvailability export-removed Import useDatasourceAvailability from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useFlashOnChange export-removed Import useFlashOnChange from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useHubConnectionState export-removed Import useHubConnectionState from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useLocationStream export-removed Import useLocationStream from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useMeasurementStream export-removed Import useMeasurementStream from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useResolvedBindings export-removed Import useResolvedBindings from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useSlotCandidates export-removed Import useSlotCandidates from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useViewerBindings export-removed Import useViewerBindings from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useWidgetCandidates export-removed Import useWidgetCandidates from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useWidgetSelect export-removed Import useWidgetSelect from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useWidgetThemeRoot export-removed Import useWidgetThemeRoot from @devicechain/widget-sdk.
+v1.18.0 @devicechain/widgets .:useWidgetTimeZone export-removed Import useWidgetTimeZone from @devicechain/widget-sdk.

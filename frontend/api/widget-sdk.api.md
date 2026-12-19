@@ -49,6 +49,7 @@ export interface EChartProps {
     option: EChartOption;
     className?: string;
     style?: React.CSSProperties;
+    exportImage?: boolean;
 }
 ```
 
@@ -932,6 +933,7 @@ export interface WidgetFrameProps {
     flush?: boolean;
     sampleTime?: string | null;
     exportRows?: () => WidgetExportResult;
+    boardExportRows?: () => WidgetExportResult;
 }
 ```
 
@@ -1103,6 +1105,23 @@ export declare function bandAt(thresholds: readonly Threshold[], value: number |
 
 ```ts
 export declare function configureStrictCsp(enabled: boolean): void;
+```
+
+## `.:createBoardExport`
+
+```ts
+export declare function createBoardExport(): {
+    Provider(props: {
+        children: ReactNode;
+    }): import("react").FunctionComponentElement<import("react").ProviderProps<((frame: ExportFrame) => () => void) | undefined>>;
+    capture(title: string): Promise<{
+        name: string;
+        files: {
+            name: string;
+            data: Blob | string;
+        }[];
+    }>;
+};
 ```
 
 ## `.:createWidgetRegistry`
@@ -1561,6 +1580,25 @@ default: ./package.json
 ```ts
 import: ./dist/strict-csp.js
 types: ./dist/strict-csp.d.ts
+```
+
+## `~board-export:ExportFrame`
+
+```ts
+interface ExportFrame {
+    element: HTMLElement;
+    title?: string;
+    rows?: () => WidgetExportResult;
+    image?: WidgetImageSource;
+}
+```
+
+## `~context:WidgetImageSource`
+
+```ts
+export type WidgetImageSource = (options: {
+    backgroundColor: string;
+}) => string | undefined;
 ```
 
 ## `~freshness:FreshnessStrings`

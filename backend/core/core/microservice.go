@@ -98,8 +98,8 @@ type Microservice struct {
 	MicroserviceName string
 	FunctionalArea   string
 
-	// Deployed is true for a Microservice NewMicroservice built, whose identity (the
-	// functional area above all) came from the deployment's environment, and false for a
+	// Deployed is true for a Microservice built by either process constructor,
+	// with a functional area fixed by the deployment, and false for a
 	// struct literal, which is a fixture that names whatever area its test needs.
 	//
 	// It exists so the stream and bucket declarations (core/streams, core/kv) can be held to a
@@ -107,8 +107,12 @@ type Microservice struct {
 	// stream, bucket or consumer its area does not declare (core/messaging, catalog.go), and a
 	// fixture's is not asked, because "test-area" declares nothing and would otherwise refuse
 	// every broker test in the tree. The default is the unenforced side, and that is safe only
-	// because production has exactly one way to build a Microservice.
+	// because both production constructors explicitly turn enforcement on.
 	Deployed bool
+
+	// Standalone processes supply typed configuration before Run and have
+	// neither of the two instance configuration mounts.
+	standalone bool
 
 	// Configuration content
 	InstanceConfiguration        config.InstanceConfiguration
@@ -289,13 +293,28 @@ type Microservice struct {
 // Create a new microservice instance
 func NewMicroservice(callbacks LifecycleCallbacks) *Microservice {
 	ms := &Microservice{Deployed: true}
-	ms.StartTime = time.Now()
 	ms.InstanceId = os.Getenv(ENV_INSTANCE_ID)
 	ms.TenantId = os.Getenv(ENV_TENANT_ID)
 	ms.TenantName = os.Getenv(ENV_TENANT_NAME)
 	ms.MicroserviceId = os.Getenv(ENV_MICROSERVICE_ID)
 	ms.MicroserviceName = os.Getenv(ENV_MICROSERVICE_NAME)
 	ms.FunctionalArea = os.Getenv(ENV_MS_FUNCTIONAL_AREA)
+	return ms.configureProcess(callbacks)
+}
+
+// NewStandaloneMicroservice retains the deployed lifecycle, metrics, signal
+// handling and messaging catalog for a process outside an instance. Its caller
+// owns the closed configuration loader. No instance documents are read.
+func NewStandaloneMicroservice(callbacks LifecycleCallbacks, area, database string, cfg config.InstanceConfiguration) *Microservice {
+	ms := &Microservice{
+		Deployed: true, standalone: true, FunctionalArea: area,
+		InstanceId: database, InstanceConfiguration: cfg,
+	}
+	return ms.configureProcess(callbacks)
+}
+
+func (ms *Microservice) configureProcess(callbacks LifecycleCallbacks) *Microservice {
+	ms.StartTime = time.Now()
 
 	// Structured logging (E16): JSON by default for log aggregation, the colorized
 	// ConsoleWriter only when DC_LOG_CONSOLE is set (local dev). Every line is
@@ -1117,6 +1136,9 @@ func (ms *Microservice) Initialize(ctx context.Context) error {
 
 // Initialize microservice (as called by lifecycle manager)
 func (ms *Microservice) ExecuteInitialize(ctx context.Context) error {
+	if ms.standalone {
+		return nil
+	}
 	// Load instance configuration.
 	err := ms.LoadInstanceConfiguration()
 	if err != nil {

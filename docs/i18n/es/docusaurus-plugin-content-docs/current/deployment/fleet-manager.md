@@ -85,8 +85,12 @@ El gestor de flota escribe una línea de registro cada vez que observa el regist
 
 ## Ejecutarlo de nuevo {#rerun}
 
-Ejecutar `dcctl fleet-manager install` de nuevo actualiza la misma release. Antes de cambiar nada,
-rechaza:
+Si la instalación es solo de observación, vuelve a ejecutar `dcctl fleet-manager install` para
+actualizar la misma release. Si el proveedor está habilitado, usa `helm upgrade` y vuelve a pasar
+el archivo de valores del proveedor, con `provider.enabled: true` y el digest de la imagen del
+proveedor para la versión de destino.
+
+`dcctl fleet-manager install` rechaza lo siguiente antes de hacer cambios:
 
 - un `FleetManager` que no pertenece a una release de Helm `devicechain-fleet`;
 - un gestor de flota instalado en otro namespace (indica ese `--namespace` o desinstálalo primero);

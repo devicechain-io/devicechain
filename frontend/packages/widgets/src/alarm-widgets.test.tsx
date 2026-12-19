@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AlarmRow, WidgetActions, WidgetInstance, WidgetType } from '@devicechain/dashboards';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // No globals config, so register testing-library's DOM teardown ourselves —
@@ -17,6 +17,7 @@ import {
 } from '@devicechain/widget-sdk';
 import { AlarmCount } from './widgets/alarm-count';
 import { AlarmTable } from './widgets/alarm-table';
+import { OpenBoardContext } from './board-navigation';
 
 const widget = (
   type: WidgetType,
@@ -55,6 +56,49 @@ const state = (over: Partial<AlarmStreamState> = {}): AlarmStreamState => ({
 });
 
 describe('AlarmTable', () => {
+  it('intersects severity and state with the authorized page and resets on remount', () => {
+    const boardWidget = widget('alarm-table', { viewerFilters: true, acknowledged: 'false' });
+    const original = JSON.stringify(boardWidget);
+    const data = state({ total: 2, alarms: [
+      alarm({ alarmKey: 'high-pressure' }),
+      alarm({ token: 'a-2', state: 'CLEARED', severity: 'MAJOR', alarmKey: 'low-flow' }),
+    ] });
+    const first = render(<AlarmTable widget={boardWidget} data={data} />);
+    const severity = within(screen.getByRole('group', { name: 'Severity' })).getByRole('button', { name: 'Critical' });
+    const cleared = within(screen.getByRole('group', { name: 'Status' })).getByRole('button', { name: 'Cleared' });
+    expect(screen.getByRole('status').textContent).toBe('2 alarms');
+    fireEvent.click(severity);
+    expect(severity.getAttribute('aria-pressed')).toBe('true');
+    expect(JSON.stringify(boardWidget)).toBe(original);
+    expect(screen.getByText('high-pressure')).toBeTruthy();
+    expect(screen.queryByText('low-flow')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('1 alarm');
+    fireEvent.click(cleared);
+    expect(screen.getByText('No alarms match the filters')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('0 alarms');
+    fireEvent.click(severity);
+    expect(screen.getByText('low-flow')).toBeTruthy();
+    expect(screen.queryByText('high-pressure')).toBeNull();
+    expect(JSON.stringify(boardWidget)).toBe(original);
+    first.unmount();
+    render(<AlarmTable widget={boardWidget} data={data} />);
+    expect(screen.getByRole('status').textContent).toBe('2 alarms');
+  });
+
+  it('identifies capped filter results and failed reads even when the filter matches no rows', () => {
+    const boardWidget = widget('alarm-table', { viewerFilters: true });
+    const page = state({ total: 12, alarms: [alarm()] });
+    const { rerender } = render(<AlarmTable widget={boardWidget} data={page} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Major' }));
+    expect(screen.getByRole('status').textContent).toBe('0 matching in 1 loaded of 12 alarms');
+    expect(screen.getByText('No matching alarms in the loaded rows')).toBeTruthy();
+    rerender(<AlarmTable widget={boardWidget} data={{ ...page, error: new Error('read failed') }} />);
+    expect(screen.getByRole('status').textContent).toContain('The alarms could not be read.');
+    expect(screen.queryByText('No alarms')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Major' }));
+    expect(screen.queryByText('over-temperature')).toBeNull();
+  });
+
   it.each([
     ['en', 'Alarms'],
     ['es', 'Alarmas'],
@@ -122,6 +166,19 @@ describe('AlarmTable', () => {
 // wired select callback, a device originator becomes a link that re-points the target
 // slot; without either it stays plain text.
 describe('AlarmTable originator drill', () => {
+  it('opens the authored board only for rows with a device originator', () => {
+    const openBoard = vi.fn();
+    const alarms = [alarm({ token: 'a-1', originatorType: 'device', originatorToken: 'thermostat-07' }),
+      alarm({ token: 'a-2', originatorType: 'asset', originatorToken: 'building-03' })];
+    render(<OpenBoardContext.Provider value={openBoard}>
+      <AlarmTable widget={widget('alarm-table', { openBoard: 'device-detail', openBoardSlot: 'device' })}
+        data={state({ alarms, total: 2 })} />
+    </OpenBoardContext.Provider>);
+    expect(screen.queryByRole('button', { name: /building/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /thermostat/ }));
+    expect(openBoard).toHaveBeenCalledWith({ boardToken: 'device-detail', slot: 'device', deviceToken: 'thermostat-07' });
+  });
+
   const drillWidget = () => widget('alarm-table', { selectionTarget: 'selectedThermostat' });
 
   it('fires select({slot, device-binding}) when a device originator is clicked', () => {
@@ -239,6 +296,13 @@ describe('AlarmCount', () => {
       />,
     );
     expect(screen.getByText('7')).toBeTruthy();
+    expect(screen.getByText(/worst in loaded alarms: Major/)).toBeTruthy();
+  });
+
+  it('shows a read error when a count refresh failed', () => {
+    render(<AlarmCount widget={widget('alarm-count')} data={state({ total: 7, alarms: [alarm()], error: new Error('failed') })} />);
+    expect(screen.getByText('The alarm counts could not be read.')).toBeTruthy();
+    expect(screen.queryByText('7')).toBeNull();
   });
 
   it('pluralizes the label: "alarm" at one, "alarms" otherwise', () => {

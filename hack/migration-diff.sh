@@ -9,9 +9,10 @@
 #
 #   hack/migration-diff.sh snapshot   # capture golden schemas from the current chains
 #   hack/migration-diff.sh verify     # run all verification stages
-#   hack/migration-diff.sh verify <schema|replay|planner>  # one CI part
+#   hack/migration-diff.sh verify <schema|replay|replay-fleet|planner>  # one CI part
 #   hack/migration-diff.sh coverage   # assert the tenant purge accounts for every table
 #   hack/migration-diff.sh replay     # assert every migration is individually re-runnable
+#   MDIFF_REPORT_DIR=/tmp/mdiff hack/migration-diff.sh verify replay  # timings and worker logs
 #
 # `verify` is the guard: it fails if a migration changes a schema without the golden
 # being refreshed, and — at the GA migration-squash — it proves a single baseline
@@ -95,13 +96,99 @@ DB="dcmigrationdiff"
 export DC_IT_PGHOST=127.0.0.1
 
 # A UTC start and end line around each phase, so a job that hangs or dies names where.
+# Keep each worker's timing events beside its log so the two streams never interleave.
+report=''
+timing_events=''
 phase() {
   printf '%s migration-diff %s %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$1" "$2"
+  if [[ -n "$timing_events" ]]; then
+    printf '%s\t%s\t%s\n' "$EPOCHREALTIME" "$1" "$2" >> "$timing_events"
+  fi
 }
 
+write_report() {
+  local rc="$1" events
+  {
+    printf 'phase\telapsed_ms\tstatus\n'
+    for events in "$report"/*.events; do
+      LC_ALL=C awk -F '\t' '
+        $2 == "start" { start[$3] = $1 }
+        $2 == "end" && ($3 in start) {
+          printf "%s\t%.0f\tcomplete\n", $3, ($1 - start[$3]) * 1000
+          delete start[$3]
+        }
+        $2 == "stop" || ($2 == "start" && $3 == "PostgreSQL cleanup") { stop = $1 }
+        { last = $1 }
+        END {
+          for (name in start)
+            printf "%s\t%.0f\tinterrupted\n", name, ((stop ? stop : last) - start[name]) * 1000
+        }
+      ' "$events" || return 1
+    done
+  } > "$report/timings.tsv" || return 1
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    {
+      printf '### Migration verify (%s, exit %s)\n\n' "$PART" "$rc"
+      printf '| Phase | Elapsed (s) | Status |\n| --- | ---: | --- |\n'
+      LC_ALL=C awk -F '\t' '
+        NR == 1 { next }
+        # The TSV keeps each migration ID. Sum comparisons by area in the summary.
+        $1 ~ /^replay compare / { sub(/ [^ ]+$/, "", $1) }
+        {
+          key = $1 "|" $3
+          if (!(key in elapsed)) order[++n] = key
+          elapsed[key] += $2
+        }
+        END {
+          for (i = 1; i <= n; i++) {
+            split(order[i], fields, "|")
+            printf "| %s | %.3f | %s |\n", fields[1], elapsed[order[i]] / 1000, fields[2]
+          }
+        }
+      ' "$report/timings.tsv"
+    } >> "$GITHUB_STEP_SUMMARY" || return 1
+  fi
+  if [[ -n "${MDIFF_REPORT_DIR:-}" ]]; then
+    mkdir -p "$MDIFF_REPORT_DIR" || return 1
+    cp "$report/timings.tsv" "$MDIFF_REPORT_DIR/" || return 1
+    if [[ -f "$report/replay.log" ]]; then
+      cp "$report/replay.log" "$report/witnesses.log" "$MDIFF_REPORT_DIR/" || return 1
+    fi
+  fi
+}
+
+fleetpg_counts=''
+cleanup() {
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+}
+finish() {
+  local rc="$1"
+  phase start "PostgreSQL cleanup"
+  cleanup
+  phase end "PostgreSQL cleanup"
+  if [[ -n "$report" ]]; then
+    if ! write_report "$rc"; then
+      echo "could not write migration verify timings" >&2
+      if (( rc == 0 )); then rc=1; fi
+    fi
+    rm -rf -- "$report"
+  fi
+  exit "$rc"
+}
+trap 'finish "$?"' EXIT
+if [[ "$MODE" == verify ]]; then
+  # Resolve to an absolute path before cd into the tool module.
+  if [[ -n "${MDIFF_REPORT_DIR:-}" ]]; then
+    mkdir -p "$MDIFF_REPORT_DIR"
+    MDIFF_REPORT_DIR="$(cd "$MDIFF_REPORT_DIR" && pwd)"
+  fi
+  report="$(mktemp -d)"
+  timing_events="$report/main.events"
+  fleetpg_counts="$report/fleetpg-counts"
+  : > "$fleetpg_counts"
+  phase start "verify wall time"
+fi
 phase start "PostgreSQL setup"
-cleanup() { docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
-trap 'phase start "PostgreSQL cleanup"; cleanup; phase end "PostgreSQL cleanup"' EXIT
 cleanup
 
 if [ -n "$PORT" ]; then
@@ -144,8 +231,11 @@ case "$LAUNCH" in
     # the reference to run, which is a local tag when a mirror served the pull. An
     # MDIFF_IMAGE override with no digest keeps docker's implicit pull.
     if [[ "$IMAGE" == *@sha256:* ]]; then
+      phase start "image pull"
       IMAGE="$("$ROOT/hack/docker-pull.sh" "$IMAGE")" || exit 1
+      phase end "image pull"
     fi
+    phase start "PostgreSQL readiness"
     docker run -d --name "$CONTAINER" \
       -e POSTGRES_PASSWORD="$PASSWORD" \
       -p "$PUBLISH" \
@@ -158,8 +248,10 @@ case "$LAUNCH" in
     echo "==> Postgres published on 127.0.0.1:$HOST_PORT"
 
     echo -n "==> Waiting for Postgres to accept connections"
+    ok=
     for _ in $(seq 1 60); do
-      if docker exec "$CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then ok=1; break; fi
+      # The entrypoint initializes over a Unix socket before opening TCP.
+      if docker exec "$CONTAINER" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ok=1; break; fi
       echo -n "."; sleep 1
     done
     echo
@@ -168,6 +260,7 @@ case "$LAUNCH" in
   operand)
     # shellcheck source=../deploy/images/timescaledb/standalone.sh
     . "$ROOT/deploy/images/timescaledb/standalone.sh"
+    phase start "PostgreSQL readiness"
     HOST_PORT="$(dc_operand_start "$IMAGE" "$CONTAINER" "$PUBLISH")"
     echo "==> Postgres published on 127.0.0.1:$HOST_PORT"
     ;;
@@ -176,25 +269,35 @@ case "$LAUNCH" in
     exit 2
     ;;
 esac
+phase end "PostgreSQL readiness"
 phase end "PostgreSQL setup"
 
 migrationdiff() {
   echo "==> Running migrationdiff (mode=$1)"
   phase start "migrationdiff $1"
-  go run . -mode "$1" -container "$CONTAINER" -host "$HOST" -port "$HOST_PORT" \
-    -user postgres -password "$PASSWORD" -db "$DB" -golden-dir "$GOLDEN_DIR"
+  MDIFF_TIMING_EVENTS="$timing_events" go run . -mode "$1" -container "$CONTAINER" -host "$HOST" -port "$HOST_PORT" \
+    -user postgres -password "$PASSWORD" -db "$DB" -golden-dir "$GOLDEN_DIR" "${@:2}" || return 1
   phase end "migrationdiff $1"
 }
 
 stage_goldens() { migrationdiff verify; }
 stage_coverage() { migrationdiff coverage; }
-stage_replay() { migrationdiff replay; }
+stage_replay() { replay_part replay; }
+stage_replay_remaining() { replay_part replay-fleet; }
+
+replay_part() {
+  if [[ "$PART" != all && "$PART" != "$1" ]]; then
+    echo "verify part $PART cannot run replay part $1" >&2
+    return 1
+  fi
+  migrationdiff replay -replay-part "$1" | require_replay_summary
+}
 
 require_replay_summary() {
   # A successful exit alone also describes a command that never reached replay.
   awk '
     { print }
-    /^replay +[1-9][0-9]* migration\(s\) replay cleanly across [1-9][0-9]* area\(s\);/ { summaries++ }
+    /^replay +[1-9][0-9]* migration\(s\) replay cleanly across [1-9][0-9]* area\(s\); [0-9]+ known-bad confirmed still bad; 0 failing$/ { summaries++ }
     END { if (summaries != 1) { print "missing or duplicate replay verdict" > "/dev/stderr"; exit 1 } }
   '
 }
@@ -254,6 +357,14 @@ stage_guest() {
   rm -f "$rdb_out"
 }
 
+record_fleetpg_count() {
+  local suite="$1" prefix="$2" passed
+  shift
+  passed="$("$ROOT/hack/check-fleetpg-count.sh" --count-only "$@")" || return 1
+  echo "ok: $passed $prefix* test(s) executed and passed ($suite)"
+  printf '%s=%s\n' "$suite" "$passed" >> "$fleetpg_counts"
+}
+
 stage_fleetpg() {
   # The fleet module's real-Postgres suite (build tag fleetpg). The fleet schema and its
   # writer-exclusion protocol are row locks, triggers, partial indexes and roles, which SQLite
@@ -271,11 +382,11 @@ stage_fleetpg() {
       export DC_FLEET_PG_DSN="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" &&
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./schema | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 23 12 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 59 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 14 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 41 22 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider | record_fleetpg_count provider TestFleetPG 24 13 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
       go test -tags fleetpg -count=1 -timeout 20m ./internal/... ) || {
     echo "the fleet module's real-Postgres suite FAILED" >&2
     exit 1
@@ -293,11 +404,11 @@ stage_bulk_change() {
     if [ -n "${DC_F6S_REPORT_DIR:-}" ]; then
       env DC_FLEET_PG_DSN="$f6s_dsn" python3 "$ROOT/hack/f6s-pg-controls.py" --pg-major "${DC_F6S_PG_MAJOR:?set the expected PostgreSQL major}" \
         --image-id "$(docker inspect --format '{{.Image}}' "$CONTAINER")" --output "$DC_F6S_REPORT_DIR" &&
-        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 15 15 < "$DC_F6S_REPORT_DIR/clean.jsonl"
+        record_fleetpg_count bulk_change TestFleetPGBulkChange 15 15 < "$DC_F6S_REPORT_DIR/clean.jsonl"
     else
       cd "$ROOT/backend/services/device-management" &&
-        env DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGBulkChange' ./model |
-        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 15 15
+        DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGBulkChange' ./model |
+        record_fleetpg_count bulk_change TestFleetPGBulkChange 15 15
     fi
   ) || {
     echo "device-management's bulk-change real-Postgres suite FAILED" >&2
@@ -357,6 +468,42 @@ stage_rollout_fence() {
     echo "user-management's rollout fence PostgreSQL migration test did not run" >&2
     exit 1
   fi
+}
+
+stage_claims_journal() {
+  # Require all five witnesses on the actual major under test, even if a
+  # build tag or a renamed test would otherwise leave a successful empty run.
+  claims_major=16
+  if [ "$LAUNCH" = operand ]; then claims_major=17; fi
+  echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
+  if ! claims_out="$(cd "$ROOT/backend/services/user-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
+      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^TestClaimsV20' ./iam 2>&1)"; then
+    printf '%s\n' "$claims_out"
+    exit 1
+  fi
+  printf '%s\n' "$claims_out"
+  for witness in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
+      PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure; do
+    if ! grep -q -- "^--- PASS: TestClaimsV20$witness (" <<<"$claims_out"; then
+      echo "missing PostgreSQL $claims_major pass for TestClaimsV20$witness" >&2
+      exit 1
+    fi
+  done
+  echo "==> Running device-management claims owner tests on PostgreSQL $claims_major"
+  if ! claims_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
+      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^Test(ClaimsV20DM.*|ClaimsWriterAndCleanupOnPostgres|AttributeJournalHoldBracketsFleetPostingOnPostgres)$' ./model 2>&1)"; then
+    printf '%s\n' "$claims_out"
+    exit 1
+  fi
+  printf '%s\n' "$claims_out"
+  for witness in ClaimsV20DMExactPredecessorAndReplay ClaimsV20DMWarmPolicyAndLegacyWriter ClaimsV20DMStageOldAndNewTenant \
+      ClaimsV20DMReleaseProofAndProjectionLoss ClaimsV20DMFirstPrepareContentionAndPurge ClaimsV20DMRequiresReadCommitted \
+      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres; do
+    if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
+      echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
+      exit 1
+    fi
+  done
 }
 
 stage_effect_permit() {
@@ -475,26 +622,65 @@ stage_instance_logins() {
   done
 }
 
+run_stages() {
+  local receipt="$1" stage
+  shift
+  for stage in "$@"; do
+    echo "==> Starting verify stage $stage"
+    phase start "verify stage $stage"
+    "stage_$stage"
+    phase end "verify stage $stage"
+    printf '%s\n' "$stage" >> "$receipt"
+  done
+}
+
+run_replay_worker() (
+  local worker="$1"
+  shift
+  timing_events="$report/$worker.events"
+  trap 'printf "%s\tstop\t%s\n" "$EPOCHREALTIME" "$worker" >> "$timing_events"' EXIT
+  run_stages "$report/$worker.stages" "$@"
+)
+
 cd "$TOOL_DIR"
 if [[ "$MODE" == verify ]]; then
   mapfile -t implemented < <(compgen -A function stage_)
   plan="$(go run ./verifyplan plan "$PART" "${implemented[@]}")"
   read -ra stages <<< "$plan"
   (( ${#stages[@]} )) || { echo "empty verify plan" >&2; exit 1; }
-  completed=()
-  for stage in "${stages[@]}"; do
-    echo "==> Starting verify stage $stage"
-    phase start "verify stage $stage"
-    if [[ "$stage" == replay ]]; then
-      "stage_$stage" | require_replay_summary
-    else
-      "stage_$stage"
-    fi
-    phase end "verify stage $stage"
-    completed+=("$stage")
-  done
+  receipt="$report/completed"
+  if [[ "$PART" == replay ]]; then
+    # Replay mutates dcmigrationdiff_replay. The four witness fixtures create
+    # private databases on the same server. Only the witness writes FleetPG counts.
+    echo "==> Running replay and service witnesses concurrently"
+    : > "$report/replay.stages"
+    : > "$report/witnesses.stages"
+    phase start "replay and witnesses"
+    run_replay_worker replay "${stages[0]}" > "$report/replay.log" 2>&1 &
+    replay_pid=$!
+    run_replay_worker witnesses "${stages[@]:1}" > "$report/witnesses.log" 2>&1 &
+    witnesses_pid=$!
+    replay_rc=0 witnesses_rc=0
+    wait "$replay_pid" || replay_rc=$?
+    wait "$witnesses_pid" || witnesses_rc=$?
+    phase end "replay and witnesses"
+    for worker in replay witnesses; do
+      echo "==> $worker worker log"
+      cat "$report/$worker.log"
+    done
+    go run ./verifyplan replay-complete "$replay_rc" "$witnesses_rc" \
+      "$(< "$report/replay.stages")" "$(< "$report/witnesses.stages")" > "$receipt"
+  else
+    run_stages "$receipt" "${stages[@]}"
+  fi
+  phase end "verify wall time"
   if [[ "$PART" != all && -n "${GITHUB_OUTPUT:-}" ]]; then
-    echo "$PART=${completed[*]}" >> "$GITHUB_OUTPUT"
+    completed="$(paste -sd ' ' "$receipt")"
+    echo "$PART=$completed" >> "$GITHUB_OUTPUT"
+    if [[ "$PART" == replay || "$PART" == replay-fleet ]]; then
+      counts="$(paste -sd ' ' "$fleetpg_counts")"
+      echo "$PART-count=$counts" >> "$GITHUB_OUTPUT"
+    fi
   fi
 else
   migrationdiff "$MODE"

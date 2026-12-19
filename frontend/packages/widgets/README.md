@@ -36,7 +36,7 @@ board contains.
 
 A templated board takes its slot bindings on the renderer, not the hub:
 `<DashboardRenderer bindings={bindings} … />`. Keep one hub for the board
-(`useDashboardHub(resolver, authorities)` builds and disposes it); a new
+(`useDashboardHub(resolver, authorities)` from `@devicechain/widget-sdk` builds and disposes it); a new
 `bindings` map re-subscribes only the widgets whose slot moved.
 
 Several built-ins load their component code on first mount, so a board without
@@ -65,7 +65,7 @@ The `@devicechain/widgets/host-context` subpath exports `MapRuntimeProvider`,
 `useMapRuntime`, `MapRuntime`, `TenantBasemapProvider` and `useTenantBasemap`
 without importing the widget catalog. Use it for providers above lazy dashboard
 routes. `@devicechain/widgets/vite` exports only `viteMapRuntime`; the root stays
-bundler-independent. Chart helpers can also be imported directly from
+bundler-independent. Import chart helpers from
 `@devicechain/widget-sdk/echarts`.
 
 For offline preview, use `new SyntheticDataSource()` from `@devicechain/dashboards`

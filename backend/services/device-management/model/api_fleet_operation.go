@@ -205,10 +205,13 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		var active control.Activation
 		if n.kind == FleetKindConfigSet || n.kind == FleetKindFacetsSet {
 			var err error
-			active, err = attributeActivation(tx)
+			active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 			if err != nil {
 				return err
 			}
+		}
+		if n.kind == FleetKindFacetsSet && active.Mode == control.ModeEnforce && !facetClaimsEnabled {
+			return fleetErr(FleetCodeNotActivated, "facets.set requires a newer claims protocol")
 		}
 		op := &FleetOperation{
 			Token: req.Token, Name: req.Name, Kind: n.kind, ReversalOf: reversalOf,
@@ -598,6 +601,7 @@ type FleetOperationProgress struct {
 	Confirmed, Failed, Superseded, Ambiguous, Resolved int32
 	ServerApplied                                      int32
 	AwaitingEvidence                                   int32
+	Retrying                                           int32
 }
 
 // FleetOperationProgressOf counts the lines of an operation by state with one grouped query.
@@ -606,8 +610,10 @@ func (api *Api) FleetOperationProgressOf(ctx context.Context, op *FleetOperation
 		Posting    string
 		Settlement sql.NullString
 		N          int64
+		Retries    int64
 	}
-	if err := api.RDB.DB(ctx).Model(&FleetOperationLine{}).Select("posting, settlement, count(*) AS n").
+	if err := api.RDB.DB(ctx).Model(&FleetOperationLine{}).
+		Select("posting, settlement, count(*) AS n, count(next_attempt_at) AS retries").
 		Where("operation_id = ?", op.ID).Group("posting, settlement").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -617,6 +623,7 @@ func (api *Api) FleetOperationProgressOf(ctx context.Context, op *FleetOperation
 		switch ledger.Posting(r.Posting) {
 		case ledger.PostingPlanned:
 			p.Planned += n
+			p.Retrying += int32(r.Retries)
 		case ledger.PostingRefused:
 			p.Refused += n
 		case ledger.PostingSkipped:

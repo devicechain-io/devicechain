@@ -407,6 +407,17 @@ automation
 {{- printf "dc-%s-claim-readiness" .Values.instance.id -}}
 {{- end -}}
 
+{{- /* The census's release catalogue ConfigMap, named by the digest of its content: it is
+immutable, a new catalogue is a new object, and the user-management pod template names it, so a
+changed catalogue rolls user-management and no pod ever reads a catalogue it was not started with.
+Empty when the census is off or dcctl supplied no catalogue. */}}
+{{- define "devicechain.claimReadinessReleaseName" -}}
+{{- $census := .Values.claimReadinessCensus | default dict }}
+{{- if and $census.enabled $census.release }}
+{{- printf "%s-release-%s" (include "devicechain.claimReadinessCensusName" .) ($census.release | sha256sum | trunc 20) -}}
+{{- end }}
+{{- end -}}
+
 {{- define "devicechain.snapshotScaleCensusName" -}}
 {{- printf "dc-%s-snapshot-scale" .Values.instance.id -}}
 {{- end -}}

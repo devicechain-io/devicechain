@@ -145,6 +145,19 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
     void go(null, 1);
   }, [go, attempt]);
 
+  // A wallboard opened during a connection loss still starts when the network returns.
+  const retryable = skips.some(({ error }) => error.code === 'dashboardFetchFailed');
+  useEffect(() => {
+    if (status !== 'failed' || !retryable) return;
+    const retry = () => setAttempt((n) => n + 1);
+    window.addEventListener('online', retry);
+    const timer = setTimeout(retry, Math.min(everyMs, 30_000));
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', retry);
+    };
+  }, [status, retryable, everyMs]);
+
   const paused = manual || using;
 
   // The clock. It runs while a board is on screen and nobody has paused it; a board that is still

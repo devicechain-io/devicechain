@@ -7,6 +7,8 @@
 // severity is also spelled out as text/aria so the signal never reads on hue alone (a
 // color-blind or screen-reader viewer still gets it). At zero it stays muted.
 
+import { DeviceDrill } from '../device-drill';
+
 import {
   type AlarmStreamState,
   css,
@@ -25,6 +27,7 @@ import {
 
 import { highestSeverity, severityColor, severityLabel } from './severity';
 import { alarmStrings } from '../alarm-strings';
+import { LevelEmpty } from '../level-readout';
 
 // The caption under the count (11 px text plus its 6 px margin). It always shows -- it names
 // the worst severity -- so the count is fitted to what is left rather than pushing it out.
@@ -36,6 +39,7 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
   const { size, scale } = useWidgetScale();
   const severity = useSeverityColors();
   const { total, alarms, loading } = data;
+  const partial = total > alarms.length;
 
   const worst = highestSeverity(alarms.map((a) => a.severity));
   // At zero (or before any alarm is loaded) stay neutral; otherwise take the worst
@@ -49,7 +53,7 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
   const measured = size.width > 0 && size.height > 0;
   const valueFont = measured
     ? fitValueFont(
-        { width: size.width, height: Math.max(1, size.height - ALARM_COUNT_CAPTION_ROOM_PX * scale) },
+        { width: size.width, height: Math.max(1, size.height - ALARM_COUNT_CAPTION_ROOM_PX * scale * (partial && alerting ? 2 : 1)) },
         chars,
         { floor },
       )
@@ -59,7 +63,10 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
   const strings = alarmStrings();
   const unit = strings.countUnit(total);
   const worstLabel = worst ? strings.severity[worst] ?? severityLabel(worst) : undefined;
-  const ariaLabel = strings.countLabel(total, alerting ? worstLabel : undefined);
+  const worstCaption = alerting && worstLabel
+    ? partial ? strings.worstLoaded(worstLabel) : strings.worst(worstLabel)
+    : undefined;
+  const ariaLabel = strings.countLabel(total, alerting ? worstLabel : undefined, partial ? worstCaption : undefined);
 
   return (
     <div
@@ -70,7 +77,7 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
         alignItems: 'center',
         height: '100%',
         boxSizing: 'border-box',
-        overflow: 'hidden',
+        overflow: partial && alerting ? 'auto' : 'hidden',
         textAlign: 'center',
       }}
     >
@@ -97,16 +104,17 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
         }}
       >
         <span>{unit}</span>
-        {alerting && worstLabel ? <span>{` · ${strings.worst(worstLabel)}`}</span> : null}
+        {worstCaption ? <span>{` · ${worstCaption}`}</span> : null}
       </div>
     </div>
   );
 }
 
 export function AlarmCount({ widget, data }: WidgetProps<AlarmStreamState>) {
-  return (
+  const frame = (
     <WidgetFrame title={optString(widget.options, 'title')}>
-      <AlarmCountBody data={data} />
+      {data.error != null ? <LevelEmpty message={alarmStrings().breakdown.failed} /> : <AlarmCountBody data={data} />}
     </WidgetFrame>
   );
+  return <DeviceDrill widget={widget}>{frame}</DeviceDrill>;
 }

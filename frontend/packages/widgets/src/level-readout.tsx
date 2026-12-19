@@ -85,6 +85,16 @@ export function LevelReadout({ text, unit, color, position, size, scale, strings
   );
 }
 
+export const BAND_LABEL_ROOM_PX = 20;
+
+export function BandLabel({ label }: { label: string }) {
+  return (
+    <div data-band-label="" style={{ flex: '0 0 auto', fontSize: fontVar('sm'), lineHeight: 1.2, color: css('foreground'), overflowWrap: 'anywhere' }}>
+      {label}
+    </div>
+  );
+}
+
 // Why there is nothing to draw: a short sentence in the widget's own box, never a fake value.
 export function LevelEmpty({ message }: { message: string }) {
   return (

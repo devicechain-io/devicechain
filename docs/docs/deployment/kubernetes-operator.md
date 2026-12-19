@@ -315,8 +315,6 @@ are let through with a note naming the same command rather than refused.
 
 ### Instance status {#instance-status}
 
-The Pod- and ReplicaSet-based rollout status below is part of v1.12, currently in development. In v1.11 the operator derives workload status from Deployments.
-
 The operator writes an `Instance`'s `status` from its Deployments, ReplicaSets and Pods. Watches
 on these workloads let the status follow a rollout as it happens. One operator discovers
 instances as their namespaces are created. Its Pod and ReplicaSet permissions are cluster-wide
@@ -474,7 +472,7 @@ Both versions accept optional `spec.recovery.backupPolicyRef` and `spec.recovery
 
 ### Provider inventory and adoption planning (Preview) {#provider-inventory}
 
-The project-scoped fleet provider serves inventory and observe-only adoption plans. Its contract is at `/provider/v1/openapi.yaml`. Each inventory item reports `desiredGeneration`, `ready`, `stale` and, when an observation exists, `observedAt` and `observationAgeSeconds`. `ready` is `Unknown` when there is no current readiness observation for the declared generation, and the stock provider treats an observation older than 45 seconds as stale. Adoption planning understands the Instance's recorded release when it is the release the provider was built from, and the previous release's catalog (`v1.14.0`). The Preview exposes no executable actions.
+The project-scoped fleet provider serves inventory and observe-only adoption plans. Its contract is at `/provider/v1/openapi.yaml`. Each inventory item reports `desiredGeneration`, `ready`, `stale` and, when an observation exists, `observedAt` and `observationAgeSeconds`. `ready` is `Unknown` when there is no current readiness observation for the declared generation, and the stock provider treats an observation older than 45 seconds as stale. For adoption planning, the stock provider supports Instances whose recorded release matches the provider's own stable release, `v1.14.0`, `v1.15.0` or `v1.16.0`. Planning for any other release returns HTTP 422 with `ReleaseCatalogUnavailable`. The Preview exposes no executable actions.
 
 Starting with v2.0, the Preview ships as the signed `fleet-provider` image. Follow the [fleet chart installation steps](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api) to enable the HTTPS API. Prerelease images serve inventory with adoption planning unavailable.
 

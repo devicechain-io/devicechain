@@ -7,5 +7,5 @@
 // namespace, so every built-in widget it re-exports is bundled into the one chunk and the lazily
 // loaded per-widget chunks stop being lazy. Naming just the two functions here lets the bundler
 // shake the rest, and the library stays out of the first download.
-export { hostWidgetRegistry } from '@devicechain/host-widgets';
+export { hostReplayWidgetRegistry as hostWidgetRegistry } from '@devicechain/host-widgets';
 export { preloadWidgets } from '@devicechain/widgets';

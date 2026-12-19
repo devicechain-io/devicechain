@@ -17,6 +17,7 @@ backend/cli/bootstrap/area_config_v130_compat_test.go
 backend/cli/bootstrap/backupsizing_test.go
 backend/cli/bootstrap/baseline_tofu_version_test.go
 backend/cli/bootstrap/breakglass_test.go
+backend/cli/bootstrap/chartdownload_test.go
 backend/cli/bootstrap/clusterprereqs.go
 backend/cli/bootstrap/destroy_archive.go
 backend/cli/bootstrap/destroy_name_test.go
@@ -83,6 +84,7 @@ backend/core/blob/filesystem_test.go
 backend/core/config/edge_timeout_lockstep_test.go
 backend/core/config/nats_shard_docs_test.go
 backend/core/control/pins_test.go
+backend/core/controljournal/activation_proof_test.go
 backend/core/core/functionalareas.go
 backend/core/core/functionalareas_test.go
 backend/core/core/hardening_docs_test.go
@@ -118,6 +120,7 @@ backend/core/webhooksig/keys.go
 backend/edge/dc-edge-agent/agent/dashboard_test.go
 backend/edge/dc-edge-agent/agent/gateway_test.go
 backend/fleet/internal/tofutest/tofutest.go
+backend/fleet/provider/adoption_fleetpg_test.go
 backend/fleet/tofurun/module.go
 backend/fleet/tofurun/tofurun_test.go
 backend/k8s/api/v1/schema_identity_test.go
@@ -148,6 +151,7 @@ backend/services/command-delivery/console_submission_contract_test.go
 backend/services/command-delivery/dashboard_series_test.go
 backend/services/command-delivery/model/ao4_coverage_test.go
 backend/services/command-delivery/model/authored_sim_command_wire_test.go
+backend/services/command-delivery/model/control_claims_paths_test.go
 backend/services/command-delivery/model/control_evidence_test.go
 backend/services/command-delivery/processor/contract_test.go
 backend/services/command-delivery/verify/proposal_target_test.go
@@ -208,6 +212,7 @@ backend/services/update-management/profilecheck/documents_test.go
 backend/services/user-management/basemap/catalog_test.go
 backend/services/user-management/identity/sso_flow.go
 backend/services/user-management/identity/sso_signout_test.go
+backend/services/user-management/provider_test.go
 backend/sims/dc-simulator/cmd/nightshift-capture/main.go
 backend/sims/dc-simulator/loadtest/authored_rules_fixture_test.go
 backend/sims/dc-simulator/loadtest/documents_test.go

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -24,10 +25,6 @@ import (
 // the lock order are the store's, and a request is handed to it under the CALLER's own context,
 // so the tenant predicate and the scope callback decide what a member with limited access may
 // read or change.
-//
-// 🔴 A HOLD RECORDS. Nothing in this file, and nothing that reads what it writes, refuses,
-// delays or cancels a write, a command or a bulk change in this release. ControlClaim.enforced
-// answers control.Enforced, a build constant that is false.
 
 // authorizeControlHold is the one gate of every control-hold resolver: control:hold, admitting a
 // member with limited access (the claim's scope rule then confines it to its own part of the
@@ -91,6 +88,7 @@ func controlHoldExpiry(value string) (time.Time, error) {
 // ControlClaimResolver serves one stored claim. deviceTokens maps a device row id to its
 // token for the DEVICE-scoped claims it was built with, read under the caller's context.
 type ControlClaimResolver struct {
+	enforced     func() (bool, error)
 	M            model.ControlClaim
 	deviceTokens map[uint]string
 	scopeStates  *controlScopeStates
@@ -104,9 +102,7 @@ func (r *ControlClaimResolver) Holder() string     { return r.M.HolderRef }
 func (r *ControlClaimResolver) Reason() string     { return r.M.Reason }
 func (r *ControlClaimResolver) CreatedBy() string  { return r.M.CreatedBy }
 
-// Enforced is whether this build refuses anything because of the claim. It is the build
-// constant, never a stored value: a claim cannot be made to enforce by writing a row.
-func (r *ControlClaimResolver) Enforced() bool { return control.Enforced }
+func (r *ControlClaimResolver) Enforced() (bool, error) { return r.enforced() }
 
 func (r *ControlClaimResolver) Scope() *ControlClaimScopeResolver {
 	return &ControlClaimScopeResolver{claim: r.M, deviceTokens: r.deviceTokens}
@@ -266,9 +262,10 @@ func (r *SchemaResolver) controlClaimResolvers(ctx context.Context, claims []mod
 	states := &controlScopeStates{load: func() (map[string]model.ControlScopeState, error) {
 		return api.ControlClaimScopeStates(ctx, claims)
 	}}
+	enforced := sync.OnceValues(func() (bool, error) { return api.ControlEnforced(ctx) })
 	out := make([]*ControlClaimResolver, 0, len(claims))
 	for _, claim := range claims {
-		out = append(out, &ControlClaimResolver{M: claim, deviceTokens: tokens, scopeStates: states})
+		out = append(out, &ControlClaimResolver{M: claim, enforced: enforced, deviceTokens: tokens, scopeStates: states})
 	}
 	return out, nil
 }

@@ -199,8 +199,18 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 		return nil, ErrSyncThrottled
 	}
 	var current *DeviceConfigurationRevision
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockConfigurationParent(tx, deviceId); err != nil {
+	run := func(fn func(*gorm.DB) error) error { return api.RDB.DB(ctx).Transaction(fn) }
+	if attributeClaimsEnabled {
+		run = func(fn func(*gorm.DB) error) error { return api.runDeviceAttributeTx(ctx, "sync", fn) }
+	}
+	err = run(func(tx *gorm.DB) error {
+		var admit configurationAdmission
+		if attributeClaimsEnabled {
+			if err := lockAttributeOwnerTx(ctx, tx, "device", deviceId); err != nil {
+				return err
+			}
+			admit = api.prepareConfigurationAdmission(tx, deviceId)
+		} else if err := lockConfigurationParent(tx, deviceId); err != nil {
 			return err
 		}
 		if err := lockDeviceConfiguration(ctx, tx, deviceId); err != nil {
@@ -224,6 +234,15 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 			log.Warn().Str("device", deviceToken).Int("bytes", len(doc.Canonical)).
 				Msg("Not minting a configuration revision at sync: the document is over its size limit.")
 		default:
+			if admit != nil {
+				if err := admit(tx, doc, latest); err != nil {
+					var refusal *ConfigurationRefusal
+					if errors.As(err, &refusal) {
+						return touchConfigurationSync(tx, deviceId, syncClock())
+					}
+					return err
+				}
+			}
 			rev, _, err := mintConfigurationRevision(tx, deviceId, doc, versionId, SystemActorDeviceSync)
 			if err != nil {
 				return err

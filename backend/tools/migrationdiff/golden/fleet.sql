@@ -32,6 +32,10 @@ ALTER TABLE ONLY fleet.import_records
 ALTER TABLE ONLY fleet.import_records ALTER COLUMN id SET DEFAULT nextval('fleet.import_records_id_seq'::regclass);
 ALTER TABLE ONLY fleet.manager_lease
  ADD CONSTRAINT manager_lease_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_adoption_keys
+ ADD CONSTRAINT fk_provider_adoption_keys_project FOREIGN KEY (project_id) REFERENCES fleet.provider_projects(id) ON DELETE CASCADE;
+ALTER TABLE ONLY fleet.provider_adoption_keys
+ ADD CONSTRAINT provider_adoption_keys_pkey PRIMARY KEY (key_hash);
 ALTER TABLE ONLY fleet.provider_adoption_plans
  ADD CONSTRAINT provider_adoption_plans_pkey PRIMARY KEY (digest);
 ALTER TABLE ONLY fleet.provider_adoptions
@@ -289,6 +293,12 @@ CREATE INDEX ix_provider_instance_operations_project_instance ON fleet.provider_
 CREATE INDEX ix_provider_instance_operations_state_expires ON fleet.provider_instance_operations USING btree (state, expires_at);
 CREATE INDEX ix_provider_instances_project_id ON fleet.provider_instances USING btree (project_id, id);
 CREATE INDEX ix_writer_slot_transitions_cluster_uid ON fleet.writer_slot_transitions USING btree (cluster_uid);
+CREATE POLICY adoption_project ON fleet.provider_adoption_plans USING ((project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
+CREATE POLICY adoption_project ON fleet.provider_adoptions USING ((project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
 CREATE SCHEMA fleet;
 CREATE SEQUENCE fleet.audit_events_id_seq
  START WITH 1
@@ -431,6 +441,11 @@ CREATE TABLE fleet.manager_lease (
  updated_at timestamp with time zone NOT NULL,
  CONSTRAINT ck_manager_lease_singleton_v1 CHECK ((id = 1))
 );
+CREATE TABLE fleet.provider_adoption_keys (
+ key_hash bytea NOT NULL,
+ project_id text NOT NULL,
+ CONSTRAINT ck_provider_adoption_key_hash CHECK ((octet_length(key_hash) = 32))
+);
 CREATE TABLE fleet.provider_adoption_plans (
  digest text NOT NULL,
  project_id text NOT NULL,
@@ -462,7 +477,8 @@ CREATE TABLE fleet.provider_clusters (
  current_enrollment_uid text DEFAULT ''::text NOT NULL,
  enrollment_verified boolean DEFAULT false NOT NULL,
  connected boolean DEFAULT false NOT NULL,
- checked_at timestamp with time zone
+ checked_at timestamp with time zone,
+ adoption_lock boolean GENERATED ALWAYS AS (true) STORED
 );
 CREATE TABLE fleet.provider_instance_operation_approvals (
  operation_id text NOT NULL,
@@ -569,7 +585,8 @@ CREATE TABLE fleet.provider_project_grants (
  issuer text NOT NULL,
  subject text NOT NULL,
  incarnation text NOT NULL,
- permission text NOT NULL
+ permission text NOT NULL,
+ adoption_lock boolean GENERATED ALWAYS AS (true) STORED
 );
 CREATE TABLE fleet.provider_projects (
  id text NOT NULL

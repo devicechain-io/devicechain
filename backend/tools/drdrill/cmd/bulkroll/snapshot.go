@@ -48,7 +48,17 @@ func validHexDigest(s string, bytes int) bool {
 func (r snapshotRelease) complete() bool {
 	return validHexDigest(r.Commit, 20) && validHexDigest(r.CLIArchive, 32) &&
 		validHexDigest(r.CLIBinary, 32) && validHexDigest(r.Chart, 32) &&
-		r.Image != "" && strings.HasPrefix(r.ImageDigest, "sha256:") && validHexDigest(strings.TrimPrefix(r.ImageDigest, "sha256:"), 32)
+		strings.HasSuffix(r.Image, "/device-management:"+r.Tag) && !strings.Contains(r.Image, "@") &&
+		strings.HasPrefix(r.ImageDigest, "sha256:") && validHexDigest(strings.TrimPrefix(r.ImageDigest, "sha256:"), 32)
+}
+
+func (r snapshotRelease) matchesWriter(w snapshotWriter) bool {
+	ref, pin, pinned := strings.Cut(w.Image, "@")
+	if ref != r.Image || w.ImageDigest != r.ImageDigest {
+		return false
+	}
+	digest, sha256 := strings.CutPrefix(pin, "sha256:")
+	return !pinned || sha256 && validHexDigest(strings.ToLower(digest), 32)
 }
 
 func (r snapshotRun) matches(want snapshotRun) bool {
@@ -196,6 +206,7 @@ type snapshotBundle struct {
 	Upgrade                     []snapshotUpgrade
 	Baseline                    snapshotPoll
 	Mixed, Candidate            []snapshotPoll
+	Transition                  []snapshotStamp
 	Partial, Drained, Withdrawn snapshotPoint
 	First                       snapshotProgress
 	Final                       snapshotPoint
@@ -325,8 +336,8 @@ func (p snapshotPoll) inventory(r snapshotRun, phase string) (map[string]snapsho
 	writers := make(map[string]snapshotWriter, len(p.Writers))
 	old, next := false, false
 	for _, w := range p.Writers {
-		baseline := w.Image == r.Baseline.Image && w.ImageDigest == r.Baseline.ImageDigest
-		candidate := w.Image == r.Candidate.Image && w.ImageDigest == r.Candidate.ImageDigest
+		baseline := r.Baseline.matchesWriter(w)
+		candidate := r.Candidate.matchesWriter(w)
 		if w.UID == "" || w.Container == "" || w.ResponderUID != w.UID || !w.Ready || !w.OptIn || *w.Terminating ||
 			w.Restarts < 0 || w.HTTPStatus != http.StatusOK || *w.GraphQLErrors != 0 ||
 			*w.DriverPasses < 0 || (!baseline && !candidate) {
@@ -375,7 +386,8 @@ func (b snapshotBundle) withdrawal(size snapshotSize) bool {
 	}
 	if !d.running(op, false) || !w.running(op, false) ||
 		d.ElapsedMS-first.ElapsedMS < drainHold.Milliseconds() || w.ElapsedMS-d.ElapsedMS < withdrawalHold.Milliseconds() ||
-		last.snapshotStamp != w.snapshotStamp || *d.PostingTransactions != 0 || *w.PostingTransactions != 0 {
+		last.ElapsedMS < w.ElapsedMS || last.DBUS < w.DBUS ||
+		*d.PostingTransactions != 0 || *w.PostingTransactions != 0 {
 		return false
 	}
 	for _, pair := range [][2]*snapshotPermit{
@@ -386,13 +398,14 @@ func (b snapshotBundle) withdrawal(size snapshotSize) bool {
 		}
 	}
 	var prev, drained map[string]snapshotWriter
+	withdrawnObserved := false
 	for _, p := range b.Mixed {
 		writers, ok := p.inventory(b.Run, "mixed")
 		if !ok || (prev != nil && !stableWriters(prev, writers)) {
 			return false
 		}
 		retained, ok := writers[b.RetainedUID]
-		if !ok || retained.Image != b.Run.Baseline.Image {
+		if !ok || !b.Run.Baseline.matchesWriter(retained) {
 			return false
 		}
 		for _, pod := range writers {
@@ -400,12 +413,15 @@ func (b snapshotBundle) withdrawal(size snapshotSize) bool {
 				return false
 			}
 		}
-		if p.snapshotStamp == d.snapshotStamp {
+		if p.ElapsedMS <= d.ElapsedMS && d.ElapsedMS-p.ElapsedMS <= pollGap.Milliseconds() && p.DBUS <= d.DBUS {
 			drained = writers
+		}
+		if p.ElapsedMS >= w.ElapsedMS && p.ElapsedMS-w.ElapsedMS <= pollGap.Milliseconds() && p.DBUS >= w.DBUS {
+			withdrawnObserved = true
 		}
 		prev = writers
 	}
-	if drained == nil {
+	if drained == nil || !withdrawnObserved {
 		return false
 	}
 	for uid, pod := range prev {
@@ -513,12 +529,19 @@ func (b snapshotBundle) provenance(want snapshotRun) bool {
 		}
 	}
 	prev := b.Mixed[0].snapshotStamp
-	polls := append(slices.Clone(b.Mixed[1:]), b.Candidate...)
+	var polls []snapshotStamp
+	for _, p := range b.Mixed[1:] {
+		polls = append(polls, p.snapshotStamp)
+	}
+	polls = append(polls, b.Transition...)
+	for _, p := range b.Candidate {
+		polls = append(polls, p.snapshotStamp)
+	}
 	for _, p := range polls {
 		if p.Session != want.Session || !p.after(prev) || p.ElapsedMS-prev.ElapsedMS > pollGap.Milliseconds() {
 			return false
 		}
-		prev = p.snapshotStamp
+		prev = p
 	}
 	for i, u := range b.Upgrade {
 		if u.Command != []string{"install", "upgrade"}[i] || u.CandidateCommit != want.Candidate.Commit || u.Exit == nil || *u.Exit != 0 {
@@ -546,6 +569,73 @@ func judgeSnapshot(b snapshotBundle, want snapshotRun, size snapshotSize) (failu
 		bad["CONTINUATION"] = true
 	}
 	return bad, nil
+}
+
+// Exercise isolated defects against the live recording as well as the offline
+// fixture. Undo each plant before running the next judge.
+func snapshotRollPlants(b *snapshotBundle, want snapshotRun, size snapshotSize, out io.Writer) error {
+	if bad, err := judgeSnapshot(*b, want, size); err != nil || len(bad) != 0 {
+		return fmt.Errorf("clean roll: %s %v", bad, err)
+	}
+	post := b.Final.Lines[0]
+	writer := &b.Mixed[0].Writers[0]
+	op := b.Final.Operation
+	permit := b.Withdrawn.Pacing.Instance
+	originalImage := writer.Image
+	for _, plant := range []struct {
+		name, reason string
+		change, undo func()
+	}{
+		{"N01 incorrect overlap image", "WITHDRAWAL",
+			func() { writer.Image = "other-registry/device-management" },
+			func() { writer.Image = originalImage }},
+		{"N08 substituted frozen identity", "CONTINUATION",
+			func() { b.Final.Lines[0].Incarnation++ }, func() { b.Final.Lines[0] = post }},
+		{"N09 repeated ordinal", "CONTINUATION",
+			func() { b.Final.Lines[0].Ordinal = b.Final.Lines[1].Ordinal }, func() { b.Final.Lines[0] = post }},
+		{"N10 unjournaled generation", "CONTINUATION",
+			func() { b.Final.Lines[0].Head.Generation++ }, func() { b.Final.Lines[0] = post }},
+		{"N17 stale candidate SHA", "PROVENANCE",
+			func() { b.Run.Candidate.Commit = strings.Repeat("0", 40) },
+			func() { b.Run.Candidate.Commit = want.Candidate.Commit }},
+		{"changed operation identity", "CONTINUATION",
+			func() { b.Final.Operation.ID++ }, func() { b.Final.Operation = op }},
+		{"permit spent while withdrawn", "WITHDRAWAL",
+			func() {
+				b.Withdrawn.Pacing.Instance = &snapshotPermit{WindowUS: permit.WindowUS, Issued: permit.Issued + 1}
+			},
+			func() { b.Withdrawn.Pacing.Instance = permit }},
+		{"closure withheld", "CONTINUATION",
+			func() { b.Final.Evidence = "OPEN" }, func() { b.Final.Evidence = "CLOSED" }},
+	} {
+		plant.change()
+		bad, err := judgeSnapshot(*b, want, size)
+		plant.undo()
+		if err != nil || bad.String() != plant.reason {
+			return fmt.Errorf("%s: expected only %s, got %s %v", plant.name, plant.reason, bad, err)
+		}
+		fmt.Fprintf(out, "KILLED %s (%s)\n", plant.name, plant.reason)
+	}
+	return nil
+}
+
+func checkSnapshotRoll(bundlePath, expectedPath string, out, problems io.Writer) int {
+	var bundle snapshotBundle
+	var want snapshotRun
+	for _, input := range []struct {
+		path string
+		dst  any
+	}{{bundlePath, &bundle}, {expectedPath, &want}} {
+		if err := readSnapshotFile(input.path, input.dst); err != nil {
+			fmt.Fprintln(problems, err)
+			return 2
+		}
+	}
+	if err := snapshotRollPlants(&bundle, want, snapshotSize{snapshotTargets, 100, 101}, out); err != nil {
+		fmt.Fprintln(problems, err)
+		return 3
+	}
+	return 0
 }
 
 func readSnapshotFile(path string, dst any) error {

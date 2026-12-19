@@ -20,10 +20,13 @@ import (
 )
 
 type Writer struct {
-	Name         string
-	UID          string
-	IP           string
+	Name string
+	UID  string
+	IP   string
+	// ExpectedArea marks the area's own pod: probed, and required to answer as the area.
 	ExpectedArea bool
+	// Trusted marks an owner that may supply the area's store evidence (see classifyPods).
+	Trusted bool
 }
 
 type Inventory func(context.Context) (map[string][]Writer, error)
@@ -43,7 +46,23 @@ const evidenceQuery = `query($probe: Boolean!) {
 }`
 
 func New(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd config.ServiceEndpoint) Check {
+	scan := NewScanner(client, issue, inventory, dm, cd)
 	return func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
+		return scan(ctx, tenant, revision).Blockers
+	}
+}
+
+// Census binds the assessed evidence to the very same inventory. A second
+// enumeration could drop an unverified replica between the two calls.
+type Census struct {
+	Writers  map[string][]Writer
+	Evidence map[string]controljournal.ReadinessEvidence
+	Blockers []controljournal.ReadinessBlocker
+}
+type Scanner func(context.Context, string, string) Census
+
+func NewScanner(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd config.ServiceEndpoint) Scanner {
+	return func(ctx context.Context, tenant, revision string) Census {
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		var writers map[string][]Writer
@@ -77,7 +96,7 @@ func New(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd c
 			}
 			blockers = append(blockers, observed.blockers...)
 		}
-		return controljournal.AssessReadiness(tenant, revision, evidence, blockers)
+		return Census{writers, evidence, controljournal.AssessReadiness(tenant, revision, evidence, blockers)}
 	}
 }
 
@@ -88,7 +107,9 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 	add := func(code, subject string) {
 		blockers = append(blockers, controljournal.ReadinessBlocker{Area: area, Code: code, Subject: subject})
 	}
-	if len(writers) == 0 {
+	// A trusted replica of the area must be in the inventory. Credential holders that are not
+	// the area, or claim to be it without the catalogue attesting it, cannot stand in for it.
+	if !slices.ContainsFunc(writers, func(w Writer) bool { return w.Trusted }) {
 		add("WRITER_INVENTORY_UNAVAILABLE", "")
 	}
 	var evidence *controljournal.ReadinessEvidence
@@ -118,16 +139,29 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 		case writer.ExpectedArea && oldWriter(err):
 			add("LIVE_OLD_WRITER", writer.Name)
 			continue
-		case err != nil || probe.WriterUID != writer.UID:
+		case err != nil || probe.WriterUID != writer.UID || !writer.ExpectedArea:
 			add("WRITER_UNVERIFIED", writer.Name)
 			continue
 		}
-		if code := probe.WriterBlocker(area); code != "" {
+		// A matching bridge probe identifies an old owner even when its image
+		// is outside the catalogue. A self-reported capability cannot clear
+		// an unattested writer or qualify it to supply store evidence.
+		code := probe.WriterBlocker(area)
+		if code == "LIVE_OLD_WRITER" {
+			add(code, writer.Name)
+			continue
+		}
+		if !writer.Trusted {
+			add("WRITER_UNVERIFIED", writer.Name)
+			continue
+		}
+		if code != "" {
 			add(code, writer.Name)
 		}
-		if evidence == nil {
+		if evidence == nil && writer.Trusted {
 			// A writer that fails the full read stays unverified even if another
-			// replica supplies the store evidence.
+			// replica supplies the store evidence. Only trusted replicas supply it:
+			// any other writer is probed, never trusted for the store.
 			readCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
 			full, err := readEvidence(readCtx, client, url, tenant, token.Token, false)
 			cancel()

@@ -22,6 +22,7 @@ import (
 
 func TestControlAdmissionPolicyWire(t *testing.T) {
 	db := putest.NewSQLiteDB(t, &iam.Tenant{}, &iam.ControlAdmissionPolicyRevision{})
+	require.NoError(t, db.Exec("CREATE TABLE iam_control_activation_requests(tenant_id text, finished_at datetime)").Error)
 	mgrDB := &rdb.RdbManager{Database: db}
 	store := iam.NewStore(mgrDB)
 	mgr := identity.NewManager(nil, mgrDB, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil)

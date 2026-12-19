@@ -30,5 +30,5 @@ func TestControlAdmissionReadinessProbeIsBoundToCommandDelivery(t *testing.T) {
 	allowed := probe(controljournal.CommandDelivery)
 	require.Empty(t, allowed.Errors)
 	require.JSONEq(t, `{"controlAdmissionReadinessEvidence":{"tenant":"acme","writerUID":"cd-writer",
-		"writerProtocol":1,"canEnforce":false,"transports":[]}}`, string(allowed.Data))
+		"writerProtocol":2,"canEnforce":false,"transports":[]}}`, string(allowed.Data))
 }

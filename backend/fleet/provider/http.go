@@ -40,16 +40,14 @@ const (
 type Actor struct {
 	Issuer  string `json:"issuer"`
 	Subject string `json:"subject"`
-	// Incarnation is the identity incarnation the token was minted under
-	// (auth.IdentityIncarnation of its signed "sep" claim). A grant names it beside
-	// the subject, because the subject is a sign-in name that a deleted identity
-	// gives up and a re-created one takes over. It is a lookup key, not part of the
-	// served plan document.
+	// Incarnation is a grant lookup key omitted from the served plan document.
+	// Built-in actors derive it from signed "sep" with auth.IdentityIncarnation,
+	// so re-creating a sign-in name does not carry its grants forward. External
+	// browser actors use the configured client ID under the oidc1. prefix.
 	Incarnation string `json:"-"`
-	// Sid names the sign-in the token belongs to (its signed "sid" claim). An approval
-	// records it, so the sign-in can be asked about later: one that has since been
-	// signed out no longer stands, even while its token has not expired. Like the
-	// incarnation it is not part of the served plan document.
+	// Sid names the issuer's sign-in for a built-in actor (signed "sid") or a
+	// fleet-local session for an external browser actor. Only the built-in SID
+	// can be checked for UM standing. The served plan document omits it.
 	Sid string `json:"-"`
 }
 
@@ -172,25 +170,25 @@ func NewHandler(store Store, verify VerifyToken, areas ResolveAreas, maxAge time
 	if store == nil || verify == nil || areas == nil || maxAge <= 0 {
 		return nil, errors.New("provider requires a store, token verifier, release catalog and observation lifetime")
 	}
-	return (&handler{store: store, verify: verify, areas: areas, maxAge: maxAge, now: time.Now}).routes(), nil
+	mux := http.NewServeMux()
+	(&handler{store: store, verify: verify, areas: areas, maxAge: maxAge, now: time.Now}).registerRoutes(mux.HandleFunc)
+	return mux, nil
 }
 
-func (h *handler) routes() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /provider/v1/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
+func (h *handler) registerRoutes(handle func(string, func(http.ResponseWriter, *http.Request))) {
+	handle("GET /provider/v1/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/yaml")
 		_, _ = w.Write(openAPI)
 	})
 	const project = "/provider/v1/projects/{project}"
-	mux.HandleFunc("GET "+project+"/instances", h.require(PermissionRead, h.list))
-	mux.HandleFunc("GET "+project+"/instances/{id}", h.require(PermissionRead, h.get))
-	mux.HandleFunc("GET "+project+"/instances/{id}/capabilities", h.require(PermissionRead, h.capabilities))
-	mux.HandleFunc("GET "+project+"/releases/{release}/profiles", h.require(PermissionRead, h.profiles))
-	mux.HandleFunc("POST "+project+"/instance-plans", h.require(PermissionPlan, h.plan))
-	mux.HandleFunc("POST "+project+"/instance-adoptions", h.require(PermissionAccept, h.accept))
-	mux.HandleFunc("POST "+project+"/instances", h.require(PermissionPlan, unavailable))
-	mux.HandleFunc("POST "+project+"/instances/{id}/operations", h.require(PermissionPlan, unavailable))
-	return mux
+	handle("GET "+project+"/instances", h.require(PermissionRead, h.list))
+	handle("GET "+project+"/instances/{id}", h.require(PermissionRead, h.get))
+	handle("GET "+project+"/instances/{id}/capabilities", h.require(PermissionRead, h.capabilities))
+	handle("GET "+project+"/releases/{release}/profiles", h.require(PermissionRead, h.profiles))
+	handle("POST "+project+"/instance-plans", h.require(PermissionPlan, h.plan))
+	handle("POST "+project+"/instance-adoptions", h.require(PermissionAccept, h.accept))
+	handle("POST "+project+"/instances", h.require(PermissionPlan, unavailable))
+	handle("POST "+project+"/instances/{id}/operations", h.require(PermissionPlan, unavailable))
 }
 
 type projectHandler func(http.ResponseWriter, *http.Request, string, Actor)
@@ -201,23 +199,23 @@ func (h *handler) require(permission string, next projectHandler) http.HandlerFu
 		token, ok := auth.BearerToken(r.Header)
 		if !ok {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			fail(w, http.StatusUnauthorized, "Unauthorized")
+			fail(w, http.StatusUnauthorized, CodeUnauthorized)
 			return
 		}
 		actor, err := h.verify(r.Context(), token)
 		if err != nil || actor.Issuer == "" || actor.Subject == "" || actor.Incarnation == "" || actor.Sid == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			fail(w, http.StatusUnauthorized, "Unauthorized")
+			fail(w, http.StatusUnauthorized, CodeUnauthorized)
 			return
 		}
 		project := r.PathValue("project")
 		allowed, err := h.store.Authorized(r.Context(), project, actor, permission)
 		if err != nil {
-			fail(w, http.StatusServiceUnavailable, "InventoryUnavailable")
+			fail(w, http.StatusServiceUnavailable, CodeInventoryUnavailable)
 			return
 		}
 		if !allowed {
-			fail(w, http.StatusNotFound, "NotFound")
+			fail(w, http.StatusNotFound, CodeNotFound)
 			return
 		}
 		next(w, r, project, actor)
@@ -308,7 +306,7 @@ func (h *handler) capabilities(w http.ResponseWriter, r *http.Request, project s
 		return
 	}
 	writeJSON(w, http.StatusOK, capabilities{
-		Mode: view.Mode, ExecutableActions: []string{}, Reason: "NotExecutableInThisBuild",
+		Mode: view.Mode, ExecutableActions: []string{}, Reason: CodeNotExecutableInThisBuild,
 	})
 }
 
@@ -467,17 +465,17 @@ func (h *handler) accept(w http.ResponseWriter, r *http.Request, project string,
 }
 
 func unavailable(w http.ResponseWriter, _ *http.Request, _ string, _ Actor) {
-	fail(w, http.StatusNotImplemented, "NotExecutableInThisBuild")
+	fail(w, http.StatusNotImplemented, CodeNotExecutableInThisBuild)
 }
 
 func storeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
-		fail(w, http.StatusNotFound, "NotFound")
+		fail(w, http.StatusNotFound, CodeNotFound)
 	case errors.Is(err, ErrStaleBinding):
 		fail(w, http.StatusConflict, "StaleBinding")
 	default:
-		fail(w, http.StatusServiceUnavailable, "InventoryUnavailable")
+		fail(w, http.StatusServiceUnavailable, CodeInventoryUnavailable)
 	}
 }
 

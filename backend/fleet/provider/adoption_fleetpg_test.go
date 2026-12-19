@@ -6,10 +6,15 @@
 package provider
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +24,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -33,7 +39,11 @@ type adoptionFixture struct {
 
 func newAdoptionFixture(t *testing.T) adoptionFixture {
 	t.Helper()
-	db := pgtest.OpenArea(t, "fleet").Gorm
+	return seedAdoptionFixture(t, pgtest.OpenArea(t, "fleet").Gorm)
+}
+
+func seedAdoptionFixture(t *testing.T, db *gorm.DB) adoptionFixture {
+	t.Helper()
 	require.NoError(t, gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).Migrate())
 	require.NoError(t, db.Exec(`INSERT INTO provider_projects (id) VALUES ('project-a'), ('project-b')`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO provider_clusters (id, project_id, registered_enrollment_uid)
@@ -64,6 +74,276 @@ func (f adoptionFixture) plan(t *testing.T) string {
 	require.NoError(t, json.Unmarshal(body, &p))
 	require.NotEmpty(t, p.Digest)
 	return p.Digest
+}
+
+func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
+	env := pgtest.OpenArea(t, "fleet")
+	f := seedAdoptionFixture(t, env.Gorm)
+	role := env.Name + "_provider"
+	const password = "fleetpg-chart-test"
+	require.NoError(t, env.Gorm.Exec("CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'").Error)
+	t.Cleanup(func() {
+		require.NoError(t, env.Gorm.Exec("DROP OWNED BY "+role).Error)
+		require.NoError(t, env.Gorm.Exec("DROP ROLE "+role).Error)
+	})
+
+	readme, err := os.ReadFile("../../../deploy/helm/devicechain-fleet/README.md")
+	require.NoError(t, err)
+	chart := strings.ReplaceAll(string(readme), "\r\n", "\n")
+	_, block, found := strings.Cut(chart, "```sql\n")
+	require.True(t, found, "chart README must supply the provider grants")
+	grants, _, found := strings.Cut(block, "```")
+	require.True(t, found, "chart README must close its provider grant block")
+	grants = strings.TrimSuffix(strings.TrimSpace(grants), ";")
+	for grant := range strings.SplitSeq(grants, ";") {
+		require.NoError(t, env.Gorm.Exec(strings.ReplaceAll(grant, "TO fleet_provider", "TO "+role)).Error)
+	}
+
+	dsn, err := url.Parse(env.DSN)
+	require.NoError(t, err)
+	dsn.User = url.UserPassword(role, password)
+	params := dsn.Query()
+	params.Set("search_path", "fleet")
+	dsn.RawQuery = params.Encode()
+	db, err := gorm.Open(postgres.Open(dsn.String()), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	var loggedIn bool
+	require.NoError(t, db.Raw("SELECT current_user = ? AND session_user = ? AND NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname = current_user",
+		role, role).Scan(&loggedIn).Error)
+	require.True(t, loggedIn, "adoption must run through the non-superuser chart login")
+
+	const keyA = "9ce95c84fda34937d8b6fd56439b3fb9c10345d5143e9a460c726cb0f3c79185"
+	const keyB = "f2b6cb1f539774a8c6cdfa417f19829ccd5575deead2527b5d9657d7f4983550"
+	hashA, hashB := sha256.Sum256([]byte(keyA)), sha256.Sum256([]byte(keyB))
+	// Even if the owner stores the empty string's hash, an empty or reset
+	// setting must never resolve to a project.
+	emptyHash := sha256.Sum256(nil)
+	require.NoError(t, env.Gorm.Exec("INSERT INTO provider_adoption_keys (project_id, key_hash) VALUES ('project-a', ?), ('project-b', ?), ('project-b', ?)",
+		hashA[:], hashB[:], emptyHash[:]).Error)
+	require.NoError(t, env.Gorm.Exec(`INSERT INTO provider_clusters (id, project_id, registered_enrollment_uid)
+		VALUES ('cluster-b', 'project-b', 'enrollment-b')`).Error)
+	require.NoError(t, env.Gorm.Exec(`INSERT INTO provider_instances (id, project_id, cluster_id, enrollment_uid, instance_name, instance_uid)
+		VALUES ('instance-b', 'project-b', 'cluster-b', 'enrollment-b', 'test', 'uid-b')`).Error)
+	const foreignAdoption = `INSERT INTO provider_adoptions
+		(plan_digest, project_id, cluster_id, enrollment_uid, instance_id, instance_name, instance_uid,
+		 generation, actor_issuer, actor_subject, actor_incarnation, actor_sid, accepted_at)
+		VALUES ('foreign-plan', 'project-b', 'cluster-b', 'enrollment-b', 'instance-b', 'test', 'uid-b',
+		 4, 'issuer', 'actor', 'inc1.test', 'sid', now())`
+	// No request setting exists on this connection. The migration must still let
+	// an old pod use the current grants until the separate activation step.
+	legacyRollback := errors.New("rollback legacy adoption probe")
+	require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, tx.Exec(foreignAdoption).Error)
+		require.NoError(t, tx.Exec(`INSERT INTO provider_adoption_plans
+			(digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at)
+			VALUES ('old-pod', 'project-b', 'cluster-b', 'instance-b', 'inc1.test', now())`).Error)
+		consumed := tx.Exec("UPDATE provider_adoption_plans SET consumed_at = now() WHERE digest = 'old-pod'")
+		require.NoError(t, consumed.Error)
+		require.EqualValues(t, 1, consumed.RowsAffected)
+		deleted := tx.Exec("DELETE FROM provider_adoption_plans WHERE digest = 'old-pod'")
+		require.NoError(t, deleted.Error)
+		require.EqualValues(t, 1, deleted.RowsAffected)
+		return legacyRollback
+	}), legacyRollback)
+	require.NoError(t, env.Gorm.Exec(`INSERT INTO provider_adoption_plans
+		(digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at)
+		VALUES ('foreign-plan', 'project-b', 'cluster-b', 'instance-b', 'inc1.test', now()),
+		       ('expired-local', 'project-a', 'cluster-1', ?, 'inc1.test', now())`, f.record.ID).Error)
+	_, activation, found := strings.Cut(chart, "```sql\n   BEGIN;\n")
+	require.True(t, found, "chart README must supply a separate policy activation block")
+	activation, _, found = strings.Cut(activation, "   COMMIT;\n   ```")
+	require.True(t, found, "chart README must commit both policy activations together")
+	require.NoError(t, env.Gorm.Transaction(func(tx *gorm.DB) error {
+		return tx.Exec(strings.TrimSpace(activation)).Error
+	}))
+	// Replaying the migration on an activated database must retain the keys and
+	// both policies. The checks below exercise the resulting schema.
+	replayed := false
+	for _, migration := range schema.Migrations {
+		if migration.ID == "20270405000000" {
+			require.NoError(t, migration.Migrate(env.Gorm))
+			replayed = true
+		}
+	}
+	require.True(t, replayed, "the scope migration is registered")
+
+	for _, tc := range []struct {
+		name, value string
+		reset       bool
+	}{
+		{name: "absent"},
+		{name: "empty"},
+		{name: "reset", value: keyB, reset: true},
+		{name: "project-id", value: "project-b"},
+		{name: "hash", value: hex.EncodeToString(hashB[:])},
+		{name: "project-a", value: keyA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := db.Transaction(func(tx *gorm.DB) error {
+				if tc.name != "absent" {
+					require.NoError(t, tx.Exec("SELECT pg_catalog.set_config('devicechain.adoption_key', ?, true)", tc.value).Error)
+				}
+				if tc.reset {
+					require.NoError(t, tx.Exec("RESET devicechain.adoption_key").Error)
+				}
+				var digests []string
+				require.NoError(t, tx.Raw("SELECT digest FROM provider_adoption_plans WHERE digest = 'foreign-plan'").Scan(&digests).Error)
+				require.Empty(t, digests, "the foreign plan must be invisible")
+				for _, stmt := range []string{
+					"DELETE FROM provider_adoption_plans WHERE digest = 'foreign-plan'",
+					"UPDATE provider_adoption_plans SET consumed_at = now() WHERE digest = 'foreign-plan'",
+				} {
+					result := tx.Exec(stmt)
+					require.NoError(t, result.Error, stmt)
+					require.Zero(t, result.RowsAffected, stmt)
+				}
+				require.NoError(t, tx.SavePoint("denied_plan").Error)
+				insert := tx.Exec(`INSERT INTO provider_adoption_plans
+					(digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at)
+					VALUES ('denied-plan', 'project-b', 'cluster-b', 'instance-b', 'inc1.test', now())`)
+				require.Equal(t, "42501", rdb.SQLState(insert.Error), "foreign plan insert must be refused by RLS")
+				require.NoError(t, tx.RollbackTo("denied_plan").Error)
+				return tx.Exec(foreignAdoption).Error
+			})
+			require.Equal(t, "42501", rdb.SQLState(err), "foreign adoption must be refused by RLS")
+		})
+	}
+
+	t.Run("search-path-shadowing", func(t *testing.T) {
+		// pg_temp can shadow the key table. PostgreSQL only searches ordinary
+		// schemas for functions, so put a decoy set_config in a separate schema.
+		require.NoError(t, env.Gorm.Exec("CREATE SCHEMA adoption_shadow AUTHORIZATION "+role).Error)
+		probeRollback := errors.New("rollback search path probe")
+		require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+			require.NoError(t, tx.Exec(`CREATE TEMP TABLE provider_adoption_keys (project_id text, key_hash bytea)`).Error)
+			require.NoError(t, tx.Exec(`INSERT INTO pg_temp.provider_adoption_keys VALUES ('project-b', ?)`, hashA[:]).Error)
+			require.NoError(t, tx.Exec(`CREATE FUNCTION adoption_shadow.set_config(text, text, boolean)
+				RETURNS text LANGUAGE sql AS 'SELECT $2'`).Error)
+			require.NoError(t, tx.Exec(`SET LOCAL search_path = pg_temp, adoption_shadow, pg_catalog, fleet`).Error)
+
+			keys := map[string]string{"project-a": keyA}
+			require.NoError(t, NewPostgresStore(db).WithAdoptionKeys(keys).bindAdoptionProject(tx, "project-a"))
+			var digests []string
+			require.NoError(t, tx.Raw("SELECT digest FROM fleet.provider_adoption_plans").Scan(&digests).Error)
+			require.Equal(t, []string{"expired-local"}, digests, "the real key must expose only its own plan")
+			return probeRollback
+		}), probeRollback)
+	})
+
+	// Pin the same session across two transactions to detect a leaked key.
+	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+		require.NoError(t, conn.Transaction(func(tx *gorm.DB) error {
+			store := NewPostgresStore(tx).WithAdoptionKeys(map[string]string{"project-b": keyB})
+			require.NoError(t, store.bindAdoptionProject(tx, "project-b"))
+			return tx.Exec(foreignAdoption).Error
+		}))
+		deleted := conn.Exec("DELETE FROM provider_adoption_plans WHERE digest = 'foreign-plan'")
+		require.NoError(t, deleted.Error)
+		require.Zero(t, deleted.RowsAffected)
+		return nil
+	}))
+
+	// Record the order of the login's statements: a key is bound only once the
+	// actor's grant for that project has been read and found.
+	var (
+		mu         sync.Mutex
+		statements []string
+	)
+	record := func(tx *gorm.DB) {
+		mu.Lock()
+		defer mu.Unlock()
+		statements = append(statements, tx.Statement.SQL.String())
+	}
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("record-scope-order", record))
+	require.NoError(t, db.Callback().Row().After("gorm:row").Register("record-scope-order", record))
+	taken := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := statements
+		statements = nil
+		return out
+	}
+	bindsAfterGrant := func(t *testing.T, stmts []string) {
+		t.Helper()
+		grant, bound := -1, -1
+		for i, s := range stmts {
+			if grant < 0 && strings.Contains(s, "FROM provider_project_grants") {
+				grant = i
+			}
+			if bound < 0 && strings.Contains(s, "devicechain.adoption_key") {
+				bound = i
+			}
+		}
+		require.GreaterOrEqual(t, grant, 0, "the grant is checked: %q", stmts)
+		require.Greater(t, bound, grant, "the key is bound after the grant check: %q", stmts)
+	}
+	scoped := NewPostgresStore(db).WithAdoptionKeys(map[string]string{"project-a": keyA, "project-b": keyB})
+	// The actor holds no planning grant on project-b, so its key is never bound.
+	foreignTarget := f.record
+	foreignTarget.Project = "project-b"
+	checkRefusal := func(t *testing.T, run func() error) {
+		t.Helper()
+		taken()
+		require.ErrorIs(t, run(), ErrNotFound)
+		stmts := taken()
+		require.Contains(t, strings.Join(stmts, "\n"), "FROM provider_project_grants", "the grant must be checked")
+		for _, s := range stmts {
+			require.NotContains(t, s, "devicechain.adoption_key", "a refused actor must not bind a project key")
+		}
+	}
+	areas := BuildCatalog(f.record.Spec.ImageVersion)
+	checkRefusal(t, func() error {
+		_, err := scoped.RecordPlan(t.Context(), foreignTarget, f.actor, areas)
+		return err
+	})
+
+	f.h, err = NewHandler(scoped, previewActor, areas, time.Minute)
+	require.NoError(t, err)
+	digest := f.plan(t)
+	bindsAfterGrant(t, taken())
+	t.Run("refused-acceptance", func(t *testing.T) {
+		refused := f.actor
+		refused.Subject = "actor-without-grant"
+		checkRefusal(t, func() error {
+			return scoped.AcceptPlan(t.Context(), "project-a", refused, digest, areas, time.Minute)
+		})
+	})
+	previewRequest(t, f.h, http.MethodPost, "/instance-adoptions", map[string]string{"digest": digest}, http.StatusNoContent)
+	bindsAfterGrant(t, taken())
+	t.Run("refused-management", func(t *testing.T) {
+		checkRefusal(t, func() error {
+			return scoped.AuthorizeManagement(t.Context(), "project-a", f.record.ID, digest, f.actor)
+		})
+	})
+	var accepted bool
+	require.NoError(t, env.Gorm.Raw(`SELECT p.consumed_at IS NOT NULL AND i.adopted AND a.actor_sid = ?
+		FROM provider_adoption_plans p JOIN provider_adoptions a ON a.plan_digest = p.digest
+		JOIN provider_instances i ON i.id = p.instance_id WHERE p.digest = ?`, f.actor.Sid, digest).Scan(&accepted).Error)
+	require.True(t, accepted, "acceptance must persist the review, its sign-in and the observe-only marker")
+	var ownerSeesBoth bool
+	require.NoError(t, env.Gorm.Raw(`SELECT
+		EXISTS (SELECT FROM provider_adoption_plans WHERE digest = 'foreign-plan' AND consumed_at IS NULL)
+		AND NOT EXISTS (SELECT FROM provider_adoption_plans WHERE digest = 'expired-local')
+		AND (SELECT count(*) = 2 FROM provider_adoptions)`).Scan(&ownerSeesBoth).Error)
+	require.True(t, ownerSeesBoth, "the foreign receipt survived and planning swept only its own expired receipt")
+	var forced int64
+	require.NoError(t, env.Gorm.Raw(`SELECT count(*) FROM pg_class
+		WHERE oid IN ('provider_adoptions'::regclass, 'provider_adoption_plans'::regclass)
+		AND relforcerowsecurity`).Scan(&forced).Error)
+	require.Zero(t, forced, "the table owner must bypass both policies")
+
+	for _, statement := range []string{
+		"UPDATE provider_project_grants SET permission = permission WHERE false",
+		"UPDATE provider_clusters SET registered_enrollment_uid = registered_enrollment_uid WHERE false",
+		"UPDATE provider_instances SET spec = spec WHERE false",
+		"UPDATE provider_adoption_keys SET project_id = project_id WHERE false",
+		"INSERT INTO provider_management_authorizations DEFAULT VALUES",
+	} {
+		require.Equal(t, "42501", rdb.SQLState(db.Exec(statement).Error), statement)
+	}
 }
 
 func TestFleetPGAcceptOnceAcrossDiscovery(t *testing.T) {

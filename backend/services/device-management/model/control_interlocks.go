@@ -14,7 +14,7 @@ import (
 // The owner chooses the kind and target from the locked posting attempt.
 // Reserve once per line, regardless of the number of attributes it writes.
 func (api *Api) fleetInterlock(tx *gorm.DB, tenant, device, kind string, lineID uint) (*controljournal.Reservation, *fleetDecision, error) {
-	active, err := attributeActivation(tx)
+	active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 	if err != nil {
 		return nil, nil, err
 	}
