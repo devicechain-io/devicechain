@@ -57,6 +57,10 @@ type Api struct {
 	// device-management client at startup), every publish and rollback that needs an answer is
 	// refused DEPENDENCY_UNAVAILABLE.
 	Seam Seam
+	// PromotionStanding checks current human review standing through user-management.
+	PromotionStanding PromotionStanding
+	// PromotionInstallation identifies this deployment of the automation area.
+	PromotionInstallation func() (string, error)
 	// Rulings are the publish core's answers to the open questions (DefaultRulings).
 	Rulings Rulings
 	// LockTimeout bounds a transaction's lock waits; zero is DefaultLockTimeout.

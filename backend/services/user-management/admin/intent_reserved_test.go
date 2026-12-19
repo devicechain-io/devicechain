@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// intent:read and intent:write are reserved a minor before anything checks them. What
+// Intent authorities are reserved a minor before anything checks them. What
 // the reservation buys is that THIS release accepts a role naming them, on every path a
 // role is written by — including an unrelated edit of a role that already holds one,
 // since every write revalidates the whole authority set. A system role refuses them:
@@ -22,6 +22,7 @@ func TestIntentAuthoritiesAreAcceptedOnTenantRoles(t *testing.T) {
 	for _, authorities := range [][]string{
 		{string(auth.IntentRead)},
 		{string(auth.IntentWrite)},
+		{string(auth.IntentActuationPolicy)},
 		{string(auth.IntentRead), string(auth.IntentWrite)},
 	} {
 		t.Run(authorities[len(authorities)-1], func(t *testing.T) {

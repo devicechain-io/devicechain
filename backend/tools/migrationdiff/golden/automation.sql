@@ -9,6 +9,8 @@ ALTER TABLE ONLY automation.audit_events
 ALTER TABLE ONLY automation.audit_events ALTER COLUMN id SET DEFAULT nextval('automation.audit_events_id_seq'::regclass);
 ALTER TABLE ONLY automation.automation_migrations
  ADD CONSTRAINT automation_migrations_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY automation.intent_actuation_policies
+ ADD CONSTRAINT intent_actuation_policies_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY automation.intent_configuration_counts
  ADD CONSTRAINT intent_configuration_counts_pkey PRIMARY KEY (tenant_id, intent_id);
 ALTER TABLE ONLY automation.intent_evaluation_events
@@ -20,6 +22,8 @@ ALTER TABLE ONLY automation.intent_events ALTER COLUMN id SET DEFAULT nextval('a
 ALTER TABLE ONLY automation.intent_plans
  ADD CONSTRAINT intent_plans_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY automation.intent_plans ALTER COLUMN id SET DEFAULT nextval('automation.intent_plans_id_seq'::regclass);
+ALTER TABLE ONLY automation.intent_promotions
+ ADD CONSTRAINT intent_promotions_pkey PRIMARY KEY (tenant_id, digest);
 ALTER TABLE ONLY automation.intent_prune_queue
  ADD CONSTRAINT intent_prune_queue_pkey PRIMARY KEY (intent_id);
 ALTER TABLE ONLY automation.intent_runtime
@@ -116,6 +120,14 @@ CREATE TABLE automation.audit_events (
 CREATE TABLE automation.automation_migrations (
  id character varying(255) NOT NULL
 );
+CREATE TABLE automation.intent_actuation_policies (
+ tenant_id character varying(128) NOT NULL,
+ enabled boolean NOT NULL,
+ generation bigint NOT NULL,
+ installation character varying(64) NOT NULL,
+ changed_at timestamp with time zone NOT NULL,
+ changed_by character varying(320) NOT NULL
+);
 CREATE TABLE automation.intent_configuration_counts (
  tenant_id character varying(128) NOT NULL,
  intent_id bigint NOT NULL,
@@ -183,6 +195,14 @@ CREATE TABLE automation.intent_plans (
  bulk_change_ready boolean,
  bulk_change_eligible boolean,
  CONSTRAINT chk_intent_plans_mode CHECK (((mode)::text = ANY ((ARRAY['SHADOW'::character varying, 'ACTIVE'::character varying])::text[])))
+);
+CREATE TABLE automation.intent_promotions (
+ tenant_id character varying(128) NOT NULL,
+ digest character varying(71) NOT NULL,
+ evidence text NOT NULL,
+ reviews text NOT NULL,
+ revoked_at timestamp with time zone,
+ revoked_by character varying(320)
 );
 CREATE TABLE automation.intent_prune_queue (
  intent_id bigint NOT NULL,

@@ -22,7 +22,7 @@ func (r *SchemaResolver) PrincipalStanding(ctx context.Context, args struct {
 	Principals  []string
 	Authorities []string
 }) ([]*PrincipalStandingResolver, error) {
-	tenant, err := standingCaller(ctx)
+	tenant, err := standingCaller(ctx, "device-management")
 	if err != nil {
 		return nil, err
 	}
@@ -49,14 +49,14 @@ func (r *SchemaResolver) PrincipalStanding(ctx context.Context, args struct {
 	return out, nil
 }
 
-// standingCaller admits only device-management's own service token, never an agent-origin
+// standingCaller admits only the named service's own token, never an agent-origin
 // one, and returns the tenant it asks in.
-func standingCaller(ctx context.Context) (string, error) {
+func standingCaller(ctx context.Context, subject string) (string, error) {
 	if err := auth.AuthorizeService(ctx, auth.TenantRead); err != nil {
 		return "", auth.ErrForbidden
 	}
 	claims, ok := auth.ClaimsFromContext(ctx)
-	if !ok || claims.Subject != "device-management" || auth.IsAgentOrigin(claims) {
+	if !ok || claims.Subject != subject || auth.IsAgentOrigin(claims) {
 		return "", auth.ErrForbidden
 	}
 	tenant, ok := core.TenantFromContext(ctx)
@@ -108,7 +108,7 @@ func (r *SchemaResolver) PrincipalSessionStanding(ctx context.Context, args stru
 	Sessions    []PrincipalSessionInput
 	Authorities []string
 }) ([]*PrincipalSessionStandingResolver, error) {
-	tenant, err := standingCaller(ctx)
+	tenant, err := standingCaller(ctx, "device-management")
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +158,7 @@ func (r *SchemaResolver) PrincipalIncarnationStanding(ctx context.Context, args 
 	Incarnations []PrincipalIncarnationInput
 	Authorities  []string
 }) ([]*PrincipalIncarnationStandingResolver, error) {
-	tenant, err := standingCaller(ctx)
+	tenant, err := standingCaller(ctx, "device-management")
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +192,7 @@ func (r *SchemaResolver) ControlHoldAccess(ctx context.Context, args struct {
 	Principal string
 	Anchors   []string
 }) (bool, error) {
-	tenant, err := standingCaller(ctx)
+	tenant, err := standingCaller(ctx, "device-management")
 	if err != nil {
 		return false, err
 	}
