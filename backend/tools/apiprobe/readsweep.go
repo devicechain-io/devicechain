@@ -674,6 +674,10 @@ var sweepExemptions = map[string]string{
 		"own, it counts rows the sweep reads elsewhere: the snapshot through fleetTargetSnapshot and " +
 		"fleetTargetSnapshotMembers, the devices through devices, and a device's configuration through " +
 		"deviceConfiguration",
+	"device-management.fleetMeasurementMembers": "its target names a device group, device type or customer " +
+		"as an input FIELD, and the planner supplies tokens to top-level arguments only; it stores no row " +
+		"of its own, it lists devices the sweep reads elsewhere: the devices through devices, a group's " +
+		"edges through entityRelationships, and the device type and customer through their own reads",
 	"device-management.commandDispatchSchedule": "a pre-flight decision about a command the CALLER is " +
 		"about to send; it needs a commandKey from the device's own vocabulary, which is a choice, not a " +
 		"token. The window it reads is swept through maintenanceWindowOpening",
@@ -758,6 +762,8 @@ var sweepExemptions = map[string]string{
 	"device-management.controlAdmission": "takes the device tokens, a point key and an effect's origin class inside " +
 		"its input, while the planner supplies seeded tokens only to top-level arguments and invents no string; it " +
 		"stores nothing of its own, and the claims it judges are swept through controlClaims",
+	"device-management.pendingControlHold": "answers only while enforcement is on and a hold is waiting for " +
+		"commands already being sent to finish; this release enforces nothing, so it has no row to read back",
 	"device-management.automationReview": "addressed by a server-generated review token from a completed " +
 		"recorded-input comparison; the probe seeds neither replay inputs nor review evidence, so it has no token to supply",
 	"device-management.automationReviews": "requires a profile token inside its criteria, while the planner " +

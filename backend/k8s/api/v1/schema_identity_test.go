@@ -112,13 +112,14 @@ func diffTrees(path string, a, b interface{}) []string {
 	}
 }
 
-// versionDiff compares everything about two served versions except what names them
-// and what marks the storage one.
+// versionDiff compares the structure of the two served versions. The version
+// policy test checks their names, serving, storage and deprecation separately.
 func versionDiff(a, b map[string]interface{}) []string {
 	strip := func(m map[string]interface{}) map[string]interface{} {
 		cp := map[string]interface{}{}
 		for k, v := range m {
-			if k == "name" || k == "storage" {
+			switch k {
+			case "name", "served", "storage", "deprecated", "deprecationWarning":
 				continue
 			}
 			cp[k] = v
@@ -141,20 +142,34 @@ func deepCopy(t *testing.T, v map[string]interface{}) map[string]interface{} {
 	return out
 }
 
-func TestTheCRDServesBothVersionsAndStoresV1(t *testing.T) {
-	crd := loadCRD(t)
-	vs := versionsOf(t, crd)
+func versionPolicyProblems(vs map[string]map[string]interface{}) []string {
 	if len(vs) != 2 || vs["v1"] == nil || vs["v1beta1"] == nil {
-		t.Fatalf("the Instance CRD should serve exactly v1beta1 and v1, got %d versions", len(vs))
+		return []string{fmt.Sprintf("the Instance CRD should serve exactly v1beta1 and v1, got %d versions", len(vs))}
 	}
-	for name, v := range vs {
-		if v["served"] != true {
-			t.Errorf("%s is not served", name)
+	var problems []string
+	for _, name := range []string{"v1", "v1beta1"} {
+		if vs[name]["served"] != true {
+			problems = append(problems, name+" is not served")
 		}
 	}
 	if vs["v1"]["storage"] != true || vs["v1beta1"]["storage"] != false {
-		t.Errorf("v1 must be the sole storage version (v1=%v, v1beta1=%v)",
-			vs["v1"]["storage"], vs["v1beta1"]["storage"])
+		problems = append(problems, fmt.Sprintf("v1 must be the sole storage version (v1=%v, v1beta1=%v)",
+			vs["v1"]["storage"], vs["v1beta1"]["storage"]))
+	}
+	if vs["v1"]["deprecated"] == true || vs["v1"]["deprecationWarning"] != nil {
+		problems = append(problems, "v1 must not be deprecated")
+	}
+	if vs["v1beta1"]["deprecated"] != true {
+		problems = append(problems, "v1beta1 must be deprecated")
+	}
+	return problems
+}
+
+func TestTheCRDServesBothVersionsAndStoresV1(t *testing.T) {
+	crd := loadCRD(t)
+	vs := versionsOf(t, crd)
+	for _, problem := range versionPolicyProblems(vs) {
+		t.Error(problem)
 	}
 	// No conversion webhook: with identical schemas None only relabels apiVersion,
 	// and a webhook would be an availability dependency for every read.
@@ -163,10 +178,23 @@ func TestTheCRDServesBothVersionsAndStoresV1(t *testing.T) {
 			t.Errorf("conversion strategy is %v, want None", conv["strategy"])
 		}
 	}
-	for name, v := range vs {
-		if v["deprecated"] == true {
-			t.Errorf("%s is marked deprecated before the v2.0 promotion", name)
-		}
+}
+
+func TestTheVersionPolicyCheckSeesV1beta1Defects(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		want  string
+	}{
+		{"served", "v1beta1 is not served"},
+		{"deprecated", "v1beta1 must be deprecated"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			vs := versionsOf(t, loadCRD(t))
+			vs["v1beta1"][tc.field] = false
+			if got := versionPolicyProblems(vs); len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("planted %s=false: got %v, want %q", tc.field, got, tc.want)
+			}
+		})
 	}
 }
 

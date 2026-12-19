@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -261,6 +262,9 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 		}
 		return queueAccessChangeOnTx(tx, deviceType, deviceId, touched)
 	})
+	if errors.Is(err, errMembershipReplayed) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

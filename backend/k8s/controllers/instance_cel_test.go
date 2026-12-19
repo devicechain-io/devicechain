@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -38,6 +39,12 @@ import (
 // `envtest` job. If they are genuinely absent the suite FAILS rather than skips,
 // because a silent skip in CI is the same defect wearing a different hat.
 func withAPIServer(t *testing.T) client.WithWatch {
+	t.Helper()
+	_, c := startInstanceAPIServer(t)
+	return c
+}
+
+func startInstanceAPIServer(t *testing.T) (*rest.Config, client.WithWatch) {
 	t.Helper()
 
 	env := &envtest.Environment{
@@ -70,7 +77,7 @@ func withAPIServer(t *testing.T) client.WithWatch {
 		t.Fatal(err)
 	}
 	requireCELIsEvaluated(t, c)
-	return c
+	return cfg, c
 }
 
 // requireCELIsEvaluated proves the API server under this suite actually runs CEL

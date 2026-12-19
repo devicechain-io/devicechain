@@ -202,7 +202,8 @@ func (api *Api) dynamicDeviceTargets(ctx context.Context, group *EntityGroup, ve
 // row id, so the cursor means the same thing on both paths.
 func (api *Api) staticDeviceTargets(ctx context.Context, group *EntityGroup,
 	afterId uint64, limit int) (*DeviceGroupTargetPage, error) {
-	members, err := staticGroupDevices(api.RDB.DB(ctx), group, afterId, limit)
+	db := api.RDB.DB(ctx)
+	members, err := staticGroupDevices(db, db, group, afterId, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -235,12 +236,12 @@ func (api *Api) staticDeviceTargets(ctx context.Context, group *EntityGroup,
 // comes back SHORT. Only a short edge page ends the walk, so a short device page still means
 // exhausted, as callers read it (len(members) < limit). The members, their order and the page
 // boundaries are the ones the single query returned.
-func staticGroupDevices(db *gorm.DB, group *EntityGroup, afterId uint64, limit int) ([]EntityMember, error) {
+func staticGroupDevices(edgeDB, deviceDB *gorm.DB, group *EntityGroup, afterId uint64, limit int) ([]EntityMember, error) {
 	members := make([]EntityMember, 0, limit)
 	after := afterId
 	for len(members) < limit {
 		want := limit - len(members)
-		edges := db.Model(&EntityRelationship{}).
+		edges := edgeDB.Model(&EntityRelationship{}).
 			// The tenant on BOTH tables: the store adds it to the edge, and nothing adds it to a
 			// table that is only joined.
 			Joins("JOIN entity_relationship_types rt ON rt.id = entity_relationships.relationship_type_id AND rt.tenant_id = entity_relationships.tenant_id").
@@ -269,7 +270,7 @@ func staticGroupDevices(db *gorm.DB, group *EntityGroup, afterId uint64, limit i
 		// device of the tenant with the list as a filter, which is what cold statistics chose
 		// for the list alone (each chunk then cost a scan of the tenant, quadratic again).
 		var found []EntityMember
-		if err := db.Model(&Device{}).Where("devices.id IN ?", ids).
+		if err := deviceDB.Model(&Device{}).Where("devices.id IN ?", ids).
 			Where("devices.id BETWEEN ? AND ?", ids[0], ids[len(ids)-1]).
 			Select("devices.id", "devices.token").Order("devices.id").
 			Find(&found).Error; err != nil {

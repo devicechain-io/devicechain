@@ -109,9 +109,9 @@ func requireReadCommittedDefault(tx *gorm.DB) error {
  JOIN pg_catalog.pg_roles r ON r.oid=s.setrole, unnest(s.setconfig) setting
  WHERE (s.setdatabase=0 OR s.setdatabase=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()))
  AND r.rolname<>current_user AND r.rolcanlogin AND NOT r.rolsuper
- AND has_table_privilege(r.oid,'"device-management".entity_attributes','INSERT,UPDATE,DELETE')
+ AND has_table_privilege(r.oid,'"device-management".entity_attributes',?)
  AND lower(split_part(setting,'=',1))='default_transaction_isolation' AND lower(split_part(setting,'=',2))<>'read committed'
- ORDER BY 1 LIMIT 1`).Scan(&raised).Error; err != nil {
+ ORDER BY 1 LIMIT 1`, "INSERT,UPDATE,DELETE").Scan(&raised).Error; err != nil {
 		return err
 	}
 	if len(raised) != 0 {
@@ -134,7 +134,7 @@ func NewControlGuardV20Schema() *gormigrate.Migration {
 				return err
 			}
 		}
-		if err := CheckControlGuardV20(tx); err == nil {
+		if err := inspectDeviceCatalog(tx, true); err == nil {
 			return nil
 		}
 		state, err := DeviceGuardV118().Inspect(tx)
@@ -152,12 +152,17 @@ func NewControlGuardV20Schema() *gormigrate.Migration {
 				return err
 			}
 		}
-		return CheckControlGuardV20(tx)
+		return inspectDeviceCatalog(tx, true)
 	})
 }
 
 // CheckControlGuardV20 is a read-only check for owner ACK and readiness.
-func CheckControlGuardV20(tx *gorm.DB) error { return inspectDeviceCatalog(tx, true) }
+func CheckControlGuardV20(tx *gorm.DB) error {
+	if err := inspectDeviceCatalog(tx, true); err != nil {
+		return err
+	}
+	return CheckControlHoldIntents(tx)
+}
 
 func inspectDeviceCatalog(tx *gorm.DB, final bool) error {
 	if err := checkOwnerTables(tx); err != nil {

@@ -382,9 +382,9 @@ func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	_, err = api.planSnapshot(f.ctx, api.snapshotActivated, f.snap.ID, f.req, "creator", nil, fleetSnapshotPlanHooks{})
 	require.NoError(t, err)
 	legacy := f.op()
-	require.False(t, api.fleetCanControl(legacy, fleetEventStart))
-	require.False(t, api.fleetCanControl(legacy, fleetEventResume))
-	require.False(t, api.fleetCanControl(legacy, fleetEventAbort))
+	requireFleetCode(t, api.fleetControlRefusal(legacy, fleetEventStart), FleetCodeNewerThanServer)
+	requireFleetCode(t, api.fleetControlRefusal(legacy, fleetEventResume), FleetCodeNewerThanServer)
+	requireFleetCode(t, api.fleetControlRefusal(legacy, fleetEventAbort), FleetCodeNewerThanServer)
 	// Losing evidence while waiting for admission cannot leave a reservation.
 	f.req.Token = "v2"
 	interrupt()
@@ -408,7 +408,7 @@ func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	require.Equal(t, []uint{list.ID}, ordinary)
 	require.NoError(t, fleetSnapshotPlanExpiryCandidates(f.db.Model(&FleetOperation{}), after).Pluck("id", &planned).Error)
 	require.ElementsMatch(t, []uint{legacy.ID, op.ID}, planned)
-	require.False(t, api.fleetCanControl(op, fleetEventExpire))
+	requireFleetCode(t, api.fleetControlRefusal(op, fleetEventExpire), FleetCodeNewerThanServer)
 	reviews := 0
 	require.NoError(t, f.db.Callback().Query().Before("gorm:query").Register("test:reviews", func(tx *gorm.DB) {
 		if _, ok := tx.Statement.Dest.(*FleetOperationContract); ok {
@@ -420,7 +420,7 @@ func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	requireFleetCode(t, err, FleetCodeContractDigestMismatch)
 	interrupt()
 	_, err = api.StartFleetOperation(f.ctx, op.Token, op.ContractDigest, alice)
-	require.Error(t, err)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
 	require.Equal(t, FleetDispatchReady, f.op().Dispatch)
 	restore()
 	op, err = api.StartFleetOperation(f.ctx, op.Token, op.ContractDigest, alice)
@@ -440,7 +440,31 @@ func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	_, err = api.PauseFleetOperation(f.ctx, op.Token, alice.Name)
 	require.NoError(t, err)
 	_, err = api.ResumeFleetOperation(f.ctx, op.Token, op.ContractDigest, nil, alice)
-	require.Error(t, err)
+	requireFleetCode(t, err, FleetCodeNotActivated)
+	require.Equal(t, FleetDispatchPaused, f.op().Dispatch)
+	_, err = api.PreviewFleetOperationResume(f.ctx, op.Token, nil)
+	requireFleetCode(t, err, FleetCodeNotActivated)
+	version := op.ContractVersion
+	require.NoError(t, f.db.Model(op).Update("contract_version", version+1).Error)
+	_, err = api.PreviewFleetOperationResume(f.ctx, op.Token, nil)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
+	_, err = api.ResumeFleetOperation(f.ctx, op.Token, op.ContractDigest, nil, alice)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
+	require.NoError(t, f.db.Model(op).Update("contract_version", version).Error)
+	restore()
+	_, err = api.PreviewFleetOperationResume(f.ctx, op.Token, nil)
+	require.NoError(t, err)
+	withdrawn := false
+	require.NoError(t, f.db.Callback().Query().After("gorm:query").Register("test:withdraw-during-resume", func(tx *gorm.DB) {
+		if _, locked := tx.Statement.Clauses["FOR"]; locked && !withdrawn {
+			withdrawn = true
+			interrupt()
+		}
+	}))
+	t.Cleanup(func() { _ = f.db.Callback().Query().Remove("test:withdraw-during-resume") })
+	_, err = api.ResumeFleetOperation(f.ctx, op.Token, op.ContractDigest, nil, alice)
+	require.True(t, withdrawn, "resume reached the locked operation read")
+	requireFleetCode(t, err, FleetCodeNotActivated)
 	require.Equal(t, FleetDispatchPaused, f.op().Dispatch)
 	restore()
 	_, err = api.ResumeFleetOperation(f.ctx, op.Token, op.ContractDigest, nil, alice)

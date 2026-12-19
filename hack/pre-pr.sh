@@ -72,6 +72,7 @@ rejection-code-labels|data-access|go|^backend/services/command-delivery/|^backen
 partial-update-guards|data-access|go|^backend/.*\.go$|\.(graphql|graphqls)$|^hack/check-partial-update-guards\.sh$
 core-repo-scanners|go (backend/core): core/test *_repo_test.go|go|^(backend|deploy)/.*\.go$|^backend/.*/go\.mod$|^go\.work$
 mint-skew|self-tests: service-token ceiling release skew|go git-history|^backend/.*\.go$
+served-codes|go (backend/core): userclient lists every served refusal code|go|^backend/(core|services)/.*\.go$
 apiprobe|go (backend/tools/apiprobe): read/table sweep coverage|go|^backend/(core|services|fleet)/.*\.(go|graphql|graphqls)$|^backend/tools/apiprobe/
 tenant-purge|go (backend/core/tenantpurge + backend/tools/migrationdiff)|go|^backend/(core|services|fleet)/.*\.go$|^backend/tools/migrationdiff/
 f6s-build|migrations: bulk-change tagged build and vet|go python3|^backend/(core|services/device-management)/|^hack/(f6s-pg-controls\.py|migration-diff\.sh)$|^go\.work$
@@ -346,6 +347,7 @@ run_mint_skew() {
     servicemint.go systemcontext.go logsink.go servicemint_skew_repo_test.go)
 }
 
+run_served_codes() { (cd backend/core && go test -count=1 -timeout 15m -run '^TestEveryServedCodeIsKnown$' ./userclient/); }
 run_apiprobe() { (cd backend/tools/apiprobe && go test -count=1 -timeout 15m ./...); }
 
 run_tenant_purge() {
