@@ -3417,11 +3417,15 @@ jobs:
             local -a alternatives
             IFS='|' read -r -a alternatives <<< "$2"
             while IFS= read -r line; do
-              # Anchored: the diagnostic STARTS the line (after optional indentation). A line that merely
-              # quotes it, inside another message, is not the refusal.
+              # A schema diagnostic ("- at ...", "- ingress: ...") must START the line, after optional
+              # indentation: a line that merely quotes one is not the refusal. A template's own `fail`
+              # message follows Helm's "execution error at" prefix, so that is looked for within the line.
               line="${line#"${line%%[![:space:]]*}"}"
               for alt in "${alternatives[@]}"; do
-                case "$line" in "$alt"*) return 0 ;; esac
+                case "$alt" in
+                  "- "*) case "$line" in "$alt"*) return 0 ;; esac ;;
+                  *) case "$line" in *"$alt"*) return 0 ;; esac ;;
+                esac
               done
             done <<< "$1"
             return 1
