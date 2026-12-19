@@ -342,6 +342,130 @@ func TestClaimsV20DMFirstPrepareContentionAndPurge(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// An older pod mints a configuration revision at a sync or a repair with a plain insert. It
+// may go on doing so until the tenant is enforced, and not after: only a transaction that
+// passed admission carries the marker.
+func TestClaimsV20DMConfigurationRevisionGuard(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	device := controlDeviceID(t, api, ctx, "d-arid")
+	const revisions = `"device-management".device_configuration_revisions`
+	revision := 1000
+	oldPod := func(tx *gorm.DB, tenant string) error {
+		revision++
+		return tx.Exec(`INSERT INTO `+revisions+`
+ (created_at, tenant_id, device_id, revision, document, digest, actor) VALUES (now(), ?, ?, ?, '{}', 'old', 'device-sync')`,
+			tenant, device, revision).Error
+	}
+	rewrite := func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE `+revisions+` SET document='{"forged":1}' WHERE tenant_id=?`, tenant).Error
+	}
+	insert := func(tx *gorm.DB) error { return oldPod(tx, tenant) }
+	// run sets the marker and the given settings in a transaction of their own.
+	run := func(marker string, write func(*gorm.DB) error, settings ...string) error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			for _, setting := range settings {
+				require.NoError(t, tx.Exec(setting).Error, setting)
+			}
+			if marker != "" {
+				require.NoError(t, tx.Exec(`SELECT pg_catalog.set_config('devicechain.control_write', ?, true)`, marker).Error)
+			}
+			return write(tx)
+		})
+	}
+	const (
+		repeatable = `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`
+		replica    = `SET LOCAL session_replication_role = replica`
+	)
+	offPasses := func(state string) {
+		t.Helper()
+		require.NoError(t, run("", insert), state)
+		require.NoError(t, run("", insert, repeatable), "%s, a raised isolation level", state)
+		require.NoError(t, run("", rewrite), "%s, an update", state)
+	}
+	refused := func(err error, why string) {
+		t.Helper()
+		require.Equal(t, "DCC01", rdb.SQLState(err), why)
+	}
+
+	offPasses("never activated")
+	require.NoError(t, run("", func(tx *gorm.DB) error { return oldPod(tx, "other-shadow") }))
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	marker := "17:3:" + tenant
+	require.NoError(t, run(marker, insert))
+	for _, bad := range []string{"", "16:3:" + tenant, "17:2:" + tenant, "17:3:other"} {
+		refused(run(bad, insert), "marker "+bad)
+	}
+	refused(run("", insert, replica), "a replication session")
+	refused(run(marker, insert, repeatable), "an old snapshot could miss the activation")
+	refused(run(marker, rewrite), "a stored revision is immutable")
+	for from, to := range map[string]string{tenant: "other-shadow", "other-shadow": tenant} {
+		refused(run(marker, func(tx *gorm.DB) error {
+			return tx.Exec(`UPDATE `+revisions+` SET tenant_id=? WHERE tenant_id=?`, to, from).Error
+		}), "a revision moved from "+from)
+	}
+	require.NoError(t, run("", func(tx *gorm.DB) error { return oldPod(tx, "other-shadow") }))
+	require.NoError(t, run("", func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE ` + revisions + ` SET digest='new' WHERE tenant_id='other-shadow'`).Error
+	}), "an update beside an enforced tenant")
+
+	// A writer that puts its own functions first in the search path gains nothing.
+	require.NoError(t, db.Exec(`CREATE SCHEMA shadowed`).Error)
+	require.NoError(t, db.Exec(`CREATE FUNCTION shadowed.current_setting(text, boolean) RETURNS text LANGUAGE sql AS $$ SELECT '`+marker+`' $$`).Error)
+	const shadowed = `SET LOCAL search_path = shadowed, pg_catalog`
+	refused(run("", insert, shadowed), "a shadowed built-in function")
+	require.NoError(t, run(marker, insert, shadowed))
+
+	// A transition holds the tenant's fence exclusively, and leaves a stage between steps.
+	fence := db.Begin()
+	require.NoError(t, fence.Exec(`SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))`, tenant).Error)
+	refused(run(marker, insert), "a transition in progress")
+	require.NoError(t, fence.Rollback().Error)
+	_, err := api.applyControlOwner(ctx, controljournal.ReceiptStaged, []byte("STAGED"), ownerFixture(ctx, 18, 4, control.ModeShadow))
+	require.NoError(t, err)
+	refused(run(marker, insert), "a staged transition")
+	activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
+	offPasses("returned to SHADOW")
+	// A stage alone is a transition too, whatever the identity still says.
+	require.NoError(t, db.Create(&controljournal.ActivationStage{TenantId: tenant, PreparedEpoch: 19, PreparedRevision: 5}).Error)
+	refused(run("", insert), "a stage without its identity")
+}
+
+// The migration stops before it installs the guard where the default isolation level is
+// raised, and a raised default later keeps every tenant from being activated.
+func TestClaimsV20DMConfigurationGuardMigration(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	const revisions = `"device-management".device_configuration_revisions`
+	for range 2 {
+		require.NoError(t, schema.NewControlConfigurationGuardSchema().Migrate(db))
+	}
+	const raised = `SET LOCAL default_transaction_isolation='repeatable read'`
+	tx := db.Begin()
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`DROP TRIGGER dc_enforce_configuration_control ON `+revisions).Error)
+	require.NoError(t, tx.Exec(raised).Error)
+	require.ErrorContains(t, schema.NewControlConfigurationGuardSchema().Migrate(tx), `default_transaction_isolation is "repeatable read"`)
+	var installed int64
+	require.NoError(t, tx.Raw(`SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgname='dc_enforce_configuration_control'`).Scan(&installed).Error)
+	require.Zero(t, installed)
+	require.NoError(t, tx.Rollback().Error)
+
+	for _, plant := range []string{
+		raised,
+		`CREATE RULE reroute AS ON INSERT TO ` + revisions + ` DO ALSO NOTHING`,
+		`CREATE TABLE "device-management".revision_child () INHERITS (` + revisions + `)`,
+		`ALTER TABLE ` + revisions + ` DISABLE TRIGGER dc_enforce_configuration_control`,
+		`DROP TRIGGER dc_enforce_configuration_control ON ` + revisions,
+	} {
+		tx := db.Begin()
+		require.NoError(t, schema.CheckControlGuardV20(tx))
+		require.NoError(t, tx.Exec(plant).Error, plant)
+		require.Error(t, schema.CheckControlGuardV20(tx), plant)
+		require.NoError(t, tx.Rollback().Error)
+	}
+}
+
 func TestClaimsV20DMReleaseProofAndProjectionLoss(t *testing.T) {
 	api, ctx, tenant := controlPG(t)
 	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
@@ -415,8 +539,9 @@ func TestClaimsV20DMReadinessNamesTheGuard(t *testing.T) {
 	api, ctx, tenant := controlPG(t)
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	const table = `"device-management".entity_attributes`
+	const revisions = `"device-management".device_configuration_revisions`
 	var installed []string
-	require.NoError(t, db.Raw(`SELECT tgname FROM pg_catalog.pg_trigger WHERE tgrelid='`+table+`'::regclass AND NOT tgisinternal`).Scan(&installed).Error)
+	require.NoError(t, db.Raw(`SELECT tgname FROM pg_catalog.pg_trigger WHERE tgrelid IN ('`+table+`'::regclass, '`+revisions+`'::regclass) AND NOT tgisinternal`).Scan(&installed).Error)
 	require.ElementsMatch(t, installed, deviceGuardTriggers)
 	for _, tc := range []struct{ plant, restore, want string }{
 		{"", "", controljournal.GuardArmed},
@@ -424,6 +549,10 @@ func TestClaimsV20DMReadinessNamesTheGuard(t *testing.T) {
 			`ALTER TRIGGER renamed ON ` + table + ` RENAME TO dc_enforce_control_write`, controljournal.GuardMissing},
 		{`ALTER TABLE ` + table + ` ENABLE TRIGGER dc_enforce_control_write`,
 			`ALTER TABLE ` + table + ` ENABLE ALWAYS TRIGGER dc_enforce_control_write`, controljournal.GuardIncorrect},
+		{`ALTER TRIGGER dc_enforce_configuration_control ON ` + revisions + ` RENAME TO renamed`,
+			`ALTER TRIGGER renamed ON ` + revisions + ` RENAME TO dc_enforce_configuration_control`, controljournal.GuardMissing},
+		{`ALTER TABLE ` + revisions + ` ENABLE TRIGGER dc_enforce_configuration_control`,
+			`ALTER TABLE ` + revisions + ` ENABLE ALWAYS TRIGGER dc_enforce_configuration_control`, controljournal.GuardIncorrect},
 		{`ALTER TABLE "device-management".control_activation_releases ALTER COLUMN binding_hash DROP NOT NULL`,
 			`ALTER TABLE "device-management".control_activation_releases ALTER COLUMN binding_hash SET NOT NULL`, controljournal.GuardIncorrect},
 	} {

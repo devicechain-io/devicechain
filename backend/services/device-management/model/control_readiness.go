@@ -17,7 +17,8 @@ import (
 )
 
 // deviceGuardTriggers are the triggers schema.CheckControlGuardV20 requires.
-var deviceGuardTriggers = []string{"dc_enforce_control_write", "dc_enforce_attr_protocol", "dc_enforce_attr_protocol_origin"}
+var deviceGuardTriggers = []string{"dc_enforce_control_write", "dc_enforce_attr_protocol", "dc_enforce_attr_protocol_origin",
+	schema.ControlConfigurationGuardTrigger}
 
 func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljournal.ReadinessEvidence, error) {
 	placement := api.RDB.EvidencePlacementOf(ctx)
