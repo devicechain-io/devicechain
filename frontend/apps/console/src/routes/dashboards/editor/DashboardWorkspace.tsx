@@ -1128,7 +1128,7 @@ export function DashboardWorkspace({
   }
 
   return (
-    <>
+    <div className="contents" data-console-shortcuts={mode === 'edit' ? 'editor' : undefined}>
     <PageShell
       title={heading}
       titleAdornment={displayName ? <CopyToken value={token} /> : undefined}
@@ -1399,6 +1399,6 @@ export function DashboardWorkspace({
       onFitToLimits={fitLimits}
       registry={registry}
     />
-    </>
+    </div>
   );
 }

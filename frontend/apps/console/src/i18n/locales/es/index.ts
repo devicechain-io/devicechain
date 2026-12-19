@@ -8,6 +8,7 @@ import alarmMaintenance from './alarmMaintenance.json';
 
 import esCommon from './common.json';
 import esHome from './home.json';
+import consoleSearch from './consoleSearch.json';
 import esLogin from './login.json';
 import esNav from './nav.json';
 import esAdminNav from './adminNav.json';
@@ -53,6 +54,7 @@ const es = {
     alarmMaintenance,
     common: esCommon,
     home: esHome,
+  consoleSearch,
     login: esLogin,
     nav: esNav,
     adminNav: esAdminNav,

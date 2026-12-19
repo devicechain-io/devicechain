@@ -47,7 +47,7 @@ vi.mock('@/lib/useBrandingLogo', () => ({ useBrandingLogoSrc: () => null }));
 vi.mock('@/routes/NavUser', () => ({ NavUser: () => null }));
 
 import { SidebarProvider } from '@/components/ui/sidebar';
-import { AppSidebar, NAV, navLeaves, isLeaf } from './AppSidebar';
+import { AppSidebar, NAV, navLeaves, isLeaf, useVisibleNav } from './AppSidebar';
 import { NAV_STATE_KEY } from '@/lib/navState';
 
 const ALL_IDS = [
@@ -72,12 +72,16 @@ beforeEach(() => {
 // only while expanded. It auto-expands the group owning the current route, so landing
 // on a route inside Settings is both how a deep link behaves and the only way to see
 // the children — which makes `at` a real part of the fixture rather than a detail.
+function SidebarUnderTest() {
+  return <AppSidebar nav={useVisibleNav()} />;
+}
+
 function renderWith(auths: string[], at = '/') {
   authorities.value = auths;
   render(
     <MemoryRouter initialEntries={[at]}>
       <SidebarProvider>
-        <AppSidebar />
+        <SidebarUnderTest />
       </SidebarProvider>
     </MemoryRouter>,
   );
