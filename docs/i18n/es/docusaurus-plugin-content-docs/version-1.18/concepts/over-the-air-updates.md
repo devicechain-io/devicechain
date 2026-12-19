@@ -21,8 +21,9 @@ dispositivo de referencia del repositorio sigue todo el lado del dispositivo del
 La ruta de actualización se validó contra ese dispositivo de referencia, no contra hardware de producción;
 consulta [Qué se ha validado](#validated).
 
-**No está en 1.0:** los despliegues no tienen oleadas, promoción canario, programaciones ni ventanas de
-mantenimiento; un despliegue solo asigna a su grupo un número limitado de dispositivos a la vez. Las
+**Límites:** los despliegues no tienen programaciones ni ventanas de mantenimiento. Los despliegues por
+etapas, con aprobación manual entre etapas, son opcionales: un operador los activa con
+`infrastructure.updateManagement.rolloutSafety` en la configuración de la instancia. Las
 actualizaciones gestionadas son **solo por MQTT**: solo un dispositivo conectado por MQTT puede recibir una,
 porque las asignaciones viajan por su canal MQTT. Los dispositivos que solo usan HTTP no pueden. La plataforma
 no actualiza en absoluto los dispositivos [LwM2M](./lwm2m.md); se actualizan con comandos ordinarios.
@@ -235,7 +236,7 @@ del alcance de ese miembro. Cada inicio, pausa, reanudación y aborto queda en e
 
 Los despliegues siguen en marcha tras un reinicio y con varias réplicas del servicio: cada réplica hace
 avanzar los despliegues en curso cada pocos segundos, y un despliegue lo hace avanzar una sola réplica a
-la vez, así que el límite se respeta haya las réplicas que haya. Las oleadas, las programaciones y las
+la vez, así que el límite se respeta haya las réplicas que haya. Las programaciones y las
 ventanas de mantenimiento para despliegues todavía no están disponibles.
 
 ## Cómo avanza un intento {#states}

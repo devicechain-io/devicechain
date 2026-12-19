@@ -16,6 +16,7 @@
 // grant and the default as the two separate facts they are, and says plainly when a tier
 // will resolve to none — it is that behaviour's only mitigation.
 
+import { DisabledTooltip } from '@/components/ui/tooltip';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -290,12 +291,13 @@ export function TierPanel({
                             it rather than granting as a side effect — so the control is
                             disabled rather than hidden, which shows the operator the order
                             of operations instead of concealing it. */}
-                        <RadioGroupItem
-                          value={p.token}
-                          disabled={busy || !granted}
-                          aria-label={t('makeDefaultAriaLabel', { provider: p.token, tier: tier.token })}
-                          title={granted ? undefined : t('grantFirstTitle')}
-                        />
+                        <DisabledTooltip reason={granted ? null : t('grantFirstTitle')}>
+                          <RadioGroupItem
+                            value={p.token}
+                            disabled={busy || !granted}
+                            aria-label={t('makeDefaultAriaLabel', { provider: p.token, tier: tier.token })}
+                          />
+                        </DisabledTooltip>
                       </div>
                     </DataTableCell>
                   </DataTableRow>

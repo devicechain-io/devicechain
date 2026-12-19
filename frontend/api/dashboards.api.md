@@ -122,6 +122,7 @@ export interface AlarmRow {
     originatorName?: string | null;
     alarmName?: string | null;
     unit?: string | null;
+    lastValueMetricKey?: string | null;
     deviceType?: AlarmDeviceType | null;
 }
 ```
@@ -471,6 +472,7 @@ export interface Canvas {
     background?: CanvasBackground;
     density?: CanvasDensity;
     palette?: CanvasPalette;
+    depth?: CanvasDepth;
     grid: CanvasGrid;
     sizing: CanvasSizing;
     breakpoints: Breakpoints;
@@ -491,6 +493,12 @@ export interface CanvasBackground {
 
 ```ts
 export type CanvasDensity = (typeof CANVAS_DENSITIES)[number];
+```
+
+## `.:CanvasDepth`
+
+```ts
+export type CanvasDepth = 'solid' | 'glass';
 ```
 
 ## `.:CanvasGrid`
@@ -1392,6 +1400,12 @@ export interface FrameBorder {
 
 ```ts
 export type FrameBorderWidth = (typeof FRAME_BORDER_WIDTHS)[number];
+```
+
+## `.:FrameElevation`
+
+```ts
+export type FrameElevation = 'flat' | 'raised' | 'floating';
 ```
 
 ## `.:FrameHeader`
@@ -2513,6 +2527,7 @@ export interface ResolvedFrame {
     padding: SpaceTokenName;
     background: ThemeColorToken | 'transparent';
     header: FrameHeader;
+    elevation?: FrameElevation;
 }
 ```
 
@@ -3100,6 +3115,7 @@ export interface WidgetFrameSpec {
     padding?: SpaceTokenName;
     background?: ThemeColorToken | 'transparent';
     header?: FrameHeader;
+    elevation?: FrameElevation;
 }
 ```
 
@@ -3556,6 +3572,12 @@ export declare const fleetRequestKey: (r: FleetLatestRequest) => string;
 
 ```ts
 export declare const fleetRetryOf: (code: FleetRefusalCode) => FleetRetry;
+```
+
+## `.:fleetViewerKey`
+
+```ts
+export declare function fleetViewerKey(token: string | null): string | null;
 ```
 
 ## `.:formatSpan`

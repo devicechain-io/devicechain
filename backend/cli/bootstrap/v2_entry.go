@@ -433,6 +433,27 @@ func checkRunningIndex(ctx context.Context, typed kubernetes.Interface, nodeName
 	return nil
 }
 
+func precheckCutoverBeforeInstallClaim(ctx context.Context, kubeContext string) error {
+	dyn, typed, err := installClients(kubeContext)
+	if err != nil {
+		return fmt.Errorf("connecting to check the Gateway cutover: %w", err)
+	}
+	cfg, err := helmActionConfigFor(kubeContext)
+	if err != nil {
+		return err
+	}
+	instances, err := deviceChainReleases(cfg)
+	if err != nil {
+		return err
+	}
+	for _, instance := range instances {
+		if err := checkInstallCutover(ctx, dyn, typed, cfg, instance); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // precheckV2Install refuses to move the cluster's operator to v2 unless the Instance storage
 // move is proven and every Instance stands on the approved bridge (or is already v2). It
 // returns the CRD it judged, nil on a first install that found none, so the install can hold
@@ -482,6 +503,9 @@ func precheckV2Install(ctx context.Context, dyn dynamic.Interface, typed kuberne
 		}
 		source := &State{Instance: inst.Name, InstanceUID: string(inst.UID), ImageRegistry: st.ImageRegistry, ImageVersion: st.ImageVersion}
 		if _, err := checkV2Entry(ctx, typed, st.OperatorNamespace, cfg, crd, storage, source, areas, true); err != nil {
+			return err
+		}
+		if err := checkInstallCutover(ctx, dyn, typed, cfg, inst.Name); err != nil {
 			return err
 		}
 		checked[inst.Name] = true

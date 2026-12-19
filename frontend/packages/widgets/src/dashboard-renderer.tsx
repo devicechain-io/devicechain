@@ -62,6 +62,7 @@ import {
   OperatorThemeStyles,
   tokenStyle,
   WidgetDensityProvider,
+  WidgetDepthProvider,
   WidgetFrameStyleProvider,
   WidgetTimeRangeProvider,
   WidgetTokenStyles,
@@ -221,12 +222,15 @@ export function DashboardRenderer({
   const { breakpoint, columns } = layout;
   const lengths = gridCss(grid, columns);
   // The board element, once mounted: an operator board is its own theme root (see `palette`).
-  // Captured only for an operator board, so a standard board's renders are exactly what they were.
+  // Operator and Depth boards resolve their scoped colours at this element.
+  const scopedTheme = operator || canvas.depth !== undefined;
   const [boardEl, setBoardEl] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    if (operator) setBoardEl(boardRef.current);
-  }, [operator, boardRef]);
-  const scopedRoot = operator ? (boardEl ?? themeRoot) : themeRoot;
+    if (scopedTheme) setBoardEl(boardRef.current);
+  }, [scopedTheme, boardRef]);
+  const scopedRoot = operator || (scopedTheme && boardEl && (!themeRoot || themeRoot.contains(boardEl)))
+    ? (boardEl ?? themeRoot)
+    : themeRoot;
 
   return (
     <div
@@ -235,11 +239,13 @@ export function DashboardRenderer({
       data-columns={columns}
       data-time-paused={range.paused ? '' : undefined}
       data-palette={effectivePalette}
+      data-dc-depth={canvas.depth}
       className={operator ? OPERATOR_THEME_CLASS : undefined}
       style={{ ...sizingStyle(effectiveSizing, bg), ...paletteStyle(operator, bg), ...tokenStyle(scale) }}
     >
       <WidgetTokenStyles />
       {operator && <OperatorThemeStyles />}
+      <WidgetDepthProvider depth={canvas.depth}>
       <WidgetDensityProvider scale={scale}>
       <WidgetThemeRootProvider root={scopedRoot}>
       <WidgetTimeZoneProvider timeZone={timeZone}>
@@ -303,6 +309,7 @@ export function DashboardRenderer({
       </WidgetTimeZoneProvider>
       </WidgetThemeRootProvider>
       </WidgetDensityProvider>
+      </WidgetDepthProvider>
     </div>
   );
 }

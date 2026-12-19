@@ -418,6 +418,15 @@ Empty when the census is off or dcctl supplied no catalogue. */}}
 {{- end }}
 {{- end -}}
 
+{{- /* Enrolment needs the optional census AND its dcctl-supplied image pins. */}}
+{{- define "devicechain.ownerAccount" -}}
+{{- if and (eq .area "device-management") ((.root.Values.fleetSnapshotScalePreview | default dict).enabled) -}}
+{{- include "devicechain.snapshotScaleCensusName" .root -}}
+{{- else -}}
+{{- printf "dc-%s-owner-%s" .root.Values.instance.id .area -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "devicechain.snapshotScaleCensusName" -}}
 {{- printf "dc-%s-snapshot-scale" .Values.instance.id -}}
 {{- end -}}

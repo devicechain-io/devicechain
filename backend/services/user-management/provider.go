@@ -215,6 +215,9 @@ func providerHandler(ctx context.Context, manager *identity.Manager, login *conf
 			return nil, fmt.Errorf("provider enrollment: %w", err)
 		}
 	}
+	if err := registerPrivateStanding(mux, login, manager.IdentitySessionStanding); err != nil {
+		return nil, err
+	}
 	return mux, nil
 }
 

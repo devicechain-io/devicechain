@@ -153,6 +153,7 @@ export interface WidgetConfigPanelProps {
   // Only a widget some installed implementation resolved (a built-in or a registered
   // extension) is configurable here; a placeholder gets UnknownWidgetPanel instead.
   widget: ResolvedWidgetInstance;
+  depth?: boolean;
   // The widget's data source resolved to a slot-free entity view (device/anchor +
   // measurements), or undefined when unbound. The panel edits THIS; the workspace
   // maps changes back to slot storage (find-or-create slot, prune).
@@ -190,6 +191,7 @@ export interface WidgetConfigPanelProps {
 
 export function WidgetConfigPanel({
   widget,
+  depth,
   datasource,
   slotName,
   slotScoped,
@@ -324,6 +326,28 @@ export function WidgetConfigPanel({
       </div>
 
       <div className="space-y-4">
+        {depth && widget.frame?.variant !== 'none' && widget.frame?.background !== 'transparent' && (
+          <FormField label={t('widgetElevation')}>
+            <Combobox
+              options={[
+                // The values are stored elevations. The labels are translated.
+                // eslint-disable-next-line i18next/no-literal-string
+                { value: 'flat', label: t('workspaceLookFlat') },
+                // eslint-disable-next-line i18next/no-literal-string
+                { value: 'raised', label: t('widgetElevationRaised') },
+                // eslint-disable-next-line i18next/no-literal-string
+                { value: 'floating', label: t('widgetElevationFloating') },
+              ]}
+              value={widget.frame?.elevation ?? 'flat'}
+              onChange={(level) => {
+                if (level === 'flat' || level === 'raised' || level === 'floating') {
+                  onChange({ ...widget, frame: { ...widget.frame, elevation: level } });
+                }
+              }}
+              allowClear={false}
+            />
+          </FormField>
+        )}
         {versionDrift && (
           <p className="rounded-md border border-border bg-muted/50 p-2 text-xs text-muted-foreground" data-testid="widget-version-drift">
             {t('widgetVersionDrift', { authored: authoredVersion, installed: descriptor.version })}

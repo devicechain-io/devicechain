@@ -65,7 +65,7 @@ export function ScadaSymbol({ widget, data }: WidgetProps) {
   const onAt = optNumber(widget.options, 'onAt');
   const vertical = optString(widget.options, 'orientation') === 'vertical';
   const frame = (
-    <WidgetFrame title={title} sampleTime={reading.sample?.occurredTime ?? null}>
+    <WidgetFrame title={title} severity={reading.band?.level} sampleTime={reading.sample?.occurredTime ?? null}>
       {(scale) => <SymbolBody symbol={symbol} reading={reading} onAt={onAt} vertical={vertical} scale={scale} />}
     </WidgetFrame>
   );

@@ -96,11 +96,12 @@ export default function DeviceDetailPage() {
   const { current: dropped } = useQuery(() => getDroppedMeasurements(token), [token, version]);
   const [searchParams] = useSearchParams();
   const { hash } = useLocation();
-  // A link may open the Commands tab (an approval's command) or the Events tab (a row of the
-  // tenant's event history); both are served to every member who may read the device.
+  // Deep links from the overview and event history open the relevant tab directly.
   const [tab, setTab] = useState(() => {
     const requested = searchParams.get('tab');
-    return requested === 'commands' || requested === 'events' ? requested : 'basic';
+    if (requested === 'alarms' && canReadAlarms) return requested;
+    if (requested === 'connect' && canManageCredentials) return requested;
+    return requested === 'commands' || requested === 'events' || requested === 'connectivity' ? requested : 'basic';
   });
 
   if (loading && !device) {
@@ -154,14 +155,14 @@ export default function DeviceDetailPage() {
           {!device.enabled && (
             <Badge
               variant="warning"
-              title={device.disabledAt ? t('disabledSince', { time: formatTime(device.disabledAt) }) : undefined}
+              tooltip={device.disabledAt ? t('disabledSince', { time: formatTime(device.disabledAt) }) : undefined}
             >
               {t('deviceDisabledBadge')}
             </Badge>
           )}
           {/* A device behind a gateway reports through it: say so beside its status. */}
           {device.gateway && (
-            <Badge variant="secondary" title={device.gateway.name ?? undefined}>
+            <Badge variant="secondary" tooltip={device.gateway.name ?? undefined}>
               {t('viaGatewayBadge', { token: device.gateway.token })}
             </Badge>
           )}
@@ -538,7 +539,7 @@ function DeviceReadingsPanel({ deviceToken }: { deviceToken: string }) {
               {m.value == null && !textServed ? (
                 <span className="font-sans text-muted-foreground">{t('readingTextAfterUpgrade')}</span>
               ) : (
-                <span title={m.value == null ? (m.textValue ?? undefined) : undefined}>{m.value ?? m.textValue ?? '—'}</span>
+                <span>{m.value ?? m.textValue ?? '—'}</span>
               )}
             </DataTableCell>
             <DataTableCell className="text-muted-foreground" data-shot-mask>{formatTime(m.occurredTime)}</DataTableCell>

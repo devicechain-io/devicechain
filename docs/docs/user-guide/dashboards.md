@@ -40,22 +40,27 @@ confirm. Deleting cannot be undone.
 
 ## Creating a dashboard
 
-**New dashboard** opens a drawer with two ways to start.
+**New dashboard** opens a gallery with previews, descriptions and the devices each starter uses.
 
-<GuideShot id="dashboards-new" alt="The New dashboard drawer with Token, Name and Description fields and a Create dashboard button. Below, under Or start from a template, three templates are offered: Fleet overview, Device detail and Alarms board, each with a one-line description." />
+<GuideShot id="dashboards-new" alt="The New dashboard gallery shows starter layouts with sample data and a Start with a blank dashboard button." />
 
-- **From scratch.** Type a token, the dashboard's permanent id, or use the button beside the field
-  to generate one. The token is the only required field; a name and a description are optional. The
-  field marks a token that is already taken. Choose **Create dashboard** and the empty dashboard
-  opens.
-- **From a template.** Under **Or start from a template**, pick **Fleet overview** (alarm counts by
-  severity, an alarm table and a featured device), **Device detail** (latest values, a gauge, a
-  telemetry chart, location and alarms for one device) or **Alarms board** (alarm counts and tables
-  for the whole tenant). The template opens in the import review described below, where you bind it
-  to your own devices before it is created.
+- **From scratch.** Choose **Start with a blank dashboard**. Enter a unique token, the dashboard's
+  permanent ID. A name and description are optional. Choose **Create dashboard** to open it.
+- **From a template.** Pick a starter to open the import review. You can bind your own devices there
+  or create the draft first and bind them later. Previews show sample data.
 
-Template measurement names such as `temperature` and `humidity` are examples. Change them in the
-editor to the ones your devices report.
+If your device reports different measurement keys or units, change the widget settings in the editor.
+
+| Starter | Device and measurement keys |
+| --- | --- |
+| Fleet overview | One featured device with `temperature` (°C) and optional location. |
+| Device detail | One device with `temperature` (°C), `humidity` (%) and optional location. |
+| Alarms board | Uses tenant alarms. No device binding is required. |
+| Smart building | One room thermostat with `temperature` and `setpoint` (°C), and `humidity` (%). |
+| Energy | One electricity meter with `power_kw` (kW), cumulative `energy_kwh` (kWh) and `voltage` (V). |
+| Cold chain | One cold-storage logger with `temperature` (°C) and `battery` (%). The board shows active alarms for that device. |
+| Indoor air quality | One monitor with `co2` (ppm), `pm25` (µg/m³) and `humidity` (%). |
+| Operations wallboard | Two devices whose connectivity you want to watch. Alarm widgets show tenant alarms. |
 
 ## Creating a dashboard from a device type {#from-a-device-type}
 
@@ -748,19 +753,33 @@ mutation {
 
 ## Public dashboard share links {#public-dashboard-share-links}
 
-Public dashboard share links are a v1.14 Preview, available through the API and off by default.
-With `dcctl`, set `functionalAreas.dashboard-management.shareLinks.tenants` to a YAML list of
-tenant tokens in your `--values` file and apply it with `dcctl upgrade --values`. Include any
-existing overrides in that file. With Helm directly, you can also set `DC_DASHBOARD_SHARE_LINK_TENANTS`
-as a comma-separated list through `functionalAreas.dashboard-management.extraEnv`. Follow the
-[trusted proxy and TCP 8082 requirements](../deployment/releases-and-upgrades.md#v1140-before-upgrade)
-before enabling the feature.
+Public dashboard share links are available through the API and are off by default
+(`tenants: []`). Before enabling them for named tenants:
+
+- **Tenant allowlist.** Set `functionalAreas.dashboard-management.shareLinks.tenants` to a YAML list
+  of tenant tokens. Apply it with `dcctl upgrade --values` and include all existing overrides you
+  want to keep, including existing allowlist entries.
+  A comma-separated `DC_DASHBOARD_SHARE_LINK_TENANTS` entry in
+  `functionalAreas.dashboard-management.extraEnv` takes precedence over the YAML list.
+- **Trusted proxies.** Include the CIDR ranges of the Gateway or ingress controller and any upstream
+  proxy that forwards the client address. Dashboard-management requires these ranges at startup
+  when sharing is enabled so per-source limits can use the viewer's address. Use
+  `--trusted-proxies` with `dcctl bootstrap` or `dcctl upgrade`.
+- **Private TCP 8082.** Allow dashboard-management to reach the `internal-share` port on both
+  device-management and event-management. With `networkPolicy.enabled`, the chart admits traffic on
+  this port from the instance namespace. Keep it private and omit TCP 8082 from `extraPorts`.
+- **Root-key mount.** Dashboard-management mounts the dedicated `dci-<id>-root-key` Secret and the
+  full `instance` configuration document even with sharing disabled. Keep both mounts and retain
+  the `instance` entry if you manage `dci-<id>-config` yourself. The service derives its share-link
+  signing key from the instance root key.
+- **After a restore.** Before reopening share links, set `DC_DASHBOARD_SHARE_LINK_EPOCH` to a new
+  value (for example, `2` if the previous value was `1`) to invalidate links from the restored
+  backup. Set it through `functionalAreas.dashboard-management.extraEnv` and apply the
+  change to all dashboard-management pods.
 
 A tenant administrator can issue a read-only link for a customer the dashboard is already shared
 with. Anyone with the link can open `/dash/share.html#<credential>` and view the dashboard and its
 eligible device readings without signing in. See [Opening a public share link](./viewing-dashboards-in-dash.md#opening-a-public-share-link).
-
-Turn share links on only after the upgrade to v1.14 has finished on every pod, and not in the same upgrade: a v1.13 dashboard-management pod that re-saves a dashboard's audience can silently end its links.
 
 Publishing a new dashboard version leaves existing links active. Each link continues to show
 the version it was issued for. To remove a widget from what viewers can see, revoke the old link

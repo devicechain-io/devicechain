@@ -34,12 +34,6 @@ function isLegacyEventListError(error: unknown): boolean {
     !!error.errors?.some(({ message }) => LEGACY_REFUSALS.some((refusal) => refusal.test(message)));
 }
 
-type EventListOptions = {
-  deviceToken: string;
-  pageNumber: number;
-  pageSize: number;
-};
-
 /** A relationship anchor: events recorded against this entity (asset, area, customer or group). */
 export type EventAnchorFilter = { type: string; token: string };
 
@@ -172,8 +166,10 @@ export async function listEvents(search: EventSearchOptions): Promise<EventsQuer
   };
 }
 
-// A device's presence history, newest first. Requires event:read.
-export async function listPresenceTransitions(opts: EventListOptions): Promise<StateChangeEventsQuery['stateChangeEvents']> {
+// Presence history, newest first. Omit the device to read the tenant's visible history.
+// Requires event:read.
+export async function listPresenceTransitions(search: EventSearchOptions): Promise<StateChangeEventsQuery['stateChangeEvents']> {
+  const opts = eventCriteria(search);
   if (!useLegacyEventLists) {
     try {
       return (await gql('event-management', STATE_CHANGE_EVENTS, {

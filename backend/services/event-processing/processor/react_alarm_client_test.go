@@ -36,9 +36,14 @@ func TestWireAlarmEdgeMapping(t *testing.T) {
 // retry's re-publish of it is stored once by raise-alarm, and scoped to the request's tenant.
 func TestAlarmClientPublishesUnderTheRequestToken(t *testing.T) {
 	w := &captureConnectorWriter{}
+	source := &dmcontract.AlarmDisplaySource{
+		ProfileVersionToken: "p@1", TriggeredAt: time.Now().UTC(),
+		ValueMetricKey: "temperature", UsesMetricUnit: true,
+	}
 	err := NewAlarmClient(w).Dispatch(context.Background(), react.AlarmRequest{
 		Tenant: "acme", Token: "tok-1", DeviceToken: "device-1", AlarmKey: "overheat",
 		RuleID: "p/r1", Edge: runtime.EdgeRaised, OccurredTime: time.Date(2026, 7, 13, 12, 0, 0, 0, time.UTC),
+		DisplaySource: source,
 	})
 	if err != nil {
 		t.Fatalf("dispatch: %v", err)
@@ -48,6 +53,10 @@ func TestAlarmClientPublishesUnderTheRequestToken(t *testing.T) {
 	}
 	if w.tenant != "acme" {
 		t.Fatalf("published under tenant %q, want acme", w.tenant)
+	}
+	got, err := dmcontract.UnmarshalRaiseAlarmRequest(w.payload)
+	if err != nil || got.DisplaySource == nil || *got.DisplaySource != *source {
+		t.Fatalf("display source on the wire: %+v, %v", got, err)
 	}
 }
 

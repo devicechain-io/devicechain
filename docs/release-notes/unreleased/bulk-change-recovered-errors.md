@@ -6,12 +6,12 @@ section: whats-new
 
 ## en
 
-- Bulk changes in the Console show when the last retryable error occurred and mark it as recovered once no lines are waiting to retry. Rate-limit waits appear as pacing. The device-management GraphQL API now serves `BulkChange.lastErrorAt` and `BulkChangeProgress.retrying`.
+- **Bulk change retries in the Console.** The Console shows the last retryable error and its time separately from how many lines are retrying. Each line shows its own retry status. The Console shows rate-limit waits as pacing. The device management GraphQL API adds `BulkChange.lastErrorAt` and `BulkChangeProgress.retrying`.
 
 ## es
 
-- La consola muestra cuándo ocurrió el último error de un cambio masivo y lo marca como superado cuando ya no quedan líneas pendientes de reintento. La espera por el límite de frecuencia aparece como control del ritmo. La API GraphQL de gestión de dispositivos incorpora `BulkChange.lastErrorAt` y `BulkChangeProgress.retrying`.
+- **Reintentos de cambios masivos en la consola.** La consola muestra el último error reintentable y su hora por separado del número de líneas en reintento. Cada línea muestra su propio estado de reintento. La consola distingue las esperas por el límite de frecuencia. La API GraphQL de gestión de dispositivos incorpora `BulkChange.lastErrorAt` y `BulkChangeProgress.retrying`.
 
 ## zh-CN
 
-- 控制台会显示批量变更最近一次可重试错误的发生时间，并在没有行等待重试后将错误标为已恢复。限速等待会显示为速率控制。设备管理 GraphQL API 新增 `BulkChange.lastErrorAt` 和 `BulkChangeProgress.retrying`。
+- **在控制台查看批量变更的重试情况。** 控制台会分别显示最近一次可重试错误及其发生时间，以及正在重试的行数。每行显示各自的重试状态。因限速而等待时，控制台会单独标明。设备管理 GraphQL API 新增 `BulkChange.lastErrorAt` 和 `BulkChangeProgress.retrying`。

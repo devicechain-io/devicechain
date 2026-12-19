@@ -132,10 +132,10 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 和 `bulkChangeEvidenceTrust`，以及 `dcctl bulk-change evidence` 及其子命令、标志和输出。
 按默认的两个次版本规则，自 **v1.16** 起受兼容性保障。参见[签名证据](../guides/bulk-changes.md#signed-evidence)。
 
-在 **v1.14** 中，仪表板公开分享链接加入预览层级：dashboard-management 的 `dashboardShareLinks`
+公开仪表板分享链接于 **v1.14** 推出，两个次版本后自 **v1.16** 起纳入兼容性承诺。覆盖范围包括 dashboard-management 的 `dashboardShareLinks`
 查询及其 `createDashboardShareLink`、`revokeDashboardShareLink` 和 `revokeDashboardShareLinks`
 变更和专用类型、公开查看器页面 `/dash/share.html`，以及公开端点的 `sharedDashboard`、`sharedLatest`
-和 `sharedHistory` 操作。提升条件：**进入预览后经过两个次版本（默认）**。参见
+和 `sharedHistory` 操作。参见
 [公开仪表板分享链接](../user-guide/dashboards.md#public-dashboard-share-links)。
 
 在 **v1.16** 中，快照批量变更能力发现加入预览层级：device-management 的

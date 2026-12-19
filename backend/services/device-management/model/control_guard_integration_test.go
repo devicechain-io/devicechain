@@ -328,12 +328,12 @@ func TestClaimsV20DMFirstPrepareContentionAndPurge(t *testing.T) {
 		require.NoError(t, prepare.Raw("SELECT pg_try_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))", who).Scan(&acquired).Error)
 		require.Equal(t, who != tenant, acquired)
 	}
-	verify := ownerFixture(ctx, 17, 3, control.ModeEnforce)
-	_, err := api.applyControlOwner(ctx, controljournal.ReceiptStaged, []byte("STAGED"), verify)
+	op := ownerFixture(ctx, 17, 3, control.ModeEnforce)
+	err := ownerStep(api, ctx, controljournal.ReceiptStaged, op)
 	require.Equal(t, "55P03", rdb.SQLState(err))
 	require.NoError(t, writer.Rollback().Error)
 	require.NoError(t, prepare.Rollback().Error)
-	_, err = api.applyControlOwner(ctx, controljournal.ReceiptStaged, []byte("STAGED"), verify)
+	err = ownerStep(api, ctx, controljournal.ReceiptStaged, op)
 	require.NoError(t, err)
 	sys := core.WithSystemContext(ctx)
 	db = api.RDB.DB(sys)
@@ -355,18 +355,14 @@ func TestClaimsV20DMFirstPrepareContentionAndPurge(t *testing.T) {
 	completed, err := controlClaimNow(db)
 	require.NoError(t, err)
 	require.NoError(t, tenantpurge.LiftFence(sys, db, plan, tenant, completed, nil))
-	_, err = api.applyControlOwner(ctx, controljournal.ReceiptStaged, []byte("STAGED"), verify)
+	err = ownerStep(api, ctx, controljournal.ReceiptStaged, op)
 	require.ErrorIs(t, err, errControlDeferred)
 	// A new UM incarnation and the actual local erasure epoch must work
 	// even when the recreated tenant reuses the old request and epoch.
-	recreated := func(ctx context.Context, step controljournal.ReceiptKind, env []byte) (controljournal.ActivationProof, []byte, error) {
-		proof, binding, err := verify(ctx, step, env)
-		proof.Incarnation++
-		erased := epoch.UnixMicro()
-		proof.ErasureEpoch = &erased
-		return proof, append(binding, '-', '2'), err
-	}
-	_, err = api.applyControlOwner(ctx, controljournal.ReceiptStaged, []byte("STAGED"), recreated)
+	erased := epoch.UnixMicro()
+	op.Incarnation++
+	op.ErasureEpoch = &erased
+	err = ownerStep(api, ctx, controljournal.ReceiptStaged, op)
 	require.NoError(t, err)
 }
 
@@ -449,7 +445,7 @@ func TestClaimsV20DMConfigurationRevisionGuard(t *testing.T) {
 	require.NoError(t, fence.Exec(`SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))`, tenant).Error)
 	refused(run(marker, insert), "a transition in progress")
 	require.NoError(t, fence.Rollback().Error)
-	_, err := api.applyControlOwner(ctx, controljournal.ReceiptStaged, []byte("STAGED"), ownerFixture(ctx, 18, 4, control.ModeShadow))
+	err := ownerStep(api, ctx, controljournal.ReceiptStaged, ownerFixture(ctx, 18, 4, control.ModeShadow))
 	require.NoError(t, err)
 	refused(run(marker, insert), "a staged transition")
 	activateFixture(t, api, ctx, 18, 4, control.ModeShadow)

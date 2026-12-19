@@ -69,6 +69,7 @@ import {
   OperatorThemeStyles,
   tokenStyle,
   WidgetDensityProvider,
+  WidgetDepthProvider,
   WidgetFrameStyleProvider,
   WidgetSubjectProvider,
   WidgetThemeRootProvider,
@@ -674,9 +675,15 @@ export function DashboardCanvas({
         ref={setPaletteEl}
         data-density={definition.canvas.density ?? DEFAULT_CANVAS_DENSITY}
         data-palette={definition.canvas.palette ?? DEFAULT_CANVAS_PALETTE}
+        data-dc-depth={definition.canvas.depth}
         className={operator ? OPERATOR_THEME_CLASS : undefined}
         style={{
           ...(operator ? { backgroundColor: 'hsl(var(--background))', color: 'hsl(var(--foreground))' } : {}),
+          ...(definition.canvas.depth && {
+            backgroundColor: definition.canvas.background?.color ?? undefined,
+            backgroundImage: definition.canvas.background?.imageUrl ? `url(${definition.canvas.background.imageUrl})` : undefined,
+            backgroundSize: 'cover',
+          }),
           width: '100%',
           maxWidth,
           // The extra room on top is the editor's, not the board's: it is where the selected
@@ -688,8 +695,9 @@ export function DashboardCanvas({
       >
         <div ref={contentRef} style={{ position: 'relative', width: '100%', minHeight: contentHeight }}>
           {operator && <OperatorThemeStyles />}
-          <WidgetThemeRootProvider root={operator ? (paletteEl ?? undefined) : undefined}>
+          <WidgetThemeRootProvider root={operator || definition.canvas.depth ? (paletteEl ?? undefined) : undefined}>
           <WidgetDensityProvider scale={scale}>
+          <WidgetDepthProvider depth={definition.canvas.depth}>
             {ghost && (
               <div
                 data-testid="drag-ghost"
@@ -816,6 +824,7 @@ export function DashboardCanvas({
             >
               {guides}
             </svg>
+          </WidgetDepthProvider>
           </WidgetDensityProvider>
           </WidgetThemeRootProvider>
         </div>
@@ -914,7 +923,7 @@ function AnchorPicker({ value, onPick }: { value: PlacementAnchor; onPick: (anch
           data-testid={`anchor-${anchor}`}
           aria-label={t(ANCHOR_KEYS[anchor])}
           aria-pressed={value === anchor}
-          title={t(ANCHOR_KEYS[anchor])}
+          tooltip={t(ANCHOR_KEYS[anchor])}
           className={cn(
             'h-3.5 w-3.5 min-w-0 rounded-sm border-border p-0',
             value === anchor ? 'bg-primary hover:bg-primary' : 'bg-muted hover:bg-accent',

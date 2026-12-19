@@ -93,8 +93,9 @@ export function AlarmSeverity({ widget, data }: WidgetProps<AlarmStreamState>) {
   const caption = deviceType ? strings.breakdown.ofType(total, deviceType) : strings.breakdown.total(total);
   const listLabel = `${strings.breakdown.label}, ${caption}`;
 
+  const level = counts.CRITICAL > 0 ? 'critical' : counts.MAJOR > 0 ? 'major' : undefined;
   const frame = (
-    <WidgetFrame title={title}>
+    <WidgetFrame title={title} severity={level}>
       <div
         data-alarm-severity="breakdown"
         data-total={total}

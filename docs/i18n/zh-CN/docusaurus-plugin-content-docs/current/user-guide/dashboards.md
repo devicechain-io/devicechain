@@ -30,14 +30,25 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 创建仪表板 {#creating-a-dashboard}
 
-**New dashboard**（新建仪表板）会打开一个抽屉，有两种开始方式。
+**新建仪表板**会打开模板库，其中包含预览、说明和每个模板所需的设备。
 
-<GuideShot id="dashboards-new" alt="New dashboard 抽屉，带有 Token、Name 和 Description 输入框以及 Create dashboard 按钮。下方的“Or start from a template”下提供三个模板：Fleet overview、Device detail 和 Alarms board，每个都有一行描述。" />
+<GuideShot id="dashboards-new" alt="新建仪表板模板库显示带示例数据的布局预览，以及创建空白仪表板的按钮。" />
 
-- **从零开始。** 输入令牌（仪表板的永久 ID），或使用输入框旁的按钮生成一个。令牌是唯一必填项，名称和描述是可选的。输入框会标出已被占用的令牌。选择 **Create dashboard**（创建仪表板），空白仪表板便会打开。
-- **从模板开始。** 在 **Or start from a template**（或从模板开始）下，选择 **Fleet overview**（设备群概览，按严重程度统计的告警数、一张告警表和一台重点设备）、**Device detail**（设备详情，某台设备的最新值、一个仪表、一张遥测图表、位置和告警）或 **Alarms board**（告警看板，整个租户的告警数和告警表）。模板会在下文所述的导入审阅中打开，创建之前先在其中把它绑定到你自己的设备。
+- **从零开始。** 选择**创建空白仪表板**。输入唯一的令牌，作为仪表板的永久 ID。名称和描述为选填项。选择**创建仪表板**即可打开。
+- **从模板开始。** 选择一个模板以打开导入审阅。您可以在这一步绑定设备，也可以先创建草稿，稍后绑定。预览显示示例数据。
 
-模板中的 `temperature` 和 `humidity` 等测量名称只是示例，请在编辑器中改成你的设备实际上报的名称。
+如果设备上报的测量键或单位不同，请在编辑器中调整组件设置。
+
+| 模板 | 设备和测量键 |
+| --- | --- |
+| 设备群概览 | 一台重点设备，提供 `temperature`（°C），位置可选。 |
+| 设备详情 | 一台提供 `temperature`（°C）和 `humidity`（%）的设备，位置可选。 |
+| 告警看板 | 使用租户告警，无需绑定设备。 |
+| 智能楼宇 | 一台室内温控器，提供 `temperature` 和 `setpoint`（°C）以及 `humidity`（%）。 |
+| 能源 | 一台电表，提供 `power_kw`（kW）、累计 `energy_kwh`（kWh）和 `voltage`（V）。 |
+| 冷链 | 一台冷库数据记录仪，提供 `temperature`（°C）和 `battery`（%）。仪表板显示该设备的活动告警。 |
+| 室内空气质量 | 一台监测仪，提供 `co2`（ppm）、`pm25`（µg/m³）和 `humidity`（%）。 |
+| 运维大屏 | 两台需要监控连接状态的设备。告警组件显示租户告警。 |
 
 ## 从设备类型创建仪表板 {#from-a-device-type}
 
@@ -344,17 +355,28 @@ mutation {
 
 ## 公开仪表板分享链接 {#public-dashboard-share-links}
 
-公开仪表板分享链接是 v1.14 的预览功能，通过 API 提供，默认关闭。使用 `dcctl` 时，在
-`--values` 文件中将 `functionalAreas.dashboard-management.shareLinks.tenants` 设为租户令牌的
-YAML 列表，再通过 `dcctl upgrade --values` 应用。请在该文件中保留已有的自定义设置。直接使用 Helm 时，
-也可以通过 `functionalAreas.dashboard-management.extraEnv` 将 `DC_DASHBOARD_SHARE_LINK_TENANTS`
-设为逗号分隔的列表。启用前，请满足[受信任的代理和 TCP 8082 端口要求](../deployment/releases-and-upgrades.md#v1140-before-upgrade)。
+公开仪表板分享链接通过 API 提供，默认关闭（`tenants: []`）。为指定租户启用前，请完成以下配置：
+
+- **租户允许列表。** 将 `functionalAreas.dashboard-management.shareLinks.tenants` 设为租户令牌的
+  YAML 列表，通过 `dcctl upgrade --values` 应用。请保留所有需要沿用的自定义设置和已有的允许列表条目。
+  `functionalAreas.dashboard-management.extraEnv` 中以逗号分隔的
+  `DC_DASHBOARD_SHARE_LINK_TENANTS` 设定优先于 YAML 列表。
+- **可信代理。** 纳入 Gateway 或 Ingress 控制器以及转发客户端地址的上游代理的 CIDR 范围。
+  启用分享链接时，dashboard-management 启动需要这些范围，以便按访问者地址限制请求速率。
+  可在 `dcctl bootstrap` 或 `dcctl upgrade` 时使用 `--trusted-proxies`。
+- **私有 TCP 8082 端口。** 允许 dashboard-management 访问 device-management 和 event-management
+  的 `internal-share` 端口。启用 `networkPolicy.enabled` 时，Chart 允许来自实例命名空间的流量访问此端口。
+  请保持端口私有，并避免在 `extraPorts` 中添加 TCP 8082。
+- **挂载根密钥。** 即使分享链接关闭，dashboard-management 也会挂载专用的 `dci-<id>-root-key`
+  Secret 和完整的 `instance` 配置文档。请保留这两个挂载。自行管理 `dci-<id>-config` 时，
+  请保留其中的 `instance` 条目。服务使用实例根密钥派生分享链接的签名密钥。
+- **恢复备份后。** 重新开放分享链接前，将 `DC_DASHBOARD_SHARE_LINK_EPOCH` 改为新值
+  （例如原值为 `1` 时改为 `2`），使恢复的备份中的链接失效。通过
+  `functionalAreas.dashboard-management.extraEnv` 设置，并将更改应用到所有 dashboard-management Pod。
 
 租户管理员可以为已共享该仪表板的客户创建只读链接。任何持有链接的人都可以打开
 `/dash/share.html#<credential>`，无需登录即可查看仪表板和链接允许查看的设备读数。参见
 [打开公开分享链接](./viewing-dashboards-in-dash.md#opening-a-public-share-link)。
-
-仅在升级到 v1.14 已在所有 Pod 上完成之后再开启分享链接，不要在同一次升级中开启：v1.13 的 dashboard-management Pod 重新保存仪表板受众时可能悄悄使其链接失效。
 
 发布新版本后，现有链接仍然有效。每个链接继续显示创建时对应的版本。要让访问者看不到某个组件，请用 `revokeDashboardShareLink` 撤销旧链接，发布移除了该组件的版本，再用 `createDashboardShareLink` 创建新链接。
 

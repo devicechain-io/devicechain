@@ -462,7 +462,7 @@ describe('saving from the canvas', () => {
     await settled();
 
     fireEvent.click(screen.getByRole('button', { name: 'node condition' }));
-    fireEvent.click(screen.getByTitle('Remove node'));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove node' }));
     addNode('Threshold');
     await settled();
     fireEvent.click(saveBtn());

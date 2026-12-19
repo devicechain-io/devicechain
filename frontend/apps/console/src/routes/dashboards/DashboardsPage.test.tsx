@@ -7,7 +7,7 @@
 // member without it must not be shown a button whose only outcome is an error.
 
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   scope: [] as string[],
   toast: vi.fn(),
   getDashboard: vi.fn(),
+  createDashboard: vi.fn(),
   shareDashboard: vi.fn(),
 }));
 
@@ -29,7 +30,7 @@ vi.mock('@/lib/api/dashboards', () => ({
     results: [{ token: 'ops', name: 'Ops', description: null, updatedAt: '2026-10-10T00:00:00Z' }],
     pagination: { pageNumber: 1, pageSize: 25, totalRecords: 1 },
   })),
-  createDashboard: vi.fn(),
+  createDashboard: h.createDashboard,
   deleteDashboard: vi.fn(),
   getDashboard: h.getDashboard,
   getDashboardSharing: vi.fn(async () => ({ customers: ['acme'], groups: ['north'] })),
@@ -54,13 +55,32 @@ import { GraphQLRequestError } from '@devicechain/client';
 
 import DashboardsPage from './DashboardsPage';
 
-function renderPage() {
+function renderPage(at = '/dashboards') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[at]}>
       <DashboardsPage />
     </MemoryRouter>,
   );
 }
+
+describe('dashboard creation link', () => {
+  it('opens the ordinary blank create form without writing', async () => {
+    h.authorities = ['dashboard:read', 'dashboard:write'];
+    renderPage('/dashboards?new=1');
+    const gallery = await screen.findByRole('dialog', { name: 'New dashboard' });
+    fireEvent.click(within(gallery).getByRole('button', { name: 'Start with a blank dashboard' }));
+    const form = await screen.findByRole('dialog', { name: 'Start with a blank dashboard' });
+    expect(form.querySelector('input')?.value).toBe('');
+    expect(h.createDashboard).not.toHaveBeenCalled();
+  });
+
+  it('does not open the form for a reader', async () => {
+    h.authorities = ['dashboard:read'];
+    renderPage('/dashboards?new=1');
+    await screen.findByText('Ops');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
 
 afterEach(() => {
   cleanup();
@@ -156,4 +176,25 @@ describe('DashboardsPage for a customer user', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Save sharing' }));
     expect(await screen.findByText(/a chosen group is no longer an access scope/)).toBeTruthy();
   });
+});
+
+it('opens a gallery card in the same import review used by uploaded definitions', async () => {
+  h.authorities = ['dashboard:read', 'dashboard:write'];
+  h.getDashboard.mockResolvedValue(null);
+  renderPage();
+  fireEvent.click(screen.getByRole('button', { name: 'New dashboard' }));
+  const gallery = await screen.findByRole('dialog', { name: 'New dashboard' });
+  const cards = within(gallery).getAllByRole('listitem');
+  expect(cards).toHaveLength(8);
+  for (const card of cards) {
+    expect(card.querySelector('img[loading="lazy"]')?.getAttribute('src') ?? '').toMatch(/\/dashboard-templates\/[\w-]+-(light|dark)\.webp$/);
+  }
+  const energy = within(gallery).getByRole('button', {
+    name: 'Energy',
+    description: /Track power demand.*One electricity meter/,
+  });
+  fireEvent.click(energy);
+  const review = await screen.findByRole('dialog', { name: 'Import dashboard' });
+  expect((await within(review).findByLabelText('Name') as HTMLInputElement).value).toBe('Energy');
+  expect(within(review).getByRole('button', { name: 'Create draft' })).toBeTruthy();
 });

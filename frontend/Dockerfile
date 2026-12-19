@@ -47,6 +47,7 @@ COPY package.json package-lock.json ./
 COPY apps/console/package.json apps/console/
 COPY apps/dashboard/package.json apps/dashboard/
 COPY apps/fleet/package.json apps/fleet/
+COPY apps/widget-lab/package.json apps/widget-lab/
 COPY apps/board-replay/package.json apps/board-replay/
 COPY apps/host-widgets/package.json apps/host-widgets/
 COPY packages/brand/package.json packages/brand/
@@ -57,10 +58,8 @@ COPY packages/widgets/package.json packages/widgets/
 RUN npm ci
 
 COPY . .
-# Root `build` builds the two apps (`tsc --noEmit && vite build`): the console
-# (served at /) and the dashboard app (served at /dash, base '/dash/'). Each app's
-# `prebuild` compiles the publishable packages first — the apps consume their
-# `dist`, not their sources — so this one command still covers the whole tree.
+# The workspace build includes the console, dashboard and fleet bundles.
+# Apps consuming publishable packages build those dependencies in prebuild.
 # The generated GraphQL client under apps/console/src/gql is committed, so no
 # codegen step is needed here. Output lands at apps/<app>/dist.
 RUN npm run build
@@ -76,4 +75,7 @@ FROM nginxinc/nginx-unprivileged:1.31-alpine@sha256:b5047b9b76845eac124358373c68
 COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/apps/console/dist /usr/share/nginx/html
 COPY --from=build /app/apps/dashboard/dist /usr/share/nginx/html/dash
+# Only the fleet chart copies this tree into the provider. Keep it outside
+# nginx's web root so ordinary instance consoles cannot serve it.
+COPY --from=build /app/apps/fleet/dist /opt/devicechain/fleet
 EXPOSE 8080

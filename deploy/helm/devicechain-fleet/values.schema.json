@@ -62,7 +62,29 @@
         "issuer": { "type": "string", "pattern": "^$|^[^\\s]+$" },
         "databaseSecretName": { "$ref": "#/definitions/optionalSecretName" },
         "authSecretName": { "$ref": "#/definitions/optionalSecretName" },
-        "tlsSecretName": { "$ref": "#/definitions/optionalSecretName" }
+        "tlsSecretName": { "$ref": "#/definitions/optionalSecretName" },
+        "console": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["origin", "clientId", "frontendDigest"],
+          "properties": {
+            "replicasReady": { "type": "boolean" },
+            "keySecretName": { "$ref": "#/definitions/optionalSecretName", "minLength": 1 },
+            "previousKeySecretName": { "$ref": "#/definitions/optionalSecretName", "minLength": 1 },
+            "origin": { "type": "string", "pattern": "^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$", "not": { "pattern": ":443$" } },
+            "external": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["issuer", "clientId"],
+              "properties": {
+                "issuer": { "type": "string", "pattern": "^https://[^\\s/?#@]+(/[^\\s?#]*)?$" },
+                "clientId": { "type": "string", "pattern": "^[^\\s]+$" }
+              }
+            },
+            "clientId": { "type": "string", "pattern": "^[^\\s]+$" },
+            "frontendDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+          }
+        }
       },
       "if": { "properties": { "enabled": { "const": true } } },
       "then": {

@@ -264,6 +264,30 @@ function CanvasSettings({
           className="h-9 w-36"
         />
       </div>
+      <div className="flex items-center gap-2">
+        <label htmlFor="board-look" className="text-sm text-muted-foreground">{t('workspaceLook')}</label>
+        <Combobox
+          id="board-look"
+          options={[
+            // The values are stored look settings. The labels are translated.
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'flat', label: t('workspaceLookFlat') },
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'solid', label: t('workspaceLookDepth') },
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'glass', label: t('workspaceLookGlass') },
+          ]}
+          value={definition.canvas.depth ?? 'flat'}
+          onChange={(value) => {
+            const canvas = { ...definition.canvas };
+            if (value === 'solid' || value === 'glass') canvas.depth = value;
+            else delete canvas.depth;
+            commit({ ...definition, canvas }, 'look');
+          }}
+          allowClear={false}
+          className="h-9 w-40"
+        />
+      </div>
     </div>
   );
 }
@@ -992,7 +1016,8 @@ export function DashboardWorkspace({
         aria-pressed={preview}
         data-shot="dashboard-preview"
         onClick={() => setPreview((p) => !p)}
-        title={t('workspacePreviewHint')}
+        tooltip={t('workspacePreviewHint')}
+        tooltipOnTouch
       >
         <FlaskConical size={14} /> {t('workspacePreview')}
       </Button>
@@ -1053,7 +1078,7 @@ export function DashboardWorkspace({
           onClick={undo}
           disabled={!history.canUndo}
           aria-label={t('workspaceUndo')}
-          title={t('workspaceUndoHint')}
+          tooltip={t('workspaceUndoHint')}
           data-testid="undo"
         >
           <Undo2 size={14} />
@@ -1064,14 +1089,14 @@ export function DashboardWorkspace({
           onClick={redo}
           disabled={!history.canRedo}
           aria-label={t('workspaceRedo')}
-          title={t('workspaceRedoHint')}
+          tooltip={t('workspaceRedoHint')}
           data-testid="redo"
         >
           <Redo2 size={14} />
         </Button>
       </div>
       <AddWidgetMenu registry={registry} onAdd={addWidgetOfType} />
-      <Button variant="outline" size="sm" onClick={pasteFromToolbar} title={t('workspacePasteHint')} data-testid="paste">
+      <Button variant="outline" size="sm" onClick={pasteFromToolbar} tooltip={t('workspacePasteHint')} tooltipOnTouch data-testid="paste">
         <ClipboardPaste size={14} /> {t('workspacePaste')}
       </Button>
       {layoutBlocked && (
@@ -1079,7 +1104,8 @@ export function DashboardWorkspace({
           variant="outline"
           size="sm"
           onClick={fitLimits}
-          title={t('layoutFitToLimitsHint')}
+          tooltip={t('layoutFitToLimitsHint')}
+          tooltipOnTouch
           data-testid="fit-to-limits"
         >
           {t('layoutFitToLimits')}
@@ -1104,7 +1130,7 @@ export function DashboardWorkspace({
   }
 
   return (
-    <>
+    <div className="contents" data-console-shortcuts={mode === 'edit' ? 'editor' : undefined}>
     <PageShell
       title={heading}
       titleAdornment={displayName ? <CopyToken value={token} /> : undefined}
@@ -1235,6 +1261,7 @@ export function DashboardWorkspace({
               // onto the next when both take the same datasource branch.
               key={selected.id}
               widget={selected}
+              depth={working.canvas.depth !== undefined}
               registry={registry}
               datasource={resolveConcrete(working, selected)}
               slotName={widgetSlotName(selected)}
@@ -1374,6 +1401,6 @@ export function DashboardWorkspace({
       onFitToLimits={fitLimits}
       registry={registry}
     />
-    </>
+    </div>
   );
 }

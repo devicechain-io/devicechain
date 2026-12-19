@@ -309,6 +309,10 @@ type PopulationSpec struct {
 type InstanceSpec struct {
 	Token      string
 	ExternalId string
+	// Name is the device's display name, written when the device is created: what an end user
+	// sees in a picker or a table instead of the token. Empty leaves the device unnamed, as every
+	// scenario's devices were before this field existed. It is not converged on a re-run.
+	Name string
 	// Areas are the area tokens the device is assigned to, in order. A device may be
 	// assigned to several (a floor and the building that holds it), and every one is a
 	// tracked anchor on its events.
@@ -372,6 +376,7 @@ type Assignment struct {
 type DeviceInstance struct {
 	Token           string
 	ExternalId      string
+	Name            string
 	DeviceTypeToken string
 	CredentialToken string
 	CredentialId    string
@@ -700,6 +705,7 @@ func (m SimManifest) Expand(seed int64) []DeviceInstance {
 				instances = append(instances, DeviceInstance{
 					Token:           in.Token,
 					ExternalId:      in.ExternalId,
+					Name:            in.Name,
 					DeviceTypeToken: pop.OfType,
 					CredentialToken: credToken,
 					CredentialId:    credId,

@@ -304,7 +304,7 @@ test-sleep backend/services/device-management/processor/placement_hold_cases_tes
 test-sleep backend/services/device-management/processor/placement_hold_expiry_test.go TestAHeldSourceExpiresAfterTheMaximumAge 3
 test-sleep backend/services/device-management/processor/placement_hold_expiry_test.go TestTheMaximumAgeRunsFromTheFirstHold 1
 test-sleep backend/services/device-management/processor/raise_alarm_lanes_test.go TestRaiseAlarmLanesStopLeavesQueuedEdgesUnacked 1
-test-sleep backend/services/device-management/processor/raise_alarm_lanes_test.go laneApi.ApplyAlarmContributorEdge 1
+test-sleep backend/services/device-management/processor/raise_alarm_lanes_test.go laneApi.ApplyRaiseAlarmRequest 1
 test-sleep backend/services/device-management/processor/raise_alarm_throughput_integration_test.go delayPublisher.PublishAlarmEvent 1
 test-sleep backend/services/device-management/processor/resolve_read_ahead_test.go holdingPool.around 1
 test-sleep backend/services/device-management/processor/resolve_read_ahead_test.go slowKV.Get 1

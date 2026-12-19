@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- Future activation proofs will use a signing key of their own, so JWT rotation no longer determines how long they can be verified. The upgrade creates no key: the first activation will. The existing instance root-key escrow will cover it. Activation enforcement remains disabled.
+- **Signing keys for control records.** Control enforcement is switched off in this release. The upgrade creates no signing key for activation records. A dedicated key will allow future records to be verified independently of JWT key rotation.
 
 ## es
 
-- Las futuras pruebas de activación usarán su propia clave de firma, por lo que la rotación de JWT ya no determina durante cuánto tiempo se pueden verificar. La actualización no crea ninguna clave: lo hará la primera activación. La custodia existente de la clave raíz de la instancia la cubrirá. La aplicación de las reglas de activación sigue deshabilitada.
+- **Claves de firma para los registros de control.** Esta versión no aplica las reglas de control. La actualización no crea ninguna clave para firmar los registros de activación. Una clave propia permitirá verificar futuros registros aunque roten las claves de JWT.
 
 ## zh-CN
 
-- 未来的激活证明将使用独立的签名密钥，因此 JWT 密钥轮换不再决定这些证明的可验证期限。升级不会创建密钥，首次激活时才会创建。现有的实例根密钥托管机制将涵盖该密钥。激活强制执行仍处于禁用状态。
+- **控制记录的签名密钥。** 本版本不强制执行控制规则，升级时也不会创建用于签署启用记录的密钥。未来使用专用密钥后，即使 JWT 密钥轮换，仍可验证这些记录。

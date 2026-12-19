@@ -113,26 +113,40 @@ func StockCatalog(buildRelease string) (ResolveAreas, error) {
 	if err := checkBuildRelease(buildRelease); err != nil {
 		return nil, err
 	}
+	return releaseResolver(buildRelease), nil
+}
+
+var errCandidateMismatch = fmt.Errorf("candidate catalog does not match the recorded release: %w", ErrUnknownRelease)
+
+// A candidate's compiled table describes only that exact candidate. In
+// particular it cannot vouch for the eventual final or a sibling candidate.
+func releaseResolver(buildRelease string) ResolveAreas {
+	base, _, _ := strings.Cut(buildRelease, "-")
 	build := BuildCatalog(buildRelease)
 	current := version.MustParseSemantic(buildRelease)
 	return func(release, profile string, extra []string) ([]string, error) {
 		if release == buildRelease {
 			return build(release, profile, extra)
 		}
-		// The v1.15.0 and v1.16.0 tags shipped exactly v1.14.0's profiles and
-		// hard dependencies. Reuse that snapshot only for earlier releases.
+		// The v1.15.0, v1.16.0 and v1.17.0 tags ship exactly v1.14.0's profiles
+		// and hard dependencies. Reuse that snapshot only for exact earlier
+		// releases. A release joins this list only once its tag exists and its
+		// tables have been compared: an untagged version has nothing to compare.
 		switch release {
-		case "v1.15.0", "v1.16.0":
-			if !current.GreaterThan(version.MustParseSemantic(release)) {
-				return nil, ErrUnknownRelease
+		case "v1.15.0", "v1.16.0", "v1.17.0":
+			if current.GreaterThan(version.MustParseSemantic(release)) {
+				release = "v1.14.0"
 			}
-			release = "v1.14.0"
 		}
 		if prior, ok := priorCatalogs[release]; ok {
 			return prior.resolve(profile, extra)
 		}
+		recordedBase, _, _ := strings.Cut(release, "-")
+		if current.PreRelease() != "" && recordedBase == base {
+			return nil, errCandidateMismatch
+		}
 		return nil, ErrUnknownRelease
-	}, nil
+	}
 }
 
 func checkBuildRelease(release string) error {

@@ -204,14 +204,14 @@ export function TierForm({
                 value: '',
                 label: <SwatchCheck />,
                 ariaLabel: t('noColorLabel'),
-                title: t('noColorLabel'),
+                tooltip: t('noColorLabel'),
                 className: swatchClass(''),
               },
               ...(palette ?? []).map((c) => ({
                 value: c,
                 label: <SwatchCheck />,
                 ariaLabel: c,
-                title: c,
+                tooltip: c,
                 className: swatchClass(c),
               })),
             ]}

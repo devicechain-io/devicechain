@@ -120,7 +120,7 @@ function AlarmCycle({ row, window, words }: { row: AlarmRow; window: RangeWindow
     return iso && at >= from && at <= to ? [{ label, iso, at }] : [];
   }).sort((a, b) => a.at - b.at);
   return <li style={{ marginBlock: spaceVar(2) }}>
-    <strong>{row.alarmKey}</strong>
+    <strong title={row.alarmKey}>{row.alarmName?.trim() || row.alarmKey}</strong>
     <div aria-hidden="true" style={trackStyle}>
       <span style={{ position: 'absolute', top: '50%', height: 2, background: css('foreground'), left: position(Math.max(raisedAt, from)), right: position(from + to - Math.min(to, clearedAt)) }} />
       {milestones.map(({ label, at }) => <span key={label} style={{ ...markStyle, left: position(at), background: css('foreground') }} />)}

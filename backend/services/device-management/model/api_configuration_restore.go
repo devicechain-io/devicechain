@@ -217,6 +217,9 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			writes = append(writes, configurationWrite{request: request, removed: removed, at: now})
 			changed = append(changed, change.Key)
 		}
+		// Only actual writes count. An unchanged attribute can still be
+		// new to the device when the profile or the revision has moved.
+		admit := api.prepareConfigurationAdmission(tx, deviceId, control.Effect{Stamp: stamp, Kind: control.KindDirect}, changed)
 		// Group membership is recomputed once every attribute row is written, not between
 		// them: a recompute between two row writes would hold membership rows while waiting
 		// for the next attribute row, the reverse of the order a concurrent single attribute
@@ -231,12 +234,6 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			}
 		}
 
-		// With no attribute to change, the patch above asked nothing of the claims check, but a
-		// device whose revision is behind still gets a new one.
-		var admit configurationAdmission
-		if len(changed) == 0 {
-			admit = api.prepareConfigurationAdmission(tx, deviceId)
-		}
 		if err := lockDeviceConfiguration(ctx, tx, deviceId); err != nil {
 			return err
 		}
@@ -264,12 +261,14 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			if err != nil {
 				return err
 			}
-			// Nothing to mint, and an empty first document tells the device nothing new.
-			if (latest == nil && document == "{}") || (latest != nil && latest.Digest == doc.Digest) {
+			// With nothing written, an empty first document tells the device nothing new.
+			if len(changed) == 0 && latest == nil && document == "{}" {
 				return nil
 			}
-			if err := admit(tx, doc, latest); err != nil {
-				return err
+			if latest == nil || latest.Digest != doc.Digest {
+				if err := admit(tx, doc, latest); err != nil {
+					return err
+				}
 			}
 		}
 		rev, isNew, err := mintConfigurationRevision(tx, deviceId, doc, versionId, configurationActor(ctx))

@@ -16,7 +16,7 @@ DeviceChain es una reconstrucción desde cero de la plataforma SiteWhere. Conser
 
 Cuando a un camión le queda menos del 15 % de combustible, DeviceChain lo manda a repostar sin que nadie tenga que intervenir. Después, otro camión empieza a perder presión en un neumático, y esta vez es un operador quien decide adónde va.
 
-<YouTubeLite id="VMoWwXf4IAI" title="DeviceChain en una cantera simulada: un camión con poco combustible y una alarma de neumático" />
+<YouTubeLite id="O10OgjK8fLw" title="Un camión se arregló solo. El otro esperó un sí." />
 
 ## Por qué DeviceChain
 
