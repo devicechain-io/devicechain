@@ -84,8 +84,10 @@ func main() {
 		"harborpulse: wall time one compressed sim day takes, at least 24m (0 keeps the scenario's own 24m day). "+
 			"The rules' windows are wall time, so a longer day stretches every beat and a shorter one is refused")
 	defects := flag.String("scenario-defect", envOr("DC_SIM_SCENARIO_DEFECT", ""),
-		"harborpulse: comma-separated planted defects, each breaking one thing the day demonstrates so a "+
-			"verifier can be shown to fail ("+strings.Join(sim.HarborpulseDefects(), ", ")+"). Never for a demo")
+		"comma-separated scenario defects: harborpulse ("+strings.Join(sim.HarborpulseDefects(), ", ")+
+			"); drone-race (missed-gate, reversed-gate, jitter, duplicates, dropout)")
+	raceStart := flag.String("race-start", "", "drone-race: explicit RFC3339 fix-time epoch")
+	raceOutput := flag.String("race-output", "", "drone-race: new directory for telemetry.ndjson and truth.json")
 	externalPlane := flag.Bool("external-device-plane", envBoolOr("DC_SIM_EXTERNAL_DEVICE_PLANE", false),
 		"an EXTERNAL client (e.g. a Unity player) is the device plane: provision and converge the "+
 			"tenant, then idle with the control API and presentation page only -- no telemetry is "+
@@ -225,7 +227,9 @@ func main() {
 	if *dayLength < 0 {
 		log.Fatal().Dur("dayLength", *dayLength).Msg("--day-length is negative")
 	}
-	if err := run(*handshakePath, *bind, *port, load, scenario, *noFarEnd, devicePlane{play: *playDevices, publishLog: *publishLog, external: *externalPlane}, otaOpts); err != nil {
+	plane := devicePlane{play: *playDevices, publishLog: *publishLog, external: *externalPlane,
+		raceStart: *raceStart, raceOutput: *raceOutput}
+	if err := run(*handshakePath, *bind, *port, load, scenario, *noFarEnd, plane, otaOpts); err != nil {
 		log.Fatal().Err(err).Msg("dc-simulator exited")
 	}
 }
@@ -291,7 +295,8 @@ type devicePlane struct {
 	play       bool
 	publishLog string
 	// external: an outside client is the device plane (--external-device-plane).
-	external bool
+	external              bool
+	raceStart, raceOutput string
 }
 
 func run(handshakePath, bind, port string, load sim.Load, scenario sim.ScenarioOptions, noFarEnd bool, plane devicePlane, otaOpts *otafleet.Options) error {
@@ -317,6 +322,19 @@ func run(handshakePath, bind, port string, load sim.Load, scenario sim.ScenarioO
 	// Before anything reads the manifest: a defect may change it.
 	if err := sim.ConfigureScenario(driver, scenario); err != nil {
 		return err
+	}
+	if manifestId == sim.DroneRaceManifestID {
+		if plane.play || plane.external || otaOpts != nil {
+			return fmt.Errorf("drone-race requires its built-in device plane and does not support --ota")
+		}
+		start, err := sim.DroneRaceStart(plane.raceStart, load)
+		if err != nil {
+			return err
+		}
+		return runDroneRace(hs, driver, load, start, plane.raceOutput)
+	}
+	if plane.raceStart != "" || plane.raceOutput != "" {
+		return fmt.Errorf("--race-start and --race-output require a drone-race handshake")
 	}
 	if len(scenario.Defects) > 0 {
 		log.Warn().Strs("defects", scenario.Defects).Str("manifestId", manifestId).
