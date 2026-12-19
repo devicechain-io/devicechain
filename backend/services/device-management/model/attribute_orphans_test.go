@@ -153,7 +153,7 @@ func TestAttributeOrphanSweepMixedCandidatesSQLite(t *testing.T) {
 				return err
 			}
 			var err error
-			removed, err = deleteAttributeOrphanBatch(tx, "entity_attributes")
+			removed, err = deleteAttributeOrphanBatch(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), "entity_attributes")
 			return err
 		}))
 		require.Equal(t, want, removed)

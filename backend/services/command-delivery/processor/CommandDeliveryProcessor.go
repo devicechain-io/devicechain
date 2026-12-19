@@ -164,6 +164,7 @@ type CommandDeliveryProcessor struct {
 	CommandResponsesReader   messaging.MessageReader
 	DeviceCommandsWriter     messaging.MessageWriter
 	Api                      model.CommandDeliveryApi
+	BrokerHandoff            *BrokerHandoff
 
 	// Nil uses the API's advisory lock; tests can run the pass on SQLite.
 	reconcileLock func(context.Context, func() error) (bool, error)
@@ -862,6 +863,12 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	// Retain tenant values and the writer's own publish bound during shutdown.
 	tenantCtx := core.WithTenant(ctx, cmd.TenantId)
 	tenantCtx = context.WithoutCancel(tenantCtx)
+	if control.Enforced {
+		handled, err := cproc.brokerDispatch(model.WithDispatchRoute(tenantCtx, string(path)), cmd, route)
+		if handled || err != nil {
+			return err
+		}
+	}
 	// Published to the TARGET DEVICE's subject, not the tenant's. Before this, every
 	// command went to one tenant-wide subject that every device in the tenant was
 	// granted to subscribe to, so isolation between devices rested entirely on each
@@ -893,17 +900,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	// dispatch it was given, so a request still in redelivery cannot park a row that has
 	// since been re-claimed and run. Marshalling before the claim would have nothing to
 	// name. (See model.Command.DispatchNonce.)
-	envelope := deliveryEnvelope{
-		Token:         cmd.Token,
-		DeviceToken:   cmd.DeviceToken,
-		Name:          cmd.Name,
-		DispatchNonce: nonce,
-	}
-	if cmd.Payload != nil {
-		raw := json.RawMessage(*cmd.Payload)
-		envelope.Payload = &raw
-	}
-	value, err := json.Marshal(envelope)
+	msg, err := cproc.commandMessage(cmd, nonce, route)
 	if err != nil {
 		// The claim is already placed, so a marshal failure must undo it rather than
 		// leave a row reading SENT for a command no transport will ever see.
@@ -916,12 +913,6 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 			"Could not release a command whose envelope would not marshal.")
 		return err
 	}
-	msg := messaging.Message{
-		Key:     []byte(cmd.Token),
-		Value:   value,
-		Headers: cproc.dispatchHeaders(cmd, route),
-	}
-
 	// MQTT hands off here. The downlink adapters additionally confirm the
 	// envelope nonce immediately before sending to their transport.
 	var handoffErr error
@@ -949,6 +940,28 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	}
 	cproc.DeviceCommandsWriter.HandleResponse(nil)
 	return nil
+}
+
+func (cproc *CommandDeliveryProcessor) commandMessage(cmd *model.Command, nonce string, route routing) (messaging.Message, error) {
+	envelope := deliveryEnvelope{
+		Token:         cmd.Token,
+		DeviceToken:   cmd.DeviceToken,
+		Name:          cmd.Name,
+		DispatchNonce: nonce,
+	}
+	if cmd.Payload != nil {
+		raw := json.RawMessage(*cmd.Payload)
+		envelope.Payload = &raw
+	}
+	value, err := json.Marshal(envelope)
+	if err != nil {
+		return messaging.Message{}, err
+	}
+	return messaging.Message{
+		Key:     []byte(cmd.Token),
+		Value:   value,
+		Headers: cproc.dispatchHeaders(cmd, route),
+	}, nil
 }
 
 // refusedForDisabled reports whether a refused claim was refused because the command's device is

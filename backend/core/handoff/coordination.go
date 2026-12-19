@@ -61,6 +61,8 @@ type Producer struct {
 // ReserveRequest, Send, Settlement and Binding to CD, which alone issues
 // Reservation, Authorization and Status to the corresponding holder. The
 // reconciler sends AttemptQuery and Reconciliation to CD and gets a Status.
+// Discovery uses OpInspect and OpStatus with distinct list bodies, and an
+// AttemptQuery to ReviewBegin is answered by a BeginReview under OpStatus.
 type Operation string
 
 const (
@@ -81,6 +83,8 @@ const (
 // WorkloadReconciler is the only workload certified for OpInspect and
 // OpReconcile, and is certified for nothing else. It never sends a command.
 // No sender, CD or DM process may hold it, nor a replacement of the holder.
+// Its service token carries command:reconcile and nothing else. command:claim,
+// the senders' authority, opens no recovery call, and the reverse.
 const WorkloadReconciler = "dispatch-reconciler"
 
 // Certification is signed by user-management's local issuer after verifying
@@ -114,7 +118,7 @@ type Certification struct {
 // idempotent. Missing, conflicting, stale or unknown evidence fails closed.
 type Envelope[T interface {
 	Intent | Drained | Decision | ReserveRequest | Reservation | Send | Authorization | Settlement | Binding | Status |
-		AttemptQuery | Reconciliation
+		AttemptQuery | Reconciliation | ListUnresolvedRequest | ListUnresolvedReply | BeginReview
 }] struct {
 	Certificate Certification
 	IssuedAt    time.Time

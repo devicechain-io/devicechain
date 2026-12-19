@@ -1,0 +1,100 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package messaging
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/nats-io/nats.go"
+)
+
+// CommandSendWriter prepares a per-device broker handoff before BeginSend.
+// The returned callback is invoked inside the consumed authorization.
+type CommandSendWriter interface {
+	PrepareDeviceSend(context.Context, string, Message) (handoff.Digest,
+		func(time.Duration) (handoff.Outcome, handoff.Digest, error), error)
+}
+
+func (w *natsWriter) PrepareDeviceSend(ctx context.Context, deviceToken string, msg Message) (handoff.Digest,
+	func(time.Duration) (handoff.Outcome, handoff.Digest, error), error) {
+	if w.suffix != streams.DeviceCommands {
+		return handoff.Digest{}, nil, errors.New("messaging: guarded send requires the device commands writer")
+	}
+	if err := core.ValidateToken(deviceToken); err != nil {
+		return handoff.Digest{}, nil, err
+	}
+	conn := w.nmgr.nc
+	if conn == nil || conn.Opts.ReconnectBufSize >= 0 {
+		return handoff.Digest{}, nil, errors.New("messaging: guarded send requires a connection without a reconnect buffer")
+	}
+	subject, err := w.nmgr.tenantSubject(ctx, w.suffix, deviceToken)
+	if err != nil {
+		return handoff.Digest{}, nil, err
+	}
+	if err := w.nmgr.publishBackpressure(ctx, w.suffix); err != nil && !bypassesBackpressure([]Message{msg}) {
+		w.nmgr.countRoutedRefused(ctx, w.suffix, 1)
+		return handoff.Digest{}, nil, err
+	}
+	stream := StreamName(w.nmgr.Microservice.InstanceId, w.suffix)
+	nm := natsMsg(subject, msg)
+	nm.Data = bytes.Clone(nm.Data)
+	nm.Header.Set("Nats-Expected-Stream", stream)
+	// Hash the immutable application message. NATS supplies the request-reply
+	// inbox and framing when sending this exact subject, headers and data.
+	encoded, err := json.Marshal(nm)
+	if err != nil {
+		return handoff.Digest{}, nil, err
+	}
+
+	var used atomic.Bool
+	send := func(remaining time.Duration) (handoff.Outcome, handoff.Digest, error) {
+		deadline := time.Now().Add(remaining)
+		if !used.CompareAndSwap(false, true) {
+			return handoff.Indeterminate, handoff.Digest{}, errors.New("messaging: guarded publish already used")
+		}
+		if remaining <= 0 || !conn.IsConnected() {
+			return handoff.DefinitiveNoSend, sha256.Sum256([]byte("broker request not started")),
+				errors.New("messaging: guarded publish could not start")
+		}
+		// Start permission and the PubAck wait are separate. Check the start
+		// deadline at the request boundary, then allow the normal ACK budget.
+		pctx, _, cancel := publishContext(ctx)
+		defer cancel()
+		if pctx.Err() != nil || !time.Now().Before(deadline) {
+			return handoff.DefinitiveNoSend, sha256.Sum256([]byte("broker request not started")), context.DeadlineExceeded
+		}
+		start := time.Now()
+		ack, err := conn.RequestMsgWithContext(pctx, nm)
+		w.nmgr.metrics.observePublish(w.nmgr.publishMetricSuffix(subject, w.suffix), publishModeSync, time.Since(start))
+		if err != nil {
+			return handoff.Indeterminate, handoff.Digest{}, err
+		}
+		var pubAck struct {
+			nats.PubAck
+			Error *nats.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(ack.Data, &pubAck); err != nil {
+			return handoff.Indeterminate, handoff.Digest{}, fmt.Errorf("messaging: invalid broker PubAck: %w", err)
+		}
+		if pubAck.Error != nil {
+			return handoff.Indeterminate, handoff.Digest{}, pubAck.Error
+		}
+		if pubAck.Stream != stream || pubAck.Sequence == 0 || pubAck.Duplicate {
+			return handoff.Indeterminate, handoff.Digest{}, errors.New("messaging: broker PubAck does not confirm this publication")
+		}
+		w.nmgr.noteRoutedPublish(ctx, w.suffix, wireSize(nm))
+		return handoff.ConfirmedHandoff, sha256.Sum256(ack.Data), nil
+	}
+	return sha256.Sum256(encoded), send, nil
+}

@@ -606,7 +606,7 @@ func (h *reservationHarness) SettleDispatch(ctx context.Context, s handoff.Envel
 		h.settleLost = false
 		return handoff.Envelope[handoff.Status]{}, errors.New("lost settlement reply")
 	}
-	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: h.attempt, State: h.state, Nonce: h.statusNonce}}, nil
+	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: h.attempt, State: h.state, Disposition: dispositionFor(h.state), Nonce: h.statusNonce}}, nil
 }
 
 func (*reservationHarness) SignStatusQuery(_ context.Context, b handoff.Binding) (handoff.Envelope[handoff.Binding], error) {
@@ -619,7 +619,7 @@ func (*reservationHarness) VerifyStatus(context.Context, handoff.Envelope[handof
 
 func (h *reservationHarness) GetDispatchAttempt(_ context.Context, _ handoff.Envelope[handoff.Binding]) (handoff.Envelope[handoff.Status], error) {
 	h.statusReads++
-	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: h.attempt, State: h.state}}, nil
+	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: h.attempt, State: h.state, Disposition: dispositionFor(h.state)}}, nil
 }
 
 func (h *reservationHarness) Save(_ context.Context, signed handoff.Envelope[handoff.Settlement]) error {
@@ -631,6 +631,14 @@ func (h *reservationHarness) Complete(_ context.Context, got handoff.Envelope[ha
 	require.Equal(h.t, h.outbox[0], got)
 	h.outbox = h.outbox[1:]
 	return nil
+}
+
+// dispositionFor is the disposition CD signs beside a state: every status carries one.
+func dispositionFor(s handoff.AttemptState) handoff.Disposition {
+	if s == handoff.HandedOff {
+		return handoff.Disposition{Kind: handoff.Confirmed}
+	}
+	return handoff.Disposition{Kind: handoff.NoHandoff}
 }
 
 func datagramHash(datagrams [][]byte) handoff.Digest {

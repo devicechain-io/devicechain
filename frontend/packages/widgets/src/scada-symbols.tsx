@@ -19,7 +19,7 @@
 import { css } from '@devicechain/widget-sdk';
 import { useId, type ComponentType, type ReactNode } from 'react';
 
-import type { FlowDirection, ScadaState, ScadaSymbol } from './scada-model';
+import { isEnergySymbol, type EnergySymbol, type FlowDirection, type ScadaState, type ScadaSymbol } from './scada-model';
 
 export interface SymbolPaint {
   state: ScadaState;
@@ -234,7 +234,33 @@ function Light(p: SymbolPaint) {
   );
 }
 
-const DRAW: Record<ScadaSymbol, ComponentType<SymbolPaint>> = {
+// Outline and working parts, on the same viewBox as the process symbols.
+const ENERGY_ART: Record<EnergySymbol, { outline: string; working: string }> = {
+  'solar-panel': { outline: 'M23 29 H77 L90 68 H10 Z M50 68 V84 M32 84 H68', working: 'M18 49 H82 M41 29 L37 68 M59 29 L63 68' },
+  'wind-turbine': { outline: 'M47 48 L43 89 H57 L53 48 M35 89 H65', working: 'M50 42 L45 13 Q48 7 53 13 L54 39 M54 43 L80 57 Q86 64 77 63 L52 47 M46 44 L19 53 Q12 54 17 47 L47 40 M54 43 A4 4 0 1 1 46 43 A4 4 0 1 1 54 43' },
+  generator: { outline: 'M19 30 H81 V75 H19 Z M13 75 H87 M28 30 V20 H58 V30 M75 75 V84 M25 75 V84', working: 'M26 53 H33 Q40 34 47 53 T61 53 H73' },
+  transformer: { outline: 'M49 24 V76 M55 24 V76 M9 34 H27 M9 66 H27 M73 34 H91 M73 66 H91', working: 'M27 34 C42 34 42 45 27 45 C42 45 42 55 27 55 C42 55 42 66 27 66 M73 34 C59 34 59 45 73 45 C59 45 59 55 73 55 C59 55 59 66 73 66' },
+  inverter: { outline: 'M16 27 H84 V73 H16 Z M5 50 H16 M84 50 H95 M65 27 L35 73', working: 'M23 39 H39 M23 47 H39 M55 60 Q61 48 67 60 T79 60' },
+  grid: { outline: 'M29 88 L50 12 L71 88 M25 88 H75 M41 49 L62 65 L33 75 M59 49 L38 65 L67 75', working: 'M26 33 H74 M18 49 H82 M26 33 V41 M74 33 V41 M18 49 V57 M82 49 V57' },
+  meter: { outline: 'M50 16 A34 34 0 1 1 49.99 16 Z M50 84 V94 M16 50 H6 M84 50 H94', working: 'M29 57 A21 21 0 0 1 71 57 M50 57 L62 40 M37 68 H63' },
+  'heat-pump': { outline: 'M12 27 H88 V73 H12 Z M20 73 V83 M80 73 V83 M39 35 V65', working: 'M24 39 V61 M19 44 L29 56 M19 56 L29 44 M48 44 H74 L68 38 M77 56 H51 L57 62' },
+  filter: { outline: 'M8 50 H23 L50 23 L77 50 H92 M23 50 L50 77 L77 50', working: 'M36 50 H64 M42 44 H58 M42 56 H58' },
+};
+
+function EnergyArt({ symbol, paint }: { symbol: EnergySymbol; paint: SymbolPaint }) {
+  const art = ENERGY_ART[symbol];
+  return (
+    <g>
+      <g fill="none" strokeWidth={STROKE} strokeLinecap="round" strokeLinejoin="round">
+        <path d={art.outline} stroke={ink()} />
+        <path d={art.working} stroke={working(paint)} />
+      </g>
+      <Badge p={paint} />
+    </g>
+  );
+}
+
+const DRAW: Record<Exclude<ScadaSymbol, EnergySymbol>, ComponentType<SymbolPaint>> = {
   pump: Pump,
   valve: Valve,
   tank: Tank,
@@ -247,7 +273,10 @@ const DRAW: Record<ScadaSymbol, ComponentType<SymbolPaint>> = {
 };
 
 export function SymbolArt({ symbol, paint, label }: { symbol: ScadaSymbol; paint: SymbolPaint; label: string }) {
-  const Draw = DRAW[symbol];
+  const art = isEnergySymbol(symbol) ? <EnergyArt symbol={symbol} paint={paint} /> : (() => {
+    const Draw = DRAW[symbol];
+    return <Draw {...paint} />;
+  })();
   return (
     <svg
       viewBox="0 0 100 100"
@@ -262,7 +291,7 @@ export function SymbolArt({ symbol, paint, label }: { symbol: ScadaSymbol; paint
     >
       {/* No reading: the symbol is drawn dashed and faint, so it is never read as a stopped one. */}
       <g data-unknown={paint.state === 'unknown' ? '' : undefined} strokeDasharray={paint.state === 'unknown' ? '5 4' : undefined} opacity={paint.state === 'unknown' ? 0.55 : undefined}>
-        <Draw {...paint} />
+        {art}
       </g>
     </svg>
   );

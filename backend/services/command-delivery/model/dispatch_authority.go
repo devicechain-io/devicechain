@@ -46,7 +46,8 @@ type DispatchExpected struct {
 
 // DispatchAuthority is the local slice 4A boundary. Verify checks the signed
 // typed envelope, UM certificate, current lifecycle, audience, workload, site
-// and command:claim where applicable, against want at the database time read
+// and the caller's authority (command:claim for a holder, command:reconcile for
+// the reconciler), against want at the database time read
 // under the gate lock. Sign fills only the envelope metadata. Both return the
 // canonical signed digest.
 // ProveSettlement must exclude further sender capability for terminal reports.

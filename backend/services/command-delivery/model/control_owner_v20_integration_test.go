@@ -532,6 +532,16 @@ func TestDispatchGatePostgresRejectedThenAnswered(t *testing.T) {
 	}
 }
 
+// Request IDs are uuid values here, so the page order and the cursor are theirs.
+func TestDispatchGatePostgresListUnresolved(t *testing.T) {
+	f, _, requests := pgDispatchFixture(t, "dcdispatchlist", "listed")
+	f.request = requests[0]
+	want := f.unresolvedRows(t)
+	for _, limit := range []int{1, 2, h.MaxUnresolvedAttempts} {
+		require.Equal(t, want, f.listAll(t, limit), "limit %d", limit)
+	}
+}
+
 // pgDispatchFixture queues one command per token, then provisions an ENFORCE
 // tenant whose dispatch gate is open, on its own database. Commands are queued
 // first: once the tenant enforces, the enqueue guard requires admission.

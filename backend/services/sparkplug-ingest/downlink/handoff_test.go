@@ -161,7 +161,7 @@ func (g *dispatchGateFake) SettleDispatch(_ context.Context, e handoff.Envelope[
 	if g.settleLost {
 		return handoff.Envelope[handoff.Status]{}, errReplyLost
 	}
-	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state, Nonce: g.statusNonce}}, nil
+	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state, Disposition: dispositionFor(g.state), Nonce: g.statusNonce}}, nil
 }
 
 func (g *dispatchGateFake) GetDispatchAttempt(_ context.Context, e handoff.Envelope[handoff.Binding]) (handoff.Envelope[handoff.Status], error) {
@@ -169,7 +169,15 @@ func (g *dispatchGateFake) GetDispatchAttempt(_ context.Context, e handoff.Envel
 	if e.Body != g.attempt.Request.Binding {
 		return handoff.Envelope[handoff.Status]{}, errors.New("unknown attempt")
 	}
-	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state}}, nil
+	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state, Disposition: dispositionFor(g.state)}}, nil
+}
+
+// dispositionFor is the disposition CD signs beside a state: every status carries one.
+func dispositionFor(s handoff.AttemptState) handoff.Disposition {
+	if s == handoff.HandedOff {
+		return handoff.Disposition{Kind: handoff.Confirmed}
+	}
+	return handoff.Disposition{Kind: handoff.NoHandoff}
 }
 
 type dispatchPermitFake struct {
