@@ -40,6 +40,17 @@ func TestPostgresConfigurationMintControlAdmission(t *testing.T) {
 	}
 }
 
+// The database refuses an unmarked revision in an enforced tenant, so a restore or a copy
+// that changes no attribute must pass admission to mint at all.
+func TestPostgresRestoreAndCopyAdmission(t *testing.T) {
+	for _, tc := range restoreCopyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenant := fmt.Sprintf("cfgrestore%d", time.Now().UnixNano())
+			exerciseRestoreCopy(t, NewApi(newPostgresRdbManager(t)), attributeTestTenant(tenant), tenant, tc)
+		})
+	}
+}
+
 // A document read back from Postgres still hashes to its digest, and is still the exact
 // canonical text: sorted keys, no whitespace, nested JSON canonicalized.
 func TestConfigurationDocumentReadsBackByteForByteOnPostgres(t *testing.T) {
