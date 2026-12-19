@@ -6,6 +6,7 @@ import { isValidSpanSeconds, presetIdOf, rangeWindow, type TimeRangeState } from
 
 export interface BoardTarget {
   boardToken: string;
+  // Empty strings open the destination without overriding one of its bindings.
   slot: string;
   deviceToken: string;
 }
@@ -32,5 +33,6 @@ export function withBoardRange(search: string, range: TimeRangeState): URLSearch
 }
 
 export function boardTargetParams(search: string, target: BoardTarget, range: TimeRangeState): URLSearchParams {
-  return withBoardRange(withBindParams(search, { [target.slot]: target.deviceToken }), range);
+  const binds = target.slot && target.deviceToken ? { [target.slot]: target.deviceToken } : {};
+  return withBoardRange(withBindParams(search, binds), range);
 }

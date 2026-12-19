@@ -365,6 +365,9 @@ export type ImageHotspotAction = {
     kind: 'board';
     boardToken: string;
     deviceToken?: string;
+} | {
+    kind: 'anchor';
+    anchor: AnchorTarget;
 };
 ```
 
@@ -1140,6 +1143,23 @@ export declare const WIDGET_OPTIONS: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotLabel";
                 };
+                readonly labelMode: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "none",
+                        "name",
+                        "value",
+                        "both"
+                    ];
+                    readonly labelId: "widgetHotspotLabelMode";
+                    readonly valueLabelIds: {
+                        readonly none: "widgetHotspotTooltipOnly";
+                        readonly name: "widgetHotspotShowName";
+                        readonly value: "widgetHotspotShowValue";
+                        readonly both: "widgetHotspotShowBoth";
+                    };
+                    readonly placeholderId: "widgetHotspotTooltipOnly";
+                };
                 readonly deviceToken: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotDeviceToken";
@@ -1147,6 +1167,10 @@ export declare const WIDGET_OPTIONS: {
                 readonly measurement: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotMeasurement";
+                };
+                readonly unit: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetLabelUnit";
                 };
                 readonly warningAt: {
                     readonly kind: "number";
@@ -1160,19 +1184,98 @@ export declare const WIDGET_OPTIONS: {
                     readonly kind: "enum";
                     readonly values: readonly [
                         "device",
-                        "board"
+                        "board",
+                        "anchor",
+                        "none"
                     ];
                     readonly labelId: "widgetHotspotAction";
                     readonly valueLabelIds: {
                         readonly device: "widgetGroupByDevice";
                         readonly board: "widgetHotspotOpenBoard";
+                        readonly anchor: "widgetHotspotSelectAnchor";
+                        readonly none: "widgetHotspotNoAction";
                     };
+                    readonly placeholderId: "widgetHotspotNoAction";
                 };
                 readonly boardToken: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotBoardToken";
                 };
+                readonly relationship: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotRelationship";
+                };
+                readonly targetType: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "area",
+                        "asset",
+                        "customer"
+                    ];
+                    readonly labelId: "widgetHotspotTargetType";
+                    readonly valueLabelIds: {
+                        readonly area: "widgetHotspotArea";
+                        readonly asset: "widgetHotspotAsset";
+                        readonly customer: "widgetHotspotCustomer";
+                    };
+                };
+                readonly targetToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotTargetToken";
+                };
             };
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+                readonly measurement: {
+                    readonly kind: 'string';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelMeasurement';
+                };
+            };
+            readonly helpId: "widgetHintHotspotThresholds";
         };
     }>;
     readonly 'alarm-table': import("./builtin-descriptors").DocumentedSpecs<{
@@ -3974,6 +4077,23 @@ export declare const builtinWidgetDefinitions: readonly [
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotLabel";
                 };
+                readonly labelMode: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "none",
+                        "name",
+                        "value",
+                        "both"
+                    ];
+                    readonly labelId: "widgetHotspotLabelMode";
+                    readonly valueLabelIds: {
+                        readonly none: "widgetHotspotTooltipOnly";
+                        readonly name: "widgetHotspotShowName";
+                        readonly value: "widgetHotspotShowValue";
+                        readonly both: "widgetHotspotShowBoth";
+                    };
+                    readonly placeholderId: "widgetHotspotTooltipOnly";
+                };
                 readonly deviceToken: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotDeviceToken";
@@ -3981,6 +4101,10 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly measurement: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotMeasurement";
+                };
+                readonly unit: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetLabelUnit";
                 };
                 readonly warningAt: {
                     readonly kind: "number";
@@ -3994,19 +4118,98 @@ export declare const builtinWidgetDefinitions: readonly [
                     readonly kind: "enum";
                     readonly values: readonly [
                         "device",
-                        "board"
+                        "board",
+                        "anchor",
+                        "none"
                     ];
                     readonly labelId: "widgetHotspotAction";
                     readonly valueLabelIds: {
                         readonly device: "widgetGroupByDevice";
                         readonly board: "widgetHotspotOpenBoard";
+                        readonly anchor: "widgetHotspotSelectAnchor";
+                        readonly none: "widgetHotspotNoAction";
                     };
+                    readonly placeholderId: "widgetHotspotNoAction";
                 };
                 readonly boardToken: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotBoardToken";
                 };
+                readonly relationship: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotRelationship";
+                };
+                readonly targetType: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "area",
+                        "asset",
+                        "customer"
+                    ];
+                    readonly labelId: "widgetHotspotTargetType";
+                    readonly valueLabelIds: {
+                        readonly area: "widgetHotspotArea";
+                        readonly asset: "widgetHotspotAsset";
+                        readonly customer: "widgetHotspotCustomer";
+                    };
+                };
+                readonly targetToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotTargetToken";
+                };
             };
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+                readonly measurement: {
+                    readonly kind: 'string';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelMeasurement';
+                };
+            };
+            readonly helpId: "widgetHintHotspotThresholds";
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
@@ -6761,6 +6964,23 @@ export declare const builtinWidgetDefinitions: readonly [
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotLabel";
                 };
+                readonly labelMode: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "none",
+                        "name",
+                        "value",
+                        "both"
+                    ];
+                    readonly labelId: "widgetHotspotLabelMode";
+                    readonly valueLabelIds: {
+                        readonly none: "widgetHotspotTooltipOnly";
+                        readonly name: "widgetHotspotShowName";
+                        readonly value: "widgetHotspotShowValue";
+                        readonly both: "widgetHotspotShowBoth";
+                    };
+                    readonly placeholderId: "widgetHotspotTooltipOnly";
+                };
                 readonly deviceToken: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotDeviceToken";
@@ -6768,6 +6988,10 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly measurement: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotMeasurement";
+                };
+                readonly unit: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetLabelUnit";
                 };
                 readonly warningAt: {
                     readonly kind: "number";
@@ -6781,19 +7005,98 @@ export declare const builtinWidgetDefinitions: readonly [
                     readonly kind: "enum";
                     readonly values: readonly [
                         "device",
-                        "board"
+                        "board",
+                        "anchor",
+                        "none"
                     ];
                     readonly labelId: "widgetHotspotAction";
                     readonly valueLabelIds: {
                         readonly device: "widgetGroupByDevice";
                         readonly board: "widgetHotspotOpenBoard";
+                        readonly anchor: "widgetHotspotSelectAnchor";
+                        readonly none: "widgetHotspotNoAction";
                     };
+                    readonly placeholderId: "widgetHotspotNoAction";
                 };
                 readonly boardToken: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotBoardToken";
                 };
+                readonly relationship: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotRelationship";
+                };
+                readonly targetType: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "area",
+                        "asset",
+                        "customer"
+                    ];
+                    readonly labelId: "widgetHotspotTargetType";
+                    readonly valueLabelIds: {
+                        readonly area: "widgetHotspotArea";
+                        readonly asset: "widgetHotspotAsset";
+                        readonly customer: "widgetHotspotCustomer";
+                    };
+                };
+                readonly targetToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotTargetToken";
+                };
             };
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+                readonly measurement: {
+                    readonly kind: 'string';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelMeasurement';
+                };
+            };
+            readonly helpId: "widgetHintHotspotThresholds";
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
@@ -9547,6 +9850,23 @@ export declare const builtinWidgetDescriptors: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotLabel";
                 };
+                readonly labelMode: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "none",
+                        "name",
+                        "value",
+                        "both"
+                    ];
+                    readonly labelId: "widgetHotspotLabelMode";
+                    readonly valueLabelIds: {
+                        readonly none: "widgetHotspotTooltipOnly";
+                        readonly name: "widgetHotspotShowName";
+                        readonly value: "widgetHotspotShowValue";
+                        readonly both: "widgetHotspotShowBoth";
+                    };
+                    readonly placeholderId: "widgetHotspotTooltipOnly";
+                };
                 readonly deviceToken: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotDeviceToken";
@@ -9554,6 +9874,10 @@ export declare const builtinWidgetDescriptors: {
                 readonly measurement: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotMeasurement";
+                };
+                readonly unit: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetLabelUnit";
                 };
                 readonly warningAt: {
                     readonly kind: "number";
@@ -9567,19 +9891,98 @@ export declare const builtinWidgetDescriptors: {
                     readonly kind: "enum";
                     readonly values: readonly [
                         "device",
-                        "board"
+                        "board",
+                        "anchor",
+                        "none"
                     ];
                     readonly labelId: "widgetHotspotAction";
                     readonly valueLabelIds: {
                         readonly device: "widgetGroupByDevice";
                         readonly board: "widgetHotspotOpenBoard";
+                        readonly anchor: "widgetHotspotSelectAnchor";
+                        readonly none: "widgetHotspotNoAction";
                     };
+                    readonly placeholderId: "widgetHotspotNoAction";
                 };
                 readonly boardToken: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotBoardToken";
                 };
+                readonly relationship: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotRelationship";
+                };
+                readonly targetType: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "area",
+                        "asset",
+                        "customer"
+                    ];
+                    readonly labelId: "widgetHotspotTargetType";
+                    readonly valueLabelIds: {
+                        readonly area: "widgetHotspotArea";
+                        readonly asset: "widgetHotspotAsset";
+                        readonly customer: "widgetHotspotCustomer";
+                    };
+                };
+                readonly targetToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotTargetToken";
+                };
             };
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+                readonly measurement: {
+                    readonly kind: 'string';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelMeasurement';
+                };
+            };
+            readonly helpId: "widgetHintHotspotThresholds";
         };
     }>>;
     readonly 'alarm-table': WidgetDescriptor<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
@@ -12720,6 +13123,23 @@ export declare const builtinWidgetDescriptors: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotLabel";
                 };
+                readonly labelMode: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "none",
+                        "name",
+                        "value",
+                        "both"
+                    ];
+                    readonly labelId: "widgetHotspotLabelMode";
+                    readonly valueLabelIds: {
+                        readonly none: "widgetHotspotTooltipOnly";
+                        readonly name: "widgetHotspotShowName";
+                        readonly value: "widgetHotspotShowValue";
+                        readonly both: "widgetHotspotShowBoth";
+                    };
+                    readonly placeholderId: "widgetHotspotTooltipOnly";
+                };
                 readonly deviceToken: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotDeviceToken";
@@ -12727,6 +13147,10 @@ export declare const builtinWidgetDescriptors: {
                 readonly measurement: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotMeasurement";
+                };
+                readonly unit: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetLabelUnit";
                 };
                 readonly warningAt: {
                     readonly kind: "number";
@@ -12740,19 +13164,98 @@ export declare const builtinWidgetDescriptors: {
                     readonly kind: "enum";
                     readonly values: readonly [
                         "device",
-                        "board"
+                        "board",
+                        "anchor",
+                        "none"
                     ];
                     readonly labelId: "widgetHotspotAction";
                     readonly valueLabelIds: {
                         readonly device: "widgetGroupByDevice";
                         readonly board: "widgetHotspotOpenBoard";
+                        readonly anchor: "widgetHotspotSelectAnchor";
+                        readonly none: "widgetHotspotNoAction";
                     };
+                    readonly placeholderId: "widgetHotspotNoAction";
                 };
                 readonly boardToken: {
                     readonly kind: "string";
                     readonly labelId: "widgetHotspotBoardToken";
                 };
+                readonly relationship: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotRelationship";
+                };
+                readonly targetType: {
+                    readonly kind: "enum";
+                    readonly values: readonly [
+                        "area",
+                        "asset",
+                        "customer"
+                    ];
+                    readonly labelId: "widgetHotspotTargetType";
+                    readonly valueLabelIds: {
+                        readonly area: "widgetHotspotArea";
+                        readonly asset: "widgetHotspotAsset";
+                        readonly customer: "widgetHotspotCustomer";
+                    };
+                };
+                readonly targetToken: {
+                    readonly kind: "string";
+                    readonly labelId: "widgetHotspotTargetToken";
+                };
             };
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+                readonly measurement: {
+                    readonly kind: 'string';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelMeasurement';
+                };
+            };
+            readonly helpId: "widgetHintHotspotThresholds";
         };
     }>>;
     readonly 'alarm-table': WidgetDescriptor<"alarm", DocumentedSpecs<{

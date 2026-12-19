@@ -612,6 +612,29 @@ never keeps its data source, whatever the dashboard: devices belong to their ten
 leaves it without one and says why. A widget placed relative to another is copied onto the grid at
 its own size; choose **Relative to…** to attach it again.
 
+## Interactive floor plans {#interactive-floor-plans}
+
+Add an **Image** widget with a floor plan, then add rows under **Hotspots**. Positions use image
+fractions from 0 at the upper left to 1 at the lower right. Enter the equipment name, device token
+and measurement key for a live reading. **Label beside marker** can show the name, the reading,
+or both. Add a **Unit** for numeric readings. The default keeps the reading in the tooltip.
+
+Under **Thresholds**, enter the measurement key, the value where the band starts, and its severity.
+You can give each band a name, such as *Too hot*. The active band's name is available in the tooltip
+and to screen readers. For numeric measurements with bands, those bands set the marker color.
+Measurements without bands still use **Warn at or above**, and text readings can still use
+**Warning state text**.
+
+- To change which equipment or room linked widgets show, choose a **Target slot** on this board.
+  Choose **Device** with a device token for a device slot, or **Select anchor** with the relationship,
+  anchor type and anchor token for an anchor slot.
+- To open a published room board, choose **Board** and enter its token. To pass a hotspot's device
+  to the destination, fill in **Device slot on destination board** on the image widget as well.
+
+Select a hotspot with a click or focus it and press Enter or Space. Actions are available in live
+board view and in `/dash`. Synthetic preview leaves them inactive, and public share links do not
+include image widgets.
+
 ## Previewing with synthetic data {#previewing-with-synthetic-data}
 
 **Preview** replaces live data with generated values, so you can check scales, thresholds and layout
