@@ -566,6 +566,7 @@ export {
   fleetRefusalCode,
   fleetRequestKey,
   fleetRetryOf,
+  fleetViewerKey,
   readFleetLatest,
   type FleetCoverage,
   type FleetLatest,
