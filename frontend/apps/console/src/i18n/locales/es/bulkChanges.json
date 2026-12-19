@@ -1,10 +1,10 @@
 {
-  "preview": "Vista previa",
   "title": "Cambios masivos",
   "name": "Nombre",
   "dispatch": "Estado de ejecución",
   "evidence": "Estado de las evidencias",
   "kind": "Tipo de cambio",
+  "kindPreview": "Vista previa",
   "all_dispatch": "Todos los estados de ejecución",
   "all_evidence": "Todos los estados de las evidencias",
   "all_kind": "Todos los tipos de cambio",

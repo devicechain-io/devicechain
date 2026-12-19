@@ -334,7 +334,7 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 	}, t.GetIntentVersions)
 	register(s, c, &mcp.Tool{
 		Name:        "list_intent_plans",
-		Description: "Preview. List one automation intent's recorded plans by token, newest first and paged, across its published versions. Each plan is one shadow evaluation: the published version and epoch evaluated, any target refusal code, whether the ceiling was exceeded, the devices by outcome, and the size of the bulk change the intent would have created. Nothing in a plan was changed on a device. Counts come from the desired configuration record, and a null count was not read: treat it as unknown, never as zero. Requires the intents OAuth scope and tenant-wide intent:read.",
+		Description: "List one automation intent's recorded plans by token, newest first and paged, across its published versions. Each plan is one shadow evaluation: the published version and epoch evaluated, any target refusal code, whether the ceiling was exceeded, the devices by outcome, and the size of the bulk change the intent would have created. Nothing in a plan was changed on a device. Counts come from the desired configuration record, and a null count was not read: treat it as unknown, never as zero. Requires the intents OAuth scope and tenant-wide intent:read.",
 	}, ToolRisk{
 		Exposure: ExposureIntents, Scale: ScalePage,
 		Discloses: "a page of the named intent's recorded evaluations: how many devices its target held and how many did not hold the intended configuration, kept for up to 90 days",
@@ -348,14 +348,14 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 	}, t.GetIntentShadowReport)
 	register(s, c, &mcp.Tool{
 		Name:        "get_intent_configuration_counts",
-		Description: "Preview. Read desired and reported configuration counts for a published intent's frozen group, optionally limited to one current profile. An unavailable result may include a labelled last-good snapshot. Requires the intents OAuth scope and tenant-wide intent:read and device:read.",
+		Description: "Read desired and reported configuration counts for a published intent's frozen group, optionally limited to one current profile. An unavailable result may include a labelled last-good snapshot. Requires the intents OAuth scope and tenant-wide intent:read and device:read.",
 	}, ToolRisk{
 		Exposure: ExposureIntents, Scale: ScaleAddressed,
 		Discloses: "cohort size, desired-state counts and the distribution of last accepted configuration reports for one named intent",
 	}, t.GetIntentConfigurationCounts)
 	register(s, c, &mcp.Tool{
 		Name:        "list_intent_events",
-		Description: "Preview. Pull a page of an intent's journal with an optional cursor. Requires the intents OAuth scope and tenant-wide intent:read.",
+		Description: "Pull a page of an intent's journal with an optional cursor. Requires the intents OAuth scope and tenant-wide intent:read.",
 	}, ToolRisk{
 		Exposure: ExposureIntents, Scale: ScalePage,
 		Discloses: "the named intent's lifecycle, evaluation status and owner-standing changes, a page at a time",

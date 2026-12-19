@@ -15,8 +15,6 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 	// Check each operation and its arguments, and each dedicated type and its members.
 	// Shared pagination stays covered even where a Preview operation uses it.
 	surfaces := map[string][]string{
-		"ai-inference-admin":        {"Query.tenantInferenceUsage", "TenantInferenceUsageDay"},
-		"outbound-connectors-admin": {"Query.tenantConnectorUsage", "TenantConnectorUsageDay"},
 		"device-management": {
 			"Query.previewDelegatedAlarmAck", "Query.delegatedAlarmAckReceipt",
 			"Query.delegatedAlarmAckReceipts", "Query.delegatedAlarmAckForReview",
@@ -74,6 +72,108 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
+	// A root must exist, and its dedicated members and arguments inherit its coverage
+	// unless listed separately as Preview below.
+	covered := map[string][]string{
+		"device-management": {
+			"Query.configurationKeyStateDigest", "Query.configurationKeyState", "Query.groupTargetsIntersect",
+			"Query.previewIntentBulkChange", "Query.bulkChangeGranteeStanding", "Query.intentBulkChangeReadiness",
+			"IntentSeamTargetInput", "ConfigurationKeyDeclarationCount", "ConfigurationKeyStateDigest",
+			"ConfigurationKeyStateRow", "ConfigurationKeyStatePage", "GroupTargetsIntersection",
+			"BulkChangeGranteeStanding", "IntentBulkChangeReadiness",
+			"Query.configurationKeyStateCounts", "ConfigurationKeyStateCountAnswer", "ConfigurationKeyStateCountSnapshot",
+			"ConfigurationKeyStateProfile", "ConfigurationKeyStateCohort", "ConfigurationKeyStateDesiredCounts", "ConfigurationKeyStateReportedCounts",
+			"Query.controlClaim", "Query.controlClaims", "Query.controlAdmission",
+			"Mutation.placeControlHold", "Mutation.renewControlHold", "Mutation.releaseControlHold",
+			"ControlScopeKind", "ControlPointKind", "ControlScopeInput", "ControlPointInput", "ControlHoldPlaceRequest",
+			"ControlClaimSearchCriteria", "ControlClaimScope", "ControlPoint", "ControlClaim", "ControlClaimSearchResults",
+			"ControlEffectKind", "ControlEffectInput", "ControlAdmissionInput", "ControlAdmission", "ControlAdmissionEntry",
+		},
+		"automation": {
+			"Query.previewIntent", "IntentPreview", "IntentPreviewDeclaration",
+			"Intent.status", "IntentStatus", "IntentState", "IntentHealth",
+			"Query.intentPlans", "IntentPlan", "IntentPlanSearchCriteria", "IntentPlanSearchResults", "SearchResultsPagination",
+			"Query.intentShadowReport", "IntentShadowReport", "IntentShadowCodeCount", "IntentShadowStatusTime",
+			"Query.intentConfigurationCounts", "IntentConfigurationCounts", "IntentConfigurationCountSnapshot",
+			"IntentDesiredConfigurationCounts", "IntentReportedConfigurationCounts",
+			"Query.intentEvents", "IntentEventStart", "IntentEventPage", "IntentEventEdge", "IntentJournalEvent",
+			"IntentJournalStatusChange", "IntentWatchSnapshot", "IntentWatchStatus",
+			"Query.intent", "Query.intents", "Query.intentVersions", "Intent", "IntentLifecycle", "IntentVersion",
+			"IntentSearchCriteria", "IntentSearchResults", "IntentVersionSearchCriteria", "IntentVersionSearchResults",
+			"IntentCreateRequest", "Mutation.createIntent", "Mutation.replaceIntentDraft", "Mutation.publishIntent",
+			"Mutation.rollbackIntent", "Mutation.suspendIntent", "Mutation.resumeIntent", "Mutation.retireIntent",
+		},
+		"ai-inference-admin":        {"Query.tenantInferenceUsage", "TenantInferenceUsageDay"},
+		"outbound-connectors-admin": {"Query.tenantConnectorUsage", "TenantConnectorUsageDay"},
+	}
+	preview := map[string][]string{
+		"automation": {
+			"IntentLifecycle.ACTIVE", "Query.automationInfo", "AutomationLimits", "AutomationInfo",
+			"Query.intentActuationPolicy", "Query.previewIntentActivation", "Mutation.setIntentActuationPolicy",
+			"Mutation.requestIntentActivation", "Mutation.approveIntentActivation", "Mutation.revokeIntentApproval",
+		},
+		"device-management": {
+			"ControlHoldPlaceRequest.requestId", "PendingControlHold",
+			"Query.pendingControlHold", "Mutation.cancelPendingControlHold",
+		},
+	}
+	schemas, err := sdldesc.LoadServed("../../../services")
+	if err != nil {
+		t.Fatal(err)
+	}
+	elements := make(map[string]map[string]string)
+	for _, schema := range schemas {
+		elements[schema.Name] = make(map[string]string)
+		for _, e := range schema.Elements {
+			elements[schema.Name][e.Coord] = e.Desc
+		}
+	}
+	isPreview := func(desc string) bool {
+		return strings.HasPrefix(desc, "Preview.") || strings.HasPrefix(desc, "(Preview:")
+	}
+	for name, roots := range covered {
+		for _, root := range roots {
+			if _, ok := elements[name][root]; !ok {
+				t.Errorf("%s: missing covered coordinate %s", name, root)
+			}
+			for coord, desc := range elements[name] {
+				if coord != root && !strings.HasPrefix(coord, root+".") && !strings.HasPrefix(coord, root+"(") {
+					continue
+				}
+				wantPreview := name == "automation" && coord == "IntentLifecycle.ACTIVE" ||
+					name == "device-management" && coord == "ControlHoldPlaceRequest.requestId"
+				if isPreview(desc) != wantPreview {
+					t.Errorf("%s %s: want Preview=%t, got %q", name, coord, wantPreview, desc)
+				}
+			}
+		}
+	}
+	for name, roots := range preview {
+		for _, root := range roots {
+			if !isPreview(elements[name][root]) {
+				t.Errorf("%s %s: missing Preview description", name, root)
+			}
+		}
+	}
+	for _, usage := range []struct{ schema, query, result string }{
+		{"ai-inference-admin", "tenantInferenceUsage", "TenantInferenceUsageDay"},
+		{"outbound-connectors-admin", "tenantConnectorUsage", "TenantConnectorUsageDay"},
+	} {
+		coords := elements[usage.schema]
+		for _, coord := range []string{"Query." + usage.query, usage.result + ".count"} {
+			for _, phrase := range []string{"whole number", "lower bound"} {
+				if !strings.Contains(strings.ToLower(coords[coord]), phrase) {
+					t.Errorf("%s %s: missing %q", usage.schema, coord, phrase)
+				}
+			}
+		}
+		if !strings.Contains(coords[usage.result+".quality"], "Always LOWER_BOUND") {
+			t.Errorf("%s: quality must describe LOWER_BOUND", usage.schema)
 		}
 	}
 }

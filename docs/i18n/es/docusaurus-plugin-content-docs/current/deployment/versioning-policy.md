@@ -111,10 +111,10 @@ servicio de agentes (`ServiceAccountCreateRequest.agent`) y los permisos de sus 
 `ServiceAccount.roles`; y las operaciones de propuestas de agentes (`proposeAlarmAction`,
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals`, `agentProposal`) y `proposeCommand`,
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals` y `agentProposal` de command-delivery
-(consulta [Acciones de agentes](../concepts/mcp.md#agent-actions)); promoción: **cubiertas desde v2.0, cuando las aprobaciones pasen a un modelo común de aprobación**.
+(consulta [Acciones de agentes](../concepts/mcp.md#agent-actions)); promoción: **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 Cuando están habilitadas, MCP ofrece las herramientas de propuesta en vista previa `propose_alarm_action`
 y `propose_command` (que llama a `proposeCommand`), además de `get_proposal` y `list_my_proposals` para leer propuestas.
-Su condición de promoción es **cubiertas desde v2.0, cuando las aprobaciones pasen a un modelo común de aprobación**.
+Su condición de promoción es **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 Las personas aprueban en la consola; MCP no ofrece herramientas de aprobación, rechazo ni ejecución.
 Las herramientas MCP de lectura ordinarias siguen en el catálogo no cubierto anterior.
 
@@ -123,14 +123,14 @@ La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBre
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,
 `approveAutomationReview` y `rejectAutomationReview` de device-management, y `compareRuleVersions`
 de event-processing (solo para la identidad de servicio; consulta [Revisión de cambios de automatización](../concepts/automation-change-review.md));
-promoción: **cubierta desde v2.0, cuando las aprobaciones pasen a un modelo común de aprobación**.
+promoción: **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 
 **Reconocimiento delegado de alarmas (Preview).** Las consultas `delegatedAlarmAckProposalAuthority` y
 `delegatedAlarmAckReviewAuthority` de user-management devuelven null a menos que estén habilitadas.
 En device-management, quien propone usa `previewDelegatedAlarmAck` y `submitDelegatedAlarmAck`, y
 consulta sus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckReceipts`. Quien revisa
 usa `delegatedAlarmAckForReview`, `approveDelegatedAlarmAck` y `rejectDelegatedAlarmAck`.
-Todo el flujo queda **cubierto desde v2.0, cuando las aprobaciones pasen a un modelo común de aprobación**.
+Todo el flujo queda **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 
 Las superficies GraphQL en vista previa incluyen sus tipos de entrada y resultado exclusivos, campos,
 argumentos y valores de enumeración, con la misma condición de promoción que sus operaciones.
@@ -163,26 +163,24 @@ En **v1.11** las consultas de observación de intenciones de device-management e
 vista previa: `configurationKeyStateDigest`, `configurationKeyState`, `groupTargetsIntersect`, `previewIntentBulkChange`, `bulkChangeGranteeStanding` y `intentBulkChangeReadiness`, con sus tipos de entrada y de resultado dedicados y sus códigos de rechazo. Son
 para uso interno del servicio de automatización de la plataforma: cada una responde solo a un token
 de servicio cuyo sujeto es ese servicio, y se rechazan las personas, los miembros con ámbito limitado
-y los agentes. Promoción: **dos versiones menores después de su entrada (predeterminado)**.
+y los agentes. La cobertura se aplica desde **v1.13** según la regla predeterminada de dos versiones menores.
 
 En **v1.11** la consulta `previewIntent` del área de automatización entra en el nivel de vista
 previa, con sus tipos `IntentPreview` e `IntentPreviewDeclaration` y sus códigos de elegibilidad.
 Requiere `intent:write` y `device:read` a la vez; se rechazan las identidades de agente y de
-servicio y los miembros con ámbito limitado. Promoción: **dos versiones menores después de su
-entrada (predeterminado)**.
+servicio y los miembros con ámbito limitado. La cobertura se aplica desde **v1.13** según la regla predeterminada de dos versiones menores.
 
-En **v1.12** el campo `Intent.status` del área de automatización y sus consultas `intentPlans` e `intentShadowReport` entran en el nivel de vista previa, con sus tipos propios (`IntentStatus`, `IntentPlan`, `IntentState`, `IntentHealth`, `IntentPlanSearchCriteria`, `IntentPlanSearchResults`, `IntentShadowReport`, `IntentShadowStatusTime`, `IntentShadowCodeCount`), los códigos de estado que ofrecen y los códigos de rechazo `INVALID_WINDOW` y `WINDOW_TOO_LARGE`. Requieren `intent:read`; se rechaza a los tokens de servicio y a los miembros con alcance. Promoción: **dos versiones menores después de su entrada (predeterminado)**.
+En **v1.12** el campo `Intent.status` del área de automatización y sus consultas `intentPlans` e `intentShadowReport` entran en el nivel de vista previa, con sus tipos propios (`IntentStatus`, `IntentPlan`, `IntentState`, `IntentHealth`, `IntentPlanSearchCriteria`, `IntentPlanSearchResults`, `IntentShadowReport`, `IntentShadowStatusTime`, `IntentShadowCodeCount`), los códigos de estado que ofrecen y los códigos de rechazo `INVALID_WINDOW` y `WINDOW_TOO_LARGE`. Requieren `intent:read`; se rechaza a los tokens de servicio y a los miembros con alcance. La cobertura se aplica desde **v1.14** según la regla predeterminada de dos versiones menores.
 
-En **v1.13** entran tres superficies de intenciones más en el nivel de vista previa. El feed de eventos de intención: la consulta `intentEvents` del área de automatización con sus tipos y cursores propios, la herramienta MCP `list_intent_events` y `dcctl intent status TOKEN --watch` con su indicador `--after`; requiere `intent:read`, y se rechaza a los miembros con alcance limitado y a los tokens de servicio. Los recuentos de configuración de intenciones: la consulta `intentConfigurationCounts` con sus tipos propios, `dcctl intent counts` con sus indicadores y su salida, y la herramienta MCP `get_intent_configuration_counts`; requieren `intent:read` y `device:read` en todo el tenant. La herramienta MCP `list_intent_plans`. Promoción: **dos versiones menores después de su incorporación (valor predeterminado)**.
+En **v1.13** entran tres superficies de intenciones más en el nivel de vista previa. El feed de eventos de intención: la consulta `intentEvents` del área de automatización con sus tipos y cursores propios, la herramienta MCP `list_intent_events` y `dcctl intent status TOKEN --watch` con su indicador `--after`; requiere `intent:read`, y se rechaza a los miembros con alcance limitado y a los tokens de servicio. Los recuentos de configuración de intenciones: la consulta `intentConfigurationCounts` con sus tipos propios, `dcctl intent counts` con sus indicadores y su salida, y la herramienta MCP `get_intent_configuration_counts`; requieren `intent:read` y `device:read` en todo el tenant. La herramienta MCP `list_intent_plans`. La cobertura se aplica desde **v1.15** según la regla predeterminada de dos versiones menores.
 
-En **v1.13** entra en el nivel de vista previa el lado de lectura del cerco de despliegue: `dcctl rollout-fence status` con sus indicadores (`--instance`, `--kube-context`, `--output`), su salida JSON con códigos de motivo estables y sus códigos de salida (0, 1 y 2). El cerco está inactivo: ninguna función lee todavía un piso de protocolo, y el comando que sube un piso está oculto y no está cubierto. Promoción: **dos versiones menores después de su incorporación (valor predeterminado)**.
+En **v1.13** entra en el nivel de vista previa el lado de lectura del cerco de despliegue: `dcctl rollout-fence status` con sus indicadores (`--instance`, `--kube-context`, `--output`), su salida JSON con códigos de motivo estables y sus códigos de salida (0, 1 y 2). El cerco está inactivo: ninguna función lee todavía un piso de protocolo, y el comando que sube un piso está oculto y no está cubierto. La cobertura se aplica desde **v1.15** según la regla predeterminada de dos versiones menores.
 
 En **v1.11** `dcctl doctor` entra en el nivel de vista previa: el comando, sus opciones (`--instance`,
 `--kube-context`, `--json`, `--expect-fail`, `--timeout`), los identificadores de comprobación que
 imprime (`db-secret`, `migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`,
 `runtime-load`, `broker-anonymous`), sus estados y sus códigos de salida (0, 1 y 2). No añade ninguna
-interfaz servida de la plataforma: lee el clúster. Promoción: **dos versiones menores después de su
-entrada (predeterminado)**.
+interfaz servida de la plataforma: lee el clúster. La cobertura se aplica desde **v1.13** según la regla predeterminada de dos versiones menores.
 
 En **v1.11** las instantáneas de destino de flota entraron en vista previa: las consultas
 `fleetTargetSnapshot` y `fleetTargetSnapshotMembers` y la mutación `createFleetTargetSnapshot`, con
@@ -204,13 +202,12 @@ La consulta requiere
 En **v1.10** `dcctl setup local` entra en el nivel de vista previa: los comandos `dcctl setup` y
 `dcctl setup local`, sus opciones (`--kube-context`, `--cluster`, `--compact`, `--ha`,
 `--expose-lan`, `--no-splash`), sus pantallas y sus códigos de salida (consulta
-[la configuración guiada](./install-terminal-ui.md#setup-local)). Promoción: **dos versiones menores
-después de entrar (predeterminada)**. `dcctl install` y `dcctl bootstrap`, que ejecuta, siguen
+[la configuración guiada](./install-terminal-ui.md#setup-local)). La cobertura se aplica desde **v1.12** según la regla predeterminada de dos versiones menores. `dcctl install` y `dcctl bootstrap`, que ejecuta, siguen
 cubiertos y no cambian.
 
-Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel Preview con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. También se incorporan los comandos que cambian una intención, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`, y `dcctl intent preview`, con sus opciones, su salida y el formato del archivo de intención (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). Requieren `intent:write`; se rechazan los miembros con ámbito limitado, los agentes y los tokens de servicio. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [cómo consultar intenciones](../guides/intents.md).
+Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel Preview con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. También se incorporan los comandos que cambian una intención, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`, y `dcctl intent preview`, con sus opciones, su salida y el formato del archivo de intención (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). Requieren `intent:write`; se rechazan los miembros con ámbito limitado, los agentes y los tokens de servicio. La cobertura se aplica desde **v1.13** según la regla predeterminada de dos versiones menores. Consulta [cómo consultar intenciones](../guides/intents.md).
 
-En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. La consulta de solo lectura `controlAdmission`, que requiere `device:read` en su lugar, se incorpora con ellas: responde qué diría la admisión de control sobre un efecto, solo como evidencia. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [retenciones de control](../guides/control-holds.md).
+En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. La consulta de solo lectura `controlAdmission`, que requiere `device:read` en su lugar, se incorpora con ellas: responde qué diría la admisión de control sobre un efecto, solo como evidencia. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. La cobertura se aplica desde **v1.13** según la regla predeterminada de dos versiones menores. Consulta [retenciones de control](../guides/control-holds.md).
 
 En **v1.14** la evidencia firmada de cambios masivos entró en vista previa: la consulta
 `bulkChangeEvidenceExport` de device-management con su tipo y códigos dedicados, la ruta de descarga
@@ -249,15 +246,14 @@ Estas ampliaciones son una excepción a la regla predeterminada de dos versiones
 
 En **v1.17**, dos consultas de administración entran en vista previa. `tenantInferenceUsage` de
 ai-inference informa de las solicitudes de inferencia admitidas y `tenantConnectorUsage` de
-outbound-connectors, de los intentos de envío. Ambas requieren `usage:read`. Las consultas y sus
-resultados diarios (`TenantInferenceUsageDay` y `TenantConnectorUsageDay`) quedan cubiertos **dos
-versiones menores después de entrar en vista previa (condición predeterminada)**.
+outbound-connectors, de los intentos de envío. Ambas requieren `usage:read`. La cobertura se aplica desde **v2.0**, la primera versión después de las dos versiones menores predeterminadas.
 
 En **v1.17** el gestor de flota entra en vista previa: el tipo `FleetManager`
 (`core.devicechain.io/v1alpha1`), el chart `devicechain-fleet` y sus valores, y los comandos
 `dcctl fleet-manager install` y `dcctl fleet-manager uninstall` con sus opciones y su salida.
-En esta versión el gestor de flota es solo de observación. Promoción: **dos versiones menores después
-de entrar (predeterminada)**. Consulta [Gestor de flota](./fleet-manager.md).
+En esta versión el gestor de flota es solo de observación. La cobertura se aplica desde **v2.0**, la primera versión después de las dos versiones menores predeterminadas. Consulta [Gestor de flota](./fleet-manager.md).
+
+**Siguen en vista previa en v2.0.** Las cuatro superficies de aprobación anteriores (acciones de agentes con las herramientas de propuesta de MCP, revisión de automatización y confirmación delegada de alarmas) y la ejecución opcional de `config.set` contra una instantánea tienen como objetivo v2.1: las aprobaciones cuando usen el modelo común y la ejecución sobre instantáneas cuando supere su calificación. Hasta entonces ninguna está cubierta. Los demás tipos de cambios masivos y límites de nivel de la tabla anterior, el proveedor de flota, la activación de intenciones, las retenciones de control pendientes y su aplicación, y las escrituras del cerco de despliegue siguen en vista previa y se revisan para su promoción en v2.2. `dcctl usage export --include-admissions` también sigue en vista previa.
 
 ## Rutas de actualización admitidas {#upgrade-paths}
 

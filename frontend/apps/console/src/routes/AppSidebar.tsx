@@ -476,9 +476,6 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
       <Link to={leaf.href} aria-describedby={hint ? hintId : undefined}>
         <leaf.icon />
         <span>{t(leaf.labelKey)}</span>
-        {leaf.labelKey === 'bulkChanges' && (
-          <Badge variant="secondary" className="text-[0.625rem]">{t('bulkChanges:preview')}</Badge>
-        )}
         {leaf.labelKey === 'approvals' && (
           <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>
         )}

@@ -1,10 +1,10 @@
 {
-  "preview": "Preview",
   "title": "Bulk changes",
   "name": "Name",
   "dispatch": "Dispatch status",
   "evidence": "Evidence status",
   "kind": "Change type",
+  "kindPreview": "Preview",
   "all_dispatch": "All dispatch states",
   "all_evidence": "All evidence states",
   "all_kind": "All change types",

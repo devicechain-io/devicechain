@@ -384,11 +384,10 @@ The first-login password is not shown: the summary printed on exit says which Se
 The exit status is the plain bootstrap's: 0 when the instance was created, 1 when it failed, was
 refused or was stopped. Leaving before the approval creates nothing and exits 1.
 
-## Cluster, then instance: `dcctl setup local` (Preview) {#setup-local}
+## Cluster, then instance: `dcctl setup local` {#setup-local}
 
 `dcctl setup local` runs the cluster install and then the bootstrap of a first instance in one
-guided session. It is in Preview. `dcctl install` and `dcctl bootstrap` are unchanged by it and
-remain the way to script either step.
+guided session. Use `dcctl install` and `dcctl bootstrap` to script either step.
 
 It has two stages, each with its own review and its own approval:
 

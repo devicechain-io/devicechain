@@ -62,7 +62,7 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `notification-management` | 通知渠道和策略 |
 | `update-management` | 空中升级：制品目录、设备分配和按组发布。`default` 和 `full` 配置档包含该功能区；使用 `telemetry` 或 `ingest-only` 的部署需要自行启用（见下文） |
 | `ai-inference` | 支持自然语言规则编写的单一调用 `inferRuleCandidate`；仅在启用可选推理服务时存在 |
-| `automation` | 预览。部署该功能区后，`/api/automation/graphql` 提供已声明的意图、影子评估、配置计数和意图事件 |
+| `automation` | 部署该功能区后，`/api/automation/graphql` 提供已声明的意图、影子评估、配置计数和意图事件 |
 
 在 Preview 中，`device-management` 上的 `deviceCapabilityDiscovery(deviceToken:)` 会从设备当前生效的已发布配置文件版本中读取能力绑定，需要不受范围限制的 `device:read`。启用能力编写后，`setDeviceProfileCapabilityBindings` 会基于当前修订版替换草稿绑定，需要不受范围限制的 `device:write`。
 
@@ -74,12 +74,12 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 |---|---|
 | `/api/user-management/admin/graphql` | 实例管理 API：身份目录、成员关系、角色目录、租户注册表和等级 |
 | `/api/user-management/settings/graphql` | 实例设置 |
-| `/api/ai-inference/admin/graphql` | 运维人员注册的推理提供商和每日接纳的推理请求数（`tenantInferenceUsage`，Preview） |
-| `/api/outbound-connectors/admin/graphql` | 连接器每日尝试发送的次数（`tenantConnectorUsage`，Preview） |
+| `/api/ai-inference/admin/graphql` | 运维人员注册的推理提供商和每日接纳的推理请求数（`tenantInferenceUsage`） |
+| `/api/outbound-connectors/admin/graphql` | 连接器每日尝试发送的次数（`tenantConnectorUsage`） |
 | `/api/event-management/admin/graphql` | 每个租户的事件用量（`tenantEventUsage`），只读，供运维人员使用 |
 | `/api/device-management/admin/graphql` | 初始化批量变更证据签发者并发布其公开信任文档 |
 
-这两项预览用量查询都需要 `usage:read` 权限。传入 `tenant`、`from` 和 `to`，最多查询 366 个 UTC 日，包含起止日期（`YYYY-MM-DD`）。每个 `count` 都是按回执日期统计的下限（`quality` 为 `LOWER_BOUND`）。计数为零也可能是因为回执缺失。
+这两项用量查询都需要 `usage:read` 权限。传入 `tenant`、`from` 和 `to`，最多查询 366 个 UTC 日，包含起止日期（`YYYY-MM-DD`）。每个 `count` 都是按回执日期统计的整数下限（`quality` 为 `LOWER_BOUND`）。计数为零也可能是因为回执缺失。
 
 每个 `tenantEventUsage` 请求都从同一个数据库快照读取每日总量和 `complete`。`complete=true` 表示 24 个小时汇总均已定稿；在其所属小时定稿之后才存储的事件不计入。
 

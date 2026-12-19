@@ -28,7 +28,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// `dcctl fleet-manager` puts the Preview fleet manager on a management cluster and takes it off
+// `dcctl fleet-manager` puts the fleet manager on a management cluster and takes it off
 // again. It installs the embedded devicechain-fleet chart (deploy/helm/devicechain-fleet) as ONE
 // Helm release with a fixed name, in a namespace of its own, and nothing else: it never touches
 // the operator `dcctl install` manages, an instance, or OpenTofu.
@@ -316,7 +316,7 @@ func installFleetManager(ctx context.Context, cfg *action.Configuration, cluster
 			"holds no such release; remove the FleetManager by hand after checking nothing else manages it",
 			fleetManagerObjectName, fm.ReleaseName, fm.ReleaseNamespace)
 	}
-	fmt.Fprintln(out, "Preview: the fleet manager is observation-only; it holds no credentials and changes no instance.")
+	fmt.Fprintln(out, "The fleet manager is observation-only; it holds no credentials and changes no instance.")
 	fmt.Fprintf(out, "Fleet manager %s: release %s in namespace %s, image %s\n", verb, FleetManagerReleaseName, opts.Namespace, img.ref())
 
 	var rel *release.Release
