@@ -9,14 +9,13 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"reflect"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	h "github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/handoff/identity/workload"
 )
 
 var (
@@ -64,12 +63,8 @@ type Expected struct {
 // order, with UTC timestamps and unpadded base64url keys and signatures.
 // Reject lossy encodings (including invalid UTF-8) before signing or hashing.
 func canonical[T any](value T) ([]byte, error) {
-	data, err := json.Marshal(value)
+	data, err := workload.Canonical(value)
 	if err != nil {
-		return nil, err
-	}
-	var decoded T
-	if json.Unmarshal(data, &decoded) != nil || !reflect.DeepEqual(value, decoded) {
 		return nil, ErrEnvelope
 	}
 	return data, nil

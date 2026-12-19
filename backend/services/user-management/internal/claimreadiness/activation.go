@@ -31,6 +31,8 @@ type Keys interface {
 }
 
 var (
+	// ErrNoKey is the state before the first activation, not a fault.
+	ErrNoKey         = errors.New("no activation signing key has been created yet")
 	ErrKeyMissing    = errors.New("the sealed activation signing key is missing")
 	ErrKeyUnreadable = errors.New("the sealed activation signing key cannot be used")
 	ErrOldIssuer     = errors.New("the first activation signing key needs proof that every user-management pod runs this release")

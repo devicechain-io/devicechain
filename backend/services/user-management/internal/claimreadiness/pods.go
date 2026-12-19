@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/releasecatalogue"
@@ -26,12 +27,13 @@ const censusMount = "/var/run/devicechain/claim-readiness"
 
 type pod struct {
 	Metadata struct {
-		Name              string
+		Name, Namespace   string
 		UID               string
 		Labels            map[string]string
 		DeletionTimestamp *string
 	}
 	Spec struct {
+		ServiceAccountName  string
 		Containers          []container
 		InitContainers      []container
 		EphemeralContainers []container
@@ -55,11 +57,13 @@ type podCondition struct {
 	Type, Status, Reason string
 }
 
+type runningState struct{ StartedAt time.Time }
+
 type containerState struct {
-	Name    string
-	ImageID string
-	State   struct {
-		Running    *struct{}
+	Name                 string
+	ImageID, ContainerID string
+	State                struct {
+		Running    *runningState
 		Terminated *struct{ ExitCode int32 }
 	}
 }
@@ -79,32 +83,61 @@ type container struct {
 	}
 }
 
+// clusterAccess is what the census mount says now. Read it for every use: Kubernetes
+// replaces the token while the pod runs.
+type clusterAccess struct {
+	base, namespace, token string
+	ca                     []byte
+}
+
+func readCluster(dir string) (clusterAccess, error) {
+	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
+	if host == "" || port == "" {
+		return clusterAccess{}, errors.New("in-cluster claim writer inventory unavailable")
+	}
+	namespace, nsErr := os.ReadFile(filepath.Join(dir, "namespace"))
+	token, tokenErr := os.ReadFile(filepath.Join(dir, "token"))
+	ca, caErr := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	if err := errors.Join(nsErr, tokenErr, caErr); err != nil {
+		return clusterAccess{}, err
+	}
+	if len(namespace) == 0 || len(token) == 0 {
+		return clusterAccess{}, errClusterCredentials
+	}
+	return clusterAccess{"https://" + net.JoinHostPort(host, port), strings.TrimSpace(string(namespace)), strings.TrimSpace(string(token)), ca}, nil
+}
+
+var errClusterCredentials = errors.New("invalid in-cluster claim writer inventory credentials")
+
+func clusterClient(ca []byte) (*http.Client, error) {
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return nil, errClusterCredentials
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}, nil
+}
+
 // InClusterInventory lists the namespace with user-management's dedicated projected credential.
 func InClusterInventory(instance string) Inventory {
 	return func(ctx context.Context) (map[string][]Writer, error) {
-		host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
 		configSecret := os.Getenv("DC_CLAIM_READINESS_CONFIG_SECRET")
-		if host == "" || port == "" || instance == "" || configSecret == "" {
+		if instance == "" || configSecret == "" {
 			return nil, errors.New("in-cluster claim writer inventory unavailable")
 		}
-		namespace, nsErr := os.ReadFile(filepath.Join(censusMount, "namespace"))
-		token, tokenErr := os.ReadFile(filepath.Join(censusMount, "token"))
-		cert, caErr := os.ReadFile(filepath.Join(censusMount, "ca.crt"))
-		roots := x509.NewCertPool()
-		if err := errors.Join(nsErr, tokenErr, caErr); err != nil {
+		access, err := readCluster(censusMount)
+		if err != nil {
 			return nil, err
 		}
-		if len(namespace) == 0 || len(token) == 0 || !roots.AppendCertsFromPEM(cert) {
-			return nil, errors.New("invalid in-cluster claim writer inventory credentials")
+		client, err := clusterClient(access.ca)
+		if err != nil {
+			return nil, err
 		}
-		transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
-		defer transport.CloseIdleConnections()
-		client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
-		endpoint := "https://" + net.JoinHostPort(host, port) + "/api/v1/namespaces/" +
-			url.PathEscape(strings.TrimSpace(string(namespace))) + "/pods"
-		pods, err := listPods(ctx, client, endpoint, strings.TrimSpace(string(token)))
+		defer client.CloseIdleConnections()
+		endpoint := access.base + "/api/v1/namespaces/" + url.PathEscape(access.namespace) + "/pods"
+		pods, err := listPods(ctx, client, endpoint, access.token)
 		if err != nil {
 			return nil, err
 		}

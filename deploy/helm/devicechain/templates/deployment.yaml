@@ -35,6 +35,9 @@ pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, t
 {{- range $area := $enabledAreas }}
 {{- $claimReadinessCensus := and (eq $area "user-management") $census.enabled }}
 {{- $snapshotScale := and (eq $area "device-management") (($root.Values.fleetSnapshotScalePreview | default dict).enabled) }}
+{{- $enrol := include "devicechain.claimReadinessReleaseName" $root }}
+{{- $owner := and $enrol (has $area (list "device-management" "command-delivery")) }}
+{{- $issuer := and $enrol $claimReadinessCensus }}
 {{- $mountRootKey := has $area $rootKeyAreas }}
 {{- /* The area-bound mint credentials this Deployment mounts: user-management mounts every
 enabled area-bound area's (it checks them), an area-bound area mounts its own, and no other
@@ -313,6 +316,9 @@ spec:
       {{- if $claimReadinessCensus }}
       serviceAccountName: {{ include "devicechain.claimReadinessCensusName" $root }}
       automountServiceAccountToken: false
+      {{- else if $owner }}
+      serviceAccountName: {{ include "devicechain.ownerAccount" (dict "root" $root "area" $area) }}
+      automountServiceAccountToken: false
       {{- else if $snapshotScale }}
       serviceAccountName: {{ include "devicechain.snapshotScaleCensusName" $root }}
       automountServiceAccountToken: false
@@ -355,6 +361,18 @@ spec:
             {{- end }}
             {{/* The pod's UID names this replica to failed-event replay's coverage ledger: it is
             unique per pod, unlike a hostname, and a restarted container keeps it. */}}
+            {{- if $issuer }}
+            - name: DC_OWNER_DM_ACCOUNT
+              value: {{ include "devicechain.ownerAccount" (dict "root" $root "area" "device-management") | quote }}
+            - name: DC_OWNER_CD_ACCOUNT
+              value: {{ include "devicechain.ownerAccount" (dict "root" $root "area" "command-delivery") | quote }}
+            {{- end }}
+            {{- if $owner }}
+            - name: DC_OWNER_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
             - name: DC_POD_UID
               valueFrom:
                 fieldRef:
@@ -549,6 +567,9 @@ spec:
             {{- if and $drainNotifications (eq (toString (get $e "name")) "DC_NOTIFICATION_ROLLOUT") }}
             {{- fail "functionalAreas.notification-management.extraEnv sets DC_NOTIFICATION_ROLLOUT. Remove the entry so the service reads its Deployment strategy." }}
             {{- end }}
+            {{- if and (or $owner $issuer) (has (toString (get $e "name")) (list "DC_OWNER_DM_ACCOUNT" "DC_OWNER_CD_ACCOUNT" "DC_OWNER_POD_NAME")) }}
+            {{- fail "extraEnv cannot replace an owner enrolment identity" }}
+            {{- end }}
             {{- if eq (toString (get $e "name")) "DC_POD_UID" }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets DC_POD_UID. The chart sets it from the pod's own UID, which names the replica to the replay coverage ledger, and an extraEnv entry of the same name would replace it. Remove the entry." $area) }}
             {{- end }}
@@ -601,6 +622,10 @@ spec:
               containerPort: {{ include "devicechain.opsPort" $root }}
               protocol: TCP
             {{- if eq $area "user-management" }}
+            {{- if $issuer }}
+            - name: owner-tls
+              containerPort: 8444
+            {{- end }}
             - name: internal-auth
               containerPort: {{ include "devicechain.authInternalPort" $root }}
               protocol: TCP
@@ -647,6 +672,11 @@ spec:
           resources:
             {{- include "devicechain.areaResources" (dict "area" $area "areaCfg" $areaCfg "root" $root) | nindent 12 }}
           volumeMounts:
+            {{- if or $owner $issuer }}
+            - name: owner-enrolment
+              mountPath: /var/run/devicechain/owner
+              readOnly: true
+            {{- end }}
             {{- if $claimReadinessCensus }}
             - name: claim-readiness-census
               mountPath: /var/run/devicechain/claim-readiness
@@ -687,6 +717,23 @@ spec:
               mountPath: /var/run/dc-evidence-spool
             {{- end }}
       volumes:
+        {{- if $owner }}
+        - name: owner-enrolment
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: devicechain/claims/v2/enrol
+                  expirationSeconds: 600
+              - configMap:
+                  name: dc-{{ $root.Values.instance.id }}-owner-ca
+                  optional: true
+        {{- else if $issuer }}
+        - name: owner-enrolment
+          secret:
+            secretName: dc-{{ $root.Values.instance.id }}-owner-tls
+            optional: true
+        {{- end }}
         {{- if $claimReadinessCensus }}
         - name: claim-readiness-census
           projected:
