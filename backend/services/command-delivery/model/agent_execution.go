@@ -26,6 +26,12 @@ var errRefusedAtCommitPoint = errors.New("agent proposal refused at commit point
 // errProposalAlreadyAdmitted refuses a second admission of one proposal. It is not retryable.
 var errProposalAlreadyAdmitted = actiongate.Refusal("ALREADY_ADMITTED", "this proposal's command was already admitted; it is never admitted twice", false)
 
+var errProposalControlUnavailable = func() *actiongate.Error {
+	err := actiongate.Refusal("CONTROL_ADMISSION_UNAVAILABLE", errControlDeferred.Error(), false)
+	err.Retryable = true
+	return err
+}()
+
 func (api *Api) executeCommandProposal(ctx context.Context, a actiongate.Approver, p *AgentProposal, next []actiongate.Approval, required int, _ bool) (*AgentProposal, error) {
 	return api.executeCommandProposalAttempt(ctx, a, p, next, required, false)
 }
@@ -51,14 +57,15 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	if target.ScheduleRefusal != nil {
 		return api.endProposal(ctx, p.Token, actiongate.StateRefused, a.Principal, nil, []string{targetRefusal(target)}, time.Now().UTC())
 	}
-	// Control-admission evidence, asked after the target checks above and BEFORE the transaction
-	// below takes the proposal's row lock: a network call never runs inside it. The effect is the
-	// agent's proposal, so it is asked about as OPTIMIZATION and as the proposer, never as the
-	// approver whose token this request carries. It returns no error and decides nothing. The
-	// enqueue validator does not run on this path, so the question is always asked.
+	// As in direct enqueue, gather remote evidence before opening the transaction and
+	// validate it under the local policy and claim-floor locks before inserting.
+	// Use the proposal's origin and proposer, independent of who approves it.
 	const proposalClass = control.ClassOptimization
 	effect := ControlEffect{Class: proposalClass, Kind: control.KindDirect, Writer: principalWriter(p.ProposerSub)}
-	receipt := api.controlEnqueueReceipt(ctx, effect)
+	receipt, err := api.beginEnqueue(ctx, effect)
+	if err != nil {
+		return nil, errProposalControlUnavailable
+	}
 	if receipt != nil {
 		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
 	}
@@ -123,6 +130,19 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 				return err
 			}
 		}
+		if err := api.admitEnqueue(tx, receipt, f.Intent.Command, []string{f.Intent.DeviceToken}, nil); err != nil {
+			var refusal *EnqueueRejected
+			if !errors.As(err, &refusal) {
+				return errProposalControlUnavailable
+			}
+			raw, err := json.Marshal([]string{string(refusal.Code)})
+			if err != nil {
+				return err
+			}
+			now = time.Now().UTC()
+			return actiongate.Transition(tx, &AgentProposal{}, p.Token, actiongate.StateProposed, actiongate.StateRefused, now,
+				map[string]any{"decided_at": now, "decided_by": a.Principal, "reasons": datatypes.JSON(raw)})
+		}
 		created = &Command{TokenReference: rdb.TokenReference{Token: p.EffectToken}, DeviceToken: f.Intent.DeviceToken, Name: f.Intent.Command, DeviceIncarnation: nullableIncarnation(incarnation), ScopeAnchors: rdb.Anchors(target.Anchors), Status: CommandQueued.String(), QueuedTime: api.agentNow(), ExpiresAt: sql.NullTime{Time: cutoff, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}, ProposalToken: sql.NullString{String: p.Token, Valid: true},
 			// OPTIMIZATION, never derived from the approver: the effect is the agent's proposal.
 			OriginClass:   originClassOf(proposalClass),
@@ -135,6 +155,9 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 		}
 		if target.Hold != nil {
 			stampHold(created, *target.Hold)
+		}
+		if err := markCommandEnqueue(tx, receipt, "direct", created.Token); err != nil {
+			return errProposalControlUnavailable
 		}
 		if err := api.insertProposalCommandTx(attrCtx, tx, created); err != nil {
 			return err
@@ -234,8 +257,10 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	}
 	// Only the successful OUTER COMMIT permits a dispatch hint. Never nudge on
 	// rollback, token collision, refusal, or a lost/ambiguous COMMIT response.
-	api.nudgeDispatch(ctx, created)
-	api.journalCommandEnqueue(ctx, receipt, created)
+	if created != nil {
+		api.nudgeDispatch(ctx, created)
+		api.journalCommandEnqueue(ctx, receipt, created)
+	}
 	return api.AgentProposalByToken(ctx, p.Token, nil)
 }
 

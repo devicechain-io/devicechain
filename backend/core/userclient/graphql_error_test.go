@@ -47,6 +47,21 @@ func TestGraphQLErrorsCarryTheirCodes(t *testing.T) {
 	}
 }
 
+func TestBulkChangeRefusalDiagnostics(t *testing.T) {
+	for code, detail := range map[string]string{
+		"BULK_CHANGES_NOT_ACTIVATED":  "bulk changes are not activated. Retry after activation",
+		"OPERATION_NEWER_THAN_SERVER": "the responding server does not support this bulk change. Retry after upgrading",
+	} {
+		t.Run(code, func(t *testing.T) {
+			srv := errorServer(t, fmt.Sprintf(`[{"message":"untrusted details","extensions":{"code":%q}}]`, code))
+			err := post(t, srv.URL)
+			if want := code + ": " + detail + " (" + srv.URL + ")"; err.Error() != want {
+				t.Fatalf("got %q, want %q", err.Error(), want)
+			}
+		})
+	}
+}
+
 // EVERY error must carry the code: one CONFLICT beside an uncoded failure is not a
 // benign refusal, and neither is a response with no code at all.
 func TestAllHaveCodeRequiresEveryError(t *testing.T) {

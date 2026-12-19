@@ -126,14 +126,60 @@ func controlWriteMarker(stamp control.PolicyStamp) string {
 // stabilize membership and the claim head until the write commits. Never use
 // the asynchronous SHADOW prefetch as authority for a write.
 func (api *Api) lockedAttributeControl(tx *gorm.DB, device uint, active control.Activation) (attributeControlCapture, error) {
+	if err := api.lockAttributeControl(tx, device, active); err != nil {
+		return attributeControlCapture{}, err
+	}
+	return api.readLockedAttributeControl(tx, device, active)
+}
+
+func (api *Api) lockAttributeControl(tx *gorm.DB, device uint, active control.Activation) error {
 	ctx := controlFactContext(tx.Statement.Context)
 	fact := tx.WithContext(ctx)
 	if err := api.lockMembershipWriterFamily(ctx, fact, "device", device); err != nil {
-		return attributeControlCapture{}, fmt.Errorf("%w: %w", errControlDeferred, err)
+		return fmt.Errorf("%w: %w", errControlDeferred, err)
 	}
-	if tx.Dialector.Name() == "postgres" {
+	state, _ := ctx.Value(attributeTxContextKey{}).(*attributeTxState)
+	if state != nil && state.barrier.replay {
+		if err := lockControlClaims(ctx, fact); err != nil {
+			return err
+		}
+	} else if tx.Dialector.Name() == "postgres" {
 		if err := fact.Exec("SELECT pg_advisory_xact_lock_shared(?)", controlClaimsKey(active.Tenant)).Error; err != nil {
-			return attributeControlCapture{}, fmt.Errorf("%w: %w", errControlDeferred, err)
+			return fmt.Errorf("%w: %w", errControlDeferred, err)
+		}
+	}
+	return nil
+}
+
+func (api *Api) readLockedAttributeControl(tx *gorm.DB, device uint, active control.Activation) (attributeControlCapture, error) {
+	ctx := controlFactContext(tx.Statement.Context)
+	fact := tx.WithContext(ctx)
+	state, _ := ctx.Value(attributeTxContextKey{}).(*attributeTxState)
+	pending, err := outstandingHold(fact)
+	if err != nil {
+		return attributeControlCapture{}, errControlDeferred
+	}
+	caller := tx.Statement.Context
+	if state != nil && state.caller != nil {
+		caller = state.caller
+	}
+	if pending.Phase == "COMMITTED" && state != nil && state.barrier.matches(caller, pending) {
+		state.barrier.delivery = &pending
+		return attributeControlCapture{}, errMembershipReplayed
+	}
+	if pending.Phase == holdPending {
+		if state == nil || !state.barrier.matches(caller, pending) {
+			return attributeControlCapture{}, errControlDeferred
+		}
+		state.barrier.pending = &pending
+	}
+	if state != nil && state.barrier.replay {
+		now, err := controlClaimNow(fact)
+		if err != nil {
+			return attributeControlCapture{}, err
+		}
+		if err := state.barrier.verify(fact, now); err != nil {
+			return attributeControlCapture{}, err
 		}
 	}
 	capture := attributeControlCapture{at: time.Now(), placement: api.RDB.EvidencePlacementOf(ctx)}

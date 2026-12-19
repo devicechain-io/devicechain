@@ -333,6 +333,11 @@ func (api *Api) registerGroupVersionOnTx(ctx context.Context, tx *gorm.DB, group
 	if err != nil {
 		return nil, err
 	}
+	if frozen.MemberType == "device" && len(members) > 0 {
+		if err := api.guardHeldJoin(tx, controlGroupScopeRef(group.Token, frozen.Version)); err != nil {
+			return nil, err
+		}
+	}
 	rows := make([]EntityGroupMembership, 0, len(members))
 	for _, m := range members {
 		rows = append(rows, EntityGroupMembership{
@@ -501,6 +506,11 @@ func (api *Api) recomputeMembershipForAttr(ctx context.Context, db *gorm.DB, ent
 			}
 			moved = res.RowsAffected
 		}
+		if isMember && moved > 0 && entityType == "device" {
+			if err := api.guardHeldJoin(db, controlGroupScopeRef(ref.GroupToken, ref.SelectorVersion)); err != nil {
+				return membershipChange{}, err
+			}
+		}
 		if g, ok := access[ref.GroupId]; ok && moved > 0 && g.Version == ref.SelectorVersion {
 			change.access = true
 		}
@@ -635,6 +645,9 @@ func (c membershipChange) or(o membershipChange) membershipChange {
 // gives: the recompute is followed by the configuration reconcile, which takes the device's
 // configuration lock.
 func queueAccessChangeOnTx(tx *gorm.DB, entityType string, entityId uint, change membershipChange) error {
+	if err := finishMembership(tx); err != nil {
+		return err
+	}
 	if !change.access || entityType != string(entity.TypeDevice) {
 		return nil
 	}
@@ -687,10 +700,13 @@ func (api *Api) writeAttrThenRecompute(ctx context.Context, entityType string, e
 	var minted *DeviceConfigurationRevision
 	err := api.runAttributeEntityTx(ctx, entityType, "set", func(tx *gorm.DB) error {
 		change, minted = membershipChange{}, nil
+		tx, err := api.scopedAttributeWrite(tx, entityType, scope, entityId)
+		if err != nil {
+			return err
+		}
 		if err := write(tx); err != nil {
 			return err
 		}
-		var err error
 		change, minted, err = api.reconcileAttributeWriteOnTx(ctx, tx, entityType, entityId, attrKey, scope)
 		return err
 	})

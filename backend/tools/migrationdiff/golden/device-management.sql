@@ -159,6 +159,8 @@ ALTER TABLE ONLY "device-management".control_claim_heads
 ALTER TABLE ONLY "device-management".control_claims
  ADD CONSTRAINT control_claims_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".control_claims ALTER COLUMN id SET DEFAULT nextval('"device-management".control_claims_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".control_hold_intents
+ ADD CONSTRAINT control_hold_intents_pkey PRIMARY KEY (tenant_id, request_id);
 ALTER TABLE ONLY "device-management".customer_types
  ADD CONSTRAINT customer_types_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".customer_types ALTER COLUMN id SET DEFAULT nextval('"device-management".customer_types_id_seq'::regclass);
@@ -2139,6 +2141,30 @@ CREATE TABLE "device-management".control_claims (
  scope_anchors text[],
  created_by character varying(320) NOT NULL
 );
+CREATE TABLE "device-management".control_hold_intents (
+ tenant_id character varying(128) NOT NULL,
+ request_id uuid NOT NULL,
+ phase character varying(16) NOT NULL,
+ started_at timestamp with time zone NOT NULL,
+ request bytea NOT NULL,
+ seal bytea NOT NULL,
+ drain bytea,
+ decision bytea,
+ blockers bigint,
+ reopened boolean DEFAULT false NOT NULL,
+ CONSTRAINT control_hold_intents_blockers_check CHECK ((blockers >= 0)),
+ CONSTRAINT control_hold_intents_check CHECK ((((phase)::text = 'PENDING'::text) = (decision IS NULL))),
+ CONSTRAINT control_hold_intents_check1 CHECK ((((phase)::text <> 'COMMITTED'::text) OR (drain IS NOT NULL))),
+ CONSTRAINT control_hold_intents_check2 CHECK ((((phase)::text <> 'CANCELLED'::text) OR (drain IS NULL))),
+ CONSTRAINT control_hold_intents_check3 CHECK (((NOT reopened) OR ((phase)::text <> 'PENDING'::text))),
+ CONSTRAINT control_hold_intents_decision_check CHECK (((octet_length(decision) >= 1) AND (octet_length(decision) <= 65536))),
+ CONSTRAINT control_hold_intents_drain_check CHECK (((octet_length(drain) >= 1) AND (octet_length(drain) <= 65536))),
+ CONSTRAINT control_hold_intents_phase_check CHECK (((phase)::text = ANY ((ARRAY['PENDING'::character varying, 'COMMITTED'::character varying, 'CANCELLED'::character varying])::text[]))),
+ CONSTRAINT control_hold_intents_request_check CHECK (((octet_length(request) >= 1) AND (octet_length(request) <= 1048576))),
+ CONSTRAINT control_hold_intents_seal_check CHECK (((octet_length(seal) >= 1) AND (octet_length(seal) <= 65536))),
+ CONSTRAINT control_hold_intents_started_at_check CHECK (isfinite(started_at)),
+ CONSTRAINT control_hold_intents_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
+);
 CREATE TABLE "device-management".customer_types (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -3247,6 +3273,7 @@ CREATE TRIGGER dc_fleet_line_redaction_scrub BEFORE UPDATE ON "device-management
 CREATE TRIGGER dc_fleet_plan_generation BEFORE UPDATE ON "device-management".fleet_operation_counters FOR EACH ROW WHEN ((old.plan_generation > 0)) EXECUTE FUNCTION "device-management".dc_fleet_plan_generation();
 CREATE TRIGGER dc_fleet_source_changed AFTER UPDATE ON "device-management".fleet_target_snapshot_members REFERENCING OLD TABLE AS old_members FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_fleet_source_changed();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
+CREATE UNIQUE INDEX control_hold_outstanding ON "device-management".control_hold_intents USING btree (tenant_id) WHERE (NOT reopened);
 CREATE UNIQUE INDEX effect_permits_one_device ON "device-management".effect_permits USING btree (tenant_id, tenant_epoch, device_id) WHERE (state = ANY (ARRAY['reserved'::text, 'exposed'::text]));
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);
 CREATE UNIQUE INDEX idx_device_claim_device ON "device-management".device_claims USING btree (device_id);

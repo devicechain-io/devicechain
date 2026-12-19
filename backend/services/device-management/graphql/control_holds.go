@@ -57,6 +57,7 @@ type ControlPointInput struct {
 
 // ControlHoldPlaceInput is the placeControlHold request.
 type ControlHoldPlaceInput struct {
+	RequestId *string
 	Scope     ControlScopeInput
 	Points    []ControlPointInput
 	Reason    string
@@ -339,6 +340,30 @@ func (r *SchemaResolver) ControlClaims(ctx context.Context, args struct {
 }
 
 // -----------
+// PendingControlHoldResolver exposes only fields already filtered by the store.
+type PendingControlHoldResolver struct{ status *model.PendingControlHold }
+
+func (r *PendingControlHoldResolver) Reference() *string   { return r.status.Reference }
+func (r *PendingControlHoldResolver) NextAction() *string  { return r.status.NextAction }
+func (r *PendingControlHoldResolver) AgeSeconds() *float64 { return r.status.AgeSeconds }
+func (r *PendingControlHoldResolver) BlockerCount() *int32 {
+	if r.status.BlockerCount == nil {
+		return nil
+	}
+	count := int32(min(*r.status.BlockerCount, 1<<31-1))
+	return &count
+}
+func (r *SchemaResolver) PendingControlHold(ctx context.Context) (*PendingControlHoldResolver, error) {
+	if err := authorizeControlHold(ctx); err != nil {
+		return nil, err
+	}
+	status, err := r.GetApi(ctx).PendingControlHold(ctx)
+	if err != nil || status == nil {
+		return nil, err
+	}
+	return &PendingControlHoldResolver{status}, nil
+}
+
 // Mutations
 // -----------
 
@@ -361,13 +386,28 @@ func (r *SchemaResolver) PlaceControlHold(ctx context.Context, args struct {
 		}
 		points = append(points, point)
 	}
+	var id string
+	if args.Request.RequestId != nil {
+		id = *args.Request.RequestId
+		if id == "" {
+			return nil, model.ErrInvalidControlHold
+		}
+	}
 	claim, err := r.GetApi(ctx).PlaceControlHold(ctx, &model.ControlHoldPlaceRequest{
-		Scope: args.Request.Scope.scope(), Points: points, Reason: args.Request.Reason, ExpiresAt: expiresAt,
+		RequestID: id, Scope: args.Request.Scope.scope(), Points: points, Reason: args.Request.Reason, ExpiresAt: expiresAt,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return r.controlClaimResolver(ctx, claim)
+}
+
+func (r *SchemaResolver) CancelPendingControlHold(ctx context.Context, args struct{ Reference string }) (bool, error) {
+	if err := authorizeControlHold(ctx); err != nil {
+		return false, err
+	}
+	err := r.GetApi(ctx).CancelPendingControlHold(ctx, args.Reference)
+	return err == nil, err
 }
 
 // RenewControlHold moves a live hold's expiry.

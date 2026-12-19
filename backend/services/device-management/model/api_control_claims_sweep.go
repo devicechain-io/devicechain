@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -82,7 +83,15 @@ func (api *Api) controlClaimSweepTenants(ctx context.Context) ([]string, error) 
 		Distinct("tenant_id").Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return nil, err
 	}
+	if attributeClaimsEnabled {
+		var outstanding []string
+		if err := api.RDB.DB(system).Model(&holdIntent{}).Where("NOT reopened OR started_at < ?", now.UTC().Add(-holdRetention)).Distinct().Pluck("tenant_id", &outstanding).Error; err != nil {
+			return nil, err
+		}
+		tenants = append(tenants, outstanding...)
+	}
 	sort.Strings(tenants) // the rotation below needs Go's order, whatever the database's collation
+	tenants = slices.Compact(tenants)
 	api.controlClaimSweepCursor.Lock()
 	after := api.controlClaimSweepCursor.after
 	api.controlClaimSweepCursor.Unlock()
@@ -137,8 +146,17 @@ func (api *Api) SweepAllExpiredControlClaims(ctx context.Context) error {
 					break // nothing more to MARK for this tenant now; the next tenant still runs
 				}
 			}
-			if tenantErr == nil && attributeClaimsEnabled {
-				tenantErr = api.sweepControlHolders(tenantCtx)
+			if attributeClaimsEnabled {
+				recovery := api.recoverHold(tenantCtx, "", false)
+				tenantErr = errors.Join(tenantErr, recovery, api.pruneHolds(tenantCtx))
+				if tenantErr == nil {
+					if active, err := api.ControlEnforced(tenantCtx); err != nil {
+						tenantErr = err
+					} else if active {
+						_, repair := api.restoreHeldGroupVersions(tenantCtx)
+						tenantErr = errors.Join(repair, api.sweepControlHolders(tenantCtx))
+					}
+				}
 			}
 			if tenantErr != nil {
 				failed++

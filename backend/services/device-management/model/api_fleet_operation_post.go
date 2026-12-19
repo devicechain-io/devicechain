@@ -240,6 +240,20 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if line.OperationId != int64(opID) {
 			return errors.New("the line does not belong to the operation")
 		}
+		if attributeClaimsEnabled && fleetRequiresControlClaims(&op) {
+			state := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
+			state.barrier.request.Line = lineID
+			if line.Posting != FleetPostingPlanned {
+				row, err := outstandingHold(tx.WithContext(controlFactContext(postCtx)))
+				if err != nil {
+					return err
+				}
+				var req holdRequest
+				if row.Phase == "COMMITTED" && json.Unmarshal(row.Request, &req) == nil && req.Operation == holdJoin && req.Line == lineID {
+					state.barrier.delivery = &row
+				}
+			}
+		}
 		if line.Posting != FleetPostingPlanned || line.RedactedAt.Valid {
 			return abandon(FleetPostLostRace)
 		}

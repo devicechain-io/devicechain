@@ -22,8 +22,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
+
+func TestPostgresConfigurationMintControlAdmission(t *testing.T) {
+	for _, path := range []string{"sync", "repair"} {
+		t.Run(path, func(t *testing.T) {
+			api := NewApi(newPostgresRdbManager(t))
+			tenant := fmt.Sprintf("cfgclaims%d", time.Now().UnixNano())
+			ctx := attributeTestTenant(tenant)
+			exerciseConfigurationMintControl(t, api, ctx, path, tenant, func() {
+				activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+				installHoldFake(api)
+			})
+		})
+	}
+}
 
 // A document read back from Postgres still hashes to its digest, and is still the exact
 // canonical text: sorted keys, no whitespace, nested JSON canonicalized.
