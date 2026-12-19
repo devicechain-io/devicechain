@@ -39,7 +39,7 @@ provider:
   enabled: false
   imageDigest: ""
   issuer: ""
-  databaseSecretName: "" # dsn
+  databaseSecretName: "" # dsn, ca.crt
   authSecretName: "" # public.pem
   tlsSecretName: "" # tls.crt and tls.key
 
@@ -49,6 +49,10 @@ providerIdentity:
   enabled: false
   imageDigest: ""
   brokerImageDigest: ""
+  # For a seeded realm, copy Client and Callback from the bootstrap plan exactly.
+  # login:
+  #   clientId: fleet
+  #   callback: https://fleet.example.org/auth/callback/builtin
   issuer: ""
   databaseSecretName: "" # host, port, database, username, password, ca.crt
   rootSecretName: "" # root-key (base64 text encoding 32 random bytes)

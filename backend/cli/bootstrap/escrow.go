@@ -884,6 +884,8 @@ func publishLocked(tmp, dst string) error {
 	return os.Rename(tmp, dst)
 }
 
+var errEscrowPublishLocked = errors.New("escrow .publishing lock still present")
+
 // lockEscrowPublish takes dst's publish lock, waiting up to escrowLockWait for another
 // writer to release it, and returns the function that releases it.
 func lockEscrowPublish(dst string) (func(), error) {
@@ -899,8 +901,8 @@ func lockEscrowPublish(dst string) (func(), error) {
 			return nil, fmt.Errorf("taking the escrow publish lock %s: %w", lock, err)
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("%s exists: another dcctl run is publishing this escrow artifact, or one was "+
-				"interrupted while doing so. If no dcctl run is writing it, remove %s and re-run", lock, lock)
+			return nil, fmt.Errorf("%w: %s exists: another dcctl run is publishing this escrow artifact, or one was "+
+				"interrupted while doing so. If no dcctl run is writing it, remove %s and re-run", errEscrowPublishLocked, lock, lock)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

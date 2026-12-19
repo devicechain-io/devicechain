@@ -52,19 +52,19 @@ so a second release collides with the first and Helm refuses it.
 Set `providerIdentity.enabled` to `true` independently of the API. Supply
 `issuer` (a dedicated HTTPS origin), `imageDigest` for `user-management` and
 `brokerImageDigest` for `dc-nats-server` under `providerIdentity`. Both use the
-release registry and tag. The runtime starts without managed instances, tenants
-or accounts. Only the fleet provider can reach its HTTPS Service on port 9443
-under the supplied NetworkPolicy. This Preview exposes `GET /oauth/jwks` only.
-It answers `503` when the signing keys cannot be confirmed against the database.
-Browser login, account bootstrap and fleet grants are separate work.
+release registry and tag. Only the fleet provider can reach its HTTPS
+Service on port 9443 under the supplied NetworkPolicy. Use a cluster with
+NetworkPolicy enforcement and a default storage class for the single 2 GiB
+broker volume. A broker outage interrupts authentication.
 
-Prepare an empty PostgreSQL database with its own owner and a token-safe name
-such as `identity`. The owner runs the user-management migrations. Set a database
-comment matching the issuer exactly, for example
-`COMMENT ON DATABASE identity IS 'devicechain-provider-identity:v1:https://login.example.org'`.
-Never mark an instance or fleet database. Use a cluster with NetworkPolicy
-enforcement and a default storage class for the single 2 GiB broker volume.
-A broker outage interrupts authentication.
+Use the [provider bootstrap guide](https://github.com/devicechain-io/devicechain/blob/main/backend/cli/bootstrap/provider-identity.md)
+to prepare the dedicated database offline. The serving login must be the
+restricted runtime role. Startup verifies the migrations and privileges.
+For a seeded realm set `providerIdentity.login.clientId` and
+`providerIdentity.login.callback` to the exact plan values. This enables the
+private enrollment and OpenID routes. Without `login`, only public keys are
+served and any registered client prevents startup. Keep `provider.enabled`
+off for a seeded realm until Fleet supports browser sign-in and key trust.
 
 Create five independent Secrets in the release namespace. Pass only their
 names in Helm values. Keep the root key in separate escrow alongside backups
@@ -74,7 +74,7 @@ of the identity database, which holds the sealed signing key.
 | --- | --- |
 | `databaseSecretName` | `host`, `port`, `database`, `username`, `password`, `ca.crt` for TLS server verification |
 | `rootSecretName` | `root-key` containing the base64 text of 32 fresh random bytes |
-| `tlsSecretName` | `tls.crt` and `tls.key` for `devicechain-fleet-identity` |
+| `tlsSecretName` | `tls.crt` and `tls.key` covering the issuer hostname |
 | `brokerSecretName` | Independent random `app-password` and `identity-password`, plus the broker CA in `ca.crt` |
 | `brokerTlsSecretName` | `tls.crt` and `tls.key` for the DNS name `devicechain-fleet-identity-nats` |
 
@@ -131,7 +131,7 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
 
    | Example Secret name | Required keys |
    | --- | --- |
-   | `fleet-db` | `dsn` contains the PostgreSQL connection string. |
+   | `fleet-db` | `dsn` contains the PostgreSQL connection string with `sslmode=verify-full`. Supply the database CA bundle as `ca.crt` for `PGSSLROOTCERT`. |
    | `fleet-auth` | `public.pem` contains the issuer's RS256 public key in PKIX PEM format. `adoption-keys.json` maps adoption-enabled project IDs to their keys. |
    | `fleet-tls` | `tls.crt` contains the HTTPS certificate chain and `tls.key` its private key. |
 
@@ -220,7 +220,7 @@ after replacing the DSN, verification key, adoption keys or serving certificate.
 | `provider.enabled` | `false` | Deploy the provider API and private HTTPS Service. |
 | `provider.imageDigest` | `""` | Required when enabled. The `fleet-provider` image's release digest. The provider shares `image.registry`, `image.tag` and `image.pullPolicy` with the observer. |
 | `provider.issuer` | `""` | Required when enabled. Expected identity token issuer. |
-| `provider.databaseSecretName` | `""` | Required when enabled. Secret containing `dsn`. |
+| `provider.databaseSecretName` | `""` | Required when enabled. Secret containing `dsn` and `ca.crt`. |
 | `provider.authSecretName` | `""` | Required when enabled. Secret containing `public.pem` and `adoption-keys.json` for adoption-enabled projects. |
 | `provider.tlsSecretName` | `""` | Required when enabled. Secret containing `tls.crt` and `tls.key`. |
 

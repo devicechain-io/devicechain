@@ -48,6 +48,8 @@ spec:
                 secretKeyRef:
                   name: {{ $provider.databaseSecretName | quote }}
                   key: dsn
+            - name: PGSSLROOTCERT
+              value: /etc/fleet-provider/db/ca.crt
             - name: DC_PROVIDER_ADOPTION_KEYS
               valueFrom:
                 secretKeyRef:
@@ -61,6 +63,9 @@ spec:
             - name: DC_PROVIDER_TLS_KEY
               value: /etc/fleet-provider/tls/tls.key
           volumeMounts:
+            - name: db
+              mountPath: /etc/fleet-provider/db
+              readOnly: true
             - name: auth
               mountPath: /etc/fleet-provider/auth
               readOnly: true
@@ -85,6 +90,12 @@ spec:
               cpu: 200m
               memory: 128Mi
       volumes:
+        - name: db
+          secret:
+            secretName: {{ $provider.databaseSecretName | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
         - name: auth
           secret:
             secretName: {{ $provider.authSecretName | quote }}

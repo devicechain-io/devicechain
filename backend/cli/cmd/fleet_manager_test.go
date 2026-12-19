@@ -50,6 +50,9 @@ func TestFleetManagerCommandIsRegistered(t *testing.T) {
 func TestFleetManagerCommandIsPreviewThroughout(t *testing.T) {
 	group := fleetManagerUnderTest(&recordedFleetRun{}, nil)
 	for _, c := range append([]*cobra.Command{group}, group.Commands()...) {
+		if !strings.Contains(c.Long, "observer workload") || !strings.Contains(c.Long, "provider databases and Secrets") {
+			t.Errorf("%s help must distinguish the observer from operator writes", c.CommandPath())
+		}
 		if !strings.HasPrefix(c.Short, "Preview.") || !strings.Contains(c.Long, "observation-only") {
 			t.Errorf("%s help does not say Preview and observation-only", c.CommandPath())
 		}
