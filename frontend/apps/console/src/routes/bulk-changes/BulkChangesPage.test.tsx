@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BulkChangesQuery } from '@/gql/device-management/graphql';
 
 const gql = vi.hoisted(() => vi.fn());
+vi.mock('@/auth/AuthProvider', () => ({
+  useAuth: () => ({ claims: { typ: 'access', authorities: ['device:read'] } }),
+}));
 vi.mock('@devicechain/client', async (importOriginal) => ({
   ...await importOriginal<typeof import('@devicechain/client')>(),
   gql,

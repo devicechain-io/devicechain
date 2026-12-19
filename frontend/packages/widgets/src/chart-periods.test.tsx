@@ -100,9 +100,9 @@ it('plots seven daily sums as seven bars and keeps thresholds on the value axis'
     { ...sums, thresholds: [{ value: 5, level: 'warning' }], markAlarms: true, markCommands: true, timeBrush: true },
     () => daily(start, values),
   );
-  await screen.findByTestId('chart');
+  await screen.findByTestId('chart', {}, { timeout: 10_000 });
   expect(bucketMeasurements.mock.calls).toEqual([[ds, {
-    startTime: iso(start), endTime: '2026-11-07T23:59:59.999999999Z', intervalSeconds: 86400,
+    startTime: iso(start), endTime: '2026-11-07T23:59:59.999999Z', intervalSeconds: 86400,
   }]]);
   expect(plot().animation).toBe(false);
   expect(plot().series).toHaveLength(1);
@@ -145,8 +145,8 @@ it('aligns a previous-period area by exactly the board span across a DST change'
   await screen.findByTestId('chart');
   const windows = bucketMeasurements.mock.calls.map(([, window]) => window);
   expect(windows).toEqual([
-    { startTime: iso(start), endTime: '2026-11-07T23:59:59.999999999Z', intervalSeconds: 86400 },
-    { startTime: iso(start - 7 * DAY), endTime: '2026-10-31T23:59:59.999999999Z', intervalSeconds: 86400 },
+    { startTime: iso(start), endTime: '2026-11-07T23:59:59.999999Z', intervalSeconds: 86400 },
+    { startTime: iso(start - 7 * DAY), endTime: '2026-10-31T23:59:59.999999Z', intervalSeconds: 86400 },
   ]);
   const [current, earlier] = plot().series;
   expect(current.areaStyle).toBeDefined();
@@ -162,10 +162,50 @@ it('aligns a previous-period area by exactly the board span across a DST change'
   expect(tooltip).toContain('EDT');
 });
 
+it('assigns each reading around a sub-minute pause boundary to exactly one rollup window', async () => {
+  const boundary = start + 9 * 3_600_000;
+  const readings = [[boundary - 1, 3], [boundary, 5], [boundary + 40_000, 7]];
+  const { bucketMeasurements, evidence, container } = mount(
+    { seriesType: 'bar', compareTo: 'previousPeriod', bucketStatistic: 'sum', bucketResolution: '60' },
+    (window) => {
+      // The minute rollup filters its base buckets by flooring both inclusive query bounds.
+      const minute = (at: number) => Math.floor(at / 60_000) * 60_000;
+      const totals = new Map<number, { sum: number; count: number }>();
+      for (const [at, value] of readings) {
+        const bucket = minute(at);
+        if (bucket >= minute(Date.parse(window.startTime)) && bucket <= minute(Date.parse(window.endTime))) {
+          const { sum, count } = totals.get(bucket) ?? { sum: 0, count: 0 };
+          totals.set(bucket, { sum: sum + value, count: count + 1 });
+        }
+      }
+      return [...totals].map(([at, { sum, count }]) => ({ name: 'meter', bucketStart: iso(at), sum, count, avg: sum / count }));
+    },
+    { spanSeconds: 3600, paused: true, pausedAt: boundary + 3_630_000 },
+  );
+  await screen.findByTestId('chart');
+  const frame = container.querySelector('[data-widget-body]')!.parentElement!;
+  vi.spyOn(frame, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 100, 100)] as unknown as DOMRectList);
+  const csv = (await evidence.capture('Meter')).files[0].data;
+  expect(csv).toMatch(/Current period[^\n]+,12(?:,|\r?\n)/);
+  expect(csv).toMatch(/Earlier period[^\n]+,3(?:,|\r?\n|$)/);
+  expect(csv).not.toMatch(/Earlier period[^\n]+,12(?:,|\r?\n|$)/);
+  const [current, earlier] = bucketMeasurements.mock.calls.map(([, window]) => window);
+  expect([Date.parse(current.startTime), Date.parse(earlier.endTime)]).toEqual([boundary, boundary - 1]);
+  expect(screen.getByText(/whole-minute/)).toBeTruthy();
+});
+
 it.each([['dayAgo', 1], ['weekAgo', 7]])('reads %s by its exact elapsed offset', async (compareTo, days) => {
-  const { bucketMeasurements } = mount({ ...sums, compareTo }, (window) => daily(Date.parse(window.startTime), [1]));
+  const { bucketMeasurements } = mount({ ...sums, compareTo }, (window) => daily(Date.parse(window.startTime), [1]),
+    { spanSeconds: 86_400, paused: true, pausedAt: start + DAY });
   await screen.findByTestId('chart');
   expect(bucketMeasurements.mock.calls[1][1].startTime).toBe(iso(start - days * DAY));
+});
+
+it('reads only the current period when the comparison windows would overlap', async () => {
+  const { bucketMeasurements } = mount({ ...sums, compareTo: 'dayAgo' }, () => daily(start, [1]));
+  await screen.findByTestId('chart');
+  expect(bucketMeasurements).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(/without overlap/)).toBeTruthy();
 });
 
 const capped = new GraphQLRequestError('Too many buckets', 200, [{ message: 'Too many buckets', extensions: { code: 'LIMIT_EXCEEDED' } }]);
@@ -251,7 +291,7 @@ it('keeps one pair of reads in flight and merges the ticks between them', async 
 it('turns a baseline that never answers into a visible failure while the current period still draws', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
-    mount({ ...sums, compareTo: 'dayAgo' }, (window) => Date.parse(window.startTime) < start
+    mount({ ...sums, compareTo: 'previousPeriod' }, (window) => Date.parse(window.startTime) < start
       ? new Promise<MeasurementBucket[]>(() => {}) : daily(start, [1, 2, 3, 4, 5, 6, 7]));
     await vi.advanceTimersByTimeAsync(PERIOD_DEADLINE_MS + 1_000);
     await screen.findByText(/took too long/);

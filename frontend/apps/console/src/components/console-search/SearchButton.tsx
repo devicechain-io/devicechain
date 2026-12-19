@@ -58,7 +58,7 @@ export function SearchButton({ pages, tenant = false }: { pages: SearchPage[]; t
         onClick={show}
       >
         <Search className="size-4" aria-hidden />
-        {t('search')}
+        <span className="sr-only sm:not-sr-only">{t('search')}</span>
         <kbd aria-hidden className="ms-2 hidden rounded border bg-muted px-1.5 py-0.5 font-sans text-[11px] leading-none text-muted-foreground md:inline">
           {/Mac|iPhone|iPad/.test(navigator.platform) ? t('searchMacKey') : t('searchKey')}
         </kbd>

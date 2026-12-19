@@ -49,7 +49,8 @@ function DevicePeriods({ widget, hub, ds }: {
   // buckets. Daylight-saving days (23 or 25 hours) fail this for daily buckets: refuse the
   // overlay rather than draw buckets that cover different hours.
   const misaligned = wanted !== undefined && wanted % (interval * 1000) !== 0;
-  const shift = misaligned ? undefined : wanted;
+  const overlaps = wanted !== undefined && wanted < span * 1000;
+  const shift = misaligned || overlaps ? undefined : wanted;
   const periods = useChartPeriods(hub, ds, span, range?.paused ? range.pausedAt : undefined, interval, spec.stat, shift);
   const title = optString(widget.options, 'title');
   const unit = spec.stat === 'count' ? undefined : optString(widget.options, 'unit');
@@ -90,14 +91,15 @@ function DevicePeriods({ widget, hub, ds }: {
   // Include one status row per incomplete period, including failed/capped reads. The wallboard
   // uses these same rows, so a partial snapshot carries its explanation with it.
   const exportRows = () => import('../export-rows').then(({ samplesExport }) => {
-    const name = (label: string, period: ChartPeriod) => `${label} · ${iso(period.from)} – ${iso(period.to)}`;
+    const name = (label: string, period: ChartPeriod) => `${label} · ${iso(period.from)} – ${iso(period.to)} · ${words.wholeMinutes}`;
     const table = samplesExport({
       subject: title ?? ds.deviceToken,
       samples: canPlot ? series.flatMap((s) => s.samples.map((sample) => ({
         ...sample,
         name: `${sample.name} · ${name(s.label, s.period)}${isPartialBucket(s, Date.parse(sample.occurredTime!)) ? ` · ${words.clipped}` : ''}`,
       }))) : [],
-      unit, precision, statistic: spec.stat, seriesIs: 'measurement', spanSeconds: span,
+      unit, precision, statistic: spec.stat, seriesIs: 'measurement',
+      spanSeconds: current ? (current.period.to - current.period.from) / 1000 : undefined,
     });
     const notices = grouped?.flatMap(({ period, label, status }) =>
       status ? [[iso(period.from), name(label, period), null, status]] : []) ??
@@ -120,8 +122,10 @@ function DevicePeriods({ widget, hub, ds }: {
           padding: spaceVar(2), fontSize: fontVar('sm'), color: css('foreground'),
         }}>
           <PeriodSummary statistic={statistic} grouped={grouped} interval={interval} zone={zone} />
+          <div>{words.wholeMinutes}</div>
           {ignored && <div role="status">{words.historyOnly}</div>}
           {misaligned && <div role="status">{words.misaligned}</div>}
+          {overlaps && <div role="status">{words.overlaps}</div>}
           {canPlot && series.some((s) => s.samples.some((x) => isPartialBucket(s, Date.parse(x.occurredTime!)))) &&
             <div role="status">{words.clippedNote}</div>}
           {!grouped && <div role="status">{aggregate.loading}</div>}

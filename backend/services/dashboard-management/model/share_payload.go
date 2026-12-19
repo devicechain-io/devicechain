@@ -342,6 +342,30 @@ func compileOptions(w shareWidgetIn, measurements []string) (map[string]any, err
 			}
 		}
 	}
+	if w.Type == "timeseries-chart" {
+		// The public viewer draws one line per measurement using the public history's
+		// bucket averages and width. Refuse settings it cannot represent before issuing a link.
+		for _, option := range []struct{ key, supported, label string }{
+			{"seriesType", "line", "chart type"},
+			{"compareTo", "", "period comparison"},
+			{"groupBy", "measurement", "device grouping"},
+			{"bucketStatistic", "avg", "bucket statistic"},
+			{"bucketResolution", "", "bucket width"},
+		} {
+			raw := w.Options[option.key]
+			if !isPresent(raw) {
+				continue
+			}
+			var value string
+			if json.Unmarshal(raw, &value) != nil || (value != "" && value != option.supported) {
+				widget := fmt.Sprintf("widget %q", w.ID)
+				if title, _ := out["title"].(string); title != "" {
+					widget += fmt.Sprintf(" (%q)", title)
+				}
+				return nil, shareRefusal("%s uses a %s that a public link cannot show", widget, option.label)
+			}
+		}
+	}
 	return out, nil
 }
 

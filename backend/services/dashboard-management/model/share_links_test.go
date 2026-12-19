@@ -411,6 +411,39 @@ func TestShareLinkIssuingRefusesWhatThePublicFormCannotCarry(t *testing.T) {
 	}
 }
 
+func TestShareLinkIssuingChecksPublicChartOptions(t *testing.T) {
+	e := newShareEnv(t)
+	for _, tc := range []struct {
+		name, options, reason string
+	}{
+		{"line-average", `"seriesType":"line","groupBy":"measurement","bucketStatistic":"avg"`, ""},
+		{"comparison-sum", `"seriesType":"bar","compareTo":"previousPeriod","bucketStatistic":"sum"`, "chart type"},
+		{"bar", `"seriesType":"bar"`, "chart type"},
+		{"area", `"seriesType":"area"`, "chart type"},
+		{"comparison", `"compareTo":"dayAgo"`, "period comparison"},
+		{"device-grouping", `"groupBy":"device"`, "device grouping"},
+		{"sum", `"bucketStatistic":"sum"`, "bucket statistic"},
+		{"resolution", `"bucketResolution":"300"`, "bucket width"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := strings.Replace(shareDefinition, `"title": "Valve"`, `"title":"Total energy",`+tc.options, 1)
+			e.publish(t, "tenant-a", tc.name, def, "acme")
+			link, credential, err := e.api.CreateDashboardShareLink(e.admin("tenant-a"), tc.name, "acme", 1, nil)
+			if tc.reason == "" {
+				require.NoError(t, err)
+				require.NotNil(t, link)
+				require.NotEmpty(t, credential)
+				return
+			}
+			require.ErrorContains(t, err, `widget "w-chart"`)
+			require.ErrorContains(t, err, `"Total energy"`)
+			require.ErrorContains(t, err, tc.reason)
+			require.Nil(t, link)
+			require.Empty(t, credential)
+		})
+	}
+}
+
 // A fleet total is the viewer's total over the devices the viewer may see; a public link has no
 // viewer, so a board holding one cannot become a link -- and the whole link is refused, with the
 // reason, rather than the card quietly left out or shown as someone's total. The fleet-total widget is

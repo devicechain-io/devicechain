@@ -6,8 +6,9 @@
 // faked: the renderer because a chart library has no business in these assertions, the fetch
 // because it needs a server.
 
-import { GraphQLRequestError } from '@devicechain/client';
-import type { BoardTarget, SlotBinding, TimeRangeState } from '@devicechain/dashboards';
+import { getAuthSessionGeneration, GraphQLRequestError } from '@devicechain/client';
+import { DashboardHub, FLEET_REFRESH_MS, type BoardTarget, type SlotBinding, type TimeRangeState, type WidgetInstance } from '@devicechain/dashboards';
+import { createBuiltinWidgetRegistry, preloadWidgets } from '@devicechain/widgets';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,27 +24,34 @@ const h = vi.hoisted(() => ({
   },
   // What the hub says of its socket.
   connection: 'live' as 'live' | 'reconnecting' | 'offline',
+  fleetHub: null as DashboardHub | null,
 }));
 
-vi.mock('@devicechain/client', async (orig) => ({
-  ...(await orig<typeof import('@devicechain/client')>()),
-  gql: (...a: unknown[]) => h.gql(...a),
-  setAuthTokenGetter: (g: null | (() => Promise<string | null>)) => {
-    h.getter = g;
-  },
-}));
+vi.mock('@devicechain/client', async (orig) => {
+  const actual = await orig<typeof import('@devicechain/client')>();
+  return {
+    ...actual,
+    gql: (...a: unknown[]) => h.gql(...a),
+    setAuthTokenGetter: (g: null | (() => Promise<string | null>)) => {
+      h.getter = g;
+      actual.setAuthTokenGetter(g);
+    },
+  };
+});
 vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
-  useDashboardHub: () => ({}),
+  useDashboardHub: () => h.fleetHub ?? {},
   useHubConnectionState: () => h.connection,
   useSlotCandidates: () => undefined,
 }));
 vi.mock('@devicechain/widgets', async (orig) => {
   const React = await import('react');
+  const actual = await orig<typeof import('@devicechain/widgets')>();
   return {
-    ...(await orig<Record<string, unknown>>()),
+    ...actual,
     DashboardRenderer: (props: NonNullable<typeof h.rendered>) => {
       h.rendered = props;
+      if (h.fleetHub) return React.createElement(actual.ConnectedWidget, { hub: h.fleetHub, widget: fleetWidget });
       return React.createElement('div', { 'data-testid': 'board' });
     },
   };
@@ -60,15 +68,23 @@ vi.mock('./load', async (orig) => ({
 
 import App from './App';
 import i18n from './i18n/config';
-import { LOGIN, REFRESH, SELECT_TENANT } from './queries';
+import { LOGIN, REFRESH, SELECT_TENANT, TENANT_BASEMAP } from './queries';
 import { leaveSsoReturn, resetSsoStateForTests, startSso } from './sso';
 
 const t = (key: string) => i18n.t(key);
 const HANDOFF = 'dc-dash-sso-session';
 const NOW = Date.UTC(2026, 9, 14, 12, 0, 0);
+const fleetWidget: WidgetInstance = {
+  id: 'fleet', type: 'fleet-total',
+  layout: { base: { mode: 'grid', col: 0, row: 0, cols: 3, rows: 3 } },
+  datasource: { kind: 'fleet', target: { kind: 'group', token: 'tanks' }, measurements: ['fuel'] },
+  options: { stat: 'sum' },
+};
 
-function jwt(expSecondsFromNow: number): string {
-  return `h.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + expSecondsFromNow }))}.s`;
+function jwt(expSecondsFromNow: number, scp?: string[]): string {
+  return `h.${btoa(JSON.stringify({
+    exp: Math.floor(Date.now() / 1000) + expSecondsFromNow, scp,
+  })).replace(/=+$/, '')}.s`;
 }
 
 function landOn(search: string) {
@@ -117,6 +133,7 @@ beforeEach(async () => {
   h.load.mockReset();
   h.load.mockResolvedValue(board);
   h.getter = null;
+  h.fleetHub = null;
   resetSsoStateForTests();
   window.sessionStorage.clear();
   window.localStorage.clear();
@@ -362,6 +379,48 @@ describe('access-token refresh', () => {
     );
   }
 
+  it('clears a fleet total on a scope refresh during its read, then shows the fresh total', async () => {
+    landOn('?dashboard=wall');
+    await preloadWidgets(createBuiltinWidgetRegistry(), ['fleet-total']);
+    window.sessionStorage.setItem(HANDOFF, JSON.stringify({
+      accessToken: jwt(181, ['customer:old']), refreshToken: jwt(86400),
+    }));
+    h.fleetHub = new DashboardHub({ resolver: { devicesForAnchor: async () => [], deviceExists: async () => true } });
+    const total = (sum: number) => ({ fleetLatestMeasurement: {
+      sum, average: sum, min: sum, max: sum, count: 1, unit: 'L', asOf: new Date(NOW).toISOString(),
+      coverage: { visibleMembers: 1, contributing: 1, stale: 0, missing: 0 },
+    } });
+    let resolveOld!: (value: ReturnType<typeof total>) => void;
+    let resolveNew!: (value: ReturnType<typeof total>) => void;
+    const oldRead = new Promise<ReturnType<typeof total>>((resolve) => { resolveOld = resolve; });
+    const newRead = new Promise<ReturnType<typeof total>>((resolve) => { resolveNew = resolve; });
+    const fleet = vi.fn().mockResolvedValueOnce(total(480))
+      .mockReturnValueOnce(oldRead).mockReturnValueOnce(newRead);
+    const refresh = vi.fn(() => ({ refresh: { accessToken: jwt(900, ['customer:new']), refreshToken: jwt(86400) } }));
+    h.gql.mockImplementation(async (_area, doc) => {
+      if (doc === REFRESH) return refresh();
+      if (String(doc).includes('DashboardFleetLatestMeasurement')) return fleet();
+      if (doc === TENANT_BASEMAP) return { tenant: { basemap: null } };
+      throw new Error('unexpected document');
+    });
+    render(<App />);
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(0);
+    const readout = () => document.querySelector('[data-level-readout]')?.textContent;
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(readout()).toBe('480L');
+    await advance(FLEET_REFRESH_MS);
+    expect(fleet).toHaveBeenCalledTimes(2);
+
+    await advance(1_001);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveOld(total(999)); });
+    expect(readout()).toBeUndefined();
+    expect(fleet).toHaveBeenCalledTimes(3);
+    await act(async () => { resolveNew(total(7)); });
+    expect(readout()).toBe('7L');
+  });
+
   it('refreshes before the access token expires and hands the new one to the transport', async () => {
     landOn('?dashboard=wall&kiosk=1');
     signedInWith(300);
@@ -378,6 +437,7 @@ describe('access-token refresh', () => {
       await vi.advanceTimersByTimeAsync(170_000);
     });
     expect(refresh).not.toHaveBeenCalled(); // 130 s of life left: outside the 120 s skew
+    const generation = getAuthSessionGeneration();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15_000); // 115 s of life left: refreshed ahead of expiry
@@ -385,6 +445,7 @@ describe('access-token refresh', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     // The websocket path resolves its token through this getter on every (re)connect.
     expect(await h.getter!()).toBe(next.accessToken);
+    expect(getAuthSessionGeneration()).toBe(generation);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.getByTestId('board')).toBeTruthy();
   });

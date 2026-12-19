@@ -29,3 +29,23 @@ export function formatDate(value: Timestamp): string {
 export function formatNumber(value: number): string {
   return value.toLocaleString(i18n.resolvedLanguage ?? 'en');
 }
+
+const DURATION_UNITS: [Intl.NumberFormatOptions['unit'], number][] = [
+  ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1],
+];
+
+/** A span of whole seconds in plain units (86400 is "1 day"), at most three of them; '' when not a positive whole number. */
+export function formatDuration(seconds: number): string {
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) return '';
+  const locale = i18n.resolvedLanguage ?? 'en';
+  let rest = seconds;
+  const parts: string[] = [];
+  for (const [unit, size] of DURATION_UNITS) {
+    const count = Math.floor(rest / size);
+    rest -= count * size;
+    if (count > 0 && parts.length < 3) {
+      parts.push(new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'long' }).format(count));
+    }
+  }
+  return parts.join(' ');
+}

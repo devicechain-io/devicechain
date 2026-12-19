@@ -66,6 +66,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { useCurrentTenant } from '@/auth/TenantProvider';
 import { useBrandingLogoSrc } from '@/lib/useBrandingLogo';
+import { bulkAccess } from '@/routes/bulk-changes/access';
 import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client';
 import { NavUser } from '@/routes/NavUser';
 import { useUpdateAccess } from '@/lib/updateAuthority';
@@ -305,6 +306,7 @@ export function navLeaves(nodes: readonly NavNode[] = NAV): NavLeaf[] {
 }
 
 function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean): boolean {
+  if (leaf.href === '/bulk-changes') return bulkAccess(claims).read;
   if (isScoped(claims) && !leaf.scoped) return false;
   if (leaf.href === '/approvals' && approverVisible) return true;
   if (leaf.gate === 'updates' && !updatesVisible) return false;
