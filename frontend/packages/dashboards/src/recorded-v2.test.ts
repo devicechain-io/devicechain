@@ -131,14 +131,14 @@ describe('formatVersion 2: positions', () => {
     const snaps: LocationSnapshot[] = [];
     source.subscribeLocations({ datasource: site() }, { next: (s) => snaps.push(s) });
     await settle();
-    const initial = snaps.at(-1);
+    const initial = snaps[snaps.length - 1];
     if (initial?.kind !== 'positions') throw new Error('expected positions');
     expect(initial.locations.map((l) => l.elevation)).toEqual([null, 0]);
 
     clock.play();
     clock.advance(5_000);
     await settle();
-    const next = snaps.at(-1);
+    const next = snaps[snaps.length - 1];
     if (next?.kind !== 'positions') throw new Error('expected positions');
     expect(next.locations.map((l) => l.elevation)).toEqual([-12.25, 0]);
   });
