@@ -25,7 +25,7 @@ func TestPrincipalStanding(t *testing.T) {
 			store := iam.NewStore(rdbm)
 			mgr := NewManager(nil, rdbm, nil, nil, 0, 0, "", BootstrapConfig{}, nil)
 			ctx := context.Background()
-			role := iam.Role{Scope: iam.ScopeTenant, Token: "reviewers", Authorities: []string{string(auth.DeviceWrite), string(auth.AlarmWrite)}}
+			role := iam.Role{Scope: iam.ScopeTenant, Token: "reviewers", Authorities: []string{string(auth.DeviceWrite), string(auth.AlarmWrite), string(auth.ControlHold)}}
 			if name == "missing authority" {
 				role.Authorities = []string{string(auth.DeviceWrite)}
 			}
@@ -56,6 +56,14 @@ func TestPrincipalStanding(t *testing.T) {
 			got, err := mgr.PrincipalStanding(ctx, "acme", principals, []auth.Authority{auth.DeviceWrite, auth.AlarmWrite})
 			require.NoError(t, err)
 			require.Equal(t, want, got)
+			allowed, err := mgr.ControlHoldAccess(ctx, "acme", principals[0], []string{"customer:one"})
+			require.NoError(t, err)
+			require.Equal(t, want[0].Qualifies || name == "scoped", allowed)
+			if name == "scoped" {
+				allowed, err = mgr.ControlHoldAccess(ctx, "acme", principals[0], []string{"customer:two"})
+				require.NoError(t, err)
+				require.False(t, allowed)
+			}
 		})
 	}
 }

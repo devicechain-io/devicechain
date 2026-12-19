@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"gorm.io/gorm"
@@ -272,7 +273,7 @@ func (api *Api) SweepDeviceAttributeOrphans(ctx context.Context) error {
 					return err
 				}
 				var err error
-				removed, err = deleteAttributeOrphanBatch(tx, table)
+				removed, err = deleteAttributeOrphanBatch(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), table)
 				return err
 			})
 			if err != nil {
@@ -295,7 +296,7 @@ func markAttributeOrphanSweep(tx *gorm.DB) error {
 	return attrprotocol.Mark(tx)
 }
 
-func deleteAttributeOrphanBatch(tx *gorm.DB, table string) (int64, error) {
+func deleteAttributeOrphanBatch(tx *gorm.DB, route rdb.EvidencePlacement, table string) (int64, error) {
 	var result *gorm.DB
 	switch table {
 	case "entity_attributes":
@@ -316,7 +317,7 @@ func deleteAttributeOrphanBatch(tx *gorm.DB, table string) (int64, error) {
 		if len(ids) == 0 {
 			return 0, nil
 		}
-		if err := markAttributeCleanup(tx); err != nil {
+		if err := markAttributeCleanup(tx, route); err != nil {
 			return 0, err
 		}
 		// Selection and deletion share the marked transaction. Recheck the owner at deletion

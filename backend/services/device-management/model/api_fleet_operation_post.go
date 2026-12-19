@@ -438,7 +438,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		}
 		var refusal *ConfigurationRefusal
 		receipt, err := api.applyAttributePatchTx(postCtx, tx, "device", devID, patch, stamp,
-			attributeControlAttempt{kind: control.KindBulk, read: read, requireClaims: fleetRequiresControlClaims(&op)})
+			attributeControlAttempt{kind: control.KindBulk, read: read, requireClaims: fleetRequiresControlClaims(&op), facet: facetPost})
 		if err != nil {
 			if errors.Is(err, errControlDeferred) {
 				return err

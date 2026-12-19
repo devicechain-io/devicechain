@@ -24,6 +24,9 @@ const attributeControlReadBudget = 100 * time.Millisecond
 // Tests exercise the enforcing writer in isolation. A dormant writer must
 // never wait on a policy read, even when the observation sink is unavailable.
 var (
+	// Protocol 3 remains closed. Only the isolated budget test opens
+	// this seam to exercise reservation rollback for a future facet writer.
+	facetClaimsEnabled     = false
 	attributeClaimsEnabled = control.Enforced
 	attributeBoundary      = (*controljournal.Journal).BoundaryFor
 	errControlDeferred     = errors.New("control admission could not be verified, retry the write")
@@ -31,7 +34,7 @@ var (
 
 // Read the owning store's committed projection under the same transaction as
 // the effect. A prepared transition fences writes, it never authorizes one.
-func attributeActivation(tx *gorm.DB) (control.Activation, error) {
+func attributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.Activation, error) {
 	var active control.Activation
 	if !attributeClaimsEnabled {
 		return active, nil
@@ -42,22 +45,25 @@ func attributeActivation(tx *gorm.DB) (control.Activation, error) {
 		return active, core.ErrNoTenant
 	}
 	db := tx.WithContext(ctx)
-	// FOR SHARE cannot lock an absent stage (or the first policy). Take
-	// SHARE before either read. It allows concurrent writers but conflicts
-	// with the ROW EXCLUSIVE taken by every prepare/commit stage mutation.
-	// Defer immediately if a transition already owns the table.
+	// Take the same tenant key as the legacy-writer trigger before reading
+	// any projection, even on a tenant's first activation. The reads below
+	// must see the state the lock admits: under REPEATABLE READ a snapshot
+	// taken before a transition committed would still read SHADOW, so any
+	// isolation but READ COMMITTED defers, as the SQL guard refuses it.
 	if db.Dialector.Name() == "postgres" {
-		if err := db.Exec(`LOCK TABLE "device-management".control_activation_stages IN SHARE MODE NOWAIT`).Error; err != nil {
+		var fence struct {
+			Acquired  bool
+			Isolation string
+		}
+		if err := db.Raw("SELECT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || ?, 0)) AS acquired, current_setting('transaction_isolation') AS isolation", tenant).Scan(&fence).Error; err != nil {
 			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
 		}
+		if !fence.Acquired || fence.Isolation != "read committed" {
+			return active, errControlDeferred
+		}
 	}
-	var policy struct {
-		TenantId        string
-		Effective       control.Mode
-		Revision        int64
-		ActivationEpoch *int64
-	}
-	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "effective", "revision", "activation_epoch").
+	var policy controlProjection
+	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "requested", "effective", "revision", "activation_epoch").
 		Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenant).Limit(1).Find(&policy)
 	if result.Error != nil {
 		return active, fmt.Errorf("%w: %w", errControlDeferred, result.Error)
@@ -69,13 +75,40 @@ func attributeActivation(tx *gorm.DB) (control.Activation, error) {
 	if pending != 0 {
 		return active, errControlDeferred
 	}
-	if result.RowsAffected == 0 {
-		return active, nil // Inherits SHADOW.
+	i, r, err := readControlOwner(db, tenant)
+	if err != nil {
+		return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+	}
+	if i.TenantId == "" {
+		if r.TenantId != "" {
+			return active, errControlDeferred
+		}
+		if result.RowsAffected == 0 {
+			return active, nil
+		}
+		if policy.Effective != control.ModeShadow {
+			return active, errControlDeferred
+		}
+	} else {
+		if !i.matchesRelease(r) || !policy.matches(i) {
+			return active, errControlDeferred
+		}
+		if !ownerPlacement(i.binding(), route) {
+			return active, errControlDeferred
+		}
+		now, err := controlClaimNow(db)
+		if err != nil {
+			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+		}
+		epoch, err := controlEpoch(db, tenant, now)
+		if err != nil || epoch != i.ErasureEpoch {
+			return active, errControlDeferred
+		}
 	}
 	if policy.TenantId != tenant || policy.Revision < 0 {
 		return active, errControlDeferred
 	}
-	if policy.Effective == control.ModeShadow && policy.ActivationEpoch == nil {
+	if policy.Effective == control.ModeShadow && (policy.Requested == control.ModeInherit || policy.Requested == control.ModeShadow) && policy.ActivationEpoch == nil {
 		return active, nil
 	}
 	if policy.Effective != control.ModeEnforce || policy.ActivationEpoch == nil || *policy.ActivationEpoch <= 0 || policy.Revision == 0 {
@@ -141,9 +174,11 @@ func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]c
 
 // A device cascade owns K_dev and the device row. An orphan batch rechecks
 // owner absence in its DELETE. Neither changes desired state on a live device.
-// Both must respect a prepared transition and use the current tenant stamp.
-func markAttributeCleanup(tx *gorm.DB) error {
-	active, err := attributeActivation(tx)
+// Both must respect a prepared transition and use the current tenant stamp,
+// and both pass the caller's current placement: a cleanup on a stale placement
+// is deferred exactly like a configuration write.
+func markAttributeCleanup(tx *gorm.DB, route rdb.EvidencePlacement) error {
+	active, err := attributeActivation(tx, route)
 	if err != nil || active.Mode != control.ModeEnforce {
 		return err
 	}
@@ -163,6 +198,7 @@ type attributeControlAttempt struct {
 	kind          control.Kind
 	read          *attributeControlRead
 	requireClaims bool
+	facet         bool
 }
 
 type attributeControlRead struct {
@@ -485,4 +521,19 @@ func (api *Api) verifyAttributeControl(ctx context.Context, e controlObservedEff
 		return version.at, control.ReasonGenerationRaced
 	}
 	return version.at, ""
+}
+
+// ControlEnforced reads the same tenant release as the writer. Never
+// report an incomplete transition as an active policy.
+func (api *Api) ControlEnforced(ctx context.Context) (bool, error) {
+	if !attributeClaimsEnabled {
+		return false, nil
+	}
+	var active control.Activation
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+		return err
+	})
+	return err == nil && active.Verified && active.Mode == control.ModeEnforce, err
 }

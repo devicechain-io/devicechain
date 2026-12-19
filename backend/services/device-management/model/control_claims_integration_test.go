@@ -72,7 +72,12 @@ func TestControlJournalMigrationReplaysAndPurgesOnPostgres(t *testing.T) {
 // referenced by nothing). d-arid is a member, d-humid is not. The clock is the database's.
 func controlPG(t *testing.T) (*Api, context.Context, string) {
 	t.Helper()
-	api := NewApi(newPostgresRdbManager(t))
+	return controlPGOn(t, newPostgresRdbManager(t))
+}
+
+func controlPGOn(t *testing.T, mgr *rdb.RdbManager) (*Api, context.Context, string) {
+	t.Helper()
+	api := NewApi(mgr)
 	tenant := fmt.Sprintf("ctl%d", time.Now().UnixNano())
 	ctx, cancel := context.WithTimeout(attributeTestTenant(tenant), 120*time.Second)
 	t.Cleanup(cancel)

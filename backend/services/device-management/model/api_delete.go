@@ -19,6 +19,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/integrity"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -198,7 +199,7 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 		// Cascade the entity's attributes: they address their owner by
 		// (entity_type, entity_id) with no DB foreign key, so nothing else removes
 		// them (ADR-044 same-service RI gap).
-		if err := deleteEntityAttributesOnTx(tx, etype, id); err != nil {
+		if err := deleteEntityAttributesOnTx(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), etype, id); err != nil {
 			return err
 		}
 		// Capture exactly the alarms removed by the cascade, including any raised
@@ -312,7 +313,7 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 // multi-row DELETE can lock b before a while restore holds a and waits for b.
 // Sort in Go so database collation cannot disagree with restore's sort.Strings.
 // The initial read takes no row locks; each hard delete acquires just its own row.
-func deleteEntityAttributesOnTx(tx *gorm.DB, etype entity.Type, id uint) error {
+func deleteEntityAttributesOnTx(tx *gorm.DB, route rdb.EvidencePlacement, etype entity.Type, id uint) error {
 	var rows []EntityAttribute
 	if err := tx.Unscoped().Where("entity_type = ? AND entity_id = ?", string(etype), id).Find(&rows).Error; err != nil {
 		return err
@@ -320,7 +321,7 @@ func deleteEntityAttributesOnTx(tx *gorm.DB, etype entity.Type, id uint) error {
 	if etype == entity.TypeDevice && slices.ContainsFunc(rows, func(row EntityAttribute) bool {
 		return row.Scope == string(AttributeScopeShared)
 	}) {
-		if err := markAttributeCleanup(tx); err != nil {
+		if err := markAttributeCleanup(tx, route); err != nil {
 			return err
 		}
 	}
