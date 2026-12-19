@@ -151,6 +151,15 @@ func TestOwnerReview(t *testing.T) {
 	}
 }
 
+func TestOwnerPodNameStaysOnePathSegment(t *testing.T) {
+	for name, want := range map[string]bool{
+		"device-management-6d4-x7k2p": true, "a": true, "a.b": true,
+		"": false, ".": false, "a/b": false, "a%2fb": false, "a?x": false, "a#x": false, "a\n": false, "A": false, "a.": false,
+	} {
+		require.Equal(t, want, podName.MatchString(name), "%q", name)
+	}
+}
+
 func TestOwnerEnrolment(t *testing.T) {
 	issuer, issuerKey, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)

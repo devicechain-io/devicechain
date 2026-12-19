@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
+	"regexp"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -21,6 +21,9 @@ import (
 	"github.com/devicechain-io/dc-microservice/handoff/identity/workload"
 	"github.com/devicechain-io/dc-microservice/releasecatalogue"
 )
+
+// podName keeps a caller's text from naming another API path.
+var podName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
 
 var errReview = errors.New("owner enrolment: projection or live workload refused")
 
@@ -89,7 +92,7 @@ func (r ownerReviewer) review(ctx context.Context, token string, q cj.OwnerHello
 	var zero cj.OwnerBoot
 	account := r.accounts[q.Area]
 	if r.catalogue == nil || r.instance == "" || r.namespace == "" || account == "" || token == "" ||
-		q.PodUID == "" || q.PodName == "" || q.PodName == "." || q.PodName == ".." || strings.ContainsAny(q.PodName, "/%?#") {
+		q.PodUID == "" || !podName.MatchString(q.PodName) {
 		return zero, time.Time{}, errReview
 	}
 	body, err := json.Marshal(map[string]any{"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview", "spec": map[string]any{"token": token, "audiences": []string{cj.OwnerAudience}}})
