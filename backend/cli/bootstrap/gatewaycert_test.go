@@ -105,7 +105,7 @@ func TestRemoveLegacyIngressChecksEveryInstanceOnTheCluster(t *testing.T) {
 	cls := nginxClass()
 	run := func(remove bool) ([]string, error) {
 		st := installState(ClusterBinding{KubeContext: "gke_p_z_c"}, "local", InstallOptions{RemoveLegacyIngress: remove})
-		return installClusterVars(t.Context(), st, fakeTypedWith(&cls, ownNginxRelease()))
+		return installClusterVars(t.Context(), st, fakeTypedWith(&cls, ownNginx(t, st)))
 	}
 	waiting := []gatewayCertVerdict{
 		{Namespace: "dci-a", Gateway: true, Expected: true, Ready: true},

@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
 	"k8s.io/client-go/tools/clientcmd"
 	"net"
@@ -430,14 +431,46 @@ var deployedIngressNames = func(ctx context.Context, kubeContext, instance strin
 	if err != nil {
 		return nil, fmt.Errorf("reading the instance's deployed release: %w", err)
 	}
-	rel, err := action.NewGet(cfg).Run(helmReleaseNameFor(instance))
-	if err == driver.ErrReleaseNotFound {
-		return nil, nil
-	}
+	rel, err := upgradeBaseRelease(cfg, helmReleaseNameFor(instance))
 	if err != nil {
 		return nil, fmt.Errorf("reading the instance's deployed release: %w", err)
 	}
+	if rel == nil {
+		return nil, nil
+	}
 	return ingressNamesInManifest(rel.Manifest, InstanceNamespace(instance)), nil
+}
+
+// upgradeBaseRelease is the revision Helm upgrades FROM, and so the one whose manifest it prunes against:
+// the latest revision when it is deployed, else the last deployed one, else (nothing deployed, the
+// latest failed or superseded) the latest. A pending latest revision is refused, as Helm refuses it.
+// nil when the release does not exist. It follows action.Upgrade's own selection, because the latest
+// revision alone is a failed one after an upgrade that did not finish and can omit a route that the
+// deployed revision still tracks.
+func upgradeBaseRelease(cfg *action.Configuration, name string) (*release.Release, error) {
+	last, err := cfg.Releases.Last(name)
+	if errors.Is(err, driver.ErrReleaseNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if last.Info.Status.IsPending() {
+		return nil, fmt.Errorf("revision %d of release %s is %s: another operation is in progress or was interrupted, "+
+			"so which revision an upgrade would prune from is not settled", last.Version, name, last.Info.Status)
+	}
+	if last.Info.Status == release.StatusDeployed {
+		return last, nil
+	}
+	cur, err := cfg.Releases.Deployed(name)
+	if err != nil {
+		if errors.Is(err, driver.ErrNoDeployedReleases) &&
+			(last.Info.Status == release.StatusFailed || last.Info.Status == release.StatusSuperseded) {
+			return last, nil
+		}
+		return nil, err
+	}
+	return cur, nil
 }
 
 // ingressNamesInManifest lists the Ingress objects a rendered manifest names, as "namespace/name"
@@ -561,7 +594,7 @@ func settleFrontEnd(ctx context.Context, st *State) error {
 		}
 		// Only now may the chart delete the Ingress objects: its own guard refuses without this.
 		st.LegacyRoutesChecked = true
-		if !clusterIsLocal(st.KubeContext) {
+		if !exposureCertainlyLocal(st.KubeContext, facts) {
 			if w := dnsHandoffWarning(ctx, st.Values["ingressHost"], facts, resolveHost); w != "" {
 				out(ctx).println(color.YellowString("  warning: %s", w))
 			}
@@ -680,6 +713,24 @@ func clusterIsLocal(kubeContext string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// exposureCertainlyLocal is whether the DNS handoff check can be skipped: the cluster is local by its
+// context and API server AND nothing the instance's front end reports is reachable beyond this
+// machine. A remote cluster behind a loopback API proxy under a local-looking context name reports a
+// load balancer address, so it is checked. (The host-port plan keeps deciding by the context name.)
+func exposureCertainlyLocal(kubeContext string, f frontEndFacts) bool {
+	if !clusterIsLocal(kubeContext) {
+		return false
+	}
+	for _, list := range [][]string{f.InstanceGatewayAddresses, f.InstanceIngressAddresses} {
+		for _, a := range list {
+			if ip := net.ParseIP(a); ip == nil || !ip.IsLoopback() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // refuseDropWithoutGatewayCertificate is the precondition of --drop-legacy-ingress: dropping the
 // Ingress objects makes the Gateway the only thing serving the host, so the Gateway's
 // certificate must already be Ready and controlled by the Gateway. Settled before anything is
@@ -694,6 +745,9 @@ func refuseDropWithoutGatewayCertificate(ctx context.Context, st *State) error {
 				"this rehearsal cannot check --drop-legacy-ingress against it.", err))
 			return nil
 		}
+		return err
+	}
+	if err := refuseAChangeOfServingGateway(st, vs); err != nil {
 		return err
 	}
 	var notServing []string
@@ -733,6 +787,49 @@ func refuseDropWithoutGatewayCertificate(ctx context.Context, st *State) error {
 			"has no usable certificate (Ready, and issued as configured), so the host would stop answering over https (or present a certificate clients cannot trust)",
 		"Move DNS to the new controller so the certificate can be issued, wait for `kubectl -n "+
 			InstanceNamespace(st.Instance)+" get certificate` to show it Ready, and if the reason above names the Secret's issuer, delete that Secret so cert-manager issues it again, then run it again.")
+}
+
+// targetGatewayHost is the host this run's Gateway and routes will serve: the overlay's ingress.host when
+// it sets one, else the host the run resolved ("" when neither is known).
+func targetGatewayHost(st *State) string {
+	if v, ok := lookupPath(st.ValuesOverlay, []string{"ingress", "host"}); ok {
+		if h := strings.TrimSpace(fmt.Sprint(v)); h != "" {
+			return h
+		}
+	}
+	return st.Values["ingressHost"]
+}
+
+// refuseAChangeOfServingGateway refuses --drop-legacy-ingress in an upgrade that also changes the Gateway
+// the Ingress objects hand over to. The readiness this check reads is the LIVE Gateway's, so it is
+// evidence about the configuration being replaced; the host would go dark on the new one if it did not
+// come up. Two steps: apply the change while the Ingress objects still serve, then drop them.
+func refuseAChangeOfServingGateway(st *State, vs []gatewayCertVerdict) error {
+	class, host := targetGatewayClass(st), targetGatewayHost(st)
+	var changes []string
+	for _, v := range vs {
+		if !v.Gateway {
+			continue
+		}
+		if v.ClassName != "" && v.ClassName != class {
+			changes = append(changes, fmt.Sprintf("its GatewayClass %s becomes %s", v.ClassName, class))
+		}
+		if host != "" {
+			for _, h := range v.ServingHosts {
+				if h != host {
+					changes = append(changes, fmt.Sprintf("the host it serves, %s, becomes %s", h, host))
+					break
+				}
+			}
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	return fmt.Errorf("--drop-legacy-ingress is refused in an upgrade that also changes the Gateway that takes over (%s): its readiness is "+
+		"read from the Gateway that is there now, not the one this upgrade would apply. Do it in two steps: run `dcctl upgrade %s` "+
+		"without --drop-legacy-ingress, wait until the Gateway is Programmed and its routes Accepted, then run it again with the flag. "+
+		"Nothing has been changed", strings.Join(changes, "; "), st.Instance)
 }
 
 const (
@@ -933,7 +1030,7 @@ func planClusterFrontEnd(f clusterFrontEnd, local, removeLegacy bool) (clusterFr
 		// release of this root's own the removal guard has nothing to guard, so nothing here
 		// can remove, reconfigure or refuse over it. On a local cluster it keeps the node's
 		// host ports, so Traefik is not asked for them and is reached on its NodePort.
-		p.Vars = append(p.Vars, "enable_ingress_nginx=false")
+		p.Vars = append(p.Vars, "enable_ingress_nginx=false", "ingress_nginx_is_foreign=true")
 		p.Notes = append(p.Notes, "this cluster has an ingress-nginx that DeviceChain did not install; it is left as it is, and "+
 			"instances are served through Traefik and the Gateway API. "+
 			"On a local cluster that controller keeps node ports 80/443, so Traefik is reached on its NodePort until you move them")
@@ -1083,7 +1180,7 @@ func settleClusterFrontEnd(ctx context.Context, st *State, typed kubernetes.Inte
 	}
 	f := frontEndFactsFrom(classes, ings, false, nil, "", !st.NoMonitoring)
 	if f.NginxClass {
-		own, err := OwnIngressNginxRelease(ctx, typed)
+		own, err := ownsIngressNginx(ctx, typed, st.ClusterUID)
 		if err != nil {
 			return err
 		}
@@ -1312,6 +1409,11 @@ type gatewayCertVerdict struct {
 	// NotServing is why the Gateway does not serve yet ("" when it does): it is not Programmed, or an
 	// HTTPRoute of the instance is not Accepted by it, or it has none. Read for one instance only.
 	NotServing string
+	// ClassName is the GatewayClass the live Gateway names, and ServingHosts the hostnames its listeners and
+	// the instance's HTTPRoutes serve. What an upgrade that drops the Ingress objects is judged against is
+	// this Gateway, so one that would change either is refused (changesServingGateway).
+	ClassName    string
+	ServingHosts []string
 }
 
 // readGatewayCertificates reads the Gateway certificate verdict of one instance, or of every
@@ -1354,6 +1456,16 @@ func gatewayCertificatesFrom(ctx context.Context, dyn dynamic.Interface, instanc
 	for i := range gws {
 		g := &gws[i]
 		v := gatewayCertVerdict{Namespace: g.GetNamespace(), Gateway: true}
+		v.ClassName, _, _ = unstructured.NestedString(g.Object, "spec", "gatewayClassName")
+		if ls, _, _ := unstructured.NestedSlice(g.Object, "spec", "listeners"); len(ls) > 0 {
+			for _, l := range ls {
+				if lm, ok := l.(map[string]interface{}); ok {
+					if h, _ := lm["hostname"].(string); h != "" && !slices.Contains(v.ServingHosts, h) {
+						v.ServingHosts = append(v.ServingHosts, h)
+					}
+				}
+			}
+		}
 		secret := gatewayCertificateSecret(g)
 		v.Expected = secret != ""
 		if !v.Expected {
@@ -1393,60 +1505,88 @@ func gatewayCertificatesFrom(ctx context.Context, dyn dynamic.Interface, instanc
 			}
 		}
 		if instance != "" {
-			why, err := gatewayNotServing(ctx, dyn, g)
+			why, hosts, err := gatewayNotServing(ctx, dyn, g)
 			if err != nil {
 				return nil, err
 			}
 			v.NotServing = why
+			for _, h := range hosts {
+				if !slices.Contains(v.ServingHosts, h) {
+					v.ServingHosts = append(v.ServingHosts, h)
+				}
+			}
 		}
 		out = append(out, v)
 	}
 	return out, nil
 }
 
-// conditionTrue is whether a status condition list holds a condition of this type with status True.
-func conditionTrue(conds []interface{}, typ string) bool {
+// conditionCurrentTrue is whether a status condition list holds a condition of this type with status
+// True that the controller wrote for the CURRENT generation of the object (generation 0 when the
+// object carries none). A condition from an older generation says nothing about the configuration that
+// is there now.
+func conditionCurrentTrue(conds []interface{}, typ string, generation int64) bool {
 	for _, c := range conds {
-		if cm, ok := c.(map[string]interface{}); ok && cm["type"] == typ && cm["status"] == "True" {
+		cm, ok := c.(map[string]interface{})
+		if !ok || cm["type"] != typ || cm["status"] != "True" {
+			continue
+		}
+		observed, _, _ := unstructured.NestedInt64(cm, "observedGeneration")
+		if observed == generation {
 			return true
 		}
 	}
 	return false
 }
 
+// routeParentIsGateway is whether an HTTPRoute status parent is exactly this Gateway: group, kind,
+// namespace and name, each with its Gateway API default.
+func routeParentIsGateway(pm map[string]interface{}, routeNamespace string, g *unstructured.Unstructured) bool {
+	ref, _, _ := unstructured.NestedMap(pm, "parentRef")
+	str := func(key, def string) string {
+		if v, _ := ref[key].(string); v != "" {
+			return v
+		}
+		return def
+	}
+	return str("group", "gateway.networking.k8s.io") == "gateway.networking.k8s.io" && str("kind", "Gateway") == "Gateway" &&
+		str("namespace", routeNamespace) == g.GetNamespace() && str("name", "") == g.GetName()
+}
+
 // gatewayNotServing says why an instance's Gateway would not serve its host once the Ingress objects
-// are gone, or "". A Ready certificate says nothing about that: the Gateway has to be Programmed by
-// the controller, and every HTTPRoute of the instance Accepted by it.
-func gatewayNotServing(ctx context.Context, dyn dynamic.Interface, g *unstructured.Unstructured) (string, error) {
+// are gone, or "", and the hostnames its HTTPRoutes carry. A Ready certificate says nothing about
+// that: the Gateway has to be Programmed by the controller, and every HTTPRoute of the instance
+// Accepted by exactly this Gateway, each condition written for the generation that is there now.
+func gatewayNotServing(ctx context.Context, dyn dynamic.Interface, g *unstructured.Unstructured) (string, []string, error) {
 	conds, _, _ := unstructured.NestedSlice(g.Object, "status", "conditions")
-	if !conditionTrue(conds, "Programmed") {
-		return fmt.Sprintf("the Gateway %s is not Programmed: no controller is serving it", g.GetName()), nil
+	if !conditionCurrentTrue(conds, "Programmed", g.GetGeneration()) {
+		return fmt.Sprintf("the Gateway %s is not Programmed for its current configuration: no controller is serving it", g.GetName()), nil, nil
 	}
 	routes, err := dyn.Resource(httpRouteGVR).Namespace(g.GetNamespace()).List(ctx, metav1.ListOptions{})
 	switch {
 	case err == nil:
 	case apierrors.IsNotFound(err), meta.IsNoMatchError(err):
-		return "the HTTPRoute API is not installed on this cluster", nil
+		return "the HTTPRoute API is not installed on this cluster", nil, nil
 	default:
-		return "", fmt.Errorf("listing HTTPRoutes in %s: %w", g.GetNamespace(), err)
+		return "", nil, fmt.Errorf("listing HTTPRoutes in %s: %w", g.GetNamespace(), err)
 	}
 	if len(routes.Items) == 0 {
-		return "the instance has no HTTPRoute for its host", nil
+		return "the instance has no HTTPRoute for its host", nil, nil
 	}
-	var rejected []string
+	var rejected, hosts []string
 	for _, r := range routes.Items {
+		if hs, _, _ := unstructured.NestedStringSlice(r.Object, "spec", "hostnames"); len(hs) > 0 {
+			hosts = append(hosts, hs...)
+		}
 		parents, _, _ := unstructured.NestedSlice(r.Object, "status", "parents")
 		accepted := false
 		for _, p := range parents {
 			pm, ok := p.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			if name, _, _ := unstructured.NestedString(pm, "parentRef", "name"); name != g.GetName() {
+			if !ok || !routeParentIsGateway(pm, r.GetNamespace(), g) {
 				continue
 			}
 			pc, _, _ := unstructured.NestedSlice(pm, "conditions")
-			accepted = accepted || conditionTrue(pc, "Accepted")
+			accepted = accepted || conditionCurrentTrue(pc, "Accepted", r.GetGeneration())
 		}
 		if !accepted {
 			rejected = append(rejected, r.GetName())
@@ -1454,9 +1594,20 @@ func gatewayNotServing(ctx context.Context, dyn dynamic.Interface, g *unstructur
 	}
 	if len(rejected) > 0 {
 		sort.Strings(rejected)
-		return "HTTPRoute " + strings.Join(rejected, ", ") + " is not Accepted by the Gateway", nil
+		return "HTTPRoute " + strings.Join(rejected, ", ") + " is not Accepted by the Gateway", hosts, nil
 	}
-	return "", nil
+	return "", hosts, nil
+}
+
+// gatewayClassNotAccepted says why a GatewayClass cannot serve ("" when it can): its controller has to
+// have ACCEPTED it for its current generation. No condition at all is a controller that has not
+// looked at it, not an accepted class.
+func gatewayClassNotAccepted(obj *unstructured.Unstructured, class string) string {
+	conds, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+	if conditionCurrentTrue(conds, "Accepted", obj.GetGeneration()) {
+		return ""
+	}
+	return fmt.Sprintf("GatewayClass %s is not accepted by its controller", class)
 }
 
 // readGatewayClass says why the GatewayClass the upgrade will apply cannot serve ("" when it can):
@@ -1473,13 +1624,7 @@ var readGatewayClass = func(ctx context.Context, kubeContext, class string) (str
 	if obj == nil {
 		return fmt.Sprintf("GatewayClass %s does not exist", class), nil
 	}
-	conds, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
-	for _, c := range conds {
-		if cm, ok := c.(map[string]interface{}); ok && cm["type"] == "Accepted" && cm["status"] == "False" {
-			return fmt.Sprintf("GatewayClass %s is not accepted by its controller", class), nil
-		}
-	}
-	return "", nil
+	return gatewayClassNotAccepted(obj, class), nil
 }
 
 // targetGatewayClass is the GatewayClass the Gateway of this run will name: the overlay's
@@ -1513,22 +1658,6 @@ func refuseUnlessGatewayCertificatesReady(vs []gatewayCertVerdict, missingIsRefu
 		return nil
 	}
 	return fmt.Errorf("%s:\n  %s\n%s Nothing has been changed", what, strings.Join(bad, "\n  "), remedy)
-}
-
-// OwnIngressNginxRelease is whether the ingress-nginx on this cluster is dcctl's own: its Helm
-// release record is in ingress-nginx's namespace, the probe the cluster root's removal guard uses.
-// An answer it cannot give is an error, never a guess: a wrong "own" would plan for a controller that
-// is somebody else's, and a wrong "foreign" would leave dcctl's to be removed by the next apply.
-func OwnIngressNginxRelease(ctx context.Context, typed kubernetes.Interface) (bool, error) {
-	list, err := typed.CoreV1().Secrets(ingressNginxNamespace).List(ctx, metav1.ListOptions{LabelSelector: "owner=helm,name=ingress-nginx"})
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("cannot tell whether DeviceChain installed the ingress-nginx on this cluster (listing Helm release "+
-			"records in namespace %s: %w). Nothing has been changed; fix the access and run it again", ingressNginxNamespace, err)
-	}
-	return len(list.Items) > 0, nil
 }
 
 // ClusterChartControllers is which ingress controllers the cluster root installs (and so

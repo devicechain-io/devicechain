@@ -3418,10 +3418,16 @@ jobs:
             if out="$(helm template deploy/helm/devicechain "$@" 2>&1)"; then
               echo "::error::$label rendered cleanly; the guard did not fire"; exit 1
             fi
-            case "$out" in
-              *"$want"*) echo "ok (refused): $label" ;;
-              *) echo "::error::$label failed for another reason: $out"; exit 1 ;;
-            esac
+            # A fragment may list alternatives separated by "|": helm 3 and helm 4 word a schema
+            # refusal differently, and this job runs the chart's pinned helm.
+            local alt matched=""
+            local IFS_SAVE="$IFS"; IFS='|'
+            for alt in $want; do
+              case "$out" in *"$alt"*) matched=1 ;; esac
+            done
+            IFS="$IFS_SAVE"
+            if [ -n "$matched" ]; then echo "ok (refused): $label"
+            else echo "::error::$label failed for another reason: $out"; exit 1; fi
           }
 
           renders() { # <label> <helm args...>
@@ -3590,11 +3596,11 @@ jobs:
           # The values that selected the removed Ingress objects are rejected by the schema, so a direct
           # Helm install over old values fails loudly instead of rendering a host that answers nowhere.
           INGRESS_ON=(--set "instance.config.infrastructure.secrets.rootKey=$KEY" --set ingress.enabled=true)
-          refuses "the removed nginx front end" 'must be one of the following: "gateway"' "${INGRESS_ON[@]}" --set ingress.controller=nginx
-          refuses "the removed cutover window" 'Additional property legacy is not allowed' "${INGRESS_ON[@]}" --set ingress.legacy.enabled=true
-          refuses "the removed Ingress class" 'Additional property className is not allowed' "${INGRESS_ON[@]}" --set ingress.className=nginx
-          refuses "the removed Ingress annotations" 'Additional property annotations is not allowed' "${INGRESS_ON[@]}" --set ingress.annotations.a=b
-          refuses "the removed upload body limit" 'Additional property uploadMaxBodySize is not allowed' "${INGRESS_ON[@]}" --set ingress.uploadMaxBodySize=2g
+          refuses "the removed nginx front end" 'must be one of the following: "gateway"|value must be '"'"'gateway'"'"'' "${INGRESS_ON[@]}" --set ingress.controller=nginx
+          refuses "the removed cutover window" 'Additional property legacy is not allowed|additional properties '"'"'legacy'"'"' not allowed' "${INGRESS_ON[@]}" --set ingress.legacy.enabled=true
+          refuses "the removed Ingress class" 'Additional property className is not allowed|additional properties '"'"'className'"'"' not allowed' "${INGRESS_ON[@]}" --set ingress.className=nginx
+          refuses "the removed Ingress annotations" 'Additional property annotations is not allowed|additional properties '"'"'annotations'"'"' not allowed' "${INGRESS_ON[@]}" --set ingress.annotations.a=b
+          refuses "the removed upload body limit" 'Additional property uploadMaxBodySize is not allowed|additional properties '"'"'uploadMaxBodySize'"'"' not allowed' "${INGRESS_ON[@]}" --set ingress.uploadMaxBodySize=2g
 
           renders "inline config" --set "instance.config.infrastructure.secrets.rootKey=$KEY"
           renders "inline config, ingest-only" --set profile=ingest-only \

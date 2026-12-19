@@ -14,10 +14,10 @@ Chart 不再生成 Ingress 对象，`--ingress-controller nginx` 会被拒绝。
 - `--drop-legacy-ingress`、`dcctl install --remove-legacy-ingress` 和 `--aws-nlb nginx` 已弃用，但行为与之前完全相同，因此在 v1.18 上已完成迁移的安装，仍可在 v2.0 上移除旧控制器。
 - 直接用 Helm 升级同样受到保护：只要该 release 仍拥有在用的 Ingress 对象，Chart 就会拒绝渲染，因为应用它会删除这些对象。请先完成迁移。若要有意删除，设置 `ingress.removeLegacyRoutes=true`；`--drop-legacy-ingress` 会在自身检查通过后设置它。
 - **在执行带清理的同步之前（启用 prune 的 Argo CD、Flux，或任何不读取集群就渲染的工具），请自行运行 `kubectl -n dci-<实例> get ingress`。** Chart 无法拒绝它看不到的东西：这些工具离线渲染，Chart 的保护看不到任何对象。如果列出了 Ingress 对象，请先完成迁移。Chart 会在其说明中打印此命令。当 Helm 能读取集群时，未设置 `ingress.removeLegacyRoutes` 的升级需要有权限在实例命名空间中 `list` Ingress 对象；安装以及设置了它的升级则不需要任何权限。
-- `dcctl` 还会统计已部署的 Helm release 在其清单中列出的每个 Ingress 对象，因此被编辑或缺失的归属注解无法对它隐藏路由。
-- 该步骤需要的不止是就绪的证书：Gateway 必须处于 Programmed，实例的每个 HTTPRoute 都被 Accepted，并且本次升级将应用的 GatewayClass（你的覆盖值中的 `ingress.gateway.className`，否则为 `traefik`）必须存在且被接受。它的 DNS 检查在一个简短的统一期限内运行，对任何无法解析或匹配的内容发出警告；本地集群的判断依据是其 API 服务器位于回环地址，而不是上下文名称。
-- 在没有 ingress-nginx release 的集群上，`enable_ingress_nginx=true` 会被拒绝：该控制器只为已经在运行它的安装保留。
-- `dcctl install` 仅在存在其自身的 ingress-nginx release 时才传入 `enable_ingress_nginx=true`。你自己安装的 ingress-nginx 会保持原样：实例通过 Gateway 提供服务，Traefik 通过其 NodePort 访问（本地集群的主机端口 80/443 在你移走之前仍归你的控制器所有；安装报告会打印期间可用的 port-forward）。如果 dcctl 无法判断该控制器是否由它安装，它会停止并指出需要修复的访问权限。
+- `dcctl` 还会统计 Helm 升级所依据的那个修订版本（已部署的版本；若没有已部署的，则为最近一次失败或被取代的版本）的清单中列出的每个 Ingress 对象，因此被编辑或缺失的归属注解，或让最新修订版本漏掉某条路由的失败升级，都无法对它隐藏路由。
+- 该步骤需要的不止是就绪的证书：Gateway 必须处于 Programmed 状态，实例的每个 HTTPRoute 都必须被这个确切的 Gateway 接受（Accepted），且每个条件都是针对当前代（generation）写入的；本次升级将应用的 GatewayClass（取自你的 overlay 中的 `ingress.gateway.className`，否则为 `traefik`）必须存在并处于 Accepted 状态。如果同一次升级还会更改 Gateway 的类或它所服务的主机，该步骤会被拒绝：请分两步进行，先在 Ingress 对象仍在服务时应用更改，之后再删除它们。它的 DNS 检查在一个很短的期限内运行，对无法解析或无法匹配的任何内容都会给出警告；只有当本地集群的前端没有报告环回之外的地址时才会跳过。
+- 在此根尚未安装 ingress-nginx 的地方，手动以 `enable_ingress_nginx=true` 应用集群前置组件会被拒绝，因此绝不会接管他人安装的同名 release。`dcctl install` 对这样的集群会设置 `ingress_nginx_is_foreign=true`，使根的两个 ingress-nginx 保护措施不去碰那个 release。
+- ingress-nginx 是否属于 DeviceChain，是从 `dcctl` 为集群前置组件保存的 OpenTofu 状态读取的，而不是从 Helm release 的名称判断的（上游快速入门使用相同的 release 名称和命名空间）。只有当该状态记录了该 release 且集群上的 Helm release 处于 deployed 状态时，`dcctl install` 才会传入 `enable_ingress_nginx=true`。状态中没有记录的 ingress-nginx 无论叫什么名字都保持原样：实例通过 Gateway 提供服务；在本地集群上通过 Traefik 的 NodePort 访问，主机端口 80/443 在你移走之前仍归你的控制器所有（安装报告会打印期间可用的 port-forward；在云集群上 Traefik 有自己的负载均衡器，不存在争用）。如果状态记录了该 release，但无法确认集群上的 release（其记录位于其他 Helm 存储、你的权限无法读取，或处于 failed、pending 或 uninstalling 状态），`dcctl install` 会在更改任何内容之前停止并说明原因。仅供参考的预检无法读取该状态：在运行 ingress-nginx 的集群上，它会将 ingress-nginx 的 chart 仓库报告为未检查。
 :::
 
 

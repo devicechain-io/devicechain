@@ -821,7 +821,10 @@ data "kubernetes_resources" "ingress_classes" {
 }
 
 locals {
-  ingress_nginx_installed = length(data.kubernetes_resources.ingress_nginx_release.objects) > 0
+  # A release record of this name proves nothing about who installed it (the upstream quick start uses
+  # the same release name and namespace), so dcctl, which reads this root's state, says when the
+  # controller on the cluster is not the one this root installed.
+  ingress_nginx_installed = length(data.kubernetes_resources.ingress_nginx_release.objects) > 0 && !var.ingress_nginx_is_foreign
   nginx_is_default_class = anytrue([
     for c in data.kubernetes_resources.ingress_classes.objects :
     try(c.spec.controller, "") == "k8s.io/ingress-nginx" &&
