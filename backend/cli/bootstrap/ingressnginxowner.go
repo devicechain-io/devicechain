@@ -10,13 +10,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
+	"slices"
 
 	assets "github.com/devicechain-io/dc-deploy"
 	"github.com/devicechain-io/dcctl/dcdir"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"helm.sh/helm/v3/pkg/release"
+	"helm.sh/helm/v3/pkg/storage"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -26,6 +26,7 @@ const (
 	ingressNginxStateModule = "module.ingress_nginx[0]"
 	ingressNginxStateType   = "helm_release"
 	ingressNginxStateName   = "ingress_nginx"
+	ingressNginxAddress     = ingressNginxStateModule + "." + ingressNginxStateType + "." + ingressNginxStateName
 )
 
 // nginxStateRecord is what the cluster root's state says about the ingress-nginx release.
@@ -104,25 +105,45 @@ func ownsIngressNginx(ctx context.Context, typed kubernetes.Interface, uid strin
 	if !rec.Tracked {
 		return false, nil
 	}
-	list, err := typed.CoreV1().Secrets(rec.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "owner=helm,name=" + rec.Release})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return false, fmt.Errorf("the cluster root's state says DeviceChain installed ingress-nginx, but its Helm release record cannot be "+
-			"read (listing Helm release records in namespace %s: %w). Nothing has been changed; fix the access and run it again", rec.Namespace, err)
-	}
-	var statuses []string
-	for _, s := range list.Items {
-		if s.Labels["status"] == "deployed" {
-			return true, nil
-		}
-		statuses = append(statuses, s.Labels["status"])
-	}
-	if len(statuses) == 0 {
+	store := storage.Init(driver.NewSecrets(typed.CoreV1().Secrets(rec.Namespace)))
+	latest, err := store.Last(rec.Release)
+	if errors.Is(err, driver.ErrReleaseNotFound) {
 		return false, fmt.Errorf("the cluster root's state says DeviceChain installed ingress-nginx as release %s in namespace %s, but no Helm release "+
 			"record of it exists there (Helm keeps releases in another storage, or it was removed outside OpenTofu). Nothing has been changed; "+
 			"restore the release, or remove it from the cluster root's state, and run it again", rec.Release, rec.Namespace)
 	}
-	sort.Strings(statuses)
-	return false, fmt.Errorf("the cluster root's state says DeviceChain installed ingress-nginx as release %s in namespace %s, but its Helm release "+
-		"is not deployed (record status: %s). Nothing has been changed; finish or roll back that release, then run it again",
-		rec.Release, rec.Namespace, strings.Join(statuses, ", "))
+	if err != nil {
+		return false, fmt.Errorf("the cluster root's state says DeviceChain installed ingress-nginx, but its Helm release record cannot be "+
+			"read (reading Helm history in namespace %s: %w). Nothing has been changed; fix the access and run it again", rec.Namespace, err)
+	}
+	status := release.StatusUnknown
+	if latest.Info != nil {
+		status = latest.Info.Status
+	}
+	if status == release.StatusDeployed {
+		return true, nil
+	}
+	return false, fmt.Errorf("the cluster root's state says DeviceChain installed ingress-nginx as release %s in namespace %s, but its newest Helm "+
+		"revision %d is not deployed (record status: %s). Nothing has been changed; finish or roll back that release, then run it again",
+		rec.Release, rec.Namespace, latest.Version, status)
+}
+
+// checkEffectiveIngressNginxState fences the variables against the state the runner will apply.
+// The default state file read during planning cannot see another workspace or a later restore.
+func checkEffectiveIngressNginxState(ctx context.Context, tf stateLister, st *State, vars []string) error {
+	tracked, err := stateHasAddress(ctx, tf, ingressNginxAddress)
+	if err != nil {
+		return fmt.Errorf("checking ingress-nginx in the active OpenTofu workspace: %w", err)
+	}
+	keep := slices.Contains(vars, "enable_ingress_nginx=true")
+	checkedRemoval := st.RemoveLegacyIngress && slices.Contains(vars, "allow_ingress_nginx_removal=true")
+	switch {
+	case tracked && !keep && !checkedRemoval:
+		return errors.New("the active OpenTofu workspace tracks ingress-nginx, but this install did not check its removal. " +
+			"Select the workspace for this install or restore its expected state, then rerun dcctl install")
+	case !tracked && (keep || checkedRemoval):
+		return errors.New("the active OpenTofu workspace does not track the ingress-nginx release planned by this install. " +
+			"Select the workspace for this install, then rerun dcctl install")
+	}
+	return nil
 }

@@ -71,6 +71,7 @@ const (
 
 var gatewayGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}
 var httpRouteGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+var tlsRouteGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "tlsroutes"}
 var gatewayClassGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}
 
 // ValidFrontEnds are the values --ingress-controller accepts. "nginx" is not among them: the
@@ -595,7 +596,7 @@ func settleFrontEnd(ctx context.Context, st *State) error {
 		// Only now may the chart delete the Ingress objects: its own guard refuses without this.
 		st.LegacyRoutesChecked = true
 		if !exposureCertainlyLocal(st.KubeContext, facts) {
-			if w := dnsHandoffWarning(ctx, st.Values["ingressHost"], facts, resolveHost); w != "" {
+			if w := dnsHandoffWarning(ctx, targetGatewayHost(st), facts, resolveHost); w != "" {
 				out(ctx).println(color.YellowString("  warning: %s", w))
 			}
 		}
@@ -713,12 +714,13 @@ func clusterIsLocal(kubeContext string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// exposureCertainlyLocal is whether the DNS handoff check can be skipped: the cluster is local by its
-// context and API server AND nothing the instance's front end reports is reachable beyond this
-// machine. A remote cluster behind a loopback API proxy under a local-looking context name reports a
-// load balancer address, so it is checked. (The host-port plan keeps deciding by the context name.)
+// exposureCertainlyLocal permits skipping DNS only when this is a local context with a
+// loopback API endpoint and every serving front end reports loopback addresses.
 func exposureCertainlyLocal(kubeContext string, f frontEndFacts) bool {
-	if !clusterIsLocal(kubeContext) {
+	if !clusterIsLocal(kubeContext) ||
+		len(f.InstanceGatewayAddresses)+len(f.InstanceIngressAddresses) == 0 ||
+		(f.InstanceHasGateway && len(f.InstanceGatewayAddresses) == 0) ||
+		(f.InstanceHasIngress && len(f.InstanceIngressAddresses) == 0) {
 		return false
 	}
 	for _, list := range [][]string{f.InstanceGatewayAddresses, f.InstanceIngressAddresses} {
@@ -806,6 +808,15 @@ func targetGatewayHost(st *State) string {
 // come up. Two steps: apply the change while the Ingress objects still serve, then drop them.
 func refuseAChangeOfServingGateway(st *State, vs []gatewayCertVerdict) error {
 	class, host := targetGatewayClass(st), targetGatewayHost(st)
+	listeners := map[string]string{"http": host}
+	if !st.NoTLS {
+		listeners["https"] = host
+	}
+	var mqttHosts []string
+	if st.MQTTExposure == MQTTExposureGateway {
+		listeners["mqtt-tls"] = st.MQTTHost
+		mqttHosts = []string{st.MQTTHost}
+	}
 	var changes []string
 	for _, v := range vs {
 		if !v.Gateway {
@@ -814,22 +825,37 @@ func refuseAChangeOfServingGateway(st *State, vs []gatewayCertVerdict) error {
 		if v.ClassName != "" && v.ClassName != class {
 			changes = append(changes, fmt.Sprintf("its GatewayClass %s becomes %s", v.ClassName, class))
 		}
-		if host != "" {
-			for _, h := range v.ServingHosts {
-				if h != host {
-					changes = append(changes, fmt.Sprintf("the host it serves, %s, becomes %s", h, host))
-					break
+		if v.ListenerHosts != nil {
+			for name, want := range listeners {
+				if got, ok := v.ListenerHosts[name]; !ok || got != want {
+					changes = append(changes, fmt.Sprintf("listener %s host becomes %q (was %q)", name, want, got))
 				}
 			}
+			for name := range v.ListenerHosts {
+				if _, ok := listeners[name]; !ok {
+					changes = append(changes, "listener "+name+" would be removed")
+				}
+			}
+		}
+		for name, hosts := range v.HTTPRouteHosts {
+			if !slices.Equal(hosts, []string{host}) {
+				changes = append(changes, fmt.Sprintf("HTTPRoute %s hosts become %q (were %q)", name, []string{host}, hosts))
+			}
+		}
+		if !slices.Equal(v.MQTTRouteHosts, mqttHosts) {
+			changes = append(changes, fmt.Sprintf("TLSRoute devicechain-mqtt hosts become %q (were %q)", mqttHosts, v.MQTTRouteHosts))
 		}
 	}
 	if len(changes) == 0 {
 		return nil
 	}
-	return fmt.Errorf("--drop-legacy-ingress is refused in an upgrade that also changes the Gateway that takes over (%s): its readiness is "+
-		"read from the Gateway that is there now, not the one this upgrade would apply. Do it in two steps: run `dcctl upgrade %s` "+
-		"without --drop-legacy-ingress, wait until the Gateway is Programmed and its routes Accepted, then run it again with the flag. "+
-		"Nothing has been changed", strings.Join(changes, "; "), st.Instance)
+	sort.Strings(changes)
+	return fmt.Errorf("--drop-legacy-ingress is refused in an upgrade that also changes the serving Gateway or routes (%s). "+
+		"Use v1.18 dcctl first: run `dcctl upgrade <provider> %s --ingress-controller auto` without --drop-legacy-ingress. "+
+		"Pass --values <file> for a GatewayClass change, edit spec.host on Instance %q before running it to change the HTTP host on the Gateway and the retained Ingresses, "+
+		"or pass --mqtt-host <host> for an MQTT host change. Wait for Programmed and Accepted, verify TLS and traffic, and move DNS. "+
+		"Then run `dcctl upgrade <provider> %s --drop-legacy-ingress` with v1.18 dcctl before upgrading to v2.0. "+
+		"Nothing has been changed", strings.Join(changes, "; "), st.Instance, st.Instance, st.Instance)
 }
 
 const (
@@ -1409,11 +1435,11 @@ type gatewayCertVerdict struct {
 	// NotServing is why the Gateway does not serve yet ("" when it does): it is not Programmed, or an
 	// HTTPRoute of the instance is not Accepted by it, or it has none. Read for one instance only.
 	NotServing string
-	// ClassName is the GatewayClass the live Gateway names, and ServingHosts the hostnames its listeners and
-	// the instance's HTTPRoutes serve. What an upgrade that drops the Ingress objects is judged against is
-	// this Gateway, so one that would change either is refused (changesServingGateway).
-	ClassName    string
-	ServingHosts []string
+	// Live hostnames are keyed by listener and route so distinct HTTP and MQTT names can coexist.
+	ClassName      string
+	ListenerHosts  map[string]string
+	HTTPRouteHosts map[string][]string
+	MQTTRouteHosts []string
 }
 
 // readGatewayCertificates reads the Gateway certificate verdict of one instance, or of every
@@ -1457,12 +1483,22 @@ func gatewayCertificatesFrom(ctx context.Context, dyn dynamic.Interface, instanc
 		g := &gws[i]
 		v := gatewayCertVerdict{Namespace: g.GetNamespace(), Gateway: true}
 		v.ClassName, _, _ = unstructured.NestedString(g.Object, "spec", "gatewayClassName")
-		if ls, _, _ := unstructured.NestedSlice(g.Object, "spec", "listeners"); len(ls) > 0 {
+		if instance != "" {
+			v.ListenerHosts = make(map[string]string)
+			ls, _, _ := unstructured.NestedSlice(g.Object, "spec", "listeners")
 			for _, l := range ls {
 				if lm, ok := l.(map[string]interface{}); ok {
-					if h, _ := lm["hostname"].(string); h != "" && !slices.Contains(v.ServingHosts, h) {
-						v.ServingHosts = append(v.ServingHosts, h)
-					}
+					name, _ := lm["name"].(string)
+					v.ListenerHosts[name], _ = lm["hostname"].(string)
+				}
+			}
+			if _, hasMQTT := v.ListenerHosts["mqtt-tls"]; hasMQTT {
+				route, err := getGatewayAPIObject(ctx, dyn, tlsRouteGVR, v.Namespace, "devicechain-mqtt")
+				if err != nil {
+					return nil, fmt.Errorf("reading TLSRoute %s/devicechain-mqtt: %w", v.Namespace, err)
+				}
+				if route != nil {
+					v.MQTTRouteHosts, _, _ = unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
 				}
 			}
 		}
@@ -1509,12 +1545,7 @@ func gatewayCertificatesFrom(ctx context.Context, dyn dynamic.Interface, instanc
 			if err != nil {
 				return nil, err
 			}
-			v.NotServing = why
-			for _, h := range hosts {
-				if !slices.Contains(v.ServingHosts, h) {
-					v.ServingHosts = append(v.ServingHosts, h)
-				}
-			}
+			v.NotServing, v.HTTPRouteHosts = why, hosts
 		}
 		out = append(out, v)
 	}
@@ -1557,7 +1588,7 @@ func routeParentIsGateway(pm map[string]interface{}, routeNamespace string, g *u
 // are gone, or "", and the hostnames its HTTPRoutes carry. A Ready certificate says nothing about
 // that: the Gateway has to be Programmed by the controller, and every HTTPRoute of the instance
 // Accepted by exactly this Gateway, each condition written for the generation that is there now.
-func gatewayNotServing(ctx context.Context, dyn dynamic.Interface, g *unstructured.Unstructured) (string, []string, error) {
+func gatewayNotServing(ctx context.Context, dyn dynamic.Interface, g *unstructured.Unstructured) (string, map[string][]string, error) {
 	conds, _, _ := unstructured.NestedSlice(g.Object, "status", "conditions")
 	if !conditionCurrentTrue(conds, "Programmed", g.GetGeneration()) {
 		return fmt.Sprintf("the Gateway %s is not Programmed for its current configuration: no controller is serving it", g.GetName()), nil, nil
@@ -1573,11 +1604,10 @@ func gatewayNotServing(ctx context.Context, dyn dynamic.Interface, g *unstructur
 	if len(routes.Items) == 0 {
 		return "the instance has no HTTPRoute for its host", nil, nil
 	}
-	var rejected, hosts []string
+	var rejected []string
+	hosts := make(map[string][]string, len(routes.Items))
 	for _, r := range routes.Items {
-		if hs, _, _ := unstructured.NestedStringSlice(r.Object, "spec", "hostnames"); len(hs) > 0 {
-			hosts = append(hosts, hs...)
-		}
+		hosts[r.GetName()], _, _ = unstructured.NestedStringSlice(r.Object, "spec", "hostnames")
 		parents, _, _ := unstructured.NestedSlice(r.Object, "status", "parents")
 		accepted := false
 		for _, p := range parents {

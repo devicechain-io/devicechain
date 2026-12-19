@@ -65,7 +65,11 @@ esac
 			return true, heldLease(testClaimNS, "successor", "prod", now, "2"), nil
 		})
 		st := &State{KubeContext: testKubeContext, Claim: &Claim{client: cs, ns: testClaimNS, holder: "installer", lastHeld: now}}
-		_, err := applyClusterPrereqs(t.Context(), st, testClusterUID, []string{"enable_ingress_nginx=false"}, infraNamespace)
+		tf, err := openClusterPrereqs(t.Context(), st, testClusterUID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = applyClusterPrereqs(t.Context(), st, tf, []string{"enable_ingress_nginx=false"}, infraNamespace)
 		if _, statErr := os.Stat(bin + ".plan"); statErr != nil {
 			t.Fatalf("prerequisites did not run the plan: %v (applyClusterPrereqs returned %v)", statErr, err)
 		}
@@ -303,7 +307,7 @@ func TestInstanceRootVarsAreRoutedAndSharedByBothVerbs(t *testing.T) {
 // is held by its source the same way.
 func TestInstallAppliesThePrerequisitesInOrder(t *testing.T) {
 	fset, positions := callPositions(t, "install.go", "Install",
-		"connectAndRefuse", "resolveCredentials", "installClusterVars", "checkRelationalStoreOwner",
+		"connectAndRefuse", "resolveCredentials", "installClusterVars", "checkRelationalStoreOwner", "prepareClusterPrereqs",
 		"ensureInfraNamespace", "writeClusterSecrets", "markInstallApplying", "applyClusterPrereqs",
 		"withProvisionerSession", "finishInstall")
 
@@ -333,6 +337,8 @@ func TestInstallAppliesThePrerequisitesInOrder(t *testing.T) {
 			"the credentials written are the ones this run settled, reusing what the live store holds"},
 		{"checkRelationalStoreOwner", "ensureInfraNamespace",
 			"a store that cannot isolate instances must be refused before the first write"},
+		{"prepareClusterPrereqs", "ensureInfraNamespace",
+			"the effective-state ingress-nginx refusal must precede writes"},
 		{"ensureInfraNamespace", "writeClusterSecrets",
 			"a Secret cannot be written into a namespace that does not exist yet"},
 		{"writeClusterSecrets", "applyClusterPrereqs",
@@ -544,5 +550,68 @@ func TestApplyInfraRefusesAClusterItCannotIdentify(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "identity") {
 		t.Errorf("the refusal does not say what is missing: %v", err)
+	}
+}
+
+func TestClusterApplyRefusesNginxTrackedOnlyInTheActiveWorkspace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX fake tofu")
+	}
+	for _, phase := range []string{"before adoption", "after the Traefik plan"} {
+		t.Run(phase, func(t *testing.T) {
+			inHome(t)
+			writeClusterState(t, testClusterUID, nginxStateJSON(false, "", ""))
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "tofu")
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("KUBECONFIG", kubeFixture(t, dir, "kubeconfig", testKubeContext, map[string]string{testKubeContext: "unused.invalid"}))
+			t.Setenv("DC_TEST_INGRESS_CHANGE", phase)
+			script := `#!/bin/sh
+case "$1" in
+  version) echo '{"terraform_version":"1.8.0","platform":"linux_amd64","provider_selections":{}}' ;;
+  init)
+    [ "$(basename "$(pwd)")" = cluster ] || { pwd >&2; exit 1; }
+    mkdir -p .terraform
+    echo alternate > .terraform/environment
+    ;;
+  show)
+    case "$*" in *traefik-check.tfplan*) echo '{"format_version":"1.2","terraform_version":"1.8.0"}'; exit ;; esac
+    [ "$(cat .terraform/environment)" = alternate ] || exit 1
+    namespace='{"address":"module.namespace","resources":[{"address":"module.namespace.kubernetes_namespace_v1.this[0]"}]}'
+    traefik='{"address":"module.traefik[0]","resources":[{"address":"module.traefik[0].helm_release.traefik"}]}'
+    nginx='{"address":"module.ingress_nginx[0]","resources":[{"address":"module.ingress_nginx[0].helm_release.ingress_nginx"}]}'
+    modules="$namespace,$traefik"
+    if [ "$DC_TEST_INGRESS_CHANGE" = "before adoption" ] || [ -f "$0.plan" ]; then
+      modules="$modules,$nginx"
+    fi
+    printf '{"format_version":"1.0","values":{"root_module":{"child_modules":[%s]}}}\n' "$modules"
+    ;;
+  plan)
+    for arg in "$@"; do
+      case "$arg" in -out=*) : > "${arg#-out=}" ;; esac
+    done
+    : > "$0.plan"
+    ;;
+  import|apply) echo "$1" >> "$0.writes"; exit 1 ;;
+  *) exit 1 ;;
+esac
+`
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			st := &State{KubeContext: testKubeContext}
+			tf, err := openClusterPrereqs(t.Context(), st, testClusterUID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = applyClusterPrereqs(t.Context(), st, tf,
+				[]string{"enable_ingress_nginx=false", "ingress_nginx_is_foreign=true"}, infraNamespace)
+			if err == nil || !strings.Contains(err.Error(), "active OpenTofu workspace tracks ingress-nginx") {
+				t.Errorf("apply returned %v, want active-workspace ownership refusal", err)
+			}
+			if writes, err := os.ReadFile(bin + ".writes"); !os.IsNotExist(err) {
+				t.Errorf("unexpected state writes %q (read error %v)", writes, err)
+			}
+		})
 	}
 }

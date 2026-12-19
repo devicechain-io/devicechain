@@ -1263,7 +1263,7 @@ func ownNginx(t *testing.T, st *State) *corev1.Secret {
 	inHome(t)
 	st.ClusterUID = "uid-own"
 	writeClusterState(t, st.ClusterUID, nginxStateJSON(true, "ingress-nginx", "ingress-nginx"))
-	return helmRecord("ingress-nginx", ingressNginxNamespace, "deployed")
+	return helmRecord(t, "ingress-nginx", ingressNginxNamespace, "deployed")
 }
 
 // An ingress-nginx DeviceChain did not install is a valid cluster: the instance simply gets the
@@ -1282,7 +1282,7 @@ func TestEnableIngressNginxFollowsDcctlsOwnReleaseNotAForeignController(t *testi
 			ctxName = "kind-dev"
 		}
 		st := installState(ClusterBinding{KubeContext: ctxName}, "local", InstallOptions{RemoveLegacyIngress: remove})
-		rec := helmRecord("ingress-nginx", ingressNginxNamespace, "deployed")
+		rec := helmRecord(t, "ingress-nginx", ingressNginxNamespace, "deployed")
 		if own {
 			rec = ownNginx(t, st)
 		} else {

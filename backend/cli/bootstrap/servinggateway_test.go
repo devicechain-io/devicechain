@@ -4,6 +4,8 @@
 package bootstrap
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -100,27 +102,83 @@ func TestTheTargetGatewayClassMustBeAccepted(t *testing.T) {
 // on the old configuration. Two steps, and the message says so.
 func TestTheDropRefusesToChangeTheServingGatewayInTheSameUpgrade(t *testing.T) {
 	const ns = "dci-prod"
-	live := func(class, host string) []gatewayCertVerdict {
-		return []gatewayCertVerdict{{Namespace: ns, Gateway: true, ClassName: class, ServingHosts: []string{host}}}
+	live := func(class, httpHost, mqttHost string) gatewayCertVerdict {
+		t.Helper()
+		gw := setConds(withGeneration(gwObj(ns, nil, ""), 1), condAt("Programmed", "True", 1))
+		if err := unstructured.SetNestedField(gw.Object, class, "spec", "gatewayClassName"); err != nil {
+			t.Fatal(err)
+		}
+		if err := unstructured.SetNestedSlice(gw.Object, []interface{}{
+			map[string]interface{}{"name": "http", "hostname": httpHost},
+			map[string]interface{}{"name": "https", "hostname": httpHost},
+			map[string]interface{}{"name": "mqtt-tls", "hostname": mqttHost},
+		}, "spec", "listeners"); err != nil {
+			t.Fatal(err)
+		}
+		parent := map[string]interface{}{"name": instanceGatewayName}
+		api := routeWithParent(ns, "devicechain-api", parent, 1, condAt("Accepted", "True", 1))
+		console := routeWithParent(ns, "devicechain-console", parent, 1, condAt("Accepted", "True", 1))
+		mqtt := routeWithParent(ns, "devicechain-mqtt", parent, 1, condAt("Accepted", "True", 1))
+		mqtt.SetKind("TLSRoute")
+		for _, r := range []*unstructured.Unstructured{api, console, mqtt} {
+			host := httpHost
+			if r == mqtt {
+				host = mqttHost
+			}
+			if err := unstructured.SetNestedStringSlice(r.Object, []string{host}, "spec", "hostnames"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		verdicts, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(gw, api, console, mqtt), "prod")
+		if err != nil || len(verdicts) != 1 || verdicts[0].NotServing != "" {
+			t.Fatalf("reading live Gateway and routes: %+v, %v", verdicts, err)
+		}
+		return verdicts[0]
 	}
-	run := func(vs []gatewayCertVerdict, overlay map[string]interface{}) error {
-		stubGatewayCertificates(t, vs, nil)
-		return refuseDropWithoutGatewayCertificate(t.Context(), &State{Instance: "prod", DropLegacyIngress: true, ValuesOverlay: overlay,
-			Values: map[string]string{"ingressHost": "iot.example.com"}})
+	run := func(v gatewayCertVerdict, overlay map[string]interface{}) error {
+		stubGatewayCertificates(t, []gatewayCertVerdict{v}, nil)
+		return settleFrontEnd(t.Context(), &State{Instance: "prod", DropLegacyIngress: true, ValuesOverlay: overlay,
+			Values: map[string]string{"ingressHost": "iot.example.com"}, MQTTExposure: MQTTExposureGateway, MQTTHost: "mqtt.example.com"})
 	}
-	if err := run(live("traefik", "iot.example.com"), nil); err != nil {
-		t.Fatalf("an upgrade that changes nothing was refused: %v", err)
+	prevFacts := readFrontEndFacts
+	t.Cleanup(func() { readFrontEndFacts = prevFacts })
+	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
+		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true}, InstanceHasGateway: true, InstanceHasIngress: true}, nil
+	}
+	prevResolve := resolveHost
+	t.Cleanup(func() { resolveHost = prevResolve })
+	dnsReads := 0
+	resolveHost = func(context.Context, string) ([]string, error) {
+		dnsReads++
+		return nil, errors.New("unresolved")
+	}
+	ok := live("traefik", "iot.example.com", "mqtt.example.com")
+	if err := run(ok, nil); err != nil {
+		t.Fatalf("an unchanged Gateway with a separate MQTT host was refused: %v", err)
+	}
+	if dnsReads == 0 {
+		t.Error("no DNS lookup for empty front-end address lists")
 	}
 	other := map[string]interface{}{"ingress": map[string]interface{}{"gateway": map[string]interface{}{"className": "istio"}}}
+	badRoute := live("traefik", "iot.example.com", "mqtt.example.com")
+	badRoute.HTTPRouteHosts["devicechain-console"] = []string{"old.example.com"}
+	badMQTTRoute := live("traefik", "iot.example.com", "mqtt.example.com")
+	badMQTTRoute.MQTTRouteHosts = []string{"old-mqtt.example.com"}
+	swapped := live("traefik", "iot.example.com", "mqtt.example.com")
+	swapped.ListenerHosts["http"], swapped.ListenerHosts["mqtt-tls"] = swapped.ListenerHosts["mqtt-tls"], swapped.ListenerHosts["http"]
 	for name, c := range map[string]struct {
-		vs      []gatewayCertVerdict
+		v       gatewayCertVerdict
 		overlay map[string]interface{}
 	}{
-		"a class change": {live("traefik", "iot.example.com"), other},
-		"a host change":  {live("traefik", "old.example.com"), nil},
+		"class":                  {ok, other},
+		"HTTP host":              {live("traefik", "old.example.com", "mqtt.example.com"), nil},
+		"MQTT host":              {live("traefik", "iot.example.com", "old-mqtt.example.com"), nil},
+		"HTTP route host":        {badRoute, nil},
+		"MQTT route host":        {badMQTTRoute, nil},
+		"swapped listener hosts": {swapped, nil},
 	} {
-		err := run(c.vs, c.overlay)
-		if err == nil || !strings.Contains(err.Error(), "two steps") || !strings.Contains(err.Error(), "Nothing has been changed") {
+		err := run(c.v, c.overlay)
+		if err == nil || !strings.Contains(err.Error(), "v1.18") || !strings.Contains(err.Error(), "Nothing has been changed") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -139,7 +197,7 @@ func TestTheDNSCheckRunsUnlessTheExposureIsCertainlyLocal(t *testing.T) {
 		facts   frontEndFacts
 		want    bool
 	}{
-		"a kind cluster with no external address":      {"kind-dev", frontEndFacts{}, true},
+		"a kind cluster with no external address":      {"kind-dev", frontEndFacts{}, false},
 		"a kind cluster whose Gateway is loopback":     {"kind-dev", frontEndFacts{InstanceGatewayAddresses: []string{"127.0.0.1"}}, true},
 		"a kind-named cluster with a public address":   {"kind-dev", frontEndFacts{InstanceGatewayAddresses: []string{"203.0.113.9"}}, false},
 		"a kind-named cluster with an Ingress address": {"kind-dev", frontEndFacts{InstanceIngressAddresses: []string{"lb.example.net"}}, false},

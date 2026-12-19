@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-exec/tfexec"
 	tfjson "github.com/hashicorp/terraform-json"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -44,7 +45,7 @@ func hydrateUpgrade(t *testing.T, opts UpgradeOptions, annotations map[string]st
 }
 
 // hydrateUpgradeErr is hydrateUpgrade that hands back the refusal.
-func hydrateUpgradeErr(t *testing.T, opts UpgradeOptions, annotations map[string]string, facts frontEndFacts) (*State, error) {
+func hydrateUpgradeErr(t *testing.T, opts UpgradeOptions, annotations map[string]string, facts frontEndFacts, baseline ...string) (*State, error) {
 	t.Helper()
 	provider, err := Get("local")
 	if err != nil {
@@ -66,7 +67,11 @@ func hydrateUpgradeErr(t *testing.T, opts UpgradeOptions, annotations map[string
 		readInstanceDeclaration, lookupDeployedInstance, readFrontEndFacts = prevDecl, prevDeployed, prevFacts
 	})
 	readInstanceDeclaration = func(context.Context, string, string) (*dcv1beta1.Instance, error) {
-		inst := atVersion(t, "ghcr.io/devicechain-io", "v0.17.0")
+		version := "v0.17.0"
+		if len(baseline) != 0 {
+			version = baseline[0]
+		}
+		inst := atVersion(t, "ghcr.io/devicechain-io", version)
 		inst.Annotations = annotations
 		return inst, nil
 	}
@@ -93,6 +98,60 @@ func hydrateUpgradeErr(t *testing.T, opts UpgradeOptions, annotations map[string
 var bothControllers = frontEndFacts{
 	clusterFrontEnd:    clusterFrontEnd{GatewayClass: true, NginxClass: true},
 	InstanceHasIngress: true,
+}
+
+func TestPlainInstallAndUpgradeFromV118KeepServingTheGateway(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		nginx, owned bool
+	}{
+		{name: "DeviceChain nginx", nginx: true, owned: true},
+		{name: "Traefik only"},
+		{name: "foreign nginx", nginx: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := installState(ClusterBinding{KubeContext: "gke_p_z_c"}, "local", InstallOptions{})
+			st.ClusterUID = testClusterUID
+			inHome(t)
+			var objs []runtime.Object
+			if tc.nginx {
+				objs = append(objs, &networkingv1.IngressClass{
+					ObjectMeta: metav1.ObjectMeta{Name: nginxIngressClass},
+					Spec:       networkingv1.IngressClassSpec{Controller: nginxIngressController},
+				}, helmRecord(t, "ingress-nginx", ingressNginxNamespace, "deployed"))
+			}
+			if tc.owned {
+				writeClusterState(t, st.ClusterUID, nginxStateJSON(true, "ingress-nginx", ingressNginxNamespace))
+			}
+			vars, err := installClusterVars(t.Context(), st, fakeTypedWith(objs...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(vars, fmt.Sprintf("enable_ingress_nginx=%t", tc.owned)) ||
+				slices.Contains(vars, "allow_ingress_nginx_removal=true") {
+				t.Fatalf("unexpected plain install variables: %v", vars)
+			}
+			addresses := []string{traefikAddress}
+			if tc.owned {
+				addresses = append(addresses, ingressNginxAddress)
+			}
+			if err := checkEffectiveIngressNginxState(t.Context(), &fakeState{addresses: addresses}, st, vars); err != nil {
+				t.Fatalf("effective state refused a plain install: %v", err)
+			}
+
+			up, err := hydrateUpgradeErr(t, UpgradeOptions{}, nil, frontEndFacts{
+				clusterFrontEnd:    clusterFrontEnd{GatewayClass: true, NginxClass: tc.nginx},
+				InstanceHasGateway: true, InstanceGatewaySecret: gatewayCutoverSecret,
+			}, "v1.18.0")
+			if err != nil {
+				t.Fatalf("plain upgrade from v1.18.0: %v", err)
+			}
+			if up.IngressController != frontEndGateway || up.GatewayTLSSecret != gatewayCutoverSecret || up.LegacyRoutesChecked {
+				t.Fatalf("plain upgrade did not keep the serving Gateway and its certificate: %s, %s, checked drop=%v",
+					up.IngressController, up.GatewayTLSSecret, up.LegacyRoutesChecked)
+			}
+		})
+	}
 }
 
 // The flags reach the State the upgrade acts on, through the real hydration, and change what is
@@ -329,8 +388,8 @@ func (f *fakeClusterPlanner) ShowPlanFile(context.Context, string, ...tfexec.Sho
 func newFakeCertDynamic(objs ...*unstructured.Unstructured) dynamic.Interface {
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{
-			certificateGVR: "CertificateList", gatewayGVR: "GatewayList", secretGVR: "SecretList", httpRouteGVR: "HTTPRouteList"})
-	gvrOf := map[string]schema.GroupVersionResource{"Gateway": gatewayGVR, "Secret": secretGVR, "HTTPRoute": httpRouteGVR}
+			certificateGVR: "CertificateList", gatewayGVR: "GatewayList", secretGVR: "SecretList", httpRouteGVR: "HTTPRouteList", tlsRouteGVR: "TLSRouteList"})
+	gvrOf := map[string]schema.GroupVersionResource{"Gateway": gatewayGVR, "Secret": secretGVR, "HTTPRoute": httpRouteGVR, "TLSRoute": tlsRouteGVR}
 	have := map[string]bool{}
 	// Created by hand: the tracker would guess "gatewaies" for a Gateway.
 	for _, o := range objs {

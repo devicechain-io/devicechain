@@ -877,8 +877,9 @@ resource "terraform_data" "ingress_nginx_removal_guard" {
 # ingress-nginx is only kept so an install that already runs it can be moved off it and then remove
 # it. Turning it on where this root has never installed it would add a controller that no instance
 # of this release is served through. Same probe as the removal guard above: the Helm release record
-# in the controller's namespace. A cluster that has the release (an earlier apply of this root
-# installed it) passes, and so does any apply that leaves the module off.
+# in the controller's namespace. OpenTofu configuration cannot inspect its own prior state, so a
+# manual plan can also pass with a same-named foreign release. dcctl checks its effective state
+# in the active workspace before it can pass enable_ingress_nginx=true.
 resource "terraform_data" "ingress_nginx_first_enable_guard" {
   input = [var.enable_ingress_nginx, local.ingress_nginx_installed]
 

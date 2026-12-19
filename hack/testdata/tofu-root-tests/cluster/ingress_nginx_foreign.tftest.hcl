@@ -48,10 +48,25 @@ run "a_foreign_release_is_still_guarded_when_it_is_not_declared_foreign" {
   expect_failures = [terraform_data.ingress_nginx_removal_guard]
 }
 
-run "a_foreign_release_cannot_be_enabled" {
+run "a_release_declared_foreign_cannot_be_enabled" {
   command = plan
   variables {
     enable_ingress_nginx = true
   }
   expect_failures = [terraform_data.ingress_nginx_first_enable_guard]
+}
+
+# The root sees Kubernetes release records but cannot inspect its own prior state. With an
+# empty state and a same-named record, a manual plan cannot establish that the release is foreign.
+run "a_manual_plan_cannot_tell_a_same_named_release_is_foreign" {
+  command = plan
+  variables {
+    ingress_nginx_is_foreign = false
+    enable_ingress_nginx     = true
+  }
+
+  assert {
+    condition     = length(module.ingress_nginx) == 1
+    error_message = "A manual plan has only the release record as evidence"
+  }
 }

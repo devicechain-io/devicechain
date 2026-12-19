@@ -12,6 +12,8 @@ import (
 
 	assets "github.com/devicechain-io/dc-deploy"
 	"github.com/devicechain-io/dcctl/dcdir"
+	"helm.sh/helm/v3/pkg/release"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -51,9 +53,24 @@ func writeClusterState(t *testing.T, uid, body string) {
 	}
 }
 
-func helmRecord(name, ns, status string) *corev1.Secret {
-	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "sh.helm.release.v1." + name + ".v1",
-		Labels: map[string]string{"owner": "helm", "name": name, "status": status}}}
+func helmRecord(t *testing.T, name, ns, status string, revision ...int) *corev1.Secret {
+	t.Helper()
+	v := 1
+	if len(revision) != 0 {
+		v = revision[0]
+	}
+	client := fake.NewSimpleClientset().CoreV1().Secrets(ns)
+	err := driver.NewSecrets(client).Create(helmReleaseSecretName(name, v), &release.Release{
+		Name: name, Namespace: ns, Version: v, Info: &release.Info{Status: release.Status(status)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := client.Get(t.Context(), helmReleaseSecretName(name, v), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
 }
 
 func TestIngressNginxIsDcctlsOnlyWhenTheClusterRootsStateTracksIt(t *testing.T) {
@@ -68,14 +85,14 @@ func TestIngressNginxIsDcctlsOnlyWhenTheClusterRootsStateTracksIt(t *testing.T) 
 	}
 
 	t.Run("state tracks it and the live release is deployed: ours", func(t *testing.T) {
-		got, err := own(t, nginxStateJSON(true, "ingress-nginx", "ingress-nginx"), helmRecord("ingress-nginx", "ingress-nginx", "deployed"))
+		got, err := own(t, nginxStateJSON(true, "ingress-nginx", "ingress-nginx"), helmRecord(t, "ingress-nginx", "ingress-nginx", "deployed"))
 		if err != nil || !got {
 			t.Fatalf("got=%v err=%v", got, err)
 		}
 	})
 	t.Run("a same-named release the state does not track is not ours, whatever its name", func(t *testing.T) {
 		for name, state := range map[string]string{"no state file": "", "state without it": nginxStateJSON(false, "", "")} {
-			got, err := own(t, state, helmRecord("ingress-nginx", "ingress-nginx", "deployed"))
+			got, err := own(t, state, helmRecord(t, "ingress-nginx", "ingress-nginx", "deployed"))
 			if err != nil || got {
 				t.Errorf("%s: got=%v err=%v, want foreign and no refusal", name, got, err)
 			}
@@ -98,9 +115,9 @@ func TestIngressNginxIsDcctlsOnlyWhenTheClusterRootsStateTracksIt(t *testing.T) 
 			want string
 		}{
 			"no Secret record (other Helm storage)": {nil, "Helm release record"},
-			"failed":                                {[]runtime.Object{helmRecord("ingress-nginx", "ingress-nginx", "failed")}, "failed"},
-			"pending-install":                       {[]runtime.Object{helmRecord("ingress-nginx", "ingress-nginx", "pending-install")}, "pending-install"},
-			"uninstalling":                          {[]runtime.Object{helmRecord("ingress-nginx", "ingress-nginx", "uninstalling")}, "uninstalling"},
+			"failed":                                {[]runtime.Object{helmRecord(t, "ingress-nginx", "ingress-nginx", "failed")}, "failed"},
+			"pending-install":                       {[]runtime.Object{helmRecord(t, "ingress-nginx", "ingress-nginx", "pending-install")}, "pending-install"},
+			"uninstalling":                          {[]runtime.Object{helmRecord(t, "ingress-nginx", "ingress-nginx", "uninstalling")}, "uninstalling"},
 		} {
 			got, err := own(t, tracked, c.objs...)
 			if err == nil || got || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "Nothing has been changed") {
@@ -108,8 +125,17 @@ func TestIngressNginxIsDcctlsOnlyWhenTheClusterRootsStateTracksIt(t *testing.T) 
 			}
 		}
 	})
+	t.Run("a newer pending revision overrides an older deployed revision", func(t *testing.T) {
+		old := helmRecord(t, "ingress-nginx", "ingress-nginx", "deployed", 9)
+		pending := helmRecord(t, "ingress-nginx", "ingress-nginx", "pending-upgrade", 10)
+		got, err := own(t, nginxStateJSON(true, "ingress-nginx", "ingress-nginx"), old, pending)
+		if got || err == nil || !strings.Contains(err.Error(), "pending-upgrade") {
+			t.Fatalf("got=%v err=%v, want refusal for the newest revision", got, err)
+		}
+	})
+
 	t.Run("the state's own release name and namespace are used", func(t *testing.T) {
-		got, err := own(t, nginxStateJSON(true, "edge", "edge-ns"), helmRecord("edge", "edge-ns", "deployed"))
+		got, err := own(t, nginxStateJSON(true, "edge", "edge-ns"), helmRecord(t, "edge", "edge-ns", "deployed"))
 		if err != nil || !got {
 			t.Fatalf("got=%v err=%v", got, err)
 		}

@@ -57,21 +57,54 @@ type ClusterArchive struct {
 // wearing the SAME context name; state keyed on the name would be inherited by a
 // cluster that has none of these resources, and the apply would plan updates to
 // things that do not exist.
-func applyClusterPrereqs(ctx context.Context, st *State, uid string, vars []string, namespace string) (_ InstallOutputs, err error) {
+func openClusterPrereqs(ctx context.Context, st *State, uid string) (*tofuExec, error) {
 
 	tofuBin, err := findTofu()
 	if err != nil {
-		return InstallOutputs{}, err
+		return nil, err
 	}
 
 	workdir, err := clusterStateDir(uid, prereqStateSubdir)
 	if err != nil {
-		return InstallOutputs{}, err
+		return nil, err
 	}
 	// The extracted tree holds THIS root plus the shared modules, and a root reaches
 	// those as "../modules/<x>" — so tofu runs one level down, in the root's own
 	// directory, exactly as the instance apply does.
 	rootdir := filepath.Join(workdir, assets.ClusterRootDir)
+	if err := extractRoot(assets.OpenTofu(), assets.ClusterRootDir, workdir); err != nil {
+		return nil, fmt.Errorf("extracting cluster prerequisite config: %w", err)
+	}
+
+	tf, err := newTofuExec(rootdir, tofuBin, st.KubeContext)
+	if err != nil {
+		return nil, err
+	}
+	tf.useConsole(out(ctx))
+	tf.SetWaitDelay(tofuGracefulStopBudget)
+
+	if err := tf.Init(ctx); err != nil {
+		return nil, fmt.Errorf("tofu init (cluster prerequisites): %w", err)
+	}
+
+	return tf, nil
+}
+
+// prepareClusterPrereqs opens the root and checks ownership before Install writes credentials
+// or applies the operator. The same runner checks again at the cluster prerequisite apply.
+var prepareClusterPrereqs = func(ctx context.Context, st *State, vars []string) (*tofuExec, error) {
+	tf, err := openClusterPrereqs(ctx, st, st.ClusterUID)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkEffectiveIngressNginxState(ctx, tf, st, vars); err != nil {
+		return nil, err
+	}
+	return tf, nil
+}
+
+func applyClusterPrereqs(ctx context.Context, st *State, tf *tofuExec, vars []string, namespace string) (_ InstallOutputs, err error) {
+	rootdir := tf.WorkingDir()
 	// Registered the moment the directory exists, because a FAILED apply writes state
 	// too. The apply's own error is always the better one to hand back, so a chmod
 	// failure only surfaces when nothing else went wrong.
@@ -80,19 +113,8 @@ func applyClusterPrereqs(ctx context.Context, st *State, uid string, vars []stri
 			err = herr
 		}
 	}()
-	if err := extractRoot(assets.OpenTofu(), assets.ClusterRootDir, workdir); err != nil {
-		return InstallOutputs{}, fmt.Errorf("extracting cluster prerequisite config: %w", err)
-	}
-
-	tf, err := newTofuExec(rootdir, tofuBin, st.KubeContext)
-	if err != nil {
+	if err := checkEffectiveIngressNginxState(ctx, tf, st, vars); err != nil {
 		return InstallOutputs{}, err
-	}
-	tf.useConsole(out(ctx))
-	tf.SetWaitDelay(tofuGracefulStopBudget)
-
-	if err := tf.Init(ctx); err != nil {
-		return InstallOutputs{}, fmt.Errorf("tofu init (cluster prerequisites): %w", err)
 	}
 
 	// The shared infrastructure namespace is IMPORTED into this root's state rather
@@ -128,12 +150,18 @@ func applyClusterPrereqs(ctx context.Context, st *State, uid string, vars []stri
 	if err := stillHoldsTheCluster(ctx, st, "applying the cluster prerequisites"); err != nil {
 		return InstallOutputs{}, err
 	}
+	if err := checkEffectiveIngressNginxState(ctx, tf, st, vars); err != nil {
+		return InstallOutputs{}, err
+	}
 	if err := applyWithCNPGAdmissionRetry(ctx, healed, opts, "tofu apply (cluster prerequisites)", func(ctx context.Context) error {
 		if err := waitForCNPGAdmission(ctx, st.KubeContext, cnpgAdmissionTimeout); err != nil {
 			return err
 		}
 		// 🔴 THE RETRY IS A SECOND APPLY AFTER A WAIT; ask the lock again before it.
-		return stillHoldsTheCluster(ctx, st, "retrying the cluster prerequisites")
+		if err := stillHoldsTheCluster(ctx, st, "retrying the cluster prerequisites"); err != nil {
+			return err
+		}
+		return checkEffectiveIngressNginxState(ctx, tf, st, vars)
 	}); err != nil {
 		return InstallOutputs{}, err
 	}

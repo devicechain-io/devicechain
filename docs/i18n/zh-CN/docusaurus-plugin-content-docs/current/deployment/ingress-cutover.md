@@ -8,16 +8,16 @@ title: 迁移到 Traefik
 新安装通过 **Traefik** 和 Kubernetes **Gateway API** 提供主机服务。早期版本使用 `ingress-nginx`，该项目已被 Kubernetes 社区停止维护。本页面向已经运行 `ingress-nginx` 的安装：迁移分步进行，主机全程持续响应。没有 `ingress-nginx` 的集群无需这些步骤，`dcctl install` 只会为它安装 Traefik。
 
 :::caution 在 v2.0 中移除
-Chart 不再生成 Ingress 对象，`--ingress-controller nginx` 会被拒绝。新实例始终由 Traefik 和 Gateway API 提供服务。本页的步骤适用于**尚未**完成迁移的安装，必须使用 **v1.18** 的 `dcctl` 执行：v2.0 会在应用任何内容之前，拒绝升级仍有 Ingress 对象的实例，并指向这些步骤。
+Chart 不再生成 Ingress 对象，`--ingress-controller nginx` 会被拒绝。新实例始终由 Traefik 和 Gateway API 提供服务。本页的步骤适用于**尚未**完成迁移的安装，必须使用 **v1.18** 的 `dcctl` 执行：如果实例还有 Ingress 对象，v2.0 会拒绝普通升级。
 
-- Gateway 已就绪的实例，在 `--drop-legacy-ingress` 移除其 Ingress 对象之后，可以升级到 v2.0。
-- `--drop-legacy-ingress`、`dcctl install --remove-legacy-ingress` 和 `--aws-nlb nginx` 已弃用，但行为与之前完全相同，因此在 v1.18 上已完成迁移的安装，仍可在 v2.0 上移除旧控制器。
+- 如果对外服务配置已经就绪且保持不变，v2.0 也可以在通过下列检查后用 `dcctl upgrade --drop-legacy-ingress` 删除 Ingress 对象。
+- `--drop-legacy-ingress`、`dcctl install --remove-legacy-ingress` 和 `--aws-nlb nginx` 已弃用。在 v1.18 上已完成迁移的安装，仍可在 v2.0 上移除旧控制器。
 - 直接用 Helm 升级同样受到保护：只要该 release 仍拥有在用的 Ingress 对象，Chart 就会拒绝渲染，因为应用它会删除这些对象。请先完成迁移。若要有意删除，设置 `ingress.removeLegacyRoutes=true`；`--drop-legacy-ingress` 会在自身检查通过后设置它。
 - **在执行带清理的同步之前（启用 prune 的 Argo CD、Flux，或任何不读取集群就渲染的工具），请自行运行 `kubectl -n dci-<实例> get ingress`。** Chart 无法拒绝它看不到的东西：这些工具离线渲染，Chart 的保护看不到任何对象。如果列出了 Ingress 对象，请先完成迁移。Chart 会在其说明中打印此命令。当 Helm 能读取集群时，未设置 `ingress.removeLegacyRoutes` 的升级需要有权限在实例命名空间中 `list` Ingress 对象；安装以及设置了它的升级则不需要任何权限。
 - `dcctl` 还会统计 Helm 升级所依据的那个修订版本（已部署的版本；若没有已部署的，则为最近一次失败或被取代的版本）的清单中列出的每个 Ingress 对象，因此被编辑或缺失的归属注解，或让最新修订版本漏掉某条路由的失败升级，都无法对它隐藏路由。
-- 该步骤需要的不止是就绪的证书：Gateway 必须处于 Programmed 状态，实例的每个 HTTPRoute 都必须被这个确切的 Gateway 接受（Accepted），且每个条件都是针对当前代（generation）写入的；本次升级将应用的 GatewayClass（取自你的 overlay 中的 `ingress.gateway.className`，否则为 `traefik`）必须存在并处于 Accepted 状态。如果同一次升级还会更改 Gateway 的类或它所服务的主机，该步骤会被拒绝：请分两步进行，先在 Ingress 对象仍在服务时应用更改，之后再删除它们。它的 DNS 检查在一个很短的期限内运行，对无法解析或无法匹配的任何内容都会给出警告；只有当本地集群的前端没有报告环回之外的地址时才会跳过。
-- 在此根尚未安装 ingress-nginx 的地方，手动以 `enable_ingress_nginx=true` 应用集群前置组件会被拒绝，因此绝不会接管他人安装的同名 release。`dcctl install` 对这样的集群会设置 `ingress_nginx_is_foreign=true`，使根的两个 ingress-nginx 保护措施不去碰那个 release。
-- ingress-nginx 是否属于 DeviceChain，是从 `dcctl` 为集群前置组件保存的 OpenTofu 状态读取的，而不是从 Helm release 的名称判断的（上游快速入门使用相同的 release 名称和命名空间）。只有当该状态记录了该 release 且集群上的 Helm release 处于 deployed 状态时，`dcctl install` 才会传入 `enable_ingress_nginx=true`。状态中没有记录的 ingress-nginx 无论叫什么名字都保持原样：实例通过 Gateway 提供服务；在本地集群上通过 Traefik 的 NodePort 访问，主机端口 80/443 在你移走之前仍归你的控制器所有（安装报告会打印期间可用的 port-forward；在云集群上 Traefik 有自己的负载均衡器，不存在争用）。如果状态记录了该 release，但无法确认集群上的 release（其记录位于其他 Helm 存储、你的权限无法读取，或处于 failed、pending 或 uninstalling 状态），`dcctl install` 会在更改任何内容之前停止并说明原因。仅供参考的预检无法读取该状态：在运行 ingress-nginx 的集群上，它会将 ingress-nginx 的 chart 仓库报告为未检查。
+- 该步骤需要的不止是就绪的证书：Gateway 必须处于 Programmed 状态，实例的每个 HTTPRoute 都必须被这个确切的 Gateway 接受（Accepted），且每个条件都是针对当前代（generation）写入的；本次升级将应用的 GatewayClass（取自你的 overlay 中的 `ingress.gateway.className`，否则为 `traefik`）必须存在并处于 Accepted 状态。 如需更改 GatewayClass 或主机名，请先用 v1.18 dcctl 运行 `dcctl upgrade <provider> <instance> --ingress-controller auto`，不带 `--drop-legacy-ingress`。要更改类，请传入包含 `ingress.gateway.className` 的 `--values <file>`。要更改 HTTP 主机，请先编辑 `instances.core.devicechain.io/<instance>` 的 `spec.host`。这也会更新保留的 Ingress 上的主机名。要更改 MQTT 主机，请传入 `--mqtt-host <host>`。等待 Gateway 进入 Programmed 状态且路由进入 Accepted 状态，验证 TLS 和流量，再切换 DNS。然后用 v1.18 dcctl 运行 `dcctl upgrade <provider> <instance> --drop-legacy-ingress`，之后再升级到 v2.0。v2.0 删除旧路由时按监听器名称和各条路由比较主机名。DNS 检查有较短的总时限，地址缺失、无法解析或不匹配时会发出警告。只有在本地集群的两个前端都报告环回地址时才跳过检查。
+- 使用 `enable_ingress_nginx=true` 手动运行 OpenTofu 计划时，需要存在同名的 Helm Secret 记录。配置可以在 Kubernetes 中查询这条记录，但无法检查自身的先前状态来确认归属，因此同名的外部 release 也能通过计划检查。除非所选状态管理 `module.ingress_nginx[0].helm_release.ingress_nginx`，否则请保持该设置为 false。
+- ingress-nginx 是否属于 DeviceChain，是从 `dcctl` 为集群前置组件保存的 OpenTofu 状态读取的，而不是从 Helm release 的名称判断的（上游快速入门使用相同的 release 名称和命名空间）。只有当该状态记录了该 release 且最新的 Helm 修订版本处于 deployed 状态时，`dcctl install` 才会传入 `enable_ingress_nginx=true`。状态中没有记录的 ingress-nginx 无论叫什么名字都保持原样：实例通过 Gateway 提供服务；在本地集群上通过 Traefik 的 NodePort 访问，主机端口 80/443 在你移走之前仍归你的控制器所有（安装报告会打印期间可用的 port-forward；在云集群上 Traefik 有自己的负载均衡器，不存在争用）。如果状态记录了该 release，但无法确认集群上的 release（其记录位于其他 Helm 存储、你的权限无法读取，或处于 failed、pending 或 uninstalling 状态），`dcctl install` 会在更改任何内容之前停止并说明原因。仅供参考的预检无法读取该状态：在运行 ingress-nginx 的集群上，它会将 ingress-nginx 的 chart 仓库报告为未检查。 dcctl 在应用集群前置组件前会检查当前工作区。只有在通过 `--remove-legacy-ingress` 的检查后，才允许停用该工作区记录的 release。
 :::
 
 
@@ -33,21 +33,21 @@ Chart 不再生成 Ingress 对象，`--ingress-controller nginx` 会被拒绝。
 
 - 了解边缘有哪些变化，见[边缘有哪些变化](#ingress-cutover-differences)。
 - 如果实例的证书来自 ACME 签发者（`ingress.tls.selfSigned: false` 加一个 `ClusterIssuer`），请阅读[来自 ACME 签发者的证书](#ingress-cutover-acme)：它需要在 DNS 迁移之后调整，而不是之前。
-- 与任何[滚动升级](./releases-and-upgrades.md#rolling-upgrades)一样，给 `dcctl install` 传入集群安装时使用的设置（例如 `--ha`），以及新的 `--version`。
+- 与任何[滚动升级](./releases-and-upgrades.md#rolling-upgrades)一样，给 `dcctl install` 传入集群安装时使用的设置（例如 `--ha`）。
 
 ## 步骤 {#ingress-cutover-steps}
 
 1. **安装新的控制器。** `ingress-nginx` 继续提供服务。
 
    ```bash
-   dcctl install <provider> --version <new-version>
+   dcctl install <provider>
    ```
 
 2. **升级每个实例。** 先用 `--dry-run` 查看该实例将使用哪种前端。
 
    ```bash
-   dcctl upgrade <provider> <instance> --version <new-version> --dry-run
-   dcctl upgrade <provider> <instance> --version <new-version>
+   dcctl upgrade <provider> <instance> --ingress-controller auto --dry-run
+   dcctl upgrade <provider> <instance> --ingress-controller auto
    ```
 
    实例的命名空间（`dci-<instance>`）中现在有一个名为 `devicechain` 的 Gateway，带有 `http` 和 `https` 两个监听器，后面是 HTTPRoute。它的 Ingress 对象仍然存在。两者使用**各自独立的证书**：Ingress 对象保留 `devicechain-tls`（DNS 仍指向它，所以线上主机从不需要等待新证书），Gateway 使用 `devicechain-tls-gateway`。即使 Ingress 对象之后被移除，Gateway 也会一直保留这个名称。
