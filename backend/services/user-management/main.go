@@ -52,8 +52,8 @@ var (
 	NatsManager     *messaging.NatsManager
 	GraphQLManager  *gqlcore.GraphQLManager
 	IdentityManager *identity.Manager
-	// ControlActivationSigner signs and checks the claims activation journal. No endpoint
-	// exposes it, and while enforcement is off nothing asks it to sign.
+	// ControlActivationSigner signs and checks the claims activation journal, and endorses
+	// the owners that enrol. While enforcement is off it has no key, so it signs nothing.
 	ControlActivationSigner *identity.ActivationSigner
 	SettingsService         *settings.Service
 	BlobStore               blob.Store
@@ -913,6 +913,8 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := RdbManager.Start(ctx); err != nil {
 		return err
 	}
+	// It answers 503 until an activation has created the first signing key, and creates none.
+	claimreadiness.StartOwnerEnrolment(ctx, Microservice.InstanceId, ControlActivationSigner)
 	if err := NatsManager.Start(ctx); err != nil {
 		return err
 	}

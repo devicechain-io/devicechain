@@ -34,6 +34,7 @@ import (
 )
 
 var (
+	ownerProcess  *controljournal.OwnerProcess
 	Microservice  *core.Microservice
 	Configuration *config.CommandDeliveryConfiguration
 	servicePeers  *svcclient.Peers
@@ -696,6 +697,7 @@ var stopDispatchEvidence func()
 var DispatchFloorMetrics *model.DispatchFloorMetrics
 
 func afterMicroserviceStarted(ctx context.Context) error {
+	ownerProcess = controljournal.StartOwner(ctx, Microservice, controljournal.CommandDelivery)
 	Api.StartControlEvidenceRefreshes(ctx)
 	// Rdb, then NATS, then the GraphQL server. That order, and the reason the broker has to
 	// be up before the HTTP server accepts traffic, now live in core/service. For this

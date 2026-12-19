@@ -39,9 +39,6 @@ func (activationSigningKey) TableName() string { return "iam_control_activation_
 
 var ErrUnknownActivationKey = errors.New("unknown activation verification key")
 
-// errNoActivationKey is the state before the first activation, not a fault.
-var errNoActivationKey = errors.New("no activation signing key has been created yet")
-
 const (
 	activationKeyLockWait  = time.Second
 	activationKeyStatement = 5 * time.Second
@@ -60,7 +57,7 @@ func NewActivationSigner(db *rdb.RdbManager, store secrets.SecretStore) *Activat
 func (s *ActivationSigner) Check(ctx context.Context) error {
 	// System context: the registry is instance-wide and has no tenant to scope by.
 	err := s.read(s.db.DB(core.WithSystemContext(ctx)), func(ed25519.PrivateKey) error { return nil })
-	if errors.Is(err, errNoActivationKey) {
+	if errors.Is(err, claimreadiness.ErrNoKey) {
 		return nil
 	}
 	return err
@@ -72,7 +69,7 @@ func (s *ActivationSigner) Check(ctx context.Context) error {
 func (s *ActivationSigner) Mint(ctx context.Context, census claimreadiness.Census) error {
 	// System context: the registry is instance-wide and has no tenant to scope by.
 	err := s.read(s.db.DB(core.WithSystemContext(ctx)), func(ed25519.PrivateKey) error { return nil })
-	if !errors.Is(err, errNoActivationKey) {
+	if !errors.Is(err, claimreadiness.ErrNoKey) {
 		return err
 	}
 	if blockers := census.IssuerBlockers(); len(blockers) != 0 {
@@ -144,7 +141,7 @@ func activeActivationKey(tx *gorm.DB) (activationSigningKey, error) {
 	if count != 0 {
 		return current, fmt.Errorf("%w: the registry has keys and none is active", claimreadiness.ErrKeyMissing)
 	}
-	return current, errNoActivationKey
+	return current, claimreadiness.ErrNoKey
 }
 
 // Verify returns the authenticated original payload using the activation registry.
@@ -154,6 +151,14 @@ func (s *ActivationSigner) Verify(db *gorm.DB, purpose controljournal.Activation
 	return controljournal.VerifyActivationEvidence(purpose, evidence, func(kid string) (ed25519.PublicKey, error) {
 		return activationPublicKey(db, kid)
 	})
+}
+
+// Active reports whether a key exists to sign with, and opens nothing. Before the
+// first activation the answer is claimreadiness.ErrNoKey.
+func (s *ActivationSigner) Active(ctx context.Context) error {
+	// System context: the registry is instance-wide and has no tenant to scope by.
+	_, err := activeActivationKey(s.db.DB(core.WithSystemContext(ctx)))
+	return err
 }
 
 // PublicKey resolves a committed key for internal distribution to owners.
@@ -238,7 +243,7 @@ func (s *ActivationSigner) writeKeyOnce(db *gorm.DB, rotate bool) (string, error
 			if err := store.Delete(ctx, current.ref()); err != nil {
 				return fmt.Errorf("retire activation signing key %s: %w", current.KeyID, err)
 			}
-		case rotate || !errors.Is(err, errNoActivationKey):
+		case rotate || !errors.Is(err, claimreadiness.ErrNoKey):
 			return err
 		}
 		kid, err = mintActivationKey(ctx, tx, store)

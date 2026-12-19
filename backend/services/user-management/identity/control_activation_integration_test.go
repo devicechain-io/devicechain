@@ -246,8 +246,10 @@ func TestClaimsV20ActivationSignerOldPodPostgres(t *testing.T) {
 	// This build starts beside the old pod and leaves the registry empty.
 	signer := NewActivationSigner(upgraded, store)
 	require.NoError(t, signer.Check(ctx))
+	require.ErrorIs(t, signer.Active(ctx), claimreadiness.ErrNoKey)
 	require.Zero(t, keyCount(t, signer))
 	require.NoError(t, signer.Mint(ctx, thisRelease()))
+	require.NoError(t, signer.Active(ctx))
 	evidence, err := signer.Sign(ctx, controljournal.PurposeStoredReceipt, []byte("statement"))
 	require.NoError(t, err)
 	_, err = signer.Rotate(ctx)

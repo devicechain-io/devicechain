@@ -21,6 +21,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	h "github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/handoff/identity/workload"
 )
 
 const WorkloadAudience = "devicechain/handoff/v2/certify"
@@ -77,20 +78,6 @@ type Grant struct {
 	ValidUntil     time.Time
 }
 
-type objectRef struct {
-	Name string `json:"name"`
-	UID  string `json:"uid"`
-}
-
-type projectedClaims struct {
-	jwt.RegisteredClaims
-	Kubernetes struct {
-		Namespace string    `json:"namespace"`
-		Account   objectRef `json:"serviceaccount"`
-		Pod       objectRef `json:"pod"`
-	} `json:"kubernetes.io"`
-}
-
 // BootKeyID pins the signing key across operation-specific certificates.
 func BootKeyID(public ed25519.PublicKey) string {
 	sum := sha256.Sum256(public)
@@ -106,17 +93,13 @@ func (i Certifier) authenticate(token string, g Grant, now time.Time) (time.Time
 		g.ServiceAccount == "" || g.AccountUID == "" || g.PodName == "" {
 		return time.Time{}, ErrWorkload
 	}
-	var claims projectedClaims
+	var claims workload.Projection
 	_, err := jwt.ParseWithClaims(token, &claims, func(*jwt.Token) (any, error) {
 		return i.ClusterKey, nil
 	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(i.ClusterIssuer),
 		jwt.WithAudience(WorkloadAudience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(),
 		jwt.WithTimeFunc(func() time.Time { return now }))
-	k := claims.Kubernetes
-	if err != nil || claims.IssuedAt == nil || len(claims.Audience) != 1 ||
-		claims.Subject != "system:serviceaccount:"+g.Namespace+":"+g.ServiceAccount ||
-		k.Namespace != g.Namespace || k.Account != (objectRef{g.ServiceAccount, g.AccountUID}) ||
-		k.Pod != (objectRef{g.PodName, g.Producer.PodUID}) {
+	if err != nil || !claims.Matches(g.Namespace, g.ServiceAccount, g.AccountUID, g.PodName, g.Producer.PodUID, WorkloadAudience, now) {
 		return time.Time{}, ErrWorkload
 	}
 	return claims.ExpiresAt.Time.UTC(), nil

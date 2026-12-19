@@ -43,6 +43,7 @@ import (
 )
 
 var (
+	ownerProcess             *controljournal.OwnerProcess
 	usageInventory           *core.PeriodicTask
 	membershipEnrollmentOnce sync.Once
 	stopStreamSharding       context.CancelFunc
@@ -1537,6 +1538,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 
 // Called after microservice has been started.
 func afterMicroserviceStarted(ctx context.Context) error {
+	ownerProcess = controljournal.StartOwner(ctx, Microservice, controljournal.DeviceManagement)
 	// Rdb, then NATS, then the GraphQL server. That order now lives in core/service, and
 	// for this service it is load-bearing: createNatsComponents (run by NatsManager.Start)
 	// injects the alarm-event publisher into the shared Api, and doing it before the HTTP

@@ -20,7 +20,7 @@ func TestStartChecksTheActivationSignerAndNeverMints(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	require.NoError(t, err)
 	const signer = "ControlActivationSigner"
-	var built, checked, wired int
+	var built, checked, wired, enrols int
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.IfStmt:
@@ -45,8 +45,12 @@ func TestStartChecksTheActivationSignerAndNeverMints(t *testing.T) {
 				require.Equal(t, signer, types.ExprString(n.Args[2]))
 				wired++
 			}
+			if name == "claimreadiness.StartOwnerEnrolment" {
+				require.Equal(t, signer, types.ExprString(n.Args[2]))
+				enrols++
+			}
 		}
 		return true
 	})
-	require.Equal(t, []int{1, 1, 1}, []int{built, checked, wired}, "built, checked and wired once each")
+	require.Equal(t, []int{1, 1, 1, 1}, []int{built, checked, wired, enrols}, "built, checked, wired and enrolled with once each")
 }
