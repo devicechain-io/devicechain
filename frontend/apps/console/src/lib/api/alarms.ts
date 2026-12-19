@@ -49,7 +49,7 @@ const ALARMS = graphql(`
   }
 `);
 
-export async function listAlarms(opts: {
+interface AlarmListOptions {
   pageNumber: number;
   pageSize: number;
   state?: string;
@@ -58,7 +58,9 @@ export async function listAlarms(opts: {
   /** Only alarms raised on this one entity: both fields together, e.g. ('device', 'pump-1'). */
   originatorType?: string;
   originatorToken?: string;
-}): Promise<AlarmSearchResults> {
+}
+
+export async function listAlarms(opts: AlarmListOptions): Promise<AlarmSearchResults> {
   const data = await gql('device-management', ALARMS, {
     criteria: {
       pageNumber: opts.pageNumber,
@@ -88,6 +90,11 @@ const ALARMS_NAMED = graphql(`
         alarmKey
         alarmName
         originatorName
+        metricKey
+        state
+        acknowledged
+        acknowledgedTime
+        clearedTime
         severity
         raisedTime
       }
@@ -111,12 +118,8 @@ export function resetAlarmNamesSupport(): void {
 export type NamedAlarm = AlarmsNamedQuery['alarms']['results'][number];
 
 /** The newest-first page of alarms for an overview: names when the service has them, else null names. */
-export async function listAlarmsWithNames(opts: {
-  pageNumber: number;
-  pageSize: number;
-  state?: string;
-}): Promise<{ results: NamedAlarm[]; pagination: AlarmSearchResults['pagination'] }> {
-  const criteria = { pageNumber: opts.pageNumber, pageSize: opts.pageSize, state: opts.state ?? null };
+export async function listAlarmsWithNames(opts: AlarmListOptions): Promise<{ results: NamedAlarm[]; pagination: AlarmSearchResults['pagination'] }> {
+  const criteria = { ...opts, state: opts.state ?? null };
   if (!namesUnsupported) {
     try {
       return (await gql('device-management', ALARMS_NAMED, { criteria })).alarms;

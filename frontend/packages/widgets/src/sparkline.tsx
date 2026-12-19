@@ -21,6 +21,7 @@ import { useContext } from 'react';
 import type { AggregateStat } from './aggregate-strings';
 import { BroadcastMotionContext } from './broadcast-motion';
 
+/** One sample of a trend line: `at` is the time in epoch milliseconds, `value` the reading at that time. */
 export interface TrendPoint {
   at: number;
   value: number;
@@ -97,6 +98,7 @@ export function sparklineGeometry(points: readonly TrendPoint[], height: number,
   return { d, end: { left: (x(last.at) / VIEW_WIDTH) * 100, top: (y(last.value) / height) * 100 }, points: points.length };
 }
 
+/** A small, axis-free trend line for a list of samples; a single sample is drawn as a dot, and no samples draw nothing. */
 export function Sparkline({
   points,
   height,

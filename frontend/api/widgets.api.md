@@ -481,6 +481,17 @@ export interface PlaceableLocation extends LocationSample {
 }
 ```
 
+## `.:Sparkline`
+
+```ts
+export declare function Sparkline(props: {
+    points: readonly TrendPoint[];
+    height: number;
+    bucketSeconds: number;
+    label: string;
+}): import("react").JSX.Element | null;
+```
+
 ## `.:StringOptionSpec`
 
 ```ts
@@ -544,6 +555,15 @@ export interface TimeRangeLabels {
 export declare function TimeSeriesChart(props: TimeSeriesProps): import("react").JSX.Element;
 export declare namespace TimeSeriesChart {
     export { loadChartEngine as preload };
+}
+```
+
+## `.:TrendPoint`
+
+```ts
+export interface TrendPoint {
+    at: number;
+    value: number;
 }
 ```
 
