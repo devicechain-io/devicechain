@@ -94,7 +94,7 @@ func TestAssertEveryAreaSelectedRefusesAShortRun(t *testing.T) {
 }
 
 // The golden is the committed record of the fleet schema, and no FLEET-OWNED table in it may
-// hold a tenant column. core/rdb creates audit_events and purged_tenants in every area schema, and
+// hold a tenant value. core/rdb creates audit_events and purged_tenants in every area schema, and
 // those are tenant-shaped by design: they are core's, not fleet's.
 func TestFleetGoldenHoldsNoTenantColumn(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("golden", "fleet.sql"))
@@ -106,6 +106,7 @@ func TestFleetGoldenHoldsNoTenantColumn(t *testing.T) {
 		t.Fatal("the fleet golden does not describe the fleet schema")
 	}
 	var owned int
+	var browser bool
 	for _, stmt := range splitNormalized(strings.TrimRight(text, "\n")) {
 		if !strings.HasPrefix(stmt, "CREATE TABLE fleet.") {
 			continue
@@ -121,9 +122,21 @@ func TestFleetGoldenHoldsNoTenantColumn(t *testing.T) {
 			continue
 		}
 		owned++
+		// Older purge catalogs require a varchar tenant_id even on this
+		// instance-wide table. Require the constraint that makes it unusable.
+		if name == "fleet.provider_browser_states" {
+			browser = true
+			if !strings.Contains(stmt, " tenant_id character varying,") || !strings.Contains(stmt, "CONSTRAINT browser_instance_v1 CHECK ((tenant_id IS NULL))") {
+				t.Errorf("%s must have a null-only varchar tenant_id", name)
+			}
+			continue
+		}
 		if strings.Contains(stmt, "tenant_id") {
 			t.Errorf("%s carries tenant_id: a fleet table has become tenant-scoped", name)
 		}
+	}
+	if !browser {
+		t.Error("missing browser state table")
 	}
 	if owned < 9 {
 		t.Fatalf("found %d fleet-owned tables in the golden, want at least 9", owned)

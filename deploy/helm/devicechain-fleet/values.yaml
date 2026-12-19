@@ -43,6 +43,18 @@ provider:
   authSecretName: "" # public.pem
   tlsSecretName: "" # tls.crt and tls.key
 
+  # Stage console first. Publish the TLSRoute only after all endpoints serve /auth/session.
+  # console:
+  #   replicasReady: false
+  #   origin: https://fleet.example.org
+  #   clientId: fleet
+  #   frontendDigest: sha256:...
+  #   keySecretName: fleet-browser
+  #   previousKeySecretName: fleet-browser-old
+  #   external:
+  #     issuer: https://external.example.org
+  #     clientId: external-console
+
 # Optional dedicated identity runtime. Use independent, pre-created Secrets.
 # The database and broker are never taken from a managed instance.
 providerIdentity:

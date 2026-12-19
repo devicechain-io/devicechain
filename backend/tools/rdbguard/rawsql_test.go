@@ -483,7 +483,9 @@ func goldenTables(t *testing.T) (direct, transitive map[string]bool) {
 			if cur != "" {
 				if line == ");" {
 					cur = ""
-				} else if col.MatchString(line) {
+				} else if col.MatchString(line) && cur != "provider_browser_states" {
+					// The fleet browser table's tenant_id is null-only (a CHECK pins it); it
+					// exists only so earlier purge catalogs can classify the table.
 					direct[cur] = true
 				}
 				continue
