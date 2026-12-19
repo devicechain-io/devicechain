@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils';
 interface PageShellProps {
   /** Page title displayed in the sticky header */
   title?: string;
+  /** Allows the title and its adornment to wrap on narrow screens. */
+  wrapTitle?: boolean;
   /**
    * Inline node rendered on the SAME line as the title, after it — the standard slot for
    * an entity's copyable token (see CopyToken). Kept apart from `description` (which sits
@@ -40,6 +42,7 @@ interface PageShellProps {
 
 export function PageShell({
   title,
+  wrapTitle = false,
   titleAdornment,
   description,
   action,
@@ -58,9 +61,9 @@ export function PageShell({
         <div
           className={cn(
             'relative shrink-0 overflow-hidden border-b border-border bg-background px-6',
-            // Fixed, content-independent height for the standard header so every
-            // category page lines up; custom headers keep their own sizing.
-            header ? 'py-4' : 'flex h-28 items-center',
+            // Standard category headers line up at a fixed height. Custom
+            // headers and titles that wrap use the space their content needs.
+            header ? 'py-4' : wrapTitle ? 'flex min-h-28 items-center py-4' : 'flex h-28 items-center',
           )}
         >
           {banner && (
@@ -98,8 +101,9 @@ export function PageShell({
               // and never crowded — the shell owns action layout, callers just pass buttons.
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <h1 className="truncate text-2xl font-bold tracking-tight text-foreground">
+                  <div className={cn('flex min-w-0 items-center gap-2', wrapTitle && 'flex-wrap')}>
+                    <h1 className={cn('text-2xl font-bold tracking-tight text-foreground',
+                      wrapTitle ? 'min-w-0 break-words' : 'truncate')}>
                       {title}
                     </h1>
                     {titleAdornment}

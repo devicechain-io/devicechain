@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Typed GraphQL operations against the event-management service.
-import { gql, GraphQLRequestError } from '@devicechain/client';
+import { gql, GraphQLRequestError, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/event-management';
 import type {
   EventsQuery,
@@ -143,19 +143,19 @@ function eventCriteria(opts: EventSearchOptions) {
 
 // One page of events, newest first. Count-free: the page says whether another follows
 // (hasMore) instead of counting every match, which is what keeps a long history cheap.
-export async function listEvents(search: EventSearchOptions): Promise<EventsQuery['events']> {
+export async function listEvents(search: EventSearchOptions, options?: RequestOptions): Promise<EventsQuery['events']> {
   const opts = eventCriteria(search);
   if (!useLegacyEventLists) {
     try {
       return (await gql('event-management', EVENTS, {
         criteria: { ...opts, includeTotal: false },
-      })).events;
+      }, options)).events;
     } catch (error) {
       if (!isLegacyEventListError(error)) throw error;
       useLegacyEventLists = true;
     }
   }
-  const page = (await gql('event-management', EVENTS_LEGACY, { criteria: opts })).events;
+  const page = (await gql('event-management', EVENTS_LEGACY, { criteria: opts }, options)).events;
   const { pageEnd, totalRecords } = page.pagination;
   return {
     ...page,
