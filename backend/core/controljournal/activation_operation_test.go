@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,8 +55,10 @@ func (f *operationFixture) enrol(t *testing.T, boot OwnerBoot, issuer ed25519.Pr
 	f.p.boot, f.p.current, f.p.evidence, f.p.issuer = boot, c, evidence, public
 }
 
-func (f *operationFixture) keys() KeyLookup {
-	return registryOf(f.issuer.Public().(ed25519.PublicKey), f.rotated.Public().(ed25519.PublicKey))
+// keys has issuer active and rotated retired.
+func (f *operationFixture) keys() CollectorKeys {
+	live, retired := f.issuer.Public().(ed25519.PublicKey), f.rotated.Public().(ed25519.PublicKey)
+	return CollectorKeys{Live: registryOf(live), Stored: registryOf(live, retired)}
 }
 
 func (f *operationFixture) authorize(t *testing.T, o OwnerOperation) []byte {
@@ -183,7 +186,11 @@ func TestOwnerSignsForTheBootItAppliedFor(t *testing.T) {
 		return f.now, nil
 	})
 	require.NoError(t, err)
-	_, err = f.op.VerifyReceipt(authorization, evidence, f.keys(), time.Now())
+	keys := f.keys()
+	_, err = f.op.VerifyReceipt(authorization, evidence, keys, time.Now())
+	require.ErrorIs(t, err, ErrOwnerProof, "the endorsement's key is retired")
+	keys.Live = keys.Stored
+	_, err = f.op.VerifyReceipt(authorization, evidence, keys, time.Now())
 	require.NoError(t, err, "the registry rotated in between")
 
 	f.enrol(t, f.op.Boot, f.issuer)
@@ -203,7 +210,7 @@ func TestOwnerReceiptIsForItsRequestOnly(t *testing.T) {
 	authorization := f.authorize(t, f.op)
 	evidence, err := f.p.Answer(authorization, func(OwnerOperation) (time.Time, error) { return f.now, nil })
 	require.NoError(t, err)
-	refused := func(t *testing.T, o OwnerOperation, authorization, evidence []byte, keys KeyLookup, at time.Time) {
+	refused := func(t *testing.T, o OwnerOperation, authorization, evidence []byte, keys CollectorKeys, at time.Time) {
 		t.Helper()
 		_, err := o.VerifyReceipt(authorization, evidence, keys, at)
 		require.ErrorIs(t, err, ErrOwnerProof)
@@ -234,7 +241,9 @@ func TestOwnerReceiptIsForItsRequestOnly(t *testing.T) {
 	restarted := f.op
 	restarted.Boot.ContainerID = "restart"
 	refused(t, restarted, f.authorize(t, restarted), evidence, f.keys(), f.now)
-	refused(t, f.op, authorization, evidence, registryOf(f.rotated.Public().(ed25519.PublicKey)), f.now)
+	retired := f.keys()
+	retired.Live = registryOf(f.rotated.Public().(ed25519.PublicKey))
+	refused(t, f.op, authorization, evidence, retired, f.now)
 	refused(t, f.op, authorization, evidence, f.keys(), f.op.Deadline)
 	for _, short := range [][]byte{nil, evidence[:activationEvidenceHeader]} {
 		refused(t, f.op, authorization, short, f.keys(), f.now)
@@ -260,6 +269,16 @@ func TestOwnerReceiptIsForItsRequestOnly(t *testing.T) {
 	}
 	refused(t, f.op, authorization, forge(PurposeOwnerOperation, f.p.key, func(r *OwnerReceipt) { r.Endorsement = authorization }), f.keys(), f.now)
 
+	// The same process and endorsement, for a request that a retired key signed.
+	raw, err := f.op.Encode()
+	require.NoError(t, err)
+	for signer, want := range map[*ed25519.PrivateKey]error{&f.issuer: nil, &f.rotated: ErrOwnerProof} {
+		request := signed(t, PurposeActivationBinding, *signer, raw)
+		sum := sha256.Sum256(request)
+		_, err := f.op.VerifyReceipt(request, forge(PurposeOwnerOperation, f.p.key, func(r *OwnerReceipt) { r.Operation = sum[:] }), f.keys(), f.now)
+		require.ErrorIs(t, err, want)
+	}
+
 	// A key that only endorses itself, even for a request that names it.
 	stranger := NewOwner(nil, DeviceManagement)
 	named := f.op
@@ -273,6 +292,32 @@ func TestOwnerReceiptIsForItsRequestOnly(t *testing.T) {
 			r.Operation, r.Endorsement = sum[:], signed(t, PurposeKeyEndorsement, *signer, statement)
 		}), f.keys(), f.now)
 		require.ErrorIs(t, err, want)
+	}
+}
+
+// The release inside a request is checked again by user-management, which keeps retired keys.
+func TestReceiptForAReleaseVerifiesTheRelease(t *testing.T) {
+	f := newOperationFixture(t)
+	f.op.Action, f.op.Release = ReceiptReleased, f.release(t, nil)
+	genuine := f.op.Release
+	answer := func() error {
+		authorization := f.authorize(t, f.op)
+		evidence, err := f.p.Answer(authorization, func(OwnerOperation) (time.Time, error) { return f.now, nil })
+		require.NoError(t, err)
+		_, err = f.op.VerifyReceipt(authorization, evidence, f.keys(), time.Now())
+		return err
+	}
+	require.NoError(t, answer(), "a retired key signed the release")
+	payload := genuine[activationEvidenceHeader:]
+	_, stranger, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	for name, release := range map[string][]byte{
+		"another purpose": signed(t, PurposeStoredReceipt, f.rotated, payload),
+		"an unknown key":  signed(t, PurposeReleaseAuthorization, stranger, payload),
+		"no signature":    append([]byte{activationEvidenceVersion}, append(make([]byte, activationEvidenceHeader-1), payload...)...),
+	} {
+		f.op.Release = release
+		require.ErrorIs(t, answer(), ErrOwnerProof, name)
 	}
 }
 
@@ -314,12 +359,22 @@ func TestOwnerOperationShape(t *testing.T) {
 		"released":                           {released(nil), true},
 		"released without the decision":      {func(o *OwnerOperation) { o.Action = ReceiptReleased }, false},
 		"the decision with another receipt":  {func(o *OwnerOperation) { o.Release = f.release(t, nil) }, false},
-		"an abort":                           {released(func(r *ActivationReceipt) { r.Kind = ReceiptAbort }), false},
-		"another owner's decision":           {released(func(r *ActivationReceipt) { r.Owner = DeviceManagement }), false},
-		"another tenant's decision":          {released(func(r *ActivationReceipt) { r.TenantId = "other" }), false},
-		"another epoch's decision":           {released(func(r *ActivationReceipt) { r.Epoch-- }), false},
-		"another round's decision":           {released(func(r *ActivationReceipt) { r.ProofRound-- }), false},
-		"a decision that is no statement":    {func(o *OwnerOperation) { o.Action, o.Release = ReceiptReleased, []byte("release") }, false},
+		"an unknown envelope version": {func(o *OwnerOperation) {
+			o.Action, o.Release = ReceiptReleased, f.release(t, nil)
+			o.Release[0]++
+		}, false},
+		"a decision with no time": {released(func(r *ActivationReceipt) { r.ObservedAt = time.Time{} }), false},
+		"a decision in local time": {released(func(r *ActivationReceipt) {
+			r.ObservedAt = r.ObservedAt.In(time.FixedZone("", 3600))
+		}), false},
+		"a decision with nanoseconds":     {released(func(r *ActivationReceipt) { r.ObservedAt = r.ObservedAt.Add(1) }), false},
+		"a decision that expires":         {released(func(r *ActivationReceipt) { r.ValidUntil = &f.op.Deadline }), false},
+		"an abort":                        {released(func(r *ActivationReceipt) { r.Kind = ReceiptAbort }), false},
+		"another owner's decision":        {released(func(r *ActivationReceipt) { r.Owner = DeviceManagement }), false},
+		"another tenant's decision":       {released(func(r *ActivationReceipt) { r.TenantId = "other" }), false},
+		"another epoch's decision":        {released(func(r *ActivationReceipt) { r.Epoch-- }), false},
+		"another round's decision":        {released(func(r *ActivationReceipt) { r.ProofRound-- }), false},
+		"a decision that is no statement": {func(o *OwnerOperation) { o.Action, o.Release = ReceiptReleased, []byte("release") }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := f.op
@@ -328,6 +383,25 @@ func TestOwnerOperationShape(t *testing.T) {
 			_, err := o.Encode()
 			require.Equal(t, c.want, err == nil)
 		})
+	}
+
+	// The journal's limit on evidence is also the limit on the release inside a request.
+	// No signer makes a longer one, so the payload is placed behind another one's header.
+	for size, want := range map[int]bool{maxActivationEvidence: true, maxActivationEvidence + 1: false} {
+		long := f.op
+		long.Action, long.RequestID = ReceiptReleased, ""
+		proof := long.ActivationProof
+		proof.ErasureEpoch = nil
+		r := ActivationReceipt{ActivationProof: proof, Owner: UserManagement, Kind: ReceiptRelease, Subject: StoreSubject, ObservedAt: f.now}
+		short, err := json.Marshal(r)
+		require.NoError(t, err)
+		long.RequestID = strings.Repeat("r", size-activationEvidenceHeader-len(short))
+		r.RequestID = long.RequestID
+		payload, err := json.Marshal(r)
+		require.NoError(t, err)
+		long.Release = append(f.release(t, nil)[:activationEvidenceHeader:activationEvidenceHeader], payload...)
+		require.Len(t, long.Release, size)
+		require.Equal(t, want, long.Valid(), "%d bytes", size)
 	}
 
 	// A later round of the same operation has the same binding. Another operation has not.

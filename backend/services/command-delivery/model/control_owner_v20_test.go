@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -175,11 +176,11 @@ func TestClaimsV20CDDrainLegacySentAndSettlement(t *testing.T) {
 	require.NoError(t, db.Model(&Command{}).Where("id = ?", cmd.ID).UpdateColumn("status", CommandSent.String()).Error)
 	require.NoError(t, db.Create(&controljournal.ActivationStage{TenantId: "acme", PreparedEpoch: 18, PreparedRevision: 4}).Error)
 	stamp := control.PolicyStamp{Tenant: "acme", Epoch: 18, Revision: 4}
-	clear, err := api.CommandGrantsClear(ctx, stamp)
+	_, clear, err := api.CommandGrantsClear(ctx, stamp)
 	require.NoError(t, err)
 	require.False(t, clear)
 	require.NoError(t, db.Model(&Command{}).Where("id = ?", cmd.ID).UpdateColumn("status", CommandTimeout.String()).Error)
-	clear, err = api.CommandGrantsClear(ctx, stamp)
+	_, clear, err = api.CommandGrantsClear(ctx, stamp)
 	require.NoError(t, err)
 	require.True(t, clear)
 }
@@ -219,11 +220,7 @@ func TestClaimsV20CDApplyControlOperation(t *testing.T) {
 			db := api.RDB.DB(ctx)
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			floor := int64(11)
-			op := controljournal.OwnerOperation{ActivationProof: controljournal.ActivationProof{ActivationBinding: controljournal.ActivationBinding{
-				TenantId: "acme", Incarnation: 1, ErasureEpoch: new(int64), Epoch: 18, Revision: 4, RequestID: "served", Target: target}, ProofRound: 1, CensusHash: make([]byte, 32)},
-				Owner: controljournal.CommandDelivery, Subject: controljournal.StoreSubject, Deadline: now.Add(time.Minute),
-				Boot: controljournal.OwnerBoot{Instance: "i", Namespace: "n", ServiceAccount: "s", AccountUID: "a", PodName: "p", PodUID: "u", Area: controljournal.CommandDelivery,
-					Release: "r", ImageDigest: "d", ContainerID: "c", StartedAt: now.Add(-time.Hour), KeyID: "k"}}
+			op := commandOwnerFixture(target, now)
 			apply := func(kind controljournal.ReceiptKind, change func(*controljournal.OwnerOperation)) error {
 				r := op
 				r.Action = kind
@@ -299,8 +296,91 @@ func TestClaimsV20CDApplyControlOperation(t *testing.T) {
 			active, err := api.commandActivation(db)
 			require.NoError(t, err)
 			require.Equal(t, target == control.ModeEnforce, active.Verified)
+
+			// The answer was lost and the operation has moved on. Only the original release,
+			// under its own round, reads the result back. It may come to a later process.
+			original := commandReleaseFor(t, op.ActivationProof)
+			require.ErrorIs(t, apply(controljournal.ReceiptReleased, func(r *controljournal.OwnerOperation) {
+				r.ProofRound, r.Release = r.ProofRound+1, original
+			}), errControlDeferred, "a release under another round")
+			require.ErrorIs(t, apply(controljournal.ReceiptReleased, func(r *controljournal.OwnerOperation) {
+				r.ProofRound++
+				r.Release = commandReleaseFor(t, r.ActivationProof)
+			}), errControlDeferred, "a second release")
+			require.NoError(t, apply(controljournal.ReceiptReleased, func(r *controljournal.OwnerOperation) {
+				r.Boot.ContainerID, r.Deadline = "restart", now.Add(10*time.Minute)
+			}))
+			if target != control.ModeEnforce {
+				return
+			}
+			other := floor + 1
+			require.ErrorIs(t, apply(controljournal.ReceiptReleased, func(r *controljournal.OwnerOperation) { r.DeviceErasureEpoch = &other }), errControlDeferred, "another device floor on a retry")
+			// A hold since the release closes the gate and opens it under the next number.
+			gate := db.Model(&dispatchGate{}).Where("tenant_id = ?", "acme").Session(&gorm.Session{})
+			require.NoError(t, gate.Updates(map[string]any{"sequence": 2, "state": h.GateSealed}).Error)
+			require.NoError(t, apply(controljournal.ReceiptReleased, nil))
+			require.NoError(t, gate.Update("epoch", 19).Error)
+			require.ErrorIs(t, apply(controljournal.ReceiptReleased, nil), errControlDeferred, "another operation's gate")
 		})
 	}
+}
+
+func commandOwnerFixture(target control.Mode, now time.Time) controljournal.OwnerOperation {
+	return controljournal.OwnerOperation{ActivationProof: controljournal.ActivationProof{ActivationBinding: controljournal.ActivationBinding{
+		TenantId: "acme", Incarnation: 1, ErasureEpoch: new(int64), Epoch: 18, Revision: 4, RequestID: "served", Target: target}, ProofRound: 1, CensusHash: make([]byte, 32)},
+		Owner: controljournal.CommandDelivery, Subject: controljournal.StoreSubject, Deadline: now.Add(time.Minute),
+		Boot: controljournal.OwnerBoot{Instance: "i", Namespace: "n", ServiceAccount: "s", AccountUID: "a", PodName: "p", PodUID: "u", Area: controljournal.CommandDelivery,
+			Release: "r", ImageDigest: "d", ContainerID: "c", StartedAt: now.Add(-time.Hour), KeyID: "k"}}
+}
+
+// GRANTS_CLEAR and ACK each take a second transaction. Something may happen before it.
+func TestClaimsV20CDOwnerReadsBack(t *testing.T) {
+	setup := func(t *testing.T) (*Api, context.Context, controljournal.OwnerOperation, func(nth int, fn func(*gorm.DB))) {
+		api, ctx := commandActivationFixture(t)
+		op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
+		op.Action = controljournal.ReceiptStaged
+		_, err := api.ApplyControlOperation(ctx, op)
+		require.NoError(t, err)
+		return api, ctx, op, func(nth int, fn func(*gorm.DB)) {
+			require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:owner_read", func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Dest.(*commandIdentity); ok {
+					if nth--; nth == 0 {
+						fn(tx.Session(&gorm.Session{NewDB: true}))
+					}
+				}
+			}))
+		}
+	}
+	t.Run("the stage is gone after the grants check", func(t *testing.T) {
+		api, ctx, op, before := setup(t)
+		before(1, func(tx *gorm.DB) {
+			for _, row := range []any{&controljournal.ActivationStage{}, &commandIdentity{}, &commandRelease{}, &controljournal.Policy{}} {
+				require.NoError(t, tx.Where("tenant_id = ?", "acme").Delete(row).Error)
+			}
+		})
+		op.Action = controljournal.ReceiptGrantsClear
+		_, err := api.ApplyControlOperation(ctx, op)
+		require.ErrorIs(t, err, errControlDeferred, "the read-back staged the tenant again")
+	})
+	t.Run("the grants check dates its receipt", func(t *testing.T) {
+		api, ctx, op, before := setup(t)
+		var readBack time.Time
+		before(1, func(*gorm.DB) { readBack = time.Now() })
+		op.Action = controljournal.ReceiptGrantsClear
+		at, err := api.ApplyControlOperation(ctx, op)
+		require.NoError(t, err)
+		require.False(t, readBack.IsZero())
+		require.False(t, at.After(readBack))
+	})
+	t.Run("the commit is not there to acknowledge", func(t *testing.T) {
+		api, ctx, op, before := setup(t)
+		before(2, func(tx *gorm.DB) {
+			require.NoError(t, tx.Model(&controljournal.Policy{}).Where("tenant_id = ?", "acme").Update("revision", 3).Error)
+		})
+		op.Action, op.DeviceErasureEpoch = controljournal.ReceiptAck, new(int64)
+		_, err := api.ApplyControlOperation(ctx, op)
+		require.ErrorIs(t, err, errControlDeferred)
+	})
 }
 
 // commandReleaseFor is user-management's decision. The same call always gives the same bytes.

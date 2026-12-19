@@ -609,3 +609,54 @@ func TestClaimsV20DMReadinessKeepsDatabaseFailures(t *testing.T) {
 		})
 	}
 }
+
+// Every step of a served operation is dated and judged by the database, and refuses
+// without the guard. The database's clock is an hour ahead of this process.
+func TestClaimsV20DMApplyControlOperationPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	forceClaimsWriter(t, tenant)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	require.NoError(t, db.Exec(`CREATE SCHEMA IF NOT EXISTS skew;
+		CREATE OR REPLACE FUNCTION skew.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS
+		$fn$SELECT pg_catalog.clock_timestamp() + interval '1 hour'$fn$;
+		SET search_path = skew, "device-management", pg_catalog`).Error)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const guard = `ALTER TABLE "device-management".entity_attributes %s TRIGGER dc_enforce_attr_protocol`
+	for _, target := range []control.Mode{control.ModeEnforce, control.ModeShadow} {
+		op := ownerFixture(ctx, 18, 4, target)
+		if target == control.ModeShadow {
+			op = ownerFixture(ctx, 19, 5, target)
+		}
+		apply := func(kind controljournal.ReceiptKind) error {
+			r := op
+			r.Action = kind
+			if kind == controljournal.ReceiptReleased {
+				r.Release = ownerRelease(op.ActivationProof, "issuer")
+			}
+			at, err := api.ApplyControlOperation(ctx, r)
+			if err == nil {
+				require.True(t, at.After(now.Add(59*time.Minute)), "%s was dated by this pod: %s", kind, at)
+			}
+			return err
+		}
+		// Ten minutes from now by this pod is fifty minutes ago in the database.
+		require.ErrorIs(t, apply(controljournal.ReceiptStaged), errControlDeferred, "past its deadline")
+		op.Deadline = now.Add(2 * time.Hour)
+		for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptWritersIdle, controljournal.ReceiptAck, controljournal.ReceiptReleased} {
+			require.NoError(t, db.Exec(fmt.Sprintf(guard, "DISABLE")).Error)
+			require.Error(t, apply(kind), "%s %s without the write guard", target, kind)
+			require.NoError(t, db.Exec(fmt.Sprintf(guard, "ENABLE ALWAYS")).Error)
+			for range 2 {
+				require.NoError(t, apply(kind), "%s %s", target, kind)
+			}
+		}
+		require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+			require.Equal(t, target == control.ModeEnforce, active.Verified)
+			return err
+		}))
+	}
+}
