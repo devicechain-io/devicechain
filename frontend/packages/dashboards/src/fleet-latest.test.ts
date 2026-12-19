@@ -288,7 +288,7 @@ it('spreads the wait between half and all of the backoff, and caps it', () => {
     },
   );
 
-  it.each(['FLEET_MEMBERSHIP_UNVERIFIED', 'FLEET_READ_UNAVAILABLE'])('leaves %s to the next refresh without retrying inside the read', async (code) => {
+  it.each(['FLEET_MEMBERSHIP_UNVERIFIED', 'FLEET_READ_UNAVAILABLE', 'FLEET_MIXED_UNITS'])('leaves %s to the next refresh without retrying inside the read', async (code) => {
     const fetch = vi.fn(async () => {
       throw refusal(code);
     });
