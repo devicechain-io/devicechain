@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -329,6 +330,43 @@ func runBridgeUpgradeToEntry(t *testing.T, dyn dynamic.Interface, typed kubernet
 		st.KubeContext, st.DryRun = binding.KubeContext, opts.DryRun
 		return st, nil
 	}
+}
+
+func TestV2DrainsBridgeWritersBeforeHelm(t *testing.T) {
+	const area = "device-management"
+	ns := InstanceNamespace("i")
+	d := rolledDeployment(ns, area, 2, rolloutDone)
+	dyn, typed, st, operatorNS, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD(), d)
+	entry, err := precheckV2Upgrade(t.Context(), dyn, typed, operatorNS, st)
+	require.NoError(t, err)
+	require.NotNil(t, entry)
+	resizeCalls(t, nil)
+	helm := false
+	apply := func() error { helm = true; return nil }
+	// A ready Deployment can still have a terminating pod with pooled
+	// connections opened before the operator reset the isolation default.
+	synctest.Test(t, func(t *testing.T) {
+		err := rolloutWithLoginResize(t.Context(), st, apply)
+		require.ErrorContains(t, err, area)
+		require.False(t, helm)
+	})
+	// Retry the admitted attempt. Stamp the replacement pod from the patch.
+	_, err = typed.CoreV1().ConfigMaps(operatorNS).Create(t.Context(), entry, metav1.CreateOptions{})
+	require.NoError(t, err)
+	next, err := precheckV2Upgrade(t.Context(), dyn, typed, operatorNS, st)
+	require.NoError(t, err)
+	require.Nil(t, next)
+	typed.PrependReactor("patch", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		var patch appsv1.Deployment
+		require.NoError(t, json.Unmarshal(a.(k8stesting.PatchAction).GetPatch(), &patch))
+		pod := bridgeTestPod(area, "v1.18.1", "sha256:"+strings.Repeat("a", 64))
+		pod.Annotations = patch.Spec.Template.Annotations
+		require.NotEmpty(t, pod.Annotations["kubectl.kubernetes.io/restartedAt"])
+		require.NoError(t, typed.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), pod, ns))
+		return false, nil, nil
+	})
+	require.NoError(t, rolloutWithLoginResize(t.Context(), st, apply))
+	require.True(t, helm)
 }
 
 func TestV2EntryResumesOnlyAnAdmittedTarget(t *testing.T) {

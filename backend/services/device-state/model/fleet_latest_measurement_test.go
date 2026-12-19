@@ -7,12 +7,19 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 type fleetRosterFunc func() map[string]uint64
@@ -45,6 +52,99 @@ func seedFleetLatest(t *testing.T, api *Api, tenant, token string, id int64, val
 		DeviceToken: token, Name: "power", Value: sql.NullFloat64{Float64: value, Valid: true},
 		Unit: unit, DataType: &dataType, OccurredTime: time.Now().UTC().Add(-age),
 	}).Error)
+}
+
+var fleetTenants = []string{"one", "two", "three", "four"}
+
+// Hold both admissions at the first membership read. Neither can start a
+// snapshot on another connection, even before the waiting tenants get a turn.
+func checkFleetLatestPool(t *testing.T, api *Api) {
+	t.Helper()
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(2)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var calls atomic.Int32
+	ready := make(chan struct{})
+	api.FleetMembership = fleetRosterFunc(func() map[string]uint64 {
+		if calls.Add(1) == 2 {
+			close(ready)
+		}
+		select {
+		case <-ready:
+			return map[string]uint64{"meter": 1}
+		case <-ctx.Done():
+			return nil
+		}
+	})
+	typ := "sensor"
+	var wg sync.WaitGroup
+	for _, tenant := range fleetTenants {
+		wg.Go(func() {
+			viewer := auth.WithClaims(core.WithTenant(ctx, tenant), &auth.Claims{
+				TokenType: auth.TokenTypeAccess, Tenant: tenant,
+				Authorities: []string{string(auth.StateRead), string(auth.DeviceRead)},
+			})
+			got, err := api.FleetLatestMeasurement(viewer, FleetLatestTarget{DeviceTypeToken: &typ}, "power", 60)
+			if assert.NoError(t, err, tenant) {
+				assert.Equal(t, int32(1), got.Contributing)
+				assert.Equal(t, 7.0, *got.Sum)
+			}
+		})
+	}
+	wg.Wait()
+	require.Equal(t, int32(2*len(fleetTenants)), calls.Load())
+	require.Zero(t, pool.Stats().InUse)
+}
+
+func TestFleetLatestTwoConnections(t *testing.T) {
+	pool, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}))
+	require.NoError(t, err)
+	mock.MatchExpectationsInOrder(false)
+	for _, tenant := range fleetTenants {
+		key := rdb.AdvisoryLockKey("device-state/fleet-latest/" + tenant)
+		mock.ExpectQuery("SELECT pg_try_advisory_lock").WithArgs(key).
+			WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT clock_timestamp").WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(time.Now()))
+		mock.ExpectQuery("SELECT .*jsonb_each_text").WillReturnRows(sqlmock.NewRows(
+			[]string{"sum", "average", "min", "max", "count", "unit_count", "min_unit", "max_unit"}).
+			AddRow(7, 7, 7, 7, 1, 1, "W", "W"))
+		mock.ExpectCommit()
+		mock.ExpectExec("SELECT pg_advisory_unlock").WithArgs(key).WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	checkFleetLatestPool(t, NewApi(&rdb.RdbManager{Database: db}))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+type fleetShard int
+
+func (s fleetShard) ShardGroup(string) (int, error) { return int(s), nil }
+
+func TestFleetLatestRoutedAdmission(t *testing.T) {
+	api, ctx, target := fleetLatestFixture(t)
+	pool, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	shard, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}))
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.EnableSharding(fleetShard(1), map[int]*gorm.DB{1: shard}))
+	api.FleetMembership = fleetRosterFunc(func() map[string]uint64 {
+		t.Fatal("a busy tenant reached the membership service")
+		return nil
+	})
+	mock.ExpectQuery("SELECT pg_try_advisory_lock").WithArgs(rdb.AdvisoryLockKey("device-state/fleet-latest/acme")).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(false))
+	got, err := api.FleetLatestMeasurement(ctx, target, "power", 60)
+	require.Nil(t, got)
+	var refusal *FleetLatestError
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, "FLEET_BUSY", refusal.Code)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestFleetLatestStaleAndMissing(t *testing.T) {
@@ -151,6 +251,7 @@ func TestFleetLatestUnitRefusals(t *testing.T) {
 }
 
 func TestFleetLatestCapIsARefusal(t *testing.T) {
+	require.Equal(t, 20000, MaxFleetLatestMembers)
 	api, ctx, target := fleetLatestFixture(t)
 	members := make(map[string]uint64, MaxFleetLatestMembers+1)
 	for i := 1; i <= MaxFleetLatestMembers+1; i++ {

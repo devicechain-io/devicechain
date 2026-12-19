@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dcctl/releasemanifest"
@@ -20,6 +21,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
@@ -110,6 +112,7 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		return nil, bridgeEntryRefusal(st.Instance, fmt.Errorf("the deployed Helm revision cannot be attributed to this Instance"))
 	}
 	publishedV2 := isV2Release(rel.Chart.Metadata.AppVersion) && isV2Release(rel.Chart.Metadata.Version)
+	st.drainDeviceWriters = nil
 	if st.ImageVersion != DefaultImageVersion {
 		return nil, fmt.Errorf("v2 entry requires the release images for this dcctl build (%s)", DefaultImageVersion)
 	}
@@ -183,6 +186,11 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	if err := checkV2Pods(ctx, typed, st.Instance, areas, !resume, images); err != nil {
 		return nil, err
 	}
+	if !installing && slices.Contains(areas, "device-management") {
+		st.drainDeviceWriters = func(ctx context.Context) error {
+			return restartBridgeWriters(ctx, typed, st)
+		}
+	}
 	if resume || installing {
 		return nil, nil
 	}
@@ -194,6 +202,54 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		attempt.ResourceVersion = recorded.ResourceVersion
 	}
 	return attempt, nil
+}
+
+// An ALTER ROLE or ALTER DATABASE reset only reaches new connections.
+// Roll the bridge before the pre-upgrade migration installs the stricter
+// SHARED guard. A retry needs its own roll if the reset followed a refusal.
+func restartBridgeWriters(ctx context.Context, typed kubernetes.Interface, st *State) error {
+	const area = "device-management"
+	const stamp = "kubectl.kubernetes.io/restartedAt"
+	ns := InstanceNamespace(st.Instance)
+	deployments := typed.AppsV1().Deployments(ns)
+	restart := time.Now().UTC().Format(time.RFC3339Nano)
+	patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, stamp, restart)
+	if err := stillHoldsTheCluster(ctx, st, "restarting device-management before migration"); err != nil {
+		return err
+	}
+	if _, err := deployments.Patch(ctx, area, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
+		return fmt.Errorf("restarting device-management before migration: %w", err)
+	}
+	_, err := pollUntil(ctx, areaReadyTimeout, areaReadyPollInterval, 1, func() (bool, string, error) {
+		d, err := deployments.Get(ctx, area, metav1.GetOptions{})
+		if err != nil {
+			return false, "", err
+		}
+		if d.Spec.Template.Annotations[stamp] != restart || !deploymentRolledOut(d) {
+			return false, "waiting for the replacement replicas", nil
+		}
+		// Deployment counts can already exclude terminating pods.
+		pods, err := typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: areaLabel + "=" + area})
+		if err != nil {
+			return false, "", err
+		}
+		found := false
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if fenceTerminalPod(pod) {
+				continue
+			}
+			found = true
+			if pod.Annotations[stamp] != restart {
+				return false, "waiting for old pod " + pod.Name + " to exit", nil
+			}
+		}
+		return found, "waiting for a replacement pod", nil
+	})
+	if err != nil {
+		return fmt.Errorf("draining old device-management connections before migration: %w", err)
+	}
+	return nil
 }
 
 func bridgeEntryRefusal(instance string, err error) error {
