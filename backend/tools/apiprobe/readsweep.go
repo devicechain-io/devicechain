@@ -674,6 +674,10 @@ var sweepExemptions = map[string]string{
 		"own, it counts rows the sweep reads elsewhere: the snapshot through fleetTargetSnapshot and " +
 		"fleetTargetSnapshotMembers, the devices through devices, and a device's configuration through " +
 		"deviceConfiguration",
+	"device-management.fleetMeasurementMembers": "its target names a device group, device type or customer " +
+		"as an input FIELD, and the planner supplies tokens to top-level arguments only; it stores no row " +
+		"of its own, it lists devices the sweep reads elsewhere: the devices through devices, a group's " +
+		"edges through entityRelationships, and the device type and customer through their own reads",
 	"device-management.commandDispatchSchedule": "a pre-flight decision about a command the CALLER is " +
 		"about to send; it needs a commandKey from the device's own vocabulary, which is a choice, not a " +
 		"token. The window it reads is swept through maintenanceWindowOpening",
