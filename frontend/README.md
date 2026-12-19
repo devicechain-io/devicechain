@@ -29,7 +29,7 @@ frontend/
                      contract: DashboardHub (multiplexes live subscriptions), the
                      slot / binding-manifest model, parse/serialize/migrate, and the
                      canvas-editor transforms.
-    widgets/         @devicechain/widgets — 32 built-in widgets (charts, gauges,
+    widgets/         @devicechain/widgets — 33 built-in widgets (charts, gauges,
                      tables, alarm views, command controls, selectors and a map)
                      + DashboardRenderer (pass actions to enable writes).
                      Themed via CSS vars (no Tailwind — run anywhere).

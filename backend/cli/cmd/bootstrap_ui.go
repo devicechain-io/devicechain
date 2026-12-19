@@ -249,7 +249,7 @@ func (r *instanceFactsRecorder) observe(st *bootstrap.State, runErr error) {
 	}
 	f := installtui.InstanceFacts{KubeContext: st.KubeContext, Account: auth.DefaultSuperuserEmail,
 		EscrowPath: st.Escrow.Path, EscrowOutcome: receiptEscrowOutcome(st, runErr)}
-	if host := st.Values["ingressHost"]; host != "" {
+	if host := st.Values["ingressHost"]; host != "" && !st.GatewayNodePortOnly {
 		f.ConsoleURL = bootstrap.ConsoleURL(st.KubeContext, st.Values["scheme"], host)
 	}
 	r.mu.Lock()

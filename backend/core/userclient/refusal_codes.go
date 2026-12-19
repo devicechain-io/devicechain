@@ -15,6 +15,8 @@ package userclient
 var knownRefusalCodes = map[string]bool{
 	"ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJ": true,
 	"ACTIVATION_CHECK_UNAVAILABLE":                     true,
+	"ACTIVATION_KEY_MISSING":                           true,
+	"ACTIVATION_KEY_UNREADABLE":                        true,
 	"ADMISSION_BUSY":                                   true,
 	"AGENT_NOT_PERMITTED":                              true,
 	"AGENT_ONLY":                                       true,
@@ -295,6 +297,7 @@ var knownRefusalCodes = map[string]bool{
 	"UPDATE_BEYOND_RECALL":                             true,
 	"UPDATE_IN_PROGRESS":                               true,
 	"UPDATE_NOT_UNKNOWN":                               true,
+	"USER_MANAGEMENT_RELEASE_UNPROVEN":                 true,
 	"WINDOW_AFTER_EXPIRY":                              true,
 	"WINDOW_TOO_LARGE":                                 true,
 	"WINDOW_TOO_LATE":                                  true,

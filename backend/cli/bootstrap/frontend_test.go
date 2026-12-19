@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	corev1 "k8s.io/api/core/v1"
+	clienttesting "k8s.io/client-go/testing"
 	"slices"
 	"strings"
 	"testing"
@@ -86,7 +88,7 @@ func TestInstallRefusesWhileAnNginxIngressCarriesASnippet(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // The whole decision table, one row per rule. The cluster facts are the inputs; nothing is
-// recorded anywhere else.
+// recorded anywhere else except the override, which is the recorded choice or the flag.
 func TestChooseFrontEnd(t *testing.T) {
 	traefik := clusterFrontEnd{GatewayClass: true}
 	both := clusterFrontEnd{GatewayClass: true, NginxClass: true}
@@ -98,73 +100,60 @@ func TestChooseFrontEnd(t *testing.T) {
 		local    bool
 		override string
 		drop     bool
-		want     frontEndChoice // Why is not compared
 		wantErr  string
+		// unfinished says the refusal is the typed ErrCutoverUnfinished.
+		unfinished bool
 	}{
-		{name: "a cluster install of this release has not reached: nginx", facts: frontEndFacts{clusterFrontEnd: nginxOnly},
-			want: frontEndChoice{Controller: frontEndNginx}},
 		{name: "a cluster with no controller at all is refused, not defaulted", facts: frontEndFacts{},
 			wantErr: "no ingress controller"},
-		{name: "Traefik alone: the Gateway", facts: frontEndFacts{clusterFrontEnd: traefik},
-			want: frontEndChoice{Controller: frontEndGateway}},
-		{name: "Traefik alone, local: the Gateway", facts: frontEndFacts{clusterFrontEnd: traefik}, local: true,
-			want: frontEndChoice{Controller: frontEndGateway}},
-		{name: "both, an instance with Ingress objects: the Gateway with the Ingress beside it",
-			facts: frontEndFacts{clusterFrontEnd: both, InstanceHasIngress: true},
-			want:  frontEndChoice{Controller: frontEndGateway, Legacy: true}},
-		{name: "both, an instance with Ingress objects, local: the same (nginx keeps serving the host)",
-			facts: frontEndFacts{clusterFrontEnd: both, InstanceHasIngress: true}, local: true,
-			want: frontEndChoice{Controller: frontEndGateway, Legacy: true}},
-		{name: "both, --drop-legacy-ingress: the Gateway alone",
-			facts: frontEndFacts{clusterFrontEnd: both, InstanceHasIngress: true}, drop: true,
-			want: frontEndChoice{Controller: frontEndGateway}},
+		{name: "Traefik alone: the Gateway", facts: frontEndFacts{clusterFrontEnd: traefik}},
+		{name: "Traefik alone, local: the Gateway", facts: frontEndFacts{clusterFrontEnd: traefik}, local: true},
+		{name: "both, a NEW instance on a cloud: the Gateway", facts: frontEndFacts{clusterFrontEnd: both}},
+		{name: "both, a NEW instance on a local cluster: the Gateway, on Traefik's NodePort",
+			facts: frontEndFacts{clusterFrontEnd: both}, local: true},
 		{name: "both, an instance already on the Gateway with no Ingress left: the Gateway alone",
-			facts: frontEndFacts{clusterFrontEnd: both, InstanceHasGateway: true},
-			want:  frontEndChoice{Controller: frontEndGateway}},
-		{name: "both, mid-cutover re-run: still both",
-			facts: frontEndFacts{clusterFrontEnd: both, InstanceHasGateway: true, InstanceHasIngress: true},
-			want:  frontEndChoice{Controller: frontEndGateway, Legacy: true}},
-		{name: "both, a NEW instance on a cloud: the Gateway (Traefik has its own address)",
-			facts: frontEndFacts{clusterFrontEnd: both},
-			want:  frontEndChoice{Controller: frontEndGateway}},
-		{name: "both, a NEW instance on a local cluster: nginx (the node's ports are still its)",
-			facts: frontEndFacts{clusterFrontEnd: both}, local: true,
-			want: frontEndChoice{Controller: frontEndNginx}},
-		{name: "both, a NEW local instance, --ingress-controller gateway: the Gateway anyway",
-			facts: frontEndFacts{clusterFrontEnd: both}, local: true, override: frontEndGateway,
-			want: frontEndChoice{Controller: frontEndGateway}},
-		{name: "--ingress-controller nginx is the way back while ingress-nginx is there",
+			facts: frontEndFacts{clusterFrontEnd: both, InstanceHasGateway: true}},
+		{name: "both, --drop-legacy-ingress with the Gateway in place: the Gateway alone",
+			facts: frontEndFacts{clusterFrontEnd: both, InstanceHasIngress: true, InstanceHasGateway: true}, drop: true},
+		{name: "both, mid-cutover without --drop-legacy-ingress: refused, the chart would delete the Ingress objects",
+			facts:      frontEndFacts{clusterFrontEnd: both, InstanceHasIngress: true, InstanceHasGateway: true},
+			wantErr:    "--drop-legacy-ingress",
+			unfinished: true},
+		{name: "both, an instance with Ingress objects and no Gateway: refused even with --drop-legacy-ingress",
+			facts: frontEndFacts{clusterFrontEnd: both, InstanceHasIngress: true}, drop: true,
+			wantErr: "no Gateway yet", unfinished: true},
+		{name: "an instance with Ingress objects on a cluster with no Traefik: refused",
+			facts:   frontEndFacts{clusterFrontEnd: nginxOnly, InstanceHasIngress: true},
+			wantErr: "no Gateway API controller yet", unfinished: true},
+		{name: "--ingress-controller nginx (or a recorded nginx) is refused, naming the steps that finish the cutover",
 			facts: frontEndFacts{clusterFrontEnd: both, InstanceHasGateway: true}, override: frontEndNginx,
-			want: frontEndChoice{Controller: frontEndNginx}},
-		{name: "--ingress-controller nginx with Traefik alone is refused: nothing would serve it",
+			wantErr: "v1.18 dcctl", unfinished: true},
+		{name: "a recorded nginx is refused with Traefik alone too: nothing renders it",
 			facts: frontEndFacts{clusterFrontEnd: traefik, InstanceHasGateway: true}, override: frontEndNginx,
-			wantErr: "needs ingress-nginx"},
-		{name: "--ingress-controller nginx on a cluster with no controller is refused",
-			facts: frontEndFacts{}, override: frontEndNginx, wantErr: "no ingress controller"},
-		{name: "an instance on a Gateway is not quietly moved to Ingress when Traefik is gone",
+			wantErr: "upgrade to v2.0", unfinished: true},
+		{name: "an instance on a Gateway is not quietly moved when Traefik is gone",
 			facts: frontEndFacts{clusterFrontEnd: nginxOnly, InstanceHasGateway: true}, wantErr: "no GatewayClass"},
-		{name: "...but --ingress-controller nginx says so, and is allowed",
-			facts: frontEndFacts{clusterFrontEnd: nginxOnly, InstanceHasGateway: true}, override: frontEndNginx,
-			want: frontEndChoice{Controller: frontEndNginx}},
-		{name: "--ingress-controller gateway with no Gateway API controller on the cluster is refused",
-			facts: frontEndFacts{clusterFrontEnd: nginxOnly, InstanceHasIngress: true}, override: frontEndGateway,
-			wantErr: "dcctl install"},
+		{name: "a new instance on a cluster with only ingress-nginx is refused: run dcctl install",
+			facts: frontEndFacts{clusterFrontEnd: nginxOnly}, wantErr: "`dcctl install` first"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := chooseFrontEnd(c.facts, c.local, c.override, c.drop)
+			got, err := chooseFrontEnd(c.facts, c.local, c.override, c.drop, "prod")
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("err = %v, want one naming %q", err, c.wantErr)
+				}
+				var unfinished *ErrCutoverUnfinished
+				if errors.As(err, &unfinished) != c.unfinished {
+					t.Fatalf("err = %v: ErrCutoverUnfinished = %v, want %v", err, !c.unfinished, c.unfinished)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Controller != c.want.Controller || got.Legacy != c.want.Legacy {
-				t.Errorf("got %s legacy=%v (%s), want %s legacy=%v", got.Controller, got.Legacy, got.Why,
-					c.want.Controller, c.want.Legacy)
+			if got.Controller != frontEndGateway {
+				t.Errorf("got %s (%s), want the Gateway: it is the only front end", got.Controller, got.Why)
 			}
 			if got.Why == "" {
 				t.Error("a choice that does not say why is one the operator cannot check")
@@ -173,11 +162,56 @@ func TestChooseFrontEnd(t *testing.T) {
 	}
 }
 
+// An nginx instance that FINISHED its cutover on v1.18 (its Gateway serves, its Ingress objects are
+// gone) while the controller is still on the cluster: it is accepted by this release, and the
+// removal of the old controller is still planned and allowed afterwards.
+func TestAFinishedNginxCutoverUpgradesAndThenRemovesTheController(t *testing.T) {
+	facts := frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true}, InstanceHasGateway: true}
+	choice, err := chooseFrontEnd(facts, false, "", false, "prod")
+	if err != nil || choice.Controller != frontEndGateway {
+		t.Fatalf("a finished cutover is refused: %v %+v", choice, err)
+	}
+	plan, err := planClusterFrontEnd(facts.clusterFrontEnd, false, true)
+	if err != nil {
+		t.Fatalf("the removal of the old controller is refused after the cutover: %v", err)
+	}
+	if !slices.Contains(plan.Vars, "enable_ingress_nginx=false") || !slices.Contains(plan.Vars, "allow_ingress_nginx_removal=true") {
+		t.Errorf("the plan does not remove ingress-nginx: %v", plan.Vars)
+	}
+	// Without the flag the controller is kept, as on every earlier release.
+	keep, err := planClusterFrontEnd(facts.clusterFrontEnd, false, false)
+	if err != nil || !slices.Contains(keep.Vars, "enable_ingress_nginx=true") {
+		t.Errorf("a plain install of a cluster that has ingress-nginx must keep it: %v %v", keep.Vars, err)
+	}
+}
+
+// A cluster that never had ingress-nginx can never have the module enabled by an install.
+func TestANewInstallNeverEnablesIngressNginx(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		for _, remove := range []bool{false, true} {
+			plan, err := planClusterFrontEnd(clusterFrontEnd{GatewayClass: true}, local, remove)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(plan.Vars, "enable_ingress_nginx=true") {
+				t.Errorf("local=%v remove=%v enabled ingress-nginx: %v", local, remove, plan.Vars)
+			}
+		}
+	}
+}
+
 func TestValidateFrontEnd(t *testing.T) {
-	for _, ok := range []string{"", "nginx", "gateway"} {
+	for _, ok := range []string{"", "gateway", "auto"} {
 		if err := ValidateFrontEnd(ok); err != nil {
 			t.Errorf("%q refused: %v", ok, err)
 		}
+	}
+	// The refusal names the replacement and the steps; a refusal that said only "unknown"
+	// would leave an operator with a script that stopped working and no way forward.
+	err := ValidateFrontEnd("nginx")
+	if err == nil || !strings.Contains(err.Error(), "--ingress-controller gateway") ||
+		!strings.Contains(err.Error(), "v1.18 dcctl") || !strings.Contains(err.Error(), "--drop-legacy-ingress") {
+		t.Errorf("nginx refusal = %v", err)
 	}
 	if err := ValidateFrontEnd("traefik"); err == nil {
 		t.Error("an unknown front end was accepted")
@@ -190,7 +224,7 @@ func TestFrontEndFactsFromTheObjects(t *testing.T) {
 		Annotations: map[string]string{legacyIngressClassAnnotation: nginxIngressClass}}}
 	byDefault := networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: "defaulted", Name: "b"}}
 	other := classedIngress("elsewhere", "c", "traefik")
-	own := classedIngress(InstanceNamespace("alpha"), "devicechain-api", nginxIngressClass)
+	own := ownedByRelease(classedIngress(InstanceNamespace("alpha"), "devicechain-api", nginxIngressClass), "alpha")
 	grafana := classedIngress(monitoringNamespace, "grafana", nginxIngressClass)
 	grafana.Labels = map[string]string{"app.kubernetes.io/name": "grafana", "app.kubernetes.io/instance": monitoringReleaseName}
 
@@ -238,17 +272,28 @@ func TestSettleFrontEndFeedsTheChartValues(t *testing.T) {
 	}
 	both := clusterFrontEnd{GatewayClass: true, NginxClass: true}
 
-	t.Run("a cutover renders the Gateway with the Ingress beside it", func(t *testing.T) {
-		stub(frontEndFacts{clusterFrontEnd: both, InstanceHasIngress: true})
+	t.Run("a finished cutover renders the Gateway alone", func(t *testing.T) {
+		stub(frontEndFacts{clusterFrontEnd: both, InstanceHasGateway: true, InstanceGatewaySecret: gatewayCutoverSecret})
 		st := compactState(false)
 		st.Values["ingressHost"] = "iot.example.com"
 		if err := settleFrontEnd(t.Context(), st); err != nil {
 			t.Fatal(err)
 		}
 		ing := ingressValues(st)
-		legacy, _ := ing["legacy"].(map[string]interface{})
-		if ing["controller"] != frontEndGateway || legacy["enabled"] != true {
+		if _, ok := ing["legacy"]; ok || ing["controller"] != frontEndGateway {
 			t.Errorf("ingress values = %v", ing)
+		}
+	})
+	t.Run("an unfinished cutover is refused before anything is rendered", func(t *testing.T) {
+		stub(frontEndFacts{clusterFrontEnd: both, InstanceHasIngress: true, InstanceHasGateway: true})
+		st := compactState(false)
+		err := settleFrontEnd(t.Context(), st)
+		var unfinished *ErrCutoverUnfinished
+		if !errors.As(err, &unfinished) {
+			t.Fatalf("err = %v, want ErrCutoverUnfinished", err)
+		}
+		if !strings.Contains(err.Error(), "Nothing has been changed") || !strings.Contains(err.Error(), "v1.18 dcctl") {
+			t.Errorf("the refusal does not name the steps: %v", err)
 		}
 	})
 	t.Run("an unsettled State renders the Gateway, the default", func(t *testing.T) {
@@ -260,14 +305,12 @@ func TestSettleFrontEndFeedsTheChartValues(t *testing.T) {
 			t.Error("an unsettled State asked for the cutover window")
 		}
 	})
-	t.Run("nginx names itself, and the chart is never left to its own default", func(t *testing.T) {
-		stub(frontEndFacts{clusterFrontEnd: clusterFrontEnd{NginxClass: true}})
+	t.Run("a recorded nginx is refused, not rendered", func(t *testing.T) {
+		stub(frontEndFacts{clusterFrontEnd: both, InstanceHasGateway: true})
 		st := compactState(false)
-		if err := settleFrontEnd(t.Context(), st); err != nil {
-			t.Fatal(err)
-		}
-		if ing := ingressValues(st); ing["controller"] != frontEndNginx {
-			t.Errorf("ingress values = %v", ing)
+		st.IngressControllerOverride = frontEndNginx
+		if err := settleFrontEnd(t.Context(), st); err == nil {
+			t.Fatal("a recorded nginx front end was rendered")
 		}
 	})
 	t.Run("a refused choice stops the run", func(t *testing.T) {
@@ -331,7 +374,7 @@ func TestNginxOnlyOverlayKeysAreRetiredUnderTheGateway(t *testing.T) {
 			t.Errorf("an ordinary overlay key was dropped with them: replicas = %v", vals["replicas"])
 		}
 		if _, ok := st.ValuesOverlay["ingress"].(map[string]interface{})["uploadMaxBodySize"]; !ok {
-			t.Error("the overlay in the State, which is what is recorded, lost the key; --ingress-controller nginx could not bring it back")
+			t.Error("the overlay in the State, which is what is recorded, lost the key")
 		}
 	})
 	t.Run("a value typed on this run is refused, not silently dropped", func(t *testing.T) {
@@ -350,23 +393,6 @@ func TestNginxOnlyOverlayKeysAreRetiredUnderTheGateway(t *testing.T) {
 		st.ValuesOverlay["ingress"].(map[string]interface{})["uploadMaxBodySize"] = "4g"
 		if err := checkNginxOnlyOverlay(stdConsole, st); err == nil {
 			t.Error("an uploadMaxBodySize that CHANGED under the Gateway was accepted")
-		}
-	})
-	t.Run("control: the Ingress front end, and the cutover window, still apply them", func(t *testing.T) {
-		for _, mutate := range []func(*State){
-			func(st *State) { st.IngressController = frontEndNginx },
-			func(st *State) { st.IngressController, st.LegacyIngress = frontEndGateway, true },
-		} {
-			st := compactState(false)
-			mutate(st)
-			st.ValuesOverlay = overlay()
-			if err := checkNginxOnlyOverlay(stdConsole, st); err != nil {
-				t.Errorf("%s legacy=%v: %v", st.IngressController, st.LegacyIngress, err)
-			}
-			ing := authoringValues(st)["ingress"].(map[string]interface{})
-			if ing["uploadMaxBodySize"] != "2g" {
-				t.Errorf("%s legacy=%v: uploadMaxBodySize = %v, want the operator's 2g", st.IngressController, st.LegacyIngress, ing["uploadMaxBodySize"])
-			}
 		}
 	})
 }
@@ -522,11 +548,11 @@ func TestInstallClusterVarsCarryTheFrontEndPlan(t *testing.T) {
 	st := &State{KubeContext: "gke_p_z_c", RemoveLegacyIngress: true}
 	// A cluster with an nginx Ingress on it, as a fake API server.
 	cls, blocker := nginxClass(), classedIngress("dci-b", "devicechain-api", nginxIngressClass)
-	typed := fakeTypedWith(&cls, &blocker)
+	typed := fakeTypedWith(&cls, &blocker, ownNginx(t, st))
 	if _, err := installClusterVars(t.Context(), st, typed); err == nil {
 		t.Fatal("--remove-legacy-ingress over a cluster serving an nginx Ingress was not refused")
 	}
-	st = &State{KubeContext: "gke_p_z_c"}
+	st = &State{KubeContext: "gke_p_z_c", ClusterUID: st.ClusterUID}
 	vars, err := installClusterVars(t.Context(), st, typed)
 	if err != nil {
 		t.Fatal(err)
@@ -560,13 +586,11 @@ func TestInstallClusterVarsCarryTheFrontEndPlan(t *testing.T) {
 type frontEndVariant struct {
 	name       string
 	controller string
-	legacy     bool
 }
 
+// The Gateway is the only front end the chart has.
 var frontEndVariants = []frontEndVariant{
-	{"nginx", frontEndNginx, false},
-	{"gateway", frontEndGateway, false},
-	{"cutover (gateway + legacy Ingress)", frontEndGateway, true},
+	{"gateway", frontEndGateway},
 }
 
 // kinds counts the routing objects of a manifest and returns each one's certificate Secret.
@@ -644,32 +668,8 @@ func TestEveryProfileRendersEveryFrontEnd(t *testing.T) {
 					t.Fatalf("rendering: %v", err)
 				}
 				k := routingKindsOf(t, manifest)
-				switch {
-				case v.controller == frontEndNginx:
-					if k.ingresses == 0 || k.gateways != 0 || k.routes != 0 {
-						t.Errorf("nginx rendered %+v", k)
-					}
-				case !v.legacy:
-					if k.ingresses != 0 || k.gateways != 1 || k.routes == 0 {
-						t.Errorf("the Gateway rendered %+v", k)
-					}
-				default:
-					if k.ingresses == 0 || k.gateways != 1 || k.routes == 0 {
-						t.Errorf("the cutover rendered %+v, want both front ends", k)
-					}
-					// Never two shims on one Secret, and one host for both.
-					if len(k.gatewaySecrets) > 0 && len(k.ingressSecrets) > 0 {
-						for _, g := range k.gatewaySecrets {
-							for _, ing := range k.ingressSecrets {
-								if g == ing {
-									t.Errorf("the Gateway and an Ingress both name Secret %q: two cert-manager shims would fight over it", g)
-								}
-							}
-						}
-					}
-					if len(k.hosts) != 1 {
-						t.Errorf("the two front ends serve %v, want one host", k.hosts)
-					}
+				if k.ingresses != 0 || k.gateways != 1 || k.routes == 0 {
+					t.Errorf("the Gateway rendered %+v, want the Gateway and its routes alone", k)
 				}
 			})
 		}
@@ -679,10 +679,7 @@ func TestEveryProfileRendersEveryFrontEnd(t *testing.T) {
 // frontEndVariantValues is the install values of renderProfiles row i under front end variant v.
 func frontEndVariantValues(ctx context.Context, ch *chart.Chart, p renderProfile, i int, v frontEndVariant) (map[string]interface{}, error) {
 	st := p.st(profileInstance(i))
-	st.IngressController, st.LegacyIngress = v.controller, v.legacy
-	if v.legacy {
-		st.GatewayTLSSecret = gatewayCutoverSecret
-	}
+	st.IngressController = v.controller
 	vals, _, err := releaseValues(ctx, ch, st, nil)
 	if err != nil {
 		return nil, fmt.Errorf("composing the release values: %w", err)
@@ -717,13 +714,14 @@ func mergeFrontEndOverride(override, base map[string]interface{}) map[string]int
 	return out
 }
 
-// The chart refuses the combinations that would make the cutover window misbehave, by message.
-func TestTheChartRefusesAMisbuiltCutover(t *testing.T) {
+// The chart's schema rejects the values that selected the removed Ingress objects, so a direct
+// Helm install over old values fails loudly instead of rendering a host that answers nowhere.
+func TestTheChartRejectsTheRemovedIngressValues(t *testing.T) {
 	t.Parallel()
 	ch := chartForTest(t)
 	render := func(mutate func(ing map[string]interface{})) error {
 		st := compactState(false)
-		st.IngressController, st.LegacyIngress, st.GatewayTLSSecret = frontEndGateway, true, gatewayCutoverSecret
+		st.IngressController = frontEndGateway
 		vals, _, err := releaseValues(t.Context(), ch, st, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -733,36 +731,18 @@ func TestTheChartRefusesAMisbuiltCutover(t *testing.T) {
 		return err
 	}
 	if err := render(func(map[string]interface{}) {}); err != nil {
-		t.Fatalf("the control (a well-formed cutover) did not render: %v", err)
+		t.Fatalf("the control (the Gateway) did not render: %v", err)
 	}
-	// The cutover renders with the Gateway on its own Secret; naming the Ingress objects' one is refused.
-	err := render(func(ing map[string]interface{}) {
-		ing["gateway"] = map[string]interface{}{"tlsSecretName": "devicechain-tls"}
-	})
-	if err == nil || !strings.Contains(err.Error(), "must differ from ingress.tls.secretName") {
-		t.Errorf("a Gateway Secret equal to the Ingress objects' was not refused by name: %v", err)
-	}
-	err = render(func(ing map[string]interface{}) { delete(ing, "gateway") })
-	if err == nil || !strings.Contains(err.Error(), "must differ from ingress.tls.secretName") {
-		t.Errorf("a cutover with no Gateway Secret of its own was not refused by name: %v", err)
-	}
-	err = render(func(ing map[string]interface{}) { ing["controller"] = frontEndNginx })
-	if err == nil || !strings.Contains(err.Error(), "needs ingress.controller: gateway") {
-		t.Errorf("legacy.enabled on the nginx front end was not refused by name: %v", err)
-	}
-	// Annotations are the Ingress objects': refused for a Gateway alone, applied in the window.
-	err = render(func(ing map[string]interface{}) {
-		ing["annotations"] = map[string]interface{}{"nginx.ingress.kubernetes.io/proxy-read-timeout": "120"}
-	})
-	if err != nil {
-		t.Errorf("an annotation for the Ingress objects of a cutover window was refused: %v", err)
-	}
-	err = render(func(ing map[string]interface{}) {
-		delete(ing, "legacy")
-		ing["annotations"] = map[string]interface{}{"nginx.ingress.kubernetes.io/proxy-read-timeout": "120"}
-	})
-	if err == nil || !strings.Contains(err.Error(), "have no effect when ingress.controller is gateway") {
-		t.Errorf("an annotation with no Ingress to apply to was not refused by name: %v", err)
+	for name, mutate := range map[string]func(map[string]interface{}){
+		"controller nginx":  func(ing map[string]interface{}) { ing["controller"] = "nginx" },
+		"legacy":            func(ing map[string]interface{}) { ing["legacy"] = map[string]interface{}{"enabled": true} },
+		"className":         func(ing map[string]interface{}) { ing["className"] = "nginx" },
+		"annotations":       func(ing map[string]interface{}) { ing["annotations"] = map[string]interface{}{"a": "b"} },
+		"uploadMaxBodySize": func(ing map[string]interface{}) { ing["uploadMaxBodySize"] = "2g" },
+	} {
+		if err := render(mutate); err == nil {
+			t.Errorf("ingress.%s was accepted by the chart", name)
+		}
 	}
 }
 
@@ -770,17 +750,15 @@ func TestTheChartRefusesAMisbuiltCutover(t *testing.T) {
 // The upgrade path: an nginx-front instance becomes a Gateway-front one
 // ---------------------------------------------------------------------------
 
-// An instance that was served by ingress-nginx is upgraded on a cluster that now runs Traefik
-// as well. Its values are carried, it renders the Gateway with its Ingress beside it under a
-// distinct certificate Secret, no other instance is told its host is taken, and after the
-// operator drops the legacy set it is served by the Gateway alone.
-func TestAnNginxInstanceUpgradesToTheGatewayWithoutCollidingWithItself(t *testing.T) {
+// An instance that was served by ingress-nginx and is upgraded to this release. The chart
+// renders no Ingress objects, so a cutover that is not finished is REFUSED before anything is
+// rendered; one that is (the Ingress objects dropped, the Gateway serving on its own Secret) renders
+// the Gateway alone, keeps the Gateway's Secret, and no other instance is told its host is taken.
+func TestAnNginxInstanceUpgradeIsRefusedUntilItsCutoverIsFinished(t *testing.T) {
 	const host = "iot.example.com"
 	instance := "alpha"
 
 	previously := func() *State {
-		// The full profile: it carries update-management, whose upload route is the one the
-		// body limit belongs to.
 		st := profileState(false, false, "full")(instance)
 		st.IngressHost = host
 		st.Values["ingressHost"] = host
@@ -791,118 +769,78 @@ func TestAnNginxInstanceUpgradesToTheGatewayWithoutCollidingWithItself(t *testin
 		st.ValuesOverlayRecorded = copyValues(st.ValuesOverlay)
 		return st
 	}
-
-	// Before: nginx.
-	before := previously()
-	before.IngressController = frontEndNginx
-	oldManifest := renderFor(t, before)
-	if k := routingKindsOf(t, oldManifest); k.ingresses == 0 || k.gateways != 0 {
-		t.Fatalf("the starting point is not an nginx-front instance: %+v", k)
-	}
-
-	// The cluster as the upgrade finds it: both controllers, the instance's own Ingress.
+	both := clusterFrontEnd{GatewayClass: true, NginxClass: true}
 	prev := readFrontEndFacts
 	t.Cleanup(func() { readFrontEndFacts = prev })
-	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
-		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true}, InstanceHasIngress: true}, nil
+	facts := func(f frontEndFacts) {
+		readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) { return f, nil }
 	}
 
-	// During: the Gateway, and the Ingress beside it.
-	during := previously()
-	if err := settleFrontEnd(t.Context(), during); err != nil {
-		t.Fatal(err)
-	}
-	if during.IngressController != frontEndGateway || !during.LegacyIngress {
-		t.Fatalf("settled %s legacy=%v, want the cutover window", during.IngressController, during.LegacyIngress)
-	}
-	duringManifest := renderFor(t, during)
-	k := routingKindsOf(t, duringManifest)
-	if k.ingresses == 0 || k.gateways != 1 || k.routes == 0 {
-		t.Fatalf("the window rendered %+v", k)
-	}
-	if !k.hosts[host] || len(k.hosts) != 1 {
-		t.Errorf("the window serves %v, want exactly %s: values were not carried", k.hosts, host)
-	}
-	// 🔴 THE GATEWAY WAITS FOR A NEW SECRET; THE SERVING SIDE KEEPS ITS OWN. DNS still reaches the
-	// Ingress objects, so moving them onto a Secret that does not exist yet would have the live
-	// host present a default certificate until it was issued.
-	if !slices.Equal(k.gatewaySecrets, []string{gatewayCutoverSecret}) {
-		t.Errorf("the Gateway names %v, want the new %s", k.gatewaySecrets, gatewayCutoverSecret)
-	}
-	for _, s := range k.ingressSecrets {
-		if s != defaultTLSSecret {
-			t.Errorf("a legacy Ingress names Secret %q, want the instance's own %s it already serves on", s, defaultTLSSecret)
+	// Mid-cutover: the Gateway serves beside the instance's Ingress objects. Refused, whether or
+	// not the Gateway exists yet.
+	for name, f := range map[string]frontEndFacts{
+		"both serving":   {clusterFrontEnd: both, InstanceHasIngress: true, InstanceHasGateway: true},
+		"no Gateway yet": {clusterFrontEnd: both, InstanceHasIngress: true},
+		"no Traefik yet": {clusterFrontEnd: clusterFrontEnd{NginxClass: true}, InstanceHasIngress: true},
+	} {
+		facts(f)
+		st := previously()
+		err := settleFrontEnd(t.Context(), st)
+		var unfinished *ErrCutoverUnfinished
+		if !errors.As(err, &unfinished) {
+			t.Fatalf("%s: err = %v, want ErrCutoverUnfinished", name, err)
 		}
-	}
-	// The overlay carried: replicas, and the legacy upload Ingress still has its limit.
-	if !strings.Contains(duringManifest, `nginx.ingress.kubernetes.io/proxy-body-size: "2g"`) {
-		t.Error("the operator's uploadMaxBodySize no longer reaches the legacy upload Ingress during the window")
-	}
-	if during.ValuesOverlay["replicas"] != 2 {
-		t.Error("the overlay did not carry")
+		if st.IngressController != "" {
+			t.Errorf("%s: a refused run settled %q", name, st.IngressController)
+		}
 	}
 
 	// No host collision: the instance is not told its own host is taken, another instance is.
 	claims := []gatewayHostClaim{{Namespace: InstanceNamespace(instance), Host: host}}
-	ings := []networkingv1.Ingress{{ObjectMeta: metav1.ObjectMeta{Namespace: InstanceNamespace(instance), Name: "devicechain-web"},
-		Spec: networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{{Host: host}}}}}
-	if own := singletonsFrom(nil, ings, claims, instance, host); own.HostHolder != "" {
-		t.Errorf("the instance's own Gateway and Ingress were reported as a collision with held by %q", own.HostHolder)
+	if own := singletonsFrom(nil, nil, claims, instance, host); own.HostHolder != "" {
+		t.Errorf("the instance's own Gateway was reported as a collision with held by %q", own.HostHolder)
 	}
-	if other := singletonsFrom(nil, ings, claims, "beta", host); other.HostHolder != InstanceNamespace(instance) {
+	if other := singletonsFrom(nil, nil, claims, "beta", host); other.HostHolder != InstanceNamespace(instance) {
 		t.Errorf("a second instance on the same host was not refused: holder %q", other.HostHolder)
 	}
 
-	// The cluster now holds the Gateway the window rendered, on its own Secret.
-	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
-		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true},
-			InstanceHasIngress: true, InstanceHasGateway: true, InstanceGatewaySecret: gatewayCutoverSecret}, nil
-	}
-
-	// After --drop-legacy-ingress: the Gateway alone, and the nginx-only keys retire.
+	// --drop-legacy-ingress with a Ready certificate finishes it: the Gateway alone.
+	facts(frontEndFacts{clusterFrontEnd: both, InstanceHasIngress: true, InstanceHasGateway: true, InstanceGatewaySecret: gatewayCutoverSecret})
 	stubGatewayCertificates(t, readyGatewayCert(InstanceNamespace(instance)), nil)
 	after := previously()
 	after.DropLegacyIngress = true
-	err := settleFrontEnd(t.Context(), after)
-	if err != nil {
-		t.Fatalf("dropping the legacy set refused the recorded overlay: %v", err)
+	if err := settleFrontEnd(t.Context(), after); err != nil {
+		t.Fatalf("dropping the Ingress objects refused the recorded overlay: %v", err)
 	}
-	if after.IngressController != frontEndGateway || after.LegacyIngress {
-		t.Fatalf("settled %s legacy=%v, want the Gateway alone", after.IngressController, after.LegacyIngress)
+	if after.IngressController != frontEndGateway {
+		t.Fatalf("settled %s, want the Gateway", after.IngressController)
 	}
 	afterManifest := renderFor(t, after)
-	if k := routingKindsOf(t, afterManifest); k.ingresses != 0 || k.gateways != 1 {
+	if k := routingKindsOf(t, afterManifest); k.ingresses != 0 || k.gateways != 1 || k.routes == 0 {
 		t.Errorf("after the drop the instance renders %+v", k)
 	}
 	if strings.Contains(afterManifest, "proxy-body-size") {
-		t.Error("an nginx body limit survived into a Gateway-only render")
+		t.Error("an nginx body limit survived into the render")
 	}
 	// 🔴 THE GATEWAY KEEPS ITS OWN SECRET once the Ingress objects are gone: the old name belongs to
 	// the Certificate issued for the Ingress, and handing it back would put two owners on one.
 	if k := routingKindsOf(t, afterManifest); !slices.Equal(k.gatewaySecrets, []string{gatewayCutoverSecret}) {
 		t.Errorf("after the drop the Gateway names %v, want it to keep %s", k.gatewaySecrets, gatewayCutoverSecret)
 	}
-	// And a later plain upgrade, with the Ingress objects gone, keeps it too.
-	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
-		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true},
-			InstanceHasGateway: true, InstanceGatewaySecret: gatewayCutoverSecret}, nil
-	}
+	// A later plain upgrade, with the Ingress objects gone, keeps it too, and an overlay from the
+	// nginx days neither fails the render nor is applied.
+	facts(frontEndFacts{clusterFrontEnd: both, InstanceHasGateway: true, InstanceGatewaySecret: gatewayCutoverSecret})
 	plain := previously()
 	if err := settleFrontEnd(t.Context(), plain); err != nil {
 		t.Fatal(err)
 	}
-	if plain.LegacyIngress || plain.GatewayTLSSecret != gatewayCutoverSecret {
-		t.Errorf("a plain upgrade after the drop settled legacy=%v secret=%q", plain.LegacyIngress, plain.GatewayTLSSecret)
+	if plain.GatewayTLSSecret != gatewayCutoverSecret {
+		t.Errorf("a plain upgrade after the drop settled secret=%q", plain.GatewayTLSSecret)
 	}
-	// The other direction: nothing about a rollback is lost.
-	back := previously()
-	back.IngressControllerOverride = frontEndNginx
-	if err := settleFrontEnd(t.Context(), back); err != nil {
-		t.Fatal(err)
+	if plain.ValuesOverlay["replicas"] != 2 {
+		t.Error("the overlay did not carry")
 	}
-	if k := routingKindsOf(t, renderFor(t, back)); k.gateways != 0 || k.ingresses == 0 {
-		t.Errorf("--ingress-controller nginx did not return the instance to its Ingress objects: %+v", k)
-	}
+	renderFor(t, plain)
 }
 
 func renderFor(t *testing.T, st *State) string {
@@ -1046,73 +984,6 @@ func TestTheChartDefaultsToTheGatewayFrontEnd(t *testing.T) {
 	}
 }
 
-// The notice names ingress-nginx for every instance still served by it, alone or in the
-// cutover window, and is silent for one on the Gateway alone. It is a notice, never an error.
-func TestIngressNginxDeprecationNotice(t *testing.T) {
-	if w := ingressNginxDeprecation(frontEndChoice{Controller: frontEndGateway}, true); w != "" {
-		t.Errorf("an instance on the Gateway alone was warned: %q", w)
-	}
-	for name, c := range map[string]frontEndChoice{
-		"nginx alone":    {Controller: frontEndNginx},
-		"cutover window": {Controller: frontEndGateway, Legacy: true},
-	} {
-		w := ingressNginxDeprecation(c, false)
-		if !strings.Contains(w, "DEPRECATED") || !strings.Contains(w, "ingress-nginx") {
-			t.Errorf("%s: notice = %q", name, w)
-		}
-	}
-}
-
-// The next step the notice names depends on whether Traefik is already on the cluster.
-func TestIngressNginxDeprecationNamesTheRightNextStep(t *testing.T) {
-	nginx := frontEndChoice{Controller: frontEndNginx}
-	if w := ingressNginxDeprecation(nginx, false); !strings.Contains(w, "dcctl install") || strings.Contains(w, "--ingress-controller auto") {
-		t.Errorf("no Traefik: %q", w)
-	}
-	w := ingressNginxDeprecation(nginx, true)
-	if !strings.Contains(w, "--ingress-controller auto") || strings.Contains(w, "run `dcctl install`") {
-		t.Errorf("Traefik present: %q", w)
-	}
-}
-
-// An instance that runs ingress-nginx and is upgraded stays on it, still serving, when the
-// cluster has nothing else to serve it, and is only ever moved by an install that added Traefik
-// first. The default flip changes what a NEW instance gets and nothing about these.
-// (The annotation -> override step, which carries a recorded choice into these runs, is covered
-// by frontend_wiring_test.go; here the override is set directly.)
-func TestAnUpgradeKeepsAnNginxInstanceOnNginxUntilTheClusterHasTraefik(t *testing.T) {
-	stub := func(f frontEndFacts) {
-		prev := readFrontEndFacts
-		t.Cleanup(func() { readFrontEndFacts = prev })
-		readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) { return f, nil }
-	}
-	t.Run("a cluster that has only ingress-nginx", func(t *testing.T) {
-		stub(frontEndFacts{clusterFrontEnd: clusterFrontEnd{NginxClass: true}, InstanceHasIngress: true})
-		st := compactState(false)
-		st.Values["ingressHost"] = "iot.example.com"
-		if err := settleFrontEnd(t.Context(), st); err != nil {
-			t.Fatal(err)
-		}
-		if st.IngressController != frontEndNginx || st.LegacyIngress {
-			t.Errorf("an nginx instance was moved: controller=%q legacy=%v", st.IngressController, st.LegacyIngress)
-		}
-		if ing := ingressValues(st); ing["controller"] != frontEndNginx {
-			t.Errorf("the chart was handed %v, and would render its default instead of the Ingress objects", ing)
-		}
-	})
-	t.Run("a recorded nginx choice survives Traefik arriving", func(t *testing.T) {
-		stub(frontEndFacts{clusterFrontEnd: clusterFrontEnd{NginxClass: true, GatewayClass: true}, InstanceHasIngress: true})
-		st := compactState(false)
-		st.IngressControllerOverride = frontEndNginx // what the declaration's annotation yields
-		if err := settleFrontEnd(t.Context(), st); err != nil {
-			t.Fatal(err)
-		}
-		if st.IngressController != frontEndNginx || st.LegacyIngress {
-			t.Errorf("a recorded nginx choice was undone: controller=%q legacy=%v", st.IngressController, st.LegacyIngress)
-		}
-	})
-}
-
 func TestInstallSnippetPreflightNegativeControls(t *testing.T) {
 	snippet := "nginx.ingress.kubernetes.io/server-snippet"
 	for _, c := range []struct {
@@ -1189,8 +1060,8 @@ func TestSettleClusterFrontEndRefusesSnippetsBeforeSettingVars(t *testing.T) {
 	class := nginxClass()
 	ing := classedIngress("ns", "name", nginxIngressClass)
 	ing.Annotations = map[string]string{"nginx.ingress.kubernetes.io/server-snippet": "#"}
-	typed := fake.NewSimpleClientset(&class, &ing)
 	st := &State{}
+	typed := fake.NewSimpleClientset(&class, &ing, ownNginx(t, st))
 	err := settleClusterFrontEnd(t.Context(), st, typed)
 	var snippets *ErrIngressSnippetsInUse
 	if !errors.As(err, &snippets) {
@@ -1220,4 +1091,251 @@ func TestSettleClusterFrontEndFailsWhenIngressListFails(t *testing.T) {
 	if st.ClusterFrontEndVars != nil {
 		t.Fatalf("failed list set cluster vars: %v", st.ClusterFrontEndVars)
 	}
+}
+
+// ownedByRelease is an Ingress as Helm leaves it: stamped with the release that created it.
+func ownedByRelease(ing networkingv1.Ingress, instance string) networkingv1.Ingress {
+	if ing.Annotations == nil {
+		ing.Annotations = map[string]string{}
+	}
+	ing.Annotations["meta.helm.sh/release-name"] = helmReleaseNameFor(instance)
+	ing.Annotations["meta.helm.sh/release-namespace"] = helmReleaseNamespace
+	return ing
+}
+
+// What Helm will prune on the upgrade is what the instance's own release created, not what a
+// class or a namespace suggests. The first case is the one the class test misses: a controller
+// started with a custom class string leaves no IngressClass this code takes for ingress-nginx.
+// The second is the one it over-counts: an unrelated Ingress that happens to be nginx's, in the
+// instance's namespace, would block a release that has nothing left to lose.
+func TestAnInstancesIngressesAreThoseItsReleaseOwns(t *testing.T) {
+	ns := InstanceNamespace("alpha")
+	customClass := ownedByRelease(classedIngress(ns, "devicechain-api", "custom-nginx"), "alpha")
+	stranger := classedIngress(ns, "somebody-elses", nginxIngressClass)
+	otherRelease := ownedByRelease(classedIngress(ns, "beta-api", nginxIngressClass), "beta")
+	elsewhere := ownedByRelease(classedIngress("another", "devicechain-api", nginxIngressClass), "alpha")
+	has := func(ings ...networkingv1.Ingress) frontEndFacts {
+		return frontEndFactsFrom([]networkingv1.IngressClass{nginxClass()}, ings, true, &instanceGatewayFact{}, "alpha", true)
+	}
+	if !has(customClass).InstanceHasIngress {
+		t.Error("an Ingress the release owns was missed because its class is not nginx's")
+	}
+	if has(stranger).InstanceHasIngress {
+		t.Error("an unrelated nginx Ingress in the namespace was taken for the instance's own")
+	}
+	if has(otherRelease).InstanceHasIngress {
+		t.Error("another instance's release was taken for this one's")
+	}
+	if has(elsewhere).InstanceHasIngress {
+		t.Error("an Ingress outside the instance namespace was taken for the instance's own")
+	}
+	// The controller's removal still reasons by class, and still counts the stranger.
+	if got := has(stranger).NginxIngresses; len(got) != 1 {
+		t.Errorf("class-based discovery lost the nginx Ingress: %v", got)
+	}
+}
+
+// An instance that finished its cutover may still carry an Ingress-only tuning from its nginx
+// days. The release note says it is dropped with a warning; it must not fail schema validation
+// before it gets there, and a fresh value for it is still refused.
+func TestACarriedIngressOnlyOverlayValueIsDroppedWithAWarning(t *testing.T) {
+	raw, err := encodeValuesOverlay(map[string]interface{}{"ingress": map[string]interface{}{"uploadMaxBodySize": "2g"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := atVersion(t, "ghcr.io/devicechain-io", "v1.18.0")
+	inst.Annotations = map[string]string{AnnotationValuesOverlay: raw}
+	st := &State{Instance: "prod", Values: map[string]string{}}
+	if err := applyUpgradeValuesOverlay(st, inst, UpgradeOptions{}); err != nil {
+		t.Fatalf("a carried Ingress-only value stopped the upgrade before the warning: %v", err)
+	}
+	var out string
+	var cerr error
+	out = captureOutput(t, func() { cerr = checkNginxOnlyOverlay(stdConsole, st) })
+	if cerr != nil || !strings.Contains(out, "ingress.uploadMaxBodySize") {
+		t.Errorf("no warning for the carried value (err=%v):\n%s", cerr, out)
+	}
+	if _, has := lookupPath(effectiveOverlay(st), []string{"ingress", "uploadMaxBodySize"}); has {
+		t.Error("the carried value still reaches the render")
+	}
+	// A fresh value for it is refused, not dropped.
+	fresh := map[string]interface{}{"ingress": map[string]interface{}{"uploadMaxBodySize": "2g"}}
+	typed := &State{Instance: "prod", Values: map[string]string{}}
+	if err := applyUpgradeValuesOverlay(typed, inst, UpgradeOptions{ValuesOverlay: fresh}); err != nil {
+		t.Fatal(err)
+	}
+	typed.ValuesOverlayRecorded = nil
+	if err := checkNginxOnlyOverlay(stdConsole, typed); err == nil {
+		t.Error("a freshly typed Ingress-only value was accepted")
+	}
+}
+
+// The same keys can sit only in the Helm revision, set by hand, where no overlay records them.
+// dcctl does not carry them either, and says so.
+func TestRemovedIngressValuesFoundOnlyInTheHelmRevisionAreNamed(t *testing.T) {
+	previous := map[string]interface{}{"ingress": map[string]interface{}{
+		"className": "nginx", "uploadMaxBodySize": "2g", "legacy": true, "host": "x"}}
+	got := removedIngressValuesNotice(previous)
+	for _, k := range []string{"ingress.className", "ingress.uploadMaxBodySize", "ingress.legacy"} {
+		if !strings.Contains(got, k) {
+			t.Errorf("notice does not name %s: %q", k, got)
+		}
+	}
+	if strings.Contains(got, "ingress.host") {
+		t.Errorf("notice names a value that still exists: %q", got)
+	}
+	if removedIngressValuesNotice(map[string]interface{}{"ingress": map[string]interface{}{"host": "x"}}) != "" {
+		t.Error("a release with none of them was warned")
+	}
+}
+
+// A new local instance beside both controllers is served by the Gateway on Traefik's NodePort,
+// which a kind cluster does not publish: ingress-nginx still holds the ports the printed URLs
+// name. The report must not hand out an address that answers from the wrong controller.
+func TestANewKindInstanceBesideBothControllersIsNotGivenAnUnusableURL(t *testing.T) {
+	prev := readFrontEndFacts
+	t.Cleanup(func() { readFrontEndFacts = prev })
+	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
+		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true}}, nil
+	}
+	prevServer := kubeServerOf
+	t.Cleanup(func() { kubeServerOf = prevServer })
+	kubeServerOf = func(string) string { return "https://127.0.0.1:40000" }
+	st := &State{Instance: "dev", KubeContext: "kind-devicechain", Values: map[string]string{"ingressHost": "dev.local", "scheme": "https"}}
+	if err := settleFrontEnd(t.Context(), st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.GatewayNodePortOnly {
+		t.Fatal("the run did not record that the Gateway is not on the published ports")
+	}
+	got := strings.Join(addressReportLines(st), "\n")
+	if strings.Contains(got, "https://dev.local/") || !strings.Contains(got, "port-forward") || !strings.Contains(got, "-n traefik") ||
+		!strings.Contains(got, "--context kind-devicechain") {
+		t.Errorf("report lines = %q", got)
+	}
+	// Control: once Traefik holds the ports the URLs are printed.
+	st.GatewayNodePortOnly = false
+	if got := strings.Join(addressReportLines(st), "\n"); !strings.Contains(got, "https://dev.local/") || strings.Contains(got, "port-forward") {
+		t.Errorf("report lines on a reachable instance = %q", got)
+	}
+	// And the case does not arise where nginx is absent.
+	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
+		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true}}, nil
+	}
+	st2 := &State{Instance: "dev", KubeContext: "kind-devicechain"}
+	if err := settleFrontEnd(t.Context(), st2); err != nil || st2.GatewayNodePortOnly {
+		t.Errorf("Traefik alone: err=%v nodePortOnly=%v", err, st2.GatewayNodePortOnly)
+	}
+}
+
+// The deployed Helm manifest names the Ingress objects Helm will delete on the next upgrade. An
+// object it names is the instance's whatever its annotations say, so an edited or missing ownership
+// annotation cannot hide a route.
+func TestAnIngressNamedInTheDeployedManifestCountsWithoutItsAnnotations(t *testing.T) {
+	manifest := "---\n# Source: devicechain/templates/ingress.yaml\napiVersion: networking.k8s.io/v1\nkind: Ingress\n" +
+		"metadata:\n  name: devicechain\n  namespace: dci-alpha\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: x\n  namespace: dci-alpha\n" +
+		"---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: devicechain-upload\n"
+	got := ingressNamesInManifest(manifest, "dci-alpha")
+	if !slices.Equal(got, []string{"dci-alpha/devicechain", "dci-alpha/devicechain-upload"}) {
+		t.Fatalf("names = %v", got)
+	}
+	bare := classedIngress(InstanceNamespace("alpha"), "devicechain", "custom-class") // no Helm annotations at all
+	f := frontEndFactsFrom([]networkingv1.IngressClass{nginxClass()}, []networkingv1.Ingress{bare}, true, &instanceGatewayFact{}, "alpha", true)
+	if f.InstanceHasIngress {
+		t.Fatal("precondition: an unannotated Ingress is not the release's by annotation")
+	}
+	markManifestIngresses(&f, []networkingv1.Ingress{bare}, got)
+	if !f.InstanceHasIngress {
+		t.Error("an Ingress the deployed manifest names was missed because its annotations are gone")
+	}
+	other := classedIngress(InstanceNamespace("alpha"), "somebody-elses", nginxIngressClass)
+	g := frontEndFactsFrom(nil, nil, true, &instanceGatewayFact{}, "alpha", true)
+	markManifestIngresses(&g, []networkingv1.Ingress{other}, got)
+	if g.InstanceHasIngress {
+		t.Error("an Ingress the manifest does not name was counted")
+	}
+}
+
+// ownNginx makes the cluster st installs onto one whose root state tracks an ingress-nginx, and returns
+// the live release record that corroborates it.
+func ownNginx(t *testing.T, st *State) *corev1.Secret {
+	t.Helper()
+	inHome(t)
+	st.ClusterUID = "uid-own"
+	writeClusterState(t, st.ClusterUID, nginxStateJSON(true, "ingress-nginx", "ingress-nginx"))
+	return helmRecord(t, "ingress-nginx", ingressNginxNamespace, "deployed")
+}
+
+// An ingress-nginx DeviceChain did not install is a valid cluster: the instance simply gets the
+// Gateway, and the foreign controller is left exactly as it is. enable_ingress_nginx is true only
+// where the cluster root's own state tracks the release, never because a class, a controller or a
+// release of the same name exists.
+func TestEnableIngressNginxFollowsDcctlsOwnReleaseNotAForeignController(t *testing.T) {
+	cls := nginxClass()
+	// settle runs the install's cluster variables over a cluster with an nginx class. own says the
+	// cluster root's state tracks the release; a release record of the upstream quick start's name and
+	// namespace is on the cluster either way.
+	settle := func(t *testing.T, remove, local, own bool, objs ...runtime.Object) ([]string, error) {
+		t.Helper()
+		ctxName := "gke_p_z_c"
+		if local {
+			ctxName = "kind-dev"
+		}
+		st := installState(ClusterBinding{KubeContext: ctxName}, "local", InstallOptions{RemoveLegacyIngress: remove})
+		rec := helmRecord(t, "ingress-nginx", ingressNginxNamespace, "deployed")
+		if own {
+			rec = ownNginx(t, st)
+		} else {
+			inHome(t)
+			st.ClusterUID = "uid-foreign"
+		}
+		return installClusterVars(t.Context(), st, fakeTypedWith(append([]runtime.Object{&cls, rec}, objs...)...))
+	}
+	foreignSnippet := classedIngress("apps", "theirs", nginxIngressClass)
+	foreignSnippet.Annotations = map[string]string{"nginx.ingress.kubernetes.io/configuration-snippet": "x"}
+
+	t.Run("a) foreign class, controller and same-named release: false, not refused, left alone", func(t *testing.T) {
+		for _, remove := range []bool{false, true} {
+			vars, err := settle(t, remove, false, false, &foreignSnippet)
+			if err != nil {
+				t.Fatalf("remove=%v: a foreign controller refused the install: %v", remove, err)
+			}
+			if !slices.Contains(vars, "enable_ingress_nginx=false") || slices.Contains(vars, "enable_ingress_nginx=true") ||
+				slices.Contains(vars, "allow_ingress_nginx_removal=true") {
+				t.Errorf("remove=%v: the foreign controller was planned for: %v", remove, vars)
+			}
+			// The cluster root's guards must not read the foreign release as its own.
+			if !slices.Contains(vars, "ingress_nginx_is_foreign=true") {
+				t.Errorf("remove=%v: the root was not told the controller is not its own: %v", remove, vars)
+			}
+		}
+		// On a local cluster the foreign controller keeps the host ports; Traefik must not ask for them.
+		vars, err := settle(t, false, true, false)
+		if err != nil || slices.Contains(vars, "traefik_use_host_port=true") || slices.Contains(vars, "ingress_use_host_port=true") {
+			t.Errorf("a foreign controller's host ports were contested (err=%v): %v", err, vars)
+		}
+	})
+	t.Run("b) the root's own release: still true, and removal works as before", func(t *testing.T) {
+		vars, err := settle(t, false, false, true)
+		if err != nil || !slices.Contains(vars, "enable_ingress_nginx=true") || slices.Contains(vars, "ingress_nginx_is_foreign=true") {
+			t.Fatalf("own release not kept (err=%v): %v", err, vars)
+		}
+		stubGatewayCertificates(t, nil, nil)
+		vars, err = settle(t, true, false, true)
+		if err != nil || !slices.Contains(vars, "allow_ingress_nginx_removal=true") || !slices.Contains(vars, "enable_ingress_nginx=false") {
+			t.Errorf("removal of the own release changed (err=%v): %v", err, vars)
+		}
+	})
+	t.Run("c) a probe that cannot answer refuses and does not guess", func(t *testing.T) {
+		st := installState(ClusterBinding{KubeContext: "gke_p_z_c"}, "local", InstallOptions{})
+		own := ownNginx(t, st)
+		c := fake.NewSimpleClientset(&cls, own)
+		c.PrependReactor("list", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("forbidden")
+		})
+		_, err := installClusterVars(t.Context(), st, c)
+		if err == nil || !strings.Contains(err.Error(), "cannot be read") || !strings.Contains(err.Error(), "Nothing has been applied") {
+			t.Errorf("an unanswerable probe was guessed past: %v", err)
+		}
+	})
 }

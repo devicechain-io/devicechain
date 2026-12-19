@@ -291,6 +291,7 @@ examples/ota-device/internal/testutil/testutil.go
 examples/ota-device/internal/verify/verify_test.go
 examples/ota-device/internal/wire/conformance_test.go
 deploy/charttest/fleet_test.go
+deploy/charttest/ingress_handoff_test.go
 deploy/charttest/root_key_lookup_test.go
 deploy/charttest/scope_rule_test.go
 backend/core/cmd/release-baseline-tag/main_test.go

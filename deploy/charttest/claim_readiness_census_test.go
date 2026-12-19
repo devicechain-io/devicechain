@@ -115,6 +115,9 @@ func censusRender(t *testing.T, input string) ([]corev1.ConfigMap, map[string]co
 	}
 	var maps []corev1.ConfigMap
 	for name, body := range files {
+		if strings.HasSuffix(name, "/NOTES.txt") {
+			continue // text for the operator, not a manifest
+		}
 		decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(body), 4096)
 		for {
 			var cm corev1.ConfigMap

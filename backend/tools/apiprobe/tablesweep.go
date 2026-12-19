@@ -437,10 +437,11 @@ var tableSweepExemptions = map[string]string{
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",
 
-	"user-management.iam_control_activation_events":   "operator-only activation audit trail. The enforcement build gate prevents a live PREPARE.",
-	"user-management.iam_control_activation_requests": "operator-only activation and return requests. The purge drill covers both tenants.",
-	"user-management.iam_control_activation_returns":  "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
-	"user-management.iam_control_activation_receipts": "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",
+	"user-management.iam_control_activation_events":       "operator-only activation audit trail. The enforcement build gate prevents a live PREPARE.",
+	"user-management.iam_control_activation_requests":     "operator-only activation and return requests. The purge drill covers both tenants.",
+	"user-management.iam_control_activation_returns":      "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
+	"user-management.iam_control_activation_signing_keys": "instance-wide public keys with an enforced NULL tenant marker. The purge drill checks that they survive.",
+	"user-management.iam_control_activation_receipts":     "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",
 
 	// ---- written only by the instance operator ----------------------------------
 	"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +

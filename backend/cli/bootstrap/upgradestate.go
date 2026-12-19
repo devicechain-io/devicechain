@@ -169,7 +169,7 @@ func hydrateUpgradeState(
 	if err := applyIngressControllerChoice(st, inst, opts); err != nil {
 		return nil, err
 	}
-	if err := settleFrontEndForRun(ctx, st, opts.checkV2Readiness()); err != nil {
+	if err := settleFrontEnd(ctx, st); err != nil {
 		return nil, err
 	}
 	// 🔴 JUDGED ON EVERY UPGRADE THAT LEAVES MQTT EXPOSED, not only the one that turns it on: a

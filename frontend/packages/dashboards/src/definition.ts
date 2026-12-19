@@ -39,6 +39,7 @@ import {
   type DashboardDefinition,
   type ExtensionWidgetInstance,
   type ExtensionWidgetType,
+  type FleetTargetKind,
   type FrameBorder,
   type GridLength,
   type KnownWidgetInstance,
@@ -753,6 +754,17 @@ function parseDatasource(raw: unknown, index: number): WidgetInstance['datasourc
       { kind: 'slot' as const, slot: stringAt(raw, 'slot'), measurements: stringArrayAt(raw, 'measurements') },
       raw,
     );
+  }
+
+  if (kind === 'fleet') {
+    // A fleet total: one target (a group, device type or customer token) and the measurement. A
+    // hand-edited kind or empty token round-trips as written; the card says it is incomplete.
+    const target = isRecord(raw.target) ? raw.target : {};
+    return {
+      kind: 'fleet' as const,
+      target: { kind: stringAt(target, 'kind') as FleetTargetKind, token: stringAt(target, 'token') },
+      measurements: stringArrayAt(raw, 'measurements'),
+    };
   }
 
   // Reserved/other kinds: carry through opaquely (the hub rejects them).

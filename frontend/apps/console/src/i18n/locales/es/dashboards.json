@@ -696,5 +696,17 @@
   "widgetTypeStateTimeline": "Línea de estados",
   "widgetLabelWorstFirst": "Los peores primero",
   "widgetHintWorstFirst": "Coloca los dispositivos de la banda más grave arriba a la izquierda de la cuadrícula. Desactivado conserva el orden de la flota.",
-  "widgetHintStateThresholds": "Los estados, de menor a mayor. Cada fila inicia un estado en su valor que dura hasta la fila siguiente; asígnele una etiqueta (por ejemplo Detenido, En marcha, Falla) y un nivel que lo colorea. Por debajo de la primera fila el carril muestra Normal. Cada tramo es el estado del promedio de un intervalo de tiempo."
+  "widgetHintStateThresholds": "Los estados, de menor a mayor. Cada fila inicia un estado en su valor que dura hasta la fila siguiente; asígnele una etiqueta (por ejemplo Detenido, En marcha, Falla) y un nivel que lo colorea. Por debajo de la primera fila el carril muestra Normal. Cada tramo es el estado del promedio de un intervalo de tiempo.",
+  "widgetTypeFleetTotal": "Total de flota",
+  "widgetHintFleetStat": "Qué total de las últimas lecturas de los dispositivos mostrar: la suma, el promedio, el mínimo o el máximo, o cuántos dispositivos contribuyeron. Por defecto, la suma.",
+  "widgetLabelFleetTargetKind": "Total sobre",
+  "widgetFleetTargetGroup": "Grupo de dispositivos",
+  "widgetFleetTargetDeviceType": "Tipo de dispositivo",
+  "widgetLabelFleetMaxAge": "Antigüedad máxima de la lectura (segundos)",
+  "widgetHintFleetMaxAge": "Un dispositivo cuya última lectura es más antigua que este valor se cuenta como desactualizado y no entra en el total. Por defecto 3600 (una hora).",
+  "pickerSelectGroup": "Seleccionar grupo de dispositivos…",
+  "pickerSearchGroups": "Buscar grupos de dispositivos…",
+  "pickerEmptyGroups": "No se encontraron grupos de dispositivos.",
+  "pickerFailedGroups": "No se pudieron cargar los grupos de dispositivos.",
+  "widgetFleetNotice": "Un total de flota muestra la última lectura de todos los dispositivos del destino que el espectador puede ver, e indica cuántos abarca. No tiene tendencia, comparación de periodos ni enlace a un dispositivo, y no se puede publicar como enlace público. Un espectador con una versión anterior lo muestra como un widget no compatible."
 }

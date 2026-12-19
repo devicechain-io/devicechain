@@ -471,7 +471,7 @@ stage_rollout_fence() {
 }
 
 stage_claims_journal() {
-  # Require all five witnesses on the actual major under test, even if a
+  # Require every named witness on the actual major under test, even if a
   # build tag or a renamed test would otherwise leave a successful empty run.
   claims_major=16
   if [ "$LAUNCH" = operand ]; then claims_major=17; fi
@@ -483,9 +483,21 @@ stage_claims_journal() {
   fi
   printf '%s\n' "$claims_out"
   for witness in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
-      PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure; do
+      PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner; do
     if ! grep -q -- "^--- PASS: TestClaimsV20$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for TestClaimsV20$witness" >&2
+      exit 1
+    fi
+  done
+  if ! claims_out="$(cd "$ROOT/backend/services/user-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
+      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^TestClaimsV20ActivationSigner' ./identity 2>&1)"; then
+    printf '%s\n' "$claims_out"
+    exit 1
+  fi
+  printf '%s\n' "$claims_out"
+  for witness in FirstKeyPostgres RegistryPostgres JournalPostgres OldPodPostgres; do
+    if ! grep -q -- "^--- PASS: TestClaimsV20ActivationSigner$witness (" <<<"$claims_out"; then
+      echo "missing PostgreSQL $claims_major pass for TestClaimsV20ActivationSigner$witness" >&2
       exit 1
     fi
   done
@@ -499,6 +511,7 @@ stage_claims_journal() {
   for witness in ClaimsV20DMExactPredecessorAndReplay ClaimsV20DMWarmPolicyAndLegacyWriter ClaimsV20DMStageOldAndNewTenant \
       ClaimsV20DMReleaseProofAndProjectionLoss ClaimsV20DMFirstPrepareContentionAndPurge ClaimsV20DMRequiresReadCommitted \
       ClaimsV20DMHoldPendingStopsOtherPods ClaimsV20DMHoldCancelRacesCommit ClaimsV20DMHoldWritersDoNotDeadlock \
+      ClaimsV20DMConfigurationRevisionGuard ClaimsV20DMConfigurationGuardMigration ClaimsV20DMReadinessNamesTheGuard \
       ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres; do
     if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for Test$witness" >&2

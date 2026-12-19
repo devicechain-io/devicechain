@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -150,34 +151,31 @@ func TestGatewayCreateDeleteAttributeDoNotDeadlockPostgres(t *testing.T) {
 	require.ErrorIs(t, deleteErr, ErrGatewayHasChildren)
 }
 
-// main's sequential-scan DELETE visits b before a. Restore has already written
-// a; once deletion waits on a, restore proceeds to b. PostgreSQL must detect
-// 40P01 on main. Sorted deletes instead wait on a without owning b.
+// Restore holds the device attribute lock while writing a and b. Deletion
+// must wait for that lock before taking any attribute row locks.
 func TestConfigurationRestoreAndDeleteDoNotDeadlockPostgres(t *testing.T) {
 	api, ctx, _ := ownershipPgRig(t, 0)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	seedDeclaredDevice(t, api, ctx, "profile", "victim", []ConfigurationKey{{Key: "a", ValueType: "STRING"}, {Key: "b", ValueType: "STRING"}})
-	setShared(t, api, ctx, "victim", "b", AttributeValueType("STRING"), "old")
 	setShared(t, api, ctx, "victim", "a", AttributeValueType("STRING"), "old")
+	setShared(t, api, ctx, "victim", "b", AttributeValueType("STRING"), "old")
 	id, err := api.ResolveEntityToken(ctx, "device", "victim")
 	require.NoError(t, err)
-	var physical []string
-	require.NoError(t, api.RDB.DB(ctx).Raw(`SELECT attr_key FROM entity_attributes WHERE entity_id = ? AND tenant_id = ? ORDER BY ctid`, id, tenantOf(ctx)).Scan(&physical).Error)
-	require.Equal(t, []string{"b", "a"}, physical)
+	var keys []string
+	require.NoError(t, api.RDB.DB(ctx).Model(&EntityAttribute{}).
+		Where("entity_type = ? AND entity_id = ? AND scope = ?", "device", id, AttributeScopeShared).
+		Pluck("attr_key", &keys).Error)
+	require.ElementsMatch(t, []string{"a", "b"}, keys)
+	// Both transactions retry a deadlock victim, so the error alone hides a cycle: the
+	// in-process counters are what shows one formed.
+	restoreDeadlocks := testutil.ToFloat64(deviceAttributeWriteDeadlocks.WithLabelValues("restore"))
+	deleteDeadlocks := testutil.ToFloat64(deviceAttributeWriteDeadlocks.WithLabelValues("delete"))
 	held, release := parkDeleteRace(t, api, ctx, "create", "restore", func(tx *gorm.DB) bool {
 		row, ok := tx.Statement.Dest.(*EntityAttribute)
 		return ok && row.AttrKey == "a"
 	})
 	defer release()
-	// Force the unsafe bulk delete's physical order independently of planner cost.
-	require.NoError(t, api.RDB.Database.Callback().Delete().Before("gorm:delete").Register("test:physical-delete", func(tx *gorm.DB) {
-		if tx.Statement.Table == "entity_attributes" {
-			tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Exec("SET LOCAL enable_indexscan = off").Error)
-			tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Exec("SET LOCAL enable_bitmapscan = off").Error)
-		}
-	}))
-	t.Cleanup(func() { _ = api.RDB.Database.Callback().Delete().Remove("test:physical-delete") })
 	restored := make(chan error, 1)
 	go func() {
 		restored <- api.applyConfigurationDocument(context.WithValue(ctx, deleteRaceRole{}, "restore"), "victim", id, `{"a":"new","b":"new"}`, "restore")
@@ -196,4 +194,6 @@ func TestConfigurationRestoreAndDeleteDoNotDeadlockPostgres(t *testing.T) {
 	requireNoDeleteDeadlock(t, deleteErr)
 	require.NoError(t, restoreErr)
 	require.NoError(t, deleteErr)
+	require.Equal(t, restoreDeadlocks, testutil.ToFloat64(deviceAttributeWriteDeadlocks.WithLabelValues("restore")), "restore was a deadlock victim and retried")
+	require.Equal(t, deleteDeadlocks, testutil.ToFloat64(deviceAttributeWriteDeadlocks.WithLabelValues("delete")), "delete was a deadlock victim and retried")
 }

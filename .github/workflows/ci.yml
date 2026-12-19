@@ -3412,16 +3412,33 @@ jobs:
         run: |
           set -euo pipefail
 
+          refusal_matches() { # <diagnostics> <literal alternatives separated by |>
+            local line alt
+            local -a alternatives
+            IFS='|' read -r -a alternatives <<< "$2"
+            while IFS= read -r line; do
+              # A schema diagnostic ("- at ...", "- ingress: ...") must START the line, after optional
+              # indentation: a line that merely quotes one is not the refusal. A template's own `fail`
+              # message follows Helm's "execution error at" prefix, so that is looked for within the line.
+              line="${line#"${line%%[![:space:]]*}"}"
+              for alt in "${alternatives[@]}"; do
+                case "$alt" in
+                  "- "*) case "$line" in "$alt"*) return 0 ;; esac ;;
+                  *) case "$line" in *"$alt"*) return 0 ;; esac ;;
+                esac
+              done
+            done <<< "$1"
+            return 1
+          }
+
           refuses() { # <label> <expected fragment> <helm args...>
             local label="$1" want="$2"; shift 2
             local out
             if out="$(helm template deploy/helm/devicechain "$@" 2>&1)"; then
               echo "::error::$label rendered cleanly; the guard did not fire"; exit 1
             fi
-            case "$out" in
-              *"$want"*) echo "ok (refused): $label" ;;
-              *) echo "::error::$label failed for another reason: $out"; exit 1 ;;
-            esac
+            if refusal_matches "$out" "$want"; then echo "ok (refused): $label"
+            else echo "::error::$label failed for another reason: $out"; exit 1; fi
           }
 
           renders() { # <label> <helm args...>
@@ -3498,7 +3515,7 @@ jobs:
             --set functionalAreas.event-sources.resources.requests.memory=512Mi
           # A typo such as `limit:` would otherwise merge into the pod spec and the
           # limit it meant would silently not apply.
-          refuses "unknown key under an area's resources" "additional properties 'limit' not allowed" \
+          refuses "unknown key under an area's resources" "- at '/functionalAreas/event-sources/resources': additional properties 'limit' not allowed" \
             --set "instance.config.infrastructure.secrets.rootKey=$KEY" \
             --set functionalAreas.event-sources.resources.limit.cpu=4
           # A measured request is a chart default the operator never wrote, so the
@@ -3506,15 +3523,15 @@ jobs:
           refuses "measured request above an area limit" "measuredRequests.cpu" \
             --set "instance.config.infrastructure.secrets.rootKey=$KEY" \
             --set functionalAreas.device-management.resources.limits.cpu=300m
-          refuses "unknown key under measuredRequests" "additional properties 'memory' not allowed" \
+          refuses "unknown key under measuredRequests" "- at '/functionalAreas/device-management/measuredRequests': additional properties 'memory' not allowed" \
             --set "instance.config.infrastructure.secrets.rootKey=$KEY" \
             --set functionalAreas.device-management.measuredRequests.memory=1Gi
           # The opt-out switches are the keys a typo hurts most: a misspelled one would
           # render and leave the rule it meant to turn off in place.
-          refuses "misspelled key in an area's values" "additional properties 'avoidEventStorePrimry' not allowed" \
+          refuses "misspelled key in an area's values" "- at '/functionalAreas/event-sources': additional properties 'avoidEventStorePrimry' not allowed" \
             --set "instance.config.infrastructure.secrets.rootKey=$KEY" \
             --set functionalAreas.event-sources.avoidEventStorePrimry=false
-          refuses "misspelled spread switch" "additional properties 'eventPathSpred' not allowed" \
+          refuses "misspelled spread switch" "- at '/functionalAreas/event-sources': additional properties 'eventPathSpred' not allowed" \
             --set "instance.config.infrastructure.secrets.rootKey=$KEY" \
             --set functionalAreas.event-sources.eventPathSpred=false
           renders "spread switched off for one area" \
@@ -3569,44 +3586,14 @@ jobs:
             "${BLOB[@]}" --set blobStorage.persistence.enabled=true \
             --set functionalAreas.update-management.config.updates.objectStore=off
 
-          # The artifact upload route needs its own Ingress: nginx's defaults refuse a body
-          # over 1 MiB and buffer the whole body before the service can authenticate it.
-          #
-          # These proxy-* / enable-access-log annotations are ingress-nginx's, so they are asserted
-          # on the Ingress front end (ingress.controller=nginx) and, beside the Gateway, in the cutover
-          # window (ingress.legacy.enabled). The Gateway front end has no such objects: it is held below.
-          UPLOAD="$(helm template deploy/helm/devicechain             --set "instance.config.infrastructure.secrets.rootKey=$KEY"             --set "enabledFunctionalAreas={user-management,device-management,update-management}"             --set ingress.enabled=true --set ingress.controller=nginx)"
-          for want in 'name: devicechain-update-upload' 'proxy-request-buffering: "off"' 'proxy-body-size: "1g"'; do
-            case "$UPLOAD" in
-              *"$want"*) echo "ok (renders): upload ingress carries $want" ;;
-              *) echo "::error::the upload ingress is missing $want"; exit 1 ;;
-            esac
-          done
-          NOUPLOAD="$(helm template deploy/helm/devicechain --set "instance.config.infrastructure.secrets.rootKey=$KEY" --set profile=telemetry --set ingress.enabled=true --set ingress.controller=nginx)"
-          case "$NOUPLOAD" in
-            *devicechain-update-upload*) echo "::error::the upload ingress renders without update-management"; exit 1 ;;
-            *) echo "ok (renders): no upload ingress without update-management" ;;
-          esac
-
-          # The download route carries a capability in its query string, so it gets an Ingress of
-          # its own with the access log off; the API Ingress would write it to the log.
-          for want in 'name: devicechain-update-download' 'enable-access-log: "false"' 'updates/download/[^/]+'; do
-            case "$UPLOAD" in
-              *"$want"*) echo "ok (renders): download ingress carries $want" ;;
-              *) echo "::error::the download ingress is missing $want"; exit 1 ;;
-            esac
-          done
-          case "$NOUPLOAD" in
-            *devicechain-update-download*) echo "::error::the download ingress renders without update-management"; exit 1 ;;
-            *) echo "ok (renders): no download ingress without update-management" ;;
-          esac
-
-          # The Gateway front end and the cutover window. Gateway alone: the update-management routes
-          # are rules of the API HTTPRoute, there is no upload or download Ingress, and no nginx
-          # annotation of any kind is rendered (they would be ignored by the controller, and a
-          # reader would believe the edge enforces them). Cutover: both front ends, and the legacy
-          # upload and download Ingress objects keep the annotations that make them work.
-          GW="$(helm template deploy/helm/devicechain             --set "instance.config.infrastructure.secrets.rootKey=$KEY"             --set "enabledFunctionalAreas={user-management,device-management,update-management}"             --set ingress.enabled=true --set ingress.controller=gateway)"
+          # The Gateway is the only front end. The update-management routes (the artifact upload and
+          # download) are rules of the API HTTPRoute: there is no upload or download Ingress, and no
+          # nginx annotation of any kind is rendered (the controller would ignore them, and a reader
+          # would believe the edge enforces them).
+          GW="$(helm template deploy/helm/devicechain \
+            --set "instance.config.infrastructure.secrets.rootKey=$KEY" \
+            --set "enabledFunctionalAreas={user-management,device-management,update-management}" \
+            --set ingress.enabled=true --set ingress.controller=gateway)"
           case "$GW" in
             *"kind: HTTPRoute"*"/api/update-management"*) echo "ok (renders): the Gateway routes update-management" ;;
             *) echo "::error::the Gateway front end does not route update-management"; exit 1 ;;
@@ -3617,15 +3604,24 @@ jobs:
               *) echo "ok (renders): the Gateway front end has no $banned" ;;
             esac
           done
-          CUT="$(helm template deploy/helm/devicechain             --set "instance.config.infrastructure.secrets.rootKey=$KEY"             --set "enabledFunctionalAreas={user-management,device-management,update-management}"             --set ingress.enabled=true --set ingress.controller=gateway --set ingress.legacy.enabled=true --set ingress.gateway.tlsSecretName=devicechain-tls-gateway)"
-          for want in 'kind: Gateway' 'kind: HTTPRoute' 'name: devicechain-update-upload' 'name: devicechain-update-download' 'proxy-request-buffering: "off"' 'proxy-body-size: "1g"' 'enable-access-log: "false"' 'secretName: devicechain-tls' 'name: devicechain-tls-gateway'; do
-            case "$CUT" in
-              *"$want"*) echo "ok (renders): the cutover window carries $want" ;;
-              *) echo "::error::the cutover window is missing $want"; exit 1 ;;
-            esac
+          # The values that selected the removed Ingress objects are rejected by the schema, so a direct
+          # Helm install over old values fails loudly instead of rendering a host that answers nowhere.
+          INGRESS_ON=(--set "instance.config.infrastructure.secrets.rootKey=$KEY" --set ingress.enabled=true)
+          nginx_diagnostic="- ingress.controller: ingress.controller must be one of the following: \"gateway\"|- at '/ingress/controller': value must be 'gateway'"
+          for wrong in \
+            '- unrelated.controller: unrelated.controller must be one of the following: "gateway"' \
+            "- at '/unrelated/controller': value must be 'gateway'" \
+            "unrelated failure quoting \"- at '/ingress/controller': value must be 'gateway'\"" \
+            "note: - ingress.controller: ingress.controller must be one of the following: \"gateway\""; do
+            if refusal_matches "$wrong" "$nginx_diagnostic"; then
+              echo "::error::the schema refusal matcher accepted a diagnostic for the wrong field"; exit 1
+            fi
           done
-          refuses "a Gateway and an Ingress naming one certificate Secret" "must differ from ingress.tls.secretName" --set "instance.config.infrastructure.secrets.rootKey=$KEY" --set ingress.enabled=true --set ingress.controller=gateway --set ingress.legacy.enabled=true
-          refuses "legacy ingress beside the nginx front end" "needs ingress.controller: gateway"             --set "instance.config.infrastructure.secrets.rootKey=$KEY" --set ingress.enabled=true --set ingress.controller=nginx --set ingress.legacy.enabled=true
+          refuses "the removed nginx front end" "$nginx_diagnostic" "${INGRESS_ON[@]}" --set ingress.controller=nginx
+          refuses "the removed cutover window" "- ingress: Additional property legacy is not allowed|- at '/ingress': additional properties 'legacy' not allowed" "${INGRESS_ON[@]}" --set ingress.legacy.enabled=true
+          refuses "the removed Ingress class" "- ingress: Additional property className is not allowed|- at '/ingress': additional properties 'className' not allowed" "${INGRESS_ON[@]}" --set ingress.className=nginx
+          refuses "the removed Ingress annotations" "- ingress: Additional property annotations is not allowed|- at '/ingress': additional properties 'annotations' not allowed" "${INGRESS_ON[@]}" --set ingress.annotations.a=b
+          refuses "the removed upload body limit" "- ingress: Additional property uploadMaxBodySize is not allowed|- at '/ingress': additional properties 'uploadMaxBodySize' not allowed" "${INGRESS_ON[@]}" --set ingress.uploadMaxBodySize=2g
 
           renders "inline config" --set "instance.config.infrastructure.secrets.rootKey=$KEY"
           renders "inline config, ingest-only" --set profile=ingest-only \

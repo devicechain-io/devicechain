@@ -25,6 +25,8 @@ every ID already on `main`.
 | 20270405000104-105 | device-management (2B) | owner identities and releases, then policy and staged SHARED guard |
 | 20270405000106-107 | command-delivery (2C) | owner identities and releases, then policy and enqueue, dispatch and coverage guards |
 | 20270405000108 | update-management (2D, v2.1) | issuer fences and issuer receipts |
+| 20270405000109 | user-management | queued returns |
+| 20270405000140 | user-management | activation signing key registry |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -49,6 +51,25 @@ dormant API sweep entries. No inter-service FKs or migration ordering dependenci
 | update-management | STAGED, ISSUER_IDLE, GRANTS_CLEAR, RELEASED |
 
 Subject is the actual pod UID for HANDOFFS_CLEAR and ISSUER_IDLE, otherwise `store`. The immutable receipt key is (tenant_id, incarnation, epoch, proof_round, owner, kind, subject). Keep DRAIN and release evidence out of the legacy event table.
+
+## Stored evidence and its keys
+
+`SignActivationEvidence` and `VerifyActivationEvidence` define the stored envelope: version, key ID, Ed25519 signature, then the signed payload. The signature covers the purpose, so evidence made for one purpose never verifies for another. Persist it verbatim and verify those exact bytes. The purposes are fixed:
+
+| Purpose | Signed by | Use |
+| --- | --- | --- |
+| `stored-receipt` | user-management | every receipt in the journal except a release |
+| `release-authorization` | user-management | its RELEASE receipt, the bytes an owner stores with its release |
+| `key-endorsement`, `activation-binding` | user-management | reserved for owner enrolment and owner operations |
+| `owner-operation` | an owner's per-boot key | reserved for owner endpoints |
+
+user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. The first activation that must sign creates it. No migration and no start may. `Mint` creates the first key only when the census proves that the release catalogue attests every user-management pod (`Census.IssuerBlockers`). An older, unattested or leaving pod, or no catalogue, answers `USER_MANAGEMENT_RELEASE_UNPROVEN`. The proof holds for the moment of the census; a downgrade afterwards is not supported.
+
+A start only reads the key. A missing or unreadable key blocks activation (`ACTIVATION_KEY_MISSING`, `ACTIVATION_KEY_UNREADABLE`) and never stops user-management. Nothing creates another key in its place. The private half is sealed under the instance root key and exists only while the key is active. The public half is committed to `iam_control_activation_signing_keys` in the same transaction, before its first signature. A database trigger refuses to delete or change it, because an owner database can hold a release that names it. A replacement instance root key needs the matching escrow restore, as for the JWT keys.
+
+The signature does not name the instance. A database restored under another name must still verify its own receipts, so a copied database is the same trust domain as its original. Owner enrolment binds the instance on its own channel.
+
+`iam_control_activation_signing_keys` has a `tenant_id varchar(128)` column that must be NULL. A v1.18 user-management pod refuses every tenant purge while the catalog holds a table it cannot classify, and an empty table counts. The column makes it classify this one, and its purge then matches no row. Every later instance-wide table needs the same column, or must not be created until no v1.18 pod runs. A trigger that refuses a delete must be FOR EACH ROW, so that a purge which matches nothing passes.
 
 ## Owner state
 

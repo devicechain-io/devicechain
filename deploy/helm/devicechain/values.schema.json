@@ -792,27 +792,27 @@
     },
     "ingress": {
       "type": "object",
-      "description": "Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: Ingress objects (controller nginx) or a Gateway API Gateway with HTTPRoutes (controller gateway). Requires the OpenTofu controller + cert-manager.",
+      "description": "Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: a Gateway API Gateway with HTTPRoutes. Requires the OpenTofu controller + cert-manager.",
       "additionalProperties": false,
       "properties": {
         "enabled": {
           "type": "boolean",
           "description": "Render the routing objects: the API, the well-known discovery route and the web console. Each enabled area is reachable at https://<host>/api/<area>/graphql and the console at https://<host>/."
         },
+        "removeLegacyRoutes": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow this release to delete the Ingress objects an earlier release created. Without it the render fails while any of them still exists, so an upgrade cannot stop the host answering. `dcctl upgrade --drop-legacy-ingress` sets it after checking the Gateway; set it by hand only once the host answers through the Gateway."
+        },
         "controller": {
           "type": "string",
-          "enum": ["nginx", "gateway"],
+          "enum": ["gateway"],
           "default": "gateway",
-          "description": "Which front end serves the host: gateway (the default) renders a Gateway API Gateway and HTTPRoutes for any conformant controller, nginx renders Ingress objects for the ingress-nginx controller. nginx is deprecated: the Kubernetes project has retired ingress-nginx, and the value stays for one more minor so an existing instance can be moved off it. Exactly one is rendered, and both serve the same hosts, paths and backends."
-        },
-        "className": {
-          "type": "string",
-          "minLength": 1,
-          "description": "IngressClass the controller registered (the OpenTofu ingress_class). Used when controller is nginx (deprecated)."
+          "description": "The front end that serves the host: gateway renders a Gateway API Gateway and HTTPRoutes for any conformant controller. It is the only front end; the Ingress objects for ingress-nginx were removed in v2.0."
         },
         "gateway": {
           "type": "object",
-          "description": "The Gateway API front end, used when controller is gateway.",
+          "description": "The Gateway API front end.",
           "additionalProperties": false,
           "properties": {
             "className": {
@@ -826,33 +826,14 @@
             },
             "tlsSecretName": {
               "type": "string",
-              "description": "The certificate Secret the Gateway's https listener names; empty is ingress.tls.secretName. It must differ from ingress.tls.secretName while ingress.legacy.enabled, so two cert-manager shims never issue into one Secret."
-            }
-          }
-        },
-        "legacy": {
-          "type": "object",
-          "description": "The cutover window from the Ingress front end to the Gateway one: with controller gateway and enabled true, the Ingress objects are rendered beside the Gateway so a cluster still running ingress-nginx keeps serving the host there. dcctl computes it; it is not set by hand.",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "type": "boolean",
-              "description": "Also render the Ingress objects (class ingress.className). Needs controller gateway."
+              "description": "The certificate Secret the Gateway's https listener names; empty is ingress.tls.secretName."
             }
           }
         },
         "host": {
           "type": "string",
           "minLength": 1,
-          "description": "Host name the Ingress objects route. The chart renders up to three: the API (https://<host>/api/<area>/graphql), the well-known discovery route for OAuth and MCP, and the web console (https://<host>/)."
-        },
-        "annotations": {
-          "type": "object",
-          "description": "Extra annotations merged onto the Ingress objects (body size, timeouts and so on). Used when controller is nginx; with gateway they must be empty and the render refuses them."
-        },
-        "uploadMaxBodySize": {
-          "type": "string",
-          "description": "Largest request body the update-artifact upload route accepts at the edge, as an nginx size (for example 1g). That route is rendered on its own Ingress with this limit and request buffering off. Keep it at or above the update-management artifact ceiling. Used by the nginx front end and by the legacy Ingress set of a cutover window; a Gateway API controller of the shipped kind caps no request body."
+          "description": "Host name the routes serve. The chart renders the API (https://<host>/api/<area>/graphql), the well-known discovery route for OAuth and MCP, and the web console (https://<host>/)."
         },
         "tls": {
           "type": "object",
@@ -860,7 +841,7 @@
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Terminate TLS at the Ingress or the Gateway."
+              "description": "Terminate TLS at the Gateway."
             },
             "selfSigned": {
               "type": "boolean",
@@ -868,7 +849,7 @@
             },
             "issuerName": {
               "type": "string",
-              "description": "Base name of the Issuers the chart renders when selfSigned is true. The Issuer named <issuerName>-signer signs the host certificate, and the Ingress and Gateway name it for issuance."
+              "description": "Base name of the Issuers the chart renders when selfSigned is true. The Issuer named <issuerName>-signer signs the host certificate, and the Gateway names it for issuance."
             },
             "clusterIssuer": {
               "type": "string",
@@ -879,7 +860,7 @@
               "description": "Name of the Secret that holds the TLS certificate."
             }
           },
-          "description": "TLS for the Ingress, using cert-manager."
+          "description": "TLS for the Gateway, using cert-manager."
         }
       }
     },

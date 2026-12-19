@@ -12,7 +12,7 @@
 
 import { createWidgetRegistry, type WidgetRegistry } from '@devicechain/widget-sdk';
 
-import { barChartWidget, fleetCountWidget, fleetTableWidget, pieChartWidget, statCardWidget, statusGridWidget } from './widgets/aggregate-lazy';
+import { barChartWidget, fleetCountWidget, fleetTableWidget, fleetTotalWidget, pieChartWidget, statCardWidget, statusGridWidget } from './widgets/aggregate-lazy';
 import { alarmCountWidget, alarmSeverityWidget, alarmTableWidget } from './widgets/alarm-lazy';
 import { commandButtonWidget, commandSliderWidget, commandToggleWidget } from './widgets/control-lazy';
 import { historyTableWidget, stateTimelineWidget } from './widgets/history-lazy';
@@ -59,6 +59,7 @@ export const builtinWidgetDefinitions = [
   commandSliderWidget,
   commandToggleWidget,
   statCardWidget,
+  fleetTotalWidget,
   barChartWidget,
   pieChartWidget,
   fleetTableWidget,
