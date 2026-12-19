@@ -3574,6 +3574,12 @@ export declare const fleetRequestKey: (r: FleetLatestRequest) => string;
 export declare const fleetRetryOf: (code: FleetRefusalCode) => FleetRetry;
 ```
 
+## `.:fleetViewerKey`
+
+```ts
+export declare function fleetViewerKey(token: string | null): string | null;
+```
+
 ## `.:formatSpan`
 
 ```ts
