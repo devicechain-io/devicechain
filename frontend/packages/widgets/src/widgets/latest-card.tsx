@@ -94,15 +94,51 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
         // by the browser against the frame's content column, so there is no fallback-size flash.
         const floor = Math.round(FIT_MIN_FONT_PX * scale);
         const measured = size.width > 0 && size.height > 0;
-        const bandRoom = bandLabel ? BAND_LABEL_ROOM_PX * scale : 0;
-        const reserved = bandRoom + (comparison ? 2 * TIMESTAMP_ROOM_PX * scale : 0);
+        // The number is the size it would be with no band label: the label never takes room from
+        // it (the reading in trouble must not be the smallest on the board). A period comparison
+        // still reserves its lines, and the label's line with them.
+        const labelRoom = BAND_LABEL_ROOM_PX * scale;
+        const reserved = comparison ? 2 * TIMESTAMP_ROOM_PX * scale + (bandLabel ? labelRoom : 0) : 0;
         const figure = reserved ? { ...size, height: Math.max(0, size.height - reserved) } : size;
         const valuePx = measured ? fitValueFont(figure, chars, { floor }) : undefined;
         const valueFont = valuePx ?? fitValueFontCss(chars, { floor });
-        // The timestamp is the first thing to give: it shows only when the measured box has room
-        // for it under the value (unmeasured -- first frame, jsdom -- it shows).
-        const showTimestamp =
-          !comparison && (valuePx === undefined || size.height - bandRoom - Math.ceil(valuePx * 1.1) >= TIMESTAMP_ROOM_PX * scale);
+        // What is left under the number. The label takes it first, then the timestamp; a card with
+        // no room for the label puts it beside the number. Unmeasured (first frame, jsdom) there is
+        // room for both.
+        const spare = valuePx === undefined ? Infinity : size.height - reserved - Math.ceil(valuePx * 1.1);
+        const labelBelow = !!bandLabel && (!!comparison || spare >= labelRoom);
+        const labelBeside = !!bandLabel && !labelBelow;
+        const showTimestamp = !comparison && spare - (labelBelow ? labelRoom : 0) >= TIMESTAMP_ROOM_PX * scale;
+        const valueNode = (
+          <div
+            data-threshold-level={band?.level}
+            title={band?.label}
+            style={{
+              fontSize: valueFont,
+              fontWeight: 600,
+              lineHeight: 1.1,
+              // One line, and digits of one width: the fit counts characters, so a live value
+              // must not wrap or shift sideways as its digits change.
+              whiteSpace: 'nowrap',
+              fontVariantNumeric: 'tabular-nums',
+              color: valueColor,
+              ...flashTextStyle(flashDirection),
+            }}
+          >
+            {display}
+            {sample?.value != null && unit ? (
+              <span
+                style={{
+                  fontSize: valuePx !== undefined ? Math.round(valuePx / 2) : `calc(${valueFont} / 2)`,
+                  color: css('muted-foreground'),
+                  marginLeft: spaceVar(1),
+                }}
+              >
+                {unit}
+              </span>
+            ) : null}
+          </div>
+        );
         return (
           <div
             style={{
@@ -111,38 +147,16 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
               justifyContent: 'safe center',
               height: '100%',
               boxSizing: 'border-box',
-              overflow: comparison || bandLabel ? 'auto' : 'hidden',
+              overflow: comparison || labelBelow ? 'auto' : 'hidden',
             }}
           >
-            <div
-              data-threshold-level={band?.level}
-              title={band?.label}
-              style={{
-                fontSize: valueFont,
-                fontWeight: 600,
-                lineHeight: 1.1,
-                // One line, and digits of one width: the fit counts characters, so a live value
-                // must not wrap or shift sideways as its digits change.
-                whiteSpace: 'nowrap',
-                fontVariantNumeric: 'tabular-nums',
-                color: valueColor,
-                ...flashTextStyle(flashDirection),
-              }}
-            >
-              {display}
-              {sample?.value != null && unit ? (
-                <span
-                  style={{
-                    fontSize: valuePx !== undefined ? Math.round(valuePx / 2) : `calc(${valueFont} / 2)`,
-                    color: css('muted-foreground'),
-                    marginLeft: spaceVar(1),
-                  }}
-                >
-                  {unit}
-                </span>
-              ) : null}
-            </div>
-            {bandLabel ? <BandLabel label={bandLabel} /> : null}
+            {labelBeside ? (
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: spaceVar(2), minWidth: 0 }}>
+                {valueNode}
+                <BandLabel label={bandLabel} inline />
+              </div>
+            ) : valueNode}
+            {labelBelow ? <BandLabel label={bandLabel} /> : null}
             {sample?.occurredTime && showTimestamp ? (
               <div style={{ fontSize: fontVar('xs'), color: css('muted-foreground'), marginTop: spaceVar(1) }}>
                 {formatTimestamp(sample.occurredTime, timeZone)}

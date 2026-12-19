@@ -86,9 +86,38 @@ function breakAtGaps(points: Array<[string, number]>, gaps: readonly number[]): 
   });
 }
 
+// How many readings at each end of the line decide where a threshold's label goes.
+const LABEL_EDGE_READINGS = 5;
+
+type LabelPosition = 'insideStartTop' | 'insideEndTop' | 'insideStartBottom' | 'insideEndBottom';
+
+// Where a threshold's label sits so the data does not run through it: at the end of the line where
+// the readings stay farthest from the threshold, on the side of the line away from them. With no
+// readings it keeps the end-top corner it always had. Decided from the readings in hand, so a
+// label can move when the window slides, but never sits on the end it was chosen to avoid.
+function labelPosition(line: readonly number[], threshold: number): LabelPosition {
+  if (line.length === 0) return 'insideEndTop';
+  const edge = (values: readonly number[]) => {
+    const mean = values.reduce((sum, v) => sum + v, 0) / values.length;
+    return { mean, gap: Math.min(...values.map((v) => Math.abs(v - threshold))) };
+  };
+  const start = edge(line.slice(0, LABEL_EDGE_READINGS));
+  const end = edge(line.slice(-LABEL_EDGE_READINGS));
+  const atStart = start.gap > end.gap;
+  const away = (atStart ? start : end).mean < threshold ? 'Top' : 'Bottom';
+  return `inside${atStart ? 'Start' : 'End'}${away}`;
+}
+
 // The markLine / markArea for a chart's thresholds, attached to the first series (the markers
 // belong to a series in ECharts, and every series shares the one y-axis).
-function thresholdMarks(theme: ChartTheme, thresholds: readonly Threshold[], unit: string | undefined, precision: number | undefined, fontSize: number) {
+function thresholdMarks(
+  theme: ChartTheme,
+  thresholds: readonly Threshold[],
+  unit: string | undefined,
+  precision: number | undefined,
+  fontSize: number,
+  line: readonly number[],
+) {
   const suffix = unit ? ` ${unit}` : '';
   // A `normal` threshold is still drawn: it is where the value RETURNS to normal, which an
   // operator wants to see. It is drawn in the muted text colour, the same ink as the axis
@@ -104,7 +133,7 @@ function thresholdMarks(theme: ChartTheme, thresholds: readonly Threshold[], uni
       lineStyle: { color: ink(t), type: 'dashed' as const, width: 1.5 },
       label: {
         show: true,
-        position: 'insideEndTop' as const,
+        position: labelPosition(line, t.value),
         color: ink(t),
         fontSize,
         formatter: () => t.label ?? `${formatValue(t.value, precision)}${suffix}`,
@@ -191,6 +220,16 @@ const LINE_CUES = [
   { type: [6, 3, 2, 4, 2, 4], symbol: 'triangle' },
 ];
 
+// The first series' readings in time order: the line a threshold label must keep clear of.
+function primaryLine(samples: readonly MeasurementSample[], names: readonly string[]): number[] {
+  const name = names[0];
+  return samples
+    .filter((s) => (name === undefined || s.name === name) && typeof s.value === 'number' && Number.isFinite(s.value))
+    .map((s) => ({ at: Date.parse(s.occurredTime ?? ''), value: s.value as number }))
+    .sort((a, b) => (Number.isNaN(a.at) || Number.isNaN(b.at) ? 0 : a.at - b.at))
+    .map((p) => p.value);
+}
+
 // buildLineOption maps a rolling window of samples to a multi-series time chart,
 // one line per measurement name, coloured from the theme's chart palette.
 export function buildLineOption(
@@ -208,7 +247,7 @@ export function buildLineOption(
   const thresholds = parseThresholds(options.thresholds ?? []);
   const lowest = thresholds.length > 0 ? thresholds[0].value : 0;
   const highest = thresholds.length > 0 ? thresholds[thresholds.length - 1].value : 0;
-  const marks = thresholds.length > 0 ? thresholdMarks(theme, thresholds, options.unit, options.precision, axisFont) : undefined;
+  const marks = thresholds.length > 0 ? thresholdMarks(theme, thresholds, options.unit, options.precision, axisFont, primaryLine(samples, names)) : undefined;
   const suffix = options.unit ? ` ${options.unit}` : '';
   const precision = options.precision;
   const gaps = (options.gaps ?? []).map(Date.parse).filter((g) => !Number.isNaN(g));
