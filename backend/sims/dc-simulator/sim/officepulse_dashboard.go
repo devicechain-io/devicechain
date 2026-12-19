@@ -7,19 +7,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 )
 
 // The officepulse board (`op-dashboard`): what a facilities manager opens to see whether the
 // building is comfortable, what it is costing, and what needs somebody's attention.
 //
-// Top to bottom: four numbers (open alarms, rooms with poor air, electricity and water used with
-// the change against the day before); both floors as plans with a dot per room that turns amber
-// when the air is poor, beside a table of the selected floor's rooms whose rows pick the room;
-// the picked room's temperature, air, humidity and people; one line per room for temperature and
-// for CO2; electricity and water by the hour with the day before drawn beside them; and the
-// alarms, which open.
+// The first screen answers "is the building fine?": open alarms, rooms with poor air, electricity
+// and water used today against the day before, the plan of both floors with a dot per room, and the
+// room list, whose rows pick the room. The second holds the picked room's temperature and air, the
+// air in every room, electricity and water by the hour with the day before drawn beside them, and
+// the alarms, which open. From a wide viewport the room list is wider.
 //
 // Every band is the rule's own constant, so a gauge, a table cell and an alarm cannot disagree
 // about where "poor air" or "too hot" starts.
@@ -31,7 +29,6 @@ import (
 const (
 	OfficepulseDashboardToken = "op-dashboard"
 
-	officeSlotFloor    = "floor"
 	officeSlotRoom     = "room"
 	officeSlotBuilding = "building"
 	officeSlotPower    = "powerMeter"
@@ -70,79 +67,138 @@ var (
 	}
 )
 
-// officePlan is one floor's drawing and where each room's dot goes on it.
-type officePlan struct {
-	floor string
-	title string
-	rooms []officePlanRoom
-}
-
-// officePlanRoom is a room's rectangle on a 600 x 300 plan, in plan units.
+// officePlanRoom is a room's rectangle on the 600 x 400 plan, in plan units. A room with no token is
+// drawn and named but carries no sensor, so it has no dot.
 type officePlanRoom struct {
 	token, label string
 	x, y, w, h   float64
 }
 
-var officePlans = []officePlan{
-	{floor: OfficepulseFloorGround, title: "Ground floor · air quality", rooms: []officePlanRoom{
-		{"op-room-101", "Reception", 10, 10, 150, 130},
-		{"op-room-102", "Open plan A", 160, 10, 290, 170},
-		{"op-room-103", "Meeting room 1", 450, 10, 140, 110},
-		{"op-room-104", "Kitchen", 450, 120, 140, 170},
-	}},
-	{floor: OfficepulseFloorFirst, title: "First floor · air quality", rooms: []officePlanRoom{
-		{"op-room-201", "Open plan B", 10, 10, 290, 170},
-		{"op-room-202", "Meeting room 2", 300, 10, 150, 110},
-		{"op-room-203", "Meeting room 3", 450, 10, 140, 110},
-		{"op-room-204", "Quiet room", 450, 120, 140, 170},
-	}},
+// officePlanFloor is where a floor's drawing starts on the plan and its rooms. Every floor is 190
+// units tall: a row of rooms, a corridor, a row of rooms, with the stairs and the lift in the
+// column on the left.
+type officePlanFloor struct {
+	name  string
+	y     float64
+	rooms []officePlanRoom
 }
 
-// officePlanDataURI draws a floor as an SVG: the outline, a rectangle and a name for each room.
+const (
+	officePlanW        = 600.0
+	officePlanH        = 400.0
+	officePlanFloorH   = 190.0
+	officePlanRowH     = 80.0
+	officePlanCorridor = 30.0
+	officePlanCore     = 62.0 // the stairs and lift column
+)
+
+// officePlanFloors lays out both floors. Rooms run edge to edge across the width, so the drawing
+// fills its frame.
+func officePlanFloors() []officePlanFloor {
+	row := func(oy float64, bottom bool, specs ...officePlanRoom) []officePlanRoom {
+		y := oy
+		if bottom {
+			y = oy + officePlanRowH + officePlanCorridor
+		}
+		x := 8 + officePlanCore
+		out := make([]officePlanRoom, 0, len(specs))
+		for _, r := range specs {
+			r.x, r.y, r.h = x, y, officePlanRowH
+			x += r.w
+			out = append(out, r)
+		}
+		return out
+	}
+	r := func(token, label string, w float64) officePlanRoom {
+		return officePlanRoom{token: token, label: label, w: w}
+	}
+	ground := officePlanFloor{name: "Ground floor", y: 8}
+	ground.rooms = append(row(ground.y, false, r("office-reception", "Reception", 150), r("office-open-plan-a", "Open plan A", 232), r("", "Toilets", 140)),
+		row(ground.y, true, r("office-meeting-room-1", "Meeting room 1", 190), r("office-kitchen", "Kitchen", 190), r("", "Stores", 142))...)
+	first := officePlanFloor{name: "First floor", y: 8 + officePlanFloorH + 4}
+	first.rooms = append(row(first.y, false, r("office-open-plan-b", "Open plan B", 260), r("office-meeting-room-2", "Meeting room 2", 122), r("", "Toilets", 140)),
+		row(first.y, true, r("office-meeting-room-3", "Meeting room 3", 190), r("office-quiet-room", "Quiet room", 190), r("", "Stores", 142))...)
+	return []officePlanFloor{ground, first}
+}
+
+// officePlanDataURI draws both floors as one SVG: the outline, the corridor, the stairs and the lift,
+// and a rectangle and a name for each room.
 //
 // A data: URI, like the widget gallery's image, because a board that fetched its plan would fail
 // closed behind an air-gapped deploy's egress policy and read as a broken widget. The strokes and
 // text are a mid grey that reads on the light and the dark theme alike, and the fills are
 // translucent, so the plan takes the board's own background.
-func officePlanDataURI(p officePlan) string {
+func officePlanDataURI() string {
 	var b strings.Builder
-	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 300">`)
-	b.WriteString(`<rect x="10" y="10" width="580" height="280" fill="none" stroke="#7b8794" stroke-width="4"/>`)
-	for _, r := range p.rooms {
-		fmt.Fprintf(&b, `<rect x="%g" y="%g" width="%g" height="%g" fill="#7b8794" fill-opacity="0.10" stroke="#7b8794" stroke-width="2"/>`,
-			r.x, r.y, r.w, r.h)
-		fmt.Fprintf(&b, `<text x="%g" y="%g" font-family="sans-serif" font-size="17" fill="#7b8794">%s</text>`,
-			r.x+10, r.y+26, r.label)
+	const ink = "#7b8794"
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %g %g" font-family="sans-serif">`, officePlanW, officePlanH)
+	box := func(x, y, w, h, fill float64, label string, size int) {
+		fmt.Fprintf(&b, `<rect x="%g" y="%g" width="%g" height="%g" fill="%s" fill-opacity="%g" stroke="%s" stroke-width="2"/>`, x, y, w, h, ink, fill, ink)
+		if label != "" {
+			fmt.Fprintf(&b, `<text x="%g" y="%g" font-size="%d" fill="%s">%s</text>`, x+8, y+20, size, ink, label)
+		}
+	}
+	for _, f := range officePlanFloors() {
+		fmt.Fprintf(&b, `<rect x="8" y="%g" width="584" height="%g" fill="none" stroke="%s" stroke-width="4"/>`, f.y, officePlanFloorH, ink)
+		// the corridor, named for the floor it serves
+		fmt.Fprintf(&b, `<rect x="8" y="%g" width="584" height="%g" fill="%s" fill-opacity="0.05" stroke="%s" stroke-width="1" stroke-dasharray="6 4"/>`,
+			f.y+officePlanRowH, officePlanCorridor, ink, ink)
+		fmt.Fprintf(&b, `<text x="%g" y="%g" font-size="15" font-weight="bold" fill="%s">%s</text>`, 8+officePlanCore+10, f.y+officePlanRowH+20, ink, f.name)
+		box(8, f.y, officePlanCore, officePlanRowH, 0.2, "Stairs", 14)
+		box(8, f.y+officePlanRowH+officePlanCorridor, officePlanCore, officePlanRowH, 0.2, "Lift", 14)
+		for _, r := range f.rooms {
+			fill := 0.10
+			if r.token == "" {
+				fill = 0.04
+			}
+			box(r.x, r.y, r.w, r.h, fill, r.label, 15)
+		}
 	}
 	b.WriteString(`</svg>`)
 	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(b.String()))
 }
 
-// officeHotspots puts one dot at the middle of each room, coloured by the room's CO2.
-func officeHotspots(p officePlan) []map[string]any {
-	out := make([]map[string]any, 0, len(p.rooms))
-	for _, r := range p.rooms {
-		out = append(out, map[string]any{
-			"x":           round3((r.x + r.w/2) / 600),
-			"y":           round3((r.y + r.h/2 + 8) / 300),
-			"label":       r.label,
-			"deviceToken": r.token,
-			"measurement": OfficepulseCO2Key,
-			"warningAt":   OfficepulseCO2PoorPPM,
-		})
+// officeHotspots puts a dot in each sensed room, coloured by the room's CO2, below the room's name.
+func officeHotspots() []map[string]any {
+	var out []map[string]any
+	for _, f := range officePlanFloors() {
+		for _, r := range f.rooms {
+			if r.token == "" {
+				continue
+			}
+			out = append(out, map[string]any{
+				"x":           round3((r.x + r.w/2) / officePlanW),
+				"y":           round3((r.y + r.h*0.64) / officePlanH),
+				"label":       r.label,
+				"deviceToken": r.token,
+				"measurement": OfficepulseCO2Key,
+				"warningAt":   OfficepulseCO2PoorPPM,
+			})
+		}
 	}
 	return out
 }
 
+// officeWide gives a widget its own placement from the wide breakpoint up. Every widget carries one,
+// so the wide layout is a whole arrangement and not a patch on the base one.
+func officeWide(w dashboardWidget, b box) dashboardWidget {
+	w.Layout["wide"] = dashboardPlacement{Mode: "grid", Col: b.col, Row: b.row, Cols: b.cols, Rows: b.rows}
+	return w
+}
+
+// officeWideMinWidth is the viewport width from which the wide arrangement applies: a desktop
+// monitor, not a laptop.
+const officeWideMinWidth = 1500
+
 func buildOfficepulseDashboard() (string, error) {
 	slots := map[string]dashboardSlot{
 		officeSlotBuilding: harborAnchor("Building", "area", OfficepulseBuilding),
-		officeSlotFloor:    withCandidates(harborAnchor("Floor", "area", OfficepulseFloorFirst), OfficepulseFloorTypeToken),
+		// Not scoped to the building: a scoped slot would offer only the building's own devices, and
+		// the meters are not among them. The table rows and the alarm rows pick the room.
 		officeSlotRoom: {
 			Type:           "device",
 			Label:          "Room",
-			DefaultBinding: &dashboardSlotBinding{Kind: "device", DeviceToken: "op-room-203"},
-			Scope:          &dashboardScope{Parent: officeSlotFloor, Strategy: "manual"},
+			DefaultBinding: &dashboardSlotBinding{Kind: "device", DeviceToken: "office-meeting-room-3"},
 		},
 		officeSlotPower: {Type: "device", Label: "Electricity meter",
 			DefaultBinding: &dashboardSlotBinding{Kind: "device", DeviceToken: OfficepulsePowerMeter}},
@@ -153,36 +209,26 @@ func buildOfficepulseDashboard() (string, error) {
 		return widgetSubject{Slot: slot, Measurements: metrics}
 	}
 	onBuilding := on(officeSlotBuilding)
-	onFloor := on(officeSlotFloor)
 
-	// The four numbers.
-	alarms := buildAlarmSeverityWidget("op-alarm-severity", box{0, 3, 1, 3}, onBuilding, "Open alarms", "")
-	poorAir := buildFleetCountWidget("op-poor-air", box{3, 3, 1, 3}, on(officeSlotFloor, OfficepulseCO2Key),
+	// First screen: is the building fine? Four numbers, the plan, the room list.
+	alarms := buildAlarmSeverityWidget("op-alarm-severity", box{0, 3, 0, 3}, onBuilding, "Open alarms", "")
+	poorAir := buildFleetCountWidget("op-poor-air", box{3, 3, 0, 3}, on(officeSlotBuilding, OfficepulseCO2Key),
 		"Rooms with poor air", "attention", OfficepulseCO2Key,
-		[]widgetThreshold{{Value: 0, Level: "normal"}, {Value: OfficepulseCO2PoorPPM, Level: SeverityMinor}})
-	energy := buildStatCardWidget("op-energy-total", box{6, 3, 1, 3}, on(officeSlotPower, OfficepulseEnergyKey),
-		"Electricity used", OfficepulseEnergyKey, "sum", "kWh", 0, 0, nil)
+		[]widgetThreshold{{Value: 0, Level: "normal"}, {Value: OfficepulseCO2PoorPPM, Level: SeverityMinor, Label: "poor air"}})
+	energy := buildStatCardWidget("op-energy-total", box{6, 3, 0, 3}, on(officeSlotPower, OfficepulseEnergyKey),
+		"Electricity, last 24 hours", OfficepulseEnergyKey, "sum", "kWh", 0, 0, nil)
 	energy.Options["sparkline"] = true
 	energy.Options["previousPeriodDelta"] = true
-	water := buildStatCardWidget("op-water-total", box{9, 3, 1, 3}, on(officeSlotWater, OfficepulseWaterKey),
-		"Water used", OfficepulseWaterKey, "sum", "L", 0, 0, nil)
+	water := buildStatCardWidget("op-water-total", box{9, 3, 0, 3}, on(officeSlotWater, OfficepulseWaterKey),
+		"Water, last 24 hours", OfficepulseWaterKey, "sum", "L", 0, 0, nil)
 	water.Options["sparkline"] = true
 	water.Options["previousPeriodDelta"] = true
 
-	// The floors.
-	widgets := []dashboardWidget{
-		buildEntitySelectorWidget("op-floor-select", box{0, 6, 0, 1}, "Floor", officeSlotFloor),
-		buildEntitySelectorWidget("op-room-select", box{6, 6, 0, 1}, "Room", officeSlotRoom),
-		alarms, poorAir, energy, water,
-	}
-	for i, p := range officePlans {
-		w := buildImageWidget("op-plan-"+strconv.Itoa(i+1), box{0, 6, 4 + 3*i, 3}, p.title,
-			officePlanDataURI(p), p.title+": a plan of the rooms, each with a dot that turns amber when its air is poor", "contain")
-		w.Options["hotspots"] = officeHotspots(p)
-		widgets = append(widgets, w)
-	}
+	plan := buildImageWidget("op-plan", box{0, 6, 3, 4}, "Floor plan · a dot per room, light blue when its air is poor",
+		officePlanDataURI(), "A plan of both floors with the corridor, stairs and lift, and a dot in each room that turns light blue when its air is poor", "contain")
+	plan.Options["hotspots"] = officeHotspots()
 
-	rooms := buildFleetTableWidget("op-rooms", box{6, 6, 4, 3}, onFloor, "Rooms on this floor",
+	rooms := buildFleetTableWidget("op-rooms", box{6, 6, 3, 4}, onBuilding, "Rooms",
 		[]map[string]any{
 			{"measurement": OfficepulseTemperatureKey, "label": "Temp", "unit": "°C", "precision": 1},
 			{"measurement": OfficepulseHumidityKey, "label": "Humidity", "unit": "%", "precision": 0},
@@ -192,56 +238,46 @@ func buildOfficepulseDashboard() (string, error) {
 		append(sitepulseFleetBands(OfficepulseCO2Key, officeCO2Bands), sitepulseFleetBands(OfficepulseTemperatureKey, officeTempBands)...),
 		officepulseStaleSeconds, "")
 	rooms.Options["selectionTarget"] = officeSlotRoom
-	// Who is where, a bar for each room of the floor.
-	whoIsWhere := buildDeviceBarChartWidget("op-people-by-room", box{6, 6, 7, 3}, on(officeSlotFloor, OfficepulseOccupancyKey),
-		"People in each room", OfficepulseOccupancyKey, "people", "none")
-	whoIsWhere.Options["precision"] = 0
-	widgets = append(widgets, rooms, whoIsWhere)
 
-	// The picked room.
-	temp := buildGaugeWidget("op-room-temp", box{0, 3, 10, 3}, on(officeSlotRoom, OfficepulseTemperatureKey),
-		"Temperature", OfficepulseTemperatureKey, "°C", 10, 35)
+	// Second screen: the picked room, then the building's use by the hour, then the alarms.
+	temp := buildGaugeWidget("op-room-temp", box{0, 3, 7, 3}, on(officeSlotRoom, OfficepulseTemperatureKey),
+		"Room temperature", OfficepulseTemperatureKey, "°C", 10, 35)
 	temp = withThresholds(temp, thresholdsOf(officeTempBands)...)
 	temp.Options["showBandLabel"] = true
 	temp.Options["precision"] = 1
-	air := buildGaugeWidget("op-room-air", box{3, 3, 10, 3}, on(officeSlotRoom, OfficepulseCO2Key),
-		"Air quality (CO₂)", OfficepulseCO2Key, "ppm", 400, 2000)
+	air := buildGaugeWidget("op-room-air", box{3, 3, 7, 3}, on(officeSlotRoom, OfficepulseCO2Key),
+		"Room air quality (CO₂)", OfficepulseCO2Key, "ppm", 400, 2000)
 	air = withThresholds(air, thresholdsOf(officeCO2Bands)...)
 	air.Options["showBandLabel"] = true
 	air.Options["precision"] = 0
-	humidity := buildGaugeWidget("op-room-humidity", box{6, 3, 10, 3}, on(officeSlotRoom, OfficepulseHumidityKey),
-		"Humidity", OfficepulseHumidityKey, "%", 0, 100)
-	humidity = withThresholds(humidity, thresholdsOf(officeHumidityBands)...)
-	humidity.Options["showBandLabel"] = true
-	humidity.Options["precision"] = 0
-	people := buildStatCardWidget("op-room-people", box{9, 3, 10, 3}, on(officeSlotRoom, OfficepulseOccupancyKey),
-		"People in the room", OfficepulseOccupancyKey, "last", "", 0, 0, nil)
-	people.Options["sparkline"] = true
-	widgets = append(widgets, temp, air, humidity, people)
-
-	// One line per room of the floor.
-	tempLines := officeRoomLines("op-temp-by-room", box{0, 6, 13, 4}, onFloor, "Temperature by room",
-		OfficepulseTemperatureKey, "°C", 14, 30, []widgetThreshold{{Value: OfficepulseTooHotC, Level: SeverityMajor, Label: "Too hot"}})
-	airLines := officeRoomLines("op-air-by-room", box{6, 6, 13, 4}, onFloor, "Air quality by room (CO₂)",
+	airLines := officeRoomLines("op-air-by-room", box{6, 6, 7, 3}, onBuilding, "Air quality in every room (CO₂)",
 		OfficepulseCO2Key, "ppm", 400, 1600, []widgetThreshold{{Value: OfficepulseCO2PoorPPM, Level: SeverityMinor, Label: "Poor"}})
-	widgets = append(widgets, tempLines, airLines)
 
-	// The building's electricity and water by the hour, with the day before beside it.
-	kwh := officeHourlyBars("op-energy-by-hour", box{0, 6, 17, 4}, on(officeSlotPower, OfficepulseEnergyKey),
+	kwh := officeHourlyBars("op-energy-by-hour", box{0, 4, 10, 3}, on(officeSlotPower, OfficepulseEnergyKey),
 		"Electricity used each hour", "kWh")
-	litres := officeHourlyBars("op-water-by-hour", box{6, 6, 17, 4}, on(officeSlotWater, OfficepulseWaterKey),
+	litres := officeHourlyBars("op-water-by-hour", box{4, 4, 10, 3}, on(officeSlotWater, OfficepulseWaterKey),
 		"Water used each hour", "L")
-	widgets = append(widgets, kwh, litres)
 
-	// The alarms, newest first, where a room's name opens it in the cards above.
-	table := buildAlarmTableWidget("op-alarms", box{0, 12, 21, 4}, onBuilding, "Alarms", officeSlotRoom)
+	table := buildAlarmTableWidget("op-alarms", box{8, 4, 10, 3}, onBuilding, "Alarms", officeSlotRoom)
 	table.Options["viewerFilters"] = true
-	widgets = append(widgets, table)
 
+	// From the wide breakpoint the plan is narrower and the room list wider: a table of five
+	// measurements wants the width a 1900-pixel screen has, and the plan does not.
+	widgets := []dashboardWidget{
+		officeWide(alarms, box{0, 3, 0, 3}), officeWide(poorAir, box{3, 3, 0, 3}),
+		officeWide(energy, box{6, 3, 0, 3}), officeWide(water, box{9, 3, 0, 3}),
+		officeWide(plan, box{0, 5, 3, 4}), officeWide(rooms, box{5, 7, 3, 4}),
+		officeWide(table, box{8, 4, 10, 3}),
+		officeWide(temp, box{0, 3, 7, 3}), officeWide(air, box{3, 3, 7, 3}), officeWide(airLines, box{6, 6, 7, 3}),
+		officeWide(kwh, box{0, 4, 10, 3}), officeWide(litres, box{4, 4, 10, 3}),
+	}
+
+	canvas := widgetlabCanvas()
+	canvas.Breakpoints = map[string]int{"base": 0, "wide": officeWideMinWidth}
 	def := dashboardDefinition{
 		SchemaVersion: dashboardSchemaVersion,
 		Title:         "Smart office",
-		Canvas:        widgetlabCanvas(),
+		Canvas:        canvas,
 		Slots:         slots,
 		Widgets:       widgets,
 		TimeRange:     &dashboardTimeRange{DefaultSeconds: officepulseTimeRangeSeconds},
@@ -268,7 +304,7 @@ func officeRoomLines(id string, b box, s widgetSubject, title, measurement, unit
 	delete(w.Options, "windowSeconds")
 	w.Options["groupBy"] = "device"
 	w.Options["measurement"] = measurement
-	w.Options["maxSeries"] = 6
+	w.Options["maxSeries"] = 8
 	w.Options["unit"] = unit
 	w.Options["min"] = min
 	w.Options["max"] = max

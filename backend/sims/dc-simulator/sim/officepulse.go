@@ -42,11 +42,11 @@ const (
 	OfficepulseCustomer          = "op-fernhill"
 	OfficepulseBuildingTypeToken = "op-building"
 	OfficepulseFloorTypeToken    = "op-floor"
-	OfficepulseBuilding          = "op-hq"
-	OfficepulseFloorGround       = "op-floor-1"
-	OfficepulseFloorFirst        = "op-floor-2"
-	OfficepulsePowerMeter        = "op-meter-power"
-	OfficepulseWaterMeter        = "op-meter-water"
+	OfficepulseBuilding          = "office-fernhill-house"
+	OfficepulseFloorGround       = "office-ground-floor"
+	OfficepulseFloorFirst        = "office-first-floor"
+	OfficepulsePowerMeter        = "office-electricity-meter"
+	OfficepulseWaterMeter        = "office-water-meter"
 
 	// The measurements the board reads. Declared once here and used by the profiles, the model and
 	// the board builder, so a rename is a compile error rather than an empty card.
@@ -54,14 +54,14 @@ const (
 	OfficepulseHumidityKey    = "humidity"
 	OfficepulseCO2Key         = "co2"
 	OfficepulseOccupancyKey   = "occupancy"
-	OfficepulsePowerKey       = "power_kw"
-	OfficepulseEnergyKey      = "energy_used_kwh"
-	OfficepulseWaterKey       = "water_used_l"
+	OfficepulsePowerKey       = "power"
+	OfficepulseEnergyKey      = "electricity"
+	OfficepulseWaterKey       = "water"
 
 	OfficepulseAirRuleToken  = "op-air-quality"
-	OfficepulseAirAlarmKey   = "op-air-quality"
+	OfficepulseAirAlarmKey   = "poor-air-quality"
 	OfficepulseHotRuleToken  = "op-room-too-hot"
-	OfficepulseHotAlarmKey   = "op-room-too-hot"
+	OfficepulseHotAlarmKey   = "room-too-hot"
 	officepulseAirRuleName   = "Officepulse poor air quality"
 	officepulseHotRuleName   = "Officepulse room too hot"
 	officepulseDayLengthSecs = float64(24 * 60)
@@ -120,24 +120,24 @@ type officeRoom struct {
 // and clears when they leave; Open plan B faces west and is too hot through the late afternoon.
 func officeRooms() []officeRoom {
 	return []officeRoom{
-		{token: "op-room-101", externalId: "OP-RM-101", name: "Reception", floor: OfficepulseFloorGround,
+		{token: "office-reception", externalId: "OP-RM-101", name: "Reception", floor: OfficepulseFloorGround,
 			kind: officeReception, capacity: 4, ppmPerPerson: 45, heatPerPerson: 0.15, offsetC: -0.7},
-		{token: "op-room-102", externalId: "OP-RM-102", name: "Open plan A", floor: OfficepulseFloorGround,
+		{token: "office-open-plan-a", externalId: "OP-RM-102", name: "Open plan A", floor: OfficepulseFloorGround,
 			kind: officeOpen, capacity: 16, ppmPerPerson: 28, heatPerPerson: 0.10, offsetC: 0.1},
-		{token: "op-room-103", externalId: "OP-RM-103", name: "Meeting room 1", floor: OfficepulseFloorGround,
+		{token: "office-meeting-room-1", externalId: "OP-RM-103", name: "Meeting room 1", floor: OfficepulseFloorGround,
 			kind: officeMeeting, capacity: 8, ppmPerPerson: 70, heatPerPerson: 0.30, offsetC: 0.2,
 			blocks: []officeBlock{{9.5, 10.5, 6}, {11, 12, 4}, {14, 15.5, 7}}},
-		{token: "op-room-104", externalId: "OP-RM-104", name: "Kitchen", floor: OfficepulseFloorGround,
+		{token: "office-kitchen", externalId: "OP-RM-104", name: "Kitchen", floor: OfficepulseFloorGround,
 			kind: officeKitchen, capacity: 8, ppmPerPerson: 40, heatPerPerson: 0.20, offsetC: 0.4},
-		{token: "op-room-201", externalId: "OP-RM-201", name: "Open plan B", floor: OfficepulseFloorFirst,
+		{token: "office-open-plan-b", externalId: "OP-RM-201", name: "Open plan B", floor: OfficepulseFloorFirst,
 			kind: officeOpen, capacity: 14, ppmPerPerson: 28, heatPerPerson: 0.10, offsetC: 0.2, westGainC: 5.4},
-		{token: "op-room-202", externalId: "OP-RM-202", name: "Meeting room 2", floor: OfficepulseFloorFirst,
+		{token: "office-meeting-room-2", externalId: "OP-RM-202", name: "Meeting room 2", floor: OfficepulseFloorFirst,
 			kind: officeMeeting, capacity: 6, ppmPerPerson: 70, heatPerPerson: 0.30, offsetC: 0.0,
 			blocks: []officeBlock{{10, 11, 5}, {13.5, 14.5, 4}, {16, 17, 5}}},
-		{token: "op-room-203", externalId: "OP-RM-203", name: "Meeting room 3", floor: OfficepulseFloorFirst,
+		{token: "office-meeting-room-3", externalId: "OP-RM-203", name: "Meeting room 3", floor: OfficepulseFloorFirst,
 			kind: officeMeeting, capacity: 8, ppmPerPerson: 85, heatPerPerson: 0.30, offsetC: 0.1,
 			blocks: []officeBlock{{9, 10, 3}, {11.5, 12.25, 4}, {14, 16, 11}}},
-		{token: "op-room-204", externalId: "OP-RM-204", name: "Quiet room", floor: OfficepulseFloorFirst,
+		{token: "office-quiet-room", externalId: "OP-RM-204", name: "Quiet room", floor: OfficepulseFloorFirst,
 			kind: officeQuiet, capacity: 2, ppmPerPerson: 60, heatPerPerson: 0.25, offsetC: -0.2,
 			blocks: []officeBlock{{10, 11.25, 1}, {15, 16.5, 2}}},
 	}
@@ -247,14 +247,17 @@ func officeRoomReading(seed int64, r officeRoom, h float64, bucket int64) map[st
 // cooling through the afternoon and the kitchen at lunch.
 func officePowerKW(seed int64, h float64, bucket int64) float64 {
 	kw := 15.5 + 31*window(5.5, 8.5, 17.5, 21.0, h) + 7.5*window(11.5, 14.0, 17.0, 19.5, h) + 3.5*bump(h, 12.5, 0.8)
-	return kw * (1 + officeNoise(seed, OfficepulsePowerMeter, bucket, 0.012))
+	// a day busier or quieter than the one before, so the comparison beside it has something to say
+	day := officeNoise(seed, "power-day", bucket/1000, 0.08)
+	return kw * (1 + day + officeNoise(seed, OfficepulsePowerMeter, bucket, 0.012))
 }
 
 // officeWaterLPH is the building's water draw in litres per hour: washrooms and the kitchen peak
 // when people arrive, at lunch and when they leave; the night draw is a few taps and a cistern.
 func officeWaterLPH(seed int64, h float64, bucket int64) float64 {
 	lph := 22 + 310*bump(h, 8.6, 0.9) + 460*bump(h, 12.6, 0.8) + 240*bump(h, 15.3, 0.9) + 300*bump(h, 17.2, 0.8)
-	return lph * (1 + officeNoise(seed, OfficepulseWaterMeter, bucket, 0.03))
+	day := officeNoise(seed, "water-day", bucket/1000, 0.10)
+	return lph * (1 + day + officeNoise(seed, OfficepulseWaterMeter, bucket, 0.03))
 }
 
 // officeIntervalHours is how much SIM time one reading interval covers, which is what turns a rate
@@ -290,7 +293,7 @@ func (s *officepulse) Manifest() SimManifest {
 		})
 	}
 	meter := func(token, externalId, name string) []InstanceSpec {
-		return []InstanceSpec{{Token: token, ExternalId: externalId, Name: name, Areas: []string{OfficepulseBuilding}}}
+		return []InstanceSpec{{Token: token, ExternalId: externalId, Name: name}}
 	}
 
 	manifest := resize(s.load, SimManifest{

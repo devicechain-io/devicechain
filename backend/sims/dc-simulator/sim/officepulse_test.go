@@ -44,8 +44,8 @@ func officeCrosses(readings []map[string]float64, key string, threshold float64)
 }
 
 func TestOfficepulseOnlyTheStoryRoomsCrossTheirRules(t *testing.T) {
-	poorAir := map[string]bool{"op-room-203": true}
-	tooHot := map[string]bool{"op-room-201": true}
+	poorAir := map[string]bool{"office-meeting-room-3": true}
+	tooHot := map[string]bool{"office-open-plan-b": true}
 	for _, r := range officeRooms() {
 		sweep := officeSweep(r, 1)
 		above, below := officeCrosses(sweep, OfficepulseCO2Key, OfficepulseCO2PoorPPM)
@@ -74,8 +74,8 @@ func TestOfficepulseAlarmsLastLongEnoughToWatch(t *testing.T) {
 		token, key string
 		threshold  float64
 	}{
-		{"op-room-203", OfficepulseCO2Key, OfficepulseCO2PoorPPM},
-		{"op-room-201", OfficepulseTemperatureKey, OfficepulseTooHotC},
+		{"office-meeting-room-3", OfficepulseCO2Key, OfficepulseCO2PoorPPM},
+		{"office-open-plan-b", OfficepulseTemperatureKey, OfficepulseTooHotC},
 	} {
 		for _, r := range officeRooms() {
 			if r.token != tc.token {

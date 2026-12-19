@@ -435,36 +435,50 @@ describe('the officepulse board', () => {
   });
 
   it('says in words what each reading means, and lets a viewer narrow and open the alarms', () => {
-    for (const id of ['op-room-temp', 'op-room-air', 'op-room-humidity']) {
+    for (const id of ['op-room-temp', 'op-room-air']) {
       expect(widget(id).options?.showBandLabel, `${id} prints no band`).toBe(true);
     }
     expect(widget('op-alarms').options).toMatchObject({ viewerFilters: true, selectionTarget: 'room' });
   });
 
-  it('opens a room from the floor: a table row picks the room slot, which hangs off the floor', () => {
+  it('opens a room from a row: a table row picks the room slot, and there is no picker to spend a row on', () => {
     expect(widget('op-rooms').options?.selectionTarget).toBe('room');
     const room = def().slots?.room;
     expect(room?.type).toBe('device');
-    expect(room?.scope).toEqual({ parent: 'floor', strategy: 'manual' });
-    expect(def().slots?.floor?.candidates).toEqual({ areaType: 'op-floor' });
+    expect(room?.scope).toBeUndefined();
+    expect(def().widgets.some((w) => w.type === 'entity-selector')).toBe(false);
   });
 
-  it('puts a dot for every room on its floor plan, each reading that room', () => {
-    for (const id of ['op-plan-1', 'op-plan-2']) {
-      const spots = widget(id).options?.hotspots as Array<Record<string, unknown>>;
-      expect(spots.length).toBe(4);
-      for (const spot of spots) {
-        expect(spot.deviceToken).toMatch(/^op-room-\d{3}$/);
-        expect(spot.measurement).toBe('co2');
-      }
+  it('draws one plan with a dot for every room, each reading that room', () => {
+    const spots = widget('op-plan').options?.hotspots as Array<Record<string, unknown>>;
+    expect(spots.length).toBe(8);
+    for (const spot of spots) {
+      expect(spot.deviceToken).toMatch(/^office-/);
+      expect(spot.measurement).toBe('co2');
     }
+  });
+
+  it('shows no internal token as a title, and gives wide screens their own whole arrangement', () => {
+    for (const w of def().widgets) {
+      expect(String(w.options?.title ?? ''), w.id).not.toMatch(/\bop-|_kwh|_l\b/);
+      expect(w.layout.wide, `${w.id} has no wide placement`).toBeDefined();
+    }
+    expect(def().canvas.breakpoints.wide).toBeGreaterThan(0);
+    const rows = (bp: string) => Math.max(...def().widgets.map((w) => {
+      const p = (w.layout[bp] ?? w.layout.base) as { row?: number; rows?: number };
+      return (p.row ?? 0) + (p.rows ?? 0);
+    }));
+    expect(rows('base')).toBeLessThanOrEqual(13);
+    expect(rows('wide')).toBeLessThanOrEqual(rows('base'));
+    expect(widget('op-rooms').layout.wide).not.toEqual(widget('op-rooms').layout.base);
   });
 
   // The negative control: the same gate the generic block above uses, fed the board with one
   // planted defect each, must name it.
   it('fails the option gate on an option no widget reads, and on a wrong type', () => {
-    const issues = (mutate: (board: Record<string, unknown>) => void) => {
-      const board = JSON.parse(JSON.stringify(raw(OFFICEPULSE))) as { widgets: Array<{ id: string; options: Record<string, unknown> }> };
+    type OfficeBoard = { widgets: Array<{ id: string; options: Record<string, unknown> }> };
+    const issues = (mutate: (board: OfficeBoard) => void) => {
+      const board = JSON.parse(JSON.stringify(raw(OFFICEPULSE))) as OfficeBoard;
       mutate(board);
       return validateDefinitionOptions(parseDashboardDefinition(board)).map((issue) => `${issue.widgetId}:${issue.key}`);
     };

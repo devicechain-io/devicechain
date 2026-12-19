@@ -166,7 +166,6 @@ func officeBoardProblems(m SimManifest, definition string) []string {
 			}
 		}
 		if spots, ok := w.Options["hotspots"].([]any); ok {
-			floor := floorOfPlan(w.ID)
 			for _, sp := range spots {
 				h := sp.(map[string]any)
 				token, _ := h["deviceToken"].(string)
@@ -177,6 +176,14 @@ func officeBoardProblems(m SimManifest, definition string) []string {
 				}
 				if mm, _ := h["measurement"].(string); !declared[profileOf[d.DeviceTypeToken]][mm] {
 					addf("%s: the dot for %s reads %q, which its profile does not declare", w.ID, token, mm)
+				}
+				// the plan stacks the floors: the floor a dot sits on is the one whose band holds its y
+				y, _ := h["y"].(float64)
+				floor := ""
+				for i, f := range officePlanFloors() {
+					if y*officePlanH >= f.y && y*officePlanH < f.y+officePlanFloorH {
+						floor = []string{OfficepulseFloorGround, OfficepulseFloorFirst}[i]
+					}
 				}
 				onFloor := false
 				for _, a := range d.Assignments {
@@ -202,17 +209,6 @@ func officeBoardProblems(m SimManifest, definition string) []string {
 	}
 	sort.Strings(problems)
 	return problems
-}
-
-// floorOfPlan names the floor a plan widget draws, from its id (op-plan-1 is the ground floor).
-func floorOfPlan(id string) string {
-	switch id {
-	case "op-plan-1":
-		return OfficepulseFloorGround
-	case "op-plan-2":
-		return OfficepulseFloorFirst
-	}
-	return ""
 }
 
 func officeBoard(t *testing.T) (SimManifest, string) {
@@ -246,8 +242,8 @@ func TestOfficepulseBoardCheckerFailsOnEachPlantedDefect(t *testing.T) {
 		name, from, to, want string
 	}{
 		{"a misspelled measurement", `"measurement":"co2"`, `"measurement":"co2_ppm"`, "co2_ppm"},
-		{"a card bound to a device that is not there", `"deviceToken":"op-meter-water"`, `"deviceToken":"op-meter-wxter"`, "op-meter-wxter"},
-		{"a dot drawn on the wrong floor", `"deviceToken":"op-room-101"`, `"deviceToken":"op-room-201"`, "a floor the room is not on"},
+		{"a card bound to a device that is not there", `"deviceToken":"office-water-meter"`, `"deviceToken":"op-meter-wxter"`, "op-meter-wxter"},
+		{"a dot drawn on the wrong floor", `"deviceToken":"office-reception"`, `"deviceToken":"office-open-plan-b"`, "a floor the room is not on"},
 		{"a selection into a slot nobody declared", `"selectionTarget":"room"`, `"selectionTarget":"rooom"`, "undeclared slot"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -301,7 +297,7 @@ func TestOfficepulseBoardCarriesTheStory(t *testing.T) {
 	if opts["op-rooms"]["selectionTarget"] != "room" {
 		t.Errorf("a row of the rooms table does not pick the room: %v", opts["op-rooms"])
 	}
-	for _, id := range []string{"op-room-temp", "op-room-air", "op-room-humidity"} {
+	for _, id := range []string{"op-room-temp", "op-room-air"} {
 		if opts[id]["showBandLabel"] != true {
 			t.Errorf("%s does not say in words what its band is", id)
 		}
