@@ -456,9 +456,52 @@ offline_controls() {
   shell_selftest
 }
 
+# A planted follower that dies after one record, as the real one did after four hours. Without the
+# reconnect the copy holds one record however long it runs; with it, the copy keeps growing, every
+# restart reaches back over the gap, and stopping the group stops the loop and its follower.
+follower_selftest() {
+  local d="$1" log="$1/follower.log" seen="$1/follower.since" n why
+  # shellcheck disable=SC2329 # run as the follower command
+  dying_follower() { printf 'record\n'; printf '%s\n' "${1#--since=}" >>"$seen"; }
+  : >"$seen"
+  : >"$log"
+  dying_follower --since=60s >>"$log" # the rig before the fix: one stream, then nothing
+  n="$(wc -l <"$log")"
+  ((n == 1)) || fail "follower: the planted follower did not die after one record"
+  red "no reconnect: the copy holds $n record and never grows"
+  : >"$seen"
+  : >"$log"
+  FOLLOW_FIRST_SINCE=60 FOLLOW_OVERLAP=30 start_bg "$log" follow_reconnect 0.2 dying_follower
+  local pid="$last_bg" i
+  for ((i = 0; i < 50; i++)); do
+    (($(wc -l <"$log") >= 4)) && break
+    sleep 0.2
+  done
+  n="$(wc -l <"$log")"
+  stop_group "$pid"
+  ((n >= 4)) || fail "follower: the reconnecting follower grew the copy to only $n records"
+  [[ "$(sed -n 1p "$seen")" == 60s ]] || fail "follower: the first stream did not start from FOLLOW_FIRST_SINCE"
+  while read -r i; do
+    [[ "$i" == 60s ]] || { ((${i%s} >= 30)) || fail "follower: a restart reached back only $i, under the overlap, so a gap is possible"; }
+  done <"$seen"
+  kill -0 "$pid" 2>/dev/null && fail "follower: the follower outlived stop_group"
+  local before
+  before="$(wc -l <"$log")"
+  sleep 0.6
+  [[ "$(wc -l <"$log")" == "$before" ]] || fail "follower: the copy kept growing after the rig stopped it"
+  pass "follower: a follower that dies is run again from before its last record, and stops with the rig ($n records)"
+  : >"$log"
+  [[ -z "$(callout_log_stale "$log" "$(($(date +%s) + 10))" 300)" ]] || fail "follower: a fresh copy was called stale"
+  why="$(callout_log_stale "$log" "$(($(date +%s) + 3600))" 300)"
+  [[ "$why" == *"OWN COPY OF THE SERVICE LOG IS STALE"* ]] || fail "follower: a copy an hour old was not called stale"
+  red "a stale copy -> $why"
+  [[ "$(callout_log_stale "$d/absent" "$(date +%s)" 300)" == *"no copy"* ]] || fail "follower: a missing copy was not named"
+}
+
 shell_selftest() {
   local d="$state_dir/judge" out
   mkdir -p "$d"
+  follower_selftest "$d"
   printf '%s\n' '{"invariants":[{"name":"east-quay-hold","passed":true},{"name":"flood-escalates","passed":true},{"name":"backfill-stored","passed":true}]}' >"$d/green.json"
   printf '%s\n' '{"invariants":[{"name":"flood-escalates","passed":false,"detail":"x"},{"name":"backfill-stored","passed":true}]}' >"$d/flood-red.json"
   printf '%s\n' '{"noVerdict":"the day never started"}' >"$d/none.json"
@@ -819,6 +862,36 @@ start_bg() { # start_bg <log> <command...>; leaves the pid (= its process group)
   "$@" </dev/null >"$log" 2>&1 &
   last_bg="$!"
   set +m
+}
+# follow_reconnect <pause-seconds> <command...>: run a log follower, and run it again whenever it ends.
+# One `kubectl logs --follow` does not last a whole run: the stream ended exactly four hours after it began
+# (a kubelet stream limit is the likely cause), and a judge that reads the copy then finds no record of what
+# happened after. Each run of the command gets --since=<N>s appended, N reaching back past the moment the last
+# stream ended by FOLLOW_OVERLAP seconds, so a record is read twice rather than missed (the readers of these
+# logs count a repeated record harmlessly; a missing one they cannot supply). The first run uses
+# FOLLOW_FIRST_SINCE. It ends with its process group, which stop_group terminates.
+FOLLOW_OVERLAP="${DC_HPRIG_FOLLOW_OVERLAP:-30}"
+FOLLOW_FIRST_SINCE="${DC_HPRIG_FOLLOW_FIRST_SINCE:-60}"
+follow_reconnect() {
+  local pause="$1" since="$FOLLOW_FIRST_SINCE" ended
+  shift
+  while :; do
+    "$@" "--since=${since}s" || true
+    ended="$(date +%s)"
+    sleep "$pause"
+    since=$(($(date +%s) - ended + FOLLOW_OVERLAP))
+  done
+}
+# callout_log_stale <file> <now> <limit-seconds>: prints why when the rig's copy of the log stopped growing
+# long before the check, and is silent otherwise. Judged by the copy's last write, which is its last record.
+callout_log_stale() {
+  local f="$1" now="$2" limit="$3" last
+  last="$(stat -c %Y "$f" 2>/dev/null)" || { printf 'the rig has no copy of the service log at %s' "$f"; return 0; }
+  if ((now - last > limit)); then
+    printf "THE RIG'S OWN COPY OF THE SERVICE LOG IS STALE, not necessarily the product at fault: %s last grew %ds before this check (limit %ds), so its follower stopped. Judgements that read it (certificate rejections) are void; read the pod logs directly" \
+      "$f" "$((now - last))" "$limit"
+  fi
+  return 0
 }
 stop_group() { # stop_group <pid...>: TERM each process group, then reap its leader
   local p
@@ -1258,7 +1331,7 @@ run_batch() {
     vpids+=("$last_bg")
   done
 
-  local bad=0 rc why idx=0
+  local bad=0 rc why idx=0 stale
   for s in "${sims[@]}"; do
     IFS='|' read -r sname port want_inv hsp <<<"$s"
     rc=0
@@ -1282,6 +1355,8 @@ run_batch() {
     else
       printf '    FAIL %s: %s (see %s)\n' "$sname" "$why" "$state_dir/$sname.verify.log" >&2
       bad=1
+      stale="$(callout_log_stale "$auth_log" "$(date +%s)" "${DC_HPRIG_CALLOUT_STALE:-300}")"
+      [[ -z "$stale" ]] || printf '    NOTE %s\n' "$stale" >&2
     fi
   done
 
@@ -1314,8 +1389,8 @@ cmd_run() {
   local auth_selector auth_log="$state_dir/auth-callout.jsonl"
   auth_selector="$(k -n "$namespace" get deployment device-management -o json | jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')"
   [[ -n "$auth_selector" ]] || fail "S6: no device-management pod selector"
-  start_bg "$auth_log" k -n "$namespace" logs -l "$auth_selector" --all-containers=true \
-    --max-log-requests=50 --since=1m --follow=true --prefix=false
+  start_bg "$auth_log" follow_reconnect "${DC_HPRIG_FOLLOW_PAUSE:-3}" kubectl --kubeconfig "$kubeconfig" --context "$kube_context" \
+    -n "$namespace" logs -l "$auth_selector" --all-containers=true --max-log-requests=50 --follow=true --prefix=false
   aux_pids+=("$last_bg")
 
   local selected_runs=() r name plan why b batches=()

@@ -9647,7 +9647,7 @@ STUB
     fail "accepted a mismatched release CLI or a release CLI in build mode"
   fi
   DC_V118_TARGET_DCCTL=/missing DC_UPGRADE_CANDIDATE=invalid DC_UPGRADE_RIG_BULKROLL=invalid \
-    bash "$repo_root/hack/upgrade-rig.sh" --self-test bulkroll
+    bash "$repo_root/hack/upgrade-rig.sh" --self-test unscoped
 )
 
 # Exercise the same Kubernetes-status census and Actions output used by both jobs.
