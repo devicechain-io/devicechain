@@ -100,6 +100,27 @@ proveedor para la versión de destino.
 
 Solo puede ejecutarse un gestor de flota por clúster.
 
+## Publicar la consola del proveedor {#provider-console}
+
+El inicio de sesión desde el navegador es opcional. Usa Helm para desplegar el proveedor.
+Prepara el servicio de identidad dedicado, el cliente registrado, los Secrets de confianza
+y de sesión y el digest de la imagen firmada de la interfaz. El emisor debe estar
+accesible durante la instalación. En el espacio de nombres de la versión, configura el
+Gateway `fleet-login-gateway` con un listener TLS en modo passthrough llamado
+`fleet-console`. No publiques el dominio de la consola en otras rutas.
+
+1. Configura `origin`, `clientId` y `frontendDigest` en `provider.console`. Deja
+   `replicasReady` en `false`. Espera a que terminen los despliegues de identidad y del
+   proveedor. Comprueba que cada réplica del proveedor responde con HTTP 204 a una
+   solicitud anónima `GET /auth/session`.
+2. En una segunda actualización, establece `provider.console.replicasReady` en `true`
+   para publicar la TLSRoute. Comprueba que el Gateway la ha aceptado e inicia sesión.
+
+Si usas un emisor externo, registra el origen exacto de la consola seguido de
+`/auth/callback/external`. El arranque no verifica el registro remoto. Prueba el inicio
+de sesión externo antes de depender de él. Si el emisor rechaza al cliente, usa el código
+de error de la página de inicio de sesión para revisar el ID del cliente y la URI de redirección.
+
 ## Desinstalar {#uninstall}
 
 ```bash

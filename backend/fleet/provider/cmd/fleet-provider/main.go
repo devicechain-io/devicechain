@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -37,51 +38,64 @@ type clusterReader struct {
 }
 
 func main() {
-	if err := serve(); err != nil {
+	if err := serve(serverRuntime{
+		open: openDatabase, listen: (*http.Server).ListenAndServeTLS,
+		assets: os.DirFS("/srv/fleet"), trust: os.DirFS("/etc/fleet-provider/trust"),
+		standingURL: "https://devicechain-fleet-identity:9443",
+	}); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func serve() error {
+type serverRuntime struct {
+	open          func(string) (*gorm.DB, func(), error)
+	listen        func(*http.Server, string, string) error
+	assets, trust fs.FS
+	standingURL   string
+}
+
+func openDatabase(dsn string) (*gorm.DB, func(), error) {
+	connConfig, err := parseFleetDBConfig(dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	pool := stdlib.OpenDB(*connConfig)
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		pool.Close()
+		return nil, nil, errors.New("opening the fleet database failed")
+	}
+	return db, func() { pool.Close() }, nil
+}
+
+func serve(runtime serverRuntime) error {
 	issuer := os.Getenv("DC_PROVIDER_ISSUER")
 	release, dsn := os.Getenv("DC_PROVIDER_RELEASE"), os.Getenv("DC_PROVIDER_DB_DSN")
 	cert, key := os.Getenv("DC_PROVIDER_TLS_CERT"), os.Getenv("DC_PROVIDER_TLS_KEY")
 	if issuer == "" || release == "" || dsn == "" || cert == "" || key == "" {
 		return errors.New("provider issuer, release, database and TLS settings are required")
 	}
-	pem, err := os.ReadFile(os.Getenv("DC_PROVIDER_AUTH_PUBLIC_KEY"))
+	validator, err := apiValidator()
 	if err != nil {
-		return errors.New("reading the provider token verification key failed")
-	}
-	if string(pem) == provider.PendingIdentityTrust {
-		return errors.New("provider identity activation refused: Fleet browser sign-in and key trust are unavailable in this build")
-	}
-	validator, err := auth.NewValidatorFromPEM(pem)
-	if err != nil {
-		return errors.New("invalid provider token verification key")
+		return err
 	}
 	adoptionKeys, err := loadAdoptionKeys()
 	if err != nil {
 		return err
 	}
-	connConfig, err := parseFleetDBConfig(dsn)
+	db, closeDB, err := runtime.open(dsn)
 	if err != nil {
 		return err
 	}
-	pool := stdlib.OpenDB(*connConfig)
-	defer pool.Close()
-	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		return errors.New("opening the fleet database failed")
-	}
+	defer closeDB()
 	store := provider.NewPostgresStore(db).WithAdoptionKeys(adoptionKeys)
-	handler, err := provider.NewReleaseHandler(store, validator.ValidateIdentity, issuer, release, 3*pollInterval)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handler, err := packagedHandler(ctx, db, store, validator, issuer, release, runtime.assets, runtime.trust, runtime.standingURL)
 	if err != nil {
 		return err
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	launch := func(target clusterReader, reader client.Reader) {
 		go observeCluster(ctx, store, target, reader)
 	}
@@ -96,7 +110,7 @@ func serve() error {
 		Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
 	}
-	return server.ListenAndServeTLS(cert, key)
+	return runtime.listen(server, cert, key)
 }
 
 func parseFleetDBConfig(dsn string) (*pgx.ConnConfig, error) {
@@ -204,4 +218,28 @@ func observeCluster(ctx context.Context, store *provider.PostgresStore, target c
 		case <-tick.C:
 		}
 	}
+}
+
+func apiValidator() (*auth.Validator, error) {
+	_, console := os.LookupEnv("DC_PROVIDER_ORIGIN")
+	var validator *auth.Validator
+	if !console {
+		for _, name := range []string{"DC_PROVIDER_SESSION_KEY", "DC_PROVIDER_PREVIOUS_KEY", "DC_PROVIDER_STANDING", "DC_PROVIDER_OIDC_CLIENT_ID", "DC_PROVIDER_EXTERNAL_ISSUER", "DC_PROVIDER_EXTERNAL_CLIENT_ID"} {
+			if _, set := os.LookupEnv(name); set {
+				return nil, errors.New("partial console configuration: DC_PROVIDER_ORIGIN is required")
+			}
+		}
+		pem, err := os.ReadFile(os.Getenv("DC_PROVIDER_AUTH_PUBLIC_KEY"))
+		if err != nil {
+			return nil, errors.New("reading the provider token verification key failed")
+		}
+		if string(pem) == provider.PendingIdentityTrust {
+			return nil, errors.New("provider identity requires browser sign-in and key trust configuration")
+		}
+		validator, err = auth.NewValidatorFromPEM(pem)
+		if err != nil {
+			return nil, errors.New("invalid provider token verification key")
+		}
+	}
+	return validator, nil
 }
