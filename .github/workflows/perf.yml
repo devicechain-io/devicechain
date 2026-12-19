@@ -17,8 +17,8 @@
 #   decoder   backend/core/payloaddecode: the paired timing gate against Cut A's flatten, its planted-slow-native
 #             control, the tracker overhead and the ns-per-declared-cost check.
 #   cache     backend/core/messaging: a bypassed read returns within 5 ms.
-#   settlement  device-management: the reconciler's settlement throughput backstops (scalar 450/s,
-#             keyed 380/s) on real PostgreSQL.
+#   settlement  device-management: scalar and keyed settlement throughput against a pinned
+#             reference on the same runner and PostgreSQL server.
 #
 # ZERO TESTS CANNOT PASS. Each group pipes `go test -json` through hack/check-perf-count.sh, which names the
 # tests it expects and fails when one did not run and pass (a mistyped tag compiles nothing and prints
@@ -30,8 +30,7 @@
 # verdict returns the SHA that unlocks the release guard. As with other nightlies, a red
 # run is the alert: GitHub emails the maintainer when a scheduled workflow fails on the default branch,
 # the `perf lane verdict` job below turns any red group into one named error, and the raw `go test -json` stream is
-# kept as an artifact. A red night with no code change is first a question about the host (a hosted 4-vCPU
-# runner): rerun before chasing it.
+# kept as an artifact. Settlement logs include the raw rates and the candidate/reference ratio.
 name: perf
 
 on:
@@ -134,10 +133,29 @@ jobs:
           cache: true
       - name: go mod download
         run: hack/go-mod-download.sh --workspace
+      - name: Check out the settlement reference
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Advance this deliberately when rebaselining settlement throughput.
+          ref: 0b9170e1a5018c22369c45080132e7a54596b9b0
+          path: .settlement-reference
+          persist-credentials: false
+      - name: Build the settlement reference
+        working-directory: backend/services/device-management
+        run: |
+          set -euo pipefail
+          ref="$GITHUB_WORKSPACE/.settlement-reference/backend/services/device-management"
+          # Both binaries use the same measurement harness and their own settlement implementation.
+          cp model/{a0_fleet_settlement_rate_test.go,fleet_settlement_perf_test.go} "$ref/model/"
+          cd "$ref"
+          go test -c -tags 'integration perf' -p 1 \
+            -ldflags '-X github.com/devicechain-io/dc-device-management/model.settlementReferenceMode=1' \
+            -o "$RUNNER_TEMP/settlement-reference.test" ./model/
       - name: Settlement throughput backstops
         working-directory: backend/services/device-management
         run: |
           set -o pipefail
+          export DC_SETTLEMENT_PERF_REFERENCE="$RUNNER_TEMP/settlement-reference.test"
           expected=(TestSettlementSustainsFiveHundredPerSecondOnPostgres)
           python3 "$GITHUB_WORKSPACE/hack/ci-test-inventory.py" perf github.com/devicechain-io/dc-device-management/model integration "${expected[@]}"
           go test -tags 'integration perf' -count=1 -p 1 -timeout 30m -json \
