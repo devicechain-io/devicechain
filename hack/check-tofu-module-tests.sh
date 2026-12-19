@@ -114,8 +114,15 @@ for m in "${suites[@]}"; do
     echo '}'
   } >"$override"
   if ! (cd "$work/modules/$m" && "$repo_root/hack/ci-retry.sh" "$TF" init -backend=false -input=false >/dev/null &&
-    "$TF" test -no-color); then
+    { "$TF" test -no-color >"$work/test-$m.log" 2>&1 && status=0 || status=$?; cat "$work/test-$m.log"; exit "$status"; }); then
     echo "FAIL: $m" >&2
+    rc=1
+  fi
+  # A refusal whose message names a sensitive value is never printed: OpenTofu says only
+  # "Error message refers to sensitive values" as a WARNING, and `expect_failures` still passes, so
+  # the operator would be refused with no reason. Treat the warning as a failure.
+  if grep -qs 'Error message refers to sensitive values' "$work/test-$m.log"; then
+    echo "FAIL: $m has a precondition or validation whose error message refers to a sensitive value, so OpenTofu never prints it" >&2
     rc=1
   fi
 done

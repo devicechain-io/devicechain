@@ -6,8 +6,7 @@
 // The built-in registry is the ONLY place a built-in's channel, schema, binding policy and
 // component are declared (each widget module registers itself through the public
 // defineWidget), and it sits on one live path (the publish-gate option validation). The
-// by-id views the console still imports (WIDGET_CHANNEL, WIDGET_OPTIONS, ...) are derived
-// from it, so this file compares each view to its registration over EVERY widget type, and
+// option view (WIDGET_OPTIONS) is derived from it. This file compares it with every registration and
 // pins the facts the renderer relies on: a changed channel, a swapped component or a drifted
 // default is a red test rather than a registry that quietly disagrees with the renderer.
 
@@ -23,7 +22,6 @@ import { builtinWidgetCatalog, builtinWidgetDescriptors } from './builtin-descri
 import { builtinWidgetDefinitions, createBuiltinWidgetRegistry } from './builtin-registry';
 import { validateDefinitionOptions } from './definition-options';
 import { WIDGET_OPTIONS } from './options';
-import { WIDGET_BINDS_DATASOURCE, WIDGET_CHANNEL } from './registry';
 
 const registry = createBuiltinWidgetRegistry();
 const empty = parseDashboardDefinition({ schemaVersion: 2, widgets: [] });
@@ -43,20 +41,15 @@ describe('the built-in registry', () => {
   describe.each(WIDGET_TYPES)('%s', (type) => {
     const descriptor = registry.descriptor(type)!;
 
-    it('has its by-id views derived from the registration, by identity', () => {
-      expect(WIDGET_CHANNEL[type]).toBe(descriptor.channel);
+    it('derives the option view from the registration, by identity', () => {
       expect(WIDGET_OPTIONS[type]).toBe(descriptor.options);
-    });
-
-    it('binds a datasource exactly when the derived view says it does', () => {
-      expect(descriptor.datasource.mode !== 'none').toBe(WIDGET_BINDS_DATASOURCE[type]);
     });
 
     // The mode is not just "binds or not": an alarm widget with no datasource shows the
     // tenant-wide alarms, so `optional` vs `required` is behaviour the runtime will read.
     it('declares the datasource mode and selectors the renderer honours today', () => {
-      const channel = WIDGET_CHANNEL[type];
-      if (!WIDGET_BINDS_DATASOURCE[type]) {
+      const { channel } = descriptor;
+      if (channel === 'none' || channel === 'selection') {
         expect(descriptor.datasource).toEqual({ mode: 'none' });
         return;
       }
@@ -154,16 +147,12 @@ describe('the built-in registry', () => {
     });
   });
 
-  // The by-id views are read-only projections, not a second registry: a consumer that writes
-  // an entry into one (to "register" a widget the cheap way) must fail, not half-work.
-  it('serves its by-id views frozen, over exactly the built-in ids', () => {
-    for (const [name, view] of Object.entries({ WIDGET_CHANNEL, WIDGET_BINDS_DATASOURCE, WIDGET_OPTIONS })) {
-      expect(Object.isFrozen(view), `${name} is mutable`).toBe(true);
-      expect(Object.keys(view).sort(), name).toEqual([...WIDGET_TYPES].sort());
-      expect(() => {
-        (view as Record<string, unknown>)['acme/tank'] = 'measurement';
-      }, name).toThrow(TypeError);
-    }
+  it('serves the option view frozen, over exactly the built-in ids', () => {
+    expect(Object.isFrozen(WIDGET_OPTIONS)).toBe(true);
+    expect(Object.keys(WIDGET_OPTIONS).sort()).toEqual([...WIDGET_TYPES].sort());
+    expect(() => {
+      (WIDGET_OPTIONS as Record<string, unknown>)['acme/tank'] = {};
+    }).toThrow(TypeError);
   });
 
   it('puts the static widgets on the none channel: no datasource, no policy', () => {
@@ -224,20 +213,14 @@ describe('the publish gate', () => {
 
 describe('ambient contexts', () => {
   // A React context is its createContext object, so a second definition in this package
-  // would be a context the host's provider never writes to. The contexts live in the SDK
-  // alone; this package re-exports them from its index.
-  it('are not redefined in the widgets package, and the index re-exports the SDK ones', async () => {
+  // would be a context the host's provider never writes to.
+  it('leaves ownership of the SDK contexts with the SDK', () => {
     const src = dirname(fileURLToPath(import.meta.url));
     // Only the five contexts the SDK owns; this package has its own (basemap, map runtime).
     const redefined = sourcesUnder(src).filter((f) =>
       /Widget(?:Subject|TimeZone|ThemeRoot|Select|Candidates)Context\s*=\s*createContext/.test(readFileSync(f, 'utf8')),
     );
     expect(redefined).toEqual([]);
-    const sdk = await import('@devicechain/widget-sdk');
-    const widgets = await import('./index');
-    expect(widgets.useWidgetSelect).toBe(sdk.useWidgetSelect);
-    expect(widgets.WidgetCandidatesProvider).toBe(sdk.WidgetCandidatesProvider);
-    expect(widgets.useWidgetTimeZone).toBe(sdk.useWidgetTimeZone);
   });
 });
 

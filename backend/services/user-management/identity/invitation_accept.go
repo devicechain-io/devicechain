@@ -54,6 +54,9 @@ var ErrAcceptNeedsOneProof = integrity.NewRefusal(integrity.ClassInvalid,
 // from signing in with the new password) and the identity's memberships, the accepted one
 // now among them.
 func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, identityToken *string) (*IdentityAuth, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	hasPassword := password != nil && *password != ""
 	hasToken := identityToken != nil && *identityToken != ""
 	if hasPassword == hasToken {

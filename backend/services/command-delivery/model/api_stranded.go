@@ -84,6 +84,7 @@ func (api *Api) StrandedSentCommands(ctx context.Context, cursor StrandedCursor,
 	found := make([]*Command, 0)
 	q := api.RDB.DB(ctx).
 		Where("status = ? AND sent_time IS NOT NULL AND sent_time < ?", CommandSent.String(), olderThan)
+	q = api.withoutOutstanding(ctx, q)
 	if !cursor.AtStart() {
 		// Spelled out rather than as a row-value comparison ((sent_time, id) > (?, ?)),
 		// which Postgres supports and the SQLite the unit tests run on does not

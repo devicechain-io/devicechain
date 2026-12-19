@@ -87,8 +87,7 @@ on:
     branches: [main, 'release-*-lts']
     types: [opened, synchronize, reopened, ready_for_review]
 
-  # The merge queue's batch commit (main plus the queued pull requests). Not a pull
-  # request, so the scope job runs the drill unconditionally: once per batch.
+  # Scope uses the whole batch diff. PR draft and label state do not defer this check.
   merge_group:
     types: [checks_requested]
 
@@ -165,8 +164,8 @@ jobs:
   # Is the expensive job warranted?
   # ---------------------------------------------------------------------------
   # Cheap by construction: a checkout and a python regex match, about fifteen seconds,
-  # so that the eight-minute job below is entered only when something in the pull
-  # request can change what an existing instance holds or how it is read.
+  # so that the drill runs only when the PR or merge group can change what an
+  # existing instance holds or how it is read.
   #
   # 🔴 EVERY UNCERTAINTY HERE RESOLVES TO `run=true`, and the asymmetry is the whole
   # design. Running the drill when it was not needed costs eight minutes. NOT running
@@ -194,11 +193,13 @@ jobs:
       run: ${{ steps.decide.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
 
       - name: Download fault tests
         run: python3 -I hack/test-ci-downloads.py
 
-      - name: Can anything in this pull request change what an instance holds?
+      - name: Can this change what an instance holds?
         id: decide
         env:
           GH_TOKEN: ${{ github.token }}
@@ -206,11 +207,29 @@ jobs:
           EVENT: ${{ github.event_name }}
           CALL_BUILD: ${{ inputs.build }}
           PAYLOAD_DRAFT: ${{ github.event.pull_request.draft }}
+          MERGE_HEAD: ${{ github.event.merge_group.head_sha }}
+          MERGE_REF: ${{ github.event.merge_group.base_ref }}
         run: |
           set -euo pipefail
 
-          # A reusable call inherits its caller's event but always has the
-          # defaulted build input. Neither calls nor merge groups may defer.
+          # A reusable call inherits its caller's event and has a defaulted build
+          # input. A direct merge-group run consults paths before any PR logic.
+          if [ "$EVENT" = merge_group ] && [ -z "${CALL_BUILD:-}" ]; then
+            # Scope on everything in the group that is not on the target branch yet, NOT on
+            # base_sha (the previous queue entry): see match_merge_group for why. Refresh the
+            # branch right before; if that fails the drill runs.
+            branch="${MERGE_REF#refs/heads/}"
+            if [[ "$MERGE_REF" == refs/heads/?* ]] &&
+               git fetch --no-tags --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch"; then
+              decision="$(hack/check-upgrade-gate-paths.sh --match-merge-group "$MERGE_HEAD" "refs/remotes/origin/$branch")" || decision=run=true
+            else
+              echo "::warning::could not refresh the target branch; running the drill"
+              decision=run=true
+            fi
+            echo "$decision" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           if [ "$EVENT" != pull_request ] || [ -z "${PR:-}" ] || [ -n "${CALL_BUILD:-}" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0

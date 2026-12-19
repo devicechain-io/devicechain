@@ -25,7 +25,7 @@ export function readingStrings() {
   return language === 'es' || language === 'zh' || language === 'de' ? READING_STRINGS[language] : READING_STRINGS.en;
 }
 
-function useBoardRead(hub: WidgetDataSource, key: string, active: boolean) {
+export function useBoardRead(hub: WidgetDataSource, key: string, active: boolean) {
   const [refresh, setRefresh] = useState(0);
   const watch = useRef<ReturnType<BoardRefresh['watch']> | undefined>(undefined);
   useEffect(() => {

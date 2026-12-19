@@ -752,7 +752,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     const groups = await this.resolveDevices(datasource);
     const reads = groups.flatMap((g) =>
       (g.names.size ? [...g.names] : [undefined]).map((name) =>
-        gql(EVENT_AREA, BUCKETED_MEASUREMENTS, { criteria: { deviceToken: g.deviceToken, name, ...window } }),
+        this.seedLimiter(() => gql(EVENT_AREA, BUCKETED_MEASUREMENTS, { criteria: { deviceToken: g.deviceToken, name, ...window } })),
       ),
     );
     return (await Promise.all(reads)).flatMap((r) => r.bucketedMeasurements);

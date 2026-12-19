@@ -221,6 +221,15 @@ func WithDispatchRoute(ctx context.Context, route string) context.Context {
 	return context.WithValue(ctx, dispatchRouteKey{}, route)
 }
 
+// Only a verified reservation path supplies this private transaction participant.
+// Legacy callers have no participant and cannot win an enforcing claim.
+type dispatchClaim interface {
+	lock(*gorm.DB) error
+	observe(*gorm.DB, Command) error
+	persist(*gorm.DB, Command, string, *controljournal.Row) error
+}
+type dispatchClaimKey struct{}
+
 type dispatchCapture struct {
 	admission   *controljournal.Row
 	placement   rdb.EvidencePlacement
@@ -333,12 +342,21 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		result := q.Updates(updates)
 		return result.RowsAffected == 1, result.Error
 	}
+	participant, _ := q.Statement.Context.Value(dispatchClaimKey{}).(dispatchClaim)
 	var won bool
 	err := q.Transaction(func(claim *gorm.DB) error {
 		tx := claim.Session(&gorm.Session{NewDB: true})
+		if participant != nil {
+			if err := participant.lock(tx); err != nil {
+				return err
+			}
+		}
 		active, err := api.commandActivation(tx)
 		if err != nil {
 			return err
+		}
+		if (participant != nil) != active.Verified {
+			return errControlDeferred
 		}
 		if active.Verified {
 			var cmd Command
@@ -346,17 +364,21 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			if read.Error != nil || read.RowsAffected != 1 {
 				return read.Error
 			}
+			if err := participant.observe(tx, cmd); err != nil {
+				return err
+			}
 			row, err := api.dispatchAdmission(tx, &cmd, active, nil)
 			if err != nil {
 				return err
 			}
-			// Bind this transaction's authorization to the exact next nonce.
-			// Legacy writers cannot claim using another pod's durable verdict.
+			nonce, ok := updates["dispatch_nonce"].(sql.NullString)
+			if !ok || !nonce.Valid || nonce.String == "" {
+				return errControlDeferred
+			}
+			if err := participant.persist(tx, cmd, nonce.String, row); err != nil {
+				return err
+			}
 			if tx.Dialector.Name() == "postgres" {
-				nonce, ok := updates["dispatch_nonce"].(sql.NullString)
-				if !ok || !nonce.Valid || nonce.String == "" {
-					return errControlDeferred
-				}
 				if err := tx.Exec("SELECT set_config('dc.dispatch_nonce', ?, true)", nonce.String).Error; err != nil {
 					return err
 				}
@@ -375,16 +397,19 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 	return won && err == nil, err
 }
 
+func lockDispatchCoverage(tx *gorm.DB, tenant, device string) error {
+	if tx.Dialector.Name() == "postgres" {
+		return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", tenant, device).Error
+	}
+	return nil
+}
+
 // The asynchronous cache can explain a SHADOW dispatch, but cannot authorize
 // one. Lock the matching durable verdict and check other points on this device
 // too: group membership can change independently of the tenant floor.
 func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Activation, handoff *Command) (*controljournal.Row, error) {
-	// The verdict trigger takes this same transaction lock, including on
-	// first insert. Acquire it before reading any verdict or locking its row.
-	if tx.Dialector.Name() == "postgres" {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", active.Tenant, cmd.DeviceToken).Error; err != nil {
-			return nil, err
-		}
+	if err := lockDispatchCoverage(tx, active.Tenant, cmd.DeviceToken); err != nil {
+		return nil, err
 	}
 	key, floor, err := api.lockedControlFloor(tx, active.Tenant, time.Now())
 	if err != nil {
@@ -407,7 +432,9 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 	}
 	// Only a broker handoff may use either the original claim evidence
 	// or a worker refresh for the exact SENT nonce locked by the caller.
-	if handoff != nil && v.Status == CommandSent.String() {
+	// The original of a confirmation or re-pull is SENT too, under the
+	// nonce it replaced, so the nonce tells the two apart.
+	if handoff != nil && v.Status == CommandSent.String() && v.DispatchNonce == handoff.DispatchNonce {
 		cmd = handoff
 	}
 	current := func(at time.Time) bool {
@@ -451,8 +478,8 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 	}
 }
 
-// CheckDispatchHandoff verifies that the broker envelope still names the
-// winning nonce and that its authorization survived envelope construction.
+// The legacy broker path has no single-use begin. Never treat a current
+// verdict as permission to publish on an enforcing tenant.
 func (api *Api) CheckDispatchHandoff(ctx context.Context, before *Command, nonce string) error {
 	if !api.checksControl() {
 		return nil
@@ -461,6 +488,9 @@ func (api *Api) CheckDispatchHandoff(ctx context.Context, before *Command, nonce
 		active, err := api.commandActivation(tx)
 		if err != nil || !active.Verified {
 			return err
+		}
+		if _, ok := ctx.Value(dispatchClaimKey{}).(dispatchClaim); !ok {
+			return errControlDeferred
 		}
 		var current Command
 		err = tx.Clauses(clause.Locking{Strength: "SHARE"}).

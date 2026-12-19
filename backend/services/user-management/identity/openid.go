@@ -55,14 +55,61 @@ func (m *Manager) RegisterProviderOpenID(ctx context.Context, mux *http.ServeMux
 	}
 	registerOpenIDDiscovery(mux, m.issuerUrl)
 	mux.Handle(AuthorizePath, AuthorizeHandler(op))
-	mux.Handle(TokenPath, TokenHandler(m.AuthenticateClient, op.RedeemAuthorizationCode, nil, nil))
+	mux.Handle(TokenPath, op.tokenHandler())
 	mux.Handle(UserinfoPath, UserinfoHandler(op.validateUserinfo, nil))
 	return nil
 }
 
+// tokenHandler serves the one public client the provider was started with. It compares no
+// password and never challenges for one: PKCE is the client's proof. Anything the sign-in
+// grant does not define is refused before the code is read.
+func (m *providerIssuer) tokenHandler() http.Handler {
+	pinned := func(context.Context, string, string, bool) error { return nil }
+	redeem := TokenHandler(pinned, m.RedeemAuthorizationCode, nil, nil)
+	return BoundRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, maxTokenBodyBytes)
+			if err := r.ParseForm(); err != nil {
+				writeTokenError(w, errInvalidRequest("could not parse request body"))
+				return
+			}
+			if err := m.checkTokenRequest(r); err != nil {
+				writeTokenError(w, err)
+				return
+			}
+		}
+		redeem.ServeHTTP(w, r)
+	}), maxTokenBodyBytes)
+}
+
+func (m *providerIssuer) checkTokenRequest(r *http.Request) *oauthError {
+	for _, values := range r.PostForm {
+		if len(values) != 1 {
+			return errInvalidRequest("duplicate parameter")
+		}
+	}
+	switch r.PostForm.Get("grant_type") {
+	case "authorization_code":
+	case "":
+		return errInvalidRequest("grant_type is required")
+	default:
+		return &oauthError{Code: "unsupported_grant_type", Desc: "authorization_code required", Status: http.StatusBadRequest}
+	}
+	_, _, basic := r.BasicAuth()
+	_, bearer := auth.BearerToken(r.Header)
+	if basic || bearer || r.PostForm.Has("client_secret") ||
+		(r.PostForm.Has("scope") && r.PostForm.Get("scope") != openIDScope) {
+		return errInvalidRequest("public sign-in client required")
+	}
+	if r.PostForm.Get("client_id") != m.clientID {
+		// 400, not 401: a 401 must carry a challenge, and there is no credential to ask for.
+		return &oauthError{Code: "invalid_client", Desc: "unknown client", Status: http.StatusBadRequest}
+	}
+	return nil
+}
+
 func (m *providerIssuer) matches(client *iam.OAuthClient) bool {
-	return client != nil && client.Enabled && client.ClientId == m.clientID && !client.IsConfidential() &&
-		slices.Equal(client.Scopes, []string{openIDScope}) && slices.Equal(client.RedirectURIs, []string{m.callback})
+	return iam.ProviderClient{ClientID: m.clientID, Callback: m.callback}.Matches(client)
 }
 
 func (m *providerIssuer) ResolveAuthorizeClient(ctx context.Context, clientID, redirectURI string) (*iam.OAuthClient, error) {
@@ -109,6 +156,9 @@ func validNonce(s string) bool {
 
 // A tenant's IdP and a tenant-issued invitation password can vouch only for
 // their own tenants. Neither may authenticate a tenant-free console session.
+//
+// What counts is how this session signed in. Links to an external identity provider are not
+// consulted: a realm that holds one does not start (iam.CheckProviderRealm).
 func (m *providerIssuer) openIDIdentity(ctx context.Context, subject IdentitySubject) (*iam.Identity, *sessionRecord, error) {
 	sid, err := uuid.Parse(string(subject.SessionID))
 	if err != nil || sid.String() != string(subject.SessionID) {
@@ -131,7 +181,7 @@ func (m *providerIssuer) openIDIdentity(ctx context.Context, subject IdentitySub
 	if !slices.Equal(session.Amr, auth.AmrPasswordOTP()) && !slices.Equal(session.Amr, auth.AmrPasswordRecovery()) {
 		return nil, nil, errSessionEnded
 	}
-	if session.Anchor.IsZero() || session.MfaAt == nil || session.MfaAt.Before(session.Anchor) || session.MfaAt.After(m.clock()) {
+	if session.Anchor.IsZero() || session.MfaAt == nil || session.MfaAt.Before(session.Anchor) || session.MfaAt.After(m.clock().Add(auth.StepUpClockSkew)) {
 		return nil, nil, errSessionEnded
 	}
 	return id, session, nil
@@ -154,16 +204,8 @@ func (m *providerIssuer) IssueAuthorizationCode(ctx context.Context, client *iam
 	if err != nil {
 		return "", err
 	}
-	// Reserve only after consent. Atomic Create spans replicas and the marker
-	// lives for the session bucket's TTL, independent of code consumption.
-	// Keep client input out of KV subjects and separate from sid and jti keys.
-	digest := sha256.Sum256([]byte(p.ClientID + "\x00" + p.Nonce))
-	if _, err := m.refreshKV.Create(fmt.Sprintf("oidc.nonce.%x", digest), []byte("1")); err != nil {
-		if errors.Is(err, nats.ErrKeyExists) {
-			return "", &authorizeRedirectError{"invalid_request", "nonce already used"}
-		}
-		return "", err
-	}
+	// Save first: a failure here must not spend the nonce. Nobody has seen the code, so
+	// it is harmless until this function returns it.
 	err = m.saveCode(code, AuthorizationCode{
 		Kind:     openIDCodeKind,
 		ClientId: p.ClientID, RedirectURI: p.RedirectURI, CodeChallenge: p.CodeChallenge,
@@ -171,6 +213,17 @@ func (m *providerIssuer) IssueAuthorizationCode(ctx context.Context, client *iam
 		Scope: openIDScope, Nonce: p.Nonce,
 	})
 	if err != nil {
+		return "", err
+	}
+	// Reserve only after consent. Atomic Create spans replicas and the marker
+	// lives for the session bucket's TTL, independent of code consumption.
+	// Keep client input out of KV subjects and separate from sid and jti keys.
+	digest := sha256.Sum256([]byte(p.ClientID + "\x00" + p.Nonce))
+	if _, err := m.refreshKV.Create(fmt.Sprintf("oidc.nonce.%x", digest), []byte("1")); err != nil {
+		_ = m.codesKV.Delete(code) // best effort; it expires on its own
+		if errors.Is(err, nats.ErrKeyExists) {
+			return "", &authorizeRedirectError{"invalid_request", "nonce already used"}
+		}
 		return "", err
 	}
 	return code, nil
@@ -209,8 +262,11 @@ func (m *providerIssuer) RedeemAuthorizationCode(ctx context.Context, code, clie
 	m.mu.RUnlock()
 	now := m.clock()
 	ttl := min(5*time.Minute, m.accessTTL, session.Anchor.Add(m.sessionCeiling()).Sub(now))
-	if key == nil || kid == "" || m.issuerUrl == "" || ttl < time.Second {
+	if key == nil || kid == "" || m.issuerUrl == "" {
 		return nil, errServer(errGrantUnavailable)
+	}
+	if ttl < time.Second {
+		return nil, errInvalidGrant("subject is no longer valid")
 	}
 	// The immutable row identifies an account across password changes. A
 	// replacement with the same email gets a different subject.
