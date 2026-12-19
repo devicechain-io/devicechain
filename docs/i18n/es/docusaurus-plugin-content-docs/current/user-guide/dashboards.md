@@ -595,21 +595,36 @@ mutation {
 
 ## Enlaces públicos de paneles {#public-dashboard-share-links}
 
-Los enlaces públicos de paneles están en Preview en la v1.14. Están disponibles por API y
-desactivados de forma predeterminada. Con `dcctl`, define
-`functionalAreas.dashboard-management.shareLinks.tenants` como una lista YAML de tokens de tenant
-en el archivo de `--values` y aplícalo con `dcctl upgrade --values`. Incluye también los ajustes
-personalizados que ya tengas. Con Helm directamente, también puedes definir
-`DC_DASHBOARD_SHARE_LINK_TENANTS` como una lista separada por comas mediante
-`functionalAreas.dashboard-management.extraEnv`. Antes de activar la función, sigue los
-[requisitos de proxies de confianza y del puerto TCP 8082](../deployment/releases-and-upgrades.md#v1140-before-upgrade).
+Los enlaces públicos de paneles están disponibles a través de la API y desactivados de forma
+predeterminada (`tenants: []`). Antes de habilitarlos para tenants concretos:
+
+- **Lista de tenants permitidos.** Define `functionalAreas.dashboard-management.shareLinks.tenants`
+  como una lista YAML de tokens de tenant. Aplícala con `dcctl upgrade --values` e incluye todos
+  los ajustes que quieras conservar, incluidas las entradas existentes en la lista.
+  Una entrada `DC_DASHBOARD_SHARE_LINK_TENANTS` con valores separados
+  por comas en `functionalAreas.dashboard-management.extraEnv` tiene prioridad sobre la lista YAML.
+- **Proxies de confianza.** Incluye los rangos CIDR del Gateway o controlador de Ingress y de los
+  proxies anteriores que reenvían la dirección del cliente. Dashboard-management necesita estos
+  rangos al arrancar con la función habilitada para aplicar los límites por dirección del visitante.
+  Usa `--trusted-proxies` con `dcctl bootstrap` o `dcctl upgrade`.
+- **Puerto TCP 8082 privado.** Permite que dashboard-management acceda al puerto `internal-share`
+  de device-management y event-management. Con `networkPolicy.enabled`, el chart permite el
+  tráfico a ese puerto desde el espacio de nombres de la instancia. Mantén el puerto privado y
+  deja TCP 8082 fuera de `extraPorts`.
+- **Montaje de la clave raíz.** Dashboard-management monta el Secret `dci-<id>-root-key` y el
+  documento de configuración `instance` completo incluso con la función desactivada. Conserva ambos
+  montajes y mantén la entrada `instance` si administras `dci-<id>-config` directamente. El servicio
+  deriva la clave de firma de los enlaces a partir de la clave raíz de la instancia.
+- **Después de restaurar una copia de seguridad.** Antes de volver a abrir los enlaces, asigna
+  un valor nuevo a `DC_DASHBOARD_SHARE_LINK_EPOCH` (por ejemplo, `2` si era `1`) para invalidar
+  los enlaces de la copia restaurada. Configúralo mediante
+  `functionalAreas.dashboard-management.extraEnv` y aplica el cambio a todos los pods de
+  dashboard-management.
 
 Un administrador del tenant puede crear un enlace de solo lectura para un cliente con el que ya se
 comparte el panel. Cualquiera que tenga el enlace puede abrir `/dash/share.html#<credential>` y ver
 el panel y las lecturas de dispositivos a las que da acceso, sin iniciar sesión. Consulta
 [Abrir un enlace público](./viewing-dashboards-in-dash.md#opening-a-public-share-link).
-
-Active los enlaces públicos solo cuando la actualización a v1.14 haya terminado en todos los pods, y no en la misma actualización: un pod v1.13 de dashboard-management que vuelva a guardar la audiencia de un panel puede terminar sus enlaces sin avisar.
 
 Al publicar una nueva versión del panel, los enlaces existentes siguen activos. Cada enlace
 sigue mostrando la versión para la que se creó. Para quitar un widget de la vista que abre el
