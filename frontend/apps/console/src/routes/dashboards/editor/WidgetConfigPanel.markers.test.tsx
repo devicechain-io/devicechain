@@ -194,3 +194,16 @@ describe('the comparison option of a timeseries chart', () => {
     expect(last(onChange).options).not.toHaveProperty('compareTo');
   });
 });
+
+describe('the energy symbol option of a scada symbol', () => {
+  it('offers a None entry once a symbol is chosen', async () => {
+    const onChange = vi.fn();
+    const symbol = { id: 's1', type: 'scada-symbol', layout: chart().layout, options: { energySymbol: 'grid' } } as unknown as KnownWidgetInstance;
+    render(<WidgetConfigPanel widget={symbol} datasource={undefined} onChange={onChange}
+      onDatasource={vi.fn()} onScope={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('widget-option-field-energySymbol').querySelector('button')!);
+    await waitFor(() => expect(document.querySelector('[data-shot-value="__none__"]')).toBeTruthy());
+    fireEvent.click(document.querySelector('[data-shot-value="__none__"]')!);
+    expect(last(onChange).options).not.toHaveProperty('energySymbol');
+  });
+});
