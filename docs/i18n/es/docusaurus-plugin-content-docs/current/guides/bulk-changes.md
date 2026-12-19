@@ -62,6 +62,8 @@ DISPATCHED con evidencias OPEN sigue esperando veredictos de los dispositivos. W
 
 ## Consultar líneas {#inspect-lines}
 
+En la consola, el cambio masivo muestra el último error que dio lugar a un reintento y cuándo ocurrió. El error figura como pendiente mientras quede alguna línea por reintentar y como superado cuando ya no quede ninguna. Si no se conoce el estado de los reintentos, la consola muestra el error registrado y la hora disponible sin indicar un estado. Los campos GraphQL `lastErrorCode` y `lastErrorAt` conservan el último error registrado aunque termine el envío. Cada línea conserva su propio código de error y el servidor guarda la hora solo para la operación. Una espera `RATE_LIMIT` aparece como control del ritmo mientras el ejecutor respeta el límite de frecuencia aprobado.
+
 El cliente lee todas las páginas por orden de ordinal de entrada. Los filtros se aplican en el servidor. JSON incluye aplicación, resolución, fundamento de las evidencias, revisiones, errores y borrado de identificadores; CSV entrecomilla comas, comillas y saltos de línea.
 
 ```bash
