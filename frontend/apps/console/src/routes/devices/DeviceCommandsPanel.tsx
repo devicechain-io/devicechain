@@ -108,11 +108,13 @@ export function commandAnchor(hash: string): string | undefined {
 // loaded page is read by token and shown above the history, and one that is gone is said so.
 export function DeviceCommandsPanel({
   deviceToken,
+  canRead = true,
   canIssue,
   canCancel,
   anchorToken,
 }: {
   deviceToken: string;
+  canRead?: boolean;
   canIssue: boolean;
   canCancel: boolean;
   anchorToken?: string;
@@ -138,15 +140,15 @@ export function DeviceCommandsPanel({
   const [pollTick, setPollTick] = useState(0);
 
   const { data, loading, error } = useQuery(
-    () => listCommands({ deviceToken, pageNumber: 1, pageSize }),
-    [deviceToken, version, pollTick],
+    () => canRead ? listCommands({ deviceToken, pageNumber: 1, pageSize }) : Promise.resolve(null),
+    [deviceToken, canRead, version, pollTick],
   );
 
   // 🔴 `data` is STICKY (see useQuery): it is the previous answer while a re-read is in
   // flight or has failed. That is what lets a poll repaint rows in place instead of
   // flashing a spinner every few seconds, but it may also be ANOTHER device's history while
   // this device's loads. Rows carry their device, so only this device's rows are shown.
-  const history = data && data.results.every((c) => c.deviceToken === deviceToken) ? data : null;
+  const history = canRead && data && data.results.every((c) => c.deviceToken === deviceToken) ? data : null;
   const commands = history?.results ?? [];
 
   // Re-read while something can still change, or while the last read FAILED over a history
@@ -559,7 +561,7 @@ export function DeviceCommandsPanel({
       )}
 
       {/* History / audit trail. */}
-      {loading && !history ? (
+      {canRead && (loading && !history ? (
         <LoadingState description={t('loadingCommands')} />
       ) : error && !history ? (
         <ErrorState description={error} />
@@ -579,7 +581,7 @@ export function DeviceCommandsPanel({
             {commands.map((command) => renderCommandRow(command))}
           </DataTableBody>
         </DataTable>
-      )}
+      ))}
     </div>
   );
 }

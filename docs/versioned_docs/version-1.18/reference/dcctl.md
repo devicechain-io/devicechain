@@ -4782,17 +4782,9 @@ The shared owner address an earlier simulator attached loses its membership here
 never deleted. Anyone else -- including an account that merely carries the sim's tag -- is not
 touched, and the tenant delete will say so.
 
-🔴 THE NAME STAYS TAKEN UNTIL THE PURGE FINISHES. 'dcctl sim create \<name>' refuses a
-name whose tenant is still being deleted, and that refusal is the point: the tenant
-token is the key every functional area stores its rows under, so a sim recreated at a
-name whose data is still there would attach to the previous run's devices, dashboards
-and telemetry instead of starting clean. Once every area reports its rows reclaimed the
-name is free again.
-
-What this does NOT delete, yet: those rows in the other functional areas. Nothing
-cascades a tenant delete to them today, so they are kept (telemetry too, unless the
-instance opted in to a retention policy) until the tenant purge reclaims them — which
-means, until that sweep exists, the name does not come back.
+Destroying the simulator starts a background purge of its tenant data, including devices,
+dashboards and telemetry. You can reuse the simulator name when the purge is complete and
+the tenant token is released.
 
 Human access ends at once: no membership remains and no token can be minted. The DEVICE
 plane is cut too, but it drains rather than stopping dead, and the difference matters if

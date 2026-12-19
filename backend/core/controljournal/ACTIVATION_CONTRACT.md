@@ -84,18 +84,29 @@ Enrolment never creates the registry key. Until the first activation makes one, 
 
 user-management asks for each receipt with a signed `OwnerOperation`. It names the round, the receipt, the one process that must answer (`OwnerBoot`) and a deadline at most 15 minutes ahead. `OwnerProcess.Answer` opens it with the registry key of the last enrolment, hands it to the service to apply, and signs an `OwnerReceipt` over the exact request with the process key. After a key rotation an owner refuses until it has enrolled again. `OwnerOperation.VerifyReceipt` is the collector's side.
 
+Each caller has one registry lookup for each kind of evidence:
+
+| Caller | Evidence | Lookup |
+| --- | --- | --- |
+| owner, `Answer` | the request | only the key of its last enrolment |
+| collector, `VerifyReceipt` | the request and the owner's endorsement | `CollectorKeys.Live`: the active key. A retired key is refused, so after a rotation the collector signs a new request and waits for the owner to enrol again |
+| collector, `VerifyReceipt` | the RELEASE inside a RELEASED request | `CollectorKeys.Stored`: retired keys too |
+| coordinator and journal | stored receipts | `ActivationSigner.Verify`: retired keys too |
+
 The signature makes a request authentic, not applicable. The owner still compares tenant, placement, erasure floor, deadline and its own state under its exclusive lock, and returns the database time of that transaction. A receipt given before COMMIT expires at the deadline. ACK and RELEASED do not expire.
 
 | Receipt | device-management | command-delivery |
 | --- | --- | --- |
 | STAGED | stage and identity written together | the same, and no open attempt |
 | WRITERS_IDLE | stage read back under the exclusive lock | the same. It never creates a stage |
-| GRANTS_CLEAR | never | no SENT command behind the stage |
+| GRANTS_CLEAR | never | no SENT command behind the stage, dated by the transaction that checked |
 | HANDOFFS_CLEAR | never | **refused**: while a tenant is in SHADOW no table accounts for a handoff in progress |
 | ACK | commit, then read back | the same, with the dispatch gate bound to device-management's purge floor |
 | RELEASED | release stored, stage removed | the same |
 
 A RELEASED request carries user-management's stored RELEASE evidence, and the owner stores those bytes. Its signer may be a rotated key that the owner cannot look up, so the signature on the request vouches for it. The owner checks that it states this operation, round and census.
+
+**A lost RELEASED answer.** An epoch has one RELEASE, and an owner that stored it accepts no other bytes. The coordinator therefore sends the original RELEASE again, under its original round and census hash, with a fresh deadline and the process that is live now. It does so even if the operation has since moved to a later round. Both owners converge: the one that had finished reads its release back, the other applies it. A late answer to ACK or RELEASED, after the deadline of its request, is refused and settled by the same retry.
 
 No endpoint carries a request yet, and both services refuse one while enforcement is compiled off.
 

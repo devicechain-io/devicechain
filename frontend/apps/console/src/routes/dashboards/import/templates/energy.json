@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 3,
+  "title": "templateEnergyName",
+  "canvas": {
+    "breakpoints": {
+      "base": 0
+    },
+    "grid": {
+      "columns": 12,
+      "gutter": 8,
+      "minCellSize": 56,
+      "padding": 0
+    },
+    "sizing": "fill"
+  },
+  "slots": {
+    "meter": {
+      "type": "device",
+      "label": "templateLabelPowerMeter"
+    }
+  },
+  "widgets": [
+    {
+      "id": "demand",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelPowerDemand",
+        "measurement": "power_kw",
+        "unit": "kW",
+        "precision": 1
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "meter",
+        "measurements": [
+          "power_kw"
+        ]
+      }
+    },
+    {
+      "id": "energy",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 4,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelMeterTotal",
+        "measurement": "energy_kwh",
+        "unit": "kWh",
+        "precision": 1
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "meter",
+        "measurements": [
+          "energy_kwh"
+        ]
+      }
+    },
+    {
+      "id": "voltage",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 8,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelVoltage",
+        "measurement": "voltage",
+        "unit": "V",
+        "precision": 1
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "meter",
+        "measurements": [
+          "voltage"
+        ]
+      }
+    },
+    {
+      "id": "demand-trend",
+      "type": "timeseries-chart",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 2,
+          "cols": 7,
+          "rows": 4
+        }
+      },
+      "options": {
+        "title": "templateLabelDemandTrend",
+        "unit": "kW"
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "meter",
+        "measurements": [
+          "power_kw"
+        ]
+      }
+    },
+    {
+      "id": "energy-trend",
+      "type": "timeseries-chart",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 7,
+          "row": 2,
+          "cols": 5,
+          "rows": 4
+        }
+      },
+      "options": {
+        "title": "templateLabelMeterTotalTrend",
+        "unit": "kWh"
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "meter",
+        "measurements": [
+          "energy_kwh"
+        ]
+      }
+    }
+  ]
+}

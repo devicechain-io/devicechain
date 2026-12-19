@@ -80,6 +80,8 @@ func (p commandProjection) matches(b controljournal.ActivationBinding, refreshed
 		*p.ActivationEpoch == b.Epoch && p.Revision == b.Revision
 }
 
+// releasedProjection reads the database clock itself, and only for a tenant that has been
+// through an activation.
 func (api *Api) releasedProjection(tx *gorm.DB, tenant string, p commandProjection) error {
 	var i commandIdentity
 	var r commandRelease
@@ -99,7 +101,11 @@ func (api *Api) releasedProjection(tx *gorm.DB, tenant string, p commandProjecti
 		len(r.Authorization) == 0 || !bytes.Equal(sum[:], r.ReleaseHash) {
 		return errControlDeferred
 	}
-	return api.currentBinding(tx, i.ActivationBinding, time.Now())
+	now, err := rdb.WallNow(tx, time.Now)
+	if err != nil {
+		return err
+	}
+	return api.currentBinding(tx, i.ActivationBinding, now)
 }
 
 // errHandoffsUnproven refuses HANDOFFS_CLEAR for every tenant. Reservations account for the
@@ -126,12 +132,18 @@ func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.Own
 	case controljournal.ReceiptWritersIdle:
 		command.ReadBack = true
 	case controljournal.ReceiptGrantsClear:
-		// Once clear behind the stage it stays clear, so the read-back below dates it.
-		clear, err := api.CommandGrantsClear(ctx, control.PolicyStamp{Tenant: op.TenantId, Epoch: op.Epoch, Revision: op.Revision})
+		// The stage keeps it clear. One transaction cannot also take the activation lock: a
+		// writer holds that lock shared while it waits for the table this check locks. The
+		// read-back confirms that the stage is this operation's. The check dates the receipt.
+		observed, clear, err := api.CommandGrantsClear(ctx, control.PolicyStamp{Tenant: op.TenantId, Epoch: op.Epoch, Revision: op.Revision})
 		if err != nil || !clear {
 			return time.Time{}, errors.Join(errControlDeferred, err)
 		}
 		command.ReadBack = true
+		if _, err := api.applyCommandOperation(ctx, command); err != nil {
+			return time.Time{}, err
+		}
+		return observed, nil
 	case controljournal.ReceiptHandoffsClear:
 		return time.Time{}, errHandoffsUnproven
 	case controljournal.ReceiptAck:
@@ -145,6 +157,21 @@ func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.Own
 		return time.Time{}, errControlDeferred
 	}
 	return api.applyCommandOperation(ctx, command)
+}
+
+// provisionedGate reads the dispatch gate this operation provisioned. A SHADOW operation has none.
+func provisionedGate(tx *gorm.DB, b controljournal.ActivationBinding, device *int64) (dispatchGate, error) {
+	var g dispatchGate
+	if b.Target != control.ModeEnforce {
+		return g, nil
+	}
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", b.TenantId).Take(&g).Error; err != nil ||
+		device == nil || g.DMErasureEpoch != *device || g.CDErasureEpoch != *b.ErasureEpoch ||
+		g.Incarnation != b.Incarnation || g.PlacementGroup != b.PlacementGroup || g.PlacementEpoch != b.PlacementEpoch ||
+		g.Revision != b.Revision || g.Epoch != b.Epoch {
+		return g, errors.Join(errControlDeferred, err)
+	}
+	return g, nil
 }
 
 type commandOperation struct {
@@ -245,6 +272,15 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 				!bytes.Equal(proof.Authorization, op.Authorization) {
 				return errors.Join(errControlDeferred, err)
 			}
+			// A hold may have closed and reopened the gate since the release.
+			if _, err := provisionedGate(tx, b, op.DMErasureEpoch); err != nil {
+				return err
+			}
+			if tx.Dialector.Name() == "postgres" {
+				if err := inspectHandoffGuard(tx); err != nil {
+					return err
+				}
+			}
 			return api.releasedProjection(tx, tenant, p)
 		}
 		if !staged {
@@ -287,14 +323,10 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 		}
 		// ACK and RELEASE must observe the same provisioned gate, even if
 		// the owner restarted between committing the projection and readback.
-		if b.Target == control.ModeEnforce {
-			var g dispatchGate
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenant).Take(&g).Error; err != nil ||
-				op.DMErasureEpoch == nil || g.DMErasureEpoch != *op.DMErasureEpoch || g.CDErasureEpoch != *b.ErasureEpoch ||
-				g.Incarnation != b.Incarnation || g.PlacementGroup != b.PlacementGroup || g.PlacementEpoch != b.PlacementEpoch ||
-				g.State != h.GateOpen || g.Sequence != 1 || g.Revision != b.Revision || g.Epoch != b.Epoch {
-				return errors.Join(errControlDeferred, err)
-			}
+		if g, err := provisionedGate(tx, b, op.DMErasureEpoch); err != nil {
+			return err
+		} else if b.Target == control.ModeEnforce && (g.State != h.GateOpen || g.Sequence != 1) {
+			return errControlDeferred
 		}
 		if tx.Dialector.Name() == "postgres" {
 			if err := inspectHandoffGuard(tx); err != nil {

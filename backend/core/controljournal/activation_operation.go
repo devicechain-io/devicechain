@@ -31,7 +31,7 @@ type OwnerOperation struct {
 	DeviceErasureEpoch *int64
 	// Release is user-management's stored RELEASE evidence, for RELEASED only. The owner keeps
 	// these bytes. A rotated key may have signed them, which an owner cannot look up, so the
-	// signature on this request vouches for them.
+	// signature on this request vouches for them. user-management checks theirs in VerifyReceipt.
 	Release []byte
 }
 
@@ -66,12 +66,14 @@ func (o OwnerOperation) Valid() bool {
 // releases checks that Release states user-management's decision on this very operation.
 func (o OwnerOperation) releases() bool {
 	var r ActivationReceipt
-	if len(o.Release) <= activationEvidenceHeader || decodeOwner(o.Release[activationEvidenceHeader:], &r) != nil {
+	if len(o.Release) <= activationEvidenceHeader || len(o.Release) > maxActivationEvidence ||
+		o.Release[0] != activationEvidenceVersion || decodeOwner(o.Release[activationEvidenceHeader:], &r) != nil {
 		return false
 	}
 	want := o.ActivationProof
 	want.ErasureEpoch = nil // user-management has no purge floor of its own
 	return r.Owner == UserManagement && r.Kind == ReceiptRelease && r.Subject == StoreSubject && r.Evidence == nil &&
+		r.ValidUntil == nil && !r.ObservedAt.IsZero() && r.ObservedAt.Location() == time.UTC && r.ObservedAt.Nanosecond()%1000 == 0 &&
 		reflect.DeepEqual(r.ActivationProof, want)
 }
 
@@ -135,18 +137,28 @@ func (p *OwnerProcess) Answer(authorization []byte, apply func(OwnerOperation) (
 	return evidence, nil
 }
 
+// CollectorKeys are the two ways user-management reads its key registry. Live finds only the
+// active key, for a request or an endorsement in use. Stored finds retired keys too, for
+// evidence that was written down before a rotation.
+type CollectorKeys struct{ Live, Stored KeyLookup }
+
 // VerifyReceipt accepts only an answer to this request, from the process it names. The caller
 // takes Boot from its own reading of the cluster. The result is not yet a journal row: the
 // caller still compares the times with its database clock and signs its own evidence.
-func (o OwnerOperation) VerifyReceipt(authorization, evidence []byte, keys KeyLookup, now time.Time) (ActivationReceipt, error) {
-	sent, err := openOperation(authorization, o.Boot, keys, now)
+func (o OwnerOperation) VerifyReceipt(authorization, evidence []byte, keys CollectorKeys, now time.Time) (ActivationReceipt, error) {
+	sent, err := openOperation(authorization, o.Boot, keys.Live, now)
 	var r OwnerReceipt
 	if err != nil || !reflect.DeepEqual(sent, o) || len(evidence) <= activationEvidenceHeader ||
 		decodeOwner(evidence[activationEvidenceHeader:], &r) != nil {
 		return ActivationReceipt{}, ErrOwnerProof
 	}
+	if len(o.Release) > 0 {
+		if _, err := VerifyActivationEvidence(PurposeReleaseAuthorization, o.Release, keys.Stored); err != nil {
+			return ActivationReceipt{}, ErrOwnerProof
+		}
+	}
 	// The registry vouches for the process key. Only then can that key vouch for the receipt.
-	c, err := VerifyOwnerEndorsement(o.Boot, r.Endorsement, keys, now)
+	c, err := VerifyOwnerEndorsement(o.Boot, r.Endorsement, keys.Live, now)
 	if err != nil {
 		return ActivationReceipt{}, ErrOwnerProof
 	}

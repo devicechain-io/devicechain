@@ -156,7 +156,7 @@ A service stops at startup, naming the key, when the block breaks any of these r
 - An `externalResources` entry may not sit under `areaBaseUrl`: with an `areaBaseUrl` of `https://iot.example.com/api`, both `https://iot.example.com/api` and `https://iot.example.com/api/x` are refused, and `https://iot.example.com/apiary` is not. This stops a platform area being re-labelled as external.
 - A key that is not in the table is refused, as everywhere in the instance configuration.
 
-The chart adds its own checks, so a mistake stops `helm upgrade` before any pod rolls. Setting `areaBaseUrl` or `mcpResources` under `instance.config` fails the render, and so does a misspelt key or an `externalResources` entry that breaks the rules above. `dcctl` accepts `enforcement`, `unscopedClientCredentials` and `externalResources` in a [values overlay](../deployment/tuning-an-instance.md#tunable) and refuses the two derived keys.
+The chart adds its own checks, so a mistake stops the chart from rendering before any pod rolls. Setting `areaBaseUrl` or `mcpResources` under `instance.config` fails the render, and so does a misspelt key or an `externalResources` entry that breaks the rules above. `dcctl` accepts `enforcement`, `unscopedClientCredentials` and `externalResources` in a [values overlay](../deployment/tuning-an-instance.md#tunable) and refuses the two derived keys.
 
 On an instance whose configuration you write yourself (`instance.existingSecret`), the chart does not write the block. Add it to the document, listing the MCP server's `resourceUrl` exactly as the `mcp` area is configured, and update `instance.existingSecretChecksum`:
 

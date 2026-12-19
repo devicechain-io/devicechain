@@ -1,5 +1,7 @@
 # DeviceChain Helm chart
 
+This is the instance chart that `dcctl bootstrap` installs and `dcctl upgrade` updates.
+
 [DeviceChain](https://devicechain.io) is an open-source, self-hosted IoT platform,
 ready for AI agents: device management, MQTT / Sparkplug / LwM2M and LoRaWAN ingest,
 TimescaleDB telemetry, a CEL rule engine with alarms and outbound connectors,
@@ -13,80 +15,50 @@ functional area**, plus the instance and per-service config ConfigMaps.
 
 ## Install
 
-```bash
-helm install dc oci://ghcr.io/devicechain-io/charts/devicechain \
-  --version <X.Y.Z> \
-  --set instance.id=devicechain \
-  --set image.tag=v<X.Y.Z> \
-  --set instance.config.infrastructure.secrets.rootKey=$(openssl rand -base64 32)
-```
-
-**Keep that root key.** It is required in every profile — `user-management` seals the
-instance's token-signing key under it, so the chart fails the render without one rather
-than shipping a pod that cannot form its key. The **same** value has to be passed on
-every later install and upgrade of this instance: a new key orphans every secret
-already stored, and stops everyone signing in. Generating it on the command line as above is fine for a first look;
-for anything you intend to keep, let `dcctl bootstrap` mint and store it for you. It
-creates the instance config and dedicated root-key Secrets and reuses the key on upgrade.
-
-If you are driving Helm yourself rather than using `dcctl`, supply the document from a
-Secret you manage with `instance.existingSecret` (see below) and supply the key in
-`dci-<id>-root-key` with `instance.existingRootKeySecret`.
-
-**Create the superuser's password Secret too.** There is no default superuser password.
-user-management creates the instance's superuser (`superuser@devicechain.local`) the first
-time it starts with an empty identity table, and takes the password from key `password` of
-the Secret `dci-<instance.id>-superuser` in the instance's namespace. Set
-`instance.superuserSecret` to use a Secret with a different name. `dcctl bootstrap` generates
-that Secret. With plain Helm you create it yourself, once the chart has created the namespace
-(or beforehand, in a namespace you manage with `instance.createNamespace=false`):
+Follow the [installation guide](https://docs.devicechain.io/deployment/bootstrap) to get
+`dcctl` and prepare your cluster. For a local instance:
 
 ```bash
-kubectl -n dci-devicechain create secret generic dci-devicechain-superuser \
-  --from-literal=password="$(openssl rand -base64 32)"
+dcctl install local --compact
+dcctl bootstrap local devicechain --host localhost --no-tls
 ```
 
-Until the Secret exists, user-management refuses to create the superuser and restarts, and it
-picks the Secret up on its next start. The password is read only for that first creation.
-After that, change it in the console; changing the Secret does nothing.
+On an interactive terminal, `dcctl install` opens the
+[terminal installer](https://docs.devicechain.io/deployment/install-terminal-ui). You can
+also pass `--ui=tui` to `dcctl bootstrap` for the instance step.
 
-Take `<X.Y.Z>` from the [Releases
-page](https://github.com/devicechain-io/devicechain/releases) — the chart's OCI tag is
-the release version without the leading `v`, and `image.tag` keeps the `v`.
+To upgrade, use the `dcctl` from the target release and follow
+[Rolling upgrades](https://docs.devicechain.io/deployment/releases-and-upgrades#rolling-upgrades).
+If your instance was originally installed directly with Helm, see
+[Upgrading an existing Helm installation](https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade).
 
-**`instance.id` picks the namespace, but is not the namespace.** The instance is
-deployed into `dci-` plus the id — the install above lands entirely in
-`dci-devicechain` — and the chart creates that namespace itself, so no `--namespace`
-flag is needed. The prefix keeps instance namespaces disjoint from the cluster's own
-(`monitoring`, `dc-system`, `cert-manager`, `cnpg-system`, `ingress-nginx`), so an
-instance can never be installed into a namespace a cluster component owns: without it,
-an instance named `monitoring` would write its root key, its broker TLS private key and
-every database credential into the monitoring stack's namespace. The id keeps all its
-other jobs — it still names the release, the database and its login, the config objects,
-the ServiceAccount, the `devicechain.io/instance` label and every messaging subject.
+## Chart reference
 
-Infrastructure (NATS, TimescaleDB, ingress, TLS) is provisioned separately by the
-OpenTofu modules in
-[`deploy/opentofu`](https://github.com/devicechain-io/devicechain/tree/main/deploy/opentofu);
-this chart assumes it exists and points at it via
-`instance.config.infrastructure` / `.persistence`. The instance's own broker and event
-store run in the instance's namespace, beside the services this chart deploys; the
-relational database, ingress controller and cert-manager are shared by every instance on
-the cluster.
+The chart deploys into `dci-<instance.id>`. The namespace prefix keeps instance
+Secrets and workloads separate from cluster components. The instance ID also names
+the database and its login, config objects, the ServiceAccount, the
+`devicechain.io/instance` label and messaging subjects.
 
-Every release is one semver tag (`vX.Y.Z`) covering all images, the operator, the
-chart, and the `dcctl` CLI together. Images are public on `ghcr.io/devicechain-io`
-(multi-arch, distroless nonroot), so nothing is built locally. The chart's OCI tag
-is that same version without the leading `v`; `image.tag` keeps it.
+`dcctl` provisions infrastructure using OpenTofu. The chart consumes it through
+`instance.config.infrastructure` and the persistence configuration. The broker and
+event store run in the instance namespace. The relational database, ingress
+controller and cert-manager are shared by instances on the cluster.
 
-### Installing from a checkout
+One release tag (`vX.Y.Z`) covers the CLI, operator, chart and public multi-arch images.
+The chart is published at `oci://ghcr.io/devicechain-io/charts/devicechain`. Its OCI
+tag omits the leading `v`, while `image.tag` retains it. See
+[Verifying releases](https://docs.devicechain.io/deployment/verifying-releases) for
+signature and provenance checks.
 
-```bash
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set image.tag=v<X.Y.Z> \
-  --set instance.config.infrastructure.secrets.rootKey=$ROOT_KEY
-```
+### Superuser Secret
+
+There is no default superuser password. `dcctl bootstrap` generates the password and
+writes it under `password` in the Secret `dci-<instance.id>-superuser` in the instance
+namespace. The chart value `instance.superuserSecret` selects a different Secret name.
+
+User management reads this Secret when it creates `superuser@devicechain.local` in
+an empty identity table. If the Secret is missing, user management restarts and tries
+again. After the account exists, change the password in the console.
 
 ## Choosing what to deploy
 
@@ -100,16 +72,9 @@ list (not both). An empty selection resolves to `default`.
 | `telemetry` | user-management, device-management, event-sources, event-management, device-state, dashboard-management |
 | `ingest-only` | user-management, device-management, event-sources |
 
-```bash
-# Every profile needs the instance root key (see above), the smallest ones included.
-helm install dc deploy/helm/devicechain --set profile=telemetry \
-  --set instance.config.infrastructure.secrets.rootKey=$ROOT_KEY
-# or an explicit set:
-helm install dc deploy/helm/devicechain \
-  --set profile= \
-  --set 'enabledFunctionalAreas={user-management,device-management,event-sources}' \
-  --set instance.config.infrastructure.secrets.rootKey=$ROOT_KEY
-```
+Choose a profile with `dcctl bootstrap --profile`. See the
+[bootstrap options](https://docs.devicechain.io/deployment/bootstrap#useful-flags)
+for selecting functional areas.
 
 The chart **fails the render** if the selection omits a required core area
 (`user-management`, `device-management`) or an enabled area's hard dependency.
@@ -120,38 +85,41 @@ which requires `event-processing`; the rest can be enabled or left out independe
 (`values.schema.json` carries the authoritative area names; the dependency catalog
 mirrors `backend/k8s/functionalarea`, the Go source of truth.)
 
-Every profile requires a base64-encoded 256-bit root key (`openssl rand -base64 32`).
-The chart creates `dci-<id>-root-key` from `instance.config.infrastructure.secrets.rootKey`
-when you supply inline config. To manage the key yourself, create that Secret in
-`dci-<id>` with the encoded key under `rootKey` and set
-`instance.existingRootKeySecret=dci-<id>-root-key`. Each enabled area that opens
-the secret store or derives credential keys mounts this Secret.
+### Secret-store root key
 
-Cluster-connected Helm installs and upgrades compare the supplied key with the dedicated
+Every profile requires a base64-encoded 256-bit root key. User management uses it to
+seal the token-signing key, and other areas use it to seal stored credentials.
+On a fresh install, `dcctl bootstrap` generates the key and escrows it by default (`--no-escrow` turns that off), and `dcctl upgrade` reuses it.
+Changing the key makes existing sealed secrets unreadable.
+
+The dedicated Secret `dci-<id>-root-key` stores the key under `rootKey`. The chart
+creates it from `instance.config.infrastructure.secrets.rootKey` for inline config,
+or references it through `instance.existingRootKeySecret` if it is externally
+managed. Each enabled area that opens the secret store or derives credential keys
+mounts this Secret.
+
+Cluster-connected chart renders compare the supplied key with the dedicated
 Secret and the legacy `instance` entry. Keep the same key in both places. If you switch to
 `instance.existingRootKeySecret` while Helm still writes the instance config, retain the
 original inline key so older pods can restart during the rollout. The Helm identity needs
 permission to read the two Secrets. If the named external key Secret is missing, Helm may
 also need to list Secrets in the instance namespace to detect that it is rendering online.
 
-Offline `helm template` cannot read the cluster and skips the live comparison. Use a
-cluster-connected Helm install or upgrade to apply changes. `dcctl` checks the deployed
-key against the cluster before submitting its release.
+Offline `helm template` cannot read the cluster and skips the live comparison.
+`dcctl` checks the deployed key against the cluster before submitting its release.
 
 ### Supplying the instance config from a Secret the chart does not write
 
-`instance.existingSecret` mounts a Secret you manage (External Secrets, a sealed
-secret) instead of the one the chart renders. It is for driving the chart **without**
-`dcctl`: on a `dcctl`-managed instance this is already how the chart runs, because
-`dcctl` writes that Secret itself and sets these values for you — so on such an
-instance, change the config through `dcctl` and not through the Secret.
+`instance.existingSecret` tells the chart which configuration Secret to mount.
+`dcctl` writes this Secret and sets the associated values on the release. Change
+instance configuration through `dcctl` so the pods pick it up.
 
 That is not a style preference. The annotation that rolls the workloads hashes the
 document Helm was given, not the one in the cluster, so a Secret edited by any other
 route updates the file the pods have mounted and restarts nothing: every process goes
 on serving the config it started with while `kubectl get secret` shows the new one.
 
-Supply the following values and Secrets with external config.
+The following checks apply to external configuration.
 
 The self-managed `instance-runtime` document must be key-free. Omit
 `infrastructure.secrets.rootKey` before creating it and computing its digest.
@@ -170,9 +138,8 @@ in the dedicated Secret. In v1.12 keep the `instance` entry too, with the same k
 In a document you write yourself, use each JSON key only once per object: the chart's checks read the
 last copy, while the services may combine both.
 
-The chart reads the live Secrets to check them, so it needs the cluster. `helm upgrade` and
-`helm upgrade --dry-run=server` run those checks. Plain `helm template` and `--dry-run=client`
-cannot, and render without a complaint.
+These checks read the live Secrets and require a cluster connection. Server-side
+dry runs run the checks. Offline `helm template` and client-side dry runs skip them.
 
 The chart also stops applying two transforms it normally performs while writing the
 document: it injects `infrastructure.shutdown` from the top-level
@@ -273,7 +240,7 @@ The documentation's observability page, under "Profiling a service", explains ho
 capture a profile.
 
 `values.schema.json` validates the deployment-selection envelope (profile enum,
-area names, image/instance shape) at `helm install`/`upgrade` time.
+area names, image/instance shape) when the chart renders.
 
 ### Device client certificates
 

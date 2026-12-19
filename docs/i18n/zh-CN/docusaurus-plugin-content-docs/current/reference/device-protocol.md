@@ -87,7 +87,7 @@ Schema 表达不了的内容：
 | `eventType` | string | 是 | `Measurement`、`Location`、`Alert` 或 `NewRelationship`，区分大小写。决定载荷结构。 | `"Measurement"` |
 | `payload` | object | 是 | 事件内容。其结构取决于 `eventType`；见[载荷](#payloads)。 | `{"entries":[…]}` |
 | `occurredTime` | string，RFC 3339 | 否 | 事件发生的时间。省略时，以平台收到消息的时间作为事件时间。 | `"2026-08-09T12:00:00.125Z"` |
-| `altId` | string | 否 | 由设备选定的幂等键：携带相同 `altId` **和**相同信封 `occurredTime` 的重复投递事件会被跳过。目前按租户而非按设备匹配，这是一个已知限制；见[下文](#altid)。 | `"sensor-001-4417"` |
+| `altId` | string | 否 | 由设备选定的幂等键。重复投递的事件如果租户、解析出的设备、`altId` 和信封的 `occurredTime` 都相同，就会被跳过，时间按微秒精度比较。参见[重复事件](#altid)。 | `"sensor-001-4417"` |
 | `relationship` | string | 否 | 会被接受并沿处理链路传递，但**不会被使用**。无论此字段为何值，平台都会在事件上记录该设备所有被跟踪的关系。不要依赖它。 | — |
 | `credentialType` | string | HTTP：见下文。MQTT：不要带 | `ACCESS_TOKEN` 或 `MQTT_BASIC`。与 `credentialId` 一起认证该事件。 | `"ACCESS_TOKEN"` |
 | `credentialId` | string | HTTP：见下文。MQTT：不要带 | 对 `ACCESS_TOKEN` 而言就是令牌本身。对 `MQTT_BASIC` 而言是用户名，不带 MQTT 连接所用的 `{tenant}:` 前缀。 | `"5f98…98b2"` |
@@ -105,14 +105,9 @@ Schema 表达不了的内容：
 
 至少一次投递（MQTT QoS 1、在 `503` 之后重试 HTTP 请求）可能把一个事件投递两次。没有 `altId` 时，两份副本都会被存储。有 `altId` 时，第二份会被跳过：
 
-- 匹配同时基于 `altId` **和**信封的 `occurredTime`。条目上的 `occurredTime` 不计入匹配。
-- 请在信封上发送 `occurredTime`。没有它，每份副本都以到达时间为准，两个时间不同，两份都会被存储。
-- 目前按租户而非按设备进行匹配；见下方的限制说明。
-- 与已有事件 `altId` 和 `occurredTime` 都相同的第二个事件即使内容不同也会被跳过。
-
-:::caution 已知限制
-目前重复检测是按**租户**基于（`altId`，`occurredTime`）进行的，而不是按设备，因此两台设备在同一时刻发送相同的 `altId` 会发生冲突，其中一个事件会被跳过。这是一个缺陷，修复正在进行中。在修复发布之前，请让该值在整个设备群中唯一，例如以设备令牌作为前缀。
-:::
+- 租户、解析出的设备、`altId` 和信封的 `occurredTime` 都必须相同，时间按微秒精度比较。只有信封上的时间参与匹配。
+- 请在信封中提供 `occurredTime`。如果省略，每份副本都会使用各自的到达时间，因此两份副本都可能被存储。
+- 即使内容不同，键相同的事件也会被跳过。两台设备可以在同一时刻使用相同的 `altId`。
 
 ### 载荷 {#payloads}
 

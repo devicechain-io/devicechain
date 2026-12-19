@@ -74,6 +74,12 @@ func tickEventTypes(t *testing.T, id string) map[string]int {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if race, ok := driver.(*droneRace); ok {
+		if err := race.prepare(raceEpoch); err != nil {
+			t.Fatal(err)
+		}
+		race.recording = json.NewEncoder(io.Discard)
+	}
 	var mu sync.Mutex
 	types := map[string]int{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
