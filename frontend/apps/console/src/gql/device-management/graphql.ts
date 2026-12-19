@@ -2389,6 +2389,13 @@ export type AlarmsQueryVariables = Exact<{
 
 export type AlarmsQuery = { alarms: { results: Array<{ id: string, token: string, originatorType: string, originatorId: string, originatorToken: string | null, alarmKey: string, metricKey: string, state: string, acknowledged: boolean, severity: string, raisedTime: string | null, clearedTime: string | null, acknowledgedTime: string | null, acknowledgedBy: string | null, lastValue: number | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
+export type AlarmsNamedQueryVariables = Exact<{
+  criteria: AlarmSearchCriteria;
+}>;
+
+
+export type AlarmsNamedQuery = { alarms: { results: Array<{ id: string, token: string, originatorType: string, originatorId: string, originatorToken: string | null, alarmKey: string, alarmName: string | null, originatorName: string | null, severity: string, raisedTime: string | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
 export type AcknowledgeAlarmMutationVariables = Exact<{
   token: string;
 }>;
@@ -3956,6 +3963,29 @@ export const AlarmsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<AlarmsQuery, AlarmsQueryVariables>;
+export const AlarmsNamedDocument = new TypedDocumentString(`
+    query AlarmsNamed($criteria: AlarmSearchCriteria!) {
+  alarms(criteria: $criteria) {
+    results {
+      id
+      token
+      originatorType
+      originatorId
+      originatorToken
+      alarmKey
+      alarmName
+      originatorName
+      severity
+      raisedTime
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<AlarmsNamedQuery, AlarmsNamedQueryVariables>;
 export const AcknowledgeAlarmDocument = new TypedDocumentString(`
     mutation AcknowledgeAlarm($token: String!) {
   acknowledgeAlarm(token: $token) {

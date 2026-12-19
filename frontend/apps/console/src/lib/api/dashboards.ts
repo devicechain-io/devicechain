@@ -18,7 +18,6 @@ import { hostWidgetCatalog, hostWidgetRegistry, type WidgetRegistry } from '@dev
 import { validateDefinitionOptions } from '@devicechain/widgets';
 import { graphql } from '@/gql/dashboard-management';
 import type {
-  DashboardsQuery,
   DashboardQuery,
   DashboardVersionsQuery,
   PublishedDashboardQuery,
@@ -28,50 +27,13 @@ import type {
 
 // Public types are derived from the generated operation results so they always
 // reflect the actual selection sets and can never drift from the schema.
-export type DashboardListItem = DashboardsQuery['dashboards']['results'][number];
+export { listDashboards, type DashboardListItem, type DashboardSearchResults, type Pagination } from './dashboard-list';
+
 export type Dashboard = NonNullable<DashboardQuery['dashboard']>;
-export type Pagination = DashboardsQuery['dashboards']['pagination'];
-export type DashboardSearchResults = DashboardsQuery['dashboards'];
 export type DashboardVersion = DashboardVersionsQuery['dashboardVersions'][number];
 export type PublishedDashboard = NonNullable<PublishedDashboardQuery['publishedDashboard']>;
 
 // ── Dashboards ──────────────────────────────────────────────────────────
-
-// The list omits the heavy `definition` JSON — the table only needs metadata.
-const DASHBOARDS = graphql(`
-  query Dashboards($criteria: DashboardSearchCriteria!) {
-    dashboards(criteria: $criteria) {
-      results {
-        token
-        name
-        description
-        createdAt
-        updatedAt
-        publishedVersion
-      }
-      pagination {
-        pageStart
-        pageEnd
-        totalRecords
-      }
-    }
-  }
-`);
-
-export async function listDashboards(opts: {
-  pageNumber: number;
-  pageSize: number;
-  name?: string;
-}): Promise<DashboardSearchResults> {
-  const data = await gql('dashboard-management', DASHBOARDS, {
-    criteria: {
-      pageNumber: opts.pageNumber,
-      pageSize: opts.pageSize,
-      name: opts.name ?? null,
-    },
-  });
-  return data.dashboards;
-}
 
 const DASHBOARD_BY_TOKEN = graphql(`
   query Dashboard($token: String!) {

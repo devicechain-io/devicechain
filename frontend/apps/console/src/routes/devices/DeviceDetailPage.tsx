@@ -96,11 +96,12 @@ export default function DeviceDetailPage() {
   const { current: dropped } = useQuery(() => getDroppedMeasurements(token), [token, version]);
   const [searchParams] = useSearchParams();
   const { hash } = useLocation();
-  // A link may open the Commands tab (an approval's command) or the Events tab (a row of the
-  // tenant's event history); both are served to every member who may read the device.
+  // Deep links from the overview and event history open the relevant tab directly.
   const [tab, setTab] = useState(() => {
     const requested = searchParams.get('tab');
-    return requested === 'commands' || requested === 'events' ? requested : 'basic';
+    if (requested === 'alarms' && canReadAlarms) return requested;
+    if (requested === 'connect' && canManageCredentials) return requested;
+    return requested === 'commands' || requested === 'events' || requested === 'connectivity' ? requested : 'basic';
   });
 
   if (loading && !device) {
