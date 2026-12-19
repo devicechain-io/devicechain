@@ -166,6 +166,12 @@ func exerciseConfigurationMintControl(t *testing.T, api *Api, ctx context.Contex
 	holdDevice()
 	attributeClaimsEnabled = false
 	advanceProfile("shadow")
+	if db.Dialector.Name() == "postgres" {
+		// An older pod in an enforced tenant: no claims check, so no marker.
+		require.Equal(t, "DCC01", rdb.SQLState(run()))
+		check(5, `{"base":"base","early":"early","held":"held","manual":"manual","outage":"outage"}`, true)
+	}
+	activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
 	require.NoError(t, run())
 	check(6, `{"base":"base","early":"early","held":"held","manual":"manual","outage":"outage","shadow":"shadow"}`, false)
 	require.Empty(t, queueKeys())
