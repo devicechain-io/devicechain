@@ -50,6 +50,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 
 import { EntityPicker, SharedDeviceTypeCatalogue, type EntityKind } from './EntityPicker';
 import { editorControlOf, hostControl, type ControlEditorProps } from './controlEditors';
@@ -130,13 +131,21 @@ export function WidgetOptionFields({
   leading: boolean;
 }) {
   const fields = optionFieldsFor(ctx.descriptor).filter((f) => f.leading === leading);
+  const unavailable = new Set(Object.entries(ctx.descriptor.options).flatMap(([key, spec]) => {
+    const choice = ctx.widget.options?.[key];
+    return spec.kind === 'enum' && typeof choice === 'string' && spec.values.includes(choice)
+      ? spec.disabledOptions?.[choice] ?? []
+      : [];
+  }));
   return (
     <>
       {fields.map((field) => (
         // The testid is how the exhaustiveness gate finds a field to drive; the gate then
         // proves the field writes the keys it is here to write.
         <div key={field.id} data-testid={`widget-option-field-${field.id}`}>
-          <OptionFieldControl field={field} ctx={ctx} />
+          {unavailable.has(field.id)
+            ? <fieldset disabled className="opacity-60"><OptionFieldControl field={field} ctx={ctx} /></fieldset>
+            : <OptionFieldControl field={field} ctx={ctx} />}
         </div>
       ))}
     </>
@@ -178,6 +187,13 @@ function SchemaField({
       // would then be announced twice and shown above a control that already says it.
       return <BooleanField option={option} label={label} hint={hint} ctx={ctx} />;
     case 'string':
+      if (spec.control === 'multiline') {
+        return (
+          <FormField label={label} description={hint}>
+            <Textarea value={optString(ctx.widget, option)} onChange={(e) => ctx.setOption(option, e.target.value)} />
+          </FormField>
+        );
+      }
       if (spec.control === DEVICE_TYPE_CONTROL) {
         return (
           <FormField label={label} description={hint}>
@@ -213,11 +229,17 @@ function SchemaField({
       return (
         <FormField label={label} description={hint}>
           <Combobox
-            options={spec.values.map(
-              (value): ComboboxOption => ({ value, label: enumChoiceLabel(spec, value, lookup) }),
-            )}
+            options={[
+              // An optional comparison can be removed from the keyboard, not only by the clear icon.
+              ...(CLEARABLE_ENUMS.includes(option) && optString(ctx.widget, option)
+                ? [{ value: NO_CHOICE, label: enumPlaceholder(spec, lookup, t) } as ComboboxOption]
+                : []),
+              ...spec.values.map(
+                (value): ComboboxOption => ({ value, label: enumChoiceLabel(spec, value, lookup) }),
+              ),
+            ]}
             value={optString(ctx.widget, option)}
-            onChange={(v) => ctx.setOption(option, v || undefined)}
+            onChange={(v) => ctx.setOption(option, v && v !== NO_CHOICE ? v : undefined)}
             placeholder={enumPlaceholder(spec, lookup, t)}
           />
         </FormField>
@@ -238,6 +260,12 @@ const ROW_BUTTON = 'mt-2';
 // The `control` that picks a device type from the catalogue instead of asking for its token to be
 // typed. Open vocabulary: a descriptor that names it on a string option or a string list field
 // gets the picker, and the stored value is still the bare token.
+// The combobox value of the explicit "None" entry; never stored.
+const NO_CHOICE = '__none__';
+// Optional enums whose unset state means something (no comparison, the process symbol), so the
+// keyboard needs a way back to it.
+const CLEARABLE_ENUMS: readonly string[] = ['compareTo', 'energySymbol'];
+
 const DEVICE_TYPE_CONTROL = 'device-type';
 const DEVICE_TYPE_KIND: EntityKind = 'deviceType';
 
@@ -278,6 +306,7 @@ function ListField({
   const lookup = useMessageLookup();
   const rows = readRows(ctx.widget.options?.[option]);
   const full = spec.maxItems !== undefined && rows.length >= spec.maxItems;
+  const stacked = spec.control === 'stacked-list';
 
   // An empty list drops the key (applyOptionPatch), so removing the last row unsets the option.
   const write = (next: Row[]) => ctx.setOptions({ [option]: next });
@@ -320,7 +349,7 @@ function ListField({
     <FormField label={label} description={hint}>
       <Rows>
         <div ref={listRef} className="flex flex-col gap-2">
-          {rows.length > 0 && (
+          {rows.length > 0 && !stacked && (
             // Visible column headings: a row of bare controls (a number, a select, a text box)
             // says nothing about which is which to a sighted author. Each cell also carries its
             // own accessible name, so this row is hidden from a screen reader.
@@ -345,10 +374,14 @@ function ListField({
               // Rows are positional (no identity of their own), so the index is the key.
               key={index}
               data-testid={`list-row-${option}-${index}`}
-              className="flex items-start gap-2"
+              className={stacked ? 'flex items-start gap-2 rounded-md border border-border p-2' : 'flex items-start gap-2'}
             >
-              {Object.entries(spec.item).map(([field, fieldSpec]) => (
+              <div className={stacked ? 'grid min-w-0 flex-1 grid-cols-2 gap-2' : 'contents'}>
+              {Object.entries(spec.item).map(([field, fieldSpec]) => {
+                const cellLabel = fieldLabel(field, fieldSpec, lookup);
+                return (
                 <div key={field} className="min-w-0 flex-1" data-testid={`list-cell-${option}-${index}-${field}`}>
+                  {stacked && <div aria-hidden className="mb-1 text-xs font-medium text-muted-foreground">{cellLabel}</div>}
                   <ListCell
                     fieldSpec={fieldSpec}
                     value={row[field]}
@@ -359,10 +392,12 @@ function ListField({
                       setCell(index, field, v);
                     }}
                     lookup={lookup}
-                    ariaLabel={`${fieldLabel(field, fieldSpec, lookup)} ${index + 1}`}
+                    ariaLabel={`${cellLabel} ${index + 1}`}
                   />
                 </div>
-              ))}
+                );
+              })}
+              </div>
               {spec.ordered && (
                 <>
                   <IconButton

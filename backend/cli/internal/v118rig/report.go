@@ -32,7 +32,8 @@ func publishReport() error {
 	if r.Incarnation == 0 || r.At.IsZero() || r.OldOwner == "" {
 		return errors.New("missing historical report identity")
 	}
-	opts := []nats.Option{nats.UserInfo(r.User, r.Password), nats.Timeout(5 * time.Second)}
+	opts := []nats.Option{nats.UserInfo(r.User, r.Password), nats.Timeout(5 * time.Second),
+		nats.CustomInboxPrefix(messaging.InboxPrefix("device-management"))}
 	if r.CA != "" {
 		opts = append(opts, nats.Secure(&tls.Config{ServerName: r.ServerName, MinVersion: tls.VersionTLS12}), nats.RootCAs(r.CA))
 	}

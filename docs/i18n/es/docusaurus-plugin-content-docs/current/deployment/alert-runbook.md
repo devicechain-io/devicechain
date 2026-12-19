@@ -777,17 +777,17 @@ the table that remembers deleted entities is over 1 GiB
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.event-management`
 
-the platform has been refusing more than one event a second for the same reason for 15 minutes
+la plataforma lleva 15 minutos rechazando más de un evento por segundo por el mismo motivo
 
-**Qué significa y qué hacer.** Events are being refused or could not be stored at more than one a second for the reason named by the reason label, and have been for 15 minutes. That can be a single device sending that fast (2 a second from one device is enough to fire it) or many devices failing together: a credential or certificate that is wrong across many devices (unauthenticated), devices that were never registered (device_not_found), a gateway publishing for devices it does not hold (not_gateway_child), or a failing dependency (api_call_failed). The tenants' failedEvents query and the Ingest failures view in the console show which devices and what the platform said, at most ten rows per device an hour with the rest counted. Nothing is re-sent: the events were not stored, and fixing the cause makes the devices' next events succeed.
+**Qué significa y qué hacer.** Durante 15 minutos se ha rechazado más de un evento por segundo, o no se ha podido almacenar, por el motivo indicado en la etiqueta reason. Puede deberse a un solo dispositivo (bastan dos eventos por segundo) o a varios dispositivos que fallan a la vez, por ejemplo, por credenciales o certificados incorrectos (unauthenticated), dispositivos sin registrar (device_not_found), una pasarela que publica para dispositivos que no tiene asignados (not_gateway_child) o un fallo de una dependencia (api_call_failed). La consulta failedEvents y la vista de fallos de Ingest en la consola muestran los dispositivos y motivos registrados. En una ventana móvil de una hora, el índice añade hasta 10 filas de detalle por inquilino, motivo y dispositivo, con un límite independiente de 1000 filas de detalle por inquilino y motivo para todos sus dispositivos. Los fallos adicionales se contabilizan en una fila existente o en una fila de desbordamiento del motivo. Al corregir la causa, los dispositivos pueden enviar nuevos eventos correctamente.
 
 ### FailedReplayResolverPermissionDenied {#failedreplayresolverpermissiondenied}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.event-management`
 
-the failed-event replay resolver probe was denied
+el broker denegó la comprobación del resolvedor de repetición de eventos fallidos
 
-**Qué significa y qué hacer.** The dedicated replay requester was denied by the broker. Check its login and grants for the resolver subject and requester reply inbox. Apply the instance's current replay grants, then check that the probe succeeds. The probe only reads resolver readiness.
+**Qué significa y qué hacer.** La repetición de eventos fallidos está deshabilitada en esta versión, por lo que no se ejecuta la comprobación del resolvedor. No es necesario cambiar los permisos de repetición.
 
 ## `devicechain.event-processing`
 

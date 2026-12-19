@@ -1,0 +1,74 @@
+# Claims activation proof and migration contract
+
+This is the frozen contract the owner slices build against: device-management (2B),
+command-delivery (2C) and, in v2.1, update-management (2D). Use
+`github.com/devicechain-io/dc-microservice/controljournal` (this package). The executable
+contract is `activation_proof.go`, `activation_bridge.go` and `activation_proof_test.go`; this
+file explains it. user-management stores these receipts directly. Storage stays private to each
+area. Enforcement and the served policy setter are unchanged by slice 2A.
+
+Scope for v2.0: claims enforce configuration writes (device-management) and commands
+(command-delivery). OTA enforcement moves to v2.1, so the update-management vocabulary below is
+reserved now (the receipt table's producer check already admits it) but nothing in v2.0 produces
+it. command-delivery never gets authority to write device-management's permits; the final handoff
+between the two is a later slice (4), not part of 2B or 2C.
+
+## Migration allocation
+
+The highest migration ID on `main` when this was frozen is `20270404000000` (fleet). The claims
+block is `202704050001xx`. Recheck `main` before each owner slice merges: every ID must sort after
+every ID already on `main`.
+
+| IDs | Owner | Work |
+| --- | --- | --- |
+| 20270405000101-103 | user-management (2A) | requests, receipts, policy check |
+| 20270405000104-105 | device-management (2B) | owner identities and releases, then policy and staged SHARED guard |
+| 20270405000106-107 | command-delivery (2C) | owner identities and releases, then policy and enqueue, dispatch and coverage guards |
+| 20270405000108 | update-management (2D, v2.1) | issuer fences and issuer receipts |
+
+Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
+types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
+verify the final catalog, and rerun individually after a lost marker. Preserve warm legacy
+`SELECT *` shapes and old SHADOW writes. Use tenant-first keys with nonempty `tenant_id
+varchar(128)`, ClassDirect hard deletion, purge drill seeds for both tenants, counts and justified
+dormant API sweep entries. No inter-service FKs or migration ordering dependencies.
+
+## Identity and proofs
+
+`ActivationBinding` carries tenant, positive UM incarnation, known nonnegative placement group and epoch, local erasure epoch, positive operation epoch and revision, request ID and SHADOW or ENFORCE target. The UM incarnation is the tenant row ID. Erasure is the owner's last completed purge in Unix microseconds, zero initially and NULL only on UM receipts. Recheck both after asynchronous work. Verify lifecycle, placement and signed binding before applying an operation.
+
+`ActivationProof` adds a positive round and 32-byte SHA-256 census hash. UM locks tenant then request. The first receipt fixes the hash for (tenant, incarnation, epoch, round) regardless of producer. Changed census or expired precommit evidence requires advancing the round. Retain old receipts but exclude them from decisions. A lease requires both the current worker and generation and uses database time. A takeover preserves the operation.
+
+`ActivationReceipt` adds owner, kind, subject, signed evidence (1-65536 bytes), nonzero observed time and optional expiry after observation. Use database timestamps at PostgreSQL microsecond precision. UM derives SHA-256 of the envelope and stamps local creation. Replay must match every other column. A single UM RELEASE or ABORT is allowed per epoch across rounds. ValidShape checks structure only. Signature verification, phase eligibility, complete fresh evidence and release authorization belong to the coordinator.
+
+| Owner | Allowed kinds |
+| --- | --- |
+| user-management | CENSUS, RELEASE, ABORT |
+| device-management | STAGED, WRITERS_IDLE, ACK, RELEASED |
+| command-delivery | STAGED, WRITERS_IDLE, GRANTS_CLEAR, HANDOFFS_CLEAR, ACK, RELEASED |
+| update-management | STAGED, ISSUER_IDLE, GRANTS_CLEAR, RELEASED |
+
+Subject is the actual pod UID for HANDOFFS_CLEAR and ISSUER_IDLE, otherwise `store`. The immutable receipt key is (tenant_id, incarnation, epoch, proof_round, owner, kind, subject). Keep DRAIN and release evidence out of the legacy event table.
+
+## Owner state
+
+* DM and CD use `control_activation_identities` keyed by tenant and `control_activation_releases` keyed by tenant, incarnation and epoch with unique tenant, incarnation and request ID. PREPARED installs the matching stage and binding hash atomically. COMMITTED installs policy and invalidates stale decisions while retaining the stage. ACK requires readback of identity, projection and exact final catalog. RELEASED requires verified UM authorization, immutable release proof and removal of that exact stage together. Missing or mismatched proof defers. Return through a fresh epoch, retaining the released high-water mark.
+* SHADOW requires requested INHERIT or SHADOW, NULL activation epoch and revision >= 0. ENFORCE requires requested ENFORCE, explicit non-NULL positive epoch and positive revision. Check both images on tenant changes.
+* OTA uses `control_issuer_fences` and `control_issuer_receipts`. FENCED -> QUIESCED -> COMMITTED -> RELEASED. Key idle evidence by tenant, incarnation, epoch, round and issuer UID. Wait at least 15 minutes from verified complete issuer quiescence. Changed membership invalidates that round. Require signed release before opening.
+
+## Bridge qualification
+
+`BridgeTriggersV20(owner)` pins raw pg_proc.prosrc SHA-256, relation, function, mask, enablement and usage exceptions. The v1.17.0 migration sources match `main`. **v1.18.0 is not published yet: compare its published catalog on PG16 and PG17 before qualification.** Stop on drift for review. Never broaden the allowlist automatically.
+
+Under migration locks, compare the entire predecessor or the entire owner-specific final catalog. Require the existing GuardContract.Inspect ARMED checks plus all companions, settings, validated checks, keys and side table shapes described in the core package. Refuse dormant, partial or mixed catalogs and marker defaults. Keep ArmGuardV118 and old readiness frozen.
+
+* DM requires ALWAYS mask 31 on control, protocol and origin triggers.
+* CD requires ALWAYS mask 23 on both dispatch v2 and coverage with the armed body, the disabled mask 23 legacy companion, and the existing statement usage trigger. The historical dispatchWriterSource is never an installed predecessor.
+* OTA has no predecessor claims guard. Unknown owner names fail closed.
+
+Run all five TestClaimsV20 witnesses with integration tags and DC_IT_PGHOST=127.0.0.1 on both majors. The claims_journal stage is in migration-diff verify's replay partition. Test all 24 service orders, warm reads, interrupted replay, purge and recreation before cross-area signoff.
+
+Also before enforcement is switched on:
+
+* Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.
+* Run a direct insert whose token equals one a batch derives, while an activation step waits. Either the calls succeed or one caller gets the retryable contention error, and nothing is half-written. 2C pins the error and the rollback with an injected 40P01, not with that race.

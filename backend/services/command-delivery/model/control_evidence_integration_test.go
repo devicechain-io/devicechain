@@ -441,13 +441,13 @@ func TestLegacyEnqueueScanCannotRecreateErasedEvidenceOnPostgres(t *testing.T) {
 	plan, err := tenantpurge.Classify(ctx, db)
 	require.NoError(t, err)
 	tenant := fmt.Sprintf("legacy-race-%d", time.Now().UnixNano())
-	checkLegacyEnqueueScanErasure(t, api, tenant, func(tenant string) {
-		epoch := time.Now().UTC().Truncate(time.Microsecond)
+	checkLegacyEnqueueScanErasure(t, api, tenant, func(tenant string, completed time.Time) {
+		epoch := completed
 		_, err := tenantpurge.PlantFence(ctx, db, plan, tenant, epoch, epoch, nil)
 		require.NoError(t, err)
 		_, err = tenantpurge.Sweep(ctx, db, plan, tenant, epoch, nil)
 		require.NoError(t, err)
-		require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, time.Now().UTC(), nil))
+		require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, completed, nil))
 	})
 }
 
@@ -691,17 +691,10 @@ func TestPostgresFloorSyncSkipsBusyTenant(t *testing.T) {
 	api := newPostgresApiOn(t, "dcdispatchfloorscale")
 	ctx := context.Background()
 	db := api.RDB.DB(core.WithSystemContext(ctx))
-	require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, command_control_floors;
-ALTER TABLE control_admission_policies DROP CONSTRAINT IF EXISTS control_guard_shadow_only,
-DROP CONSTRAINT IF EXISTS control_admission_policies_effective_check`).Error)
-	t.Cleanup(func() {
-		require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, command_control_floors;
-ALTER TABLE control_admission_policies ADD CONSTRAINT control_guard_shadow_only CHECK (activation_epoch IS NULL),
-ADD CONSTRAINT control_admission_policies_effective_check CHECK (effective = 'SHADOW')`).Error)
-	})
+	require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, command_control_floors`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO control_admission_policies
 (tenant_id, requested, effective, revision, activation_epoch)
-VALUES ('busy', 'SHADOW', 'ENFORCE', 3, 17), ('other', 'SHADOW', 'ENFORCE', 3, 17)`).Error)
+VALUES ('busy', 'ENFORCE', 'ENFORCE', 3, 17), ('other', 'ENFORCE', 'ENFORCE', 3, 17)`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO command_control_floors
 (tenant_id, placement_epoch, incarnation, presence, generation, coverage_epoch, source_epoch, observed_at)
 SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() - interval '1 minute' FROM control_admission_policies`).Error)

@@ -20,7 +20,7 @@ import {
 import { describe, expect, it } from 'vitest';
 
 import { validateDefinitionOptions } from './definition-options';
-import { WIDGET_BINDS_DATASOURCE, WIDGET_CHANNEL } from './registry';
+import { builtinWidgetDescriptors } from './builtin-descriptors';
 
 // ---- The cross-workspace gate --------------------------------------------------
 //
@@ -341,12 +341,10 @@ describe('the parsed sim boards', () => {
       // nothing, which is the parser's most quietly degraded case.
       //
       // The check could not be a blanket requirement, because label, image and
-      // entity-selector legitimately carry none. WIDGET_BINDS_DATASOURCE answers it
-      // per type and is exhaustive over WidgetType — it existed one PR later, built
-      // for the config panel, and nobody wired it back here.
+      // entity-selector legitimately carry none. The descriptor declares the policy per widget type.
       it('gives a datasource to every widget type that binds one, and none to the rest', () => {
         for (const widget of parsed(token).widgets) {
-          if (WIDGET_BINDS_DATASOURCE[widget.type]) {
+          if (builtinWidgetDescriptors[widget.type].datasource.mode !== 'none') {
             expect(
               widget.datasource,
               `${widget.id} (${widget.type}) binds no datasource; it renders its frame and ` +
@@ -364,7 +362,7 @@ describe('the parsed sim boards', () => {
 
       it('gives a selection widget the slot it drives', () => {
         for (const widget of parsed(token).widgets) {
-          if (WIDGET_CHANNEL[widget.type] !== 'selection') continue;
+          if (builtinWidgetDescriptors[widget.type].channel !== 'selection') continue;
           expect(widget.options?.selectionTarget, `${widget.id} drives no slot`).toBeTruthy();
         }
       });
@@ -403,7 +401,7 @@ describe('the towerpulse annex board', () => {
 
   it('carries no command widget, so it offers a read-only member no write affordance', () => {
     for (const widget of def().widgets) {
-      expect(WIDGET_CHANNEL[widget.type], `${widget.id} (${widget.type}) is a control (command) widget`).not.toBe('control');
+      expect(builtinWidgetDescriptors[widget.type].channel, `${widget.id} (${widget.type}) is a control (command) widget`).not.toBe('control');
       expect(widget.options?.commandName, `${widget.id} carries a command`).toBeUndefined();
     }
   });

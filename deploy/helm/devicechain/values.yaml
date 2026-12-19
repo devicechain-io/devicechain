@@ -636,8 +636,7 @@ instance:
       # mcpResources (mcp's resolved resourceUrl, when mcp is deployed) from the ingress and the
       # enabled areas, and refuses to render if either is set here. The operator's keys:
       #   enforcement: enforce                      (unset = enforce; v1.4 always enforces)
-      #   unscopedClientCredentials: observe        (no effect; the setting that decides is
-      #     functionalAreas.user-management.unscopedClientCredentials)
+      #   unscopedClientCredentials: observe        (shared-document compatibility)
       #   externalResources: [https://api.example.com]   (resource servers outside the platform)
       # Under instance.existingSecret the chart does not write the document, so the supplier
       # writes the keys they need. dcctl checks that mcpResources lists mcp's resourceUrl;
@@ -1273,6 +1272,10 @@ serviceAccount:
 # Optional namespace pod inventory for control-admission readiness.
 claimReadinessCensus:
   enabled: false
+  # The candidate release's image catalogue, which the census uses to recognise the release's
+  # own pods by image digest. Written by dcctl from the release record it was built with; not
+  # an operator setting. Empty: the census recognises no pod by digest.
+  release: ""
 
 # Preview. Opt in to 100,000-target snapshot bulk changes on this instance. Off, every
 # device-management replica keeps the 256-target planner cap and snapshot activation stays
@@ -1525,10 +1528,8 @@ functionalAreas:
     # enforce (the default from v1.13) refuses a mint outside the caller's ceiling with
     # HTTP 403; observe only counts it and issues the token as v1.12 did.
     serviceTokenCeilingMode: enforce
-    # client_credentials requests that name a resource without a scope. observe (the default when
-    # the key is absent) counts and logs them; enforce refuses them with invalid_scope. In v2.0,
-    # refusal becomes the default. Left out here so that the chart can refuse a null, which Helm
-    # would otherwise drop and leave the default in force.
+    # Set enforce on v1.18 and finish that rollout before upgrading to v2.0.
+    # v2.0 always refuses resource-bound client_credentials requests without a scope.
     # unscopedClientCredentials: enforce
     # Tenant-purge coordinator. Deleting a tenant cuts its access immediately and
     # marks its row; this loop then erases its data across every store and removes

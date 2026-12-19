@@ -1,4 +1,12 @@
 {
+  "boardBack": "Volver al panel anterior",
+  "boardRefresh": "Actualizar datos",
+  "boardLastUpdated": "Última actualización {{time}}",
+  "boardStale": "Los datos no están al día. La actualización falló.",
+  "boardDownload": "Descargar datos del panel",
+  "boardDownloading": "Preparando la descarga…",
+  "boardDownloadEmpty": "Ningún widget visible tiene datos listos para descargar.",
+  "boardDownloadFailed": "La descarga del panel falló. Inténtalo de nuevo.",
   "shareTitle": "Panel compartido",
   "shareUnavailable": "Este enlace compartido no está disponible.",
   "shareReadFailed": "No se pudo cargar el panel. Intenta actualizarlo.",

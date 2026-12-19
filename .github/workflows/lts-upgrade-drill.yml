@@ -76,10 +76,9 @@ jobs:
           rm -f kind
           kind version
 
-      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+      - uses: ./.github/actions/setup-tofu
         with:
           tofu_version: 1.10.10
-          tofu_wrapper: false
 
       - uses: ko-build/setup-ko@61b4d1d396f5b2e7d6bb6fefdce3dc38d1a13445 # v0.10
         with:

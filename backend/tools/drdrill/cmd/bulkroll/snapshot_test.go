@@ -38,7 +38,7 @@ func recordedSnapshot(size snapshotSize) snapshotBundle {
 		if active {
 			maxTargets = snapshotTargets
 		}
-		return snapshotWriter{UID: uid, Container: "device-management", Image: r.Image, ImageDigest: r.ImageDigest,
+		return snapshotWriter{UID: uid, Container: "device-management", Image: r.Image + "@sha256:" + strings.Repeat("c", 64), ImageDigest: r.ImageDigest,
 			ResponderUID: uid, Ready: true, OptIn: true, Terminating: new(false), HTTPStatus: 200, GraphQLErrors: new(0), Activated: &active,
 			DriverPasses: &passes, ContractVersion: 2, DriverProtocol: 2, MaxTargets: maxTargets,
 			MaxKeys: ledger.MaxSnapshotKeys, MaxIntentBytes: ledger.MaxIntentBytes, Kinds: []string{"config.set"}}
@@ -153,6 +153,12 @@ func TestSnapshotRecordedVerdicts(t *testing.T) {
 			w := &b.Mixed[0].Writers[0]
 			w.Image, w.ImageDigest = b.Run.Candidate.Image, b.Run.Candidate.ImageDigest
 		}},
+		{"wrong overlap tag with valid pin and expected runtime digest", "WITHDRAWAL", func(b *snapshotBundle) {
+			b.Mixed[0].Writers[1].Image = b.Run.Baseline.Image + "@sha256:" + strings.Repeat("c", 64)
+		}},
+		{"malformed overlap pin", "WITHDRAWAL", func(b *snapshotBundle) {
+			b.Mixed[0].Writers[1].Image = b.Run.Candidate.Image + "@sha256:short"
+		}},
 		{"overlap has only baseline images", "WITHDRAWAL", func(b *snapshotBundle) {
 			for i := range b.Mixed {
 				w := &b.Mixed[i].Writers[1]
@@ -246,6 +252,60 @@ func TestSnapshotIncomplete(t *testing.T) {
 		if bad, err := judgeSnapshot(b, b.Run, recordedSnapshotSize); err == nil || bad != nil {
 			t.Fatalf("incomplete evidence should be inconclusive, got %q, %v", bad, err)
 		}
+	}
+}
+
+func TestSnapshotRollTransition(t *testing.T) {
+	b := recordedSnapshot(recordedSnapshotSize)
+	// A terminating old pod is observed between the stable mixed and
+	// candidate-only inventories. The raw census retains that observation.
+	p := b.Mixed[len(b.Mixed)-1].snapshotStamp
+	p.ElapsedMS += 1_500
+	p.DBUS += 1_500_000
+	b.Transition = []snapshotStamp{p}
+	b.Candidate[0].ElapsedMS += 1_000
+	b.Candidate[0].DBUS += 1_000_000
+	if bad, err := judgeSnapshot(b, b.Run, recordedSnapshotSize); err != nil || len(bad) != 0 {
+		t.Fatalf("complete transition: %s %v", bad, err)
+	}
+	b.Transition = nil
+	if bad, err := judgeSnapshot(b, b.Run, recordedSnapshotSize); err != nil || bad.String() != "PROVENANCE" {
+		t.Fatalf("omitted transition: %s %v", bad, err)
+	}
+}
+
+func TestSnapshotRollPlants(t *testing.T) {
+	b := recordedSnapshot(recordedSnapshotSize)
+	var out bytes.Buffer
+	if err := snapshotRollPlants(&b, b.Run, recordedSnapshotSize, &out); err != nil ||
+		strings.Count(out.String(), "KILLED ") != 8 {
+		t.Fatalf("roll controls: %s %v", out.String(), err)
+	}
+	if bad, err := judgeSnapshot(b, b.Run, recordedSnapshotSize); err != nil || len(bad) != 0 {
+		t.Fatalf("plants changed the clean recording: %s %v", bad, err)
+	}
+	b.Final.Evidence = "OPEN"
+	if err := snapshotRollPlants(&b, b.Run, recordedSnapshotSize, &out); err == nil {
+		t.Fatal("a failing clean recording qualified")
+	}
+}
+
+func TestSnapshotRollCheckpointPolls(t *testing.T) {
+	b := recordedSnapshot(recordedSnapshotSize)
+	b.Drained.ElapsedMS += 100
+	b.Drained.DBUS += 100_000
+	b.Withdrawn.ElapsedMS += 200
+	b.Withdrawn.DBUS += 200_000
+	witness := b.Mixed[len(b.Mixed)-1]
+	witness.ElapsedMS += 1_000
+	witness.DBUS += 1_000_000
+	b.Mixed = append(b.Mixed, witness)
+	if bad, err := judgeSnapshot(b, b.Run, recordedSnapshotSize); err != nil || len(bad) != 0 {
+		t.Fatalf("bracketed checkpoints: %s %v", bad, err)
+	}
+	b.Mixed[len(b.Mixed)-1].DBUS = b.Withdrawn.DBUS - 1
+	if bad, err := judgeSnapshot(b, b.Run, recordedSnapshotSize); err != nil || bad.String() != "WITHDRAWAL" {
+		t.Fatalf("no poll after the protected checkpoint: %s %v", bad, err)
 	}
 }
 

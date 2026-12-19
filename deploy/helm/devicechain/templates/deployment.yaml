@@ -432,8 +432,7 @@ spec:
                   optional: true
             - name: DC_SERVICE_TOKEN_CEILING_MODE
               value: {{ get $areaCfg "serviceTokenCeilingMode" | default "enforce" | quote }}
-            {{- /* Here and not in the instance document: every pod mounts the document, and a
-            v1.17 pod refuses to start on tokenAudience.unscopedClientCredentials=enforce. */}}
+            {{- /* v1.18 pods read this bridge setting from their environment. */}}
             - name: DC_UNSCOPED_CLIENT_CREDENTIALS
               value: {{ get $areaCfg "unscopedClientCredentials" | default "observe" | quote }}
             {{- end }}
@@ -705,6 +704,17 @@ spec:
                     - path: namespace
                       fieldRef:
                         fieldPath: metadata.namespace
+              {{- with include "devicechain.claimReadinessReleaseName" $root }}
+              {{- /* Optional so that a pod of a superseded template, restarted after Helm
+              removed its catalogue, still starts: without the file the census clears no pod
+              by digest, which is the safe direction. */}}
+              - configMap:
+                  name: {{ . }}
+                  optional: true
+                  items:
+                    - key: release.json
+                      path: release.json
+              {{- end }}
         {{- end }}
         {{- if $snapshotScale }}
         - name: snapshot-scale-census

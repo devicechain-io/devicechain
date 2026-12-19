@@ -175,6 +175,12 @@ describe('the breakdown', () => {
     expect(container.querySelector('[data-alarm-severity="message"]')?.textContent).toBe('The alarm counts could not be read.');
   });
 
+  it('shows a read error when a severity refresh failed after a successful count', () => {
+    const { container } = render(<AlarmSeverity widget={widget()} data={state([{ severity: 'MAJOR', count: 7 }], { error: new Error('failed') })} />);
+    expect(container.querySelector('[data-alarm-severity="message"]')?.textContent).toBe('The alarm counts could not be read.');
+    expect(container.querySelector('[data-alarm-severity="breakdown"]')).toBeNull();
+  });
+
   it('says it is loading until the first answer', () => {
     const { container } = render(<AlarmSeverity widget={widget()} data={state(undefined, { loading: true })} />);
     expect(container.querySelector('[data-alarm-severity="message"]')?.textContent).toBe('Loading alarms…');

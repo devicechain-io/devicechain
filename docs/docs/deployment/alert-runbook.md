@@ -779,7 +779,7 @@ the table that remembers deleted entities is over 1 GiB
 
 the platform has been refusing more than one event a second for the same reason for 15 minutes
 
-**What it means and what to do.** Events are being refused or could not be stored at more than one a second for the reason named by the reason label, and have been for 15 minutes. That can be a single device sending that fast (2 a second from one device is enough to fire it) or many devices failing together: a credential or certificate that is wrong across many devices (unauthenticated), devices that were never registered (device_not_found), a gateway publishing for devices it does not hold (not_gateway_child), or a failing dependency (api_call_failed). The tenants' failedEvents query and the Ingest failures view in the console show which devices and what the platform said, at most ten rows per device an hour with the rest counted. Nothing is re-sent: the events were not stored, and fixing the cause makes the devices' next events succeed.
+**What it means and what to do.** Events are being refused or could not be stored at more than one a second for the reason named by the reason label, and have been for 15 minutes. That can be a single device sending that fast (2 a second from one device is enough to fire it) or many devices failing together: a credential or certificate that is wrong across many devices (unauthenticated), devices that were never registered (device_not_found), a gateway publishing for devices it does not hold (not_gateway_child), or a failing dependency (api_call_failed). The failedEvents query and the Ingest failures view in the console show which devices and reasons were recorded. In a sliding hour, the index adds up to 10 detail rows per tenant, reason and device, with a separate cap of 1,000 detail rows per tenant and reason across all devices. Additional failures are counted in an existing row or in a reason-level overflow row. Fixing the cause lets the devices send new events successfully.
 
 ### FailedReplayResolverPermissionDenied {#failedreplayresolverpermissiondenied}
 
@@ -787,7 +787,7 @@ the platform has been refusing more than one event a second for the same reason 
 
 the failed-event replay resolver probe was denied
 
-**What it means and what to do.** The dedicated replay requester was denied by the broker. Check its login and grants for the resolver subject and requester reply inbox. Apply the instance's current replay grants, then check that the probe succeeds. The probe only reads resolver readiness.
+**What it means and what to do.** Failed-event replay is disabled in this release, so the resolver probe does not run. No replay grant changes are needed.
 
 ## `devicechain.event-processing`
 

@@ -27,6 +27,8 @@ import (
 var budgetResolveActionAt func(control.Activation, control.PolicyStamp, control.Decision, time.Time) control.Resolution
 
 func TestFleetBudgetReservationFollowsPostingOutcome(t *testing.T) {
+	facetClaimsEnabled = true
+	t.Cleanup(func() { facetClaimsEnabled = false })
 	stamp := control.PolicyStamp{Tenant: "acme", Epoch: 17, Revision: 3}
 	original := budgetResolveActionAt
 	t.Cleanup(func() { budgetResolveActionAt = original })

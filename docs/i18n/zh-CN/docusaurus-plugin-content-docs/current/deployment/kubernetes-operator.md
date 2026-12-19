@@ -228,8 +228,6 @@ Install 是集群级请求，禁止提供 `spec.instance` 和 `spec.instanceUID`
 
 ### 实例状态 {#instance-status}
 
-下文基于 Pod 和 ReplicaSet 的滚动更新状态属于 v1.12，目前仍在开发中。在 v1.11 中，Operator 根据 Deployment 推导工作负载状态。
-
 Operator 根据实例的 Deployment、ReplicaSet 和 Pod 写入 `Instance` 的 `status`。
 它会监视这些工作负载的变化，因此状态会随滚动更新而变化。
 同一个 Operator 会在命名空间创建后发现新实例。它拥有集群范围内对 Pod 和 ReplicaSet
@@ -351,7 +349,7 @@ kubectl --context <kube-context> get instance <id> -o yaml
 
 ### 提供方清单与纳管规划（预览）{#provider-inventory}
 
-项目范围的车队提供方提供清单和仅观察的纳管计划，其契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`；标准提供方将超过 45 秒的观察结果视为过期。纳管规划能够理解 Instance 所记录的版本（当它是该提供方构建所基于的版本时）以及上一版本的目录（`v1.14.0`）。该预览不提供可执行的操作。
+项目范围的车队提供方提供清单和仅观察的纳管计划，其契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`；标准提供方将超过 45 秒的观察结果视为过期。规划纳管时，标准提供方支持记录版本为提供方自身的稳定版本、`v1.14.0`、`v1.15.0` 或 `v1.16.0` 的 Instance。对其他版本规划纳管时，API 返回 HTTP 422，错误代码为 `ReleaseCatalogUnavailable`。该预览不提供可执行的操作。
 
 从 v2.0 开始，预览功能随已签名的 `fleet-provider` 镜像提供。请按照[舰队 Chart 安装步骤](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api)启用 HTTPS API。预发布镜像提供清单查询，采用计划功能仍不可用。
 

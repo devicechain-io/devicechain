@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { openBoardLabel, useOpenBoard } from '../board-navigation';
+
 // alarm-table — the raised alarms in the widget's scope (ADR-041), newest first, with
 // a severity stripe per row. When the runtime supplies an action seam AND the viewer
 // holds alarm:write, each active row gets Acknowledge / Clear controls; otherwise the
@@ -19,13 +21,13 @@ import {
   optBoolean,
   optNumber,
   optString,
+  spaceVar,
   useElementSize,
   useSeverityColors,
   useWidgetSelect,
   useWidgetTimeZone,
   WidgetFrame,
   type WidgetProps,
-  type WidgetSelect,
 } from '@devicechain/widget-sdk';
 
 import { alarmStrings, type AlarmStrings } from '../alarm-strings';
@@ -192,10 +194,50 @@ function statusLabel(alarm: AlarmRow, strings: AlarmStrings['rows']): string {
   return alarm.acknowledged ? strings.acknowledged : strings.active;
 }
 
+function FilterChips({ label, choices, selected, setSelected }: {
+  label: string;
+  choices: Record<string, string>;
+  selected: string | undefined;
+  setSelected: (value: string | undefined) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(1), alignItems: 'center' }}>
+      <span style={{ fontSize: fontVar('sm') }}>{label}</span>
+      {Object.entries(choices).map(([key, word]) => (
+        <button
+          key={key}
+          type="button"
+          aria-pressed={selected === key}
+          onClick={() => setSelected(selected === key ? undefined : key)}
+          style={{
+            fontSize: fontVar('sm'), color: css('foreground'), background: css(selected === key ? 'muted' : 'card'),
+            border: '1px solid ' + css(selected === key ? 'foreground' : 'border'), borderRadius: spaceVar(3),
+            fontWeight: selected === key ? 700 : 400, padding: spaceVar(1) + ' ' + spaceVar(2),
+          }}
+        >
+          {word}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamState>) {
-  const { alarms, total, loading } = data;
+  const { total, loading } = data;
   const strings = alarmStrings();
   const rowStrings = strings.rows;
+  const viewerFilters = optBoolean(widget.options, 'viewerFilters');
+  const [filterSeverity, setFilterSeverity] = useState<string>();
+  const [filterState, setFilterState] = useState<string>();
+  const filtering = viewerFilters && (filterSeverity !== undefined || filterState !== undefined);
+  const failed = data.error != null;
+  // Narrow the authorized, authored page already in view. Keep the server total to identify caps.
+  // Once its read fails, a filterable table cannot make previously hidden rows visible.
+  const visiblePage = viewerFilters && failed ? [] : data.alarms;
+  const alarms = filtering ? visiblePage.filter((alarm) =>
+    (filterSeverity === undefined || alarm.severity === filterSeverity) &&
+    (filterState === undefined || alarm.state === filterState)) : visiblePage;
+  const capped = total > data.alarms.length;
   // Actions render only when the runtime supplies a seam AND the viewer may write.
   const canAct = actions?.can('alarm:write') ?? false;
   const [sizeRef, size] = useElementSize<HTMLDivElement>();
@@ -277,10 +319,32 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
   // (ADR-039 selection amendment). Absent either, the originator is plain text.
   const select = useWidgetSelect();
   const selectionTarget = optString(widget.options, 'selectionTarget');
-  const drillTo = select && selectionTarget ? { select, slot: selectionTarget } : undefined;
+  const openBoard = useOpenBoard(widget);
+  const drillTo = openBoard ?? (select && selectionTarget
+    ? (deviceToken: string) => select({ slot: selectionTarget, binding: { kind: 'device', deviceToken } })
+    : undefined);
+  const title = optString(widget.options, 'title');
+  const tab = tabs.find(({ token }) => token === selectedType);
 
   return (
-    <WidgetFrame title={optString(widget.options, 'title')} flush>
+    <WidgetFrame title={title} flush boardExportRows={loading || dropped || failed || (filtering && capped) ? undefined : async () => {
+      const { roundTo } = await import('../history-model');
+      return {
+        name: [title || widget.id, tab?.name ?? tab?.token].filter(Boolean).join('-'),
+        columns: [
+          rowStrings.severity, rowStrings.status, rowStrings.originator,
+          ...(typeColumn ? [strings.deviceType] : []),
+          rowStrings.alarm, rowStrings.value, rowStrings.raised,
+        ],
+        rows: alarms.map((alarm) => [
+          strings.severity[alarm.severity] ?? severityLabel(alarm.severity),
+          statusLabel(alarm, rowStrings),
+          alarm.originatorToken ?? alarm.originatorType,
+          ...(typeColumn ? [alarm.deviceType?.name ?? alarm.deviceType?.token] : []),
+          alarm.alarmKey, alarm.lastValue === null ? null : roundTo(alarm.lastValue, precision), alarm.raisedTime,
+        ]),
+      };
+    }}>
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
         {stripShown && typeTabs ? (
           <AlarmTypeTabsStrip
@@ -298,6 +362,12 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
             ? { role: 'tabpanel', id: panelDomId(idBase), 'aria-labelledby': tabDomId(idBase, dropped ? null : selectedType) }
             : { role: 'region', 'aria-label': rowStrings.scrollLabel })}
         >
+          {viewerFilters ? (
+            <div style={{ display: 'grid', gap: spaceVar(1), padding: spaceVar(2), color: css('foreground') }}>
+              <FilterChips label={rowStrings.severity} choices={strings.severity} selected={filterSeverity} setSelected={setFilterSeverity} />
+              <FilterChips label={rowStrings.status} choices={{ ACTIVE: rowStrings.active, CLEARED: rowStrings.cleared }} selected={filterState} setSelected={setFilterState} />
+            </div>
+          ) : null}
           <table
             ref={tableRef}
             style={{
@@ -349,7 +419,9 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
               {alarms.length === 0 ? (
                 <tr>
                   <td colSpan={columns} style={{ ...cell, textAlign: 'center', color: css('muted-foreground') }}>
-                    {loading ? rowStrings.loading : rowStrings.empty}
+                    {failed ? rowStrings.readFailed : loading ? rowStrings.loading
+                      : filtering ? capped ? rowStrings.noLoadedMatches : rowStrings.noMatches
+                      : capped ? rowStrings.noLoadedMatches : rowStrings.empty}
                   </td>
                 </tr>
               ) : (
@@ -369,7 +441,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                       </td>
                       {statusColumn ? <td style={{ ...cell, color: css('muted-foreground') }}>{statusLabel(alarm, rowStrings)}</td> : null}
                       <td style={text}>
-                        <OriginatorCell alarm={alarm} drillTo={drillTo} strings={rowStrings} />
+                        <OriginatorCell alarm={alarm} drillTo={drillTo} openBoard={!!openBoard} strings={rowStrings} />
                       </td>
                       {typeColumn ? (
                         <td style={{ ...cell, color: css('muted-foreground') }}>
@@ -405,8 +477,9 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
             </tbody>
           </table>
         </div>
-        {total > alarms.length ? (
+        {failed || (viewerFilters && !loading) || capped ? (
           <div
+            role={viewerFilters || failed ? 'status' : undefined}
             style={{
               padding: '4px 10px',
               fontSize: fontVar('xs'),
@@ -414,7 +487,10 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
               borderTop: `1px solid ${css('border')}`,
             }}
           >
-            {rowStrings.shown(alarms.length, total)}
+            {failed ? rowStrings.readFailed
+              : filtering && capped ? rowStrings.filteredPage(alarms.length, data.alarms.length, total)
+              : capped ? rowStrings.shown(alarms.length, total)
+              : strings.breakdown.total(alarms.length)}
           </div>
         ) : null}
       </div>
@@ -430,10 +506,12 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
 function OriginatorCell({
   alarm,
   drillTo,
+  openBoard,
   strings,
 }: {
   alarm: AlarmRow;
-  drillTo: { select: WidgetSelect; slot: string } | undefined;
+  drillTo: ((deviceToken: string) => void) | undefined;
+  openBoard: boolean;
   strings: AlarmStrings['rows'];
 }) {
   if (drillTo && alarm.originatorType === 'device' && alarm.originatorToken) {
@@ -441,8 +519,8 @@ function OriginatorCell({
     return (
       <button
         type="button"
-        onClick={() => drillTo.select({ slot: drillTo.slot, binding: { kind: 'device', deviceToken: token } })}
-        title={strings.drill(token)}
+        onClick={() => drillTo(token)}
+        title={openBoard ? openBoardLabel() : strings.drill(token)}
         style={{
           padding: 0,
           border: 'none',

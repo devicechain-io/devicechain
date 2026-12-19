@@ -332,6 +332,10 @@ without omissions or duplicates, before narrowing them to ci-select's selected l
 run timing records with the command in its `regenerate` field, then review and install `durations.new`.
 The queue keeps the same batches and runs their plain tests without the race phase. Split, envtest, slow and unmeasured modules keep independent jobs; small modules
 share deterministic batches within their cache groups, with per-module log groups and summaries.
+Bootstrap uses six shards. To generate its longest-first weights, run `python3 -I hack/ci-go-batch.py bootstrap /path/to/timings.jsonl`
+with complete nightly or dispatch artifacts and review the result before installing `hack/ci-bootstrap-ms.json`.
+Selected slow PR legs run D23 on a separate runner. `ci-complete` checks the plain and race receipts against discovery's plan.
+Successful Go jobs publish setup, cache outcome, planned race scope and phase durations in `go-timings.jsonl`.
 
 Other areas:
 

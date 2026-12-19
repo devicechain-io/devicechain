@@ -24,6 +24,7 @@
 
 import {
   DEFAULT_TIME_RANGE_SECONDS,
+  LatestMeasurementPageLimitError,
   spanLabel,
   type MemberRoster,
   type MeasurementSample,
@@ -33,6 +34,7 @@ import {
 } from '@devicechain/dashboards';
 import {
   css,
+  formatValue,
   fontVar,
   optNumber,
   optString,
@@ -48,13 +50,16 @@ import { buildLineOption, EChart, useChartTheme } from '@devicechain/widget-sdk/
 import { useEffect, useMemo, useReducer, useRef, useState, type ComponentType } from 'react';
 
 import { measurementSpan } from './binding-policy';
-import { bucketSamples, capMembers, composeSeries, memberLabels, pushLive, seriesLimit, type CappedMembers, type MemberHistory } from './compare-model';
+import { bucketSamples, capMembers, composeSeries, memberLabels, pushLive, seriesLimit, type CappedMembers, type MemberHistoryResult } from './compare-model';
 import { compareStrings } from './compare-strings';
 import { seedWindow } from './fleet-model';
 import { fleetStrings } from './fleet-strings';
 import { samplesExport } from './export-rows';
 import { LevelEmpty } from './level-readout';
 import { Explained } from './no-reading';
+import { aggregateStrings } from './aggregate-strings';
+import { newestActual, readingStrings, useReadingRefresh, type ReadingLoad } from './reading-feeds';
+import { chartHistory, chartInterval, wantsExactSeed, type BucketStat } from './reading-options';
 
 export const FLUSH_MS = 250;
 const MINUTE_MS = 60_000;
@@ -70,7 +75,7 @@ interface Store {
   key: string | null;
   roster: MemberRoster | null;
   live: Map<string, MeasurementSample[]>;
-  history: Map<string, MemberHistory | 'failed'>;
+  history: Map<string, MemberHistoryResult>;
   forbidden: boolean;
   error: unknown | null;
 }
@@ -93,7 +98,12 @@ export default function CompareFeed({ hub, widget, descriptor, ErrorFrame }: Com
   const limit = seriesLimit(optNumber(widget.options, 'maxSeries'));
   // The datasource the live feed is asked for: the one measurement, so the hub delivers no other.
   const ds = widget.datasource && measurement ? { ...widget.datasource, measurements: [measurement] } : undefined;
-  const dsKey = JSON.stringify(ds ?? null);
+  const { selected, stat, interval } = chartHistory(widget);
+  const bucketSeconds = chartInterval(spanSeconds, interval);
+  const exact = wantsExactSeed(descriptor, widget);
+  const tick = useReadingRefresh(selected && pausedAt === undefined, Math.min(300, bucketSeconds) * 1000);
+  const dsKey = JSON.stringify([ds ?? null, selected ? [stat, interval, spanSeconds, pausedAt] : null, exact,
+    exact && pausedAt !== undefined ? [pausedAt, spanSeconds] : null]);
   const supported = hub.subscribeMembers !== undefined && hub.readMemberSeeds !== undefined;
 
   const store = useRef<Store>(emptyStore(dsKey));
@@ -172,6 +182,7 @@ export default function CompareFeed({ hub, widget, descriptor, ErrorFrame }: Com
     const tokens = capMembers(s.roster, limit).shown.map((m) => m.token);
     if (tokens.length === 0) return;
     const window = seedWindow(spanSeconds, pausedAt ?? now());
+    if (selected) window.intervalSeconds = bucketSeconds;
     const end = Date.parse(window.endTime);
     let cancelled = false;
     void hub.readMemberSeeds!(
@@ -181,9 +192,24 @@ export default function CompareFeed({ hub, widget, descriptor, ErrorFrame }: Com
         // is empty because this chart draws the history itself, not a "latest" cell.
         seed: async (token, read) => {
           const buckets = await read({ startTime: window.startTime, endTime: window.endTime, intervalSeconds: window.intervalSeconds, name: measurement });
+          if (cancelled) return { latest: {}, observed: [] };
+          const bounds = pausedAt === undefined ? undefined : {
+            startTime: new Date(pausedAt - spanSeconds * 1000).toISOString(),
+            endTime: new Date(pausedAt).toISOString(),
+          };
+          let actual: ReadingLoad | undefined;
+          if (exact && hub.latestMeasurements) {
+            try {
+              actual = { status: 'ready', samples: await hub.latestMeasurements(token, [measurement], bounds) };
+            } catch (error) {
+              actual = { status: 'failed', error };
+            }
+          }
+          const stored = bucketSamples(token, measurement, buckets, window.intervalSeconds, selected ? stat : undefined, selected ? window.startTime : undefined);
           // A read this effect no longer wants (the span, the freeze instant or the roster moved on
           // while it was in flight) must not overwrite the newer one's history when it lands last.
-          if (!cancelled) s.history.set(token, { samples: bucketSamples(token, measurement, buckets, window.intervalSeconds), end });
+          const samples = !selected && actual?.status === 'ready' ? [...stored, ...actual.samples] : stored;
+          if (!cancelled) s.history.set(token, { samples, end, exact: actual });
           return { latest: {}, observed: [] };
         },
       },
@@ -192,6 +218,8 @@ export default function CompareFeed({ hub, widget, descriptor, ErrorFrame }: Com
         if (failure === 'forbidden') s.forbidden = true;
         // A re-read that failed keeps the history it would have replaced: those points are still true.
         else if (!seed && !s.history.has(token)) s.history.set(token, 'failed');
+        // Replay and preview can seed fleet cells without executing the chart's history plan.
+        else if (seed && (selected || exact) && !s.history.has(token)) s.history.set(token, 'unsupported');
         schedule();
       },
       () => cancelled,
@@ -200,7 +228,7 @@ export default function CompareFeed({ hub, widget, descriptor, ErrorFrame }: Com
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hub, supported, dsKey, rosterKey, spanSeconds, pausedAt, limit, resumes]);
+  }, [hub, supported, dsKey, rosterKey, spanSeconds, pausedAt, limit, resumes, tick]);
 
   // A reading ages out of the span with no event to say so.
   useEffect(() => {
@@ -216,12 +244,15 @@ export default function CompareFeed({ hub, widget, descriptor, ErrorFrame }: Com
     const until = pausedAt ?? now();
     const composed =
       capped && measurement
-        ? composeSeries({ shown: capped.shown, labels, measurement, history: s.history, live: s.live, since: until - spanSeconds * 1000, until })
+        ? composeSeries({
+          shown: capped.shown, labels, measurement, history: s.history, live: selected ? new Map() : s.live,
+          since: selected ? Date.parse(seedWindow(spanSeconds, until).startTime) : until - spanSeconds * 1000, until,
+        })
         : undefined;
     return { s, capped, labels, composed };
     // `version` is the store's change counter; the store itself is mutable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [version, dsKey, limit, spanSeconds, pausedAt, now, measurement]);
+  }, [version, dsKey, limit, spanSeconds, pausedAt, now, measurement, selected]);
 
   const { s, capped, labels, composed } = view;
   const freshness = useMemo(
@@ -243,6 +274,41 @@ export default function CompareFeed({ hub, widget, descriptor, ErrorFrame }: Com
   if (ds?.kind === 'unbound') return empty(strings.unbound, 'unbound');
   if (!capped) return empty(strings.loading);
   if (capped.shown.length === 0) return empty(strings.noMembers);
+  const words = aggregateStrings();
+  const reading = readingStrings();
+  if (selected && capped.shown.some(({ token }) => s.history.get(token) === 'unsupported')) {
+    return empty(reading.rollups);
+  }
+  let exactValues: string[] | undefined;
+  if (exact) {
+    exactValues = [];
+    const unit = optString(widget.options, 'unit');
+    const precision = optNumber(widget.options, 'precision');
+    for (const { token } of capped.shown) {
+      const history = s.history.get(token);
+      const result = typeof history === 'object' ? history.exact : undefined;
+      let value: string;
+      if (result?.status === 'failed') {
+        if (!(result.error instanceof LatestMeasurementPageLimitError)) {
+          const message = result.error instanceof Error ? result.error.message : String(result.error);
+          return <ErrorFrame widget={widget} error={message} />;
+        }
+        value = reading.partial;
+      } else if (result?.status === 'ready') {
+        const latest = newestActual(pausedAt, s.live.get(token) ?? [], result.samples)[measurement];
+        value = latest?.value == null ? words.noData : `${formatValue(latest.value, precision)}${unit ? ` ${unit}` : ''}`;
+      } else if (!hub.latestMeasurements || history === 'unsupported' || history === 'failed') {
+        value = reading.unsupported;
+      } else {
+        value = words.loading;
+      }
+      exactValues.push(`${labels.get(token)}: ${value}`);
+    }
+  }
+  if (selected && !composed?.samples.length && !exact) {
+    if (s.history.size < capped.shown.length) return empty(strings.loading);
+    return empty(composed?.historyFailed ? words.failed(undefined) : words.noData);
+  }
 
   return (
     <WidgetFreshnessProvider freshness={freshness}>
@@ -253,8 +319,9 @@ export default function CompareFeed({ hub, widget, descriptor, ErrorFrame }: Com
           samplesExport({
             subject: title ?? measurement,
             samples: composed?.samples ?? [],
-            unit: optString(widget.options, 'unit'),
-            precision: optNumber(widget.options, 'precision'),
+            unit: stat === 'count' ? undefined : optString(widget.options, 'unit'),
+            precision: stat === 'count' ? 0 : optNumber(widget.options, 'precision'),
+            statistic: selected ? stat : undefined,
             seriesIs: 'device',
             spanSeconds,
           })
@@ -264,9 +331,11 @@ export default function CompareFeed({ hub, widget, descriptor, ErrorFrame }: Com
           widget={widget}
           names={capped.shown.map((m) => labels.get(m.token) ?? m.token)}
           samples={composed?.samples ?? []}
-          bucketSeconds={seedWindow(spanSeconds, pausedAt ?? now()).intervalSeconds}
+          bucketSeconds={selected ? bucketSeconds : seedWindow(spanSeconds, pausedAt ?? now()).intervalSeconds}
           capped={capped}
           historyFailed={composed?.historyFailed ?? 0}
+          statistic={selected ? stat : undefined}
+          exactValues={exactValues}
         />
       </WidgetFrame>
     </WidgetFreshnessProvider>
@@ -280,6 +349,8 @@ function CompareBody({
   bucketSeconds,
   capped,
   historyFailed,
+  statistic,
+  exactValues,
 }: {
   widget: WidgetInstance;
   names: string[];
@@ -287,13 +358,15 @@ function CompareBody({
   bucketSeconds: number;
   capped: CappedMembers;
   historyFailed: number;
+  statistic?: BucketStat;
+  exactValues?: string[];
 }) {
   const theme = useChartTheme();
   const { size, scale } = useWidgetScale();
   const strings = compareStrings();
-  const unit = optString(widget.options, 'unit');
-  const precision = optNumber(widget.options, 'precision');
-  const thresholds = useMemo(() => optThresholds(widget.options, 'thresholds'), [widget.options]);
+  const unit = statistic === 'count' ? undefined : optString(widget.options, 'unit');
+  const precision = statistic === 'count' ? 0 : optNumber(widget.options, 'precision');
+  const thresholds = useMemo(() => statistic === 'count' ? [] : optThresholds(widget.options, 'thresholds'), [statistic, widget.options]);
   const min = optNumber(widget.options, 'min');
   const max = optNumber(widget.options, 'max');
   const namesKey = names.join('\n');
@@ -304,6 +377,8 @@ function CompareBody({
     [samples, theme, namesKey, unit, precision, thresholds, scale, size, min, max],
   );
   const bucket = spanLabel(bucketSeconds);
+  const words = aggregateStrings();
+  const bucketText = statistic ? `${words.stats[statistic]} · ${bucket}` : strings.bucketed(bucket);
   // The sentences, or (in a box too narrow for them: the widget's smallest span is 4 cells) the same
   // facts in a line, with the sentences in its title. Nothing is dropped, only shortened.
   const compact = (size.width > 0 && size.width < COMPACT_WIDTH) || (size.height > 0 && size.height < COMPACT_HEIGHT);
@@ -312,12 +387,12 @@ function CompareBody({
     const full = capped.pagedBySource ? strings.cappedPage(capped.shown.length, capped.read, capped.total) : strings.capped(capped.shown.length, capped.total);
     facts.push({ full, short: strings.cappedShort(capped.shown.length, capped.total) });
   }
-  if (historyFailed > 0) facts.push({ full: strings.historyFailed(historyFailed), short: strings.historyFailedShort(historyFailed) });
-  if (thresholds.length > 0) facts.push({ full: strings.thresholdNote, short: strings.thresholdShort });
+  if (historyFailed > 0) facts.push({ full: statistic ? words.failed(undefined) : strings.historyFailed(historyFailed), short: strings.historyFailedShort(historyFailed) });
+  if (thresholds.length > 0) facts.push({ full: statistic ? strings.thresholdShort : strings.thresholdNote, short: strings.thresholdShort });
   const badge = (
     <span
       data-compare-bucket={bucket}
-      title={strings.bucketedTitle(bucket)}
+      title={statistic ? bucketText : strings.bucketedTitle(bucket)}
       style={{
         padding: `0 ${spaceVar(1)}`,
         fontSize: fontVar('xs'),
@@ -327,7 +402,7 @@ function CompareBody({
         borderRadius: 4,
       }}
     >
-      {strings.bucketed(bucket)}
+      {bucketText}
     </span>
   );
   const noteStyle = { flexShrink: 0, padding: `${spaceVar(1)} ${spaceVar(2)}`, fontSize: fontVar('xs'), color: css('muted-foreground') } as const;
@@ -336,6 +411,7 @@ function CompareBody({
       <div style={{ position: 'relative', flex: 1, minHeight: 0 }}>
         <EChart option={option} />
       </div>
+      {exactValues && <div role="status" style={{ ...noteStyle, overflowWrap: 'anywhere' }}>{words.stats.last} · {exactValues.join(' · ')}</div>}
       {/* Under the chart, never over it: a corner of the plot is where the legend runs once it fills
           the width (five devices on a phone) and where a threshold's label sits, and the badge
           covered both. */}

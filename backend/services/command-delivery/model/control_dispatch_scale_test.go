@@ -75,6 +75,7 @@ func TestEnforcingFloorsFitOneTick(t *testing.T) {
 	require.False(t, complete, "the general scan still pages through the SHADOW tenants")
 	for _, floor := range floors {
 		require.True(t, readinessFloorCurrent(floor, now), floor.TenantId)
+		require.False(t, readinessFloorCurrent(floor, now.Add(2*time.Second)), "the SHADOW scan must not extend enforcing freshness")
 	}
 	// The general scan still refreshes SHADOW tenants with the rest of the
 	// tick: readiness needs their floors current before they can activate.

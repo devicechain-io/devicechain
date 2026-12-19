@@ -1402,15 +1402,26 @@ func TestLegacyEnqueueScanKeepsItsReadBeforeErasure(t *testing.T) {
 	pool.SetMaxOpenConns(1)
 	db := api.RDB.DB(core.WithSystemContext(context.Background()))
 	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}, &rdb.PurgedTenant{}))
-	checkLegacyEnqueueScanErasure(t, api, "A", func(tenant string) {
+	checkLegacyEnqueueScanErasure(t, api, "A", func(tenant string, completed time.Time) {
 		require.NoError(t, db.Unscoped().Where("tenant_id = ?", tenant).Delete(&Command{}).Error)
-		now := time.Now()
-		require.NoError(t, db.Create(&rdb.PurgedTenant{Token: tenant, Epoch: now, PlantedAt: now, CompletedAt: &now}).Error)
+		require.NoError(t, db.Create(&rdb.PurgedTenant{Token: tenant, Epoch: completed, PlantedAt: completed, CompletedAt: &completed}).Error)
 	})
 }
 
-func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase func(string)) {
+// checkLegacyEnqueueScanErasure drives the scan's clock, because the cutoff it judges is a comparison of
+// instants: a capture survives an erasure only if it is strictly AFTER the erasure's completion. On the wall
+// clock the successor's capture can land on the very tick the erasure completed on (a coarse clock, or two
+// reads in one microsecond), and the scan then rejects the fresh command, so the exact-row assertion at the
+// end saw zero rows. Three distinct instants, anchored near real time (the journal also checks receipt
+// expiry): the old command's capture, the erasure's completion (handed to erase), and the successor's
+// capture. The assertion is unchanged.
+func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase func(tenant string, completed time.Time)) {
 	t.Helper()
+	base := time.Now().UTC().Truncate(time.Microsecond)
+	completedAt := base.Add(time.Second)
+	var clock atomic.Int64
+	clock.Store(base.UnixNano())
+	api.dispatchNow = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 	ctx := as(core.WithTenant(context.Background(), tenant), personClaims())
 	create := func(token, device, point string) {
 		t.Helper()
@@ -1433,7 +1444,8 @@ func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase 
 		if tx.Statement.Table == "commands" && slices.Contains(tx.Statement.Selects, "dispatch_nonce") &&
 			!erased && tx.Error == nil && tx.RowsAffected == 1 {
 			erased = true
-			erase(tenant)
+			erase(tenant, completedAt)
+			clock.Store(completedAt.Add(time.Second).UnixNano())
 		}
 	}))
 	var cursor uint
@@ -2245,9 +2257,9 @@ func TestCommandEntryPointCoverage(t *testing.T) {
 		"decideCommandBatch":    {"CreateCommandBatch", "decideRetry", "dispatchCampaignBatch"},
 		"decideRetry":           {"RetryCommandBatch"},
 		"journalCampaignFiring": {"settleElements"},
-		"journalDispatch":       {"MarkSent", "MarkSentByToken", "ConfirmDispatch", "claimForPull"},
+		"journalDispatch":       {"MarkSent", "MarkSentByToken", "ConfirmDispatch", "claimForPull", "ReserveDispatch"},
 		"rotateDispatch":        {"ConfirmDispatch"},
-		"newDispatchNonce":      {"MarkSent", "MarkSentByToken", "rotateDispatch", "claimForPull"},
+		"newDispatchNonce":      {"MarkSent", "MarkSentByToken", "rotateDispatch", "claimForPull", "ReserveDispatch"},
 		"claimForPull":          {"PullCommands"},
 	}
 	names := make([]string, 0, len(inventory))

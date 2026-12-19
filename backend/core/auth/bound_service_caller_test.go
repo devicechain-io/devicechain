@@ -8,11 +8,16 @@ import (
 	"testing"
 )
 
-// The bound service list is closed and holds exactly the fleet manager. Adding a caller is a
-// decision of its own, made with the deployment that mounts its credential.
-func TestBoundServiceCallersAreExactlyTheFleetManager(t *testing.T) {
-	if got := BoundServiceCallerNames(); !slices.Equal(got, []string{FleetManagerCaller}) {
-		t.Fatalf("BoundServiceCallerNames() = %v, want [%s]", got, FleetManagerCaller)
+// The bound service list is closed. Adding a caller is a decision of its own. The dispatch
+// reconciler is listed before the deployment that will mount its credential, so that the shared
+// secret can never mint it.
+func TestBoundServiceCallersAreExactlyTheListed(t *testing.T) {
+	want := []string{DispatchReconcilerCaller, FleetManagerCaller}
+	if got := BoundServiceCallerNames(); !slices.Equal(got, want) {
+		t.Fatalf("BoundServiceCallerNames() = %v, want %v", got, want)
+	}
+	if !IsBoundServiceCaller(DispatchReconcilerCaller) || !IsBoundCaller(DispatchReconcilerCaller) {
+		t.Fatal("the dispatch reconciler is not a bound service caller")
 	}
 	if !IsBoundServiceCaller(FleetManagerCaller) || !IsBoundCaller(FleetManagerCaller) {
 		t.Fatal("the fleet manager is not a bound service caller")
@@ -51,6 +56,22 @@ func TestBoundCallersAreTheUnion(t *testing.T) {
 	}
 	if IsBoundCaller("device-management") || IsBoundCaller("") {
 		t.Fatal("IsBoundCaller admits a caller outside both lists")
+	}
+}
+
+// Recovery and ordinary dispatch never share an authority: the reconciler holds only its own, and
+// no other caller's ceiling contains it.
+func TestOnlyTheReconcilerMayReconcile(t *testing.T) {
+	if c, _ := ServiceCeiling(DispatchReconcilerCaller); !slices.Equal(c, []Authority{CommandReconcile}) {
+		t.Fatalf("dispatch-reconciler ceiling = %v, want [%s]", c, CommandReconcile)
+	}
+	for _, name := range ServiceCallerNames() {
+		if c, _ := ServiceCeiling(name); name != DispatchReconcilerCaller && slices.Contains(c, CommandReconcile) {
+			t.Errorf("%s may request %s", name, CommandReconcile)
+		}
+	}
+	if ValidAuthority(string(CommandReconcile)) || !ValidServiceAuthority(string(CommandReconcile)) {
+		t.Fatal("command:reconcile must be reserved to service tokens, never grantable to a role")
 	}
 }
 

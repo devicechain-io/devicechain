@@ -186,3 +186,18 @@ func (r *SchemaResolver) PrincipalIncarnationStanding(ctx context.Context, args 
 	}
 	return out, nil
 }
+
+// ControlHoldAccess is restricted to the same DM service identity as standing.
+func (r *SchemaResolver) ControlHoldAccess(ctx context.Context, args struct {
+	Principal string
+	Anchors   []string
+}) (bool, error) {
+	tenant, err := standingCaller(ctx)
+	if err != nil {
+		return false, err
+	}
+	if args.Principal == "" {
+		return false, integrity.NewRefusal(integrity.ClassInvalid, "a holder is required")
+	}
+	return r.getIdentityManager(ctx).ControlHoldAccess(ctx, tenant, args.Principal, args.Anchors)
+}

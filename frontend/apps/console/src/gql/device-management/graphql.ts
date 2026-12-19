@@ -2746,12 +2746,21 @@ export type BulkChangesQueryVariables = Exact<{
 
 export type BulkChangesQuery = { bulkChanges: { results: Array<{ token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, targetCount: number }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
+export type BulkChangeDetailFieldsFragment = { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } };
+
 export type BulkChangeQueryVariables = Exact<{
   token: string;
 }>;
 
 
-export type BulkChangeQuery = { bulkChange: { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } } | null };
+export type BulkChangeQuery = { bulkChange: { lastErrorAt: string | null, token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, progress: { retrying: number, planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } } | null };
+
+export type BulkChangeWithoutRetryDiagnosticsQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type BulkChangeWithoutRetryDiagnosticsQuery = { bulkChange: { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } } | null };
 
 export type BulkChangeContractQueryVariables = Exact<{
   token: string;
@@ -3801,7 +3810,41 @@ export class TypedDocumentString<TResult, TVariables>
     return this.value;
   }
 }
-
+export const BulkChangeDetailFieldsFragmentDoc = new TypedDocumentString(`
+    fragment BulkChangeDetailFields on BulkChange {
+  token
+  name
+  kind
+  dispatch
+  evidence
+  createdAt
+  initiator
+  targetKind
+  targetCount
+  executor
+  pauseReason
+  holdCode
+  holdSince
+  lastProgressAt
+  lastErrorCode
+  contractVersion
+  contractDigest
+  progress {
+    planned
+    posted
+    refused
+    skipped
+    cancelled
+    confirmed
+    serverApplied
+    failed
+    superseded
+    ambiguous
+    resolved
+    awaitingEvidence
+  }
+}
+    `, {"fragmentName":"BulkChangeDetailFields"}) as unknown as TypedDocumentString<BulkChangeDetailFieldsFragment, unknown>;
 export const AgentProposalsDocument = new TypedDocumentString(`
     query AgentProposals($criteria: AgentProposalSearchCriteria!) {
   agentProposals(criteria: $criteria) {
@@ -4882,40 +4925,85 @@ export const BulkChangesDocument = new TypedDocumentString(`
 export const BulkChangeDocument = new TypedDocumentString(`
     query BulkChange($token: String!) {
   bulkChange(token: $token) {
-    token
-    name
-    kind
-    dispatch
-    evidence
-    createdAt
-    initiator
-    targetKind
-    targetCount
-    executor
-    pauseReason
-    holdCode
-    holdSince
-    lastProgressAt
-    lastErrorCode
-    contractVersion
-    contractDigest
+    ...BulkChangeDetailFields
+    lastErrorAt
     progress {
-      planned
-      posted
-      refused
-      skipped
-      cancelled
-      confirmed
-      serverApplied
-      failed
-      superseded
-      ambiguous
-      resolved
-      awaitingEvidence
+      retrying
     }
   }
 }
-    `) as unknown as TypedDocumentString<BulkChangeQuery, BulkChangeQueryVariables>;
+    fragment BulkChangeDetailFields on BulkChange {
+  token
+  name
+  kind
+  dispatch
+  evidence
+  createdAt
+  initiator
+  targetKind
+  targetCount
+  executor
+  pauseReason
+  holdCode
+  holdSince
+  lastProgressAt
+  lastErrorCode
+  contractVersion
+  contractDigest
+  progress {
+    planned
+    posted
+    refused
+    skipped
+    cancelled
+    confirmed
+    serverApplied
+    failed
+    superseded
+    ambiguous
+    resolved
+    awaitingEvidence
+  }
+}`) as unknown as TypedDocumentString<BulkChangeQuery, BulkChangeQueryVariables>;
+export const BulkChangeWithoutRetryDiagnosticsDocument = new TypedDocumentString(`
+    query BulkChangeWithoutRetryDiagnostics($token: String!) {
+  bulkChange(token: $token) {
+    ...BulkChangeDetailFields
+  }
+}
+    fragment BulkChangeDetailFields on BulkChange {
+  token
+  name
+  kind
+  dispatch
+  evidence
+  createdAt
+  initiator
+  targetKind
+  targetCount
+  executor
+  pauseReason
+  holdCode
+  holdSince
+  lastProgressAt
+  lastErrorCode
+  contractVersion
+  contractDigest
+  progress {
+    planned
+    posted
+    refused
+    skipped
+    cancelled
+    confirmed
+    serverApplied
+    failed
+    superseded
+    ambiguous
+    resolved
+    awaitingEvidence
+  }
+}`) as unknown as TypedDocumentString<BulkChangeWithoutRetryDiagnosticsQuery, BulkChangeWithoutRetryDiagnosticsQueryVariables>;
 export const BulkChangeContractDocument = new TypedDocumentString(`
     query BulkChangeContract($token: String!) {
   bulkChange(token: $token) {

@@ -161,6 +161,10 @@ type SeedOAuthClient struct {
 // Manager owns native auth for the instance. Build it with NewManager, then
 // call Initialize once the database and NATS KV are available.
 type Manager struct {
+	// providerOnly marks the dedicated provider realm. It is fixed by the constructor,
+	// and an ordinary instance never sets it.
+	providerOnly bool
+
 	killPublisher KillPublisher
 	ms            *core.Microservice
 	db            *rdb.RdbManager
@@ -240,6 +244,7 @@ type Manager struct {
 	// followMu serializes follows and local rotations, including their publication.
 	followMu          sync.Mutex
 	lastFollowAttempt time.Time
+	lastFollowErr     error
 	lastMissingKid    string
 	startedAt         time.Time
 	followFailures    interface{ Inc() }
@@ -266,6 +271,21 @@ func NewManager(ms *core.Microservice, db *rdb.RdbManager, locker *messaging.Dis
 	m.initLimiters()
 	return m
 }
+
+// NewProviderManager builds the manager of the dedicated provider realm, which has no
+// instance bootstrap authority. The realm is fixed before initialization and does not
+// depend on whether an issuer URL was supplied.
+func NewProviderManager(ms *core.Microservice, db *rdb.RdbManager, locker *messaging.DistributedLock, store secrets.SecretStore, accessTTL, refreshTTL time.Duration, issuer string, credentials *credential.Checker) *Manager {
+	if accessTTL <= 0 {
+		// Sign-in tokens are bounded by this value directly, not only through the issuer.
+		accessTTL = auth.DefaultAccessTTL
+	}
+	m := NewManager(ms, db, locker, store, accessTTL, refreshTTL, issuer, BootstrapConfig{}, credentials)
+	m.providerOnly = true
+	return m
+}
+
+var errInstanceOnly = errors.New("identity: operation unavailable in provider realm")
 
 // initLimiters builds the in-process source limiters (sso_limiter.go, client_credentials.go).
 // A Manager built without them refuses every begin and every token request rather than
@@ -357,6 +377,11 @@ func (m *Manager) Initialize(ctx context.Context, refreshKV, codesKV nats.KeyVal
 		return errNoCredentialChecker
 	}
 
+	// The provider realm starts empty. Only a separate operator bootstrap provisions its
+	// accounts; a viewer role or a wildcard administrator is never seeded.
+	if m.providerOnly {
+		return nil
+	}
 	return m.seed(ctx)
 }
 
@@ -433,8 +458,20 @@ func (m *Manager) Validator() *auth.Validator { return m.validator }
 
 // JWKS returns the JWK Set of every retained public key, served so other services
 // can select the right key by kid across a rotation.
+//
+// When the key store cannot be read, an ordinary instance serves the last known keys. The
+// provider refuses: its one reader keeps its own copy and dates it by the last success, so
+// old keys presented as fresh would extend that copy for as long as the outage lasts.
 func (m *Manager) JWKS(ctx context.Context) ([]byte, error) {
-	_, _ = m.followSigningKeys(ctx) // Failures are logged by follow; serve the last known keys.
+	_, _ = m.followSigningKeys(ctx) // Failures are logged by follow.
+	if m.providerOnly {
+		m.followMu.Lock()
+		err := m.lastFollowErr
+		m.followMu.Unlock()
+		if err != nil {
+			return nil, ErrSigningKeysUnconfirmed
+		}
+	}
 	m.mu.RLock()
 	publics := m.publicKeys
 	m.mu.RUnlock()
@@ -569,7 +606,8 @@ func (m *Manager) completeSignIn(ctx context.Context, id *iam.Identity, amr []st
 	// does see refuses here, before a token is minted from the epoch it ended. That matters most
 	// for an administrator, whose identity token the admin plane accepts on its signature alone.
 	now, err := m.iam.IdentityByEmail(ctx, id.Email)
-	if err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch {
+	if err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch ||
+		(m.providerOnly && (now.PasswordFromInvitation || len(now.SystemRoles) != 0 || len(now.Memberships) != 0)) {
 		m.discardSession(id.Email, sid)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
@@ -606,6 +644,9 @@ func (m *Manager) completeSignIn(ctx context.Context, id *iam.Identity, amr []st
 // JWKS validator accepts it. Authorization is the shared-secret check at the mint
 // endpoint that calls this — this method assumes the caller is already trusted.
 func (m *Manager) IssueServiceToken(subject string, authorities []string) (auth.IssuedToken, error) {
+	if m.providerOnly {
+		return auth.IssuedToken{}, errInstanceOnly
+	}
 	m.mu.RLock()
 	issuer := m.issuer
 	m.mu.RUnlock()
@@ -615,6 +656,9 @@ func (m *Manager) IssueServiceToken(subject string, authorities []string) (auth.
 // IssueReadinessEvidenceToken uses the signer held by this user-management pod.
 // It is used only in-process and does not expose a mint endpoint.
 func (m *Manager) IssueReadinessEvidenceToken(tenant, area, writerUID string) (auth.IssuedToken, error) {
+	if m.providerOnly {
+		return auth.IssuedToken{}, errInstanceOnly
+	}
 	m.mu.RLock()
 	issuer := m.issuer
 	m.mu.RUnlock()
@@ -633,6 +677,9 @@ func (m *Manager) IssueReadinessEvidenceToken(tenant, area, writerUID string) (a
 // (sessionIdentity): an identity token minted before a password reset, disable or
 // delete is refused here, so it cannot be turned into a fresh refresh chain.
 func (m *Manager) SelectTenant(ctx context.Context, identityToken, tenant string) (*TokenPair, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	claims, err := m.validator.ValidateIdentity(identityToken)
 	if err != nil {
 		return nil, ErrInvalidToken
@@ -959,6 +1006,9 @@ func (m *Manager) recordAuth(ctx context.Context, operation, actor, tenant strin
 // The cost of reading first is that N concurrent refreshes of one token each do the reads
 // before the one winning claim; the losers are refused at the claim as before.
 func (m *Manager) Refresh(ctx context.Context, refreshToken string) (*TokenPair, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	claims, err := m.validator.ValidateRefresh(refreshToken)
 	if err != nil {
 		return nil, ErrInvalidToken

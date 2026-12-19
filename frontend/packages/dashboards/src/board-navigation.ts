@@ -1,0 +1,36 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { withBindParams } from './deep-link';
+import { isValidSpanSeconds, presetIdOf, rangeWindow, type TimeRangeState } from './time-range';
+
+export interface BoardTarget {
+  boardToken: string;
+  slot: string;
+  deviceToken: string;
+}
+
+// Preserve an authored live span even when it is not one of the range presets.
+export function boardSpanFromSearch(search: string): number | undefined {
+  const value = Number(new URLSearchParams(search).get('spanSeconds'));
+  return isValidSpanSeconds(value) ? value : undefined;
+}
+
+export function withBoardRange(search: string, range: TimeRangeState): URLSearchParams {
+  const params = new URLSearchParams(search);
+  for (const key of ['range', 'spanSeconds', 'paused', 'from', 'to']) params.delete(key);
+  if (range.paused) {
+    const { startTime, endTime } = rangeWindow(range, Date.now());
+    params.set('from', startTime);
+    params.set('to', endTime);
+  } else {
+    const preset = presetIdOf(range.spanSeconds);
+    if (preset) params.set('range', preset);
+    else params.set('spanSeconds', String(range.spanSeconds));
+  }
+  return params;
+}
+
+export function boardTargetParams(search: string, target: BoardTarget, range: TimeRangeState): URLSearchParams {
+  return withBoardRange(withBindParams(search, { [target.slot]: target.deviceToken }), range);
+}

@@ -281,7 +281,10 @@ function listRow(type: WidgetType, key: string, side: Side): Row {
   const row: Row = {};
   const item = listSpec(type, key).item;
   Object.entries(item).forEach(([field, spec], i) => {
-    if (spec.kind === 'number') row[field] = (side === 'written' ? 40 : 70) + 3 * i + schemaOrder(type).indexOf(key);
+    if (spec.kind === 'number') {
+      const distinct = (side === 'written' ? 40 : 70) + 3 * i + schemaOrder(type).indexOf(key);
+      row[field] = spec.min === 0 && spec.max === 1 && !spec.integer ? distinct / 100 : distinct;
+    }
     else if (spec.kind === 'enum') row[field] = spec.values[choiceIndex(spec.values.length, side)];
     else if (spec.kind === 'string') row[field] = `${side === 'written' ? 'w' : 's'}-${key}-${field}`;
     else row[field] = true;
@@ -726,13 +729,15 @@ async function expectedChoiceLabel(
   expect(spec.kind, `field ${id} on ${type} renders a dropdown for a non-enum option`).toBe('enum');
   const values = spec.kind === 'enum' ? spec.values : [];
   const choices = await openChoices(container, trigger);
-  expect(choices.length, `the ${id} dropdown on ${type} offered ${choices.length} of ${values.length}`).toBe(
+  // An optional comparison also offers a leading "None" entry, so it can be removed from the keyboard.
+  const none = id === 'compareTo' || id === 'energySymbol' ? 1 : 0;
+  expect(choices.length - none, `the ${id} dropdown on ${type} offered ${choices.length} of ${values.length}`).toBe(
     values.length,
   );
   // The label of the entry the bag's value names — at the SHOWN offset, which is not the
   // entry the write pass drives. A control displaying any fixed entry fails here for at
   // least one field, whichever entry it fixes on.
-  return (choices[enumIndex(type, id, 'shown')].textContent ?? '').trim();
+  return (choices[enumIndex(type, id, 'shown') + none].textContent ?? '').trim();
 }
 
 describe('the config panel shows each option the widget already carries', () => {
