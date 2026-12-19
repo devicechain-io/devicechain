@@ -37,7 +37,7 @@ dcctl [command]
 * [dcctl enable-area](#dcctl-enable-area)	 - Turn on a functional area on a running instance
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
-* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Install or remove the observation-only fleet manager on a management cluster
+* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Manage the fleet observer and prepare provider identities
 * [dcctl ha](#dcctl-ha)	 - Inspect an instance's high-availability posture
 * [dcctl install](#dcctl-install)	 - Prepare a cluster for DeviceChain instances
 * [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
@@ -2398,14 +2398,14 @@ dcctl executor unenroll [flags]
 
 ## dcctl fleet-manager {#dcctl-fleet-manager}
 
-Preview. Install or remove the observation-only fleet manager on a management cluster
+Preview. Manage the fleet observer and prepare provider identities
 
 ### Synopsis
 
-Preview. The fleet manager runs on a management cluster and, in this release, is
-observation-only: it records that a fleet manager exists on the cluster and observes that
-record. It holds no credentials, writes nothing, and does not create, change or remove any
-DeviceChain instance. It is separate from the operator that dcctl install manages.
+Preview. The observer workload is observation-only. It watches the FleetManager
+record on the management cluster. It holds no provider credentials and writes nothing.
+The provider commands can write to provider databases and Secrets. Neither the
+observer nor those commands change a managed DeviceChain instance.
 
 The command, its flags and its output are Preview and may change in a minor release.
 
@@ -2421,6 +2421,7 @@ The command, its flags and its output are Preview and may change in a minor rele
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl fleet-manager install](#dcctl-fleet-manager-install)	 - Preview. Install the fleet manager, or upgrade the one this command installed
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
 * [dcctl fleet-manager uninstall](#dcctl-fleet-manager-uninstall)	 - Preview. Remove the fleet manager, keeping its CustomResourceDefinition and namespace
 
 ## dcctl fleet-manager install {#dcctl-fleet-manager-install}
@@ -2429,10 +2430,10 @@ Preview. Install the fleet manager, or upgrade the one this command installed
 
 ### Synopsis
 
-Preview. The fleet manager runs on a management cluster and, in this release, is
-observation-only: it records that a fleet manager exists on the cluster and observes that
-record. It holds no credentials, writes nothing, and does not create, change or remove any
-DeviceChain instance. It is separate from the operator that dcctl install manages.
+Preview. The observer workload is observation-only. It watches the FleetManager
+record on the management cluster. It holds no provider credentials and writes nothing.
+The provider commands can write to provider databases and Secrets. Neither the
+observer nor those commands change a managed DeviceChain instance.
 
 The command, its flags and its output are Preview and may change in a minor release.
 
@@ -2465,7 +2466,508 @@ dcctl fleet-manager install [flags]
 
 ### SEE ALSO
 
-* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Install or remove the observation-only fleet manager on a management cluster
+* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Manage the fleet observer and prepare provider identities
+
+## dcctl fleet-manager provider {#dcctl-fleet-manager-provider}
+
+Preview. Manage provider identities and project grants
+
+### Synopsis
+
+Preview. The observer workload is observation-only. These commands prepare provider databases and Secrets. Browser sign-in remains unavailable. Managed instances are unchanged.
+
+### Options
+
+```
+  -h, --help[=true|false]   help for provider
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Manage the fleet observer and prepare provider identities
+* [dcctl fleet-manager provider bootstrap](#dcctl-fleet-manager-provider-bootstrap)	 - Preview. Seed the provider client and a disabled first account
+* [dcctl fleet-manager provider create](#dcctl-fleet-manager-provider-create)	 - Preview. Create a provider account pending enrollment
+* [dcctl fleet-manager provider disable](#dcctl-fleet-manager-provider-disable)	 - Preview. Disable a provider account and invalidate its sessions and grants
+* [dcctl fleet-manager provider finalize](#dcctl-fleet-manager-provider-finalize)	 - Preview. Grant the first enrolled administrator project access once
+* [dcctl fleet-manager provider grant](#dcctl-fleet-manager-provider-grant)	 - Preview. Grant one project permission to an exact identity
+* [dcctl fleet-manager provider plan](#dcctl-fleet-manager-provider-plan)	 - Preview. Validate the public plan and show its target and realm digests
+* [dcctl fleet-manager provider recover](#dcctl-fleet-manager-provider-recover)	 - Preview. Require fresh password and MFA enrollment after loss of access
+* [dcctl fleet-manager provider regrant](#dcctl-fleet-manager-provider-regrant)	 - Preview. Approve one reviewed external permission held in quarantine after restore
+* [dcctl fleet-manager provider reset](#dcctl-fleet-manager-provider-reset)	 - Preview. Reset credentials and require fresh enrollment
+* [dcctl fleet-manager provider resolve](#dcctl-fleet-manager-provider-resolve)	 - Preview. Show a provider account's current incarnation
+* [dcctl fleet-manager provider restore](#dcctl-fleet-manager-provider-restore)	 - Preview. Verify both backups, invalidate built-in grants and quarantine external grants
+* [dcctl fleet-manager provider resume](#dcctl-fleet-manager-provider-resume)	 - Preview. Continue an interrupted provider bootstrap
+* [dcctl fleet-manager provider revoke](#dcctl-fleet-manager-provider-revoke)	 - Preview. Revoke one project permission from an exact identity
+* [dcctl fleet-manager provider revoke-all](#dcctl-fleet-manager-provider-revoke-all)	 - Preview. Invalidate all sessions and grants for a provider account
+* [dcctl fleet-manager provider revoke-session](#dcctl-fleet-manager-provider-revoke-session)	 - Preview. Revoke one session after rollout completes. Use revoke-all during upgrades
+
+## dcctl fleet-manager provider bootstrap {#dcctl-fleet-manager-provider-bootstrap}
+
+Preview. Seed the provider client and a disabled first account
+
+```
+dcctl fleet-manager provider bootstrap [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for bootstrap
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --temporary-file string    Preview. File with the one-time enrollment password
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider create {#dcctl-fleet-manager-provider-create}
+
+Preview. Create a provider account pending enrollment
+
+```
+dcctl fleet-manager provider create [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for create
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+      --temporary-file string    Preview. File with the one-time enrollment password
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider disable {#dcctl-fleet-manager-provider-disable}
+
+Preview. Disable a provider account and invalidate its sessions and grants
+
+```
+dcctl fleet-manager provider disable [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for disable
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider finalize {#dcctl-fleet-manager-provider-finalize}
+
+Preview. Grant the first enrolled administrator project access once
+
+```
+dcctl fleet-manager provider finalize [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for finalize
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider grant {#dcctl-fleet-manager-provider-grant}
+
+Preview. Grant one project permission to an exact identity
+
+```
+dcctl fleet-manager provider grant [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for grant
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --issuer string            Preview. Exact configured issuer
+      --passphrase-file string   Preview. Escrow passphrase file
+      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider plan {#dcctl-fleet-manager-provider-plan}
+
+Preview. Validate the public plan and show its target and realm digests
+
+```
+dcctl fleet-manager provider plan [flags]
+```
+
+### Options
+
+```
+  -h, --help[=true|false]   help for plan
+      --plan string         Preview. Path to the public provider JSON plan
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider recover {#dcctl-fleet-manager-provider-recover}
+
+Preview. Require fresh password and MFA enrollment after loss of access
+
+```
+dcctl fleet-manager provider recover [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for recover
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+      --temporary-file string    Preview. File with the one-time enrollment password
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider regrant {#dcctl-fleet-manager-provider-regrant}
+
+Preview. Approve one reviewed external permission held in quarantine after restore
+
+```
+dcctl fleet-manager provider regrant [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for regrant
+      --issuer string            Preview. Exact configured issuer
+      --passphrase-file string   Preview. Escrow passphrase file
+      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider reset {#dcctl-fleet-manager-provider-reset}
+
+Preview. Reset credentials and require fresh enrollment
+
+```
+dcctl fleet-manager provider reset [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for reset
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+      --temporary-file string    Preview. File with the one-time enrollment password
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider resolve {#dcctl-fleet-manager-provider-resolve}
+
+Preview. Show a provider account's current incarnation
+
+```
+dcctl fleet-manager provider resolve [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider restore {#dcctl-fleet-manager-provider-restore}
+
+Preview. Verify both backups, invalidate built-in grants and quarantine external grants
+
+```
+dcctl fleet-manager provider restore [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for restore
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider resume {#dcctl-fleet-manager-provider-resume}
+
+Preview. Continue an interrupted provider bootstrap
+
+```
+dcctl fleet-manager provider resume [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for resume
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --temporary-file string    Preview. File with the one-time enrollment password
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider revoke {#dcctl-fleet-manager-provider-revoke}
+
+Preview. Revoke one project permission from an exact identity
+
+```
+dcctl fleet-manager provider revoke [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for revoke
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --issuer string            Preview. Exact configured issuer
+      --passphrase-file string   Preview. Escrow passphrase file
+      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider revoke-all {#dcctl-fleet-manager-provider-revoke-all}
+
+Preview. Invalidate all sessions and grants for a provider account
+
+```
+dcctl fleet-manager provider revoke-all [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for revoke-all
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider revoke-session {#dcctl-fleet-manager-provider-revoke-session}
+
+Preview. Revoke one session after rollout completes. Use revoke-all during upgrades
+
+```
+dcctl fleet-manager provider revoke-session [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for revoke-session
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --session-file string      Preview. File containing the session ID
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   Preview. kube-context of the management cluster (required)
+      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
 
 ## dcctl fleet-manager uninstall {#dcctl-fleet-manager-uninstall}
 
@@ -2473,10 +2975,10 @@ Preview. Remove the fleet manager, keeping its CustomResourceDefinition and name
 
 ### Synopsis
 
-Preview. The fleet manager runs on a management cluster and, in this release, is
-observation-only: it records that a fleet manager exists on the cluster and observes that
-record. It holds no credentials, writes nothing, and does not create, change or remove any
-DeviceChain instance. It is separate from the operator that dcctl install manages.
+Preview. The observer workload is observation-only. It watches the FleetManager
+record on the management cluster. It holds no provider credentials and writes nothing.
+The provider commands can write to provider databases and Secrets. Neither the
+observer nor those commands change a managed DeviceChain instance.
 
 The command, its flags and its output are Preview and may change in a minor release.
 
@@ -2504,7 +3006,7 @@ dcctl fleet-manager uninstall [flags]
 
 ### SEE ALSO
 
-* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Install or remove the observation-only fleet manager on a management cluster
+* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Manage the fleet observer and prepare provider identities
 
 ## dcctl ha {#dcctl-ha}
 

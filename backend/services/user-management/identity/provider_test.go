@@ -76,6 +76,7 @@ func TestProviderTenantlessPassword(t *testing.T) {
 	const email = "person@example.org"
 	_, err := e.admin.CreateIdentity(ctx, admin.CreateIdentityInput{Email: email, Password: "secret", Enabled: true})
 	require.NoError(t, err)
+	migrateProviderTables(t, e.db())
 	e.m.providerOnly = true
 	login, err := e.m.Login(ctx, email, "secret")
 	require.NoError(t, err)

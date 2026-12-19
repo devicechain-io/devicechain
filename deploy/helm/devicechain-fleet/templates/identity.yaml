@@ -4,6 +4,10 @@ SPDX-License-Identifier: Apache-2.0
 */}}
 {{- if .Values.providerIdentity.enabled }}
 {{- $id := .Values.providerIdentity }}
+{{- $config := dict "issuer" $id.issuer }}
+{{- with $id.login }}
+{{- $_ := set $config "login" . }}
+{{- end }}
 {{- $um := "devicechain-fleet-identity" }}
 {{- $broker := "devicechain-fleet-identity-nats" }}
 {{- $secrets := list $id.databaseSecretName $id.rootSecretName $id.tlsSecretName $id.brokerSecretName $id.brokerTlsSecretName }}
@@ -65,7 +69,7 @@ spec:
             - name: DC_UM_PROFILE
               value: provider-identity
             - name: DC_PROVIDER_IDENTITY_CONFIG
-              value: {{ dict "issuer" $id.issuer | toJson | quote }}
+              value: {{ $config | toJson | quote }}
             - name: PGSSLROOTCERT
               value: /etc/provider-identity/db/ca.crt
           ports:

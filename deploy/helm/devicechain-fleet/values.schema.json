@@ -83,6 +83,15 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "imageDigest": { "type": "string", "pattern": "^$|^sha256:[a-f0-9]{64}$" },
+        "login": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["clientId", "callback"],
+          "properties": {
+            "clientId": { "type": "string", "pattern": "^[a-zA-Z0-9._-]{1,128}$", "not": { "pattern": "^[dD][cC][sS][aA]_" } },
+            "callback": { "type": "string", "pattern": "^https://[a-z0-9.-]+(:[0-9]+)?/[^?#]*$" }
+          }
+        },
         "brokerImageDigest": { "type": "string", "pattern": "^$|^sha256:[a-f0-9]{64}$" },
         "issuer": { "type": "string", "pattern": "^$|^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$", "not": { "pattern": ":443$" } },
         "databaseSecretName": { "$ref": "#/definitions/optionalSecretName" },

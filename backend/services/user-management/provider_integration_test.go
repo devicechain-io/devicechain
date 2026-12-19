@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -20,13 +21,15 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-user-management/config"
-	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/providerdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 // The whole provider startup against PostgreSQL: the marker is read from the server, a
-// database without the right one is left untouched, and a marked one is migrated, survives
+// database without the right one is left untouched, and a marked one is migrated offline, survives
 // a restart and serves a complete sign-in.
 func TestProviderRuntimePostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
@@ -55,6 +58,7 @@ func TestProviderRuntimePostgres(t *testing.T) {
 		p, _, _ := newProviderRealm(t, ctx)
 		p.ms.InstanceId = database
 		p.ms.InstanceConfiguration.Persistence.Rdb = coordinates
+		p.login = &config.ProviderLogin{ClientID: providerClientID, Callback: providerCallback}
 		return p
 	}
 	sys := guest.DB(core.WithSystemContext(ctx))
@@ -65,6 +69,24 @@ func TestProviderRuntimePostgres(t *testing.T) {
 			WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')`).Row().Scan(&tables))
 		return tables
 	}
+	owner := realm()
+	require.ErrorContains(t, owner.initialize(ctx), "runtime login")
+	role := rdb.AreaRoleName(database, providerdb.Area)
+	quoted := rdb.QuoteIdentifier(role)
+	password := rand.Text()
+	pool, err := sys.DB()
+	require.NoError(t, err)
+	_, err = pool.ExecContext(ctx, "CREATE ROLE "+quoted+" LOGIN NOINHERIT PASSWORD '"+password+"'")
+	require.NoError(t, err)
+	defer func() {
+		_, _ = pool.ExecContext(ctx, "DROP OWNED BY "+quoted)
+		_, _ = pool.ExecContext(ctx, "DROP ROLE "+quoted)
+	}()
+	require.NoError(t, sys.Exec("REVOKE ALL ON DATABASE "+database+" FROM PUBLIC").Error)
+	require.NoError(t, sys.Exec("GRANT CONNECT ON DATABASE "+database+" TO "+quoted).Error)
+	coordinates.Configuration = map[string]any{
+		"hostname": host, "port": port, "username": role, "password": password, "sslMode": "disable",
+	}
 	before := countTables()
 	for _, marker := range []string{"", "devicechain-provider-identity:v1:https://other.example"} {
 		require.NoError(t, sys.Exec(fmt.Sprintf("COMMENT ON DATABASE %s IS '%s'", database, marker)).Error)
@@ -73,9 +95,20 @@ func TestProviderRuntimePostgres(t *testing.T) {
 	}
 	require.NoError(t, sys.Exec(fmt.Sprintf("COMMENT ON DATABASE %s IS 'devicechain-provider-identity:v1:https://login.example'", database)).Error)
 
-	// Two replicas open the empty database together. They share the broker and the root key,
-	// and must agree on one schema and one signing key.
+	require.NoError(t, providerdb.Migrate(ctx, owner.ms, owner.issuer))
 	first, peer := realm(), &providerRuntime{}
+	// The seeding store needs a *sql.DB, so it gets its own pool whose every
+	// connection starts in the area's schema.
+	seedDB, err := gorm.Open(postgres.Open(fmt.Sprintf(
+		"host=%s port=%d user=postgres password=postgres dbname=%s sslmode=disable search_path=user-management",
+		host, port, database)), &gorm.Config{})
+	require.NoError(t, err)
+	seedSQL, err := seedDB.DB()
+	require.NoError(t, err)
+	defer seedSQL.Close()
+	temporary := seedProviderClient(t, ctx, first, &rdb.RdbManager{Database: seedDB})
+
+	// Two runtime replicas verify the same chain and open the same seeded key.
 	*peer = *first
 	peer.ms = &core.Microservice{
 		InstanceId: database, FunctionalArea: first.ms.FunctionalArea, Deployed: true,
@@ -95,15 +128,15 @@ func TestProviderRuntimePostgres(t *testing.T) {
 	parsed, err := auth.ParseJWKS(keys)
 	require.NoError(t, err)
 	require.Len(t, parsed.Keys, 1)
-	store := iam.NewStore(first.components[0].(*rdb.RdbManager))
+	for _, p := range []*providerRuntime{first, peer} {
+		require.Equal(t, rdb.ModeVerifyOnly, p.components[0].(*rdb.RdbManager).Mode)
+	}
 
 	// Each realm above has its own root key. Another one cannot open this database's
 	// signing key, and the restart uses the one that sealed it.
 	require.ErrorContains(t, realm().initialize(ctx), "root key does not open")
 	again := realm()
 	again.ms.InstanceConfiguration.Infrastructure.Secrets = first.ms.InstanceConfiguration.Infrastructure.Secrets
-	seedProviderClient(t, ctx, store)
-	again.login = &config.ProviderLogin{ClientID: providerClientID, Callback: providerCallback}
 	require.NoError(t, again.initialize(ctx))
-	requireProviderSignIn(t, ctx, again, store)
+	requireProviderSignIn(t, ctx, again, temporary)
 }

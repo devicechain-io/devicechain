@@ -60,6 +60,20 @@ func TestFleetIdentityIssuerPort(t *testing.T) {
 	}
 }
 
+func TestOrdinaryInstanceHasNoProviderSettings(t *testing.T) {
+	files, err := renderWithRootKeyLookup(t, "instance:\n  config:\n    infrastructure:\n      secrets:\n        rootKey: "+rootKeyFixture+"\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, file := range files {
+		for _, setting := range []string{"providerIdentity", "DC_UM_PROFILE", "DC_PROVIDER_", "fleet-identity", "/provider/enroll"} {
+			if strings.Contains(file, setting) {
+				t.Errorf("ordinary instance includes %s in %s", setting, name)
+			}
+		}
+	}
+}
+
 func TestFleetIdentityAlone(t *testing.T) {
 	const um = "devicechain-fleet-identity"
 	const broker = um + "-nats"
@@ -72,6 +86,11 @@ func TestFleetIdentityAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	base, objects := fleetObjects(t, off), fleetObjects(t, on)
+	for name := range base {
+		if strings.Contains(name, um) || strings.Contains(name, "devicechain-fleet-provider") || strings.HasPrefix(name, "Ingress/") {
+			t.Errorf("unexpected default provider resource %s", name)
+		}
+	}
 	if len(objects) != len(base)+9 {
 		t.Fatalf("unexpected inventory (%d objects)", len(objects))
 	}
@@ -147,6 +166,24 @@ func TestFleetIdentityAlone(t *testing.T) {
 	for _, want := range []string{"tls {", "max_file_store: 1GB", "APP {", "IDENTITY {", "$APP_PASSWORD", "$IDENTITY_PASSWORD"} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("missing broker setting %s", want)
+		}
+	}
+}
+
+func TestFleetIdentitySeededLogin(t *testing.T) {
+	const login = "  login: {clientId: fleet-console, callback: https://console.example/callback}\n"
+	on, err := renderFleet(t, identityValues+login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := convert[appsv1.Deployment](t, fleetObjects(t, on)["Deployment/devicechain-fleet-identity"])
+	env := dep.Spec.Template.Spec.Containers[0].Env[1]
+	if env.Name != "DC_PROVIDER_IDENTITY_CONFIG" || env.Value != `{"issuer":"https://login.example.org","login":{"callback":"https://console.example/callback","clientId":"fleet-console"}}` {
+		t.Fatalf("wrong login configuration: %v", env)
+	}
+	for _, bad := range []string{"{}", "{clientId: fleet}", "{clientId: fleet, callback: http://console.example/cb}"} {
+		if _, err := renderFleet(t, identityValues+"  login: "+bad+"\n"); err == nil {
+			t.Errorf("accepted login %s", bad)
 		}
 	}
 }
