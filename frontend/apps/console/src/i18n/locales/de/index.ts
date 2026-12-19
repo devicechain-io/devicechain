@@ -19,6 +19,7 @@ import browse from './browse.json';
 import commandBatches from './commandBatches.json';
 import bulkChanges from './bulkChanges.json';
 import common from './common.json';
+import consoleSearch from './consoleSearch.json';
 import connectors from './connectors.json';
 import dashboards from './dashboards.json';
 import deviceProfiles from './deviceProfiles.json';
@@ -64,6 +65,7 @@ export default {
   commandBatches,
   bulkChanges,
   common,
+  consoleSearch,
   connectors,
   dashboards,
   deviceProfiles,

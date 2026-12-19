@@ -211,11 +211,12 @@ the evidence file format, the admin API's `initializeBulkChangeEvidenceIssuer` a
 Covered since **v1.16** under the default two-minor rule. See
 [signed evidence](../guides/bulk-changes.md#signed-evidence).
 
-In **v1.14** public dashboard share links join the preview tier: dashboard-management's
+Public dashboard share links have been covered since **v1.16**, two minor releases after their
+**v1.14** introduction. Coverage includes dashboard-management's
 `dashboardShareLinks` query and its `createDashboardShareLink`, `revokeDashboardShareLink` and
 `revokeDashboardShareLinks` mutations with their dedicated types, the public viewer page
 `/dash/share.html` and the public endpoint's `sharedDashboard`, `sharedLatest` and `sharedHistory`
-operations. Promotion: **two minors after they joined (default)**. See
+operations. See
 [public dashboard share links](../user-guide/dashboards.md#public-dashboard-share-links).
 
 In **v1.16** snapshot bulk-change capability discovery joined the preview tier: device-management's
