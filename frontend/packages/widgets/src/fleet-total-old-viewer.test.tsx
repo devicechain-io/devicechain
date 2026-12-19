@@ -7,7 +7,7 @@
 // a card that merely carried a different data source would be drawn as one device's reading, or as a
 // generated waveform summed over a fleet.
 
-import { createWidgetCatalog, parseDashboardDefinition, SyntheticDataSource, UNKNOWN_WIDGET_TYPE, type DashboardHub, type WidgetDataSource } from '@devicechain/dashboards';
+import { parseDashboardDefinition, SyntheticDataSource, UNKNOWN_WIDGET_TYPE, type DashboardHub, type WidgetDataSource } from '@devicechain/dashboards';
 import { createWidgetRegistry } from '@devicechain/widget-sdk';
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -53,14 +53,14 @@ describe('a board with a fleet total, in a viewer that predates it', () => {
     const [w] = parsed.widgets;
     expect(w?.type).toBe(UNKNOWN_WIDGET_TYPE);
     if (w?.type !== UNKNOWN_WIDGET_TYPE) throw new Error('not a placeholder');
-    expect(w.reason.code).toBe('unregistered');
+    expect(w.reason?.code).toBe('unregistered');
     // Saving from the old viewer writes the widget back as it was, datasource and all.
     expect(w.raw).toMatchObject({ type: 'fleet-total', datasource: SAVED.widgets[0]!.datasource, options: SAVED.widgets[0]!.options });
   });
 
   it('leaves the stat card, which is what the old viewer would otherwise have drawn, as it was on main', () => {
     const stat = builtinWidgetDescriptors['stat-card'];
-    expect(stat.datasource.selectors).toEqual(['device', 'slot']);
+    expect(stat.datasource).toMatchObject({ selectors: ['device', 'slot'] });
     expect(Object.keys(stat.options).sort()).toEqual(
       ['bucketResolution', 'exactSeed', 'measurement', 'openBoard', 'openBoardSlot', 'precision', 'previousPeriodDelta', 'selectionTarget', 'showBandLabel', 'sparkline', 'stat', 'thresholds', 'title', 'unit', 'windowSeconds'].sort(),
     );
