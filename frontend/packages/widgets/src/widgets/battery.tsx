@@ -44,7 +44,7 @@ export function Battery({ widget, data }: WidgetProps) {
   });
   const title = optString(widget.options, 'title') ?? reading.name;
   return (
-    <WidgetFrame title={title} sampleTime={reading.sample?.occurredTime ?? null}>
+    <WidgetFrame title={title} severity={reading.band?.level} sampleTime={reading.sample?.occurredTime ?? null}>
       {(scale) => <BatteryBody reading={reading} scale={scale} />}
     </WidgetFrame>
   );

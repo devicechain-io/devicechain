@@ -20,6 +20,7 @@
 import type { CSSProperties } from 'react';
 
 import { useWidgetBodySize } from './context';
+import { useDepthBoard } from './depth';
 import { viewerLocale } from './freshness';
 import { css } from './theme';
 import { fontVar, spaceVar } from './tokens';
@@ -111,6 +112,7 @@ export interface WidgetEmptyStateProps {
 
 export function WidgetEmptyState({ kind, measurement, hint, detail, locale }: WidgetEmptyStateProps) {
   const size = useWidgetBodySize();
+  const depth = useDepthBoard();
   const words = widgetEmptyStrings(locale);
   const copy =
     kind === 'unbound'
@@ -156,7 +158,7 @@ export function WidgetEmptyState({ kind, measurement, hint, detail, locale }: Wi
         {copy.title}
       </div>
       {room(DETAIL_MIN) ? (
-        <div data-empty-detail="" style={{ ...lines, fontSize: fontVar('xs'), opacity: 0.85 }}>
+        <div data-empty-detail="" style={{ ...lines, fontSize: fontVar('xs'), opacity: depth ? 'var(--dc-depth-subtitle-opacity, .85)' : 0.85 }}>
           {text}
         </div>
       ) : null}

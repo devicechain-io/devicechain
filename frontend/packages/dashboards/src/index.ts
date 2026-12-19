@@ -33,6 +33,8 @@ export type {
   SpaceTokenName,
   ThemeColorToken,
   WidgetFrameSpec,
+  CanvasDepth,
+  FrameElevation,
   WidgetInstance,
   KnownWidgetInstance,
   ExtensionWidgetInstance,
