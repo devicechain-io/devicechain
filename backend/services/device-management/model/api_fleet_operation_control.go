@@ -41,8 +41,8 @@ const (
 	FleetCodeContractDigestMismatch = "CONTRACT_DIGEST_MISMATCH"
 	FleetCodeContractWidened        = "CONTRACT_WIDENED"
 	FleetCodeThresholdStillExceeded = "THRESHOLD_STILL_EXCEEDED"
-	// FleetCodeNotActivated is answered when the database does not enforce the device attribute
-	// writer protocol or the caller's tenant still has orphaned attribute rows.
+	// FleetCodeNotActivated is answered when snapshot writers have not converged, the database
+	// does not enforce the device attribute writer protocol, or the tenant has orphaned attribute rows.
 	FleetCodeNotActivated = "BULK_CHANGES_NOT_ACTIVATED"
 	// FleetCodeActivationUnverified is answered when the orphaned-attribute check could not be
 	// completed (it timed out, or the database failed): nothing is known to be wrong, and the
@@ -146,17 +146,32 @@ type FleetResumeSafety struct {
 	ClearAmbiguityThreshold bool
 }
 
-func (api *Api) fleetCanControl(op *FleetOperation, transition string) bool {
+func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error {
 	switch transition {
 	case fleetEventPause:
-		return true
+		return nil
 	case fleetEventAbort:
-		return fleetOperationMaintainable(op) || fleetSnapshotV2(op)
+		if fleetOperationMaintainable(op) || fleetSnapshotV2(op) {
+			return nil
+		}
 	case fleetEventExpire:
-		return fleetOperationMaintainable(op)
+		if fleetOperationMaintainable(op) {
+			return nil
+		}
 	default:
-		return fleetOperationDrivable(op) || fleetSnapshotV2(op) && api.snapshotActivated()
+		if fleetOperationDrivable(op) {
+			return nil
+		}
+		if fleetSnapshotV2(op) {
+			if api.snapshotActivated() {
+				return nil
+			}
+			if transition == fleetEventResume {
+				return errSnapshotInactive
+			}
+		}
 	}
+	return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 }
 
 // fleetControl runs one control transition under the fence. fn runs with the operation row locked and
@@ -178,8 +193,8 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	if head == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if !api.fleetCanControl(head, transition) {
-		return nil, fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
+	if err := api.fleetControlRefusal(head, transition); err != nil {
+		return nil, err
 	}
 	if transition == fleetEventStart && fleetSnapshotV2(head) && head.Dispatch == FleetDispatchReady {
 		if len(startDigest) != 1 || startDigest[0] != head.ContractDigest {
@@ -217,8 +232,8 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&op, head.ID).Error; err != nil {
 			return err
 		}
-		if !api.fleetCanControl(&op, transition) {
-			return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
+		if err := api.fleetControlRefusal(&op, transition); err != nil {
+			return err
 		}
 		now, err := fleetDBNow(tx)
 		if err != nil {
@@ -798,8 +813,8 @@ func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, i
 	if op == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if !api.fleetCanControl(op, fleetEventResume) {
-		return nil, fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
+	if err := api.fleetControlRefusal(op, fleetEventResume); err != nil {
+		return nil, err
 	}
 	rate, failure, ambiguity, err := effectiveSafety(op, in)
 	if err != nil {

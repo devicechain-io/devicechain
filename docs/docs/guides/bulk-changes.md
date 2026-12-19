@@ -14,6 +14,8 @@ Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covere
 
 A change runs only once the instance is activated for it: `dcctl bulk-change readiness` lists `config.set` among the executable kinds when the database enforces the device attribute writer protocol and your tenant has no orphaned attribute rows. Start and resume check the same two facts.
 
+With the snapshot preview enabled, enabling striped accounting or rolling out device-management temporarily blocks creation of new snapshot bulk changes with `BULK_CHANGES_NOT_ACTIVATED`. Allow about 35 seconds once all device-management replicas are running the same version with the preview enabled, then retry.
+
 ## Access {#access}
 
 Sign in as a tenant member with `--tenant`, `--email` and `--password`; use `--otp` when sign-in requires it. Select the host with `--server` and `--tls`, or use `--instance` to read its declared host and TLS setting.
