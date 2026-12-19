@@ -71,6 +71,9 @@ func TestDeviceManagementWriterBlockersStayWithTheirPods(t *testing.T) {
 							return tc.probeError
 						}
 					}
+					if uid == "cd" {
+						t.Error("probed the other store's writer")
+					}
 					// Simulate an unexpected successful reply from the other area's pod.
 					// Its tenant and UID match, so those checks alone accept it.
 					reply := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: uid, WriterProtocol: controljournal.WriterProtocol}
@@ -171,6 +174,7 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 		fullOnly    bool
 	}{
 		{"v1.16", "LIVE_OLD_WRITER", false},
+		{"bridge", "LIVE_OLD_WRITER", false},
 		{"unknown protocol", "WRITER_PROTOCOL_UNSUPPORTED", false},
 		{"shadow only", "WRITER_ENFORCEMENT_UNAVAILABLE", false},
 		{"missing pull", "WRITER_TRANSPORT_UNSUPPORTED", false},
@@ -196,6 +200,8 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 					switch tc.plant {
 					case "v1.16":
 						return &svcclient.GraphQLError{Messages: []string{`Cannot query field "writerProtocol" on type "ControlAdmissionReadinessEvidence".`}}
+					case "bridge":
+						e.WriterProtocol, e.CanEnforce, e.Transports = 1, false, nil
 					case "unknown protocol":
 						e.WriterProtocol++
 					case "shadow only":
@@ -229,7 +235,7 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 			if !tc.fullOnly {
 				check("second", []Writer{other, candidate}, other.UID)
 			}
-			if tc.fullOnly || tc.plant == "v1.16" || tc.plant == "wrong tenant" {
+			if tc.fullOnly || tc.code == "LIVE_OLD_WRITER" || tc.plant == "wrong tenant" {
 				check("first", []Writer{candidate, other}, other.UID)
 				check("sole", []Writer{candidate}, "")
 			} else {

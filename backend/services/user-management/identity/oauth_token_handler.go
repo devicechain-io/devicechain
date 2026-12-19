@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/devicechain-io/dc-microservice/auth"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 )
 
@@ -99,27 +98,6 @@ func TokenHandler(
 		if cerr != nil {
 			writeTokenError(w, cerr)
 			return
-		}
-
-		// A login-only issuer supplies neither tenant grant. Refuse ambiguous
-		// parameters, additional scopes and client secrets before redemption.
-		if refreshGrant == nil {
-			if r.PostForm.Get("grant_type") != "authorization_code" {
-				writeTokenError(w, &oauthError{Code: "unsupported_grant_type", Desc: "authorization_code required", Status: http.StatusBadRequest})
-				return
-			}
-			for _, values := range r.PostForm {
-				if len(values) != 1 {
-					writeTokenError(w, errInvalidRequest("duplicate parameter"))
-					return
-				}
-			}
-			_, bearer := auth.BearerToken(r.Header)
-			if bearer || creds.presented || r.PostForm.Has("client_secret") ||
-				(r.PostForm.Has("scope") && r.PostForm.Get("scope") != openIDScope) {
-				writeTokenError(w, errInvalidRequest("public sign-in client required"))
-				return
-			}
 		}
 
 		if r.PostForm.Get("grant_type") == "client_credentials" {
@@ -229,7 +207,7 @@ func writeTokenError(w http.ResponseWriter, e *oauthError) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	if e.Code == "invalid_client" {
+	if e.Code == "invalid_client" && e.Status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Basic realm="oauth", charset="UTF-8"`)
 	}
 	if e.RetryAfter > 0 {
