@@ -867,14 +867,14 @@ CREATE FUNCTION "device-management".dc_require_configuration_control() RETURNS t
  LANGUAGE plpgsql
  AS $$
 DECLARE
- who text := NEW.tenant_id;
+ tenants text[] := ARRAY[NEW.tenant_id];
+ who text;
 BEGIN
- IF current_setting('transaction_isolation') <> 'read committed' THEN
- RAISE EXCEPTION 'device configuration revisions need READ COMMITTED transactions, this one is %',
- upper(current_setting('transaction_isolation'))
- USING ERRCODE = 'DCC01', HINT = 'Reset default_transaction_isolation to read committed for this database and its logins, then restart the service.';
+ IF TG_OP = 'UPDATE' AND OLD.tenant_id <> NEW.tenant_id THEN
+ tenants := ARRAY[OLD.tenant_id, NEW.tenant_id];
  END IF;
- IF NOT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || who, 0)) THEN
+ FOREACH who IN ARRAY tenants LOOP
+ IF NOT pg_catalog.pg_try_advisory_xact_lock_shared(pg_catalog.hashtextextended('dm:control:' || who, 0)) THEN
  RAISE EXCEPTION 'control transition busy' USING ERRCODE = 'DCC01';
  END IF;
  IF EXISTS (SELECT FROM "device-management".control_activation_stages WHERE tenant_id = who)
@@ -893,10 +893,13 @@ BEGIN
  AND p.effective = i.target AND
  ((p.effective = 'SHADOW' AND p.revision >= i.revision AND p.activation_epoch IS NULL)
  OR (p.effective = 'ENFORCE' AND p.activation_epoch = i.epoch AND p.revision = i.revision
- AND current_setting('devicechain.control_write', true) = format('%s:%s:%s', i.epoch, i.revision, who))))
+ AND TG_OP = 'INSERT' AND pg_catalog.current_setting('transaction_isolation') = 'read committed'
+ AND pg_catalog.current_setting('devicechain.control_write', true) = pg_catalog.format('%s:%s:%s', i.epoch, i.revision, who))))
  ) THEN
- RAISE EXCEPTION 'device configuration revision fenced by control admission' USING ERRCODE = 'DCC01';
+ RAISE EXCEPTION 'device configuration revision fenced by control admission'
+ USING ERRCODE = 'DCC01', HINT = 'An enforced tenant takes new revisions only, from an admitted READ COMMITTED transaction.';
  END IF;
+ END LOOP;
  RETURN NEW;
 END;
 $$;
@@ -3301,7 +3304,7 @@ CREATE TRIGGER automation_review_guard_version_insert BEFORE INSERT ON "device-m
 CREATE TRIGGER automation_review_guard_version_update BEFORE UPDATE ON "device-management".device_profile_versions FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
 CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();
 CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
-CREATE TRIGGER dc_enforce_configuration_control BEFORE INSERT ON "device-management".device_configuration_revisions FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_configuration_control();
+CREATE TRIGGER dc_enforce_configuration_control BEFORE INSERT OR UPDATE ON "device-management".device_configuration_revisions FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_configuration_control();
 CREATE TRIGGER dc_enforce_control_write BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_control_write();
 CREATE TRIGGER dc_fleet_accounting_format_guard BEFORE INSERT OR DELETE OR UPDATE ON "device-management".fleet_operation_formats FOR EACH ROW EXECUTE FUNCTION "device-management".dc_fleet_accounting_format_guard();
 CREATE TRIGGER dc_fleet_counts_delete AFTER DELETE ON "device-management".fleet_operation_lines REFERENCING OLD TABLE AS old_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();

@@ -157,7 +157,13 @@ func NewControlGuardV20Schema() *gormigrate.Migration {
 }
 
 // CheckControlGuardV20 is a read-only check for owner ACK and readiness.
+//
+// It refuses a raised isolation default too. The revision guard lets such a writer pass
+// until the tenant is enforced, and an old snapshot could outlast the activation.
 func CheckControlGuardV20(tx *gorm.DB) error {
+	if err := requireReadCommittedDefault(tx); err != nil {
+		return err
+	}
 	if err := inspectDeviceCatalog(tx, true); err != nil {
 		return err
 	}

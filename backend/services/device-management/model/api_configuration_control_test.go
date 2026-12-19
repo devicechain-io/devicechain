@@ -284,6 +284,145 @@ func TestConfigurationMintWaitsForPendingHold(t *testing.T) {
 	}
 }
 
+// A restore or a copy can mint a revision without changing an attribute: the device already
+// holds the values and only its revision is behind. Nothing has asked the claims check then.
+func TestRestoreAndCopyAdmission(t *testing.T) {
+	for _, tc := range restoreCopyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			api, ctx := configTestApi(t)
+			require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
+				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
+			exerciseRestoreCopy(t, api, ctx, "acme", tc)
+		})
+	}
+}
+
+type restoreCopyCase struct {
+	name string
+	// fresh applies the document to a device with no revision. empty applies {} under a
+	// profile that declares no key.
+	copied, fresh, empty bool
+}
+
+var restoreCopyCases = []restoreCopyCase{
+	{name: "restore, stale revision"},
+	{name: "copy, stale revision", copied: true},
+	{name: "copy, no revision", copied: true, fresh: true},
+	{name: "restore, no declared key", empty: true},
+	{name: "copy, no declared key", copied: true, empty: true},
+	{name: "copy, no declared key and no revision", copied: true, fresh: true, empty: true},
+}
+
+func exerciseRestoreCopy(t *testing.T, api *Api, ctx context.Context, tenant string, tc restoreCopyCase) {
+	t.Helper()
+	clock, oldClock := time.Now().UTC(), syncClock
+	syncClock = func() time.Time { return clock }
+	t.Cleanup(func() { syncClock = oldClock })
+	declare := func(key string) {
+		t.Helper()
+		keys := []ConfigurationKey{}
+		if key != "" {
+			keys = append(keys, ConfigurationKey{Key: key, ValueType: "STRING"})
+		}
+		_, err := api.SetDeviceProfileConfigurationDeclaration(ctx, "prof", keys)
+		require.NoError(t, err)
+		_, err = api.PublishDeviceProfile(ctx, "prof", nil, nil, "tester")
+		require.NoError(t, err)
+	}
+	sync := func(token string) *DeviceConfigurationRevision {
+		t.Helper()
+		clock = clock.Add(SyncCooldown)
+		rev, err := api.SyncDeviceConfiguration(ctx, token, 0)
+		require.NoError(t, err)
+		return rev
+	}
+	seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "other", ValueType: "STRING"}})
+	for _, token := range []string{"src", "new"} {
+		_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: token, DeviceTypeToken: "sensor"})
+		require.NoError(t, err)
+	}
+	same := "same"
+	for _, token := range []string{"dev", "src", "new"} {
+		_, err := api.SetEntityAttribute(originService(ctx), &EntityAttributeSetRequest{EntityType: "device", Entity: token,
+			Scope: "SHARED", AttrKey: "base", ValueType: "STRING", Value: &same})
+		require.NoError(t, err)
+	}
+	target, document, behind := "base", `{"base":"same"}`, ""
+	if tc.empty {
+		target, document, behind = "", "{}", "base"
+	}
+	// dev: first the other document, then the target, then behind again.
+	declare(behind)
+	sync("dev")
+	declare(target)
+	// A sync never mints an empty first revision, so src needs a non-empty one before it.
+	if tc.empty {
+		declare("base")
+		sync("src")
+		sync("dev")
+		declare("")
+	}
+	source, wanted := sync("src"), sync("dev")
+	require.Equal(t, document, source.Document)
+	require.Equal(t, document, wanted.Document)
+	declare(behind)
+	sync("dev")
+	declare(target)
+
+	token := "dev"
+	if tc.fresh {
+		token = "new"
+	}
+	latest := func() *DeviceConfigurationRevision {
+		t.Helper()
+		id, err := api.deviceIdByToken(ctx, token)
+		require.NoError(t, err)
+		rev, err := latestConfigurationRevision(api.RDB.DB(ctx), id)
+		require.NoError(t, err)
+		return rev
+	}
+	apply := func() error {
+		var err error
+		if tc.copied {
+			_, err = api.CopyDeviceConfiguration(ctx, "src", token, nil)
+		} else {
+			_, err = api.RestoreDeviceConfiguration(ctx, token, wanted.Revision)
+		}
+		return err
+	}
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	installHoldFake(api)
+	forceClaimsWriter(t, tenant)
+	request := deviceHold(token)
+	request.ExpiresAt = time.Now().Add(time.Hour)
+	hold, err := api.PlaceControlHold(ctx, request)
+	require.NoError(t, err)
+	before := latest()
+	if tc.fresh {
+		require.Nil(t, before)
+	}
+	if tc.fresh && tc.empty {
+		// An empty first document changes nothing for the device, as at a sync.
+		require.NoError(t, apply())
+		require.Nil(t, latest())
+		return
+	}
+	var refusal *ConfigurationRefusal
+	require.ErrorAs(t, apply(), &refusal)
+	require.Equal(t, string(control.CodeControlHold), refusal.Code)
+	require.Equal(t, before, latest())
+	_, err = api.ReleaseControlHold(ctx, hold.Token)
+	require.NoError(t, err)
+	require.NoError(t, apply())
+	minted := latest()
+	require.Equal(t, document, minted.Document)
+	if before != nil {
+		require.Equal(t, before.Revision+1, minted.Revision)
+	}
+	require.NoError(t, apply(), "the device already holds the document")
+	require.Equal(t, minted, latest())
+}
+
 // repairTime pins the clock that paces refused repairs and returns a function that moves it.
 func repairTime(t *testing.T) func(time.Duration) {
 	t.Helper()

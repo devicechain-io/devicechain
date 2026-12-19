@@ -231,6 +231,12 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			}
 		}
 
+		// With no attribute to change, the patch above asked nothing of the claims check, but a
+		// device whose revision is behind still gets a new one.
+		var admit configurationAdmission
+		if len(changed) == 0 {
+			admit = api.prepareConfigurationAdmission(tx, deviceId)
+		}
 		if err := lockDeviceConfiguration(ctx, tx, deviceId); err != nil {
 			return err
 		}
@@ -252,6 +258,19 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			return &ConfigurationRefusal{Code: CodeConfigurationConflict, Message: fmt.Sprintf(
 				"the configuration of device %q changed while it was being written; nothing was applied, try again",
 				deviceToken)}
+		}
+		if admit != nil {
+			latest, err := latestConfigurationRevision(tx, deviceId)
+			if err != nil {
+				return err
+			}
+			// Nothing to mint, and an empty first document tells the device nothing new.
+			if (latest == nil && document == "{}") || (latest != nil && latest.Digest == doc.Digest) {
+				return nil
+			}
+			if err := admit(tx, doc, latest); err != nil {
+				return err
+			}
 		}
 		rev, isNew, err := mintConfigurationRevision(tx, deviceId, doc, versionId, configurationActor(ctx))
 		if err != nil {
