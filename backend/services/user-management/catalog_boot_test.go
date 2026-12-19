@@ -44,7 +44,7 @@ func TestInitializerPassesTheLeaderReadStoreToIdentity(t *testing.T) {
 		id, ok := s.X.(*ast.Ident)
 		return ok && id.Name == receiver && s.Sel.Name == member
 	}
-	var wrapper *ast.Object
+	wrapped := map[string]*ast.Object{}
 	var initialized bool
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
@@ -58,15 +58,18 @@ func TestInitializerPassesTheLeaderReadStoreToIdentity(t *testing.T) {
 					call, isCall := n.Rhs[0].(*ast.CallExpr)
 					out, isIdent := n.Lhs[0].(*ast.Ident)
 					if isCall && isIdent && selector(call.Fun, "NatsManager", "KeyValueLeaderReads") {
-						require.True(t, selector(call.Args[0], "identity", "RefreshBucket"))
-						wrapper = out.Obj
+						name, ok := call.Args[0].(*ast.SelectorExpr)
+						require.True(t, ok && selector(name, "identity", name.Sel.Name))
+						wrapped[name.Sel.Name] = out.Obj
 					}
 				}
 			case *ast.CallExpr:
 				if selector(n.Fun, "IdentityManager", "Initialize") {
-					store, ok := n.Args[1].(*ast.Ident)
-					require.True(t, ok && wrapper != nil && store.Obj == wrapper,
-						"the production initializer must pass the wrapped refresh store to identity")
+					for i, bucket := range []string{"RefreshBucket", "AuthCodeBucket"} {
+						store, ok := n.Args[i+1].(*ast.Ident)
+						require.True(t, ok && wrapped[bucket] != nil && store.Obj == wrapped[bucket],
+							"the production initializer must pass the wrapped %s store to identity", bucket)
+					}
 					initialized = true
 				}
 			}

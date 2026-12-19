@@ -120,7 +120,7 @@ func (m *providerIssuer) consumeConsent(r *http.Request, p AuthorizeParams) (Ide
 	if err != nil || cookie.Value == "" || handle == "" {
 		return IdentitySubject{}, ErrInvalidToken
 	}
-	data, ok, err := consumeKV(m.codesKV, consentKey(cookie.Value, handle))
+	data, ok, err := claimKV(m.codesKV, consentKey(cookie.Value, handle))
 	if err != nil {
 		return IdentitySubject{}, err
 	}
