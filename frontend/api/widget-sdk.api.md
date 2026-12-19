@@ -861,6 +861,15 @@ export declare function WidgetDensityProvider(props: {
 }): import("react").JSX.Element;
 ```
 
+## `.:WidgetDepthProvider`
+
+```ts
+export declare function WidgetDepthProvider(props: {
+    depth?: CanvasDepth;
+    children: ReactNode;
+}): import("react").JSX.Element;
+```
+
 ## `.:WidgetDescriptor`
 
 ```ts
@@ -929,6 +938,7 @@ export declare function WidgetFrame(props: WidgetFrameProps): import("react").JS
 ```ts
 export interface WidgetFrameProps {
     title?: string;
+    severity?: SeverityLevel;
     subtitle?: string;
     children: ReactNode | ((scale: WidgetScale) => ReactNode);
     bodyStyle?: CSSProperties;
@@ -1155,6 +1165,19 @@ re-export of defineWidgetDescriptor from @devicechain/dashboards
 
 ```ts
 export declare function densityScale(density: CanvasDensity | undefined): number;
+```
+
+## `.:depthTheme`
+
+```ts
+export declare const depthTheme: {
+    readonly flat: 'var(--dc-depth-flat, none)';
+    readonly raised: 'var(--dc-depth-raised, none)';
+    readonly floating: 'var(--dc-depth-floating, none)';
+    readonly attention: 'var(--dc-depth-attention, none)';
+    readonly light: 'var(--dc-depth-light, transparent)';
+    readonly glass: 'var(--dc-depth-glass, 100%)';
+};
 ```
 
 ## `.:fitValueFont`

@@ -31,28 +31,30 @@ import { readRange } from '../value-scale';
 export function Gauge({ widget, data }: WidgetProps) {
   const name = primaryMeasurementName(widget);
   const sample = pickSample(data.latest, name);
+  const thresholds = useMemo(() => optThresholds(widget.options, 'thresholds'), [widget.options]);
+  const band = bandAt(thresholds, sample?.value);
   return (
-    <WidgetFrame title={optString(widget.options, 'title') ?? name} sampleTime={sample?.occurredTime ?? null} flush>
-      <GaugeBody widget={widget} data={data} />
+    <WidgetFrame title={optString(widget.options, 'title') ?? name} severity={band?.level} sampleTime={sample?.occurredTime ?? null} flush>
+      <GaugeBody widget={widget} name={name} sample={sample} thresholds={thresholds} band={band} />
     </WidgetFrame>
   );
 }
 
 // Rendered INSIDE the frame: the widget scale is the frame's content column, which is only in
 // context below the frame.
-function GaugeBody({ widget, data }: WidgetProps) {
+function GaugeBody({ widget, name, sample, thresholds, band }: {
+  widget: WidgetProps['widget'];
+  name: ReturnType<typeof primaryMeasurementName>;
+  sample: ReturnType<typeof pickSample>;
+  thresholds: ReturnType<typeof optThresholds>;
+  band: ReturnType<typeof bandAt>;
+}) {
   const theme = useChartTheme();
   const { size, scale } = useWidgetScale();
-  const name = primaryMeasurementName(widget);
-  const sample = pickSample(data.latest, name);
-
   const min = optNumber(widget.options, 'min');
   const max = optNumber(widget.options, 'max');
   const unit = optString(widget.options, 'unit');
   const precision = optNumber(widget.options, 'precision');
-  // The stored list is re-parsed only when the options bag changes, so the memo below keys on
-  // a stable array rather than a fresh one per render.
-  const thresholds = useMemo(() => optThresholds(widget.options, 'thresholds'), [widget.options]);
 
   const option = useMemo(
     () => buildGaugeOption(sample?.value ?? null, theme, { min, max, thresholds, scale, readout: 'none', emptyNeedle: 'none' }, size),
@@ -74,7 +76,7 @@ function GaugeBody({ widget, data }: WidgetProps) {
   const box = gaugeReadoutBox(size);
   const range = readRange(min, max, { min: 0, max: 100 });
   const value = sample?.value ?? undefined;
-  const bandLabel = optBoolean(widget.options, 'showBandLabel') ? bandAt(thresholds, value)?.label : undefined;
+  const bandLabel = optBoolean(widget.options, 'showBandLabel') ? band?.label : undefined;
   const meter =
     range.ok && value !== undefined && Number.isFinite(value)
       ? {

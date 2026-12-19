@@ -91,7 +91,7 @@ export function tokenStyle(scale: number): CSSProperties {
 // is the element, exactly as it always was.
 const adoptedTokenCss = new Set<string>();
 
-function adoptTokenCss(css: string): boolean {
+export function adoptTokenCss(css: string): boolean {
   if (adoptedTokenCss.has(css)) return true;
   if (typeof document === 'undefined' || !('adoptedStyleSheets' in document) || typeof CSSStyleSheet !== 'function') return false;
   try {

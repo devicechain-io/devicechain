@@ -264,6 +264,30 @@ function CanvasSettings({
           className="h-9 w-36"
         />
       </div>
+      <div className="flex items-center gap-2">
+        <label htmlFor="board-look" className="text-sm text-muted-foreground">{t('workspaceLook')}</label>
+        <Combobox
+          id="board-look"
+          options={[
+            // The values are stored look settings. The labels are translated.
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'flat', label: t('workspaceLookFlat') },
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'solid', label: t('workspaceLookDepth') },
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'glass', label: t('workspaceLookGlass') },
+          ]}
+          value={definition.canvas.depth ?? 'flat'}
+          onChange={(value) => {
+            const canvas = { ...definition.canvas };
+            if (value === 'solid' || value === 'glass') canvas.depth = value;
+            else delete canvas.depth;
+            commit({ ...definition, canvas }, 'look');
+          }}
+          allowClear={false}
+          className="h-9 w-40"
+        />
+      </div>
     </div>
   );
 }
@@ -1235,6 +1259,7 @@ export function DashboardWorkspace({
               // onto the next when both take the same datasource branch.
               key={selected.id}
               widget={selected}
+              depth={working.canvas.depth !== undefined}
               registry={registry}
               datasource={resolveConcrete(working, selected)}
               slotName={widgetSlotName(selected)}
