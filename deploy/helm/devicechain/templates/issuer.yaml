@@ -1,7 +1,6 @@
 {{/*
-The per-instance cert-manager Issuer, shared by both routing front ends: the Ingress
-objects (ingress.controller nginx) and the Gateway (ingress.controller gateway) take
-their certificate from it through the cert-manager.io/issuer annotation.
+The per-instance cert-manager Issuer: the Gateway takes its certificate from it through
+the cert-manager.io/issuer annotation.
 
 When TLS is on and selfSigned, a self-signed CA CHAIN is rendered in this namespace
 (dev-grade: browsers do not trust it, but clients can trust its CA); for real certs set

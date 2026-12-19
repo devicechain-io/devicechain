@@ -28,6 +28,12 @@ describe('board navigation', () => {
     expect(boardSpanFromSearch('spanSeconds=999999999')).toBeUndefined();
   });
 
+  it('opens a destination with its defaults when no device is passed', () => {
+    const next = boardTargetParams('?bind.device=pump-1&theme=dark', { ...target, slot: '', deviceToken: '' },
+      { paused: false, spanSeconds: 3600 });
+    expect(Object.fromEntries(next)).toEqual({ theme: 'dark', range: '1h' });
+  });
+
   it('admits only visible matching devices for a type-specific detail slot', async () => {
     const detail = parseDashboardDefinition({ schemaVersion: 2, widgets: [], slots: {
       device: { type: 'device', boardPicker: true, candidates: { deviceType: 'pump' } },

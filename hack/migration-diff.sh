@@ -383,7 +383,7 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider | record_fleetpg_count provider TestFleetPG 24 13 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider | record_fleetpg_count provider TestFleetPG 25 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
@@ -471,7 +471,7 @@ stage_rollout_fence() {
 }
 
 stage_claims_journal() {
-  # Require all five witnesses on the actual major under test, even if a
+  # Require every named witness on the actual major under test, even if a
   # build tag or a renamed test would otherwise leave a successful empty run.
   claims_major=16
   if [ "$LAUNCH" = operand ]; then claims_major=17; fi
@@ -483,9 +483,21 @@ stage_claims_journal() {
   fi
   printf '%s\n' "$claims_out"
   for witness in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
-      PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure; do
+      PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner; do
     if ! grep -q -- "^--- PASS: TestClaimsV20$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for TestClaimsV20$witness" >&2
+      exit 1
+    fi
+  done
+  if ! claims_out="$(cd "$ROOT/backend/services/user-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
+      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^TestClaimsV20ActivationSigner' ./identity 2>&1)"; then
+    printf '%s\n' "$claims_out"
+    exit 1
+  fi
+  printf '%s\n' "$claims_out"
+  for witness in FirstKeyPostgres RegistryPostgres JournalPostgres OldPodPostgres; do
+    if ! grep -q -- "^--- PASS: TestClaimsV20ActivationSigner$witness (" <<<"$claims_out"; then
+      echo "missing PostgreSQL $claims_major pass for TestClaimsV20ActivationSigner$witness" >&2
       exit 1
     fi
   done

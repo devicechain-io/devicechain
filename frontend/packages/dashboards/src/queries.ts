@@ -84,7 +84,7 @@ export const ANCHOR_DEVICES =
 // resolve, so a missing token is absent from the result.
 
 export interface DevicesByTokenResult {
-  devicesByToken: Array<{ token: string }>;
+  devicesByToken: Array<{ token: string; name?: string | null }>;
 }
 export interface DevicesByTokenVariables {
   tokens: string[];
@@ -94,6 +94,7 @@ export const DEVICES_BY_TOKEN = `
   query DashboardDevicesByToken($tokens: [String!]!) {
     devicesByToken(tokens: $tokens) {
       token
+      name
     }
   }
 ` as unknown as TypedDocument<DevicesByTokenResult, DevicesByTokenVariables>;
@@ -220,6 +221,8 @@ export const LIST_ASSETS = `
 export interface MeasurementBucket {
   bucketStart: string;
   name: string;
+  /** Display name supplied by the history source, when known. */
+  displayName?: string | null;
   avg: number | null;
   // The bucket's other aggregates, exact over the readings it holds (null when it holds none).
   // Optional on the type because the chart seed reads only `avg`; the aggregate widgets read

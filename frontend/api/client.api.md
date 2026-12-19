@@ -145,6 +145,7 @@ export interface RequestOptions {
     ownsSession?: () => boolean;
     anonymous?: boolean;
     identity?: boolean;
+    signal?: AbortSignal;
 }
 ```
 
@@ -328,6 +329,12 @@ export declare function fallbackView(b: Basemap | null | undefined): {
 export declare function generateToken(mask: string, opts?: GenerateOptions): string;
 ```
 
+## `.:getAuthSessionGeneration`
+
+```ts
+export declare function getAuthSessionGeneration(): number;
+```
+
 ## `.:gql`
 
 ```ts
@@ -344,6 +351,12 @@ export declare function gql<TResult, TVariables>(area: Area, document: TypedDocu
 
 ```ts
 export declare function hasAuthority(claims: DecodedClaims | null, required: string): boolean;
+```
+
+## `.:invalidateAuthSession`
+
+```ts
+export declare function invalidateAuthSession(): void;
 ```
 
 ## `.:isExpired`
@@ -472,6 +485,12 @@ export declare function setUnauthorizedHandler(handler: UnauthorizedHandler | nu
 export declare function subscribe<TResult, TVariables>(area: Area, document: DocumentTypeDecoration<TResult, TVariables> & {
     toString(): string;
 }, variables: TVariables extends Record<string, never> ? undefined : TVariables, sink: SubscriptionSink<TResult>): () => void;
+```
+
+## `.:subscribeAuthSession`
+
+```ts
+export declare function subscribeAuthSession(listener: () => void): () => void;
 ```
 
 ## `.:validateMask`

@@ -305,6 +305,7 @@ func TestFleetChartProvider(t *testing.T) {
 		{Name: "DC_PROVIDER_DB_DSN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "fleet-db"}, Key: "dsn",
 		}}},
+		{Name: "PGSSLROOTCERT", Value: "/etc/fleet-provider/db/ca.crt"},
 		{Name: "DC_PROVIDER_ADOPTION_KEYS", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "fleet-auth"}, Key: "adoption-keys.json", Optional: &optionalKey,
 		}}},
@@ -316,10 +317,14 @@ func TestFleetChartProvider(t *testing.T) {
 		t.Fatalf("unexpected provider environment: %+v", c.Env)
 	}
 	wantMounts := []corev1.VolumeMount{
+		{Name: "db", MountPath: "/etc/fleet-provider/db", ReadOnly: true},
 		{Name: "auth", MountPath: "/etc/fleet-provider/auth", ReadOnly: true},
 		{Name: "tls", MountPath: "/etc/fleet-provider/tls", ReadOnly: true},
 	}
 	wantVolumes := []corev1.Volume{
+		{Name: "db", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: "fleet-db", Items: []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
+		}}},
 		{Name: "auth", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName: "fleet-auth", Items: []corev1.KeyToPath{{Key: "public.pem", Path: "public.pem"}},
 		}}},

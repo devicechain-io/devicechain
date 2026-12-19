@@ -41,10 +41,6 @@ func warnV2Readiness(ctx context.Context, typed kubernetes.Interface, crd *apiex
 	warn := func(message string) {
 		out(ctx).println(color.YellowString("  warning: v2.0 readiness: %s", message))
 	}
-	choice := frontEndChoice{Controller: st.IngressController, Legacy: st.LegacyIngress}
-	if message := nginxNotice(choice, st.gatewayClassAvailable, true); message != "" {
-		warn(message)
-	}
 	if message := storageReadiness(ctx, typed, crd, st.KubeContext); message != "" {
 		warn(message)
 	}

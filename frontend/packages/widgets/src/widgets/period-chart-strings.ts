@@ -5,7 +5,8 @@ import { viewerLocale } from '@devicechain/widget-sdk';
 
 const STRINGS = {
   en: {
-    current: 'Current period', earlier: 'Earlier period', periods: 'Chart periods',
+    current: 'Current period', earlier: 'Earlier period',
+    currentShort: 'Current', earlierShort: 'Earlier', periods: 'Chart periods',
     capped: 'Read limit exceeded. Choose a shorter range or a wider bucket.',
     failed: 'Could not read this period.', unsupported: 'This data source cannot read bucket history.',
     missing: 'No readings in this period.', partial: 'Some buckets have no readings. Values are shown only where readings exist.',
@@ -18,7 +19,8 @@ const STRINGS = {
     historyOnly: 'Alarm markers, command markers, the time brush and exact readings are unavailable in this chart mode.',
   },
   es: {
-    current: 'Período actual', earlier: 'Período anterior', periods: 'Períodos del gráfico',
+    current: 'Período actual', earlier: 'Período anterior',
+    currentShort: 'Actual', earlierShort: 'Anterior', periods: 'Períodos del gráfico',
     capped: 'Se superó el límite de lectura. Elija un rango más corto o un intervalo más amplio.',
     failed: 'No se pudo leer este período.', unsupported: 'Esta fuente de datos no puede leer el historial agrupado.',
     missing: 'No hay lecturas en este período.', partial: 'Algunos intervalos no tienen lecturas. Solo se muestran valores donde hay lecturas.',
@@ -31,7 +33,8 @@ const STRINGS = {
     historyOnly: 'Los marcadores de alarmas y comandos, la selección en el gráfico y las lecturas exactas no están disponibles en este modo.',
   },
   zh: {
-    current: '当前时段', earlier: '较早时段', periods: '图表时段',
+    current: '当前时段', earlier: '较早时段',
+    currentShort: '当前', earlierShort: '较早', periods: '图表时段',
     capped: '已超过读取上限。请选择更短的范围或更长的分桶间隔。',
     failed: '无法读取此时段。', unsupported: '此数据源无法读取分桶历史记录。',
     missing: '此时段内没有读数。', partial: '部分时间桶没有读数。图中仅显示有读数的值。',
@@ -44,7 +47,8 @@ const STRINGS = {
     historyOnly: '此图表模式不支持告警标记、命令标记、图内时间范围选择或精确读数。',
   },
   de: {
-    current: 'Aktueller Zeitraum', earlier: 'Früherer Zeitraum', periods: 'Diagrammzeiträume',
+    current: 'Aktueller Zeitraum', earlier: 'Früherer Zeitraum',
+    currentShort: 'Aktuell', earlierShort: 'Früher', periods: 'Diagrammzeiträume',
     capped: 'Abfragelimit überschritten. Wählen Sie einen kürzeren Zeitraum oder ein längeres Intervall.',
     failed: 'Dieser Zeitraum konnte nicht gelesen werden.', unsupported: 'Diese Datenquelle unterstützt keinen gruppierten Verlauf.',
     missing: 'Keine Messwerte in diesem Zeitraum.', partial: 'Für einige Intervalle fehlen Messwerte. Werte werden nur für vorhandene Messungen angezeigt.',

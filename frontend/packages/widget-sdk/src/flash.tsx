@@ -105,6 +105,7 @@ export function flashBackgroundStyle(direction: FlashDirection, fadeMs: number =
 export function FlashValue({
   value,
   precision,
+  unit,
   enabled,
   identity,
   baseColor = 'inherit',
@@ -112,6 +113,7 @@ export function FlashValue({
 }: {
   value: number | null | undefined;
   precision?: number;
+  unit?: string;
   enabled: boolean;
   // The value's owning entity (see useFlashOnChange): when it changes, adopt the new value
   // rather than flash. Distinguishes a real per-device change from an anchor's cross-device
@@ -124,7 +126,7 @@ export function FlashValue({
   const direction = useFlashOnChange(value, enabled, identity);
   return (
     <span style={{ color: baseColor, ...style, ...flashTextStyle(direction) }}>
-      {formatValue(value, precision)}
+      {`${formatValue(value, precision)}${value != null && Number.isFinite(value) && unit ? ` ${unit}` : ''}`}
     </span>
   );
 }

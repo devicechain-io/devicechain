@@ -93,7 +93,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `functionalAreas.<area>.profiler.enabled`、`.blockRate`、`.mutexFraction` | 诊断用的性能分析监听器，默认关闭（见 [可观测性](./observability.md)）。其 `address` 不可调整 |
 | `frontend.replicas`、`frontend.resources` | 控制台的 Pod |
 | `metrics.alerts`、`metrics.grafanaDashboards` | 告警规则和仪表板 |
-| `ingress.className`、`ingress.annotations`、`ingress.uploadMaxBodySize`、`ingress.gateway.className`、`ingress.gateway.annotations`、`networkPolicy.additionalAllowedCidrs`、`serviceAccount.annotations` | 入口如何对外提供，以及谁可以访问 Pod |
+| `ingress.gateway.className`、`ingress.gateway.annotations`、`networkPolicy.additionalAllowedCidrs`、`serviceAccount.annotations` | 入口如何对外提供，以及谁可以访问 Pod |
 | `mqttExposure.loadBalancer` | MQTT 负载均衡器的云相关设置，例如内部负载均衡器和允许的来源范围 |
 | `instance.config.infrastructure.nats.streamDesignRate`、`.streamRunwayMinutes`、`.streamMaxBytes`、`.streamMaxBytesCold`、`.streamMaxMsgs` | 事件流按其预留的中断缓冲时间，以及字节和消息数上限。写入任何内容之前，会用代理的卷检查预留量 |
 | `instance.config.infrastructure.nats.mqttDeviceUplinks` | 可选的 MQTT 原始载荷上行。通过 `--mqtt-device-uplinks` 记录的选择优先；新的覆盖层若与之冲突会被拒绝。请用该标志更改已记录的选择 |
@@ -109,7 +109,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 可调优子树中的某些值同样会被拒绝，因为它们是安全开关或连接配置，而不是容量参数：
 
 - 在区域的 `config` 中：`deviceAuthMode`（device-management）、`auth` 块（user-management）、`resourceUrl` 和 `issuerUrl`（mcp）、`updates.allowUnverifiedArtifacts` 和 `updates.downloadBaseURL`（update-management）、`eventSources`（event-sources）、`sources`（sparkplug-ingest）、任何区域的 `tsdbConfiguration`，以及 `rdbConfiguration.sqlDebug`。键的匹配不区分大小写，与服务读取它们的方式一致。
-- 在 `ingress.annotations` 中：chart 已在其入口上设置的每一个注解（你的值会替换 chart 的值）、任何 `*-snippet` 注解、`cert-manager.io/*`，以及 `ssl-redirect` 或 `force-ssl-redirect`。
+- `ingress.className`、`ingress.annotations`、`ingress.uploadMaxBodySize` 和 `ingress.legacy` 已不存在：Chart 不再生成 Ingress 对象。在某次运行中为它们输入的值会被拒绝；实例之前已记录的值则被丢弃并给出警告。
 
 `serviceAccount.annotations` 是允许的，因为 s3 对象存储的云身份（workload identity，或服务账号的 IAM 角色）正是在这里绑定的。实例的所有服务 Pod 共用这个服务账号，因此在这里绑定的角色它们全都持有：授予的权限不要超过存储桶所需。
 

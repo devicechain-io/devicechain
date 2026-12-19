@@ -71,6 +71,7 @@ func checkOf(t *testing.T, db *gorm.DB, table string) string {
 func TestIntentModelsMatchTheMigration(t *testing.T) {
 	migrated := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, schema.NewIntentsSchema().Migrate(migrated))
+	require.NoError(t, schema.NewIntentPromotionSchema().Migrate(migrated))
 	live := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, live.AutoMigrate(IntentModels...))
 

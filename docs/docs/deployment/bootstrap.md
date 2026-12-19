@@ -354,7 +354,7 @@ at the edge is a security control: the service-token mints (shared-secret and ar
 for them behind any controller. The shared-secret mint is protected by the shared service secret, compared in constant time; the area-bound mint by the calling area's own mounted credential.
 The chart's routes carry no configuration snippet. On a cluster that retains `ingress-nginx`, `dcctl install` disables snippets and restores the controller's default annotations risk level. It first refuses while any Ingress of that controller's class carries a `*-snippet` annotation, naming each one: upgrade its owning instance with `dcctl upgrade`, or remove the annotation, then re-run `dcctl install`. See [the v1.6.0 upgrade notes](/1.6/deployment/releases-and-upgrades#v160-nginx-snippets-off).
 
-If you bring your own controller, route the chart's five ingresses. A controller that implements the Gateway API can serve the Gateway and HTTPRoutes the chart renders instead (`ingress.controller: gateway`; the chart's README lists what such a controller must do):
+If you bring your own controller, it must implement the Gateway API and serve the Gateway and HTTPRoutes the chart renders (`ingress.controller: gateway`, the only value; the chart's README lists what such a controller must do):
 
 - `/api/<area>` to each area's Service port `graphql`, stripping the prefix.
 - `/` to the console.

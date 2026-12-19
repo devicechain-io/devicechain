@@ -109,3 +109,14 @@ func TestStartReadersRejectsInvalidConfigurationAtomically(t *testing.T) {
 	require.NoError(t, startReaders(path, build, launch))
 	require.Equal(t, []clusterReader{{Project: "p", ClusterID: "a", Kubeconfig: "one"}}, launched)
 }
+
+func TestBootstrapCannotActivateStaticKeyTrust(t *testing.T) {
+	t.Setenv("DC_PROVIDER_ISSUER", "https://login.example")
+	t.Setenv("DC_PROVIDER_RELEASE", "v2.0.0")
+	t.Setenv("DC_PROVIDER_DB_DSN", "postgres://runtime@localhost/fleet")
+	t.Setenv("DC_PROVIDER_TLS_CERT", "cert")
+	t.Setenv("DC_PROVIDER_TLS_KEY", "key")
+	t.Setenv("DC_PROVIDER_AUTH_PUBLIC_KEY", filepath.Join(t.TempDir(), "public.pem"))
+	require.NoError(t, os.WriteFile(os.Getenv("DC_PROVIDER_AUTH_PUBLIC_KEY"), []byte("pending-provider-identity"), 0600))
+	require.ErrorContains(t, serve(), "browser sign-in and key trust")
+}

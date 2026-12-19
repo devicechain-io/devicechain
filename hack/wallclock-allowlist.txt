@@ -129,6 +129,7 @@ backend/core/usagereceipt/batcher_test.go:TestFlushHonoursItsDeadlineAgainstAHun
 backend/core/usagereceipt/pools_integration_test.go:TestAStalledReceiptWriteDoesNotHoldTheLivePool # grandfathered: bounded-wait/deadline behaviour
 backend/core/x509trust/ocspclient/client_test.go:TestDeadlineBoundsASlowResponder # grandfathered: bounded-wait/deadline behaviour
 backend/core/x509trust/ocspclient/client_test.go:TestRevokedIntermediateSurvivesALeafTimeout # grandfathered: bounded-wait/deadline behaviour
+backend/fleet/provider/key_trust_test.go:TestKeyTrustPeriodicRefreshUsesJitter # runs in synctest: the clock is fake, so no wall-clock time is measured
 backend/fleet/tofurun/proc_unix_test.go:TestCancelInterruptsRatherThanWaitingForTheGrace # grandfathered: bounded-wait/deadline behaviour
 backend/fleet/tofurun/proc_unix_test.go:TestCancelKillsAStubbornGroupAfterTheGrace # grandfathered: bounded-wait/deadline behaviour
 backend/fleet/umstanding/umstanding_test.go:TestTheCallersDeadlineIsKept # grandfathered: bounded-wait/deadline behaviour

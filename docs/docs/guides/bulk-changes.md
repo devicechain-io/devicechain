@@ -14,7 +14,7 @@ Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covere
 
 A change runs only once the instance is activated for it: `dcctl bulk-change readiness` lists `config.set` among the executable kinds when the database enforces the device attribute writer protocol and your tenant has no orphaned attribute rows. Start and resume check the same two facts.
 
-With the snapshot preview enabled, enabling striped accounting or rolling out device-management temporarily blocks creation of new snapshot bulk changes with `BULK_CHANGES_NOT_ACTIVATED`. Allow about 35 seconds once all device-management replicas are running the same version with the preview enabled, then retry.
+With the snapshot preview enabled, you may see `BULK_CHANGES_NOT_ACTIVATED` when creating a snapshot bulk change after a device-management rollout, including one that enables striped accounting. One pod can report `startActivated` as `true` while another still refuses the request. Once all device-management replicas run the same build with the preview enabled, wait about 35 seconds and retry.
 
 ## Access {#access}
 

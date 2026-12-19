@@ -55,6 +55,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/packages/dashboards/src/internal/fleet-latest-doc.ts#DashboardFleetLatestMeasurement": {
+		Probe:  "frontend/packages/dashboards/src/fleet-latest.ts",
+		Symbol: "fleetRefusalCode",
+		Why:    "Older Device State pods lack the query and its target input type. The reader recognises these validation errors or a schema negotiation refusal and the card shows an unsupported status without retrying or displaying a number.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#BulkChange": {
 		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
 		Symbol: "RETRY_DIAGNOSTICS_REFUSALS",

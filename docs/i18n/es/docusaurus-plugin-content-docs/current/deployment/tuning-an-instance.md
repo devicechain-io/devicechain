@@ -110,7 +110,7 @@ Una superposición solo puede fijar los valores siguientes. Todo lo demás se re
 | `functionalAreas.<area>.profiler.enabled`, `.blockRate`, `.mutexFraction` | El listener de profiling de diagnóstico, desactivado por defecto (véase [Observabilidad](./observability.md)). Su `address` no es ajustable |
 | `frontend.replicas`, `frontend.resources` | Los pods de la consola |
 | `metrics.alerts`, `metrics.grafanaDashboards` | Reglas de alerta y paneles |
-| `ingress.className`, `ingress.annotations`, `ingress.uploadMaxBodySize`, `ingress.gateway.className`, `ingress.gateway.annotations`, `networkPolicy.additionalAllowedCidrs`, `serviceAccount.annotations` | Cómo se publica el ingress y quién puede llegar a los pods |
+| `ingress.gateway.className`, `ingress.gateway.annotations`, `networkPolicy.additionalAllowedCidrs`, `serviceAccount.annotations` | Cómo se publica el ingress y quién puede llegar a los pods |
 | `mqttExposure.loadBalancer` | Los ajustes de nube del balanceador de carga de MQTT, como un balanceador interno y los rangos de origen permitidos |
 | `instance.config.infrastructure.nats.streamDesignRate`, `.streamRunwayMinutes`, `.streamMaxBytes`, `.streamMaxBytesCold`, `.streamMaxMsgs` | El margen de interrupción para el que se dimensionan los streams de eventos y sus techos de bytes y mensajes. La reserva se comprueba con el volumen del broker antes de escribir nada |
 | `instance.config.infrastructure.nats.mqttDeviceUplinks` | Uplinks MQTT de payload sin procesar, opcionales. La elección registrada con `--mqtt-device-uplinks` prevalece; se rechaza una nueva superposición que entre en conflicto. Cambia la elección registrada con el flag |
@@ -133,9 +133,9 @@ seguridad o cableado y no capacidad:
   `updates.downloadBaseURL` (update-management), `eventSources` (event-sources), `sources`
   (sparkplug-ingest), la `tsdbConfiguration` de cualquier área y `rdbConfiguration.sqlDebug`. Las
   claves se comparan sin distinguir mayúsculas de minúsculas, igual que las leen los servicios.
-- En `ingress.annotations`: toda anotación que el chart ya fija en sus ingress (tu valor
-  reemplazaría el del chart), cualquier anotación `*-snippet`, `cert-manager.io/*`, y
-  `ssl-redirect` o `force-ssl-redirect`.
+- `ingress.className`, `ingress.annotations`, `ingress.uploadMaxBodySize` e `ingress.legacy` ya no existen:
+  el chart no genera objetos Ingress. Un valor para ellos se rechaza en una ejecución, y se omite con un aviso
+  cuando la instancia lo había registrado antes.
 
 `serviceAccount.annotations` se acepta porque es donde se vincula una identidad de nube (workload
 identity, o un rol IAM para cuentas de servicio) para el almacén de objetos s3. Todos los pods de

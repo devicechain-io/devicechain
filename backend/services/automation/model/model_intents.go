@@ -12,7 +12,7 @@ import (
 
 // Intent is an intent's header: who owns it, where its lifecycle stands, its mutable draft and
 // which version is published. It is audited. Field order mirrors the migration's snapshot
-// (schema.NewIntentsSchema), and TestIntentModelsMatchTheMigration holds the two in step.
+// chain, and TestIntentModelsMatchTheMigration holds the two in step.
 //
 // It has no ScopedBy(): an intent spans a group, most of it outside any one member's scope, so
 // the scope callback refuses a scoped caller on every operation.
@@ -40,6 +40,9 @@ type Intent struct {
 	CreatedBy      sql.NullString `gorm:"size:320"`
 	StateChangedBy sql.NullString `gorm:"size:320"`
 	StateChangedAt sql.NullTime
+
+	// DraftAuthors binds the known author set to the saved draft digest. NULL means unknown.
+	DraftAuthors sql.NullString `gorm:"type:text"`
 }
 
 // AuditLabel names the intent by its token in the audit journal.
@@ -67,7 +70,8 @@ type IntentVersion struct {
 	PointKey     string `gorm:"not null;size:256"`
 	Class        string `gorm:"not null;size:16"`
 
-	PublishedBy string `gorm:"not null;size:320"`
+	PublishedBy string         `gorm:"not null;size:320"`
+	Authors     sql.NullString `gorm:"type:text"` // NULL for a publication with unknown draft authors
 }
 
 // IntentEvent is one entry of an intent's append-only journal. It is AuditExempt: the journal is

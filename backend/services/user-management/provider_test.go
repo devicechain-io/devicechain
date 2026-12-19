@@ -30,12 +30,11 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
+	"github.com/devicechain-io/dc-microservice/secrets"
 	dctest "github.com/devicechain-io/dc-microservice/test"
-	"github.com/devicechain-io/dc-user-management/admin"
-	"github.com/devicechain-io/dc-user-management/config"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
-	"github.com/devicechain-io/dc-user-management/schema"
+	"github.com/devicechain-io/dc-user-management/providerdb"
 	"github.com/golang-jwt/jwt/v5"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
@@ -154,7 +153,7 @@ func TestProviderRoutes(t *testing.T) {
 	require.NoError(t, err)
 	for _, path := range []string{
 		"/graphql", "/admin/graphql", "/settings/graphql", "/sso/callback/tenant", "/branding/logo",
-		"/invitations", "/.well-known/oauth-authorization-server", "/metrics", "/readyz", auth.JWKSPath,
+		"/provider/enroll", "/invitations", "/.well-known/oauth-authorization-server", "/metrics", "/readyz", auth.JWKSPath,
 		auth.AreaServiceTokenPath, auth.ServiceTokenPath, identity.OpenIDPath, identity.AuthorizePath, identity.TokenPath, identity.UserinfoPath,
 	} {
 		for _, method := range []string{"GET", "POST"} {
@@ -199,7 +198,7 @@ func newProviderRealm(t *testing.T, ctx context.Context) (*providerRuntime, *rdb
 	require.NoError(t, rdb.RegisterAuditJournal(db))
 	sys := db.WithContext(core.WithSystemContext(ctx))
 	require.NoError(t, sys.AutoMigrate(&rdb.AuditEvent{}, &rdb.PurgedTenant{}))
-	for _, m := range schema.Migrations {
+	for _, m := range providerdb.Migrations {
 		require.NoError(t, m.Migrate(sys), m.ID)
 	}
 	return &providerRuntime{ms: ms, inputs: in, issuer: "https://login.example"}, &rdb.RdbManager{Database: db}, srv
@@ -280,36 +279,52 @@ func TestProviderEmptyRealm(t *testing.T) {
 func TestProviderSignInRuntime(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	login := &config.ProviderLogin{ClientID: providerClientID, Callback: providerCallback}
+	env := map[string]string{
+		profileEnv:  "provider-identity",
+		providerEnv: `{"issuer":"https://login.example.org","login":{"callback":"https://console.example/callback","clientId":"fleet-console"}}`,
+	}
+	cfg, err := selectProviderProfile([]string{"user-management"}, func(key string) (string, bool) {
+		value, ok := env[key]
+		return value, ok
+	})
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Login)
+	login := cfg.Login
 
 	// A configured client that nobody registered stops startup.
 	p, db, _ := newProviderRealm(t, ctx)
 	p.login = login
 	require.ErrorContains(t, p.initializeIdentity(ctx, db), "provider sign-in")
 	require.Nil(t, p.https)
-
-	p, db, _ = newProviderRealm(t, ctx)
-	store := iam.NewStore(db)
-	seedProviderClient(t, ctx, store)
+	require.Nil(t, p.manager, "login requires the seeded client before signer creation")
+	p.login = nil
+	p.issuer = cfg.Issuer
+	temporary := seedProviderClient(t, ctx, p, db)
 	// The same registration is foreign data to a realm whose sign-in is off.
 	require.ErrorContains(t, p.initializeIdentity(ctx, db), "unexpected OAuth client")
 	p.login = login
 	require.NoError(t, p.initializeIdentity(ctx, db))
-	requireProviderSignIn(t, ctx, p, store)
+	requireProviderSignIn(t, ctx, p, temporary)
 }
 
 const providerClientID, providerCallback = "fleet-console", "https://console.example/callback"
 
-func seedProviderClient(t *testing.T, ctx context.Context, store *iam.Store) {
+func seedProviderClient(t *testing.T, ctx context.Context, p *providerRuntime, db *rdb.RdbManager) string {
 	t.Helper()
-	require.NoError(t, store.CreateOAuthClient(ctx, &iam.OAuthClient{
-		ClientId: providerClientID, RedirectURIs: []string{providerCallback}, Scopes: []string{"openid"}, Enabled: true,
-	}))
+	store, err := secrets.NewFromConfig(ctx, p.ms.InstanceConfiguration.Infrastructure.Secrets, db.Database)
+	require.NoError(t, err)
+	operator := identity.ProviderOperator{
+		DB: db.Database, Store: store, Issuer: p.issuer, Client: providerClientID, Callback: providerCallback,
+		First: "person@example.org", Binding: "plan", Cluster: "cluster", Fingerprint: "fingerprint", Operator: "operator",
+	}
+	temporary := rand.Text()
+	require.NoError(t, operator.Seed(ctx, "first", temporary, false))
+	return temporary
 }
 
 // requireProviderSignIn starts an initialized runtime, enrolls one account and signs it in
 // through the served handler, then stops the runtime.
-func requireProviderSignIn(t *testing.T, ctx context.Context, p *providerRuntime, store *iam.Store) {
+func requireProviderSignIn(t *testing.T, ctx context.Context, p *providerRuntime, temporary string) {
 	t.Helper()
 	const clientID, callback = providerClientID, providerCallback
 	const email, password = "person@example.org", "a long password"
@@ -321,21 +336,31 @@ func requireProviderSignIn(t *testing.T, ctx context.Context, p *providerRuntime
 		require.NoError(t, p.terminate(ctx))
 	}()
 
-	_, err := admin.NewService(store, 0, 0, nil).CreateIdentity(ctx, admin.CreateIdentityInput{Email: email, Password: password, Enabled: true})
+	type reply struct {
+		Seed     string
+		Recovery []string
+	}
+	enroll := func(password, code string) reply {
+		body, err := json.Marshal(map[string]string{"Email": email, "Temporary": temporary, "Password": password, "Code": code})
+		require.NoError(t, err)
+		req := httptest.NewRequest("POST", p.issuer+"/provider/enroll", strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		p.https.Handler.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		var result reply
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+		return result
+	}
+	seed, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(enroll("", "").Seed)
 	require.NoError(t, err)
-	first, err := p.manager.Login(ctx, email, password)
-	require.NoError(t, err)
-	enrollment, err := p.manager.BeginTotpEnrollment(ctx, first.IdentityToken, password)
-	require.NoError(t, err)
-	seed, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(enrollment.Secret)
-	require.NoError(t, err)
-	confirmed, err := p.manager.ConfirmTotpEnrollment(ctx, first.IdentityToken, password, credential.GenerateTOTP(seed, time.Now()))
-	require.NoError(t, err)
+	confirmed := enroll(password, credential.GenerateTOTP(seed, time.Now()))
+	require.Len(t, confirmed.Recovery, identity.MfaRecoveryCodeCount)
 
 	send := func(method, path string, form url.Values, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		r.Header.Set("Origin", "https://login.example")
+		r.Header.Set("Origin", p.issuer)
 		for _, c := range cookies {
 			r.AddCookie(c)
 		}
@@ -371,7 +396,7 @@ func requireProviderSignIn(t *testing.T, ctx context.Context, p *providerRuntime
 		return m[1]
 	}
 	w := send("POST", identity.AuthorizePath, form("login", "email", email, "password", password))
-	w = send("POST", identity.AuthorizePath, form("mfa", "challenge", field(w, "challenge"), "code", confirmed.RecoveryCodes[0]))
+	w = send("POST", identity.AuthorizePath, form("mfa", "challenge", field(w, "challenge"), "code", confirmed.Recovery[0]))
 	consent := form("consent", "action", "allow", "continuation", field(w, "continuation"))
 	w = send("POST", identity.AuthorizePath, consent, w.Result().Cookies()...)
 	require.Equal(t, http.StatusFound, w.Code, w.Body.String())
@@ -392,7 +417,7 @@ func requireProviderSignIn(t *testing.T, ctx context.Context, p *providerRuntime
 	require.Len(t, keys.Keys, 1)
 	claims := jwt.MapClaims{}
 	_, err = jwt.ParseWithClaims(tokens.IDToken, claims, func(*jwt.Token) (any, error) { return keys.Keys[0].PublicKey() },
-		jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer("https://login.example"), jwt.WithAudience(clientID))
+		jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(p.issuer), jwt.WithAudience(clientID))
 	require.NoError(t, err)
 	require.Equal(t, email, claims["dc_principal"])
 	standing, err := p.manager.IdentitySessionStanding(ctx, []identity.IdentitySession{{Principal: email, Sid: claims["sid"].(string)}})
@@ -416,4 +441,13 @@ func TestProviderKeyEndpointReportsUnconfirmedKeys(t *testing.T) {
 		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, identity.OAuthJwksPath, nil))
 		require.Equal(t, tc.status, w.Code)
 	}
+}
+
+func TestProviderStartupRefusesOwnerBeforeConnecting(t *testing.T) {
+	p, _, _ := newProviderRealm(t, t.Context())
+	p.ms.InstanceConfiguration.Persistence.Rdb.Configuration["username"] = p.ms.InstanceId
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	require.ErrorContains(t, p.initialize(ctx), "runtime login")
+	require.Nil(t, p.https)
 }

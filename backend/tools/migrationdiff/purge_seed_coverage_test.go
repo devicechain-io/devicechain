@@ -102,6 +102,8 @@ func tenantRowCounts() []seededLocation {
 		{"automation.intent_evaluation_events", `automation.intent_evaluation_events`, "tenant_id = ?", 1},
 		{"automation.intent_prune_queue", `automation.intent_prune_queue`, "tenant_id = ?", 1},
 		{"automation.intent_configuration_counts", `automation.intent_configuration_counts`, "tenant_id = ?", 1},
+		{"automation.intent_actuation_policies", `automation.intent_actuation_policies`, "tenant_id = ?", 1},
+		{"automation.intent_promotions", `automation.intent_promotions`, "tenant_id = ?", 1},
 	}
 }
 
@@ -316,6 +318,7 @@ var purgeSeedExemptions = map[string]string{
 	"user-management.dead_letters":                               representedTenantPredicate,
 	"user-management.iam_identities":                             separateDrillAssertion,
 	"user-management.iam_control_activation_events":              representedTenantPredicate,
+	"user-management.iam_control_activation_signing_keys":        "Instance-wide public keys have an enforced NULL tenant marker. The drill checks that they survive a purge.",
 	"user-management.iam_control_admission_policy_revisions":     representedTenantPredicate,
 	"user-management.iam_identity_links":                         indirectTable,
 	"user-management.iam_identity_system_roles":                  indirectTable,
