@@ -1,0 +1,796 @@
+{
+  "canvas": {
+    "breakpoints": {
+      "base": 0
+    },
+    "grid": {
+      "columns": 12,
+      "gutter": 8,
+      "minCellSize": 56,
+      "padding": 0
+    },
+    "sizing": "fill"
+  },
+  "schemaVersion": 3,
+  "slots": {
+    "building": {
+      "defaultBinding": {
+        "anchor": {
+          "relationship": "assigned",
+          "targetToken": "op-hq",
+          "targetType": "area"
+        },
+        "kind": "anchor"
+      },
+      "label": "Building",
+      "type": "anchor"
+    },
+    "floor": {
+      "candidates": {
+        "areaType": "op-floor"
+      },
+      "defaultBinding": {
+        "anchor": {
+          "relationship": "assigned",
+          "targetToken": "op-floor-2",
+          "targetType": "area"
+        },
+        "kind": "anchor"
+      },
+      "label": "Floor",
+      "type": "anchor"
+    },
+    "powerMeter": {
+      "defaultBinding": {
+        "deviceToken": "op-meter-power",
+        "kind": "device"
+      },
+      "label": "Electricity meter",
+      "type": "device"
+    },
+    "room": {
+      "defaultBinding": {
+        "deviceToken": "op-room-203",
+        "kind": "device"
+      },
+      "label": "Room",
+      "scope": {
+        "parent": "floor",
+        "strategy": "manual"
+      },
+      "type": "device"
+    },
+    "waterMeter": {
+      "defaultBinding": {
+        "deviceToken": "op-meter-water",
+        "kind": "device"
+      },
+      "label": "Water meter",
+      "type": "device"
+    }
+  },
+  "timeRange": {
+    "defaultSeconds": 1440
+  },
+  "title": "Smart office",
+  "widgets": [
+    {
+      "id": "op-floor-select",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 6,
+          "mode": "grid",
+          "row": 0,
+          "rows": 1
+        }
+      },
+      "options": {
+        "selectionTarget": "floor",
+        "title": "Floor"
+      },
+      "type": "entity-selector"
+    },
+    {
+      "id": "op-room-select",
+      "layout": {
+        "base": {
+          "col": 6,
+          "cols": 6,
+          "mode": "grid",
+          "row": 0,
+          "rows": 1
+        }
+      },
+      "options": {
+        "selectionTarget": "room",
+        "title": "Room"
+      },
+      "type": "entity-selector"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [],
+        "slot": "building"
+      },
+      "id": "op-alarm-severity",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 3,
+          "mode": "grid",
+          "row": 1,
+          "rows": 3
+        }
+      },
+      "options": {
+        "state": "ACTIVE",
+        "title": "Open alarms"
+      },
+      "type": "alarm-severity"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "co2"
+        ],
+        "slot": "floor"
+      },
+      "id": "op-poor-air",
+      "layout": {
+        "base": {
+          "col": 3,
+          "cols": 3,
+          "mode": "grid",
+          "row": 1,
+          "rows": 3
+        }
+      },
+      "options": {
+        "measurement": "co2",
+        "show": "attention",
+        "thresholds": [
+          {
+            "level": "normal",
+            "value": 0
+          },
+          {
+            "level": "minor",
+            "value": 1000
+          }
+        ],
+        "title": "Rooms with poor air"
+      },
+      "type": "fleet-count"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "energy_used_kwh"
+        ],
+        "slot": "powerMeter"
+      },
+      "id": "op-energy-total",
+      "layout": {
+        "base": {
+          "col": 6,
+          "cols": 3,
+          "mode": "grid",
+          "row": 1,
+          "rows": 3
+        }
+      },
+      "options": {
+        "measurement": "energy_used_kwh",
+        "precision": 0,
+        "previousPeriodDelta": true,
+        "sparkline": true,
+        "stat": "sum",
+        "title": "Electricity used",
+        "unit": "kWh"
+      },
+      "type": "stat-card"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "water_used_l"
+        ],
+        "slot": "waterMeter"
+      },
+      "id": "op-water-total",
+      "layout": {
+        "base": {
+          "col": 9,
+          "cols": 3,
+          "mode": "grid",
+          "row": 1,
+          "rows": 3
+        }
+      },
+      "options": {
+        "measurement": "water_used_l",
+        "precision": 0,
+        "previousPeriodDelta": true,
+        "sparkline": true,
+        "stat": "sum",
+        "title": "Water used",
+        "unit": "L"
+      },
+      "type": "stat-card"
+    },
+    {
+      "id": "op-plan-1",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 6,
+          "mode": "grid",
+          "row": 4,
+          "rows": 3
+        }
+      },
+      "options": {
+        "alt": "Ground floor · air quality: a plan of the rooms, each with a dot that turns amber when its air is poor",
+        "fit": "contain",
+        "hotspots": [
+          {
+            "deviceToken": "op-room-101",
+            "label": "Reception",
+            "measurement": "co2",
+            "warningAt": 1000,
+            "x": 0.142,
+            "y": 0.277
+          },
+          {
+            "deviceToken": "op-room-102",
+            "label": "Open plan A",
+            "measurement": "co2",
+            "warningAt": 1000,
+            "x": 0.508,
+            "y": 0.343
+          },
+          {
+            "deviceToken": "op-room-103",
+            "label": "Meeting room 1",
+            "measurement": "co2",
+            "warningAt": 1000,
+            "x": 0.867,
+            "y": 0.243
+          },
+          {
+            "deviceToken": "op-room-104",
+            "label": "Kitchen",
+            "measurement": "co2",
+            "warningAt": 1000,
+            "x": 0.867,
+            "y": 0.71
+          }
+        ],
+        "title": "Ground floor · air quality",
+        "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2MDAgMzAwIj48cmVjdCB4PSIxMCIgeT0iMTAiIHdpZHRoPSI1ODAiIGhlaWdodD0iMjgwIiBmaWxsPSJub25lIiBzdHJva2U9IiM3Yjg3OTQiIHN0cm9rZS13aWR0aD0iNCIvPjxyZWN0IHg9IjEwIiB5PSIxMCIgd2lkdGg9IjE1MCIgaGVpZ2h0PSIxMzAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4xMCIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIyMCIgeT0iMzYiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjE3IiBmaWxsPSIjN2I4Nzk0Ij5SZWNlcHRpb248L3RleHQ+PHJlY3QgeD0iMTYwIiB5PSIxMCIgd2lkdGg9IjI5MCIgaGVpZ2h0PSIxNzAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4xMCIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIxNzAiIHk9IjM2IiBmb250LWZhbWlseT0ic2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNyIgZmlsbD0iIzdiODc5NCI+T3BlbiBwbGFuIEE8L3RleHQ+PHJlY3QgeD0iNDUwIiB5PSIxMCIgd2lkdGg9IjE0MCIgaGVpZ2h0PSIxMTAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4xMCIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSI0NjAiIHk9IjM2IiBmb250LWZhbWlseT0ic2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNyIgZmlsbD0iIzdiODc5NCI+TWVldGluZyByb29tIDE8L3RleHQ+PHJlY3QgeD0iNDUwIiB5PSIxMjAiIHdpZHRoPSIxNDAiIGhlaWdodD0iMTcwIiBmaWxsPSIjN2I4Nzk0IiBmaWxsLW9wYWNpdHk9IjAuMTAiIHN0cm9rZT0iIzdiODc5NCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iNDYwIiB5PSIxNDYiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjE3IiBmaWxsPSIjN2I4Nzk0Ij5LaXRjaGVuPC90ZXh0Pjwvc3ZnPg=="
+      },
+      "type": "image"
+    },
+    {
+      "id": "op-plan-2",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 6,
+          "mode": "grid",
+          "row": 7,
+          "rows": 3
+        }
+      },
+      "options": {
+        "alt": "First floor · air quality: a plan of the rooms, each with a dot that turns amber when its air is poor",
+        "fit": "contain",
+        "hotspots": [
+          {
+            "deviceToken": "op-room-201",
+            "label": "Open plan B",
+            "measurement": "co2",
+            "warningAt": 1000,
+            "x": 0.258,
+            "y": 0.343
+          },
+          {
+            "deviceToken": "op-room-202",
+            "label": "Meeting room 2",
+            "measurement": "co2",
+            "warningAt": 1000,
+            "x": 0.625,
+            "y": 0.243
+          },
+          {
+            "deviceToken": "op-room-203",
+            "label": "Meeting room 3",
+            "measurement": "co2",
+            "warningAt": 1000,
+            "x": 0.867,
+            "y": 0.243
+          },
+          {
+            "deviceToken": "op-room-204",
+            "label": "Quiet room",
+            "measurement": "co2",
+            "warningAt": 1000,
+            "x": 0.867,
+            "y": 0.71
+          }
+        ],
+        "title": "First floor · air quality",
+        "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2MDAgMzAwIj48cmVjdCB4PSIxMCIgeT0iMTAiIHdpZHRoPSI1ODAiIGhlaWdodD0iMjgwIiBmaWxsPSJub25lIiBzdHJva2U9IiM3Yjg3OTQiIHN0cm9rZS13aWR0aD0iNCIvPjxyZWN0IHg9IjEwIiB5PSIxMCIgd2lkdGg9IjI5MCIgaGVpZ2h0PSIxNzAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4xMCIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIyMCIgeT0iMzYiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjE3IiBmaWxsPSIjN2I4Nzk0Ij5PcGVuIHBsYW4gQjwvdGV4dD48cmVjdCB4PSIzMDAiIHk9IjEwIiB3aWR0aD0iMTUwIiBoZWlnaHQ9IjExMCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjEwIiBzdHJva2U9IiM3Yjg3OTQiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9IjMxMCIgeT0iMzYiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjE3IiBmaWxsPSIjN2I4Nzk0Ij5NZWV0aW5nIHJvb20gMjwvdGV4dD48cmVjdCB4PSI0NTAiIHk9IjEwIiB3aWR0aD0iMTQwIiBoZWlnaHQ9IjExMCIgZmlsbD0iIzdiODc5NCIgZmlsbC1vcGFjaXR5PSIwLjEwIiBzdHJva2U9IiM3Yjg3OTQiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9IjQ2MCIgeT0iMzYiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjE3IiBmaWxsPSIjN2I4Nzk0Ij5NZWV0aW5nIHJvb20gMzwvdGV4dD48cmVjdCB4PSI0NTAiIHk9IjEyMCIgd2lkdGg9IjE0MCIgaGVpZ2h0PSIxNzAiIGZpbGw9IiM3Yjg3OTQiIGZpbGwtb3BhY2l0eT0iMC4xMCIgc3Ryb2tlPSIjN2I4Nzk0IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSI0NjAiIHk9IjE0NiIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTciIGZpbGw9IiM3Yjg3OTQiPlF1aWV0IHJvb208L3RleHQ+PC9zdmc+"
+      },
+      "type": "image"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [],
+        "slot": "floor"
+      },
+      "id": "op-rooms",
+      "layout": {
+        "base": {
+          "col": 6,
+          "cols": 6,
+          "mode": "grid",
+          "row": 4,
+          "rows": 3
+        }
+      },
+      "options": {
+        "columns": [
+          {
+            "label": "Temp",
+            "measurement": "temperature",
+            "precision": 1,
+            "unit": "°C"
+          },
+          {
+            "label": "Humidity",
+            "measurement": "humidity",
+            "precision": 0,
+            "unit": "%"
+          },
+          {
+            "label": "CO₂",
+            "measurement": "co2",
+            "precision": 0,
+            "unit": "ppm"
+          },
+          {
+            "label": "People",
+            "measurement": "occupancy",
+            "precision": 0
+          }
+        ],
+        "selectionTarget": "room",
+        "staleAfterSeconds": 60,
+        "thresholds": [
+          {
+            "level": "normal",
+            "measurement": "co2",
+            "value": 0
+          },
+          {
+            "level": "warning",
+            "measurement": "co2",
+            "value": 800
+          },
+          {
+            "level": "minor",
+            "measurement": "co2",
+            "value": 1000
+          },
+          {
+            "level": "major",
+            "measurement": "co2",
+            "value": 1500
+          },
+          {
+            "level": "minor",
+            "measurement": "temperature",
+            "value": 0
+          },
+          {
+            "level": "warning",
+            "measurement": "temperature",
+            "value": 16
+          },
+          {
+            "level": "normal",
+            "measurement": "temperature",
+            "value": 18
+          },
+          {
+            "level": "warning",
+            "measurement": "temperature",
+            "value": 25
+          },
+          {
+            "level": "major",
+            "measurement": "temperature",
+            "value": 27
+          }
+        ],
+        "title": "Rooms on this floor"
+      },
+      "type": "fleet-table"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "occupancy"
+        ],
+        "slot": "floor"
+      },
+      "id": "op-people-by-room",
+      "layout": {
+        "base": {
+          "col": 6,
+          "cols": 6,
+          "mode": "grid",
+          "row": 7,
+          "rows": 3
+        }
+      },
+      "options": {
+        "groupBy": "device",
+        "measurement": "occupancy",
+        "precision": 0,
+        "sort": "none",
+        "title": "People in each room",
+        "unit": "people"
+      },
+      "type": "bar-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "temperature"
+        ],
+        "slot": "room"
+      },
+      "id": "op-room-temp",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 3,
+          "mode": "grid",
+          "row": 10,
+          "rows": 3
+        }
+      },
+      "options": {
+        "flashOnChange": true,
+        "max": 35,
+        "measurement": "temperature",
+        "min": 10,
+        "precision": 1,
+        "showBandLabel": true,
+        "thresholds": [
+          {
+            "label": "Too cold",
+            "level": "minor",
+            "value": 0
+          },
+          {
+            "label": "Cool",
+            "level": "warning",
+            "value": 16
+          },
+          {
+            "label": "Comfortable",
+            "level": "normal",
+            "value": 18
+          },
+          {
+            "label": "Warm",
+            "level": "warning",
+            "value": 25
+          },
+          {
+            "label": "Too hot",
+            "level": "major",
+            "value": 27
+          }
+        ],
+        "title": "Temperature",
+        "unit": "°C"
+      },
+      "type": "gauge"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "co2"
+        ],
+        "slot": "room"
+      },
+      "id": "op-room-air",
+      "layout": {
+        "base": {
+          "col": 3,
+          "cols": 3,
+          "mode": "grid",
+          "row": 10,
+          "rows": 3
+        }
+      },
+      "options": {
+        "flashOnChange": true,
+        "max": 2000,
+        "measurement": "co2",
+        "min": 400,
+        "precision": 0,
+        "showBandLabel": true,
+        "thresholds": [
+          {
+            "label": "Fresh",
+            "level": "normal",
+            "value": 0
+          },
+          {
+            "label": "Getting stuffy",
+            "level": "warning",
+            "value": 800
+          },
+          {
+            "label": "Poor",
+            "level": "minor",
+            "value": 1000
+          },
+          {
+            "label": "Very poor",
+            "level": "major",
+            "value": 1500
+          }
+        ],
+        "title": "Air quality (CO₂)",
+        "unit": "ppm"
+      },
+      "type": "gauge"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "humidity"
+        ],
+        "slot": "room"
+      },
+      "id": "op-room-humidity",
+      "layout": {
+        "base": {
+          "col": 6,
+          "cols": 3,
+          "mode": "grid",
+          "row": 10,
+          "rows": 3
+        }
+      },
+      "options": {
+        "flashOnChange": true,
+        "max": 100,
+        "measurement": "humidity",
+        "min": 0,
+        "precision": 0,
+        "showBandLabel": true,
+        "thresholds": [
+          {
+            "label": "Dry",
+            "level": "warning",
+            "value": 0
+          },
+          {
+            "label": "Comfortable",
+            "level": "normal",
+            "value": 30
+          },
+          {
+            "label": "Humid",
+            "level": "warning",
+            "value": 60
+          }
+        ],
+        "title": "Humidity",
+        "unit": "%"
+      },
+      "type": "gauge"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "occupancy"
+        ],
+        "slot": "room"
+      },
+      "id": "op-room-people",
+      "layout": {
+        "base": {
+          "col": 9,
+          "cols": 3,
+          "mode": "grid",
+          "row": 10,
+          "rows": 3
+        }
+      },
+      "options": {
+        "measurement": "occupancy",
+        "precision": 0,
+        "sparkline": true,
+        "stat": "last",
+        "title": "People in the room",
+        "unit": ""
+      },
+      "type": "stat-card"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "temperature"
+        ],
+        "slot": "floor"
+      },
+      "id": "op-temp-by-room",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 6,
+          "mode": "grid",
+          "row": 13,
+          "rows": 4
+        }
+      },
+      "options": {
+        "groupBy": "device",
+        "max": 30,
+        "maxSeries": 6,
+        "measurement": "temperature",
+        "min": 14,
+        "thresholds": [
+          {
+            "label": "Too hot",
+            "level": "major",
+            "value": 27
+          }
+        ],
+        "title": "Temperature by room",
+        "unit": "°C"
+      },
+      "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "co2"
+        ],
+        "slot": "floor"
+      },
+      "id": "op-air-by-room",
+      "layout": {
+        "base": {
+          "col": 6,
+          "cols": 6,
+          "mode": "grid",
+          "row": 13,
+          "rows": 4
+        }
+      },
+      "options": {
+        "groupBy": "device",
+        "max": 1600,
+        "maxSeries": 6,
+        "measurement": "co2",
+        "min": 400,
+        "thresholds": [
+          {
+            "label": "Poor",
+            "level": "minor",
+            "value": 1000
+          }
+        ],
+        "title": "Air quality by room (CO₂)",
+        "unit": "ppm"
+      },
+      "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "energy_used_kwh"
+        ],
+        "slot": "powerMeter"
+      },
+      "id": "op-energy-by-hour",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 6,
+          "mode": "grid",
+          "row": 17,
+          "rows": 4
+        }
+      },
+      "options": {
+        "bucketResolution": "60",
+        "bucketStatistic": "sum",
+        "compareTo": "previousPeriod",
+        "precision": 0,
+        "seriesType": "bar",
+        "title": "Electricity used each hour",
+        "unit": "kWh"
+      },
+      "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "water_used_l"
+        ],
+        "slot": "waterMeter"
+      },
+      "id": "op-water-by-hour",
+      "layout": {
+        "base": {
+          "col": 6,
+          "cols": 6,
+          "mode": "grid",
+          "row": 17,
+          "rows": 4
+        }
+      },
+      "options": {
+        "bucketResolution": "60",
+        "bucketStatistic": "sum",
+        "compareTo": "previousPeriod",
+        "precision": 0,
+        "seriesType": "bar",
+        "title": "Water used each hour",
+        "unit": "L"
+      },
+      "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [],
+        "slot": "building"
+      },
+      "id": "op-alarms",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 12,
+          "mode": "grid",
+          "row": 21,
+          "rows": 4
+        }
+      },
+      "options": {
+        "flashOnChange": true,
+        "maxRows": 25,
+        "precision": 1,
+        "selectionTarget": "room",
+        "title": "Alarms",
+        "viewerFilters": true
+      },
+      "type": "alarm-table"
+    }
+  ]
+}
