@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/ledger"
@@ -115,6 +116,14 @@ func recorded(t *testing.T, final bool) (fixture, journal, checkpoint) {
 	return f, base, checkpoint{s, []line{db.Rows[0].line, db.Rows[1].line}, db}
 }
 
+// met records a retryable error as RecordFleetLineRetry does: on the line, which keeps it after
+// it is applied, and on the operation, which never clears it.
+func met(c *checkpoint, i int, code string) {
+	c.DB.Rows[i].Attempts++
+	c.DB.Rows[i].LastErrorCode = code
+	c.Status.LastErrorCode, c.DB.LastErrorAt = code, "2026-12-15T00:00:02Z"
+}
+
 func TestBulkroll(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -157,6 +166,45 @@ func TestBulkroll(t *testing.T) {
 			c.DB.Rows[0].EvidenceRevision--
 		}},
 		{"write error", false, "WRITE_ERROR", func(c *checkpoint) { c.Status.LastErrorCode = "ERROR" }},
+		{"retried and closed", true, "", func(c *checkpoint) { met(c, 1, "DEVICE_BUSY") }},
+		{"still in error", false, "HELD_PROGRESS,LINE_ERROR,WRITE_ERROR", func(c *checkpoint) { met(c, 1, "DEVICE_BUSY") }},
+		{"one of two still in error", false, "HELD_PROGRESS,LINE_ERROR,WRITE_ERROR", func(c *checkpoint) {
+			met(c, 1, "DEADLOCK")
+			met(c, 0, "DEVICE_BUSY")
+		}},
+		{"line error the operation lost", false, "HELD_PROGRESS,LINE_ERROR", func(c *checkpoint) {
+			met(c, 1, "DEVICE_BUSY")
+			c.Status.LastErrorCode = ""
+		}},
+		{"unknown code on good lines", true, "WRITE_ERROR", func(c *checkpoint) { met(c, 1, "ERROR") }},
+		{"unknown line code", true, "WRITE_ERROR", func(c *checkpoint) {
+			met(c, 0, "ERROR")
+			met(c, 1, "DEVICE_BUSY")
+		}},
+		{"error no line met", true, "WRITE_ERROR", func(c *checkpoint) {
+			c.Status.LastErrorCode, c.DB.LastErrorAt = "DEVICE_BUSY", "2026-12-15T00:00:02Z"
+		}},
+		{"error without its time", true, "WRITE_ERROR", func(c *checkpoint) {
+			met(c, 1, "DEVICE_BUSY")
+			c.DB.LastErrorAt = ""
+		}},
+		{"retried and applied twice", true, "DEVICE_EFFECT", func(c *checkpoint) {
+			met(c, 1, "DEVICE_BUSY")
+			c.DB.Rows[1].Device.Revision++
+			c.DB.Rows[1].PostedRevision++
+			c.DB.Rows[1].EvidenceRevision++
+			c.Lines[1].PostedRevision++
+		}},
+		{"paced", false, "", func(c *checkpoint) { c.Status.HoldCode = "RATE_LIMIT" }},
+		{"paced with an error", false, "WRITE_ERROR", func(c *checkpoint) {
+			c.Status.HoldCode, c.Status.LastErrorCode = "RATE_LIMIT", "ERROR"
+		}},
+		{"post error hold", false, "WRITE_ERROR", func(c *checkpoint) { c.Status.HoldCode = "POST_ERROR" }},
+		{"any other hold", false, "WRITE_ERROR", func(c *checkpoint) { c.Status.HoldCode = "CONTROL_PENDING" }},
+		{"paced and paused", false, "WRITE_ERROR", func(c *checkpoint) {
+			c.Status.HoldCode, c.Status.PauseReason = "RATE_LIMIT", "USER"
+		}},
+		{"paced after closing", true, "WRITE_ERROR", func(c *checkpoint) { c.Status.HoldCode = "RATE_LIMIT" }},
 		{"still open", true, "NOT_CLOSED", func(c *checkpoint) { c.DB.Evidence, c.Status.Evidence = "OPEN", "OPEN" }},
 		{"lost", true, "CARDINALITY", func(c *checkpoint) { c.Lines = c.Lines[:1] }},
 		{"N09", true, "ORDINAL_COVERAGE", func(c *checkpoint) { c.Lines[1].Ordinal, c.DB.Rows[1].Ordinal = 1, 1 }},
@@ -204,6 +252,26 @@ func TestBulkroll(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRecoveredErrorIsNoted(t *testing.T) {
+	// The retry came before the fence, so the base checkpoint carries it too.
+	for _, final := range []bool{false, true} {
+		f, base, c := recorded(t, final)
+		if got := c.note("old"); got != "" {
+			t.Fatalf("noted an operation without errors: %q", got)
+		}
+		met(&c, 0, "DEVICE_BUSY")
+		if !final {
+			base = c.DB
+		}
+		if got := judge(f, base, c, final, true).String(); got != "" {
+			t.Fatalf("final %v: a retried and applied line: %q", final, got)
+		}
+		if got := c.note("old"); !strings.Contains(got, "DEVICE_BUSY at 2026-12-15T00:00:02Z") {
+			t.Fatalf("the note lost the code or its time: %q", got)
+		}
 	}
 }
 
