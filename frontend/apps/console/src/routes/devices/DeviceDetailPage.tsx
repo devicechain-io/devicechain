@@ -155,14 +155,14 @@ export default function DeviceDetailPage() {
           {!device.enabled && (
             <Badge
               variant="warning"
-              title={device.disabledAt ? t('disabledSince', { time: formatTime(device.disabledAt) }) : undefined}
+              tooltip={device.disabledAt ? t('disabledSince', { time: formatTime(device.disabledAt) }) : undefined}
             >
               {t('deviceDisabledBadge')}
             </Badge>
           )}
           {/* A device behind a gateway reports through it: say so beside its status. */}
           {device.gateway && (
-            <Badge variant="secondary" title={device.gateway.name ?? undefined}>
+            <Badge variant="secondary" tooltip={device.gateway.name ?? undefined}>
               {t('viaGatewayBadge', { token: device.gateway.token })}
             </Badge>
           )}
@@ -539,7 +539,7 @@ function DeviceReadingsPanel({ deviceToken }: { deviceToken: string }) {
               {m.value == null && !textServed ? (
                 <span className="font-sans text-muted-foreground">{t('readingTextAfterUpgrade')}</span>
               ) : (
-                <span title={m.value == null ? (m.textValue ?? undefined) : undefined}>{m.value ?? m.textValue ?? '—'}</span>
+                <span>{m.value ?? m.textValue ?? '—'}</span>
               )}
             </DataTableCell>
             <DataTableCell className="text-muted-foreground" data-shot-mask>{formatTime(m.occurredTime)}</DataTableCell>
