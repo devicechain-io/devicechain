@@ -208,7 +208,8 @@ func TestOwnerEnrolmentRefusesABorrowedIdentity(t *testing.T) {
 	}
 }
 
-func ownerCertificate(t *testing.T, secrets map[string]string) map[string][]byte {
+// ownerCertificate renders the Secret and checks that owners can verify the leaf in it.
+func ownerCertificate(t *testing.T, secrets map[string]string) (map[string][]byte, *x509.Certificate) {
 	t.Helper()
 	files, err := renderWithRootKeyLookup(t, ownerOn, secrets)
 	if err != nil {
@@ -223,19 +224,12 @@ func ownerCertificate(t *testing.T, secrets map[string]string) map[string][]byte
 	if len(maps) != 1 || maps[0].Name != "dc-devicechain-owner-ca" || maps[0].Data["ca.crt"] != string(data["ca.crt"]) {
 		t.Fatal("owners are not given the CA in the Secret")
 	}
-	return data
-}
-
-// Owners trust this CA and the pods are not restarted together, so an upgrade keeps the pair
-// until its last year.
-func TestOwnerCertificateIsKeptAcrossUpgrades(t *testing.T) {
-	offline := ownerCertificate(t, nil)
-	pair, err := tls.X509KeyPair(offline["tls.crt"], offline["tls.key"])
+	pair, err := tls.X509KeyPair(data["tls.crt"], data["tls.key"])
 	if err != nil {
 		t.Fatal("the pair does not match")
 	}
 	roots := x509.NewCertPool()
-	roots.AppendCertsFromPEM(offline["ca.crt"])
+	roots.AppendCertsFromPEM(data["ca.crt"])
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
 		t.Fatal(err)
@@ -243,6 +237,13 @@ func TestOwnerCertificateIsKeptAcrossUpgrades(t *testing.T) {
 	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "user-management", Roots: roots}); err != nil {
 		t.Fatal(err)
 	}
+	return data, leaf
+}
+
+// Owners trust this CA and the pods are not restarted together, so an upgrade keeps the pair
+// until its last year.
+func TestOwnerCertificateIsKeptAcrossUpgrades(t *testing.T) {
+	offline, leaf := ownerCertificate(t, nil)
 	renew, err := strconv.ParseInt(string(offline["renew-after"]), 10, 64)
 	if left := leaf.NotAfter.Sub(time.Unix(renew, 0)); err != nil || left < 300*24*time.Hour || left > 400*24*time.Hour {
 		t.Fatalf("renewed %s before the certificate ends (%v)", left, err)
@@ -263,7 +264,7 @@ func TestOwnerCertificateIsKeptAcrossUpgrades(t *testing.T) {
 		}
 		return map[string]string{ownerSecret: string(raw)}
 	}
-	if kept := ownerCertificate(t, live(func(map[string][]byte) {})); !reflect.DeepEqual(kept, offline) {
+	if kept, _ := ownerCertificate(t, live(func(map[string][]byte) {})); !reflect.DeepEqual(kept, offline) {
 		t.Fatal("an upgrade replaced a current pair")
 	}
 	for name, secrets := range map[string]map[string]string{
@@ -278,12 +279,9 @@ func TestOwnerCertificateIsKeptAcrossUpgrades(t *testing.T) {
 		"empty key":     live(func(d map[string][]byte) { d["tls.key"] = nil }),
 	} {
 		t.Run(name, func(t *testing.T) {
-			made := ownerCertificate(t, secrets)
+			made, _ := ownerCertificate(t, secrets)
 			if reflect.DeepEqual(made["ca.crt"], offline["ca.crt"]) || len(made["renew-after"]) == 0 {
 				t.Fatal("the pair was kept")
-			}
-			if _, err := tls.X509KeyPair(made["tls.crt"], made["tls.key"]); err != nil {
-				t.Fatal("the new pair does not match")
 			}
 		})
 	}
