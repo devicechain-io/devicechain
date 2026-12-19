@@ -245,9 +245,12 @@ correspondiéndole a usted reproducirlas, como hasta ahora.
 
 ## Actualizaciones progresivas {#rolling-upgrades}
 
-Actualizar consiste en **dos comandos** —uno para el clúster y luego uno por cada instancia
-que haya en él—, y el chart y los servicios están diseñados para avanzar pod por pod, de modo que un
-área con más de una réplica sigue sirviendo mientras se actualiza. Hay cinco excepciones, todas documentadas más abajo: la transición a la
+Para actualizar se usan **dos comandos**. Ejecuta el primero para el clúster y el segundo para cada instancia.
+Un área con varias réplicas puede seguir atendiendo solicitudes si sus pods se actualizan uno a uno.
+El servicio de notificaciones detiene todos los pods antiguos antes de iniciar sus reemplazos.
+Durante ese intervalo se interrumpen las entregas y la API de notificaciones, incluso con varias réplicas.
+
+Más abajo se describen otras cinco excepciones: la transición a la
 ingesta duradera, que sigue siendo una actualización corriente pero tiene un efecto secundario
 visible; la **`v0.9.0`, la `v0.10.0` y cualquier instancia creada por la `v0.16.0` o una
 versión anterior, a las que no se puede actualizar en absoluto**; y la **`v0.19.0` para una
@@ -280,7 +283,7 @@ sin tráfico.
 
 No se ha medido una actualización bajo carga sostenida de producción en un clúster de tamaño de producción,
 así que DeviceChain no promete una actualización sin interrupción. Prevea una breve interrupción donde se
-reemplace un pod: un área con una sola réplica y cada servidor del broker. Sin `--ha`, el único servidor del
+actualice un área con una sola réplica o el servicio de notificaciones, y en cada reinicio de un servidor del broker. Sin `--ha`, el único servidor del
 broker se reinicia y el broker no está disponible mientras tanto. Un dispositivo que envía mientras está
 desconectado debe reintentar.
 :::

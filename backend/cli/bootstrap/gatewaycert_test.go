@@ -40,7 +40,7 @@ func stubGatewayCertificates(t *testing.T, vs []gatewayCertVerdict, err error) *
 	readGatewayClass = func(context.Context, string, string) (string, error) { return "", nil }
 	deployedChartRouteNames = func(context.Context, string, string) ([]string, error) { return nil, nil }
 	var asked []string
-	readGatewayCertificates = func(_ context.Context, _, instance string) ([]gatewayCertVerdict, error) {
+	readGatewayCertificates = func(_ context.Context, _, instance string, _ []string) ([]gatewayCertVerdict, error) {
 		asked = append(asked, instance)
 		return vs, err
 	}
@@ -231,7 +231,7 @@ func TestTheGatewayCertificateReadSeesWhatTheClusterHolds(t *testing.T) {
 	read := func(t *testing.T, instance string, objs ...*unstructured.Unstructured) []gatewayCertVerdict {
 		t.Helper()
 		dyn := newFakeCertDynamic(objs...)
-		vs, err := gatewayCertificatesFrom(t.Context(), dyn, instance)
+		vs, err := gatewayCertificatesFrom(t.Context(), dyn, instance, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -308,7 +308,7 @@ func TestTheGatewayCertificateReadSeesWhatTheClusterHolds(t *testing.T) {
 			dyn.PrependReactor("*", "gateways", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, absent })
 			_ = name
 			for _, instance := range []string{"prod", ""} {
-				vs, err := gatewayCertificatesFrom(t.Context(), dyn, instance)
+				vs, err := gatewayCertificatesFrom(t.Context(), dyn, instance, nil)
 				if err != nil {
 					t.Fatalf("instance %q: %v", instance, err)
 				}
@@ -342,7 +342,7 @@ func TestASuppliedHTTPSSecretIsValidatedBeforeTheDrop(t *testing.T) {
 	const secret = "mine"
 	read := func(objs ...*unstructured.Unstructured) gatewayCertVerdict {
 		t.Helper()
-		vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(objs...), "prod")
+		vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(objs...), "prod", nil)
 		if err != nil || len(vs) != 1 {
 			t.Fatalf("read: %v %+v", err, vs)
 		}
@@ -470,7 +470,7 @@ func TestTheDropNeedsAProgrammedGatewayWithAcceptedRoutes(t *testing.T) {
 	const ns = "dci-prod"
 	read := func(objs ...*unstructured.Unstructured) gatewayCertVerdict {
 		t.Helper()
-		vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(objs...), "prod")
+		vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(objs...), "prod", []string{"devicechain", "devicechain-api"})
 		if err != nil || len(vs) != 1 {
 			t.Fatalf("read: %v %+v", err, vs)
 		}
@@ -520,6 +520,32 @@ func TestTheDropNeedsAProgrammedGatewayWithAcceptedRoutes(t *testing.T) {
 	asked = nil
 	if err := settleFrontEnd(t.Context(), &State{Instance: "prod", DropLegacyIngress: true}); err != nil || !slices.Equal(asked, []string{"traefik"}) {
 		t.Errorf("the default class was refused or not the one asked about (%v): %v", asked, err)
+	}
+}
+
+func TestTheDropRehearsalCanJudgeTheGatewayWithoutTheRelease(t *testing.T) {
+	stubGatewayCertificates(t, nil, nil)
+	dyn := newFakeCertDynamic(programmed(gwObj("dci-prod", nil, "")))
+	readGatewayCertificates = func(ctx context.Context, _, instance string, routes []string) ([]gatewayCertVerdict, error) {
+		return gatewayCertificatesFrom(ctx, dyn, instance, routes)
+	}
+	unavailable := errors.New("cannot read the Helm release")
+	deployedChartRouteNames = func(context.Context, string, string) ([]string, error) {
+		return nil, unavailable
+	}
+	st := &State{Instance: "prod", DryRun: true, NoTLS: true}
+	if err := refuseDropWithoutGatewayCertificate(t.Context(), st); err != nil {
+		t.Fatalf("the rehearsal refused over an unreadable release: %v", err)
+	}
+	st.DryRun = false
+	if err := refuseDropWithoutGatewayCertificate(t.Context(), st); !errors.Is(err, unavailable) {
+		t.Fatalf("the real drop did not refuse over an unreadable release: %v", err)
+	}
+	deployedChartRouteNames = func(context.Context, string, string) ([]string, error) {
+		return []string{}, nil
+	}
+	if err := refuseDropWithoutGatewayCertificate(t.Context(), st); err == nil || !strings.Contains(err.Error(), "no HTTPRoute") {
+		t.Fatalf("the drop went ahead without a chart HTTPRoute: %v", err)
 	}
 }
 

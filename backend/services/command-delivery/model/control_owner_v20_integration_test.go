@@ -330,7 +330,7 @@ INSERT INTO "command-delivery".control_activation_stages VALUES ('w',17,3)`).Err
 			return err
 		}},
 		{"drain", `LOCK TABLE "command-delivery".commands IN ROW EXCLUSIVE MODE`, "control_activation_stages", func() error {
-			_, err := api.CommandGrantsClear(tenant, control.PolicyStamp{Tenant: "w", Epoch: 17, Revision: 3})
+			_, _, err := api.CommandGrantsClear(tenant, control.PolicyStamp{Tenant: "w", Epoch: 17, Revision: 3})
 			return err
 		}},
 	} {
@@ -954,4 +954,70 @@ func TestClaimsV20CDReadinessNamesTheGuard(t *testing.T) {
 	state, err := controljournal.SuccessorGuardState(tx, controljournal.CommandDelivery, commandGuardTriggers, failed)
 	require.ErrorIs(t, err, failed)
 	require.Empty(t, state)
+}
+
+// skewDatabaseClock makes every unqualified clock_timestamp() of this process an hour fast.
+// A step that read the pod's clock instead would show it.
+func skewDatabaseClock(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	require.NoError(t, db.Exec(`CREATE SCHEMA IF NOT EXISTS skew;
+		CREATE OR REPLACE FUNCTION skew.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS
+		$fn$SELECT pg_catalog.clock_timestamp() + interval '1 hour'$fn$;
+		SET search_path = skew, "command-delivery", pg_catalog`).Error)
+}
+
+func TestClaimsV20CDApplyControlOperationPostgres(t *testing.T) {
+	api := newPostgresApiOn(t, "dcclaimsserved")
+	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+		return control.ActionDefer
+	}
+	ctx := core.WithTenant(t.Context(), "acme")
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, db.Exec(`TRUNCATE command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts, control_activation_identities,
+		control_activation_releases, control_activation_stages, control_admission_policies, purged_tenants`).Error)
+	skewDatabaseClock(t, db)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	// The tenant was purged half an hour ago by the database, half an hour from now by this pod.
+	purged := now.Add(-time.Hour)
+	require.NoError(t, db.Exec("INSERT INTO purged_tenants VALUES ('acme', ?, ?, ?)", purged, purged, now.Add(30*time.Minute)).Error)
+	for _, target := range []control.Mode{control.ModeEnforce, control.ModeShadow} {
+		op := commandOwnerFixture(target, now)
+		op.Deadline = now.Add(2 * time.Hour)
+		*op.ErasureEpoch = purged.UnixMicro()
+		if target == control.ModeShadow {
+			op.Epoch, op.Revision, op.RequestID = 19, 5, "return"
+		}
+		apply := func(kind controljournal.ReceiptKind) error {
+			r := op
+			r.Action = kind
+			if kind == controljournal.ReceiptAck || kind == controljournal.ReceiptReleased {
+				r.DeviceErasureEpoch = new(int64)
+			}
+			if kind == controljournal.ReceiptReleased {
+				r.Release = commandReleaseFor(t, op.ActivationProof)
+			}
+			at, err := api.ApplyControlOperation(ctx, r)
+			if err == nil {
+				require.True(t, at.After(now.Add(59*time.Minute)), "%s was dated by this pod: %s", kind, at)
+			}
+			return err
+		}
+		for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptWritersIdle, controljournal.ReceiptGrantsClear,
+			controljournal.ReceiptAck, controljournal.ReceiptReleased} {
+			for range 2 {
+				require.NoError(t, apply(kind), "%s %s", target, kind)
+			}
+			if kind == controljournal.ReceiptGrantsClear || kind == controljournal.ReceiptAck || kind == controljournal.ReceiptReleased {
+				require.NoError(t, db.Exec(`ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control_v2`).Error)
+				require.Error(t, apply(kind), "%s %s without the dispatch guard", target, kind)
+				require.NoError(t, db.Exec(`ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control_v2`).Error)
+			}
+		}
+		active, err := api.commandActivation(api.RDB.DB(ctx))
+		require.NoError(t, err)
+		require.Equal(t, target == control.ModeEnforce, active.Verified)
+	}
 }

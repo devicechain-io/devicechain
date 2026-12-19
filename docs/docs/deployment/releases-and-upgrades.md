@@ -235,10 +235,12 @@ before.
 
 ## Rolling upgrades {#rolling-upgrades}
 
-Upgrading is **two commands** — one for the cluster, then one for each instance on it — and
-the chart and services are built to roll forward one pod at a time, so an area with more than one
-replica keeps serving while it rolls. Five
-exceptions are documented below: the durable-ingest cutover, which is still an ordinary
+Upgrading takes **two commands**. Run the first for the cluster and the second for each instance.
+An area with multiple replicas can keep serving if its pods roll one at a time.
+Notification management stops all old pods before starting their replacements. Notification
+delivery and the notification API pause during that gap, even with multiple replicas.
+
+Five other exceptions are documented below: the durable-ingest cutover, which is still an ordinary
 upgrade but has a visible side effect; **`v0.9.0`, `v0.10.0` and any instance built by
 `v0.16.0` or earlier, which cannot be upgraded into at all**; and **`v0.19.0` for an instance
 whose event store holds more than 4,000,000 rows not yet compressed**, or a table of more than
@@ -267,7 +269,7 @@ are manual. The automated upgrade check that gates a release runs with no traffi
 
 An upgrade under sustained production load, on a cluster of production size, has not been
 measured, so DeviceChain does not promise an upgrade without interruption. Plan for a short
-interruption wherever a pod is replaced: an area with a single replica, and each broker server.
+interruption in areas with a single replica, in notification management and at each broker restart.
 Without `--ha` the single broker server restarts and the broker is unavailable meanwhile.
 A device that sends while it is disconnected must retry.
 :::

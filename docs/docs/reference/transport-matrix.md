@@ -385,9 +385,11 @@ never connects to DeviceChain.
   frame in the platform instead; it decodes live uplinks from v1.2.
 - **Write ◐ / Read ○** — optional
   [LoRaWAN downlink](../guides/inbound-integrations.md#lorawan-downlink) queues commands
-  on ChirpStack v4 or The Things Stack v3. An unconfirmed downlink reports queue acceptance;
-  a confirmed downlink waits for the device's acknowledgement. Generic-sender downlink is
-  unsupported. With the adapter disabled, a command issued to a device that last reported
+  on ChirpStack v4 or The Things Stack v3. To queue commands for a generic integration, enable
+  `functionalAreas.outbound-connectors.config.lpwanDownlink.enabled` and link the integration to
+  a published `lorawan_downlink` connector with `networkServer: "webhook"`. An unconfirmed
+  downlink reports queue acceptance. A confirmed downlink waits for the device's acknowledgement. A webhook downlink needs the device to have a `lorawan.deveui` alias; a confirmed send also needs `{{correlationId}}` in the connector's templates and a matching acknowledgement.
+  With the adapter disabled, a command issued to a device that last reported
   through an integration **is accepted, and then fails** at the next delivery sweep with
   `COMMAND_TRANSPORT_UNSUPPORTED`, instead of waiting until it expires. The failure is final.
   With the adapter enabled, an integration without a usable network-server link is refused by

@@ -165,8 +165,9 @@ time range controls names the values and the reason, so the board is never silen
 something else. The board opens live.
 
 In kiosk mode the board takes the whole page. The connection indicator sits in the top left corner.
-The only control is **Fullscreen** in the top right corner, which turns into **Exit fullscreen**; it
-is hidden if the browser cannot go full screen.
+With kiosk controls visible, you can **Download board data** and, on boards that support it,
+**Refresh data**. If the browser supports fullscreen, **Fullscreen** appears in the top right
+and changes to **Exit fullscreen** when active. Set `chrome=0` to hide these controls.
 There is no sign-out control in kiosk mode, so a wall display stays on its board. Kiosk mode has no
 time-range or pause controls either, but a board opened with `paused=1` still shows its **Paused**
 badge beside the connection indicator, so a frozen wall display says so.
