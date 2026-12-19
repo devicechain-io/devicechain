@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- Administrators can check a tenant’s control activation status, request enforcement and explicitly return to SHADOW through admin GraphQL. This build keeps enforcement disabled. A blocked request lists the unmet prerequisites and writes no activation state.
+- **Control readiness in the admin API.** Control enforcement is switched off in this release. Administrators can query a tenant's readiness through GraphQL. A request to enforce control rules is refused and reports the unmet requirements.
 
 ## es
 
-- Los administradores pueden consultar el estado de activación del control de un inquilino, solicitar la aplicación de las reglas y volver explícitamente a SHADOW mediante GraphQL de administración. Esta versión mantiene desactivada la aplicación de las reglas. Una solicitud bloqueada muestra los requisitos pendientes sin guardar cambios de activación.
+- **Estado de preparación en la API de administración.** Esta versión no aplica las reglas de control. Los administradores pueden consultar por GraphQL si un inquilino reúne los requisitos. La API rechaza las solicitudes de aplicación de las reglas e indica qué requisitos faltan.
 
 ## zh-CN
 
-- 管理员可通过管理端 GraphQL 查询租户的控制激活状态、申请强制执行规则或明确切回 SHADOW 模式。此版本仍禁用强制执行。请求被阻止时，系统会列出未满足的条件，不写入激活状态。
+- **通过管理 API 检查控制规则的就绪状态。** 本版本不强制执行控制规则。管理员可通过 GraphQL 查询租户是否满足执行条件。API 会拒绝执行规则的请求，并列出尚未满足的条件。

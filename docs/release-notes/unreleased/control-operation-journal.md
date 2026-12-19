@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- User management now stores activation requests and evidence in two new tables. The upgrade leaves both tables empty and keeps control admission in shadow mode.
+- **Control request history.** Control enforcement is switched off in this release. The upgrade adds storage for future activation requests and their results.
 
 ## es
 
-- La gestión de usuarios incorpora dos tablas para las solicitudes de activación y sus pruebas. La actualización deja ambas tablas vacías y mantiene la admisión de control en modo sombra.
+- **Historial de solicitudes de control.** Esta versión no aplica las reglas de control. La actualización añade almacenamiento para futuras solicitudes de activación y sus resultados.
 
 ## zh-CN
 
-- 用户管理新增两张表，用于存储激活请求及其凭据。升级后两张表均为空，控制准入仍以影子模式运行。
+- **控制请求历史。** 本版本不强制执行控制规则。此次升级新增存储空间，用于记录未来的启用请求及其结果。
