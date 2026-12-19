@@ -298,8 +298,18 @@ READERS = [
         "frontend/apps/console/src/routes/devices/DeviceCommandsPanel.tsx",
         "deploy/helm/devicechain/dashboards/command-delivery.json",
     ], [], "console_submission_contract_test.go:17, dashboard_series_test.go:43"),
-    # ao4_coverage_test.go parses device-management's Go source to inventory its effect entry points.
-    ("backend/services/command-delivery", "model", ["backend/testdata/authored-rules/**", "backend/services/device-management/**/*.go"], [], "model/authored_sim_command_wire_test.go:30, model/ao4_coverage_test.go:59"),
+    # The AO-4 and control claims guards inventory live source across service boundaries.
+    ("backend/services/command-delivery", "model", [
+        "backend/testdata/authored-rules/**",
+        "backend/core/cmddownlink/**/*.go",
+        "backend/services/device-management/**/*.go",
+        "backend/services/event-processing/**/*.go",
+        "backend/services/event-sources/**/*.go",
+        "backend/services/lwm2m-ingest/**/*.go",
+        "backend/services/outbound-connectors/**/*.go",
+        "backend/services/sparkplug-ingest/**/*.go",
+        "backend/services/update-management/**/*.go",
+    ], [], "model/authored_sim_command_wire_test.go:30, model/ao4_coverage_test.go:59, model/control_claims_paths_test.go"),
     ("backend/services/command-delivery", "verify", ["backend/services/device-management/graphql/schema.graphql"], [], "verify/proposal_target_test.go:143"),
     ("backend/services/device-management", "automationreview", ["backend/services/user-management/graphql/schema.graphql"], [], "automationreview/standing_sdl_test.go:19"),
     ("backend/services/device-management", "config", ["deploy/helm/devicechain/values.yaml"], [], "config/chart_floor_test.go:25"),

@@ -54,7 +54,13 @@ type previousReleaseExemption struct {
 
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
-var previousReleaseExemptions = map[string]previousReleaseExemption{}
+var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/device-management/graphql.ts#BulkChange": {
+		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol: "RETRY_DIAGNOSTICS_REFUSALS",
+		Why:    "getBulkChange asks for lastErrorAt and progress.retrying, and on an older pod's refusal of exactly those fields sends BulkChangeWithoutRetryDiagnostics; the page then shows the error unlabelled",
+	},
+}
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).
