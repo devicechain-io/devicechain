@@ -6,6 +6,8 @@ package model
 import (
 	"context"
 	"errors"
+	"maps"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -27,6 +29,44 @@ type PendingAttributeRepair struct {
 	CreatedAt  time.Time
 }
 
+// refusedRepairDelay is how long a replica leaves a repair alone after a claim refused it.
+// The drain runs every second, and each attempt takes the device, family and claims locks.
+// It is fixed, so a repair starts at most this long after its claim is released.
+const refusedRepairDelay = 10 * time.Second
+
+// repairClock is replaced only by tests.
+var repairClock = time.Now
+
+// refusedRepairs remembers, in this process, when each refused repair may run again. It is
+// only a pace: losing it on a restart costs one early attempt, and the row stays queued.
+type refusedRepairs struct {
+	mu    sync.Mutex
+	until map[uint]time.Time
+}
+
+func (r *refusedRepairs) refuse(id uint) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.until == nil {
+		r.until = make(map[uint]time.Time)
+	}
+	r.until[id] = repairClock().Add(refusedRepairDelay)
+}
+
+func (r *refusedRepairs) waiting(id uint) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return repairClock().Before(r.until[id])
+}
+
+// expire drops the elapsed entries, so a row deleted meanwhile does not stay in the map.
+func (r *refusedRepairs) expire() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := repairClock()
+	maps.DeleteFunc(r.until, func(_ uint, until time.Time) bool { return !now.Before(until) })
+}
+
 func (api *Api) DrainAttributeRepairs(ctx context.Context) error {
 	var tenants []string
 	// Cross-tenant by necessity: which tenants have queued repairs. No row is read here;
@@ -35,30 +75,41 @@ func (api *Api) DrainAttributeRepairs(ctx context.Context) error {
 		Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return err
 	}
+	api.refusedRepairs.expire()
 	var failures []error
 	for _, tenant := range tenants {
 		tenantCtx := core.WithTenant(ctx, tenant)
-		queue := api.RDB.DB(tenantCtx)
-		if attributeClaimsEnabled {
-			// A refusal leaves the row at the front. Walk the existing queue once
-			// by primary key so deferred rows cannot starve the rest of the tenant.
-			var last []PendingAttributeRepair
-			if err := queue.Select("id").Order("id DESC").Limit(1).Find(&last).Error; err != nil {
+		if !attributeClaimsEnabled {
+			var rows []PendingAttributeRepair
+			if err := api.RDB.DB(tenantCtx).Order("id").Limit(rdb.MaxLookupKeys).Find(&rows).Error; err != nil {
 				failures = append(failures, err)
 				continue
 			}
-			if len(last) == 0 {
-				continue
+			for _, row := range rows {
+				if err := api.repairAttribute(tenantCtx, row); err != nil {
+					failures = append(failures, err)
+				}
 			}
-			queue = queue.Where("id <= ?", last[0].ID)
-		} else {
-			queue = queue.Limit(rdb.MaxLookupKeys)
+			continue
+		}
+		// A refusal leaves the row at the front. Walk the existing queue once
+		// by primary key so deferred rows cannot starve the rest of the tenant.
+		var last []PendingAttributeRepair
+		if err := api.RDB.DB(tenantCtx).Select("id").Order("id DESC").Limit(1).Find(&last).Error; err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if len(last) == 0 {
+			continue
 		}
 		var rows []PendingAttributeRepair
 		reported := false
-		err := queue.FindInBatches(&rows, rdb.MaxLookupKeys, func(*gorm.DB, int) error {
+		err := api.RDB.DB(tenantCtx).Where("id <= ?", last[0].ID).FindInBatches(&rows, rdb.MaxLookupKeys, func(*gorm.DB, int) error {
 			for _, row := range rows {
-				if err := api.repairAttribute(tenantCtx, row); err != nil && (!attributeClaimsEnabled || !reported) {
+				if api.refusedRepairs.waiting(row.ID) {
+					continue
+				}
+				if err := api.repairAttribute(tenantCtx, row); err != nil && !reported {
 					failures = append(failures, err)
 					reported = true
 				}
@@ -156,7 +207,7 @@ func (api *Api) repairAttribute(ctx context.Context, row PendingAttributeRepair)
 		if refusal != nil {
 			// A claim refuses only the new configuration. Keep the membership just
 			// recomputed, so a hold on a group still covers the devices in it, and
-			// leave the row queued for the next periodic drain.
+			// leave the row queued. The drain asks again after refusedRepairDelay.
 			return nil
 		}
 		return tx.Delete(&pending).Error
@@ -167,6 +218,7 @@ func (api *Api) repairAttribute(ctx context.Context, row PendingAttributeRepair)
 	api.publishMintedConfiguration(ctx, row.EntityId, minted)
 	api.afterMembershipRecompute(ctx, row.EntityType, row.EntityId, change)
 	if refusal != nil {
+		api.refusedRepairs.refuse(row.ID)
 		return nil
 	}
 	if device != nil && attr.ID != 0 {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -57,7 +58,7 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "model/api_attribute_orphans.go", "deleteAttributeOrphanBatch", "delete AttributeGeneration", "", "Orphan sweep deletes the generation heads of the missing owner."},
 	{claimsDM + "model/api_configuration.go", "mintConfigurationRevision", "write DeviceConfigurationRevision", "", ""},
 	{claimsDM + "model/api_configuration_restore.go", "Api.applyConfigurationDocument", "mintConfigurationRevision", "applyAttributePatchTx", ""},
-	{claimsDM + "model/api_configuration.go", "reconcileDeclaredConfiguration", "mintConfigurationRevision", "", ""},
+	{claimsDM + "model/api_configuration.go", "reconcileDeclaredConfiguration", "mintConfigurationRevision", "admit", ""},
 	// Sync and repair can apply a changed profile declaration to stored SHARED values. Both admit
 	// the changed keys: sync before it mints, repair inside reconcileDeclaredConfiguration.
 	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "mintConfigurationRevision", "admit", ""},
@@ -169,6 +170,13 @@ var claimsPaths = []claimsPath{
 		"OTA desired publication carries assignment, grant and cancel frames for the v2.1 firmware path."},
 }
 
+// claimsPassed names the argument that must carry a caller's admission check into the
+// shared configuration mint, which can only run the check it is given.
+var claimsPassed = map[string]string{
+	"Api.repairAttribute":                  "admit",
+	"Api.reconcileDeviceConfigurationOnTx": "admissions",
+}
+
 // This is a source guard over the production Go effect APIs and their current
 // forwarding shapes. Before checks source order within one function/closure.
 // It does not prove runtime dominance, policy outcomes or atomic wire handoff.
@@ -267,6 +275,9 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 				// A reasoned exception covers every call of its kind in the function.
 				if seen[key] > 1 && path.reason == "" {
 					t.Errorf("%s: additional actuation call %s in %s needs its own review", position, effect, caller)
+				}
+				if arg := claimsPassed[caller]; arg != "" && !slices.ContainsFunc(call.Args, func(e ast.Expr) bool { return claimsName(e) == arg }) {
+					t.Errorf("%s: %s reaches %s without passing %s", position, caller, effect, arg)
 				}
 				gate := path.before
 				switch path.effect {
