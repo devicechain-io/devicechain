@@ -65,7 +65,6 @@ import {
   WidgetSubjectProvider,
   WidgetFrame,
 } from '@devicechain/widget-sdk';
-import { WidgetEmptyState } from '@devicechain/widget-sdk/empty-state';
 import { WidgetContainment, useReportRejection } from './widget-containment';
 import { ChunkLoadingFrame, lazyChunk } from './widgets/lazy-chunk';
 import type { AggregateFeedProps } from './aggregate-feed';
@@ -531,6 +530,10 @@ const GroupedAlarm = lazyChunk<typeof import('./widgets/alarm-widgets')>(() => i
   GroupedAlarmProps
 >('GroupedAlarm');
 
+// The unchosen-device sentence of an alarm widget: its words are fetched with the other explained
+// empty states, never in the first download.
+const UnboundEmpty = lazyChunk<typeof import('./no-reading')>(() => import('./no-reading')).component<never, Record<string, never>>('UnboundAlarmEmpty');
+
 function AlarmConnectedWidget(props: ChannelProps) {
   return groupsAlarmsByDeviceType(props.descriptor, props.widget) ? (
     <GroupedAlarm
@@ -563,7 +566,7 @@ function PlainAlarmConnectedWidget({ widget, hub, descriptor, Component, actions
   }
   // A missing device is unknown. Synthetic preview can still supply example alarms.
   if (widget.datasource?.kind === 'unbound' && data.total === 0) {
-    return <WidgetFrame title={optString(widget.options, 'title')}><WidgetEmptyState kind="unbound" /></WidgetFrame>;
+    return <WidgetFrame title={optString(widget.options, 'title')}><UnboundEmpty /></WidgetFrame>;
   }
   return <Component widget={widget} data={data} actions={actions} />;
 }
