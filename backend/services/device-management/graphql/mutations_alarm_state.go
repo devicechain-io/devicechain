@@ -55,8 +55,9 @@ type BulkAcknowledgeAlarmsResultResolver struct {
 
 func (r *BulkAcknowledgeAlarmsResultResolver) Acknowledged() []*AlarmResolver {
 	resolved := make([]*AlarmResolver, 0, len(r.M.Acknowledged))
+	page := &alarmDisplayPage{alarms: r.M.Acknowledged}
 	for i := range r.M.Acknowledged {
-		resolved = append(resolved, &AlarmResolver{M: r.M.Acknowledged[i], S: r.S, C: r.C})
+		resolved = append(resolved, &AlarmResolver{M: r.M.Acknowledged[i], S: r.S, C: r.C, displayPage: page})
 	}
 	return resolved
 }

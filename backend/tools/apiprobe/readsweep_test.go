@@ -139,6 +139,21 @@ func TestReadSweepDocumentsAreValidAgainstTheServedSchemas(t *testing.T) {
 	}
 }
 
+func TestAlarmReadSweepSelectsDisplayFields(t *testing.T) {
+	calls, _ := planAll(t)
+	for _, call := range calls {
+		if call.Area == "device-management" && call.Field == "alarms" {
+			for _, field := range []string{"alarmName", "lastValueMetricKey", "unit", "originatorName"} {
+				if !strings.Contains(call.Doc, " "+field+" ") {
+					t.Errorf("alarm read sweep omitted %s from %s", field, call.Doc)
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("alarms read is missing from the sweep")
+}
+
 // The policy and its empty break-glass ledger must both read the seeded profile,
 // even when an older baseline receipt has no policy row of its own.
 func TestAutomationProtectionReadsUseTheSeededProfile(t *testing.T) {
