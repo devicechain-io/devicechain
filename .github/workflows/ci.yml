@@ -4645,9 +4645,15 @@ jobs:
 
       - name: PostgreSQL
         run: |
-          docker run -d --name fleet-runner-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55432:5432 postgres:16@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
+          # Docker picks a free host port: a fixed one can already be taken on the runner.
+          docker run -d --name fleet-runner-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1::5432 postgres:16@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
           for _ in $(seq 1 60); do
-            docker exec fleet-runner-pg pg_isready -U postgres && exit 0
+            if docker exec fleet-runner-pg pg_isready -U postgres; then
+              address="$(docker port fleet-runner-pg 5432/tcp)"
+              [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || { echo "::error::unexpected PostgreSQL address: $address"; exit 1; }
+              echo "DC_FLEET_PG_DSN=postgres://postgres:postgres@$address/postgres?sslmode=disable" >> "$GITHUB_ENV"
+              exit 0
+            fi
             sleep 1
           done
           echo "::error::PostgreSQL did not become ready"
@@ -4656,7 +4662,6 @@ jobs:
       - name: runner suite (real OpenTofu, real PostgreSQL)
         working-directory: backend/fleet
         env:
-          DC_FLEET_PG_DSN: postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable
           MODE: ${{ matrix.mode }}
           NAMES: ${{ matrix.names }}
           TOP: ${{ matrix.top }}

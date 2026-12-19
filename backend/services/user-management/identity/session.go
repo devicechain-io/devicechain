@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/google/uuid"
@@ -241,6 +242,19 @@ func (m *Manager) loadSession(sid auth.SessionID, email string) (*sessionRecord,
 	// this sign-in.
 	if rec.Email != email {
 		return nil, errSessionEnded
+	}
+	if m.providerOnly {
+		// The session loader also gates provider code redemption, which
+		// does not go through standingSession. Its KV API has no context.
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		var count int64
+		if err := m.db.DB(core.WithSystemContext(ctx)).Model(&providerAction{}).Where("operation = ? AND principal = ? AND sid_hash = ?", "revoke-session", email, sidHash(string(sid))).Count(&count).Error; err != nil {
+			return nil, err
+		}
+		if count != 0 {
+			return nil, errSessionEnded
+		}
 	}
 	// A password sign-in has an absolute lifetime of one refresh TTL from its anchor. The
 	// record's own expiry is a per-message KV TTL that any rewrite (a step-up) restarts, so the

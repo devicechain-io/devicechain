@@ -24,7 +24,7 @@ import (
 	"github.com/devicechain-io/dc-user-management/config"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
-	"github.com/devicechain-io/dc-user-management/schema"
+	"github.com/devicechain-io/dc-user-management/providerdb"
 )
 
 // Keep provider dependencies local. None of the instance handler registries,
@@ -56,11 +56,14 @@ func runProvider(cfg *config.ProviderIdentity) error {
 	return nil
 }
 
-// Check the operator's positive, versioned database marker BEFORE owner
-// initialization can even create a schema. Never claim an unmarked database,
-// even an empty one. The guest and owner use exactly the same coordinates.
+// Reject owner credentials before any connection. Check the marker on the
+// same coordinates before initializing the verify-only manager.
 func (p *providerRuntime) initialize(ctx context.Context) error {
 	cfg := p.ms.InstanceConfiguration.Persistence.Rdb
+	db, err := providerdb.Serving(p.ms, cfg)
+	if err != nil {
+		return err
+	}
 	pool := mscfg.MicroserviceDatastoreConfiguration{}
 	guest := rdb.NewGuest(p.ms, "provider-preflight", cfg, pool)
 	if err := guest.Initialize(ctx); err != nil {
@@ -78,7 +81,6 @@ func (p *providerRuntime) initialize(ctx context.Context) error {
 	if !p.acceptsDatabase(marker) {
 		return errors.New("database is not marked for this provider identity realm")
 	}
-	db := rdb.NewRdbManager(p.ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg, pool)
 	if err := db.Initialize(ctx); err != nil {
 		return err
 	}
@@ -87,7 +89,7 @@ func (p *providerRuntime) initialize(ctx context.Context) error {
 }
 
 func (p *providerRuntime) acceptsDatabase(marker string) bool {
-	return marker == "devicechain-provider-identity:v1:"+p.issuer
+	return marker == providerdb.Marker(p.issuer)
 }
 
 func (p *providerRuntime) initializeIdentity(ctx context.Context, db *rdb.RdbManager) error {
@@ -208,6 +210,9 @@ func providerHandler(ctx context.Context, manager *identity.Manager, login *conf
 	if login != nil {
 		if err := manager.RegisterProviderOpenID(ctx, mux, login.ClientID, login.Callback); err != nil {
 			return nil, fmt.Errorf("provider sign-in: %w", err)
+		}
+		if err := manager.RegisterProviderEnrollment(mux); err != nil {
+			return nil, fmt.Errorf("provider enrollment: %w", err)
 		}
 	}
 	return mux, nil

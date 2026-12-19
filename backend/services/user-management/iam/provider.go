@@ -25,7 +25,7 @@ func (p ProviderClient) Matches(c *OAuthClient) bool {
 var errInstanceData = errors.New("instance data in provider identity database")
 
 // CheckProviderRealm refuses instance data, even soft-deleted rows. With login nil no
-// OAuth client belongs here. Otherwise the configured one may exist and no other.
+// OAuth client belongs here. Otherwise the configured one must exist and no other.
 func (s *Store) CheckProviderRealm(ctx context.Context, login *ProviderClient) error {
 	return s.ReadSnapshot(ctx, func(ctx context.Context) error {
 		for _, model := range []any{
@@ -48,6 +48,9 @@ func (s *Store) CheckProviderRealm(ctx context.Context, login *ProviderClient) e
 		var clients []OAuthClient
 		if err := s.sys(ctx).Unscoped().Limit(2).Find(&clients).Error; err != nil {
 			return err
+		}
+		if login != nil && len(clients) != 1 {
+			return errors.New("provider sign-in requires exactly one seeded OAuth client")
 		}
 		for i := range clients {
 			if login == nil || !login.Matches(&clients[i]) {
