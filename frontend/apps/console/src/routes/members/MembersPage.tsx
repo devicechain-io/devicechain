@@ -137,7 +137,7 @@ export function MemberStatus({ member }: { member: Member }) {
         </Badge>
       )}
       {member.managedByIdentityProvider && (
-        <Badge variant="secondary" className="gap-1" title={t('managedByIdpHint')}>
+        <Badge variant="secondary" className="gap-1" tooltip={t('managedByIdpHint')}>
           <ShieldCheck size={12} /> {t('managedByIdp')}
         </Badge>
       )}
