@@ -1371,7 +1371,7 @@ func releaseInstanceNamed(cfg *action.Configuration, releaseName string) (string
 	// because an upgrade may only carry forward what was passed IN. The question here
 	// is which namespace the release actually RENDERED into, and instance.id has a
 	// chart default ("devicechain", deploy/helm/devicechain/values.yaml). A release
-	// installed by a plain `helm install` — still a documented path — therefore
+	// installed directly with Helm and using that default therefore
 	// supplies no id at all while deploying into a real namespace, and reading the
 	// supplied half would attribute it to nobody and take the destructive branch.
 	get.AllValues = true

@@ -142,10 +142,12 @@ var upgradeCmd = &cobra.Command{
 from this release's OpenTofu configuration; the configuration document its
 services read; and the Helm release that runs them.
 
-For an instance installed directly with the Helm chart, use 'helm upgrade' and carry
-forward the existing Helm values. If you use instance.existingSecret, keep the external
-configuration Secret and its checksum current. Create any versioned mount copy yourself
-before setting instance.configMountSecret.
+For a new instance, use 'dcctl install' and 'dcctl bootstrap' or their terminal UI.
+Install guide: https://docs.devicechain.io/deployment/bootstrap
+
+If you already installed the instance directly with Helm, follow the upgrade
+procedure for existing Helm installations:
+https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade
 
 A DeviceChain release is one version across the service images, the Helm chart,
 the operator and dcctl — but this command moves ONE INSTANCE, not the cluster.
