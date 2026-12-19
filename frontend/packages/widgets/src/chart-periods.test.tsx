@@ -155,8 +155,8 @@ it('aligns a previous-period area by exactly the board span across a DST change'
   expect(earlier.data[0][2]).toBe(start - 7 * DAY);
   const legend = screen.getByRole('list', { name: 'Chart periods' });
   const [currentLabel, earlierLabel] = within(legend).getAllByRole('listitem');
-  expect(currentLabel.textContent).toContain('EST');
-  expect(earlierLabel.textContent).toContain('EDT');
+  expect(currentLabel.getAttribute('aria-label')).toContain('EST');
+  expect(earlierLabel.getAttribute('aria-label')).toContain('EDT');
   const tooltip = plot().tooltip.formatter([{ seriesIndex: 1, value: earlier.data[0] }]);
   expect(tooltip).toContain('Earlier period');
   expect(tooltip).toContain('EDT');
@@ -181,7 +181,7 @@ it.each([
     return response;
   });
   const note = await screen.findByText(message);
-  expect(note.closest('[role="listitem"]')?.textContent).toContain('Earlier period');
+  expect(note.closest('[role="status"]')?.textContent).toContain('Earlier period');
   expect(plot().series.map((s) => s.name)).toEqual(['Current period · meter']);
 });
 
@@ -189,7 +189,7 @@ it('labels a sparse baseline and breaks an area at a missing bucket without inse
   mount({ ...sums, seriesType: 'area', compareTo: 'previousPeriod' }, (window) =>
     window.startTime === iso(start) ? daily(start, [1, 2, 3, 4, 5, 6, 7]) : daily(start - 7 * DAY, [3, null, 0]));
   const note = await screen.findByText(/Some buckets have no readings/);
-  expect(note.closest('[role="listitem"]')?.textContent).toContain('Earlier period');
+  expect(note.closest('[role="status"]')?.textContent).toContain('Earlier period');
   expect(plot().series[1].data.map((point) => point[1])).toEqual([3, null, 0]);
 });
 
@@ -199,7 +199,7 @@ it('shows a rejected current read even when the baseline returned data', async (
     return daily(start - 7 * DAY, [1, 2, 3, 4, 5, 6, 7]);
   });
   const note = await screen.findByText(/Read limit exceeded/);
-  expect(note.closest('[role="listitem"]')?.textContent).toContain('Current period');
+  expect(note.closest('[role="status"]')?.textContent).toContain('Current period');
   await waitFor(() => expect(screen.queryByTestId('chart')).toBeNull());
 });
 
@@ -262,4 +262,35 @@ it('turns a baseline that never answers into a visible failure while the current
 it('names the statistics in German', () => {
   expect(aggregateStrings('de-DE').stats.sum).toBe('Summe');
   expect(aggregateStrings('de').loading).toBe('Wird geladen');
+});
+
+it('puts the comparison ranges on one line with full accessible dates and board-zone hour ticks', async () => {
+  const { container } = mount({ ...sums, compareTo: 'previousPeriod', bucketResolution: '3600' }, (window) =>
+    daily(Date.parse(window.startTime), [6, 4, 2, 2, 2, 2, 2]));
+  await screen.findByTestId('chart');
+  const summary = container.querySelector<HTMLElement>('[data-period-summary]')!;
+  expect(summary.style.whiteSpace).toBe('nowrap');
+  expect(summary.title).toContain('Sum · 1h');
+  expect(summary.title).toMatch(/Current period.*EST.*Earlier period.*EDT/);
+  const full = screen.getByRole('list', { name: 'Chart periods' });
+  expect(within(full).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
+    expect.stringContaining('EST'), expect.stringContaining('EDT'),
+  ]);
+  const option = plot() as PlotOption & { xAxis: { axisLabel: { formatter: (at: number) => string } } };
+  expect(option.xAxis.axisLabel.formatter(start)).toBe('Oct 31, 8:00 PM');
+});
+
+it('uses loaded measurement names for the comparison legend while tooltips retain keys', async () => {
+  const { hub, bucketMeasurements } = mount({ ...sums, compareTo: 'previousPeriod' }, (window) =>
+    daily(Date.parse(window.startTime), [2]).map((row) => ({
+      ...row, ...(window.startTime === iso(start) ? { displayName: 'Electricity use' } : {}),
+    })));
+  await screen.findByTestId('chart');
+  const option = plot() as PlotOption & { legend: { formatter: (key: string) => string } };
+  const current = option.series[0];
+  expect(option.legend.formatter(current.name)).toBe('Current period · Electricity use');
+  expect(option.tooltip.formatter([{ seriesIndex: 0, value: current.data[0] }])).toContain('Electricity use (meter)');
+  expect(option.legend.formatter(option.series[1].name)).toBe('Earlier period · Electricity use');
+  expect(bucketMeasurements).toHaveBeenCalledTimes(2);
+  expect(hub.subscribeWidget).not.toHaveBeenCalled();
 });

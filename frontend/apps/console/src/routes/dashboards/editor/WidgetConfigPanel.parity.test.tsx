@@ -46,6 +46,7 @@ afterEach(cleanup);
 const LEGACY_LABEL: Record<string, string> = {
   exactSeed: 'widgetLabelExactSeed',
   previousPeriodDelta: 'widgetLabelPreviousPeriod',
+  deltaPolarity: 'widgetLabelDeltaPolarity',
   bucketStatistic: 'widgetLabelBucketStatistic',
   seriesType: 'widgetLabelTimeSeriesType',
   compareTo: 'widgetLabelCompareTo',
@@ -132,6 +133,7 @@ const LEGACY_HINT: Record<string, string | null> = {
   confirmBeforeSend: 'widgetHintCommandConfirmation',
   actualMeasurement: 'widgetHintCommandActualMeasurement',
   previousPeriodDelta: 'widgetHintPreviousPeriod',
+  deltaPolarity: 'widgetHintDeltaPolarity',
   bucketStatistic: 'widgetHintBucketStatistic',
   seriesType: 'widgetHintTimeSeriesType',
   compareTo: 'widgetHintCompareTo',
@@ -207,6 +209,9 @@ const LEGACY_HINT_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>>
 };
 
 const LEGACY_ENUM_VALUE: Record<string, string> = {
+  'deltaPolarity:higherIsBetter': 'widgetDeltaHigherIsBetter',
+  'deltaPolarity:lowerIsBetter': 'widgetDeltaLowerIsBetter',
+  'deltaPolarity:neutral': 'widgetDeltaNeutral',
   'bucketStatistic:avg': 'widgetStatAvg',
   'bucketStatistic:min': 'widgetStatMin',
   'bucketStatistic:max': 'widgetStatMax',
@@ -287,6 +292,7 @@ const LEGACY_ENUM_VALUE: Record<string, string> = {
 };
 
 const LEGACY_ENUM_PLACEHOLDER: Record<string, string> = {
+  deltaPolarity: 'widgetPlaceholderDefault',
   bucketStatistic: 'widgetPlaceholderDefault',
   seriesType: 'widgetPlaceholderDefault',
   compareTo: 'widgetPlaceholderNone',

@@ -136,6 +136,8 @@ export interface DeviceResolver {
   // widget availability check: a dashboard references a device by a stable token
   // (ADR-044), and a since-deleted device's token no longer resolves.
   deviceExists(deviceToken: string): Promise<boolean>;
+  /** Return a name from an already loaded device or roster read. */
+  loadedDeviceName?(deviceToken: string): string | undefined;
   // The anchor's members with their names, and the anchor's true size (which can exceed the page
   // the resolver reads). Optional: a resolver without it yields tokens only, and a fleet widget then
   // labels rows by token and cannot report a truncated anchor.
@@ -410,6 +412,8 @@ export interface WidgetDataSource {
   // OPEN (true) on an inconclusive check, so a device-management blip never falsely marks
   // a live device unavailable.
   isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
+  /** Return a display name from previously loaded data, without starting a request. */
+  loadedDeviceName?(deviceToken: string): string | undefined;
   // Whether the platform offers this binding to the viewer at all. False only when the server
   // refuses it as not available to a member limited to part of the tenant (a customer user):
   // an area or asset anchor, whose members are found through the relationship graph such a
@@ -995,7 +999,15 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       .sort((a, b) => (b.raisedTime ?? '').localeCompare(a.raisedTime ?? ''))
       .slice(0, sub.pageSize);
     if (sub.enrichDeviceType === true) alarms = await this.withDeviceTypes(alarms);
-    return { alarms, total };
+    return {
+      alarms: alarms.map((row) => {
+        const name = row.originatorType === 'device' && row.originatorToken
+          ? row.originatorName ?? this.loadedDeviceName(row.originatorToken)
+          : undefined;
+        return name ? { ...row, originatorName: name } : row;
+      }),
+      total,
+    };
   }
 
   // Each device's type, for the lifetime of the hub: a device's type is fixed for a viewing session,
@@ -1003,7 +1015,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // tokens (the server takes 1000), never one per alarm. A failed read leaves those rows with no
   // `deviceType` (unknown, so a grouping widget lists them under All only) instead of failing the
   // whole alarm table, and is retried on the next reconcile because a failure is not cached.
-  private readonly alarmDeviceTypes = new Map<string, AlarmDeviceType>();
+  private readonly alarmDeviceTypes = new Map<string, { deviceType: AlarmDeviceType; name?: string | null }>();
 
   private async withDeviceTypes(rows: AlarmRow[]): Promise<AlarmRow[]> {
     const missing = [
@@ -1016,15 +1028,15 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     for (let i = 0; i < missing.length; i += DEVICE_LOOKUP_CHUNK) {
       try {
         const r = await gql(DEVICE_AREA, ALARM_DEVICE_TYPES, { tokens: missing.slice(i, i + DEVICE_LOOKUP_CHUNK) });
-        for (const d of r.devicesByToken) this.alarmDeviceTypes.set(d.token, d.deviceType);
+        for (const d of r.devicesByToken) this.alarmDeviceTypes.set(d.token, d);
       } catch {
         // rows stay unresolved; see above
       }
     }
     return rows.map((r) => {
       if (r.originatorType !== 'device' || !r.originatorToken) return { ...r, deviceType: null };
-      const deviceType = this.alarmDeviceTypes.get(r.originatorToken);
-      return deviceType ? { ...r, deviceType } : r;
+      const device = this.alarmDeviceTypes.get(r.originatorToken);
+      return device ? { ...r, deviceType: device.deviceType } : r;
     });
   }
 
@@ -1453,6 +1465,10 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     } catch {
       return true;
     }
+  }
+
+  loadedDeviceName(deviceToken: string): string | undefined {
+    return this.resolver.loadedDeviceName?.(deviceToken) ?? this.alarmDeviceTypes.get(deviceToken)?.name ?? undefined;
   }
 
   // isDatasourceSupported reports whether the viewer is offered the binding at all: false only

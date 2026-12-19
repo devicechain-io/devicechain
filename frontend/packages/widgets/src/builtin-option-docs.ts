@@ -89,6 +89,7 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   fleetMaxAgeSeconds: 'The oldest a device’s latest reading may be, in seconds, and still count toward the total. Older readings are counted as stale in the coverage line under the figure. 60 to 604800; default 3600.',
   exactSeed: 'Start with the latest recorded reading. For a fixed range, use the latest reading within that range. On a stat card this applies to Latest.',
   previousPeriodDelta: 'Compare with the preceding period of the same length. Latest comparisons use exact readings.',
+  deltaPolarity: 'Color the previous-period change by whether higher or lower is better. Neutral leaves the change uncolored. Default: higher is better.',
   bucketStatistic: 'Use a server statistic for each bucket. An explicit choice draws a bucket-only series.',
   bucketResolution: 'Choose the width of the history buckets. Leave unset to choose the width from the span.',
   timeBrush: 'Select a range from a single-device chart that follows the board time range and apply it to the board.',

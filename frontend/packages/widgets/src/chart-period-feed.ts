@@ -60,6 +60,7 @@ async function readPeriod(
         return {
           id, deviceToken: ds.deviceToken, eventType: 0, name: row.name,
           occurredTime: row.bucketStart, value: bucketValue(row, stat), classifier: null, bucketSeconds: interval,
+          ...(row.displayName ? { displayName: row.displayName } : {}),
         };
       });
       read = { status: 'ready', samples };

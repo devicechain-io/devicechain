@@ -14,7 +14,7 @@ import {
   wrapHeading,
 } from './chart-options';
 import { configureStrictCsp } from '../strict-csp';
-import type { ChartTheme } from './chart-theme';
+import { resolveChartTheme, type ChartTheme } from './chart-theme';
 
 const theme: ChartTheme = {
   foreground: '#fff',
@@ -509,4 +509,22 @@ describe('buildLineOption with a text reading', () => {
     ]);
     expect(series.find((s) => s.name === 'mode').data).toEqual([]);
   });
+});
+
+it('distinguishes the first eight series and repeated colours in both themes', () => {
+  const names = Array.from({ length: 12 }, (_, i) => `Room ${i + 1}`);
+  for (const dark of [false, true]) {
+    const root = document.createElement('div');
+    root.style.setProperty('--card', dark ? '220 20% 10%' : '0 0% 100%');
+    theme.series.forEach((_, i) => root.style.setProperty(`--chart-${i + 1}`, `${i * 60} 70% 50%`));
+    document.body.append(root);
+    const resolved = resolveChartTheme(root);
+    root.remove();
+    const series = seriesOf(buildLineOption([], resolved, { measurements: names }));
+    const colors = series.map((line) => line.lineStyle.color);
+    expect(colors.slice(0, 5)).toEqual(theme.series.map((_, i) => `hsl(${i * 60} 70% 50%)`));
+    expect(new Set(colors.slice(0, 8)).size).toBe(8);
+    expect(series[8].lineStyle.color).toBe(series[0].lineStyle.color);
+    expect(series[8].lineStyle.type).not.toEqual(series[0].lineStyle.type);
+  }
 });

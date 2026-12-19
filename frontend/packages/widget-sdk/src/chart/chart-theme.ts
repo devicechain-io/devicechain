@@ -26,6 +26,12 @@ export interface ChartTheme {
 
 // Fallbacks used when a variable is absent (e.g. jsdom, or a host that hasn't set
 // the token) so a chart still renders in sensible default colors.
+// Cyan, ochre and grey occupy gaps in the existing blue/green/orange/purple/pink palette.
+const EXTRA_SERIES = {
+  light: ['195 88% 32%', '52 93% 29%', '0 0% 32%'],
+  dark: ['189 78% 66%', '55 88% 70%', '0 0% 77%'],
+};
+
 const FALLBACK: ChartTheme = {
   foreground: 'hsl(240 10% 3.9%)',
   mutedForeground: 'hsl(240 3.8% 46.1%)',
@@ -50,11 +56,16 @@ function readVar(style: CSSStyleDeclaration, name: string, fallback: string): st
 // nested under a re-themed subtree picks up the local override.
 export function resolveChartTheme(el: Element): ChartTheme {
   const style = getComputedStyle(el);
+  const cardLightness = Number(style.getPropertyValue('--card').trim().split(/\s+/)[2]?.replace('%', ''));
+  const extras = cardLightness < 50 ? EXTRA_SERIES.dark : EXTRA_SERIES.light;
   return {
     foreground: readVar(style, 'foreground', FALLBACK.foreground),
     mutedForeground: readVar(style, 'muted-foreground', FALLBACK.mutedForeground),
     border: readVar(style, 'border', FALLBACK.border),
-    series: FALLBACK.series.map((fallback, i) => readVar(style, `chart-${i + 1}`, fallback)),
+    series: [
+      ...FALLBACK.series.map((fallback, i) => readVar(style, `chart-${i + 1}`, fallback)),
+      ...extras.map((fallback, i) => readVar(style, `chart-${i + 6}`, `hsl(${fallback})`)),
+    ],
     severity: severityColorsAt(el, style),
   };
 }
