@@ -123,6 +123,7 @@ describe('the shipped registries carry every namespace', () => {
     aiProviders: () => import('@/routes/admin/ai-providers/catalog'),
     automationReview: () => import('@/i18n/lazy/automationReview'),
     commandBatches: () => import('@/i18n/lazy/commandBatches'),
+    consoleSearch: () => import('@/i18n/lazy/consoleSearch'),
     dashboards: () => import('@/i18n/lazy/dashboards'),
     deviceProfiles: () => import('@/i18n/lazy/deviceProfiles'),
     identityProviders: () => import('@/i18n/lazy/identityProviders'),

@@ -354,18 +354,21 @@ export function isExpanded(id: string, hasActive: boolean, stored: NavOpenState)
 
 const groupId = (g: NavGroupNode) => `group:${g.labelKey}`;
 
-export function AppSidebar() {
-  const { pathname } = useLocation();
-  const { t } = useTranslation('nav');
+export function useVisibleNav() {
   const { claims, identityToken } = useAuth();
   const askApprovalAccess = !isScoped(claims) && !hasAuthority(claims, 'agent:admin') && (hasAuthority(claims, 'alarm:write') || hasAuthority(claims, 'command:read'));
   const approvalAccess = useQuery(() => askApprovalAccess ? getAgentApprovalAccess() : Promise.resolve(null),
     [askApprovalAccess, claims?.tenant, claims?.username, identityToken]);
+  const updates = useUpdateAccess();
+  return visibleNav(claims, updates.canRead, !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || hasAuthority(claims, 'command:read')));
+}
+
+export function AppSidebar({ nav }: { nav: NavNode[] }) {
+  const { pathname } = useLocation();
+  const { t } = useTranslation('nav');
   const tenant = useCurrentTenant();
   const brandLogo = useBrandingLogoSrc(tenant?.branding?.logo);
   const brandHeight = tenant?.branding?.logoMaxHeight ?? 24;
-  const updates = useUpdateAccess();
-  const nav = visibleNav(claims, updates.canRead, !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || hasAuthority(claims, 'command:read')));
   // Remembered per browser; read once. Absent or unreadable storage yields {} and the defaults.
   const [stored, setStored] = useState<NavOpenState>(readNavState);
 

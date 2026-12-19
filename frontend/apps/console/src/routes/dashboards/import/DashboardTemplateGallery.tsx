@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useId, useState } from 'react';
+import { useId } from 'react';
 import { ArrowRight, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -14,18 +14,21 @@ import '@/i18n/lazy/dashboards';
 const PREVIEW_THEMES = ['light', 'dark'] as const;
 
 export function DashboardTemplateGallery({
+  open,
+  onOpenChange,
   onBlank,
   onTemplate,
 }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onBlank: () => void;
   onTemplate: (source: ImportSource) => void;
 }) {
   const { t } = useTranslation('dashboards');
-  const [open, setOpen] = useState(false);
   const galleryId = useId();
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
         <Button data-shot="new-button"><Plus /> {t('newDashboard')}</Button>
       </DialogTrigger>
@@ -39,7 +42,7 @@ export function DashboardTemplateGallery({
             <DialogTitle className="text-xl font-semibold">{t('newDashboard')}</DialogTitle>
             <DialogDescription className="mt-1 text-sm text-muted-foreground">{t('templatesNote')}</DialogDescription>
           </div>
-          <Button variant="outline" onClick={() => { setOpen(false); onBlank(); }}>
+          <Button variant="outline" onClick={() => { onOpenChange(false); onBlank(); }}>
             <Plus /> {t('templateStartBlank')}
           </Button>
         </div>
@@ -60,7 +63,7 @@ export function DashboardTemplateGallery({
                     data-shot="dashboard-template"
                     className="flex h-full w-full flex-col items-stretch justify-start gap-0 overflow-hidden whitespace-normal rounded-lg p-0 text-start hover:border-primary"
                     onClick={() => {
-                      setOpen(false);
+                      onOpenChange(false);
                       onTemplate({ text: templateJson(template, t), name });
                     }}
                   >

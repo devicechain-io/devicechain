@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Copy, Share2, Trash2, Upload } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { isScoped } from '@devicechain/client';
@@ -66,6 +66,18 @@ export default function DashboardsPage() {
   const [sharing, setSharing] = useState<{ token: string; name: string; published: boolean } | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const createRequested = params.get('new') === '1';
+  // The gallery is the "new dashboard" door; /dashboards?new=1 (search, shortcuts) opens it.
+  const [galleryOpen, setGalleryState] = useState(false);
+  const setGalleryOpen = (open: boolean) => {
+    setGalleryState(open);
+    if (!open && createRequested) {
+      const next = new URLSearchParams(params);
+      next.delete('new');
+      setParams(next, { replace: true });
+    }
+  };
   // The import drawer's input: pasted/uploaded JSON (no text), a template, or a clone.
   const [importing, setImporting] = useState<ImportSource | null>(null);
   const [version, reload] = useReload();
@@ -134,7 +146,7 @@ export default function DashboardsPage() {
             <Button variant="outline" onClick={() => setImporting({})} data-shot="dashboard-import-button">
               <Upload size={16} /> {t('importDashboard')}
             </Button>
-            <DashboardTemplateGallery onBlank={() => setCreating(true)} onTemplate={setImporting} />
+            <DashboardTemplateGallery open={canWrite && (galleryOpen || createRequested)} onOpenChange={setGalleryOpen} onBlank={() => setCreating(true)} onTemplate={setImporting} />
           </>
         )
       }
@@ -165,7 +177,7 @@ export default function DashboardsPage() {
           navigate(`/dashboards/${encodeURIComponent(token)}`);
         }}
       />
-      <FormDrawer shot="dashboard-blank" open={creating} onOpenChange={setCreating} title={t('templateStartBlank')}>
+      <FormDrawer shot="dashboard-blank" open={canWrite && creating} onOpenChange={setCreating} title={t('templateStartBlank')}>
         <DashboardCreateForm
           onDone={(token) => {
             toast(t('created', { token }));
