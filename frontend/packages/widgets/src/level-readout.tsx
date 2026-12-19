@@ -88,13 +88,12 @@ export function LevelReadout({ text, unit, color, position, size, scale, strings
 export const BAND_LABEL_ROOM_PX = 20;
 
 // `inline` is for a card with no height to spare under its figure: the label then sits beside the
-// number on one line, cut with an ellipsis rather than wrapped (its full text stays in the title).
+// number on one line, cut with an ellipsis rather than wrapped (the number's own title still names the band).
 export function BandLabel({ label, inline }: { label: string; inline?: boolean }) {
   return (
     <div
       data-band-label=""
       data-band-label-inline={inline ? '' : undefined}
-      title={inline ? label : undefined}
       style={{
         flex: inline ? '0 1 auto' : '0 0 auto',
         fontSize: fontVar('sm'),
