@@ -192,7 +192,7 @@ func (r *SchemaResolver) ControlHoldAccess(ctx context.Context, args struct {
 	Principal string
 	Anchors   []string
 }) (bool, error) {
-	tenant, err := standingCaller(ctx)
+	tenant, err := standingCaller(ctx, "device-management")
 	if err != nil {
 		return false, err
 	}
