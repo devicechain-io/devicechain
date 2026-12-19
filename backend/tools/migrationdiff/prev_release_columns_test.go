@@ -71,6 +71,9 @@ func prevReleaseConnTo(t *testing.T, database string) *gorm.DB {
 type prevColumn struct {
 	typeText                       string
 	notNull, hasDefault, generated bool
+	// stored is a STORED generated column (pg_attribute.attgenerated = 's'), the only generated
+	// form this release's dump uses. It is narrower than generated, which also covers identity.
+	stored bool
 }
 type prevTable struct{ schema, table string }
 type prevCatalog map[prevTable]map[string]prevColumn
@@ -79,6 +82,10 @@ type prevCatalog map[prevTable]map[string]prevColumn
 // are quoted, the fleet schema is not.
 var prevTableStart = regexp.MustCompile(`^CREATE TABLE ("(?:[^"]|"")+"|[a-z_][a-z_0-9]*)\.("(?:[^"]|"")+"|[a-z_][a-z_0-9]*) \($`)
 var prevCollation = regexp.MustCompile(` COLLATE (?:"(?:[^"]|"")+"|[a-z_][a-z_0-9]*)(?:\.(?:"(?:[^"]|"")+"|[a-z_][a-z_0-9]*))?$`)
+
+// prevStoredGenerated is exactly pg_dump's spelling of a stored generated column. The expression
+// must be present; any other GENERATED form (identity, VIRTUAL, BY DEFAULT) stays unrecognized.
+var prevStoredGenerated = regexp.MustCompile(`^(.+) GENERATED ALWAYS AS \((.+)\) STORED$`)
 var prevColumnLine = regexp.MustCompile(`^\s+("(?:[^"]|"")+"|[a-z_][a-z_0-9]*)\s+(.+)$`)
 
 // This is deliberately an allowlist of pg_dump's type grammar in this release.
@@ -92,6 +99,30 @@ func prevIdent(s string) string {
 	return s
 }
 func prevWhitespace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// parsePrevColumn reads the part of a pg_dump column line after the name. It reports false for any
+// spelling outside the allowlist.
+func parsePrevColumn(text string) (prevColumn, bool) {
+	rest := prevCollation.ReplaceAllString(text, "")
+	col := prevColumn{}
+	if strings.HasSuffix(rest, " NOT NULL") {
+		col.notNull = true
+		rest = strings.TrimSuffix(rest, " NOT NULL")
+	}
+	if g := prevStoredGenerated.FindStringSubmatch(rest); g != nil {
+		col.generated, col.stored = true, true
+		rest = g[1]
+	}
+	if at := strings.Index(rest, " DEFAULT "); at >= 0 {
+		if rest[at+len(" DEFAULT "):] == "" {
+			return col, false
+		}
+		col.hasDefault = true
+		rest = rest[:at]
+	}
+	col.typeText = prevWhitespace(rest)
+	return col, prevType.MatchString(col.typeText)
+}
 
 func prevReleaseFixture(t *testing.T) prevCatalog {
 	t.Helper()
@@ -144,19 +175,8 @@ func prevReleaseFixture(t *testing.T) prevCatalog {
 			// pg_dump prints COLLATE after NOT NULL in the event store. It is
 			// column metadata, not part of format_type's type text. Recognize
 			// its full identifier grammar; do not discard an arbitrary suffix.
-			rest := prevCollation.ReplaceAllString(m[2], "")
-			col := prevColumn{}
-			if strings.HasSuffix(rest, " NOT NULL") {
-				col.notNull = true
-				rest = strings.TrimSuffix(rest, " NOT NULL")
-			}
-			if at := strings.Index(rest, " DEFAULT "); at >= 0 {
-				require.NotEmpty(t, rest[at+len(" DEFAULT "):], "%s:%d empty default", file, i+1)
-				col.hasDefault = true
-				rest = rest[:at]
-			}
-			col.typeText = prevWhitespace(rest)
-			if !prevType.MatchString(col.typeText) {
+			col, ok := parsePrevColumn(m[2])
+			if !ok {
 				fail()
 			}
 			name := prevIdent(m[1])
@@ -175,6 +195,24 @@ func prevReleaseFixture(t *testing.T) prevCatalog {
 	require.Contains(t, result[prevTable{"notification-management", "notification_states"}], "cycle_raised_at")
 	require.Contains(t, result[prevTable{"fleet", "cloud_identities"}], "cluster_uid")
 	return result
+}
+
+// prevColumnViolations compares one column of the previous release with the same column now.
+func prevColumnViolations(where string, before, after prevColumn) []string {
+	var violations []string
+	if prevWhitespace(before.typeText) != prevWhitespace(after.typeText) {
+		violations = append(violations, fmt.Sprintf("%s: type changed from %q to %q", where, before.typeText, after.typeText))
+	}
+	if before.stored != after.stored {
+		violations = append(violations, fmt.Sprintf("%s: stored generated column changed (was %t, now %t)", where, before.stored, after.stored))
+	}
+	// A default does not rescue this one: a default fills an OMITTED column, and a
+	// previous-release writer that knows the column binds NULL to it explicitly (absent
+	// coordinates, absent measurement metadata), which NOT NULL then refuses.
+	if !before.notNull && after.notNull {
+		violations = append(violations, where+": nullable column became NOT NULL (an old writer may bind NULL explicitly; a default does not apply)")
+	}
+	return violations
 }
 
 func TestPrevReleaseColumns(t *testing.T) {
@@ -197,7 +235,7 @@ func TestPrevReleaseColumns(t *testing.T) {
 		db := prevReleaseConnTo(t, database)
 		rows, err := db.Raw(`SELECT n.nspname, c.relname, a.attname,
    pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef,
-   (a.attidentity <> '' OR a.attgenerated <> '')
+   (a.attidentity <> '' OR a.attgenerated <> ''), a.attgenerated = 's'
    FROM pg_catalog.pg_attribute a
    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -208,7 +246,7 @@ func TestPrevReleaseColumns(t *testing.T) {
 			var key prevTable
 			var name string
 			var col prevColumn
-			require.NoError(t, rows.Scan(&key.schema, &key.table, &name, &col.typeText, &col.notNull, &col.hasDefault, &col.generated))
+			require.NoError(t, rows.Scan(&key.schema, &key.table, &name, &col.typeText, &col.notNull, &col.hasDefault, &col.generated, &col.stored))
 			if live[key] == nil {
 				live[key] = map[string]prevColumn{}
 			}
@@ -231,15 +269,7 @@ func TestPrevReleaseColumns(t *testing.T) {
 				violations = append(violations, label+"."+name+": "+prevRelease+" column missing (drop/rename)")
 				continue
 			}
-			if prevWhitespace(before.typeText) != prevWhitespace(after.typeText) {
-				violations = append(violations, fmt.Sprintf("%s.%s: type changed from %q to %q", label, name, before.typeText, after.typeText))
-			}
-			// A default does not rescue this one: a default fills an OMITTED column, and a
-			// previous-release writer that knows the column binds NULL to it explicitly (absent
-			// coordinates, absent measurement metadata), which NOT NULL then refuses.
-			if !before.notNull && after.notNull {
-				violations = append(violations, label+"."+name+": nullable column became NOT NULL (an old writer may bind NULL explicitly; a default does not apply)")
-			}
+			violations = append(violations, prevColumnViolations(label+"."+name, before, after)...)
 		}
 		for name, col := range now {
 			if _, existed := columns[name]; !existed && col.notNull && !col.hasDefault && !col.generated {
@@ -251,4 +281,37 @@ func TestPrevReleaseColumns(t *testing.T) {
 	if len(violations) > 0 {
 		t.Fatalf("%s rolling-writer incompatibilities:\n  %s\nA %s pod's INSERT omits columns it does not know; additions must accept omitted values. Old tables, columns and types must survive the overlap.", prevRelease, strings.Join(violations, "\n  "), prevRelease)
 	}
+}
+
+// A stored generated column is read from pg_dump's own spelling and nothing looser, and a column
+// that gains or loses the generation is a violation both ways.
+func TestParsePrevColumnStoredGenerated(t *testing.T) {
+	col, ok := parsePrevColumn("boolean GENERATED ALWAYS AS (true) STORED")
+	require.True(t, ok)
+	require.Equal(t, prevColumn{typeText: "boolean", generated: true, stored: true}, col)
+	col, ok = parsePrevColumn("boolean GENERATED ALWAYS AS (true) STORED NOT NULL")
+	require.True(t, ok)
+	require.True(t, col.notNull && col.stored)
+	for _, bad := range []string{
+		"boolean GENERATED ALWAYS AS () STORED",
+		"boolean GENERATED ALWAYS AS (true) VIRTUAL",
+		"boolean GENERATED ALWAYS AS IDENTITY",
+		"boolean GENERATED BY DEFAULT AS (true) STORED",
+		"geometry GENERATED ALWAYS AS (true) STORED",
+		"boolean DEFAULT ",
+	} {
+		_, ok := parsePrevColumn(bad)
+		require.False(t, ok, bad)
+	}
+}
+
+func TestPrevColumnViolationsCatchStoredGenerationBothWays(t *testing.T) {
+	gen := prevColumn{typeText: "boolean", generated: true, stored: true}
+	plain := prevColumn{typeText: "boolean"}
+	require.Empty(t, prevColumnViolations("t.c", gen, gen))
+	require.Empty(t, prevColumnViolations("t.c", plain, plain))
+	require.Contains(t, strings.Join(prevColumnViolations("t.c", gen, plain), "\n"), "stored generated column changed")
+	require.Contains(t, strings.Join(prevColumnViolations("t.c", plain, gen), "\n"), "stored generated column changed")
+	retyped := prevColumn{typeText: "text", generated: true, stored: true}
+	require.Contains(t, strings.Join(prevColumnViolations("t.c", gen, retyped), "\n"), "type changed")
 }
