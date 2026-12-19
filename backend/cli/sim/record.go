@@ -98,7 +98,7 @@ type Record struct {
 // lists that must agree, so dc-simulator's TestDcctlKnowsEveryRegisteredScenario
 // reads this file and fails when they diverge — a comment asking the next person
 // to remember would not have survived the third scenario, and did not.
-var KnownManifestIds = []string{"devicepulse", "buildingpulse", "widgetlab", "sitepulse", "fleetpulse", "towerpulse", "harborpulse", "officepulse"}
+var KnownManifestIds = []string{"devicepulse", "buildingpulse", "widgetlab", "sitepulse", "fleetpulse", "towerpulse", "harborpulse", "officepulse", "drone-race"}
 
 // ValidateManifestId rejects a --manifest value dc-simulator's registry
 // doesn't know.

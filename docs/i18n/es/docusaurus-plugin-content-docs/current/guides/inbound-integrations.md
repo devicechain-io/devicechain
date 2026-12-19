@@ -44,7 +44,9 @@ Authorization: Bearer <bearer-token>
 
 - `<host>` es la dirección de tu instancia, la misma en la que abres la consola. Sustitúyela; el id de la instancia no forma parte de la URL.
 - `{tenant}` es el token del inquilino e `{integration}` es el token de la integración.
-- `{messageType}` es opcional. Solo lo usa The Things Stack, porque envía cada tipo de mensaje a una ruta propia.
+- `{messageType}` es opcional. The Things Stack lo usa para enviar cada tipo de mensaje a su propia ruta.
+  Con el canal descendente LoRaWAN habilitado, una integración JSON genérica usa `ack` o un segmento
+  que empieza por `downlink` para las confirmaciones.
 - Solo se acepta `POST`. Cualquier otro método recibe `405`.
 - El token va en la cabecera `Authorization` y en ningún otro sitio. Un token en la URL quedaría escrito en los registros de acceso.
 

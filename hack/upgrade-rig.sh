@@ -109,6 +109,20 @@
 #                                 the real bundle (truncated, re-signed, wrong tenant/issuer, too few
 #                                 targets, success after interruption, an OPEN download as a purge); a
 #                                 missing sample fails the phase. STANDALONE: 'all' does not run it.
+#   hack/upgrade-rig.sh upgrade v20-continuity
+#                                 with the verified v1.18/v2 RC CLI pair, carry held MQTT commands,
+#                                 a signed export and a published automation intent through one roll.
+#   hack/upgrade-rig.sh upgrade v20-interrupt
+#                                 on a separate fresh fixture, kill the CLI after declaration and
+#                                 during pending Helm apply. The unchanged rerun must be REFUSED (from
+#                                 v1.18 dcctl refuses a pending Helm revision on purpose, and a killed run
+#                                 also leaves the cluster lock); the drill takes only the steps dcctl
+#                                 prints (`instances reclaim`, deleting the stuck revision's record), never
+#                                 a Helm rollback, then reruns the same command, which must succeed.
+#   hack/upgrade-rig.sh v20-report continuity|interrupt
+#                                 replay the appropriate verdicts and controls for this session.
+#   hack/upgrade-rig.sh selftest v20
+#                                 feed all four judges recorded evidence and check interruption wiring.
 #   hack/upgrade-rig.sh automation the automation area is enabled on the upgraded instance while BASELINE pods
 #                                 still serve: its migration finishes before its first pod exists, the
 #                                 baseline pods carry on, a baseline user-management with no credential for
@@ -1823,6 +1837,7 @@ resolve_upgrade_target() {
 }
 
 cmd_upgrade() {
+  local v20_mode="${1:-}" v20_dir="$work/v20-${1:-}"
   need_all
   [[ -s "$receipt" ]] || fail "$receipt is missing or empty; run 'up' first"
   load_cluster_target
@@ -1899,6 +1914,7 @@ Run 'up' to build a fresh instance, or 'down' first."
   # whether this run exercised their convergence or found them already there.
   record_infra_before
   record_logins_before
+  if [[ -n "$v20_mode" ]]; then v20_prepare "$v20_mode"; fi
   if [[ "$bulkroll" == 1 ]]; then
     local bc_copy=bulkroll-baseline bc_dir="$work/bulkroll" bc_pids=() bc_api=() bc_nats_tls=()
     local bc_new_url bc_old_url="http://127.0.0.1:$bc_port_old/graphql" bc_hold_app bc_tenant bc_pg bc_prefix rdb_db
@@ -1945,10 +1961,16 @@ means it never became ready. Nothing was upgraded, so nothing below has run."
   *) fail "DC_UPGRADE_ALLOW_SKIPPED_MINOR is '${DC_UPGRADE_ALLOW_SKIPPED_MINOR}'; it must be empty, 0 or 1" ;;
   esac
   say "dcctl upgrade → instance configuration and services to $target_tag"
-  "$target_dcctl" upgrade local "$instance" \
-    ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
-    --registry "$target_registry" --version "$target_tag" ||
-    fail "the upgrade itself FAILED. This is a finding: an operator on $baseline_tag
+  if [[ "$v20_mode" == interrupt ]]; then
+    v20_interrupt "$target_dcctl" upgrade local "$instance" \
+      ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
+      --registry "$target_registry" --version "$target_tag"
+  else
+    if [[ "$v20_mode" == continuity ]]; then v20_held_before; fi
+    "$target_dcctl" upgrade local "$instance" \
+      ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
+      --registry "$target_registry" --version "$target_tag" ||
+      fail "the upgrade itself FAILED. This is a finding: an operator on $baseline_tag
 running the documented procedure would see exactly this. Read the output above — it
 names the phase it stopped in. A render error names the value this release's chart
 requires and the composition did not supply; a rollout timeout means a workload never
@@ -1959,6 +1981,7 @@ image that cannot be pulled leaves a workload in ImagePullBackOff on the new tag
 above rather than this command: the upgrade checks that the cluster carries the
 operator this release needs, and the install that just reported success is what puts
 it there. Read the two together before reading either as an upgrade defect."
+  fi
 
   if [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then snapshot_roll_receipt upgrade; fi
   # The upgrade's exit status is not evidence that the API is serving again: it
@@ -1973,6 +1996,7 @@ it there. Read the two together before reading either as an upgrade defect."
   record_drill_ran data
   printf '%s\n%s\n' "$target_registry" "$target_tag" >"$target_file"
   say "UPGRADED — $target_registry/*:$target_tag is serving, from the instance's own credentials"
+  if [[ "$v20_mode" == continuity ]]; then v20_finish; fi
 }
 
 install_with_instance_storage_overlap() (
@@ -10342,6 +10366,7 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_reviewroll
   selftest_bulkroll
   selftest_v118
+  selftest_v20
   selftest_drill_reads
 
   say "SELF-TEST PASSED"
@@ -10799,10 +10824,13 @@ cmd_down() {
 
 # shellcheck source=hack/lib/upgrade-v118.sh
 source "$repo_root/hack/lib/upgrade-v118.sh"
+# shellcheck source=hack/lib/upgrade-v20.sh
+source "$repo_root/hack/lib/upgrade-v20.sh"
 # shellcheck source=hack/lib/bulk-change-roll.sh
 source "$repo_root/hack/lib/bulk-change-roll.sh"
 
-if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 ) ]]; then
+if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 &&
+  "${2:-}" != v20 && "${2:-}" != v20-shell ) ]]; then
   select_drill_clis
 fi
 case "${1:-all}" in
@@ -10821,7 +10849,20 @@ up)
     cmd_up
   fi
   ;;
-upgrade) cmd_upgrade ;;
+upgrade)
+  case "${2:-}" in
+    "") cmd_upgrade ;;
+    v20-continuity | v20-interrupt)
+      (
+        umask 077
+        trap v20_stop_watch EXIT
+        cmd_upgrade "${2#v20-}"
+      )
+      ;;
+    *) fail "use 'upgrade', 'upgrade v20-continuity' or 'upgrade v20-interrupt'" ;;
+  esac
+  ;;
+v20-report) cmd_v20_report "${2:-}" ;;
 snapshot-roll) cmd_snapshot_roll ;;
 snapshot-roll-config-control) snapshot_roll_config_control ;;
 logins) cmd_logins ;;
@@ -10877,11 +10918,19 @@ selftest)
     selftest_v118
     say "SELF-TEST PASSED (v1.18 evidence)"
     ;;
+  v20)
+    selftest_v20
+    say "SELF-TEST PASSED (v2.0 gap stages)"
+    ;;
+  v20-shell)
+    selftest_v20_shell
+    say "SELF-TEST PASSED (v2.0 shell evidence)"
+    ;;
   bulkroll)
     selftest_bulkroll
     say "SELF-TEST PASSED (the bulkroll phase only)"
     ;;
-  *) fail "unknown selftest part '${2}'; try 'selftest', 'selftest automation', 'selftest reviewroll' or 'selftest bulkroll'" ;;
+  *) fail "unknown selftest part '${2}'; try 'selftest', 'selftest automation', 'selftest reviewroll', 'selftest bulkroll' or 'selftest v20'" ;;
   esac
   ;;
 down) cmd_down ;;
