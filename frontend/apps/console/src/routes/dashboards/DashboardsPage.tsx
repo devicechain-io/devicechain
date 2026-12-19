@@ -3,7 +3,7 @@
 
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Copy, Plus, Share2, Trash2, Upload } from 'lucide-react';
+import { Copy, Share2, Trash2, Upload } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { isScoped } from '@devicechain/client';
 import { mayWrite } from '@/lib/scope';
@@ -33,7 +33,7 @@ import { errMessage, rowLinkProps, useReload } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { FormDrawer } from '@/components/registry';
 import { DashboardImportDrawer, type ImportSource } from './import/DashboardImportDrawer';
-import { DASHBOARD_TEMPLATES } from './import/templates';
+import { DashboardTemplateGallery } from './import/DashboardTemplateGallery';
 import { defaultWidgetRegistry } from './editor/widgetRegistry';
 import { type DashboardDefinitionError, migrateToSlots, parseDashboardDefinition, serializeDefinition } from '@devicechain/dashboards';
 import {
@@ -130,14 +130,12 @@ export default function DashboardsPage() {
       banner="dashboard"
       action={
         canWrite && (
-          <div className="flex items-center gap-2">
+          <>
             <Button variant="outline" onClick={() => setImporting({})} data-shot="dashboard-import-button">
               <Upload size={16} /> {t('importDashboard')}
             </Button>
-            <Button onClick={() => setCreating(true)} data-shot="new-button">
-              <Plus size={16} /> {t('newDashboard')}
-            </Button>
-          </div>
+            <DashboardTemplateGallery onBlank={() => setCreating(true)} onTemplate={setImporting} />
+          </>
         )
       }
     >
@@ -167,7 +165,7 @@ export default function DashboardsPage() {
           navigate(`/dashboards/${encodeURIComponent(token)}`);
         }}
       />
-      <FormDrawer shot="dashboard-new" open={creating} onOpenChange={setCreating} title={t('newDashboard')}>
+      <FormDrawer shot="dashboard-blank" open={creating} onOpenChange={setCreating} title={t('templateStartBlank')}>
         <DashboardCreateForm
           onDone={(token) => {
             toast(t('created', { token }));
@@ -176,25 +174,6 @@ export default function DashboardsPage() {
             navigate(`/dashboards/${encodeURIComponent(token)}`);
           }}
         />
-        <div className="mt-8 space-y-2 border-t border-border pt-4">
-          <p className="text-sm font-medium">{t('templatesHeading')}</p>
-          <p className="text-sm text-muted-foreground">{t('templatesNote')}</p>
-          {DASHBOARD_TEMPLATES.map((template) => (
-            <Button
-              key={template.id}
-              data-shot="dashboard-template"
-              variant="outline"
-              className="h-auto w-full flex-col items-start gap-0 whitespace-normal py-2 text-left"
-              onClick={() => {
-                setCreating(false);
-                setImporting({ text: template.json, name: t(template.nameKey) });
-              }}
-            >
-              <span className="font-medium">{t(template.nameKey)}</span>
-              <span className="text-xs font-normal text-muted-foreground">{t(template.descriptionKey)}</span>
-            </Button>
-          ))}
-        </div>
       </FormDrawer>
       {loading ? (
         <LoadingState description={t('loading')} />

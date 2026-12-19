@@ -70,7 +70,8 @@ describe('an alarm-count on an unbound slot', () => {
     await flush();
 
     expect(screen.queryByText(String(TENANT_TOTAL))).toBeNull();
-    expect(screen.getByText('0')).toBeTruthy();
+    expect(screen.queryByText('0')).toBeNull();
+    expect(document.querySelector('[data-empty-state="unbound"]')).not.toBeNull();
     hub.disposeAll();
   });
 

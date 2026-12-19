@@ -65,6 +65,7 @@ import {
   WidgetSubjectProvider,
   WidgetFrame,
 } from '@devicechain/widget-sdk';
+import { WidgetEmptyState } from '@devicechain/widget-sdk/empty-state';
 import { WidgetContainment, useReportRejection } from './widget-containment';
 import { ChunkLoadingFrame, lazyChunk } from './widgets/lazy-chunk';
 import type { AggregateFeedProps } from './aggregate-feed';
@@ -559,6 +560,10 @@ function PlainAlarmConnectedWidget({ widget, hub, descriptor, Component, actions
   // populated table on one blip is the exact blink the console page avoids.
   if (data.error && data.alarms.length === 0 && data.total === 0) {
     return <WidgetErrorFrame widget={widget} error={data.error} />;
+  }
+  // A missing device is unknown. Synthetic preview can still supply example alarms.
+  if (widget.datasource?.kind === 'unbound' && data.total === 0) {
+    return <WidgetFrame title={optString(widget.options, 'title')}><WidgetEmptyState kind="unbound" /></WidgetFrame>;
   }
   return <Component widget={widget} data={data} actions={actions} />;
 }
