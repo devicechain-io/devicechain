@@ -73,12 +73,17 @@ type ActivationReceipt struct {
 // ValidShape checks the storage contract only. The coordinator must still
 // authenticate the envelope, verify freshness and authorize each barrier.
 func (r ActivationReceipt) ValidShape() bool {
+	return r.validSlot() && len(r.Evidence) > 0 && len(r.Evidence) <= maxActivationEvidence &&
+		!r.ObservedAt.IsZero() && r.ObservedAt.Nanosecond()%1000 == 0 &&
+		(r.ValidUntil == nil || (r.ValidUntil.Nanosecond()%1000 == 0 && r.ValidUntil.After(r.ObservedAt)))
+}
+
+// validSlot checks the columns a request already has, before any evidence exists.
+func (r ActivationReceipt) validSlot() bool {
 	if r.TenantId == "" || r.Incarnation == 0 || uint64(r.Incarnation) > math.MaxInt64 ||
 		r.PlacementGroup < 0 || r.PlacementEpoch < 0 || r.Epoch <= 0 || r.Revision <= 0 ||
 		strings.TrimSpace(r.RequestID) == "" || (r.Target != control.ModeShadow && r.Target != control.ModeEnforce) ||
-		r.ProofRound <= 0 || len(r.CensusHash) != sha256.Size || len(r.Evidence) == 0 || len(r.Evidence) > 65536 ||
-		r.ObservedAt.IsZero() || r.ObservedAt.Nanosecond()%1000 != 0 ||
-		(r.ValidUntil != nil && (r.ValidUntil.Nanosecond()%1000 != 0 || !r.ValidUntil.After(r.ObservedAt))) ||
+		r.ProofRound <= 0 || len(r.CensusHash) != sha256.Size ||
 		(r.Owner == UserManagement) != (r.ErasureEpoch == nil) || (r.ErasureEpoch != nil && *r.ErasureEpoch < 0) {
 		return false
 	}

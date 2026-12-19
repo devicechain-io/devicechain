@@ -219,12 +219,12 @@ y el formato del archivo de evidencia, `initializeBulkChangeEvidenceIssuer` y
 subcomandos, opciones y salida.
 La cobertura se aplica desde **v1.16** según la regla predeterminada de dos versiones menores. Consulta [evidencia firmada](../guides/bulk-changes.md#signed-evidence).
 
-En **v1.14** los enlaces públicos de paneles entran en vista previa: la consulta
+Los enlaces públicos de paneles están cubiertos desde la **v1.16**, dos versiones menores después de
+su incorporación en la **v1.14**. La cobertura incluye la consulta
 `dashboardShareLinks` de dashboard-management y sus mutaciones `createDashboardShareLink`,
 `revokeDashboardShareLink` y `revokeDashboardShareLinks` con sus tipos dedicados, la página del
 visor público `/dash/share.html` y las operaciones `sharedDashboard`, `sharedLatest` y
-`sharedHistory` del endpoint público. Promoción: **dos versiones menores después de entrar
-(predeterminada)**. Consulta
+`sharedHistory` del endpoint público. Consulta
 [enlaces públicos de paneles](../user-guide/dashboards.md#public-dashboard-share-links).
 
 En **v1.16** el descubrimiento de capacidades de cambios masivos por instantánea entró en vista previa:

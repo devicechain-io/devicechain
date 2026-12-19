@@ -6,6 +6,7 @@
 // editor. Nothing is published here, and the generated text goes through the same import
 // pipeline as a pasted file (parser, option validation) before it is written.
 
+import { TruncatedText } from '@/components/ui/tooltip';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -172,19 +173,18 @@ function BoardFlow({
       <div className="space-y-2" role="group" aria-label={t('boardFromProfilePreview')}>
         <p className="text-sm font-medium">{t('boardFromProfilePreview')}</p>
         <div
-          className="grid gap-0.5 rounded-md border border-border p-1"
-          style={{ gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gridAutoRows: '14px' }}
+          className="grid auto-rows-[14px] gap-0.5 rounded-md border border-border p-1 [@media(hover:none)]:auto-rows-[minmax(14px,auto)]"
+          style={{ gridTemplateColumns: 'repeat(12, minmax(0, 1fr))' }}
         >
           {summary.widgets.map((w) => (
-            <div
+            <TruncatedText
               key={w.id}
               data-widget={w.type}
-              title={w.title}
-              className="truncate rounded-sm bg-muted px-1 text-[10px] leading-[14px] text-muted-foreground"
+              className="rounded-sm bg-muted px-1 text-[10px] leading-[14px] text-muted-foreground"
               style={{ gridColumn: `${w.col + 1} / span ${w.cols}`, gridRow: `${w.row + 1} / span ${w.rows}` }}
             >
               {w.title}
-            </div>
+            </TruncatedText>
           ))}
         </div>
         <ul className="list-disc pl-5 text-sm text-muted-foreground">
