@@ -85,6 +85,7 @@ import {
 } from '@devicechain/widget-sdk';
 import { defaultWidgetRegistry } from './default-registry';
 import type { EventPageReader } from './event-page';
+import { DefaultImageHotspotActions } from './image-hotspot-actions';
 import { IncidentContext } from './incident-context';
 import type { TimeRangeControls } from './time-range-bar';
 
@@ -185,6 +186,7 @@ export function DashboardRenderer({
   );
   const { histories, reseed } = useWidgetHistories(widgets, seedHistory, registry, range, hub.boardRefresh);
   const navigate = useMemo(() => openBoard && ((target: BoardTarget) => openBoard(target, range)), [openBoard, range]);
+  const hotspotActions = useMemo(() => ({ select, navigate, slots: definition.slots }), [select, navigate, definition.slots]);
   // Each fixed window is its own board state: entering, leaving or moving one remounts the widgets,
   // so no live buffer (samples from after the window) and no held snapshot carries across it.
   const windowKey = windowTag(range);
@@ -240,6 +242,7 @@ export function DashboardRenderer({
       <WidgetSelectProvider select={select}>
         <WidgetCandidatesProvider candidates={candidates}>
         <OpenBoardContext.Provider value={navigate}>
+        <DefaultImageHotspotActions.Provider value={hotspotActions}>
         <div style={{ padding: lengths.padding }}>
           {select && candidates && Object.entries(definition.slots ?? {}).map(([name, slot]) => (
             slot.boardPicker && slot.type === 'device' && !slot.scope ? <BoardDevicePicker key={name} name={name} slot={slot} /> : null
@@ -284,6 +287,7 @@ export function DashboardRenderer({
             </div>
           </div>
         </div>
+        </DefaultImageHotspotActions.Provider>
         </OpenBoardContext.Provider>
         </WidgetCandidatesProvider>
       </WidgetSelectProvider>

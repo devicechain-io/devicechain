@@ -450,6 +450,31 @@ dispositivos pertenecen a su inquilino, así que se pega sin origen de datos y e
 Un widget colocado en relación con otro se copia en la cuadrícula con su propio tamaño; elige
 **Relativo a…** para volver a unirlo.
 
+## Planos interactivos {#interactive-floor-plans}
+
+Añade un widget **Imagen** con un plano y agrega filas en **Marcadores**. Las posiciones son
+fracciones de la imagen, desde 0 arriba a la izquierda hasta 1 abajo a la derecha. Introduce el
+nombre del equipo, el token del dispositivo y la clave de medición para ver una lectura en directo.
+**Etiqueta junto al marcador** puede mostrar el nombre, el valor o ambos. Añade una **Unidad** para
+las lecturas numéricas. De forma predeterminada, la lectura aparece en la información emergente.
+
+En **Umbrales**, indica la clave de medición, el valor donde empieza la banda y su severidad. Puedes
+darle un nombre, como *Demasiado caliente*. El nombre de la banda activa aparece en la información
+emergente y está disponible para los lectores de pantalla. Las bandas determinan el color del
+marcador para las mediciones numéricas que las tengan. Las demás conservan el aviso por umbral
+único, y las lecturas de texto siguen admitiendo el **Texto del estado de advertencia**.
+
+- Para cambiar el equipo o la sala que muestran los widgets vinculados, elige una ranura de
+  destino en este panel. Elige **Dispositivo** e indica su token para una ranura de dispositivo, o
+  **Seleccionar ancla** e indica la relación, el tipo y el token para una ranura de ancla.
+- Para abrir el panel publicado de una sala, elige **Panel** e introduce su token. Para pasar el
+  dispositivo del marcador, indica también la ranura de dispositivo del panel de destino en el
+  widget de imagen.
+
+Activa el marcador con un clic o enfócalo y pulsa Intro o Espacio. Las acciones están disponibles
+en la vista en directo y en `/dash`. La vista previa con datos sintéticos las deja inactivas.
+Los enlaces públicos no incluyen widgets de imagen.
+
 ## Vista previa con datos sintéticos {#previewing-with-synthetic-data}
 
 **Vista previa** sustituye los datos en vivo por valores generados, para que puedas comprobar
