@@ -22,12 +22,12 @@ import {
   ALARM_DEVICE_TYPES,
   ALARM_SEVERITY_COUNTS,
   ALARM_TYPE_COUNTS,
-  ALARMS_QUERY,
   CLEAR_ALARM,
   type AlarmAnchorInput,
   type AlarmSearchCriteriaInput,
   type AlarmStreamResult,
 } from './internal/alarm-doc';
+import { readAlarmPage } from './internal/alarm-read';
 import {
   COMMANDS_QUERY,
   CREATE_COMMAND,
@@ -987,7 +987,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       ...windowCriteria(sub.window, Date.now()),
     } satisfies Partial<AlarmSearchCriteriaInput>;
     const pages = await Promise.all(
-      originators.map((o) => gql(DEVICE_AREA, ALARMS_QUERY, { criteria: { ...base, ...o } })),
+      originators.map((o) => readAlarmPage({ ...base, ...o })),
     );
     const byToken = new Map<string, AlarmRow>();
     let total = 0;

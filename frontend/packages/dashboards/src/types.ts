@@ -779,6 +779,8 @@ export interface AlarmRow {
   originatorName?: string | null;
   alarmName?: string | null;
   unit?: string | null;
+  /** Metric behind lastValue, when the service knows it. */
+  lastValueMetricKey?: string | null;
   // The originating device's type, present only on a row read for a subscription that asked for it
   // (AlarmSubscription.enrichDeviceType / deviceType). `undefined` means "not asked for or not
   // resolvable"; `null` means the originator is not a device. Additive: every other source omits it.

@@ -57,14 +57,15 @@ func NewAlarmClient(writer messaging.MessageWriter) react.AlarmSink {
 func (c *alarmClient) Dispatch(ctx context.Context, req react.AlarmRequest) error {
 	requiresPosition := req.RequiresPosition
 	payload, err := dmcontract.MarshalRaiseAlarmRequest(&dmcontract.RaiseAlarmRequest{
-		DeviceToken:  req.DeviceToken,
-		AlarmKey:     req.AlarmKey,
-		RuleID:       req.RuleID,
-		Edge:         wireAlarmEdge(req.Edge),
-		MetricKey:    req.MetricKey,
-		Severity:     req.Severity,
-		Value:        req.Value,
-		OccurredTime: req.OccurredTime,
+		DeviceToken:   req.DeviceToken,
+		AlarmKey:      req.AlarmKey,
+		RuleID:        req.RuleID,
+		Edge:          wireAlarmEdge(req.Edge),
+		MetricKey:     req.MetricKey,
+		Severity:      req.Severity,
+		Value:         req.Value,
+		DisplaySource: req.DisplaySource,
+		OccurredTime:  req.OccurredTime,
 
 		// Always sent, true or false: device-management reads an ABSENT flag as an older
 		// producer's and classifies the alarm itself.

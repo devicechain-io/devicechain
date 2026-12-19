@@ -319,7 +319,7 @@ temperature = 22.9 Cel
 其中四个读数来自解码器。三个 `lorawan.` 读数是集成附加的链路指标。最后一条上行，即第十二条，读数为 22.9：传感器温度升过了 25 又落了回来，告警随之而动：
 
 ```bash
-gql device-management "$DC_TOKEN" 'query($c:AlarmSearchCriteria!){alarms(criteria:$c){results{alarmKey severity state raisedTime clearedTime lastValue}}}' \
+gql device-management "$DC_TOKEN" 'query($c:AlarmSearchCriteria!){alarms(criteria:$c){results{alarmKey alarmName originatorName severity state raisedTime clearedTime lastValue lastValueMetricKey unit}}}' \
   '{"c":{"pageNumber":1,"pageSize":5,"originatorType":"device","originatorToken":"room-4"}}' \
   | jq '.data.alarms.results'
 ```
@@ -328,11 +328,15 @@ gql device-management "$DC_TOKEN" 'query($c:AlarmSearchCriteria!){alarms(criteri
 [
   {
     "alarmKey": "room-too-warm",
+    "alarmName": "Room too warm",
+    "originatorName": "Room 4",
     "severity": "WARNING",
     "state": "CLEARED",
     "raisedTime": "2026-11-06T20:43:01.144383Z",
     "clearedTime": "2026-11-06T20:43:09.16384Z",
-    "lastValue": 25.4
+    "lastValue": 25.4,
+    "lastValueMetricKey": "temperature",
+    "unit": "Cel"
   }
 ]
 ```

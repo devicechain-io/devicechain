@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/contract"
 	"gorm.io/datatypes"
 )
 
@@ -33,6 +34,12 @@ type AlarmContributor struct {
 	DecisionTs time.Time `json:"decisionTs"`
 	// Active is true while the rule is raising, false once it has resolved (a tombstone).
 	Active bool `json:"active"`
+
+	// At most one contributor carries each reference. They track the most recent
+	// accepted raise and the raise that wrote LastValue, independently. Older
+	// pods strip these optional keys on fold, so the fields become unknown.
+	DisplayRaise *contract.AlarmDisplaySource `json:"displayRaise,omitempty"`
+	DisplayValue *contract.AlarmDisplaySource `json:"displayValue,omitempty"`
 }
 
 // contributorSet is the in-memory contributor map keyed by composed rule id, reduced from and
