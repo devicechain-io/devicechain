@@ -79,6 +79,7 @@ type OwnerProcess struct {
 	boot     OwnerBoot
 	current  OwnerEndorsement
 	evidence []byte
+	issuer   ed25519.PublicKey // the registry key that signed evidence
 	task     *core.PeriodicTask
 }
 
@@ -206,7 +207,7 @@ func (p *OwnerProcess) exchange(ctx context.Context, client *http.Client, base, 
 		return err
 	}
 	p.mu.Lock()
-	p.boot, p.current, p.evidence = b, c, result.Endorsement
+	p.boot, p.current, p.evidence, p.issuer = b, c, result.Endorsement, result.Issuer
 	p.mu.Unlock()
 	return nil
 }
@@ -224,13 +225,19 @@ func (p *OwnerProcess) sameContainer(b OwnerBoot) bool {
 // Endorsement returns only public evidence. Availability does not authorize
 // any operation. The collector must still check the live boot.
 func (p *OwnerProcess) Endorsement(now time.Time) ([]byte, error) {
+	_, _, evidence, err := p.endorsed(now)
+	return evidence, err
+}
+
+// endorsed reads one consistent state, and only while the endorsement is current.
+func (p *OwnerProcess) endorsed(now time.Time) (OwnerBoot, ed25519.PublicKey, []byte, error) {
 	if p == nil {
-		return nil, ErrOwnerProof
+		return OwnerBoot{}, nil, nil, ErrOwnerProof
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if !p.current.valid(p.boot, now) {
-		return nil, ErrOwnerProof
+		return OwnerBoot{}, nil, nil, ErrOwnerProof
 	}
-	return bytes.Clone(p.evidence), nil
+	return p.boot, p.issuer, bytes.Clone(p.evidence), nil
 }
