@@ -5,12 +5,12 @@ order: 65
 
 ## en
 
-- **Fleet chart with `provider.enabled`: add the database CA first.** The provider now verifies the PostgreSQL server's certificate. Before you upgrade, add the CA certificate as `ca.crt` to the Secret named in `provider.databaseSecretName`. Without it the new pod does not start, and the previous pod keeps running. Other installations are not affected.
+- **Prepare the Fleet provider database Secret before upgrading.** If `provider.enabled` is set, create a new Secret with the database CA bundle as `ca.crt` and a `dsn` with `sslmode=verify-full`. Full server verification requires both the CA bundle and a hostname in the DSN that matches the server certificate. Point `provider.databaseSecretName` at the new Secret when you upgrade the chart. Keep the old Secret in place until the rollout finishes.
 
 ## es
 
-- **Chart de flota con `provider.enabled`: añade antes la CA de la base de datos.** El proveedor verifica ahora el certificado del servidor PostgreSQL. Antes de actualizar, añade el certificado de la CA como `ca.crt` al Secret indicado en `provider.databaseSecretName`. Sin él, el pod nuevo no arranca y el anterior sigue en funcionamiento. Las demás instalaciones no se ven afectadas.
+- **Prepara el Secret de la base de datos del proveedor de flota antes de actualizar.** Si `provider.enabled` está activado, crea un Secret nuevo con el paquete de certificados de CA de la base de datos en `ca.crt` y un `dsn` con `sslmode=verify-full`. La verificación completa del servidor requiere el paquete de CA y que el nombre de host del DSN coincida con el certificado del servidor. Configura `provider.databaseSecretName` para usar el nuevo Secret al actualizar el chart. Conserva el Secret anterior hasta que termine el despliegue.
 
 ## zh-CN
 
-- **启用了 `provider.enabled` 的设备群 Chart：请先添加数据库 CA 证书。** 提供商服务现在会验证 PostgreSQL 服务器的证书。升级前，请将 CA 证书以 `ca.crt` 为键添加到 `provider.databaseSecretName` 指定的 Secret 中。缺少该证书时，新 Pod 无法启动，旧 Pod 会继续运行。其他安装不受影响。
+- **升级前准备设备群提供商的数据库 Secret。** 如果启用了 `provider.enabled`，请创建一个新的 Secret，将数据库 CA 证书包存为 `ca.crt`，并在 `dsn` 中设置 `sslmode=verify-full`。完整验证服务器需要 CA 证书包，且 DSN 中的主机名须与服务器证书匹配。升级 Chart 时，将 `provider.databaseSecretName` 指向新的 Secret。请保留原 Secret，直到滚动升级完成。

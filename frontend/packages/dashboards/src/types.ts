@@ -723,6 +723,8 @@ export interface DashboardDefinition {
   slots?: Record<string, SlotDefinition>;
   // The board's time range (D-1). Optional: a board that names none draws the default hour.
   timeRange?: BoardTimeRange;
+  /** Optional presentation for the kiosk viewer. The authored board layout remains independent. */
+  broadcast?: import('./broadcast').BroadcastShow;
   // Set by the parser, NEVER stored: the schemaVersion of the document this definition was
   // converted from, when it was stored in an older format and its layout was mapped onto the
   // current grid approximately. An editor shows a "review the layout" notice while it is set;
