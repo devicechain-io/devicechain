@@ -126,6 +126,7 @@ var knownRefusalCodes = map[string]bool{
 	"INFERENCE_TIMED_OUT":                              true,
 	"INPUT_TOO_LARGE":                                  true,
 	"INTENT_ACTUATION_OFF":                             true,
+	"INTENT_DRAFT_AUTHORS_UNKNOWN":                     true,
 	"INTENT_REVIEW_CLOSED":                             true,
 	"INTENT_REVIEW_ROUND_MISMATCH":                     true,
 	"INTENT_VERSION_MISMATCH":                          true,
