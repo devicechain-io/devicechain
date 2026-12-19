@@ -329,7 +329,7 @@ func (api *Api) fleetStateSnapshotDevices(ctx context.Context, token string, vis
 //
 // A group over the snapshot ceiling is refused with TARGET_TOO_LARGE, never counted in part.
 func (api *Api) fleetStateGroupDevices(ctx context.Context, token string, pinned *int32, visit func([]fleetStateDevice) error) (sql.NullInt32, error) {
-	group, err := api.fleetSnapshotGroup(ctx, token)
+	group, err := fleetSnapshotGroup(api.RDB.DB(ctx), token)
 	if err != nil {
 		return sql.NullInt32{}, err
 	}

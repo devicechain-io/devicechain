@@ -184,9 +184,9 @@ func fleetSnapshotStoreContext(ctx context.Context) context.Context {
 // fleetSnapshotGroup reads the group to walk under the CALLER's context, so a member limited to
 // part of the tenant reaches only a group its scope names, and refuses a group that cannot be a
 // device target set.
-func (api *Api) fleetSnapshotGroup(ctx context.Context, token string) (*EntityGroup, error) {
+func fleetSnapshotGroup(db *gorm.DB, token string) (*EntityGroup, error) {
 	var group EntityGroup
-	err := api.RDB.DB(ctx).Where("token = ?", token).First(&group).Error
+	err := db.Where("token = ?", token).First(&group).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, fleetErr(string(RejectGroupNotFound), "entity group %q does not exist", token)
 	}
@@ -285,7 +285,7 @@ func (api *Api) CreateFleetTargetSnapshot(ctx context.Context, req *FleetTargetS
 		return done, err
 	}
 
-	group, err := api.fleetSnapshotGroup(ctx, groupToken)
+	group, err := fleetSnapshotGroup(api.RDB.DB(ctx), groupToken)
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +552,7 @@ func (api *Api) fleetSnapshotPage(ctx context.Context, tx *gorm.DB, snap *FleetT
 	if !snap.GroupVersion.Valid {
 		// A static group: the distinct devices its member edges name, by keyset on the
 		// device's row id. The identity is the device row's own (see staticGroupDevices).
-		members, err := staticGroupDevices(tx, &group, uint64(snap.WalkCursor), limit)
+		members, err := staticGroupDevices(tx, tx, &group, uint64(snap.WalkCursor), limit)
 		if err != nil {
 			return nil, err
 		}

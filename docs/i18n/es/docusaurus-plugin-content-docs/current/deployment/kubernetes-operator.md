@@ -490,7 +490,9 @@ capas rechazan esa edición:
 
 ### Referencias de políticas de recuperación {#recovery-references}
 
-El CRD de Instance instalado sirve `core.devicechain.io/v1` y `v1beta1`, usa `v1` para las escrituras nuevas, y el operador observa `v1`. Ambas versiones admiten los campos opcionales `spec.recovery.backupPolicyRef` y `spec.recovery.escrowPolicyRef`. Cada referencia tiene un `name` y una `version` que identifican una revisión de política. Los campos solo registran referencias. Instala el CRD de Instance actualizado y usa el `dcctl` de esta versión antes de definirlos: `dcctl` conserva el bloque cuando reescribe la declaración, pero el `dcctl` de la versión anterior rechaza las escrituras de la declaración, incluidas las del bootstrap y la actualización, cuando esta contiene `spec.recovery`.
+La versión `v1beta1` de Instance está obsoleta desde v2.0 y sigue disponible durante toda la serie v2.x. Usa `core.devicechain.io/v1` en los manifiestos de Instance. Kubernetes devuelve una advertencia de obsolescencia en las solicitudes a `v1beta1`. El operador observa `v1`, la única versión de almacenamiento.
+
+Ambas versiones admiten los campos opcionales `spec.recovery.backupPolicyRef` y `spec.recovery.escrowPolicyRef`. Cada referencia tiene un `name` y una `version` que identifican una revisión de política. Los campos solo registran referencias. Instala el CRD de Instance actualizado y usa el `dcctl` de esta versión antes de definirlos: `dcctl` conserva el bloque cuando reescribe la declaración, pero el `dcctl` de la versión anterior rechaza las escrituras de la declaración, incluidas las del bootstrap y la actualización, cuando esta contiene `spec.recovery`.
 
 ### Inventario del proveedor y planificación de adopción (Preview) {#provider-inventory}
 
