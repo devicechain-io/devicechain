@@ -285,12 +285,13 @@ assert_no_render_context_branches() {
       END { if (matches == 1 && line) print line }
     ' "$affinity_job")" || return 2
   fi
-  # ingress-handoff-guard.yaml reads live Ingress objects with lookup to refuse an upgrade that would
-  # delete them. It emits no resources, so no egress rule can sit behind it; offline renders see
-  # no objects and still render. TestTheChartRefusesToPruneLiveIngressesUnlessToldTo
-  # (deploy/charttest) renders it offline and against a live list.
+  # ingress-handoff-guard.yaml refuses an upgrade that would prune live Ingress objects. It emits no
+  # resources, so no egress rule can sit behind it, and an offline render sees no objects and renders
+  # (TestTheChartRefusesToPruneLiveIngressesUnlessToldTo, TestTheGuardListsIngressesOnlyOnAnUnacknowledgedUpgrade).
+  # Exactly its three lines that read the render context are exempt, each matched whole; any other
+  # use in that file, or any other file, still fails.
   hits="$(grep -rnE '\.Release\b|\.Capabilities\b|\blookup\b' "$chart_dir/templates/" |
-    grep -v '/ingress-handoff-guard\.yaml:' |
+    grep -vE '/ingress-handoff-guard\.yaml:[0-9]+:(\{\{- if and \.Release\.IsUpgrade \(not \.Values\.ingress\.removeLegacyRoutes\) -\}\}|\{\{- \$live := lookup "networking\.k8s\.io/v1" "Ingress" \(include "devicechain\.instanceNamespace" \.\) "" -\}\}|\{\{- if and \(eq \(get \$a "meta\.helm\.sh/release-name"\) \$\.Release\.Name\) \(eq \(get \$a "meta\.helm\.sh/release-namespace"\) \$\.Release\.Namespace\) -\}\})$' |
     grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)|\$copy := lookup "v1" "Secret" \$ns \$c\.name|\$mount := lookup "v1" "Secret" \$ns \$mountName|\$live := lookup "v1" "Secret" \$ns \$name) -\}\}$' || true)"
   if [ -n "$upgrade_line" ]; then
     hits="$(grep -vxF -- "$affinity_job:$upgrade_line:$upgrade_value" <<<"$hits" || true)"
@@ -596,6 +597,19 @@ self_test() {
     return 1
   fi
   echo "==> self-test: a render-context branch in any template is detected"
+
+  # Arm 7: the exemption is the guard's three lines, not its file. A fourth use of the render context
+  # in the same template is detected.
+  dir="$(tampered_chart '$a {{- if .Release.IsInstall }}{{- end -}}' templates/ingress-handoff-guard.yaml)"; record_tamper "$dir"
+  if ! grep -q 'Release.IsInstall' "$dir/templates/ingress-handoff-guard.yaml"; then
+    echo "SELF-TEST FAILED: the guard-file tamper did not take effect" >&2
+    return 1
+  fi
+  if run_against "$dir" > /dev/null 2>&1; then
+    echo "SELF-TEST FAILED: a render-context branch added to the exempt guard file was not detected" >&2
+    return 1
+  fi
+  echo "==> self-test: the guard's exemption does not cover its whole file"
 
   self_test_affinity_upgrade_exemption
 }

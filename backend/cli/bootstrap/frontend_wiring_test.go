@@ -329,8 +329,8 @@ func (f *fakeClusterPlanner) ShowPlanFile(context.Context, string, ...tfexec.Sho
 func newFakeCertDynamic(objs ...*unstructured.Unstructured) dynamic.Interface {
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{
-			certificateGVR: "CertificateList", gatewayGVR: "GatewayList", secretGVR: "SecretList"})
-	gvrOf := map[string]schema.GroupVersionResource{"Gateway": gatewayGVR, "Secret": secretGVR}
+			certificateGVR: "CertificateList", gatewayGVR: "GatewayList", secretGVR: "SecretList", httpRouteGVR: "HTTPRouteList"})
+	gvrOf := map[string]schema.GroupVersionResource{"Gateway": gatewayGVR, "Secret": secretGVR, "HTTPRoute": httpRouteGVR}
 	have := map[string]bool{}
 	// Created by hand: the tracker would guess "gatewaies" for a Gateway.
 	for _, o := range objs {

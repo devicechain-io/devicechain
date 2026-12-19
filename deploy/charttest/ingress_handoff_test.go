@@ -22,10 +22,17 @@ import (
 type ingressLister struct {
 	t     *testing.T
 	items []string
+	// forbidden answers every networking.k8s.io call with 403, as a release identity that may not
+	// list Ingress objects would be answered.
+	forbidden bool
 }
 
 func (l ingressLister) RoundTrip(req *http.Request) (*http.Response, error) {
 	status, body := http.StatusOK, ""
+	if l.forbidden && strings.HasPrefix(req.URL.Path, "/apis/networking.k8s.io") {
+		return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","code":403}`))}, nil
+	}
 	switch p := req.URL.Path; {
 	case p == "/api/v1":
 		body = `{"kind":"APIResourceList","groupVersion":"v1","resources":[{"name":"secrets","kind":"Secret","namespaced":true}]}`
@@ -55,6 +62,11 @@ func liveIngress(name, release, releaseNamespace string) string {
 
 func renderAgainstIngresses(t *testing.T, input string, live []string, offline bool) (map[string]string, error) {
 	t.Helper()
+	return renderIngressCase(t, input, live, offline, true, false)
+}
+
+func renderIngressCase(t *testing.T, input string, live []string, offline, upgrade, forbidden bool) (map[string]string, error) {
+	t.Helper()
 	ch, err := loader.LoadDir("../helm/devicechain")
 	if err != nil {
 		t.Fatal(err)
@@ -63,14 +75,14 @@ func renderAgainstIngresses(t *testing.T, input string, live []string, offline b
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := chartutil.ToRenderValues(ch, vals, chartutil.ReleaseOptions{Name: "test", Namespace: "default", IsUpgrade: true}, nil)
+	data, err := chartutil.ToRenderValues(ch, vals, chartutil.ReleaseOptions{Name: "test", Namespace: "default", IsUpgrade: upgrade}, nil)
 	if err != nil {
 		return nil, err
 	}
 	if offline {
 		return engine.Render(ch, data)
 	}
-	return engine.RenderWithClient(ch, data, &rest.Config{Host: "https://kubernetes.invalid", Transport: ingressLister{t: t, items: live}})
+	return engine.RenderWithClient(ch, data, &rest.Config{Host: "https://kubernetes.invalid", Transport: ingressLister{t: t, items: live, forbidden: forbidden}})
 }
 
 const handoffBase = "instance:\n  config:\n    infrastructure:\n      secrets:\n        rootKey: " + rootKeyFixture + "\n"
@@ -112,5 +124,47 @@ func TestTheChartRefusesToPruneLiveIngressesUnlessToldTo(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The guard reads Ingress objects only when it can matter: an upgrade that has not acknowledged the
+// removal. A fresh install, and an acknowledged upgrade, never list them, so an identity that
+// may not list Ingress objects can still install and can still run the checked drop.
+func TestTheGuardListsIngressesOnlyOnAnUnacknowledgedUpgrade(t *testing.T) {
+	ack := handoffBase + "ingress:\n  removeLegacyRoutes: true\n"
+	for _, tc := range []struct {
+		name    string
+		input   string
+		upgrade bool
+		reads   bool
+	}{
+		{"fresh install", handoffBase, false, false},
+		{"acknowledged upgrade", ack, true, false},
+		{"unacknowledged upgrade", handoffBase, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := renderIngressCase(t, tc.input, nil, false, tc.upgrade, true)
+			if tc.reads && err == nil {
+				t.Error("an unacknowledged upgrade did not read the Ingress objects (the permission is documented as required)")
+			}
+			if !tc.reads && err != nil {
+				t.Errorf("rendering read the Ingress objects although it need not: %v", err)
+			}
+		})
+	}
+}
+
+// The chart prints the live check an offline renderer (a GitOps controller that prunes) must run
+// before it syncs, because a chart cannot refuse what it cannot see.
+func TestTheNotesNameTheLiveCheckBeforeAPruningSync(t *testing.T) {
+	files, err := renderAgainstIngresses(t, handoffBase+"ingress:\n  enabled: true\n", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := files["devicechain/templates/NOTES.txt"]
+	for _, want := range []string{"kubectl -n dci-", "get ingress", "removeLegacyRoutes"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("NOTES lack %q:\n%s", want, notes)
+		}
 	}
 }

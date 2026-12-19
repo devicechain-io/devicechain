@@ -33,8 +33,9 @@ func readyGatewayCert(ns string) []gatewayCertVerdict {
 // stubGatewayCertificates swaps the cluster read for a fixed answer and records who was asked about.
 func stubGatewayCertificates(t *testing.T, vs []gatewayCertVerdict, err error) *[]string {
 	t.Helper()
-	prev := readGatewayCertificates
-	t.Cleanup(func() { readGatewayCertificates = prev })
+	prev, prevClass := readGatewayCertificates, readGatewayClass
+	t.Cleanup(func() { readGatewayCertificates, readGatewayClass = prev, prevClass })
+	readGatewayClass = func(context.Context, string, string) (string, error) { return "", nil }
 	var asked []string
 	readGatewayCertificates = func(_ context.Context, _, instance string) ([]gatewayCertVerdict, error) {
 		asked = append(asked, instance)
@@ -431,5 +432,145 @@ func TestTheDropWarnsWhenDNSStillReachesTheOldController(t *testing.T) {
 	}
 	if !strings.Contains(output, "still resolves to") {
 		t.Errorf("the drop did not warn about DNS:\n%s", output)
+	}
+}
+
+// programmed is a Gateway the controller reports Programmed, and acceptedRoute an HTTPRoute of the
+// instance a controller reports Accepted by it (or not).
+func programmed(g *unstructured.Unstructured) *unstructured.Unstructured {
+	_ = unstructured.SetNestedSlice(g.Object, []interface{}{map[string]interface{}{"type": "Programmed", "status": "True"}}, "status", "conditions")
+	return g
+}
+
+func routeObj(ns, name string, accepted bool) *unstructured.Unstructured {
+	status := "False"
+	if accepted {
+		status = "True"
+	}
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+		"metadata": map[string]interface{}{"name": name, "namespace": ns},
+		"status": map[string]interface{}{"parents": []interface{}{map[string]interface{}{
+			"parentRef":  map[string]interface{}{"name": instanceGatewayName},
+			"conditions": []interface{}{map[string]interface{}{"type": "Accepted", "status": status}},
+		}}},
+	}}
+}
+
+// A Ready certificate says nothing about whether the Gateway serves. The drop deletes the routes
+// that do, so the Gateway must be Programmed and every route of the instance Accepted by it.
+func TestTheDropNeedsAProgrammedGatewayWithAcceptedRoutes(t *testing.T) {
+	const ns = "dci-prod"
+	read := func(objs ...*unstructured.Unstructured) gatewayCertVerdict {
+		t.Helper()
+		vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(objs...), "prod")
+		if err != nil || len(vs) != 1 {
+			t.Fatalf("read: %v %+v", err, vs)
+		}
+		return vs[0]
+	}
+	gw := func() *unstructured.Unstructured { return gwObj(ns, nil, "") }
+	if v := read(programmed(gw()), routeObj(ns, "devicechain", true)); v.NotServing != "" {
+		t.Errorf("a Programmed Gateway with an Accepted route was judged not serving: %q", v.NotServing)
+	}
+	if v := read(gw(), routeObj(ns, "devicechain", true)); !strings.Contains(v.NotServing, "Programmed") {
+		t.Errorf("a Gateway that is not Programmed passed: %q", v.NotServing)
+	}
+	if v := read(programmed(gw()), routeObj(ns, "devicechain", true), routeObj(ns, "devicechain-api", false)); !strings.Contains(v.NotServing, "devicechain-api") {
+		t.Errorf("a route no controller accepted passed: %q", v.NotServing)
+	}
+	if v := read(programmed(gw())); !strings.Contains(v.NotServing, "no HTTPRoute") {
+		t.Errorf("a Gateway with no routes passed: %q", v.NotServing)
+	}
+
+	// The caller: the drop refuses on it, and on a target class that does not exist, judged on
+	// the values the upgrade will apply (an overlay may name another class than the live Gateway's).
+	prev := readFrontEndFacts
+	t.Cleanup(func() { readFrontEndFacts = prev })
+	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
+		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true},
+			InstanceHasIngress: true, InstanceHasGateway: true}, nil
+	}
+	stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true, NotServing: "the Gateway is not Programmed"}}, nil)
+	if err := settleFrontEnd(t.Context(), &State{Instance: "prod", DropLegacyIngress: true}); err == nil ||
+		!strings.Contains(err.Error(), "not Programmed") || !strings.Contains(err.Error(), "Nothing has been changed") {
+		t.Errorf("the drop went ahead over a Gateway that does not serve: %v", err)
+	}
+	stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true}}, nil)
+	var asked []string
+	readGatewayClass = func(_ context.Context, _, class string) (string, error) {
+		asked = append(asked, class)
+		if class == "gone" {
+			return "GatewayClass gone does not exist", nil
+		}
+		return "", nil
+	}
+	overlay := map[string]interface{}{"ingress": map[string]interface{}{"gateway": map[string]interface{}{"className": "gone"}}}
+	if err := settleFrontEnd(t.Context(), &State{Instance: "prod", DropLegacyIngress: true, ValuesOverlay: overlay}); err == nil ||
+		!strings.Contains(err.Error(), "GatewayClass gone") {
+		t.Errorf("the drop went ahead onto a class that does not exist: %v", err)
+	}
+	asked = nil
+	if err := settleFrontEnd(t.Context(), &State{Instance: "prod", DropLegacyIngress: true}); err != nil || !slices.Equal(asked, []string{"traefik"}) {
+		t.Errorf("the default class was refused or not the one asked about (%v): %v", asked, err)
+	}
+}
+
+// One short deadline bounds every lookup, and anything unresolved or unmatched is a warning: a
+// hostname that will not resolve, or an answer set that is not entirely the Gateway's.
+func TestTheDNSCheckIsBoundedAndWarnsOnAnythingUnmatched(t *testing.T) {
+	hang := func(ctx context.Context, _ string) ([]string, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	prev := dnsDeadline
+	dnsDeadline = 50 * time.Millisecond
+	t.Cleanup(func() { dnsDeadline = prev })
+	f := frontEndFacts{InstanceIngressAddresses: []string{"10.0.0.1"}, InstanceGatewayAddresses: []string{"10.0.0.2"}}
+	start := time.Now()
+	got := dnsHandoffWarning(t.Context(), "iot.example.com", f, hang)
+	if time.Since(start) > 2*time.Second || !strings.Contains(got, "cannot be checked") {
+		t.Errorf("a hanging resolver was not cut off with a warning (%v): %q", time.Since(start), got)
+	}
+	dnsDeadline = time.Second
+	for name, tc := range map[string]struct {
+		dns   map[string][]string
+		facts frontEndFacts
+		warn  string
+	}{
+		"one Gateway address and one stranger": {map[string][]string{"iot.example.com": {"10.0.0.2", "10.9.9.9"}}, f, "cannot confirm"},
+		"nginx hostname does not resolve": {map[string][]string{"iot.example.com": {"10.0.0.2"}},
+			frontEndFacts{InstanceIngressAddresses: []string{"old-lb.example.net"}, InstanceGatewayAddresses: []string{"10.0.0.2"}}, "old-lb.example.net"},
+		"gateway hostname does not resolve": {map[string][]string{"iot.example.com": {"10.0.0.2"}},
+			frontEndFacts{InstanceIngressAddresses: []string{"10.0.0.1"}, InstanceGatewayAddresses: []string{"10.0.0.2", "new-lb.example.net"}}, "new-lb.example.net"},
+		"every answer is the Gateway's": {map[string][]string{"iot.example.com": {"10.0.0.2"}}, f, ""},
+	} {
+		if got := dnsHandoffWarning(t.Context(), "iot.example.com", tc.facts, fixedLookup(tc.dns)); (tc.warn == "") != (got == "") ||
+			!strings.Contains(got, tc.warn) {
+			t.Errorf("%s: warning = %q, want %q", name, got, tc.warn)
+		}
+	}
+}
+
+// "Local" is decided by where the API server is, not by what the context is called: a remote
+// cluster that happens to have kind in its name is neither skipped by the DNS check nor handed
+// a local-only port-forward.
+func TestLocalIsDecidedByTheClustersRealExposure(t *testing.T) {
+	prev := kubeServerOf
+	t.Cleanup(func() { kubeServerOf = prev })
+	for name, tc := range map[string]struct {
+		ctx, server string
+		want        bool
+	}{
+		"kind on loopback":            {"kind-dev", "https://127.0.0.1:41234", true},
+		"docker desktop on localhost": {"docker-desktop", "https://localhost:6443", true},
+		"remote cluster named kind":   {"prod-kind-east", "https://10.1.2.3:6443", false},
+		"remote cluster, public name": {"kind-prod", "https://api.example.com", false},
+		"not local by name":           {"gke_p_z_c", "https://127.0.0.1:1", false},
+	} {
+		kubeServerOf = func(string) string { return tc.server }
+		if got := clusterIsLocal(tc.ctx); got != tc.want {
+			t.Errorf("%s: clusterIsLocal(%q on %s) = %v, want %v", name, tc.ctx, tc.server, got, tc.want)
+		}
 	}
 }

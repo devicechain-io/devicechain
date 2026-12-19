@@ -1196,6 +1196,9 @@ func TestANewKindInstanceBesideBothControllersIsNotGivenAnUnusableURL(t *testing
 	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
 		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true}}, nil
 	}
+	prevServer := kubeServerOf
+	t.Cleanup(func() { kubeServerOf = prevServer })
+	kubeServerOf = func(string) string { return "https://127.0.0.1:40000" }
 	st := &State{Instance: "dev", KubeContext: "kind-devicechain", Values: map[string]string{"ingressHost": "dev.local", "scheme": "https"}}
 	if err := settleFrontEnd(t.Context(), st); err != nil {
 		t.Fatal(err)
@@ -1220,5 +1223,33 @@ func TestANewKindInstanceBesideBothControllersIsNotGivenAnUnusableURL(t *testing
 	st2 := &State{Instance: "dev", KubeContext: "kind-devicechain"}
 	if err := settleFrontEnd(t.Context(), st2); err != nil || st2.GatewayNodePortOnly {
 		t.Errorf("Traefik alone: err=%v nodePortOnly=%v", err, st2.GatewayNodePortOnly)
+	}
+}
+
+// The deployed Helm manifest names the Ingress objects Helm will delete on the next upgrade. An
+// object it names is the instance's whatever its annotations say, so an edited or missing ownership
+// annotation cannot hide a route.
+func TestAnIngressNamedInTheDeployedManifestCountsWithoutItsAnnotations(t *testing.T) {
+	manifest := "---\n# Source: devicechain/templates/ingress.yaml\napiVersion: networking.k8s.io/v1\nkind: Ingress\n" +
+		"metadata:\n  name: devicechain\n  namespace: dci-alpha\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: x\n  namespace: dci-alpha\n" +
+		"---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: devicechain-upload\n"
+	got := ingressNamesInManifest(manifest, "dci-alpha")
+	if !slices.Equal(got, []string{"dci-alpha/devicechain", "dci-alpha/devicechain-upload"}) {
+		t.Fatalf("names = %v", got)
+	}
+	bare := classedIngress(InstanceNamespace("alpha"), "devicechain", "custom-class") // no Helm annotations at all
+	f := frontEndFactsFrom([]networkingv1.IngressClass{nginxClass()}, []networkingv1.Ingress{bare}, true, &instanceGatewayFact{}, "alpha", true)
+	if f.InstanceHasIngress {
+		t.Fatal("precondition: an unannotated Ingress is not the release's by annotation")
+	}
+	markManifestIngresses(&f, []networkingv1.Ingress{bare}, got)
+	if !f.InstanceHasIngress {
+		t.Error("an Ingress the deployed manifest names was missed because its annotations are gone")
+	}
+	other := classedIngress(InstanceNamespace("alpha"), "somebody-elses", nginxIngressClass)
+	g := frontEndFactsFrom(nil, nil, true, &instanceGatewayFact{}, "alpha", true)
+	markManifestIngresses(&g, []networkingv1.Ingress{other}, got)
+	if g.InstanceHasIngress {
+		t.Error("an Ingress the manifest does not name was counted")
 	}
 }

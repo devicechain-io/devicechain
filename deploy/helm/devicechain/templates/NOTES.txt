@@ -20,3 +20,15 @@ Single sign-on and the MCP authorization server are OFF on this instance.
 
 {{- end }}
 
+
+{{- /* The live check a renderer with no cluster cannot do for itself. */}}
+If an earlier release of this instance rendered Ingress objects and you apply this chart with a
+tool that prunes what the chart no longer renders (Argo CD with prune, Flux, Helm itself with a
+release that tracks them), the Ingress objects are deleted and the host stops answering unless it
+already answers through the Gateway. Before the sync, check what is live:
+
+  kubectl -n {{ include "devicechain.instanceNamespace" . }} get ingress
+
+If any is listed, finish the move first (see the cutover guide), or set
+ingress.removeLegacyRoutes=true once DNS points at the Gateway. This chart refuses to render
+over them when it can see the cluster; a renderer that cannot see it does not.

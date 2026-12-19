@@ -16,6 +16,10 @@ The chart no longer renders Ingress objects, and `--ingress-controller nginx` is
 - An instance whose Gateway is ready can take the v2.0 upgrade once `--drop-legacy-ingress` has removed its Ingress objects.
 - `--drop-legacy-ingress`, `dcctl install --remove-legacy-ingress` and `--aws-nlb nginx` are deprecated. They still work exactly as before, so an install that finished the move on v1.18 can still remove the old controller from v2.0.
 - Upgrading with Helm directly is guarded too: while the release still owns live Ingress objects, the chart refuses to render, because applying it would delete them. Finish the move first. To delete them on purpose, set `ingress.removeLegacyRoutes=true`; `--drop-legacy-ingress` sets it after its own checks.
+- **Before a pruning sync (Argo CD with prune, Flux, or any tool that renders without reading the cluster), run `kubectl -n dci-<instance> get ingress` yourself.** A chart cannot refuse what it cannot see: those tools render offline and the chart's guard sees nothing. If an Ingress object is listed, finish the move first. The chart prints this command in its notes. When Helm can read the cluster, an upgrade that has not set `ingress.removeLegacyRoutes` needs permission to `list` Ingress objects in the instance namespace; an install, and an upgrade that sets it, need none.
+- `dcctl` also counts every Ingress object the deployed Helm release names in its manifest, so an edited or missing ownership annotation cannot hide a route from it.
+- The drop needs more than a Ready certificate: the Gateway must be Programmed, every HTTPRoute of the instance Accepted, and the GatewayClass the upgrade will apply (`ingress.gateway.className` from your overlay, else `traefik`) must exist and be accepted. Its DNS check runs under one short deadline and warns on anything it cannot resolve or match; a local cluster is recognised by its API server being on the loopback, not by its context name.
+- `enable_ingress_nginx=true` is refused on a cluster that has no ingress-nginx release: the controller is only kept for an install that already runs it.
 :::
 
 What each command does to a cluster that still has `ingress-nginx`:

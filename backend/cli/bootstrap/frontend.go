@@ -25,7 +25,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/storage/driver"
+	"k8s.io/client-go/tools/clientcmd"
 	"net"
+	"net/url"
+	"sigs.k8s.io/yaml"
 	"slices"
 	"sort"
 	"strings"
@@ -400,7 +405,76 @@ var readFrontEndFacts = func(ctx context.Context, kubeContext, instance string) 
 			}
 		}
 	}
-	return frontEndFactsFrom(classes, ings, gcObj != nil, gw, instance, true), nil
+	f := frontEndFactsFrom(classes, ings, gcObj != nil, gw, instance, true)
+	if instance != "" {
+		// Helm deletes what the DEPLOYED manifest names, not what carries the ownership annotations,
+		// so an Ingress it names counts even when the annotations were edited or removed.
+		named, err := deployedIngressNames(ctx, kubeContext, instance)
+		if err != nil {
+			return frontEndFacts{}, err
+		}
+		markManifestIngresses(&f, ings, named)
+	}
+	return f, nil
+}
+
+// deployedIngressNames are the Ingress objects ("namespace/name") the instance's deployed Helm
+// release names in its manifest; none when it has no release yet. Indirected like the cluster reads.
+var deployedIngressNames = func(ctx context.Context, kubeContext, instance string) ([]string, error) {
+	cfg, err := helmActionConfig(kubeContext)
+	if err != nil {
+		return nil, fmt.Errorf("reading the instance's deployed release: %w", err)
+	}
+	rel, err := action.NewGet(cfg).Run(helmReleaseNameFor(instance))
+	if err == driver.ErrReleaseNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the instance's deployed release: %w", err)
+	}
+	return ingressNamesInManifest(rel.Manifest, InstanceNamespace(instance)), nil
+}
+
+// ingressNamesInManifest lists the Ingress objects a rendered manifest names, as "namespace/name"
+// (defaultNamespace for one that names none), sorted.
+func ingressNamesInManifest(manifest, defaultNamespace string) []string {
+	var names []string
+	for _, doc := range strings.Split(manifest, "\n---") {
+		var o struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+		}
+		if yaml.Unmarshal([]byte(doc), &o) != nil || o.Kind != "Ingress" || o.Metadata.Name == "" {
+			continue
+		}
+		ns := o.Metadata.Namespace
+		if ns == "" {
+			ns = defaultNamespace
+		}
+		names = append(names, ns+"/"+o.Metadata.Name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// markManifestIngresses counts every live Ingress the deployed manifest names as the instance's.
+func markManifestIngresses(f *frontEndFacts, live []networkingv1.Ingress, named []string) {
+	for _, ing := range live {
+		if !slices.Contains(named, ing.Namespace+"/"+ing.Name) {
+			continue
+		}
+		f.InstanceHasIngress = true
+		for _, lb := range ing.Status.LoadBalancer.Ingress {
+			for _, a := range []string{lb.IP, lb.Hostname} {
+				if a != "" && !slices.Contains(f.InstanceIngressAddresses, a) {
+					f.InstanceIngressAddresses = append(f.InstanceIngressAddresses, a)
+				}
+			}
+		}
+	}
 }
 
 // listIngressObjects reads every IngressClass and Ingress on the cluster.
@@ -472,7 +546,7 @@ func settleFrontEnd(ctx context.Context, st *State) error {
 			"this rehearsal assumes Traefik alone.", err))
 		facts = frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true}}
 	}
-	choice, err := chooseFrontEnd(facts, looksLocal(st.KubeContext), st.IngressControllerOverride, st.DropLegacyIngress, st.Instance)
+	choice, err := chooseFrontEnd(facts, clusterIsLocal(st.KubeContext), st.IngressControllerOverride, st.DropLegacyIngress, st.Instance)
 	if err != nil {
 		return err
 	}
@@ -482,7 +556,7 @@ func settleFrontEnd(ctx context.Context, st *State) error {
 		}
 		// Only now may the chart delete the Ingress objects: its own guard refuses without this.
 		st.LegacyRoutesChecked = true
-		if !looksLocal(st.KubeContext) {
+		if !clusterIsLocal(st.KubeContext) {
 			if w := dnsHandoffWarning(ctx, st.Values["ingressHost"], facts, resolveHost); w != "" {
 				out(ctx).println(color.YellowString("  warning: %s", w))
 			}
@@ -515,6 +589,10 @@ func dnsHandoffWarning(ctx context.Context, host string, f frontEndFacts, lookup
 	if host == "" {
 		return ""
 	}
+	// One short deadline for every lookup together: a resolver that hangs must not hold the upgrade.
+	ctx, cancel := context.WithTimeout(ctx, dnsDeadline)
+	defer cancel()
+	var unresolved []string
 	expand := func(addrs []string) map[string]bool {
 		set := map[string]bool{}
 		for _, a := range addrs {
@@ -522,10 +600,13 @@ func dnsHandoffWarning(ctx context.Context, host string, f frontEndFacts, lookup
 				set[a] = true
 				continue
 			}
-			if ips, err := lookup(ctx, a); err == nil {
-				for _, ip := range ips {
-					set[ip] = true
-				}
+			ips, err := lookup(ctx, a)
+			if err != nil || len(ips) == 0 {
+				unresolved = append(unresolved, a)
+				continue
+			}
+			for _, ip := range ips {
+				set[ip] = true
 			}
 		}
 		return set
@@ -536,23 +617,62 @@ func dnsHandoffWarning(ctx context.Context, host string, f frontEndFacts, lookup
 			"it, so be sure DNS already points at Traefik.", host, err)
 	}
 	gw, ing := expand(f.InstanceGatewayAddresses), expand(f.InstanceIngressAddresses)
-	var toGateway, toIngress bool
+	var toIngress bool
+	var strangers []string
 	for _, ip := range now {
-		toGateway = toGateway || gw[ip]
 		toIngress = toIngress || ing[ip]
+		if !gw[ip] {
+			strangers = append(strangers, ip)
+		}
 	}
 	switch {
 	case toIngress:
 		return fmt.Sprintf("%s still resolves to %s, an address of the ingress-nginx that serves it today. Dropping the Ingress objects "+
 			"stops it answering for clients that resolve it there; move DNS to Traefik first (the Gateway reports %s).",
 			host, strings.Join(now, ", "), strings.Join(f.InstanceGatewayAddresses, ", "))
-	case toGateway:
-		return ""
-	default:
+	case len(unresolved) > 0:
+		return fmt.Sprintf("this run cannot confirm where DNS for %s points: %s did not resolve within %s. "+
+			"Dropping the Ingress objects stops ingress-nginx serving it, so check before you continue.",
+			host, strings.Join(unresolved, ", "), dnsDeadline)
+	case len(strangers) > 0 || len(gw) == 0:
 		return fmt.Sprintf("this run cannot confirm that DNS for %s points at Traefik: it resolves to %s, and the Gateway reports %s. "+
 			"Dropping the Ingress objects stops ingress-nginx serving it, so check before you continue.",
 			host, strings.Join(now, ", "), strings.Join(f.InstanceGatewayAddresses, ", "))
 	}
+	return ""
+}
+
+// dnsDeadline bounds all the lookups of the handoff warning together.
+var dnsDeadline = 5 * time.Second
+
+// kubeServerOf is the API server address of a kube context ("" when it cannot be read).
+// Indirected so a test needs no kubeconfig.
+var kubeServerOf = func(kubeContext string) string {
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: kubeContext}).ClientConfig()
+	if err != nil {
+		return ""
+	}
+	return cfg.Host
+}
+
+// clusterIsLocal is whether the cluster is one this machine's own ports reach: it has a
+// local-cluster context name AND its API server is on the loopback. A remote cluster with kind in
+// its context name is not local, and neither does the name alone make one.
+func clusterIsLocal(kubeContext string) bool {
+	if !looksLocal(kubeContext) {
+		return false
+	}
+	u, err := url.Parse(kubeServerOf(kubeContext))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	h := u.Hostname()
+	if h == "localhost" || h == "host.docker.internal" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 // refuseDropWithoutGatewayCertificate is the precondition of --drop-legacy-ingress: dropping the
@@ -570,6 +690,26 @@ func refuseDropWithoutGatewayCertificate(ctx context.Context, st *State) error {
 			return nil
 		}
 		return err
+	}
+	var notServing []string
+	for _, v := range vs {
+		if v.Gateway && v.NotServing != "" {
+			notServing = append(notServing, fmt.Sprintf("%s: %s", v.Namespace, v.NotServing))
+		}
+	}
+	class := targetGatewayClass(st)
+	if why, cerr := readGatewayClass(ctx, st.KubeContext, class); cerr != nil {
+		if !st.DryRun {
+			return cerr
+		}
+		out(ctx).println(color.YellowString("  warning: could not read GatewayClass %s (%v); this rehearsal cannot check it.", class, cerr))
+	} else if why != "" {
+		notServing = append(notServing, why+" (the class this upgrade will apply)")
+	}
+	if len(notServing) > 0 {
+		return fmt.Errorf("--drop-legacy-ingress stops rendering the Ingress objects that serve this instance's host, but its Gateway "+
+			"would not serve it:\n  %s\nWait for the controller to program the Gateway and accept the routes, or fix the class, "+
+			"then run it again. Nothing has been changed", strings.Join(notServing, "\n  "))
 	}
 	var supplied []string
 	for _, v := range vs {
@@ -1145,6 +1285,9 @@ type gatewayCertVerdict struct {
 	SuppliedSecret  string
 	SuppliedMissing bool
 	SuppliedWhy     string
+	// NotServing is why the Gateway does not serve yet ("" when it does): it is not Programmed, or an
+	// HTTPRoute of the instance is not Accepted by it, or it has none. Read for one instance only.
+	NotServing string
 }
 
 // readGatewayCertificates reads the Gateway certificate verdict of one instance, or of every
@@ -1225,9 +1368,105 @@ func gatewayCertificatesFrom(ctx context.Context, dyn dynamic.Interface, instanc
 				return nil, fmt.Errorf("listing Certificates in %s: %w", v.Namespace, err)
 			}
 		}
+		if instance != "" {
+			why, err := gatewayNotServing(ctx, dyn, g)
+			if err != nil {
+				return nil, err
+			}
+			v.NotServing = why
+		}
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// conditionTrue is whether a status condition list holds a condition of this type with status True.
+func conditionTrue(conds []interface{}, typ string) bool {
+	for _, c := range conds {
+		if cm, ok := c.(map[string]interface{}); ok && cm["type"] == typ && cm["status"] == "True" {
+			return true
+		}
+	}
+	return false
+}
+
+// gatewayNotServing says why an instance's Gateway would not serve its host once the Ingress objects
+// are gone, or "". A Ready certificate says nothing about that: the Gateway has to be Programmed by
+// the controller, and every HTTPRoute of the instance Accepted by it.
+func gatewayNotServing(ctx context.Context, dyn dynamic.Interface, g *unstructured.Unstructured) (string, error) {
+	conds, _, _ := unstructured.NestedSlice(g.Object, "status", "conditions")
+	if !conditionTrue(conds, "Programmed") {
+		return fmt.Sprintf("the Gateway %s is not Programmed: no controller is serving it", g.GetName()), nil
+	}
+	routes, err := dyn.Resource(httpRouteGVR).Namespace(g.GetNamespace()).List(ctx, metav1.ListOptions{})
+	switch {
+	case err == nil:
+	case apierrors.IsNotFound(err), meta.IsNoMatchError(err):
+		return "the HTTPRoute API is not installed on this cluster", nil
+	default:
+		return "", fmt.Errorf("listing HTTPRoutes in %s: %w", g.GetNamespace(), err)
+	}
+	if len(routes.Items) == 0 {
+		return "the instance has no HTTPRoute for its host", nil
+	}
+	var rejected []string
+	for _, r := range routes.Items {
+		parents, _, _ := unstructured.NestedSlice(r.Object, "status", "parents")
+		accepted := false
+		for _, p := range parents {
+			pm, ok := p.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if name, _, _ := unstructured.NestedString(pm, "parentRef", "name"); name != g.GetName() {
+				continue
+			}
+			pc, _, _ := unstructured.NestedSlice(pm, "conditions")
+			accepted = accepted || conditionTrue(pc, "Accepted")
+		}
+		if !accepted {
+			rejected = append(rejected, r.GetName())
+		}
+	}
+	if len(rejected) > 0 {
+		sort.Strings(rejected)
+		return "HTTPRoute " + strings.Join(rejected, ", ") + " is not Accepted by the Gateway", nil
+	}
+	return "", nil
+}
+
+// readGatewayClass says why the GatewayClass the upgrade will apply cannot serve ("" when it can):
+// it does not exist, or its controller has not accepted it. Indirected like the other cluster reads.
+var readGatewayClass = func(ctx context.Context, kubeContext, class string) (string, error) {
+	dyn, _, _, err := kubeClients(kubeContext)
+	if err != nil {
+		return "", fmt.Errorf("connecting to the cluster to read GatewayClass %s: %w", class, err)
+	}
+	obj, err := getGatewayAPIObject(ctx, dyn, gatewayClassGVR, "", class)
+	if err != nil {
+		return "", fmt.Errorf("reading GatewayClass %s: %w", class, err)
+	}
+	if obj == nil {
+		return fmt.Sprintf("GatewayClass %s does not exist", class), nil
+	}
+	conds, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+	for _, c := range conds {
+		if cm, ok := c.(map[string]interface{}); ok && cm["type"] == "Accepted" && cm["status"] == "False" {
+			return fmt.Sprintf("GatewayClass %s is not accepted by its controller", class), nil
+		}
+	}
+	return "", nil
+}
+
+// targetGatewayClass is the GatewayClass the Gateway of this run will name: the overlay's
+// ingress.gateway.className when it sets one, else the chart's default.
+func targetGatewayClass(st *State) string {
+	if v, ok := lookupPath(st.ValuesOverlay, []string{"ingress", "gateway", "className"}); ok {
+		if name := strings.TrimSpace(fmt.Sprint(v)); name != "" {
+			return name
+		}
+	}
+	return traefikGatewayClass
 }
 
 // refuseUnlessGatewayCertificatesReady is the precondition of making the Gateway the only front

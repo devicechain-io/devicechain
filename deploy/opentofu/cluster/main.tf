@@ -871,6 +871,27 @@ resource "terraform_data" "ingress_nginx_removal_guard" {
   }
 }
 
+# ingress-nginx is only kept so an install that already runs it can be moved off it and then remove
+# it. Turning it on where this root has never installed it would add a controller that no instance
+# of this release is served through. Same probe as the removal guard above: the Helm release record
+# in the controller's namespace. A cluster that has the release (an earlier apply of this root
+# installed it) passes, and so does any apply that leaves the module off.
+resource "terraform_data" "ingress_nginx_first_enable_guard" {
+  input = [var.enable_ingress_nginx, local.ingress_nginx_installed]
+
+  lifecycle {
+    precondition {
+      condition     = !var.enable_ingress_nginx || local.ingress_nginx_installed
+      error_message = <<-EOT
+        enable_ingress_nginx = true would install ingress-nginx on a cluster that has no
+        ingress-nginx release in namespace ${var.ingress_nginx_namespace}. This release no longer installs it: instances are
+        served through Traefik and the Gateway API. Leave enable_ingress_nginx = false (the default). An existing
+        installation keeps its controller as it is, until it is removed with allow_ingress_nginx_removal = true.
+      EOT
+    }
+  }
+}
+
 # Two controllers cannot both hold a node's host ports. Refused here, at PLAN time, rather
 # than discovered as a Pending pod and an apply that times out.
 resource "terraform_data" "host_port_exclusive" {
