@@ -166,7 +166,6 @@ const FLEET_MAX_AGE = {
   max: 604800,
   labelId: 'widgetLabelFleetMaxAge',
   helpId: 'widgetHintFleetMaxAge',
-  fleet: 'only',
 } as const satisfies RuntimeOptionSpec;
 
 const UNIT = {
@@ -307,8 +306,6 @@ const SELECTION_TARGET = {
 
 const VERSION = '1.0.0';
 const ALL_SELECTORS = ['device', 'anchor', 'slot'] as const;
-// A stat card also totals a fleet: a group, device type or customer, read as one total.
-const STAT_SELECTORS = ['device', 'slot', 'fleet'] as const;
 // A telemetry widget that shows readings keyed by measurement name shows ONE device: bound to a group,
 // two devices reporting the same name would overwrite each other in it. Only the fleet widgets (the
 // fleet table, a bar chart with one bar per device) take a group, and the runtime refuses a group
@@ -1333,7 +1330,7 @@ export const builtinWidgetDescriptors = {
     optionsVersion: 1,
     display: { title: 'Stat card', category: 'Telemetry', titleId: 'widgetTypeStatCard', categoryId: 'widgetCategoryTelemetry' },
     channel: 'aggregate',
-    datasource: { mode: 'required', selectors: STAT_SELECTORS },
+    datasource: { mode: 'required', selectors: ONE_DEVICE },
     binding: { windowSeconds: { option: 'windowSeconds' } },
     options: {
       title: TITLE_OR_MEASUREMENT,
@@ -1361,19 +1358,56 @@ export const builtinWidgetDescriptors = {
         kind: 'boolean',
         labelId: 'widgetLabelSparkline',
         helpId: 'widgetHintSparkline',
-        fleet: 'inactive',
       },
-      windowSeconds: { ...WINDOW_SECONDS, fleet: 'inactive' },
-      exactSeed: { ...EXACT_SEED, fleet: 'inactive' },
-      previousPeriodDelta: { ...PREVIOUS_PERIOD, fleet: 'inactive' },
-      bucketResolution: { ...BUCKET_RESOLUTION, fleet: 'inactive' },
-      openBoard: { ...BOARD_LINK_OPTIONS.openBoard, fleet: 'inactive' },
-      openBoardSlot: { ...BOARD_LINK_OPTIONS.openBoardSlot, fleet: 'inactive' },
-      selectionTarget: { ...SELECTION_TARGET, fleet: 'inactive' },
-      fleetMaxAgeSeconds: FLEET_MAX_AGE,
+      windowSeconds: WINDOW_SECONDS,
+      exactSeed: EXACT_SEED,
+      previousPeriodDelta: PREVIOUS_PERIOD,
+      bucketResolution: BUCKET_RESOLUTION,
+      ...BOARD_LINK_OPTIONS,
+      selectionTarget: SELECTION_TARGET,
     },
     defaults: { title: 'Stat card' },
     interactions: { selection: true },
+    layout: { defaultSpan: { cols: 3, rows: 3 }, minSpan: { cols: 3, rows: 2 }, maxSpan: { cols: 6, rows: 4 } },
+  }),
+
+  // A fleet total is a widget of its own, not a mode of the stat card: a viewer that predates it
+  // finds no such type in its catalog and shows the unsupported-widget placeholder, in the live
+  // viewer and in the synthetic preview alike, where a card that merely carried a different data
+  // source would be drawn as a single device's reading.
+  'fleet-total': defineRuntimeDescriptor({
+    id: 'fleet-total',
+    version: VERSION,
+    sdkApiVersion: 1,
+    optionsVersion: 1,
+    display: { title: 'Fleet total', category: 'Telemetry', titleId: 'widgetTypeFleetTotal', categoryId: 'widgetCategoryTelemetry' },
+    channel: 'aggregate',
+    datasource: { mode: 'required', selectors: ['fleet'] },
+    binding: {},
+    options: {
+      title: TITLE_OR_MEASUREMENT,
+      measurement: MEASUREMENT,
+      stat: {
+        kind: 'enum',
+        values: ['sum', 'avg', 'min', 'max', 'count'],
+        labelId: 'widgetLabelStat',
+        helpId: 'widgetHintFleetStat',
+        valueLabelIds: {
+          sum: 'widgetStatSum',
+          avg: 'widgetStatAvg',
+          min: 'widgetStatMin',
+          max: 'widgetStatMax',
+          count: 'widgetStatCount',
+        },
+        placeholderId: 'widgetPlaceholderDefault',
+      },
+      precision: PRECISION,
+      thresholds: THRESHOLDS,
+      showBandLabel: SHOW_BAND_LABEL,
+      fleetMaxAgeSeconds: FLEET_MAX_AGE,
+    },
+    defaults: { title: 'Fleet total' },
+    interactions: {},
     layout: { defaultSpan: { cols: 3, rows: 3 }, minSpan: { cols: 3, rows: 2 }, maxSpan: { cols: 6, rows: 4 } },
   }),
 

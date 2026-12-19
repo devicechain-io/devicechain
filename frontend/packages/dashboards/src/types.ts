@@ -142,10 +142,10 @@ export interface UnboundSelector {
 // latest reading). It is read by the hub's fleetLatest, never streamed and never resolved to
 // devices in the browser, so it has no per-device samples, no history and no live feed.
 //
-// 🔴 A viewer that predates this kind stops at the hub's "selector kind is not supported" error and
-// shows it: an older build never reads the card as a single device's, so it can never show a wrong
-// number for it. That is why the fleet source is a selector kind of its own, not an option on a
-// device selector. A public share link refuses it when the link is created.
+// Only the fleet-total widget takes it. 🔴 That is a widget TYPE of its own, not a mode of the stat
+// card: a viewer that predates it has no such type in its catalog and shows the unsupported-widget
+// placeholder, live and in the synthetic preview, so it can never draw a single device's reading
+// (or a made-up one) for a fleet. A public share link refuses it when the link is created.
 export type FleetTargetKind = 'group' | 'deviceType' | 'customer';
 
 export interface FleetTarget {
@@ -156,7 +156,7 @@ export interface FleetTarget {
 export interface FleetSelector {
   kind: 'fleet';
   target: FleetTarget;
-  // The one measurement totalled (the card's own `measurement` option, when set, names it instead).
+  // The one measurement totalled (the widget's own `measurement` option, when set, names it instead).
   measurements: string[];
   location?: undefined;
 }
@@ -204,6 +204,7 @@ export const WIDGET_TYPES = [
   'command-slider',
   'command-toggle',
   'stat-card',
+  'fleet-total',
   'bar-chart',
   'pie-chart',
   'fleet-table',

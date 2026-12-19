@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The words a fleet total (a stat card over a group, device type or customer) says itself: its
+// The words a fleet total (a measurement over a group, device type or customer) says itself: its
 // statistics, how many devices stand behind the figure, and one plain sentence for every refusal
 // the server can give instead of a total. The widget packages carry no i18n runtime, so this is the
 // one small per-language table (modelled on aggregate-strings.ts). Option labels are translated in
@@ -14,7 +14,7 @@ import type { FleetRefusalCode } from '@devicechain/dashboards';
 export const FLEET_STATS = ['sum', 'avg', 'min', 'max', 'count'] as const;
 export type FleetStat = (typeof FLEET_STATS)[number];
 
-export interface FleetStatStrings {
+export interface FleetTotalStrings {
   stats: Record<FleetStat, string>;
   loading: string;
   // The card is not set up: no target, no measurement.
@@ -26,15 +26,17 @@ export interface FleetStatStrings {
   // Nothing in the target reports a usable reading; never a zero.
   noData: string;
   noDevices: string;
-  // "48 of 50 devices", then the part that is missing.
+  // "48 devices": said when every visible device contributes.
   devices: (n: number) => string;
+  // "48 of 50 devices, 2 stale": said when some visible device does not contribute. The one place the
+  // device count is said; the figure's caption never repeats it.
   coverage: (contributing: number, visible: number, stale: number, missing: number) => string;
   // The last total is still shown, and this says why it is not newer.
   keptTotal: string;
   refusal: Record<FleetRefusalCode, string>;
 }
 
-const EN: FleetStatStrings = {
+const EN: FleetTotalStrings = {
   stats: { sum: 'Sum', avg: 'Average', min: 'Minimum', max: 'Maximum', count: 'Devices reporting' },
   loading: 'Loading',
   incomplete: 'Choose a group, device type or customer and a measurement for this card',
@@ -58,10 +60,11 @@ const EN: FleetStatStrings = {
     FORBIDDEN: 'You do not have access to these devices’ readings',
     UNSUPPORTED_SERVER: 'This platform version cannot total a fleet yet',
     UNAVAILABLE: 'The total could not be read. This card will try again shortly',
+    CANCELLED: 'The total was not read',
   },
 };
 
-const ES: FleetStatStrings = {
+const ES: FleetTotalStrings = {
   stats: { sum: 'Suma', avg: 'Promedio', min: 'Mínimo', max: 'Máximo', count: 'Dispositivos con lectura' },
   loading: 'Cargando',
   incomplete: 'Elija un grupo, un tipo de dispositivo o un cliente y una medición para esta tarjeta',
@@ -85,10 +88,11 @@ const ES: FleetStatStrings = {
     FORBIDDEN: 'No tiene acceso a las lecturas de estos dispositivos',
     UNSUPPORTED_SERVER: 'Esta versión de la plataforma aún no puede totalizar una flota',
     UNAVAILABLE: 'No se pudo leer el total. Esta tarjeta lo intentará de nuevo en breve',
+    CANCELLED: 'No se leyó el total',
   },
 };
 
-const ZH: FleetStatStrings = {
+const ZH: FleetTotalStrings = {
   stats: { sum: '总和', avg: '平均值', min: '最小值', max: '最大值', count: '有读数的设备' },
   loading: '正在加载',
   incomplete: '请为此卡片选择设备组、设备类型或客户，以及测量项',
@@ -111,11 +115,12 @@ const ZH: FleetStatStrings = {
     FORBIDDEN: '您无权查看这些设备的读数',
     UNSUPPORTED_SERVER: '此平台版本暂不支持汇总设备群',
     UNAVAILABLE: '无法读取总计。此卡片稍后会重试',
+    CANCELLED: '未读取总计',
   },
 };
 
 // German is kept beside the others, as in aggregate-strings.ts.
-const DE: FleetStatStrings = {
+const DE: FleetTotalStrings = {
   stats: { sum: 'Summe', avg: 'Durchschnitt', min: 'Minimum', max: 'Maximum', count: 'Meldende Geräte' },
   loading: 'Wird geladen',
   incomplete: 'Wählen Sie für diese Karte eine Gruppe, einen Gerätetyp oder einen Kunden und eine Messgröße',
@@ -139,10 +144,17 @@ const DE: FleetStatStrings = {
     FORBIDDEN: 'Sie haben keinen Zugriff auf die Messwerte dieser Geräte',
     UNSUPPORTED_SERVER: 'Diese Plattformversion kann noch keine Flotte zusammenfassen',
     UNAVAILABLE: 'Die Summe konnte nicht gelesen werden. Diese Karte versucht es gleich erneut',
+    CANCELLED: 'Die Summe wurde nicht gelesen',
   },
 };
 
-export function fleetStatStrings(locale: string | undefined = viewerLocale()): FleetStatStrings {
+export function fleetTotalStrings(locale: string | undefined = viewerLocale()): FleetTotalStrings {
   const language = locale?.toLowerCase().split('-')[0];
   return language === 'de' ? DE : language === 'es' ? ES : language === 'zh' ? ZH : EN;
+}
+
+// The one line that says how many devices stand behind the figure: "48 devices" when it is every
+// visible device, "48 of 50 devices, 2 stale" when it is not.
+export function coverageLine(strings: FleetTotalStrings, c: { visibleMembers: number; contributing: number; stale: number; missing: number }): string {
+  return c.stale === 0 && c.missing === 0 && c.contributing === c.visibleMembers ? strings.devices(c.contributing) : strings.coverage(c.contributing, c.visibleMembers, c.stale, c.missing);
 }

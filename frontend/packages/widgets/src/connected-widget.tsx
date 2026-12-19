@@ -73,7 +73,7 @@ import { usePeriodDelta } from './period-delta';
 import type { GroupedAlarmProps } from './widgets/alarm-grouped';
 import type { EventMarkersFeedProps } from './event-markers-feed';
 import type { FleetFeedProps } from './fleet-feed';
-import type { FleetStatFeedProps } from './fleet-stat-feed';
+import type { FleetTotalFeedProps } from './fleet-total-feed';
 import type { HistoryFeedProps } from './history-feed';
 import type { PresenceFeedProps } from './presence-feed';
 import { narrowActions, narrowCandidates, narrowSelect } from './widget-host';
@@ -189,7 +189,12 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
 // a table of today's active alarms under "Fixed window: yesterday 02:00-04:00" would otherwise
 // read as the alarms that were active then.
 function showsCurrentStateOnly(descriptor: WidgetDescriptor): boolean {
-  return descriptor.channel === 'alarm' || descriptor.channel === 'location' || presenceMode(descriptor);
+  return descriptor.channel === 'alarm' || descriptor.channel === 'location' || presenceMode(descriptor) || readsFleetTotal(descriptor);
+}
+
+// A fleet total is the latest reading of each device now: it has no figure for a past window.
+function readsFleetTotal(descriptor: WidgetDescriptor): boolean {
+  return (descriptor.datasource as { selectors?: readonly string[] }).selectors?.includes('fleet') === true;
 }
 
 function CurrentStateBadge({ children }: { children: ReactNode }) {
@@ -497,13 +502,13 @@ const EventMarkersFeed = lazyChunk<typeof import('./event-markers-feed')>(() => 
 // the widget's containment, which shows the failure, and its Reset fetches it again.
 const AggregateFeed = lazyChunk<typeof import('./aggregate-feed')>(() => import('./aggregate-feed')).component<never, AggregateFeedProps>('default');
 
-// The fleet stat feed (fleet-stat-feed.tsx): a board with no fleet card never downloads it.
-const FleetStatFeed = lazyChunk<typeof import('./fleet-stat-feed')>(() => import('./fleet-stat-feed')).component<never, FleetStatFeedProps>('default', undefined, ChunkLoadingFrame);
+// The fleet total feed (fleet-total-feed.tsx): a board with no fleet total never downloads it.
+const FleetTotalFeed = lazyChunk<typeof import('./fleet-total-feed')>(() => import('./fleet-total-feed')).component<never, FleetTotalFeedProps>('default', undefined, ChunkLoadingFrame);
 
 function AggregateConnectedWidget(channel: ChannelProps) {
   // A widget that declares a fleet datasource reads one total over a target's devices, not a stream.
   if (channel.widget.datasource?.kind === 'fleet' && (channel.descriptor.datasource as { selectors?: readonly string[] }).selectors?.includes('fleet')) {
-    return <FleetStatFeed hub={channel.hub} widget={channel.widget} descriptor={channel.descriptor} Component={channel.Component} actions={channel.actions} />;
+    return <FleetTotalFeed hub={channel.hub} widget={channel.widget} descriptor={channel.descriptor} Component={channel.Component} actions={channel.actions} />;
   }
   // An aggregate names one device's measurements, so a group is refused as above.
   const props = { ...channel, ErrorFrame: WidgetErrorFrame };

@@ -143,6 +143,12 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 		}
 		seenIDs[w.ID] = true
 		if !shareWidgetTypes[w.Type] {
+			if w.Type == "fleet-total" {
+				// Said in its own words: a fleet total is the total over the devices the VIEWER may see,
+				// and a public link has no viewer. It stays out of the allow-list by name, so it is
+				// refused for this reason and never by the general one.
+				return nil, nil, shareRefusal("widget %q is a fleet total, which totals what a signed-in viewer may see and so cannot be shown on a public link", w.ID)
+			}
 			return nil, nil, shareRefusal("widget %q is a %q, which a public link cannot show", w.ID, w.Type)
 		}
 		out := shareWidget{ID: w.ID, Type: w.Type, Layout: map[string]shareBox{}, Series: []string{}}

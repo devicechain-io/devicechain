@@ -130,14 +130,7 @@ export function WidgetOptionFields({
   ctx: OptionFieldContext;
   leading: boolean;
 }) {
-  const { t } = useTranslation('dashboards');
   const fields = optionFieldsFor(ctx.descriptor).filter((f) => f.leading === leading);
-  // A widget whose datasource is a FLEET total has no trend, period comparison, span or drill into
-  // one device: the options that author those stay visible but off, with a sentence saying why,
-  // so none is accepted and then ignored.
-  const fleetMode = ctx.widget.datasource?.kind === 'fleet';
-  const offInFleet = (field: OptionField) =>
-    fleetMode && (field.kind === 'schema' ? [field.key] : field.keys).some((key) => ctx.descriptor.options[key]?.fleet === 'inactive');
   const unavailable = new Set(Object.entries(ctx.descriptor.options).flatMap(([key, spec]) => {
     const choice = ctx.widget.options?.[key];
     return spec.kind === 'enum' && typeof choice === 'string' && spec.values.includes(choice)
@@ -152,14 +145,7 @@ export function WidgetOptionFields({
         <div key={field.id} data-testid={`widget-option-field-${field.id}`}>
           {unavailable.has(field.id)
             ? <fieldset disabled className="opacity-60"><OptionFieldControl field={field} ctx={ctx} /></fieldset>
-            : offInFleet(field)
-              ? (
-                <>
-                  <fieldset disabled className="opacity-60" data-fleet-off=""><OptionFieldControl field={field} ctx={ctx} /></fieldset>
-                  <p className="mt-1 text-xs text-muted-foreground">{t('widgetFleetOptionOff')}</p>
-                </>
-              )
-              : <OptionFieldControl field={field} ctx={ctx} />}
+            : <OptionFieldControl field={field} ctx={ctx} />}
         </div>
       ))}
     </>

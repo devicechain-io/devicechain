@@ -80,6 +80,7 @@ const WIDGET_SOURCES: Record<WidgetType, string> = {
   'command-slider': 'widgets/command-slider.tsx',
   'command-toggle': 'widgets/command-toggle.tsx',
   'stat-card': 'widgets/stat-card.tsx',
+  'fleet-total': 'widgets/fleet-total.tsx',
   'bar-chart': 'widgets/bar-chart.tsx',
   'pie-chart': 'widgets/pie-chart.tsx',
   'fleet-table': 'widgets/fleet-table.tsx',
@@ -115,10 +116,9 @@ const SHARED_SOURCES = [
   // The fleet feed reads the per-device bar chart's `measurement` (what its seed must find) and
   // the title of the pane it shows a one-device widget bound to a group.
   'fleet-feed.tsx',
-  // A stat card whose datasource is a fleet reads its target, measurement and maximum age here, and
-  // draws them in its own file (a card of its own, with none of the single-device options).
-  'fleet-stat-model.ts',
-  'widgets/fleet-stat-card.tsx',
+  // The fleet total's request (target, measurement, maximum age) and statistic are read here, apart
+  // from the card that draws them.
+  'fleet-total-model.ts',
   // The aggregate feed reads the stat card's `sparkline`, to ask for the trend's buckets.
   'aggregate-feed.tsx',
   'reading-options.ts',
@@ -166,9 +166,8 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   actualMeasurement: ['command-button', 'command-slider', 'command-toggle'],
   timeBrush: ['timeseries-chart'],
   // binding-policy.ts: a stat card showing the latest reading takes the stored history as a seed.
-  stat: ['stat-card'],
-  fleetMaxAgeSeconds: ['stat-card'],
-  showBandLabel: ['stat-card'],
+  stat: ['stat-card', 'fleet-total'],
+  fleetMaxAgeSeconds: ['fleet-total'],
   // binding-policy.ts and event-markers-feed.tsx read which markers the timeseries chart draws.
   markAlarms: ['timeseries-chart'],
   markAlarmsScope: ['timeseries-chart'],
@@ -176,8 +175,8 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   // compare-feed.tsx: the most lines the one-line-per-device chart draws.
   maxSeries: ['timeseries-chart'],
   // compare-feed.tsx draws the same line chart with the same axis and number options.
-  unit: ['timeseries-chart', 'stat-card'],
-  precision: ['timeseries-chart', 'stat-card'],
+  unit: ['timeseries-chart'],
+  precision: ['timeseries-chart'],
   thresholds: ['timeseries-chart'],
   min: ['timeseries-chart'],
   max: ['timeseries-chart'],

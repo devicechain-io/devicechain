@@ -14,7 +14,7 @@ import { validateWidgetDescriptor } from './widget-catalog';
 
 const board = (datasource: unknown) => ({
   schemaVersion: CURRENT_SCHEMA_VERSION,
-  widgets: [{ id: 'w', type: 'stat-card', layout: { base: { mode: 'grid', col: 0, row: 0, cols: 3, rows: 3 } }, datasource, options: { stat: 'sum', measurement: 'fuel' } }],
+  widgets: [{ id: 'w', type: 'fleet-total', layout: { base: { mode: 'grid', col: 0, row: 0, cols: 3, rows: 3 } }, datasource, options: { stat: 'sum', measurement: 'fuel' } }],
 });
 
 describe('a fleet datasource', () => {

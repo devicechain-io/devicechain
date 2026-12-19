@@ -1,22 +1,20 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// What a fleet stat card asks, and what it may show of the answer, decided apart from the drawing:
+// What a fleet total asks, and what it may show of the answer, decided apart from the drawing:
 // one figure, or the reason there is none. Nothing here turns a failed read, a refusal or an empty
 // target into a number: a figure exists only for a total that was read and has a contributor.
 
 import type { FleetLatest, FleetLatestRequest, FleetRefusalCode, FleetRetry, WidgetInstance } from '@devicechain/dashboards';
-import { optNumber, optString, primaryMeasurementName } from '@devicechain/widget-sdk';
+import { formatValue, optNumber, optString, primaryMeasurementName, viewerLocale } from '@devicechain/widget-sdk';
 
-import { FLEET_STATS, type FleetStat } from './fleet-stat-strings';
+import { FLEET_STATS, type FleetStat } from './fleet-total-strings';
 
 // A reading older than this is "stale" in the card's coverage. An hour: a device that has not
 // reported for an hour is not part of "the latest total" for most plants, and an author can set it.
 export const DEFAULT_FLEET_MAX_AGE_SECONDS = 3600;
 export const MIN_FLEET_MAX_AGE_SECONDS = 60;
 export const MAX_FLEET_MAX_AGE_SECONDS = 604800;
-
-export const isFleetWidget = (widget: WidgetInstance): boolean => widget.datasource?.kind === 'fleet';
 
 // The question a card asks, or null while it is not set up (no target, no measurement).
 export function fleetRequest(widget: WidgetInstance): FleetLatestRequest | null {
@@ -32,8 +30,8 @@ export function fleetRequest(widget: WidgetInstance): FleetLatestRequest | null 
   return { target: { kind, token }, name, maxAgeSeconds };
 }
 
-// The statistic a card is set to, or undefined when it is not one a fleet has ('last' is one
-// device's latest reading). Unset is the sum: a fleet total is most often a total.
+// The statistic a card is set to, or undefined when it is not one a fleet has (a hand-edited
+// 'last' is one device's latest reading). Unset is the sum: a fleet total is most often a total.
 export function fleetStat(widget: WidgetInstance): FleetStat | undefined {
   const set = optString(widget.options, 'stat');
   if (set === undefined || set === '') return 'sum';
@@ -50,6 +48,8 @@ export type FleetCardState =
   | { status: 'unsupported' };
 
 export type FleetFigure =
+  // `unit` is the server's, as it came: a total is never relabelled with a unit of the author's, and a
+  // count of devices has none.
   | { kind: 'value'; value: number; unit: string | null }
   | { kind: 'empty'; reason: 'noDevices' | 'noData' };
 
@@ -61,7 +61,24 @@ export function fleetFigure(value: FleetLatest, stat: FleetStat): FleetFigure {
   const v = stat === 'sum' ? value.sum : stat === 'avg' ? value.average : stat === 'min' ? value.min : stat === 'max' ? value.max : value.count;
   // A total the server computed but did not send is a missing figure, not a zero.
   if (v === null || !Number.isFinite(v)) return { kind: 'empty', reason: 'noData' };
-  return { kind: 'value', value: v, unit: value.unit };
+  return { kind: 'value', value: v, unit: stat === 'count' ? null : value.unit };
 }
 
 export const isCompleteCoverage = (c: FleetLatest['coverage']): boolean => c.stale === 0 && c.missing === 0;
+
+// A figure in the viewer's own digit grouping and decimal mark ("1,234,567.5", "1.234.567,5"): a long
+// total is read in groups, not as one run of digits. A set precision is the number of decimals; unset,
+// the figure is rounded as every readout is (formatValue) and then grouped.
+export function formatFleetFigure(value: number, precision: number | undefined, locale: string | undefined = viewerLocale()): string {
+  const places = precision === undefined ? undefined : Math.min(20, Math.max(0, Math.trunc(precision)));
+  try {
+    const format =
+      places === undefined
+        ? new Intl.NumberFormat(locale, { maximumFractionDigits: 20 })
+        : new Intl.NumberFormat(locale, { minimumFractionDigits: places, maximumFractionDigits: places });
+    return format.format(places === undefined ? Number(formatValue(value)) : value);
+  } catch {
+    // An unusable locale tag: the ungrouped figure is still the right figure.
+    return formatValue(value, places);
+  }
+}

@@ -54,13 +54,6 @@ interface OptionSpecBase {
   // host. Name a package's own controls in a namespace ('acme/valve-curve'); the built-in
   // names below are unprefixed.
   control?: string;
-  // How the option relates to a widget whose datasource is a FLEET (one total over a group's, a
-  // device type's or a customer's devices): `only` is an option that exists for that mode alone, and
-  // `inactive` one that means nothing there (a trend strip, a period comparison, a drill into one
-  // device). An authoring surface hides the first outside the mode and shows the second disabled with
-  // a sentence saying so, so no option is ever accepted and then ignored. Absent, the option applies in
-  // every mode. Read by nothing that renders a board.
-  fleet?: 'only' | 'inactive';
 }
 
 // The specialized workflows the DeviceChain console implements — what a built-in may name

@@ -327,6 +327,8 @@ const HINT_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>> = {
   'timeseries-chart': { groupBy: 'widgetHintSeriesBy' },
   // The process symbol's "on" covers a pump, a valve, a breaker and a light, not only a light.
   'scada-symbol': { onAt: 'widgetHintScadaOnAt' },
+  // A fleet total's statistic is a total over devices, not a figure of a time span.
+  'fleet-total': { stat: 'widgetHintFleetStat' },
 };
 const ENUM_VALUE_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>> = {
   'alarm-table': { 'groupBy:none': 'widgetAlarmGroupByNone', 'groupBy:deviceType': 'widgetAlarmGroupByDeviceType' },
@@ -431,8 +433,10 @@ describe.each([...WIDGET_TYPES])('the %s settings panel matches the pre-registry
     }
   });
 
-  // The datasource block follows the built-in descriptor's binding mode and channel.
-  it('offers the same data-source block', () => {
+  // The datasource block follows the built-in descriptor's binding mode and channel. (A fleet total
+  // is newer than the pre-registry editor: it has no device kind to choose and names no measurements
+  // on its source, which WidgetConfigPanel.fleet.test.tsx pins.)
+  it.skipIf(type === 'fleet-total')('offers the same data-source block', () => {
     const { channel, datasource } = builtinWidgetDescriptors[type];
     renderPanel(type, { kind: 'device', deviceToken: '', measurements: [] });
     if (datasource.mode === 'none') {
