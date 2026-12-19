@@ -49,6 +49,9 @@ go run . --handshake /path/to/handshake.json [--port 8090]
 
 ### Driving load
 
+[Drone race](drone-race/README.md) is a finite, seeded fixture with eight drones,
+10 Hz telemetry and independent gate timing. It uses a fixed topology and cadence.
+
 The built-in scenarios are sized as **demos** — devicepulse is 1 device,
 buildingpulse is 12, widgetlab is 7, fleetpulse is 6, towerpulse is 31, harborpulse is 37 and sitepulse is 19 (18 machines and one
 plant; its devices publish their own telemetry, so the sim itself emits nothing), all at a 5s cadence, which is

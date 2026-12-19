@@ -2386,6 +2386,7 @@ export interface RecordedLocationColumns {
     t: number[];
     lat: number[];
     lon: number[];
+    elev?: Array<number | null>;
     hdg: Array<number | null>;
     spd: Array<number | null>;
 }

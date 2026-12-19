@@ -50,6 +50,27 @@ const DEVICE_CONFIGURATION = graphql(`
   }
 `);
 
+const DEVICE_CONFIGURATION_SUMMARY = graphql(`
+  query DeviceConfigurationSummary($deviceToken: String!) {
+    deviceConfiguration(deviceToken: $deviceToken) {
+      pending
+      desired {
+        revision
+        createdAt
+      }
+      reported {
+        status
+        reportedAt
+      }
+    }
+  }
+`);
+
+export async function getDeviceConfigurationSummary(deviceToken: string) {
+  const data = await gql('device-management', DEVICE_CONFIGURATION_SUMMARY, { deviceToken });
+  return data.deviceConfiguration;
+}
+
 const DEVICE_CONFIGURATION_REVISIONS = graphql(`
   query DeviceConfigurationRevisions($deviceToken: String!, $pagination: PaginationInput!) {
     deviceConfigurationRevisions(deviceToken: $deviceToken, pagination: $pagination) {

@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -189,13 +190,14 @@ func markCommandEnqueue(tx *gorm.DB, r *enqueueControlReceipt, path, token strin
 // proof after all writers are fenced. Never clear a grant by deleting it:
 // a SENT row (even a legacy one without a nonce) must settle or expire.
 // The coordinator must also drain OTA grants before committing this stamp.
-func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStamp) (bool, error) {
+// The time is the database's, from the transaction that checked.
+func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStamp) (observed time.Time, clear bool, err error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) || tenant != stamp.Tenant || stamp.Epoch <= 0 || stamp.Revision <= 0 {
-		return false, errControlDeferred
+		return time.Time{}, false, errControlDeferred
 	}
 	var count int64
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "postgres" {
 			// Wait out claims that passed the trigger before prepare committed.
 			// Once drained, the stage keeps both old and new claimers fenced.
@@ -210,6 +212,11 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 		if err != nil || stage.PreparedEpoch != stamp.Epoch || stage.PreparedRevision != stamp.Revision {
 			return errors.Join(errControlDeferred, err)
 		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return errors.Join(errControlDeferred, err)
+		}
+		observed = now.UTC().Truncate(time.Microsecond)
 		if tx.Dialector.Name() == "postgres" {
 			if err := inspectHandoffGuard(tx); err != nil {
 				return errors.Join(errControlDeferred, err)
@@ -219,7 +226,7 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 				owner.Epoch != stamp.Epoch || owner.Revision != stamp.Revision || owner.State != controljournal.OwnerPrepared {
 				return errors.Join(errControlDeferred, err)
 			}
-			if err := api.currentBinding(tx, owner.ActivationBinding, time.Now()); err != nil {
+			if err := api.currentBinding(tx, owner.ActivationBinding, now); err != nil {
 				return err
 			}
 		}
@@ -230,7 +237,7 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 		}
 		return tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", tenant, CommandSent.String()).Count(&count).Error
 	})
-	return err == nil && count == 0, err
+	return observed, err == nil && count == 0, err
 }
 
 // legacyDispatchGuardDormant checks the v1.16 guard that overlapping v1.16
