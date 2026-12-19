@@ -95,11 +95,13 @@ export default function DevicesPage() {
   // An integration's unregistered list links here with the alias it saw (and the type it can
   // resolve), so the drawer opens ready to create that device.
   const aliasSeed = useMemo(() => rowFromParam(params.get(NEW_ALIAS_PARAM)), [params]);
-  const [creating, setCreating] = useState(() => aliasSeed != null);
+  const [creating, setCreating] = useState(false);
+  const createRequested = params.get('new') === '1';
   const setCreateOpen = (open: boolean) => {
     setCreating(open);
-    if (!open && params.has(NEW_ALIAS_PARAM)) {
+    if (!open && (createRequested || params.has(NEW_ALIAS_PARAM))) {
       const next = new URLSearchParams(params);
+      next.delete('new');
       next.delete(NEW_ALIAS_PARAM);
       next.delete(NEW_TYPE_PARAM);
       setParams(next, { replace: true });
@@ -237,7 +239,7 @@ export default function DevicesPage() {
     >
       <FormDrawer
         shot="device-new"
-        open={creating}
+        open={canWrite && (creating || createRequested || aliasSeed != null)}
         onOpenChange={setCreateOpen}
         title={t('newDevice')}
       >

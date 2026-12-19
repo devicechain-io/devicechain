@@ -29,9 +29,12 @@ describe('IconButton', () => {
         <svg />
       </IconButton>,
     );
-    expect(screen.getByRole('button', { name: 'Close panel' }).getAttribute('title')).toBe(
-      'Close panel',
-    );
+    const button = screen.getByRole('button', { name: 'Close panel' });
+    expect(button.hasAttribute('title')).toBe(false);
+    fireEvent.focus(button);
+    expect(screen.getByRole('tooltip').textContent).toBe('Close panel');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
     rerender(
       <IconButton label="Close panel" tooltip={false}>
         <svg />
@@ -40,7 +43,8 @@ describe('IconButton', () => {
     // The accessible name must survive losing the tooltip — they are two different
     // affordances, and collapsing them would make `tooltip={false}` silently unname
     // the control.
-    expect(screen.getByRole('button', { name: 'Close panel' }).getAttribute('title')).toBeNull();
+    fireEvent.focus(screen.getByRole('button', { name: 'Close panel' }));
+    expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
   it('never submits the form it sits in', () => {

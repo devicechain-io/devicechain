@@ -9,6 +9,7 @@
 // (debounced) and says so when there are more matches than it shows, so a long registry is
 // reached by typing rather than by scrolling a truncated list.
 
+import { isClipped, TextTooltip } from '@/components/ui/tooltip';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronsUpDown, Loader2, X } from 'lucide-react';
@@ -85,6 +86,7 @@ export function AsyncCombobox({
   // results, so the trigger cannot rely on finding it in them.
   const [chosen, setChosen] = useState<ComboboxOption | null>(null);
   const activeRef = useRef<HTMLButtonElement>(null);
+  const valueRef = useRef<HTMLSpanElement>(null);
   // Only the newest request may land; a slow earlier answer must not overwrite it.
   const seq = useRef(0);
   const searchRef = useRef(search);
@@ -187,40 +189,46 @@ export function AsyncCombobox({
           {ariaLabel}
         </span>
       )}
-      <PopoverTrigger
-        id={triggerId}
-        data-shot="combobox"
-        type="button"
-        aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : fieldLabelId ? `${fieldLabelId} ${valueId}` : undefined}
-        disabled={disabled}
-        className={cn(triggerClasses, className)}
-        onKeyDown={(e) => {
-          // The clear control is a pointer target nested in the trigger; this is its keyboard way.
-          if (allowClear && selected && (e.key === 'Backspace' || e.key === 'Delete')) {
-            e.preventDefault();
-            onChange('');
-          }
-        }}
+      <TextTooltip
+        text={selected ? optionLabel(selected) : undefined}
+        canOpen={() => !open && isClipped(valueRef.current)}
       >
-        <span id={valueId} title={selected ? optionLabel(selected) : undefined} className={cn('truncate', !selected && 'text-muted-foreground')}>
-          {selected ? optionLabel(selected) : (placeholder ?? t('select'))}
-        </span>
-        {allowClear && selected && !disabled ? (
-          <X
-            size={14}
-            className="shrink-0 opacity-50 hover:opacity-100"
-            role="button"
-            aria-label={t('clear')}
-            onClick={(e) => {
+        <PopoverTrigger
+          id={triggerId}
+          data-shot="combobox"
+          type="button"
+          aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : fieldLabelId ? `${fieldLabelId} ${valueId}` : undefined}
+          disabled={disabled}
+          data-state={open ? 'open' : 'closed'}
+          className={cn(triggerClasses, '[@media(hover:none)]:h-auto [@media(hover:none)]:min-h-10', className)}
+          onKeyDown={(e) => {
+            // The clear control is a pointer target nested in the trigger; this is its keyboard way.
+            if (allowClear && selected && (e.key === 'Backspace' || e.key === 'Delete')) {
               e.preventDefault();
-              e.stopPropagation();
               onChange('');
-            }}
-          />
-        ) : (
-          <ChevronsUpDown size={14} className="shrink-0 opacity-50" />
-        )}
-      </PopoverTrigger>
+            }
+          }}
+        >
+          <span id={valueId} ref={valueRef} className={cn('truncate [@media(hover:none)]:whitespace-normal [@media(hover:none)]:wrap-anywhere', !selected && 'text-muted-foreground')}>
+            {selected ? optionLabel(selected) : (placeholder ?? t('select'))}
+          </span>
+          {allowClear && selected && !disabled ? (
+            <X
+              size={14}
+              className="shrink-0 opacity-50 hover:opacity-100"
+              role="button"
+              aria-label={t('clear')}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onChange('');
+              }}
+            />
+          ) : (
+            <ChevronsUpDown size={14} className="shrink-0 opacity-50" />
+          )}
+        </PopoverTrigger>
+      </TextTooltip>
       <PopoverContent className={cn(FIELD_POPOVER_WIDTH, 'p-0')} onKeyDown={onKeyDown}>
         <div className="flex items-center border-b border-border">
           <input

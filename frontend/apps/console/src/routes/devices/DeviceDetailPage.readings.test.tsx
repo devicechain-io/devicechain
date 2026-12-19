@@ -95,7 +95,7 @@ describe('the latest readings on the device page', () => {
 
     const mode = valueCell('mode').querySelector('span') as HTMLElement;
     expect(mode.textContent).toBe('eco');
-    expect(mode.getAttribute('title')).toBe('eco');
+    expect(mode.hasAttribute('title')).toBe(false);
 
     const temp = valueCell('temp').querySelector('span') as HTMLElement;
     expect(temp.textContent).toBe('21.5');

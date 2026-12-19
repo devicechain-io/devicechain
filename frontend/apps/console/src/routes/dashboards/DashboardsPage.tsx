@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Copy, Plus, Share2, Trash2, Upload } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { isScoped } from '@devicechain/client';
@@ -66,6 +66,16 @@ export default function DashboardsPage() {
   const [sharing, setSharing] = useState<{ token: string; name: string; published: boolean } | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const createRequested = params.get('new') === '1';
+  const closeCreate = () => {
+    setCreating(false);
+    if (createRequested) {
+      const next = new URLSearchParams(params);
+      next.delete('new');
+      setParams(next, { replace: true });
+    }
+  };
   // The import drawer's input: pasted/uploaded JSON (no text), a template, or a clone.
   const [importing, setImporting] = useState<ImportSource | null>(null);
   const [version, reload] = useReload();
@@ -167,13 +177,13 @@ export default function DashboardsPage() {
           navigate(`/dashboards/${encodeURIComponent(token)}`);
         }}
       />
-      <FormDrawer shot="dashboard-new" open={creating} onOpenChange={setCreating} title={t('newDashboard')}>
+      <FormDrawer shot="dashboard-new" open={canWrite && (creating || createRequested)} onOpenChange={closeCreate} title={t('newDashboard')}>
         <DashboardCreateForm
           onDone={(token) => {
             toast(t('created', { token }));
             setCreating(false);
             reload();
-            navigate(`/dashboards/${encodeURIComponent(token)}`);
+            navigate(`/dashboards/${encodeURIComponent(token)}`, { replace: createRequested });
           }}
         />
         <div className="mt-8 space-y-2 border-t border-border pt-4">
@@ -186,7 +196,7 @@ export default function DashboardsPage() {
               variant="outline"
               className="h-auto w-full flex-col items-start gap-0 whitespace-normal py-2 text-left"
               onClick={() => {
-                setCreating(false);
+                closeCreate();
                 setImporting({ text: template.json, name: t(template.nameKey) });
               }}
             >

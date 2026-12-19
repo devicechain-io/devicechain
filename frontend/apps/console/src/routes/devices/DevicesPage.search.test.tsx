@@ -8,9 +8,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ gql: vi.fn() }));
+const h = vi.hoisted(() => ({ gql: vi.fn(), authorities: ['*'] }));
 vi.mock('@/auth/AuthProvider', () => ({
-  useAuth: () => ({ claims: { username: 'ann', authorities: ['*'], scopeAnchors: [] } }),
+  useAuth: () => ({ claims: { username: 'ann', authorities: h.authorities, scopeAnchors: [] } }),
 }));
 vi.mock('@devicechain/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@devicechain/client')>();
@@ -28,6 +28,7 @@ const device = (token: string) => ({
 let sent: { op: string; variables: any }[] = [];
 let deviceRows: string[] = [];
 beforeEach(() => {
+  h.authorities = ['*'];
   sent = [];
   deviceRows = ['pump-1'];
   h.gql.mockImplementation((service: string, doc: unknown, variables: any) => {
@@ -60,6 +61,22 @@ const renderPage = (search = '') =>
   );
 const searches = () => sent.filter((s) => s.op === 'Devices').map((s) => s.variables.criteria);
 const last = () => searches()[searches().length - 1];
+
+describe('device creation link', () => {
+  it('opens the ordinary blank create form without writing', async () => {
+    renderPage('?new=1');
+    const form = await screen.findByRole('dialog', { name: 'New device' });
+    expect(form.querySelector('input')?.value).toBe('');
+    expect(h.gql.mock.calls.some(([, doc]) => /mutation\s/.test(String(doc)))).toBe(false);
+  });
+
+  it('does not open the form for a reader', async () => {
+    h.authorities = ['device:read'];
+    renderPage('?new=1');
+    await screen.findByText('Device pump-1');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
 
 describe('device search and type filter', () => {
   it('sends the typed name as nameContains after a pause, not per keystroke', async () => {

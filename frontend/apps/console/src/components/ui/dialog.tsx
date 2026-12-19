@@ -18,15 +18,16 @@ export const DialogDescription = DialogPrimitive.Description;
 type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
   /** Reveal-once values must survive Escape and outside interactions. */
   dismissible?: boolean;
+  overlayClassName?: string;
 };
 
 export const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>, DialogContentProps
->(({ dismissible = true, className, children, onEscapeKeyDown, onInteractOutside, ...props }, ref) => {
+>(({ dismissible = true, className, overlayClassName, children, onEscapeKeyDown, onInteractOutside, ...props }, ref) => {
   const { t } = useTranslation('common');
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay data-slot={DIALOG_OVERLAY_SLOT} className="fixed inset-0 z-50 bg-black/80" />
+      <DialogPrimitive.Overlay data-slot={DIALOG_OVERLAY_SLOT} className={cn('fixed inset-0 z-50 bg-black/80', overlayClassName)} />
       <DialogPrimitive.Content
         {...props}
         ref={ref}

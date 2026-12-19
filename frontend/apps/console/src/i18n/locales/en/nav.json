@@ -1,4 +1,7 @@
 {
+  "search": "Search",
+  "searchKey": "Ctrl K",
+  "searchMacKey": "⌘ K",
   "approvals": "Approvals",
   "home": "Home",
   "dashboards": "Dashboards",

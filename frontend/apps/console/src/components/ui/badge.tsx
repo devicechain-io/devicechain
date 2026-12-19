@@ -4,6 +4,7 @@
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 
+import { TextTooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
 const badgeVariants = cva(
@@ -39,13 +40,14 @@ const badgeVariants = cva(
 )
 
 export interface BadgeProps
-  extends React.HTMLAttributes<HTMLDivElement>,
-    VariantProps<typeof badgeVariants> {}
+  extends Omit<React.HTMLAttributes<HTMLDivElement>, 'title'>,
+    VariantProps<typeof badgeVariants> {
+  tooltip?: string
+}
 
-function Badge({ className, variant, ...props }: BadgeProps) {
-  return (
-    <div className={cn(badgeVariants({ variant }), className)} {...props} />
-  )
+function Badge({ className, variant, tooltip, ...props }: BadgeProps) {
+  const badge = <div className={cn(badgeVariants({ variant }), className)} tabIndex={tooltip ? 0 : undefined} {...props} />
+  return tooltip ? <TextTooltip text={tooltip} showOnTouch>{badge}</TextTooltip> : badge
 }
 
 export { Badge, badgeVariants }
