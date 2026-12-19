@@ -1322,6 +1322,7 @@ func wireRulesCeilingResolver(peers *svcclient.Peers) {
 var safetyGates *governance.SafetyGates
 
 func afterMicroserviceInitialized(ctx context.Context) error {
+	ownerProcess = controljournal.NewOwner(Microservice, controljournal.DeviceManagement)
 	if err := model.ConfigureFleetMembershipPreview(os.Getenv); err != nil {
 		return err
 	}
@@ -1538,7 +1539,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 
 // Called after microservice has been started.
 func afterMicroserviceStarted(ctx context.Context) error {
-	ownerProcess = controljournal.StartOwner(ctx, Microservice, controljournal.DeviceManagement)
+	if err := ownerProcess.Start(ctx); err != nil {
+		return err
+	}
 	// Rdb, then NATS, then the GraphQL server. That order now lives in core/service, and
 	// for this service it is load-bearing: createNatsComponents (run by NatsManager.Start)
 	// injects the alarm-event publisher into the shared Api, and doing it before the HTTP
@@ -1794,6 +1797,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if err := ownerProcess.Stop(ctx); err != nil {
+		return err
+	}
 	if usageInventory != nil {
 		if err := usageInventory.Stop(ctx); err != nil {
 			return err

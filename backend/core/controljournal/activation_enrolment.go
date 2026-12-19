@@ -79,6 +79,7 @@ type OwnerProcess struct {
 	boot     OwnerBoot
 	current  OwnerEndorsement
 	evidence []byte
+	task     *core.PeriodicTask
 }
 
 var (
@@ -88,24 +89,40 @@ var (
 	ErrOwnerIssuer = errors.New("claims: owner issuer unavailable")
 )
 
-// StartOwner starts background renewal on the service lifetime context. It
-// never gates startup, readiness, normal traffic or SHADOW operation.
-func StartOwner(ctx context.Context, ms *core.Microservice, area string) *OwnerProcess {
+// NewOwner makes this process's key. Without a projected credential enrolment is
+// off, and Start and Stop do nothing.
+func NewOwner(ms *core.Microservice, area string) *OwnerProcess {
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		log.Warn().Msg("Claims owner key unavailable")
 		return nil
 	}
 	p := &OwnerProcess{key: key, hello: OwnerHello{Area: area, PodUID: os.Getenv("DC_POD_UID"), PodName: os.Getenv("DC_OWNER_POD_NAME"), PublicKey: pub}}
-	if p.hello.PodName == "" {
-		return p // the chart projects no credential: enrolment is off
-	}
-	p.instance = ms.InstanceId
-	task := core.NewPeriodicTask(area, "claims_owner_enrolment", 30*time.Second, p.renew, core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("claims_owner_enrolment"), core.WithImmediateFirstPass())
-	if task.Initialize(ctx) != nil || task.Start(ctx) != nil {
-		log.Warn().Msg("Claims owner renewal unavailable")
+	if p.hello.PodName != "" {
+		p.instance = ms.InstanceId
+		p.task = core.NewPeriodicTask(area, "claims_owner_enrolment", 30*time.Second, p.renew, core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("claims_owner_enrolment"), core.WithImmediateFirstPass())
 	}
 	return p
+}
+
+// Start begins background renewal and waits for none. A pass that fails is
+// logged and tried again: it gates no startup, readiness, traffic or SHADOW work.
+func (p *OwnerProcess) Start(ctx context.Context) error {
+	if p == nil || p.task == nil {
+		return nil
+	}
+	if err := p.task.Initialize(ctx); err != nil {
+		return err
+	}
+	return p.task.Start(ctx)
+}
+
+// Stop waits for a renewal in flight, which its context cancels.
+func (p *OwnerProcess) Stop(ctx context.Context) error {
+	if p == nil || p.task == nil {
+		return nil
+	}
+	return p.task.Stop(ctx)
 }
 
 func (p *OwnerProcess) renew(ctx context.Context) error {

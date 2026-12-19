@@ -124,8 +124,8 @@ func TestOwnerProcessExchange(t *testing.T) {
 	require.NoError(t, err)
 	t.Setenv("DC_OWNER_POD_NAME", "")
 	t.Setenv("DC_POD_UID", "uid")
-	process := StartOwner(t.Context(), nil, DeviceManagement)
-	restarted := StartOwner(t.Context(), nil, DeviceManagement)
+	process := NewOwner(nil, DeviceManagement)
+	restarted := NewOwner(nil, DeviceManagement)
 	require.NotEqual(t, process.hello.PublicKey, restarted.hello.PublicKey)
 	process.hello.PodName, process.instance = "writer", "acme"
 	now := time.Now().UTC()
@@ -192,11 +192,18 @@ func TestOwnerProcessExchange(t *testing.T) {
 	require.ErrorIs(t, serve(boot, issued), ErrOwnerProof, "one process key never moves to another container")
 }
 
-func TestOwnerStartsWithoutItsProjection(t *testing.T) {
-	t.Setenv("DC_OWNER_POD_NAME", "dm")
+func TestOwnerStartsAndStopsWithoutItsProjection(t *testing.T) {
+	var none *OwnerProcess
+	require.NoError(t, none.Start(t.Context()))
+	require.NoError(t, none.Stop(t.Context()))
 	t.Setenv("DC_POD_UID", "uid")
-	p := StartOwner(t.Context(), &core.Microservice{InstanceId: "acme", FunctionalArea: DeviceManagement}, DeviceManagement)
-	require.NotNil(t, p)
-	_, err := p.Endorsement(time.Now())
-	require.ErrorIs(t, err, ErrOwnerProof)
+	for _, pod := range []string{"", "dm"} {
+		t.Setenv("DC_OWNER_POD_NAME", pod)
+		p := NewOwner(&core.Microservice{InstanceId: "acme", FunctionalArea: DeviceManagement}, DeviceManagement)
+		require.Equal(t, pod != "", p.task != nil)
+		require.NoError(t, p.Start(t.Context()))
+		_, err := p.Endorsement(time.Now())
+		require.ErrorIs(t, err, ErrOwnerProof)
+		require.NoError(t, p.Stop(t.Context()))
+	}
 }
