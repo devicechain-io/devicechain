@@ -16,13 +16,21 @@ import (
 	"gorm.io/gorm"
 )
 
+// Exercise the predecessor CAS, pagination, and lock-failure fixtures in
+// isolation. No production writer can install this test participant.
+type predecessorClaim struct{}
+
+func (predecessorClaim) observe(*gorm.DB, Command) error                              { return nil }
+func (predecessorClaim) lock(*gorm.DB) error                                          { return nil }
+func (predecessorClaim) persist(*gorm.DB, Command, string, *controljournal.Row) error { return nil }
+
 func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 	t.Helper()
 	api := newCampaignTestApi(t)
 	ctx := as(tenantCtx(), personClaims())
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
-		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}, &commandIdentity{}, &commandRelease{}))
+		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}, &commandIdentity{}, &commandRelease{}, &dispatchGate{}, &dispatchReservation{}, &handoffReceipt{}))
 	// ActivationBinding also supplies the composite release key. The
 	// identity has a stronger, tenant-only conflict key in PostgreSQL.
 	require.NoError(t, db.Exec("CREATE UNIQUE INDEX identity_tenant ON control_activation_identities (tenant_id)").Error)
@@ -63,7 +71,7 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 		}
 		return ControlEvidenceAnswer{Decisions: decisions}, nil
 	})
-	return api, ctx
+	return api, context.WithValue(ctx, dispatchClaimKey{}, predecessorClaim{})
 }
 
 func TestControlBeforeEnqueue(t *testing.T) {
