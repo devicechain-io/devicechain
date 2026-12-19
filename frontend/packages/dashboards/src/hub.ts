@@ -11,7 +11,7 @@
 // lifecycle; widgets just hand it a datasource selector and a sink.
 
 import { windowCriteria, type EventWindow } from './event-window';
-import { gql, isForbiddenError, isScopeUnsupportedError, subscribe, type Area, type SubscriptionSink } from '@devicechain/client';
+import { decodeToken, getAuthSessionGeneration, gql, isForbiddenError, isScopeUnsupportedError, resolveAuthToken, subscribe, subscribeAuthSession, type Area, type SubscriptionSink } from '@devicechain/client';
 
 import { ConnectionTracker, type HubConnectionState } from './connection';
 import { BoardRefresh } from './board-refresh';
@@ -35,6 +35,8 @@ import {
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
 import { readAlarmCycles, readPresenceTransitions, type IncidentPage, type PresenceTransition } from './internal/incident-reads';
 import { readLatestMeasurements, readRawMeasurementValues } from './internal/latest-measurements';
+import { FLEET_LATEST_MEASUREMENT_QUERY } from './internal/fleet-latest-doc';
+import { FleetLatestReader, type FleetLatestOutcome, type FleetLatestRequest, type FleetReadOptions } from './fleet-latest';
 import { fetchMapEntityLocations, type MapEntityLocations } from './map-entities';
 import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
@@ -437,6 +439,15 @@ export interface WidgetDataSource {
     name: string,
     bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>,
   ): Promise<{ values: number[]; truncated: boolean }>;
+  // One measurement totalled over the devices of a group, device type or customer the viewer may see
+  // (a fleet total). Never rejects: a refused or failed read is an outcome that says so and
+  // whether asking again can change it. A source asks the server once per question per refresh floor
+  // and one question at a time. Optional: a source with no fleet to read (the synthetic preview, a
+  // recorded run) omits it, and the card then says it cannot total a fleet instead of a number.
+  fleetLatest?(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
+  // Synchronous generation and change notification for sources that serve signed-in viewers.
+  // Change the generation at sign-in, sign-out and tenant switch, before any new viewer lookup.
+  fleetSession?: { getSnapshot: () => number; subscribe: (listener: () => void) => () => void };
   // A fleet widget's roster and live feed: the members the selector resolves to (delivered once),
   // then every member's samples, each tagged with its device. ONE subscription per widget, however
   // many members; the hub shares each member's upstream stream with every other widget on it.
@@ -719,6 +730,37 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // that ask the same question while a read is in flight share it: stat cards on one measurement
   // and span read on the same minute boundaries, so a board of them costs one read per question.
   private readonly bucketReads = new Map<string, Promise<MeasurementBucket[]>>();
+
+  // Every fleet total this hub asks goes through ONE reader: identical questions are answered once,
+  // different ones one after another, a request that hangs is aborted, a busy tenant is waited out,
+  // and what it holds belongs to the viewer who asked (fleet-latest.ts).
+  readonly fleetSession = {
+    getSnapshot: () => getAuthSessionGeneration(),
+    subscribe: (listener: () => void) => subscribeAuthSession(listener),
+  };
+
+  private readonly fleetReader = new FleetLatestReader({
+    generation: this.fleetSession.getSnapshot,
+    fetch: async (request, signal, wanted) => {
+      const { kind, token } = request.target;
+      const target = kind === 'group' ? { groupToken: token } : kind === 'deviceType' ? { deviceTypeToken: token } : { customerToken: token };
+      const data = await gql(STATE_AREA, FLEET_LATEST_MEASUREMENT_QUERY, { target, name: request.name, maxAgeSeconds: request.maxAgeSeconds }, { signal, ownsSession: wanted });
+      return data.fleetLatestMeasurement;
+    },
+    // The viewer is who the access token says: tenant, user, and what they may see (roles,
+    // authorities and the scope anchors of a membership limited to part of the tenant).
+    viewer: async () => {
+      const token = await resolveAuthToken();
+      const claims = token ? decodeToken(token) : null;
+      if (!claims) return null;
+      const sorted = (v: readonly string[] | undefined) => [...(v ?? [])].sort();
+      return JSON.stringify([claims.tenant, claims.username, sorted(claims.roles), sorted(claims.authorities), sorted(claims.scopeAnchors)]);
+    },
+  });
+
+  fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome> {
+    return this.fleetReader.read(request, options);
+  }
 
   latestMeasurements(
     deviceToken: string,
