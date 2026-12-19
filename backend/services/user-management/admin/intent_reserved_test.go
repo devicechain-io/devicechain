@@ -72,6 +72,7 @@ func TestIntentAuthoritiesCannotBeGrantedByAMemberWhoLacksThem(t *testing.T) {
 				Token: "escalate", Authorities: []string{string(authority)},
 			})
 			require.Error(t, err)
+			require.Equal(t, CodeEscalation, refusalCode(err), "%v", err)
 		})
 	}
 }

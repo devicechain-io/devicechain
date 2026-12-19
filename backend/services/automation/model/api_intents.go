@@ -454,6 +454,15 @@ func (api *Api) ReplaceDraft(ctx context.Context, token, spec, expectedDraftDige
 		if authors != nil && !slices.Contains(authors, actor) {
 			authors = append(authors, actor)
 		}
+		// A draft equal to the latest published version holds no unpublished work, whoever
+		// wrote it or however its author set was lost (an older pod's publish, a rollback,
+		// an edit that returned to the published digest). The window restarts as known with
+		// this editor alone. Anything else stays as it was, unknown included.
+		if published, err := publishedDigestOf(tx, in); err != nil {
+			return err
+		} else if published != "" && published == in.DraftDigest.String {
+			authors = []string{actor}
+		}
 		bound := bindDraftAuthors(digest, authors)
 		if err := casUpdate(tx, in, map[string]any{
 			"draft_spec": canonical, "draft_digest": digest, "draft_authors": bound, "updated_at": now,

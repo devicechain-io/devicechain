@@ -103,6 +103,17 @@ func (api *Api) promotionSubject(db *gorm.DB, tenant, token string, version int3
 	if !policy.Enabled {
 		return subject, from, to, refuse(CodeActuationOff, "this tenant has not opted into intent promotion")
 	}
+	// A publication whose draft authors were not recorded cannot be reviewed however long it
+	// has run, so this comes before the dwell and observation checks and names the remedy.
+	v, err := versionOf(db, tenant, int64(in.ID), version)
+	if err != nil {
+		return subject, from, to, err
+	}
+	authors := decodeAuthors(v.Authors)
+	if authors == nil {
+		return subject, from, to, refuse(CodeUnknownAuthors,
+			"version %d did not record who wrote its draft (it predates author recording): edit the draft and publish again, then review the new version", version)
+	}
 	if in.Lifecycle != string(intent.LifecycleShadow) || !in.ShadowSince.Valid {
 		return subject, from, to, refuse(CodeNotInState, "review requires a continuous SHADOW window")
 	}
@@ -133,14 +144,6 @@ func (api *Api) promotionSubject(db *gorm.DB, tenant, token string, version int3
 		if err != nil {
 			return subject, from, to, err
 		}
-	}
-	v, err := versionOf(db, tenant, int64(in.ID), version)
-	if err != nil {
-		return subject, from, to, err
-	}
-	authors := decodeAuthors(v.Authors)
-	if authors == nil {
-		return subject, from, to, refuse(CodeUnknownAuthors, "review requires a publication with a complete draft author history")
 	}
 	spec, err := api.parseStored.read([]byte(v.Spec))
 	if err != nil || spec.Value.Unset {

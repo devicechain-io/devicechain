@@ -149,7 +149,10 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 			if authors == nil || sourceAuthors == nil {
 				authors = nil
 			} else {
-				authors = slices.Compact(slices.Sorted(slices.Values(append(authors, sourceAuthors...))))
+				// Two known-empty sets merge to empty, never to unknown.
+				merged := append(slices.Clone(authors), sourceAuthors...)
+				slices.Sort(merged)
+				authors = append([]string{}, slices.Compact(merged)...)
 			}
 		}
 		v, err := insertVersion(tx, cur, prep, encodeAuthors(authors), actor, now)

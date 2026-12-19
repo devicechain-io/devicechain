@@ -508,6 +508,38 @@ func TestPromotionKeepsApprovalVisibleDuringRenewal(t *testing.T) {
 	assertPrior(revoked, nil)
 }
 
+func TestPromotionRevokingALiveRenewalEndsTheEarlierApprovalToo(t *testing.T) {
+	st := sqliteStorage(t)
+	r := newRig(t, st, mixedFleet(), "renewal-revoke", spec{})
+	api, ctx, token := r.api, tenantCtx(tenantA), r.in.Token
+	at := qualifyPromotion(t, r).Add(time.Microsecond)
+	api.Now = func() time.Time { return at }
+	api.PromotionInstallation = func() (string, error) { return "installation", nil }
+	api.PromotionStanding = promotionStandingFunc(func(context.Context, []PromotionSession) error { return nil })
+	_, err := api.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	preview, err := api.PreviewIntentActivation(ctx, token, 1)
+	require.NoError(t, err)
+	request, err := api.RequestIntentActivation(ctx, token, 1, preview.Digest, person, false)
+	require.NoError(t, err)
+	_, err = api.ApproveIntentActivation(reviewContext(tenantA, "reviewer@example.test", at), token, 1, request.Digest, 1)
+	require.NoError(t, err)
+	at = at.Add(6 * 24 * time.Hour)
+	require.NoError(t, st.raw("UPDATE intent_runtime SET observed_at = ? WHERE intent_id = ?", at, r.id))
+	pending, err := api.RequestIntentActivation(ctx, token, 1, request.Digest, person, true)
+	require.NoError(t, err)
+	require.Equal(t, "REQUESTED", pending.State)
+	require.NotNil(t, pending.PriorApproval, "the earlier approval is still in effect beside the renewal")
+	revoked, err := api.RevokeIntentApproval(ctx, token, request.Digest, person)
+	require.NoError(t, err)
+	require.Equal(t, "REVOKED", revoked.State)
+	require.Nil(t, revoked.PriorApproval, "revoking the live renewal ends the earlier approval too")
+	read, err := api.IntentApproval(ctx, token, 1, request.Digest)
+	require.NoError(t, err)
+	require.Equal(t, "REVOKED", read.State)
+	require.Nil(t, read.PriorApproval)
+}
+
 func TestPromotionRejectsLegacyDraftAuthorship(t *testing.T) {
 	promotionRejectsLegacyDraftAuthorship(t, sqliteStorage(t))
 }
