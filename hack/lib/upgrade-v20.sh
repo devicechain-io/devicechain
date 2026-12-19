@@ -3,13 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # shellcheck shell=bash
 # The parent rig owns the deployment, CLI and receipt settings.
-# shellcheck disable=SC2154,SC2034,SC2030,SC2031
+# shellcheck disable=SC2154,SC2034,SC2030,SC2031,SC2329
 
 v20_watch_pid=''
 
 selftest_v20() {
   selftest_v20_shell
-  (cd "$repo_root/backend/cli" && go test -count=1 ./internal/v118rig -run 'TestV20RecordedEvidence|TestMissingEvidence')
+  (cd "$repo_root/backend/cli" && go test -count=1 -timeout 10m ./internal/v118rig -run 'TestV20RecordedEvidence|TestMissingEvidence')
 }
 
 selftest_v20_shell() (
@@ -194,7 +194,8 @@ v20_interrupt() (
       if [[ -z "$refused_rc" ]]; then
         refused_rc=$rc
         refusal="$(v20_release_sample "$release")" || fail "could not read Helm after the refusal"
-        step="$(grep -Eo 'kubectl --context=[A-Za-z0-9_.:@-]+ -n [A-Za-z0-9_.-]+ delete secret sh\.helm\.release\.v1\.[A-Za-z0-9_.-]+' "$log" | head -n 1 || true)"
+        step="$(grep -Eo 'kubectl --context=[A-Za-z0-9_.:@-]+ -n [A-Za-z0-9_.-]+ delete secret sh\.helm\.release\.v1\.[A-Za-z0-9_.-]+' "$log" || true)"
+        step="${step%%$'\n'*}"
         [[ -n "$step" ]] || fail "dcctl refused the pending revision without a command to clear it (see $log)"
         named=true
         printf '%s\n' "$step" >"$v20_dir/printed-step.txt"
